@@ -2013,15 +2013,27 @@ module coherence_l1d #(
   // The answer flag is clear when a grant leaves Idle, for Lookup or a
   // launched LookupWait, so a load endpoint's answer falls in that cycle. The
   // bypassed answer is the read's only response, with no error.
-  logic lookup_seen_q;
+  logic lookup_seen_q, launch_seen_q;
   always_ff @(posedge i_clk) begin
     lookup_seen_q <= phase_q != Idle;
     if (sim_reset_seen_q && !i_rst && Multi && (phase_q == Lookup || phase_q == LookupWait) &&
         !lookup_seen_q && operation_q == GrantOp)
       p_grant_answer_fresh : assert (!grant_answered_q);
     if (sim_reset_seen_q && !i_rst && grant_launch)
-      p_grant_launch_idle : assert (active && phase_q == Idle && grant_ready &&
-          !probe_launch && !probe_priority);
+      p_bounded_grant_launch_idle : assert (active && phase_q == Idle && grant_ready &&
+          grant_accept && !probe_launch && !probe_capture && !probe_priority && !probe_valid_q &&
+          !twin_owed && !grant_read_hold && !grant_failure && !o_sc_ready);
+    // A launch takes the Idle grant arm: the next cycle is the grant's
+    // LookupWait, ahead of the twin, read-turn, SC and atomic arms.
+    launch_seen_q <= !i_rst && grant_launch;
+    if (sim_reset_seen_q && !i_rst && launch_seen_q)
+      p_bounded_grant_launch_next : assert (phase_q == LookupWait && operation_q == GrantOp);
+    // A grant's replaced way is never the way a granted atomic holds in the
+    // grant's set, whether the grant launched from Idle or looked up later.
+    if (sim_reset_seen_q && !i_rst && active && phase_q == LookupWait && array_valid &&
+        (operation_q == GrantOp || operation_q == TwinOp) && atomic_q && atomic_granted_q &&
+        !array_hit && array_addr[5+:SetBits] == atomic_addr_q[5+:SetBits])
+      p_bounded_grant_victim_spares_atomic : assert (array_way != atomic_way_q);
   end
 `ifndef FORMAL
   // Endpoints whose current acquisition has answered its read. A load endpoint
@@ -4138,6 +4150,8 @@ module coherence_l1d #(
     reference_miss_next  = rd_miss_q;
     reference_ready_next = rd_ready_q;
     reference_error_next = rd_error_q;
+    // A response, from a ready slot or a bypassed grant answer, ends its slot
+    // ahead of the allocation, and its ready flag after every completion.
     if ((!o_read_valid || i_read_ready) && rd_response) begin
       reference_ready_next[rd_result] = 1'b0;
       reference_valid_next[rd_result] = 1'b0;
@@ -4191,8 +4205,7 @@ module coherence_l1d #(
       endcase
     end
     // A load endpoint's grant answers in its first Lookup or launched
-    // LookupWait cycle. A bypassed answer leaves on the response register,
-    // which ends its slot.
+    // LookupWait cycle.
     if (active && (phase_q == Lookup || phase_q == LookupWait) && operation_q == GrantOp &&
         grant_ep_q != '0 && !selected_grant_store && !grant_answered_q) begin
       if (!ld_prefetch_q[grant_ep_q] && !bypass_fill)
@@ -4203,6 +4216,7 @@ module coherence_l1d #(
             rd_valid_q[slot] && !rd_ready_q[slot])
           reference_ready_next[slot] = 1'b1;
     end
+    if ((!o_read_valid || i_read_ready) && rd_response) reference_ready_next[rd_result] = 1'b0;
     if (sim_reset_seen_q && !i_rst) p_read_status_exact :
     assert ({rd_valid_next, rd_miss_next, rd_ready_next, rd_error_next} ==
         {reference_valid_next, reference_miss_next, reference_ready_next, reference_error_next});
@@ -5917,7 +5931,10 @@ module coherence_l1d #(
           operation_q == GrantOp)
         assert ($past(grant_valid && grant_accept));
       if ($past(active && phase_q == Idle) && phase_q == LookupWait && operation_q == GrantOp)
-        p_grant_launched : assert ($past(grant_launch));
+        p_bounded_grant_launched : assert ($past(grant_launch));
+      if ($past(grant_launch && !i_rst))
+        p_bounded_grant_launch_takes_grant :
+        assert (phase_q == LookupWait && operation_q == GrantOp);
       if (active && phase_q == LookupWait && array_valid && operation_q == GrantOp)
         p_bounded_array_available : assert (array_available);
       if (o_r_valid && probe_q.opcode == coherence_pkg::ProbeInvalidate)

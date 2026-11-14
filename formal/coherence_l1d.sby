@@ -432,11 +432,11 @@ streamscript: chformal -assert2assume c:p_prefetch_conflict_split
 # The stream model admits all four probe opcodes. The control partition
 # includes the absorbed-owner, snapshot-image control and held-reply assertions.
 # The independent outlier proof assumes no BMC or ownership assertions.
-streambounded: select -assert-count 334 t:$check r:FLAVOR=assert %i
-payloadhold: select -assert-count 334 t:$check r:FLAVOR=assert %i
-outlier: select -assert-count 334 t:$check r:FLAVOR=assert %i
+streambounded: select -assert-count 337 t:$check r:FLAVOR=assert %i
+payloadhold: select -assert-count 337 t:$check r:FLAVOR=assert %i
+outlier: select -assert-count 337 t:$check r:FLAVOR=assert %i
 streambounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
-streambounded: select -assert-count 329 t:$check r:FLAVOR=assert %i
+streambounded: select -assert-count 332 t:$check r:FLAVOR=assert %i
 payloadhold: select -assert-count 5 c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 payloadhold: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data %u %u %u %u %d
 payloadhold: select -assert-count 5 t:$check r:FLAVOR=assert %i
