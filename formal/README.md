@@ -247,10 +247,11 @@ a 120-minute job; `coh_l1d_full_cover`, `coh_l1d_full_lookahead_cover` and
 allowances); and three withdrawn-put jobs
 (`WITHDRAW_ABSORBED_W=1`) run `coh_l1d_withdraw_full_bmc` (200 minutes),
 `coh_l1d_withdraw_zero_bmc` (200 minutes), and both withdrawn-put payload BMCs
-(210 minutes). Three Coherence L1D data jobs run the four single-endpoint word tasks
-(330 minutes), the four multi-endpoint word tasks (330 minutes), and the
-payload, grant and four-way data tasks (270 minutes). Their task allowances
-sum to 260, 280 and 210 minutes, respectively, at most 85% of each job.
+(210 minutes). Five Coherence L1D data jobs run the four single-endpoint word tasks
+(330 minutes), the multi-endpoint word tasks two to a job (330 minutes each),
+the payload and grant tasks (250 minutes), and the four-way data task
+(270 minutes). Their task allowances sum to 260, 310, 310, 225 and 250
+minutes, respectively.
 The L1D and bridges job runs the remaining L1D tasks and AXI bridge targets
 with a 330-minute limit. The scheduled local real-array checks run in
 three parallel jobs: `coh_l1d_local_data_bmc` checks arbitrary-byte

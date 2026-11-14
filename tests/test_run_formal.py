@@ -151,12 +151,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_store_payload_bmc"): 900,
     ("coherence_l1d", "coh_l1d_store_grant_bmc"): 1200,
     ("coherence_l1d", "coh_l1d_store_multi_payload_bmc"): 1800,
-    ("coherence_l1d", "coh_l1d_store_multi_grant_bmc"): 3600,
-    ("coherence_l1d", "coh_l1d_multi_data0_bmc"): 4200,
-    ("coherence_l1d", "coh_l1d_multi_data1_bmc"): 4200,
-    ("coherence_l1d", "coh_l1d_multi_data2_bmc"): 4200,
-    ("coherence_l1d", "coh_l1d_multi_data3_bmc"): 4200,
-    ("coherence_l1d", "coh_l1d_ways_data_bmc"): 5100,
+    ("coherence_l1d", "coh_l1d_store_multi_grant_bmc"): 9600,
+    ("coherence_l1d", "coh_l1d_multi_data0_bmc"): 9300,
+    ("coherence_l1d", "coh_l1d_multi_data1_bmc"): 9300,
+    ("coherence_l1d", "coh_l1d_multi_data2_bmc"): 9300,
+    ("coherence_l1d", "coh_l1d_multi_data3_bmc"): 9300,
+    ("coherence_l1d", "coh_l1d_ways_data_bmc"): 15000,
     ("coherence_l1d", "coh_l1d_zero_bmc"): 10800,
     ("coherence_l1d", "coh_l1d_zero_multi_bmc"): 18000,
     ("coherence_l1d", "coh_l1d_zero_cover"): 14400,
@@ -5140,8 +5140,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence home fast",
         "Coherence links pressure",
         "Coherence L1D data single-endpoint",
-        "Coherence L1D data multi-endpoint",
-        "Coherence L1D data stores and ways",
+        "Coherence L1D data multi-endpoint, words 0 and 1",
+        "Coherence L1D data multi-endpoint, words 2 and 3",
+        "Coherence L1D data stores",
+        "Coherence L1D data ways",
         "Coherence L1D zero payload and stream",
         "Coherence L1D zero schedules",
         "Coherence L1D full-line covers",
@@ -12563,16 +12565,16 @@ def test_stream_partition_models_match(prefix: str, depth: int, scripted: bool) 
     commands = {
         "hold": common
         + [
-            "select -assert-count 332 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 334 t:$check r:FLAVOR=assert %i",
             f"select -assert-count 5 {holds}",
             f"chformal -assert -remove t:$check r:FLAVOR=assert %i {holds} %u %u %u %u %d",
             "select -assert-count 5 t:$check r:FLAVOR=assert %i",
         ],
         "bmc": common
         + [
-            "select -assert-count 332 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 334 t:$check r:FLAVOR=assert %i",
             f"chformal -assert -remove {holds}",
-            "select -assert-count 327 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 329 t:$check r:FLAVOR=assert %i",
         ],
     }
 
@@ -12685,7 +12687,7 @@ def test_local_sector_lemma_models_match() -> None:
         + " ".join(owned_names)
         + " %u" * (len(owned_names) - 1)
         + " %d",
-        "select -assert-count 29 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 31 t:$check r:FLAVOR=assert %i",
     ]
     # Only these reads differ from the owner task's model: both expose the
     # request endpoint's phase, and neither changes its design logic.
@@ -12801,8 +12803,9 @@ def test_stream_owned_lemma_model_matches() -> None:
     assert model == [line for line in proof["[script]"] if not assertion_command(line)]
     assert "read -formal -sv coherence_request_endpoint.sv" in model
     assert (
-        "read -formal -sv -D STREAM_UNBOUNDED_PROOF -D READ_OWNER_PROOF "
-        "-D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv"
+        "read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF "
+        "-D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv "
+        "coherence_l1d.sv"
     ) in model
     assert "read -sv -D SNAPSHOT_OWNER_PROOF coherence_store_buffer.sv" in model
     assert (
@@ -12810,16 +12813,25 @@ def test_stream_owned_lemma_model_matches() -> None:
         "sdp_ram_byte_en.sv coherence_array.sv"
     ) in model
     lemmas = "c:p_owned_* c:p_selected_kind c:p_path_shadowed"
-    # The read ownership task proves its lemmas from the design alone.
+    # The read ownership task proves its lemmas, with the local atomic facts that
+    # the endpoint-0 lemmas need, from the design alone.
+    local_facts = (
+        "c:p_local_failed_owned c:p_owned_* c:p_local_write_pending "
+        "c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo "
+        "c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active "
+        "c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed"
+    )
     assert [line for line in owned["[script]"] if assertion_command(line)] == [
-        f"chformal -assert -remove t:$check r:FLAVOR=assert %i {lemmas} %u %u %d",
-        "select -assert-count 18 t:$check r:FLAVOR=assert %i",
+        f"chformal -assert -remove t:$check r:FLAVOR=assert %i {local_facts}"
+        + " %u" * 13
+        + " %d",
+        "select -assert-count 38 t:$check r:FLAVOR=assert %i",
     ]
     # The snapshot ownership task assumes only the read ownership lemmas.
     assert [line for line in snapshot["[script]"] if assertion_command(line)] == [
         "chformal -assert -remove t:$check r:FLAVOR=assert %i "
         "a:src=*coherence_request_endpoint.sv:* %i",
-        f"select -assert-count 18 t:$check r:FLAVOR=assert %i {lemmas} %u %u %i",
+        f"select -assert-count 27 t:$check r:FLAVOR=assert %i {lemmas} %u %u %i",
         f"chformal -assert2assume {lemmas}",
         "chformal -assert -remove t:$check r:FLAVOR=assert %i "
         "c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* %u %u %d",
@@ -12828,15 +12840,21 @@ def test_stream_owned_lemma_model_matches() -> None:
     ]
     proof_commands = [line for line in proof["[script]"] if assertion_command(line)]
     assert (
-        f"select -assert-count 18 t:$check r:FLAVOR=assert %i {lemmas} %u %u %i"
+        f"select -assert-count 27 t:$check r:FLAVOR=assert %i {lemmas} %u %u %i"
         in proof_commands
     )
     assert f"chformal -assert2assume {lemmas}" in proof_commands
+    assert "chformal -assert -remove c:p_local_*" in proof_commands
     assert (
         "select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i"
         in proof_commands
     )
     assert "chformal -assert2assume c:p_snapshot_absorbed_clean" in proof_commands
+    assert (
+        "select -assert-count 12 c:p_snap_arr_cons_* t:$check %i r:FLAVOR=assert %i"
+        in proof_commands
+    )
+    assert "chformal -assert2assume c:p_snap_arr_cons_*" in proof_commands
     assert "chformal -assert -remove c:p_snap_*" in proof_commands
     owned_options = dict(line.split(maxsplit=1) for line in owned["[options]"])
     owned_options.setdefault("expect", "PASS")
@@ -12926,7 +12944,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
         "chformal -assert2assume c:p_prefetch_conflict_split",
     ]
-    script += ["select -assert-count 332 t:$check r:FLAVOR=assert %i"]
+    script += ["select -assert-count 334 t:$check r:FLAVOR=assert %i"]
     if outlier or hold:
         if hold:
             script += [
@@ -12943,7 +12961,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         script += [
             "chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable "
             "c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data",
-            "select -assert-count 327 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 329 t:$check r:FLAVOR=assert %i",
         ]
     if task.startswith("coh_l1d_stream_free_nostore_"):
         script += ["connect -set i_write_mask 8'h00"]
@@ -14926,15 +14944,15 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_data1_bmc", 3900),
         ("coherence_l1d", "coh_l1d_data2_bmc", 3900),
         ("coherence_l1d", "coh_l1d_data3_bmc", 3900),
-        ("coherence_l1d", "coh_l1d_multi_data0_bmc", 4200),
-        ("coherence_l1d", "coh_l1d_multi_data1_bmc", 4200),
-        ("coherence_l1d", "coh_l1d_multi_data2_bmc", 4200),
-        ("coherence_l1d", "coh_l1d_multi_data3_bmc", 4200),
+        ("coherence_l1d", "coh_l1d_multi_data0_bmc", 9300),
+        ("coherence_l1d", "coh_l1d_multi_data1_bmc", 9300),
+        ("coherence_l1d", "coh_l1d_multi_data2_bmc", 9300),
+        ("coherence_l1d", "coh_l1d_multi_data3_bmc", 9300),
         ("coherence_l1d", "coh_l1d_store_payload_bmc", 900),
         ("coherence_l1d", "coh_l1d_store_grant_bmc", 1200),
         ("coherence_l1d", "coh_l1d_store_multi_payload_bmc", 1800),
-        ("coherence_l1d", "coh_l1d_store_multi_grant_bmc", 3600),
-        ("coherence_l1d", "coh_l1d_ways_data_bmc", 5100),
+        ("coherence_l1d", "coh_l1d_store_multi_grant_bmc", 9600),
+        ("coherence_l1d", "coh_l1d_ways_data_bmc", 15000),
         ("coherence_array", "coh_array_port_bmc", 2400),
         ("coherence_array", "coh_array4_port_bmc", 6000),
         ("coherence_store_boundary", "cover_four", 7200),

@@ -223,12 +223,16 @@ coh_l1d_withdraw_zero_payload_bmc: timeout 5400
 coh_l1d_withdraw_full_payload_bmc: timeout 5400
 coh_l1d_store_grant_bmc: timeout 1200
 coh_l1d_store_multi_payload_bmc: timeout 1800
-coh_l1d_store_multi_grant_bmc: timeout 3600
-coh_l1d_multi_data0_bmc: timeout 4200
-coh_l1d_multi_data1_bmc: timeout 4200
-coh_l1d_multi_data2_bmc: timeout 4200
-coh_l1d_multi_data3_bmc: timeout 4200
-coh_l1d_ways_data_bmc: timeout 5100
+# With the grant launched from Idle, the three-endpoint data BMCs measured
+# 4,352 s (store grant), 4,215 s (the slowest data word) and 6,771 s (ways)
+# beside one other formal job. Each gets about 2.2 times that, rounded up to
+# five minutes; the data words share the slowest word's allowance.
+coh_l1d_store_multi_grant_bmc: timeout 9600
+coh_l1d_multi_data0_bmc: timeout 9300
+coh_l1d_multi_data1_bmc: timeout 9300
+coh_l1d_multi_data2_bmc: timeout 9300
+coh_l1d_multi_data3_bmc: timeout 9300
+coh_l1d_ways_data_bmc: timeout 15000
 # The zero-write BMC with three endpoints stops short of the control BMC's
 # depth to stay inside its allowance with the extra write kind. With streaming
 # enabled on the same three-endpoint geometry, a prefetch into a cbo.zero twin
@@ -325,7 +329,9 @@ epphase: read -formal -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
 perfretime: read -formal -sv -D PERF_EVENT_PROOF coherence_read_payload.sv coherence_l1d.sv
 control: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
-streamread: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
+# The stream ownership tasks also read the local atomic facts, which the endpoint-0
+# install and done lemmas need; they add checks and formal helper registers only.
+streamread: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
 snapcover: read -formal -sv -D SNAPSHOT_OWNER_COVER coherence_read_payload.sv coherence_l1d.sv
 zcontrol: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
 zcovers: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
@@ -426,18 +432,18 @@ streamscript: chformal -assert2assume c:p_prefetch_conflict_split
 # The stream model admits all four probe opcodes. The control partition
 # includes the absorbed-owner, snapshot-image control and held-reply assertions.
 # The independent outlier proof assumes no BMC or ownership assertions.
-streambounded: select -assert-count 332 t:$check r:FLAVOR=assert %i
-payloadhold: select -assert-count 332 t:$check r:FLAVOR=assert %i
-outlier: select -assert-count 332 t:$check r:FLAVOR=assert %i
+streambounded: select -assert-count 334 t:$check r:FLAVOR=assert %i
+payloadhold: select -assert-count 334 t:$check r:FLAVOR=assert %i
+outlier: select -assert-count 334 t:$check r:FLAVOR=assert %i
 streambounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
-streambounded: select -assert-count 327 t:$check r:FLAVOR=assert %i
+streambounded: select -assert-count 329 t:$check r:FLAVOR=assert %i
 payloadhold: select -assert-count 5 c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 payloadhold: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data %u %u %u %u %d
 payloadhold: select -assert-count 5 t:$check r:FLAVOR=assert %i
 # The snapshot ownership task proves absorbed-PutM ownership disjointness by
 # 3-step induction using only the read ownership lemmas.
 streamsnap: chformal -assert -remove t:$check r:FLAVOR=assert %i a:src=*coherence_request_endpoint.sv:* %i
-streamsnap: select -assert-count 18 t:$check r:FLAVOR=assert %i c:p_owned_* c:p_selected_kind c:p_path_shadowed %u %u %i
+streamsnap: select -assert-count 27 t:$check r:FLAVOR=assert %i c:p_owned_* c:p_selected_kind c:p_path_shadowed %u %u %i
 streamsnap: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed
 streamsnap: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* %u %u %d
 streamsnap: select -assert-count 53 t:$check r:FLAVOR=assert %i
@@ -450,10 +456,16 @@ unbounded: chformal -assert2assume c:p_prefetch_conflict_split
 # ownership lemma by 3-step induction using only those read ownership lemmas.
 # The request endpoints' own checks run in their proofs.
 unbounded: chformal -assert -remove t:$check r:FLAVOR=assert %i a:src=*coherence_request_endpoint.sv:* %i
-unbounded: select -assert-count 18 t:$check r:FLAVOR=assert %i c:p_owned_* c:p_selected_kind c:p_path_shadowed %u %u %i
+unbounded: select -assert-count 27 t:$check r:FLAVOR=assert %i c:p_owned_* c:p_selected_kind c:p_path_shadowed %u %u %i
 unbounded: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed
+# The local atomic facts are the owned task's; this proof needs none of them.
+unbounded: chformal -assert -remove c:p_local_*
 unbounded: select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i
 unbounded: chformal -assert2assume c:p_snapshot_absorbed_clean
+# The same task's array lemmas tie the array's reply to the controller phase,
+# including a prefetch decision's LookupWait, which has no reply.
+unbounded: select -assert-count 12 c:p_snap_arr_cons_* t:$check %i r:FLAVOR=assert %i
+unbounded: chformal -assert2assume c:p_snap_arr_cons_*
 unbounded: chformal -assert -remove c:p_snap_*
 outlier: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data %u %u %u %u %d
 outlier: select -assert-count 5 t:$check r:FLAVOR=assert %i
@@ -467,7 +479,7 @@ outlier: select -assert-count 5 t:$check r:FLAVOR=assert %i
 # loop-generated ones; the others carry the p_bounded_ label prefix.
 unbounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 unbounded: chformal -assert -remove c:*p_bounded_* c:p_acquire_read_payload c:p_acquire_read_role c:p_atomic_no_load_endpoint c:p_atomic_single_owner c:p_atomic_store_exclusive c:p_block_zero_exact c:p_grant_live c:p_grant_prefetch_flag c:p_prefetch_hint_conflict c:p_prefetch_owner_conflict c:p_grant_keeps_modified c:p_prefetch_not_record c:p_read_owned_exact c:p_request_payload c:p_store_acquire_once c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_read_service_bound c:p_store_yields_read
-unbounded: select -assert-count 168 t:$check r:FLAVOR=assert %i
+unbounded: select -assert-count 163 t:$check r:FLAVOR=assert %i
 conflict: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 conflict: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_prefetch_conflict_split %d
 conflict: chformal -assume -remove
@@ -565,9 +577,9 @@ local: chformal -assert -remove c:p_local_probe_data
 # the selected read's kind by 8-step induction and assumes nothing from the
 # owner or sector tasks.
 owned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind %u %u %u %u %u %u %u %u %u %u %u %u %d
-owned: select -assert-count 29 t:$check r:FLAVOR=assert %i
-streamowned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_owned_* c:p_selected_kind c:p_path_shadowed %u %u %d
-streamowned: select -assert-count 18 t:$check r:FLAVOR=assert %i
+owned: select -assert-count 31 t:$check r:FLAVOR=assert %i
+streamowned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+streamowned: select -assert-count 38 t:$check r:FLAVOR=assert %i
 # The matching owned task proves these facts by unbounded induction.
 owner: chformal -assert2assume c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind
 owner: chformal -assert -remove c:p_local_sector c:p_local_lookup_stable c:p_local_conflict_sample c:p_local_admit_sector

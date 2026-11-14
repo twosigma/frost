@@ -1693,19 +1693,25 @@ jobs:
             pytest_filter: coh_l1d_multi_path_bmc
             timeout_minutes: 275
           # Word variants share their representative's measured allowance:
-          # 65 minutes each for one endpoint, 70 for three endpoints. The
-          # sums use 79% and 85% of their respective job limits.
+          # 65 minutes each for one endpoint, 155 for three endpoints. The
+          # three-endpoint words run two to a job.
           - shard: Coherence L1D data single-endpoint
             pytest_filter: coh_l1d_data
             timeout_minutes: 330
-          - shard: Coherence L1D data multi-endpoint
-            pytest_filter: coh_l1d_multi_data
+          - shard: Coherence L1D data multi-endpoint, words 0 and 1
+            pytest_filter: coh_l1d_multi_data0 or coh_l1d_multi_data1
             timeout_minutes: 330
-          # Payload, grant and four-way data tasks have 210 minutes of
-          # allowances in total, leaving setup and solver headroom.
-          - shard: Coherence L1D data stores and ways
-            pytest_filter: coh_l1d_store_ or coh_l1d_ways_data
+          - shard: Coherence L1D data multi-endpoint, words 2 and 3
+            pytest_filter: coh_l1d_multi_data2 or coh_l1d_multi_data3
+            timeout_minutes: 330
+          # The payload and grant tasks have 225 minutes of allowances in
+          # total and the four-way data task 250 minutes.
+          - shard: Coherence L1D data stores
+            pytest_filter: coh_l1d_store_
             timeout_minutes: 250
+          - shard: Coherence L1D data ways
+            pytest_filter: coh_l1d_ways_data
+            timeout_minutes: 270
           # The L1D control BMCs and single-endpoint cover with cbo.zero writes,
           # and the matching full-line and withdrawn-put control BMCs, each run
           # in dedicated jobs sized from their task allowances.
