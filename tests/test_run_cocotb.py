@@ -3374,6 +3374,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
     ),
+    "alulat_probe": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="alulat_probe",
+        nic_mac_clocks=False,
+        description=(
+            "Dependent single-cycle ALU chains, shifts included, issue about one "
+            "operation per cycle, and two independent chains no slower"
+        ),
+        extra_env=(("EXTRA_CFLAGS", "-DALULAT_LIMITS"),),
+    ),
     "ldlat_probe": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",

@@ -289,7 +289,8 @@
             "walk_past_test": 243,
             "svpbmt_cmo_test_inval_flush": 3327,
             "ldlat_probe": 750,
-            "fetch_align_probe": 180
+            "fetch_align_probe": 180,
+            "alulat_probe": 300
           }
         },
         {
