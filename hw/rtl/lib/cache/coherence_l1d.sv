@@ -43,6 +43,13 @@ module coherence_l1d #(
     // no delayed copy of an absorbed put can reach the home after its
     // cancellation.
     parameter bit WITHDRAW_ABSORBED_W = 1'b0,
+    // The stream prefetch checks its hint's residency on the hit port's tag
+    // copy, in a cycle that offers the port no load, and a PrefetchOp whose
+    // hint is known absent decides its acquisition in its first controller
+    // cycle, with no array lookup: a prefetch holds the controller for two
+    // cycles instead of a lookup's six or seven, so it barely delays a demand
+    // lookup or grant.
+    parameter bit PREFETCH_PORT = 1'b1,
     // A grant that Idle accepts with the array ready starts its lookup from
     // Idle, as a probe does, and a load endpoint's answer leaves on the
     // response register in the answering cycle when no other response is
@@ -887,6 +894,13 @@ module coherence_l1d #(
   logic [MISSES+10:0] hint_conflicts, lookup_conflicts;
   logic hint_in_window, lookup_in_window;
   logic [EpBits-1:0] prefetch_ep_index;
+  // The hint's residency check on the hit port (PREFETCH_PORT): the check in
+  // its stages 2 and 3, and its result, which holds until the hint changes or
+  // an array update writes the hint's set.
+  localparam bit PrefetchPort = PREFETCH_PORT && StreamEnabled;
+  logic hint_port_offer, hint_port_take, hint_port2_q, hint_port3_q;
+  logic hint_known_q, hint_absent_q, hint_port_drop, hint_set_write;
+  logic prefetch_fast;
   // LR and AMO reads waiting for completion, registered from allocation and
   // completion. A slot has no read to replace when it allocates. The flags
   // count LR and AMO reads only, so their completions leave out the hit
@@ -1047,7 +1061,10 @@ module coherence_l1d #(
   // acquisition or a write-back while it runs, so the flop differs from the
   // comparison only for a store of the line that arrived a cycle earlier,
   // which orders like a store just after acceptance.
-  always_ff @(posedge i_clk) lookup_conflict_q <= lookup_conflict;
+  // A PrefetchOp that leaves Idle straight for its decision cycle reads the
+  // hint's comparison, made in Idle on the address Idle gives the lookup.
+  always_ff @(posedge i_clk)
+    lookup_conflict_q <= PrefetchPort && phase_q == Idle ? hint_conflict : lookup_conflict;
   // The detector replaces its stream only on a load lookup's report, which
   // arrives late from the array; the prefetch lookup, the hint's consumption
   // and the Idle decision never see one, so they leave the replacement out.
@@ -1077,8 +1094,39 @@ module coherence_l1d #(
       if (hint_valid_q && (!hint_in_window ||
           (hint_checked_q && !hint_eligible_q) ||
           (prefetch_busy && lookup_addr_q == hint_addr_q))) hint_valid_q <= 1'b0;
+      // A resident hint is dropped without a lookup.
+      if (PrefetchPort && hint_known_q && !hint_absent_q) hint_valid_q <= 1'b0;
     end
   end
+  // The port reads the hint's set when no load is offered (the address select
+  // is the stage-1 load flag, a flop). Only an array update writes tags, and
+  // the port never reads a set on its write's edge, so a check whose set no
+  // update has written since its read still holds. A new hint, a cancelled
+  // stream or an update of its set discards the check and its result.
+  assign hint_port_offer = PrefetchPort && active && hint_valid_q && !hint_known_q &&
+      !hint_port2_q && !hint_port3_q && !path_req_q;
+  assign hint_port_take = hint_port_offer && path_ready;
+  assign hint_set_write = active && phase_q == Update && update_ready &&
+      update_addr_q[5+:SetBits] == hint_addr_q[5+:SetBits];
+  assign hint_port_drop = prefetch_cancel || stream_replace || stream_consume || hint_set_write;
+  always_ff @(posedge i_clk) begin
+    if (i_rst || !PrefetchPort) begin
+      hint_port2_q <= 1'b0;
+      hint_port3_q <= 1'b0;
+      hint_known_q <= 1'b0;
+      hint_absent_q <= 1'b0;
+    end else begin
+      hint_port2_q <= hint_port_take && !hint_port_drop;
+      hint_port3_q <= hint_port2_q && !hint_port_drop;
+      if (hint_port3_q) begin
+        hint_known_q <= 1'b1;
+        hint_absent_q <= !path_hit;
+      end
+      if (hint_port_drop) hint_known_q <= 1'b0;
+    end
+  end
+  // The PrefetchOp in its decision cycle without a lookup.
+  assign prefetch_fast = PrefetchPort && phase_q == LookupWait && operation_q == PrefetchOp;
 
 `ifndef SYNTHESIS
   logic prefetch_conflict_ref;
@@ -1736,6 +1784,15 @@ module coherence_l1d #(
     if (sim_reset_seen_q && !i_rst && active && phase_q == LookupWait && array_valid &&
         operation_q == GrantOp && !selected_grant_store && array_hit)
       p_grant_keeps_modified : assert (array_state != coherence_pkg::Modified);
+`ifndef FORMAL
+  // A prefetch acquires only a sector that is absent, and its endpoint holds
+  // the sector until its grant installs (with PREFETCH_PORT, from the hit
+  // port's check).
+  always_ff @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst && active && phase_q == LookupWait && array_valid &&
+        operation_q == GrantOp && grant_prefetch_q)
+      p_prefetch_grant_absent : assert (!array_hit);
+`endif
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst) begin
       if (grant_valid) begin
@@ -2816,8 +2873,9 @@ module coherence_l1d #(
       .i_update_touch(grant_touch_q),
       .i_update_mask(update_mask_q),
       .i_update_data(image_q),
-      .i_hp_valid(path_offer),
-      .i_hp_addr(path_addr_q),
+      .i_hp_valid(path_offer || hint_port_offer),
+      .i_hp_addr(PrefetchPort && !path_req_q ? hint_addr_q : path_addr_q),
+      .i_hp_no_touch(PrefetchPort && !path_req_q),
       .o_hp_ready(path_ready),
       .o_hp_hit(path_hit),
       .o_hp_dword(path_dword),
@@ -3084,7 +3142,7 @@ module coherence_l1d #(
         sim_shadow_skips <= sim_shadow_skips + 1;
       if (path_queue_push && path_queue_valid_q[1] && !path_queue_pop)
         sim_path_queue_drops <= sim_path_queue_drops + 1;
-      if (phase_q == Lookup && prev_idle_q && operation_q == PrefetchOp)
+      if ((phase_q == Lookup || phase_q == LookupWait) && prev_idle_q && operation_q == PrefetchOp)
         sim_hints <= sim_hints + 1;
       if (operation_q == PrefetchOp && phase_q != Idle && rd_candidate)
         sim_hint_waits <= sim_hint_waits + 1;
@@ -3146,6 +3204,10 @@ module coherence_l1d #(
                 end
               end
             endcase
+          end else if (prefetch_fast) begin
+            if (prefetch_ep_free && !prefetch_cancel && lookup_in_window && !lookup_conflict_q &&
+                !i_p_valid && !acquisition_block)
+              acq_ep_choice[choice] = prefetch_ep_index;
           end
           LocalCheck: if (local_decision && !local_hit_q && operation_q != SCOp)
             acq_ep_choice[choice] = '0;
@@ -3259,9 +3321,10 @@ module coherence_l1d #(
                 idle_phase_rest = Lookup;
               end
             end else if (hint_valid_q && hint_checked_q && hint_eligible_q &&
-                prefetch_ep_free && !prefetch_cancel && hint_in_window) begin
+                prefetch_ep_free && !prefetch_cancel && hint_in_window &&
+                (!PrefetchPort || (hint_known_q && hint_absent_q))) begin
               operation_rest  = PrefetchOp;
-              idle_phase_rest = Lookup;
+              idle_phase_rest = PrefetchPort ? LookupWait : Lookup;
             end
           end
         end
@@ -3362,9 +3425,10 @@ module coherence_l1d #(
               reference_idle_phase = Lookup;
             end
           end else if (hint_valid_q && hint_checked_q && hint_eligible_q &&
-              prefetch_ep_free && !prefetch_cancel && hint_in_window) begin
+              prefetch_ep_free && !prefetch_cancel && hint_in_window &&
+              (!PrefetchPort || (hint_known_q && hint_absent_q))) begin
             reference_operation = PrefetchOp;
-            reference_idle_phase = Lookup;
+            reference_idle_phase = PrefetchPort ? LookupWait : Lookup;
           end
         end
         LocalMerge: begin
@@ -3931,6 +3995,10 @@ module coherence_l1d #(
                 end else phase_q <= Idle;
               end
             endcase
+          end else if (prefetch_fast) begin
+            // The hit port found the hint absent, and no update has written
+            // its set since: the decision of a missing PrefetchOp lookup.
+            phase_q <= prefetch_ep_free && prefetch_accept ? Acquire : Idle;
           end
           LocalCheck: begin
             if (local_decision) begin
@@ -6298,7 +6366,15 @@ module coherence_l1d #(
 
     // Controller and array phase consistency.
     if (phase_q > LocalFail || f_arr_phase > 4'd5) f_inv_arr_cons[4] = 1'b0;
-    if (active && phase_q == LookupWait && !(o_fatal && operation_q == AtomicWriteOp)) begin
+    // With the hit-port check a PrefetchOp leaves Idle only for its decision
+    // cycle, which makes no lookup: the array is as Idle leaves it.
+    if (active && PrefetchPort && phase_q == Lookup && operation_q == PrefetchOp)
+      f_inv_arr_cons[0] = 1'b0;
+    if (active && prefetch_fast &&
+        ((f_arr_phase != 4'd0 && f_arr_phase != 4'd1 && f_arr_phase != 4'd5) || array_valid))
+      f_inv_arr_cons[8] = 1'b0;
+    if (active && phase_q == LookupWait && !prefetch_fast &&
+        !(o_fatal && operation_q == AtomicWriteOp)) begin
       if (f_arr_phase == 4'd0 || f_arr_phase == 4'd1 || f_arr_phase == 4'd5)
         f_inv_arr_cons[0] = 1'b0;
       if (!f_arr_visit && {f_arr_tag, f_arr_set} != lookup_addr_q[ADDR_WIDTH-1:5])

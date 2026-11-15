@@ -49,15 +49,15 @@ class StreamPrivate(Private):
                     and self.get("update_ready")
                 ):
                     self.install_touches.append(self.get("grant_touch_q"))
+                # The hit port finds a hint resident (PREFETCH_PORT), so the
+                # hint is dropped without a controller lookup.
                 if (
-                    self.get("phase_q") == 2
-                    and self.get("array_valid")
-                    and self.get("operation_q") == 7
-                    and self.get("array_hit")
+                    self.get("hint_known_q")
+                    and not self.get("hint_absent_q")
                     and self.get("o_read_valid")
                     and not self.get("i_read_ready")
                 ):
-                    self.resident_hints_while_held.append(self.get("lookup_addr_q"))
+                    self.resident_hints_while_held.append(self.get("hint_addr_q"))
                 for ep in range(self.endpoints):
                     if (self.get("o_d_valid") & self.get("i_d_ready")) >> ep & 1:
                         bits = (self.get("o_d") >> (ep * (self.p + 312))) & (
@@ -885,11 +885,15 @@ async def cancellation_at_each_unaccepted_stage(dut: Any) -> None:
                 hint = b.get("hint_valid_q") and not b.get("hint_checked_q")
                 checked = b.get("hint_valid_q") and b.get("hint_checked_q")
                 selected = b.get("operation_q") == 7
+                # The hit port's absent verdict waits in Idle; the selected
+                # hint then decides its acquisition in one cycle, without a
+                # lookup.
+                absent = b.get("hint_known_q") and b.get("hint_absent_q")
                 reached = (
                     hint,
                     checked and phase == 0,
-                    selected and phase == 1,
-                    selected and phase == 2 and b.get("array_valid"),
+                    checked and absent and phase == 0,
+                    selected and phase == 2,
                     selected and phase == 3,
                 )[stage]
                 if reached:

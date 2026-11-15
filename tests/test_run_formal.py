@@ -6820,8 +6820,8 @@ TWIN_COMPARISONS = {
         registers=298,
         clock="i_clk",
         paired_free=467,
-        gold_only_free=103,
-        gate_only_free=103,
+        gold_only_free=109,
+        gate_only_free=109,
         equiv_free=40,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -6842,7 +6842,7 @@ TWIN_COMPARISONS = {
         ),
         registers=333,
         clock="i_clk",
-        paired_free=547,
+        paired_free=553,
         gold_only_free=52,
         gate_only_free=52,
         equiv_free=28,
@@ -6863,9 +6863,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=432,
+        registers=436,
         clock="i_clk",
-        paired_free=579,
+        paired_free=593,
         gold_only_free=56,
         gate_only_free=56,
         equiv_free=3,
@@ -12391,13 +12391,13 @@ def test_l1d_multi_partitions_complete() -> None:
         ("coh_l1d_multi_hold_bmc", 79, 11),
         ("coh_l1d_multi_atomic_bmc", 9, 9),
         ("coh_l1d_multi_store_bmc", 15, 15),
-        ("coh_l1d_multi_grant_bmc", 10, 10),
+        ("coh_l1d_multi_grant_bmc", 14, 14),
         ("coh_l1d_multi_acquire_bmc", 8, 8),
         ("coh_l1d_multi_path_bmc", 75, 36),
     )
     names = (other_name, *(name for name, _, _ in kept_specs))
     configs = {name: l1d_task_config(name) for name in names}
-    total = "select -assert-count 237 t:$check r:FLAVOR=assert %i"
+    total = "select -assert-count 242 t:$check r:FLAVOR=assert %i"
     keep_prefix = "chformal -assert -remove t:$check r:FLAVOR=assert %i "
 
     def partition_lines(script: list[str]) -> list[str]:
@@ -12434,8 +12434,8 @@ def test_l1d_multi_partitions_complete() -> None:
         kept_named += own_named
         kept_total += expected_count
 
-    assert len(kept_named) == len(set(kept_named)) == 89
-    assert kept_total == 196
+    assert len(kept_named) == len(set(kept_named)) == 93
+    assert kept_total == 200
     assert (
         "a:src=*coherence_read_payload.sv:* "
         "c:$assert$coherence_l1d.sv:8* "
@@ -12453,8 +12453,8 @@ def test_l1d_multi_partitions_complete() -> None:
         "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* "
         "c:$assert$coherence_l1d.sv:2* c:$assert$coherence_l1d.sv:4* %u %u %u %i"
     )
-    assert other[3] == "select -assert-count 41 t:$check r:FLAVOR=assert %i"
-    assert kept_total + 41 == 237
+    assert other[3] == "select -assert-count 42 t:$check r:FLAVOR=assert %i"
+    assert kept_total + 42 == 242
 
     models = [
         [line for line in configs[name]["[script]"] if line not in parts[name]]
