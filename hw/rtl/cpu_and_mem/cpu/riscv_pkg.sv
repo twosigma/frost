@@ -1247,7 +1247,6 @@ package riscv_pkg;
   // are not, nor are the L2 write-back and DMA counters (134-140); their
   // codes select zero like any other unsupported value.
   localparam int unsigned MhpmeventPerfBase = 32'h100;
-  localparam int unsigned PerfHpmEventCount = 134;
   localparam logic [255:0] PerfHpmEventSelectable = 256'h7f27f3efff5fff0079ff3ffffffffcfff;
   // Implemented HPM counters 3..HpmCounterLast; counter-enable and inhibit
   // masks are HpmCounterLast+1 bits wide.

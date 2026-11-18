@@ -492,9 +492,8 @@ module csr_file #(
   assign o_hpm_perf_event_select = hpm_perf_idx;
   // An event field that names a selectable profiling event.
   function automatic logic hpm_perf_code(input logic [riscv_pkg::MhpmeventSelectBits-1:0] v);
-    return (PERF_COUNTERS != 0) &&
-        (v[riscv_pkg::MhpmeventSelectBits-1:8] ==
-         (riscv_pkg::MhpmeventSelectBits - 8)'(riscv_pkg::MhpmeventPerfBase >> 8)) &&
+    hpm_perf_code = (PERF_COUNTERS != 0) &&
+        ((v >> 8) == riscv_pkg::MhpmeventSelectBits'(riscv_pkg::MhpmeventPerfBase >> 8)) &&
         riscv_pkg::PerfHpmEventSelectable[v[7:0]];
   endfunction
   // Alternate event selectors: translation events (counters 8, 7 and 4) and

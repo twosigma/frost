@@ -54,8 +54,8 @@
     } while (0)
 
 /* Profiling indices on counters 3..9: dispatch fire, dispatch stall,
- * front-end bubble, ROB empty, ROB head wait, LQ memory reads, L1I accesses. */
-static const unsigned g_events[NUM_CMP] = {0, 1, 2, 18, 42, 66, 106};
+ * front-end bubble, ROB empty, ROB head wait, LQ memory reads, L2 accesses. */
+static const unsigned g_events[NUM_CMP] = {0, 1, 2, 18, 42, 66, 114};
 
 static int g_ok = 1;
 
@@ -159,7 +159,9 @@ static uint64_t read_perf(unsigned idx)
     return tomasulo_profile_read_selected_counter64();
 }
 
-static volatile uint64_t g_buf[512];
+/* Cached DDR, 16 MiB in: above the program's .ddr_* sections and inside the
+ * simulation's DDR model, so the region misses the L1D and reaches the L2. */
+#define g_buf ((volatile uint64_t *) 0x81000000ul)
 
 /* Loads, stores, branches and a dependent chain, so every event moves. */
 static uint64_t __attribute__((noinline)) workload(void)
@@ -190,8 +192,6 @@ int main(void)
     else
         uart_printf("Profiling counters: absent\n");
 
-    for (unsigned i = 0; i < 512; i++)
-        g_buf[i] = i * 0x9E3779B97F4A7C15ull;
 
     csr_write_num(0x320, HPM_MASK);
     /* Readback: a selectable code holds; others select zero. */
@@ -245,7 +245,7 @@ int main(void)
         check("dispatch fire counted", hpm[0] > 4000, 1);
         check("ROB head wait counted", hpm[4] > 100, 1);
         check("LQ reads counted", hpm[5] > 10, 1);
-        check("L1I accesses counted", hpm[6] > 10, 1);
+        check("L2 accesses counted", hpm[6] > 16, 1);
     }
     check("MINH counter stays zero in M", hpm[7], 0);
 
