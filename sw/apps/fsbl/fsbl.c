@@ -33,14 +33,15 @@
  */
 
 #include "flash_boot.h"
+#include "pointer.h"
 #include "uart.h"
 #include <stdint.h>
 
 /* VCU118 Boot & SPI Flash Controller MMIO registers */
-#define BOOT_SPI_CTRL_REG (*(volatile uint32_t *) 0x40023000UL)
-#define BOOT_SYS_STATUS_REG (*(volatile uint32_t *) 0x40023004UL)
-#define BOOT_SPI_XFER_BYTE_REG (*(volatile uint32_t *) 0x40023008UL)
-#define BOOT_SPI_XFER_WORD_REG (*(volatile uint32_t *) 0x4002300CUL)
+#define BOOT_SPI_CTRL_REG (*(volatile uint32_t *) frost_mmio(0x40023000UL, 4))
+#define BOOT_SYS_STATUS_REG (*(volatile uint32_t *) frost_mmio(0x40023004UL, 4))
+#define BOOT_SPI_XFER_BYTE_REG (*(volatile uint32_t *) frost_mmio(0x40023008UL, 4))
+#define BOOT_SPI_XFER_WORD_REG (*(volatile uint32_t *) frost_mmio(0x4002300CUL, 4))
 
 #define SPI_CTRL_CS_N (1u << 0)
 #define SPI_CTRL_CLK_DIV(d) (((uint32_t) (d) & 0xFFu) << 8)
@@ -50,7 +51,7 @@
 #define SYS_STATUS_DDR_SCRUB (1u << 9)
 
 /* NS16550 Line Status Register for TX drain */
-#define NS16550_LSR_REG (*(volatile uint32_t *) 0x40001014UL)
+#define NS16550_LSR_REG (*(volatile uint32_t *) frost_mmio(0x40001014UL, 4))
 #define NS16550_LSR_TEMT (1u << 6)
 
 /* SPI NOR Flash commands and partition offsets */
@@ -116,7 +117,7 @@ static void spi_flash_read_bytes(uint32_t flash_offset, void *dst, uint32_t len)
 static void spi_flash_load_dram(uint32_t flash_offset, uintptr_t dram_addr, uint32_t len_bytes)
 {
     uint32_t num_words = (len_bytes + 3u) / 4u;
-    volatile uint32_t *dram_ptr = (volatile uint32_t *) dram_addr;
+    volatile uint32_t *dram_ptr = (volatile uint32_t *) frost_ptr(dram_addr, num_words * 4u);
 
     spi_cs_select();
     (void) spi_xfer_byte(SPI_CMD_READ_4B);
@@ -156,7 +157,7 @@ static void fsbl_halt(const char *reason)
 
 static void dram_zero_region(uintptr_t start, uint32_t num_bytes)
 {
-    volatile uint64_t *p = (volatile uint64_t *) start;
+    volatile uint64_t *p = (volatile uint64_t *) frost_ptr(start, num_bytes);
     uint32_t dwords = num_bytes / 8u;
     for (uint32_t i = 0; i < dwords; i++) {
         p[i] = 0ULL;
@@ -170,7 +171,7 @@ static void dram_flush_probes(void)
          offset = offset ? offset << 1 : DRAM_BLOCK_BYTES) {
         uintptr_t addr = DRAM_BASE_ADDR + offset;
         /* cbo.flush writes back and invalidates the block through the last-level cache. */
-        __asm__ volatile(".insn i 0x0f, 2, x0, %0, 2" : : "r"(addr) : "memory");
+        __asm__ volatile(".insn i 0x0f, 2, x0, %0, 2" : : "r"(frost_ptr(addr, 64)) : "memory");
     }
     __asm__ volatile("fence rw, rw" ::: "memory");
 }
@@ -187,7 +188,7 @@ static void dram_init_and_verify(void)
     for (uintptr_t offset = 0; offset < DRAM_SIZE_BYTES;
          offset = offset ? offset << 1 : DRAM_BLOCK_BYTES) {
         uintptr_t addr = DRAM_BASE_ADDR + offset;
-        *(volatile uint64_t *) addr = 0xA5A55A5AF00DCAFEULL ^ addr;
+        *(volatile uint64_t *) frost_ptr(addr, sizeof(uint64_t)) = 0xA5A55A5AF00DCAFEULL ^ addr;
     }
     dram_flush_probes();
 
@@ -195,7 +196,7 @@ static void dram_init_and_verify(void)
          offset = offset ? offset << 1 : DRAM_BLOCK_BYTES) {
         uintptr_t addr = DRAM_BASE_ADDR + offset;
         uint64_t expected = 0xA5A55A5AF00DCAFEULL ^ addr;
-        uint64_t actual = *(volatile uint64_t *) addr;
+        uint64_t actual = *(volatile uint64_t *) frost_ptr(addr, sizeof(uint64_t));
         if (actual != expected) {
             uart_printf("[FSBL] DRAM verify failed @ 0x%08x: exp=0x%016llx got=0x%016llx\n",
                         (uint32_t) addr,
@@ -207,7 +208,7 @@ static void dram_init_and_verify(void)
 
     for (uintptr_t offset = 0; offset < DRAM_SIZE_BYTES;
          offset = offset ? offset << 1 : DRAM_BLOCK_BYTES)
-        *(volatile uint64_t *) (DRAM_BASE_ADDR + offset) = 0;
+        *(volatile uint64_t *) frost_ptr(DRAM_BASE_ADDR + offset, sizeof(uint64_t)) = 0;
     dram_flush_probes();
 
     /* Zero-initialize OpenSBI, U-Boot, and DTB DRAM regions */
@@ -250,7 +251,7 @@ load_and_verify_flash_image(const char *name, uint32_t flash_offset, uintptr_t d
     spi_flash_load_dram(flash_offset + (uint32_t) sizeof(hdr), load_addr, hdr.length);
     __asm__ volatile("fence rw, rw" ::: "memory");
 
-    uint32_t calc_crc = crc32_ieee((const void *) load_addr, hdr.length);
+    uint32_t calc_crc = crc32_ieee(frost_ptr(load_addr, hdr.length), hdr.length);
     if (calc_crc != hdr.crc32) {
         uart_printf(" FAIL (exp=0x%08x got=0x%08x)\n", hdr.crc32, calc_crc);
         fsbl_halt("DRAM image CRC-32 mismatch");

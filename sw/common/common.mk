@@ -297,6 +297,16 @@ $(BUILD_CONFIG_FILE): FORCE
 	fi; \
 	tmp=''
 
+# The assembly sources are assembled to named objects before the link. An
+# assembly source has no .file directive, so the linker names its local symbols
+# after its object file; left to the link command, that is the compiler's
+# temporary file, whose name differs in every build, and sw.elf with it. The
+# compiler writes the directive for C itself. The objects go beside the ELF, so
+# a build with another output directory leaves this one alone.
+ASM_SRC = $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXTRA_ASM_SRC)
+ASM_OBJ_DIR = $(dir $(EXECUTABLE_ELF_FILE))
+ASM_OBJ = $(patsubst %,$(ASM_OBJ_DIR).frost-%.o,$(basename $(notdir $(ASM_SRC))))
+
 # Link sources into the ELF; MAKEFILE_LIST makes build-logic changes relink it.
 # Linking straight from source leaves no per-object .d files, so the recipe
 # first writes an equivalent dependency fragment: -MM skips system headers, and
@@ -319,7 +329,11 @@ $(EXECUTABLE_ELF_FILE): $(SRC_C) $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXT
 	    mv -f -- "$$tmp" $(call shell_quote,$(DEPENDENCY_FILE)); \
 	fi; \
 	tmp=''
-	$(CC) $(CFLAGS) $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXTRA_ASM_SRC) $(SRC_C) $(LDFLAGS) $(APP_TUNE_FLAGS) $(FROST_DEBUG_FLAGS) -o $@
+	set -e; for source in $(ASM_SRC); do \
+	    object="$(ASM_OBJ_DIR).frost-$$(basename "$${source%.*}").o"; \
+	    $(CC) $(CFLAGS) $(APP_TUNE_FLAGS) $(FROST_DEBUG_FLAGS) -c "$$source" -o "$$object"; \
+	done
+	$(CC) $(CFLAGS) $(ASM_OBJ) $(SRC_C) $(LDFLAGS) $(APP_TUNE_FLAGS) $(FROST_DEBUG_FLAGS) -o $@
 
 $(DISASSEMBLY_FILE): $(EXECUTABLE_ELF_FILE)
 	$(OBJDUMP) -d $< > $@
@@ -439,7 +453,7 @@ size: $(EXECUTABLE_ELF_FILE)
 # IMEM_OBSOLETE_INIT_IMAGE_NAMES in fpga/build/build.py.
 clean:
 	$(RM) $(EXECUTABLE_ELF_FILE) $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(RAW_BINARY_FILE) $(VIVADO_BRAM_FILE) $(DDR_HEX_FILE) \
-	      $(DDR_TXT_FILE) $(DDR_BINARY_FILE) $(DISASSEMBLY_FILE) $(BUILD_CONFIG_FILE) $(DEPENDENCY_FILE) \
+	      $(DDR_TXT_FILE) $(DDR_BINARY_FILE) $(DISASSEMBLY_FILE) $(BUILD_CONFIG_FILE) $(DEPENDENCY_FILE) $(wildcard $(ASM_OBJ_DIR).frost-*.o) \
 	      $(IMEM_EVEN_COLD_INIT_FILE) $(IMEM_ODD_COLD_INIT_FILE) \
 	      $(IMEM_EVEN_FRONTEND_HOT_INIT_FILE) $(IMEM_ODD_FRONTEND_HOT_INIT_FILE) \
 	      $(IMEM_EVEN_SIDEBAND_FILE) $(IMEM_ODD_SIDEBAND_FILE) \

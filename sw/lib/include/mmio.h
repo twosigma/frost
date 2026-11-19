@@ -29,6 +29,7 @@
  *   uint32_t t = MTIME_LO;      // Read timer
  */
 
+#include "pointer.h"
 #include <stdint.h>
 
 /* ========================================================================== */
@@ -55,51 +56,57 @@ extern volatile uint32_t MSIP_ADDR;
  */
 typedef uint32_t __attribute__((may_alias)) mmio_u32_t;
 
+/* A register, or the base of a register window of len bytes, named by one of
+ * the linker symbols (pointer.h makes the pointer). */
+#define FROST_MMIO_REG(type, sym)                                                                  \
+    (*(volatile type *) frost_mmio(FROST_SYMBOL_ADDRESS(sym), sizeof(type)))
+#define FROST_MMIO_BASE(sym, len) ((uintptr_t) frost_mmio(FROST_SYMBOL_ADDRESS(sym), (len)))
+
 /* ========================================================================== */
 /* UART (0x40000000)                                                          */
 /* ========================================================================== */
 
-#define UART_TX (*(volatile uint8_t *) &UART_ADDR)
-#define UART_RX_DATA (*(volatile uint8_t *) &UART_RX_DATA_ADDR)
-#define UART_RX_STATUS (*(volatile mmio_u32_t *) &UART_RX_STATUS_ADDR)
-#define UART_TX_STATUS (*(volatile mmio_u32_t *) &UART_TX_STATUS_ADDR)
+#define UART_TX FROST_MMIO_REG(uint8_t, UART_ADDR)
+#define UART_RX_DATA FROST_MMIO_REG(uint8_t, UART_RX_DATA_ADDR)
+#define UART_RX_STATUS FROST_MMIO_REG(mmio_u32_t, UART_RX_STATUS_ADDR)
+#define UART_TX_STATUS FROST_MMIO_REG(mmio_u32_t, UART_TX_STATUS_ADDR)
 
 /* ========================================================================== */
 /* FIFOs (0x40000008, 0x4000000C)                                             */
 /* ========================================================================== */
 
-#define FIFO0 (*(volatile mmio_u32_t *) &FIFO0_ADDR)
-#define FIFO1 (*(volatile mmio_u32_t *) &FIFO1_ADDR)
+#define FIFO0 FROST_MMIO_REG(mmio_u32_t, FIFO0_ADDR)
+#define FIFO1 FROST_MMIO_REG(mmio_u32_t, FIFO1_ADDR)
 
 /* ========================================================================== */
 /* Machine timer and software interrupt (0x40000010-0x40000020)               */
 /* ========================================================================== */
 
-#define MTIME_LO (*(volatile uint32_t *) &MTIME_LO_ADDR)
-#define MTIME_HI (*(volatile uint32_t *) &MTIME_HI_ADDR)
-#define MTIMECMP_LO (*(volatile uint32_t *) &MTIMECMP_LO_ADDR)
-#define MTIMECMP_HI (*(volatile uint32_t *) &MTIMECMP_HI_ADDR)
-#define MSIP (*(volatile uint32_t *) &MSIP_ADDR)
+#define MTIME_LO FROST_MMIO_REG(uint32_t, MTIME_LO_ADDR)
+#define MTIME_HI FROST_MMIO_REG(uint32_t, MTIME_HI_ADDR)
+#define MTIMECMP_LO FROST_MMIO_REG(uint32_t, MTIMECMP_LO_ADDR)
+#define MTIMECMP_HI FROST_MMIO_REG(uint32_t, MTIMECMP_HI_ADDR)
+#define MSIP FROST_MMIO_REG(uint32_t, MSIP_ADDR)
 
 /* ========================================================================== */
 /* DMA test engine (0x40020000; register map in dma_engine.h)                 */
 /* ========================================================================== */
 
 extern volatile unsigned long DMA_ENGINE_ADDR;
-#define DMA_ENGINE_BASE ((uintptr_t) &DMA_ENGINE_ADDR)
+#define DMA_ENGINE_BASE FROST_MMIO_BASE(DMA_ENGINE_ADDR, 0x1000)
 
 /* ========================================================================== */
 /* Memory error unit (0x40021000; register map in memory_error.h)             */
 /* ========================================================================== */
 
 extern volatile unsigned long MEMORY_ERROR_ADDR;
-#define MEMORY_ERROR_BASE ((uintptr_t) &MEMORY_ERROR_ADDR)
+#define MEMORY_ERROR_BASE FROST_MMIO_BASE(MEMORY_ERROR_ADDR, 0x1000)
 
 /* ========================================================================== */
 /* NIC (0x40030000; register map in nic.h)                                    */
 /* ========================================================================== */
 
 extern volatile unsigned long NIC_ADDR;
-#define NIC_BASE ((uintptr_t) &NIC_ADDR)
+#define NIC_BASE FROST_MMIO_BASE(NIC_ADDR, 0x1000)
 
 #endif /* MMIO_H */

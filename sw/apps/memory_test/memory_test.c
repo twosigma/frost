@@ -57,25 +57,25 @@ static void test_arena_push(void)
 
     arena_t arena = arena_alloc(256);
 
+    /* arena_push aligns each allocation to 2*sizeof(void*) bytes (16 on
+     * LP64), so a push may first need padding. */
+    size_t granule = 2 * sizeof(void *);
+
     void *p1 = arena_push(&arena, 16);
     check("first alloc non-null", p1 != 0);
     check("first alloc at start", p1 == arena.start);
     check("position after first", arena.pos == 16);
 
+    size_t second_at = (16u + granule - 1u) & ~(granule - 1u);
     void *p2 = arena_push(&arena, 8);
     check("second alloc non-null", p2 != 0);
-    check("second alloc after first", (uintptr_t) p2 == (uintptr_t) p1 + 16);
-    check("position after second", arena.pos == 24);
+    check("second alloc after first", (uintptr_t) p2 == (uintptr_t) p1 + second_at);
+    check("position after second", arena.pos == second_at + 8u);
 
-    /* arena_push aligns each allocation to 2*sizeof(void*) bytes (16 on
-     * LP64), so a push from position 24 may first need padding. */
+    size_t third_at = (second_at + 8u + granule - 1u) & ~(granule - 1u);
     void *p3 = arena_push(&arena, 32);
     check("third alloc non-null", p3 != 0);
-    {
-        uintptr_t granule = 2 * sizeof(void *);
-        uintptr_t aligned24 = (24u + granule - 1u) & ~(granule - 1u);
-        check("position after third", arena.pos == aligned24 + 32u);
-    }
+    check("position after third", arena.pos == third_at + 32u);
 
     check("p1 aligned to 8", ((uintptr_t) p1 % 8) == 0);
     check("p2 aligned to 8", ((uintptr_t) p2 % 8) == 0);
@@ -231,10 +231,11 @@ static void test_malloc_coalescing(void)
     free(right);
     free(middle);
 
-    /* Refill the merged region exactly: three payloads and two reclaimed
-     * metadata slots, or 80 bytes on LP64. */
+    /* Refill the merged region exactly: three payloads, each rounded up to
+     * the granule, and two reclaimed metadata slots, or 80 bytes on LP64. */
     size_t granule = 2 * sizeof(void *);
-    size_t size = 3u * (granule + 16u) - granule;
+    size_t payload = (16u + granule - 1u) & ~(granule - 1u);
+    size_t size = 3u * (granule + payload) - granule;
     void *combined = malloc(size);
     check("both neighbors combined", combined == left);
     if (combined != NULL)
@@ -253,8 +254,11 @@ static void test_free(void)
     uart_printf("\n=== free ===\n");
 
     /* The preceding test freed four adjacent 16-byte blocks. Hold two
-     * blocks' worth so p1 is the only free slot while p2 is live. */
-    size_t pair_size = 2 * 16 + 2 * sizeof(void *);
+     * blocks' worth, two payloads rounded up to the granule and one reclaimed
+     * metadata slot, so p1 is the only free slot while p2 is live. */
+    size_t granule = 2 * sizeof(void *);
+    size_t payload = (16u + granule - 1u) & ~(granule - 1u);
+    size_t pair_size = 2u * payload + granule;
     void *guard = malloc(pair_size);
     void *p1 = malloc(16);
     void *p2 = malloc(16);
