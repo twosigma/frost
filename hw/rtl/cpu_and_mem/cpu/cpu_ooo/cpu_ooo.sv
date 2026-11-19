@@ -5521,6 +5521,20 @@ module cpu_ooo #(
     hpm_l2_prefetch_miss_q <= i_cache_perf_events.hierarchy.l2.fill_prefetch;
   end
 
+  // RVY: the architectural and speculative PCC metadata. They reset to the
+  // Infinite capability and have no writer or reader yet.
+  if (riscv_pkg::RVY) begin : gen_rvy_pcc
+    riscv_pkg::ypcc_t spec_pcc;
+    riscv_pkg::ypcc_t arch_pcc;
+    rvy_pcc u_rvy_pcc (
+        .i_clk,
+        .i_rst,
+        .i_flush_all(flush_all),
+        .o_spec_pcc (spec_pcc),
+        .o_arch_pcc (arch_pcc)
+    );
+  end
+
   csr_file #(
       .XLEN(XLEN),
       .COMMIT_EXCLUDES_CONTROL_TAKE(1'b1),

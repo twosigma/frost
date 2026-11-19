@@ -3659,6 +3659,15 @@ package riscv_pkg;
     ystore_tag = ctag && a.c && (a.sl || meta[YMetaG]);
   endfunction
 
+  // The program counter capability without its address, which is the PC:
+  // metadata, its derived fields (not XORed) and the capability tag.
+  typedef struct packed {
+    logic [YMetaW-1:0] meta;
+    ydrv_t             drv;
+    logic              ctag;
+  } ypcc_t;
+  localparam ypcc_t YPccRoot = {YRootMeta, YDrvZero, 1'b1};
+
   // CDB arbiter input slots
   localparam int unsigned NumFus = 8;
 
