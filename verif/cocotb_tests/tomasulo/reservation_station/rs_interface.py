@@ -16,7 +16,7 @@
 
 from typing import Any
 from cocotb.triggers import RisingEdge, FallingEdge
-from config import FLEN, INSTR_OP_WIDTH, MASK_XLEN, XLEN
+from config import FLEN, INSTR_OP_WIDTH, MASK_VAL, MASK_XLEN, VAL_W, XLEN
 
 # Width constants from riscv_pkg
 ROB_TAG_WIDTH = 5
@@ -136,20 +136,20 @@ def pack_rs_dispatch(
     bit += 1
     val |= (imm & MASK_XLEN) << bit
     bit += XLEN
-    val |= (src3_value & MASK64) << bit
-    bit += FLEN
+    val |= (src3_value & MASK_VAL) << bit
+    bit += VAL_W
     val |= (src3_tag & MASK_TAG) << bit
     bit += ROB_TAG_WIDTH
     val |= (1 if src3_ready else 0) << bit
     bit += 1
-    val |= (src2_value & MASK64) << bit
-    bit += FLEN
+    val |= (src2_value & MASK_VAL) << bit
+    bit += VAL_W
     val |= (src2_tag & MASK_TAG) << bit
     bit += ROB_TAG_WIDTH
     val |= (1 if src2_ready else 0) << bit
     bit += 1
-    val |= (src1_value & MASK64) << bit
-    bit += FLEN
+    val |= (src1_value & MASK_VAL) << bit
+    bit += VAL_W
     val |= (src1_tag & MASK_TAG) << bit
     bit += ROB_TAG_WIDTH
     val |= (1 if src1_ready else 0) << bit
@@ -187,8 +187,8 @@ def pack_cdb_broadcast(
     bit += EXC_CAUSE_WIDTH
     val |= (1 if exception else 0) << bit
     bit += 1
-    val |= (value & MASK64) << bit
-    bit += FLEN
+    val |= (value & MASK_VAL) << bit
+    bit += VAL_W
     val |= (tag & MASK_TAG) << bit
     bit += ROB_TAG_WIDTH
     val |= (1 if valid else 0) << bit
@@ -253,12 +253,12 @@ def unpack_rs_issue(raw: int) -> dict[str, int | bool]:
     bit += 1
     result["imm"] = (raw >> bit) & MASK_XLEN
     bit += XLEN
-    result["src3_value"] = (raw >> bit) & MASK64
-    bit += FLEN
-    result["src2_value"] = (raw >> bit) & MASK64
-    bit += FLEN
-    result["src1_value"] = (raw >> bit) & MASK64
-    bit += FLEN
+    result["src3_value"] = (raw >> bit) & MASK_VAL
+    bit += VAL_W
+    result["src2_value"] = (raw >> bit) & MASK_VAL
+    bit += VAL_W
+    result["src1_value"] = (raw >> bit) & MASK_VAL
+    bit += VAL_W
     result["op"] = (raw >> bit) & MASK_OP
     bit += OP_WIDTH
     result["rob_tag"] = (raw >> bit) & MASK_TAG
@@ -405,7 +405,7 @@ class RSInterface:
             raise ValueError(f"repair channel must be 1..6, got {channel}")
         getattr(self.dut, f"i_repair_valid_{channel}").value = 1
         getattr(self.dut, f"i_repair_tag_{channel}").value = tag & MASK_TAG
-        getattr(self.dut, f"i_repair_value_{channel}").value = value & MASK64
+        getattr(self.dut, f"i_repair_value_{channel}").value = value & MASK_VAL
 
     def clear_repairs(self) -> None:
         """Clear all done-repair response channels."""

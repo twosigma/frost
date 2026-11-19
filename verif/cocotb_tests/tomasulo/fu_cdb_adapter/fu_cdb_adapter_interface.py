@@ -17,7 +17,7 @@
 from typing import Any
 
 from cocotb.triggers import FallingEdge, RisingEdge
-from config import FLEN
+from config import FLEN, MASK_VAL, VAL_W, check_port_width
 
 from .fu_cdb_adapter_model import FuComplete
 
@@ -30,9 +30,9 @@ MASK_TAG = (1 << ROB_TAG_WIDTH) - 1
 MASK64 = (1 << FLEN) - 1
 
 # fu_complete_t bit layout, MSB first (valid is the top bit, fp_flags the
-# bottom 5): valid(1) | tag(5) | value(64) | exception(1) | exc_cause(5) |
-# fp_flags(5). 81 bits total. The pack/unpack helpers walk it from the LSB.
-FU_COMPLETE_WIDTH = FP_FLAGS_WIDTH + EXC_CAUSE_WIDTH + 1 + FLEN + ROB_TAG_WIDTH + 1
+# bottom 5): valid(1) | tag(5) | value(VAL_W) | exception(1) | exc_cause(5) |
+# fp_flags(5). The pack/unpack helpers walk it from the LSB.
+FU_COMPLETE_WIDTH = FP_FLAGS_WIDTH + EXC_CAUSE_WIDTH + 1 + VAL_W + ROB_TAG_WIDTH + 1
 
 
 def pack_fu_complete(req: FuComplete) -> int:
@@ -46,8 +46,8 @@ def pack_fu_complete(req: FuComplete) -> int:
     bit += EXC_CAUSE_WIDTH
     val |= (1 if req.exception else 0) << bit
     bit += 1
-    val |= (req.value & MASK64) << bit
-    bit += FLEN
+    val |= (req.value & MASK_VAL) << bit
+    bit += VAL_W
     val |= (req.tag & MASK_TAG) << bit
     bit += ROB_TAG_WIDTH
     val |= (1 if req.valid else 0) << bit
@@ -65,8 +65,8 @@ def unpack_fu_complete(raw: int) -> FuComplete:
     bit += EXC_CAUSE_WIDTH
     exception = bool((raw >> bit) & 1)
     bit += 1
-    value = (raw >> bit) & MASK64
-    bit += FLEN
+    value = (raw >> bit) & MASK_VAL
+    bit += VAL_W
     tag = (raw >> bit) & MASK_TAG
     bit += ROB_TAG_WIDTH
     valid = bool((raw >> bit) & 1)
@@ -87,6 +87,7 @@ class FuCdbAdapterInterface:
     def __init__(self, dut: Any) -> None:
         """Initialize interface with DUT handle."""
         self.dut = dut
+        check_port_width(dut.o_fu_complete, FU_COMPLETE_WIDTH, "o_fu_complete")
 
     @property
     def clock(self) -> Any:
@@ -175,4 +176,4 @@ class FuCdbAdapterInterface:
 
     def read_held_value(self) -> int:
         """Read o_held_value: held_result.value, not qualified by result_pending."""
-        return int(self.dut.o_held_value.value) & MASK64
+        return int(self.dut.o_held_value.value) & MASK_VAL

@@ -36,6 +36,8 @@ from .rat_model import (
     MASK64,
     MASK_RAS_TOS,
 )
+from config import MASK_VAL, RVY
+
 from .rat_interface import RATInterface
 
 
@@ -1874,3 +1876,24 @@ async def test_random_mixed_stress(dut: Any) -> None:
         check_lookup(result, expected, f"Final FP f{addr}")
 
     cocotb.log.info(f"=== Test Passed ({num_ops} random ops, seed={seed}) ===")
+
+
+# ============================================================================
+# RVY: a carrier moves every bit of a value, not only the low 64
+# ============================================================================
+WIDE_VALUE = (
+    (0x1_5A5A_A5A5_0F0F_F0F0_3C3C_C3C3 << 64) | 0x0123_4567_89AB_CDEF
+) & MASK_VAL
+
+if RVY:
+
+    @cocotb.test()
+    async def test_wide_regfile_value_passthrough(dut: Any) -> None:
+        """An unrenamed integer lookup returns the whole register value."""
+        dut_if, _ = await setup_test(dut)
+        dut.i_int_src1_addr.value = 1
+        dut.i_int_regfile_data1.value = WIDE_VALUE
+        await RisingEdge(dut_if.clock)
+        result = dut_if.read_int_src1()
+        assert not result.renamed
+        assert result.value == WIDE_VALUE, f"got {result.value:#x}"

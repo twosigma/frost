@@ -27,8 +27,10 @@ Usage::
     >>> custom_paths = DUTSignalPaths(regfile_ram_rs1_path="my.path.here")
 """
 
+import os
+import re
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 # ============================================================================
 # Memory Configuration
@@ -170,6 +172,57 @@ MASK_XLEN: Final[int] = (1 << XLEN) - 1
 
 FLEN: Final[int] = 64
 """FP register width (FLEN): 64 for the D extension."""
+
+
+def _verilog_define(name: str, default: int) -> int:
+    """Return the integer a Verilator argument defines for name, or default.
+
+    Reads FROST_VERILATOR_EXTRA_ARGS, the arguments the simulation build
+    receives, so a model sized from the result matches the elaborated RTL.
+    Both +define+NAME=VALUE and -DNAME=VALUE are recognized; the last wins.
+    """
+    value = default
+    for argument in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split():
+        match = re.fullmatch(rf"(?:\+define\+|-D){name}=(\d+)", argument)
+        if match:
+            value = int(match.group(1))
+    return value
+
+
+RVY: Final[bool] = _verilog_define("FROST_RVY", 0) != 0
+"""Whether the build selects RVY (riscv_pkg::RVY); off unless FROST_RVY=1."""
+
+VAL_W: Final[int] = 154 if RVY else FLEN
+"""Register-value carrier width (riscv_pkg::ValW).
+
+The value fields of the CDB, ROB, RAT, reservation-station and store-queue
+structs have this width: FLEN, or the 154-bit capability value with RVY. A
+scalar or FP value occupies the low bits.
+"""
+
+MASK_VAL: Final[int] = (1 << VAL_W) - 1
+"""Mask for a whole register-value carrier field.
+
+Bench packers and unpackers move the whole field, so a test that expects a
+64-bit value fails if the DUT returns anything above bit 63.
+"""
+
+
+def check_port_width(port: Any, expected: int, name: str) -> None:
+    """Fail with one message if a packed DUT port is not the width the bench packs.
+
+    The bench sizes value fields from FROST_RVY in FROST_VERILATOR_EXTRA_ARGS;
+    a build that selects RVY another way (the FROST_CPU_CONFIG header, or a
+    chained +define) elaborates a different width.
+    """
+    actual = len(port)
+    if actual != expected:
+        raise AssertionError(
+            f"{name} is {actual} bits in the DUT but the bench packs {expected}: "
+            f"VAL_W={VAL_W} (RVY={RVY}) does not match the build; set FROST_RVY "
+            "in FROST_VERILATOR_EXTRA_ARGS as +define+FROST_RVY=<n>"
+        )
+
 
 NOP_INSTRUCTION: Final[int] = 0x00000013
 """32-bit NOP encoding (addi x0, x0, 0)."""

@@ -24,7 +24,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from cocotb.triggers import RisingEdge, FallingEdge, Timer
-from config import FLEN, MASK64, MASK_XLEN, XLEN
+from config import MASK_VAL, MASK_XLEN, VAL_W, XLEN, check_port_width
 
 from .reorder_buffer_model import (
     AllocationRequest,
@@ -160,9 +160,9 @@ def unpack_alloc_response(val: int) -> tuple[bool, int, bool]:
     return alloc_ready, alloc_tag, full
 
 
-# reorder_buffer_cdb_write_t uses FLEN for value:
-# valid (1) + tag (5) + value (FLEN) + exception (1) + exc_cause (5) + fp_flags (5)
-CDB_WRITE_WIDTH = 17 + FLEN
+# reorder_buffer_cdb_write_t uses VAL_W for value:
+# valid (1) + tag (5) + value (VAL_W) + exception (1) + exc_cause (5) + fp_flags (5)
+CDB_WRITE_WIDTH = 17 + VAL_W
 
 
 def pack_cdb_write(write: CDBWrite) -> int:
@@ -176,8 +176,8 @@ def pack_cdb_write(write: CDBWrite) -> int:
     bit += 5
     val |= (1 if write.exception else 0) << bit
     bit += 1
-    val |= (write.value & MASK64) << bit
-    bit += FLEN
+    val |= (write.value & MASK_VAL) << bit
+    bit += VAL_W
     val |= (write.tag & ((1 << ROB_TAG_WIDTH) - 1)) << bit
     bit += ROB_TAG_WIDTH
     val |= 1 << bit  # valid = 1
@@ -250,9 +250,9 @@ def unpack_rob_perf_events(val: int) -> dict[str, bool]:
     }
 
 
-# reorder_buffer_commit_t contains four XLEN fields and one FLEN result; all
+# reorder_buffer_commit_t contains four XLEN fields and one VAL_W result; all
 # flags, tags, CSR metadata, and register identifiers occupy another 65 bits.
-COMMIT_WIDTH = 65 + FLEN + (4 * XLEN)
+COMMIT_WIDTH = 65 + VAL_W + (4 * XLEN)
 assert sum(width for _, width in COMMIT_FIELDS) == COMMIT_WIDTH
 
 _COMMIT_OFFSETS: dict[str, tuple[int, int]] = {}
@@ -292,6 +292,7 @@ class ReorderBufferInterface:
     def __init__(self, dut: Any):
         """Initialize interface with DUT handle."""
         self.dut = dut
+        check_port_width(dut.i_cdb_write, CDB_WRITE_WIDTH, "i_cdb_write")
 
     # =========================================================================
     # Clock and Reset

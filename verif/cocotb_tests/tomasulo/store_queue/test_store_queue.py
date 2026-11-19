@@ -26,7 +26,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
-from config import MASK_XLEN
+from config import MASK_VAL, MASK_XLEN, RVY
 
 from ..capacity import capacity_offers, check_capacity
 from .sq_interface import SQInterface, pack_sq_addr_update, pack_sq_data_update
@@ -3858,3 +3858,34 @@ async def test_nc_io_vector_alias_hold(dut: Any) -> None:
             "Only older vector owners hold the alias; a disjoint cached access must still drain"
         )
     dut.i_vmt.value = 0
+
+
+# ============================================================================
+# RVY: a carrier moves every bit of a value, not only the low 64
+# ============================================================================
+WIDE_VALUE = (
+    (0x1_5A5A_A5A5_0F0F_F0F0_3C3C_C3C3 << 64) | 0x0123_4567_89AB_CDEF
+) & MASK_VAL
+
+if RVY:
+
+    @cocotb.test()
+    async def test_wide_store_data_to_forward(dut: Any) -> None:
+        """A doubleword store at offset 0 forwards every bit of its data."""
+        dut_if, model = await setup(dut)
+        store_addr = 0x2000
+        await alloc_addr_data(
+            dut_if,
+            model,
+            rob_tag=3,
+            address=store_addr,
+            data=WIDE_VALUE,
+            size=MEM_SIZE_DOUBLE,
+        )
+        dut_if.drive_rob_head_tag(0)
+        dut_if.drive_sq_check(addr=store_addr, rob_tag=5, size=MEM_SIZE_DOUBLE)
+        await dut_if.step()
+        fwd = dut_if.read_sq_forward()
+        assert fwd.match and fwd.can_forward
+        assert fwd.data == WIDE_VALUE, f"got {fwd.data:#x}"
+        dut_if.clear_sq_check()

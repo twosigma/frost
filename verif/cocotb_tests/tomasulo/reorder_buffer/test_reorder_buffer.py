@@ -31,7 +31,7 @@ from collections import deque
 from typing import Any
 import random
 
-from config import MASK_XLEN
+from config import MASK_VAL, MASK_XLEN, RVY
 
 from .reorder_buffer_model import (
     ReorderBufferModel,
@@ -43,7 +43,7 @@ from .reorder_buffer_model import (
     REORDER_BUFFER_DEPTH,
     MASK64,
 )
-from .reorder_buffer_interface import ReorderBufferInterface
+from .reorder_buffer_interface import ReorderBufferInterface, read_commit_output
 from .reorder_buffer_monitors import (
     CommitMonitor,
     StatusMonitor,
@@ -4448,3 +4448,33 @@ async def test_replay_generations(dut: Any) -> None:
             b.clear_full_flush()
             m.flush_all()
         assert b.empty and not b.trap_pending
+
+
+# ============================================================================
+# RVY: a carrier moves every bit of a value, not only the low 64
+# ============================================================================
+WIDE_VALUE = (
+    (0x1_5A5A_A5A5_0F0F_F0F0_3C3C_C3C3 << 64) | 0x0123_4567_89AB_CDEF
+) & MASK_VAL
+
+if RVY:
+
+    @cocotb.test()
+    async def test_wide_cdb_value_to_commit(dut: Any) -> None:
+        """A completion value reaches the commit output with every bit."""
+        dut_if, _ = await setup_test(dut)
+        dut_if.drive_alloc_request(make_simple_alloc_request(pc=0x1000, rd=5))
+        await RisingEdge(dut_if.clock)
+        await FallingEdge(dut_if.clock)
+        dut_if.clear_alloc_request()
+        dut_if.drive_cdb_write(CDBWrite(tag=0, value=WIDE_VALUE))
+        seen = None
+        for _ in range(6):
+            await RisingEdge(dut_if.clock)
+            commit = read_commit_output(dut)
+            if commit["valid"]:
+                seen = commit["value"]
+                break
+            await FallingEdge(dut_if.clock)
+            dut_if.clear_cdb_write()
+        assert seen == WIDE_VALUE, f"got {seen!r}"

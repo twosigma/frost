@@ -24,7 +24,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import RisingEdge, FallingEdge, ReadOnly, Timer
-from config import MASK32, MASK_XLEN, XLEN
+from config import MASK32, MASK_XLEN, VAL_W, XLEN
 from models.fp_model import fmadd_d
 
 from .tomasulo_interface import (
@@ -4652,8 +4652,8 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
     await dut_if.step()
     await dut_if.step()
     fwd = int(dut.sq_forward.value)
-    assert (fwd >> 65) & 1, "camped probe should capture match=1"
-    assert not ((fwd >> 64) & 1), "camped probe must not be forwardable yet"
+    assert (fwd >> (VAL_W + 1)) & 1, "camped probe should capture match=1"
+    assert not ((fwd >> VAL_W) & 1), "camped probe must not be forwardable yet"
     assert int(dut.sq_all_older_addrs_known.value) == 1
 
     # ---------------------------------------------------------------------
@@ -4665,7 +4665,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
     await dut_if.step()
     assert int(dut.u_lq.sq_check_phase2.value) == 1, "phase2 must hold under bus-busy"
     fwd = int(dut.sq_forward.value)
-    assert not ((fwd >> 65) & 1) and not ((fwd >> 64) & 1), (
+    assert not ((fwd >> (VAL_W + 1)) & 1) and not ((fwd >> VAL_W) & 1), (
         "captures must be suppressed (and self-cleared) under bus-busy"
     )
 
@@ -4696,7 +4696,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
     assert int(dut.u_lq.sq_check_phase2.value) == 1
     assert int(dut.u_lq.sq_check_pending.value) == 1
     fwd = int(dut.sq_forward.value)
-    assert not ((fwd >> 65) & 1), "captures must still be suppressed pre-race"
+    assert not ((fwd >> (VAL_W + 1)) & 1), "captures must still be suppressed pre-race"
     assert not ((int(dut.u_sq.sq_committed.value) >> s1_slot) & 1)
 
     # ---------------------------------------------------------------------
@@ -4753,7 +4753,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
     dut_if.clear_flush_all()
 
     fwd = int(dut.sq_forward.value)
-    assert (fwd >> 65) & 1 and (fwd >> 64) & 1, (
+    assert (fwd >> (VAL_W + 1)) & 1 and (fwd >> VAL_W) & 1, (
         "poisoned capture must be LATCHED at E+1 (proves the window was hit)"
     )
     assert (fwd & 0xFFFF_FFFF) == data_stale, (
@@ -4769,7 +4769,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
 
     await dut_if.step()
     fwd = int(dut.sq_forward.value)
-    assert not ((fwd >> 65) & 1) and not ((fwd >> 64) & 1), (
+    assert not ((fwd >> (VAL_W + 1)) & 1) and not ((fwd >> VAL_W) & 1), (
         "poison must self-clear after exactly one cycle (capture-then-kill)"
     )
 

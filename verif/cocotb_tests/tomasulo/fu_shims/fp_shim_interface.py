@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from cocotb.triggers import FallingEdge, RisingEdge
-from config import FLEN, INSTR_OP_WIDTH, MASK32, MASK_XLEN, XLEN
+from config import FLEN, INSTR_OP_WIDTH, MASK32, MASK_VAL, MASK_XLEN, VAL_W, XLEN
 
 # =============================================================================
 # Width constants from riscv_pkg
@@ -49,7 +49,7 @@ FP_FLAGS_WIDTH = 5
 CHECKPOINT_ID_WIDTH = 4
 
 # fu_complete_t total width
-FU_COMPLETE_WIDTH = FP_FLAGS_WIDTH + EXC_CAUSE_WIDTH + 1 + FLEN + ROB_TAG_WIDTH + 1
+FU_COMPLETE_WIDTH = FP_FLAGS_WIDTH + EXC_CAUSE_WIDTH + 1 + VAL_W + ROB_TAG_WIDTH + 1
 
 # NaN-boxing mask: upper 32 bits all-ones for single-precision in FLEN=64
 NAN_BOX_MASK = 0xFFFF_FFFF_0000_0000
@@ -110,7 +110,7 @@ def pack_rs_issue(
     mem_size(2) | mem_needs_sq(1) | mem_needs_lq(1) | is_fp_mem(1) |
     is_compressed(1) | predicted_target_ok(1) | predicted_target(XLEN) |
     predicted_taken(1) | rm(3) | jalr_imm(12) | use_imm(1) | imm(XLEN) |
-    src3_value(FLEN) | src2_value(FLEN) | src1_value(FLEN) |
+    src3_value(VAL_W) | src2_value(VAL_W) | src1_value(VAL_W) |
     op(INSTR_OP_WIDTH) | rob_tag(5) | valid(1)
     """
     val = 0
@@ -167,11 +167,11 @@ def pack_rs_issue(
     val |= (imm & MASK_XLEN) << bit
     bit += XLEN
     val |= (src3_value & MASK64) << bit
-    bit += FLEN
+    bit += VAL_W
     val |= (src2_value & MASK64) << bit
-    bit += FLEN
+    bit += VAL_W
     val |= (src1_value & MASK64) << bit
-    bit += FLEN
+    bit += VAL_W
     val |= (op & MASK_OP) << bit
     bit += OP_WIDTH
     val |= (rob_tag & MASK_TAG) << bit
@@ -196,8 +196,8 @@ def unpack_fu_complete(raw: int) -> dict:
     bit += EXC_CAUSE_WIDTH
     exception = bool((raw >> bit) & 1)
     bit += 1
-    value = (raw >> bit) & MASK64
-    bit += FLEN
+    value = (raw >> bit) & MASK_VAL
+    bit += VAL_W
     tag = (raw >> bit) & MASK_TAG
     bit += ROB_TAG_WIDTH
     valid = bool((raw >> bit) & 1)

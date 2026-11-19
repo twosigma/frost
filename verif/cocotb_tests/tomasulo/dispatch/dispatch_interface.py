@@ -21,7 +21,7 @@ and unpacks their fields.
 from typing import Any
 
 from cocotb.triggers import RisingEdge, FallingEdge
-from config import FLEN, INSTR_OP_WIDTH, XLEN
+from config import FLEN, INSTR_OP_WIDTH, VAL_W, XLEN
 
 from ..fu_shims.fp_shim_interface import _parse_instr_op_enum
 from cocotb_tests.cpu_structs import (
@@ -1102,10 +1102,10 @@ def pack_rob_alloc_resp(
 
 
 # =============================================================================
-# rat_lookup_t packing (70 bits input to DUT)
+# rat_lookup_t packing (input to DUT)
 # =============================================================================
-# rat_lookup_t: {renamed[69], tag[68:64], value[63:0]}
-RAT_LOOKUP_WIDTH = 70
+# rat_lookup_t: {renamed, tag[4:0], value[VAL_W-1:0]}
+RAT_LOOKUP_WIDTH = VAL_W + 6
 
 
 def pack_rat_lookup(
@@ -1113,11 +1113,11 @@ def pack_rat_lookup(
     tag: int = 0,
     value: int = 0,
 ) -> int:
-    """Pack rat_lookup_t (70 bits MSB-first)."""
+    """Pack rat_lookup_t (MSB-first)."""
     val = 0
     val |= value & MASK64
-    val |= (tag & MASK_TAG) << FLEN
-    val |= (renamed & 1) << (FLEN + ROB_TAG_WIDTH)
+    val |= (tag & MASK_TAG) << VAL_W
+    val |= (renamed & 1) << (VAL_W + ROB_TAG_WIDTH)
     return val
 
 
@@ -1131,13 +1131,13 @@ RS_DISPATCH_FIELDS = [
     ("op", OP_WIDTH),
     ("src1_ready", 1),
     ("src1_tag", ROB_TAG_WIDTH),
-    ("src1_value", FLEN),
+    ("src1_value", VAL_W),
     ("src2_ready", 1),
     ("src2_tag", ROB_TAG_WIDTH),
-    ("src2_value", FLEN),
+    ("src2_value", VAL_W),
     ("src3_ready", 1),
     ("src3_tag", ROB_TAG_WIDTH),
-    ("src3_value", FLEN),
+    ("src3_value", VAL_W),
     ("imm", XLEN),
     ("use_imm", 1),
     ("jalr_imm", 12),
