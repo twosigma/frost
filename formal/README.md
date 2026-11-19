@@ -2231,7 +2231,10 @@ The CI jobs collect `tests/test_run_formal.py`,
 `tests/test_vec_sector_mutations.py`
 with `-m formal` and a task filter from the `test-formal` matrix in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). CI dispatches the
-selected cases through `tests/ci_parallel.py formal`. To inspect a job's
+selected cases through `tests/ci_parallel.py formal`. The RVY mutation checks
+in `tests/test_rvy_cap_mutation.py` are collected with them and run in the
+Other tasks job; they change one expression of a capability helper and expect
+the proof that covers it to fail. To inspect a job's
 selection, run `./scripts/frost.py run pytest` with the same files,
 `--collect-only -q -m formal` and its `-k` filter.
 The `./scripts/frost.py pytest` shortcut collects only cocotb tests.
@@ -3928,6 +3931,8 @@ Debug entry and synchronous exceptions have separate take rules.
 
 | Target | Checks |
 | --- | --- |
+| `rvy_bounds_equiv` | RVY (`FROST_RVY=1`): for every 64-bit address, every 64-bit metadata word and both tag values, `riscv_pkg`'s capability value (`ymake`, `ydrv`), derived fields (`yderive`) and bounds decode (`ybounds`) equal `rvy_cap_reference`, a transcription of the riscv-cheri RV64Y decode and integrity check (malformed bounds, reserved bits including P, reserved permission combinations) written independently of the RTL; the zero and Infinite capability constants decode as the specification gives them. No assumptions |
+| `rvy_cap_equiv` | RVY: `riscv_pkg`'s capability helpers equal `rvy_cap_reference` for every input, one group for each task: `perm` the YPERMR bit field and permission reduction, as the YPERMC instruction (a source failing integrity loses its permissions and G) and as a load applies it; `setb` the bounds encode with its exactness, YAMASK and YBNDSWI's length; `subset` the subset test from decoded bounds (any base and 65-bit top for a capability passing integrity; `rvy_bounds_equiv` ties them to the decode); `ldst` the authority permissions, the load filter and the stored tag, where a loaded value that has its tag set while failing integrity, which no operation produces, is shown to gain nothing rather than to equal the reference; `rep_inc_*` and `rep_set_*` the Representable Range check for an address increment and for a new address, split by exponent so that the shifts are wiring: `_malformed` covers every capability failing integrity and shows a passing one has an exponent of at most 52, and `_eLO_HI` the capabilities passing integrity with an exponent in that range, so the tasks of each check cover every input |
 | `alu_shift_hint` | An ALU given the precomputed shift amount matches one without it, and both match an independent shift and rotate reference |
 | `pointer_masking` | Ssnpm: the base transform at MEM_RS issue gives the Sv39 canonical check, every Bare PMA decode and xtval the ignore transformation's result for every 64-bit base, signed 12-bit immediate and offered PMLEN. The assist starts at the exact transformed address; after an accepted lower part, its upper sector matches the transformation of that constituent address. Checks DDR apertures of 1, 2, 64 and 128 GiB and senvcfg.PMM write legalization |
 | `pm_mode_select` | Ssnpm: for every 64-bit base and immediate, every mode including the never-produced 01, and every other input, `coherent_store_pm_select`'s store PMA verdict and untranslated store completion, which apply the mode to terms of the issued operands, equal the physical map on the transformed base page adjusted by the offset sign and carry, and the completion regions on the transformed sum, with error responses and write-through memory on and off and three cached ranges; the trap value latched before the transform, with its mode, gives the value with the transform first, and `riscv_pkg::exception_tval` equals a selection by cause written out in the harness. Checks DDR apertures of 1, 2, 64 and 128 GiB |

@@ -3218,13 +3218,16 @@ package riscv_pkg;
   localparam bit RVY = (`FROST_RVY_ON != 0);
 
   // An RV64Y integer register value: the 64-bit address, the 64 metadata bits
-  // of the in-memory capability format, the validity tag, and the decoded
-  // bounds fields kept beside them so that consumers do not decode again.
+  // of the in-memory capability format, and the capability tag (ctag, the
+  // specification's name for the validity bit; not a ROB tag). drv_x holds 25
+  // bits decoded from the metadata, kept beside it so that consumers do not
+  // decode again: ydrv_t below itemises them. It is stored XORed with the
+  // decode of zero metadata, so an all-zero value is the NULL capability.
   localparam int unsigned YDrvW = 25;
   localparam int unsigned YMetaW = 64;
   typedef struct packed {
     logic [YDrvW-1:0]  drv_x;
-    logic              tag;
+    logic              ctag;
     logic [YMetaW-1:0] meta;
     logic [XLEN-1:0]   addr;
   } yval_t;
@@ -3241,6 +3244,419 @@ package riscv_pkg;
   // RVY. Checks of what a carrier may hold are written with this function.
   function automatic logic val_is_scalar(input logic [ValW-1:0] v);
     val_is_scalar = (v == ValW'(v[XLEN-1:0]));
+  endfunction
+
+  // ---------------------------------------------------------------------------
+  // RV64Y capability format and helpers
+  // ---------------------------------------------------------------------------
+  // The functions below implement the RV64Y capability encoding of the
+  // riscv-cheri specification (rvy64-encoding.adoc), purecap with Zylg:
+  // without Zyhybrid the P bit is reserved. Only RVY logic calls them.
+  // formal/rvy_bounds_equiv.sby and formal/rvy_cap_equiv.sby prove them equal
+  // to a plain transcription of the specification for every input.
+
+  // Metadata bit positions (rvy64-encoding.adoc, "Capability-Encoding Format").
+  // AP holds C, W, R, X, ASR, LM, LG, SL from bit YMetaApLo upwards; SDP is
+  // bits 63:60. Bits 59:53 and 42:28 are reserved.
+  localparam int unsigned YMetaEF = 26;  // exponent format
+  localparam int unsigned YMetaCT = 27;  // capability type: 1 is sealed
+  localparam int unsigned YMetaG = 43;  // Zylg global flag
+  localparam int unsigned YMetaP = 44;  // Zyhybrid pointer mode: reserved here
+  localparam int unsigned YMetaApLo = 45;
+  localparam int unsigned YMW = 14;  // mantissa width of T and B
+  localparam int unsigned YMaxE = 52;  // CAP_MAX_E
+
+  // The Infinite capability's metadata: every permission, global, unsealed,
+  // bounds covering the address space ("Infinite Capability Encoding").
+  localparam logic [YMetaW-1:0] YRootMeta = 64'hF01F_E800_0000_0000;
+
+  // Bounds fields decoded from the metadata alone, kept in yval_t.drv_x:
+  // the exponent E (not meaningful when the capability is malformed), the
+  // reconstituted T[13:12], R = B - 2^12 (the base of the representable
+  // region in the mantissa), whether T and B lie below R, and the integrity
+  // verdict: malformed bounds, a nonzero reserved bit or a reserved
+  // permission combination.
+  typedef struct packed {
+    logic [5:0]     e;
+    logic [1:0]     t_msb;
+    logic [YMW-1:0] r;
+    logic           t_hi;
+    logic           b_hi;
+    logic           malformed;
+  } ydrv_t;
+
+  // Decoded bounds: top is XLEN+1 bits. A malformed capability decodes to
+  // base 0, top 0 and valid 0.
+  typedef struct packed {
+    logic [XLEN:0]   top;
+    logic [XLEN-1:0] base;
+    logic            valid;
+  } ybounds_t;
+
+  // The derived fields of a capability's metadata ("Calculation of
+  // Variables", "Malformed Capability Bounds", and the permission rules of
+  // "Architectural Permissions (AP) Encoding" with Zylg).
+  function automatic ydrv_t yderive(input logic [YMetaW-1:0] meta);
+    logic ef;
+    logic [5:0] ie;
+    logic [11:0] t_lo;
+    logic [YMW-1:0] b, t, r;
+    logic lcout;
+    logic [1:0] t_msb;
+    logic bounds_bad, reserved_bad, perms_bad;
+    logic c, w, rd, x, asr, lm, lg, sl;
+    ef = meta[YMetaEF];
+    ie = {meta[16:14], meta[2:0]};
+    t_lo = {meta[25:17], ef ? meta[16:14] : 3'b000};
+    b = {meta[13:3], ef ? meta[2:0] : 3'b000};
+    lcout = (t_lo < b[11:0]);
+    t_msb = b[13:12] + {1'b0, lcout} + {1'b0, !ef};
+    t = {t_msb, t_lo};
+    r = b - YMW'(14'h1000);
+    // E = CAP_MAX_E - ie: malformed for E = 52 with B != 0, E = 51 with
+    // B[13] set, and E < 0.
+    bounds_bad = !ef && (((ie == 6'd0) && (b != '0)) || ((ie == 6'd1) && b[YMW-1]) ||
+                         (ie > 6'(YMaxE)));
+    reserved_bad = (meta[59:53] != '0) || (meta[42:28] != '0) || meta[YMetaP];
+    {sl, lg, lm, asr, x, rd, w, c} = meta[YMetaApLo+:8];
+    perms_bad = (c && !(rd || w)) || (lm && !(c && rd)) || (asr && !x) ||
+                (lg && !(c && rd)) || (sl && !(c && w));
+    yderive = {
+      ef ? 6'd0 : 6'(YMaxE) - ie, t_msb, r, t < r, b < r, bounds_bad || reserved_bad || perms_bad
+    };
+  endfunction
+
+  // yderive of zero metadata. yval_t.drv_x holds the derived fields XORed with
+  // this constant, so that an all-zero register value is the NULL capability
+  // with correct derived fields and a scalar result needs zeros above XLEN.
+  localparam ydrv_t YDrvZero = {6'd52, 2'b01, 14'h3000, 1'b1, 1'b1, 1'b0};
+
+  function automatic yval_t ymake(input logic [XLEN-1:0] addr, input logic [YMetaW-1:0] meta,
+                                  input logic ctag);
+    ymake = {yderive(meta) ^ YDrvZero, ctag, meta, addr};
+  endfunction
+
+  function automatic ydrv_t ydrv(input yval_t v);
+    ydrv = v.drv_x ^ YDrvZero;
+  endfunction
+
+  // The Infinite capability with address 0 and its tag set.
+  localparam yval_t YRootVal = {YDrvW'(0), 1'b1, YRootMeta, XLEN'(0)};
+
+  // Bounds decode from an address, its metadata and the derived fields
+  // ("Format of the Bounds", "Correction Factors", "Top Bound Address MSB
+  // Correction"). Both corrections of each bound are computed beside the
+  // address comparison and selected by it.
+  function automatic ybounds_t ybounds(input logic [XLEN-1:0] addr, input logic [YMetaW-1:0] meta,
+                                       input ydrv_t d);
+    logic ef;
+    logic [YMW-1:0] b, t, a_mid;
+    logic a_hi;
+    logic [6:0] sh;
+    logic [XLEN:0] a_top, inc, b_bits, t_bits;
+    logic [XLEN:0] base0, base1, top0, top1, top_sel;
+    logic [XLEN-1:0] base_sel;
+    logic big;
+    ef = meta[YMetaEF];
+    b = {meta[13:3], ef ? meta[2:0] : 3'b000};
+    t = {d.t_msb, meta[25:17], ef ? meta[16:14] : 3'b000};
+    a_mid = YMW'(addr >> d.e);
+    a_hi = (a_mid < d.r);
+    sh = 7'(d.e) + 7'(YMW);
+    a_top = ({1'b0, addr} >> sh) << sh;
+    inc = (XLEN + 1)'(1) << sh;
+    b_bits = (XLEN + 1)'(b) << d.e;
+    t_bits = (XLEN + 1)'(t) << d.e;
+    base0 = (a_top + (d.b_hi ? inc : '0)) | b_bits;
+    base1 = (a_top - (d.b_hi ? '0 : inc)) | b_bits;
+    top0 = (a_top + (d.t_hi ? inc : '0)) | t_bits;
+    top1 = (a_top - (d.t_hi ? '0 : inc)) | t_bits;
+    big = (d.e < 6'(YMaxE - 1));
+    if (big && ((top0[XLEN:XLEN-1] - {1'b0, base0[XLEN-1]}) > 2'b01)) top0[XLEN] = !top0[XLEN];
+    if (big && ((top1[XLEN:XLEN-1] - {1'b0, base1[XLEN-1]}) > 2'b01)) top1[XLEN] = !top1[XLEN];
+    top_sel  = a_hi ? top1 : top0;
+    base_sel = XLEN'(a_hi ? base1 : base0);
+    if (d.malformed) begin
+      top_sel  = '0;
+      base_sel = '0;
+    end
+    ybounds = {top_sel, base_sel, !d.malformed};
+  endfunction
+
+  // x + y == z without a carry chain (the carries z implies must match).
+  function automatic logic ysum_eq(input logic [XLEN-1:0] x, input logic [XLEN-1:0] y,
+                                   input logic [XLEN-1:0] z);
+    logic [XLEN-1:0] g;
+    g = (x & y) | ((x | y) & ~z);
+    ysum_eq = ((x ^ y ^ z) == {g[XLEN-2:0], 1'b0});
+  endfunction
+
+  // Representable Range check ("Representable Range Check") for an address
+  // increment: whether a + inc, given as sum, decodes to the bounds of a
+  // under the metadata whose derived fields are d. False when malformed.
+  function automatic logic yrep_inc(input logic [XLEN-1:0] a, input logic [XLEN-1:0] inc,
+                                    input logic [XLEN-1:0] sum, input ydrv_t d);
+    logic [XLEN-1:0] carries, hi_mask, hi;
+    logic [YMW-1:0] x_mid, i_mid;
+    logic [YMW:0] s;
+    carries = sum ^ a ^ inc;
+    x_mid = YMW'(a >> d.e) - d.r;
+    i_mid = YMW'(inc >> d.e);
+    s = {1'b0, x_mid} + {1'b0, i_mid} + (YMW + 1)'(carries[d.e]);
+    hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(YMW));
+    hi = inc & hi_mask;
+    yrep_inc = !d.malformed && ((d.e >= 6'd50) || (s[YMW] ? (hi == hi_mask) : (hi == '0)));
+  endfunction
+
+  // The same check for replacing address a by address b.
+  function automatic logic yrep_set(input logic [XLEN-1:0] a, input logic [XLEN-1:0] b,
+                                    input ydrv_t d);
+    logic a_hi, b_hi, same;
+    logic [XLEN-1:0] hi_mask, p, x, z;
+    a_hi = (YMW'(a >> d.e) < d.r);
+    b_hi = (YMW'(b >> d.e) < d.r);
+    hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(YMW));
+    p = XLEN'(1) << (7'(d.e) + 7'(YMW));
+    x = a & hi_mask;
+    z = b & hi_mask;
+    if (a_hi == b_hi) same = (x == z);
+    else if (b_hi) same = ysum_eq(x, p, z);
+    else same = ysum_eq(z, p, x);
+    yrep_set = !d.malformed && ((d.e >= 6'd50) || same);
+  endfunction
+
+  // YBNDSWI's length from its 9-bit immediate.
+  function automatic logic [XLEN-1:0] ybndswi_len(input logic [8:0] imm);
+    if (imm == 9'd0) ybndswi_len = XLEN'(13'h1000);
+    else if (!imm[8]) ybndswi_len = XLEN'(imm[7:0]);
+    else if (imm[7:5] == 3'b000) ybndswi_len = XLEN'({1'b1, imm[3:0], imm[4], 3'b000});
+    else ybndswi_len = XLEN'({imm[7:0], 4'b0000});
+  endfunction
+
+  // Bounds encode for a requested [base, base + len): metadata bits 26:0
+  // (EF, T, TE, B, BE), whether the encoding is exact, whether it has an
+  // internal exponent, and the exponent chosen.
+  typedef struct packed {
+    logic [26:0] bnd;
+    logic        exact;
+    logic        ie;
+    logic [5:0]  e;
+  } ysetb_t;
+
+  // The exponent that puts the top set bit of len at mantissa bit 12.
+  function automatic logic [5:0] ysb_e(input logic [XLEN-1:0] len);
+    ysb_e = 6'd0;
+    for (int i = 0; i < XLEN - 13; i++) if (len[13+i]) ysb_e = 6'(i + 1);
+  endfunction
+
+  // top is base + len in XLEN+1 bits and e is ysb_e(len); a caller may
+  // register both ahead of the encode.
+  function automatic ysetb_t ysetbounds(input logic [XLEN-1:0] base, input logic [XLEN-1:0] len,
+                                        input logic [XLEN:0] top, input logic [5:0] e);
+    logic ie;
+    logic [6:0] sh;
+    logic [XLEN:0] mask;
+    logic [11:0] b12, t12;
+    logic lost_b, lost_t, lost_b1, lost_t1;
+    logic [10:0] t_ie, len_ie, t_ie1;
+    logic [5:0] e_f, ie_f;
+    logic [13:0] bb, tb;
+    logic exact;
+    ie = (e != 6'd0) || len[12];
+    sh = 7'(e) + 7'd3;
+    mask = ~(~(XLEN + 1)'(0) << sh);
+    b12 = 12'({1'b0, base} >> sh);
+    t12 = 12'(top >> sh);
+    lost_b = |({1'b0, base} & mask);
+    lost_t = |(top & mask);
+    t_ie = t12[10:0] + 11'(lost_t);
+    len_ie = t_ie - b12[10:0];
+    lost_b1 = lost_b | b12[0];
+    lost_t1 = lost_t | t_ie[0];
+    t_ie1 = t12[11:1] + 11'(lost_t1);
+    if (!ie) begin
+      bb = base[13:0];
+      tb = top[13:0];
+      exact = 1'b1;
+      e_f = 6'd0;
+    end else if (len_ie[10]) begin
+      // Rounding grew the length past the mantissa: one exponent higher.
+      bb = {b12[11:1], 3'b000};
+      tb = {t_ie1, 3'b000};
+      exact = !(lost_b1 || lost_t1);
+      e_f = e + 6'd1;
+    end else begin
+      bb = {b12[10:0], 3'b000};
+      tb = {t_ie, 3'b000};
+      exact = !(lost_b || lost_t);
+      e_f = e;
+    end
+    ie_f = 6'(YMaxE) - e_f;
+    ysetbounds = {
+      !ie, tb[11:3], ie ? ie_f[5:3] : tb[2:0], bb[13:3], ie ? ie_f[2:0] : bb[2:0], exact, ie, e_f
+    };
+  endfunction
+
+  // YAMASK's result from the encode of [0, len).
+  function automatic logic [XLEN-1:0] yamask(input ysetb_t sb);
+    yamask = sb.ie ? (~XLEN'(0) << (7'(sb.e) + 7'd3)) : ~XLEN'(0);
+  endfunction
+
+  // The permission bit field of YPERMR and YPERMC (acperm_bit_field with
+  // Zylg): W, LM, LG, SL, G, C in bits 0 to 5, SDP in 9:6, ASR, X, R in 16 to
+  // 18, and ones in the unallocated bits of 23:0. A capability failing
+  // integrity reports zero in every allocated bit.
+  function automatic logic [XLEN-1:0] yperms_word(input logic [YMetaW-1:0] meta,
+                                                  input logic malformed);
+    logic [XLEN-1:0] w;
+    w = '0;
+    w[23:19] = 5'h1F;
+    w[15:10] = 6'h3F;
+    if (!malformed) begin
+      w[0]   = meta[YMetaApLo+1];
+      w[1]   = meta[YMetaApLo+5];
+      w[2]   = meta[YMetaApLo+6];
+      w[3]   = meta[YMetaApLo+7];
+      w[4]   = meta[YMetaG];
+      w[5]   = meta[YMetaApLo+0];
+      w[9:6] = meta[63:60];
+      w[16]  = meta[YMetaApLo+4];
+      w[17]  = meta[YMetaApLo+3];
+      w[18]  = meta[YMetaApLo+2];
+    end
+    yperms_word = w;
+  endfunction
+
+  // Metadata after clearing the permissions selected by mask m, and whether
+  // AP or SDP changed (G is not subject to the sealed check).
+  typedef struct packed {
+    logic [YMetaW-1:0] meta;
+    logic              changed;
+  } ypermc_t;
+
+  // Permission reduction: clear, then apply the permission rules so that the
+  // result is a legal combination. A capability failing integrity gets
+  // AP = SDP = P = 0 (acperm_32bit.adoc) and G reduced by the mask alone;
+  // ypermc_insn is the YPERMC instruction, this form is what a capability
+  // load applies to the value it loads.
+  function automatic ypermc_t ypermc(input logic [YMetaW-1:0] meta, input logic malformed,
+                                     input logic [XLEN-1:0] m);
+    logic [YMetaW-1:0] n;
+    logic c, w, r, x, asr, lm, lg, sl;
+    n = meta;
+    n[YMetaG] = meta[YMetaG] & !m[4];
+    // P is reserved zero: a well-formed capability has it clear already.
+    n[YMetaP] = 1'b0;
+    if (malformed) begin
+      n[63:60] = 4'b0;
+      n[YMetaApLo+:8] = 8'b0;
+    end else begin
+      c = meta[YMetaApLo] & !m[5];
+      w = meta[YMetaApLo+1] & !m[0];
+      r = meta[YMetaApLo+2] & !m[18];
+      x = meta[YMetaApLo+3] & !m[17];
+      asr = meta[YMetaApLo+4] & !m[16];
+      lm = meta[YMetaApLo+5] & !m[1];
+      lg = meta[YMetaApLo+6] & !m[2];
+      sl = meta[YMetaApLo+7] & !m[3];
+      c = c & (r | w);
+      lm = lm & c & r;
+      lg = lg & c & r;
+      sl = sl & c & w;
+      asr = asr & x;
+      n[63:60] = meta[63:60] & ~m[9:6];
+      n[YMetaApLo+:8] = {sl, lg, lm, asr, x, r, w, c};
+    end
+    ypermc = {n, (n[YMetaApLo+:8] != meta[YMetaApLo+:8]) || (n[63:60] != meta[63:60])};
+  endfunction
+
+  // The YPERMC instruction. G is a permission for YPERMC and YPERMR under
+  // Zylg (zylevels1.adoc, "Interaction with YPERMC and YPERMR"), and YPERMR
+  // reports it 0 for a capability failing integrity, so YPERMC of such a
+  // capability also clears G.
+  function automatic ypermc_t ypermc_insn(input logic [YMetaW-1:0] meta, input logic malformed,
+                                          input logic [XLEN-1:0] m);
+    ypermc_t r;
+    r = ypermc(meta, malformed, m);
+    if (malformed) r.meta[YMetaG] = 1'b0;
+    ypermc_insn = r;
+  endfunction
+
+  // Whether capability 2 (decoded bounds b2, metadata m2) is a subset of
+  // capability 1: both pass integrity, bounds within bounds, and no
+  // permission, SDP bit or G that capability 1 lacks. Tags and CT take no part.
+  function automatic logic ysubset_dec(input ybounds_t b2, input logic [YMetaW-1:0] m2,
+                                       input ybounds_t b1, input logic [YMetaW-1:0] m1);
+    logic [XLEN-1:0] p1, p2;
+    p1 = yperms_word(m1, 1'b0);
+    p2 = yperms_word(m2, 1'b0);
+    ysubset_dec = b1.valid && b2.valid && (b2.base >= b1.base) && (b2.top <= b1.top) &&
+                  ((p2 & p1) == p2);
+  endfunction
+
+  function automatic logic ysubset(input yval_t c2, input yval_t c1);
+    ysubset = ysubset_dec(ybounds(c2.addr, c2.meta, ydrv(c2)), c2.meta,
+                          ybounds(c1.addr, c1.meta, ydrv(c1)), c1.meta);
+  endfunction
+
+  // The permissions of a memory authority that decide what a capability load
+  // or store does to the capability it moves: C, LM, LG and SL. All are clear
+  // for an authority failing integrity.
+  typedef struct packed {
+    logic c;
+    logic lm;
+    logic lg;
+    logic sl;
+  } yauth_t;
+
+  function automatic yauth_t yauth_of(input logic [YMetaW-1:0] meta, input logic malformed);
+    yauth_of = {
+      !malformed && meta[YMetaApLo+0],
+      !malformed && meta[YMetaApLo+5],
+      !malformed && meta[YMetaApLo+6],
+      !malformed && meta[YMetaApLo+7]
+    };
+  endfunction
+
+  // Metadata and capability tag of a capability in memory.
+  typedef struct packed {
+    logic [YMetaW-1:0] meta;
+    logic              ctag;
+  } ymt_t;
+
+  // What a capability load returns for the metadata and tag read from memory
+  // (riscv-cheri, C, LM and LG permissions): without C the tag is cleared;
+  // a tagged, unsealed capability loses W and LM without LM; a tagged
+  // capability loses G without LG, and LG too if it is unsealed. The
+  // permissions are reduced as YPERMC reduces them.
+  function automatic ymt_t yload_filter(input logic [YMetaW-1:0] meta, input logic ctag,
+                                        input yauth_t a);
+    logic t;
+    logic sealed;
+    logic [XLEN-1:0] m;
+    ydrv_t d;
+    ypermc_t pc;
+    t = ctag && a.c;
+    sealed = meta[YMetaCT];
+    m = '0;
+    if (t && !sealed && !a.lm) begin
+      m[0] = 1'b1;  // W
+      m[1] = 1'b1;  // LM
+    end
+    if (t && !a.lg) begin
+      m[4] = 1'b1;  // G
+      m[2] = !sealed;  // LG
+    end
+    d = yderive(meta);
+    pc = ypermc(meta, d.malformed, m);
+    yload_filter = {(m != '0) ? pc.meta : meta, t};
+  endfunction
+
+  // The tag a capability store writes: cleared without C on the authority,
+  // and for a capability that is not global unless the authority has SL.
+  function automatic logic ystore_tag(input logic [YMetaW-1:0] meta, input logic ctag,
+                                      input yauth_t a);
+    ystore_tag = ctag && a.c && (a.sl || meta[YMetaG]);
   endfunction
 
   // CDB arbiter input slots

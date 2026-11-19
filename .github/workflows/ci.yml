@@ -3587,6 +3587,7 @@ jobs:
             tests/test_vec_sector_mutations.py tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py tests/test_vec_store_walk_mutations.py \
             tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py tests/test_vec_fp_options_mutations.py \
             tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
+            tests/test_rvy_cap_mutation.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -3610,6 +3611,7 @@ jobs:
             tests/test_vec_sector_mutations.py tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py tests/test_vec_store_walk_mutations.py \
             tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py tests/test_vec_fp_options_mutations.py \
             tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
+            tests/test_rvy_cap_mutation.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks

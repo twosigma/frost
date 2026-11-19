@@ -1,0 +1,21 @@
+[tasks]
+bmc
+
+[options]
+mode bmc
+depth 1
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top rvy_bounds_equiv --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_cap_reference.sv rvy_bounds_equiv.sv
+hierarchy -top rvy_bounds_equiv
+script free_undefined.ys
+prep -top rvy_bounds_equiv
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+rvy_cap_reference.sv
+rvy_bounds_equiv.sv
+free_undefined.ys
