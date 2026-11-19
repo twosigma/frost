@@ -175,28 +175,28 @@ module coherence_l1d #(
     output logic o_cut_release,
     output logic [MISSES-1:0] o_d_valid,
     input logic [MISSES-1:0] i_d_ready,
-    output logic [MISSES-1:0][ADDR_WIDTH+311:0] o_d,
+    output logic [MISSES-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_d,
     input logic i_p_valid,
     output logic o_p_ready,
-    input logic [ADDR_WIDTH+29:0] i_p,
+    input logic [ADDR_WIDTH+coherence_pkg::ChPBits-1:0] i_p,
     output logic o_r_valid,
     input logic i_r_ready,
-    output logic [ADDR_WIDTH+274:0] o_r,
+    output logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] o_r,
     output logic o_w_valid,
     input logic i_w_ready,
-    output logic [ADDR_WIDTH+259:0] o_w,
+    output logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] o_w,
     input logic i_wa_valid,
     output logic o_wa_ready,
-    input logic [ADDR_WIDTH+10:0] i_wa,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] i_wa,
     input logic i_g_valid,
     output logic o_g_ready,
-    input logic [ADDR_WIDTH+274:0] i_g,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_g,
     output logic [MISSES-1:0] o_c_valid,
     input logic [MISSES-1:0] i_c_ready,
-    output logic [MISSES-1:0][ADDR_WIDTH+17:0] o_c,
+    output logic [MISSES-1:0][ADDR_WIDTH+coherence_pkg::ChCBits-1:0] o_c,
     input logic i_u_valid,
     output logic o_u_ready,
-    input logic [ADDR_WIDTH+14:0] i_u,
+    input logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_u,
     output cache_perf_pkg::cache_instance_perf_events_t o_perf_events,
     // Probe page filter events (zero with PROBE_FILTER 0).
     output cache_perf_pkg::l1d_probe_filter_perf_events_t o_probe_filter_events,
@@ -451,7 +451,7 @@ module coherence_l1d #(
   coh_wa_t ack;
   logic [1:0] wb_live, wb_valid, wb_ready, wb_freeze_ready, wb_absorb_ready, wb_absorb_offer;
   logic [1:0] wb_wa_ready, wb_fatal, wb_absorbed;
-  logic [1:0][ADDR_WIDTH+259:0] wb;
+  logic [1:0][ADDR_WIDTH+coherence_pkg::ChWBits-1:0] wb;
   logic [1:0][  ADDR_WIDTH-1:0] wb_addr;
   coh_w_t fatal_put, probe_put;
   assign fatal_put = wb[wb_fatal[0] ? 0 : 1];
@@ -488,7 +488,7 @@ module coherence_l1d #(
 `endif
   logic [EpSlots-1:0] ep_done_valid, ep_write_done, ep_g_ready, ep_u_ready;
   logic [EpSlots-1:0][1:0] ep_done_status;
-  logic [EpSlots-1:0][ADDR_WIDTH+274:0] ep_grant;
+  logic [EpSlots-1:0][ADDR_WIDTH+coherence_pkg::ChGBits-1:0] ep_grant;
   // Preserve the final data selection instead of extracting a late enable.
   // verilog_format: off
 `ifdef FROST_XILINX_PRIMS
@@ -2135,7 +2135,7 @@ module coherence_l1d #(
   always_comb begin
     grant_other = '0;
     for (int ep = 1; ep < EpSlots; ep++)
-      grant_other |= ep_grant[ep] & {(ADDR_WIDTH + 275) {grant_other_first[ep]}};
+      grant_other |= ep_grant[ep] & {(ADDR_WIDTH + coherence_pkg::ChGBits) {grant_other_first[ep]}};
     grant = pick_onehot[0] ? ep_grant[0] : grant_other;
   end
   // Answer an ordinary-load grant on acceptance when every valid read has an
@@ -6618,7 +6618,7 @@ module coherence_l1d #(
   end
 `endif
 `ifdef STORE_DATA_PROOF
-  initial assert ($bits(ep_grant) == EpSlots * (ADDR_WIDTH + 275));
+  initial assert ($bits(ep_grant) == EpSlots * (ADDR_WIDTH + coherence_pkg::ChGBits));
   (* anyconst *) logic [ADDR_WIDTH-6:0] f_sector;
 `ifdef STORE_BYTE_WORD
   (* anyconst *) logic [2:0] f_byte_lane;

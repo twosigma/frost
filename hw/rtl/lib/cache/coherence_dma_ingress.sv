@@ -50,16 +50,16 @@ module coherence_dma_ingress #(
     output logic o_resp_error,
     output logic o_d_valid,
     input logic i_d_ready,
-    output logic [ADDR_WIDTH+311:0] o_d,
+    output logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_d,
     input logic i_g_valid,
     output logic o_g_ready,
-    input logic [ADDR_WIDTH+274:0] i_g,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_g,
     output logic o_c_valid,
     input logic i_c_ready,
-    output logic [ADDR_WIDTH+17:0] o_c,
+    output logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] o_c,
     input logic i_u_valid,
     output logic o_u_ready,
-    input logic [ADDR_WIDTH+14:0] i_u
+    input logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_u
 );
 `ifndef SYNTHESIS
   // Registers power up arbitrary and the reset can reach this module a few
@@ -89,7 +89,7 @@ module coherence_dma_ingress #(
     initial $fatal(1, "coherence_dma_ingress: SLOTS must be a power of two, 2 to 16");
   end
   phase_t phase_q[SLOTS];
-  logic [ADDR_WIDTH+311:0] packet_q[SLOTS];
+  logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] packet_q[SLOTS];
   logic [255:0] data_q[SLOTS];
   logic [5:0] tid_q[SLOTS];
   logic [SLOTS-1:0] error_q;
@@ -102,7 +102,7 @@ module coherence_dma_ingress #(
   logic d_stalled_q;
   logic available;
   logic [SLOTS-1:0] grant_match, release_match, c_valid, c_ready;
-  logic [SLOTS-1:0][ADDR_WIDTH+17:0] completions;
+  logic [SLOTS-1:0][ADDR_WIDTH+coherence_pkg::ChCBits-1:0] completions;
   coh_d_t incoming, demand;
   coh_g_t grant_in;
   coh_u_t release_in;
@@ -261,7 +261,7 @@ module coherence_dma_ingress #(
   assign pulse_free = o_resp_valid && phase_q[response_slot_q] == Respond;
   // A slot offering C stays in HaveGrant until its C is accepted.
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 18),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChCBits),
       .PORTS(SLOTS),
       .HOLD_VALID(1)
   ) completion_arbiter (

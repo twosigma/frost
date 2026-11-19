@@ -457,28 +457,28 @@ module cpu_top #(
 
   logic coherent_d_valid;
   logic coherent_d_ready;
-  logic [riscv_pkg::PhysAddrBits+311:0] coherent_d;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] coherent_d;
   logic coherent_p_valid;
   logic coherent_p_ready;
-  logic [riscv_pkg::PhysAddrBits+29:0] coherent_p;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] coherent_p;
   logic coherent_r_valid;
   logic coherent_r_ready;
-  logic [riscv_pkg::PhysAddrBits+274:0] coherent_r;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] coherent_r;
   logic coherent_w_valid;
   logic coherent_w_ready;
-  logic [riscv_pkg::PhysAddrBits+259:0] coherent_w;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] coherent_w;
   logic coherent_wa_valid;
   logic coherent_wa_ready;
-  logic [riscv_pkg::PhysAddrBits+10:0] coherent_wa;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] coherent_wa;
   logic coherent_g_valid;
   logic coherent_g_ready;
-  logic [riscv_pkg::PhysAddrBits+274:0] coherent_g;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] coherent_g;
   logic coherent_c_valid;
   logic coherent_c_ready;
-  logic [riscv_pkg::PhysAddrBits+17:0] coherent_c;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] coherent_c;
   logic coherent_u_valid;
   logic coherent_u_ready;
-  logic [riscv_pkg::PhysAddrBits+14:0] coherent_u;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] coherent_u;
 
 
 
@@ -490,23 +490,24 @@ module cpu_top #(
   logic cm_d_valid, cm_d_ready, cm_p_valid, cm_p_ready, cm_r_valid, cm_r_ready;
   logic cm_w_valid, cm_w_ready, cm_wa_valid, cm_wa_ready, cm_g_valid, cm_g_ready;
   logic cm_c_valid, cm_c_ready, cm_u_valid, cm_u_ready;
-  logic [riscv_pkg::PhysAddrBits+311:0] cm_d;
-  logic [ riscv_pkg::PhysAddrBits+29:0] cm_p;
-  logic [riscv_pkg::PhysAddrBits+274:0] cm_r, cm_g;
-  logic [riscv_pkg::PhysAddrBits+259:0] cm_w;
-  logic [ riscv_pkg::PhysAddrBits+10:0] cm_wa;
-  logic [ riscv_pkg::PhysAddrBits+17:0] cm_c;
-  logic [ riscv_pkg::PhysAddrBits+14:0] cm_u;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] cm_d;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] cm_p;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] cm_r;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] cm_g;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] cm_w;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] cm_wa;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] cm_c;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] cm_u;
   logic cm_fatal_error, cm_cluster_fatal;
   // The hart's line client: line_* on the hart's side, cm_line_* on the
   // cluster memory's.
   logic line_d_valid, line_d_ready, line_g_valid, line_c_valid, line_c_ready, line_u_valid;
   logic cm_line_d_valid, cm_line_d_ready, cm_line_g_valid, cm_line_g_ready;
   logic cm_line_c_valid, cm_line_c_ready, cm_line_u_valid, cm_line_u_ready;
-  logic [riscv_pkg::PhysAddrBits+311:0] line_d, cm_line_d;
-  logic [riscv_pkg::PhysAddrBits+274:0] line_g, cm_line_g;
-  logic [riscv_pkg::PhysAddrBits+17:0] line_c, cm_line_c;
-  logic [riscv_pkg::PhysAddrBits+14:0] line_u, cm_line_u;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] line_d, cm_line_d;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] line_g, cm_line_g;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] line_c, cm_line_c;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] line_u, cm_line_u;
   logic [riscv_pkg::PhysAddrBits-1:0] cm_cluster_fatal_addr;
   cache_perf_pkg::cache_instance_perf_events_t cm_l2_perf_events;
   cache_perf_pkg::cache_write_perf_events_t cm_l2_write_perf_events;
@@ -524,7 +525,7 @@ module cpu_top #(
   // Hart to home: demands and completions take credits, probe replies are
   // always taken, puts complete only when the home has consumed them.
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 312),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChDBits),
       .STAGES(LinkStages),
       .KIND  (1)
   ) link_d (
@@ -539,7 +540,7 @@ module cpu_top #(
       .o_payload(cm_d)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 18),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChCBits),
       .STAGES(LinkStages),
       .KIND  (1)
   ) link_c (
@@ -554,7 +555,7 @@ module cpu_top #(
       .o_payload(cm_c)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 275),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChRBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_r (
@@ -569,7 +570,7 @@ module cpu_top #(
       .o_payload(cm_r)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 260),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChWBits),
       .STAGES(LinkStages),
       .KIND  (2)
   ) link_w (
@@ -586,7 +587,7 @@ module cpu_top #(
   // Home to hart: probes take one credit (the L1D serves one probe at a
   // time), grants, releases and put acknowledgements are always taken.
   coherence_link #(
-      .WIDTH(riscv_pkg::PhysAddrBits + 30),
+      .WIDTH(riscv_pkg::PhysAddrBits + coherence_pkg::ChPBits),
       .STAGES(LinkStages),
       .KIND(1),
       .CREDITS(1)
@@ -602,7 +603,7 @@ module cpu_top #(
       .o_payload(coherent_p)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 275),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChGBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_g (
@@ -617,7 +618,7 @@ module cpu_top #(
       .o_payload(coherent_g)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 15),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChUBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_u (
@@ -634,7 +635,7 @@ module cpu_top #(
   // The line client's demands and completions take credits; its grants and
   // releases are always taken.
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 312),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChDBits),
       .STAGES(LinkStages),
       .KIND  (1)
   ) link_line_d (
@@ -649,7 +650,7 @@ module cpu_top #(
       .o_payload(cm_line_d)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 18),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChCBits),
       .STAGES(LinkStages),
       .KIND  (1)
   ) link_line_c (
@@ -664,7 +665,7 @@ module cpu_top #(
       .o_payload(cm_line_c)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 275),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChGBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_line_g (
@@ -679,7 +680,7 @@ module cpu_top #(
       .o_payload(line_g)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 15),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChUBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_line_u (
@@ -694,7 +695,7 @@ module cpu_top #(
       .o_payload(line_u)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 11),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChWaBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_wa (

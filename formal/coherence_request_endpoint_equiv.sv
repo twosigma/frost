@@ -24,10 +24,10 @@ module coherence_request_endpoint_equiv #(
     input logic i_rst,
     input logic i_epoch,
     input logic i_request_valid,
-    input logic [ADDR_WIDTH+311:0] i_request,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_request,
     input logic i_d_ready,
     input logic i_g_valid,
-    input logic [ADDR_WIDTH+274:0] i_g,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_g,
     input logic i_grant_ready,
     input logic i_done_valid,
     input logic [1:0] i_done_status,
@@ -35,7 +35,7 @@ module coherence_request_endpoint_equiv #(
     input logic i_error_disposed,
     input logic i_c_ready,
     input logic i_u_valid,
-    input logic [ADDR_WIDTH+14:0] i_u
+    input logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_u
 );
   logic f_past_valid = 1'b0;
   always_ff @(posedge i_clk) begin
@@ -44,13 +44,13 @@ module coherence_request_endpoint_equiv #(
   end
   logic ref_o_request_ready;
   logic ref_o_d_valid;
-  logic [ADDR_WIDTH+311:0] ref_o_d;
+  logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] ref_o_d;
   logic ref_o_g_ready;
   logic ref_o_grant_valid;
-  logic [ADDR_WIDTH+274:0] ref_o_grant;
+  logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] ref_o_grant;
   logic ref_o_done_ready;
   logic ref_o_c_valid;
-  logic [ADDR_WIDTH+17:0] ref_o_c;
+  logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] ref_o_c;
   logic ref_o_u_ready;
   logic ref_o_live;
   logic [6:0] ref_o_phase;
@@ -92,13 +92,13 @@ module coherence_request_endpoint_equiv #(
   for (genvar mode = 0; mode < 2; mode++) begin : gen_mode
     logic candidate_o_request_ready;
     logic candidate_o_d_valid;
-    logic [ADDR_WIDTH+311:0] candidate_o_d;
+    logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] candidate_o_d;
     logic candidate_o_g_ready;
     logic candidate_o_grant_valid;
-    logic [ADDR_WIDTH+274:0] candidate_o_grant;
+    logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] candidate_o_grant;
     logic candidate_o_done_ready;
     logic candidate_o_c_valid;
-    logic [ADDR_WIDTH+17:0] candidate_o_c;
+    logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] candidate_o_c;
     logic candidate_o_u_ready;
     logic candidate_o_live;
     logic [6:0] candidate_o_phase;

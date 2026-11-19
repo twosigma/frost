@@ -2736,7 +2736,7 @@ module frost_rvfi_platform #(
     assign hart_g = grant;
     assign g_ready = grant_dma ? dma_g_ready : grant_hart && (grant_line || hart_g_ready);
     coherence_d_arbiter #(
-        .WIDTH(riscv_pkg::PhysAddrBits + 18),
+        .WIDTH(riscv_pkg::PhysAddrBits + coherence_pkg::ChCBits),
         .PORTS(3),
         .HOLD_VALID(1)
     ) completions (

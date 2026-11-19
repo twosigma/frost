@@ -55,16 +55,16 @@ module coherence_readers_test_harness (
     output logic [2:0] o_if_response_id,
     output logic o_d_valid,
     input logic i_d_ready,
-    output logic [343:0] o_d,
+    output logic [32+coherence_pkg::ChDBits-1:0] o_d,
     input logic i_g_valid,
     output logic o_g_ready,
-    input logic [306:0] i_g,
+    input logic [32+coherence_pkg::ChGBits-1:0] i_g,
     output logic o_c_valid,
     input logic i_c_ready,
-    output logic [49:0] o_c,
+    output logic [32+coherence_pkg::ChCBits-1:0] o_c,
     input logic i_u_valid,
     output logic o_u_ready,
-    input logic [46:0] i_u
+    input logic [32+coherence_pkg::ChUBits-1:0] i_u
 );
   logic fetch_req;
   logic [31:0] fetch_addr, line_addr;

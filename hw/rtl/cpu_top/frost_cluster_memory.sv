@@ -80,41 +80,41 @@ module frost_cluster_memory #(
 
     input logic i_coherent_d_valid,
     output logic o_coherent_d_ready,
-    input logic [riscv_pkg::PhysAddrBits+311:0] i_coherent_d,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] i_coherent_d,
     output logic o_coherent_p_valid,
     input logic i_coherent_p_ready,
-    output logic [riscv_pkg::PhysAddrBits+29:0] o_coherent_p,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] o_coherent_p,
     input logic i_coherent_r_valid,
     output logic o_coherent_r_ready,
-    input logic [riscv_pkg::PhysAddrBits+274:0] i_coherent_r,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] i_coherent_r,
     input logic i_coherent_w_valid,
     output logic o_coherent_w_ready,
-    input logic [riscv_pkg::PhysAddrBits+259:0] i_coherent_w,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] i_coherent_w,
     output logic o_coherent_wa_valid,
     input logic i_coherent_wa_ready,
-    output logic [riscv_pkg::PhysAddrBits+10:0] o_coherent_wa,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] o_coherent_wa,
     output logic o_coherent_g_valid,
     input logic i_coherent_g_ready,
-    output logic [riscv_pkg::PhysAddrBits+274:0] o_coherent_g,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] o_coherent_g,
     input logic i_coherent_c_valid,
     output logic o_coherent_c_ready,
-    input logic [riscv_pkg::PhysAddrBits+17:0] i_coherent_c,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] i_coherent_c,
     output logic o_coherent_u_valid,
     input logic i_coherent_u_ready,
-    output logic [riscv_pkg::PhysAddrBits+14:0] o_coherent_u,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] o_coherent_u,
 
     // The hart's line client (source 0, class 3): D and C wait for
     // acceptance; its G and U are always taken.
     input logic i_line_d_valid,
     output logic o_line_d_ready,
-    input logic [riscv_pkg::PhysAddrBits+311:0] i_line_d,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] i_line_d,
     output logic o_line_g_valid,
-    output logic [riscv_pkg::PhysAddrBits+274:0] o_line_g,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] o_line_g,
     input logic i_line_c_valid,
     output logic o_line_c_ready,
-    input logic [riscv_pkg::PhysAddrBits+17:0] i_line_c,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] i_line_c,
     output logic o_line_u_valid,
-    output logic [riscv_pkg::PhysAddrBits+14:0] o_line_u,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] o_line_u,
 
     // The hart's uncached and Device data requests.
     input logic i_data_req_valid,
@@ -473,7 +473,7 @@ module frost_cluster_memory #(
     // Every C source holds its offer until acceptance; the line client takes
     // the last port, as for D.
     coherence_d_arbiter #(
-        .WIDTH(riscv_pkg::PhysAddrBits + 18),
+        .WIDTH(riscv_pkg::PhysAddrBits + coherence_pkg::ChCBits),
         .PORTS(4),
         .HOLD_VALID(1)
     ) completions (

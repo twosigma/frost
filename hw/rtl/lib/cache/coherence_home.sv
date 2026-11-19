@@ -63,34 +63,34 @@ module coherence_home #(
     input logic i_fatal_stop,
     input logic i_d_valid,
     output logic o_d_ready,
-    input logic [ADDR_WIDTH+311:0] i_d,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_d,
     // The fast D port (FAST_D): o_fast_ready reads registers only, and a
     // request presented while it is set is admitted. Tie i_fast_valid low
     // without FAST_D.
     input logic i_fast_valid,
     output logic o_fast_ready,
-    input logic [ADDR_WIDTH+311:0] i_fast_d,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_fast_d,
     output logic o_p_valid,
     input logic i_p_ready,
-    output logic [ADDR_WIDTH+29:0] o_p,
+    output logic [ADDR_WIDTH+coherence_pkg::ChPBits-1:0] o_p,
     input logic i_r_valid,
     output logic o_r_ready,
-    input logic [ADDR_WIDTH+274:0] i_r,
+    input logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] i_r,
     input logic i_w_valid,
     output logic o_w_ready,
-    input logic [ADDR_WIDTH+259:0] i_w,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] i_w,
     output logic o_wa_valid,
     input logic i_wa_ready,
-    output logic [ADDR_WIDTH+10:0] o_wa,
+    output logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] o_wa,
     output logic o_g_valid,
     input logic i_g_ready,
-    output logic [ADDR_WIDTH+274:0] o_g,
+    output logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] o_g,
     input logic i_c_valid,
     output logic o_c_ready,
-    input logic [ADDR_WIDTH+17:0] i_c,
+    input logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] i_c,
     output logic o_u_valid,
     input logic i_u_ready,
-    output logic [ADDR_WIDTH+14:0] o_u,
+    output logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] o_u,
     // Registered advice for loading new predictions. The previous cycle
     // had more than PREFETCH_RESERVE free fills and, in a multi-slot home,
     // at least two free write-back slots.
@@ -271,7 +271,7 @@ module coherence_home #(
   logic [RESULTS:0] image_select;
   logic [255:0] image_data;
   logic [COMPLETIONS-1:0] waiting, park, wake, wake_error;
-  logic [COMPLETIONS-1:0][ADDR_WIDTH+311:0] waiting_request;
+  logic [COMPLETIONS-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] waiting_request;
   logic [COMPLETIONS-1:0][ADDR_WIDTH-1:0] waiting_addr;
   logic [COMPLETIONS-1:0][3:0] waiting_opcode;
   logic retry_valid, retry_park, pin_valid;
@@ -296,7 +296,7 @@ module coherence_home #(
   logic work_counted;
   logic [RESULTS-1:0][WayBits-1:0] engine_way;
   logic [RESULTS-1:0][255:0] engine_image;
-  logic [RESULTS-1:0][ADDR_WIDTH+274:0] engine_result_payload;
+  logic [RESULTS-1:0][ADDR_WIDTH+coherence_pkg::ChGBits-1:0] engine_result_payload;
   logic [RESULTS-1:0][LINE_BYTES-1:0] engine_update_mask;
   logic [RESULTS-1:0][8*LINE_BYTES-1:0] engine_update_data;
   logic [Clients-1:0] tag_valid, tag_ready, read_valid, read_ready;
@@ -310,8 +310,8 @@ module coherence_home #(
   logic [Clients-1:0][TagPacketBits-1:0] tag_payload;
   logic [Clients-1:0][ReadPacketBits-1:0] read_payload;
   logic [Clients-1:0][UpdatePacketBits-1:0] update_payload;
-  logic [Clients-1:0][ADDR_WIDTH+29:0] probe_payload;
-  logic [Clients-1:0][ADDR_WIDTH+10:0] ack_payload;
+  logic [Clients-1:0][ADDR_WIDTH+coherence_pkg::ChPBits-1:0] probe_payload;
+  logic [Clients-1:0][ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] ack_payload;
   tag_packet_t tag_request;
   read_packet_t row_request;
   update_packet_t update_request;
@@ -319,7 +319,7 @@ module coherence_home #(
   logic update_request_valid, update_request_ready;
   logic probe_out_valid, ack_out_valid, result_valid, result_ready;
   logic [RESULTS-1:0] result_selected, result_match;
-  logic [ADDR_WIDTH+274:0] result_bits;
+  logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] result_bits;
   logic result_take;
   logic [ADDR_WIDTH+29:0] probe_out;
   logic [ADDR_WIDTH+10:0] ack_out;
@@ -465,14 +465,14 @@ module coherence_home #(
   coh_g_t forward_result;
   logic [255:0] forward_data, forward_data_q;
   logic [FILLS-1:0] fill_wake;
-  logic [FILLS-1:0][ADDR_WIDTH+29:0] fill_probe;
+  logic [FILLS-1:0][ADDR_WIDTH+coherence_pkg::ChPBits-1:0] fill_probe;
   // Held packets are stored as plain vectors and read through typed views.
-  logic [ADDR_WIDTH+10:0] fill_ack_q[FILLS];
+  logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] fill_ack_q[FILLS];
   logic [NUM_WB-1:0] wb_valid_q, wb_frozen_q, wb_sent_q;
   logic [ADDR_WIDTH-1:0] wb_addr_q[NUM_WB];
   // Keep reply capture on the final data mux rather than a merged clock enable.
   logic [8*LINE_BYTES-1:0] wb_data_q[NUM_WB];
-  logic [ADDR_WIDTH+259:0] put_q[Puts];
+  logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] put_q[Puts];
   logic [Puts-1:0] put_maintenance;
   logic [Puts-1:0][ADDR_WIDTH-1:0] put_addr;
   logic [Puts-1:0][WayBits-1:0] put_way_q;
@@ -860,7 +860,8 @@ module coherence_home #(
   always_comb begin
     result_bits = '0;
     for (int engine = 0; engine < int'(RESULTS); engine++)
-    result_bits |= {(ADDR_WIDTH + 275) {result_selected[engine]}} & engine_result_payload[engine];
+    result_bits |= {(ADDR_WIDTH + coherence_pkg::ChGBits) {result_selected[engine]}} &
+        engine_result_payload[engine];
   end
   assign result = coh_g_t'(result_bits);
   coherence_d_arbiter #(
@@ -921,7 +922,7 @@ module coherence_home #(
       .o_payload(update_request)
   );
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 30),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChPBits),
       .PORTS(Clients),
       .HOLD_VALID(1)
   ) probe_arbiter (
@@ -939,7 +940,7 @@ module coherence_home #(
       .o_payload(probe_out)
   );
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 11),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChWaBits),
       .PORTS(Clients),
       .HOLD_VALID(1)
   ) ack_arbiter (

@@ -99,7 +99,7 @@ module line_client_link #(
       .i_u(client_u)
   );
   coherence_link #(
-      .WIDTH(P + 312),
+      .WIDTH(P + coherence_pkg::ChDBits),
       .STAGES(STAGES),
       .CREDITS(DCredits),
       .KIND(1)
@@ -115,7 +115,7 @@ module line_client_link #(
       .o_payload(home_d)
   );
   coherence_link #(
-      .WIDTH (P + 18),
+      .WIDTH (P + coherence_pkg::ChCBits),
       .STAGES(STAGES),
       .KIND  (1)
   ) link_c (
@@ -130,7 +130,7 @@ module line_client_link #(
       .o_payload(home_c)
   );
   coherence_link #(
-      .WIDTH (P + 275),
+      .WIDTH (P + coherence_pkg::ChGBits),
       .STAGES(STAGES),
       .KIND  (0)
   ) link_g (
@@ -145,7 +145,7 @@ module line_client_link #(
       .o_payload(client_g)
   );
   coherence_link #(
-      .WIDTH (P + 15),
+      .WIDTH (P + coherence_pkg::ChUBits),
       .STAGES(STAGES),
       .KIND  (0)
   ) link_u (

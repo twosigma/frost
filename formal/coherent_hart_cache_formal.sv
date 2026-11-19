@@ -370,16 +370,16 @@ module coherent_hart_cache_formal #(
   riscv_pkg::ptw_resp_t translation;
   logic [2:0] d_valid, d_ready, c_valid, c_ready;
   logic [2:0] g_ready, u_ready;
-  logic [2:0][AddrWidth+311:0] demands;
-  logic [2:0][AddrWidth+17:0] completions;
+  logic [2:0][AddrWidth+coherence_pkg::ChDBits-1:0] demands;
+  logic [2:0][AddrWidth+coherence_pkg::ChCBits-1:0] completions;
   coh_c_t completion;
   coh_g_t grant;
   logic g_valid, u_valid;
   logic p_valid, p_ready, r_valid, r_ready, wa_valid, wa_ready;
-  logic [AddrWidth+29:0] probe;
+  logic [AddrWidth+coherence_pkg::ChPBits-1:0] probe;
   coh_r_t reply;
-  logic [AddrWidth+10:0] ack;
-  logic [AddrWidth+259:0] put;
+  logic [AddrWidth+coherence_pkg::ChWaBits-1:0] ack;
+  logic [AddrWidth+coherence_pkg::ChWBits-1:0] put;
   coherent_hart_cache #(
       .ADDR_WIDTH(AddrWidth),
       .CACHE_BYTES(64),
@@ -611,7 +611,7 @@ module coherent_hart_cache_formal #(
     );
   end
   coherence_d_arbiter #(
-      .WIDTH(AddrWidth + 312),
+      .WIDTH(AddrWidth + coherence_pkg::ChDBits),
       .PORTS(3)
   ) demand_arbiter (
       .i_clk,
@@ -625,7 +625,7 @@ module coherent_hart_cache_formal #(
       .o_payload(demand)
   );
   coherence_d_arbiter #(
-      .WIDTH(AddrWidth + 18),
+      .WIDTH(AddrWidth + coherence_pkg::ChCBits),
       .PORTS(3),
       .HOLD_VALID(1)
   ) complete_arbiter (
@@ -652,8 +652,8 @@ module coherent_hart_cache_formal #(
     Completed
   } entry_state_t;
   logic [Slots-1:0][2:0] state_q;
-  logic [Slots-1:0][AddrWidth+311:0] request_q;
-  logic [Slots-1:0][AddrWidth+274:0] grant_q;
+  logic [Slots-1:0][AddrWidth+coherence_pkg::ChDBits-1:0] request_q;
+  logic [Slots-1:0][AddrWidth+coherence_pkg::ChGBits-1:0] grant_q;
   logic [Slots-1:0][8:0] request_key, grant_key;
   logic [Slots-1:0][AddrWidth-1:0] request_address, grant_address;
   logic [Slots-1:0][5:0] grant_tid;
@@ -774,7 +774,7 @@ module coherent_hart_cache_formal #(
   end
   coh_wa_t put_ack;
   logic engine_wa_valid;
-  logic [AddrWidth+10:0] engine_wa;
+  logic [AddrWidth+coherence_pkg::ChWaBits-1:0] engine_wa;
   assign put_ready = !rst && !(|home_live_q) && engine_idle && !put_pending_q &&
       !put_ack_q && accept_put;
   always_comb begin

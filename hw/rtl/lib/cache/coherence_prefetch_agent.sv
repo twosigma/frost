@@ -69,16 +69,16 @@ module coherence_prefetch_agent #(
     // Requester ports toward the home (source 3).
     output logic o_d_valid,
     input logic i_d_ready,
-    output logic [ADDR_WIDTH+311:0] o_d,
+    output logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_d,
     input logic i_g_valid,
     output logic o_g_ready,
-    input logic [ADDR_WIDTH+274:0] i_g,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_g,
     output logic o_c_valid,
     input logic i_c_ready,
-    output logic [ADDR_WIDTH+17:0] o_c,
+    output logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] o_c,
     input logic i_u_valid,
     output logic o_u_ready,
-    input logic [ADDR_WIDTH+14:0] i_u
+    input logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_u
 );
   `FROST_COHERENCE_TYPES(ADDR_WIDTH)
   localparam int unsigned Slots = 4;
@@ -159,9 +159,9 @@ module coherence_prefetch_agent #(
   logic [Slots-1:0] ep_request_valid, ep_request_ready, ep_d_valid, ep_d_ready, ep_g_ready;
   logic [Slots-1:0] ep_grant_valid, ep_c_valid, ep_c_ready, ep_u_ready, ep_live;
   logic [Slots-1:0] data_match, if_match;
-  logic [Slots-1:0][ADDR_WIDTH+311:0] ep_d;
-  logic [Slots-1:0][ADDR_WIDTH+274:0] ep_grant;
-  logic [Slots-1:0][ADDR_WIDTH+17:0] ep_c;
+  logic [Slots-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] ep_d;
+  logic [Slots-1:0][ADDR_WIDTH+coherence_pkg::ChGBits-1:0] ep_grant;
+  logic [Slots-1:0][ADDR_WIDTH+coherence_pkg::ChCBits-1:0] ep_c;
   logic [Slots-1:0][LineBits-1:0] live_line;
 
   // The instruction table, or its idle tie-offs.
@@ -358,7 +358,7 @@ module coherence_prefetch_agent #(
   end
 
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 312),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChDBits),
       .PORTS(Slots)
   ) demands (
       .i_clk,
@@ -373,7 +373,7 @@ module coherence_prefetch_agent #(
   );
   // Each endpoint holds its C offer until acceptance.
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 18),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChCBits),
       .PORTS(Slots),
       .HOLD_VALID(1)
   ) completions (
