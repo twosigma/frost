@@ -122,6 +122,7 @@ fpga/site.env
 /sw/uboot/build/
 /sw/uboot/build-purecap/
 /sw/apps/rvy_directed/build/
+/sw/apps/rvy_hybrid_stress/build/
 /boards/vcu118/frost.dtb
 /boards/vcu118/frost_vector.dtb
 
