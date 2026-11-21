@@ -25,7 +25,7 @@ import cocotb
 from pathlib import Path
 from typing import Any
 from cocotb.triggers import RisingEdge, FallingEdge, Timer
-from config import MASK32, MASK_XLEN
+from config import MASK32, MASK_XLEN, RVY
 
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_interface import (
     pack_alloc_request,
@@ -96,19 +96,30 @@ def _parse_instr_op_enum() -> dict[str, int]:
 
     result: dict[str, int] = {}
     next_val = 0
+    built = {"`ifdef FROST_RVY": RVY}
+    skipped: list[bool] = []
     for raw_line in match.group(1).splitlines():
         line = re.sub(r"//.*", "", raw_line).strip().rstrip(",")
         if not line:
             continue
+        # The capability operations are members of an RVY build only.
+        if line in built:
+            skipped.append(not built[line])
+            continue
+        if line == "`endif" and skipped:
+            skipped.pop()
+            continue
+        if any(skipped):
+            continue
 
         assigned = re.fullmatch(
-            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'[bBdDhHoO])?([0-9a-fA-F_]+)",
+            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'s?[bBdDhHoO])?([0-9a-fA-F_]+)",
             line,
         )
         if assigned:
             digits = assigned.group(2).replace("_", "")
             base = 10
-            base_match = re.search(r"'([bBdDhHoO])", line)
+            base_match = re.search(r"'s?([bBdDhHoO])", line)
             if base_match:
                 base = {"b": 2, "d": 10, "h": 16, "o": 8}[base_match.group(1).lower()]
             next_val = int(digits, base)

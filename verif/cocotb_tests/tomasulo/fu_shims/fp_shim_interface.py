@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from cocotb.triggers import FallingEdge, RisingEdge
-from config import FLEN, INSTR_OP_WIDTH, MASK32, MASK_VAL, MASK_XLEN, VAL_W, XLEN
+from config import FLEN, INSTR_OP_WIDTH, MASK32, MASK_VAL, MASK_XLEN, RVY, VAL_W, XLEN
 
 # =============================================================================
 # Width constants from riscv_pkg
@@ -166,11 +166,11 @@ def pack_rs_issue(
     bit += 1
     val |= (imm & MASK_XLEN) << bit
     bit += XLEN
-    val |= (src3_value & MASK64) << bit
+    val |= (src3_value & MASK_VAL) << bit
     bit += VAL_W
-    val |= (src2_value & MASK64) << bit
+    val |= (src2_value & MASK_VAL) << bit
     bit += VAL_W
-    val |= (src1_value & MASK64) << bit
+    val |= (src1_value & MASK_VAL) << bit
     bit += VAL_W
     val |= (op & MASK_OP) << bit
     bit += OP_WIDTH
@@ -254,23 +254,34 @@ def _parse_instr_op_enum() -> dict[str, int]:
     body = m.group(1)
     result: dict[str, int] = {}
     next_val = 0
+    built = {"`ifdef FROST_RVY": RVY}
+    skipped: list[bool] = []
     for line in body.splitlines():
         line = re.sub(r"//.*", "", line)  # strip comments
         line = re.sub(r"/\*.*?\*/", "", line)  # strip inline /* */
         line = line.strip().rstrip(",")
         if not line:
             continue
+        # The capability operations are members of an RVY build only.
+        if line in built:
+            skipped.append(not built[line])
+            continue
+        if line == "`endif" and skipped:
+            skipped.pop()
+            continue
+        if any(skipped):
+            continue
         # NAME = VALUE  (explicit assignment)
         # Supports: plain decimal (5), sized (8'd5, 32'hFF), unsized ('hFF),
         # octal (8'o17), binary (4'b1010), with optional _ separators.
         em = re.fullmatch(
-            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'[bBdDhHoO])?([0-9a-fA-F_]+)",
+            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'s?[bBdDhHoO])?([0-9a-fA-F_]+)",
             line,
         )
         if em:
             digits = em.group(2).replace("_", "")
             base = 10
-            bm = re.search(r"'([bBdDhHoO])", line)
+            bm = re.search(r"'s?([bBdDhHoO])", line)
             if bm:
                 base = {"b": 2, "d": 10, "h": 16, "o": 8}[bm.group(1).lower()]
             try:

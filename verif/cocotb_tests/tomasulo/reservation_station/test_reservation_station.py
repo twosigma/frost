@@ -63,15 +63,26 @@ def _parse_op_value(name: str) -> int:
     if not m:
         raise RuntimeError("Could not find instr_op_e")
     val = 0
+    built = {"`ifdef FROST_RVY": RVY}
+    skipped: list[bool] = []
     for line in m.group(1).splitlines():
         line = re.sub(r"//.*", "", line).strip().rstrip(",")
         if not line:
             continue
+        # The capability operations are members of an RVY build only.
+        if line in built:
+            skipped.append(not built[line])
+            continue
+        if line == "`endif" and skipped:
+            skipped.pop()
+            continue
+        if any(skipped):
+            continue
         em = re.fullmatch(
-            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'[bBdDhHoO])?([0-9a-fA-F_]+)", line
+            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'s?[bBdDhHoO])?([0-9a-fA-F_]+)", line
         )
         if em:
-            bm = re.search(r"'([bBdDhHoO])", line)
+            bm = re.search(r"'s?([bBdDhHoO])", line)
             base = {"b": 2, "d": 10, "h": 16, "o": 8}[bm.group(1).lower()] if bm else 10
             val = int(em.group(2).replace("_", ""), base)
             if em.group(1) == name:

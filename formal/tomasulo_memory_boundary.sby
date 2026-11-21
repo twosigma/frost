@@ -63,7 +63,7 @@ read -formal -sv reservation_station.sv
 read -sv cdb_arbiter.sv
 read -sv fu_cdb_adapter.sv
 read -sv int_alu_shim.sv
-read -sv int_muldiv_shim.sv
+read -sv rvy_cap_unit.sv int_muldiv_shim.sv
 read -sv load_unit.sv
 read -sv coherent_l0_flags.sv
 read -formal -D WRAPPER_MEMORY_BOUNDARY -sv lq_l0_cache.sv
@@ -192,6 +192,7 @@ bmc_integrated: opt_clean
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/rvy_cap_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv

@@ -34,6 +34,10 @@
  * faults complete as exceptions. A CSR instruction sends its write operand to
  * the CDB; the CSR itself is read and written at commit. The CSR operand and
  * the fetch-fault value enter the result through the ALU's i_side_result.
+ *
+ * With riscv_pkg::RVY the shim also executes the capability address
+ * arithmetic, whose result replaces the ALU's. Without RVY none of it is
+ * elaborated.
  */
 module int_alu_shim #(
     parameter bit USE_SHIFT_AMOUNT_HINT = 1'b0
@@ -138,13 +142,93 @@ module int_alu_shim #(
   );
 
   // ---------------------------------------------------------------------------
+  // RVY address arithmetic (RVY only)
+  // ---------------------------------------------------------------------------
+  // YMV, YADD[I], YADDRW and YSHnADD[.UW] keep the metadata and derived
+  // fields of the capability operand and change its address. The result's
+  // capability tag survives if the operand has it, is not sealed and the new
+  // address is in its Representable Range (which a capability failing
+  // integrity never is). YMV copies the operand whole. The shifted forms take
+  // the capability from rs2 and the integer from rs1.
+  logic                       rvy_op;
+  logic [riscv_pkg::ValW-1:0] rvy_value;
+`ifdef FROST_RVY
+  if (riscv_pkg::RVY) begin : gen_rvy_alu
+    riscv_pkg::yval_t src1, src2, cap;
+    riscv_pkg::ydrv_t cap_drv;
+    logic is_shift_add, is_uw;
+    logic [2:0] shift;
+    logic [riscv_pkg::XLEN-1:0] increment, sum, new_addr;
+    logic representable;
+
+    assign src1   = riscv_pkg::yval_t'(i_rs_issue.src1_value);
+    assign src2   = riscv_pkg::yval_t'(i_rs_issue.src2_value);
+    assign rvy_op = riscv_pkg::rvy_is_alu_op(i_rs_issue.op);
+
+    always_comb begin
+      is_shift_add = 1'b1;
+      is_uw = 1'b0;
+      shift = 3'd0;
+      unique case (i_rs_issue.op)
+        riscv_pkg::YSH1ADD: shift = 3'd1;
+        riscv_pkg::YSH2ADD: shift = 3'd2;
+        riscv_pkg::YSH3ADD: shift = 3'd3;
+        riscv_pkg::YSH4ADD: shift = 3'd4;
+        riscv_pkg::YSH1ADD_UW: begin
+          is_uw = 1'b1;
+          shift = 3'd1;
+        end
+        riscv_pkg::YSH2ADD_UW: begin
+          is_uw = 1'b1;
+          shift = 3'd2;
+        end
+        riscv_pkg::YSH3ADD_UW: begin
+          is_uw = 1'b1;
+          shift = 3'd3;
+        end
+        riscv_pkg::YSH4ADD_UW: begin
+          is_uw = 1'b1;
+          shift = 3'd4;
+        end
+        default: is_shift_add = 1'b0;
+      endcase
+
+      cap = is_shift_add ? src2 : src1;
+      cap_drv = riscv_pkg::ydrv(cap);
+      if (is_shift_add)
+        increment = (is_uw ? riscv_pkg::XLEN'(src1.addr[31:0]) : src1.addr) << shift;
+      else if (i_rs_issue.use_imm) increment = i_rs_issue.imm;  // YADDI
+      else increment = src2.addr;
+      sum = cap.addr + increment;
+
+      if (i_rs_issue.op == riscv_pkg::YADDRW) begin
+        new_addr = src2.addr;
+        representable = riscv_pkg::yrep_set(cap.addr, src2.addr, cap_drv);
+      end else begin
+        new_addr = sum;
+        representable = riscv_pkg::yrep_inc(cap.addr, increment, sum, cap_drv);
+      end
+
+      if (i_rs_issue.op == riscv_pkg::YMV) rvy_value = riscv_pkg::ValW'(src1);
+      else
+        rvy_value = riscv_pkg::ValW'({
+          cap.drv_x, cap.ctag && !cap.meta[riscv_pkg::YMetaCT] && representable, cap.meta, new_addr
+        });
+    end
+  end
+`else
+  assign rvy_op = 1'b0;
+  assign rvy_value = '0;
+`endif
+
+  // ---------------------------------------------------------------------------
   // Pack output into fu_complete_t
   // ---------------------------------------------------------------------------
   always_comb begin
     o_fu_complete.tag       = i_rs_issue.rob_tag;
     // The RS clears this hint for conditional branches.
     o_fu_complete.valid     = i_rs_issue.valid & i_issue_writes_cdb_hint;
-    o_fu_complete.value     = riscv_pkg::ValW'(alu_result);
+    o_fu_complete.value     = rvy_op ? rvy_value : riscv_pkg::ValW'(alu_result);
     o_fu_complete.exception = 1'b0;
     o_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
     o_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);

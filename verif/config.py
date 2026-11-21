@@ -97,9 +97,6 @@ SHIFT_AMOUNT_MASK: Final[int] = (1 << SHIFT_AMOUNT_BITS) - 1
 SHIFT_AMOUNT_MASK_W: Final[int] = 0x1F
 """Mask for RV64 W-form shift amounts (always 5 bits)."""
 
-INSTR_OP_WIDTH: Final[int] = 8
-"""Packed width of riscv_pkg::instr_op_e (riscv_pkg::InstrOpWidth)."""
-
 # ============================================================================
 # DUT Signal Path Configuration
 # ============================================================================
@@ -191,6 +188,12 @@ def _verilog_define(name: str, default: int) -> int:
 
 RVY: Final[bool] = _verilog_define("FROST_RVY", 0) != 0
 """Whether the build selects RVY (riscv_pkg::RVY); off unless FROST_RVY=1."""
+
+INSTR_OP_WIDTH: Final[int] = 9 if RVY else 8
+"""Packed width of riscv_pkg::instr_op_e (riscv_pkg::InstrOpWidth).
+
+An RVY build's capability operations need a ninth bit.
+"""
 
 VAL_W: Final[int] = 154 if RVY else FLEN
 """Register-value carrier width (riscv_pkg::ValW).

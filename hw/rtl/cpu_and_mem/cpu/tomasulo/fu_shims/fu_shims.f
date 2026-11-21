@@ -16,6 +16,9 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
 
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
 
+# RVY capability unit (instantiated by the MUL/DIV shim only with FROST_RVY)
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/rvy_cap_unit.sv
+
 # Integer MUL/DIV shim (MUL_RS -> multiplier/divider -> fu_complete_t)
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
 

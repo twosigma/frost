@@ -4336,18 +4336,18 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
   // The bypass qualifiers must track the architectural write enables
   // cycle-for-cycle outside reset/full-flush cycles.
-  // What an integer register write may hold with RVY. No unit produces a
-  // capability yet, so every write is a scalar, zero above XLEN. A commit that
-  // adds a capability producer restates this check for that producer; it is
-  // not to be removed.
+  // What an integer register write may hold with RVY: a well-formed value,
+  // whose derived fields are those of its metadata and whose capability tag,
+  // if set, implies integrity. A scalar, zero above XLEN, is one. Capability
+  // producers are checked where they broadcast (tomasulo_wrapper).
   if (riscv_pkg::RVY) begin : gen_rvy_int_write_checks
     always_ff @(posedge i_clk) begin
       if (reset_seen_q && !i_rst) begin
         if (port0_int_we) begin
-          p_port0_int_write_is_scalar : assert (riscv_pkg::val_is_scalar(port0_int_data));
+          p_port0_int_write_is_wellformed : assert (riscv_pkg::val_is_wellformed(port0_int_data));
         end
         if (port1_int_we) begin
-          p_port1_int_write_is_scalar : assert (riscv_pkg::val_is_scalar(port1_int_data));
+          p_port1_int_write_is_wellformed : assert (riscv_pkg::val_is_wellformed(port1_int_data));
         end
       end
     end
@@ -7968,6 +7968,7 @@ module cpu_ooo #(
   completion_owner_mask_t completion_owner_mem, completion_owner_vec;
   completion_owner_mask_t completion_owner_edge, completion_owner_flush;
   completion_owner_mask_t completion_owner_step_drain;
+  completion_owner_mask_t completion_owner_cap;
   completion_owner_mask_t completion_owner_all, completion_owner_missing;
 
   function automatic completion_owner_mask_t completion_packet_owner(
@@ -8111,6 +8112,29 @@ module cpu_ooo #(
     assign completion_owner_vec = '0;
   end
 
+`ifdef FROST_RVY
+  if (riscv_pkg::RVY) begin : gen_completion_owner_cap
+    // The capability unit behind the divider's completion port holds an
+    // operation from stage P through its result FIFO, as the MUL tracker does.
+    // The FIFO head it presents is also div_shim_out.
+    always_comb begin
+      completion_owner_cap = '0;
+      if (u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.p_valid &&
+          !u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.p_flushed)
+        completion_owner_cap[u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.p_tag] = 1'b1;
+      if (u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.a_valid &&
+          !u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.a_flushed)
+        completion_owner_cap[u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.a_tag] = 1'b1;
+      for (int q = 0; q < u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.FifoDepth; q++)
+        if (u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.fifo_valid[q] &&
+            !u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.fifo_flushed[q])
+          completion_owner_cap[u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.fifo_tag[q]] = 1'b1;
+    end
+  end
+`else
+  assign completion_owner_cap = '0;
+`endif
+
   always_comb begin
     completion_owner_edge = '0;
     if (u_tomasulo.u_rob.i_cdb_write.valid)
@@ -8137,7 +8161,7 @@ module cpu_ooo #(
       {riscv_pkg::ReorderBufferDepth{step_done_q && trap_mret_commit_hold_q}};
   assign completion_owner_all = completion_owner_rs | completion_owner_fu |
       completion_owner_mem | completion_owner_vec | completion_owner_edge | completion_owner_flush |
-      completion_owner_step_drain;
+      completion_owner_step_drain | completion_owner_cap;
   assign completion_owner_missing = u_tomasulo.u_rob.rob_valid &
       ~u_tomasulo.u_rob.rob_done & ~completion_owner_all;
 

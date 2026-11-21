@@ -142,6 +142,7 @@ repos:
             perf-modeling/(frost_perf_model|board_workloads|calibration/trace_contract|tools/run_calibration|tools/board_calibration|tests/test_trace_contract)\.py|
             tests/test_pa_bridge_mutation\.py|
             tests/test_rvy_cap_mutation\.py|
+            verif/models/rvy_cap_model\.py|
             verif/testrig/compressed_mops\.py|
             verif/testrig/fp_ext\.py|
             tests/test_slang_frontend\.py|
@@ -222,7 +223,7 @@ repos:
             tests/test_(ddr_width_config|ptw_high_addr)\.sv|
             formal/pointer_masking\.sv|
             formal/rvy_(cap_reference|bounds_equiv|cap_equiv)\.sv|
-            hw/rtl/cpu_and_mem/cpu/cpu_ooo/rvy/rvy_pcc\.sv|
+            hw/rtl/cpu_and_mem/cpu/(cpu_ooo/rvy/rvy_pcc|tomasulo/fu_shims/rvy_cap_unit)\.sv|
             formal/rs_payload_twin_formal\.sv|
             formal/gold_fp_div_unit\.sv|
             formal/gold_fp_fma_pipe\.sv|

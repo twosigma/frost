@@ -981,10 +981,10 @@ module tomasulo_wrapper #(
   // Do not use dont_touch here; it prevents that replication.
   (* keep = "true", equivalent_register_removal = "no", max_fanout = 24 *)
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] cdb_bus_int_rs_tag;
-  // INT_RS reads only value[XLEN-1:0]; its packet zero-extends to ValW.
+  // The whole value: with RVY an INT_RS operand can be a capability.
   // Keep value copies unreplicated to limit wiring; tag copies may replicate.
   (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
-  logic [riscv_pkg::XLEN-1:0] cdb_bus_int_rs_value;
+  logic [riscv_pkg::ValW-1:0] cdb_bus_int_rs_value;
   riscv_pkg::cdb_broadcast_t cdb_bus_2_comb;  // 2-wide CDB lane-1, combinational
   // Registered lane-1 metadata/fallback and its reconstructed view.
   (* equivalent_register_removal = "no" *) riscv_pkg::cdb_broadcast_t cdb_bus_2_q;
@@ -1008,9 +1008,9 @@ module tomasulo_wrapper #(
   (* equivalent_register_removal = "no" *) riscv_pkg::cdb_broadcast_t cdb_bus_2_int_rs;
   (* keep = "true", equivalent_register_removal = "no", max_fanout = 24 *)
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] cdb_bus_2_int_rs_tag;
-  // XLEN-wide lane-1 value copy, kept unreplicated to limit wiring.
+  // Lane-1 value copy, kept unreplicated to limit wiring.
   (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
-  logic [riscv_pkg::XLEN-1:0] cdb_bus_2_int_rs_value;
+  logic [riscv_pkg::ValW-1:0] cdb_bus_2_int_rs_value;
 
   // Forward declarations: adapter->arbiter signals (used here, defined below)
   riscv_pkg::fu_complete_t alu_adapter_to_arbiter;
@@ -1054,8 +1054,8 @@ module tomasulo_wrapper #(
   logic cdb_lane1_select_alu2_live_q;
   logic [riscv_pkg::ValW-1:0] cdb_bus_restored_value;
   logic [riscv_pkg::ValW-1:0] cdb_bus_2_restored_value;
-  logic [riscv_pkg::XLEN-1:0] cdb_bus_int_rs_restored_value;
-  logic [riscv_pkg::XLEN-1:0] cdb_bus_2_int_rs_restored_value;
+  logic [riscv_pkg::ValW-1:0] cdb_bus_int_rs_restored_value;
+  logic [riscv_pkg::ValW-1:0] cdb_bus_2_int_rs_restored_value;
   logic [riscv_pkg::XLEN-1:0] sq_cdb_bus_restored_value;
   logic [riscv_pkg::XLEN-1:0] sq_cdb_bus_2_restored_value;
 
@@ -1184,7 +1184,7 @@ module tomasulo_wrapper #(
     cdb_bus_fp_tag               <= cdb_bus_comb.tag;
     cdb_bus_mul_tag              <= cdb_bus_comb.tag;
     cdb_bus_mem_tag              <= cdb_bus_comb.tag;
-    cdb_bus_int_rs_value         <= cdb_lane0_tree_fallback_value_comb[riscv_pkg::XLEN-1:0];
+    cdb_bus_int_rs_value         <= cdb_lane0_tree_fallback_value_comb;
     cdb_lane0_select_alu_live_q  <= cdb_lane0_select_alu_live_comb;
     cdb_lane0_select_alu2_live_q <= cdb_lane0_select_alu2_live_comb;
   end
@@ -1202,13 +1202,13 @@ module tomasulo_wrapper #(
   );
 
   cdb_live_value_restore #(
-      .WIDTH(riscv_pkg::XLEN)
+      .WIDTH(riscv_pkg::ValW)
   ) u_cdb_lane0_int_rs_live_value_restore (
       .i_tree_fallback_value(cdb_bus_int_rs_value),
       .i_select_alu_live    (cdb_lane0_select_alu_live_q),
-      .i_alu_live_value     (alu_adapter_held_value[riscv_pkg::XLEN-1:0]),
+      .i_alu_live_value     (alu_adapter_held_value),
       .i_select_alu2_live   (cdb_lane0_select_alu2_live_q),
-      .i_alu2_live_value    (alu2_adapter_held_value[riscv_pkg::XLEN-1:0]),
+      .i_alu2_live_value    (alu2_adapter_held_value),
       .o_value              (cdb_bus_int_rs_restored_value)
   );
 
@@ -1264,11 +1264,7 @@ module tomasulo_wrapper #(
     cdb_bus_int_rs_qualified = cdb_bus_int_rs;
     cdb_bus_int_rs_qualified.valid = cdb_bus_int_rs_valid;
     cdb_bus_int_rs_qualified.tag = cdb_bus_int_rs_tag;
-    // Bits above XLEN are zero, not the broadcast value: INT_RS never reads
-    // them, and the local copy register is XLEN wide (see its declaration).
-    cdb_bus_int_rs_qualified.value = {
-      {(riscv_pkg::ValW - riscv_pkg::XLEN) {1'b0}}, cdb_bus_int_rs_restored_value
-    };
+    cdb_bus_int_rs_qualified.value = cdb_bus_int_rs_restored_value;
   end
 
   // Derive ROB CDB write from CDB broadcast
@@ -1325,7 +1321,7 @@ module tomasulo_wrapper #(
     cdb_bus_2_int_rs.fp_flags    <= cdb_bus_2_comb.fp_flags;
     cdb_bus_2_int_rs.fu_type     <= cdb_bus_2_comb.fu_type;
     cdb_bus_2_int_rs_tag         <= cdb_bus_2_comb.tag;
-    cdb_bus_2_int_rs_value       <= cdb_lane1_tree_fallback_value_comb[riscv_pkg::XLEN-1:0];
+    cdb_bus_2_int_rs_value       <= cdb_lane1_tree_fallback_value_comb;
     cdb_lane1_select_alu_live_q  <= cdb_lane1_select_alu_live_comb;
     cdb_lane1_select_alu2_live_q <= cdb_lane1_select_alu2_live_comb;
   end
@@ -1340,13 +1336,13 @@ module tomasulo_wrapper #(
   );
 
   cdb_live_value_restore #(
-      .WIDTH(riscv_pkg::XLEN)
+      .WIDTH(riscv_pkg::ValW)
   ) u_cdb_lane1_int_rs_live_value_restore (
       .i_tree_fallback_value(cdb_bus_2_int_rs_value),
       .i_select_alu_live    (cdb_lane1_select_alu_live_q),
-      .i_alu_live_value     (alu_adapter_held_value[riscv_pkg::XLEN-1:0]),
+      .i_alu_live_value     (alu_adapter_held_value),
       .i_select_alu2_live   (cdb_lane1_select_alu2_live_q),
-      .i_alu2_live_value    (alu2_adapter_held_value[riscv_pkg::XLEN-1:0]),
+      .i_alu2_live_value    (alu2_adapter_held_value),
       .o_value              (cdb_bus_2_int_rs_restored_value)
   );
 
@@ -1392,10 +1388,7 @@ module tomasulo_wrapper #(
     cdb_bus_2_int_rs_qualified = cdb_bus_2_int_rs;
     cdb_bus_2_int_rs_qualified.valid = cdb_bus_2_int_rs_valid;
     cdb_bus_2_int_rs_qualified.tag = cdb_bus_2_int_rs_tag;
-    // Bits above XLEN are zero, as for lane 0's XLEN-wide local value copy.
-    cdb_bus_2_int_rs_qualified.value = {
-      {(riscv_pkg::ValW - riscv_pkg::XLEN) {1'b0}}, cdb_bus_2_int_rs_restored_value
-    };
+    cdb_bus_2_int_rs_qualified.value = cdb_bus_2_int_rs_restored_value;
   end
 
   // Populate only fields used by sq_early_addr_pipeline. These copies sample
@@ -1453,29 +1446,42 @@ module tomasulo_wrapper #(
         p_sq_cdb_lane0_value_identity :
         assert (sq_cdb_bus_restored_value == cdb_bus.value[riscv_pkg::XLEN-1:0]);
         p_int_rs_cdb_lane0_value_identity :
-        assert (cdb_bus_int_rs_restored_value == cdb_bus.value[riscv_pkg::XLEN-1:0]);
+        assert (cdb_bus_int_rs_restored_value == cdb_bus.value);
       end
       if (cdb_bus_2.valid) begin
         p_sq_cdb_lane1_value_identity :
         assert (sq_cdb_bus_2_restored_value == cdb_bus_2.value[riscv_pkg::XLEN-1:0]);
         p_int_rs_cdb_lane1_value_identity :
-        assert (cdb_bus_2_int_rs_restored_value == cdb_bus_2.value[riscv_pkg::XLEN-1:0]);
+        assert (cdb_bus_2_int_rs_restored_value == cdb_bus_2.value);
       end
     end
   end
 
-  // What a broadcast may carry with RVY. No unit produces a capability yet,
-  // so every value is a scalar, zero above XLEN, which is also why the
-  // XLEN-wide INT_RS and store-queue copies above lose nothing. A commit that
-  // adds a capability producer restates this check for that producer; it is
-  // not to be removed.
+  // What a broadcast may carry with RVY. Only the units
+  // fu_produces_capability names produce a capability; every other value is
+  // a scalar, zero above XLEN. Every value is well formed: its derived fields
+  // are those of its metadata, and a set capability tag implies integrity.
+  // The store-queue copies above are XLEN wide because they carry an address
+  // base only.
   if (riscv_pkg::RVY) begin : gen_rvy_cdb_value_checks
     always_comb begin
       if (i_rst_n && sc_check_armed && cdb_bus.valid) begin
-        p_cdb_lane0_value_is_scalar : assert (riscv_pkg::val_is_scalar(cdb_bus.value));
+        p_cdb_lane0_value_is_scalar :
+        assert (riscv_pkg::fu_produces_capability(
+            cdb_bus.fu_type
+        ) || riscv_pkg::val_is_scalar(
+            cdb_bus.value
+        ));
+        p_cdb_lane0_value_is_wellformed : assert (riscv_pkg::val_is_wellformed(cdb_bus.value));
       end
       if (i_rst_n && sc_check_armed && cdb_bus_2.valid) begin
-        p_cdb_lane1_value_is_scalar : assert (riscv_pkg::val_is_scalar(cdb_bus_2.value));
+        p_cdb_lane1_value_is_scalar :
+        assert (riscv_pkg::fu_produces_capability(
+            cdb_bus_2.fu_type
+        ) || riscv_pkg::val_is_scalar(
+            cdb_bus_2.value
+        ));
+        p_cdb_lane1_value_is_wellformed : assert (riscv_pkg::val_is_wellformed(cdb_bus_2.value));
       end
     end
   end
@@ -5827,7 +5833,11 @@ module tomasulo_wrapper #(
       (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq);
 
   // Data update: store data from src2_value (the MMU sideband's delayed
-  // copy when translation is active).
+  // copy when translation is active). A scalar or FP store writes a memory
+  // image: with RVY the source register can hold a capability, and its
+  // metadata and tag are not store data. Both arms take the low MemDataBits,
+  // so the stored image does not depend on translation; the MMU sideband is
+  // XLEN wide. A capability store needs the whole value on both arms.
   riscv_pkg::sq_data_update_t sq_data_update;
   logic sq_data_update_capture_valid;
   always_comb begin
@@ -5838,7 +5848,7 @@ module tomasulo_wrapper #(
     end else begin
       sq_data_update.valid = store_update_without_pma && store_addr_pma_ok;
       sq_data_update.rob_tag = o_mem_rs_issue.rob_tag;
-      sq_data_update.data = o_mem_rs_issue.src2_value;
+      sq_data_update.data = riscv_pkg::ValW'(o_mem_rs_issue.src2_value[riscv_pkg::MemDataBits-1:0]);
     end
   end
   // Visibility is governed by sq_data_update.valid.  This broader write

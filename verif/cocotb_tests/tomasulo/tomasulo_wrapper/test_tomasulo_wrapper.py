@@ -24,7 +24,8 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import RisingEdge, FallingEdge, ReadOnly, Timer
-from config import MASK32, MASK_XLEN, VAL_W, XLEN
+from config import MASK32, MASK_XLEN, RVY, VAL_W, XLEN
+from models import rvy_cap_model
 from models.fp_model import fmadd_d
 
 from .tomasulo_interface import (
@@ -109,23 +110,34 @@ def _parse_instr_op_enum() -> dict[str, int]:
     body = m.group(1)
     result: dict[str, int] = {}
     next_val = 0
+    built = {"`ifdef FROST_RVY": RVY}
+    skipped: list[bool] = []
     for line in body.splitlines():
         line = re.sub(r"//.*", "", line)  # strip comments
         line = re.sub(r"/\*.*?\*/", "", line)  # strip inline /* */
         line = line.strip().rstrip(",")
         if not line:
             continue
+        # The capability operations are members of an RVY build only.
+        if line in built:
+            skipped.append(not built[line])
+            continue
+        if line == "`endif" and skipped:
+            skipped.pop()
+            continue
+        if any(skipped):
+            continue
         # NAME = VALUE  (explicit assignment)
         # Supports: plain decimal (5), sized (8'd5, 32'hFF), unsized ('hFF),
         # octal (8'o17), binary (4'b1010), with optional _ separators.
         em = re.fullmatch(
-            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'[bBdDhHoO])?([0-9a-fA-F_]+)",
+            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'s?[bBdDhHoO])?([0-9a-fA-F_]+)",
             line,
         )
         if em:
             digits = em.group(2).replace("_", "")
             base = 10
-            bm = re.search(r"'([bBdDhHoO])", line)
+            bm = re.search(r"'s?([bBdDhHoO])", line)
             if bm:
                 base = {"b": 2, "d": 10, "h": 16, "o": 8}[bm.group(1).lower()]
             try:
@@ -9318,3 +9330,79 @@ async def test_slot_six_vector_and_queued_fp(dut: Any) -> None:
         assert not port.read_cdb_grant()
         await port.step()
     assert port.rob_empty
+
+
+# ============================================================================
+# RVY: a capability reaches an INT_RS operand whole by every route
+# ============================================================================
+if RVY:
+
+    @cocotb.test()
+    async def test_rvy_capability_operand_survives_cdb_wakeup(dut: Any) -> None:
+        """An INT_RS operand woken from the CDB keeps its metadata and tag.
+
+        The capability unit completes on the divider's slot. The operand must
+        issue with the same value whether it was ready at dispatch or arrived
+        on a registered CDB lane.
+        """
+        dut_if, _ = await setup_test(dut)
+        cap = rvy_cap_model.pack(0x8000_1230)
+        assert rvy_cap_model.tag_of(cap) and cap >> 64 != 0
+        fu_div = 2
+
+        # Route 1: ready at dispatch.
+        tag = await dut_if.dispatch(make_int_req(pc=0x1000, rd=5))
+        dut_if.drive_rs_dispatch(
+            rob_tag=tag,
+            op=0,
+            src1_ready=True,
+            src1_value=cap,
+            src2_ready=True,
+            src2_value=0,
+            src3_ready=True,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        dut_if.set_rs_fu_ready(True)
+        ready_issue = None
+        for _ in range(5):
+            await Timer(1, unit="ps")
+            issue = dut_if.read_rs_issue()
+            if issue["valid"] and issue["rob_tag"] == tag:
+                ready_issue = issue
+                break
+            await dut_if.step()
+        assert ready_issue is not None, "the ready operand did not issue"
+        assert ready_issue["src1_value"] == cap, f"got {ready_issue['src1_value']:#x}"
+        dut_if.set_rs_fu_ready(False)
+        await dut_if.step()
+
+        # Route 2: waiting on a producer that completes on the divider's slot.
+        producer = await dut_if.dispatch(make_int_req(pc=0x1004, rd=6))
+        consumer = await dut_if.dispatch(make_int_req(pc=0x1008, rd=7))
+        dut_if.drive_rs_dispatch(
+            rob_tag=consumer,
+            op=0,
+            src1_ready=False,
+            src1_tag=producer,
+            src2_ready=True,
+            src2_value=0,
+            src3_ready=True,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        dut_if.set_commit_hold(True)
+        dut_if.drive_fu_complete(fu_div, tag=producer, value=cap)
+        await dut_if.step()
+        dut_if.clear_fu_complete(fu_div)
+        dut_if.set_rs_fu_ready(True)
+        woken_issue = None
+        for _ in range(6):
+            await Timer(1, unit="ps")
+            issue = dut_if.read_rs_issue()
+            if issue["valid"] and issue["rob_tag"] == consumer:
+                woken_issue = issue
+                break
+            await dut_if.step()
+        assert woken_issue is not None, "the woken operand did not issue"
+        assert woken_issue["src1_value"] == cap, f"got {woken_issue['src1_value']:#x}"

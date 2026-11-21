@@ -2561,6 +2561,8 @@ an RS row or issue register, the FP dispatch buffer, a live FU pipeline or
 result adapter, an addressed load queue, address-translation stage, addressed
 pending SC, precise uncached store or memory completion stage, vector
 extraction allocation, pending or active state, or a vector head-service flag.
+With RVY, the capability unit's two stages and its result FIFO are owners
+too.
 Both registered CDB lanes, direct store completion and branch resolution
 count on the edge that writes done. The exact ROB flush-clear predicate
 also counts, so a partial flush does not excuse a surviving older entry.

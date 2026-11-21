@@ -917,8 +917,12 @@ package riscv_pkg;
   // sign injection, rounding and integer conversions (Zfh, and Zfa with Zfh)
   // use the _S members; FpHalfFmtBit tells the two formats apart. The
   // unsigned 8-bit base bounds payload width and keeps values >=128
-  // nonnegative.
+  // nonnegative. The capability operations of an RVY build need a ninth bit.
+`ifdef FROST_RVY
+  localparam int unsigned InstrOpWidth = 9;
+`else
   localparam int unsigned InstrOpWidth = 8;
+`endif
   typedef enum bit [InstrOpWidth-1:0] {
     // base-ISA integer ops
     ADD,
@@ -1008,7 +1012,7 @@ package riscv_pkg;
     REMUW,                      // Remainder word unsigned (sext32 result)
     ILLEGAL,                    // Illegal instruction trap marker
     // Zbb shifts/rotates (pinned at 8'd76..8'd78 for projected_shift_controls)
-    ROL              = 8'd76,
+    ROL              = 76,
     ROR,
     RORI,
     ORC_B,
@@ -1118,7 +1122,7 @@ package riscv_pkg;
     VTOX,                       // V: vmv.x.s, vcpop.m, vfirst.m: executed off the ROB head
                                 // once source writes drain; no reservation station
     // RV64I and B-extension word shifts/ops (pinned at 8'd170 for projected_shift_controls)
-    ADDIW            = 8'd170,  // Add immediate word (sext32 result)
+    ADDIW            = 'sd170,  // Add immediate word (sext32 result)
     SLLIW,                      // Shift left logical immediate word
     SRLIW,                      // Shift right logical immediate word
     SRAIW,                      // Shift right arithmetic immediate word
@@ -1187,6 +1191,46 @@ package riscv_pkg;
     // rs1, and an index past the end of rs1 gives zero.
     XPERM4,                     // Permute nibbles
     XPERM8                      // Permute bytes
+    // verilog_format: off (it would move the comma onto the directive)
+`ifdef FROST_RVY
+    ,
+    // verilog_format: on
+    // RVY capability operations, members of an RVY build only. Each of
+    // the two groups is contiguous: rvy_is_alu_op and rvy_is_cu_op below
+    // classify an operation by its ordinal, between the group's first and
+    // last member. Add a member inside its group, never between the groups.
+    // Address arithmetic, executed in the integer ALUs (int_alu_shim):
+    YMV,                        // Copy a capability
+    YADD,                       // Add rs2, or an immediate (use_imm), to the address
+    YADDRW,                     // Replace the address with rs2
+    YSH1ADD,                    // Add rs1 << n to the address of cs2
+    YSH2ADD,
+    YSH3ADD,
+    YSH4ADD,
+    YSH1ADD_UW,                 // Add zext(rs1[31:0]) << n to the address of cs2
+    YSH2ADD_UW,
+    YSH3ADD_UW,
+    YSH4ADD_UW,
+    // Inspection and manipulation, executed in the capability unit
+    // (rvy_cap_unit, behind MUL_RS):
+    YBASER,                     // Read the base
+    YPERMR,                     // Read the permissions
+    YTOPR,                      // Read the top, saturated
+    YLENR,                      // Read the length, saturated
+    YTAGR,                      // Read the capability tag
+    YTYPER,                     // Read the capability type
+    YHIR,                       // Read the metadata
+    YEQ,                        // Compare every bit, tags included
+    YSS,                        // Subset test
+    YAMASK,                     // Representable alignment mask of a length
+    YPERMC,                     // Clear permissions
+    YHIW,                       // Write the metadata; clears the tag
+    YBNDSW,                     // Set bounds, exact, by rs2 or an immediate (use_imm)
+    YBNDSRW,                    // Set bounds, rounding
+    YBLD,                       // Build a capability from a superset
+    YSEALE,                     // Seal as a sentry
+    YUNSEALS                    // Unseal with a superset authority
+`endif
   } instr_op_e;
 
   // Instruction bit 26, the high bit of a scalar FP instruction's fmt field
@@ -1194,6 +1238,33 @@ package riscv_pkg;
   // puts these bits in jalr_imm. fp_shim reads this one to select half
   // precision for an operation with an _S member.
   localparam int unsigned FpHalfFmtBit = 6;
+
+  // The ordinal ranges of the two RVY groups, taken from the enum members
+  // here at package scope. The functions below compare against these
+  // constants because some tools do not resolve enum members inside package
+  // functions.
+`ifdef FROST_RVY
+  localparam logic [InstrOpWidth-1:0] YOpAluFirst = YMV;
+  localparam logic [InstrOpWidth-1:0] YOpAluLast  = YSH4ADD_UW;
+  localparam logic [InstrOpWidth-1:0] YOpCuFirst  = YBASER;
+  localparam logic [InstrOpWidth-1:0] YOpCuLast   = YUNSEALS;
+`endif
+
+  function automatic logic rvy_is_alu_op(input logic [InstrOpWidth-1:0] op);
+`ifdef FROST_RVY
+    rvy_is_alu_op = (op >= YOpAluFirst) && (op <= YOpAluLast);
+`else
+    rvy_is_alu_op = 1'b0;
+`endif
+  endfunction
+
+  function automatic logic rvy_is_cu_op(input logic [InstrOpWidth-1:0] op);
+`ifdef FROST_RVY
+    rvy_is_cu_op = (op >= YOpCuFirst) && (op <= YOpCuLast);
+`else
+    rvy_is_cu_op = 1'b0;
+`endif
+  endfunction
 
   // Barrel-shifter controls decoded from operation bits:
   // {full_left, full_rotate, full_arithmetic, word_left, word_rotate,
@@ -3659,6 +3730,18 @@ package riscv_pkg;
     ystore_tag = ctag && a.c && (a.sl || meta[YMetaG]);
   endfunction
 
+  // Whether a carried value is well formed: its derived fields are those of
+  // its metadata, and a set capability tag implies integrity (no operation
+  // grants a tag to a capability failing it). Every scalar is well formed.
+  // Always true without RVY.
+  function automatic logic val_is_wellformed(input logic [ValW-1:0] v);
+    yval_t y;
+    ydrv_t d;
+    y = yval_t'(YValW'(v));
+    d = yderive(y.meta);
+    val_is_wellformed = !RVY || ((ydrv(y) == d) && !(y.ctag && d.malformed));
+  endfunction
+
   // The program counter capability without its address, which is the PC:
   // metadata, its derived fields (not XORed) and the capability tag.
   typedef struct packed {
@@ -3692,6 +3775,14 @@ package riscv_pkg;
     FU_FP_DIV = 3'd6,  // fp_fma_pipe (FADD, FSUB, FMUL, FMA), through fp_shim's FIFO
     FU_ALU2   = 3'd7   // Integer ALU pipe 1 (plain ALU ops only; branches stay on pipe 0)
   } fu_type_e;
+
+  // The units whose result can be a capability: the divider slot carries the
+  // RVY capability unit's results, and the integer ALUs execute the address
+  // arithmetic. Every other unit broadcasts a scalar.
+  function automatic logic fu_produces_capability(input logic [2:0] fu_type);
+    fu_produces_capability = RVY &&
+        ((fu_type == 3'd2) || (fu_type == 3'd0) || (fu_type == 3'd7));  // FU_DIV, FU_ALU, FU_ALU2
+  endfunction
 
   // Reservation station type (for dispatch routing)
   typedef enum logic [2:0] {

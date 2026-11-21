@@ -36,8 +36,8 @@ smtbmc boolector
 # Only the wrapper's own checks are read. The shim, adapters, arbiter and
 # merges are read without -formal, so none of their assumptions apply here.
 lut: read_verilog -formal +/xilinx/cells_sim.v
-portable: read -sv -D SYNTHESIS riscv_pkg.sv cdb_arbiter.sv fu_cdb_adapter.sv mem_wakeup_merge.sv int_muldiv_shim.sv
-lut: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv cdb_arbiter.sv fu_cdb_adapter.sv mem_wakeup_merge.sv int_muldiv_shim.sv
+portable: read -sv -D SYNTHESIS riscv_pkg.sv cdb_arbiter.sv fu_cdb_adapter.sv mem_wakeup_merge.sv rvy_cap_unit.sv int_muldiv_shim.sv
+lut: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv cdb_arbiter.sv fu_cdb_adapter.sv mem_wakeup_merge.sv rvy_cap_unit.sv int_muldiv_shim.sv
 portable: read -sv -D SYNTHESIS -D CL_PRODUCT_WAKEUP_PROOF tomasulo_wrapper.sv
 lut: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D CL_PRODUCT_WAKEUP_PROOF tomasulo_wrapper.sv
 chparam -set CL_PRODUCT_WAKEUP 1 tomasulo_wrapper
@@ -75,6 +75,7 @@ select -assert-none w:int_cl_offer %cie* @recovery %i
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/rvy_cap_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/wakeup/mem_wakeup_merge.sv
