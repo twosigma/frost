@@ -721,7 +721,9 @@ async def lookahead_and_occupied_read_ids(dut: Any) -> None:
     await b.seed_before(base)
     for slot in range(8):
         await b.issue(slot, base + slot * 8)
-    speculative = 2 if b.endpoints >= 4 else int(b.endpoints == 3)
+    speculative = (
+        4 if b.endpoints >= 6 else (2 if b.endpoints >= 4 else int(b.endpoints == 3))
+    )
     await b.requests_at_least(2 if b.endpoints > 2 else 1)
     if b.endpoints in (3, 4):
         await b.grant(1)
@@ -731,7 +733,9 @@ async def lookahead_and_occupied_read_ids(dut: Any) -> None:
     assert b.get("ld_prefetch_q").bit_count() == speculative
     assert (b.get("live") & b.get("ld_prefetch_q")).bit_count() == speculative
     if b.endpoints >= 4:
-        assert {r[2] for _, r in b.requests} == {base, base + 32, base + 64, base + 96}
+        assert {r[2] for _, r in b.requests} == {
+            base + 32 * k for k in range(2 + speculative)
+        }
         assert all(r[0] == 0 and r[4] == 3 and r[5] == 0 for _, r in b.requests)
         demand = [i for i, (_, r) in enumerate(b.requests) if r[2] < base + 64]
         hints = [i for i, (_, r) in enumerate(b.requests) if r[2] >= base + 64]
@@ -1015,13 +1019,14 @@ async def accepted_hints_drain_for_exclusive_work(dut: Any) -> None:
     b = StreamPrivate(dut)
     if b.endpoints < 8:
         return
+    speculative = 4 if b.endpoints >= 6 else 2
     for waiting in ("amo", "sc", "maintenance", "lr"):
         await b.reset()
         await b.seed_before(0x80001020)
         await b.issue(0, 0x80001020)
         await b.issue(1, 0x80001040)
-        await b.requests_at_least(4)
-        assert (b.get("live") & b.get("ld_prefetch_q")).bit_count() == 2
+        await b.requests_at_least(2 + speculative)
+        assert (b.get("live") & b.get("ld_prefetch_q")).bit_count() == speculative
         assert b.get("stream_confirmed")
         if waiting == "amo":
             await b.issue(2, 0x80001080, kind=2)
@@ -1039,37 +1044,44 @@ async def accepted_hints_drain_for_exclusive_work(dut: Any) -> None:
             await b.set(i_maint_valid=1, i_maint_line=1, i_maint_address=0x80001000)
         await b.tick(10)
         assert not b.get("hint_valid_q") and not b.get("stream_confirmed")
-        for index in range(4):
+        for index in range(2 + speculative):
             await b.grant(index)
-        for index in (2, 3):
+        for index in range(2, 2 + speculative):
             await b.accept_completion(index)
         for index in range(2):
             await b.release(index)
         await b.set(i_read_ready=1)
         await b.tick(50)
-        assert (b.get("live") & b.get("ld_prefetch_q")).bit_count() == 2
+        assert (b.get("live") & b.get("ld_prefetch_q")).bit_count() == speculative
         assert not b.get("o_c_valid") & b.get("ld_prefetch_q")
-        assert len(b.requests) == 4 and not b.get("o_maint_done")
+        assert len(b.requests) == 2 + speculative and not b.get("o_maint_done")
         if waiting == "lr":
             assert (2, b.word(0x80001060), 0) in b.responses
-        await b.release(2)
-        await b.tick(20)
-        assert len(b.requests) == 4 and not b.get("o_maint_done")
-        await b.release(3)
+        for index in range(2, 2 + speculative - 1):
+            await b.release(index)
+            await b.tick(20)
+            assert len(b.requests) == 2 + speculative and not b.get("o_maint_done")
+        await b.release(2 + speculative - 1)
         if waiting == "amo":
-            await b.requests_at_least(5)
-            assert b.requests[4][0] == 0 and b.requests[4][1][0] == 3
+            await b.requests_at_least(3 + speculative)
+            assert (
+                b.requests[2 + speculative][0] == 0
+                and b.requests[2 + speculative][1][0] == 3
+            )
             await b.set(i_read_ready=0)
-            await b.finish_atomic(4)
+            await b.finish_atomic(2 + speculative)
         elif waiting == "sc":
-            await b.requests_at_least(5)
-            assert b.requests[4][0] == 0 and b.requests[4][1][0] == 4
-            await b.finish_atomic(4, sc=True)
+            await b.requests_at_least(3 + speculative)
+            assert (
+                b.requests[2 + speculative][0] == 0
+                and b.requests[2 + speculative][1][0] == 4
+            )
+            await b.finish_atomic(2 + speculative, sc=True)
         elif waiting == "maintenance":
             await b.wait("o_maint_done")
         else:
             await b.tick(20)
-            assert not b.get("live") and len(b.requests) == 4
+            assert not b.get("live") and len(b.requests) == 2 + speculative
 
 
 @cocotb.test()

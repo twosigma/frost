@@ -869,10 +869,17 @@ module coherence_l1d #(
 
   // Speculative ownership is confined to the highest load endpoints and
   // lasts through U. At least one load endpoint remains demand-only.
-  localparam int unsigned PrefetchCount = MISSES >= 4 ? 2 : MISSES == 3 ? 1 : 0;
+  localparam int unsigned PrefetchCount =
+      MISSES >= 6 ? 4 : MISSES >= 4 ? 2 : MISSES == 3 ? 1 : 0;
+  localparam int unsigned StreamCount = 4;
+  localparam int unsigned StreamBits = $clog2(StreamCount);
   localparam bit StreamEnabled = STREAM_PREFETCH && PrefetchCount != 0;
   logic stream_valid, stream_confirmed, stream_replace, stream_consume;
+  logic [StreamCount-1:0] stream_confirmed_vec;
+  logic [StreamBits-1:0] stream_id, stream_replace_id, hint_stream_q, lookup_stream_q;
   logic [ADDR_WIDTH-1:0] stream_addr, stream_frontier;
+  logic [StreamCount-1:0][ADDR_WIDTH-1:0] stream_frontier_vec;
+  logic [ADDR_WIDTH-1:0] hint_frontier, lookup_frontier;
   logic hint_valid_q, hint_checked_q, hint_eligible_q;
   logic [ADDR_WIDTH-1:0] hint_addr_q, prefetch_check_addr;
   logic prefetch_cancel, atomic_read_waiting, prefetch_busy;
@@ -962,7 +969,8 @@ module coherence_l1d #(
   assign prefetch_cancel = !StreamEnabled || !active || atomic_q || atomic_read_waiting ||
       i_sc_valid || maint_q || i_maint_valid;
   coherence_read_stream #(
-      .ADDR_WIDTH(ADDR_WIDTH)
+      .ADDR_WIDTH(ADDR_WIDTH),
+      .STREAMS(StreamCount)
   ) read_stream (
       .i_clk,
       .i_rst,
@@ -975,18 +983,24 @@ module coherence_l1d #(
       .i_consume(stream_consume),
       .o_valid(stream_valid),
       .o_addr(stream_addr),
+      .o_stream_id(stream_id),
       .o_confirmed(stream_confirmed),
+      .o_confirmed_vec(stream_confirmed_vec),
       .o_frontier(stream_frontier),
-      .o_replace(stream_replace)
+      .o_frontier_vec(stream_frontier_vec),
+      .o_replace(stream_replace),
+      .o_replace_id(stream_replace_id)
   );
-  assign hint_in_window = stream_confirmed &&
-      hint_addr_q[ADDR_WIDTH-1:12] == stream_frontier[ADDR_WIDTH-1:12] &&
-      hint_addr_q[11:5] > stream_frontier[11:5] &&
-      {1'b0, hint_addr_q[11:5]} <= {1'b0, stream_frontier[11:5]} + 8'd8;
-  assign lookup_in_window = stream_confirmed &&
-      lookup_addr_q[ADDR_WIDTH-1:12] == stream_frontier[ADDR_WIDTH-1:12] &&
-      lookup_addr_q[11:5] > stream_frontier[11:5] &&
-      {1'b0, lookup_addr_q[11:5]} <= {1'b0, stream_frontier[11:5]} + 8'd8;
+  assign hint_frontier = stream_frontier_vec[hint_stream_q];
+  assign lookup_frontier = stream_frontier_vec[lookup_stream_q];
+  assign hint_in_window = stream_confirmed_vec[hint_stream_q] &&
+      hint_addr_q[ADDR_WIDTH-1:12] == hint_frontier[ADDR_WIDTH-1:12] &&
+      hint_addr_q[11:5] > hint_frontier[11:5] &&
+      {1'b0, hint_addr_q[11:5]} <= {1'b0, hint_frontier[11:5]} + 8'd8;
+  assign lookup_in_window = stream_confirmed_vec[lookup_stream_q] &&
+      lookup_addr_q[ADDR_WIDTH-1:12] == lookup_frontier[ADDR_WIDTH-1:12] &&
+      lookup_addr_q[11:5] > lookup_frontier[11:5] &&
+      {1'b0, lookup_addr_q[11:5]} <= {1'b0, lookup_frontier[11:5]} + 8'd8;
   assign prefetch_busy = operation_q == PrefetchOp && phase_q != Idle;
   assign prefetch_check_addr = prefetch_busy ? lookup_addr_q : hint_addr_q;
   // The hint and selected lookup compare against live ownership independently.
@@ -1053,15 +1067,20 @@ module coherence_l1d #(
       !load_acquire_block;
   assign stream_consume = !hint_valid_q && stream_valid && !prefetch_cancel;
   always_ff @(posedge i_clk) begin
-    if (i_rst || prefetch_cancel || stream_replace) begin
+    if (i_rst || prefetch_cancel ||
+        (stream_replace &&
+         (hint_valid_q ? stream_replace_id == hint_stream_q :
+                         stream_replace_id == stream_id))) begin
       hint_valid_q <= 1'b0;
       hint_checked_q <= 1'b0;
       hint_eligible_q <= 1'b0;
       hint_addr_q <= '0;
+      hint_stream_q <= '0;
     end else begin
       if (stream_consume) begin
         hint_valid_q <= 1'b1;
         hint_addr_q <= stream_addr;
+        hint_stream_q <= stream_id;
         hint_checked_q <= 1'b0;
       end
       if (hint_valid_q && !hint_checked_q && !prefetch_busy) begin
@@ -3390,6 +3409,7 @@ module coherence_l1d #(
   always_ff @(posedge i_clk) begin
     if (phase_q == Idle) begin
       lookup_addr_q <= store_head_ready ? lookup_head_addr : lookup_other_addr;
+      lookup_stream_q <= hint_stream_q;
       selected_read_q <= rd_pick;
       grant_q <= grant;
       grant_ep_q <= grant_pick;
@@ -5540,7 +5560,7 @@ module coherence_l1d #(
       p_stream_amo_admit : cover (f_past_valid && !i_rst && i_read_valid &&
           i_read_kind == ReadAMO && phase_q == Acquire && operation_q == PrefetchOp &&
           |(ep_request_valid & ep_request_ready));
-      if (PrefetchCount == 2)
+      if (PrefetchCount >= 2)
         p_stream_two : cover (f_past_valid && !i_rst && live[MISSES-1] &&
             ld_prefetch_q[MISSES-1] && live[MISSES-2] && ld_prefetch_q[MISSES-2]);
     end
