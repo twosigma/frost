@@ -214,10 +214,11 @@ module coherence_cluster_test_harness #(
   logic [ADDR_WIDTH-1:0] hart_fatal_addr, home_fatal_addr;
   assign o_fatal = hart_fatal || home_fatal;
   assign o_fatal_addr = hart_fatal ? hart_fatal_addr : home_fatal_addr;
-  // A reader ordered behind a lookahead store can hold that store's fill,
-  // so the head store's acquisition needs a second fill.
-  if (L1D_MISSES >= 3 && HOME_FILLS < 2) begin : gen_invalid_fills
-    initial $fatal(1, "coherence_cluster_test_harness: three or more L1D endpoints need two fills");
+  // Each borrowed lookahead store can have a reader seated in its home fill
+  // until the head store completes, so the home needs one fill per borrowed
+  // store plus one for the head store.
+  if (HOME_FILLS < 1 + coherence_pkg::borrowed_store_limit(L1D_MISSES)) begin : gen_invalid_fills
+    initial $fatal(1, "coherence_cluster_test_harness: home fills must exceed the L1D borrowed store limit");
   end
 `ifdef COHERENCE_SNAPSHOT_PROOF
   assign o_probe_taken = p_valid && p_ready;

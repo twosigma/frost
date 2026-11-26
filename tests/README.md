@@ -395,6 +395,7 @@ also requires AMOs and non-allocating DMA reads.
 FROST_CLUSTER_STRESS_SEEDS=1,2 ./scripts/frost.py cocotb coherence_cluster_stress
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_2
 ./scripts/frost.py cocotb coherence_cluster_fill_cycle_4
+./scripts/frost.py cocotb coherence_cluster_fill_cycle_8
 ./scripts/frost.py cocotb coherence_cluster --testcase stores_combine_behind_a_held_grant
 ```
 
@@ -407,9 +408,11 @@ a path inside the container. Relative paths start in `tests/`. The
 the seed-1 sequence in which an installed load grant must discharge the
 read debt before the next store lookup.
 
-The directed fill cases hold a younger store grant and seat a DMA reader
-in its fill. The head store takes a second fill, both stores drain, and the
-reader observes the younger store's data. The cluster combining case holds
+The directed fill cases hold younger store grants and seat DMA readers in their
+fills: one younger fill with three L1D endpoints (two or four home fills) and
+three borrowed fills with eight L1D endpoints and four home fills. The head
+store takes the remaining fill, every store drains, and the seated readers
+observe the younger stores' data. The cluster combining case holds
 a store grant and checks the performance events and data for two stores
 that combine behind it.
 

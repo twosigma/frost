@@ -257,7 +257,7 @@ module coherence_l1d #(
   logic pending_q, pending_miss_q;
   logic store_push, store_pop, store_credit, store_ack, tail_q;
   localparam int unsigned EpBits = MISSES > 1 ? $clog2(MISSES) : 1;
-  localparam int unsigned BorrowedStoreLimit = MISSES >= 6 ? 3 : MISSES >= 3 ? 1 : 0;
+  localparam int unsigned BorrowedStoreLimit = coherence_pkg::borrowed_store_limit(MISSES);
   localparam int unsigned HomeOffset = $clog2(HOME_LINE_BYTES);
   localparam int unsigned HomeSets = HOME_CACHE_BYTES / (HOME_LINE_BYTES * HOME_WAYS);
   localparam int unsigned HomeSetBits = HomeSets > 1 ? $clog2(HomeSets) : 1;

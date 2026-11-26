@@ -119,6 +119,12 @@ package coherence_pkg;
   function automatic integer home_count(input integer harts, input integer fills);
     home_count = coherence_pkg::put_base(harts, fills) + 2 * harts;
   endfunction
+  // Lookahead store acquisitions allowed concurrently on nonzero endpoints.
+  // Each borrowed store can hold a home fill until the head store finishes, so
+  // the home needs at least 1 + borrowed_store_limit(misses) fills.
+  function automatic integer borrowed_store_limit(input integer misses);
+    borrowed_store_limit = misses >= 6 ? 3 : misses >= 3 ? 1 : 0;
+  endfunction
   // GetM and GetMZero both acquire Modified permission with data.
   function automatic logic is_getm(input logic [3:0] opcode);
     is_getm = opcode == coherence_pkg::GetM || opcode == coherence_pkg::GetMZero;
