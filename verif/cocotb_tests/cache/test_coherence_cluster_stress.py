@@ -137,7 +137,7 @@ class StressProfile:
 PROFILES = {
     "three_endpoints": StressProfile(
         seed=1,
-        traffic=Traffic(),
+        traffic=Traffic(stores=3000),
         coverage_floors={
             "dma_stream_reads": 31,
             "dma_same_sector_windows": 6,
@@ -149,10 +149,10 @@ PROFILES = {
     ),
     "direct_mapped": StressProfile(
         seed=11,
-        traffic=Traffic(stores=1500),
+        traffic=Traffic(stores=3000),
         coverage_floors={
             "dma_stream_reads": 48,
-            "dma_same_sector_windows": 3,
+            "dma_same_sector_windows": 7,
             "dma_write_grant_release_reads": 1,
             "combined": 336,
             "held_younger_grant_cycles": 1669,

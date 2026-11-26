@@ -386,8 +386,8 @@ also requires AMOs and non-allocating DMA reads.
 
 | Registry entry | Seed | Scalar writes | Configuration |
 | --- | ---: | ---: | --- |
-| `coherence_cluster_stress` | 1 | 1200 | Three L1D endpoints and four home fills |
-| `coherence_cluster_stress_direct_mapped` | 11 | 1500 | Three L1D endpoints and direct-mapped caches |
+| `coherence_cluster_stress` | 1 | 3000 | Three L1D endpoints and four home fills |
+| `coherence_cluster_stress_direct_mapped` | 11 | 3000 | Three L1D endpoints and direct-mapped caches |
 | `coherence_cluster_stress_wide` | 41 | 1500 | Eight L1D endpoints, a larger address range, AMOs and non-allocating DMA |
 
 ```sh
