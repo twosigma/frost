@@ -376,7 +376,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_store_buffer.sby",
-        "Four combining records preserve byte order, bounded contributors, launch credit and acknowledgement.",
+        "Eight combining records preserve byte order, bounded contributors, launch credit and acknowledgement.",
         tasks=("prove", "cover", "store_saturation_bmc", "store_saturation_cover"),
     ),
     FormalTarget(
@@ -2913,7 +2913,7 @@ SBY_TASKS = [
     ),
     (
         "coh_l1d_full_hold_cover",
-        "Gather and pair holds and claimed credit at three and four records.",
+        "Gather and pair holds and claimed credit at seven and eight records.",
     ),
     (
         "coh_l1d_buffer_contract_bmc",

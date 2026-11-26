@@ -158,9 +158,9 @@ soon as its result is staged for the common data bus, before the load retires,
 so returned loads stay observable until they retire. A store acquires M before
 it writes. Probe data and acknowledgements must keep making progress when every
 queue is full. The store queue pipelines cached plain stores at one write per
-cycle with in-order completion and gathering hints. The L1D keeps four ordered
-store records, combines stores to one sector (including claimed writes at three
-and four records), acquires fully written 64-byte blocks with `GetMZero` so L2
+cycle with in-order completion and gathering hints. The L1D keeps eight ordered
+store records, combines stores to one sector (including claimed writes at seven
+and eight records), acquires fully written 64-byte blocks with `GetMZero` so L2
 misses allocate without reading memory, and installs Modified-sector hits with
 masked writes. Waiting reads share array service with buffered store hits. Store
 acquisitions overlap on borrowed load endpoints, and each read slot holds one
@@ -602,8 +602,8 @@ branch prediction, and floating point. Measurements with sysbench, `perf`,
 and targeted microbenchmarks give these items:
 
 1. Stores. The store queue overlaps cached plain writes at one store per cycle
-   and sends gathering and same-sector hints; the L1D keeps four ordered store
-   records, combines stores into the youngest record through four occupied
+   and sends gathering and same-sector hints; the L1D keeps eight ordered store
+   records, combines stores into the youngest record through eight occupied
    records when claimed, overlaps acquisitions on borrowed load endpoints, and
    installs only from the head. Adjacent fully masked lower and upper records
    acquire a 64-byte block with `GetMZero`, allocating on an L2 miss without
@@ -692,9 +692,10 @@ and targeted microbenchmarks give these items:
 8. Streaming loads. The load queue and the L1D track eight cached loads, so
    their demand requests for a sequential stream of 8-byte loads cover only
    two 32-byte lines at a time. The home's prefetch agent reads ahead into the
-   shared L2. After three adjacent load misses, the L1D also requests lines
-   ahead of the stream, up to eight lines ahead and within the 4 KiB page,
-   through its two highest-numbered load endpoints. More cached loads in
+   shared L2. After three adjacent load misses, the L1D also tracks up to four
+   independent ascending streams and requests lines ahead of each stream, up to
+   eight lines ahead and within the 4 KiB page, through its four highest-numbered
+   load endpoints. More cached loads in
    flight or one read slot per line for loads to the same line would let one
    stream keep more lines in flight. In simulation, a dependent load that
    misses the L1D and hits the L2 takes 24 cycles. In a serial pointer
