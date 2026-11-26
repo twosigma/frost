@@ -234,15 +234,15 @@ coh_l1d_zero_stream_upper_ep1_lookahead_bmc: timeout 300
 coh_l1d_zero_stream_upper_ep1_prefetch_bmc: timeout 300
 coh_l1d_zero_stream_upper_ep1_rest_bmc: timeout 300
 coh_l1d_zero_stream_upper_ep2_bmc: timeout 1500
-zprogress: depth 160
+zprogress: depth 230
 zprogress: timeout 1200
 zprogress: vcd_sim on
-zprogress: skip 128
-zrequest: depth 170
+zprogress: skip 192
+zrequest: depth 250
 zrequest: timeout 1200
 zrequest: vcd_sim on
 zrequestcover: timeout 2400
-zrequestcover: skip 159
+zrequestcover: skip 241
 zrequestcover: vcd_sim on
 # The answer BMCs check only the read-answer properties: grant answers of
 # attached loads and same-sector merges, against stores, probes, the hit path
@@ -384,11 +384,11 @@ streamscript: chformal -assert2assume c:p_prefetch_conflict_split
 # The stream model admits all four probe opcodes. The control partition
 # includes the absorbed-owner, snapshot-image control and held-reply assertions.
 # The independent outlier proof assumes no BMC or ownership assertions.
-streambounded: select -assert-count 332 t:$check r:FLAVOR=assert %i
-payloadhold: select -assert-count 332 t:$check r:FLAVOR=assert %i
-outlier: select -assert-count 332 t:$check r:FLAVOR=assert %i
+streambounded: select -assert-count 389 t:$check r:FLAVOR=assert %i
+payloadhold: select -assert-count 389 t:$check r:FLAVOR=assert %i
+outlier: select -assert-count 389 t:$check r:FLAVOR=assert %i
 streambounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
-streambounded: select -assert-count 327 t:$check r:FLAVOR=assert %i
+streambounded: select -assert-count 384 t:$check r:FLAVOR=assert %i
 payloadhold: select -assert-count 5 c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 payloadhold: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data %u %u %u %u %d
 payloadhold: select -assert-count 5 t:$check r:FLAVOR=assert %i

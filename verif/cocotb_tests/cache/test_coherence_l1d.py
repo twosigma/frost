@@ -893,7 +893,7 @@ async def buffered_masked_hits_preserve_order_and_cadence(dut: Any) -> None:
             holds = b.get("o_block_addr")
             sectors = {
                 ((holds >> (slot * b.p)) & ((1 << b.p) - 1)) >> 5
-                for slot in range(4)
+                for slot in range(len(b.dut.o_block_valid))
                 if b.get("o_block_valid") & (1 << slot)
             }
             two_sectors |= len(sectors) == 2

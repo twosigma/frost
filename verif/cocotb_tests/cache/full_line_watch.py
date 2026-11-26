@@ -123,7 +123,7 @@ class FullLineWatch:
         if push:
             hits["writes"] += 1
             hits["write_more"] += int(l1d.i_write_more.value)
-            hits["merge_four"] += int(count == 4)
+            hits["merge_four"] += int(count == len(l1d.store_zero))
         if claim:
             hits["claim_write" if push else "claim_gap"] += 1
         if self.prev_claim and not self.prev_push and not claim and not push:

@@ -114,8 +114,8 @@ module coherence_store_boundary_formal #(
   logic [Misses-1:0] home_live, home_granted, home_complete;
   logic home_live_q, granted_q, complete_q;
   logic l1_atomic_live;
-  logic [3:0][AddrWidth-1:0] l1_block_addr;
-  logic [3:0] l1_block_valid;
+  logic [7:0][AddrWidth-1:0] l1_block_addr;
+  logic [7:0] l1_block_valid;
   logic [Misses-1:0][AddrWidth+17:0] l1_c;
   logic [Misses-1:0] l1_c_valid;
   logic [AddrWidth-1:0] l1_cut_address;
@@ -359,7 +359,7 @@ module coherence_store_boundary_formal #(
     localparam bit CombinedPrefix = MODE == 1 && !DELAY_SECOND_STORE &&
         (SECTOR_CASE == 0 || COVER_AMO_HOME);
     logic [6:0] cycle_q = 0;
-    logic [3:0] prev_block_valid_q = 0;
+    logic [7:0] prev_block_valid_q = 0;
     logic prev_atomic_live_q = 0, record_popped_q = 0;
     logic full_seen_q = 0, tail_drain_seen_q = 0, selected_seen_q = 0;
     logic retired_seen_q = 0, written_seen_q = 0, released_seen_q = 0;
@@ -733,7 +733,7 @@ module coherence_store_boundary_formal #(
       assert (accepted_q - acknowledged_q <= 1);
       if (ordinary_write) begin
         assert ($past(l1_store_ready));
-        assert ($countones(l1_block_valid) < 4);
+        assert ($countones(l1_block_valid) < 8);
       end
       if (l1_pending_store || (sq_mem_write_en && sq_mem_write_is_cached))
         assert (!sq_committed_empty && !sq_committed_empty_trap && !sq_committed_empty_lq);
@@ -932,6 +932,14 @@ module coherence_store_boundary_formal #(
       .i_coherent_cut_addr({32'b0, l1_cut_address}),
       .i_coherent_block_valid(l1_block_valid),
       .i_coherent_block_addr({
+        32'b0,
+        l1_block_addr[7],
+        32'b0,
+        l1_block_addr[6],
+        32'b0,
+        l1_block_addr[5],
+        32'b0,
+        l1_block_addr[4],
         32'b0,
         l1_block_addr[3],
         32'b0,

@@ -67,8 +67,8 @@ module load_queue #(
 ) (
     input logic i_coherent_cut_hold = 1'b0,
     input logic [riscv_pkg::XLEN-1:0] i_coherent_cut_addr = '0,
-    input logic [3:0] i_coherent_block_valid = '0,
-    input logic [3:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr = '0,
+    input logic [7:0] i_coherent_block_valid = '0,
+    input logic [7:0][riscv_pkg::XLEN-1:0] i_coherent_block_addr = '0,
     // The L1D's write port as it pushes a store into the store buffer, and
     // whether an atomic owns holder zero.
     input logic i_coherent_store_push = 1'b0,
@@ -1540,8 +1540,8 @@ module load_queue #(
   logic coherent_forward_clear_eligible;
   logic coherent_probe_ok, coherent_issue_ok, coherent_forward_ok;
   if (1'b1) begin : gen_coherent_park
-    logic [3:0] holder_valid_q;
-    logic [4*XLEN-1:0] holder_addr_q;
+    logic [7:0] holder_valid_q;
+    logic [8*XLEN-1:0] holder_addr_q;
     assign coherent_holder_changed = holder_valid_q != i_coherent_block_valid ||
         holder_addr_q != i_coherent_block_addr;
     always_ff @(posedge i_clk) begin
@@ -1880,24 +1880,24 @@ module load_queue #(
   localparam int unsigned SectorBits = SectorMsb - 4;
   logic [DEPTH-1:0][SectorBits-1:0] entry_sector;
   logic [DEPTH-1:0] entry_high_zero;
-  logic [DEPTH-1:0][3:0] entry_holder_match_q;
+  logic [DEPTH-1:0][7:0] entry_holder_match_q;
   logic [DEPTH-1:0] entry_push_match_q;
   // Each entry's next registered matches, and the staged load's own copy of
   // its entry's matches, registered beside sq_check_idx from the next matches
   // of the index it takes (formed below the staging capture), so the hold
   // reads registers instead of a select by the index.
-  logic [DEPTH-1:0][3:0] entry_holder_match_d;
+  logic [DEPTH-1:0][7:0] entry_holder_match_d;
   logic [DEPTH-1:0] entry_push_match_d;
   // Stored and updated matches meet only at the staged-copy selectors.
-  logic [DEPTH-1:0][4:0] staged_stored_matches;
-  logic [4:0] staged_updated_match;
-  logic [3:0] staged_holder_match_q;
+  logic [DEPTH-1:0][8:0] staged_stored_matches;
+  logic [8:0] staged_updated_match;
+  logic [7:0] staged_holder_match_q;
   logic staged_push_match_q;
-  logic [3:0] holder_valid_prev_q;
+  logic [7:0] holder_valid_prev_q;
   logic push_prev_q, atomic_prev_q;
   always_comb begin
     reference_sector_hold = 1'b0;
-    for (int holder = 0; holder < 4; holder++)
+    for (int holder = 0; holder < 8; holder++)
     reference_sector_hold |= i_coherent_block_valid[holder] &&
           sq_check_addr_q[XLEN-1:5] == i_coherent_block_addr[holder][XLEN-1:5];
   end
@@ -1913,9 +1913,9 @@ module load_queue #(
     // it only selects between these and each entry's stored comparisons.
     wire update_high_zero = i_addr_update.address[XLEN-1:SectorMsb+1] == '0;
     wire [SectorBits-1:0] update_sector = i_addr_update.address[SectorMsb:5];
-    logic [3:0] update_holder_match;
+    logic [7:0] update_holder_match;
     always_comb
-      for (int holder = 0; holder < 4; holder++)
+      for (int holder = 0; holder < 8; holder++)
         update_holder_match[holder] = update_high_zero &&
             i_coherent_block_addr[holder][XLEN-1:SectorMsb+1] == '0 &&
             update_sector == i_coherent_block_addr[holder][SectorMsb:5];
@@ -1925,11 +1925,11 @@ module load_queue #(
     for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
       logic [SectorBits-1:0] sector_q;
       logic high_zero_q;
-      logic [3:0] holder_match_q, stored_holder_match;
+      logic [7:0] holder_match_q, stored_holder_match;
       logic push_match_q;
       wire write = lq_addr_update_we && lq_addr_update_idx == IdxWidth'(entry);
       always_comb
-        for (int holder = 0; holder < 4; holder++)
+        for (int holder = 0; holder < 8; holder++)
           stored_holder_match[holder] = high_zero_q &&
               i_coherent_block_addr[holder][XLEN-1:SectorMsb+1] == '0 &&
               sector_q == i_coherent_block_addr[holder][SectorMsb:5];
@@ -1965,7 +1965,7 @@ module load_queue #(
     wire atomic_edge = i_coherent_atomic_live != atomic_prev_q;
     always_comb begin
       coherent_sector_hold = 1'b0;
-      for (int holder = 0; holder < 4; holder++)
+      for (int holder = 0; holder < 8; holder++)
       coherent_sector_hold |= i_coherent_block_valid[holder] &&
             ((holder == 0 && atomic_edge) ||
              ((push_prev_q && !holder_valid_prev_q[holder]) ?
@@ -4856,10 +4856,10 @@ module load_queue #(
       .i_values(lq_addr_update_priority_match),
       .o_match(staged_ring_write)
   );
-  wire [4:0] staged_stored_ring, staged_merged_ring, staged_taken_stored;
+  wire [8:0] staged_stored_ring, staged_merged_ring, staged_taken_stored;
   wire staged_taken_write;
   lq_staged_candidate_select #(
-      .WIDTH(5)
+      .WIDTH(9)
   ) u_staged_candidate (
       .i_head_data(staged_stored_matches[head_mem_stored_idx]),
       .i_stored_data(staged_stored_ring),
@@ -4872,8 +4872,8 @@ module load_queue #(
       .o_stored_match(staged_taken_stored),
       .o_write_match(staged_taken_write)
   );
-  wire [4:0] staged_match_next;
-  for (genvar m = 0; m < 5; m++) begin : gen_staged_match_next
+  wire [8:0] staged_match_next;
+  for (genvar m = 0; m < 9; m++) begin : gen_staged_match_next
     wire [DEPTH-1:0] values;
     for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
       assign values[entry] = staged_stored_matches[entry][m];
@@ -4903,8 +4903,8 @@ module load_queue #(
     );
   end
   always_ff @(posedge i_clk) begin
-    staged_holder_match_q <= staged_match_next[3:0];
-    staged_push_match_q <= staged_match_next[4];
+    staged_holder_match_q <= staged_match_next[7:0];
+    staged_push_match_q <= staged_match_next[8];
   end
 `ifdef LQ_SECTOR_COPY_PROOF
   // Local proof (lq_sector_copy.sby): from any state, after one edge the

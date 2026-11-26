@@ -47,7 +47,7 @@ module coherent_hart_cache_formal #(
 `else
   logic [2:0] stores_launched_q;
 `endif
-  logic [3:0] store_holds;
+  logic [7:0] store_holds;
   logic if_ready, if_resp, if_error;
   logic fetch_sector;
   logic walk_ready, walk_resp, line_valid, line_ready, line_resp, line_error;
@@ -77,7 +77,7 @@ module coherent_hart_cache_formal #(
 `ifdef COH_MAINT_FOUR
   wire [6:0] store_goal = 7'd67;
   logic four_records_seen_q = 0;
-  always_ff @(posedge i_clk) if (!rst && &store_holds) four_records_seen_q <= 1;
+  always_ff @(posedge i_clk) if (!rst && $countones(store_holds) >= 4) four_records_seen_q <= 1;
 `elsif COH_MAINT_RETAINED
   wire [2:0] store_goal = 3'd2;
 `else
@@ -972,7 +972,7 @@ module coherent_hart_cache_formal #(
 `endif
       end
 `ifdef COH_MAINT_FOUR
-      p_four_records_full : cover (&store_holds && !fence_seen_q);
+      p_four_records_full : cover ($countones(store_holds) >= 4 && !fence_seen_q);
       p_four_records_fence : cover (four_records_seen_q && fence_done);
       p_four_records_if :
       cover (four_records_seen_q && fence_seen_q && if_resp && if_after_q[0] && !if_error);

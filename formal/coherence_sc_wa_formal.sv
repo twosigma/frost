@@ -2228,19 +2228,23 @@ module coherence_sc_wa_formal #(
             hart.grant_q.addr == hart.acquisition_q.addr &&
             !hart.atomic_local_q && !(hart.atomic_q && hart.atomic_granted_q));
       p_inv_store_buf :
-      assert (hart.store_count <= 3'd4 &&
-          hart.store_buffer.next_q == hart.store_head_index + hart.store_count[1:0] &&
+      assert (hart.store_count <= 4'd8 &&
+          hart.store_buffer.next_q == hart.store_head_index + hart.store_count[2:0] &&
           hart.store_valid == (
-              (hart.store_count >= 3'd1 ? (4'b0001 << hart.store_head_index) : 4'b0000) |
-              (hart.store_count >= 3'd2 ? (4'b0001 << (hart.store_head_index + 2'd1)) : 4'b0000) |
-              (hart.store_count >= 3'd3 ? (4'b0001 << (hart.store_head_index + 2'd2)) : 4'b0000) |
-              (hart.store_count >= 3'd4 ? (4'b0001 << (hart.store_head_index + 2'd3)) : 4'b0000)) &&
-          (!store_credit_q || hart.store_count < 3'd4) &&
+              (hart.store_count >= 4'd1 ? (8'd1 << hart.store_head_index) : 8'b0) |
+              (hart.store_count >= 4'd2 ? (8'd1 << (hart.store_head_index + 3'd1)) : 8'b0) |
+              (hart.store_count >= 4'd3 ? (8'd1 << (hart.store_head_index + 3'd2)) : 8'b0) |
+              (hart.store_count >= 4'd4 ? (8'd1 << (hart.store_head_index + 3'd3)) : 8'b0) |
+              (hart.store_count >= 4'd5 ? (8'd1 << (hart.store_head_index + 3'd4)) : 8'b0) |
+              (hart.store_count >= 4'd6 ? (8'd1 << (hart.store_head_index + 3'd5)) : 8'b0) |
+              (hart.store_count >= 4'd7 ? (8'd1 << (hart.store_head_index + 3'd6)) : 8'b0) |
+              (hart.store_count >= 4'd8 ? (8'd1 << (hart.store_head_index + 3'd7)) : 8'b0)) &&
+          (!store_credit_q || hart.store_count < 4'd8) &&
           (hart.phase_q == L1dIdle || hart.operation_q != L1dOpStore ||
-           (hart.store_count >= 3'd1 && hart.store_selected_q == hart.store_head_index)) &&
+           (hart.store_count >= 4'd1 && hart.store_selected_q == hart.store_head_index)) &&
           (!(hart.live[0] && hart.acquisition_store_q &&
              (ep0_send_d || ep0_wait_g || ep0_grant_ph || (ep0_done_ph && !hart.done_q))) ||
-           (hart.store_count >= 3'd1 && hart.store_acquired[hart.store_head_index] &&
+           (hart.store_count >= 4'd1 && hart.store_acquired[hart.store_head_index] &&
             !(hart.phase_q != L1dIdle && hart.operation_q == L1dOpStore))));
       if (hart.phase_q == L1dUpdateWait && hart.operation_q == L1dOpStore &&
           hart.tail_checked_q && hart.tail_q && !hart.tail_wb_blocked_q)

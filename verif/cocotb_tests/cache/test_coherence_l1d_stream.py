@@ -2251,3 +2251,88 @@ async def invalidation_preserves_held_attached_answers(dut: Any) -> None:
     await b.complete(1)
     await b.checked()
     assert len(b.responses) == 5 and len(b.requests) == 2
+
+
+@cocotb.test()
+async def eight_records_and_three_borrowed_store_endpoints(dut: Any) -> None:
+    """Fill all eight store records and issue four concurrent store acquisitions."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 6:
+        return
+    await b.reset()
+    await b.set(i_read_ready=1)
+    base = 0x80010000
+    stores = [base + 0x60 * idx for idx in range(8)]
+    for idx, address in enumerate(stores):
+        await b.store(address, 0xCAFE000000000000 | (idx + 1))
+    assert b.get("store_count") == 8
+    assert b.get("o_block_valid") == 0xFF
+    assert not b.get("o_store_ready")
+    await b.requests_at_least(4)
+    await b.tick(24)
+    assert len(b.requests) == 4, (
+        f"Expected 1 head + 3 borrowed store requests, got {b.requests}"
+    )
+    assert b.get("borrowed_store_count") == 3
+    assert b.requests[0][0] == 0
+    assert all(ep != 0 for ep, _ in b.requests[1:4])
+    assert len({ep for ep, _ in b.requests[:4]}) == 4
+    assert [req[2] for _, req in b.requests[:4]] == stores[:4]
+    assert all(req[0] == 1 for _, req in b.requests[:4])
+
+    # Four non-store endpoints remain free for concurrent load misses.
+    loads = [base + 0x400, base + 0x460]
+    for slot, address in enumerate(loads):
+        await b.issue(slot, address)
+    await b.requests_at_least(6)
+    load_reqs = b.requests[4:6]
+    assert all(ep != 0 and req[0] == 0 for ep, req in load_reqs)
+    assert {req[2] for _, req in load_reqs} == set(loads)
+
+    # Return the three borrowed store grants out of order before the head grant.
+    for idx in (3, 2, 1):
+        await b.send_grant(idx)
+    for idx in (4, 5):
+        await b.send_grant(idx)
+        await b.complete(idx)
+    await b.checked()
+    assert len(b.responses) == 2
+    assert not (b.get("o_c_valid") & sum(1 << ep for ep, _ in b.requests[:4]))
+    assert b.get("store_count") == 8
+
+    # Granting the head drains records 0..3 in order and launches 4..7 together.
+    await b.send_grant(0)
+    for idx in range(4):
+        ep = b.requests[idx][0]
+        for _ in range(200):
+            if b.get("o_c_valid") >> ep & 1:
+                break
+            await b.tick()
+        else:
+            raise AssertionError(f"Store request {idx} on ep {ep} did not complete")
+        await b.release(idx)
+    await b.requests_at_least(10)
+    assert [req[2] for _, req in b.requests[6:10]] == stores[4:8]
+    assert b.requests[6][0] == 0
+    assert all(ep != 0 and req[0] == 1 for ep, req in b.requests[7:10])
+    assert len({ep for ep, _ in b.requests[6:10]}) == 4
+    for idx in (9, 8, 7, 6):
+        await b.send_grant(idx)
+    for idx in range(6, 10):
+        ep = b.requests[idx][0]
+        for _ in range(200):
+            if b.get("o_c_valid") >> ep & 1:
+                break
+            await b.tick()
+        else:
+            raise AssertionError(f"Store request {idx} on ep {ep} did not complete")
+        await b.release(idx)
+    await b.wait("o_pending_store", 0)
+    await b.wait("live", 0)
+    assert not b.get("o_block_valid")
+    for idx, address in enumerate(stores):
+        await b.issue(idx, address)
+    await b.checked()
+    assert len(b.responses) == 10
+    assert len(b.requests) == 10
+    assert not b.get("o_fatal")

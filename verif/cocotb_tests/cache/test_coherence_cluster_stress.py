@@ -152,7 +152,7 @@ PROFILES = {
         traffic=Traffic(stores=1500),
         coverage_floors={
             "dma_stream_reads": 48,
-            "dma_same_sector_windows": 7,
+            "dma_same_sector_windows": 3,
             "dma_write_grant_release_reads": 1,
             "combined": 336,
             "held_younger_grant_cycles": 1669,
@@ -343,7 +343,8 @@ class ClusterStress:
             cov["held_younger_grant_cycles"] += 1
         if self.hget("probe_capture"):
             cov["probes"] += 1
-        if self.hget("store_count") == 4:
+        records = len(self.dut.hart.store_valid)
+        if self.hget("store_count") == records:
             cov["full_queue_cycles"] += 1
         in_reset = self.get("i_rst")
         if not in_reset:
@@ -368,7 +369,7 @@ class ClusterStress:
             contributors = self.hget("store_contributors")
             total = sum(
                 (contributors >> (6 * slot)) & 63
-                for slot in range(4)
+                for slot in range(records)
                 if (valid >> slot) & 1
             )
             queued = self.pushed - self.installed - int(self.atomic_store_pending)

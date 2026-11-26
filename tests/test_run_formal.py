@@ -4532,8 +4532,8 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 SKIP_PINNED: dict[tuple[str, str], int] = {
     ("axi_coherent_bridge", "cover_soc"): 60,
     ("coherence_l1d", "coh_l1d_zero_cover"): 48,
-    ("coherence_l1d", "coh_l1d_zero_progress_cover"): 128,
-    ("coherence_l1d", "coh_l1d_zero_request_cover"): 159,
+    ("coherence_l1d", "coh_l1d_zero_progress_cover"): 192,
+    ("coherence_l1d", "coh_l1d_zero_request_cover"): 241,
     ("coherence_l1d", "coh_l1d_withdraw_full_cover"): 48,
     # One reset clock and 512 backing set clears precede the first hit.
     ("predictor_fetch_contract", "cover_backing"): 513,
@@ -6935,8 +6935,8 @@ TWIN_COMPARISONS = {
         initialized_nets=16,
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
-        primitive_points=9,
-        all_points=31351,
+        primitive_points=234,
+        all_points=33091,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -6946,20 +6946,20 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=298,
+        registers=590,
         clock="i_clk",
-        paired_free=467,
+        paired_free=541,
         gold_only_free=103,
         gate_only_free=103,
-        equiv_free=40,
+        equiv_free=60,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
-        primitive_points=12,
-        all_points=40268,
+        primitive_points=237,
+        all_points=42083,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -6969,20 +6969,20 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=333,
+        registers=625,
         clock="i_clk",
-        paired_free=547,
+        paired_free=621,
         gold_only_free=52,
         gate_only_free=52,
-        equiv_free=28,
+        equiv_free=48,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
         initialized_nets=4,
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
-        primitive_points=14,
-        all_points=62326,
+        primitive_points=239,
+        all_points=64633,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -6992,12 +6992,12 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=432,
+        registers=746,
         clock="i_clk",
-        paired_free=579,
+        paired_free=665,
         gold_only_free=56,
         gate_only_free=56,
-        equiv_free=3,
+        equiv_free=7,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
@@ -10972,7 +10972,7 @@ def test_rs_payload_twin_assertion_groups(
     if not source:
         hashes = {
             "rs_payload_twin.sby": "d09dccd46f90225774a5c354cd7b7347cd24963d12ffac1f4316830d898ad625",
-            "rs_payload_twin_formal.sv": "bf55b92f3eb8eda22aef16b2268c2a1c1f458f946711b536cdc397fbb008ae61",
+            "rs_payload_twin_formal.sv": "84aaf715dd1cafb9c76a525ace5b8f7f0afa497d769f442bed16b8d43b292286",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (
@@ -12333,16 +12333,16 @@ def test_stream_partition_models_match(prefix: str, depth: int, scripted: bool) 
     commands = {
         "hold": common
         + [
-            "select -assert-count 332 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 389 t:$check r:FLAVOR=assert %i",
             f"select -assert-count 5 {holds}",
             f"chformal -assert -remove t:$check r:FLAVOR=assert %i {holds} %u %u %u %u %d",
             "select -assert-count 5 t:$check r:FLAVOR=assert %i",
         ],
         "bmc": common
         + [
-            "select -assert-count 332 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 389 t:$check r:FLAVOR=assert %i",
             f"chformal -assert -remove {holds}",
-            "select -assert-count 327 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 384 t:$check r:FLAVOR=assert %i",
         ],
     }
 
@@ -12696,7 +12696,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
         "chformal -assert2assume c:p_prefetch_conflict_split",
     ]
-    script += ["select -assert-count 332 t:$check r:FLAVOR=assert %i"]
+    script += ["select -assert-count 389 t:$check r:FLAVOR=assert %i"]
     if outlier or hold:
         if hold:
             script += [
@@ -12713,7 +12713,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         script += [
             "chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable "
             "c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data",
-            "select -assert-count 327 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 384 t:$check r:FLAVOR=assert %i",
         ]
     if task.startswith("coh_l1d_stream_free_nostore_"):
         script += ["connect -set i_write_mask 8'h00"]
