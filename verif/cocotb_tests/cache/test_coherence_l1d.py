@@ -1551,3 +1551,173 @@ async def absorbed_ack_during_idle_selection_keeps_puts_moving(dut: Any) -> None
     await b.wait("o_maint_done")
     await b.set(i_maint_valid=0)
     assert not b.get("wb_live") and not b.get("o_fatal")
+
+
+@cocotb.test()
+async def waiting_load_blocks_when_same_sector_store_allocates(dut: Any) -> None:
+    """Block a read already waiting in a slot when a same-sector store allocates."""
+    b = Private(dut)
+    await b.reset()
+    sector_a = 0x80000020
+    sector_b = 0x80000040
+    sector_c = 0x80000080
+    old_data = 0x1111222233334444
+    new_data = 0xAAAABBBBCCCCDDDD
+
+    # Install sector_a Modified so an unblocked read would hit stale data.
+    await store(b, sector_a, old_data)
+    await getm(b, sector_a, 0)
+
+    # Hold sector_b at the store-buffer head with endpoint 0 waiting on GrantM.
+    await store(b, sector_b, 0x5555)
+    await b.wait("o_d_valid")
+    demand_b = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+    assert demand_b[0] == 1 and demand_b[2] == sector_b
+    await b.set(i_d_ready=1)
+    await b.tick()
+    await b.set(i_d_ready=0)
+
+    # Hold an unrelated probe reply so both the hit path and controller pause.
+    probe = pack(
+        (2, 0),
+        (6, 9),
+        (1, 0),
+        (b.p, sector_c),
+        (2, 2),
+        (2, 0),
+        (9, 0),
+        (5, 0),
+        (3, 0),
+    )
+    await b.set(i_p_valid=1, i_p=probe)
+    await b.wait("o_p_ready")
+    await b.tick()
+    await b.set(i_p_valid=0)
+    await b.wait("o_r_valid")
+
+    # Allocate load slot 0 to sector_a while no store record holds sector_a,
+    # then let its write stage clear so it waits in the read slot.
+    await b.set(
+        i_read_valid=1,
+        i_read_id=0,
+        i_read_kind=0,
+        i_read_size=3,
+        i_address=sector_a,
+    )
+    await b.tick()
+    await b.set(i_read_valid=0)
+    await b.tick()
+    assert b.get("rd_valid_q") == 1 and b.get("rd_ready_q") == 0
+    assert b.get("rd_write_mask") == 0 and (b.get("rd_store_blocked") & 1) == 0
+
+    # Push a store to sector_a; its new record must block the waiting read.
+    await store(b, sector_a, new_data)
+    assert (b.get("rd_store_blocked") & 1) == 1
+
+    # Release the probe reply while sector_b still holds the head: read 0 must
+    # stay blocked and never return stale data.
+    await b.set(i_r_ready=1)
+    await b.tick()
+    await b.set(i_r_ready=0)
+    for _ in range(20):
+        assert not b.get("o_read_valid") and b.get("rd_ready_q") == 0
+        await b.tick()
+
+    # Complete sector_b so sector_a installs locally, then verify new_data.
+    await b.set(
+        i_g_valid=1,
+        i_g=pack((3, 2), (9, demand_b[1]), (6, 0), (b.p, sector_b), (256, 0), (1, 0)),
+    )
+    await b.wait("o_g_ready")
+    await b.tick()
+    await b.set(i_g_valid=0)
+    await b.wait("o_c_valid")
+    await b.set(i_c_ready=1)
+    await b.tick()
+    await b.set(
+        i_c_ready=0,
+        i_u_valid=1,
+        i_u=pack((9, demand_b[1]), (6, 0), (b.p, sector_b)),
+    )
+    await b.wait("o_u_ready")
+    await b.tick()
+    await b.set(i_u_valid=0)
+    await b.wait("o_pending_store", 0)
+    await b.wait("o_read_valid")
+    assert not b.get("o_read_error") and b.get("o_read_data") == new_data
+    await b.set(i_read_ready=1)
+    await b.tick()
+    await b.set(i_read_ready=0)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def write_stage_load_blocks_on_valid_store_record(dut: Any) -> None:
+    """Block a read in its write stage when a valid store record holds its sector."""
+    b = Private(dut)
+    await b.reset()
+    sector_a = 0x80000020
+    sector_b = 0x80000040
+    old_data = 0x1111222233334444
+    new_data = 0xDEADBEEFCAFEBABE
+
+    # Install sector_a Modified so an unblocked read would hit stale data.
+    await store(b, sector_a, old_data)
+    await getm(b, sector_a, 0)
+
+    # Hold sector_b at the head and queue sector_a behind it in a valid record.
+    await store(b, sector_b, 0x5555)
+    await b.wait("o_d_valid")
+    demand_b = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+    assert demand_b[0] == 1 and demand_b[2] == sector_b
+    await b.set(i_d_ready=1)
+    await b.tick()
+    await b.set(i_d_ready=0)
+    await store(b, sector_a, new_data)
+    await b.wait("phase_q", 0)
+    assert b.get("store_count") == 2
+
+    # Issue load slot 0 to sector_a while the controller is Idle; on the next
+    # cycle it is in its write stage and must remain blocked by sector_a's record.
+    await b.set(
+        i_read_valid=1,
+        i_read_id=0,
+        i_read_kind=0,
+        i_read_size=3,
+        i_address=sector_a,
+    )
+    await b.tick()
+    await b.set(i_read_valid=0)
+    assert b.get("rd_write_mask") == 1
+    assert (b.get("rd_store_blocked") & 1) == 1
+    assert not b.get("rd_candidate")
+    for _ in range(20):
+        assert not b.get("o_read_valid") and b.get("rd_ready_q") == 0
+        await b.tick()
+
+    # Complete sector_b so sector_a installs locally, then verify new_data.
+    await b.set(
+        i_g_valid=1,
+        i_g=pack((3, 2), (9, demand_b[1]), (6, 0), (b.p, sector_b), (256, 0), (1, 0)),
+    )
+    await b.wait("o_g_ready")
+    await b.tick()
+    await b.set(i_g_valid=0)
+    await b.wait("o_c_valid")
+    await b.set(i_c_ready=1)
+    await b.tick()
+    await b.set(
+        i_c_ready=0,
+        i_u_valid=1,
+        i_u=pack((9, demand_b[1]), (6, 0), (b.p, sector_b)),
+    )
+    await b.wait("o_u_ready")
+    await b.tick()
+    await b.set(i_u_valid=0)
+    await b.wait("o_pending_store", 0)
+    await b.wait("o_read_valid")
+    assert not b.get("o_read_error") and b.get("o_read_data") == new_data
+    await b.set(i_read_ready=1)
+    await b.tick()
+    await b.set(i_read_ready=0)
+    assert not b.get("o_fatal")
