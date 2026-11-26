@@ -2059,7 +2059,7 @@ module coherence_l1d #(
           p_grant_answer_slot : assert (!(ld_prefetch_q[grant_ep_q] && !grant_attached[slot]) &&
               grant_q.addr[ADDR_WIDTH-1:5] == ld_line_q[grant_ep_q]);
     end
-    // Read selection and the hit path's block check see only the four valid
+    // Read selection and the hit path's block check see only the valid
     // store records, not a cbo.zero twin still waiting for a record. While a
     // twin waits, no load or LR of either sector of its 64-byte block arrives
     // on the request port or enters the hit path: the store queue holds

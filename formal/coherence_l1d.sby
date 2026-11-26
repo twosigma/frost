@@ -98,8 +98,8 @@ coh_l1d_withdraw_zero_bmc single zcontrol control_single zero withdraw
 coh_l1d_withdraw_full_payload_bmc single data fpayload zero fullonly withdraw
 coh_l1d_withdraw_zero_payload_bmc single data zpayload zero withdraw
 coh_l1d_withdraw_full_cover single fwcover covermode zero fullonly withdraw
-# Full-line holds: the gather and pair holds and claimed credit at three and
-# four records with one endpoint.
+# Full-line holds: the gather and pair holds and claimed credit at seven and
+# eight records with one endpoint.
 coh_l1d_full_hold_cover single fhcover covermode zero fullonly
 # The store buffer's interface contract, which its own proofs assume, checked
 # as assertions on the L1D that drives it: zero and full-line writes with the

@@ -697,8 +697,8 @@ and targeted microbenchmarks give these items:
 8. Streaming loads. The load queue and the L1D track eight cached loads, so
    their demand requests for a sequential stream of 8-byte loads cover only
    two 32-byte lines at a time. The home's prefetch agent reads ahead into the
-   shared L2. After three adjacent load misses, the L1D also tracks up to four
-   independent ascending streams and requests lines ahead of each stream, up to
+   shared L2. The L1D also tracks up to four ascending streams; after three
+   adjacent load misses on one, it requests lines ahead of that stream, up to
    eight lines ahead and within the 4 KiB page, through its four highest-numbered
    load endpoints. More cached loads in
    flight or one read slot per line for loads to the same line would let one
