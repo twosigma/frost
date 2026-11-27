@@ -1161,7 +1161,7 @@ the VS-dirty report), and uncached element runs
 strided, indexed and mixed cached/uncached segment beats across widths,
 requiring `i_unc_port_ready` in the cycle before every beat, alignment/PMA/Svpbmt
 NC/IO and bus-error faults with exact `xtval` and `vstart`, fault-only-first
-trimming, and mid-run interrupt boundaries checking `vstart == last_beat_elem +
+trimming, pending head-fault flag behavior (`o_vmem_head_fault`), and mid-run interrupt boundaries checking `vstart == last_beat_elem +
 1`). `test_walk_fault_cause_and_latency` checks page/access fault priority,
 load/store causes, `xtval`, `vstart`, and a single decision edge after a
 registered walker response on either page, including straddling elements and

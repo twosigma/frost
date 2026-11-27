@@ -1083,8 +1083,12 @@ the physical page segments in `vec_vmt`, and completes on CDB slot 6 to retire
 alone in slot 1 (`vstart` cleared; VS set Dirty on loads and when `vstart` was
 nonzero). The head unit receives the registered commit one cycle after the
 table retires the entry. A simulation check forbids a full flush in that
-cycle because it would mask the registered commit. Faults are reported
-precisely at the head (`xtval` holds the first
+cycle because it would mask the registered commit. While a synchronous vector
+memory fault is pending for the matching ROB head (`HM_CDB_FAULT` and
+`HM_WAIT_TRAP`), the head unit raises `o_vmem_head_fault`, which excludes the
+faulting vector memory op from `cpu_ooo`'s misaligned-access assist without
+relying on the interrupt shield (which stays high through `HM_WAIT_RETIRE` for
+non-faulting vector ops). Faults are reported precisely at the head (`xtval` holds the first
 active byte's virtual address in the faulting page, or the second page's base
 when a single element straddles into a faulting second page); if earlier whole
 elements lie on a valid first page before a faulting second page, `vec_vmu`

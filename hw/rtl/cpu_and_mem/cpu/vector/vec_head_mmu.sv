@@ -160,6 +160,7 @@ module vec_head_mmu #(
 
     // Trap & CSR sideband
     output logic        o_vmem_head_shield,
+    output logic        o_vmem_head_fault,
     output logic        o_vmem_fault_vstart_valid,
     output logic [15:0] o_vmem_fault_vstart,
     output logic        o_retire_vload,
@@ -360,6 +361,7 @@ module vec_head_mmu #(
   logic fault_vstart_en_q;
   logic [15:0] fault_vstart_q;
   logic shield_q;
+  logic fault_pending_q;
   logic zero_vmt_done_valid_q;
   logic [VmtIdxW-1:0] zero_vmt_done_idx_q;
 
@@ -899,6 +901,7 @@ module vec_head_mmu #(
       walk_reissue_q        <= 1'b0;
       walk_eval_kind_q      <= WE_PAGE_FAULT;
       shield_q              <= 1'b0;
+      fault_pending_q       <= 1'b0;
       run_started_q         <= 1'b0;
       fault_vstart_en_q     <= 1'b0;
       zero_vmt_done_valid_q <= 1'b0;
@@ -922,6 +925,7 @@ module vec_head_mmu #(
       if (fatal_q) begin
         state_q           <= HM_FATAL;
         shield_q          <= 1'b1;
+        fault_pending_q   <= 1'b0;
         run_started_q     <= 1'b0;
         fault_vstart_en_q <= 1'b0;
         unc_bus_hold_q    <= 1'b0;
@@ -933,6 +937,7 @@ module vec_head_mmu #(
         wait_q            <= 1'b0;
         walk_reissue_q    <= 1'b0;
         shield_q          <= 1'b0;
+        fault_pending_q   <= 1'b0;
         run_started_q     <= 1'b0;
         fault_vstart_en_q <= 1'b0;
         unc_bus_hold_q    <= 1'b0;
@@ -948,6 +953,7 @@ module vec_head_mmu #(
         unique case (state_q)
           HM_IDLE: begin
             shield_q          <= 1'b0;
+            fault_pending_q   <= 1'b0;
             run_started_q     <= 1'b0;
             fault_vstart_en_q <= 1'b0;
             unc_bus_hold_q    <= 1'b0;
@@ -1341,7 +1347,8 @@ module vec_head_mmu #(
 
           HM_PARTIAL_RUN: begin
             if (i_vmu_done) begin
-              state_q <= HM_CDB_FAULT;
+              fault_pending_q <= 1'b1;
+              state_q         <= HM_CDB_FAULT;
             end
           end
 
@@ -1363,7 +1370,9 @@ module vec_head_mmu #(
 
           HM_FAULT_SETTLE: begin
             state_q <= head_matches_q ? HM_CDB_FAULT : HM_IDLE;
-            if (!head_matches_q) begin
+            if (head_matches_q) begin
+              fault_pending_q <= 1'b1;
+            end else begin
               shield_q          <= 1'b0;
               run_started_q     <= 1'b0;
               fault_vstart_en_q <= 1'b0;
@@ -1588,6 +1597,7 @@ module vec_head_mmu #(
                   fault_tval_q      <= unc_field_va;
                   fault_vstart_q    <= run_elem_q;
                   fault_vstart_en_q <= 1'b1;
+                  fault_pending_q   <= 1'b1;
                   state_q           <= HM_CDB_FAULT;
                 end
               end else if (!is_store_q) begin
@@ -1707,6 +1717,9 @@ module vec_head_mmu #(
   assign run_async_vstart_valid = run_started_q && !shield_q && !flush_q;
 
   assign o_vmem_head_shield = shield_q;
+  // A synchronous vector memory fault is pending for the matching ROB head
+  // (HM_CDB_FAULT or HM_WAIT_TRAP) until flush cleanup.
+  assign o_vmem_head_fault = fault_pending_q && head_matches_q && !flush_q;
   assign o_vmem_fault_vstart_valid =
       (!flush_q && fault_vstart_en_q &&
        ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP))) ||
@@ -1778,6 +1791,13 @@ module vec_head_mmu #(
       assert (!(o_unc_req_valid && o_desc_valid));
       assert (!o_vrf_write_en || (!is_store_q && shield_q));
       assert (!(eval_from_walk && (walk_class == WK_CACHED)));
+      // Head fault flag matches the synchronous fault states for this head and
+      // never stays high during non-faulting completion or retirement wait.
+      assert (fault_pending_q == ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP)));
+      assert (!o_vmem_head_fault || (shield_q && head_matches_q && !flush_q));
+      assert (!((state_q == HM_CDB_OK) || (state_q == HM_WAIT_RETIRE)) || !o_vmem_head_fault);
+      assert (!(o_vhead_complete.valid && o_vhead_complete.exception) || o_vmem_head_fault);
+      assert (!(o_vhead_complete.valid && !o_vhead_complete.exception) || !o_vmem_head_fault);
       // A started run must never take the mid-run !head_matches_q abandon path;
       // only a full flush (flush_q) or fatal stop (fatal_q) may tear down a
       // started run once elements have executed.
@@ -1824,6 +1844,9 @@ module vec_head_mmu #(
     assume (!i_vmu_done || f_launched);
     if (!i_rst) begin
       p_cached_no_unc_req : assert (!o_unc_req_valid && !o_unc_bus_hold && !o_vrf_write_en);
+      p_head_fault_state :
+      assert (fault_pending_q == ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP)));
+      if (state_q == HM_WAIT_RETIRE) p_head_fault_low_retire : assert (!o_vmem_head_fault);
     end
     if (i_walk_resp_valid) begin
       assume (f_walk_pending);
@@ -1882,6 +1905,7 @@ module vec_head_mmu #(
       end
       if (o_vhead_complete.valid) begin
         p_commit_shield : assert (o_vmem_head_shield && $past(o_vmem_head_shield));
+        p_head_fault_exact : assert (o_vmem_head_fault == f_page1_fault);
         p_fault_cause :
         assert (o_vhead_complete.exception == f_page1_fault &&
                 (!f_page1_fault ||
@@ -2121,6 +2145,7 @@ module vec_head_mmu #(
       if (o_cdb_done) begin
         f_cdb_accepted <= 1'b1;
         p_single_completion : assert (!f_cdb_accepted);
+        p_stride_head_fault_exact : assert (o_vmem_head_fault == (f_fault_page != 2'd3));
         if (f_fault_page == 2'd3) begin
           p_complete_all :
           assert (f_launches == 3'd3 && f_dones == 3'd3 && !o_vhead_complete.exception);
@@ -2141,6 +2166,7 @@ module vec_head_mmu #(
       if (i_commit_valid) p_commit_no_launch : assert (!o_desc_valid && o_retire_vload != f_store);
       if (f_past_valid && $past(i_commit_valid)) p_commit_frees : assert (o_zero_vmt_done_valid);
       p_no_range : assert (!o_vmt_range_valid);
+      if (state_q == HM_WAIT_RETIRE) p_stride_head_fault_low_retire : assert (!o_vmem_head_fault);
       if (o_vhead_complete.valid) begin
         p_commit_shield : assert (o_vmem_head_shield && $past(o_vmem_head_shield));
       end
@@ -2163,7 +2189,8 @@ module vec_head_mmu #(
       if (f_irq_flushed_q) p_flushed_no_launch : assert (!o_desc_valid);
       if (f_past_valid && $past(f_irq_flushed_q)) begin
         p_flushed_clean :
-        assert (!o_vmem_head_shield && !o_vmem_fault_vstart_valid && !o_desc_valid);
+        assert (!o_vmem_head_shield && !o_vmem_head_fault && !o_vmem_fault_vstart_valid &&
+                !o_desc_valid);
       end
       // Loads report each VRF write by the completion (the pulse is
       // registered one cycle after the element's completion).
@@ -2318,6 +2345,7 @@ module vec_head_mmu #(
       if (i_sq_committed_empty) f_drained <= 1'b1;
       p_unc_no_desc : assert (!o_desc_valid);
       p_unc_no_vmt_range : assert (!o_vmt_range_valid);
+      if (state_q == HM_WAIT_RETIRE) p_unc_head_fault_low_retire : assert (!o_vmem_head_fault);
       if (o_unc_req_valid) begin
         f_unc_launches <= f_unc_launches + 3'd1;
         f_unc_busy <= 1'b1;
@@ -2349,6 +2377,7 @@ module vec_head_mmu #(
       if (o_cdb_done) begin
         f_cdb_accepted <= 1'b1;
         p_unc_single_cdb : assert (!f_cdb_accepted);
+        p_unc_head_fault_exact : assert (o_vmem_head_fault == o_vhead_complete.exception);
         if (f_misalign) begin
           p_unc_misalign_exact :
           assert (o_vhead_complete.exception && f_unc_launches == 3'd0 &&
@@ -2390,6 +2419,8 @@ module vec_head_mmu #(
         p_unc_irq_vstart : assert (o_vmem_fault_vstart_valid && o_vmem_fault_vstart == 16'd1);
       end
       if (f_irq_flushed_q) p_unc_flushed_no_launch : assert (!o_unc_req_valid);
+      if (f_past_valid && $past(f_irq_flushed_q))
+        p_unc_flushed_no_head_fault : assert (!o_vmem_head_fault);
       c_unc_unit_retire :
       cover (f_form == 2'd0 && !f_misalign && !f_bus_err && !f_irq_stop && i_commit_valid);
       c_unc_seg_retire :

@@ -56,6 +56,7 @@ class Bench:
                 "o_desc_valid",
                 "o_cdb_done",
                 "o_rf_read_en",
+                "o_vmem_head_fault",
                 "o_vmem_fault_vstart_valid",
                 "o_vmem_fault_vstart",
                 "o_retire_vload",
@@ -226,29 +227,45 @@ async def test_trap_sideband_and_retired_head_move(dut: Any) -> None:
         await b.reach(CDB_FAULT, fault=True, split=True)
         sample = await b.tick(i_grant=1)
         assert sample["o_cdb_done"] == 1
+        assert sample["o_vmem_head_fault"] == 1
         if acknowledged:
             sample = await b.tick()
             assert sample["o_cdb_done"] == 0
+            assert sample["o_vmem_head_fault"] == 1
             assert int(dut.state_q.value) == WAIT_TRAP
         # Exercise the acknowledgement cycle and the settled trap wait.
         sample = await b.tick(i_flush_all=1, i_head_safe=0)
+        assert sample["o_vmem_head_fault"] == 1
         assert sample["o_vmem_fault_vstart_valid"] == 1
         assert sample["o_vmem_fault_vstart"] == 2
         no_publication(sample)
-        await b.tick(i_flush_all=0, i_head_tag=4, i_head_is_vmem=0)
+        sample = await b.tick(i_flush_all=0, i_head_tag=4, i_head_is_vmem=0)
+        assert sample["o_vmem_head_fault"] == 0
         assert int(dut.state_q.value) == IDLE
+        assert int(dut.o_vmem_head_fault.value) == 0
+    # A pending fault flag applies only to its matching ROB head.
+    await b.reach(WAIT_TRAP, fault=True, split=True)
+    assert int(dut.o_vmem_head_fault.value) == 1
+    await b.tick(i_head_tag=4, i_head_is_vmem=0)
+    assert int(dut.o_vmem_head_fault.value) == 0
     await b.reach(CDB_OK)
     sample = await b.tick(i_grant=1)
     assert sample["o_cdb_done"] == 1
+    assert sample["o_vmem_head_fault"] == 0
     assert int(dut.state_q.value) == CDB_OK
     sample = await b.tick(i_head_tag=4, i_head_is_vmem=0)
     assert sample["o_cdb_done"] == 0, (
         "acknowledgement must suppress duplicate completion"
     )
+    assert sample["o_vmem_head_fault"] == 0
     assert int(dut.state_q.value) == WAIT_RETIRE
+    assert int(dut.o_vmem_head_shield.value) == 1
+    assert int(dut.o_vmem_head_fault.value) == 0
     sample = await b.tick(i_commit_valid=1, i_grant=0)
+    assert sample["o_vmem_head_fault"] == 0
     assert sample["o_desc_valid"] == 1 and sample["o_retire_vload"] == 1
     assert int(dut.state_q.value) == IDLE
+    assert int(dut.o_vmem_head_fault.value) == 0
 
 
 @cocotb.test()
