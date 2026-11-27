@@ -399,6 +399,22 @@ class AttachedMemory(StreamPrivate):
                             self.get("merge_attach_slots"),
                         )
                     )
+                if self.get("acquire_merge_attach") and self.get("merge_attach_slots"):
+                    self.attachments.append(
+                        (
+                            self.get("acq_ep_q"),
+                            0,
+                            self.get("merge_attach_slots"),
+                        )
+                    )
+                if self.get("path_attach"):
+                    self.attachments.append(
+                        (
+                            self.get("path_attach_ep"),
+                            0,
+                            self.get("path_attach_slots"),
+                        )
+                    )
                 self.grant_answers |= self.get("grant_answer_slots")
                 if self.get("read_hit"):
                     self.replay_answers |= 1 << self.get("selected_read_q")
@@ -2239,3 +2255,114 @@ async def invalidation_preserves_held_attached_answers(dut: Any) -> None:
     await b.complete(1)
     await b.checked()
     assert len(b.responses) == 5 and len(b.requests) == 2
+
+
+@cocotb.test()
+async def acquire_and_stage1_attach_avoid_second_lookup(dut: Any) -> None:
+    """Attach same-sector loads on Acquire and stage 1 without extra lookups."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 2:
+        return
+    await b.reset()
+    base = 0x80010000
+    b.write(base, int.from_bytes(bytes(range(1, 33)), "little"), 0xFFFFFFFF, home=True)
+    b.write(base, int.from_bytes(bytes(range(1, 33)), "little"), 0xFFFFFFFF)
+    read_lookups = 0
+    saw_acquire_merge = False
+    saw_path_attach = False
+    await b.issue(0, base)
+    # Issue slot 1 immediately so it is in rd_valid_q before slot 0 reaches
+    # LookupWait and therefore merges on slot 0's Acquire edge.
+    await b.issue(1, base + 8)
+    for _ in range(40):
+        if b.get("phase_q") == 1 and b.get("operation_q") == 0 and b.get("array_ready"):
+            read_lookups += 1
+        if b.get("acquire_merge_attach") and (b.get("merge_attach_slots") & (1 << 1)):
+            saw_acquire_merge = True
+        if b.requests:
+            break
+        await b.tick()
+    assert b.requests and saw_acquire_merge
+    assert b.get("rd_wait_q") & (1 << 1)
+    # Issue slot 2 while the demand endpoint is live and the controller is busy
+    # with an unrelated store lookup (phase_q != Idle): hit-path stage 1 must
+    # attach it directly without running a second ReadOp controller lookup.
+    other = base + 128
+    await b.store(other, 0x1122334455667788)
+    await b.issue(2, base + 16)
+    for _ in range(10):
+        if b.get("phase_q") == 1 and b.get("operation_q") == 0 and b.get("array_ready"):
+            read_lookups += 1
+        if b.get("path_attach") and (b.get("path_attach_slots") & (1 << 2)):
+            assert not b.get("path_offer")
+            saw_path_attach = True
+        if b.get("rd_wait_q") & (1 << 2):
+            break
+        await b.tick()
+    assert saw_path_attach and (b.get("rd_wait_q") & (1 << 2))
+    assert read_lookups == 1, f"Expected 1 ReadOp lookup, saw {read_lookups}"
+    await b.requests_at_least(2)
+    req_by_addr = {req[2]: idx for idx, (_, req) in enumerate(b.requests)}
+    await b.send_grant(req_by_addr[base])
+    await b.complete(req_by_addr[base])
+    await b.send_grant(req_by_addr[other])
+    await b.complete(req_by_addr[other])
+    await b.checked()
+    assert b.grant_answers & 0x7 == 0x7 and len(b.requests) == 2
+
+
+@cocotb.test()
+async def demand_load_grant_precedes_store_grant_without_starvation(dut: Any) -> None:
+    """Serve one demand load grant ahead of a store grant, then yield to the store."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 3:
+        return
+    await b.reset()
+    store_addr = 0x80012000
+    load_a = 0x80012040
+    load_b = 0x80012080
+    probe_addr = 0x800120C0
+    await b.store(store_addr, 0xCAFEBABE11223344)
+    await b.issue(0, load_a)
+    await b.issue(1, load_b)
+    await b.requests_at_least(3)
+    req_by_addr = {req[2]: (idx, ep) for idx, (ep, req) in enumerate(b.requests)}
+    store_idx, store_ep = req_by_addr[store_addr]
+    load_a_idx, load_a_ep = req_by_addr[load_a]
+    load_b_idx, load_b_ep = req_by_addr[load_b]
+    assert store_ep == 0 and load_a_ep != 0 and load_b_ep != 0
+    # Hold the controller on an unrelated probe reply while all three grants arrive.
+    await b.set(
+        i_r_ready=0,
+        i_p_valid=1,
+        i_p=pack((2, 0), (6, 7), (1, 0), (b.p, probe_addr), (2, 0), (9, 0)),
+    )
+    await b.wait("o_p_ready")
+    await b.tick()
+    await b.set(i_p_valid=0)
+    await b.wait("o_r_valid")
+    await b.send_grant(store_idx)
+    await b.send_grant(load_a_idx)
+    await b.send_grant(load_b_idx)
+    assert b.get("ep_grant_valid") & (
+        (1 << store_ep) | (1 << load_a_ep) | (1 << load_b_ep)
+    ) == ((1 << store_ep) | (1 << load_a_ep) | (1 << load_b_ep))
+    # Release the probe reply and observe the order of accepted GrantOp lookups.
+    await b.set(i_r_ready=1)
+    grant_order: list[int] = []
+    for _ in range(120):
+        if b.get("grant_accept"):
+            grant_order.append(b.get("grant_pick"))
+            if len(grant_order) == 3:
+                break
+        await b.tick()
+    assert len(grant_order) == 3, f"Only saw grants {grant_order}"
+    assert grant_order[0] in (load_a_ep, load_b_ep), (
+        f"Expected demand load first: {grant_order}"
+    )
+    assert grant_order[1] == store_ep, f"Expected store grant second: {grant_order}"
+    assert grant_order[2] in (load_a_ep, load_b_ep) and grant_order[2] != grant_order[0]
+    for idx in (store_idx, load_a_idx, load_b_idx):
+        await b.complete(idx)
+    await b.checked()
+    assert not b.get("o_fatal")

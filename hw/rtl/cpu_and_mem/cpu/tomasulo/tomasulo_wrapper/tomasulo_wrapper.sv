@@ -4281,9 +4281,14 @@ module tomasulo_wrapper #(
       // write port. The router's one-entry hold is reserved for device reads.
       .i_mem_bus_busy  (o_sq_mem_write_en || o_amo_mem_write_en || i_backend_recovery_hold ||
                         i_slow_write_inflight || i_uncached_read_busy || i_lq_mem_request_pending),
+      // Allow L0 hits and SQ-probe load launches during a plain cached store
+      // drain (non-SC, non-cbo.zero): cached stores target the coherent tier
+      // rather than the L0/uncached bus and remain in SQ disambiguation until
+      // accepted.
       .i_l0_hit_allowed(CACHE_NORMAL_MEMORY &&
-          !((o_sq_mem_write_en && !o_sq_mem_write_buffered) || o_amo_mem_write_en ||
-            i_backend_recovery_hold || i_lq_mem_request_pending)),
+          !((o_sq_mem_write_en && !o_sq_mem_write_buffered &&
+             !(o_sq_mem_write_is_cached && !o_coherent_write_sc && !o_coherent_write_zero)) ||
+            o_amo_mem_write_en || i_backend_recovery_hold || i_lq_mem_request_pending)),
       .i_cached_resp_held(i_cached_read_held),
 
       // CDB result (to MEM adapter; back-pressured when SC or store uses the slot)

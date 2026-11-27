@@ -979,7 +979,9 @@ async def dma_preserves_held_attached_grant_answers(dut: Any) -> None:
                         assert not self.get("o_read_error")
                         assert self.get("o_read_data") == self.expected.pop(slot)
                         self.seen.append(slot)
-                    self.merged |= int(dut.hart.merge_attach_slots.value)
+                    self.merged |= int(dut.hart.merge_attach_slots.value) | int(
+                        dut.hart.path_attach_slots.value
+                    )
                     self.answered |= int(dut.hart.grant_answer_slots.value)
                     accepted = int(dut.hart_d_valid.value) & int(dut.hart_d_ready.value)
                     width = self.p + 312

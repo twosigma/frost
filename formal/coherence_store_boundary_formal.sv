@@ -1025,7 +1025,8 @@ module coherence_store_boundary_formal #(
       .i_cache_invalidate_block(sq_cache_invalidate_block),
       .i_cache_store_data('0),
       .i_cache_store_strb('0),
-      .i_l0_hit_allowed(!((sq_mem_write_en && !sq_mem_write_buffered) ||
+      .i_l0_hit_allowed(!((sq_mem_write_en && !sq_mem_write_buffered &&
+          !(sq_mem_write_is_cached && !sq_coherent_write_sc && !sq_coherent_write_zero)) ||
           lq_amo_mem_write_en || rt_lq_mem_request_valid)),
       .i_coh_inval_valid(LOCAL_PROGRESS && l1_cut_inval_valid),
       .i_coh_inval_addr({32'b0, l1_cut_address}),
