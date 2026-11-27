@@ -31,6 +31,7 @@ module coherence_l1d #(
     // BorrowedStoreLimit endpoints when MISSES >= 3.
     parameter int unsigned MISSES = 1,
     parameter int unsigned STORE_RECORDS = 8,
+    parameter int unsigned STREAM_COUNT = 4,
     parameter int unsigned HOME_CACHE_BYTES = 2 * 1024 * 1024,
     parameter int unsigned HOME_WAYS = 4,
     parameter int unsigned HOME_LINE_BYTES = 64,
@@ -880,8 +881,8 @@ module coherence_l1d #(
   // lasts through U. At least one load endpoint remains demand-only.
   localparam int unsigned PrefetchCount =
       MISSES >= 6 ? 4 : MISSES >= 4 ? 2 : MISSES == 3 ? 1 : 0;
-  localparam int unsigned StreamCount = 4;
-  localparam int unsigned StreamBits = $clog2(StreamCount);
+  localparam int unsigned StreamCount = STREAM_COUNT;
+  localparam int unsigned StreamBits = StreamCount > 1 ? $clog2(StreamCount) : 1;
   localparam bit StreamEnabled = STREAM_PREFETCH && PrefetchCount != 0;
   logic stream_valid, stream_confirmed, stream_replace, stream_consume;
   logic [StreamCount-1:0] stream_confirmed_vec;
@@ -1000,13 +1001,17 @@ module coherence_l1d #(
       .o_replace(stream_replace),
       .o_replace_id(stream_replace_id)
   );
-  assign hint_frontier = stream_frontier_vec[hint_stream_q];
-  assign lookup_frontier = stream_frontier_vec[lookup_stream_q];
-  assign hint_in_window = stream_confirmed_vec[hint_stream_q] &&
+  assign hint_frontier = StreamCount == 1 ? stream_frontier_vec[0] :
+      stream_frontier_vec[hint_stream_q];
+  assign lookup_frontier = StreamCount == 1 ? stream_frontier_vec[0] :
+      stream_frontier_vec[lookup_stream_q];
+  assign hint_in_window =
+      (StreamCount == 1 ? stream_confirmed_vec[0] : stream_confirmed_vec[hint_stream_q]) &&
       hint_addr_q[ADDR_WIDTH-1:12] == hint_frontier[ADDR_WIDTH-1:12] &&
       hint_addr_q[11:5] > hint_frontier[11:5] &&
       {1'b0, hint_addr_q[11:5]} <= {1'b0, hint_frontier[11:5]} + 8'd8;
-  assign lookup_in_window = stream_confirmed_vec[lookup_stream_q] &&
+  assign lookup_in_window =
+      (StreamCount == 1 ? stream_confirmed_vec[0] : stream_confirmed_vec[lookup_stream_q]) &&
       lookup_addr_q[ADDR_WIDTH-1:12] == lookup_frontier[ADDR_WIDTH-1:12] &&
       lookup_addr_q[11:5] > lookup_frontier[11:5] &&
       {1'b0, lookup_addr_q[11:5]} <= {1'b0, lookup_frontier[11:5]} + 8'd8;
@@ -1078,8 +1083,9 @@ module coherence_l1d #(
   always_ff @(posedge i_clk) begin
     if (i_rst || prefetch_cancel ||
         (stream_replace &&
-         (hint_valid_q ? stream_replace_id == hint_stream_q :
-                         stream_replace_id == stream_id))) begin
+         (StreamCount == 1 ||
+          (hint_valid_q ? stream_replace_id == hint_stream_q :
+                          stream_replace_id == stream_id)))) begin
       hint_valid_q <= 1'b0;
       hint_checked_q <= 1'b0;
       hint_eligible_q <= 1'b0;
@@ -4333,9 +4339,8 @@ module coherence_l1d #(
     for (int r = 0; r < 8; r++)
       if (rd_valid_q[r])
         for (int s = 0; s < STORE_RECORDS; s++)
-          if (store_valid[s])
-            f_rd_store_match_ok &= (rd_store_match_q[r][s] ==
-                (rd_addr_q[r][5+:RdBlockBits] == store_addr[s][5+:RdBlockBits]));
+          f_rd_store_match_ok &= (rd_store_match_q[r][s] ==
+              (rd_addr_q[r][5+:RdBlockBits] == store_addr[s][5+:RdBlockBits]));
     f_path_slots_ok = 1'b1;
     if (s2_valid_q && !(rd_valid_q[s2_slot_q] && !rd_ready_q[s2_slot_q] &&
         rd_kind_q[s2_slot_q] == ReadLoad)) f_path_slots_ok = 1'b0;
@@ -5707,6 +5712,79 @@ module coherence_l1d #(
         grant_valid && grant_ready && f_turn_reply_age_q == 12);
   end
 `endif
+`ifdef WIDE_COVER
+  // Cover-only public-input scenarios exercising three borrowed store
+  // endpoints, four prefetch endpoints, registered store-match read holds,
+  // and a read captured on a cbo.zero twin-allocation cycle.
+  (* anyconst *) logic [1:0] f_wide_scenario;
+  logic [6:0] f_wide_cycle_q = 0;
+  logic [2:0] f_wide_stores_q = 0;
+  logic f_wide_store_offer_q = 0, f_wide_zero_offer_q = 0, f_wide_zero_sent_q = 0;
+  logic f_wide_zero_just_sent_q = 0, f_wide_match_read_q = 0;
+  wire f_wide_store_push_next = (f_wide_scenario == 2'd0) && o_store_ready &&
+      (f_wide_stores_q + (f_wide_store_offer_q ? 3'd1 : 3'd0) < 3'd4);
+  wire f_wide_zero_push_next = (f_wide_scenario == 2'd2) && o_store_ready &&
+      !f_wide_zero_sent_q && !f_wide_zero_offer_q;
+  wire f_wide_read_match = (f_wide_scenario == 2'd0) && f_wide_stores_q == 3'd4 &&
+      !f_wide_store_offer_q && !f_wide_match_read_q;
+  wire f_wide_read_prefetch = (f_wide_scenario == 2'd1) &&
+      (f_wide_cycle_q == 7'd8 || f_wide_cycle_q == 7'd9 || f_wide_cycle_q == 7'd10);
+  wire f_wide_read_twin = (f_wide_scenario == 2'd2) && f_wide_zero_just_sent_q;
+  always_ff @(posedge i_clk) begin
+    assume (i_rst == !f_past_valid);
+    assume (f_wide_scenario <= 2'd2);
+    assume (!i_fatal_stop && !i_maint_valid && !i_sc_valid && !i_sc_commit);
+    assume (!i_p_valid && !i_wa_valid && !i_g_valid && !i_u_valid);
+    assume (i_d_ready == '1 && i_c_ready == '1 && i_read_ready && i_r_ready && i_w_ready);
+    assume (i_sc_result_ready && i_cut_admit_ready && i_cut_admit_clean && i_cut_inval_done);
+    assume (!i_write_atomic && !i_write_sc && !i_write_more && !i_next_same);
+    assume (i_write_data == '0 && i_write_tag == '0);
+    assume (i_read_kind == ReadLoad && i_read_size == 3'd3 && i_read_tag == '0);
+    assume (i_write_mask == ((f_wide_store_offer_q || f_wide_zero_offer_q) ? 8'hff : 8'h00));
+    assume (i_write_zero == f_wide_zero_offer_q);
+    assume (i_read_valid == (f_wide_read_match || f_wide_read_prefetch || f_wide_read_twin));
+    assume (i_read_id == (f_wide_read_prefetch ?
+        (f_wide_cycle_q == 7'd8 ? 3'd0 : f_wide_cycle_q == 7'd9 ? 3'd1 : 3'd2) : 3'd0));
+    assume (i_address == ADDR_WIDTH'(
+        f_wide_store_offer_q ? (32'h80000000 + (32'(f_wide_stores_q) << 6)) :
+        f_wide_zero_offer_q ? 32'h80000000 :
+        f_wide_read_match ? 32'h80000000 :
+        f_wide_read_twin ? 32'h80000080 :
+        (32'h80000000 + (f_wide_cycle_q == 7'd8 ? 32'd0 :
+            f_wide_cycle_q == 7'd9 ? 32'd32 : 32'd64))));
+    if (i_rst) begin
+      f_wide_cycle_q <= 7'd0;
+      f_wide_stores_q <= 3'd0;
+      f_wide_store_offer_q <= 1'b0;
+      f_wide_zero_offer_q <= 1'b0;
+      f_wide_zero_sent_q <= 1'b0;
+      f_wide_zero_just_sent_q <= 1'b0;
+      f_wide_match_read_q <= 1'b0;
+    end else begin
+      if (f_wide_cycle_q != 7'd127) f_wide_cycle_q <= f_wide_cycle_q + 1'b1;
+      f_wide_store_offer_q <= f_wide_store_push_next;
+      f_wide_zero_offer_q <= f_wide_zero_push_next;
+      f_wide_zero_just_sent_q <= f_wide_zero_offer_q;
+      if (f_wide_store_offer_q) f_wide_stores_q <= f_wide_stores_q + 1'b1;
+      if (f_wide_zero_offer_q) f_wide_zero_sent_q <= 1'b1;
+      if (f_wide_read_match) f_wide_match_read_q <= 1'b1;
+    end
+    if (f_past_valid && !i_rst) begin
+      p_wide_cover_borrowed2 :
+      cover ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) == 2);
+      p_wide_cover_borrowed3 :
+      cover ($countones(live[EpSlots-1:1] & ep_store[EpSlots-1:1]) == 3);
+      p_wide_cover_prefetch3 :
+      cover ($countones(live & ld_prefetch_q) == 3);
+      p_wide_cover_prefetch4 :
+      cover ($countones(live & ld_prefetch_q) == 4);
+      p_wide_cover_rd_store_blocked :
+      cover (|(rd_valid_q & ~rd_ready_q & rd_store_blocked));
+      p_wide_cover_rd_twin_alloc :
+      cover (i_read_valid && store_twin_alloc);
+    end
+  end
+`endif
   // The covers skip the first sample, taken before the reset has acted.
   if (StreamEnabled) begin : gen_stream_covers
     always_ff @(posedge i_clk) begin
@@ -5859,7 +5937,7 @@ module coherence_l1d #(
   };
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
-    if (!f_past_valid) assume (i_rst);
+    if (!f_past_valid) p_formal_reset : assume (i_rst);
     // The hart's stop input stays set until reset, as cpu_top forms it.
     if (f_past_valid && !i_rst && $past(i_fatal_stop && !i_rst)) assume (i_fatal_stop);
     if (!active || !probe_valid_q || o_r_valid) f_probe_age <= '0;

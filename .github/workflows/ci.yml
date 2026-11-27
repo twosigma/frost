@@ -1618,7 +1618,7 @@ jobs:
           # at its full depth, with 15 minutes allowed for each case.
           - shard: Coherence store home
             pytest_filter: coherence_store_home and not coherence_store_home_link
-            timeout_minutes: 240
+            timeout_minutes: 300
           # The link proofs, and the store-home composition with one register
           # stage between the L1D and the home. The sibling BMC's two
           # watched-byte cases (15 minutes each) share a job with the cover;

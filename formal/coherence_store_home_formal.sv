@@ -21,6 +21,7 @@
 module coherence_store_home_formal #(
     parameter int unsigned SECTOR_CASE = 0,
     parameter bit PRESSURE = 1'b0,
+    parameter bit WIDE = 1'b0,
     parameter bit COVER_MODE = 1'b0,
     // Register stages between the L1D and the home; each stage adds a few
     // cycles to every round trip, so the progress bound grows with it.
@@ -30,6 +31,7 @@ module coherence_store_home_formal #(
 );
   logic requested_q, granted_q, completed_q, completion_sent_q, finished_q;
   localparam int unsigned AddrWidth = 32;
+  localparam int unsigned L1dMisses = WIDE ? 6 : 3;
   `FROST_COHERENCE_TYPES(AddrWidth)
   logic past_q = 0;
   wire rst = !past_q;
@@ -42,7 +44,7 @@ module coherence_store_home_formal #(
   localparam logic [31:0] Second = First + (SECTOR_CASE == 0 ? 32 : SECTOR_CASE == 1 ? 64 : 128);
   (* anyconst *) logic watch_second;
   (* anyconst *) logic [7:0] first_byte, second_byte;
-  wire [31:0] watched = PRESSURE ? First + (watch_second ? 192 : 128) :
+  wire [31:0] watched = (PRESSURE || WIDE) ? First + (watch_second ? 192 : 128) :
       watch_second ? Second : First;
   wire [7:0] expected_byte = watch_second ? second_byte : first_byte;
   logic [7:0] write_mask;
@@ -50,13 +52,13 @@ module coherence_store_home_formal #(
   logic [31:0] address;
   logic ready, pending, done, fatal;
   logic [2:0] sent_q, acknowledged_q;
-  logic [2:0] live_stores;
-  logic overlap_q, primed_q, pressure_armed_q, pressure_seen_q;
+  logic [L1dMisses-1:0] live_stores;
+  logic overlap_q, wide_overlap_q, primed_q, pressure_armed_q, pressure_seen_q;
   logic [1:0] held_puts;
   logic load_grant, load_grant_q, read_started_q, read_valid_q, read_done_q;
   logic read_response, read_error;
   logic [63:0] read_data;
-  wire bootstrap = !PRESSURE && SECTOR_CASE == 2 && !primed_q;
+  wire bootstrap = !PRESSURE && !WIDE && SECTOR_CASE == 2 && !primed_q;
   wire hold_wa = PRESSURE && pressure_armed_q && !finished_q;
   wire hold_release = PRESSURE && pressure_armed_q && !load_grant_q;
   always_ff @(posedge i_clk) begin
@@ -67,6 +69,7 @@ module coherence_store_home_formal #(
       sent_q <= 0;
       acknowledged_q <= 0;
       overlap_q <= 0;
+      wide_overlap_q <= 0;
       pressure_armed_q <= 0;
       pressure_seen_q <= 0;
       load_grant_q <= 0;
@@ -78,14 +81,18 @@ module coherence_store_home_formal #(
       read_valid_q <= 0;
       if (PRESSURE && sent_q == 2 && !pending && !(|live_stores) && acknowledged_q == 2)
         pressure_armed_q <= 1;
-      if (ready && sent_q < (PRESSURE ? 4 : 2) && cycle_q >= 8 &&
+      if (ready && sent_q < (PRESSURE || WIDE ? 4 : 2) && cycle_q >= 8 &&
           cycle_q[1:0] == 0 && !bootstrap &&
           (!PRESSURE || (sent_q < 2 ? (!pending && !(|live_stores) && sent_q == acknowledged_q) :
            pressure_armed_q))) begin
         write_mask <= 1;
-        address <= PRESSURE ? First + (32'(sent_q) << 6) : sent_q == 0 ? First : Second;
+        address <= (PRESSURE || WIDE) ? First + (32'(sent_q) << 6) : sent_q == 0 ? First : Second;
         write_data <= {
-          56'b0, (sent_q[0] ? second_byte : first_byte) ^ (PRESSURE && sent_q < 2 ? 8'hff : 8'h00)
+          56'b0,
+          WIDE ? (sent_q == 0 ? (first_byte ^ 8'h55) :
+                  sent_q == 1 ? (first_byte ^ 8'haa) :
+                  sent_q == 2 ? first_byte : second_byte) :
+          ((sent_q[0] ? second_byte : first_byte) ^ (PRESSURE && sent_q < 2 ? 8'hff : 8'h00))
         };
         sent_q <= sent_q + 1'b1;
       end
@@ -102,13 +109,15 @@ module coherence_store_home_formal #(
       end
       if (done) acknowledged_q <= acknowledged_q + 1'b1;
       if ($countones(live_stores) == 2) overlap_q <= 1;
+      if ($countones(live_stores) == 4) wide_overlap_q <= 1;
       assert (!fatal);
-      assert ($countones(live_stores) <= 2);
+      assert ($countones(live_stores) <= (WIDE ? 4 : 2));
       assert (acknowledged_q <= sent_q);
-      if (!PRESSURE && SECTOR_CASE == 2) assert ($countones(live_stores) <= 1);
+      if (!PRESSURE && !WIDE && SECTOR_CASE == 2) assert ($countones(live_stores) <= 1);
       p_home_store_bounded_progress :
-      assert (cycle_q < (PRESSURE || SECTOR_CASE == 2 ? 340 : 220) + 60 * LINK_STAGES ||
-          (finished_q && (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q))));
+      assert (cycle_q < (PRESSURE || WIDE || SECTOR_CASE == 2 ? 340 : 220) + 60 * LINK_STAGES ||
+          (finished_q && (!WIDE || wide_overlap_q) &&
+           (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q))));
     end
   end
   logic mem_valid, mem_write;
@@ -158,7 +167,7 @@ module coherence_store_home_formal #(
     agent_request.size = 3;
     agent_request.mask = bootstrap ? '1 : '0;
     agent_valid = !requested_q && !finished_q && (bootstrap ? cycle_q >= 8 :
-        PRESSURE ? load_grant_q : acknowledged_q == 2 && !pending);
+        PRESSURE ? load_grant_q : acknowledged_q == (WIDE ? 4 : 2) && !pending);
   end
   assign agent_c_valid = completed_q;
   always_ff @(posedge i_clk) begin
@@ -217,20 +226,20 @@ module coherence_store_home_formal #(
       if (COVER_MODE) begin
         assume (first_byte == 8'h11 && second_byte == 8'h22);
         p_home_store_progress :
-        cover (finished_q && (SECTOR_CASE == 2 || overlap_q) &&
+        cover (finished_q && (WIDE ? wide_overlap_q : (SECTOR_CASE == 2 || overlap_q)) &&
             (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q)));
       end
     end
   end
   coherence_cluster_test_harness #(
-      .L1D_MISSES(3),
-      .L1D_CACHE_BYTES(PRESSURE ? 128 : 64),
+      .L1D_MISSES(L1dMisses),
+      .L1D_CACHE_BYTES(WIDE ? 256 : PRESSURE ? 128 : 64),
       .L1D_WAYS(1),
-      .HOME_CACHE_BYTES(PRESSURE ? 512 : 128),
+      .HOME_CACHE_BYTES(WIDE ? 256 : PRESSURE ? 512 : 128),
       .HOME_WAYS(PRESSURE ? 4 : 1),
-      .HOME_COMPLETIONS(4),
-      .HOME_RESULTS(2),
-      .HOME_FILLS(2),
+      .HOME_COMPLETIONS(WIDE ? 8 : 4),
+      .HOME_RESULTS(WIDE ? 4 : 2),
+      .HOME_FILLS(WIDE ? 4 : 2),
       .HOME_PREFETCH_SLOTS(0),
       .LINK_STAGES(LINK_STAGES)
   ) cluster (

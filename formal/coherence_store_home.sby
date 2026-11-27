@@ -11,6 +11,9 @@ cover_conflict covers conflict deep compact_covers
 bmc_pressure bmc pressure deep first_watch direct_bmc
 bmc_pressure_second bmc pressure deep second_watch direct_bmc
 cover_pressure covers pressure deep compact_covers
+bmc_wide bmc wide deep first_watch direct_bmc
+bmc_wide_second bmc wide deep second_watch direct_bmc
+cover_wide covers wide deep compact_covers
 link_bmc_siblings bmc siblings linked ordinary_link first_watch linked_bmc
 link_bmc_siblings_second bmc siblings linked ordinary_link second_watch linked_bmc
 link_bmc_pressure bmc pressure deep_link linked first_watch
@@ -27,9 +30,11 @@ ordinary_link: depth 300
 deep_link: depth 420
 cover_conflict: depth 233
 cover_pressure: depth 235
+cover_wide: depth 240
 link_cover_pressure: depth 250
 timeout 2400
 compact_covers: timeout 900
+cover_wide: timeout 1320
 bmc: timeout 900
 bmc: aigsmt boolector
 
@@ -51,6 +56,7 @@ read -formal -sv coherence_store_home_formal.sv
 rows: chparam -set SECTOR_CASE 1 coherence_store_home_formal
 conflict: chparam -set SECTOR_CASE 2 coherence_store_home_formal
 pressure: chparam -set PRESSURE 1 coherence_store_home_formal
+wide: chparam -set WIDE 1 coherence_store_home_formal
 covers: chparam -set COVER_MODE 1 coherence_store_home_formal
 linked: chparam -set LINK_STAGES 1 coherence_store_home_formal
 hierarchy -top coherence_store_home_formal

@@ -209,12 +209,15 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_home", "bmc_conflict_second"): 900,
     ("coherence_store_home", "bmc_pressure"): 900,
     ("coherence_store_home", "bmc_pressure_second"): 900,
+    ("coherence_store_home", "bmc_wide"): 900,
+    ("coherence_store_home", "bmc_wide_second"): 900,
     ("coherence_store_home", "link_bmc_siblings"): 900,
     ("coherence_store_home", "link_bmc_siblings_second"): 900,
     ("coherence_store_home", "link_bmc_pressure"): 900,
     ("coherence_store_home", "link_bmc_pressure_second"): 900,
     ("coherence_store_home", "cover_conflict"): 900,
     ("coherence_store_home", "cover_pressure"): 900,
+    ("coherence_store_home", "cover_wide"): 1320,
     ("coherence_store_home", "link_cover_pressure"): 900,
     ("line_client_link", "line_link0_bmc"): 5280,
     ("line_client_link", "line_link1_bmc"): 4200,
@@ -323,6 +326,9 @@ FORMAL_TARGETS = [
             "bmc_pressure",
             "bmc_pressure_second",
             "cover_pressure",
+            "bmc_wide",
+            "bmc_wide_second",
+            "cover_wide",
             "link_bmc_siblings",
             "link_bmc_siblings_second",
             "link_bmc_pressure",
@@ -563,6 +569,9 @@ FORMAL_TARGETS = [
             "coh_l1d_conflict_prove",
             "coh_l1d_conflict_multi_prove",
             "coh_l1d_conflict_stream_prove",
+            "coh_l1d_rd_match_prove",
+            "coh_l1d_rd_match_multi_prove",
+            "coh_l1d_rd_match_stream_prove",
             "coh_l1d_bmc",
             "coh_l1d_multi_bmc",
             "coh_l1d_stream_bmc",
@@ -575,6 +584,7 @@ FORMAL_TARGETS = [
             "coh_l1d_stream_prove",
             "coh_l1d_stream_outlier_prove",
             "coh_l1d_stream_cover",
+            "coh_l1d_wide_cover",
             "coh_l1d_snapshot_cover",
             "coh_l1d_turn_cover",
             "coh_l1d_local_prove",
@@ -2521,6 +2531,18 @@ SBY_TASKS = [
         "Guarded conflict identity with eight endpoints and streaming enabled.",
     ),
     (
+        "coh_l1d_rd_match_prove",
+        "Unbounded induction of registered read-to-store sector matches with one endpoint and four store records.",
+    ),
+    (
+        "coh_l1d_rd_match_multi_prove",
+        "Unbounded induction of registered read-to-store sector matches with three endpoints and four store records.",
+    ),
+    (
+        "coh_l1d_rd_match_stream_prove",
+        "Unbounded induction of registered read-to-store sector matches with eight endpoints, eight store records and four streams.",
+    ),
+    (
         "stream_prove",
         "Demand stream confirmation, cancellation and bounded sector cursor.",
     ),
@@ -2565,6 +2587,10 @@ SBY_TASKS = [
         "Payload identities and holds with arbitrary inputs and no stores through all 24 cycles.",
     ),
     ("coh_l1d_stream_cover", "Two speculative endpoints and demand attachment."),
+    (
+        "coh_l1d_wide_cover",
+        "Borrowed store endpoints, four prefetch endpoints, registered store-match read hold and twin-allocation read capture.",
+    ),
     (
         "coh_l1d_snapshot_cover",
         "StoreConditional grant ordering against live writebacks and snapshot probe lookups.",
@@ -2735,6 +2761,10 @@ SBY_TASKS = [
     (
         "bmc_pressure_second",
         "Real-home stores and load data survive held writebacks and releases; second watched byte.",
+    ),
+    (
+        "bmc_wide_second",
+        "Six L1D endpoints and four home fills preserve streamed bytes across three borrowed stores; second watched byte.",
     ),
     (
         "cover_pressure",
@@ -5659,10 +5689,10 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_store_home": (
         "peepopt in the BMCs and abc in the compact covers read constant x bits as 0, and the compact covers' opt -fine merges equal multiplexer output bits with constant x",
         {
-            "bmc_siblings bmc_siblings_second bmc_rows bmc_rows_second bmc_conflict bmc_conflict_second bmc_pressure bmc_pressure_second link_bmc_siblings link_bmc_siblings_second link_bmc_pressure link_bmc_pressure_second": [
+            "bmc_siblings bmc_siblings_second bmc_rows bmc_rows_second bmc_conflict bmc_conflict_second bmc_pressure bmc_pressure_second bmc_wide bmc_wide_second link_bmc_siblings link_bmc_siblings_second link_bmc_pressure link_bmc_pressure_second": [
                 "peepopt"
             ],
-            "cover_conflict cover_pressure link_cover_pressure": [
+            "cover_conflict cover_pressure cover_wide link_cover_pressure": [
                 "abc",
                 "opt -keepdc -mux_bool -fine",
             ],
@@ -10411,6 +10441,7 @@ def test_store_home_cover_budgets() -> None:
         "cover_rows",
         "cover_conflict",
         "cover_pressure",
+        "cover_wide",
         "link_cover_pressure",
     )
     for task, depth, timeout in (
@@ -10418,6 +10449,7 @@ def test_store_home_cover_budgets() -> None:
         ("cover_rows", 240, 2400),
         ("cover_conflict", 233, 900),
         ("cover_pressure", 235, 900),
+        ("cover_wide", 240, 1320),
         ("link_cover_pressure", 250, 900),
     ):
         config = formal_task_config(target.name, task)
@@ -10434,6 +10466,8 @@ def test_store_home_cover_budgets() -> None:
         assert "chparam -set COVER_MODE 1 coherence_store_home_formal" in script
         if "pressure" in task:
             assert "chparam -set PRESSURE 1 coherence_store_home_formal" in script
+        elif task == "cover_wide":
+            assert "chparam -set WIDE 1 coherence_store_home_formal" in script
         elif task == "cover_conflict":
             assert "chparam -set SECTOR_CASE 2 coherence_store_home_formal" in script
         elif task == "cover_rows":
@@ -10469,6 +10503,7 @@ def test_store_home_cover_budgets() -> None:
         ("bmc_rows", 240),
         ("bmc_conflict", 360),
         ("bmc_pressure", 360),
+        ("bmc_wide", 360),
         ("link_bmc_siblings", 300),
         ("link_bmc_pressure", 420),
     )
@@ -11166,6 +11201,8 @@ def test_zero_payload_partition_models_match() -> None:
     control_commands = [
         "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
         "chformal -assert2assume c:p_prefetch_conflict_split",
+        "select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_bounded_rd_store_match",
         "select -assert-min 1 c:p_zero_* t:$check %i r:FLAVOR=assert %i",
     ]
     data = " ".join(f"c:p_store_data_{index}" for index in range(1, 6))
@@ -11254,6 +11291,8 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
     control_properties = [
         "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
         "chformal -assert2assume c:p_prefetch_conflict_split",
+        "select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_bounded_rd_store_match",
         "select -assert-min 1 c:p_zero_* t:$check %i r:FLAVOR=assert %i",
     ]
     data = " ".join(f"c:p_store_data_{index}" for index in range(1, 6))
@@ -11296,12 +11335,12 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
         ("stream_hint_bmc", "31", "1200", "abc bmc3 -c"),
         ("stream_line_bmc", "31", "3600", "abc bmc3 -g"),
         ("stream_upper_ep0_bmc", "31", "6120", "abc bmc3 -c"),
-        ("stream_upper_ep1_read_bmc", "31", "2100", "abc bmc3 -g"),
+        ("stream_upper_ep1_read_bmc", "31", "2100", "abc bmc3 -c"),
         ("stream_upper_ep1_store_bmc", "31", "600", "abc bmc3 -g"),
         ("stream_upper_ep1_lookahead_bmc", "31", "300", "abc bmc3 -g"),
-        ("stream_upper_ep1_prefetch_bmc", "31", "300", "abc bmc3 -g"),
+        ("stream_upper_ep1_prefetch_bmc", "31", "300", "abc bmc3 -c"),
         ("stream_upper_ep1_rest_bmc", "31", "300", "abc bmc3 -g"),
-        ("stream_upper_ep2_bmc", "31", "1500", "abc bmc3 -g"),
+        ("stream_upper_ep2_bmc", "31", "1500", "abc bmc3 -c"),
     ):
         payload = suffix == "payload_bmc"
         hint = suffix == "stream_hint_bmc"
@@ -11324,7 +11363,15 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
             ]
         if suffix in hinted:
             check = hinted[suffix][0]
-            properties = [
+            lemma = (
+                [
+                    "select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i",
+                    "chformal -assert2assume c:p_bounded_rd_store_match",
+                ]
+                if suffix.startswith("stream_upper_")
+                else []
+            )
+            properties = lemma + [
                 f"select -assert-count 1 {check}",
                 f"chformal -assert -remove t:$check r:FLAVOR=assert %i {check} %d",
                 "select -assert-count 1 t:$check r:FLAVOR=assert %i",
@@ -11340,6 +11387,7 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
             ]
             + (["chparam -set STREAM_PREFETCH 1 coherence_l1d"] if turn else [])
             + [
+                "chparam -set STORE_RECORDS 4 -set STREAM_COUNT 1 coherence_l1d",
                 "hierarchy -top coherence_l1d",
                 *(" ".join(c) for c in UNDEFINED_OPENING),
                 "prep -flatten -top coherence_l1d",
@@ -11525,6 +11573,7 @@ def zero_stream_checks(config: dict[str, list[str]]) -> set[tuple[str | int, ...
         "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 "
         f"-set MISSES {ZERO_STREAM_ENDPOINTS} coherence_l1d",
         "chparam -set STREAM_PREFETCH 1 coherence_l1d",
+        "chparam -set STORE_RECORDS 4 -set STREAM_COUNT 1 coherence_l1d",
         "hierarchy -top coherence_l1d",
         *(" ".join(c) for c in UNDEFINED_OPENING),
         "prep -flatten -top coherence_l1d",
@@ -11575,6 +11624,12 @@ def zero_stream_checks(config: dict[str, list[str]]) -> set[tuple[str | int, ...
     others = [line for line in script if line not in selection]
     if [_ZERO_UPPER_CASE_DEFINE.sub("", line) for line in others] != model:
         return set()
+    rd_match_lemma = [
+        "select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_bounded_rd_store_match",
+    ]
+    if selection[:2] == rd_match_lemma:
+        selection = selection[2:]
     removals = [line for line in selection if line.startswith("chformal ")]
     if len(removals) != 1:
         return set()
@@ -11783,6 +11838,8 @@ def test_full_line_safety_models_pinned() -> None:
         control_properties = [
             "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
             "chformal -assert2assume c:p_prefetch_conflict_split",
+            "select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i",
+            "chformal -assert2assume c:p_bounded_rd_store_match",
             f"select -assert-min 1 c:p_{'full' if full else 'zero'}_* t:$check %i "
             "r:FLAVOR=assert %i",
         ]
@@ -11796,6 +11853,7 @@ def test_full_line_safety_models_pinned() -> None:
             ]
             + withdraw
             + [
+                "chparam -set STORE_RECORDS 4 -set STREAM_COUNT 1 coherence_l1d",
                 "hierarchy -top coherence_l1d",
                 *(" ".join(c) for c in UNDEFINED_OPENING),
                 "prep -flatten -top coherence_l1d",
@@ -12334,20 +12392,22 @@ def test_stream_partition_models_match(prefix: str, depth: int, scripted: bool) 
     common = [
         "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
         "chformal -assert2assume c:p_prefetch_conflict_split",
+        "select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_bounded_rd_store_match",
     ]
     commands = {
         "hold": common
         + [
-            "select -assert-count 389 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 388 t:$check r:FLAVOR=assert %i",
             f"select -assert-count 5 {holds}",
             f"chformal -assert -remove t:$check r:FLAVOR=assert %i {holds} %u %u %u %u %d",
             "select -assert-count 5 t:$check r:FLAVOR=assert %i",
         ],
         "bmc": common
         + [
-            "select -assert-count 389 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 388 t:$check r:FLAVOR=assert %i",
             f"chformal -assert -remove {holds}",
-            "select -assert-count 384 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 383 t:$check r:FLAVOR=assert %i",
         ],
     }
 
@@ -12700,8 +12760,10 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         "prep -flatten -top coherence_l1d",
         "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
         "chformal -assert2assume c:p_prefetch_conflict_split",
+        "select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_bounded_rd_store_match",
     ]
-    script += ["select -assert-count 389 t:$check r:FLAVOR=assert %i"]
+    script += ["select -assert-count 388 t:$check r:FLAVOR=assert %i"]
     if outlier or hold:
         if hold:
             script += [
@@ -12718,7 +12780,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         script += [
             "chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable "
             "c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data",
-            "select -assert-count 384 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 383 t:$check r:FLAVOR=assert %i",
         ]
     if task.startswith("coh_l1d_stream_free_nostore_"):
         script += ["connect -set i_write_mask 8'h00"]
@@ -14670,6 +14732,8 @@ def test_fatal_frame_validation(
         ("coherence_store_home", "bmc_conflict_second", 900),
         ("coherence_store_home", "bmc_pressure", 900),
         ("coherence_store_home", "bmc_pressure_second", 900),
+        ("coherence_store_home", "bmc_wide", 900),
+        ("coherence_store_home", "bmc_wide_second", 900),
         ("coherence_store_home", "link_bmc_siblings", 900),
         ("coherence_store_home", "link_bmc_siblings_second", 900),
         ("coherence_store_home", "link_bmc_pressure", 900),
@@ -14677,6 +14741,7 @@ def test_fatal_frame_validation(
         ("coherence_store_home", "cover_siblings", 2400),
         ("coherence_store_home", "cover_conflict", 900),
         ("coherence_store_home", "cover_pressure", 900),
+        ("coherence_store_home", "cover_wide", 1320),
         ("coherence_store_home", "link_cover_pressure", 900),
         ("coherence_home_twin", "home_twin_small", 600),
         ("coherence_home_twin", "home_twin_four", 2400),

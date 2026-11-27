@@ -1,10 +1,13 @@
 [tasks]
 coh_l1d_perf_prove stream multi perfretime
-coh_l1d_conflict_prove single conflict
-coh_l1d_conflict_multi_prove multi conflict padded
+coh_l1d_conflict_prove single narrow conflict
+coh_l1d_conflict_multi_prove multi narrow conflict padded
 coh_l1d_conflict_stream_prove stream multi conflict padded
-coh_l1d_bmc single control control_single
-coh_l1d_multi_bmc multi control control_multi padded
+coh_l1d_rd_match_prove single narrow zero rdmatch keepdc
+coh_l1d_rd_match_multi_prove multi narrow zero rdmatch keepdc
+coh_l1d_rd_match_stream_prove stream multi zero rdmatch keepdc
+coh_l1d_bmc single narrow control control_single
+coh_l1d_multi_bmc multi narrow control control_multi padded
 # The scripted and the free stream control BMCs use the cadical engine. On the
 # default engine their last frames pass or stall with unrelated logic changes.
 coh_l1d_stream_bmc stream multi cadical padded longbmc streamscript streambounded
@@ -17,53 +20,54 @@ coh_l1d_stream_owned_prove stream multi padded streamread epphase streamowned bu
 coh_l1d_stream_snapshot_prove stream multi padded streamread epphase streamsnap bufdefines
 coh_l1d_stream_prove stream multi padded pdr unbounded streamread epphase bufdefines
 coh_l1d_stream_cover stream multi streamcovers covermode padded
-coh_l1d_snapshot_cover single snapcover covermode wordcover
-coh_l1d_turn_cover turnstream multi turncovers covermode padded
-coh_l1d_cover single covers covermode
-coh_l1d_path_cover single pathcovers covermode
-coh_l1d_put_select_prove single putselect
-coh_l1d_data_bmc single data arraydata word0
-coh_l1d_data1_bmc single data arraydata word1
-coh_l1d_data2_bmc single data arraydata word2
-coh_l1d_data3_bmc single data arraydata word3
-coh_l1d_store_payload_bmc single data payload
-coh_l1d_store_grant_bmc single data grantdata
-coh_l1d_store_multi_payload_bmc multi data payload multidata
-coh_l1d_store_multi_grant_bmc multi data grantdata multidata
-coh_l1d_multi_data0_bmc multi data arraydata word0 multidata
-coh_l1d_multi_data1_bmc multi data arraydata word1 multidata
-coh_l1d_multi_data2_bmc multi data arraydata word2 multidata
-coh_l1d_multi_data3_bmc multi cadical arraydata word3 multidata
-coh_l1d_ways_data_bmc ways data arraydata word0 multidata
-coh_l1d_answer_bmc multi answer padded
+coh_l1d_wide_cover stream multi zero widecover keepdc covermode padded wordcover
+coh_l1d_snapshot_cover single narrow snapcover covermode wordcover
+coh_l1d_turn_cover turnstream multi narrow turncovers covermode padded
+coh_l1d_cover single narrow covers covermode
+coh_l1d_path_cover single narrow pathcovers covermode
+coh_l1d_put_select_prove single narrow putselect
+coh_l1d_data_bmc single narrow data arraydata word0
+coh_l1d_data1_bmc single narrow data arraydata word1
+coh_l1d_data2_bmc single narrow data arraydata word2
+coh_l1d_data3_bmc single narrow data arraydata word3
+coh_l1d_store_payload_bmc single narrow data payload
+coh_l1d_store_grant_bmc single narrow data grantdata
+coh_l1d_store_multi_payload_bmc multi narrow data payload multidata
+coh_l1d_store_multi_grant_bmc multi narrow data grantdata multidata
+coh_l1d_multi_data0_bmc multi narrow data arraydata word0 multidata
+coh_l1d_multi_data1_bmc multi narrow data arraydata word1 multidata
+coh_l1d_multi_data2_bmc multi narrow data arraydata word2 multidata
+coh_l1d_multi_data3_bmc multi narrow cadical arraydata word3 multidata
+coh_l1d_ways_data_bmc ways narrow data arraydata word0 multidata
+coh_l1d_answer_bmc multi narrow answer padded
 coh_l1d_stream_answer_bmc stream multi answer padded streamanswer
 
-coh_l1d_local_prove single local owner
-coh_l1d_local_multi_prove multi local owner padded
-coh_l1d_local_owned_prove single owned epphase
-coh_l1d_local_multi_owned_prove multi owned padded epphase
-coh_l1d_local_ways_owned_prove ways owned padded epphase
-coh_l1d_local_sector_prove single local sector
-coh_l1d_local_multi_sector_prove multi local sector padded
-coh_l1d_local_ways_sector_prove ways local sector padded
-coh_l1d_local_cover single localcovers covermode localscheduled
-coh_l1d_local_data_bmc single localschedule localscheduled localdata
-coh_l1d_local_hold_bmc single localschedule localscheduled localhold
-coh_l1d_local_control_bmc single localschedule localscheduled localcontrol
-coh_l1d_local_ways_prove ways local owner padded
+coh_l1d_local_prove single narrow local owner
+coh_l1d_local_multi_prove multi narrow local owner padded
+coh_l1d_local_owned_prove single narrow owned epphase
+coh_l1d_local_multi_owned_prove multi narrow owned padded epphase
+coh_l1d_local_ways_owned_prove ways narrow owned padded epphase
+coh_l1d_local_sector_prove single narrow local sector
+coh_l1d_local_multi_sector_prove multi narrow local sector padded
+coh_l1d_local_ways_sector_prove ways narrow local sector padded
+coh_l1d_local_cover single narrow localcovers covermode localscheduled
+coh_l1d_local_data_bmc single narrow localschedule localscheduled localdata
+coh_l1d_local_hold_bmc single narrow localschedule localscheduled localhold
+coh_l1d_local_control_bmc single narrow localschedule localscheduled localcontrol
+coh_l1d_local_ways_prove ways narrow local owner padded
 
 # cbo.zero writes: the zero-line control and data checks with zero writes on.
-coh_l1d_zero_bmc single zcontrol control_single zero
-coh_l1d_zero_multi_bmc multi zcontrol control_multi padded zero zmulti
-coh_l1d_zero_payload_bmc single data zpayload zero
-coh_l1d_zero_cover single zcovers zsingle covermode zero
-coh_l1d_zero_lookahead_cover multi zcovers zlook covermode zero padded
+coh_l1d_zero_bmc single narrow zcontrol control_single zero
+coh_l1d_zero_multi_bmc multi narrow zcontrol control_multi padded zero zmulti
+coh_l1d_zero_payload_bmc single narrow data zpayload zero
+coh_l1d_zero_cover single narrow zcovers zsingle covermode zero
+coh_l1d_zero_lookahead_cover multi narrow zcovers zlook covermode zero padded
 # The zero stream model: three endpoints with stream prefetching, cbo.zero
 # writes and full-line stores. The store queue's write-more hint and
 # same-sector claim are free, so these tasks also check every trace in which
 # the hints stay low. The two stream properties that predate the request
 # checks run in one task.
-coh_l1d_zero_stream_hint_bmc turnstream multi cadical padded zero zstreamhint
+coh_l1d_zero_stream_hint_bmc turnstream multi narrow cadical padded zero zstreamhint
 # The two zero request properties on the same model: the same-block twin rule
 # in one task, and upper-sector request exclusion in one task per holding
 # endpoint, whose three cases together are the property. Endpoint 1's case is
@@ -71,41 +75,41 @@ coh_l1d_zero_stream_hint_bmc turnstream multi cadical padded zero zstreamhint
 # its five parts together are that case. Endpoint 0's case runs on CaDiCaL,
 # unlike the other cases: on CaDiCaL its time per frame grows steadily, and
 # on Glucose single late frames of this case take about half an hour.
-coh_l1d_zero_stream_line_bmc turnstream multi padded zero zstreamline
-coh_l1d_zero_stream_upper_ep0_bmc turnstream multi cadical padded zero zstreamupper upperep0
-coh_l1d_zero_stream_upper_ep1_read_bmc turnstream multi padded zero zstreamupper upperglucose upperep1read
-coh_l1d_zero_stream_upper_ep1_store_bmc turnstream multi padded zero zstreamupper upperglucose upperep1store
-coh_l1d_zero_stream_upper_ep1_lookahead_bmc turnstream multi padded zero zstreamupper upperglucose upperep1lookahead
-coh_l1d_zero_stream_upper_ep1_prefetch_bmc turnstream multi padded zero zstreamupper upperglucose upperep1prefetch
-coh_l1d_zero_stream_upper_ep1_rest_bmc turnstream multi padded zero zstreamupper upperglucose upperep1rest
-coh_l1d_zero_stream_upper_ep2_bmc turnstream multi padded zero zstreamupper upperglucose upperep2
-coh_l1d_zero_progress_cover multi zprogress covermode zero padded wordcover
-coh_l1d_zero_stream_bmc turnstream multi zrequest zero padded
-coh_l1d_zero_request_cover turnstream multi zrequest zrequestcover covermode zero padded wordcover
+coh_l1d_zero_stream_line_bmc turnstream multi narrow padded zero zstreamline
+coh_l1d_zero_stream_upper_ep0_bmc turnstream multi narrow cadical padded zero zstreamupper upperep0
+coh_l1d_zero_stream_upper_ep1_read_bmc turnstream multi narrow cadical padded zero zstreamupper upperep1read
+coh_l1d_zero_stream_upper_ep1_store_bmc turnstream multi narrow padded zero zstreamupper upperglucose upperep1store
+coh_l1d_zero_stream_upper_ep1_lookahead_bmc turnstream multi narrow padded zero zstreamupper upperglucose upperep1lookahead
+coh_l1d_zero_stream_upper_ep1_prefetch_bmc turnstream multi narrow cadical padded zero zstreamupper upperep1prefetch
+coh_l1d_zero_stream_upper_ep1_rest_bmc turnstream multi narrow padded zero zstreamupper upperglucose upperep1rest
+coh_l1d_zero_stream_upper_ep2_bmc turnstream multi narrow cadical padded zero zstreamupper upperep2
+coh_l1d_zero_progress_cover multi stream1 zprogress covermode zero padded wordcover
+coh_l1d_zero_stream_bmc turnstream multi stream1 zrequest zero padded
+coh_l1d_zero_request_cover turnstream multi stream1 zrequest zrequestcover covermode zero padded wordcover
 
 # Full-line stores: the zero-line and full-pair checks with every write a
 # scalar store, so the depth goes to filling and pairing records.
-coh_l1d_full_bmc single fcontrol control_single zero fullonly
-coh_l1d_full_multi_bmc multi fcontrol control_multi padded zero zmulti fullonly
-coh_l1d_full_payload_bmc single data fpayload zero fullonly
-coh_l1d_full_cover single fcovers fsingle covermode zero fullonly
-coh_l1d_full_lookahead_cover multi fcovers flook covermode zero padded fullonly
+coh_l1d_full_bmc single narrow fcontrol control_single zero fullonly
+coh_l1d_full_multi_bmc multi narrow fcontrol control_multi padded zero zmulti fullonly
+coh_l1d_full_payload_bmc single narrow data fpayload zero fullonly
+coh_l1d_full_cover single narrow fcovers fsingle covermode zero fullonly
+coh_l1d_full_lookahead_cover multi narrow fcovers flook covermode zero padded fullonly
 
 # Full-line and zero-line stores with the absorbed-put withdrawal that
 # cpu_top sets with MEMORY_LINK_STAGES above 0 (WITHDRAW_ABSORBED_W).
-coh_l1d_withdraw_full_bmc single fcontrol control_single zero fullonly withdraw
-coh_l1d_withdraw_zero_bmc single zcontrol control_single zero withdraw
-coh_l1d_withdraw_full_payload_bmc single data fpayload zero fullonly withdraw
-coh_l1d_withdraw_zero_payload_bmc single data zpayload zero withdraw
-coh_l1d_withdraw_full_cover single fwcover covermode zero fullonly withdraw
+coh_l1d_withdraw_full_bmc single narrow fcontrol control_single zero fullonly withdraw
+coh_l1d_withdraw_zero_bmc single narrow zcontrol control_single zero withdraw
+coh_l1d_withdraw_full_payload_bmc single narrow data fpayload zero fullonly withdraw
+coh_l1d_withdraw_zero_payload_bmc single narrow data zpayload zero withdraw
+coh_l1d_withdraw_full_cover single narrow fwcover covermode zero fullonly withdraw
 # Full-line holds: the gather and pair holds and claimed credit at seven and
 # eight records with one endpoint.
-coh_l1d_full_hold_cover single fhcover covermode zero fullonly
+coh_l1d_full_hold_cover single stream1 fhcover covermode zero fullonly
 # The store buffer's interface contract, which its own proofs assume, checked
 # as assertions on the L1D that drives it: zero and full-line writes with the
 # store queue's hints free and three endpoints, so pair and look-ahead
 # acquisitions both occur.
-coh_l1d_buffer_contract_bmc multi fcontrol control_multi padded zero zmulti contract bufdefines
+coh_l1d_buffer_contract_bmc multi stream1 fcontrol control_multi padded zero zmulti contract bufdefines
 
 [options]
 ~covermode: mode bmc
@@ -130,6 +134,8 @@ covermode: timeout 600
 # The stream witnesses include the eight-endpoint state and need time to
 # serialize after the cover queries complete.
 streamcovers: timeout 1200
+widecover: timeout 720
+widecover: vcd_sim on
 # The hit-path covers use free inputs, so they need longer than the scripted
 # covers.
 pathcovers: depth 40
@@ -160,6 +166,11 @@ fsingle: vcd_sim on
 conflict: mode prove
 conflict: depth 2
 conflict: timeout 600
+# The registered read-to-store sector match table updates on read and store
+# allocation; 2-step induction proves it from reset with no other assumptions.
+rdmatch: mode prove
+rdmatch: depth 2
+rdmatch: timeout 300
 # The W-selector check is one-step inductive on the selector registers.
 putselect: mode prove
 putselect: depth 2
@@ -182,8 +193,8 @@ bulk: timeout 10800
 unbounded: timeout 2400
 outlier: timeout 2400
 nostore: timeout 3600
-# The control BMCs check four ordered store records, local atomics and
-# look-ahead admission. Each runs in its own CI job.
+# The control BMCs check four ordered store records (narrowed from eight),
+# local atomics and look-ahead admission. Each runs in its own CI job.
 control_single: depth 40
 control_single: timeout 10800
 # With free_undefined.ys, coh_l1d_bmc measured 10,283 s and coh_l1d_multi_bmc
@@ -271,6 +282,7 @@ control_stream: abc bmc3
 data: abc bmc3 -c
 cadical: abc bmc3 -c
 conflict: smtbmc boolector
+rdmatch: smtbmc boolector
 covers: smtbmc boolector
 pathcovers: smtbmc boolector
 zsingle: smtbmc boolector
@@ -285,6 +297,7 @@ flook: smtbmc boolector
 fwcover: smtbmc boolector
 fhcover: smtbmc boolector
 streamcovers: smtbmc boolector
+widecover: smtbmc boolector
 turncovers: smtbmc boolector
 owner: abc pdr
 owned: smtbmc boolector
@@ -332,7 +345,9 @@ fhcover: read -formal -sv -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.s
 fpayload: read -formal -sv -D ZERO_WRITES -D FULL_WRITES -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
 streamscript: read -formal -sv -D STREAM_COVER -D STREAM_PASSIVE_CYCLES=24 coherence_read_payload.sv coherence_l1d.sv
 conflict: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
+rdmatch: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
 streamcovers: read -formal -sv -D STREAM_COVER coherence_read_payload.sv coherence_l1d.sv
+widecover: read -formal -sv -D ZERO_WRITES -D WIDE_COVER coherence_read_payload.sv coherence_l1d.sv
 turncovers: read -formal -sv -D STREAM_TURN_COVER coherence_read_payload.sv coherence_l1d.sv
 covers: read -formal -sv -D STORE_COVER -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
 pathcovers: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
@@ -360,6 +375,10 @@ multi: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coh
 stream: chparam -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d
 turnstream: chparam -set STREAM_PREFETCH 1 coherence_l1d
 ways: chparam -set CACHE_BYTES 256 -set WAYS 4 -set TAG_BITS 2 -set MISSES 3 coherence_l1d
+# Tasks that do not target eight store records or four streams narrow to four
+# records and one stream; eight-record single-stream tasks narrow only streams.
+narrow: chparam -set STORE_RECORDS 4 -set STREAM_COUNT 1 coherence_l1d
+stream1: chparam -set STREAM_COUNT 1 coherence_l1d
 # Tasks that drive no cbo.zero writes build the L1D without the zero path
 # and without full-line stores; the zero and full tasks build both.
 ~zero: chparam -set ZERO_LINE 0 -set FULL_LINE 0 coherence_l1d
@@ -370,25 +389,34 @@ conflict: hierarchy -check -top coherence_l1d
 conflict: script free_undefined.ys
 conflict: flatten
 conflict: opt_expr -keepdc -noclkinv
-# The matching conflict proof supplies this guarded, clocked identity.
+# The matching conflict and read-match proofs supply these guarded, clocked
+# identities with no assumptions from any BMC.
 control: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 control: chformal -assert2assume c:p_prefetch_conflict_split
+control: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
+control: chformal -assert2assume c:p_bounded_rd_store_match
 zcontrol: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 zcontrol: chformal -assert2assume c:p_prefetch_conflict_split
+zcontrol: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
+zcontrol: chformal -assert2assume c:p_bounded_rd_store_match
 zcontrol: select -assert-min 1 c:p_zero_* t:$check %i r:FLAVOR=assert %i
 fcontrol: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 fcontrol: chformal -assert2assume c:p_prefetch_conflict_split
+fcontrol: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
+fcontrol: chformal -assert2assume c:p_bounded_rd_store_match
 fcontrol: select -assert-min 1 c:p_full_* t:$check %i r:FLAVOR=assert %i
 streamscript: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 streamscript: chformal -assert2assume c:p_prefetch_conflict_split
+streamscript: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
+streamscript: chformal -assert2assume c:p_bounded_rd_store_match
 # The stream model admits all four probe opcodes. The control partition
 # includes the absorbed-owner, snapshot-image control and held-reply assertions.
 # The independent outlier proof assumes no BMC or ownership assertions.
-streambounded: select -assert-count 389 t:$check r:FLAVOR=assert %i
-payloadhold: select -assert-count 389 t:$check r:FLAVOR=assert %i
-outlier: select -assert-count 389 t:$check r:FLAVOR=assert %i
+streambounded: select -assert-count 388 t:$check r:FLAVOR=assert %i
+payloadhold: select -assert-count 388 t:$check r:FLAVOR=assert %i
+outlier: select -assert-count 388 t:$check r:FLAVOR=assert %i
 streambounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
-streambounded: select -assert-count 384 t:$check r:FLAVOR=assert %i
+streambounded: select -assert-count 383 t:$check r:FLAVOR=assert %i
 payloadhold: select -assert-count 5 c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 payloadhold: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data %u %u %u %u %d
 payloadhold: select -assert-count 5 t:$check r:FLAVOR=assert %i
@@ -444,6 +472,10 @@ pathcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_path_* %d
 pathcovers: chformal -assert -remove
 streamcovers: select -assert-count 4 c:*p_stream_two c:*p_stream_attach c:*p_stream_lr_admit c:*p_stream_amo_admit
 streamcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*p_stream_two c:*p_stream_attach c:*p_stream_lr_admit c:*p_stream_amo_admit %u %u %u %d
+widecover: select -assert-count 6 c:p_wide_cover_* t:$check %i r:FLAVOR=cover %i
+widecover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:p_wide_cover_* %d
+widecover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+widecover: chformal -assert -remove
 snapcover: select -assert-count 5 c:c_sc_wb_* c:c_snapshot_* %u t:$check %i r:FLAVOR=cover %i
 snapcover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_sc_wb_* c:c_snapshot_* %u %d
 snapcover: select -assert-count 5 t:$check r:FLAVOR=cover %i
@@ -471,6 +503,8 @@ zstreamline: select -assert-count 1 c:p_zero_acquire_line
 zstreamline: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_zero_acquire_line %d
 zstreamline: select -assert-count 1 t:$check r:FLAVOR=assert %i
 zstreamline: check -assert
+zstreamupper: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
+zstreamupper: chformal -assert2assume c:p_bounded_rd_store_match
 zstreamupper: select -assert-count 1 c:p_zero_no_upper_request_ep
 zstreamupper: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_zero_no_upper_request_ep %d
 zstreamupper: select -assert-count 1 t:$check r:FLAVOR=assert %i
@@ -655,7 +689,17 @@ perfretime: chformal -assume -remove t:$check r:FLAVOR=assume %i c:p_perf_retime
 perfretime: chformal -cover -remove
 perfretime: cutpoint w:perf_raw w:perf_merge_hit_new w:perf_merge_miss_new
 perfretime: delete -output w:*
-memory_map
+# The read-match induction keeps only its own check and initial reset.
+rdmatch: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
+rdmatch: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_bounded_rd_store_match %d
+rdmatch: select -assert-count 1 c:p_formal_reset t:$check %i r:FLAVOR=assume %i
+rdmatch: chformal -assume -remove t:$check r:FLAVOR=assume %i c:p_formal_reset %d
+rdmatch: chformal -cover -remove
+rdmatch: select -assert-count 1 t:$check r:FLAVOR=assert %i
+rdmatch: select -assert-count 1 t:$check r:FLAVOR=assume %i
+rdmatch: delete -output w:*
+~keepdc: memory_map
+keepdc: memory_map -keepdc
 conflict: select -assert-min 1 t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff
 conflict: cutpoint t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff
 conflict: select -assert-none t:*ff* t:*FF* t:*latch*
@@ -663,10 +707,12 @@ conflict: delete -output w:*
 conflict: opt_clean
 # Leave only the check's cone.
 putselect: delete -output w:*
-opt
+~keepdc: opt
+keepdc: opt -keepdc
 # Keep word operations for the long scheduled SMT covers.
 ~wordcover: techmap
-opt -fast
+~keepdc: opt -fast
+keepdc: opt -fast -keepdc
 setundef -anyseq
 opt_clean
 

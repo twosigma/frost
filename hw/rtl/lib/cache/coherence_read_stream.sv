@@ -129,12 +129,17 @@ module coherence_read_stream #(
       replace_idx = plru_victim;
     end
 
-    o_valid  = 1'b0;
-    emit_idx = emit_rr_q;
-    for (int offset = STREAMS - 1; offset >= 0; offset--) begin
-      if (stream_valid[StreamBits'(emit_rr_q+StreamBits'(offset))]) begin
-        o_valid  = 1'b1;
-        emit_idx = StreamBits'(emit_rr_q + StreamBits'(offset));
+    if (STREAMS == 1) begin
+      o_valid  = stream_valid[0];
+      emit_idx = '0;
+    end else begin
+      o_valid  = 1'b0;
+      emit_idx = emit_rr_q;
+      for (int offset = STREAMS - 1; offset >= 0; offset--) begin
+        if (stream_valid[StreamBits'(emit_rr_q+StreamBits'(offset))]) begin
+          o_valid  = 1'b1;
+          emit_idx = StreamBits'(emit_rr_q + StreamBits'(offset));
+        end
       end
     end
   end
@@ -143,8 +148,10 @@ module coherence_read_stream #(
   assign o_stream_id = emit_idx;
   assign o_confirmed = |confirmed_q;
   assign o_confirmed_vec = confirmed_q;
-  assign o_frontier = {page_q[emit_idx], frontier_q[emit_idx], 5'b0};
-  assign o_addr = {page_q[emit_idx], cursor_q[emit_idx][6:0], 5'b0};
+  assign o_frontier = STREAMS == 1 ? {page_q[0], frontier_q[0], 5'b0} :
+      {page_q[emit_idx], frontier_q[emit_idx], 5'b0};
+  assign o_addr = STREAMS == 1 ? {page_q[0], cursor_q[0][6:0], 5'b0} :
+      {page_q[emit_idx], cursor_q[emit_idx][6:0], 5'b0};
 
   // The demand report and its miss arrive late, so each stream's stepped cursor
   // is formed for each step source from its registered address, and the report
@@ -220,7 +227,7 @@ module coherence_read_stream #(
     if (i_rst || i_cancel) begin
       emit_rr_q   <= '0;
       victim_rr_q <= '0;
-    end else begin
+    end else if (STREAMS > 1) begin
       if (i_consume && o_valid) emit_rr_q <= emit_idx + StreamBits'(1);
       if (o_replace) victim_rr_q <= replace_idx + StreamBits'(1);
     end

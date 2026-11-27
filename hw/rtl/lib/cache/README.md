@@ -1100,7 +1100,10 @@ models represent eight ordered combining records, delayed installation, dirty ev
 PutM absorption and two instruction fills that drain during invalidation.
 The driver accepts one, two or four scalar stores before checking maintenance.
 A separate 240-cycle schedule supplies 67 scalar stores and holds installation
-until four of the eight records are occupied. Its final scalar supplies distinct PTE
+until four of the eight records are occupied (the single-sector model combines
+32 stores per record, so filling all eight records would require 194 stores and
+exceed the 240-cycle maintenance budget; full eight-record occupancy is covered
+directly by `coherence_store_buffer` and `coherence_l1d`). Its final scalar supplies distinct PTE
 bits. The schedule checks store drain, fence completion and the final value
 returned to instruction and page-table consumers.
 Modified hits merge locally; acquisitions merge with captured grant data.
