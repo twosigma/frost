@@ -2015,20 +2015,74 @@ module cpu_ooo #(
   assign dbg_pd_valid_q = pd_valid_q;
   assign dbg_id_valid   = id_valid;
 
-  // Pause decoupled F0 fetch-ahead once an unconditional trap or xRET is live
-  // in ID: every sequential instruction after it is dead wrong-path and will
-  // be flushed by either an older redirect or this instruction itself.
+  // Pause decoupled F0 fetch-ahead once an unconditional trap, xRET, or
+  // fence-class instruction (FENCE.I, SFENCE.VMA, satp, or writing mstatus /
+  // sstatus) is accepted into PD or is live in ID: every sequential
+  // instruction after it is dead wrong-path and will be flushed by either an
+  // older redirect or this instruction itself.
+  logic [6:0] if_s1_opcode;
+  logic [2:0] if_s1_funct3;
+  logic [4:0] if_s1_rs1;
+  logic [11:0] if_s1_funct12;
+  logic [6:0] if_s1_funct7;
+  logic if_s1_csr_write_intent;
+  logic if_s1_uncond_flush;
+  logic if_s1_trap_hold_set;
+  assign if_s1_opcode = from_if_to_pd.effective_instr[6:0];
+  assign if_s1_funct3 = from_if_to_pd.effective_instr[14:12];
+  assign if_s1_rs1 = from_if_to_pd.effective_instr[19:15];
+  assign if_s1_funct12 = from_if_to_pd.effective_instr[31:20];
+  assign if_s1_funct7 = from_if_to_pd.effective_instr[31:25];
+  assign if_s1_csr_write_intent = (if_s1_funct3[1:0] == 2'b01) || (if_s1_rs1 != 5'b0);
+  assign if_s1_uncond_flush = from_if_to_pd.fetch_fault ||
+      (from_if_to_pd.sel_compressed ?
+          ((from_if_to_pd.raw_parcel == 16'h9002) || from_if_to_pd.rvc_extra_predecoded[22]) :
+          (((if_s1_opcode == riscv_pkg::OPC_MISC_MEM) && (if_s1_funct3 == 3'b001)) ||
+           ((if_s1_opcode == riscv_pkg::OPC_CSR) && (if_s1_funct3 == 3'b000) &&
+            ((if_s1_funct12 == 12'h000) || (if_s1_funct12 == 12'h001) ||
+             (if_s1_funct12 == 12'h302) || (if_s1_funct12 == 12'h102) ||
+             (if_s1_funct12 == 12'h7B2) || (if_s1_funct7 == 7'b0001001) ||
+             (if_s1_funct7 == 7'b0001011))) ||
+           ((if_s1_opcode == riscv_pkg::OPC_CSR) && (if_s1_funct3[1:0] != 2'b00) &&
+            ((if_s1_funct12 == riscv_pkg::CsrSatp) ||
+             (if_s1_csr_write_intent &&
+              ((if_s1_funct12 == riscv_pkg::CsrMstatus) ||
+               (if_s1_funct12 == riscv_pkg::CsrSstatus)))))));
+  assign if_s1_trap_hold_set = !pipeline_ctrl.stall && !from_if_to_pd.sel_nop && if_s1_uncond_flush;
+
+  logic id_slot1_csr_write_intent;
+  logic id_slot2_csr_write_intent;
+  logic id_slot1_trans_csr;
+  logic id_slot2_trans_csr;
   logic id_slot1_uncond_trap;
   logic id_slot2_uncond_trap;
   logic id_trap_hold_valid;
+  assign id_slot1_csr_write_intent =
+      (decoded_packet.instruction.funct3[1:0] == 2'b01) ||
+      (decoded_packet.instruction.source_reg_1 != 5'b0);
+  assign id_slot2_csr_write_intent =
+      (decoded_packet_2.instruction.funct3[1:0] == 2'b01) ||
+      (decoded_packet_2.instruction.source_reg_1 != 5'b0);
+  assign id_slot1_trans_csr = decoded_packet.is_csr_instruction &&
+      ((decoded_packet.csr_address == riscv_pkg::CsrSatp) ||
+       (id_slot1_csr_write_intent &&
+        ((decoded_packet.csr_address == riscv_pkg::CsrMstatus) ||
+         (decoded_packet.csr_address == riscv_pkg::CsrSstatus))));
+  assign id_slot2_trans_csr = decoded_packet_2.is_csr_instruction &&
+      ((decoded_packet_2.csr_address == riscv_pkg::CsrSatp) ||
+       (id_slot2_csr_write_intent &&
+        ((decoded_packet_2.csr_address == riscv_pkg::CsrMstatus) ||
+         (decoded_packet_2.csr_address == riscv_pkg::CsrSstatus))));
   assign id_slot1_uncond_trap = decoded_packet.is_real &&
       (decoded_packet.is_illegal_instruction || decoded_packet.is_fetch_fault ||
        decoded_packet.is_mret || decoded_packet.is_sret || decoded_packet.is_dret ||
+       decoded_packet.is_fence_i || id_slot1_trans_csr ||
        (decoded_packet.instruction_operation == riscv_pkg::ECALL) ||
        (decoded_packet.instruction_operation == riscv_pkg::EBREAK));
   assign id_slot2_uncond_trap = decoded_packet_2.is_real &&
       (decoded_packet_2.is_illegal_instruction || decoded_packet_2.is_fetch_fault ||
        decoded_packet_2.is_mret || decoded_packet_2.is_sret || decoded_packet_2.is_dret ||
+       decoded_packet_2.is_fence_i || id_slot2_trans_csr ||
        (decoded_packet_2.instruction_operation == riscv_pkg::ECALL) ||
        (decoded_packet_2.instruction_operation == riscv_pkg::EBREAK));
   assign id_trap_hold_valid = (DECODED_QUEUE_DEPTH != 0) ? pd_valid_q : direct_id_valid_preflush;
@@ -2036,10 +2090,11 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       fetch_trap_hold_q <= 1'b0;
-    end else if (flush_pipeline || trap_ctrl.trap_taken || trap_ctrl.mret_taken ||
-                 fence_i_flush || pd_redirect) begin
+    end else if (flush_pipeline || pipeline_ctrl.flush || trap_ctrl.trap_taken ||
+                 trap_ctrl.mret_taken || fence_i_flush || pd_redirect) begin
       fetch_trap_hold_q <= 1'b0;
-    end else if (id_trap_hold_valid && (id_slot1_uncond_trap || id_slot2_uncond_trap)) begin
+    end else if (if_s1_trap_hold_set ||
+                 (id_trap_hold_valid && (id_slot1_uncond_trap || id_slot2_uncond_trap))) begin
       fetch_trap_hold_q <= 1'b1;
     end
   end

@@ -644,6 +644,7 @@ module if_stage #(
   // ===========================================================================
   // Instruction MMU (decoupled from PD/ID: fetch_pa_valid gates F0 launch only)
   // ===========================================================================
+  logic immu_line_after_ok;
   immu #(
       .XLEN(XLEN),
       .NUM_ENTRIES(16),
@@ -667,7 +668,7 @@ module if_stage #(
       .o_fault0_page(o_fetch_fault0_page),
       .o_fault1(o_fetch_fault1),
       .o_fault1_page(o_fetch_fault1_page),
-      .o_line_after_ok(o_fetch_line_after_ok),
+      .o_line_after_ok(immu_line_after_ok),
       .o_walk_req_valid(o_walk_req_valid),
       .i_walk_req_ready(i_walk_req_ready),
       .o_walk_vpn(o_walk_vpn),
@@ -679,6 +680,7 @@ module if_stage #(
   assign o_fetch_pa1 = fetch_pa1_live;
   assign o_fetch_pa_valid = fetch_pa_valid;
   assign o_fetch_fault0 = fetch_fault0_live;
+  assign o_fetch_line_after_ok = immu_line_after_ok && !i_fetch_trap_hold;
   assign o_fetch_pa_hold = 1'b0;
   assign o_fetch_pa_hold_copy = '0;
 

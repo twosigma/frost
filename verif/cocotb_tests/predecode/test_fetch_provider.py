@@ -809,3 +809,44 @@ async def test_served_tags_preserve_full_virtual_pc(dut: Any) -> None:
     else:
         raise AssertionError("upper-VA served tag was truncated")
     assert int(dut.o_served_word.value) != low_pc >> 2
+
+
+@cocotb.test()
+async def test_invalidate_and_retarget_suppress_abandoned_fills(dut: Any) -> None:
+    """Invalidate and retarget cycles must not launch fills for the abandoned ask."""
+    await _setup(dut)
+    reqs: list[int] = []
+    cocotb.start_soon(_line_slave(dut, latency=4, log=reqs))
+
+    old_pc = DDR_BASE + 0x100
+    new_pc = DDR_BASE + 0x200
+    _drive_pc(dut, old_pc)
+    await _wait_window(dut, old_pc)
+    # Wait until the next-line prefetch (0x120) also completes so both slots are idle.
+    for _ in range(20):
+        await FallingEdge(dut.i_clk)
+        if int(dut.fill_busy_q.value) == 0:
+            break
+    assert int(dut.fill_busy_q.value) == 0
+    reqs.clear()
+
+    # Invalidate while ask_pa0_q holds old_pc: must clear slots without starting a fill.
+    dut.i_invalidate.value = 1
+    await FallingEdge(dut.i_clk)
+    assert int(dut.fill_busy_q.value) == 0
+
+    # On the next cycle, retarget to new_pc while ask_pa0_q still holds old_pc:
+    # must suppress any fill for old_pc and load new_pc instead.
+    dut.i_invalidate.value = 0
+    dut.i_retarget.value = 1
+    _drive_pc(dut, new_pc)
+    await FallingEdge(dut.i_clk)
+    assert int(dut.fill_busy_q.value) == 0
+
+    dut.i_retarget.value = 0
+    await _wait_window(dut, new_pc)
+    assert old_pc not in reqs, f"abandoned line {old_pc:#x} was fetched: {reqs}"
+    assert (old_pc + LINE_BYTES) not in reqs, (
+        f"abandoned prefetch {old_pc + LINE_BYTES:#x} was fetched: {reqs}"
+    )
+    assert new_pc in reqs

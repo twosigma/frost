@@ -2512,7 +2512,8 @@ async def test_fetch_trap_hold_pauses_drain_and_resumes_without_loss(dut: Any) -
     mem.capture_request(dut)
     await _step(dut)
 
-    # Assert i_fetch_trap_hold for 3 cycles: drain bubbles and F0 holds o_pc.
+    # Assert i_fetch_trap_hold for 3 cycles: drain bubbles, F0 holds o_pc, and
+    # next-line prefetch (o_fetch_line_after_ok) is suppressed.
     held_pc = int(dut.o_pc.value)
     dut.i_fetch_trap_hold.value = 1
     _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=0)
@@ -2520,12 +2521,15 @@ async def test_fetch_trap_hold_pauses_drain_and_resumes_without_loss(dut: Any) -
         await _settle()
         assert _read_packet(dut, slot2=False)["sel_nop"] is True
         assert _read_packet(dut, slot2=True)["sel_nop"] is True
+        assert int(dut.o_fetch_line_after_ok.value) == 0
         await _step(dut)
         assert int(dut.o_pc.value) == held_pc
 
-    # Drop i_fetch_trap_hold: buffered BASE_PC+4 and BASE_PC+6 resume intact!
+    # Drop i_fetch_trap_hold: buffered BASE_PC+4 and BASE_PC+6 resume intact,
+    # and next-line prefetch re-enables.
     dut.i_fetch_trap_hold.value = 0
     await _settle()
+    assert int(dut.o_fetch_line_after_ok.value) == 1
     s1 = _read_packet(dut, slot2=False)
     s2 = _read_packet(dut, slot2=True)
     assert s1["sel_nop"] is False and s1["program_counter"] == BASE_PC + 4
