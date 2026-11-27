@@ -14,7 +14,10 @@ coh_l1d_stream_bmc stream multi cadical padded longbmc streamscript streambounde
 coh_l1d_stream_hold_bmc stream multi cadical padded longbmc streamscript payloadhold
 coh_l1d_stream_free_nostore_bmc stream multi control control_stream padded nostore streambounded
 coh_l1d_stream_free_nostore_hold_bmc stream multi control cadical padded nostore payloadhold
-coh_l1d_stream_free_bmc stream multi control cadical padded bulk streambounded
+coh_l1d_stream_free_bmc stream multi control cadical padded bulk streambounded streamfree_ctrl
+coh_l1d_stream_free_ep_bmc stream multi control cadical padded bulk streambounded streamfree_ep
+coh_l1d_stream_free_store_bmc stream multi control cadical padded bulk streambounded streamfree_store
+coh_l1d_stream_free_data_bmc stream multi control cadical padded bulk streambounded streamfree_data
 coh_l1d_stream_outlier_prove stream multi control padded pdr outlier
 coh_l1d_stream_owned_prove stream multi padded streamread epphase streamowned bufdefines
 coh_l1d_stream_snapshot_prove stream multi padded streamread epphase streamsnap bufdefines
@@ -189,7 +192,12 @@ streamscript: depth 42
 nostore: depth 24
 bulk: depth 32
 pdr: mode prove
-bulk: timeout 10800
+# Measured locally at 2,631 s (control), 320 s (ep), 4,666 s (store) and
+# 3,923 s (data); each allowance is at least 2.2 times measured time.
+coh_l1d_stream_free_bmc: timeout 5820
+coh_l1d_stream_free_ep_bmc: timeout 720
+coh_l1d_stream_free_store_bmc: timeout 10320
+coh_l1d_stream_free_data_bmc: timeout 8700
 unbounded: timeout 2400
 outlier: timeout 2400
 nostore: timeout 3600
@@ -412,11 +420,26 @@ streamscript: chformal -assert2assume c:p_bounded_rd_store_match
 # The stream model admits all four probe opcodes. The control partition
 # includes the absorbed-owner, snapshot-image control and held-reply assertions.
 # The independent outlier proof assumes no BMC or ownership assertions.
-streambounded: select -assert-count 388 t:$check r:FLAVOR=assert %i
-payloadhold: select -assert-count 388 t:$check r:FLAVOR=assert %i
-outlier: select -assert-count 388 t:$check r:FLAVOR=assert %i
+streambounded: select -assert-count 241 t:$check r:FLAVOR=assert %i
+payloadhold: select -assert-count 241 t:$check r:FLAVOR=assert %i
+outlier: select -assert-count 241 t:$check r:FLAVOR=assert %i
 streambounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
-streambounded: select -assert-count 383 t:$check r:FLAVOR=assert %i
+streambounded: select -assert-count 236 t:$check r:FLAVOR=assert %i
+# Partition the 236 non-outlier free-stream assertions into four disjoint
+# assumption-free tasks at depth 32: pairwise endpoint distinctness (1),
+# store record/acquisition invariants (20), read/grant/probe/hit-path checks
+# (29), and every remaining assertion in coh_l1d_stream_free_bmc (186).
+streamfree_ep: select -assert-count 1 c:p_bounded_ep_distinct
+streamfree_ep: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_bounded_ep_distinct %d
+streamfree_ep: select -assert-count 1 t:$check r:FLAVOR=assert %i
+streamfree_store: select -assert-count 20 c:p_bounded_store_ep c:p_bounded_store_acquire_ep c:p_bounded_store_acquire_older c:p_bounded_store_block_addr c:p_store_acquire_once c:p_store_endpoint_limit c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_probe_exclusion c:p_store_read_service_bound c:p_store_yield_stops_continuation c:p_store_yields_read c:p_borrowed_store_limit c:p_bounded_store_launch c:p_bounded_store_pop_pending c:p_atomic_store_exclusive c:p_prefetch_not_record
+streamfree_store: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_bounded_store_ep c:p_bounded_store_acquire_ep c:p_bounded_store_acquire_older c:p_bounded_store_block_addr c:p_store_acquire_once c:p_store_endpoint_limit c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_probe_exclusion c:p_store_read_service_bound c:p_store_yield_stops_continuation c:p_store_yields_read c:p_borrowed_store_limit c:p_bounded_store_launch c:p_bounded_store_pop_pending c:p_atomic_store_exclusive c:p_prefetch_not_record %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+streamfree_store: select -assert-count 20 t:$check r:FLAVOR=assert %i
+streamfree_data: select -assert-count 29 c:p_read_hit_data c:p_read_owned_exact c:p_read_status_exact c:p_read_turn_pointer c:p_probe_data c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner c:p_skipped_array_data_unused c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_path_shadowed c:p_bounded_shadow_agreement c:p_shadow_tags_only c:p_block_zero_exact c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_bounded_grant_pick_live c:p_bounded_array_available
+streamfree_data: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_read_hit_data c:p_read_owned_exact c:p_read_status_exact c:p_read_turn_pointer c:p_probe_data c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner c:p_skipped_array_data_unused c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_path_shadowed c:p_bounded_shadow_agreement c:p_shadow_tags_only c:p_block_zero_exact c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_bounded_grant_pick_live c:p_bounded_array_available %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+streamfree_data: select -assert-count 29 t:$check r:FLAVOR=assert %i
+streamfree_ctrl: chformal -assert -remove c:p_bounded_ep_distinct c:p_bounded_store_ep c:p_bounded_store_acquire_ep c:p_bounded_store_acquire_older c:p_bounded_store_block_addr c:p_store_acquire_once c:p_store_endpoint_limit c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_probe_exclusion c:p_store_read_service_bound c:p_store_yield_stops_continuation c:p_store_yields_read c:p_borrowed_store_limit c:p_bounded_store_launch c:p_bounded_store_pop_pending c:p_atomic_store_exclusive c:p_prefetch_not_record c:p_read_hit_data c:p_read_owned_exact c:p_read_status_exact c:p_read_turn_pointer c:p_probe_data c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner c:p_skipped_array_data_unused c:p_bounded_path_slots c:p_bounded_path_answer_once c:p_path_shadowed c:p_bounded_shadow_agreement c:p_shadow_tags_only c:p_block_zero_exact c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_bounded_grant_pick_live c:p_bounded_array_available
+streamfree_ctrl: select -assert-count 186 t:$check r:FLAVOR=assert %i
 payloadhold: select -assert-count 5 c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 payloadhold: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data %u %u %u %u %d
 payloadhold: select -assert-count 5 t:$check r:FLAVOR=assert %i

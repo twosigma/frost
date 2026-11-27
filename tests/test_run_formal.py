@@ -137,7 +137,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_cover"): 1200,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_hold_bmc"): 3600,
-    ("coherence_l1d", "coh_l1d_stream_free_bmc"): 10800,
+    ("coherence_l1d", "coh_l1d_stream_free_bmc"): 5820,
+    ("coherence_l1d", "coh_l1d_stream_free_ep_bmc"): 720,
+    ("coherence_l1d", "coh_l1d_stream_free_store_bmc"): 10320,
+    ("coherence_l1d", "coh_l1d_stream_free_data_bmc"): 8700,
     ("coherence_array", "coh_array4_port_bmc"): 6000,
     ("coherence_l1d", "coh_l1d_bmc"): 14400,
     ("coherence_l1d", "coh_l1d_multi_bmc"): 20400,
@@ -577,6 +580,9 @@ FORMAL_TARGETS = [
             "coh_l1d_stream_bmc",
             "coh_l1d_stream_hold_bmc",
             "coh_l1d_stream_free_bmc",
+            "coh_l1d_stream_free_ep_bmc",
+            "coh_l1d_stream_free_store_bmc",
+            "coh_l1d_stream_free_data_bmc",
             "coh_l1d_stream_free_nostore_bmc",
             "coh_l1d_stream_free_nostore_hold_bmc",
             "coh_l1d_stream_owned_prove",
@@ -2560,7 +2566,19 @@ SBY_TASKS = [
     ),
     (
         "coh_l1d_stream_free_bmc",
-        "Stream control with arbitrary inputs and stores through 32 frames, with payload checks proved independently.",
+        "Stream control complement with arbitrary inputs and stores through 32 frames, with endpoint, store, data and payload checks proved independently.",
+    ),
+    (
+        "coh_l1d_stream_free_ep_bmc",
+        "Pairwise live-endpoint distinctness with arbitrary inputs and stores through 32 frames.",
+    ),
+    (
+        "coh_l1d_stream_free_store_bmc",
+        "Store record, endpoint and acquisition invariants with arbitrary inputs and stores through 32 frames.",
+    ),
+    (
+        "coh_l1d_stream_free_data_bmc",
+        "Read, grant, probe, snapshot and hit-path invariants with arbitrary inputs and stores through 32 frames.",
     ),
     (
         "coh_l1d_stream_owned_prove",
@@ -5079,6 +5097,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "coh_l1d_stream_outlier_prove",
             "coh_l1d_snapshot_cover",
             "coh_l1d_stream_free_bmc",
+            "coh_l1d_stream_free_ep_bmc",
+            "coh_l1d_stream_free_store_bmc",
+            "coh_l1d_stream_free_data_bmc",
             "coh_l1d_stream_bmc",
             "coh_l1d_stream_hold_bmc",
             "coh_l1d_stream_free_nostore_bmc",
@@ -5112,6 +5133,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_l1d_coh_l1d_stream_free_nostore_bmc": "Hart maintenance",
         "coherence_l1d_coh_l1d_stream_outlier_prove": "Hart maintenance",
         "coherence_l1d_coh_l1d_stream_free_bmc": "Coherence L1D free stream",
+        "coherence_l1d_coh_l1d_stream_free_ep_bmc": "Coherence L1D free stream endpoints",
+        "coherence_l1d_coh_l1d_stream_free_store_bmc": "Coherence L1D free stream stores",
+        "coherence_l1d_coh_l1d_stream_free_data_bmc": "Coherence L1D free stream data",
         "coherence_l1d_coh_l1d_stream_hold_bmc": "Coherence L1D scripted holds",
         "coherence_l1d_coh_l1d_stream_free_nostore_hold_bmc": "Coherence L1D no-store holds",
         "coherence_l1d_coh_l1d_bmc": "Coherence L1D control",
@@ -5619,7 +5643,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d": (
         "converted in its own commit; its conflict tasks cut every flop, then run opt -full and sat",
         {
-            "coh_l1d_perf_prove coh_l1d_bmc coh_l1d_multi_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
+            "coh_l1d_perf_prove coh_l1d_bmc coh_l1d_multi_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_free_ep_bmc coh_l1d_stream_free_store_bmc coh_l1d_stream_free_data_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -12398,16 +12422,16 @@ def test_stream_partition_models_match(prefix: str, depth: int, scripted: bool) 
     commands = {
         "hold": common
         + [
-            "select -assert-count 388 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 241 t:$check r:FLAVOR=assert %i",
             f"select -assert-count 5 {holds}",
             f"chformal -assert -remove t:$check r:FLAVOR=assert %i {holds} %u %u %u %u %d",
             "select -assert-count 5 t:$check r:FLAVOR=assert %i",
         ],
         "bmc": common
         + [
-            "select -assert-count 388 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 241 t:$check r:FLAVOR=assert %i",
             f"chformal -assert -remove {holds}",
-            "select -assert-count 383 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 236 t:$check r:FLAVOR=assert %i",
         ],
     }
 
@@ -12715,6 +12739,21 @@ def test_stream_owned_lemma_model_matches() -> None:
             "read -formal -sv coherence_read_payload.sv coherence_l1d.sv",
         ),
         (
+            "coh_l1d_stream_free_ep_bmc",
+            "32",
+            "read -formal -sv coherence_read_payload.sv coherence_l1d.sv",
+        ),
+        (
+            "coh_l1d_stream_free_store_bmc",
+            "32",
+            "read -formal -sv coherence_read_payload.sv coherence_l1d.sv",
+        ),
+        (
+            "coh_l1d_stream_free_data_bmc",
+            "32",
+            "read -formal -sv coherence_read_payload.sv coherence_l1d.sv",
+        ),
+        (
             "coh_l1d_stream_hold_bmc",
             "42",
             "read -formal -sv -D STREAM_COVER -D STREAM_PASSIVE_CYCLES=24 "
@@ -12734,7 +12773,67 @@ def test_stream_owned_lemma_model_matches() -> None:
 )
 def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) -> None:
     """Keep the full stream models, bounds and independent coverage split."""
-    bulk = task == "coh_l1d_stream_free_bmc"
+    free_ep = ("p_bounded_ep_distinct",)
+    free_store = (
+        "p_bounded_store_ep",
+        "p_bounded_store_acquire_ep",
+        "p_bounded_store_acquire_older",
+        "p_bounded_store_block_addr",
+        "p_store_acquire_once",
+        "p_store_endpoint_limit",
+        "p_store_grant_head",
+        "p_store_grant_head_exact",
+        "p_store_head_address",
+        "p_store_head_valid",
+        "p_store_install_address",
+        "p_store_probe_exclusion",
+        "p_store_read_service_bound",
+        "p_store_yield_stops_continuation",
+        "p_store_yields_read",
+        "p_borrowed_store_limit",
+        "p_bounded_store_launch",
+        "p_bounded_store_pop_pending",
+        "p_atomic_store_exclusive",
+        "p_prefetch_not_record",
+    )
+    free_data = (
+        "p_read_hit_data",
+        "p_read_owned_exact",
+        "p_read_status_exact",
+        "p_read_turn_pointer",
+        "p_probe_data",
+        "p_grant_answer_fresh",
+        "p_grant_error_exact",
+        "p_grant_failure_exact",
+        "p_grant_keeps_modified",
+        "p_grant_live",
+        "p_grant_owner_exact",
+        "p_grant_prefetch_flag",
+        "p_grant_sc_exclusive",
+        "p_grant_victim_data",
+        "p_snapshot_credit_image",
+        "p_snapshot_hold",
+        "p_snapshot_put_owner",
+        "p_skipped_array_data_unused",
+        "p_bounded_path_slots",
+        "p_bounded_path_answer_once",
+        "p_path_shadowed",
+        "p_bounded_shadow_agreement",
+        "p_shadow_tags_only",
+        "p_block_zero_exact",
+        "p_insert_lookup_set",
+        "p_insert_lookup_valid",
+        "p_insert_lookup_way",
+        "p_bounded_grant_pick_live",
+        "p_bounded_array_available",
+    )
+    bulk_tasks = {
+        "coh_l1d_stream_free_bmc": "5820",
+        "coh_l1d_stream_free_ep_bmc": "720",
+        "coh_l1d_stream_free_store_bmc": "10320",
+        "coh_l1d_stream_free_data_bmc": "8700",
+    }
+    bulk = task in bulk_tasks
     outlier = task == "coh_l1d_stream_outlier_prove"
     hold = task.endswith("_hold_bmc")
     # The scripted and free control tasks use the CaDiCaL-based engine, as the
@@ -12763,7 +12862,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         "select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i",
         "chformal -assert2assume c:p_bounded_rd_store_match",
     ]
-    script += ["select -assert-count 388 t:$check r:FLAVOR=assert %i"]
+    script += ["select -assert-count 241 t:$check r:FLAVOR=assert %i"]
     if outlier or hold:
         if hold:
             script += [
@@ -12780,8 +12879,33 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         script += [
             "chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable "
             "c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data",
-            "select -assert-count 383 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 236 t:$check r:FLAVOR=assert %i",
         ]
+        if task in (
+            "coh_l1d_stream_free_ep_bmc",
+            "coh_l1d_stream_free_store_bmc",
+            "coh_l1d_stream_free_data_bmc",
+        ):
+            kept = {
+                "coh_l1d_stream_free_ep_bmc": free_ep,
+                "coh_l1d_stream_free_store_bmc": free_store,
+                "coh_l1d_stream_free_data_bmc": free_data,
+            }[task]
+            cells = " ".join(f"c:{name}" for name in kept)
+            unions = " %u" * (len(kept) - 1)
+            script += [
+                f"select -assert-count {len(kept)} {cells}",
+                f"chformal -assert -remove t:$check r:FLAVOR=assert %i {cells}{unions} %d",
+                f"select -assert-count {len(kept)} t:$check r:FLAVOR=assert %i",
+            ]
+        elif task == "coh_l1d_stream_free_bmc":
+            removed = " ".join(
+                f"c:{name}" for name in (*free_ep, *free_store, *free_data)
+            )
+            script += [
+                f"chformal -assert -remove {removed}",
+                "select -assert-count 186 t:$check r:FLAVOR=assert %i",
+            ]
     if task.startswith("coh_l1d_stream_free_nostore_"):
         script += ["connect -set i_write_mask 8'h00"]
     script += [
@@ -12823,7 +12947,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         if outlier:
             timeout = "2400"
         elif bulk:
-            timeout = "10800"
+            timeout = bulk_tasks[task]
         assert options == {
             "mode": "prove" if outlier else "bmc",
             "depth": depth,
@@ -12927,6 +13051,9 @@ def test_stream_payload_proof_model_covers_bmcs() -> None:
         "coh_l1d_stream_free_nostore_bmc",
         "coh_l1d_stream_free_nostore_hold_bmc",
         "coh_l1d_stream_free_bmc",
+        "coh_l1d_stream_free_ep_bmc",
+        "coh_l1d_stream_free_store_bmc",
+        "coh_l1d_stream_free_data_bmc",
     ):
         bounded = l1d_task_config(task)
         assert bounded["[files]"] == proof["[files]"]
@@ -12936,6 +13063,90 @@ def test_stream_payload_proof_model_covers_bmcs() -> None:
             if not assertion_command(line) and line != "connect -set i_write_mask 8'h00"
         ]
         assert bounded_model == model
+
+
+def test_stream_free_partitions_complete() -> None:
+    """Require disjoint, exhaustive assumption-free partitions of coh_l1d_stream_free_bmc."""
+    ctrl_name = "coh_l1d_stream_free_bmc"
+    kept_names = (
+        "coh_l1d_stream_free_ep_bmc",
+        "coh_l1d_stream_free_store_bmc",
+        "coh_l1d_stream_free_data_bmc",
+    )
+    names = (ctrl_name, *kept_names)
+    configs = {name: l1d_task_config(name) for name in names}
+    outlier_cfg = l1d_task_config("coh_l1d_stream_outlier_prove")
+    total = "select -assert-count 241 t:$check r:FLAVOR=assert %i"
+    non_outlier = "select -assert-count 236 t:$check r:FLAVOR=assert %i"
+    keep_prefix = "chformal -assert -remove t:$check r:FLAVOR=assert %i "
+
+    def partition_lines(script: list[str]) -> list[str]:
+        return [
+            line
+            for line in script
+            if line.startswith(("select -assert-", "chformal -assert -remove "))
+            and "p_prefetch_conflict_split" not in line
+            and "p_bounded_rd_store_match" not in line
+        ]
+
+    def checks(line: str) -> list[str]:
+        return [word[2:] for word in line.split() if word.startswith("c:")]
+
+    parts = {name: partition_lines(configs[name]["[script]"]) for name in names}
+    outlier_parts = partition_lines(outlier_cfg["[script]"])
+    assert outlier_parts[0] == total
+    outlier_checks = checks(outlier_parts[1])
+    assert len(outlier_checks) == 5
+
+    kept: list[str] = []
+    for name in kept_names:
+        lines = parts[name]
+        assert lines[0] == total
+        assert checks(lines[1]) == outlier_checks
+        assert lines[2] == non_outlier
+        assert lines[3].startswith("select -assert-count ")
+        assert lines[4].startswith(keep_prefix)
+        assert lines[4].endswith(" %d")
+        own = checks(lines[4])
+        assert checks(lines[3]) == own
+        assert lines[5] == (
+            f"select -assert-count {len(own)} t:$check r:FLAVOR=assert %i"
+        )
+        assert len(lines) == 6
+        kept += own
+
+    assert len(kept) == len(set(kept)) == 50
+    ctrl = parts[ctrl_name]
+    assert ctrl[0] == total
+    assert checks(ctrl[1]) == outlier_checks
+    assert ctrl[2] == non_outlier
+    assert ctrl[3].startswith("chformal -assert -remove c:")
+    assert sorted(checks(ctrl[3])) == sorted(kept)
+    assert ctrl[4] == "select -assert-count 186 t:$check r:FLAVOR=assert %i"
+    assert len(ctrl) == 5
+
+    models = [
+        [line for line in configs[name]["[script]"] if line not in parts[name]]
+        for name in names
+    ]
+    assert all(model == models[0] for model in models)
+    for name in names:
+        assumes = [
+            line
+            for line in configs[name]["[script]"]
+            if line.startswith("chformal -assert2assume")
+        ]
+        assert assumes == [
+            "chformal -assert2assume c:p_prefetch_conflict_split",
+            "chformal -assert2assume c:p_bounded_rd_store_match",
+        ]
+        assert not any(
+            line.startswith("cutpoint ") for line in configs[name]["[script]"]
+        )
+        assert configs[name]["[engines]"] == ["abc bmc3 -c"]
+        opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
+        assert opts["mode"] == "bmc"
+        assert opts["depth"] == "32"
 
 
 def test_hart_maintenance_lemma_model_matches() -> None:
@@ -14746,7 +14957,10 @@ def test_fatal_frame_validation(
         ("coherence_home_twin", "home_twin_small", 600),
         ("coherence_home_twin", "home_twin_four", 2400),
         ("coherence_home_twin", "home_twin_addr40", 600),
-        ("coherence_l1d", "coh_l1d_stream_free_bmc", 10800),
+        ("coherence_l1d", "coh_l1d_stream_free_bmc", 5820),
+        ("coherence_l1d", "coh_l1d_stream_free_ep_bmc", 720),
+        ("coherence_l1d", "coh_l1d_stream_free_store_bmc", 10320),
+        ("coherence_l1d", "coh_l1d_stream_free_data_bmc", 8700),
         ("coherence_l1d", "coh_l1d_multi_bmc", 20400),
         ("coherence_l1d", "coh_l1d_local_control_bmc", 3600),
         ("coherence_l1d", "coh_l1d_data_bmc", 3900),

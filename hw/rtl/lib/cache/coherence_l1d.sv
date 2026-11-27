@@ -2089,13 +2089,21 @@ module coherence_l1d #(
   // service through installation. The unbounded stream proof defines
   // STREAM_UNBOUNDED_PROOF to leave out the checks it does not close; the
   // stream BMCs check them to their depth.
+`ifndef STREAM_UNBOUNDED_PROOF
+  logic f_ep_distinct_ok;
+  always_comb begin
+    f_ep_distinct_ok = 1'b1;
+    for (int ep = 0; ep < MISSES; ep++)
+    for (int other = 0; other < MISSES; other++)
+    if (ep < other && live[ep] && live[other])
+      f_ep_distinct_ok &=
+          ((ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]) != ld_line_q[other]);
+  end
+`endif
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst && Multi) begin
 `ifndef STREAM_UNBOUNDED_PROOF
-      for (int ep = 0; ep < MISSES; ep++)
-      for (int other = 0; other < MISSES; other++)
-      if (ep < other && live[ep] && live[other])
-        assert ((ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]) != ld_line_q[other]);
+      p_bounded_ep_distinct : assert (f_ep_distinct_ok);
 `endif
       for (int ep = 0; ep < MISSES; ep++) begin
         if (live[ep] && ld_prefetch_q[ep]) begin
@@ -4334,6 +4342,37 @@ module coherence_l1d #(
         {reference_valid_next, reference_miss_next, reference_ready_next, reference_error_next});
   end
   logic f_path_slots_ok, f_path_other, f_rd_store_match_ok;
+`ifndef STREAM_UNBOUNDED_PROOF
+  logic f_store_ep_ok, f_store_acquire_ep_ok, f_store_acquire_older_ok;
+  always_comb begin
+    f_store_ep_ok = 1'b1;
+    for (int slot = 0; slot < STORE_RECORDS; slot++)
+    if (store_valid[slot] && store_acquired[slot]) begin
+      f_store_ep_ok &= (live[store_ep[slot]] && ep_store[store_ep[slot]]);
+      f_store_ep_ok &= (store_addr[slot][ADDR_WIDTH-1:5] ==
+          (store_ep[slot] == '0 ? acquisition_q.addr[ADDR_WIDTH-1:5] :
+           ld_line_q[store_ep[slot]]));
+    end
+    f_store_acquire_ep_ok = 1'b1;
+    for (int ep = 0; ep < MISSES; ep++)
+    if (live[ep])
+      f_store_acquire_ep_ok &= (lookup_addr_q[ADDR_WIDTH-1:5] !=
+          (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]));
+    f_store_acquire_older_ok = 1'b1;
+    for (int age = 0; age < STORE_RECORDS; age++)
+    if (StoreIdxBits'(store_head_index + StoreIdxBits'(age)) == store_selected_q)
+      for (int older = 0; older < age; older++) begin
+        f_store_acquire_older_ok &= (lookup_addr_q[ADDR_WIDTH-1:5] !=
+            store_addr[StoreIdxBits'(store_head_index + StoreIdxBits'(older))][ADDR_WIDTH-1:5]);
+        f_store_acquire_older_ok &= (lookup_addr_q[ADDR_WIDTH-1:HomeOffset] ==
+            store_addr[StoreIdxBits'(store_head_index + StoreIdxBits'(older))]
+            [ADDR_WIDTH-1:HomeOffset] ||
+            (HomeSets > 1 && lookup_addr_q[HomeOffset+:HomeSetBits] !=
+             store_addr[StoreIdxBits'(store_head_index + StoreIdxBits'(older))]
+             [HomeOffset+:HomeSetBits]));
+      end
+  end
+`endif
   always_comb begin
     f_rd_store_match_ok = 1'b1;
     for (int r = 0; r < 8; r++)
@@ -4375,32 +4414,13 @@ module coherence_l1d #(
         p_store_grant_head : assert (store_acquired[store_head_index] &&
             store_ep[store_head_index] == grant_pick && grant.addr == pending_addr_q);
 `ifndef STREAM_UNBOUNDED_PROOF
-      for (int slot = 0; slot < STORE_RECORDS; slot++)
-      if (store_valid[slot] && store_acquired[slot]) begin
-        assert (live[store_ep[slot]] && ep_store[store_ep[slot]]);
-        assert (store_addr[slot][ADDR_WIDTH-1:5] ==
-            (store_ep[slot] == '0 ? acquisition_q.addr[ADDR_WIDTH-1:5] :
-             ld_line_q[store_ep[slot]]));
-      end
+      p_bounded_store_ep : assert (f_store_ep_ok);
 `endif
       if (store_acquire) begin
         p_store_acquire_once : assert (!store_acquired[store_selected_q]);
 `ifndef STREAM_UNBOUNDED_PROOF
-        for (int ep = 0; ep < MISSES; ep++)
-        if (live[ep]) assert (lookup_addr_q[ADDR_WIDTH-1:5] !=
-            (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]));
-        for (int age = 0; age < STORE_RECORDS; age++)
-        if (StoreIdxBits'(store_head_index+StoreIdxBits'(age)) == store_selected_q)
-          for (int older = 0; older < age; older++) begin
-            assert (lookup_addr_q[ADDR_WIDTH-1:5] !=
-                store_addr[StoreIdxBits'(store_head_index+StoreIdxBits'(older))][ADDR_WIDTH-1:5]);
-            assert (lookup_addr_q[ADDR_WIDTH-1:HomeOffset] ==
-                store_addr[StoreIdxBits'(store_head_index + StoreIdxBits'(older))]
-                [ADDR_WIDTH-1:HomeOffset] ||
-                (HomeSets > 1 && lookup_addr_q[HomeOffset+:HomeSetBits] !=
-                 store_addr[StoreIdxBits'(store_head_index + StoreIdxBits'(older))]
-                 [HomeOffset+:HomeSetBits]));
-          end
+        p_bounded_store_acquire_ep : assert (f_store_acquire_ep_ok);
+        p_bounded_store_acquire_older : assert (f_store_acquire_older_ok);
 `endif
       end
     end
@@ -5935,6 +5955,15 @@ module coherence_l1d #(
     reply_q.state, reply_q.sc_valid, reply_q.data_valid, reply_q.data[7:0],
     reply_q.absorbed, reply_q.put_id, reply_q.put_epoch, reply_q.clear, reply_q.error
   };
+`ifndef STREAM_UNBOUNDED_PROOF
+  logic f_store_block_addr_ok;
+  always_comb begin
+    f_store_block_addr_ok = 1'b1;
+    for (int holder = 0; holder < STORE_RECORDS; holder++)
+      if (store_valid[holder])
+        f_store_block_addr_ok &= (o_block_addr[holder] == store_addr[holder]);
+  end
+`endif
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
     if (!f_past_valid) p_formal_reset : assume (i_rst);
@@ -6106,8 +6135,7 @@ module coherence_l1d #(
       if (o_sc_write_pending) assert (atomic_q && atomic_sc_q && !atomic_written_q);
       assert (o_block_valid == (atomic_q ? {{(STORE_RECORDS - 1) {1'b0}}, 1'b1} : store_valid));
 `ifndef STREAM_UNBOUNDED_PROOF
-      for (int holder = 0; holder < STORE_RECORDS; holder++)
-        if (store_valid[holder]) assert (o_block_addr[holder] == store_addr[holder]);
+      p_bounded_store_block_addr : assert (f_store_block_addr_ok);
 `endif
       if (atomic_q) assert (o_block_addr[0] == atomic_addr_q);
       if ($past(store_pop && tail_q)) assert (o_pending_store);

@@ -1837,11 +1837,22 @@ jobs:
               (coherence_store_boundary and probe and same) or test_probe_launch_mutations
             timeout_minutes: 220
           # The eight-endpoint L1D stream BMC with arbitrary inputs and
-          # stores runs to depth 32, and the four-way hit-port array BMC,
-          # about 50 minutes, shares its job.
+          # stores runs to depth 32 across four disjoint assumption-free
+          # partitions, each sized to at least 2.2 times its measured time
+          # plus 20 minutes of setup, with the four-way hit-port array BMC
+          # (100 minutes) sharing the control partition's job.
           - shard: Coherence L1D free stream
             pytest_filter: coh_l1d_stream_free_bmc or coh_array4_port_bmc
-            timeout_minutes: 330
+            timeout_minutes: 220
+          - shard: Coherence L1D free stream endpoints
+            pytest_filter: coh_l1d_stream_free_ep_bmc
+            timeout_minutes: 35
+          - shard: Coherence L1D free stream stores
+            pytest_filter: coh_l1d_stream_free_store_bmc
+            timeout_minutes: 195
+          - shard: Coherence L1D free stream data
+            pytest_filter: coh_l1d_stream_free_data_bmc
+            timeout_minutes: 165
           # The hart maintenance composition proof and its ownership lemmas
           # share a job with the scripted and store-free eight-endpoint L1D
           # stream BMCs and their independent unbounded payload proof.
