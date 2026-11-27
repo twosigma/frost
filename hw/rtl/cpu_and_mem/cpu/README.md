@@ -1067,7 +1067,13 @@ its first access, and interrupt and debug-halt takes (`sq_committed_empty_for_tr
 When one reaches the ROB head and older committed vector work has drained,
 `vector/vec_head_mmu.sv` samples the head metadata and head-match predicate in
 local registers. It rechecks the match after admission and before raising the
-interrupt shield. A flush suppresses walks and publications immediately and
+interrupt shield. Once an element run has started (`run_started_q`), a head
+mismatch without a full flush or fatal stop holds the current run or settle
+state (`HM_RUN_ARM`, `HM_RUN_SETTLE`, `HM_RUN_UNC_RD`, `HM_RUN_UNC_PRE`,
+`HM_RUN_TRIM`, `HM_RUN_TRIM_SETTLE`, `HM_FAULT_ARM`, and `HM_FAULT_SETTLE`)
+rather than returning to idle and replaying elements from `vstart`; simulation
+and formal checks also verify that mid-run head mismatches without flush or
+fatal stop stay unreachable. A flush suppresses walks and publications immediately and
 clears the local state on the following edge; the trap's `vstart` sideband
 remains available on the trap-taking edge. A local CDB acknowledgement
 suppresses duplicate completion while the state machine enters its retirement

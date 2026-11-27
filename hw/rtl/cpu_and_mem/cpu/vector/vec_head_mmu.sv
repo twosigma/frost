@@ -1369,13 +1369,15 @@ module vec_head_mmu #(
           end
 
           HM_FAULT_SETTLE: begin
-            state_q <= head_matches_q ? HM_CDB_FAULT : HM_IDLE;
-            if (head_matches_q) begin
-              fault_pending_q <= 1'b1;
+            if (!head_matches_q) begin
+              if (!run_started_q) begin
+                state_q           <= HM_IDLE;
+                shield_q          <= 1'b0;
+                fault_vstart_en_q <= 1'b0;
+              end
             end else begin
-              shield_q          <= 1'b0;
-              run_started_q     <= 1'b0;
-              fault_vstart_en_q <= 1'b0;
+              fault_pending_q <= 1'b1;
+              state_q         <= HM_CDB_FAULT;
             end
           end
 
@@ -1480,10 +1482,11 @@ module vec_head_mmu #(
 
           HM_RUN_SETTLE: begin
             if (!head_matches_q) begin
-              state_q        <= HM_IDLE;
-              shield_q       <= 1'b0;
-              run_started_q  <= 1'b0;
-              unc_bus_hold_q <= 1'b0;
+              if (!run_started_q) begin
+                state_q        <= HM_IDLE;
+                shield_q       <= 1'b0;
+                unc_bus_hold_q <= 1'b0;
+              end
             end else if (p0_cached_q) begin
               state_q <= HM_RUN_LAUNCH;
             end else begin
@@ -1538,10 +1541,13 @@ module vec_head_mmu #(
           end
 
           HM_RUN_TRIM_SETTLE: begin
-            state_q <= head_matches_q ? HM_CDB_OK : HM_IDLE;
             if (!head_matches_q) begin
-              shield_q      <= 1'b0;
-              run_started_q <= 1'b0;
+              if (!run_started_q) begin
+                state_q  <= HM_IDLE;
+                shield_q <= 1'b0;
+              end
+            end else begin
+              state_q <= HM_CDB_OK;
             end
           end
 
@@ -1553,10 +1559,11 @@ module vec_head_mmu #(
           // Uncached store: one cycle to present elem_vrf_reg on the VRF read port.
           HM_RUN_UNC_RD: begin
             if (!head_matches_q) begin
-              state_q        <= HM_IDLE;
-              shield_q       <= 1'b0;
-              run_started_q  <= 1'b0;
-              unc_bus_hold_q <= 1'b0;
+              if (!run_started_q) begin
+                state_q        <= HM_IDLE;
+                shield_q       <= 1'b0;
+                unc_bus_hold_q <= 1'b0;
+              end
             end else begin
               state_q <= HM_RUN_UNC_PRE;
             end
@@ -1566,10 +1573,11 @@ module vec_head_mmu #(
           // grant (i_unc_port_ready) is asserted.
           HM_RUN_UNC_PRE: begin
             if (!head_matches_q) begin
-              state_q        <= HM_IDLE;
-              shield_q       <= 1'b0;
-              run_started_q  <= 1'b0;
-              unc_bus_hold_q <= 1'b0;
+              if (!run_started_q) begin
+                state_q        <= HM_IDLE;
+                shield_q       <= 1'b0;
+                unc_bus_hold_q <= 1'b0;
+              end
             end else if (i_unc_port_ready && !cancel_outputs) begin
               unc_req_q      <= 1'b1;
               unc_is_store_q <= is_store_q;
@@ -1798,12 +1806,13 @@ module vec_head_mmu #(
       assert (!((state_q == HM_CDB_OK) || (state_q == HM_WAIT_RETIRE)) || !o_vmem_head_fault);
       assert (!(o_vhead_complete.valid && o_vhead_complete.exception) || o_vmem_head_fault);
       assert (!(o_vhead_complete.valid && !o_vhead_complete.exception) || !o_vmem_head_fault);
-      // A started run must never take the mid-run !head_matches_q abandon path;
-      // only a full flush (flush_q) or fatal stop (fatal_q) may tear down a
-      // started run once elements have executed.
+      // A started run must never see !head_matches_q without a full flush
+      // (flush_q) or fatal stop (fatal_q); the FSM also holds state instead of
+      // abandoning to HM_IDLE if it were ever reached.
       assert (!(!flush_q && !fatal_q && !head_matches_q && run_started_q &&
                 ((state_q == HM_RUN_SETTLE) || (state_q == HM_RUN_UNC_RD) ||
-                 (state_q == HM_RUN_UNC_PRE) || (state_q == HM_RUN_TRIM_SETTLE))));
+                 (state_q == HM_RUN_UNC_PRE) || (state_q == HM_RUN_TRIM_SETTLE) ||
+                 (state_q == HM_FAULT_SETTLE))));
     end
   end
 `endif
@@ -2080,6 +2089,11 @@ module vec_head_mmu #(
       f_irq_flushed_q <= 1'b0;
     end else begin
       p_stride_no_unc : assert (!o_unc_req_valid && !o_unc_bus_hold && !o_vrf_write_en);
+      p_stride_midrun_mismatch_unreachable :
+      assert (!(!flush_q && !fatal_q && !head_matches_q && run_started_q &&
+                ((state_q == HM_RUN_SETTLE) || (state_q == HM_RUN_UNC_RD) ||
+                 (state_q == HM_RUN_UNC_PRE) || (state_q == HM_RUN_TRIM_SETTLE) ||
+                 (state_q == HM_FAULT_SETTLE))));
       if (f_irq_flush_now) f_irq_flushed_q <= 1'b1;
       if (((f_irq_mode == 2'd1) || (f_irq_mode == 2'd3)) &&
           (f_dones == 3'd1) && (state_q == HM_RUN_ARM)) begin
@@ -2345,6 +2359,11 @@ module vec_head_mmu #(
       if (i_sq_committed_empty) f_drained <= 1'b1;
       p_unc_no_desc : assert (!o_desc_valid);
       p_unc_no_vmt_range : assert (!o_vmt_range_valid);
+      p_unc_midrun_mismatch_unreachable :
+      assert (!(!flush_q && !fatal_q && !head_matches_q && run_started_q &&
+                ((state_q == HM_RUN_SETTLE) || (state_q == HM_RUN_UNC_RD) ||
+                 (state_q == HM_RUN_UNC_PRE) || (state_q == HM_RUN_TRIM_SETTLE) ||
+                 (state_q == HM_FAULT_SETTLE))));
       if (state_q == HM_WAIT_RETIRE) p_unc_head_fault_low_retire : assert (!o_vmem_head_fault);
       if (o_unc_req_valid) begin
         f_unc_launches <= f_unc_launches + 3'd1;
@@ -2430,6 +2449,90 @@ module vec_head_mmu #(
       c_unc_fof_bus_trim : cover (f_bus_err && f_form == 2'd2 && i_commit_valid);
       c_unc_irq_stop : cover (f_irq_stop && f_irq_flushed_q && (state_q == HM_IDLE));
       c_unc_withheld_grant : cover (o_unc_req_valid && f_withheld_grant_q);
+    end
+  end
+`endif
+
+`ifdef VEC_HEAD_MMU_RUN_HOLD_PROOF
+  // Unbounded transition proof from arbitrary state with all inputs free:
+  //   1. Once run_started_q is set, !head_matches_q without reset, flush_q, or
+  //      fatal_q holds state, run_started_q, shield_q, and unc_bus_hold_q (and
+  //      launches no uncached request) across every run/settle state instead of
+  //      abandoning to HM_IDLE and replaying from vstart.
+  //   2. Before run_started_q is set, !head_matches_q in the settle/uncached
+  //      states still cleanly returns to HM_IDLE with shield (and bus hold)
+  //      cleared.
+  //   3. fault_pending_q inductively tracks (HM_CDB_FAULT || HM_WAIT_TRAP),
+  //      clears on reset/flush_q/fatal_q, and gates o_vmem_head_fault with
+  //      head_matches_q and !flush_q.
+  logic f_past_valid = 1'b0;
+  always_comb begin
+    p_head_fault_comb :
+    assert (o_vmem_head_fault == (fault_pending_q && head_matches_q && !flush_q));
+  end
+  always_ff @(posedge i_clk) begin
+    f_past_valid <= 1'b1;
+    if (f_past_valid) begin
+      if ($past(i_rst)) begin
+        p_rst_fault_pending : assert (!fault_pending_q && !o_vmem_head_fault);
+        p_rst_run_started : assert (!run_started_q);
+      end else if ($past(flush_q) || $past(fatal_q)) begin
+        p_flush_or_fatal_clears_fault : assert (!fault_pending_q && !o_vmem_head_fault);
+        p_flush_or_fatal_clears_started : assert (!run_started_q);
+      end else if ($past(run_started_q) && !$past(head_matches_q)) begin
+        if (($past(
+                state_q
+            ) == HM_RUN_ARM) || ($past(
+                state_q
+            ) == HM_RUN_SETTLE) || ($past(
+                state_q
+            ) == HM_RUN_UNC_RD) || ($past(
+                state_q
+            ) == HM_RUN_UNC_PRE) || ($past(
+                state_q
+            ) == HM_RUN_TRIM) || ($past(
+                state_q
+            ) == HM_RUN_TRIM_SETTLE) || ($past(
+                state_q
+            ) == HM_FAULT_ARM) || ($past(
+                state_q
+            ) == HM_FAULT_SETTLE)) begin
+          p_midrun_mismatch_holds_state : assert (state_q == $past(state_q));
+          p_midrun_mismatch_keeps_started : assert (run_started_q);
+          p_midrun_mismatch_keeps_shield : assert (shield_q == $past(shield_q));
+          p_midrun_mismatch_keeps_bus_hold : assert (unc_bus_hold_q == $past(unc_bus_hold_q));
+          p_midrun_mismatch_no_unc_req : assert (!unc_req_q);
+        end
+      end else if (!$past(run_started_q) && !$past(head_matches_q)) begin
+        if (($past(
+                state_q
+            ) == HM_RUN_SETTLE) || ($past(
+                state_q
+            ) == HM_RUN_UNC_RD) || ($past(
+                state_q
+            ) == HM_RUN_UNC_PRE)) begin
+          p_prestart_unc_mismatch_abandons :
+          assert ((state_q == HM_IDLE) && !shield_q && !unc_bus_hold_q);
+        end else if (($past(
+                state_q
+            ) == HM_RUN_TRIM_SETTLE) || ($past(
+                state_q
+            ) == HM_FAULT_SETTLE)) begin
+          p_prestart_settle_mismatch_abandons : assert ((state_q == HM_IDLE) && !shield_q);
+        end
+      end
+      if ($past(
+              i_rst
+          ) || ($past(
+              fault_pending_q
+          ) == (($past(
+              state_q
+          ) == HM_CDB_FAULT) || ($past(
+              state_q
+          ) == HM_WAIT_TRAP)))) begin
+        p_fault_pending_inductive :
+        assert (fault_pending_q == ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP)));
+      end
     end
   end
 `endif

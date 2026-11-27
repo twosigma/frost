@@ -9,6 +9,7 @@ index_cover
 uncached_bmc
 uncached_seg_bmc
 uncached_cover
+run_hold_prove
 
 [options]
 bmc: mode bmc
@@ -31,6 +32,8 @@ uncached_seg_bmc: mode bmc
 uncached_seg_bmc: depth 44
 uncached_cover: mode cover
 uncached_cover: depth 44
+run_hold_prove: mode prove
+run_hold_prove: depth 2
 bmc: timeout 600
 cover: timeout 180
 stride_bmc: timeout 900
@@ -41,6 +44,7 @@ index_cover: timeout 900
 uncached_bmc: timeout 600
 uncached_seg_bmc: timeout 900
 uncached_cover: timeout 600
+run_hold_prove: timeout 60
 
 [engines]
 smtbmc boolector
@@ -58,6 +62,7 @@ index_cover: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -
 uncached_bmc: read -formal -D VEC_HEAD_MMU_UNCACHED_PROOF -D VEC_HEAD_MMU_UNCACHED_ELEM_PROOF -sv vec_head_mmu.sv
 uncached_seg_bmc: read -formal -D VEC_HEAD_MMU_UNCACHED_PROOF -D VEC_HEAD_MMU_UNCACHED_SEG_PROOF -sv vec_head_mmu.sv
 uncached_cover: read -formal -D VEC_HEAD_MMU_UNCACHED_PROOF -sv vec_head_mmu.sv
+run_hold_prove: read -formal -D VEC_HEAD_MMU_RUN_HOLD_PROOF -sv vec_head_mmu.sv
 bmc: chparam -set VLEN 256 vec_head_mmu
 cover: chparam -set VLEN 256 vec_head_mmu
 stride_bmc: chparam -set VLEN 128 vec_head_mmu
@@ -68,6 +73,7 @@ index_cover: chparam -set VLEN 128 vec_head_mmu
 uncached_bmc: chparam -set VLEN 128 vec_head_mmu
 uncached_seg_bmc: chparam -set VLEN 128 vec_head_mmu
 uncached_cover: chparam -set VLEN 128 vec_head_mmu
+run_hold_prove: chparam -set VLEN 128 vec_head_mmu
 hierarchy -top vec_head_mmu
 script free_undefined.ys
 prep -top vec_head_mmu
