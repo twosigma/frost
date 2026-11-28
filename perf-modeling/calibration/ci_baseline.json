@@ -22,42 +22,42 @@
   ],
   "ipc_tolerance": 0.1,
   "rtl": {
-    "commit": "200f339eaf5996a5510cf4e0d96adbd4c22e576c",
-    "cycles": 200797,
+    "commit": "414e87262f8ccbf150936dc9dc8e6b6036e09e9a",
+    "cycles": 200618,
     "retired_uops": 226801,
-    "dispatched_uops": 239424,
-    "ipc": 1.1295039268514968,
+    "dispatched_uops": 239264,
+    "ipc": 1.1305117187889422,
     "event_counts": {
-      "axi_request": 11674,
-      "axi_response": 11673,
-      "dispatch": 139422,
+      "axi_request": 11680,
+      "axi_response": 11678,
+      "dispatch": 139343,
       "meta": 1,
-      "retire": 128459
+      "retire": 128319
     }
   },
   "model": {
-    "cycles": 190556,
+    "cycles": 190598,
     "retired_uops": 226801,
-    "ipc": 1.1902065534541026
+    "ipc": 1.1899442806325355
   },
-  "ipc_delta": 0.053742731795377585,
+  "ipc_delta": 0.05257138060210509,
   "instruction_stream": {
-    "sha256": "bb0ee652c46d5fe32bc903f53c977bb65ea1c1a49f2b27953b42f4ad102a61f6",
+    "sha256": "de0aef119b914cbec181762056ca3fa7956d58eaa20d8529b450460f33376a7a",
     "schema": "frost-instructions-v1",
     "benchmark": "coremark",
-    "rtl_commit": "200f339eaf5996a5510cf4e0d96adbd4c22e576c",
+    "rtl_commit": "414e87262f8ccbf150936dc9dc8e6b6036e09e9a",
     "memory_tier": "bram",
     "start_pc": 23684,
     "stop_pc": 23688,
     "run_number": 1,
     "artifacts": {
-      "sw.elf_sha256": "0057d9d36f71d0a4127d778d160641e844aa7a910ff777fb89ccfcf63a475375",
+      "sw.elf_sha256": "ea718a0d1eb030a6ffb4880d960cad9883623084c3c99e9cf59a39e77718d799",
       "sw.bin_sha256": "d302c201b8c51254daa87617b5274564785d57b7d13c2171d249183feaa26abd"
     },
     "instructions": 226801
   },
   "replay_sources": {
-    "frost_perf_model.py": "eb2894bf643d272596f3976dfd38192670f9f1a03e249cebdfe506927c658d3c",
+    "frost_perf_model.py": "08651cdccc3ffdbd57641211c1708f32ea12c27dcccd3e8992e67f0a3866c403",
     "fetch_frontend.py": "163cc791719d4b3afb441d506f7894a1fd261ecb26c4948e18bd5446cc401528",
     "instruction_stream.py": "5af08375e1d94aa83a9c54d6992149a93f88bde4ec003dae58e7d2879f26f932"
   }
