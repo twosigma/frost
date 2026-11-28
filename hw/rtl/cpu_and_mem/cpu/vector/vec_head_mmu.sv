@@ -2849,4 +2849,207 @@ module vec_head_mmu #(
   end
 `endif
 
+`ifdef VEC_HEAD_MMU_RUN_HOLD_COVER_PROOF
+  // Unit-level reachability witnesses from reset for mid-run head-mismatch
+  // holds, already-issued response consumption during a mismatch, resume to
+  // completion, and flush cancellation during a hold. Drives a 2-element
+  // translated indexed load (vloxei32.v v8, (x10), v16; vl=2, rs1=0x400000,
+  // v16={0x1000,0x0}) with i_head_safe completely unconstrained (no assumption
+  // keeping the head matched) and an optional single flush pulse on any cycle.
+  localparam logic [VLEN-1:0] FcIdxValid = VLEN'(64'h0000_1000_0000_0000);
+  localparam logic [VLEN-1:0] FcIdxStale = VLEN'(64'h0000_9000_0000_9000);
+  logic fc_past_valid = 1'b0;
+  logic fc_issue_win_q = 1'b0;
+  logic fc_vrf_rd_en_q = 1'b0;
+  logic [4:0] fc_vrf_rd_addr_q = '0;
+  logic fc_walk_pending_q = 1'b0;
+  logic [riscv_pkg::Sv39VpnBits-1:0] fc_pending_vpn_q = '0;
+  logic fc_vmu_busy_q = 1'b0;
+  logic [2:0] fc_launches_q = '0;
+  logic [2:0] fc_dones_q = '0;
+  logic fc_elem0_ok_q = 1'b0;
+  logic fc_elem1_ok_q = 1'b0;
+  logic fc_cdb_done_ok_q = 1'b0;
+  logic fc_cdb_registered_q = 1'b0;
+  logic fc_retired_q = 1'b0;
+  logic fc_ever_flushed_q = 1'b0;
+  logic fc_held_any_q = 1'b0;
+  logic fc_launch_entered_mismatch_q = 1'b0;
+  logic fc_held_launch_q = 1'b0;
+  logic fc_held_check_p0_q = 1'b0;
+  logic fc_held_idx_cap_retain_q = 1'b0;
+  logic fc_walk_resp_mismatch_q = 1'b0;
+  logic fc_vmu_resp_mismatch_q = 1'b0;
+
+  always_ff @(posedge i_clk) begin
+    fc_past_valid <= 1'b1;
+    if (!fc_past_valid)
+      assume (i_rst);
+      else assume (!i_rst);
+    assume (!i_fatal_stop && !i_vmu_fatal && !i_int_take_armed && !i_tlb_invalidate);
+    // Present the single vector memory op once after reset while leaving
+    // i_head_safe unconstrained every cycle so head_matches_q can drop and
+    // return freely without any assumption keeping the head matched.
+    assume (i_head_tag == 3 && !i_rob_empty && (i_head_is_vmem == fc_issue_win_q));
+    assume (!fc_ever_flushed_q || !i_flush_all);
+    assume (i_head_insn == 32'h0f05_6407 && i_head_vmt_idx == '0);
+    assume (i_vec_idle && !i_csr_wb_pending && i_sq_committed_empty);
+    assume (i_vl == 16'd2 && i_vtype == 9'h10 && i_vstart == 16'd0);
+    assume (i_rf_read_data == ((o_rf_read_addr == 5'd10) ? 64'h400000 : 64'h0));
+    // Model a 1-cycle synchronous VRF read port that drives a distinct stale
+    // value whenever no read was issued on the previous cycle, so holding in
+    // HM_RUN_IDX_CAP must rely on idx_vrf_cap_q to retain the captured index.
+    assume (i_vrf_read_data ==
+            (!fc_vrf_rd_en_q ? FcIdxStale :
+             (fc_vrf_rd_addr_q == 5'd16) ? FcIdxValid : '1));
+    assume (i_translate && !i_eff_priv_u && !i_sum && !i_mxr &&
+            (i_pm_mode == riscv_pkg::EnvcfgPmmOff));
+    assume (i_unc_port_ready && !i_unc_resp_valid && !i_unc_resp_error && (i_unc_resp_data == '0));
+    assume (i_grant == o_vhead_complete.valid);
+    assume (i_commit_valid == (fc_cdb_registered_q && !fc_retired_q && !fc_ever_flushed_q));
+    assume (i_commit_tag == 3 && !i_commit_exception);
+    assume (i_vmu_done == fc_vmu_busy_q && i_walk_req_ready);
+    assume (i_walk_resp_valid == fc_walk_pending_q);
+    if (i_walk_resp_valid) begin
+      assume (i_walk_resp.vpn == fc_pending_vpn_q);
+      assume (i_walk_resp.ppn == 44'h83000 + 44'(fc_pending_vpn_q[3:0]) * 44'h100);
+      assume (i_walk_resp.level == 0 && i_walk_resp.pbmt == 0);
+      assume (i_walk_resp.perm_r && i_walk_resp.perm_w && i_walk_resp.perm_d &&
+              !i_walk_resp.perm_u);
+      assume (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE);
+    end
+
+    if (i_rst) begin
+      fc_issue_win_q               <= 1'b1;
+      fc_vrf_rd_en_q               <= 1'b0;
+      fc_vrf_rd_addr_q             <= '0;
+      fc_walk_pending_q            <= 1'b0;
+      fc_pending_vpn_q             <= '0;
+      fc_vmu_busy_q                <= 1'b0;
+      fc_launches_q                <= '0;
+      fc_dones_q                   <= '0;
+      fc_elem0_ok_q                <= 1'b0;
+      fc_elem1_ok_q                <= 1'b0;
+      fc_cdb_done_ok_q             <= 1'b0;
+      fc_cdb_registered_q          <= 1'b0;
+      fc_retired_q                 <= 1'b0;
+      fc_ever_flushed_q            <= 1'b0;
+      fc_held_any_q                <= 1'b0;
+      fc_launch_entered_mismatch_q <= 1'b0;
+      fc_held_launch_q             <= 1'b0;
+      fc_held_check_p0_q           <= 1'b0;
+      fc_held_idx_cap_retain_q     <= 1'b0;
+      fc_walk_resp_mismatch_q      <= 1'b0;
+      fc_vmu_resp_mismatch_q       <= 1'b0;
+    end else begin
+      fc_issue_win_q   <= 1'b0;
+      fc_vrf_rd_en_q   <= o_vrf_read_en;
+      fc_vrf_rd_addr_q <= o_vrf_read_addr;
+      if (i_flush_all || flush_q) fc_ever_flushed_q <= 1'b1;
+
+      if (o_walk_req_valid && i_walk_req_ready) begin
+        fc_walk_pending_q <= 1'b1;
+        fc_pending_vpn_q  <= o_walk_vpn;
+      end else if (i_walk_resp_valid) begin
+        fc_walk_pending_q <= 1'b0;
+      end
+
+      if (o_desc_valid) begin
+        fc_launches_q <= fc_launches_q + 3'd1;
+        fc_vmu_busy_q <= 1'b1;
+        if ((fc_launches_q == 3'd0) && (o_desc_first_elem == 16'd0) &&
+            (o_desc_last_elem == 16'd0) && (o_desc_ppn0 == 20'h83000)) begin
+          fc_elem0_ok_q <= 1'b1;
+        end
+        if ((fc_launches_q == 3'd1) && (o_desc_first_elem == 16'd1) &&
+            (o_desc_last_elem == 16'd1) && (o_desc_ppn0 == 20'h83100)) begin
+          fc_elem1_ok_q <= 1'b1;
+        end
+      end else if (i_vmu_done) begin
+        fc_vmu_busy_q <= 1'b0;
+      end
+      if (i_vmu_done) fc_dones_q <= fc_dones_q + 3'd1;
+
+      if (o_cdb_done && !o_vhead_complete.exception) fc_cdb_done_ok_q <= 1'b1;
+      if (fc_cdb_done_ok_q) fc_cdb_registered_q <= 1'b1;
+      if (commit_hit) fc_retired_q <= 1'b1;
+
+      if (fc_past_valid) begin
+        if ($past(
+                f_is_run_hold_state(
+                    state_q
+                ) && midrun_mismatch_hold && !flush_q && (fc_dones_q >= 3'd1)
+            ) && (state_q == $past(
+                state_q
+            )) && run_started_q) begin
+          fc_held_any_q <= 1'b1;
+        end
+        if ((state_q == HM_RUN_LAUNCH) && ($past(
+                state_q
+            ) == HM_RUN_ARM) && midrun_mismatch_hold && !flush_q && !o_desc_valid &&
+                (fc_dones_q >= 3'd1)) begin
+          fc_launch_entered_mismatch_q <= 1'b1;
+        end
+        if ($past(
+                (state_q == HM_RUN_LAUNCH) && midrun_mismatch_hold && !flush_q &&
+                  !o_desc_valid && (fc_dones_q >= 3'd1)
+            ) && fc_launch_entered_mismatch_q && (state_q == HM_RUN_LAUNCH) && run_started_q) begin
+          fc_held_launch_q <= 1'b1;
+        end
+        if ($past(
+                (state_q == HM_CHECK_P0) && midrun_mismatch_hold && !flush_q && (fc_dones_q >= 3'd1)
+            ) && (state_q == HM_CHECK_P0) && run_started_q) begin
+          fc_held_check_p0_q <= 1'b1;
+        end
+        if ($past(
+                (state_q == HM_RUN_IDX_CAP) && idx_vrf_cap_q && run_started_q && !flush_q &&
+                  (fc_dones_q >= 3'd1) && (i_vrf_read_data == FcIdxStale) &&
+                  (idx_vrf_q == FcIdxValid)
+            ) && (idx_vrf_q == FcIdxValid)) begin
+          fc_held_idx_cap_retain_q <= 1'b1;
+        end
+        if ($past(
+                (state_q == HM_WALK_WAIT_P0) && midrun_mismatch_hold && !flush_q &&
+                  walk_resp_match && (fc_dones_q >= 3'd1)
+            ) && (state_q == HM_RUN_ARM) && (ppn0_q == 20'h83100) && run_started_q) begin
+          fc_walk_resp_mismatch_q <= 1'b1;
+        end
+        if ($past(
+                (state_q == HM_RUN_WAIT) && midrun_mismatch_hold && !flush_q &&
+                  i_vmu_done && (fc_dones_q == 3'd1)
+            ) && (state_q == HM_CDB_OK) && run_started_q) begin
+          fc_vmu_resp_mismatch_q <= 1'b1;
+        end
+      end
+
+      c_hold_launch_resume_complete :
+      cover (fc_held_launch_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
+             (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
+      c_hold_check_p0_resume_complete :
+      cover (fc_held_check_p0_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
+             (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
+      c_hold_idx_cap_retain_resume_complete :
+      cover (fc_held_idx_cap_retain_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
+             (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
+      c_resp_walk_during_mismatch_resume_complete :
+      cover (fc_walk_resp_mismatch_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
+             (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
+      c_resp_vmu_during_mismatch_resume_complete :
+      cover (fc_vmu_resp_mismatch_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
+             (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
+      c_hold_flush_cancel :
+      cover (fc_past_valid && fc_elem0_ok_q && $past(
+          fc_held_any_q && f_is_run_hold_state(state_q) && midrun_mismatch_hold && flush_q
+      ) && (state_q == HM_IDLE) && !run_started_q && !shield_q && !fault_pending_q &&
+          !idx_vrf_cap_q && !o_desc_valid && !o_walk_req_valid && !o_vhead_complete.valid);
+      c_hold_idx_cap_flush_cancel :
+      cover (fc_past_valid && fc_elem0_ok_q && $past(
+          (state_q == HM_RUN_IDX_CAP) && idx_vrf_cap_q && midrun_mismatch_hold &&
+                   flush_q && (fc_dones_q >= 3'd1)
+      ) && (state_q == HM_IDLE) && !run_started_q && !shield_q && !fault_pending_q &&
+          !idx_vrf_cap_q && !o_desc_valid && !o_walk_req_valid && !o_vhead_complete.valid);
+    end
+  end
+`endif
+
 endmodule : vec_head_mmu
