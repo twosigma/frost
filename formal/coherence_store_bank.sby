@@ -15,8 +15,9 @@ multiprove: depth 40
 class: depth 40
 covers: depth 44
 single: timeout 1800
-class: timeout 3600
-# Measured 140 s (multi prove) and 73 s (multi cover); 600 s and 300 s give >4x headroom.
+# Measured 1714 s (class BMC), 115 s (multi prove) and 54 s (multi cover);
+# 4800 s, 600 s and 300 s give >=2.8x headroom.
+class: timeout 4800
 multiprove: timeout 600
 coh_store_bank_multi_cover: timeout 300
 ~covers: aigsmt boolector

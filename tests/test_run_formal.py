@@ -59,7 +59,7 @@ SBY_TASK_TIMEOUT_S = 2400
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("imem_predecode_twin", "imem_predecode_live"): 60,
     ("l0_store_boundary_twin", "boundary_twin"): 60,
-    ("coherence_store_bank", "coh_store_bank_class_bmc"): 3600,
+    ("coherence_store_bank", "coh_store_bank_class_bmc"): 4800,
     ("coherence_store_bank", "coh_store_bank_multi_prove"): 600,
     ("coherence_store_bank", "coh_store_bank_multi_cover"): 300,
     ("coherence_dma_ingress", "coh_dma_ingress_soc_prove"): 3120,
