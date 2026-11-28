@@ -84,6 +84,20 @@ place or fit the macros that elaboration found; a selector group that matches
 no macro stops that script with the group's name. Separate cases elaborate the
 home and L1D arrays and the predictor memories.
 
+`test_asic_flow.py` checks the flow launcher and evaluates its SDC with a
+small connectivity model. The I/O-reference cases cover merged and renamed
+registers, different library pin names, dual-clock memories, multiple
+endpoints, missing and ambiguous ports, empty input and output cones, and
+wrong clock domains, including a macro whose wrong-domain clock pin sorts
+first. Cone queries enforce input/output direction. All six reference
+ports and the conditional reset scope are checked against the RTL,
+including the separate-CPU UART reference. The CPU-boundary cases also
+check that reset exceptions select only asynchronous controls in the reset
+scope and exclude sibling scopes sharing its prefix. The ASIC workflow
+exercises these queries in the pinned OpenROAD image on the synthesized
+design. The lookup's flow-specific assumptions are documented in
+[`asic/README.md`](../asic/README.md#timing-constraints).
+
 ### Strict SystemVerilog elaboration
 
 The fast Python suite executes [`slang_frontend.py`](slang_frontend.py)
@@ -1877,6 +1891,18 @@ The same output and paired next-state checks must hold for every value of
 those bits. Yosys encodes the undefined-bit checks with `xprop` before
 ABC reduces the Boolean miter and SAT verifies the assertion.
 
+The banked scalar `fetch_btb_2w.btb_valid` array needs an explicit state
+alias: `read_verilog` maps it to 256 scalar words, while slang maps it to
+two 128-bit words. For its ascending unpacked dimensions, native word
+`bank * 128 + entry` corresponds to slang word `bank`, bit `127 - entry`.
+The test derives the entry count from the mapped words and adds a public
+wire in common bank/entry order, checking that every bit is distinct flop
+state. This pairs all 256 valid bits and compares their initialization,
+controls and next-state functions without changing either circuit or
+constraining the inputs. Small banked-memory cases verify this mapping with
+asymmetric initialization and require failures for changed bank/row reads,
+write data, reset values and initial contents.
+
 ```bash
 ./scripts/frost.py run pytest tests/test_yosys_equivalence.py -m synthesis -v
 ```
@@ -1912,13 +1938,16 @@ task list with the runner registration; selecting no matching task is an error.
 The Primitive forms job runs `rs_payload_twin:cover_cmo_request` to require a
 simultaneous CMO request from both copies at the second commit comparison’s depth.
 
-In the Frontend and predictor shard, `test_predictor_mutations.py` changes one input or
-register assignment in a private copy of the RTL for John Goodacre's backing BTB
-and TAGE/ITTAGE predictor design. It checks the direction table read address,
-indirect table write data, backing BTB held read, direction history fold, and PD
-indirect redirect. The fetch case inverts the branch flag on a live second slot
-and requires the packet checker to identify that flag. Each case requires a
-counterexample at a named assertion and a saved solver trace.
+In the Frontend and predictor shard, `test_predictor_mutations.py` changes one
+expression, condition, or register assignment in a private copy of the RTL for
+John Goodacre's backing BTB and TAGE/ITTAGE predictor design. It corrupts the
+direction table's external folded index, reverses target correctness in the
+owned indirect provider's read-stage update, removes redirect from the backing
+BTB held-read validity clear, corrupts the lookup direction-history fold, and
+flips the registered PD indirect-eligibility flag. The fetch case inverts the
+branch flag on the served second slot and requires the packet checker to
+identify that flag. Each anchor must match exactly once, and each case requires
+a counterexample at a named assertion and a saved solver trace.
 
 In the Floating-point and vector memory shard, `test_fp_forward_wake_mutations.py` injects isolated
 RTL faults into private staged copies of the proofs for John Goodacre's
@@ -2317,7 +2346,7 @@ and Fast Python Tests jobs locally.
 | TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`. The first job also replays the saved counterexamples and runs `--crypto 50`, `--svinval 50`, `--sscofpmf`, and `--wfi` |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | The 71 jobs cover CSR profiling on and off (two jobs), the ROB, coherence (two jobs), coherence home (two jobs), store lookup banks, coherent-array equivalence (two jobs), store home, hart and home links (two jobs), L1D control and multi-endpoint control (two jobs), L1D data (three jobs), L1D zero (control, multi-endpoint, cover, payload and stream, schedules, and two hinted-stream jobs), L1D full-line (control, multi-endpoint, payload, covers, and holds), L1D withdrawn puts (full-line control, zero-line control, and payloads), L1D local real-array (three jobs), L1D scripted and no-store holds (two jobs), L1D and bridges, store boundary (seventeen jobs), L1D free stream, hart maintenance, hart snapshot ownership, primitive forms, vector (CSR, legality, memory unit, and vtype tracker), line client links (two jobs), memory management (page table walker, TLBs, MMUs, and interrupt controllers), load queue (its own proofs and its helper blocks), frontend and predictor, block proofs, floating-point and vector memory, ROB retirement successor, and Other tasks. The hart maintenance job runs the maintenance proof, its ownership induction, the independent unbounded stream payload proof, and the scripted control and store-free L1D stream BMCs. The Other tasks job collects the remaining small equivalence and block proofs. See the [formal guide](../formal/README.md) for budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | The 77 jobs cover CSR profiling on and off (two jobs), the ROB, coherence (two jobs), coherence home (two jobs), store lookup banks, coherent-array equivalence (two jobs), store home, hart and home links (two jobs), L1D control and multi-endpoint control (eight jobs), L1D data (three jobs), L1D zero (control, multi-endpoint, cover, payload and stream, schedules, and two hinted-stream jobs), L1D full-line (control, multi-endpoint, payload, covers, and holds), L1D withdrawn puts (full-line control, zero-line control, and payloads), L1D local real-array (three jobs), L1D scripted and no-store holds (two jobs), L1D and bridges, store boundary (seventeen jobs), L1D free stream, hart maintenance, hart snapshot ownership, primitive forms, vector (CSR, legality, memory unit, and vtype tracker), line client links (two jobs), memory management (page table walker, TLBs, MMUs, and interrupt controllers), load queue (its own proofs and its helper blocks), frontend and predictor, block proofs, floating-point and vector memory, ROB retirement successor, and Other tasks. The hart maintenance job runs the maintenance proof, its ownership induction, the independent unbounded stream payload proof, and the scripted control and store-free L1D stream BMCs. The Other tasks job collects the remaining small equivalence and block proofs. See the [formal guide](../formal/README.md) for budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 33 jobs into a report |
@@ -2456,8 +2485,8 @@ selection. If the ceiling prevents the 1.8 multiplier, the recorded plan caps
 the selection's total cost.
 
 The other job families have a ceiling of 360 minutes, which is also the
-default for jobs without a configured timeout. In regular CI the two cocotb
-unit jobs and the Coherence L1D multi-endpoint proof use 360-minute limits.
+default for jobs without a configured timeout. In regular CI only the two cocotb
+unit jobs use 360-minute limits.
 
 Give each program that boots OpenSBI its own BRAM-only shard with coverage,
 including variants that disable a hardware feature or exercise reset through
