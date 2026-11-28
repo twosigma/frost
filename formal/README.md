@@ -51,8 +51,8 @@ The 75-minute ROB retirement successor job allows 10 minutes for setup,
 `coherence_store_boundary:cover_four` have 120 minutes.
 The `coherence_store_boundary` four-record and intervening-load partitions
 each stay at or under 264 minutes (15,840 seconds), as listed in the table
-below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40;
-`coh_l1d_multi_bmc` has 340 minutes at depth 40.
+below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40 on the Glucose
+backend (192 assertions); `coh_l1d_multi_bmc` has 340 minutes at depth 40.
 `coh_l1d_zero_bmc`, `coh_l1d_full_bmc`, `coh_l1d_withdraw_full_bmc` and
 `coh_l1d_withdraw_zero_bmc` have 180 minutes each at depth 40 on the Glucose
 backend, which finishes them in 55 to 72 minutes (the default engine did not

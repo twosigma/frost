@@ -213,8 +213,9 @@ nostore: timeout 3600
 # local atomics and look-ahead admission. Each runs in its own CI job.
 control_single: depth 40
 control_single: timeout 10800
-# With free_undefined.ys, coh_l1d_bmc measured 10,283 s and coh_l1d_multi_bmc
-# measured 15,407 s; give both headroom inside their dedicated CI jobs.
+# With free_undefined.ys on Glucose, coh_l1d_bmc measured 5,005 s against its
+# 14,400 s allowance (2.88x headroom); coh_l1d_multi_bmc measured 15,407 s on
+# main. Keep both inside their dedicated CI jobs.
 coh_l1d_bmc: timeout 14400
 control_multi: timeout 18000
 coh_l1d_multi_bmc: timeout 20400
@@ -285,9 +286,9 @@ perfretime: timeout 120
 
 [engines]
 perfretime: smtbmc boolector
-coh_l1d_bmc: abc bmc3
-# With zero writes and full-line stores in the model, Glucose finishes the
-# single-endpoint control BMCs in about half the default engine's time.
+# Glucose finishes the single-endpoint control BMCs in about half the default
+# engine's time.
+coh_l1d_bmc: abc bmc3 -g
 coh_l1d_zero_bmc: abc bmc3 -g
 coh_l1d_full_bmc: abc bmc3 -g
 coh_l1d_withdraw_full_bmc: abc bmc3 -g
@@ -411,6 +412,7 @@ control: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR
 control: chformal -assert2assume c:p_prefetch_conflict_split
 control: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
 control: chformal -assert2assume c:p_bounded_rd_store_match
+coh_l1d_bmc: select -assert-count 192 t:$check r:FLAVOR=assert %i
 zcontrol: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 zcontrol: chformal -assert2assume c:p_prefetch_conflict_split
 zcontrol: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
