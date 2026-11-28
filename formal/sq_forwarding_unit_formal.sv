@@ -56,6 +56,7 @@ module sq_forwarding_unit_formal #(
   localparam int unsigned XLEN = riscv_pkg::XLEN;
   localparam int unsigned FLEN = riscv_pkg::FLEN;
   localparam int unsigned IdxWidth = $clog2(DEPTH);
+  localparam int unsigned CountWidth = $clog2(DEPTH + 1);
 
   logic                          [IdxWidth-1:0] dut_sq_data_fwd_idx;
   logic                          [    FLEN-1:0] dut_sq_data_fwd_data;
@@ -150,8 +151,9 @@ module sq_forwarding_unit_formal #(
     endcase
   endfunction
 
-  // Independent specification scanning the SQ ring from oldest (i_sq_head_idx)
-  // to youngest (i_sq_head_idx + DEPTH - 1 mod DEPTH).
+  // Independent specification: among conflicts choose the largest unsigned
+  // distance from the ring head, modulo DEPTH. Read physical slots directly
+  // so each wide address/data input needs no variable-index mux per ring step.
   logic [ReorderBufferTagWidth-1:0] ref_rob_head_tag_q;
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all) begin
@@ -161,17 +163,17 @@ module sq_forwarding_unit_formal #(
     end
   end
 
-  logic                ref_all_older_known;
-  logic                ref_match;
-  logic                ref_can_forward;
-  logic                ref_cmo_conflict;
-  logic [    FLEN-1:0] ref_data;
-  logic [    FLEN-1:0] ref_win_raw_data;
-  logic [         2:0] ref_win_store_off;
-  logic [         1:0] ref_win_size_bits;
-  logic [         7:0] ref_load_mask_comb;
-  logic [IdxWidth-1:0] ref_win_idx;
-  logic [         3:0] ref_conflict_count;
+  logic                  ref_all_older_known;
+  logic                  ref_match;
+  logic                  ref_can_forward;
+  logic                  ref_cmo_conflict;
+  logic [      FLEN-1:0] ref_data;
+  logic [      FLEN-1:0] ref_win_raw_data;
+  logic [           2:0] ref_win_store_off;
+  logic [           1:0] ref_win_size_bits;
+  logic [           7:0] ref_load_mask_comb;
+  logic [  IdxWidth-1:0] ref_win_idx;
+  logic [CountWidth-1:0] ref_conflict_count;
 
   always_comb begin
     logic [  ReorderBufferTagWidth:0] load_age;
@@ -183,7 +185,7 @@ module sq_forwarding_unit_formal #(
     logic entry_committed;
     logic entry_older;
     logic addr_match;
-    logic [IdxWidth-1:0] slot;
+    logic [IdxWidth-1:0] ring_age, winner_age;
 
     probe_block_addr    = i_sq_check_addr;
     ref_all_older_known = 1'b1;
@@ -196,12 +198,14 @@ module sq_forwarding_unit_formal #(
     ref_win_size_bits   = '0;
     ref_win_idx         = '0;
     ref_conflict_count  = '0;
+    winner_age          = '0;
+    ring_age            = '0;
 
     ref_load_mask_comb  = ref_byte_mask(2'(i_sq_check_size), i_sq_check_addr[2:0]);
     load_age            = {1'b0, i_sq_check_rob_tag} - {1'b0, ref_rob_head_tag_q};
 
-    for (int unsigned step = 0; step < DEPTH; step++) begin
-      slot = i_sq_head_idx + IdxWidth'(step);
+    for (int unsigned slot = 0; slot < DEPTH; slot++) begin
+      ring_age = IdxWidth'(slot) - i_sq_head_idx;
       entry_tag = sq_rob_tag_flat[slot*ReorderBufferTagWidth+:ReorderBufferTagWidth];
       entry_addr = sq_address_flat[slot*XLEN+:XLEN];
       entry_size_bits = sq_size_flat[slot*2+:2];
@@ -229,24 +233,25 @@ module sq_forwarding_unit_formal #(
           store_mask = sq_is_zero[slot] ? 8'hff : ref_byte_mask(entry_size_bits, entry_addr[2:0]);
 
           if (addr_match && (|(store_mask & ref_load_mask_comb))) begin
-            ref_match          = 1'b1;
-            ref_conflict_count = ref_conflict_count + 4'd1;
-            ref_win_idx        = slot;
-            ref_win_store_off  = entry_addr[2:0];
-            ref_win_size_bits  = entry_size_bits;
-            ref_win_raw_data   = sq_data_fwd_flat[slot*FLEN+:FLEN];
+            ref_conflict_count = ref_conflict_count + CountWidth'(1);
+            if (sq_is_cmo[slot]) ref_cmo_conflict = 1'b1;
+            if (!ref_match || ring_age > winner_age) begin
+              ref_match         = 1'b1;
+              winner_age        = ring_age;
+              ref_win_idx       = IdxWidth'(slot);
+              ref_win_store_off = entry_addr[2:0];
+              ref_win_size_bits = entry_size_bits;
+              ref_win_raw_data  = sq_data_fwd_flat[slot*FLEN+:FLEN];
 
-            if (sq_is_cmo[slot]) begin
-              ref_cmo_conflict = 1'b1;
-            end
-
-            if (sq_data_valid[slot] && !sq_is_mmio[slot] && !sq_is_sc[slot] && !sq_is_zero[slot] &&
-                ((store_mask & ref_load_mask_comb) == ref_load_mask_comb)) begin
-              ref_can_forward = 1'b1;
-              ref_data        = sq_data_fwd_flat[slot*FLEN+:FLEN] << {entry_addr[2:0], 3'b000};
-            end else begin
-              ref_can_forward = 1'b0;
-              ref_data        = '0;
+              if (sq_data_valid[slot] && !sq_is_mmio[slot] && !sq_is_sc[slot] &&
+                  !sq_is_zero[slot] &&
+                  ((store_mask & ref_load_mask_comb) == ref_load_mask_comb)) begin
+                ref_can_forward = 1'b1;
+                ref_data = ref_win_raw_data << {entry_addr[2:0], 3'b000};
+              end else begin
+                ref_can_forward = 1'b0;
+                ref_data        = '0;
+              end
             end
           end
         end
@@ -348,14 +353,15 @@ module sq_forwarding_unit_formal #(
       // Youngest conflicting store wraps past slot 0 around i_sq_head_idx and forwards.
       c_wrapped_ring_winner :
       cover (o_sq_forward.can_forward && $past(
-          i_sq_check_capture_valid && (ref_conflict_count >= 4'd2) && (ref_win_idx < i_sq_head_idx)
+          i_sq_check_capture_valid && (ref_conflict_count >= CountWidth'(2)) &&
+                   (ref_win_idx < i_sq_head_idx)
       ));
 
       // Older committed store whose reused ROB tag looks younger by tag age
       // loses to a younger uncommitted store in ring order.
       c_committed_tag_reused_beaten_by_younger :
       cover (o_sq_forward.can_forward && $past(
-          i_sq_check_capture_valid && (ref_conflict_count >= 4'd2) &&
+          i_sq_check_capture_valid && (ref_conflict_count >= CountWidth'(2)) &&
                    sq_committed[i_sq_head_idx] && !sq_committed[ref_win_idx]
       ));
 
@@ -370,7 +376,7 @@ module sq_forwarding_unit_formal #(
       // covers every byte lane of the probing load.
       c_cmo_vetoes_younger_covering_store :
       cover (o_sq_forward.match && !o_sq_forward.can_forward && $past(
-          i_sq_check_capture_valid && ref_cmo_conflict && (ref_conflict_count >= 4'd2)
+          i_sq_check_capture_valid && ref_cmo_conflict && (ref_conflict_count >= CountWidth'(2))
       ));
 
       c_cmo_blocks_pbmt_alias :

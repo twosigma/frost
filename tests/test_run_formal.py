@@ -2170,8 +2170,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "sq_forwarding_unit.sby",
-        "Store-queue forwarding: byte merge, CMO/MMIO/SC blocks, ring-order priority and tree equivalence.",
-        tasks=("prove", "cover", "tree_equiv"),
+        "Store-queue forwarding at 8 and 16 entries: byte merge, CMO/MMIO/SC blocks, "
+        "ring-order priority and tree equivalence.",
+        tasks=("prove", "prove_16", "cover", "tree_equiv"),
     ),
     FormalTarget(
         "axi_cdc.sby",
@@ -2252,6 +2253,7 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("prove_16", "Unbounded forwarding proof at 16 entries"),
     ("retirement_prove", "Check head WFI retirement against a reference flush window"),
     ("retirement_cover", "Reach a ready head WFI in each recovery or flush window"),
     (

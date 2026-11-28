@@ -1048,6 +1048,7 @@
   "sq_early_sq_copy:prove_integrated": ["design 0 read 2: read -sv -DSYNTHESIS -DSQ_EARLY_SQ_COPY_PROOF sq_early_addr_pipeline.sv", "design 0 read 3: read -sv -DSYNTHESIS cdb_arbiter.sv", "design 0 read 4: read -sv -DSYNTHESIS -DSQ_EARLY_SQ_COPY_PROOF tomasulo_wrapper.sv"],
   "sq_forwarding_unit:cover": [],
   "sq_forwarding_unit:prove": [],
+  "sq_forwarding_unit:prove_16": [],
   "sq_forwarding_unit:tree_equiv": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv sq_forwarding_unit.sv", "design 2 read 2: read -sv -DSYNTHESIS -DFORMAL riscv_pkg.sv sq_forwarding_unit.sv"],
   "sq_live_count:bmc": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DSQ_LIVE_COUNT_LOCAL_PROOF -sv store_queue.sv"],
   "sq_live_count:bmc_cpu": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DSQ_LIVE_COUNT_LOCAL_PROOF -sv store_queue.sv"],
