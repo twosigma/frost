@@ -1,44 +1,44 @@
 {
   "aggregate": {
     "l2_mshr_12": {
-      "geomean_cycle_ratio_to_baseline": 0.9930330506167986,
-      "mean_cycles": 38730,
-      "mean_ipc": 0.2527918943858459,
+      "geomean_cycle_ratio_to_baseline": 0.9930273577319801,
+      "mean_cycles": 38714.833333333336,
+      "mean_ipc": 0.2556139707381102,
       "total_l1d_mshr_backpressure": 0,
       "total_l2_mshr_backpressure": 0
     },
     "l2_mshr_12_wb_4": {
-      "geomean_cycle_ratio_to_baseline": 0.9930330506167986,
-      "mean_cycles": 38730,
-      "mean_ipc": 0.2527918943858459,
+      "geomean_cycle_ratio_to_baseline": 0.9930273577319801,
+      "mean_cycles": 38714.833333333336,
+      "mean_ipc": 0.2556139707381102,
       "total_l1d_mshr_backpressure": 0,
       "total_l2_mshr_backpressure": 0
     },
     "l2_mshr_8": {
       "geomean_cycle_ratio_to_baseline": 1.0,
-      "mean_cycles": 38864.5,
-      "mean_ipc": 0.2518532818135751,
+      "mean_cycles": 38849.333333333336,
+      "mean_ipc": 0.2546602726243746,
       "total_l1d_mshr_backpressure": 1,
       "total_l2_mshr_backpressure": 1556
     },
     "l2_mshr_8_prefetch_off": {
-      "geomean_cycle_ratio_to_baseline": 1.035240322088372,
-      "mean_cycles": 39195.833333333336,
-      "mean_ipc": 0.2130460287681092,
+      "geomean_cycle_ratio_to_baseline": 1.0461616654669668,
+      "mean_cycles": 39270.333333333336,
+      "mean_ipc": 0.20429767342155103,
       "total_l1d_mshr_backpressure": 4,
       "total_l2_mshr_backpressure": 1553
     },
     "l2_mshr_8_wb_4": {
       "geomean_cycle_ratio_to_baseline": 1.0,
-      "mean_cycles": 38864.5,
-      "mean_ipc": 0.2518532818135751,
+      "mean_cycles": 38849.333333333336,
+      "mean_ipc": 0.2546602726243746,
       "total_l1d_mshr_backpressure": 1,
       "total_l2_mshr_backpressure": 1556
     },
     "rtl_baseline": {
       "geomean_cycle_ratio_to_baseline": 1.0,
-      "mean_cycles": 38864.5,
-      "mean_ipc": 0.2518532818135751,
+      "mean_cycles": 38849.333333333336,
+      "mean_ipc": 0.2546602726243746,
       "total_l1d_mshr_backpressure": 1,
       "total_l2_mshr_backpressure": 1556
     }
@@ -61,6 +61,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -80,6 +81,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -89,6 +91,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -119,7 +122,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "rtl_baseline",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -132,9 +137,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -342,9 +348,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -380,7 +387,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 2255,
+        "micro_ops_per_second": 6948,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -413,7 +420,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 37054,
+        "simulated_cycles_per_second": 114174,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -422,9 +429,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -458,7 +466,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.434572,
+        "wall_time_seconds": 0.141039,
         "workload": "redis_kv"
       },
       "score": {
@@ -484,6 +492,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -503,6 +512,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -512,6 +522,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -542,7 +553,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "rtl_baseline",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -555,9 +568,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -783,9 +797,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -821,7 +836,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 2005,
+        "micro_ops_per_second": 4971,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -856,7 +871,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 48461,
+        "simulated_cycles_per_second": 120146,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -865,9 +880,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -901,7 +917,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.765912,
+        "wall_time_seconds": 0.308931,
         "workload": "http_api"
       },
       "score": {
@@ -927,6 +943,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -946,6 +963,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -955,6 +973,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -985,7 +1004,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "rtl_baseline",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -998,9 +1019,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -1226,9 +1248,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -1268,7 +1291,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1188,
+        "micro_ops_per_second": 2967,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -1301,7 +1324,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 49295,
+        "simulated_cycles_per_second": 123084,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -1310,9 +1333,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -1350,7 +1374,7 @@
             "soc_aw_slot_backpressure": 2
           }
         },
-        "wall_time_seconds": 1.88446,
+        "wall_time_seconds": 0.754736,
         "workload": "faas_cold"
       },
       "score": {
@@ -1376,6 +1400,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -1395,6 +1420,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -1404,6 +1430,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -1434,7 +1461,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "rtl_baseline",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -1447,9 +1476,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -1665,9 +1695,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -1703,7 +1734,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1403,
+        "micro_ops_per_second": 3387,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -1738,7 +1769,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 54919,
+        "simulated_cycles_per_second": 132527,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -1747,9 +1778,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -1783,7 +1815,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 1.082875,
+        "wall_time_seconds": 0.448746,
         "workload": "linux_service"
       },
       "score": {
@@ -1809,6 +1841,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -1828,6 +1861,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -1837,6 +1871,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -1867,7 +1902,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "rtl_baseline",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -1880,9 +1917,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -2083,9 +2121,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -2121,7 +2160,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 1928,
+        "micro_ops_per_second": 5505,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -2149,7 +2188,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 35929,
+        "simulated_cycles_per_second": 102555,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -2158,9 +2197,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -2194,7 +2234,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.569314,
+        "wall_time_seconds": 0.199453,
         "workload": "memory_stress"
       },
       "score": {
@@ -2220,6 +2260,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -2239,6 +2280,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -2248,6 +2290,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -2278,7 +2321,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "rtl_baseline",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -2291,9 +2336,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -2302,10 +2348,10 @@
         },
         "cpu_top": {
           "axi_master": {
-            "inflight_cycles": 10640,
+            "inflight_cycles": 10240,
             "max_inflight": 8,
-            "read_beats": 133,
-            "responses": 133
+            "read_beats": 128,
+            "responses": 128
           },
           "l1d": {
             "occupancy": {
@@ -2314,33 +2360,29 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 151,
-              "controller_busy_cycles": 6153,
+              "bimodal_untouched_allocations": 140,
+              "controller_busy_cycles": 5887,
               "downstream_backpressure": 15,
-              "fills_issued": 186,
-              "hit_path_hits": 853,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 89,
-              "hit_path_stream_reports": 853,
-              "hit_path_takes": 933,
-              "hit_path_touch_drops": 47,
-              "hits": 917,
-              "installations": 186,
-              "lookahead_attached": 11,
-              "lookahead_issued": 49,
-              "misses": 154,
-              "mru_allocations": 3,
+              "fills_issued": 176,
+              "hit_path_hits": 835,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 83,
+              "hit_path_stream_reports": 835,
+              "hit_path_takes": 935,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 4,
               "mshr_backpressure": 1,
-              "mshr_merges": 11,
-              "shadow_lookups": 416,
-              "shadow_skips": 405,
-              "store_acquisitions": 30,
+              "shadow_lookups": 450,
+              "shadow_skips": 417,
+              "store_acquisitions": 29,
               "store_hits": 267,
-              "store_lookaheads": 2,
+              "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 39
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -2356,24 +2398,24 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 133,
-              "hits": 146,
+              "fills_issued": 128,
+              "hits": 138,
               "input_backpressure": 12,
-              "misses": 133,
-              "mru_allocations": 133,
+              "misses": 128,
+              "mru_allocations": 128,
               "mshr_backpressure": 3,
-              "mshr_merges": 16,
-              "prefetch_fills": 109,
+              "mshr_merges": 14,
+              "prefetch_fills": 104,
               "prefetch_in_flight": 4,
               "prefetch_resident": 68,
-              "useful_prefetches": 76
+              "useful_prefetches": 71
             }
           },
           "line_size_adapter": {
             "backpressure": 15,
-            "requests": 201,
-            "sector_0": 133,
-            "sector_1": 53
+            "requests": 191,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "pipeline": {
             "max_occupancy": {
@@ -2386,42 +2428,42 @@
             },
             "stats": {
               "branch_mispredicts": 3,
-              "cdb_contention": 3779,
+              "cdb_contention": 3750,
               "completed": 9328,
               "dispatch_stall_int_rs": 10,
-              "dispatch_stall_lq": 1896,
-              "dispatch_stall_rob": 674,
+              "dispatch_stall_lq": 1716,
+              "dispatch_stall_rob": 762,
               "dispatched": 9328,
-              "early_load_tokens": 792,
+              "early_load_tokens": 801,
               "frontend_recovery_stall": 6,
-              "l0_fills": 1022,
-              "l0_hits": 2594,
-              "l0_misses": 1022,
+              "l0_fills": 1018,
+              "l0_hits": 2598,
+              "l0_misses": 1018,
               "l0_store_updates": 149,
-              "load_store_disambiguation_stall": 2784,
+              "load_store_disambiguation_stall": 2677,
               "loads_issued": 3616,
-              "retire_head_not_ready": 2665,
+              "retire_head_not_ready": 2573,
               "retired": 9328,
               "stores_drained": 299
             }
           },
           "prefetcher": {
-            "completed": 181,
-            "identity_stall": 95,
-            "issued": 181,
-            "observations": 186,
+            "completed": 176,
+            "identity_stall": 92,
+            "issued": 176,
+            "observations": 176,
             "room_stall": 949,
-            "streams_allocated": 55
+            "streams_allocated": 54
           }
         },
-        "cycles": 7145,
-        "ipc": 1.3055283414975507,
+        "cycles": 7054,
+        "ipc": 1.3223702863623477,
         "memory": {
           "axi": {
-            "inflight_cycles": 10640,
+            "inflight_cycles": 10240,
             "max_inflight": 8,
-            "read_beats": 133,
-            "responses": 133
+            "read_beats": 128,
+            "responses": 128
           },
           "ddr": {
             "configuration": {
@@ -2442,10 +2484,10 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 133,
-              "completed": 133,
-              "read_completed": 133,
-              "reads": 133
+              "accepted": 128,
+              "completed": 128,
+              "read_completed": 128,
+              "reads": 128
             }
           },
           "l1d": {
@@ -2455,33 +2497,29 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 151,
-              "controller_busy_cycles": 6153,
+              "bimodal_untouched_allocations": 140,
+              "controller_busy_cycles": 5887,
               "downstream_backpressure": 15,
-              "fills_issued": 186,
-              "hit_path_hits": 853,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 89,
-              "hit_path_stream_reports": 853,
-              "hit_path_takes": 933,
-              "hit_path_touch_drops": 47,
-              "hits": 917,
-              "installations": 186,
-              "lookahead_attached": 11,
-              "lookahead_issued": 49,
-              "misses": 154,
-              "mru_allocations": 3,
+              "fills_issued": 176,
+              "hit_path_hits": 835,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 83,
+              "hit_path_stream_reports": 835,
+              "hit_path_takes": 935,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 4,
               "mshr_backpressure": 1,
-              "mshr_merges": 11,
-              "shadow_lookups": 416,
-              "shadow_skips": 405,
-              "store_acquisitions": 30,
+              "shadow_lookups": 450,
+              "shadow_skips": 417,
+              "store_acquisitions": 29,
               "store_hits": 267,
-              "store_lookaheads": 2,
+              "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 39
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -2497,32 +2535,32 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 133,
-              "hits": 146,
+              "fills_issued": 128,
+              "hits": 138,
               "input_backpressure": 12,
-              "misses": 133,
-              "mru_allocations": 133,
+              "misses": 128,
+              "mru_allocations": 128,
               "mshr_backpressure": 3,
-              "mshr_merges": 16,
-              "prefetch_fills": 109,
+              "mshr_merges": 14,
+              "prefetch_fills": 104,
               "prefetch_in_flight": 4,
               "prefetch_resident": 68,
-              "useful_prefetches": 76
+              "useful_prefetches": 71
             }
           },
           "line_size_adapter": {
             "backpressure": 15,
-            "requests": 201,
-            "sector_0": 133,
-            "sector_1": 53
+            "requests": 191,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "prefetcher": {
-            "completed": 181,
-            "identity_stall": 95,
-            "issued": 181,
-            "observations": 186,
+            "completed": 176,
+            "identity_stall": 92,
+            "issued": 176,
+            "observations": 176,
             "room_stall": 949,
-            "streams_allocated": 55
+            "streams_allocated": 54
           },
           "soc": {
             "configuration": {
@@ -2532,9 +2570,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -2557,20 +2596,20 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 133,
-                "completed": 133,
-                "read_completed": 133,
-                "reads": 133
+                "accepted": 128,
+                "completed": 128,
+                "read_completed": 128,
+                "reads": 128
               }
             },
             "kind": "frost_soc_top",
             "stats": {
-              "ddr_reads_forwarded": 133
+              "ddr_reads_forwarded": 128
             }
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 30434,
+        "micro_ops_per_second": 71813,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -2583,28 +2622,28 @@
           },
           "stats": {
             "branch_mispredicts": 3,
-            "cdb_contention": 3779,
+            "cdb_contention": 3750,
             "completed": 9328,
             "dispatch_stall_int_rs": 10,
-            "dispatch_stall_lq": 1896,
-            "dispatch_stall_rob": 674,
+            "dispatch_stall_lq": 1716,
+            "dispatch_stall_rob": 762,
             "dispatched": 9328,
-            "early_load_tokens": 792,
+            "early_load_tokens": 801,
             "frontend_recovery_stall": 6,
-            "l0_fills": 1022,
-            "l0_hits": 2594,
-            "l0_misses": 1022,
+            "l0_fills": 1018,
+            "l0_hits": 2598,
+            "l0_misses": 1018,
             "l0_store_updates": 149,
-            "load_store_disambiguation_stall": 2784,
+            "load_store_disambiguation_stall": 2677,
             "loads_issued": 3616,
-            "retire_head_not_ready": 2665,
+            "retire_head_not_ready": 2573,
             "retired": 9328,
             "stores_drained": 299
           }
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 23311,
+        "simulated_cycles_per_second": 54306,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -2613,9 +2652,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -2638,26 +2678,26 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 133,
-              "completed": 133,
-              "read_completed": 133,
-              "reads": 133
+              "accepted": 128,
+              "completed": 128,
+              "read_completed": 128,
+              "reads": 128
             }
           },
           "kind": "frost_soc_top",
           "stats": {
-            "ddr_reads_forwarded": 133
+            "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.306496,
+        "wall_time_seconds": 0.129892,
         "workload": "coremark"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 7145,
+        "cycles": 7054,
         "l1d_mshr_backpressure": 1,
         "l2_mshr_backpressure": 3,
-        "retire_head_not_ready": 2665
+        "retire_head_not_ready": 2573
       },
       "workload": "coremark"
     },
@@ -2675,6 +2715,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -2694,6 +2735,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -2703,6 +2745,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -2733,7 +2776,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -2746,9 +2791,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -2956,9 +3002,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -2994,7 +3041,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 2206,
+        "micro_ops_per_second": 7086,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -3027,7 +3074,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 36262,
+        "simulated_cycles_per_second": 116437,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -3036,9 +3083,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -3072,7 +3120,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.444069,
+        "wall_time_seconds": 0.138297,
         "workload": "redis_kv"
       },
       "score": {
@@ -3098,6 +3146,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -3117,6 +3166,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -3126,6 +3176,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -3156,7 +3207,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -3169,9 +3222,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -3397,9 +3451,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -3435,7 +3490,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 1634,
+        "micro_ops_per_second": 5242,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -3470,7 +3525,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 39489,
+        "simulated_cycles_per_second": 126682,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -3479,9 +3534,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -3515,7 +3571,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.939926,
+        "wall_time_seconds": 0.292991,
         "workload": "http_api"
       },
       "score": {
@@ -3541,6 +3597,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -3560,6 +3617,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -3569,6 +3627,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -3599,7 +3658,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -3612,9 +3673,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -3840,9 +3902,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -3882,7 +3945,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1214,
+        "micro_ops_per_second": 2823,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -3915,7 +3978,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 50386,
+        "simulated_cycles_per_second": 117081,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -3924,9 +3987,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -3964,7 +4028,7 @@
             "soc_aw_slot_backpressure": 2
           }
         },
-        "wall_time_seconds": 1.843657,
+        "wall_time_seconds": 0.793428,
         "workload": "faas_cold"
       },
       "score": {
@@ -3990,6 +4054,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -4009,6 +4074,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -4018,6 +4084,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -4048,7 +4115,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -4061,9 +4130,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -4279,9 +4349,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -4317,7 +4388,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1157,
+        "micro_ops_per_second": 3312,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -4352,7 +4423,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 45294,
+        "simulated_cycles_per_second": 129602,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -4361,9 +4432,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -4397,7 +4469,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 1.312972,
+        "wall_time_seconds": 0.458872,
         "workload": "linux_service"
       },
       "score": {
@@ -4423,6 +4495,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -4442,6 +4515,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -4451,6 +4525,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -4481,7 +4556,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -4494,9 +4571,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -4697,9 +4775,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -4735,7 +4814,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 3135,
+        "micro_ops_per_second": 4969,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -4763,7 +4842,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 58413,
+        "simulated_cycles_per_second": 92585,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -4772,9 +4851,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -4808,7 +4888,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.350179,
+        "wall_time_seconds": 0.220932,
         "workload": "memory_stress"
       },
       "score": {
@@ -4834,6 +4914,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -4853,6 +4934,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -4862,6 +4944,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -4892,7 +4975,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -4905,9 +4990,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -4916,10 +5002,10 @@
         },
         "cpu_top": {
           "axi_master": {
-            "inflight_cycles": 10640,
+            "inflight_cycles": 10240,
             "max_inflight": 8,
-            "read_beats": 133,
-            "responses": 133
+            "read_beats": 128,
+            "responses": 128
           },
           "l1d": {
             "occupancy": {
@@ -4928,33 +5014,29 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 151,
-              "controller_busy_cycles": 6153,
+              "bimodal_untouched_allocations": 140,
+              "controller_busy_cycles": 5887,
               "downstream_backpressure": 15,
-              "fills_issued": 186,
-              "hit_path_hits": 853,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 89,
-              "hit_path_stream_reports": 853,
-              "hit_path_takes": 933,
-              "hit_path_touch_drops": 47,
-              "hits": 917,
-              "installations": 186,
-              "lookahead_attached": 11,
-              "lookahead_issued": 49,
-              "misses": 154,
-              "mru_allocations": 3,
+              "fills_issued": 176,
+              "hit_path_hits": 835,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 83,
+              "hit_path_stream_reports": 835,
+              "hit_path_takes": 935,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 4,
               "mshr_backpressure": 1,
-              "mshr_merges": 11,
-              "shadow_lookups": 416,
-              "shadow_skips": 405,
-              "store_acquisitions": 30,
+              "shadow_lookups": 450,
+              "shadow_skips": 417,
+              "store_acquisitions": 29,
               "store_hits": 267,
-              "store_lookaheads": 2,
+              "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 39
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -4970,24 +5052,24 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 133,
-              "hits": 146,
+              "fills_issued": 128,
+              "hits": 138,
               "input_backpressure": 12,
-              "misses": 133,
-              "mru_allocations": 133,
+              "misses": 128,
+              "mru_allocations": 128,
               "mshr_backpressure": 3,
-              "mshr_merges": 16,
-              "prefetch_fills": 109,
+              "mshr_merges": 14,
+              "prefetch_fills": 104,
               "prefetch_in_flight": 4,
               "prefetch_resident": 68,
-              "useful_prefetches": 76
+              "useful_prefetches": 71
             }
           },
           "line_size_adapter": {
             "backpressure": 15,
-            "requests": 201,
-            "sector_0": 133,
-            "sector_1": 53
+            "requests": 191,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "pipeline": {
             "max_occupancy": {
@@ -5000,42 +5082,42 @@
             },
             "stats": {
               "branch_mispredicts": 3,
-              "cdb_contention": 3779,
+              "cdb_contention": 3750,
               "completed": 9328,
               "dispatch_stall_int_rs": 10,
-              "dispatch_stall_lq": 1896,
-              "dispatch_stall_rob": 674,
+              "dispatch_stall_lq": 1716,
+              "dispatch_stall_rob": 762,
               "dispatched": 9328,
-              "early_load_tokens": 792,
+              "early_load_tokens": 801,
               "frontend_recovery_stall": 6,
-              "l0_fills": 1022,
-              "l0_hits": 2594,
-              "l0_misses": 1022,
+              "l0_fills": 1018,
+              "l0_hits": 2598,
+              "l0_misses": 1018,
               "l0_store_updates": 149,
-              "load_store_disambiguation_stall": 2784,
+              "load_store_disambiguation_stall": 2677,
               "loads_issued": 3616,
-              "retire_head_not_ready": 2665,
+              "retire_head_not_ready": 2573,
               "retired": 9328,
               "stores_drained": 299
             }
           },
           "prefetcher": {
-            "completed": 181,
-            "identity_stall": 95,
-            "issued": 181,
-            "observations": 186,
+            "completed": 176,
+            "identity_stall": 92,
+            "issued": 176,
+            "observations": 176,
             "room_stall": 949,
-            "streams_allocated": 55
+            "streams_allocated": 54
           }
         },
-        "cycles": 7145,
-        "ipc": 1.3055283414975507,
+        "cycles": 7054,
+        "ipc": 1.3223702863623477,
         "memory": {
           "axi": {
-            "inflight_cycles": 10640,
+            "inflight_cycles": 10240,
             "max_inflight": 8,
-            "read_beats": 133,
-            "responses": 133
+            "read_beats": 128,
+            "responses": 128
           },
           "ddr": {
             "configuration": {
@@ -5056,10 +5138,10 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 133,
-              "completed": 133,
-              "read_completed": 133,
-              "reads": 133
+              "accepted": 128,
+              "completed": 128,
+              "read_completed": 128,
+              "reads": 128
             }
           },
           "l1d": {
@@ -5069,33 +5151,29 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 151,
-              "controller_busy_cycles": 6153,
+              "bimodal_untouched_allocations": 140,
+              "controller_busy_cycles": 5887,
               "downstream_backpressure": 15,
-              "fills_issued": 186,
-              "hit_path_hits": 853,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 89,
-              "hit_path_stream_reports": 853,
-              "hit_path_takes": 933,
-              "hit_path_touch_drops": 47,
-              "hits": 917,
-              "installations": 186,
-              "lookahead_attached": 11,
-              "lookahead_issued": 49,
-              "misses": 154,
-              "mru_allocations": 3,
+              "fills_issued": 176,
+              "hit_path_hits": 835,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 83,
+              "hit_path_stream_reports": 835,
+              "hit_path_takes": 935,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 4,
               "mshr_backpressure": 1,
-              "mshr_merges": 11,
-              "shadow_lookups": 416,
-              "shadow_skips": 405,
-              "store_acquisitions": 30,
+              "shadow_lookups": 450,
+              "shadow_skips": 417,
+              "store_acquisitions": 29,
               "store_hits": 267,
-              "store_lookaheads": 2,
+              "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 39
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -5111,32 +5189,32 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 133,
-              "hits": 146,
+              "fills_issued": 128,
+              "hits": 138,
               "input_backpressure": 12,
-              "misses": 133,
-              "mru_allocations": 133,
+              "misses": 128,
+              "mru_allocations": 128,
               "mshr_backpressure": 3,
-              "mshr_merges": 16,
-              "prefetch_fills": 109,
+              "mshr_merges": 14,
+              "prefetch_fills": 104,
               "prefetch_in_flight": 4,
               "prefetch_resident": 68,
-              "useful_prefetches": 76
+              "useful_prefetches": 71
             }
           },
           "line_size_adapter": {
             "backpressure": 15,
-            "requests": 201,
-            "sector_0": 133,
-            "sector_1": 53
+            "requests": 191,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "prefetcher": {
-            "completed": 181,
-            "identity_stall": 95,
-            "issued": 181,
-            "observations": 186,
+            "completed": 176,
+            "identity_stall": 92,
+            "issued": 176,
+            "observations": 176,
             "room_stall": 949,
-            "streams_allocated": 55
+            "streams_allocated": 54
           },
           "soc": {
             "configuration": {
@@ -5146,9 +5224,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -5171,20 +5250,20 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 133,
-                "completed": 133,
-                "read_completed": 133,
-                "reads": 133
+                "accepted": 128,
+                "completed": 128,
+                "read_completed": 128,
+                "reads": 128
               }
             },
             "kind": "frost_soc_top",
             "stats": {
-              "ddr_reads_forwarded": 133
+              "ddr_reads_forwarded": 128
             }
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 52894,
+        "micro_ops_per_second": 69842,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -5197,28 +5276,28 @@
           },
           "stats": {
             "branch_mispredicts": 3,
-            "cdb_contention": 3779,
+            "cdb_contention": 3750,
             "completed": 9328,
             "dispatch_stall_int_rs": 10,
-            "dispatch_stall_lq": 1896,
-            "dispatch_stall_rob": 674,
+            "dispatch_stall_lq": 1716,
+            "dispatch_stall_rob": 762,
             "dispatched": 9328,
-            "early_load_tokens": 792,
+            "early_load_tokens": 801,
             "frontend_recovery_stall": 6,
-            "l0_fills": 1022,
-            "l0_hits": 2594,
-            "l0_misses": 1022,
+            "l0_fills": 1018,
+            "l0_hits": 2598,
+            "l0_misses": 1018,
             "l0_store_updates": 149,
-            "load_store_disambiguation_stall": 2784,
+            "load_store_disambiguation_stall": 2677,
             "loads_issued": 3616,
-            "retire_head_not_ready": 2665,
+            "retire_head_not_ready": 2573,
             "retired": 9328,
             "stores_drained": 299
           }
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 40515,
+        "simulated_cycles_per_second": 52816,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -5227,9 +5306,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -5252,26 +5332,26 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 133,
-              "completed": 133,
-              "read_completed": 133,
-              "reads": 133
+              "accepted": 128,
+              "completed": 128,
+              "read_completed": 128,
+              "reads": 128
             }
           },
           "kind": "frost_soc_top",
           "stats": {
-            "ddr_reads_forwarded": 133
+            "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.176352,
+        "wall_time_seconds": 0.133557,
         "workload": "coremark"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 7145,
+        "cycles": 7054,
         "l1d_mshr_backpressure": 1,
         "l2_mshr_backpressure": 3,
-        "retire_head_not_ready": 2665
+        "retire_head_not_ready": 2573
       },
       "workload": "coremark"
     },
@@ -5289,6 +5369,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -5308,6 +5389,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -5317,6 +5399,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -5347,7 +5430,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -5360,9 +5445,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -5570,9 +5656,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -5608,7 +5695,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 3673,
+        "micro_ops_per_second": 7063,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -5641,7 +5728,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 60368,
+        "simulated_cycles_per_second": 116066,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -5650,9 +5737,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -5686,7 +5774,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.266746,
+        "wall_time_seconds": 0.13874,
         "workload": "redis_kv"
       },
       "score": {
@@ -5712,6 +5800,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -5731,6 +5820,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -5740,6 +5830,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -5770,7 +5861,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -5783,9 +5876,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -6011,9 +6105,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -6049,7 +6144,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 2708,
+        "micro_ops_per_second": 5191,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -6084,7 +6179,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 65441,
+        "simulated_cycles_per_second": 125439,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -6093,9 +6188,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -6129,7 +6225,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.56718,
+        "wall_time_seconds": 0.295895,
         "workload": "http_api"
       },
       "score": {
@@ -6155,6 +6251,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -6174,6 +6271,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -6183,6 +6281,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -6213,7 +6312,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -6226,9 +6327,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -6454,9 +6556,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -6496,7 +6599,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1256,
+        "micro_ops_per_second": 3006,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -6529,7 +6632,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 52102,
+        "simulated_cycles_per_second": 124694,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -6538,9 +6641,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -6578,7 +6682,7 @@
             "soc_aw_slot_backpressure": 2
           }
         },
-        "wall_time_seconds": 1.782962,
+        "wall_time_seconds": 0.744988,
         "workload": "faas_cold"
       },
       "score": {
@@ -6604,6 +6708,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -6623,6 +6728,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -6632,6 +6738,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -6662,7 +6769,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -6675,9 +6784,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -6893,9 +7003,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -6931,7 +7042,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1242,
+        "micro_ops_per_second": 3325,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -6966,7 +7077,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 48610,
+        "simulated_cycles_per_second": 130121,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -6975,9 +7086,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -7011,7 +7123,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 1.22341,
+        "wall_time_seconds": 0.457041,
         "workload": "linux_service"
       },
       "score": {
@@ -7037,6 +7149,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -7056,6 +7169,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -7065,6 +7179,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -7095,7 +7210,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -7108,9 +7225,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -7311,9 +7429,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -7349,7 +7468,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 3221,
+        "micro_ops_per_second": 4740,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -7377,7 +7496,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 60014,
+        "simulated_cycles_per_second": 88313,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -7386,9 +7505,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -7422,7 +7542,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.340834,
+        "wall_time_seconds": 0.231618,
         "workload": "memory_stress"
       },
       "score": {
@@ -7448,6 +7568,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -7467,6 +7588,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -7476,6 +7598,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -7506,7 +7629,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -7519,9 +7644,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -7530,10 +7656,10 @@
         },
         "cpu_top": {
           "axi_master": {
-            "inflight_cycles": 10640,
+            "inflight_cycles": 10240,
             "max_inflight": 8,
-            "read_beats": 133,
-            "responses": 133
+            "read_beats": 128,
+            "responses": 128
           },
           "l1d": {
             "occupancy": {
@@ -7542,33 +7668,29 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 151,
-              "controller_busy_cycles": 6153,
+              "bimodal_untouched_allocations": 140,
+              "controller_busy_cycles": 5887,
               "downstream_backpressure": 15,
-              "fills_issued": 186,
-              "hit_path_hits": 853,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 89,
-              "hit_path_stream_reports": 853,
-              "hit_path_takes": 933,
-              "hit_path_touch_drops": 47,
-              "hits": 917,
-              "installations": 186,
-              "lookahead_attached": 11,
-              "lookahead_issued": 49,
-              "misses": 154,
-              "mru_allocations": 3,
+              "fills_issued": 176,
+              "hit_path_hits": 835,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 83,
+              "hit_path_stream_reports": 835,
+              "hit_path_takes": 935,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 4,
               "mshr_backpressure": 1,
-              "mshr_merges": 11,
-              "shadow_lookups": 416,
-              "shadow_skips": 405,
-              "store_acquisitions": 30,
+              "shadow_lookups": 450,
+              "shadow_skips": 417,
+              "store_acquisitions": 29,
               "store_hits": 267,
-              "store_lookaheads": 2,
+              "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 39
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -7584,24 +7706,24 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 133,
-              "hits": 146,
+              "fills_issued": 128,
+              "hits": 138,
               "input_backpressure": 12,
-              "misses": 133,
-              "mru_allocations": 133,
+              "misses": 128,
+              "mru_allocations": 128,
               "mshr_backpressure": 3,
-              "mshr_merges": 16,
-              "prefetch_fills": 109,
+              "mshr_merges": 14,
+              "prefetch_fills": 104,
               "prefetch_in_flight": 4,
               "prefetch_resident": 68,
-              "useful_prefetches": 76
+              "useful_prefetches": 71
             }
           },
           "line_size_adapter": {
             "backpressure": 15,
-            "requests": 201,
-            "sector_0": 133,
-            "sector_1": 53
+            "requests": 191,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "pipeline": {
             "max_occupancy": {
@@ -7614,42 +7736,42 @@
             },
             "stats": {
               "branch_mispredicts": 3,
-              "cdb_contention": 3779,
+              "cdb_contention": 3750,
               "completed": 9328,
               "dispatch_stall_int_rs": 10,
-              "dispatch_stall_lq": 1896,
-              "dispatch_stall_rob": 674,
+              "dispatch_stall_lq": 1716,
+              "dispatch_stall_rob": 762,
               "dispatched": 9328,
-              "early_load_tokens": 792,
+              "early_load_tokens": 801,
               "frontend_recovery_stall": 6,
-              "l0_fills": 1022,
-              "l0_hits": 2594,
-              "l0_misses": 1022,
+              "l0_fills": 1018,
+              "l0_hits": 2598,
+              "l0_misses": 1018,
               "l0_store_updates": 149,
-              "load_store_disambiguation_stall": 2784,
+              "load_store_disambiguation_stall": 2677,
               "loads_issued": 3616,
-              "retire_head_not_ready": 2665,
+              "retire_head_not_ready": 2573,
               "retired": 9328,
               "stores_drained": 299
             }
           },
           "prefetcher": {
-            "completed": 181,
-            "identity_stall": 95,
-            "issued": 181,
-            "observations": 186,
+            "completed": 176,
+            "identity_stall": 92,
+            "issued": 176,
+            "observations": 176,
             "room_stall": 949,
-            "streams_allocated": 55
+            "streams_allocated": 54
           }
         },
-        "cycles": 7145,
-        "ipc": 1.3055283414975507,
+        "cycles": 7054,
+        "ipc": 1.3223702863623477,
         "memory": {
           "axi": {
-            "inflight_cycles": 10640,
+            "inflight_cycles": 10240,
             "max_inflight": 8,
-            "read_beats": 133,
-            "responses": 133
+            "read_beats": 128,
+            "responses": 128
           },
           "ddr": {
             "configuration": {
@@ -7670,10 +7792,10 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 133,
-              "completed": 133,
-              "read_completed": 133,
-              "reads": 133
+              "accepted": 128,
+              "completed": 128,
+              "read_completed": 128,
+              "reads": 128
             }
           },
           "l1d": {
@@ -7683,33 +7805,29 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 151,
-              "controller_busy_cycles": 6153,
+              "bimodal_untouched_allocations": 140,
+              "controller_busy_cycles": 5887,
               "downstream_backpressure": 15,
-              "fills_issued": 186,
-              "hit_path_hits": 853,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 89,
-              "hit_path_stream_reports": 853,
-              "hit_path_takes": 933,
-              "hit_path_touch_drops": 47,
-              "hits": 917,
-              "installations": 186,
-              "lookahead_attached": 11,
-              "lookahead_issued": 49,
-              "misses": 154,
-              "mru_allocations": 3,
+              "fills_issued": 176,
+              "hit_path_hits": 835,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 83,
+              "hit_path_stream_reports": 835,
+              "hit_path_takes": 935,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 4,
               "mshr_backpressure": 1,
-              "mshr_merges": 11,
-              "shadow_lookups": 416,
-              "shadow_skips": 405,
-              "store_acquisitions": 30,
+              "shadow_lookups": 450,
+              "shadow_skips": 417,
+              "store_acquisitions": 29,
               "store_hits": 267,
-              "store_lookaheads": 2,
+              "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 39
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -7725,32 +7843,32 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 133,
-              "hits": 146,
+              "fills_issued": 128,
+              "hits": 138,
               "input_backpressure": 12,
-              "misses": 133,
-              "mru_allocations": 133,
+              "misses": 128,
+              "mru_allocations": 128,
               "mshr_backpressure": 3,
-              "mshr_merges": 16,
-              "prefetch_fills": 109,
+              "mshr_merges": 14,
+              "prefetch_fills": 104,
               "prefetch_in_flight": 4,
               "prefetch_resident": 68,
-              "useful_prefetches": 76
+              "useful_prefetches": 71
             }
           },
           "line_size_adapter": {
             "backpressure": 15,
-            "requests": 201,
-            "sector_0": 133,
-            "sector_1": 53
+            "requests": 191,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "prefetcher": {
-            "completed": 181,
-            "identity_stall": 95,
-            "issued": 181,
-            "observations": 186,
+            "completed": 176,
+            "identity_stall": 92,
+            "issued": 176,
+            "observations": 176,
             "room_stall": 949,
-            "streams_allocated": 55
+            "streams_allocated": 54
           },
           "soc": {
             "configuration": {
@@ -7760,9 +7878,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -7785,20 +7904,20 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 133,
-                "completed": 133,
-                "read_completed": 133,
-                "reads": 133
+                "accepted": 128,
+                "completed": 128,
+                "read_completed": 128,
+                "reads": 128
               }
             },
             "kind": "frost_soc_top",
             "stats": {
-              "ddr_reads_forwarded": 133
+              "ddr_reads_forwarded": 128
             }
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 56220,
+        "micro_ops_per_second": 73198,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -7811,28 +7930,28 @@
           },
           "stats": {
             "branch_mispredicts": 3,
-            "cdb_contention": 3779,
+            "cdb_contention": 3750,
             "completed": 9328,
             "dispatch_stall_int_rs": 10,
-            "dispatch_stall_lq": 1896,
-            "dispatch_stall_rob": 674,
+            "dispatch_stall_lq": 1716,
+            "dispatch_stall_rob": 762,
             "dispatched": 9328,
-            "early_load_tokens": 792,
+            "early_load_tokens": 801,
             "frontend_recovery_stall": 6,
-            "l0_fills": 1022,
-            "l0_hits": 2594,
-            "l0_misses": 1022,
+            "l0_fills": 1018,
+            "l0_hits": 2598,
+            "l0_misses": 1018,
             "l0_store_updates": 149,
-            "load_store_disambiguation_stall": 2784,
+            "load_store_disambiguation_stall": 2677,
             "loads_issued": 3616,
-            "retire_head_not_ready": 2665,
+            "retire_head_not_ready": 2573,
             "retired": 9328,
             "stores_drained": 299
           }
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 43063,
+        "simulated_cycles_per_second": 55354,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -7841,9 +7960,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -7866,26 +7986,26 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 133,
-              "completed": 133,
-              "read_completed": 133,
-              "reads": 133
+              "accepted": 128,
+              "completed": 128,
+              "read_completed": 128,
+              "reads": 128
             }
           },
           "kind": "frost_soc_top",
           "stats": {
-            "ddr_reads_forwarded": 133
+            "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.165917,
+        "wall_time_seconds": 0.127434,
         "workload": "coremark"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 7145,
+        "cycles": 7054,
         "l1d_mshr_backpressure": 1,
         "l2_mshr_backpressure": 3,
-        "retire_head_not_ready": 2665
+        "retire_head_not_ready": 2573
       },
       "workload": "coremark"
     },
@@ -7903,6 +8023,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -7922,6 +8043,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -7931,6 +8053,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -7961,7 +8084,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_prefetch_off",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -7974,9 +8099,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -8178,9 +8304,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -8216,7 +8343,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 4418,
+        "micro_ops_per_second": 7017,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -8249,7 +8376,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 72611,
+        "simulated_cycles_per_second": 115308,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -8258,9 +8385,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -8294,7 +8422,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.221771,
+        "wall_time_seconds": 0.139651,
         "workload": "redis_kv"
       },
       "score": {
@@ -8320,6 +8448,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -8339,6 +8468,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -8348,6 +8478,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -8378,7 +8509,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_prefetch_off",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -8391,9 +8524,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -8599,9 +8733,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -8637,7 +8772,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 3614,
+        "micro_ops_per_second": 4723,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -8672,7 +8807,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 88376,
+        "simulated_cycles_per_second": 115490,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -8681,9 +8816,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -8717,7 +8853,7 @@
             "ddr_reads_forwarded": 655
           }
         },
-        "wall_time_seconds": 0.424976,
+        "wall_time_seconds": 0.325205,
         "workload": "http_api"
       },
       "score": {
@@ -8743,6 +8879,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -8762,6 +8899,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -8771,6 +8909,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -8801,7 +8940,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_prefetch_off",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -8814,9 +8955,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -9036,9 +9178,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -9078,7 +9221,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 2268,
+        "micro_ops_per_second": 3261,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -9111,7 +9254,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 94063,
+        "simulated_cycles_per_second": 135240,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -9120,9 +9263,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -9160,7 +9304,7 @@
             "soc_aw_slot_backpressure": 2
           }
         },
-        "wall_time_seconds": 0.987585,
+        "wall_time_seconds": 0.686894,
         "workload": "faas_cold"
       },
       "score": {
@@ -9186,6 +9330,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -9205,6 +9350,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -9214,6 +9360,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -9244,7 +9391,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_prefetch_off",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -9257,9 +9406,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -9469,9 +9619,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -9507,7 +9658,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1678,
+        "micro_ops_per_second": 3579,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -9542,7 +9693,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 65684,
+        "simulated_cycles_per_second": 140036,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -9551,9 +9702,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -9587,7 +9739,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 0.905401,
+        "wall_time_seconds": 0.424681,
         "workload": "linux_service"
       },
       "score": {
@@ -9613,6 +9765,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -9632,6 +9785,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -9641,6 +9795,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -9671,7 +9826,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_prefetch_off",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -9684,9 +9841,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -9881,9 +10039,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -9919,7 +10078,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 3315,
+        "micro_ops_per_second": 5754,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -9947,7 +10106,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 61773,
+        "simulated_cycles_per_second": 107204,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -9956,9 +10115,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -9992,7 +10152,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.331132,
+        "wall_time_seconds": 0.190804,
         "workload": "memory_stress"
       },
       "score": {
@@ -10018,6 +10178,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -10037,6 +10198,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -10046,6 +10208,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -10076,7 +10239,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_8_prefetch_off",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -10089,9 +10254,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -10100,10 +10266,10 @@
         },
         "cpu_top": {
           "axi_master": {
-            "inflight_cycles": 8000,
+            "inflight_cycles": 7680,
             "max_inflight": 7,
-            "read_beats": 100,
-            "responses": 100
+            "read_beats": 96,
+            "responses": 96
           },
           "l1d": {
             "occupancy": {
@@ -10112,32 +10278,28 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 149,
-              "controller_busy_cycles": 6199,
-              "fills_issued": 184,
-              "hit_path_hits": 845,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 93,
-              "hit_path_stream_reports": 845,
-              "hit_path_takes": 929,
-              "hit_path_touch_drops": 47,
-              "hits": 912,
-              "installations": 184,
-              "lookahead_attached": 15,
-              "lookahead_issued": 42,
-              "misses": 152,
-              "mru_allocations": 3,
+              "bimodal_untouched_allocations": 137,
+              "controller_busy_cycles": 5909,
+              "fills_issued": 176,
+              "hit_path_hits": 834,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 83,
+              "hit_path_stream_reports": 834,
+              "hit_path_takes": 935,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 7,
               "mshr_backpressure": 4,
-              "mshr_merges": 15,
-              "shadow_lookups": 423,
-              "shadow_skips": 411,
+              "shadow_lookups": 447,
+              "shadow_skips": 418,
               "store_acquisitions": 29,
               "store_hits": 267,
               "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 34
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -10153,17 +10315,17 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 100,
-              "hits": 54,
-              "misses": 100,
-              "mru_allocations": 100,
-              "mshr_merges": 30
+              "fills_issued": 96,
+              "hits": 69,
+              "misses": 96,
+              "mru_allocations": 96,
+              "mshr_merges": 11
             }
           },
           "line_size_adapter": {
-            "requests": 184,
-            "sector_0": 132,
-            "sector_1": 52
+            "requests": 176,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "pipeline": {
             "max_occupancy": {
@@ -10176,34 +10338,34 @@
             },
             "stats": {
               "branch_mispredicts": 3,
-              "cdb_contention": 3721,
+              "cdb_contention": 3749,
               "completed": 9328,
-              "dispatch_stall_lq": 2790,
-              "dispatch_stall_rob": 1338,
+              "dispatch_stall_lq": 3041,
+              "dispatch_stall_rob": 1533,
               "dispatched": 9328,
-              "early_load_tokens": 818,
+              "early_load_tokens": 802,
               "frontend_recovery_stall": 6,
-              "l0_fills": 1022,
-              "l0_hits": 2594,
-              "l0_misses": 1022,
+              "l0_fills": 1018,
+              "l0_hits": 2598,
+              "l0_misses": 1018,
               "l0_store_updates": 149,
-              "load_store_disambiguation_stall": 4289,
+              "load_store_disambiguation_stall": 4298,
               "loads_issued": 3616,
-              "retire_head_not_ready": 4217,
+              "retire_head_not_ready": 4663,
               "retired": 9328,
               "stores_drained": 299
             }
           },
           "prefetcher": {}
         },
-        "cycles": 8692,
-        "ipc": 1.0731707317073171,
+        "cycles": 9139,
+        "ipc": 1.020680599627968,
         "memory": {
           "axi": {
-            "inflight_cycles": 8000,
+            "inflight_cycles": 7680,
             "max_inflight": 7,
-            "read_beats": 100,
-            "responses": 100
+            "read_beats": 96,
+            "responses": 96
           },
           "ddr": {
             "configuration": {
@@ -10224,10 +10386,10 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 100,
-              "completed": 100,
-              "read_completed": 100,
-              "reads": 100
+              "accepted": 96,
+              "completed": 96,
+              "read_completed": 96,
+              "reads": 96
             }
           },
           "l1d": {
@@ -10237,32 +10399,28 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 149,
-              "controller_busy_cycles": 6199,
-              "fills_issued": 184,
-              "hit_path_hits": 845,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 93,
-              "hit_path_stream_reports": 845,
-              "hit_path_takes": 929,
-              "hit_path_touch_drops": 47,
-              "hits": 912,
-              "installations": 184,
-              "lookahead_attached": 15,
-              "lookahead_issued": 42,
-              "misses": 152,
-              "mru_allocations": 3,
+              "bimodal_untouched_allocations": 137,
+              "controller_busy_cycles": 5909,
+              "fills_issued": 176,
+              "hit_path_hits": 834,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 83,
+              "hit_path_stream_reports": 834,
+              "hit_path_takes": 935,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 7,
               "mshr_backpressure": 4,
-              "mshr_merges": 15,
-              "shadow_lookups": 423,
-              "shadow_skips": 411,
+              "shadow_lookups": 447,
+              "shadow_skips": 418,
               "store_acquisitions": 29,
               "store_hits": 267,
               "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 34
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -10278,17 +10436,17 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 100,
-              "hits": 54,
-              "misses": 100,
-              "mru_allocations": 100,
-              "mshr_merges": 30
+              "fills_issued": 96,
+              "hits": 69,
+              "misses": 96,
+              "mru_allocations": 96,
+              "mshr_merges": 11
             }
           },
           "line_size_adapter": {
-            "requests": 184,
-            "sector_0": 132,
-            "sector_1": 52
+            "requests": 176,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "prefetcher": {},
           "soc": {
@@ -10299,9 +10457,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -10324,20 +10483,20 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 100,
-                "completed": 100,
-                "read_completed": 100,
-                "reads": 100
+                "accepted": 96,
+                "completed": 96,
+                "read_completed": 96,
+                "reads": 96
               }
             },
             "kind": "frost_soc_top",
             "stats": {
-              "ddr_reads_forwarded": 100
+              "ddr_reads_forwarded": 96
             }
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 52288,
+        "micro_ops_per_second": 81488,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -10350,27 +10509,27 @@
           },
           "stats": {
             "branch_mispredicts": 3,
-            "cdb_contention": 3721,
+            "cdb_contention": 3749,
             "completed": 9328,
-            "dispatch_stall_lq": 2790,
-            "dispatch_stall_rob": 1338,
+            "dispatch_stall_lq": 3041,
+            "dispatch_stall_rob": 1533,
             "dispatched": 9328,
-            "early_load_tokens": 818,
+            "early_load_tokens": 802,
             "frontend_recovery_stall": 6,
-            "l0_fills": 1022,
-            "l0_hits": 2594,
-            "l0_misses": 1022,
+            "l0_fills": 1018,
+            "l0_hits": 2598,
+            "l0_misses": 1018,
             "l0_store_updates": 149,
-            "load_store_disambiguation_stall": 4289,
+            "load_store_disambiguation_stall": 4298,
             "loads_issued": 3616,
-            "retire_head_not_ready": 4217,
+            "retire_head_not_ready": 4663,
             "retired": 9328,
             "stores_drained": 299
           }
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 48723,
+        "simulated_cycles_per_second": 79836,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -10379,9 +10538,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -10404,26 +10564,26 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 100,
-              "completed": 100,
-              "read_completed": 100,
-              "reads": 100
+              "accepted": 96,
+              "completed": 96,
+              "read_completed": 96,
+              "reads": 96
             }
           },
           "kind": "frost_soc_top",
           "stats": {
-            "ddr_reads_forwarded": 100
+            "ddr_reads_forwarded": 96
           }
         },
-        "wall_time_seconds": 0.178393,
+        "wall_time_seconds": 0.114471,
         "workload": "coremark"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 8692,
+        "cycles": 9139,
         "l1d_mshr_backpressure": 4,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 4217
+        "retire_head_not_ready": 4663
       },
       "workload": "coremark"
     },
@@ -10441,6 +10601,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -10460,6 +10621,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -10469,6 +10631,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -10499,7 +10662,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -10512,9 +10677,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -10722,9 +10888,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -10760,7 +10927,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 4026,
+        "micro_ops_per_second": 6931,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -10793,7 +10960,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 66160,
+        "simulated_cycles_per_second": 113903,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -10802,9 +10969,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -10838,7 +11006,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.243395,
+        "wall_time_seconds": 0.141374,
         "workload": "redis_kv"
       },
       "score": {
@@ -10864,6 +11032,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -10883,6 +11052,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -10892,6 +11062,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -10922,7 +11093,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -10935,9 +11108,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -11163,9 +11337,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -11201,7 +11376,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 2817,
+        "micro_ops_per_second": 5261,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -11236,7 +11411,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 68074,
+        "simulated_cycles_per_second": 127139,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -11245,9 +11420,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -11281,7 +11457,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.545238,
+        "wall_time_seconds": 0.291939,
         "workload": "http_api"
       },
       "score": {
@@ -11307,6 +11483,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -11326,6 +11503,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -11335,6 +11513,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -11365,7 +11544,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -11378,9 +11559,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -11606,9 +11788,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -11648,7 +11831,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1673,
+        "micro_ops_per_second": 3243,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -11681,7 +11864,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 69405,
+        "simulated_cycles_per_second": 134520,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -11690,9 +11873,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -11730,7 +11914,7 @@
             "soc_aw_slot_backpressure": 2
           }
         },
-        "wall_time_seconds": 1.338444,
+        "wall_time_seconds": 0.690569,
         "workload": "faas_cold"
       },
       "score": {
@@ -11756,6 +11940,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -11775,6 +11960,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -11784,6 +11970,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -11814,7 +12001,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -11827,9 +12016,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -12045,9 +12235,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -12083,7 +12274,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1834,
+        "micro_ops_per_second": 3445,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -12118,7 +12309,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 71771,
+        "simulated_cycles_per_second": 134808,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -12127,9 +12318,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -12163,7 +12355,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 0.828613,
+        "wall_time_seconds": 0.441153,
         "workload": "linux_service"
       },
       "score": {
@@ -12189,6 +12381,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -12208,6 +12401,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -12217,6 +12411,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -12247,7 +12442,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -12260,9 +12457,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -12461,9 +12659,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -12499,7 +12698,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 3415,
+        "micro_ops_per_second": 5906,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -12527,7 +12726,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 61172,
+        "simulated_cycles_per_second": 105797,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -12536,9 +12735,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -12572,7 +12772,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.321498,
+        "wall_time_seconds": 0.185893,
         "workload": "memory_stress"
       },
       "score": {
@@ -12598,6 +12798,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -12617,6 +12818,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -12626,6 +12828,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -12656,7 +12859,9 @@
           "l2_wb_slots": 2,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -12669,9 +12874,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -12680,10 +12886,10 @@
         },
         "cpu_top": {
           "axi_master": {
-            "inflight_cycles": 10640,
+            "inflight_cycles": 10240,
             "max_inflight": 10,
-            "read_beats": 133,
-            "responses": 133
+            "read_beats": 128,
+            "responses": 128
           },
           "l1d": {
             "occupancy": {
@@ -12692,32 +12898,28 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 149,
-              "controller_busy_cycles": 6143,
-              "downstream_backpressure": 14,
-              "fills_issued": 186,
-              "hit_path_hits": 854,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 86,
-              "hit_path_stream_reports": 854,
-              "hit_path_takes": 936,
-              "hit_path_touch_drops": 47,
-              "hits": 917,
-              "installations": 186,
-              "lookahead_attached": 11,
-              "lookahead_issued": 49,
-              "misses": 154,
-              "mru_allocations": 5,
-              "mshr_merges": 11,
-              "shadow_lookups": 412,
-              "shadow_skips": 405,
-              "store_acquisitions": 30,
+              "bimodal_untouched_allocations": 140,
+              "controller_busy_cycles": 5877,
+              "downstream_backpressure": 12,
+              "fills_issued": 176,
+              "hit_path_hits": 836,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 80,
+              "hit_path_stream_reports": 836,
+              "hit_path_takes": 938,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 4,
+              "shadow_lookups": 446,
+              "shadow_skips": 417,
+              "store_acquisitions": 29,
               "store_hits": 267,
-              "store_lookaheads": 2,
+              "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 39
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -12733,23 +12935,23 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 133,
-              "hits": 164,
-              "input_backpressure": 14,
-              "misses": 133,
-              "mru_allocations": 133,
-              "mshr_merges": 10,
-              "prefetch_fills": 121,
+              "fills_issued": 128,
+              "hits": 155,
+              "input_backpressure": 12,
+              "misses": 128,
+              "mru_allocations": 128,
+              "mshr_merges": 9,
+              "prefetch_fills": 116,
               "prefetch_in_flight": 3,
               "prefetch_resident": 89,
-              "useful_prefetches": 89
+              "useful_prefetches": 84
             }
           },
           "line_size_adapter": {
-            "backpressure": 14,
-            "requests": 200,
-            "sector_0": 133,
-            "sector_1": 53
+            "backpressure": 12,
+            "requests": 188,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "pipeline": {
             "max_occupancy": {
@@ -12762,42 +12964,42 @@
             },
             "stats": {
               "branch_mispredicts": 3,
-              "cdb_contention": 3779,
+              "cdb_contention": 3750,
               "completed": 9328,
               "dispatch_stall_int_rs": 10,
-              "dispatch_stall_lq": 1903,
-              "dispatch_stall_rob": 644,
+              "dispatch_stall_lq": 1723,
+              "dispatch_stall_rob": 732,
               "dispatched": 9328,
-              "early_load_tokens": 792,
+              "early_load_tokens": 801,
               "frontend_recovery_stall": 6,
-              "l0_fills": 1022,
-              "l0_hits": 2594,
-              "l0_misses": 1022,
+              "l0_fills": 1018,
+              "l0_hits": 2598,
+              "l0_misses": 1018,
               "l0_store_updates": 149,
-              "load_store_disambiguation_stall": 3126,
+              "load_store_disambiguation_stall": 3019,
               "loads_issued": 3616,
-              "retire_head_not_ready": 2655,
+              "retire_head_not_ready": 2563,
               "retired": 9328,
               "stores_drained": 299
             }
           },
           "prefetcher": {
-            "completed": 213,
-            "identity_stall": 133,
-            "issued": 213,
-            "observations": 186,
-            "room_stall": 467,
-            "streams_allocated": 50
+            "completed": 208,
+            "identity_stall": 139,
+            "issued": 208,
+            "observations": 176,
+            "room_stall": 401,
+            "streams_allocated": 49
           }
         },
-        "cycles": 7126,
-        "ipc": 1.309009261857985,
+        "cycles": 7035,
+        "ipc": 1.3259417199715706,
         "memory": {
           "axi": {
-            "inflight_cycles": 10640,
+            "inflight_cycles": 10240,
             "max_inflight": 10,
-            "read_beats": 133,
-            "responses": 133
+            "read_beats": 128,
+            "responses": 128
           },
           "ddr": {
             "configuration": {
@@ -12818,10 +13020,10 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 133,
-              "completed": 133,
-              "read_completed": 133,
-              "reads": 133
+              "accepted": 128,
+              "completed": 128,
+              "read_completed": 128,
+              "reads": 128
             }
           },
           "l1d": {
@@ -12831,32 +13033,28 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 149,
-              "controller_busy_cycles": 6143,
-              "downstream_backpressure": 14,
-              "fills_issued": 186,
-              "hit_path_hits": 854,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 86,
-              "hit_path_stream_reports": 854,
-              "hit_path_takes": 936,
-              "hit_path_touch_drops": 47,
-              "hits": 917,
-              "installations": 186,
-              "lookahead_attached": 11,
-              "lookahead_issued": 49,
-              "misses": 154,
-              "mru_allocations": 5,
-              "mshr_merges": 11,
-              "shadow_lookups": 412,
-              "shadow_skips": 405,
-              "store_acquisitions": 30,
+              "bimodal_untouched_allocations": 140,
+              "controller_busy_cycles": 5877,
+              "downstream_backpressure": 12,
+              "fills_issued": 176,
+              "hit_path_hits": 836,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 80,
+              "hit_path_stream_reports": 836,
+              "hit_path_takes": 938,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 4,
+              "shadow_lookups": 446,
+              "shadow_skips": 417,
+              "store_acquisitions": 29,
               "store_hits": 267,
-              "store_lookaheads": 2,
+              "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 39
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -12872,31 +13070,31 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 133,
-              "hits": 164,
-              "input_backpressure": 14,
-              "misses": 133,
-              "mru_allocations": 133,
-              "mshr_merges": 10,
-              "prefetch_fills": 121,
+              "fills_issued": 128,
+              "hits": 155,
+              "input_backpressure": 12,
+              "misses": 128,
+              "mru_allocations": 128,
+              "mshr_merges": 9,
+              "prefetch_fills": 116,
               "prefetch_in_flight": 3,
               "prefetch_resident": 89,
-              "useful_prefetches": 89
+              "useful_prefetches": 84
             }
           },
           "line_size_adapter": {
-            "backpressure": 14,
-            "requests": 200,
-            "sector_0": 133,
-            "sector_1": 53
+            "backpressure": 12,
+            "requests": 188,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "prefetcher": {
-            "completed": 213,
-            "identity_stall": 133,
-            "issued": 213,
-            "observations": 186,
-            "room_stall": 467,
-            "streams_allocated": 50
+            "completed": 208,
+            "identity_stall": 139,
+            "issued": 208,
+            "observations": 176,
+            "room_stall": 401,
+            "streams_allocated": 49
           },
           "soc": {
             "configuration": {
@@ -12906,9 +13104,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -12931,20 +13130,20 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 133,
-                "completed": 133,
-                "read_completed": 133,
-                "reads": 133
+                "accepted": 128,
+                "completed": 128,
+                "read_completed": 128,
+                "reads": 128
               }
             },
             "kind": "frost_soc_top",
             "stats": {
-              "ddr_reads_forwarded": 133
+              "ddr_reads_forwarded": 128
             }
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 53735,
+        "micro_ops_per_second": 81657,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -12957,28 +13156,28 @@
           },
           "stats": {
             "branch_mispredicts": 3,
-            "cdb_contention": 3779,
+            "cdb_contention": 3750,
             "completed": 9328,
             "dispatch_stall_int_rs": 10,
-            "dispatch_stall_lq": 1903,
-            "dispatch_stall_rob": 644,
+            "dispatch_stall_lq": 1723,
+            "dispatch_stall_rob": 732,
             "dispatched": 9328,
-            "early_load_tokens": 792,
+            "early_load_tokens": 801,
             "frontend_recovery_stall": 6,
-            "l0_fills": 1022,
-            "l0_hits": 2594,
-            "l0_misses": 1022,
+            "l0_fills": 1018,
+            "l0_hits": 2598,
+            "l0_misses": 1018,
             "l0_store_updates": 149,
-            "load_store_disambiguation_stall": 3126,
+            "load_store_disambiguation_stall": 3019,
             "loads_issued": 3616,
-            "retire_head_not_ready": 2655,
+            "retire_head_not_ready": 2563,
             "retired": 9328,
             "stores_drained": 299
           }
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 41050,
+        "simulated_cycles_per_second": 61584,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -12987,9 +13186,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -13012,26 +13212,26 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 133,
-              "completed": 133,
-              "read_completed": 133,
-              "reads": 133
+              "accepted": 128,
+              "completed": 128,
+              "read_completed": 128,
+              "reads": 128
             }
           },
           "kind": "frost_soc_top",
           "stats": {
-            "ddr_reads_forwarded": 133
+            "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.173592,
+        "wall_time_seconds": 0.114233,
         "workload": "coremark"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 7126,
+        "cycles": 7035,
         "l1d_mshr_backpressure": 0,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 2655
+        "retire_head_not_ready": 2563
       },
       "workload": "coremark"
     },
@@ -13049,6 +13249,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -13068,6 +13269,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -13077,6 +13279,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -13107,7 +13310,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -13120,9 +13325,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -13330,9 +13536,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -13368,7 +13575,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 3968,
+        "micro_ops_per_second": 7293,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -13401,7 +13608,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 65205,
+        "simulated_cycles_per_second": 119846,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -13410,9 +13617,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -13446,7 +13654,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.246957,
+        "wall_time_seconds": 0.134363,
         "workload": "redis_kv"
       },
       "score": {
@@ -13472,6 +13680,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -13491,6 +13700,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -13500,6 +13710,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -13530,7 +13741,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -13543,9 +13756,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -13771,9 +13985,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -13809,7 +14024,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 2743,
+        "micro_ops_per_second": 5187,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -13844,7 +14059,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 66286,
+        "simulated_cycles_per_second": 125351,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -13853,9 +14068,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -13889,7 +14105,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.559952,
+        "wall_time_seconds": 0.296104,
         "workload": "http_api"
       },
       "score": {
@@ -13915,6 +14131,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -13934,6 +14151,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -13943,6 +14161,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -13973,7 +14192,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -13986,9 +14207,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -14214,9 +14436,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -14256,7 +14479,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1404,
+        "micro_ops_per_second": 3314,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -14289,7 +14512,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 58239,
+        "simulated_cycles_per_second": 137470,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -14298,9 +14521,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -14338,7 +14562,7 @@
             "soc_aw_slot_backpressure": 2
           }
         },
-        "wall_time_seconds": 1.595079,
+        "wall_time_seconds": 0.675751,
         "workload": "faas_cold"
       },
       "score": {
@@ -14364,6 +14588,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -14383,6 +14608,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -14392,6 +14618,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -14422,7 +14649,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -14435,9 +14664,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -14653,9 +14883,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -14691,7 +14922,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1631,
+        "micro_ops_per_second": 3593,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -14726,7 +14957,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 63839,
+        "simulated_cycles_per_second": 140605,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -14735,9 +14966,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -14771,7 +15003,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 0.931574,
+        "wall_time_seconds": 0.422963,
         "workload": "linux_service"
       },
       "score": {
@@ -14797,6 +15029,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -14816,6 +15049,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -14825,6 +15059,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -14855,7 +15090,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -14868,9 +15105,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -15069,9 +15307,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -15107,7 +15346,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 3555,
+        "micro_ops_per_second": 5837,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -15135,7 +15374,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 63688,
+        "simulated_cycles_per_second": 104551,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -15144,9 +15383,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -15180,7 +15420,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.308801,
+        "wall_time_seconds": 0.188108,
         "workload": "memory_stress"
       },
       "score": {
@@ -15206,6 +15446,7 @@
           "cache_normal_memory": true,
           "cache_response_cycles": 1,
           "cdb_width": 2,
+          "checkpoints": 12,
           "coherence_release_cycles": 4,
           "cpu_axi_id_bits": 6,
           "ddr": {
@@ -15225,6 +15466,7 @@
           "dispatch_width": 2,
           "early_load_wakeup": true,
           "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
           "l0_cache_depth": 256,
           "l1_data_cycles": 2,
           "l1_line_bytes": 32,
@@ -15234,6 +15476,7 @@
           "l1d_bytes": 131072,
           "l1d_hit_path": true,
           "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
           "l1d_lookahead_sectors": 8,
           "l1d_lookahead_slots": 2,
           "l1d_mshrs": 8,
@@ -15264,7 +15507,9 @@
           "l2_wb_slots": 4,
           "load_issue_width": 1,
           "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
           "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
           "name": "l2_mshr_12_wb_4",
           "normal_fetch_lines": 256,
           "prefetch_page_bytes": 4096,
@@ -15277,9 +15522,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -15288,10 +15534,10 @@
         },
         "cpu_top": {
           "axi_master": {
-            "inflight_cycles": 10640,
+            "inflight_cycles": 10240,
             "max_inflight": 10,
-            "read_beats": 133,
-            "responses": 133
+            "read_beats": 128,
+            "responses": 128
           },
           "l1d": {
             "occupancy": {
@@ -15300,32 +15546,28 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 149,
-              "controller_busy_cycles": 6143,
-              "downstream_backpressure": 14,
-              "fills_issued": 186,
-              "hit_path_hits": 854,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 86,
-              "hit_path_stream_reports": 854,
-              "hit_path_takes": 936,
-              "hit_path_touch_drops": 47,
-              "hits": 917,
-              "installations": 186,
-              "lookahead_attached": 11,
-              "lookahead_issued": 49,
-              "misses": 154,
-              "mru_allocations": 5,
-              "mshr_merges": 11,
-              "shadow_lookups": 412,
-              "shadow_skips": 405,
-              "store_acquisitions": 30,
+              "bimodal_untouched_allocations": 140,
+              "controller_busy_cycles": 5877,
+              "downstream_backpressure": 12,
+              "fills_issued": 176,
+              "hit_path_hits": 836,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 80,
+              "hit_path_stream_reports": 836,
+              "hit_path_takes": 938,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 4,
+              "shadow_lookups": 446,
+              "shadow_skips": 417,
+              "store_acquisitions": 29,
               "store_hits": 267,
-              "store_lookaheads": 2,
+              "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 39
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -15341,23 +15583,23 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 133,
-              "hits": 164,
-              "input_backpressure": 14,
-              "misses": 133,
-              "mru_allocations": 133,
-              "mshr_merges": 10,
-              "prefetch_fills": 121,
+              "fills_issued": 128,
+              "hits": 155,
+              "input_backpressure": 12,
+              "misses": 128,
+              "mru_allocations": 128,
+              "mshr_merges": 9,
+              "prefetch_fills": 116,
               "prefetch_in_flight": 3,
               "prefetch_resident": 89,
-              "useful_prefetches": 89
+              "useful_prefetches": 84
             }
           },
           "line_size_adapter": {
-            "backpressure": 14,
-            "requests": 200,
-            "sector_0": 133,
-            "sector_1": 53
+            "backpressure": 12,
+            "requests": 188,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "pipeline": {
             "max_occupancy": {
@@ -15370,42 +15612,42 @@
             },
             "stats": {
               "branch_mispredicts": 3,
-              "cdb_contention": 3779,
+              "cdb_contention": 3750,
               "completed": 9328,
               "dispatch_stall_int_rs": 10,
-              "dispatch_stall_lq": 1903,
-              "dispatch_stall_rob": 644,
+              "dispatch_stall_lq": 1723,
+              "dispatch_stall_rob": 732,
               "dispatched": 9328,
-              "early_load_tokens": 792,
+              "early_load_tokens": 801,
               "frontend_recovery_stall": 6,
-              "l0_fills": 1022,
-              "l0_hits": 2594,
-              "l0_misses": 1022,
+              "l0_fills": 1018,
+              "l0_hits": 2598,
+              "l0_misses": 1018,
               "l0_store_updates": 149,
-              "load_store_disambiguation_stall": 3126,
+              "load_store_disambiguation_stall": 3019,
               "loads_issued": 3616,
-              "retire_head_not_ready": 2655,
+              "retire_head_not_ready": 2563,
               "retired": 9328,
               "stores_drained": 299
             }
           },
           "prefetcher": {
-            "completed": 213,
-            "identity_stall": 133,
-            "issued": 213,
-            "observations": 186,
-            "room_stall": 467,
-            "streams_allocated": 50
+            "completed": 208,
+            "identity_stall": 139,
+            "issued": 208,
+            "observations": 176,
+            "room_stall": 401,
+            "streams_allocated": 49
           }
         },
-        "cycles": 7126,
-        "ipc": 1.309009261857985,
+        "cycles": 7035,
+        "ipc": 1.3259417199715706,
         "memory": {
           "axi": {
-            "inflight_cycles": 10640,
+            "inflight_cycles": 10240,
             "max_inflight": 10,
-            "read_beats": 133,
-            "responses": 133
+            "read_beats": 128,
+            "responses": 128
           },
           "ddr": {
             "configuration": {
@@ -15426,10 +15668,10 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 133,
-              "completed": 133,
-              "read_completed": 133,
-              "reads": 133
+              "accepted": 128,
+              "completed": 128,
+              "read_completed": 128,
+              "reads": 128
             }
           },
           "l1d": {
@@ -15439,32 +15681,28 @@
               "writeback_slots": 0
             },
             "stats": {
-              "bimodal_untouched_allocations": 149,
-              "controller_busy_cycles": 6143,
-              "downstream_backpressure": 14,
-              "fills_issued": 186,
-              "hit_path_hits": 854,
-              "hit_path_offers": 1022,
-              "hit_path_refused": 86,
-              "hit_path_stream_reports": 854,
-              "hit_path_takes": 936,
-              "hit_path_touch_drops": 47,
-              "hits": 917,
-              "installations": 186,
-              "lookahead_attached": 11,
-              "lookahead_issued": 49,
-              "misses": 154,
-              "mru_allocations": 5,
-              "mshr_merges": 11,
-              "shadow_lookups": 412,
-              "shadow_skips": 405,
-              "store_acquisitions": 30,
+              "bimodal_untouched_allocations": 140,
+              "controller_busy_cycles": 5877,
+              "downstream_backpressure": 12,
+              "fills_issued": 176,
+              "hit_path_hits": 836,
+              "hit_path_offers": 1018,
+              "hit_path_refused": 80,
+              "hit_path_stream_reports": 836,
+              "hit_path_takes": 938,
+              "hit_path_touch_drops": 50,
+              "hits": 874,
+              "installations": 176,
+              "misses": 144,
+              "mru_allocations": 4,
+              "shadow_lookups": 446,
+              "shadow_skips": 417,
+              "store_acquisitions": 29,
               "store_hits": 267,
-              "store_lookaheads": 2,
+              "store_lookaheads": 3,
               "store_records": 299,
               "store_records_installed": 299,
-              "store_upgrades": 32,
-              "useful_lookaheads": 39
+              "store_upgrades": 32
             }
           },
           "l1i": {
@@ -15480,31 +15718,31 @@
               "writeback_slots": 0
             },
             "stats": {
-              "fills_issued": 133,
-              "hits": 164,
-              "input_backpressure": 14,
-              "misses": 133,
-              "mru_allocations": 133,
-              "mshr_merges": 10,
-              "prefetch_fills": 121,
+              "fills_issued": 128,
+              "hits": 155,
+              "input_backpressure": 12,
+              "misses": 128,
+              "mru_allocations": 128,
+              "mshr_merges": 9,
+              "prefetch_fills": 116,
               "prefetch_in_flight": 3,
               "prefetch_resident": 89,
-              "useful_prefetches": 89
+              "useful_prefetches": 84
             }
           },
           "line_size_adapter": {
-            "backpressure": 14,
-            "requests": 200,
-            "sector_0": 133,
-            "sector_1": 53
+            "backpressure": 12,
+            "requests": 188,
+            "sector_0": 128,
+            "sector_1": 48
           },
           "prefetcher": {
-            "completed": 213,
-            "identity_stall": 133,
-            "issued": 213,
-            "observations": 186,
-            "room_stall": 467,
-            "streams_allocated": 50
+            "completed": 208,
+            "identity_stall": 139,
+            "issued": 208,
+            "observations": 176,
+            "room_stall": 401,
+            "streams_allocated": 49
           },
           "soc": {
             "configuration": {
@@ -15514,9 +15752,10 @@
               "ddr_base": 2147483648,
               "ddr_bytes": 1073741824,
               "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 1,
+              "local_bram_write_cycles": 2,
               "local_mmio_cycles": 2,
-              "local_wide_fetch_cycles": 5,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
               "mmio_base": 1073741824,
               "mmio_bytes": 268435456
             },
@@ -15539,20 +15778,20 @@
               "inflight_writes": 0,
               "kind": "frost_single_channel_axi_ddr",
               "stats": {
-                "accepted": 133,
-                "completed": 133,
-                "read_completed": 133,
-                "reads": 133
+                "accepted": 128,
+                "completed": 128,
+                "read_completed": 128,
+                "reads": 128
               }
             },
             "kind": "frost_soc_top",
             "stats": {
-              "ddr_reads_forwarded": 133
+              "ddr_reads_forwarded": 128
             }
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 39529,
+        "micro_ops_per_second": 81258,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -15565,28 +15804,28 @@
           },
           "stats": {
             "branch_mispredicts": 3,
-            "cdb_contention": 3779,
+            "cdb_contention": 3750,
             "completed": 9328,
             "dispatch_stall_int_rs": 10,
-            "dispatch_stall_lq": 1903,
-            "dispatch_stall_rob": 644,
+            "dispatch_stall_lq": 1723,
+            "dispatch_stall_rob": 732,
             "dispatched": 9328,
-            "early_load_tokens": 792,
+            "early_load_tokens": 801,
             "frontend_recovery_stall": 6,
-            "l0_fills": 1022,
-            "l0_hits": 2594,
-            "l0_misses": 1022,
+            "l0_fills": 1018,
+            "l0_hits": 2598,
+            "l0_misses": 1018,
             "l0_store_updates": 149,
-            "load_store_disambiguation_stall": 3126,
+            "load_store_disambiguation_stall": 3019,
             "loads_issued": 3616,
-            "retire_head_not_ready": 2655,
+            "retire_head_not_ready": 2563,
             "retired": 9328,
             "stores_drained": 299
           }
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 30198,
+        "simulated_cycles_per_second": 61283,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -15595,9 +15834,10 @@
             "ddr_base": 2147483648,
             "ddr_bytes": 1073741824,
             "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 1,
+            "local_bram_write_cycles": 2,
             "local_mmio_cycles": 2,
-            "local_wide_fetch_cycles": 5,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
             "mmio_base": 1073741824,
             "mmio_bytes": 268435456
           },
@@ -15620,26 +15860,26 @@
             "inflight_writes": 0,
             "kind": "frost_single_channel_axi_ddr",
             "stats": {
-              "accepted": 133,
-              "completed": 133,
-              "read_completed": 133,
-              "reads": 133
+              "accepted": 128,
+              "completed": 128,
+              "read_completed": 128,
+              "reads": 128
             }
           },
           "kind": "frost_soc_top",
           "stats": {
-            "ddr_reads_forwarded": 133
+            "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.235974,
+        "wall_time_seconds": 0.114795,
         "workload": "coremark"
       },
       "score": {
         "axi_controller_backpressure": 0,
-        "cycles": 7126,
+        "cycles": 7035,
         "l1d_mshr_backpressure": 0,
         "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 2655
+        "retire_head_not_ready": 2563
       },
       "workload": "coremark"
     }

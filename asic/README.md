@@ -13,8 +13,8 @@ The memories behind the RAM wrappers in
 [`hw/rtl/lib/ram`](../hw/rtl/lib/ram) are dual-port SRAM macros that
 [OpenRAM](https://github.com/VLSIDA/OpenRAM) generates for FreePDK45: the
 caches' data, the L1D's and the L2's tags, the data memory, the instruction
-memory, the NIC's packet FIFOs and MAC frame and packet buffers, and the BTB's
-slot-2 payload tables ([SRAM macros](#sram-macros)). The L2 holds 256 KiB,
+memory, and the NIC's packet FIFOs and MAC frame and packet buffers
+([SRAM macros](#sram-macros)). The L2 holds 256 KiB,
 where the X3's holds 2 MiB, which keeps the die and the memory that the
 flow's stages need smaller ([The whole flow](#the-whole-flow)).
 Arrays of 4,096 bits or less, such as the L1I's tags and the caches'
@@ -163,7 +163,6 @@ these modules.
 | `sram_1w1r_1024x20` | 1,024 x 20 | | 274.5 x 261.3 | 0.310 to 0.377 | 1.40 | 8 | L1D tags and the hit path's copy of them, one each for each way |
 | `sram_1w1r_1024x18` | 1,024 x 18 | | 253.5 x 260.7 | 0.302 to 0.369 | 1.37 | 4 | L2 tags, 1 row of 4 ways |
 | `sram_1w1r_512x68` | 512 x 68 | | 436.7 x 245.7 | 0.384 to 0.451 | 1.67 | 17 | The NIC's 8,192-word receive FIFO and 512-word transmit FIFO |
-| `sram_1w1r_256x36` | 256 x 36 | | 167.6 x 237.2 | 0.266 to 0.334 | 1.24 | 3 | The BTB's slot-2 payload tables |
 | `sram_1w1r_128x64_m8` | 128 x 64 | Bytes | 248.6 x 143.5 | 0.308 to 0.376 | 1.39 | 16 | L1I data, 1 row of 4 in each way's bank |
 | `sram_1w1r_8192x28` | 8,192 x 28 | | 665.7 x 877.4 | 0.466 to 0.533 | 1.97 | 4 | Instruction memory's cold banks, 2 rows in each parity's |
 | `sram_1w1r_8192x4` | 8,192 x 4 | | 173.1 x 871.8 | 0.268 to 0.335 | 1.24 | 8 | Instruction memory's frontend-hot and compressed banks, 2 rows in each |
@@ -180,8 +179,8 @@ differ from the block RAMs they replace in these cases:
 
 - A macro's read of the word that its write port writes in the same cycle
   returns undefined data, where a block RAM on one clock returns the old
-  word. For the memories that write whole words on one clock, the L1D tags
-  and the BTB's payload tables, `frost_sram_1w1r` keeps the block RAM's
+  word. For the memories that write whole words on one clock, the L1D tags,
+  `frost_sram_1w1r` keeps the block RAM's
   behavior: each write takes place one cycle after capture, and reads of
   that address use the registered value. The coherent array serializes
   tag and data reads with updates. The memories with write lanes, the caches'
@@ -332,7 +331,7 @@ parity's cold, frontend-hot, and compressed banks side by side, two macros a
 bank, the even parity at the left and the odd parity, in mirror order, at
 the right. The top band holds the L1D data in the middle, a row of four
 macros for each way; at its left the L1I data, arranged the same way, then
-eight rows of two receive FIFO tiles, the BTB's payload tables beside the transmit FIFO, and two rows
+eight rows of two receive FIFO tiles, the transmit FIFO, and two rows
 of four receive packet macros; and at its right the L1D tags, a row of four
 with the hit path's copy in a second row, the L2 tags, and the transmit frame
 macro. The 5.1 mm by 8.075 mm core retains an approximately 800 um logic band with
@@ -373,7 +372,6 @@ to 3, one for each way.
 | `cpu.hart.gen_coherent_tier.hart_cache.l1d.array.gen_tag_block.gen_way[w].tags` | `sdp_block_ram` | 1,024 x 20 | 1 `sram_1w1r_1024x20` each |
 | `cpu.hart.gen_coherent_tier.hart_cache.l1d.array.gen_hit_port.gen_copy[w].tags` | `sdp_block_ram` | 1,024 x 20 | 1 `sram_1w1r_1024x20` each |
 | `cpu.hart.gen_coherent_tier.hart_cache.l1i.gen_data_banks.gen_bank[w].data_bank` | `sdp_ram_byte_en` | 128 x 256, byte lanes | 1 row of 4 `sram_1w1r_128x64_m8` each |
-| `cpu.hart.cpu_inst.if_stage_inst.branch_prediction_controller_inst.branch_predictor_inst.btb_payload_ram_lookup_2`, `_alt`, and `_rot` | `sdp_block_ram` | 256 x 36 | 1 `sram_1w1r_256x36` each |
 | `soc.data_memory` | `tdp_bram_dc_byte_en` | 16,384 x 64, byte lanes, two ports | 4 rows of 1 `sram_2rw_4096x64_m8` |
 | `soc.instruction_memory.u_even_cold` and `u_odd_cold` | `sdp_block_ram_dc_init` | 16,384 x 28 | 2 rows of 1 `sram_1w1r_8192x28` each |
 | `soc.instruction_memory.u_even_frontend_hot`, `u_odd_frontend_hot`, `u_even_compressed`, and `u_odd_compressed` | `sdp_block_ram_dc_init` | 16,384 x 4 | 2 rows of 1 `sram_1w1r_8192x4` each |
@@ -411,13 +409,15 @@ configuration:
 
 `--cpu-clock-period NS` enables `ASYNC_CPU_CLOCK` and creates `cpu_clk`
 on `i_cpu_clk`. In that configuration, `core_clk` names the SoC clock on
-`i_clk`, and its I/O reference is the SoC slave's AW register.
+`i_clk`, and its I/O reference is a register feeding the SoC UART's receive
+ready output.
 The CPU clock has no data ports. Clock tree synthesis includes `i_cpu_clk`.
 The CPU, SoC and debug transport clocks belong to the same exception
 group. Explicit maximum delays below the faster clock's period bound
 Gray pointers and held handshake payloads in both CPU/SoC and CPU/TCK
-directions, excluding clock-tree latency. Reset-chain asynchronous pins
-have false paths.
+directions, excluding clock-tree latency. Asynchronous control pins in the
+RTL's `soc.gen_clock_resets` scope have false paths, selected by their
+function rather than generated register names or library pin names.
 Changing either clock configuration requires an empty build directory.
 
 `core_clk_div4` is derived from the core clock, as on the X3, so the two are
@@ -437,15 +437,79 @@ aligned the board's clock with a point inside the chip, or the logic beyond
 the ports shared the clock tree. Each clock has an I/O copy, a generated
 clock named after it with `_io` appended, defined at the clock pin of one
 register at its interface, and each port's delay is set against its clock's
-copy:
+copy. The constraints traverse an interface port's combinational cone to
+find registers, then select a clock pin carrying that interface's clock:
 
-| Clock | Pin of its I/O copy |
-| --- | --- |
-| `core_clk` | The DDR bridge's AXI read request register |
-| `core_clk_div4` | The program-loading port of the data memory's first macro |
-| `nic_tx_clk` | The NIC's transmit gearbox |
-| `nic_rx_clk` | The NIC's receive gearbox |
-| `jtag_tck` | The JTAG TAP's bypass register |
+| Clock | Interface port | Registers searched |
+| --- | --- | --- |
+| `core_clk` | `o_ddr_axi_arvalid` | The DDR bridge's AXI read request register; with a separate CPU clock, `o_uart_rx_ready` selects the SoC UART instead |
+| `core_clk_div4` | `i_instr_mem_wrdata[0]` | The program-loading ports of the memory macros |
+| `nic_tx_clk` | `o_nic_tx_raw_data[0]` | The NIC's transmit gearbox |
+| `nic_rx_clk` | `i_nic_rx_raw_data[0]` | The NIC's receive gearbox |
+| `jtag_tck` | `i_jtag_tdi` | The TAP and debug transport's shift registers |
+
+If several clock pins qualify, the first in full-name order is the
+reference. The flow logs its choice and fails if the port is missing or no
+register clock pin in that domain qualifies. No generated cell name is
+required: synthesis can merge identical registers and keep either name.
+For example, the TAP's BYPASS bit and IDCODE bit 31 capture zero and shift
+in TDI together, so either register's name can survive their merger. The
+SDC follows connectivity through that merger without preserving extra
+hardware. A dual-clock macro contributes only the pin on the requested
+clock.
+
+The lookup relies on these properties of the current RTL and pinned ORFS
+flow; clock membership alone would not establish them for another design:
+
+1. OpenSTA's `get_cells -of_objects` expands a top-level port endpoint to
+   every cell attached to its net. The default `o_ddr_axi_arvalid` fanin
+   includes `i_ddr_axi_rst`, because
+   [`cpu_axi_master.sv`](../hw/rtl/cpu_top/cpu_axi_master.sv) gates ARVALID
+   with the external reset. On the synthesized design, that reset port
+   attaches directly to two combinational cells, which have no register
+   clock pins and therefore add no candidates. With `ASYNC_CPU_CLOCK=1`,
+   the core reference instead uses `o_uart_rx_ready`, whose two startpoints
+   are SoC registers on `i_clk`. None of the other four reference cones
+   includes a top-level port endpoint. Thus port expansion cannot select
+   an unrelated register in either supported configuration.
+2. Lifting data endpoints to cells loses the association between a macro's
+   data port and its clock. This matters only for `i_instr_mem_wrdata[0]`:
+   it reaches the data memory's program-loading port, whose data and clock
+   really are `din0` and `clk0 = i_clk_div4`, through
+   [`soc_top.sv`](../hw/rtl/soc_top/soc_top.sv) and
+   [`frost_sram_2rw.sv`](sram/frost_sram_2rw.sv). The query requests
+   `core_clk_div4`, rejecting `clk1` on `core_clk`; the instruction-memory
+   cone stops at its write-data register on `i_clk_div4`. The other five
+   reference ports reach ordinary registers rather than dual-clock macros.
+   A future reference driving only `din1` could incorrectly select `clk0`
+   if queried for its domain; it would need a data-pin-to-clock check before
+   reusing this lookup.
+3. `is_register_clock` and clock membership do not distinguish a latch gate
+   or an inverted clock from a rising-edge register clock. All six current
+   reference cones end at rising-edge registers or SRAM clock pins fed by
+   the non-inverted source clock, with no latch or inverted-clock candidate.
+   In particular, `i_jtag_tdi`
+   reaches the positive-edge shift registers in
+   [`jtag_tap.sv`](../hw/rtl/cpu_and_mem/debug/jtag_tap.sv) and
+   [`dtm_core.sv`](../hw/rtl/cpu_and_mem/debug/dtm_core.sv); traversal stops
+   there, before the TAP's falling-edge instruction-update and TDO
+   registers. Generating the I/O copies without `-invert` therefore
+   preserves their edge sense.
+4. The reset selector's literal `soc.gen_clock_resets.` prefix assumes
+   flattened `.` hierarchy. The pinned ORFS synthesis defaults to
+   `SYNTH_HIERARCHICAL=0`; [`config.mk`](config.mk) leaves that default, and
+   [`canonicalize.tcl`](canonicalize.tcl) preserves hierarchy only on
+   `coherence_home_engine`, outside the reset scope. Keeping hierarchy on
+   `soc_top` or `cdc_reset_pair`, or enabling hierarchical synthesis,
+   requires checking this selector again. A `/` replacing either literal
+   dot in the prefix would leave it empty and stop with
+   `CPU boundary reset pins are missing`. The literal dot also excludes
+   sibling scopes such as `soc.gen_clock_resets_other`.
+
+Changes to these cones or synthesis hierarchy must revisit those
+assumptions. The fast SDC tests check all six reference ports against
+`platform_top` and `soc_top`, and check that the reset scope still contains
+the three conditional `cdc_reset_pair` instances.
 
 After clock tree synthesis, a copy's edges arrive with the tree's delay to
 its pin, and the paths through the ports are timed against the skew between
@@ -686,7 +750,7 @@ the 1.6 ns column what the repairs reach.
 | ALU bit count | INT RS operand to ALU adapter result | 26 | 2.42 | 2.13 |
 | Multiplier, first stage | Multiplier operands to the 27 x 35 tile products | 32 | 2.26 | 1.86 |
 | ROB to reservation stations | ROB head pointer to the INT RS dispatch-full flag | 28 | 2.35 | 1.67 |
-| PC and fetch prediction loop | `pc_controller` PC to PC | 32 | 2.04 | 1.63 |
+| PC and fetch prediction loop | `fetch_pc_decoupled` PC to PC | 32 | 2.04 | 1.63 |
 | Store queue early address repair | Repair immediate to `sq_address` | 31 | 2.00 | 1.59 |
 | Wakeup to MEM RS payload | CDB valid to the MEM RS issue registers | - | 2.65 | 1.60 or less |
 | Decoded queue to INT RS | RAT source address to INT RS source values | 24 | 2.16 | 1.54 |
