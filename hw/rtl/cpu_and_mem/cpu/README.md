@@ -1072,12 +1072,23 @@ When one reaches the ROB head and older committed vector work has drained,
 `vector/vec_head_mmu.sv` samples the head metadata and head-match predicate in
 local registers. It rechecks the match after admission and before raising the
 interrupt shield. Once an element run has started (`run_started_q`), a head
-mismatch without a full flush or fatal stop holds the current run or settle
-state (`HM_RUN_ARM`, `HM_RUN_SETTLE`, `HM_RUN_UNC_RD`, `HM_RUN_UNC_PRE`,
+mismatch without a full flush or fatal stop holds every non-response run state
+(`HM_RUN_SEEK`, `HM_RUN_IDX`, `HM_RUN_IDX_CAP` while preserving the single
+captured VRF index word, `HM_RUN_IDX_ADD`, `HM_RUN_ADDR`, `HM_RUN_SPLIT`,
+`HM_CHECK_P0/P1`, `HM_WALK_REQ_P0/P1`, `HM_WALK_EVAL_P0/P1`, `HM_RUN_ARM`,
+`HM_RUN_SETTLE`, `HM_RUN_LAUNCH`, `HM_RUN_UNC_RD`, `HM_RUN_UNC_PRE`,
 `HM_RUN_TRIM`, `HM_RUN_TRIM_SETTLE`, `HM_FAULT_ARM`, and `HM_FAULT_SETTLE`)
-rather than returning to idle and replaying elements from `vstart`; simulation
-and formal checks also verify that mid-run head mismatches without flush or
-fatal stop stay unreachable. A flush suppresses walks and publications immediately and
+rather than advancing without a matching head or returning to idle and replaying
+elements from `vstart`, while states waiting on already-accepted work
+(`HM_WALK_WAIT_P0/P1`, `HM_RUN_WAIT`, `HM_RUN_UNC_WAIT`, `HM_RUN_UNC_WB`,
+`HM_CDB_OK/FAULT`, and `HM_WAIT_RETIRE`) continue to consume accepted responses
+without launching new requests. In `cpu_ooo.sv` (`i_head_safe`, `i_head_tag`,
+`i_rob_empty`, and `mispredict_recovery_pending` in
+`misprediction_flush_controller.sv`), an admitted vector memory op at `tag_q`
+cannot retire ahead of its CDB completion and no branch can commit at the ROB
+head ahead of it, so a mid-run head mismatch before `HM_WAIT_RETIRE` without
+`flush_q` or `fatal_q` stays unreachable (checked by simulation and formal
+assertions). A flush suppresses walks and publications immediately and
 clears the local state on the following edge; the trap's `vstart` sideband
 remains available on the trap-taking edge. A local CDB acknowledgement
 suppresses duplicate completion while the state machine enters its retirement

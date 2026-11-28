@@ -169,7 +169,7 @@ uncached_seg_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 uncached_seg_fault_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 uncached_seg_irq_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 uncached_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
-run_hold_prove: select -assert-count 13 t:$check r:FLAVOR=assert %i
+run_hold_prove: select -assert-count 33 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
