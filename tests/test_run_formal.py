@@ -60,6 +60,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("imem_predecode_twin", "imem_predecode_live"): 60,
     ("l0_store_boundary_twin", "boundary_twin"): 60,
     ("coherence_store_bank", "coh_store_bank_class_bmc"): 3600,
+    ("coherence_store_bank", "coh_store_bank_multi_prove"): 600,
+    ("coherence_store_bank", "coh_store_bank_multi_cover"): 300,
     ("coherence_dma_ingress", "coh_dma_ingress_soc_prove"): 3120,
     ("decoded_bundle_queue_twin", "dbq_twin"): 60,
     ("cached_tier_adapter_twin", "cached_tier_twin"): 60,
@@ -802,6 +804,8 @@ FORMAL_TARGETS = [
             "coh_store_bank_taint_prove",
             "coh_store_bank_class_bmc",
             "coh_store_bank_cover",
+            "coh_store_bank_multi_prove",
+            "coh_store_bank_multi_cover",
         ),
     ),
     FormalTarget(
@@ -3489,6 +3493,14 @@ SBY_TASKS = [
     (
         "coh_store_bank_cover",
         "Store miss scratch, its capture, overlapping offers and fast probes.",
+    ),
+    (
+        "coh_store_bank_multi_prove",
+        "Multi-endpoint store and lookahead no-bank classification and scratch-byte isolation.",
+    ),
+    (
+        "coh_store_bank_multi_cover",
+        "Multi-endpoint store and lookahead bank-sharing hits, misses and scratch capture.",
     ),
     (
         "coh_arbiter24_prove",

@@ -1,21 +1,29 @@
 [tasks]
-coh_store_bank_taint_prove proof
-coh_store_bank_class_bmc class
-coh_store_bank_cover covers
+coh_store_bank_taint_prove proof single
+coh_store_bank_class_bmc class single
+coh_store_bank_cover covers single
+coh_store_bank_multi_prove multiprove multi
+coh_store_bank_multi_cover covers multi
 
 [options]
 proof: mode prove
+multiprove: mode prove
 class: mode bmc
 covers: mode cover
 proof: depth 40
+multiprove: depth 40
 class: depth 40
 covers: depth 44
-timeout 1800
+single: timeout 1800
 class: timeout 3600
+# Measured 140 s (multi prove) and 73 s (multi cover); 600 s and 300 s give >4x headroom.
+multiprove: timeout 600
+coh_store_bank_multi_cover: timeout 300
 ~covers: aigsmt boolector
 
 [engines]
 proof: abc pdr
+multiprove: abc pdr
 class: abc bmc3 -g
 covers: smtbmc boolector
 
@@ -27,19 +35,32 @@ read -sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.
 read -sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv
 read -sv -D STORE_BANK_PROOF coherence_array.sv
 read -formal -sv -D STORE_BANK_PROOF -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d.sv
-chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
+single: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
+multi: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d
 hierarchy -top coherence_l1d
 script free_undefined.ys
 prep -top coherence_l1d -flatten
-select -assert-count 1 c:p_store_no_bank_exact
-select -assert-count 1 c:p_store_no_bank_sealed
-select -assert-count 1 c:p_store_no_bank_response
-select -assert-count 7 c:p_store_taint_*
-select -assert-count 4 c:c_store_taint_* c:c_store_probe_after_store c:c_store_no_bank_take
+select -assert-count 1 c:p_store_no_bank_exact t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:p_store_no_bank_sealed t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:p_look_no_bank_valid t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:p_store_no_bank_response t:$check %i r:FLAVOR=assert %i
+select -assert-count 7 c:p_store_taint_* t:$check %i r:FLAVOR=assert %i
+select -assert-count 4 c:c_store_taint_* c:c_store_probe_after_store c:c_store_no_bank_take %u %u t:$check %i r:FLAVOR=cover %i
+select -assert-count 2 c:c_look_no_bank_* t:$check %i r:FLAVOR=cover %i
 proof: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_store_taint_* %d c:p_store_no_bank_response %d
-class: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_no_bank_* %d c:*p_store_taint_* %d
-chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_store_taint_* %d c:c_store_probe_after_store %d c:c_store_no_bank_take %d
+multiprove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_no_bank_exact %d c:p_look_no_bank_valid %d c:p_store_no_bank_response %d c:*p_store_taint_* %d
+class: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_no_bank_* %d c:p_look_no_bank_valid %d c:*p_store_taint_* %d
+coh_store_bank_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_store_taint_* %d c:c_store_probe_after_store %d c:c_store_no_bank_take %d
+coh_store_bank_multi_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_store_taint_* %d c:c_store_probe_after_store %d c:c_store_no_bank_take %d c:c_look_no_bank_* %d
 covers: chformal -assert -remove
+~covers: chformal -cover -remove
+proof: select -assert-count 8 t:$check r:FLAVOR=assert %i
+multiprove: select -assert-count 10 t:$check r:FLAVOR=assert %i
+class: select -assert-count 11 t:$check r:FLAVOR=assert %i
+covers: select -assert-none t:$check r:FLAVOR=assert %i
+~covers: select -assert-none t:$check r:FLAVOR=cover %i
+coh_store_bank_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+coh_store_bank_multi_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
 memory_map -keepdc
 opt -keepdc
 ~covers: techmap

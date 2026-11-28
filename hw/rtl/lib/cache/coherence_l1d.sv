@@ -5079,6 +5079,9 @@ module coherence_l1d #(
     c_store_taint_image : cover (f_image_tainted);
     c_store_probe_after_store : cover (probe_launch && operation_q == StoreOp && !array_no_bank);
     c_store_no_bank_take : cover (path_take && f_store_tags);
+    c_look_no_bank_take : cover (active && operation_q == LookaheadOp && path_take && f_store_tags);
+    c_look_no_bank_miss : cover (active && phase_q == LookupWait && array_valid &&
+        operation_q == LookaheadOp && array_resp_no_bank && !array_hit && f_row_tainted);
   end
 `endif
 `ifdef STORE_DATA_PROOF

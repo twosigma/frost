@@ -1620,7 +1620,7 @@ jobs:
             timeout_minutes: 165
           - shard: Coherence store lookup banks
             pytest_filter: coherence_array_progress or coherence_store_bank
-            timeout_minutes: 152
+            timeout_minutes: 167
           # The coherent array's equivalence with its reference array: the
           # one-way, UltraRAM and hit-port tasks with the cover, and the
           # four-way tasks, each about an hour of BMC tasks.
