@@ -322,16 +322,20 @@ surviving a mode change.
 
 A store whose base is not ready becomes the slot's repair candidate. It waits
 for its base tag on the done-repair channels (1 through 6) or either CDB lane
-(lane 0 then lane 1), selects the matching base, adds the immediate with one
-adder per slot, and latches the repaired address into the slot's hold register.
-The held address emits on the next cycle that a fresh ready-base store does not
-take the slot's SQ port. A candidate is
-replaced by a newer unready store on the same slot (the old store then gets
-its address at MEM_RS issue), cancelled when MEM_RS issues the store (the
-issue delivers the address anyway), and cleared by any flush. Cancelling at
-issue also keeps a stale candidate from writing into a later store that
-reuses the ROB tag: a store cannot complete, and so its tag cannot be reused,
-before MEM_RS issues it.
+(lane 0 then lane 1). The six done-repair tag matches are computed from the
+incoming or retained candidate tag and registered with their base values.
+Each base-plus-immediate sum is computed in parallel; the matching sum emits
+in that cycle if the slot's SQ port is free. Live CDB
+results are selected last, after the captured-source selection. A fresh
+ready-base update has priority; a blocked repair latches into the hold
+register and emits on the next free-port cycle.
+A newer unready store replaces the candidate on the same slot, but a matched
+old candidate can still emit on that edge. An old candidate that cannot emit
+gets its address at MEM_RS issue. A candidate is cancelled when MEM_RS issues
+the store (the issue delivers the address anyway), and cleared by any flush.
+Cancelling at issue also keeps a stale candidate from writing into a later
+store that reuses the ROB tag: a store cannot complete, and so its tag cannot
+be reused, before MEM_RS issues it.
 
 Under data translation the early address goes through the
 data MMU's opportunistic lookup and is dropped unless that lookup hits and
@@ -515,6 +519,12 @@ top-level and cache counter blocks. See the
 
 ## Verification
 
+- `sq_repair_match` (formal) proves the registered done-repair matches equal
+  captured-tag comparisons after every edge, including replacement and flush,
+  without protocol assumptions.
+- `sq_early_addr_pipeline` (cocotb) checks both slots against candidate
+  replacement on a repair match, every captured and live source, translated
+  copies, fresh-update priority, held repair drain, flush and issue cancellation.
 - `tomasulo_wrapper` (cocotb) runs the integration tests with done repair
   enabled: FP buffer repair timing, CDB contention, SC flows and store-fault
   collisions, flushes, and stale-tag probes. `tomasulo_wrapper_no_early_load`
