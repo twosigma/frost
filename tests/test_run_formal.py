@@ -1149,6 +1149,11 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "sq_repair_match.sby",
+        "Registered store-repair matches equal captured-tag comparisons across replacement and flush",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "sq_repair_mmio.sby",
         "Store-repair MMIO classification matches full-width address addition",
         tasks=("bmc",),

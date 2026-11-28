@@ -202,8 +202,11 @@ accumulator; `vec_operand_widths` and `vec_fp_test` cover the reserved
 overlaps of those forms.
 
 `sq_early_addr_pipeline` checks store-address repair emission in both dispatch
-slots. Each captured done-repair or live CDB base is added to the candidate's
-immediate in parallel. A matching repair emits on a free SQ update port in
+slots. Done-repair tag comparisons are registered alongside their payloads,
+using the candidate tag installed or retained on that edge. `sq_repair_match`
+proves these matches equal the original captured-tag comparisons without
+protocol assumptions. Each captured done-repair or live CDB base is added to
+the candidate's immediate in parallel. A matching repair emits on a free SQ update port in
 that cycle, including the edge that replaces it with a newer unready store.
 A fresh ready-base update takes priority; a blocked repair is held and emits
 on the next free-port cycle if its candidate is retained. Replacement can

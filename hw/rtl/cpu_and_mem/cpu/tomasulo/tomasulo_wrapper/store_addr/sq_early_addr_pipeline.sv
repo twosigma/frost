@@ -154,10 +154,14 @@ module sq_early_addr_pipeline (
   // -------------------------------------------------------------------------
   // Capture done-repair channels for timing. An already-done base repairs at
   // dispatch+2; live CDB snooping covers completions during or after that gap.
-  // Capture tags with valid bits to keep each value paired with its query. A
+  // Compare incoming tags with the candidate tag that the same edge installs
+  // (or retains), and register those matches alongside the values. This removes
+  // tag comparison from the address-select and SQ classification cone without
+  // delaying repair emission. Captured tags/valids also form the reference. A
   // stale tag cannot alias a new candidate because ROB tags cannot be reused
   // within two cycles. Any flush clears both captured valids and candidates.
   // -------------------------------------------------------------------------
+  logic [1:0][5:0] done_repair_match_q;
   logic done_repair_valid_1_q, done_repair_valid_2_q, done_repair_valid_3_q;
   logic done_repair_valid_4_q, done_repair_valid_5_q, done_repair_valid_6_q;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] done_repair_tag_1_q, done_repair_tag_2_q;
@@ -209,18 +213,12 @@ module sq_early_addr_pipeline (
     // The left child wins each tree level: channels 1-6, then i_cdb, then
     // i_cdb_2. A candidate may legally match the preceding dispatch bundle
     // when both use the same source tag. The same tree selects the address.
-    sq_early_addr_repair_cond[0] = done_repair_valid_1_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_1_q);
-    sq_early_addr_repair_cond[1] = done_repair_valid_2_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_2_q);
-    sq_early_addr_repair_cond[2] = done_repair_valid_3_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_3_q);
-    sq_early_addr_repair_cond[3] = done_repair_valid_4_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_4_q);
-    sq_early_addr_repair_cond[4] = done_repair_valid_5_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_5_q);
-    sq_early_addr_repair_cond[5] = done_repair_valid_6_q &&
-        (sq_early_addr_repair_src1_tag_q == done_repair_tag_6_q);
+    sq_early_addr_repair_cond[0] = done_repair_match_q[0][0];
+    sq_early_addr_repair_cond[1] = done_repair_match_q[0][1];
+    sq_early_addr_repair_cond[2] = done_repair_match_q[0][2];
+    sq_early_addr_repair_cond[3] = done_repair_match_q[0][3];
+    sq_early_addr_repair_cond[4] = done_repair_match_q[0][4];
+    sq_early_addr_repair_cond[5] = done_repair_match_q[0][5];
     sq_early_addr_repair_cond[6] = i_cdb.valid && (sq_early_addr_repair_src1_tag_q == i_cdb.tag);
     sq_early_addr_repair_cond[7] = i_cdb_2.valid &&
         (sq_early_addr_repair_src1_tag_q == i_cdb_2.tag);
@@ -246,18 +244,12 @@ module sq_early_addr_pipeline (
   logic [3:0] sq_early_addr_repair_pair_match_2;
   logic [1:0] sq_early_addr_repair_half_match_2;
   always_comb begin
-    sq_early_addr_repair_cond_2[0] = done_repair_valid_1_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_1_q);
-    sq_early_addr_repair_cond_2[1] = done_repair_valid_2_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_2_q);
-    sq_early_addr_repair_cond_2[2] = done_repair_valid_3_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_3_q);
-    sq_early_addr_repair_cond_2[3] = done_repair_valid_4_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_4_q);
-    sq_early_addr_repair_cond_2[4] = done_repair_valid_5_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_5_q);
-    sq_early_addr_repair_cond_2[5] = done_repair_valid_6_q &&
-        (sq_early_addr_repair_src1_tag_2_q == done_repair_tag_6_q);
+    sq_early_addr_repair_cond_2[0] = done_repair_match_q[1][0];
+    sq_early_addr_repair_cond_2[1] = done_repair_match_q[1][1];
+    sq_early_addr_repair_cond_2[2] = done_repair_match_q[1][2];
+    sq_early_addr_repair_cond_2[3] = done_repair_match_q[1][3];
+    sq_early_addr_repair_cond_2[4] = done_repair_match_q[1][4];
+    sq_early_addr_repair_cond_2[5] = done_repair_match_q[1][5];
     sq_early_addr_repair_cond_2[6] = i_cdb.valid &&
         (sq_early_addr_repair_src1_tag_2_q == i_cdb.tag);
     sq_early_addr_repair_cond_2[7] = i_cdb_2.valid &&
@@ -307,6 +299,78 @@ module sq_early_addr_pipeline (
   assign slot1_new_unready_store = sq_alloc_req.valid && !o_sq_full && !mem_rs_dispatch.src1_ready;
   assign slot2_new_ready_store   = slot2_sq_alloc_accepted && mem_rs_dispatch_2.src1_ready;
   assign slot2_new_unready_store = slot2_sq_alloc_accepted && !mem_rs_dispatch_2.src1_ready;
+
+  // Compute each captured-source match before the existing payload register.
+  // A replacement must use the incoming candidate's tag, while a ready-base
+  // dispatch leaves the waiting candidate unchanged. Flush/reset only clear
+  // the match flops, just as they clear the captured valid flops.
+  wire [5:0] done_repair_valid = {
+    done_repair_valid_6,
+    done_repair_valid_5,
+    done_repair_valid_4,
+    done_repair_valid_3,
+    done_repair_valid_2,
+    done_repair_valid_1
+  };
+  wire [5:0][riscv_pkg::ReorderBufferTagWidth-1:0] done_repair_tags = {
+    i_bypass_tag_6, i_bypass_tag_5, i_bypass_tag_4, i_bypass_tag_3, i_bypass_tag_2, i_bypass_tag_1
+  };
+  wire [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] repair_next_tags = {
+    slot2_new_unready_store ? mem_rs_dispatch_2.src1_tag : sq_early_addr_repair_src1_tag_2_q,
+    slot1_new_unready_store ? mem_rs_dispatch.src1_tag : sq_early_addr_repair_src1_tag_q
+  };
+  for (genvar slot = 0; slot < 2; slot++) begin : gen_done_repair_match
+    for (genvar source = 0; source < 6; source++) begin : gen_source
+      always_ff @(posedge i_clk) begin
+        if (!i_rst_n || i_flush_all || i_flush_en) done_repair_match_q[slot][source] <= 1'b0;
+        else
+          done_repair_match_q[slot][source] <= done_repair_valid[source] &&
+            (repair_next_tags[slot] == done_repair_tags[source]);
+      end
+    end
+  end
+
+`ifdef SQ_REPAIR_MATCH_PROOF
+  // No protocol assumptions: after any edge, including reset/flush and
+  // replacement, precomputed matches equal comparisons of the captured state.
+  logic f_match_past_valid = 1'b0;
+  always_ff @(posedge i_clk) f_match_past_valid <= 1'b1;
+  wire [5:0] f_done_valid = {
+    done_repair_valid_6_q,
+    done_repair_valid_5_q,
+    done_repair_valid_4_q,
+    done_repair_valid_3_q,
+    done_repair_valid_2_q,
+    done_repair_valid_1_q
+  };
+  wire [5:0][riscv_pkg::ReorderBufferTagWidth-1:0] f_done_tags = {
+    done_repair_tag_6_q,
+    done_repair_tag_5_q,
+    done_repair_tag_4_q,
+    done_repair_tag_3_q,
+    done_repair_tag_2_q,
+    done_repair_tag_1_q
+  };
+  wire [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] f_candidate_tags = {
+    sq_early_addr_repair_src1_tag_2_q, sq_early_addr_repair_src1_tag_q
+  };
+  logic [1:0][5:0] f_reference_matches;
+  for (genvar slot = 0; slot < 2; slot++) begin : gen_match_reference
+    for (genvar source = 0; source < 6; source++) begin : gen_source
+      assign f_reference_matches[slot][source] = f_done_valid[source] &&
+          (f_candidate_tags[slot] == f_done_tags[source]);
+    end
+    always @(posedge i_clk) begin
+      if (f_match_past_valid) begin
+        assert (done_repair_match_q[slot] == f_reference_matches[slot]);
+        cover ((|done_repair_match_q[slot]) &&
+            (slot == 0 ? slot1_new_unready_store : slot2_new_unready_store));
+        cover ((|done_repair_match_q[slot]) && i_flush_en);
+        cover ((|done_repair_match_q[slot]) && !i_rst_n);
+      end
+    end
+  end
+`endif
 
   // A fresh update takes the slot's SQ port in its single emission cycle.
   logic slot1_port_taken_by_fresh, slot2_port_taken_by_fresh;
