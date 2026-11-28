@@ -201,6 +201,19 @@ multiply-accumulate forms, so that trace uses a disjoint source and
 accumulator; `vec_operand_widths` and `vec_fp_test` cover the reserved
 overlaps of those forms.
 
+`sq_early_addr_pipeline` checks store-address repair emission in both dispatch
+slots. Each captured done-repair or live CDB base is added to the candidate's
+immediate in parallel. A matching repair emits on a free SQ update port in
+that cycle, including the edge that replaces it with a newer unready store.
+A fresh ready-base update takes priority; a blocked repair is held and emits
+on the next free-port cycle if its candidate is retained. Replacement can
+discard a blocked repair, whose store still gets its address at MEM_RS issue.
+Issue cancels the matching candidate, and a flush clears it. The bench checks
+all eight repair sources, both SQ address copies, translation masking,
+replacement, fresh-update priority, held repair drain, flush and issue
+cancellation. `tomasulo_wrapper_split_rs` checks the repair path with MEM_RS
+issue held off; `store_queue` and `store_queue_axi` check the queue interfaces.
+
 `TEST_REGISTRY` defines every simulation target: benches for CPU and SoC
 blocks, directed CPU tests, and applications from `sw/apps/`, which the
 runner compiles first. A failing RTL assertion fails the simulation.
