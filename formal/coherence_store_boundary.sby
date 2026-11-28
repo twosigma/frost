@@ -71,7 +71,7 @@ bmc_intervening_other_flow: timeout 13200
 bmc_intervening_same_value: timeout 10800
 bmc_intervening_other_value: timeout 15840
 bmc_intervening_fatal: timeout 1200
-bmc_amo_same: timeout 6600
+bmc_amo_same: timeout 12600
 bmc_amo_other: timeout 6900
 bmc_amo_other_home_state: timeout 600
 bmc_amo_other_home_id: timeout 13800

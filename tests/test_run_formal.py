@@ -120,6 +120,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
     ("tomasulo_wrapper_commit_bus", "cover"): 360,
+    ("rs_payload_twin", "bmc_operands"): 2700,
     ("coherence_home", "coh_home_cmo_cover"): 6000,
     ("coherence_home", "coh_home_cmo_fast_cover"): 600,
     ("coherent_hart_cache", "coh_hart_maint_prove"): 7200,
@@ -199,7 +200,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_intervening_same_value"): 10800,
     ("coherence_store_boundary", "bmc_intervening_other_value"): 15840,
     ("coherence_store_boundary", "bmc_intervening_fatal"): 1200,
-    ("coherence_store_boundary", "bmc_amo_same"): 6600,
+    ("coherence_store_boundary", "bmc_amo_same"): 12600,
     ("coherence_store_boundary", "bmc_amo_other"): 6900,
     ("coherence_store_boundary", "bmc_amo_other_home_state"): 600,
     ("coherence_store_boundary", "bmc_amo_other_home_id"): 13800,
@@ -1312,12 +1313,21 @@ FORMAL_TARGETS = [
             "bmc",
             "cover",
             "stride_bmc",
+            "stride_fault_e0_bmc",
+            "stride_fault_e2_bmc",
             "stride_cover",
             "index_bmc",
+            "index_fault_e0_bmc",
+            "index_fault_e2_bmc",
             "index_irq_bmc",
+            "index_irq_resume_bmc",
             "index_cover",
             "uncached_bmc",
+            "uncached_fault_bmc",
+            "uncached_irq_bmc",
             "uncached_seg_bmc",
+            "uncached_seg_fault_bmc",
+            "uncached_seg_irq_bmc",
             "uncached_cover",
         ),
     ),
@@ -3910,25 +3920,61 @@ SBY_TASKS = [
     ),
     (
         "stride_bmc",
-        "Strided head run: element order, translation first, precise faults, 60 frames.",
+        "Strided head run (no fault): element order, translation first, pointer masking, retirement, 60 frames.",
+    ),
+    (
+        "stride_fault_e0_bmc",
+        "Strided head run (element-0 page-0/1 fault): translation first, pointer masking, precise fault, 60 frames.",
+    ),
+    (
+        "stride_fault_e2_bmc",
+        "Strided head run (element-2 page-2 fault): elements 0-1 before precise mid-run fault, 60 frames.",
     ),
     ("stride_cover", "Strided head run reachability: retirement, mid-run fault, tag."),
     (
         "index_bmc",
-        "Indexed head run (uninterrupted): index reads, order, translation first, precise faults, 60 frames.",
+        "Indexed head run (uninterrupted, no fault): index reads, order, translation first, retirement, 60 frames.",
+    ),
+    (
+        "index_fault_e0_bmc",
+        "Indexed head run (uninterrupted, element-0 page-0/1 fault): index reads, precise fault, 60 frames.",
+    ),
+    (
+        "index_fault_e2_bmc",
+        "Indexed head run (uninterrupted, element-2 page-2 fault): elements 0-1 before precise mid-run fault, 60 frames.",
     ),
     (
         "index_irq_bmc",
-        "Indexed head run (mid-run interrupts): pause, flush to idle, withdraw and resume, 60 frames.",
+        "Indexed head run (mid-run interrupt pause and flush to idle), 60 frames.",
+    ),
+    (
+        "index_irq_resume_bmc",
+        "Indexed head run (mid-run interrupt withdrawal and resume to completion or fault), 60 frames.",
     ),
     ("index_cover", "Indexed head run reachability: retirement, mid-run fault."),
     (
         "uncached_bmc",
-        "Uncached unit-stride, strided and FoF runs: order, shield, withheld grant, faults, IRQ stop, 36 frames.",
+        "Uncached unit-stride, strided and FoF normal runs: order, shield, withheld grant, retirement, 36 frames.",
+    ),
+    (
+        "uncached_fault_bmc",
+        "Uncached unit-stride, strided and FoF alignment and bus-error faults / FoF trim, 36 frames.",
+    ),
+    (
+        "uncached_irq_bmc",
+        "Uncached unit-stride, strided and FoF mid-run interrupt pause and flush, 36 frames.",
     ),
     (
         "uncached_seg_bmc",
-        "Uncached 2-field segment runs: order, shield, withheld grant, faults, IRQ stop, 44 frames.",
+        "Uncached 2-field segment normal runs: order, shield, withheld grant, retirement, 44 frames.",
+    ),
+    (
+        "uncached_seg_fault_bmc",
+        "Uncached 2-field segment alignment and bus-error faults, 44 frames.",
+    ),
+    (
+        "uncached_seg_irq_bmc",
+        "Uncached 2-field segment mid-run interrupt pause and flush, 44 frames.",
     ),
     (
         "uncached_cover",
@@ -5280,7 +5326,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         )
     split_shard_limits_minutes = {
         "Frontend and predictor": 150,
-        "Block proofs": 150,
+        "Tomasulo wrapper": 180,
+        "Block proofs": 180,
         "Floating-point and vector memory": 140,
         "Other tasks": 124,
     }
@@ -5289,12 +5336,47 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             shard_name,
             shard_timeouts_s.get(shard_name),
         )
+    wrapper_ids = {
+        f"{target.name}_{task}"
+        for target in FORMAL_TARGETS
+        if target.name in {"tomasulo_wrapper", "tomasulo_wrapper_commit_bus"}
+        for task in target.tasks
+    }
+    assert {
+        node.split("[", 1)[1].rstrip("]")
+        for node in selected_by_shard["Tomasulo wrapper"]
+    } == wrapper_ids
+    assert len(wrapper_ids) == 12
+    assert len(selected_by_shard["Block proofs"]) == 29
+    # Per-task maxima across the four newest completed main proof runs and
+    # current-source local runs; sources and measurements are in formal/README.md.
+    measured_s = {
+        "Tomasulo wrapper": 3946.24,
+        "Block proofs": 3639.86,
+        "Store boundary AMO same": 5477.64,
+    }
+    for shard_name, task_time_s in measured_s.items():
+        assert (
+            2.2 * (task_time_s + FORMAL_SHARD_SETUP_S)
+            <= shard_timeouts_s[shard_name]
+            <= 360 * 60
+        ), (shard_name, task_time_s, shard_timeouts_s[shard_name])
+    amo_same_limit_s = sby_timeouts["coherence_store_boundary"]["bmc_amo_same"]
+    assert amo_same_limit_s == formal_task_timeout_s(
+        "coherence_store_boundary", "bmc_amo_same"
+    )
+    assert amo_same_limit_s >= 2.2 * measured_s["Store boundary AMO same"]
+    operand_limit_s = sby_timeouts["rs_payload_twin"]["bmc_operands"]
+    assert operand_limit_s == formal_task_timeout_s("rs_payload_twin", "bmc_operands")
+    assert operand_limit_s >= 2.2 * 1185.02
     for test_id, expected_shard in (
         ("backing_btb_bmc_four_way", "Frontend and predictor"),
         ("fetch_parcel_queue_bmc", "Frontend and predictor"),
         ("predictor_fetch_contract_cover_backing", "Frontend and predictor"),
         ("cache_flash_valid_bmc_fast", "Block proofs"),
         ("rs_payload_twin_bmc_operands", "Block proofs"),
+        ("vec_vmt_vmt_bmc", "Block proofs"),
+        ("vec_vmt_cover", "Block proofs"),
         ("fp_forward_wake_bmc", "Floating-point and vector memory"),
         ("vec_head_mmu_stride_bmc", "Floating-point and vector memory"),
         ("vec_hold_rows_vhold_sq_bmc", "Floating-point and vector memory"),
@@ -11025,7 +11107,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "d09dccd46f90225774a5c354cd7b7347cd24963d12ffac1f4316830d898ad625",
+            "rs_payload_twin.sby": "b2e21c757df2e40fbd75c60f6722948f0dd3bbcc5fdb528126469e17d19fc659",
             "rs_payload_twin_formal.sv": "84aaf715dd1cafb9c76a525ace5b8f7f0afa497d769f442bed16b8d43b292286",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
@@ -11076,6 +11158,8 @@ def test_rs_payload_twin_assertion_groups(
                 raise AssertionError(str(error)) from error
             depth = 6 if task == "bmc_commit_2" else 5
             options = ["mode bmc", f"depth {depth}"]
+            if task == "bmc_operands":
+                options.append("timeout 2700")
             engine = "smtbmc boolector"
             cover_check = []
             if task == "bmc_commit_2":
@@ -15157,6 +15241,7 @@ def test_fatal_frame_validation(
 @pytest.mark.parametrize(
     "target_name,task,expected_timeout",
     (
+        ("rs_payload_twin", "bmc_operands", 2700),
         ("csr_file", "bmc", 5400),
         ("csr_file", "bmc_perf_off", 5400),
         ("reorder_buffer", "bmc", 5400),
@@ -15184,7 +15269,7 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_intervening_same_value", 10800),
         ("coherence_store_boundary", "bmc_intervening_other_value", 15840),
         ("coherence_store_boundary", "bmc_intervening_fatal", 1200),
-        ("coherence_store_boundary", "bmc_amo_same", 6600),
+        ("coherence_store_boundary", "bmc_amo_same", 12600),
         ("coherence_store_boundary", "bmc_amo_other", 6900),
         ("coherence_store_boundary", "bmc_amo_other_home_state", 600),
         ("coherence_store_boundary", "bmc_amo_other_home_id", 13800),
