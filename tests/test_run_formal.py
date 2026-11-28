@@ -144,7 +144,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_multi_bmc"): 7740,
     ("coherence_l1d", "coh_l1d_multi_hold_bmc"): 4260,
     ("coherence_l1d", "coh_l1d_multi_atomic_bmc"): 10740,
-    ("coherence_l1d", "coh_l1d_multi_store_bmc"): 8760,
+    ("coherence_l1d", "coh_l1d_multi_store_bmc"): 10800,
     ("coherence_l1d", "coh_l1d_multi_grant_bmc"): 10260,
     ("coherence_l1d", "coh_l1d_multi_acquire_bmc"): 7980,
     ("coherence_l1d", "coh_l1d_multi_path_bmc"): 15120,
@@ -3337,7 +3337,7 @@ SBY_TASKS = [
     ("coh_l1d_bmc", "Coherent L1 pending ownership and independent probes."),
     (
         "coh_l1d_multi_bmc",
-        "Coherent L1 with three request endpoints: remaining line-5xxx safety checks.",
+        "Coherent L1 with three request endpoints: remaining line-6xxx safety checks.",
     ),
     (
         "coh_l1d_multi_hold_bmc",
@@ -15225,7 +15225,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_multi_bmc", 7740),
         ("coherence_l1d", "coh_l1d_multi_hold_bmc", 4260),
         ("coherence_l1d", "coh_l1d_multi_atomic_bmc", 10740),
-        ("coherence_l1d", "coh_l1d_multi_store_bmc", 8760),
+        ("coherence_l1d", "coh_l1d_multi_store_bmc", 10800),
         ("coherence_l1d", "coh_l1d_multi_grant_bmc", 10260),
         ("coherence_l1d", "coh_l1d_multi_acquire_bmc", 7980),
         ("coherence_l1d", "coh_l1d_multi_path_bmc", 15120),

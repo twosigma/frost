@@ -140,9 +140,9 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_multi_hold_bmc` | 4,260 / 71 |
 | `coherence_l1d` | `coh_l1d_multi_bmc` | 7,740 / 129 |
 | `coherence_l1d` | `coh_l1d_multi_acquire_bmc` | 7,980 / 133 |
-| `coherence_l1d` | `coh_l1d_multi_store_bmc` | 8,760 / 146 |
 | `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 10,260 / 171 |
 | `coherence_l1d` | `coh_l1d_multi_atomic_bmc` | 10,740 / 179 |
+| `coherence_l1d` | `coh_l1d_multi_store_bmc` | 10,800 / 180 |
 | `coherence_l1d` | `coh_l1d_multi_path_bmc` | 15,120 / 252 |
 | `coherence_l1d` | `coh_l1d_data_bmc`, `coh_l1d_data1_bmc`, `coh_l1d_data2_bmc`, `coh_l1d_data3_bmc` | 3,900 / 65 each |
 | `coherence_l1d` | `coh_l1d_multi_data0_bmc` through `coh_l1d_multi_data3_bmc` | 4,200 / 70 each |
@@ -234,11 +234,11 @@ while `bmc_intervening_other_flow`, `bmc_intervening_same_value` and
 The L1D control job runs `coh_l1d_bmc` alone with a 260-minute limit (240-minute
 allowance plus setup), and the three-endpoint control assertions run across seven
 dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
-minutes, 79 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 41
-line-5xxx assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
-`coh_l1d_multi_store_bmc` (170 minutes, 15 assertions), `coh_l1d_multi_grant_bmc`
-(195 minutes, 10 assertions), `coh_l1d_multi_atomic_bmc` (200 minutes, 9
-assertions) and `coh_l1d_multi_path_bmc` (275 minutes, 75 assertions). The zero-line and full-line control jobs run `coh_l1d_zero_bmc` and
+minutes, 71 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 37
+line-6xxx assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
+`coh_l1d_multi_grant_bmc` (195 minutes, 10 assertions), `coh_l1d_multi_atomic_bmc`
+(200 minutes, 9 assertions), `coh_l1d_multi_store_bmc` (205 minutes, 19
+assertions) and `coh_l1d_multi_path_bmc` (275 minutes, 52 assertions). The zero-line and full-line control jobs run `coh_l1d_zero_bmc` and
 `coh_l1d_full_bmc` alone with 200-minute limits, the zero-line and full-line
 multi-endpoint jobs run `coh_l1d_zero_multi_bmc` and `coh_l1d_full_multi_bmc`
 alone with 330-minute limits, and the zero cover job runs `coh_l1d_zero_cover`
