@@ -12,6 +12,7 @@ cover_cmo_request cmo
 cover_cmo_request: mode cover
 ~cmo: depth 5
 cmo: depth 6
+bmc_operands: timeout 2700
 packet: vcd_sim on
 
 [engines]
