@@ -84,6 +84,8 @@ bmc: opt -fast -keepdc
 bmc: select -assert-none t:$check r:FLAVOR=assume %i
 bmc: select -assert-none t:$assume
 bmc: select -clear
+bmc_wide: select -assert-count 16 t:$check r:FLAVOR=assert %i
+bmc_wide_second: select -assert-count 16 t:$check r:FLAVOR=assert %i
 # Optimize the cover and its assumptions before undefined bits become inputs.
 # The optimizations keep the unknown starting values of registers and
 # memories (-full would resolve undefined multiplexer inputs); -fine and the

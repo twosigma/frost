@@ -21,7 +21,9 @@ coh_l1d_stream_free_data_bmc stream multi control cadical padded bulk streamboun
 coh_l1d_stream_outlier_prove stream multi control padded pdr outlier
 coh_l1d_stream_owned_prove stream multi padded streamread epphase streamowned bufdefines
 coh_l1d_stream_snapshot_prove stream multi padded streamread epphase streamsnap bufdefines
-coh_l1d_stream_prove stream multi padded pdr unbounded streamread epphase bufdefines
+coh_l1d_stream_prove stream multi padded pdr unbounded streamread epphase bufdefines streamprove_ctrl
+coh_l1d_stream_store_prove stream multi padded pdr unbounded streamread epphase bufdefines streamprove_store
+coh_l1d_stream_data_prove stream multi padded pdr unbounded streamread epphase bufdefines streamprove_data
 coh_l1d_stream_cover stream multi streamcovers covermode padded
 coh_l1d_wide_cover stream multi zero widecover keepdc covermode padded wordcover
 coh_l1d_snapshot_cover single narrow snapcover covermode wordcover
@@ -139,6 +141,8 @@ covermode: timeout 600
 streamcovers: timeout 1200
 widecover: timeout 720
 widecover: vcd_sim on
+turncovers: timeout 840
+localcovers: timeout 900
 # The hit-path covers use free inputs, so they need longer than the scripted
 # covers.
 pathcovers: depth 40
@@ -185,9 +189,9 @@ putselect: timeout 600
 # at the original bounds. No partition assumes facts from another partition.
 # The free BMC with stores shares a job with the four-way hit-port array BMC.
 longbmc: timeout 3600
-# With full-line stores in the model the scripted stream BMC takes about 37
-# minutes; CI runners take up to about 2.2 times as long.
-coh_l1d_stream_bmc: timeout 5100
+# With full-line stores in the model the scripted stream BMC measured 2,468 s;
+# allow at least 2.2 times that (91 minutes).
+coh_l1d_stream_bmc: timeout 5460
 streamscript: depth 42
 nostore: depth 24
 bulk: depth 32
@@ -198,7 +202,11 @@ coh_l1d_stream_free_bmc: timeout 5820
 coh_l1d_stream_free_ep_bmc: timeout 720
 coh_l1d_stream_free_store_bmc: timeout 10320
 coh_l1d_stream_free_data_bmc: timeout 8700
-unbounded: timeout 2400
+# Measured locally at 378 s (control), 151 s (store) and 1,028 s (data);
+# each allowance is at least 2.2 times measured time.
+coh_l1d_stream_prove: timeout 900
+coh_l1d_stream_store_prove: timeout 360
+coh_l1d_stream_data_prove: timeout 2340
 outlier: timeout 2400
 nostore: timeout 3600
 # The control BMCs check four ordered store records (narrowed from eight),
@@ -477,6 +485,18 @@ outlier: select -assert-count 5 t:$check r:FLAVOR=assert %i
 unbounded: chformal -assert -remove c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data
 unbounded: chformal -assert -remove c:*p_bounded_* c:p_acquire_read_payload c:p_acquire_read_role c:p_atomic_no_load_endpoint c:p_atomic_single_owner c:p_atomic_store_exclusive c:p_block_zero_exact c:p_grant_live c:p_grant_prefetch_flag c:p_prefetch_hint_conflict c:p_prefetch_owner_conflict c:p_grant_keeps_modified c:p_prefetch_not_record c:p_read_owned_exact c:p_request_payload c:p_store_acquire_once c:p_store_grant_head c:p_store_grant_head_exact c:p_store_head_address c:p_store_head_valid c:p_store_install_address c:p_store_read_service_bound c:p_store_yields_read
 unbounded: select -assert-count 168 t:$check r:FLAVOR=assert %i
+# Partition the 168 unbounded stream assertions into three disjoint,
+# assumption-free PDR tasks sharing the exact same model and proved lemmas:
+# store limits/exclusion (4), grant/read/probe/snapshot/atomic/local checks
+# (26), and every remaining assertion in coh_l1d_stream_prove (138).
+streamprove_store: select -assert-count 4 c:p_borrowed_store_limit c:p_store_endpoint_limit c:p_store_probe_exclusion c:p_store_yield_stops_continuation
+streamprove_store: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_borrowed_store_limit c:p_store_endpoint_limit c:p_store_probe_exclusion c:p_store_yield_stops_continuation %u %u %u %d
+streamprove_store: select -assert-count 4 t:$check r:FLAVOR=assert %i
+streamprove_data: select -assert-count 26 c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_owner_exact c:p_grant_sc_exclusive c:p_grant_victim_data c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_probe_data c:p_read_hit_data c:p_read_status_exact c:p_read_turn_pointer c:p_shadow_tags_only c:p_skipped_array_data_unused c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner c:p_atomic_context_identity c:p_atomic_read_identity c:p_atomic_read_onehot c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable
+streamprove_data: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_owner_exact c:p_grant_sc_exclusive c:p_grant_victim_data c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_probe_data c:p_read_hit_data c:p_read_status_exact c:p_read_turn_pointer c:p_shadow_tags_only c:p_skipped_array_data_unused c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner c:p_atomic_context_identity c:p_atomic_read_identity c:p_atomic_read_onehot c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+streamprove_data: select -assert-count 26 t:$check r:FLAVOR=assert %i
+streamprove_ctrl: chformal -assert -remove c:p_borrowed_store_limit c:p_store_endpoint_limit c:p_store_probe_exclusion c:p_store_yield_stops_continuation c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_owner_exact c:p_grant_sc_exclusive c:p_grant_victim_data c:p_insert_lookup_set c:p_insert_lookup_valid c:p_insert_lookup_way c:p_probe_data c:p_read_hit_data c:p_read_status_exact c:p_read_turn_pointer c:p_shadow_tags_only c:p_skipped_array_data_unused c:p_snapshot_credit_image c:p_snapshot_hold c:p_snapshot_put_owner c:p_atomic_context_identity c:p_atomic_read_identity c:p_atomic_read_onehot c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable
+streamprove_ctrl: select -assert-count 138 t:$check r:FLAVOR=assert %i
 conflict: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 conflict: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_prefetch_conflict_split %d
 conflict: chformal -assume -remove

@@ -79,7 +79,12 @@ depths 20 and 16.
 `coh_l1d_stream_free_store_bmc` (store records and acquisitions, 172 minutes)
 and `coh_l1d_stream_free_data_bmc` (read, grant, probe and hit-path checks,
 145 minutes) partition the depth-32 free-input stream BMC at 2.2 times their
-measured times; `coh_l1d_stream_bmc` has 85 minutes;
+measured times; `coh_l1d_stream_bmc` has 91 minutes;
+`coh_l1d_stream_prove` (control, 15 minutes), `coh_l1d_stream_store_prove`
+(store limits and exclusion, 6 minutes) and `coh_l1d_stream_data_prove`
+(grant, read, probe, snapshot, atomic and local checks, 39 minutes) partition
+the 168 unbounded stream PDR assertions at 2.2 times their measured times;
+`coh_l1d_local_cover` has 15 minutes and `coh_l1d_turn_cover` 14 minutes;
 `coh_l1d_stream_hold_bmc`, `coh_l1d_stream_free_nostore_bmc` and
 `coh_l1d_stream_free_nostore_hold_bmc` have 60 minutes each.
 The allowances of the zero stream tasks are at least 2.2 times, and those of
@@ -253,7 +258,7 @@ The 42-cycle scripted stream checks are also partitioned: `coh_l1d_stream_bmc`
 keeps every assertion except five wide payload identities and holds, which
 `coh_l1d_stream_hold_bmc` checks. Both retain the original scripted model,
 interface assumptions and depth 42. Both use BMC3 with CaDiCaL. The control
-task has 5,100 seconds in the hart maintenance job. The hold task has
+task has 5,460 seconds in the hart maintenance job. The hold task has
 3,600 seconds in a parallel 75-minute job. Fast tests check that the two
 selections cover the full model and that neither assumes the other's facts.
 
@@ -277,9 +282,14 @@ pairwise live-endpoint distinctness), `coh_l1d_stream_free_store_bmc` (20,
 store record, endpoint and acquisition checks), `coh_l1d_stream_free_data_bmc`
 (29, read, grant, probe, snapshot and hit-path checks), and
 `coh_l1d_stream_free_bmc` (186, every remaining assertion including future
-additions). The control BMCs and unbounded control proof
+additions). The control BMCs and unbounded control proofs
 include the absorbed-PutM ownership, snapshot-image control and held-reply
-checks; `coh_l1d_stream_snapshot_prove` proves the absorbed-PutM ownership
+checks; the 168 unbounded PDR checks split without cross-partition
+assumptions into `coh_l1d_stream_store_prove` (4 store-limit and exclusion
+assertions, 6 minutes), `coh_l1d_stream_data_prove` (26 grant, read, probe,
+snapshot, atomic and local stability assertions, 39 minutes), and
+`coh_l1d_stream_prove` (138 remaining control assertions, 15 minutes);
+`coh_l1d_stream_snapshot_prove` proves the absorbed-PutM ownership
 lemma on the identical stream model using only the read ownership lemmas from
 `coh_l1d_stream_owned_prove`, and `coh_l1d_snapshot_cover` exercises the
 StoreConditional grant ordering constraint and snapshot probe paths.

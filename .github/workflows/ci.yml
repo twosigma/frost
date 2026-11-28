@@ -1861,7 +1861,7 @@ jobs:
               coh_hart_maint_prove or coh_hart_maint_owned_prove or
               coh_l1d_stream_bmc or coh_l1d_stream_free_nostore_bmc or
               coh_l1d_stream_outlier_prove
-            timeout_minutes: 335
+            timeout_minutes: 345
           # Two 120-minute PDR allowances and ten minutes for setup.
           - shard: Hart snapshot ownership
             pytest_filter: coh_hart_maint_free_
