@@ -220,9 +220,7 @@ async def seated_reader_holds_fill_behind_younger_store(dut: Any) -> None:
     await b.store(head, 0x22)
     await b.step(20)
     await b.store(younger, 0x33)
-    await b.wait_for(
-        lambda: younger in b.read_addresses, "younger store's memory read"
-    )
+    await b.wait_for(lambda: younger in b.read_addresses, "younger store's memory read")
     assert head not in b.read_addresses
     mask = int(dut.home.fill_live_q.value)
     assert mask.bit_count() == 1
@@ -300,9 +298,7 @@ async def seated_readers_hold_three_fills_behind_borrowed_stores(dut: Any) -> No
         lambda: (b.hget("ep_grant_valid") & ~1).bit_count() == 3,
         "three held younger grants",
     )
-    assert all(
-        aid in b.dmas and b.dmas[aid].phase == 1 for aid in agent_ids
-    )
+    assert all(aid in b.dmas and b.dmas[aid].phase == 1 for aid in agent_ids)
     assert int(dut.home.fill_live_q.value) == mask
     dut._log.info("cycle %d: three younger grants held, fills %#x", b.cycle, mask)
 
@@ -311,9 +307,7 @@ async def seated_readers_hold_three_fills_behind_borrowed_stores(dut: Any) -> No
     b.hold_release = False
     await b.wait_for(lambda: head in b.read_addresses, "head store's memory read")
     assert int(dut.home.fill_live_q.value).bit_count() == 4
-    assert all(
-        aid in b.dmas and b.dmas[aid].phase == 1 for aid in agent_ids
-    )
+    assert all(aid in b.dmas and b.dmas[aid].phase == 1 for aid in agent_ids)
     await b.wait_for(lambda: not b.get("o_pending_store"), "all stores drained")
     await b.wait_for(lambda: not b.dmas, "all three seated DMA reads complete")
     assert b.installed == b.acks == b.pushed == 5

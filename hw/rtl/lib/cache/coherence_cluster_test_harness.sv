@@ -218,7 +218,10 @@ module coherence_cluster_test_harness #(
   // until the head store completes, so the home needs one fill per borrowed
   // store plus one for the head store.
   if (HOME_FILLS < 1 + coherence_pkg::borrowed_store_limit(L1D_MISSES)) begin : gen_invalid_fills
-    initial $fatal(1, "coherence_cluster_test_harness: home fills must exceed the L1D borrowed store limit");
+    initial
+      $fatal(
+          1, "coherence_cluster_test_harness: home fills must exceed the L1D borrowed store limit"
+      );
   end
 `ifdef COHERENCE_SNAPSHOT_PROOF
   assign o_probe_taken = p_valid && p_ready;

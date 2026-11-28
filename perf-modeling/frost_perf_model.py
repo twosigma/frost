@@ -220,7 +220,9 @@ class ModelConfig:
     # Coherent L1D (coherence_l1d.sv): l1d_mshrs is its request-endpoint
     # count. Endpoint 0 serves stores; the others serve load misses, and the
     # highest l1d_lookahead_slots of them may carry stream look-ahead GetS.
-    l1d_lookahead_slots: int = 2  # model default (RTL PrefetchCount is 4 for eight endpoints)
+    l1d_lookahead_slots: int = (
+        2  # model default (RTL PrefetchCount is 4 for eight endpoints)
+    )
     # Issue stream hints. The RTL ranks a hint below every read, and a read is
     # ready on nearly every cycle of a sector-adjacent stream, so the board
     # issues few hints (133 for 8192 sequential sectors in simulation); serial
@@ -230,8 +232,12 @@ class ModelConfig:
     # sector with a hint, so hints are off unless a study asks for them.
     l1d_lookahead_hints: bool = False
     l1d_lookahead_sectors: int = 8  # look-ahead window past the demand frontier
-    l1d_store_records: int = 4  # model default (RTL coherence_l1d uses 8 ordered 32-byte records)
-    l1d_store_lookahead: bool = True  # model lends one load endpoint (RTL lends up to 3 with >=6)
+    l1d_store_records: int = (
+        4  # model default (RTL coherence_l1d uses 8 ordered 32-byte records)
+    )
+    l1d_store_lookahead: bool = (
+        True  # model lends one load endpoint (RTL lends up to 3 with >=6)
+    )
     l1d_read_slots: int = 8  # CPU read slots, including reads waiting on a fill
     l1d_hit_path: bool = True  # coherence_array HIT_PORT beside the controller
     store_drain_cycles: int = 3  # SQ launch interval for cached stores
