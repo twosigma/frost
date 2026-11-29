@@ -174,8 +174,8 @@ int main(void)
         for (unsigned sv39 = 0; sv39 < 2; sv39++) {
             for (unsigned c = 0; c < 4; c++) {
                 unsigned pages = counts[c];
-                if (layout == RANDOM && pages == 16)
-                    continue;
+                /* The 16-page random ring spans 64 KiB, within the default 128 KiB
+                 * L1D; its 16 pages also fit the DTLB. */
                 if (sv39)
                     map_pages(16);
                 else
