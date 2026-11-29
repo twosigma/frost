@@ -851,13 +851,14 @@ async def completed_load_grant_supplies_the_read_turn(dut: Any) -> None:
         grant_selected = grant_completed = False
         next_store = last_store = hit_completed = froze = False
         for _ in range(200):
-            # The grant answers its load in the first Lookup cycle, which
+            # The grant answers its load in its first Lookup cycle, or in the
+            # LookupWait cycle it launches into from Idle (GRANT_LAUNCH), which
             # discharges the read turn before the victim freezes.
             if b.get("phase_q") == 4 and b.get("operation_q") == 2:
                 assert grant_completed
                 froze = True
             if (
-                b.get("phase_q") == 1
+                b.get("phase_q") in (1, 2)
                 and b.get("operation_q") == 2
                 and not grant_selected
             ):

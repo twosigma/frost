@@ -1755,10 +1755,18 @@ async def attached_answers_bound_a_ready_hit(dut: Any) -> None:
         # collide with the grant's same-set write. All seven answers remain held.
         await b.grant(0)
         await b.issue(7, resident + 8)
-        take = hit = None
+        take = hit = refused = None
         for _ in range(80):
             if b.get("path_take") and b.get("path_id_q") == 7:
                 take = b.cycles
+            # The launched grant lookup (GRANT_LAUNCH) can hold the hit port
+            # in the hit's stage-1 cycle; read selection then serves it.
+            if (
+                b.get("path_offer")
+                and b.get("path_id_q") == 7
+                and not b.get("path_ready")
+            ):
+                refused = b.cycles
             if b.get("s4_valid_q") and b.get("s4_slot_q") == 7:
                 hit = b.cycles
             if b.get("rd_ready_q") & 128:
@@ -1766,7 +1774,10 @@ async def attached_answers_bound_a_ready_hit(dut: Any) -> None:
             await b.tick()
         else:
             raise AssertionError("Unrelated hit did not become ready")
-        assert take is not None and hit == take + 3
+        if take is None:
+            assert refused is not None and hit is None, (refused, hit)
+        else:
+            assert hit == take + 3
         await b.tick(17 if stalled else 0)
         ahead = []
         reuse = None
