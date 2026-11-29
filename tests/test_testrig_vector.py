@@ -275,7 +275,7 @@ def test_vector_directed_replay(
     plan = test_testrig.prepare_inputs(arguments, tmp_path, config)
     trace_dir = tmp_path / "vector"
     assert plan.command == ["-d", str(trace_dir)]
-    expected = (42, instructions + 26827) if vector_directed else (15, instructions)
+    expected = (43, instructions + 26916) if vector_directed else (15, instructions)
     assert (plan.traces, plan.instructions) == expected
     assert len(list(trace_dir.glob("vector_42_*.S"))) == 12
     for family in ("integer", "fp", "memory"):
@@ -300,6 +300,7 @@ def test_vector_directed_replay(
         ("vector_fof.S", 326, 208),
         ("vector_vstart_resume.S", 838, 338),
         ("vector_uncached.S", 953, 493),
+        ("vector_scalar_nc_io_order.S", 89, 72),
         ("vector_int_widen_narrow.S", 1753, 871),
         ("vector_fixed_point.S", 1701, 1206),
         ("vector_fp_single.S", 1446, 1068),
@@ -794,6 +795,35 @@ def _check_vector_mem_store_readbacks(
         _update_int_reg_tracking(reg_val, word)
 
 
+def _check_nc_io_order_readbacks(trace: Path, blocks: list[str], words: list[int]) -> None:
+    """Allow only the tested scalar operation before complete vector readback."""
+    stores = [i for i, word in enumerate(words) if test_testrig.run_stats.is_vector_store(word)]
+    windows = (
+        ((0x0004B503,), 0x123),
+        ((0x00B4B023, 0x0004B503), 0x345),
+        ((0x00093503,), 0x234),
+        ((0x00C93023, 0x00093503), 0x456),
+    )
+    assert len(stores) == len(windows), "Expected NC/IO load and store cases"
+    omit: set[int] = set()
+    for index, (window, value) in zip(stores, windows, strict=True):
+        assert tuple(words[index + 1 : index + 1 + len(window)]) == window, (
+            "NC/IO operation must immediately follow its vector store, without a fence or CSR"
+        )
+        for offset in range(1, len(window) + 1):
+            assert re.search(r"(?m)^\.assert trap == 0\b", blocks[index + offset])
+            omit.add(index + offset)
+        readback = blocks[index + len(window)]
+        assert re.search(r"(?m)^\.assert rd_addr == 10\b", readback)
+        assert re.search(rf"(?m)^\.assert rd_wdata == {value:#x}\b", readback)
+    # The generic checker still requires every vector byte and value assertion.
+    # Only the explicitly checked scalar ordering windows are elided.
+    _check_vector_mem_store_readbacks(
+        trace, [b for i, b in enumerate(blocks) if i not in omit],
+        [w for i, w in enumerate(words) if i not in omit],
+    )
+
+
 def _check_vector_store_readbacks(traces: Iterable[Path]) -> None:
     """Each vector store must assert a trap or read back all written elements."""
     for trace in traces:
@@ -804,6 +834,9 @@ def _check_vector_store_readbacks(traces: Iterable[Path]) -> None:
             for index, word in enumerate(words)
             if test_testrig.run_stats.is_vector_store(word)
         ]
+        if trace.name == "vector_scalar_nc_io_order.S":
+            _check_nc_io_order_readbacks(trace, blocks, words)
+            continue
         if trace.name in (
             "vector_unit_stride.S",
             "vector_strided.S",
@@ -5059,14 +5092,15 @@ def test_vector_vstart_resume_two_sail_agree(tmp_path: Path, vlen: int) -> None:
     )
 
 
-def test_vector_uncached_words_match_assembler(tmp_path: Path) -> None:
-    """Every instruction word in vector_uncached.S matches riscv64-linux-gcc."""
+@pytest.mark.parametrize("trace_name", ("vector_uncached.S", "vector_scalar_nc_io_order.S"))
+def test_vector_uncached_words_match_assembler(tmp_path: Path, trace_name: str) -> None:
+    """The instruction comments and encoded words agree with the assembler."""
     gcc = shutil.which("riscv64-linux-gcc")
     objdump = shutil.which("riscv64-linux-objdump")
     if gcc is None or objdump is None:
         pytest.skip("riscv64-linux-gcc is not installed (it is in the frost image)")
     entries = []
-    for line in (VERIF_DIR / "testrig" / "vector_uncached.S").read_text().splitlines():
+    for line in (VERIF_DIR / "testrig" / trace_name).read_text().splitlines():
         match = WORD.match(line)
         if match:
             entries.append((int(match.group(1), 16), match.group(2)))
@@ -5116,3 +5150,19 @@ def test_readout_sees_every_register_and_vxsat() -> None:
     tail = lines[len(lines) - 1 - lines[::-1].index(".noshrink") :]
     text = "\n".join(tail)
     assert "vmv.x.s a3, v31" in text and "csr" in text and "vxsat" in text
+
+
+@pytest.mark.parametrize("mutation", ("fence", "missing_vector_byte"))
+def test_nc_io_order_readback_rejects_masked_hazard(tmp_path: Path, mutation: str) -> None:
+    """An intervening fence or omitted vector readback invalidates the trace."""
+    trace = tmp_path / "vector_scalar_nc_io_order.S"
+    text = (VERIF_DIR / "testrig" / trace.name).read_text()
+    if mutation == "fence":
+        marker = '.assert trap == 0 "cached vector store before NC load retires"'
+        text = text.replace(marker, marker + "\n.4byte 0x0ff0000f  # fence", 1)
+    else:
+        text = text.replace('.4byte 0x00c46503  # lwu x10, 12(x8)',
+                            '.4byte 0x00846503  # lwu x10, 8(x8)', 1)
+    trace.write_text(text)
+    with pytest.raises(AssertionError):
+        _check_vector_store_readbacks([trace])

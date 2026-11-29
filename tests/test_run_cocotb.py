@@ -3515,7 +3515,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
         description=(
-            "Load-queue ordering, completion, atomics, recovery and zero-block fill exclusion"
+            "Load-queue ordering, completion, atomics, recovery, zero-block fill exclusion "
+            "and older-vector NC/IO alias holds"
         ),
     ),
     "load_queue_no_prepare_busy": CocotbRunConfig(
@@ -3563,7 +3564,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
         description="Store-queue allocation, forwarding, committed writes, recovery, "
-        "and Zicbom load and vector ordering across Svpbmt aliases",
+        "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),
     "store_queue_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue_axi",

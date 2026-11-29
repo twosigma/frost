@@ -37,6 +37,12 @@ FIXTURE_PROOFS = {
     "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_launch_advance": (
         ROOT / "formal/vec_head_mmu.sby"
     ),
+    **{
+        f"tests/test_vec_scalar_boundary_mutations.py::test_vec_scalar_boundary_rejects_missing_mmio[{case}]": (
+            ROOT / "formal/vec_scalar_boundary.sby"
+        )
+        for case in ("load", "store")
+    },
     "tests/test_pa_bridge_mutation.py::test_wide_bridge_rejects_32_bit_offset": (
         PA_BRIDGE_PROOF
     ),

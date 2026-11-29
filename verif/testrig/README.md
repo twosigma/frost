@@ -517,7 +517,7 @@ legal controls. The memory trace checks traps before an access.
 [Integer](vector_source_widths_integer.S) · [Floating point](vector_source_widths_fp.S)
 · [Memory](vector_source_widths_memory.S)
 
-The `--vector-directed` option replays 27 directed base-V and Zfa traces (the
+The `--vector-directed` option replays 28 directed base-V and Zfa traces (the
 directed segment trace `vector_segment.S` runs with `--vector-segments`):
 
 | Trace | Instruction family and coverage |
@@ -537,6 +537,7 @@ directed segment trace `vector_segment.S` runs with `--vector-segments`):
 | [`vector_fof.S`](vector_fof.S) | Aligned `vle{8,16,32,64}ff.v` loads at the `0xC0000000` cached-DDR upper boundary: later-element `vl` trimming, masked fault preservation, and element-0 traps |
 | [`vector_vstart_resume.S`](vector_vstart_resume.S) | Nonzero-`vstart` resumption across strided, indexed (including in-place `vd == vs2`), segment, and fault-only-first loads and stores: prestart preservation, `vstart >= vl`, fault-only-first trimming at `i > vstart` and `i == vstart`, fault-triggered resumption, and scalar store readbacks |
 | [`vector_uncached.S`](vector_uncached.S) | Uncached vector loads and stores across low BRAM, MMIO, APLIC, and IMSIC windows (unit-stride `e8..e64`, masked, mask `vlm`/`vsm`, whole-register under `vill`, strided, ordered and unordered indexed, mixed DDR/BRAM/MMIO/APLIC gather, unit-stride and strided segments, fault-only-first trimming at `0x40000` and `0x40031000`, alignment and unmapped PMA faults, partial element-1 `vstart` traps, nonzero-`vstart` resume, and scalar store readbacks) |
+| [`vector_scalar_nc_io_order.S`](vector_scalar_nc_io_order.S) | Retired cached vector stores followed immediately by scalar NC/IO loads and stores, without an intervening fence or CSR write, with scalar and vector-store value readbacks. Sv39 NC/IO mappings use the fixture's device shadow RAM; the fixed BRAM write path does not support scalar NC/IO stores. The fixture does not model DDR alias transport, which the LQ/SQ boundary tests cover |
 | [`vector_int_compare.S`](vector_int_compare.S) | Vector, scalar, and immediate integer comparisons at `SEW = 32` and `64`, mask-undisturbed preservation, and signed/unsigned ordering |
 | [`vector_int_widen_narrow.S`](vector_int_widen_narrow.S) | Widening add/sub/mul/macc, `vzext`/`vsext`, narrowing right shifts, shift-amount masking, legal overlaps, and illegal width/LMUL traps |
 | [`vector_fixed_point.S`](vector_fixed_point.S) | Saturating add/sub, averaging add/sub, `vsmul`, scaling shifts, and narrowing clips across all four `vxrm` modes, sticky `vxsat`, and overlap traps |

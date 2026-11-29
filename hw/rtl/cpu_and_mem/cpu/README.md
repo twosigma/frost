@@ -702,7 +702,10 @@ parking, committed-store draining and interrupt shielding by the physical
 device quadrant, so these memory loads do not wait for committed stores to
 drain. An interrupt or debug halt can flush an accepted load and cause it
 to perform another read after resumption. All such targets are idempotent
-memory. Alias stores retire after their bus response; NC/IO low-BRAM stores
+memory. Both scalar queues hold NC/IO accesses behind every older live vector memory
+owner, including a cached backing range with a different PPN. Younger vector
+entries do not hold an older scalar access.
+Alias stores retire after their bus response; NC/IO low-BRAM stores
 are buffered and can retire before their response. Device registers retain
 the full device mechanism regardless of PBMT. soc_top sends an
 alias access as one single-beat transfer of the real DDR address through the

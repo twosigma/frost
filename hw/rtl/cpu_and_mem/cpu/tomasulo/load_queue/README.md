@@ -622,8 +622,11 @@ entry a second row: the table entries older than it, built in the entry's first
 valid cycle like the AMO row (retired table entries count as older without a
 tag compare), and cleared bit by bit as table entries finish. An entry is held
 while a row entry is live and its range is unknown, the entry's own address is
-unknown, or the two ranges share a sector; LRs and AMOs are held by every older
-live entry. The hold joins the older-AMO bit in one registered per-entry block,
+unknown, or the two ranges share a sector; LRs, AMOs and NC/IO loads are held
+by every older live entry. NC/IO aliases may carry a different PPN from the
+cached backing address. The address update captures `is_mmio` before the
+registered overlap becomes usable, so the unknown-address hold covers that
+transition; younger vector entries never cause the hold. The hold joins the older-AMO bit in one registered per-entry block,
 `issue_block_q`, which the issue selector reads in place of the AMO block
 (including for the ROB-head entry, since a retired vector store can still be
 writing) and which releases a staged entry like the AMO fence does. With the

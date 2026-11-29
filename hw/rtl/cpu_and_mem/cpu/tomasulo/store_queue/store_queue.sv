@@ -1134,8 +1134,9 @@ module store_queue #(
   (* keep = "true" *)logic [DEPTH-1:0] sq_cached_plain_class;
   (* keep = "true" *) logic [DEPTH-1:0] sq_precise_class, sq_plain_fast_class;
   logic [DEPTH-1:0] drain_entry_ready, drain_sc_order_ok;
-  // Range-ordering holds against the vector memory table, registered. An SC
-  // waits for every older live vector memory instruction. The store queue
+  // Range-ordering holds against the vector memory table, registered. SC
+  // and NC/IO stores wait for every older live vector memory instruction;
+  // NC/IO aliases need not share the cached backing PPN. The store queue
   // drains only at drain_idx_q, so CURSOR_ONLY=1 tracks every entry's
   // older-VMT row while running sector and overlap checks only for the cursor.
   logic [DEPTH-1:0] vec_hold_d, vec_hold_q;
@@ -1149,7 +1150,7 @@ module store_queue #(
       .i_rst       (!i_rst_n),
       .i_valid     (sq_valid),
       .i_tag_flat  (sq_rob_tag_flat),
-      .i_atomic    (sq_is_sc),
+      .i_atomic    (sq_is_sc | sq_is_mmio),
       .i_head_tag  (i_rob_head_tag),
       .i_upd_valid (1'b0),
       .i_upd_idx   ('0),
