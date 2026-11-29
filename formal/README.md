@@ -41,7 +41,8 @@ Run through the pinned Docker image:
 
 Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
-run. The runner's default timeout is 40 minutes. `csr_file:bmc`,
+run. The runner's default timeout is 40 minutes;
+`rs_payload_twin:bmc_operands` has 45 minutes. `csr_file:bmc`,
 `csr_file:bmc_perf_off`, `csr_file:vector_bmc`, and `reorder_buffer:bmc` each
 have 90 minutes.
 The 75-minute ROB retirement successor job allows 10 minutes for setup,
@@ -119,8 +120,10 @@ fast test checks task membership, matching SBY and runner limits, and the sum
 against the workflow limit.
 
 The following data and store BMC allowances, except those of
-`coherence_store_home`, round twice the measured runtime up to
-five-minute increments. Measurements ran beside one other formal job.
+`coherence_store_home` and `coherence_store_boundary:bmc_amo_same`, round
+twice the measured runtime up to five-minute increments. The same-sector AMO
+flow allowance leaves at least 2.2 times its measured runtime, as detailed
+below. The earlier local measurements ran beside one other formal job.
 Word variants share their word-0 representative's allowance;
 the listed L1D store-data BMCs keep depth 40.
 
@@ -150,7 +153,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_intervening_other_flow` | 13,200 / 220 |
 | `coherence_store_boundary` | `bmc_intervening_same_value` | 10,800 / 180 |
 | `coherence_store_boundary` | `bmc_intervening_other_value` | 15,840 / 264 |
-| `coherence_store_boundary` | `bmc_amo_same` | 6,600 / 110 |
+| `coherence_store_boundary` | `bmc_amo_same` | 12,600 / 210 |
 | `coherence_store_boundary` | `bmc_amo_other` | 6,900 / 115 |
 | `coherence_store_boundary` | `bmc_amo_other_c2b` | 5,400 / 90 |
 | `coherence_store_boundary` | `bmc_amo_other_home_state` | 600 / 10 |
@@ -298,7 +301,15 @@ Fast tests pin the complete contracts, source
 specialization, registration, shard membership and allowances.
 
 The store-boundary AMO flow BMCs run in dedicated jobs: `bmc_amo_same` in a
-130-minute job (110-minute allowance plus setup). The different-sector
+230-minute job (210-minute allowance plus 20 minutes for setup). It took
+5,477.64 seconds in [main run 46098319719, job 140862620401](https://github.com/twosigma/frost/actions/runs/46098319719/job/140862620401),
+following 5,327.64 seconds in [run 45941057653](https://github.com/twosigma/frost/actions/runs/45941057653/job/140349875393)
+and 5,081.68 seconds in [run 46029156161](https://github.com/twosigma/frost/actions/runs/46029156161/job/140626077798).
+The matching 12,600-second SBY and runner limits give 2.30 times the largest
+measurement; the CI job gives 2.27 times that measurement plus the conservative
+10-minute setup budget. This fits below the hosted runner's 360-minute maximum
+without splitting the existing 16-assertion flow proof. Its property guards,
+depth, engine and define inputs are unchanged. The different-sector
 assertions run as four tasks without cross-partition assumptions:
 `bmc_amo_other` (14 assertions) in a 135-minute job, `bmc_amo_other_c2b` (the two
 C2b write-busy assertions) and `bmc_amo_other_home_state` in a 120-minute job,
@@ -324,7 +335,7 @@ the hart maintenance covers and the reset-state lemma induction) and the
 tasks with a 210-minute limit. The home
 tasks run in two jobs: the default home tasks in a 355-minute job and
 the `FAST_TAG_LAUNCH=1` home tasks in a 165-minute job.
-Ten jobs split the rest: Vector (the vector CSR
+Eleven jobs split the rest: Vector (the vector CSR
 tasks, `vec_vtype_tracker`, `vec_lmul_legality_equiv` and `vec_vmu`, 141
 minutes), two Line client links jobs (98 and 80 minutes), Memory
 management (the page table
@@ -336,16 +347,79 @@ blocks (its helper blocks, its AMO datapath and the range holds at its
 address-update port, 77: about 2.2 times their 30 minutes on a development
 host, plus setup), Frontend and predictor (branch prediction hand-off, release,
 walk-past and fetch shadow capture, backing BTB, predictor fetch contract and
-predictor mutations, 150), Block proofs (the flash-valid cache bits, the vector
-memory tracker, the wrapper and payload-twin operand comparisons, the
+predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
+and both `tomasulo_wrapper_commit_bus` tasks, 180), Block proofs (the flash-valid
+cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
-150), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
+180), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
 shim, engine-op and mutation proofs alongside the vector memory head and
 store-queue hold proofs, 140), and Other tasks (124). Other tasks takes every task that no
 other job selects, so new small equivalence proofs and block proofs go there
 unless they belong to one of the named areas; the fast test that requires
 exactly one job per task checks the placement.
 Job limits include image setup.
+
+The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper
+and 29 in Block proofs. The newest completed main measurements before the
+16-entry store queue and vector engine updates give these task-duration sums
+(seconds, excluding setup):
+
+| Main run and job | Tomasulo wrapper (12 tasks) | Block proofs (29 tasks) |
+| --- | ---: | ---: |
+| [45880835128 / 140148404287](https://github.com/twosigma/frost/actions/runs/45880835128/job/140148404287) | 3,286.11 | 2,715.72 |
+| [45941057653 / 140349879804](https://github.com/twosigma/frost/actions/runs/45941057653/job/140349879804) | 3,295.48 | 2,818.13 |
+| [46029156161 / 140626083452](https://github.com/twosigma/frost/actions/runs/46029156161/job/140626083452) | 3,658.28 | 3,388.39 |
+| [46098319719 / 140862623037](https://github.com/twosigma/frost/actions/runs/46098319719/job/140862623037) | 3,924.26 | 3,428.15 |
+
+These sums use the per-task `--durations=0` call records, including the commit
+bus in the wrapper group. Summing each task's maximum across these four runs
+gives 3,929.60 and 3,506.58 seconds respectively. The last job's pytest total
+was 7,352.84 seconds and its setup took about 2.9 minutes. The new limits use
+the larger 10-minute setup budget and at least 2.2 times each group's measured
+time; local measurements of the updated sources are recorded below.
+
+Fresh local runs on 2026-11-28 used RTL from `3091a7bd0`, including the
+16-entry store queue and vector engine updates, in the `frost` image with
+Yosys/SBY 0.70. All 41 tasks passed using the CI depths, engines and runner
+limits in effect before this change, with at most two formal batches running
+together. The vector tracker
+tasks took 86.12 seconds (`vmt_bmc`) and 1.47 seconds (`cover`). The table sums
+the per-task pytest call durations by target; the budget column takes each
+task's maximum across the four hosted runs and its fresh local measurement.
+Use the two jobs' `pytest_filter` values in [the workflow](../.github/workflows/ci.yml)
+with `pytest tests/test_run_formal.py -m formal -k FILTER -v --durations=0`
+inside the image to repeat the measurements.
+
+| Target | Tasks | Local seconds | Budget seconds |
+| --- | ---: | ---: | ---: |
+| `tomasulo_wrapper` | 10 | 2,784.04 | 3,832.37 |
+| `tomasulo_wrapper_commit_bus` | 2 | 107.76 | 113.87 |
+| `cache_flash_valid` | 6 | 709.19 | 722.78 |
+| `vec_vmt` | 2 | 87.59 | 90.05 |
+| `reservation_station` | 4 | 435.24 | 435.91 |
+| `rs_mem_broadcast` | 3 | 76.03 | 77.09 |
+| `rat_checkpoint_restore` | 9 | 818.48 | 873.34 |
+| `home_seat_next_equiv` | 4 | 251.93 | 255.67 |
+| `rs_payload_twin` (operand task) | 1 | 1,185.02 | 1,185.02 |
+
+The resulting job budgets include the conservative setup allowance:
+
+| Job | Per-task maxima plus 600-second setup | CI limit | Margin |
+| --- | ---: | ---: | ---: |
+| Tomasulo wrapper | 4,546.24 seconds (75.77 minutes) | 180 minutes | 2.38 times |
+| Block proofs | 4,239.86 seconds (70.66 minutes) | 180 minutes | 2.55 times |
+
+Fast tests require exactly these 12 and 29 tasks, exclusive placement of every
+formal case, matching SBY and runner limits for `bmc_amo_same` and
+`bmc_operands`, and at least 2.2 times the recorded measurements plus setup
+within the hosted 360-minute ceiling.
+The existing define-input declarations continue to cover these tasks; the
+runner unit tests check their membership and read scopes.
+
+The payload twin's operand task has matching 2,700-second SBY and runner
+allowances, 2.28 times its 1,185.02-second local result. The former generic
+2,400-second runner backstop gave only 2.03 times that result. Its proof
+script, depth, engine, property guards and define inputs keep the same values.
 
 In Block proofs, the `rs_mem_broadcast` portable proof (`prove`) took 53
 seconds and the Xilinx LUT proof (`prove_prims`) took 52. Both use depth-2
@@ -508,7 +582,8 @@ CI runs these comparisons in a formal shard of their own, `Primitive forms`,
 which takes the `*_twin` targets and the read select's `xilinx` tasks, and also
 the INT_RS issue-tag copy proofs `rs_issue_tag_banks` and `rs_issue_tag_copies`
 and the tagged predictor's table-copy proof `tage_copy_convergence`. The
-payload twin's operand group runs with the wrapper in `Block proofs`.
+payload twin's operand group runs in `Block proofs`; the wrapper and its
+registered commit bus run in `Tomasulo wrapper`.
 
 ## Targets
 
