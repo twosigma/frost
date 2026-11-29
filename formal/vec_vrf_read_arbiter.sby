@@ -1,0 +1,44 @@
+[tasks]
+port4_control_prove control
+port4_bmc_v128 data bmc v128
+port4_cover_v128 data cover v128
+port4_bmc_v256 data bmc v256
+port4_cover_v256 data cover v256
+port4_bmc_v512 data bmc v512
+port4_cover_v512 data cover v512
+
+[options]
+control: mode prove
+control: depth 3
+bmc: mode bmc
+bmc: depth 12
+cover: mode cover
+cover: depth 8
+timeout 60
+bmc: timeout 600
+bmc: aigsmt boolector
+
+[engines]
+control: smtbmc boolector
+cover: smtbmc boolector
+bmc: abc bmc3
+
+[script]
+read -formal -sv vec_vrf_read_arbiter.sv vec_vrf.sv vec_vrf_read_arbiter_formal.sv
+control: chparam -set CONTROL 1 vec_vrf_read_arbiter_formal
+v128: chparam -set VLEN 128 vec_vrf_read_arbiter_formal
+v256: chparam -set VLEN 256 vec_vrf_read_arbiter_formal
+v512: chparam -set VLEN 512 vec_vrf_read_arbiter_formal
+hierarchy -top vec_vrf_read_arbiter_formal
+script free_undefined.ys
+prep -top vec_vrf_read_arbiter_formal
+control: select -assert-count 3 t:$check r:FLAVOR=assert %i
+control: select -assert-count 2 t:$check r:FLAVOR=cover %i
+data: select -assert-count 4 t:$check r:FLAVOR=assert %i
+data: select -assert-count 5 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vrf.sv
+vec_vrf_read_arbiter_formal.sv
+free_undefined.ys

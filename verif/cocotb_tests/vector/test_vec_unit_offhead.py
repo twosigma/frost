@@ -298,8 +298,16 @@ class VecUnitBench:
             "hm_state": int(dut.u_head_mmu.state_q.value),
             "hm_vec_idle": int(dut.u_head_mmu.i_vec_idle.value),
         }
+        grant = int(dut.port4_grant.value)
+        requests = (int(dut.vmu_xr_req.value) << 2) | (int(dut.vhead_vrf_read_req.value) << 1) | int(dut.ov_port4_req.value)
+        reads = (int(dut.vmu_xr_en.value) << 2) | (int(dut.vhead_vrf_read_en.value) << 1) | int(dut.ov_xr_en.value)
+        assert not (reads & ~grant), "An ungranted producer read port 4"
+        expected = reads or (1 << (requests.bit_length() - 1) if requests else 0)
         await RisingEdge(dut.i_clk)
         await ReadOnly()
+        assert int(dut.port4_grant.value) == (0 if vals["i_rst"] else expected), (
+            "Port ownership changed before capture or missed retired-store priority"
+        )
         return sample
 
     async def reset(self) -> None:
@@ -906,7 +914,7 @@ async def test_nearly_full_viq_staged_commit_and_port_handoff(dut: Any) -> None:
     assert got_sum == 1 + num_adds, f"v12 mismatch: {got_sum} != {1 + num_adds}"
 
     # Part B: Port-4 handoff between u_head_mmu / u_vmu (unit-stride vector store
-    # vse32.v of v19 at tag 0) and masked vcpop.m of v16 at tag 1 (pauses in
+    # masked vse32.v of v19 at tag 0) and masked vcpop.m of v16 at tag 1 (pauses in
     # OV_CHK across vhead_port_claim_q and in OV_RD0 with ov_s2_cap_q == 1
     # across vmu_busy_q!). Distinct store data in v19 ensures an overwrite of
     # ov_s2_q during OV_RD0 changes the popcount.
@@ -946,7 +954,7 @@ async def test_nearly_full_viq_staged_commit_and_port_handoff(dut: Any) -> None:
         i_alloc_is_vload=0,
         i_alloc_vmt_idx=0,
         i_alloc_vtype=vtype32,
-        i_alloc_insn=enc_vse32(19),
+        i_alloc_insn=enc_vse32(19) & ~(1 << 25),
     )
     await b.tick(
         i_alloc=1,

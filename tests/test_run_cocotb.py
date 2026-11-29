@@ -4024,7 +4024,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_unit",
             description=(
                 f"Vector unit off-head completion, full/partial flushes, ROB wrap, "
-                f"commit staging and nearly full VIQ at VLEN {vlen}"
+                f"read-port ownership, commit staging and nearly full VIQ at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )

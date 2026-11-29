@@ -31,6 +31,10 @@ async def edge(dut: Any) -> None:
 
 def put(dut: Any, **values: int) -> None:
     """Write the named input ports."""
+    if values.get("rst") == 1:
+        for name in ("xr_grant", "vrf_read_grant"):
+            if name not in values and hasattr(dut, "i_" + name):
+                getattr(dut, "i_" + name).value = 1
     for name, value in values.items():
         getattr(dut, "i_" + name).value = value
 
@@ -123,7 +127,7 @@ async def test_sectors_and_writeback(dut: Any) -> None:
         previous_request = None
         for cycle in range(3000):
             ready = cycle % 13 >= 5
-            put(dut, lc_req_ready=ready, lc_resp_valid=0)
+            put(dut, lc_req_ready=ready, lc_resp_valid=0, xr_grant=int(cycle % 7 >= 2))
             if pending and cycle > 180 and rng.randrange(3) != 0:
                 ids = list(pending)
                 rid = rng.choice(ids)
@@ -188,6 +192,7 @@ async def test_sectors_and_writeback(dut: Any) -> None:
                             first <= (vb >> eew) <= last and active >> (vb >> eew) & 1
                         ), "write beyond active/fault boundary"
                         regs[addr][b] = data >> (8 * b) & 255
+            assert not int(dut.o_xr_en.value) or int(dut.i_xr_grant.value)
             xr = (
                 int.from_bytes(regs[int(dut.o_xr_addr.value)], "little")
                 if int(dut.o_xr_en.value)

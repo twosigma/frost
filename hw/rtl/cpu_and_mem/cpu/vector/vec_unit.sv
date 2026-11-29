@@ -523,7 +523,9 @@ module vec_unit #(
   // Shared VRF memory-side read & write ports on u_engine
   logic [4:0] xr_addr;
   logic [VLEN-1:0] xr_data;
-  logic vmu_xr_en;
+  logic vmu_xr_en, vmu_xr_req, vhead_vrf_read_req;
+  logic [2:0] port4_grant;
+  logic ov_port4_req;
   logic [4:0] vmu_xr_addr;
   logic vhead_vrf_read_en;
   logic [4:0] vhead_vrf_read_addr;
@@ -948,11 +950,24 @@ module vec_unit #(
   assign ov_partial_killed = (ov_state_q != OV_IDLE) && i_flush_en && is_younger(
       ov_tag_q, i_flush_tag, head_tag_q
   );
-  assign ov_port4_busy = vmu_busy_q || vhead_port_claim_q;
+  // Keep the existing serialized admission policy in this structural step.
+  // Reserve the read port while waiting for an operand or the VMU to drain,
+  // so releasing that hazard does not add an arbitration cycle. Ownership
+  // alone performs no read; hazards and serialized busy/claim checks still
+  // gate ov_xr_en, and retired VMU gathering retains the higher priority.
+  assign ov_port4_req = !flush_spec_d1_q && !ov_partial_killed &&
+      (((ov_state_q == OV_IDLE) && (|ov_pend_q)) ||
+       (ov_state_q == OV_CHK) || (ov_state_q == OV_RD0));
+  assign ov_port4_busy = !port4_grant[0] || vmu_busy_q || vhead_port_claim_q;
+  vec_vrf_read_arbiter u_port4_arbiter (
+      .i_clk(i_clk), .i_rst(i_rst),
+      .i_request({vmu_xr_req, vhead_vrf_read_req, ov_port4_req}),
+      .i_read({vmu_xr_en, vhead_vrf_read_en, ov_xr_en}), .o_grant(port4_grant)
+  );
   assign ov_xr_en = !ov_port4_busy && !flush_spec_d1_q && !ov_partial_killed &&
       (((ov_state_q == OV_CHK) && !ov_hazard) || (ov_state_q == OV_RD0));
-  assign xr_addr = vmu_busy_q         ? vmu_xr_addr :
-                   vhead_port_claim_q ? vhead_vrf_read_addr :
+  assign xr_addr = port4_grant[2] ? vmu_xr_addr :
+                   port4_grant[1] ? vhead_vrf_read_addr :
                    (ov_state_q == OV_RD0) ? 5'd0 : ov_vs2;
 
   assign ov_done = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !ov_partial_killed &&
@@ -1121,6 +1136,8 @@ module vec_unit #(
       .o_rf_read_en             (hmmu_rf_read_en),
       .o_rf_read_addr           (hmmu_rf_read_addr),
       .i_rf_read_data           (i_rf_read_data),
+      .o_vrf_read_req           (vhead_vrf_read_req),
+      .i_vrf_read_grant         (port4_grant[1]),
       .o_vrf_read_en            (vhead_vrf_read_en),
       .o_vrf_read_addr          (vhead_vrf_read_addr),
       .i_vrf_read_data          (xr_data),
@@ -1275,6 +1292,8 @@ module vec_unit #(
       .o_done            (vmu_done),
       .o_vmt_done_valid  (vmu_vmt_done_valid),
       .o_vmt_done_idx    (vmu_vmt_done_idx),
+      .o_xr_req          (vmu_xr_req),
+      .i_xr_grant        (port4_grant[2]),
       .o_xr_en           (vmu_xr_en),
       .o_xr_addr         (vmu_xr_addr),
       .i_xr_data         (xr_data),
@@ -1404,6 +1423,10 @@ module vec_unit #(
       assert (!zero_vmt_done_valid || o_vmt_done_mask[zero_vmt_done_idx]);
       assert (!vmu_vmt_done_valid || o_vmt_done_mask[vmu_vmt_done_idx]);
       assert ($onehot0({ov_xr_en, vhead_vrf_read_en, vmu_xr_en}));
+      assert ($onehot0(port4_grant));
+      assert (!ov_xr_en || port4_grant[0]);
+      assert (!vhead_vrf_read_en || port4_grant[1]);
+      assert (!vmu_xr_en || port4_grant[2]);
       assert (!(vmu_xw_en && vhead_vrf_write_en));
       assert (!(fp_read_q && hmmu_rf_read_en));
       assert (!(desc_launch_valid && vmem_desc_valid_q));

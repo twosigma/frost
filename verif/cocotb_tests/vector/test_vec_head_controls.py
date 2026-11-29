@@ -92,6 +92,7 @@ class Bench:
             i_commit_tag=3,
             i_commit_exception=0,
             i_vec_idle=1,
+            i_vrf_read_grant=1,
             i_csr_wb_pending=0,
             i_sq_committed_empty=1,
             i_int_take_armed=0,
@@ -645,6 +646,32 @@ async def test_uncached_settle_flush_no_launch(dut: Any) -> None:
                 no_publication(sample)
                 assert int(dut.o_unc_req_valid.value) == 0
             assert int(dut.state_q.value) == IDLE
+
+
+@cocotb.test()
+async def test_optional_mask_read_and_grant(dut: Any) -> None:
+    """Unmasked forms ignore v0 and its grant; masked forms wait for capture."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    for insn in (0x02056407, 0x02808407, 0x02B08407):
+        await b.reset(insn=insn, vl=4, vtype=0x10)
+        saw_base = False
+        for _ in range(10):
+            sample = await b.tick(i_vrf_read_grant=0, i_vrf_read_data=0)
+            saw_base |= bool(sample["o_rf_read_en"])
+            assert sample["o_vrf_read_en"] == 0
+            assert int(dut.o_vrf_read_req.value) == 0
+        assert saw_base, "Base capture depended on an unused vector read grant"
+    await b.reset(insn=0x00056407, vl=4, vtype=0x10)
+    for _ in range(9):
+        sample = await b.tick(i_vrf_read_grant=0, i_vrf_read_data=0)
+        assert sample["o_vrf_read_en"] == 0
+        no_publication(sample)
+    assert int(dut.state_q.value) == WAIT
+    sample = await b.tick(i_vrf_read_grant=1, i_vrf_read_data=5)
+    assert sample["o_vrf_read_en"] == 1 and sample["o_rf_read_en"] == 1
+    await b.tick()
+    assert int(dut.active_mask_q.value) == 5
 
 
 @cocotb.test()

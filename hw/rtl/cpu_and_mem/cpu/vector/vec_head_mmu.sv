@@ -24,7 +24,8 @@
   the head with older vector and CSR work settled, this unit:
     1. Reads architectural vl, vtype, vstart, integer base rs1 (via the extra
        integer RF read port; a strided form's stride rs2 follows on the same
-       port), and mask register v0 (via the VRF read port).
+       port), and v0 only for a masked ordinary form. Head mask/index and
+       uncached-store reads wait for the shared VRF grant through capture.
     2. Checks register-group legality from architectural vtype (vill except on
        whole-register forms, EMUL in [1/8, 8], register-group alignment, a
        masked form's data group containing v0, a masked indexed form's index
@@ -125,7 +126,9 @@ module vec_head_mmu #(
     output logic [     4:0] o_rf_read_addr,
     input  logic [XLEN-1:0] i_rf_read_data,
 
-    // VRF read port (v0)
+    // Shared VRF read port: request ahead of read, retain grant through capture.
+    output logic            o_vrf_read_req,
+    input  logic            i_vrf_read_grant,
     output logic            o_vrf_read_en,
     output logic [     4:0] o_vrf_read_addr,
     input  logic [VLEN-1:0] i_vrf_read_data,
@@ -372,6 +375,7 @@ module vec_head_mmu #(
   // --------------------------------------------------------------------------
   logic dec_is_store, dec_vm, dec_is_whole, dec_is_mask, dec_strided, dec_indexed;
   logic dec_seg, dec_unit_seg, dec_ff;
+  logic dec_needs_mask, vrf_read_d1_q;
   logic [4:0] dec_vd_vs3, dec_rs1, dec_umop;
   logic [2:0] dec_width, dec_nf;
   // The width field's EEW (an indexed form's index EEW) and the data EEW
@@ -998,10 +1002,11 @@ module vec_head_mmu #(
             end else if (!head_matches_q || i_int_take_armed) begin
               state_q <= HM_IDLE;
               wait_q  <= 1'b0;
-            end else if (i_vec_idle && !i_csr_wb_pending) begin
+            end else if (i_vec_idle && !i_csr_wb_pending &&
+                         (!dec_needs_mask || i_vrf_read_grant)) begin
               // Older registered commits have landed in csr_file, VIQ, VRF,
-              // and integer RF; o_rf_read_en and o_vrf_read_en sample rs1 and v0
-              // on this clock edge.
+              // and integer RF. The integer base is independent of port 4;
+              // only a masked ordinary form samples v0 on this edge.
               vl_q         <= i_vl;
               vtype_q      <= i_vtype;
               vstart_q     <= i_vstart;
@@ -1556,7 +1561,7 @@ module vec_head_mmu #(
           end
 
           // o_vrf_read_addr presents the index register in this cycle.
-          HM_RUN_IDX: state_q <= HM_RUN_IDX_CAP;
+          HM_RUN_IDX: if (i_vrf_read_grant) state_q <= HM_RUN_IDX_CAP;
 
           // The run stops at a faulting element above 0 and completes; vl
           // becomes that element at retirement. Yield while unshielded if an
@@ -1600,7 +1605,7 @@ module vec_head_mmu #(
                 shield_q       <= 1'b0;
                 unc_bus_hold_q <= 1'b0;
               end
-            end else begin
+            end else if (i_vrf_read_grant) begin
               state_q <= HM_RUN_UNC_PRE;
             end
           end
@@ -1614,7 +1619,8 @@ module vec_head_mmu #(
                 shield_q       <= 1'b0;
                 unc_bus_hold_q <= 1'b0;
               end
-            end else if (i_unc_port_ready && !cancel_outputs) begin
+            end else if (i_unc_port_ready && !cancel_outputs &&
+                         (!is_store_q || (i_vrf_read_grant && vrf_read_d1_q))) begin
               unc_req_q      <= 1'b1;
               unc_is_store_q <= is_store_q;
               unc_addr_q     <= unc_field_pa;
@@ -1699,9 +1705,24 @@ module vec_head_mmu #(
   // Outputs
   // --------------------------------------------------------------------------
   logic read_regs_now;
+  assign dec_needs_mask = !dec_vm && !dec_is_whole && !dec_is_mask;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) vrf_read_d1_q <= 1'b0;
+    else vrf_read_d1_q <= o_vrf_read_en;
+  end
+  // The wait bubble and the element-seek/settle states reserve the port in
+  // advance, so an uncontended read keeps its existing service interval.
+  assign o_vrf_read_req = !cancel_outputs &&
+      (((state_q == HM_WAIT) && dec_needs_mask) ||
+       ((state_q == HM_RUN_SEEK) && idx_q) || (state_q == HM_RUN_IDX) ||
+       (is_store_q && ((state_q == HM_RUN_UNC_RD) || (state_q == HM_RUN_UNC_PRE) ||
+        ((state_q == HM_RUN_SETTLE) && !p0_cached_q) ||
+        ((state_q == HM_RUN_WAIT) && i_vmu_done && !next_field_is_cached) ||
+        ((state_q == HM_RUN_UNC_WAIT) && !next_field_is_cached))));
   assign read_regs_now = !cancel_outputs && (state_q == HM_WAIT) && wait_q &&
                          head_matches_q && !i_int_take_armed &&
-                         i_vec_idle && !i_csr_wb_pending;
+                         i_vec_idle && !i_csr_wb_pending &&
+                         (!dec_needs_mask || i_vrf_read_grant);
 
   logic read_stride_now;
   assign read_stride_now = !cancel_outputs &&
@@ -1710,11 +1731,12 @@ module vec_head_mmu #(
   assign o_rf_read_addr = ((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)) ?
       dec_umop : dec_rs1;
   logic read_index_now, read_store_vrf_now;
-  assign read_index_now = !cancel_outputs && !run_mismatch_hold && (state_q == HM_RUN_IDX);
+  assign read_index_now = !cancel_outputs && !run_mismatch_hold &&
+      (state_q == HM_RUN_IDX) && i_vrf_read_grant;
   assign read_store_vrf_now = !cancel_outputs && !run_mismatch_hold &&
-      is_store_q &&
+      is_store_q && i_vrf_read_grant &&
       ((state_q == HM_RUN_UNC_RD) || (state_q == HM_RUN_UNC_PRE));
-  assign o_vrf_read_en = read_regs_now || read_index_now || read_store_vrf_now;
+  assign o_vrf_read_en = (read_regs_now && dec_needs_mask) || read_index_now || read_store_vrf_now;
   assign o_vrf_read_addr = (state_q == HM_RUN_IDX) ? idx_reg :
       (is_store_q && ((state_q == HM_RUN_UNC_RD) || (state_q == HM_RUN_UNC_PRE))) ?
       elem_vrf_reg : 5'd0;
@@ -1861,6 +1883,10 @@ module vec_head_mmu #(
 `endif
 `endif
 
+
+`ifdef FORMAL
+  always_comb assume (i_vrf_read_grant);
+`endif
 
 `ifdef VEC_HEAD_MMU_PROOF
   logic f_past_valid = 1'b0;

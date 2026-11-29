@@ -26,7 +26,9 @@
     - Sectors whose active byte mask is all-zero (all elements masked off) are
       skipped without issuing a line-client request.
     - Store sectors gather their active VRF bytes across 1..3 VRF read beats
-      before issuing a masked 32-byte sector write.
+      before issuing a masked 32-byte sector write. The shared read-port
+      grant precedes each beat and is retained through synchronous capture;
+      a denied grant leaves the read address and gather state unchanged.
     - Load sectors issue up to 6 concurrent 32-byte sector reads, buffer out-of-
       order responses per identity, and write active bytes into the VRF through
       registered write-port flops (preserving undisturbed prestart, masked-off,
@@ -77,7 +79,9 @@ module vec_vmu #(
     output logic               o_vmt_done_valid,
     output logic [VmtIdxW-1:0] o_vmt_done_idx,
 
-    // VRF read port (1-cycle registered read)
+    // VRF read port (1-cycle registered read), granted through capture.
+    output logic            o_xr_req,
+    input  logic            i_xr_grant,
     output logic            o_xr_en,
     output logic [     4:0] o_xr_addr,
     input  logic [VLEN-1:0] i_xr_data,
@@ -449,7 +453,7 @@ module vec_vmu #(
 
           VMU_ST_ADDR: begin
             // o_xr_addr presents vd_vs3_q + st_reg_cur_q on this edge.
-            issue_state_q <= VMU_ST_CAP;
+            if (i_xr_grant) issue_state_q <= VMU_ST_CAP;
           end
 
           VMU_ST_CAP: begin
@@ -506,7 +510,10 @@ module vec_vmu #(
   assign o_vmt_done_valid = o_done && free_vmt_on_done_q;
   assign o_vmt_done_idx = vmt_idx_q;
 
-  assign o_xr_en = (issue_state_q == VMU_ST_ADDR);
+  assign o_xr_req = (issue_state_q == VMU_ST_ADDR) || (issue_state_q == VMU_ST_CAP) ||
+      ((issue_state_q == VMU_SEC_ALLOC) && is_store_q && (|prep_byte_any_grp_q) &&
+       !buf_valid_q[alloc_ptr_q]);
+  assign o_xr_en = (issue_state_q == VMU_ST_ADDR) && i_xr_grant;
   assign o_xr_addr = vd_vs3_q + {2'b00, st_reg_cur_q};
 
   assign o_xw_en = xw_en_q && !i_fatal_stop && !resp_error_now && !fatal_q;

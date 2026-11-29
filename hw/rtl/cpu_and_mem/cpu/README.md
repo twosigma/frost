@@ -1091,7 +1091,15 @@ suppresses duplicate completion while the state machine enters its retirement
 or trap wait. The unit reads `rs1` through the integer register file's extra
 read port and checks `vill` (except on whole-register forms), EMUL in
 `[1/8, 8]` and register-group alignment. On masked element loads and stores,
-the data group and any index group must exclude `v0`. On indexed stores, data
+the data group and any index group must exclude `v0`. Unmasked,
+whole-register, and mask transfers do not read `v0`; their integer base read
+does not wait for the vector read-port grant. Port 4 has a registered owner
+shared by head mask/index/uncached-store reads, VMU store gathering, and
+off-head vector-to-scalar reads. A read retains its owner through synchronous
+capture. Retired VMU gathering has priority at the next free boundary;
+nonowners stall. Off-head readers reserve ownership while waiting for operand
+hazards or VMU drain, so releasing a hazard adds no arbitration cycle; the
+actual read still obeys those hazards and the existing head claim. Backend execution and uncached admission remain serialized. On indexed stores, data
 and index groups may overlap only at equal element widths. Both checks cover
 every data field of a segment. The unit then computes the active byte span
 from `vl`, `vstart` and `v0`, translates
