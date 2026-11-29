@@ -1,0 +1,79 @@
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+# The tag controller's properties without a bound, under the rIC3 model
+# checker through sby's AIGER path. The design, the properties, the
+# assumptions and the script are those of frost_tag_controller.sby; only the
+# engine differs, and with it what closes:
+#   e2e    every property of the module asserted on its own, among them the
+#          end-to-end check that a read returns the last tag written to its
+#          granule, which the joint set leaves out and frost_tag_controller.sby
+#          checks to 28 cycles
+#   joint  the conjunction frost_tag_controller.sby proves with abc pdr
+#   fair   with the fair memory: every property and the three progress and
+#          bounded-response lemmas in one proof
+# Configurations: tiny, wide and full as in frost_tag_controller.sby (full is
+# the shipped 128 memory lines per tag line), and r8 to r64, which are tiny
+# with 8, 16, 32 and 64 memory lines per tag line. The full configuration
+# needs rIC3's dynamic generalisation; with the default it does not finish
+# within the task limit. Not here because they did not finish within it:
+# every property at 16 or more lines per tag line.
+
+[tasks]
+tagctl_open_e2e_prove tiny ic3
+tagctl_open_fair_e2e_prove tiny fair ic3
+tagctl_open_joint_prove tiny joint ic3
+tagctl_open_wide_prove wide joint ic3
+tagctl_open_wide_e2e_prove wide ic3
+tagctl_open_r8_prove r8 joint ic3
+tagctl_open_r8_e2e_prove r8 ic3
+tagctl_open_r16_prove r16 joint ic3
+tagctl_open_r32_prove r32 joint ic3
+tagctl_open_r64_prove r64 joint ic3
+tagctl_open_full_prove full joint dyn
+
+[options]
+mode prove
+depth 16
+aigsmt boolector
+timeout 2400
+
+[engines]
+ic3: aiger rIC3
+dyn: aiger rIC3 --ic3-dynamic
+
+[script]
+fair: verilog_defines -D F_TAGCTL_FAIR
+joint: verilog_defines -D F_TAGCTL_JOINT
+read -formal -sv frost_tag_ram_formal.sv
+read -formal -sv frost_tag_decide.sv
+read -formal -sv frost_tag_controller.sv
+tiny: chparam -set ADDR_WIDTH 10 -set DDR_BASE 512 -set DDR_LOG2_BYTES 9 -set LINE_BYTES 32 -set LINES_PER_TAG_LINE_LOG2 2 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+wide: chparam -set ADDR_WIDTH 11 -set DDR_BASE 1024 -set DDR_LOG2_BYTES 10 -set LINE_BYTES 32 -set LINES_PER_TAG_LINE_LOG2 2 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+r8: chparam -set ADDR_WIDTH 11 -set DDR_BASE 1024 -set DDR_LOG2_BYTES 10 -set LINE_BYTES 32 -set LINES_PER_TAG_LINE_LOG2 3 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+r16: chparam -set ADDR_WIDTH 12 -set DDR_BASE 2048 -set DDR_LOG2_BYTES 11 -set LINE_BYTES 32 -set LINES_PER_TAG_LINE_LOG2 4 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+r32: chparam -set ADDR_WIDTH 13 -set DDR_BASE 4096 -set DDR_LOG2_BYTES 12 -set LINE_BYTES 32 -set LINES_PER_TAG_LINE_LOG2 5 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+r64: chparam -set ADDR_WIDTH 14 -set DDR_BASE 8192 -set DDR_LOG2_BYTES 13 -set LINE_BYTES 32 -set LINES_PER_TAG_LINE_LOG2 6 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+full: chparam -set ADDR_WIDTH 16 -set DDR_BASE 32768 -set DDR_LOG2_BYTES 14 -set LINE_BYTES 32 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+hierarchy -top frost_tag_controller
+script free_undefined.ys
+prep -top frost_tag_controller -flatten
+memory_map -keepdc
+setundef -undriven -anyseq
+
+[files]
+../hw/rtl/lib/cache/frost_tag_controller.sv
+../hw/rtl/lib/cache/frost_tag_decide.sv
+frost_tag_ram_formal.sv
+free_undefined.ys

@@ -66,6 +66,12 @@ COMPILE_ARGS := -I$(ROOT)/hw/rtl/lib/cache \
         $(ROOT)/hw/rtl/lib/cache/cache_tag_merge.sv \
         $(ROOT)/hw/rtl/lib/cache/coherence_home_array.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),frost_tag_controller)
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/lib/ram/ram.f \
+        $(ROOT)/hw/rtl/lib/cache/frost_tag_decide.sv \
+        $(ROOT)/hw/rtl/lib/cache/frost_tag_controller.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherence_l1d)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/cache/coherence_home.f

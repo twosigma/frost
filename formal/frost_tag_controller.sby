@@ -1,0 +1,97 @@
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+# The tag controller at reduced sizes. Every size below is a parameter of the
+# RTL and the address arithmetic, the root bitmap and the tag-line cache are
+# written in terms of them, so a reduced configuration runs the shipped logic
+# on fewer and narrower objects:
+#   tiny    512 bytes at 0x200 of a 10-bit address space, so main memory ends
+#           at the top of the address space as 2 GiB at 0x8000_0000 does;
+#           32-byte lines with two tags each; four memory lines per tag line,
+#           so a tag line is 8 bits; four tag lines, two cache sets, two root
+#           words of two bits
+#   wide    as tiny with 1 KiB of memory: eight tag lines, four root words
+#   full    16 KiB with the shipped 128 memory lines per tag line
+#   line64  32 KiB with the shipped 128 lines per tag line and 64-byte lines
+# The home has two read ids and one write id in each. In tiny, a tag line is
+# set, displaced to memory, read back and used within 25 cycles of reset.
+
+[tasks]
+tagctl_prove proof tiny joint
+tagctl_fair_prove proof tiny fair joint
+tagctl_bound_prove proof tiny fair bound
+tagctl_bmc safety tiny d28
+tagctl_fair_bmc safety tiny fair d28
+tagctl_full_bmc safety full d18
+tagctl_line64_bmc safety line64 d16
+tagctl_cover reach tiny
+tagctl_wide_cover reach wide
+tagctl_mutant_drop_cover mutant tiny drop
+tagctl_mutant_keep_cover mutant tiny keep
+tagctl_mutant_lose_cover mutant tiny lose
+tagctl_mutant_fold_cover mutant tiny fold
+tagctl_mutant_miss_cover mutant tiny miss
+tagctl_mutant_fresh_cover mutant tiny fresh
+
+[options]
+proof: mode prove
+proof: depth 16
+proof: aigsmt boolector
+safety: mode bmc
+d16: depth 16
+d18: depth 18
+d28: depth 28
+reach: mode cover
+reach: depth 48
+mutant: mode cover
+mutant: depth 48
+timeout 2400
+
+[engines]
+proof: abc pdr
+safety: abc bmc3
+reach: smtbmc boolector
+mutant: smtbmc boolector
+
+[script]
+fair: verilog_defines -D F_TAGCTL_FAIR
+joint: verilog_defines -D F_TAGCTL_JOINT
+bound: verilog_defines -D F_TAGCTL_BOUND
+mutant: verilog_defines -D F_TAGCTL_MUTANT
+drop: verilog_defines -D F_TAGCTL_MUTANT_DROP
+keep: verilog_defines -D F_TAGCTL_MUTANT_KEEP
+lose: verilog_defines -D F_TAGCTL_MUTANT_LOSE
+fold: verilog_defines -D F_TAGCTL_MUTANT_FOLD
+miss: verilog_defines -D F_TAGCTL_MUTANT_MISS
+fresh: verilog_defines -D F_TAGCTL_MUTANT_FRESH
+read -formal -sv frost_tag_ram_formal.sv
+~mutant: read -formal -sv frost_tag_decide.sv
+mutant: read -formal -sv frost_tag_decide_mutant.sv
+read -formal -sv frost_tag_controller.sv
+tiny: chparam -set ADDR_WIDTH 10 -set DDR_BASE 512 -set DDR_LOG2_BYTES 9 -set LINE_BYTES 32 -set LINES_PER_TAG_LINE_LOG2 2 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+wide: chparam -set ADDR_WIDTH 11 -set DDR_BASE 1024 -set DDR_LOG2_BYTES 10 -set LINE_BYTES 32 -set LINES_PER_TAG_LINE_LOG2 2 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+full: chparam -set ADDR_WIDTH 16 -set DDR_BASE 32768 -set DDR_LOG2_BYTES 14 -set LINE_BYTES 32 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+line64: chparam -set ADDR_WIDTH 16 -set DDR_BASE 32768 -set DDR_LOG2_BYTES 15 -set LINE_BYTES 64 -set CACHE_SETS 2 -set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 frost_tag_controller
+hierarchy -top frost_tag_controller
+script free_undefined.ys
+prep -top frost_tag_controller -flatten
+memory_map -keepdc
+setundef -undriven -anyseq
+
+[files]
+../hw/rtl/lib/cache/frost_tag_controller.sv
+../hw/rtl/lib/cache/frost_tag_decide.sv
+frost_tag_decide_mutant.sv
+frost_tag_ram_formal.sv
+free_undefined.ys

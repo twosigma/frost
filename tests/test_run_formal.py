@@ -3476,6 +3476,47 @@ FORMAL_TARGETS = [
         tasks=("bmc", "bmc64", "bmc16", "mutant_cover"),
     ),
     FormalTarget(
+        "frost_tag_controller.sby",
+        "RVY tag controller: a read returns the last tag written to its granule, no "
+        "tag appears without a tagged write, the root bitmap covers every set tag "
+        "and every request completes",
+        tasks=(
+            "tagctl_prove",
+            "tagctl_bmc",
+            "tagctl_fair_prove",
+            "tagctl_bound_prove",
+            "tagctl_fair_bmc",
+            "tagctl_full_bmc",
+            "tagctl_line64_bmc",
+            "tagctl_cover",
+            "tagctl_wide_cover",
+            "tagctl_mutant_drop_cover",
+            "tagctl_mutant_keep_cover",
+            "tagctl_mutant_lose_cover",
+            "tagctl_mutant_fold_cover",
+            "tagctl_mutant_miss_cover",
+            "tagctl_mutant_fresh_cover",
+        ),
+    ),
+    FormalTarget(
+        "frost_tag_controller_open.sby",
+        "RVY tag controller under rIC3: the end-to-end read check and the progress "
+        "bounds without a bound, and the safety set at the shipped tag-line width",
+        tasks=(
+            "tagctl_open_e2e_prove",
+            "tagctl_open_fair_e2e_prove",
+            "tagctl_open_joint_prove",
+            "tagctl_open_wide_prove",
+            "tagctl_open_wide_e2e_prove",
+            "tagctl_open_r8_prove",
+            "tagctl_open_r8_e2e_prove",
+            "tagctl_open_r16_prove",
+            "tagctl_open_r32_prove",
+            "tagctl_open_r64_prove",
+            "tagctl_open_full_prove",
+        ),
+    ),
+    FormalTarget(
         "cache_way_choice.sby",
         "A completing allocation avoids the owned-way mask, the factored completion "
         "matches its reference, a touched way is not the next victim, and the "
@@ -9485,6 +9526,77 @@ SBY_TASKS = [
     ("rvy_prove", "RVY: the target's proof with capability tags built."),
     ("rvy_cover", "RVY: the target's covers with capability tags built."),
     ("rvy_mutant_cover", "RVY: a broken merge primitive violates a tag property."),
+    ("tagctl_prove", "RVY: tag controller safety, unbounded."),
+    ("tagctl_bmc", "RVY: tag controller safety, 28 cycles."),
+    (
+        "tagctl_fair_prove",
+        "RVY: safety and engine progress with a fair memory, unbounded.",
+    ),
+    ("tagctl_bound_prove", "RVY: every request answered within its bound, unbounded."),
+    ("tagctl_fair_bmc", "RVY: progress and response bounds, fair memory, 28 cycles."),
+    ("tagctl_full_bmc", "RVY: tag controller safety, 128 lines per tag line."),
+    ("tagctl_line64_bmc", "RVY: tag controller safety, 64-byte lines."),
+    (
+        "tagctl_cover",
+        "RVY: tags read back from the cache and from memory, cleared and reset.",
+    ),
+    ("tagctl_wide_cover", "RVY: the same covers with eight tag lines."),
+    (
+        "tagctl_mutant_drop_cover",
+        "RVY: a dropped tagged write violates the properties.",
+    ),
+    ("tagctl_mutant_keep_cover", "RVY: a tag kept by a data write violates them."),
+    (
+        "tagctl_mutant_lose_cover",
+        "RVY: a modified tag line lost on eviction violates them.",
+    ),
+    (
+        "tagctl_mutant_fold_cover",
+        "RVY: a tag line folded while it holds a tag violates them.",
+    ),
+    (
+        "tagctl_mutant_miss_cover",
+        "RVY: a read answered clear instead of fetched violates them.",
+    ),
+    (
+        "tagctl_mutant_fresh_cover",
+        "RVY: a tag line started clear, not read back, violates them.",
+    ),
+    ("tagctl_open_e2e_prove", "RVY: every tag controller property, unbounded."),
+    (
+        "tagctl_open_fair_e2e_prove",
+        "RVY: the same with the response bounds, fair memory.",
+    ),
+    (
+        "tagctl_open_joint_prove",
+        "RVY: tag controller safety set under rIC3, unbounded.",
+    ),
+    ("tagctl_open_wide_prove", "RVY: the safety set with eight tag lines, unbounded."),
+    (
+        "tagctl_open_wide_e2e_prove",
+        "RVY: every property with eight tag lines, unbounded.",
+    ),
+    ("tagctl_open_r8_prove", "RVY: the safety set at 8 lines per tag line, unbounded."),
+    (
+        "tagctl_open_r8_e2e_prove",
+        "RVY: every property at 8 lines per tag line, unbounded.",
+    ),
+    (
+        "tagctl_open_r16_prove",
+        "RVY: the safety set at 16 lines per tag line, unbounded.",
+    ),
+    (
+        "tagctl_open_r32_prove",
+        "RVY: the safety set at 32 lines per tag line, unbounded.",
+    ),
+    (
+        "tagctl_open_r64_prove",
+        "RVY: the safety set at 64 lines per tag line, unbounded.",
+    ),
+    (
+        "tagctl_open_full_prove",
+        "RVY: the safety set at the shipped 128 lines per tag line.",
+    ),
     ("bmc64", "Bounded check with 64-byte lines"),
     ("mutant_cover", "A mutated reference is distinguishable from the design"),
     ("bmc_mshr8", "Bounded check with eight miss-status slots"),

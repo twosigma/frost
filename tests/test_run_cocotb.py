@@ -7764,6 +7764,59 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("FROST_TEST_ARRAY_WRITE_LATENCY", "5"),
         ),
     ),
+    "frost_tag_controller": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_frost_tag_controller",
+        hdl_toplevel_module="frost_tag_controller",
+        description=(
+            "RVY tag controller against a per-granule tag array: 1 MiB of memory, "
+            "four cache sets"
+        ),
+        unit_shard="f",
+        verilator_extra_args=(
+            "--assert",
+            "-GDDR_LOG2_BYTES=20",
+            "-GCACHE_SETS=4",
+            "-GROOT_WORD_BITS=8",
+        ),
+        extra_env=(("FROST_TEST_TAG_DDR_LOG2", "20"), ("FROST_TEST_TAG_SETS", "4")),
+    ),
+    "frost_tag_controller_reduced": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_frost_tag_controller",
+        hdl_toplevel_module="frost_tag_controller",
+        description=(
+            "RVY tag controller against a per-granule tag array, in the reduced "
+            "geometry of its proofs: four memory lines per tag line"
+        ),
+        unit_shard="f",
+        verilator_extra_args=(
+            "--assert",
+            "-GDDR_LOG2_BYTES=14",
+            "-GLINES_PER_TAG_LINE_LOG2=2",
+            "-GCACHE_SETS=4",
+            "-GROOT_WORD_BITS=8",
+        ),
+        extra_env=(
+            ("FROST_TEST_TAG_DDR_LOG2", "14"),
+            ("FROST_TEST_TAG_SETS", "4"),
+            ("FROST_TEST_TAG_POS_BITS", "2"),
+        ),
+    ),
+    "frost_tag_controller_1g": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_frost_tag_controller",
+        hdl_toplevel_module="frost_tag_controller",
+        description="RVY tag controller against a per-granule tag array: 1 GiB of memory",
+        unit_shard="f",
+        verilator_extra_args=("--assert", "-GDDR_LOG2_BYTES=30"),
+        extra_env=(("FROST_TEST_TAG_DDR_LOG2", "30"),),
+    ),
+    "frost_tag_controller_2g": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_frost_tag_controller",
+        hdl_toplevel_module="frost_tag_controller",
+        description="RVY tag controller against a per-granule tag array: 2 GiB of memory",
+        unit_shard="f",
+        verilator_extra_args=("--assert", "-GDDR_LOG2_BYTES=31"),
+        extra_env=(("FROST_TEST_TAG_DDR_LOG2", "31"),),
+    ),
     "coherence_home_array": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_home_array",
         hdl_toplevel_module="coherence_home_array",
