@@ -3434,11 +3434,17 @@ async def test_nc_io_vector_alias_hold(dut: Any) -> None:
         await dut_if.reset_dut()
         model = SQModel()
         dut.i_vmt.value = _pack_vmt_entry0(
-            dut, live=True, retired=not younger, rob_tag=6 if younger else 0,
-            range_known=True, seg0=(1, 0x80000, 2, 2),
+            dut,
+            live=True,
+            retired=not younger,
+            rob_tag=6 if younger else 0,
+            range_known=True,
+            seg0=(1, 0x80000, 2, 2),
         )
         dut_if.drive_rob_head_tag(5)
-        await alloc_addr_data(dut_if, model, rob_tag=5, address=address, data=0x1234, is_mmio=mmio)
+        await alloc_addr_data(
+            dut_if, model, rob_tag=5, address=address, data=0x1234, is_mmio=mmio
+        )
         dut_if.drive_commit(5)
         await dut_if.step()
         dut_if.clear_commit()

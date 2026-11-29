@@ -36,7 +36,10 @@ def test_vec_vmt_rejects_dropped_completion(tmp_path: Path) -> None:
     # can lose optimized port aliases during conversion back to SMT.
     script = proof.read_text(encoding="utf-8")
     assert script.count("vmt_bmc: abc bmc3") == 1
-    proof.write_text(script.replace("vmt_bmc: abc bmc3", "vmt_bmc: smtbmc boolector"), encoding="utf-8")
+    proof.write_text(
+        script.replace("vmt_bmc: abc bmc3", "vmt_bmc: smtbmc boolector"),
+        encoding="utf-8",
+    )
     path = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_vmt.sv"
     source = path.read_text(encoding="utf-8")
     original = "(i_mem_valid && i_mem_idx == IW'(t))"
@@ -45,8 +48,12 @@ def test_vec_vmt_rejects_dropped_completion(tmp_path: Path) -> None:
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
         result = subprocess.run(
-            ["sby", "-f", proof.name, "vmt_bmc"], cwd=proof.parent,
-            stdout=log, stderr=subprocess.STDOUT, timeout=180, check=False,
+            ["sby", "-f", proof.name, "vmt_bmc"],
+            cwd=proof.parent,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            timeout=180,
+            check=False,
         )
     with logfile.open(encoding="utf-8") as log:
         output = "".join(deque(log, maxlen=100))

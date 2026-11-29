@@ -2010,6 +2010,10 @@ jobs:
           - shard: Vector read ownership
             pytest_filter: vec_vrf_read_arbiter
             timeout_minutes: 45
+          # Six tasks (7350 seconds), three mutations (900), ten minutes setup.
+          - shard: Vector head preparation
+            pytest_filter: vec_head_prepare or vec_unit_prepare
+            timeout_minutes: 148
           # Small equivalence proofs and block proofs without a dedicated
           # shard use this job, including wfi_commit_guard prove and cover.
           - shard: Other tasks
@@ -2024,7 +2028,7 @@ jobs:
               reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
-              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or
+              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or
               tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or
               test_lq_port1_amo_mutations)
             timeout_minutes: 124
@@ -2091,7 +2095,7 @@ jobs:
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
             tests/test_vec_head_mmu_run_hold_mutations.py \
-            tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py \
+            tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -2105,7 +2109,7 @@ jobs:
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
             tests/test_vec_head_mmu_run_hold_mutations.py \
-            tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py \
+            tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks

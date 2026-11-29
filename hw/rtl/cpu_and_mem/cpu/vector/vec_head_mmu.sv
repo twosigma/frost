@@ -21,7 +21,10 @@
   uncached-region form element by element.
 
   A VLOAD or VSTORE dispatches with RS_NONE and waits for the ROB head. Once at
-  the head with older vector and CSR work settled, this unit:
+  the head with older CSR work settled, this unit prepares ordinary unmasked
+  unit-stride spans while older vector work drains. Other forms wait for the
+  backend before preparation. All forms keep execution and publication serial:
+
     1. Reads architectural vl, vtype, vstart, integer base rs1 (via the extra
        integer RF read port; a strided form's stride rs2 follows on the same
        port), and v0 only for a masked ordinary form. Head mask/index and
@@ -112,6 +115,12 @@ module vec_head_mmu #(
 
     // Ordering & quiescence inputs
     input logic i_vec_idle,
+    // Only ordinary unmasked spans may prepare while older work drains.
+    input logic i_prepare_enable = 1'b0,
+    input logic i_older_vec_store_busy = 1'b0,
+    input logic i_vcfg_commit_valid = 1'b0,
+    input logic i_vl_trim_pending = 1'b0,
+    input logic i_flush_en = 1'b0,
     input logic i_csr_wb_pending,
     input logic i_sq_committed_empty,
     input logic i_int_take_armed,
@@ -277,10 +286,18 @@ module vec_head_mmu #(
     HM_RUN_UNC_WB,
     // Registered PMA evaluation of non-cached Sv39 leaves
     HM_WALK_EVAL_P0,
-    HM_WALK_EVAL_P1
+    HM_WALK_EVAL_P1,
+    HM_PREPARED
   } hm_state_e;
 
-  hm_state_e state_q;
+  hm_state_e state_q, prepared_resume_q, service_state;
+  logic preparing_q, prepare_eligible;
+  logic prepare_cancel, prepare_context_changed, prepare_terminal;
+  logic walk_safe_q;
+  logic [1:0] prepare_epoch_q, walk_epoch_q;
+  logic walk_owner_pending_q, walk_owner_usable_q;
+  logic [riscv_pkg::Sv39VpnBits-1:0] walk_owner_vpn_q;
+  logic walk_owner_response, walk_accept;
   logic wait_q;
   logic [TagW-1:0] tag_q;
   logic [31:0] insn_q;
@@ -729,7 +746,11 @@ module vec_head_mmu #(
   // the state select only the completed outcomes, with no extra cycle.
   assign check_va[0] = va_first_q;
   assign check_va[1] = {va_last_end_q[XLEN-1:12], 12'h000};
-  assign walk_resp_match = i_walk_resp_valid && (i_walk_resp.vpn == walk_vpn_q);
+  assign walk_owner_response = i_walk_resp_valid && walk_owner_pending_q &&
+                               (i_walk_resp.vpn == walk_owner_vpn_q);
+  assign walk_resp_match = walk_owner_response && walk_owner_usable_q &&
+                           (walk_epoch_q == prepare_epoch_q) &&
+                           (i_walk_resp.vpn == walk_vpn_q);
 
   for (genvar p = 0; p < 2; p++) begin : gen_page_check
     logic [XLEN-1:0] eval_pa;
@@ -899,6 +920,66 @@ module vec_head_mmu #(
   assign commit_hit = (state_q == HM_WAIT_RETIRE) && i_commit_valid &&
                       (i_commit_tag == tag_q) && !i_commit_exception;
 
+
+  // Eligibility only enables head preparation; the existing decode still
+  // checks the full instruction and register groups. No v0 or indexed source
+  // is read by these ordinary, fully active unit-stride forms.
+  assign prepare_eligible = i_prepare_enable && head_insn_q[25] &&
+      (head_insn_q[27:26] == 2'b00) && (head_insn_q[31:29] == 3'd0) &&
+      (head_insn_q[24:20] == 5'd0) && (i_vstart == 16'd0) && (i_vl != 16'd0);
+  assign prepare_context_changed = (state_q != HM_WAIT) &&
+      ((i_vl != vl_q) || (i_vtype != vtype_q) || (i_vstart != vstart_q) ||
+       (i_translate != translate_q) || (i_eff_priv_u != eff_priv_u_q) ||
+       (i_sum != sum_q) || (i_mxr != mxr_q) || (i_pm_mode != pm_mode_q));
+  // Any partial flush conservatively restarts unpublished preparation. The
+  // first WAIT bubble lets the registered head comparison catch up.
+  assign prepare_cancel = preparing_q &&
+      (i_flush_en || i_vcfg_commit_valid || i_vl_trim_pending || i_csr_wb_pending ||
+       i_tlb_invalidate || i_int_take_armed || !i_prepare_enable ||
+       prepare_context_changed ||
+       (!((state_q == HM_WAIT) && !wait_q) &&
+        (!head_matches_q || !head_vmem_q || (head_insn_q != insn_q) ||
+         (head_vmt_idx_q != vmt_idx_q))));
+  assign prepare_terminal = (state_q == HM_COMMIT_ARM) || (state_q == HM_FAULT_ARM) ||
+                            (state_q == HM_PARTIAL_ARM) || (state_q == HM_RUN_SEEK);
+  // PREPARED executes the saved arm/seek transition on the first ready edge.
+  // A ready instruction bypasses PREPARED altogether.
+  assign service_state = (state_q == HM_PREPARED) ? prepared_resume_q : state_q;
+
+  // Svvptc requires older stores to finish before a translated lookup starts.
+  // Keep this admission rendezvous out of the shared walk request cone.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) walk_safe_q <= 1'b0;
+    else walk_safe_q <= i_sq_committed_empty && !i_older_vec_store_busy;
+  end
+
+  // The shared walker returns a VPN but no preparation epoch. A cancelled
+  // owner therefore remains pending until its response, or the same discard
+  // that clears the shared walker. No new head attempt can reuse its epoch.
+  assign walk_accept = o_walk_req_valid && i_walk_req_ready && !i_tlb_invalidate;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      walk_owner_pending_q <= 1'b0;
+      walk_owner_usable_q <= 1'b0;
+      walk_epoch_q <= '0;
+    end else if (i_tlb_invalidate) begin
+      walk_owner_pending_q <= 1'b0;
+      walk_owner_usable_q  <= 1'b0;
+    end else begin
+      if (walk_owner_response) begin
+        walk_owner_pending_q <= 1'b0;
+        walk_owner_usable_q  <= 1'b0;
+      end
+      if (prepare_cancel || cancel_outputs) walk_owner_usable_q <= 1'b0;
+      if (walk_accept) begin
+        walk_owner_pending_q <= 1'b1;
+        walk_owner_usable_q <= !prepare_cancel && !cancel_outputs;
+        walk_owner_vpn_q <= walk_vpn_q;
+        walk_epoch_q <= prepare_epoch_q;
+      end
+    end
+  end
+
   // A lost head match blocks every new run action, including the edge
   // after ARM. Already accepted work must still capture its response/read
   // data or consume its registered completion before the next hold point.
@@ -911,7 +992,7 @@ module vec_head_mmu #(
        (walk_resp_match || walk_reissue_q || i_tlb_invalidate)) ||
       (((state_q == HM_CDB_OK) || (state_q == HM_CDB_FAULT)) && cdb_accepted_q) ||
       ((state_q == HM_WAIT_RETIRE) && commit_hit);
-  assign run_mismatch_hold = run_started_q && !head_matches_q && !accepted_run_step;
+  assign run_mismatch_hold = run_started_q && !preparing_q && !head_matches_q && !accepted_run_step;
 
   // After the pages of the span (or of one run element) are translated.
   hm_state_e translated_next;
@@ -924,6 +1005,9 @@ module vec_head_mmu #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       state_q               <= HM_IDLE;
+      preparing_q           <= 1'b0;
+      prepared_resume_q     <= HM_IDLE;
+      prepare_epoch_q       <= '0;
       wait_q                <= 1'b0;
       walk_reissue_q        <= 1'b0;
       walk_eval_kind_q      <= WE_PAGE_FAULT;
@@ -957,6 +1041,7 @@ module vec_head_mmu #(
       end
 
       if (fatal_q) begin
+        preparing_q       <= 1'b0;
         state_q           <= HM_FATAL;
         shield_q          <= 1'b1;
         fault_pending_q   <= 1'b0;
@@ -965,6 +1050,7 @@ module vec_head_mmu #(
         unc_bus_hold_q    <= 1'b0;
         unc_req_q         <= 1'b0;
       end else if (flush_q) begin
+        preparing_q       <= 1'b0;
         // Outputs are inhibited from the flush cycle through this cleanup
         // edge. Retired memory work is owned by the VMU and is not cancelled.
         state_q           <= HM_IDLE;
@@ -976,23 +1062,46 @@ module vec_head_mmu #(
         fault_vstart_en_q <= 1'b0;
         unc_bus_hold_q    <= 1'b0;
         unc_req_q         <= 1'b0;
+      end else if (prepare_cancel) begin
+        state_q           <= HM_IDLE;
+        preparing_q       <= 1'b0;
+        wait_q            <= 1'b0;
+        walk_reissue_q    <= 1'b0;
+        shield_q          <= 1'b0;
+        fault_pending_q   <= 1'b0;
+        fault_vstart_en_q <= 1'b0;
+        run_started_q     <= 1'b0;
+        unc_bus_hold_q    <= 1'b0;
+        unc_req_q         <= 1'b0;
+      end else if (preparing_q && !i_vec_idle &&
+                   (prepare_terminal || (state_q == HM_PREPARED))) begin
+        if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
+        state_q         <= HM_PREPARED;
+        shield_q        <= 1'b0;
+        fault_pending_q <= 1'b0;
       end else if (run_mismatch_hold) begin
         // State and ownership stay live; no new request is emitted. The
         // unconditional pulse defaults above still clear one-shot outputs.
       end else begin
-        unique case (state_q)
+        unique case (service_state)
           HM_IDLE: begin
             shield_q          <= 1'b0;
             fault_pending_q   <= 1'b0;
             run_started_q     <= 1'b0;
             fault_vstart_en_q <= 1'b0;
             unc_bus_hold_q    <= 1'b0;
-            if (head_vmem_q && i_vec_idle && !i_csr_wb_pending && !i_int_take_armed) begin
-              tag_q     <= head_tag_q;
-              insn_q    <= head_insn_q;
-              vmt_idx_q <= head_vmt_idx_q;
-              wait_q    <= 1'b0;
-              state_q   <= HM_WAIT;
+            preparing_q       <= 1'b0;
+            if (head_vmem_q && (i_vec_idle || prepare_eligible) &&
+                !walk_owner_pending_q && !i_csr_wb_pending && !i_int_take_armed &&
+                !i_vcfg_commit_valid && !i_vl_trim_pending &&
+                !i_tlb_invalidate && !i_flush_en) begin
+              preparing_q     <= prepare_eligible;
+              prepare_epoch_q <= prepare_epoch_q + 2'd1;
+              tag_q           <= head_tag_q;
+              insn_q          <= head_insn_q;
+              vmt_idx_q       <= head_vmt_idx_q;
+              wait_q          <= 1'b0;
+              state_q         <= HM_WAIT;
             end
           end
 
@@ -1002,7 +1111,7 @@ module vec_head_mmu #(
             end else if (!head_matches_q || i_int_take_armed) begin
               state_q <= HM_IDLE;
               wait_q  <= 1'b0;
-            end else if (i_vec_idle && !i_csr_wb_pending &&
+            end else if ((i_vec_idle || preparing_q) && !i_csr_wb_pending &&
                          (!dec_needs_mask || i_vrf_read_grant)) begin
               // Older registered commits have landed in csr_file, VIQ, VRF,
               // and integer RF. The integer base is independent of port 4;
@@ -1181,7 +1290,7 @@ module vec_head_mmu #(
               fault_tval_q      <= va_first_q;
               fault_vstart_en_q <= 1'b1;
               state_q           <= ff_trim ? HM_RUN_TRIM : HM_FAULT_ARM;
-            end else begin
+            end else if (walk_safe_q) begin
               walk_vpn_q     <= check_va[0][38:12];
               walk_reissue_q <= 1'b0;
               state_q        <= HM_WALK_REQ_P0;
@@ -1287,7 +1396,7 @@ module vec_head_mmu #(
               fault_vstart_en_q <= 1'b1;
               state_q           <= ff_trim ? HM_RUN_TRIM :
                                    has_p0_only_elems_q ? HM_PARTIAL_ARM : HM_FAULT_ARM;
-            end else begin
+            end else if (walk_safe_q) begin
               walk_vpn_q     <= check_va[1][38:12];
               walk_reissue_q <= 1'b0;
               state_q        <= HM_WALK_REQ_P1;
@@ -1365,10 +1474,11 @@ module vec_head_mmu #(
               state_q           <= HM_IDLE;
               fault_vstart_en_q <= 1'b0;
             end else if (i_sq_committed_empty) begin
-              seg0_q   <= partial_seg0_d;
-              seg1_q   <= '0;
+              preparing_q <= 1'b0;
+              seg0_q <= partial_seg0_d;
+              seg1_q <= '0;
               shield_q <= 1'b1;
-              state_q  <= HM_PARTIAL_SETTLE;
+              state_q <= HM_PARTIAL_SETTLE;
             end
           end
 
@@ -1396,8 +1506,9 @@ module vec_head_mmu #(
                 fault_vstart_en_q <= 1'b0;
               end
             end else begin
+              preparing_q <= 1'b0;
               shield_q <= 1'b1;
-              state_q  <= HM_FAULT_SETTLE;
+              state_q <= HM_FAULT_SETTLE;
             end
           end
 
@@ -1430,10 +1541,11 @@ module vec_head_mmu #(
             if (!head_matches_q || i_int_take_armed) begin
               state_q <= HM_IDLE;
             end else if (i_sq_committed_empty) begin
-              seg0_q   <= full_seg0_d;
-              seg1_q   <= full_seg1_d;
+              preparing_q <= 1'b0;
+              seg0_q <= full_seg0_d;
+              seg1_q <= full_seg1_d;
               shield_q <= 1'b1;
-              state_q  <= HM_COMMIT_SETTLE;
+              state_q <= HM_COMMIT_SETTLE;
             end
           end
 
@@ -1466,6 +1578,7 @@ module vec_head_mmu #(
           // Element run. Skip elements that are not active; an indexed
           // element reads its index first.
           HM_RUN_SEEK: begin
+            preparing_q <= 1'b0;
             if (active_mask_q[run_elem_q[ElemIdxW-1:0]]) begin
               state_q <= idx_q ? HM_RUN_IDX : HM_RUN_ADDR;
             end else begin
@@ -1721,7 +1834,8 @@ module vec_head_mmu #(
         ((state_q == HM_RUN_UNC_WAIT) && !next_field_is_cached))));
   assign read_regs_now = !cancel_outputs && (state_q == HM_WAIT) && wait_q &&
                          head_matches_q && !i_int_take_armed &&
-                         i_vec_idle && !i_csr_wb_pending &&
+                         (i_vec_idle || preparing_q) && !prepare_cancel &&
+                         !i_csr_wb_pending &&
                          (!dec_needs_mask || i_vrf_read_grant);
 
   logic read_stride_now;
@@ -1837,6 +1951,12 @@ module vec_head_mmu #(
   always @(posedge i_clk) begin
     if (i_rst) hm_reset_seen_q <= 1'b1;
     if (hm_reset_seen_q && !i_rst) begin
+      // Preparation owns metadata only. The terminal arm clears preparing_q
+      // before any shield, publication or data access becomes visible.
+      assert (!preparing_q || !(o_vmt_range_valid || o_desc_valid || o_cdb_done ||
+              o_vmem_head_shield || o_vmem_head_fault || o_unc_req_valid || o_vrf_write_en));
+      assert (!preparing_q || !o_vrf_read_en);
+      assert (!walk_accept || !walk_owner_pending_q);
       // Completion is presented only while tag_q is the ROB head.
       assert (!o_vhead_complete.valid || (!i_rob_empty && (i_head_tag == tag_q)));
       // A retired non-faulting op waiting in HM_WAIT_RETIRE must never be flushed.
@@ -1886,6 +2006,16 @@ module vec_head_mmu #(
 
 `ifdef FORMAL
   always_comb assume (i_vrf_read_grant);
+`ifndef VEC_HEAD_MMU_PREPARE_PROOF
+`ifndef VEC_HEAD_MMU_RUN_HOLD_PROOF
+  // Retained component tasks exercise the serialized interface. Preparation
+  // cancellation and ownership are covered by their dedicated composed tasks.
+  always_comb begin
+    assume (!i_prepare_enable && !i_older_vec_store_busy);
+    assume (!i_vcfg_commit_valid && !i_vl_trim_pending && !i_flush_en);
+  end
+`endif
+`endif
 `endif
 
 `ifdef VEC_HEAD_MMU_PROOF
@@ -2560,7 +2690,8 @@ module vec_head_mmu #(
 
 `ifdef VEC_HEAD_MMU_RUN_HOLD_PROOF
   // Unbounded transition proof from arbitrary state with all inputs free:
-  //   1. Once run_started_q is set, !head_matches_q without reset, flush_q, or
+  //   1. Outside unpublished preparation, once run_started_q is set, a
+  //      head mismatch without reset, flush_q, or
   //      fatal_q holds state, run_started_q, shield_q, and unc_bus_hold_q (and
   //      launches no uncached request) across every non-response state instead of
   //      abandoning to HM_IDLE and replaying from vstart.
@@ -2569,7 +2700,8 @@ module vec_head_mmu #(
   //      cleared.
   //   3. fault_pending_q inductively tracks (HM_CDB_FAULT || HM_WAIT_TRAP),
   //      clears on reset/flush_q/fatal_q, and gates o_vmem_head_fault with
-  //      head_matches_q and !flush_q.
+  //      head_matches_q and !flush_q. A separate preservation lemma proves
+  //      that PREPARED saves only an arm/seek state, starting from reset.
   logic f_past_valid = 1'b0;
   always_comb begin
     p_head_fault_comb :
@@ -2580,13 +2712,33 @@ module vec_head_mmu #(
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
     if (f_past_valid) begin
+      if ($past(
+              !i_rst && !flush_q && !fatal_q && !prepare_cancel &&
+                preparing_q && !i_vec_idle &&
+                (prepare_terminal || state_q == HM_PREPARED)
+          )) begin
+        p_prepared_hold_private : assert (state_q == HM_PREPARED && !shield_q && !fault_pending_q);
+      end
+      if ($past(
+              i_rst || state_q != HM_PREPARED ||
+                prepared_resume_q == HM_COMMIT_ARM || prepared_resume_q == HM_FAULT_ARM ||
+                prepared_resume_q == HM_PARTIAL_ARM || prepared_resume_q == HM_RUN_SEEK
+          )) begin
+        p_prepared_resume_inductive :
+        assert (state_q != HM_PREPARED ||
+            prepared_resume_q == HM_COMMIT_ARM || prepared_resume_q == HM_FAULT_ARM ||
+            prepared_resume_q == HM_PARTIAL_ARM || prepared_resume_q == HM_RUN_SEEK);
+      end
+      if ($past(!i_rst && !flush_q && !fatal_q && prepare_cancel)) begin
+        p_prepare_cancel_state : assert (state_q == HM_IDLE && !preparing_q && !shield_q);
+      end
       if ($past(i_rst)) begin
         p_rst_fault_pending : assert (!fault_pending_q && !o_vmem_head_fault);
         p_rst_run_started : assert (!run_started_q);
       end else if ($past(flush_q) || $past(fatal_q)) begin
         p_flush_or_fatal_clears_fault : assert (!fault_pending_q && !o_vmem_head_fault);
         p_flush_or_fatal_clears_started : assert (!run_started_q);
-      end else if ($past(run_started_q) && !$past(head_matches_q)) begin
+      end else if ($past(run_started_q) && !$past(preparing_q) && !$past(head_matches_q)) begin
         if ($past(run_mismatch_hold)) begin
           p_midrun_mismatch_holds_state : assert (state_q == $past(state_q));
           p_midrun_mismatch_keeps_started : assert (run_started_q);
@@ -2614,7 +2766,17 @@ module vec_head_mmu #(
           p_prestart_settle_mismatch_abandons : assert ((state_q == HM_IDLE) && !shield_q);
         end
       end
-      if ($past(
+      if (($past(
+              state_q
+          ) != HM_PREPARED || $past(
+              prepared_resume_q
+          ) == HM_COMMIT_ARM || $past(
+              prepared_resume_q
+          ) == HM_FAULT_ARM || $past(
+              prepared_resume_q
+          ) == HM_PARTIAL_ARM || $past(
+              prepared_resume_q
+          ) == HM_RUN_SEEK) && ($past(
               i_rst
           ) || ($past(
               fault_pending_q
@@ -2622,10 +2784,129 @@ module vec_head_mmu #(
               state_q
           ) == HM_CDB_FAULT) || ($past(
               state_q
-          ) == HM_WAIT_TRAP)))) begin
+          ) == HM_WAIT_TRAP))))) begin
         p_fault_pending_inductive :
         assert (fault_pending_q == ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP)));
       end
+    end
+  end
+`endif
+
+`ifdef VEC_HEAD_MMU_PREPARE_PROOF
+  // One architectural head with nondeterministic older-store completion,
+  // cancellation and walker latency. Walk responses are bound to independent
+  // request ownership and survive ordinary flush; invalidation discards them.
+  logic f_past_valid = 1'b0;
+  (* anyconst *) logic f_translated, f_fault, f_uncached, f_older_store;
+  (* anyseq *) logic f_older_done, f_scalar_done, f_reply;
+  logic f_older_done_q, f_scalar_done_q, f_pending_q;
+  logic [riscv_pkg::Sv39VpnBits-1:0] f_vpn_q;
+  logic f_cdb_q, f_cdb_d1_q, f_retired_q;
+  logic f_cancelled_walk_q, f_drained_cancel_q;
+  wire f_head_live = !f_cdb_q;
+  always_comb begin
+    assume (i_prepare_enable && i_vrf_read_grant);
+    assume (i_head_tag == 3 && !i_rob_empty && i_head_safe);
+    assume (i_head_is_vmem == f_head_live && i_head_insn == 32'h02056407);
+    assume (i_head_vmt_idx == 1 && i_vl == 4 && i_vtype == 9'h10 && i_vstart == 0);
+    assume (i_rf_read_data == (f_translated ? 64'h400100 : 64'h80000100));
+    assume (i_translate == f_translated && !i_eff_priv_u && !i_sum && !i_mxr &&
+            i_pm_mode == riscv_pkg::EnvcfgPmmOff);
+    assume (i_vec_idle == f_older_done_q);
+    assume (i_older_vec_store_busy == (f_older_store && !f_older_done_q));
+    assume (i_sq_committed_empty == f_scalar_done_q);
+    assume (!i_vmu_done && !i_vmu_fatal && !i_fatal_stop);
+    assume (!i_unc_port_ready && !i_unc_resp_valid && !i_unc_resp_error);
+    assume (i_walk_resp_valid == (f_pending_q && f_reply && !i_tlb_invalidate));
+    assume (i_walk_resp.vpn == f_vpn_q && i_walk_resp.ppn == 44'h80000 &&
+            i_walk_resp.level == 0 && i_walk_resp.perm_r && i_walk_resp.perm_w &&
+            i_walk_resp.perm_d && !i_walk_resp.perm_u &&
+            i_walk_resp.pbmt == (f_uncached ? riscv_pkg::PbmtNc : riscv_pkg::PbmtPma) &&
+            i_walk_resp.fault_kind == (f_fault ? riscv_pkg::DFAULT_PAGE : riscv_pkg::DFAULT_NONE));
+    assume (i_commit_valid == (f_cdb_d1_q && !f_retired_q && !f_fault && !f_uncached));
+    assume (i_commit_tag == 3 && !i_commit_exception);
+    // Ordinary flush may discard only work that has not completed on CDB.
+    if (f_cdb_q) assume (!i_flush_all);
+  end
+  always_ff @(posedge i_clk) begin
+    f_past_valid <= 1'b1;
+    assume (i_rst == !f_past_valid);
+    if (i_rst) begin
+      f_older_done_q <= 1'b0;
+      f_scalar_done_q <= 1'b0;
+      f_pending_q <= 1'b0;
+      f_cdb_q <= 1'b0;
+      f_cdb_d1_q <= 1'b0;
+      f_retired_q <= 1'b0;
+      f_cancelled_walk_q <= 1'b0;
+      f_drained_cancel_q <= 1'b0;
+    end else begin
+      f_older_done_q  <= f_older_done_q || f_older_done;
+      f_scalar_done_q <= f_scalar_done_q || f_scalar_done;
+      if (i_tlb_invalidate || i_walk_resp_valid) f_pending_q <= 1'b0;
+      if (walk_accept) begin
+        f_pending_q <= 1'b1;
+        f_vpn_q <= o_walk_vpn;
+      end
+      if (o_cdb_done) f_cdb_q <= 1'b1;
+      f_cdb_d1_q <= f_cdb_q;
+      if (i_commit_valid) f_retired_q <= 1'b1;
+      if (prepare_cancel && f_pending_q) f_cancelled_walk_q <= 1'b1;
+      if (f_cancelled_walk_q && i_walk_resp_valid) f_drained_cancel_q <= 1'b1;
+
+      p_prepare_quiet :
+      assert (!preparing_q || !(o_vmt_range_valid || o_desc_valid ||
+          o_cdb_done || o_vmem_head_shield || o_vmem_head_fault ||
+          o_vrf_write_en || o_unc_req_valid));
+      p_prepare_no_vrf_read : assert (!preparing_q || !o_vrf_read_en);
+      p_prepared_fault_private : assert (state_q != HM_PREPARED || !fault_pending_q);
+      p_walk_reference_owner : assert (walk_owner_pending_q == f_pending_q);
+      if (walk_accept) begin
+        p_walk_no_overwrite : assert (!f_pending_q);
+        p_walk_after_stores : assert (f_scalar_done_q && (!f_older_store || f_older_done_q));
+      end
+      p_response_owned :
+      assert (!walk_resp_match || (f_pending_q && walk_owner_usable_q &&
+          walk_epoch_q == prepare_epoch_q && i_walk_resp.vpn == f_vpn_q));
+      p_cdb_head : assert (!o_vhead_complete.valid || (head_matches_q && !preparing_q));
+      p_descriptor_head : assert (!o_desc_valid || (head_matches_q && !preparing_q));
+      if (f_past_valid && !$past(i_rst)) begin
+        if ($past(prepare_cancel && !flush_q && !fatal_q)) begin
+          p_cancel_state : assert (state_q == HM_IDLE && !preparing_q);
+          p_cancel_epoch : assert (prepare_epoch_q == $past(prepare_epoch_q));
+        end
+        if ($past(walk_owner_pending_q)) begin
+          p_no_inflight_epoch_reuse : assert (prepare_epoch_q == $past(prepare_epoch_q));
+        end
+        if ($past(state_q == HM_IDLE && walk_owner_pending_q && !flush_q && !fatal_q)) begin
+          p_pending_blocks_admission : assert (state_q == HM_IDLE);
+        end
+        if ($past(
+                (state_q == HM_WALK_WAIT_P0 || state_q == HM_WALK_WAIT_P1) &&
+                  !cancel_outputs && !prepare_cancel && !i_tlb_invalidate && !walk_reissue_q
+            )) begin
+          if ($past(
+                  i_walk_resp_valid && walk_owner_pending_q && walk_owner_usable_q &&
+                    i_walk_resp.vpn == walk_owner_vpn_q && walk_epoch_q == prepare_epoch_q
+              )) begin
+            p_fresh_reply_consumed : assert (state_q != $past(state_q));
+          end else begin
+            p_no_stale_reply : assert (state_q == $past(state_q));
+          end
+        end
+        if ($rose(shield_q)) begin
+          p_execution_after_drain : assert ($past(i_vec_idle));
+        end
+      end
+      c_bare_overlap : cover (!f_translated && state_q == HM_PREPARED && !i_vec_idle);
+      c_walk_overlap : cover (f_translated && state_q == HM_PREPARED && !i_vec_idle);
+      c_prepared_fault :
+      cover (f_fault && state_q == HM_PREPARED && prepared_resume_q == HM_FAULT_ARM);
+      c_fault_after_drain : cover (f_fault && o_cdb_done && f_older_done_q);
+      c_store_drain : cover (f_older_store && walk_accept && f_older_done_q);
+      c_cancelled_reply_drained : cover (f_drained_cancel_q && walk_accept);
+      c_retire : cover (o_desc_valid && i_commit_valid);
+      c_uncached_fallback : cover (f_uncached && state_q == HM_RUN_ADDR && !preparing_q);
     end
   end
 `endif

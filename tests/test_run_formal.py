@@ -58,6 +58,12 @@ SBY_TASK_TIMEOUT_S = 2400
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "run_hold_prove"): 60,
+    ("vec_head_prepare", "prepare_bmc"): 1200,
+    ("vec_head_prepare", "prepare_cover"): 450,
+    ("vec_unit_prepare", "write_port_bmc"): 1800,
+    ("vec_unit_prepare", "write_port_cover"): 300,
+    ("vec_unit_prepare", "store_walk_bmc"): 3300,
+    ("vec_unit_prepare", "store_walk_cover"): 300,
     ("vec_vrf_read_arbiter", "port4_control_prove"): 60,
     ("vec_vrf_read_arbiter", "port4_bmc_v128"): 600,
     ("vec_vrf_read_arbiter", "port4_cover_v128"): 60,
@@ -65,7 +71,6 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_vrf_read_arbiter", "port4_cover_v256"): 60,
     ("vec_vrf_read_arbiter", "port4_bmc_v512"): 600,
     ("vec_vrf_read_arbiter", "port4_cover_v512"): 60,
-
     ("vec_scalar_boundary", "vscalar_nc_bmc"): 600,
     ("vec_scalar_boundary", "vscalar_nc_cover"): 600,
     ("vec_scalar_boundary", "vscalar_io_bmc"): 600,
@@ -1356,6 +1361,24 @@ FORMAL_TARGETS = [
             "vscalar_cached_cover",
             "vscalar_younger_bmc",
             "vscalar_younger_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_head_prepare.sby",
+        "Cancellable head preparation, unpublished faults, non-reused walk ownership, older-store drain and serialized publication",
+        tasks=(
+            "prepare_bmc",
+            "prepare_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_unit_prepare.sby",
+        "Production head and VMU composition: shared write-port exclusion, uncached full drain, read ownership and vector-store-to-walk ordering",
+        tasks=(
+            "write_port_bmc",
+            "write_port_cover",
+            "store_walk_bmc",
+            "store_walk_cover",
         ),
     ),
     FormalTarget(
@@ -3889,13 +3912,34 @@ SBY_TASKS = [
     ("vscalar_cached_cover", "Disjoint cached LQ/SQ and VMT boundary reachability."),
     ("vscalar_younger_bmc", "Younger vector LQ/SQ and VMT boundary safety."),
     ("vscalar_younger_cover", "Younger vector LQ/SQ and VMT boundary reachability."),
-    ("port4_control_prove", "Shared VRF read grant and synchronous capture control_prove."),
+    (
+        "port4_control_prove",
+        "Shared VRF read grant and synchronous capture control_prove.",
+    ),
     ("port4_bmc_v128", "Shared VRF read grant and synchronous capture bmc_v128."),
     ("port4_cover_v128", "Shared VRF read grant and synchronous capture cover_v128."),
     ("port4_bmc_v256", "Shared VRF read grant and synchronous capture bmc_v256."),
     ("port4_cover_v256", "Shared VRF read grant and synchronous capture cover_v256."),
     ("port4_bmc_v512", "Shared VRF read grant and synchronous capture bmc_v512."),
     ("port4_cover_v512", "Shared VRF read grant and synchronous capture cover_v512."),
+    ("prepare_bmc", "Head preparation ownership and serial execution prepare_bmc."),
+    ("prepare_cover", "Head preparation ownership and serial execution prepare_cover."),
+    (
+        "write_port_bmc",
+        "Head preparation ownership and serial execution write_port_bmc.",
+    ),
+    (
+        "write_port_cover",
+        "Head preparation ownership and serial execution write_port_cover.",
+    ),
+    (
+        "store_walk_bmc",
+        "Head preparation ownership and serial execution store_walk_bmc.",
+    ),
+    (
+        "store_walk_cover",
+        "Head preparation ownership and serial execution store_walk_cover.",
+    ),
     (
         "vhold_lq_bmc",
         "Vector range holds with the load queue's address-update port, 8 frames.",
@@ -5204,6 +5248,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     allowance_shards = (set(dedicated_shards.values()) - {"Store boundary"}) | {
         "Scalar-vector memory boundary",
         "Vector read ownership",
+        "Vector head preparation",
         "Load queue",
         "Coherence store lookup banks",
         "Coherence home fast",
@@ -5243,6 +5288,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tests/test_vec_scalar_boundary_mutations.py",
             "tests/test_vec_vmt_mutations.py",
             "tests/test_vec_vrf_read_arbiter_mutations.py",
+            "tests/test_vec_head_prepare_mutations.py",
             "--collect-only",
             "-q",
             "-m",
@@ -5317,6 +5363,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_vec_vrf_read_arbiter_mutations.py::"):
             assert shard_name == "Vector read ownership", node
             selected_limits_s[shard_name].append(60)
+        if node.startswith("tests/test_vec_head_prepare_mutations.py::"):
+            assert shard_name == "Vector head preparation", node
+            selected_limits_s[shard_name].append(300)
         selected_by_shard[shard_name].append(node)
         if node.startswith("tests/test_run_formal.py::") and "[" in node:
             test_id = node.split("[", 1)[1].rstrip("]")
@@ -5346,6 +5395,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Floating-point and vector memory": 142,
         "Scalar-vector memory boundary": 110,
         "Vector read ownership": 45,
+        "Vector head preparation": 148,
         "Other tasks": 124,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():

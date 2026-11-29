@@ -172,7 +172,7 @@ uncached_seg_fault_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 uncached_seg_irq_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 uncached_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
 
-run_hold_prove: select -assert-count 14 t:$check r:FLAVOR=assert %i
+run_hold_prove: select -assert-count 17 t:$check r:FLAVOR=assert %i
 run_hold_prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
 
 [files]

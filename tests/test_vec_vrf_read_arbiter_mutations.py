@@ -40,12 +40,18 @@ def test_port4_rejects_capture_grant_theft(tmp_path: Path) -> None:
     source = path.read_text(encoding="utf-8")
     original = "if (|(i_read & o_grant)) grant_d = o_grant;"
     assert source.count(original) == 1
-    path.write_text(source.replace(original, "if (1'b0) grant_d = o_grant;"), encoding="utf-8")
+    path.write_text(
+        source.replace(original, "if (1'b0) grant_d = o_grant;"), encoding="utf-8"
+    )
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
         result = subprocess.run(
-            ["sby", "-f", proof.name, "port4_control_prove"], cwd=proof.parent,
-            stdout=log, stderr=subprocess.STDOUT, timeout=60, check=False,
+            ["sby", "-f", proof.name, "port4_control_prove"],
+            cwd=proof.parent,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            timeout=60,
+            check=False,
         )
     with logfile.open(encoding="utf-8") as log:
         output = "".join(deque(log, maxlen=100))

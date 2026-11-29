@@ -35,6 +35,15 @@ def put(dut: Any, **values: int) -> None:
         for name in ("xr_grant", "vrf_read_grant"):
             if name not in values and hasattr(dut, "i_" + name):
                 getattr(dut, "i_" + name).value = 1
+        for name in (
+            "prepare_enable",
+            "older_vec_store_busy",
+            "vcfg_commit_valid",
+            "vl_trim_pending",
+            "flush_en",
+        ):
+            if name not in values and hasattr(dut, "i_" + name):
+                getattr(dut, "i_" + name).value = 0
     for name, value in values.items():
         getattr(dut, "i_" + name).value = value
 

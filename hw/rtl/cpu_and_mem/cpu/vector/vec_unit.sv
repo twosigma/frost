@@ -116,7 +116,7 @@ module vec_unit #(
     output logic                    [               VmtIdxW-1:0] o_vmt_range_idx,
     output logic                    [                  SegW-1:0] o_vmt_range_seg0,
     output logic                    [                  SegW-1:0] o_vmt_range_seg1,
-    output logic                    [riscv_pkg::VmtDepth-1:0]    o_vmt_done_mask,
+    output logic                    [   riscv_pkg::VmtDepth-1:0] o_vmt_done_mask,
     // Coherence line-client port (identities 2..7)
     output logic                                                 o_lc_req_valid,
     input  logic                                                 i_lc_req_ready,
@@ -757,6 +757,7 @@ module vec_unit #(
   logic desc_launch_valid;
   logic desc_launch_is_store;
   logic vec_backend_idle, vec_backend_idle_q;
+  logic older_vec_store_busy_q;
   logic vtox_backend_ready;
   assign vec_backend_idle = eng_idle && (count_q == '0) && !cpush_valid_q && !issued_non_grp_q &&
                             vmu_idle && !vmem_desc_valid_q;
@@ -768,6 +769,17 @@ module vec_unit #(
                             !varith_commit_only && !desc_launch_valid;
   end
   assign vtox_backend_ready = vec_backend_idle_q && !o_vmem_head_shield && !i_csr_wb_pending;
+
+  // Include every store handoff through its final acknowledgement. A head
+  // instruction doing unpublished preparation owns none of these stages.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) older_vec_store_busy_q <= 1'b0;
+    else
+      older_vec_store_busy_q <= o_vstore_commit ||
+        (desc_launch_valid && desc_launch_is_store) ||
+        (vmem_desc_valid_q && vmem_desc_is_store_q) ||
+        (vmu_busy_q && vmu_is_store_q && !vmu_done);
+  end
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -960,9 +972,11 @@ module vec_unit #(
        (ov_state_q == OV_CHK) || (ov_state_q == OV_RD0));
   assign ov_port4_busy = !port4_grant[0] || vmu_busy_q || vhead_port_claim_q;
   vec_vrf_read_arbiter u_port4_arbiter (
-      .i_clk(i_clk), .i_rst(i_rst),
+      .i_clk(i_clk),
+      .i_rst(i_rst),
       .i_request({vmu_xr_req, vhead_vrf_read_req, ov_port4_req}),
-      .i_read({vmu_xr_en, vhead_vrf_read_en, ov_xr_en}), .o_grant(port4_grant)
+      .i_read({vmu_xr_en, vhead_vrf_read_en, ov_xr_en}),
+      .o_grant(port4_grant)
   );
   assign ov_xr_en = !ov_port4_busy && !flush_spec_d1_q && !ov_partial_killed &&
       (((ov_state_q == OV_CHK) && !ov_hazard) || (ov_state_q == OV_RD0));
@@ -1127,6 +1141,11 @@ module vec_unit #(
       .i_commit_tag             (i_commit_tag),
       .i_commit_exception       (i_commit_exception),
       .i_vec_idle               (vec_backend_idle_q && (xs == X_IDLE)),
+      .i_prepare_enable         (xs == X_IDLE),
+      .i_older_vec_store_busy   (older_vec_store_busy_q),
+      .i_vcfg_commit_valid      (i_vcfg_commit_valid),
+      .i_vl_trim_pending        (o_vl_trim_valid),
+      .i_flush_en               (i_flush_en),
       .i_csr_wb_pending         (i_csr_wb_pending),
       .i_sq_committed_empty     (i_sq_committed_empty),
       .i_int_take_armed         (i_int_take_armed),
@@ -1319,8 +1338,10 @@ module vec_unit #(
   assign o_vtox_complete = vhead_complete.valid ? vhead_complete :
       (vtox_only_complete.valid ? vtox_only_complete : ov_complete);
   vec_vmt_completion u_vmt_completion (
-      .i_head_valid(zero_vmt_done_valid), .i_head_idx(zero_vmt_done_idx),
-      .i_mem_valid(vmu_vmt_done_valid), .i_mem_idx(vmu_vmt_done_idx),
+      .i_head_valid(zero_vmt_done_valid),
+      .i_head_idx(zero_vmt_done_idx),
+      .i_mem_valid(vmu_vmt_done_valid),
+      .i_mem_idx(vmu_vmt_done_idx),
       .o_done_mask(o_vmt_done_mask)
   );
 
@@ -1433,6 +1454,108 @@ module vec_unit #(
     end
   end
 `endif
+`endif
+
+`ifdef VEC_UNIT_PREPARE_PROOF
+  // Exercise the actual head, descriptor handoff and VMU together. Arithmetic
+  // is absent from this trace, so the arithmetic engine is abstracted as idle;
+  // its VRF read data remains arbitrary. All memory control is production RTL.
+  logic f_past_valid = 1'b0;
+  logic [2:0] f_start_q;
+  logic f_cdb_d1_q, f_cdb_d2_q, f_first_retired_q, f_second_retired_q;
+  logic [TagW-1:0] f_tag_d1_q, f_tag_d2_q;
+  logic [15:0] f_lc_pending_q;
+  logic f_unc_pending_q, f_walk_pending_q;
+  logic [riscv_pkg::Sv39VpnBits-1:0] f_walk_vpn_q;
+  logic f_cached_write_seen_q, f_prepared_overlap_q;
+  (* anyseq *) logic f_reply, f_unc_reply, f_walk_reply;
+`ifdef VEC_UNIT_STORE_WALK_PROOF
+  localparam bit FStoreWalk = 1'b1;
+`else
+  localparam bit FStoreWalk = 1'b0;
+`endif
+  always_comb begin
+    assume (i_rst == !f_past_valid);
+    assume (!i_fatal_stop && !i_flush_all && !i_flush_spec && !i_flush_en);
+    assume (!i_csr_wb_pending && i_sq_committed_empty && !i_int_take_armed);
+    assume (i_head_safe && i_head_tag == (f_first_retired_q ? TagW'(4) : TagW'(3)) &&
+            i_rob_empty == f_second_retired_q);
+    assume (i_alloc == (f_start_q == 1 || f_start_q == 2));
+    assume (i_alloc_tag == (f_start_q == 1 ? TagW'(3) : TagW'(4)));
+    assume (!i_alloc_2 && !i_alloc_is_varith && !i_alloc_is_vtox && !i_alloc_is_vcfg &&
+            !i_alloc_is_vfscalar && i_alloc_is_vmem &&
+            i_alloc_is_vload == !(FStoreWalk && f_start_q == 1));
+    assume (i_alloc_insn == ((FStoreWalk && f_start_q == 1) ? 32'h02008427 : 32'h02008407));
+    assume (i_alloc_vmt_idx == (f_start_q == 1 ? VmtIdxW'(0) : VmtIdxW'(1)));
+    assume (i_alloc_vtype == 0 && i_vl == 1 && i_vtype == 0 && i_vstart == 0);
+    assume (i_commit_valid == f_cdb_d2_q && i_commit_tag == f_tag_d2_q && !i_commit_exception);
+    assume (!i_vcfg_commit_valid && i_grant);
+    assume (i_rf_read_data == (!f_first_retired_q ? 64'h80000100 :
+                               FStoreWalk ? 64'h400100 : 64'h20100));
+    assume (eng_idle && eng_grp_ready && eng_wr_mask == 0);
+    assume (i_translate == (FStoreWalk && f_first_retired_q) && !i_eff_priv_u &&
+            !i_sum && !i_mxr && i_pm_mode == riscv_pkg::EnvcfgPmmOff && !i_tlb_invalidate);
+    assume (i_lc_resp_valid == (f_reply && f_lc_pending_q[i_lc_resp_id]));
+    assume (!i_lc_resp_error && !i_unc_resp_error);
+    assume (i_unc_resp_valid == (f_unc_reply && f_unc_pending_q));
+    assume (i_walk_resp_valid == (f_walk_reply && f_walk_pending_q));
+    assume (i_walk_resp.vpn == f_walk_vpn_q && i_walk_resp.ppn == 44'h80001 &&
+            i_walk_resp.level == 0 && i_walk_resp.pbmt == riscv_pkg::PbmtPma &&
+            i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE &&
+            i_walk_resp.perm_r && i_walk_resp.perm_w && i_walk_resp.perm_d && !i_walk_resp.perm_u);
+  end
+  always_ff @(posedge i_clk) begin
+    f_past_valid <= 1'b1;
+    if (i_rst) begin
+      f_start_q <= '0;
+      f_cdb_d1_q <= 1'b0;
+      f_cdb_d2_q <= 1'b0;
+      f_first_retired_q <= 1'b0;
+      f_second_retired_q <= 1'b0;
+      f_lc_pending_q <= '0;
+      f_unc_pending_q <= 1'b0;
+      f_walk_pending_q <= 1'b0;
+      f_cached_write_seen_q <= 1'b0;
+      f_prepared_overlap_q <= 1'b0;
+    end else begin
+      if (f_start_q != 3'd7) f_start_q <= f_start_q + 3'd1;
+      f_cdb_d1_q <= o_vtox_complete.valid && i_grant;
+      f_cdb_d2_q <= f_cdb_d1_q;
+      f_tag_d1_q <= o_vtox_complete.tag;
+      f_tag_d2_q <= f_tag_d1_q;
+      if (i_commit_valid && i_commit_tag == 3) f_first_retired_q <= 1'b1;
+      if (i_commit_valid && i_commit_tag == 4) f_second_retired_q <= 1'b1;
+      if (i_lc_resp_valid) f_lc_pending_q[i_lc_resp_id] <= 1'b0;
+      if (o_lc_req_valid && i_lc_req_ready) f_lc_pending_q[o_lc_req_id] <= 1'b1;
+      if (i_unc_resp_valid) f_unc_pending_q <= 1'b0;
+      if (o_unc_req_valid) f_unc_pending_q <= 1'b1;
+      if (i_walk_resp_valid) f_walk_pending_q <= 1'b0;
+      if (o_walk_req_valid && i_walk_req_ready) begin
+        f_walk_pending_q <= 1'b1;
+        f_walk_vpn_q <= o_walk_vpn;
+      end
+      if (vmu_xw_en) f_cached_write_seen_q <= 1'b1;
+      if (u_head_mmu.preparing_q && vmu_busy_q) f_prepared_overlap_q <= 1'b1;
+      p_write_port_exclusive : assert (!(vmu_xw_en && vhead_vrf_write_en));
+      p_uncached_after_full_drain :
+      assert (!o_unc_req_valid || (!vmu_busy_q && !vmem_desc_valid_q && vmu_idle && !vmu_xw_en));
+      p_launch_stays_serial :
+      assert (!vmu_cmd_valid || (eng_idle && !issued_non_grp_q && vmu_idle));
+      p_read_grant_exclusive : assert ($onehot0({vmu_xr_en, vhead_vrf_read_en, ov_xr_en}));
+      p_read_grant_owned : assert (({vmu_xr_en, vhead_vrf_read_en, ov_xr_en} & ~port4_grant) == 0);
+      if (FStoreWalk && o_walk_req_valid) begin
+        p_walk_after_vector_ack :
+        assert (f_first_retired_q && f_lc_pending_q == 0 && !vmu_busy_q && !vmem_desc_valid_q);
+      end
+      if (!FStoreWalk) begin
+        c_cached_then_uncached_write : cover (f_cached_write_seen_q && vhead_vrf_write_en);
+        c_preparation_with_cached_load : cover (f_prepared_overlap_q && o_unc_req_valid);
+      end else begin
+        c_store_then_walk : cover (f_prepared_overlap_q && o_walk_req_valid);
+        c_translated_load_after_store : cover (f_second_retired_q && vmu_xw_en);
+      end
+    end
+  end
 `endif
 
 endmodule

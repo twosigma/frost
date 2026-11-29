@@ -112,6 +112,7 @@ VECTOR_DIRECTED_TRACES = tuple(
         "vstart_resume",
         "uncached",
         "scalar_nc_io_order",
+        "prepare_pte_order",
         "int_widen_narrow",
         "fixed_point",
         "fp_single",
@@ -1096,7 +1097,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--vector-directed",
         action="store_true",
         help="add directed vector state, scalar-result, fractional LMUL, FP, "
-        "cached DDR, scalar NC/IO ordering, integer comparison, widening/narrowing integer, "
+        "cached DDR, scalar NC/IO ordering, vector PTE ordering, "
+        "integer comparison, widening/narrowing integer, "
         "fixed-point, single-width FP, whole-register memory, "
         "widening FP, permute, reduction, carry/borrow, mask-register, "
         "integer multiply-add and integer scalar/merge traces",

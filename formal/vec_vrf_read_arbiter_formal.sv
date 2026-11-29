@@ -21,16 +21,22 @@
 module vec_vrf_read_arbiter_formal #(
     parameter int VLEN = 128,
     parameter bit CONTROL = 1'b0
-) (input logic i_clk);
+) (
+    input logic i_clk
+);
   logic past_q = 1'b0;
-  wire rst = !past_q;
+  wire  rst = !past_q;
   always_ff @(posedge i_clk) past_q <= 1'b1;
   (* anyseq *) logic [2:0] request, attempt;
   (* anyseq *) logic [2:0][4:0] addr;
   logic [2:0] grant;
   wire [2:0] read_fire = attempt & request & grant;
   vec_vrf_read_arbiter dut (
-      .i_clk(i_clk), .i_rst(rst), .i_request(request), .i_read(read_fire), .o_grant(grant)
+      .i_clk(i_clk),
+      .i_rst(rst),
+      .i_request(request),
+      .i_read(read_fire),
+      .o_grant(grant)
   );
   logic [2:0] read_q, priority_q;
   always_ff @(posedge i_clk) begin
@@ -43,8 +49,10 @@ module vec_vrf_read_arbiter_formal #(
     end
     if (!rst) begin
       p_one_owner : assert ($onehot0(grant));
-      if (|read_q) p_capture_owner : assert (grant == read_q);
-      else p_priority : assert (grant == priority_q);
+      if (|read_q)
+        p_capture_owner :
+        assert (grant == read_q);
+        else p_priority : assert (grant == priority_q);
       c_capture_contention : cover (read_q != 0 && request == 7);
       c_retired_store_priority : cover (grant == 4 && priority_q == 4 && read_q == 0);
     end
@@ -57,10 +65,18 @@ module vec_vrf_read_arbiter_formal #(
     (* anyseq *) logic [7:0] write_byte;
     wire [4:0] selected = grant[2] ? addr[2] : grant[1] ? addr[1] : addr[0];
     wire [VLEN-1:0] data;
-    vec_vrf #(.WIDTH(VLEN), .NR(1), .NW(1)) rf (
-        .i_clk(i_clk), .i_we(write_en), .i_waddr(write_addr),
-        .i_wdata({Bytes{write_byte}}), .i_wbe(Bytes'(1) << watched),
-        .i_raddr(selected), .o_rdata(data)
+    vec_vrf #(
+        .WIDTH(VLEN),
+        .NR(1),
+        .NW(1)
+    ) rf (
+        .i_clk(i_clk),
+        .i_we(write_en),
+        .i_waddr(write_addr),
+        .i_wdata({Bytes{write_byte}}),
+        .i_wbe(Bytes'(1) << watched),
+        .i_raddr(selected),
+        .o_rdata(data)
     );
     (* anyconst *) logic [4:0] watched_reg;
     logic known_q;

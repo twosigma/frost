@@ -92,6 +92,11 @@ class Bench:
             i_commit_tag=3,
             i_commit_exception=0,
             i_vec_idle=1,
+            i_prepare_enable=0,
+            i_older_vec_store_busy=0,
+            i_vcfg_commit_valid=0,
+            i_vl_trim_pending=0,
+            i_flush_en=0,
             i_vrf_read_grant=1,
             i_csr_wb_pending=0,
             i_sq_committed_empty=1,
@@ -672,6 +677,246 @@ async def test_optional_mask_read_and_grant(dut: Any) -> None:
     assert sample["o_vrf_read_en"] == 1 and sample["o_rf_read_en"] == 1
     await b.tick()
     assert int(dut.active_mask_q.value) == 5
+
+
+PREPARED = 49
+WALK_REQ_P0, WALK_REQ_P1 = 12, 15
+WALK_EVAL_P0, WALK_EVAL_P1 = 47, 48
+
+
+def leaf_reply(vpn: int, *, fault: bool = False, uncached: bool = False) -> int:
+    """Return a valid cached/NC leaf, or a page fault, for an owned walk."""
+    return pack_struct(
+        PTW_RESP_FIELDS,
+        dict(
+            vpn=vpn,
+            ppn=0x80000,
+            level=0,
+            fault_kind=2 if fault else 0,
+            perm_r=1,
+            perm_w=1,
+            perm_d=1,
+            pbmt=int(uncached),
+        ),
+    )
+
+
+def no_prepared_effect(sample: dict[str, int], dut: Any) -> None:
+    """Allow translation during preparation while forbidding architectural effects."""
+    for name in (
+        "o_vmt_range_valid",
+        "o_desc_valid",
+        "o_cdb_done",
+        "o_vmem_head_fault",
+        "o_vmem_fault_vstart_valid",
+        "o_retire_vload",
+        "o_retire_vstore",
+    ):
+        assert not sample[name], (name, sample)
+    for name in ("o_vmem_head_shield", "o_unc_req_valid", "o_vrf_write_en"):
+        assert not int(getattr(dut, name).value), name
+
+
+async def reach_preparation(
+    b: Bench,
+    target: int,
+    *,
+    split: bool = False,
+    translated: bool = False,
+    fault: bool = False,
+    uncached: bool = False,
+) -> None:
+    """Overlap real span/translation work with a deliberately busy backend."""
+    await b.reset(split=split, fault=translated, insn=0x0200E407, vtype=0x10)
+    await b.tick(
+        i_prepare_enable=1,
+        i_vec_idle=0,
+        i_rf_read_data=0x80000FF8 if split else 0x80000100,
+    )
+    for _ in range(90):
+        state = int(b.dut.state_q.value)
+        if state == target:
+            assert int(b.dut.preparing_q.value)
+            return
+        response = state in (WALK_WAIT_P0, WALK_WAIT_P1)
+        sample = await b.tick(
+            i_walk_resp_valid=int(response),
+            i_walk_resp=leaf_reply(
+                int(b.dut.o_walk_vpn.value),
+                fault=fault and (not split or state == WALK_WAIT_P1),
+                uncached=uncached,
+            ),
+        )
+        no_prepared_effect(sample, b.dut)
+    raise AssertionError(f"preparation did not reach {target}: {state}")
+
+
+@cocotb.test()
+async def test_preparation_cancellation_every_phase(dut: Any) -> None:
+    """Invalidate unpublished work at every span, walk and holding phase."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    phases = [(state, False, False) for state in (WAIT, DECODE, 3, 4, 5, 6, 11)]
+    phases += [(state, True, True) for state in (7, 8, 9, 10, 12, 13, 14, 15, 16)]
+    phases += [(PREPARED, False, False), (PREPARED, True, True)]
+    events = (
+        "i_flush_all",
+        "i_flush_en",
+        "i_head_tag",
+        "i_vcfg_commit_valid",
+        "i_vl_trim_pending",
+        "i_csr_wb_pending",
+        "i_tlb_invalidate",
+        "i_int_take_armed",
+        "i_vl",
+        "i_vtype",
+        "i_vstart",
+        "i_translate",
+        "i_eff_priv_u",
+        "i_sum",
+        "i_mxr",
+        "i_pm_mode",
+    )
+    checked = 0
+    for target, split, translated in phases:
+        for event in events:
+            # WAIT has not sampled the context yet. Context changes here are
+            # captured as the new context; explicit commit events still cancel.
+            if target == WAIT and event in (
+                "i_vl",
+                "i_vtype",
+                "i_vstart",
+                "i_translate",
+                "i_eff_priv_u",
+                "i_sum",
+                "i_mxr",
+                "i_pm_mode",
+            ):
+                continue
+            await reach_preparation(b, target, split=split, translated=translated)
+            old = int(getattr(dut, event).value)
+            replacement = (
+                4 if event == "i_head_tag" else 2 if event == "i_pm_mode" else old ^ 1
+            )
+            sample = await b.tick(**{event: replacement}, i_walk_resp_valid=0)
+            no_prepared_effect(sample, dut)
+            # Head equality and full-flush cleanup are registered locally.
+            if event in ("i_head_tag", "i_flush_all"):
+                sample = await b.tick()
+                no_prepared_effect(sample, dut)
+            assert int(dut.state_q.value) == IDLE, (target, event)
+            checked += 1
+    dut._log.info("Preparation cancellation checked at %d phase/event pairs", checked)
+
+
+@cocotb.test()
+async def test_prepared_fault_and_fallback_wait_for_drain(dut: Any) -> None:
+    """Held metadata is inert and resumes through the original arm/settle path."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    for fault, uncached, split, resume in (
+        (False, False, False, COMMIT_ARM),
+        (True, False, False, FAULT_ARM),
+        (True, False, True, PARTIAL_ARM),
+        (False, True, False, RUN_SEEK),
+    ):
+        await reach_preparation(
+            b,
+            PREPARED,
+            translated=True,
+            fault=fault,
+            uncached=uncached,
+            split=split,
+        )
+        assert int(dut.prepared_resume_q.value) == resume
+        for _ in range(12):
+            sample = await b.tick(i_walk_resp_valid=0, i_grant=1)
+            no_prepared_effect(sample, dut)
+            assert int(dut.state_q.value) == PREPARED
+            assert not int(dut.fault_pending_q.value)
+        sample = await b.tick(i_vec_idle=1)
+        assert not sample["o_cdb_done"]
+        assert (
+            int(dut.state_q.value)
+            == {
+                COMMIT_ARM: COMMIT_SETTLE,
+                FAULT_ARM: FAULT_SETTLE,
+                PARTIAL_ARM: PARTIAL_SETTLE,
+                RUN_SEEK: RUN_ADDR,
+            }[resume]
+        )
+        if fault and not split:
+            assert not int(dut.o_vmem_head_fault.value)
+            await b.tick()
+            assert int(dut.state_q.value) == CDB_FAULT
+            assert int(dut.o_vmem_head_fault.value)
+
+
+@cocotb.test()
+async def test_preparation_walk_owner_drain_and_store_order(dut: Any) -> None:
+    """Delayed obsolete replies drain before reuse; every older store blocks walks."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    for cancelled_by in ("i_vcfg_commit_valid", "i_flush_all", "i_tlb_invalidate"):
+        await b.reset(fault=True, insn=0x0200E407, vtype=0x10)
+        await b.tick(
+            i_prepare_enable=1,
+            i_vec_idle=0,
+            i_older_vec_store_busy=1,
+            i_sq_committed_empty=0,
+        )
+        for _ in range(25):
+            sample = await b.tick()
+            no_prepared_effect(sample, dut)
+            assert not sample["o_walk_req_valid"]
+        assert int(dut.state_q.value) == 11
+        # Scalar drain alone cannot release a walk behind a vector store.
+        for _ in range(8):
+            sample = await b.tick(i_sq_committed_empty=1)
+            assert not sample["o_walk_req_valid"]
+        await b.tick(i_older_vec_store_busy=0)
+        for _ in range(6):
+            if int(dut.state_q.value) == WALK_WAIT_P0:
+                break
+            await b.tick()
+        assert int(dut.state_q.value) == WALK_WAIT_P0
+        epoch = int(dut.prepare_epoch_q.value)
+        vpn = int(dut.o_walk_vpn.value)
+        assert int(dut.walk_owner_pending_q.value)
+        await b.tick(**{cancelled_by: 1})
+        await b.tick(**{cancelled_by: 0}, i_head_is_vmem=0, i_prepare_enable=0)
+        for _ in range(2):
+            await b.tick()
+        assert int(dut.state_q.value) == IDLE
+        if cancelled_by != "i_tlb_invalidate":
+            # Retain ownership even across full flush; no same-VPN request
+            # or epoch reuse can precede this old response.
+            for _ in range(10):
+                sample = await b.tick(i_head_is_vmem=1, i_prepare_enable=1)
+                assert not sample["o_walk_req_valid"]
+                assert int(dut.prepare_epoch_q.value) == epoch
+                assert int(dut.state_q.value) == IDLE
+            sample = await b.tick(
+                i_walk_resp_valid=1, i_walk_resp=leaf_reply(vpn, fault=True)
+            )
+            no_prepared_effect(sample, dut)
+            assert not int(dut.walk_owner_pending_q.value)
+            await b.tick(i_walk_resp_valid=0)
+        else:
+            # This event also discards the shared walker; no old reply follows.
+            assert not int(dut.walk_owner_pending_q.value)
+            await b.tick(i_head_is_vmem=1, i_prepare_enable=1)
+        for _ in range(30):
+            if int(dut.state_q.value) == WALK_WAIT_P0:
+                break
+            await b.tick()
+        assert int(dut.state_q.value) == WALK_WAIT_P0
+        assert int(dut.prepare_epoch_q.value) != epoch
+        await b.tick(i_walk_resp_valid=1, i_walk_resp=leaf_reply(vpn))
+        for _ in range(3):
+            await b.tick(i_walk_resp_valid=0)
+        assert int(dut.state_q.value) == PREPARED
+        assert int(dut.prepared_resume_q.value) == COMMIT_ARM
 
 
 @cocotb.test()

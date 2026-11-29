@@ -1075,9 +1075,26 @@ edge, so a completion cannot free a reused generation. Its registered
 SFENCE.VMA drain, the store-conditional unit's firing and arming, the
 misaligned-access engine before
 its first access, and interrupt and debug-halt takes (`sq_committed_empty_for_trap`).
-When one reaches the ROB head and older committed vector work has drained,
-`vector/vec_head_mmu.sv` samples the head metadata and head-match predicate in
-local registers. It rechecks the match after admission and before raising the
+At the ROB head, `vector/vec_head_mmu.sv` samples the head metadata and
+head-match predicate in local registers. Ordinary unmasked unit-stride
+loads/stores with nonzero `vl` and zero `vstart` may prepare legality, base,
+span and translation while older vector work drains. Masked, indexed,
+strided, segment, whole-register, mask and fault-only-first forms keep their
+serialized admission. Preparation neither reads `v0` nor changes the existing
+engine/VMU execution interlock.
+
+A completed preparation waits in `HM_PREPARED` when the backend is busy;
+an already-ready result bypasses that holding state. Prepared success,
+fault and uncached-fallback metadata stays private: no VMT publication,
+CDB completion, shield, fault indication, data request or VRF write. Context
+or vector-configuration changes, pending CSR writes, head replacement,
+interrupt/debug arming, partial/full flush and translation invalidation
+cancel unpublished work throughout preparation. A cancelled walker owner
+remains pending until its response or shared-walker discard, blocking epoch
+reuse even for the same VPN. Faults resume through the guarded fault arm
+and settle states. Uncached/element and partial execution waits for the full
+older backend, including pending VRF writeback, before resuming its original
+service path. It rechecks the match after admission and before raising the
 interrupt shield. Once an element run has started (`run_started_q`), a head
 mismatch without a full flush or fatal stop holds every non-response state,
 including launch, page checks and indexed preparation. Accepted memory and
@@ -1103,10 +1120,16 @@ actual read still obeys those hazards and the existing head claim. Backend execu
 and index groups may overlap only at equal element widths. Both checks cover
 every data field of a segment. The unit then computes the active byte span
 from `vl`, `vstart` and `v0`, translates
-the one or two touched pages on the DMMU's walk-request port, waits for older committed scalar stores (`o_sq_committed_empty`), records
+the one or two touched pages on the DMMU's walk-request port, and records
 the physical page segments in `vec_vmt`, and completes on CDB slot 6 to retire
 alone in slot 1 (`vstart` cleared; VS set Dirty on loads and when `vstart` was
-nonzero). The head unit receives the registered commit one cycle after the
+nonzero). Translated walk admission first waits for a registered verdict
+that all older committed scalar stores and vector stores have drained. The
+vector summary covers retirement handoff, the descriptor latch and active
+stores through final acknowledgement; unpublished preparation does not count
+as its own predecessor. The final arm also requires committed scalar stores
+to be empty. These checks preserve invalid-to-valid PTE visibility without an
+intervening translation fence. The head unit receives the registered commit one cycle after the
 table retires the entry. A simulation check forbids a full flush in that
 cycle because it would mask the registered commit. While a synchronous vector
 memory fault is pending for the matching ROB head (`HM_CDB_FAULT` and

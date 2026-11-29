@@ -296,11 +296,24 @@ class VecUnitBench:
             "vmem_desc_valid": int(dut.vmem_desc_valid_q.value),
             "vec_backend_idle_q": int(dut.vec_backend_idle_q.value),
             "hm_state": int(dut.u_head_mmu.state_q.value),
+            "hm_preparing": int(dut.u_head_mmu.preparing_q.value),
+            "hm_effects": int(dut.desc_launch_valid.value)
+            | int(dut.o_vmt_range_valid.value)
+            | int(dut.o_vmem_head_shield.value)
+            | int(dut.o_vmem_head_fault.value),
             "hm_vec_idle": int(dut.u_head_mmu.i_vec_idle.value),
         }
         grant = int(dut.port4_grant.value)
-        requests = (int(dut.vmu_xr_req.value) << 2) | (int(dut.vhead_vrf_read_req.value) << 1) | int(dut.ov_port4_req.value)
-        reads = (int(dut.vmu_xr_en.value) << 2) | (int(dut.vhead_vrf_read_en.value) << 1) | int(dut.ov_xr_en.value)
+        requests = (
+            (int(dut.vmu_xr_req.value) << 2)
+            | (int(dut.vhead_vrf_read_req.value) << 1)
+            | int(dut.ov_port4_req.value)
+        )
+        reads = (
+            (int(dut.vmu_xr_en.value) << 2)
+            | (int(dut.vhead_vrf_read_en.value) << 1)
+            | int(dut.ov_xr_en.value)
+        )
         assert not (reads & ~grant), "An ungranted producer read port 4"
         expected = reads or (1 << (requests.bit_length() - 1) if requests else 0)
         await RisingEdge(dut.i_clk)
@@ -1107,7 +1120,8 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
 
     # Part A: Back-to-back vle32.v (tag 0) -> vse32.v (tag 1).
     # On the cycle after tag 0 pulses vmu_done, vec_backend_idle_q must rise
-    # immediately with vmu_idle so u_head_mmu enters HM_WAIT without a bubble.
+    # immediately with vmu_idle so prepared tag 1 executes its arm transition
+    # without an extra service cycle.
     await b.tick(
         i_alloc=1,
         i_alloc_tag=0,
@@ -1170,11 +1184,12 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
                 "vec_backend_idle_q delayed after vmu_done"
             )
             assert s["hm_vec_idle"] == 1
-            assert s["hm_state"] == 0  # HM_IDLE launching transition this edge
+            assert s["hm_state"] == 49  # HM_PREPARED executes its saved arm now
+            assert s["hm_preparing"] and not s["hm_effects"]
             after_t0_done = 2
         elif saw_t0_done and after_t0_done == 2:
-            assert s["hm_state"] == 1, (
-                f"expected HM_WAIT (1) on vmu_done+2, got {s['hm_state']}"
+            assert s["hm_state"] == 25, (
+                f"expected HM_COMMIT_SETTLE on vmu_done+2, got {s['hm_state']}"
             )
             after_t0_done = 3
 
@@ -1273,14 +1288,15 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
         if was_t3_commit:
             # On the cycle immediately following (vmu_done && varith_commit_only),
             # vmu_idle is 1 but cpush_valid_q holds tag 3 so vec_backend_idle_q
-            # MUST remain 0 and tag 4 must stay in HM_IDLE.
+            # MUST remain 0. Tag 4 may prepare metadata but cannot publish it.
             if s["cpush_valid"] == 1:
                 assert s["vmu_idle"] == 1
                 assert s["vec_backend_idle_q"] == 0, (
                     "vec_backend_idle_q falsely asserted while varith staged"
                 )
                 assert s["hm_vec_idle"] == 0
-                assert s["hm_state"] == 0
+                assert not s["hm_effects"]
+                assert not (s["comp"]["valid"] and s["comp"]["tag"] == 4)
                 checked_blocked_cycle = True
 
         if s["comp"]["valid"]:

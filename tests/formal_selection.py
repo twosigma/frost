@@ -37,6 +37,9 @@ FIXTURE_PROOFS = {
     "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_launch_advance": (
         ROOT / "formal/vec_head_mmu.sby"
     ),
+    "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug": (
+        ROOT / "formal/vec_head_prepare.sby"
+    ),
     "tests/test_vec_vrf_read_arbiter_mutations.py::test_port4_rejects_capture_grant_theft": (
         ROOT / "formal/vec_vrf_read_arbiter.sby"
     ),

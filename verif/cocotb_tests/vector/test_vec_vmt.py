@@ -278,10 +278,22 @@ async def test_completion_pairs_and_generations(dut: Any) -> None:
         await ReadOnly()
 
     for a, b in combinations(range(VMT), 2):
-        await tick(i_rst=1, i_alloc_valid=0, i_alloc_tag=0, i_commit_valid=0,
-                   i_commit_tag=0, i_flush_all=0, i_flush_en=0, i_flush_tag=0,
-                   i_head_tag=0, i_range_valid=0, i_range_idx=0, i_range_seg0=0,
-                   i_range_seg1=0, i_done_mask=0)
+        await tick(
+            i_rst=1,
+            i_alloc_valid=0,
+            i_alloc_tag=0,
+            i_commit_valid=0,
+            i_commit_tag=0,
+            i_flush_all=0,
+            i_flush_en=0,
+            i_flush_tag=0,
+            i_head_tag=0,
+            i_range_valid=0,
+            i_range_idx=0,
+            i_range_seg0=0,
+            i_range_seg1=0,
+            i_done_mask=0,
+        )
         await tick(i_rst=0)
         for tag in range(VMT):
             await tick(i_alloc_valid=1, i_alloc_tag=tag)
@@ -296,8 +308,13 @@ async def test_completion_pairs_and_generations(dut: Any) -> None:
         assert not int(dut.o_quiet_q.value)
         assert int(dut.o_alloc_idx.value) == min(a, b)
         # Reuse follows the invalid cycle; a sampled flush must not kill it.
-        await tick(i_commit_valid=0, i_flush_all=0, i_done_mask=15 ^ mask,
-                   i_alloc_valid=1, i_alloc_tag=9)
+        await tick(
+            i_commit_valid=0,
+            i_flush_all=0,
+            i_done_mask=15 ^ mask,
+            i_alloc_valid=1,
+            i_alloc_tag=9,
+        )
         assert live() == 1 << min(a, b)
         assert int(dut.o_quiet_q.value)
         await tick(i_alloc_valid=0, i_done_mask=0)
@@ -311,7 +328,11 @@ async def test_completion_pairs_and_generations(dut: Any) -> None:
             await tick(i_alloc_valid=1, i_alloc_tag=count + 10)
             assert int(dut.o_gen.value) & 3 == (previous + 1) % 4
             assert live() == 1
-            await tick(i_alloc_valid=0, i_commit_valid=1, i_commit_tag=count + 10,
-                       i_done_mask=1)
+            await tick(
+                i_alloc_valid=0,
+                i_commit_valid=1,
+                i_commit_tag=count + 10,
+                i_done_mask=1,
+            )
             assert live() == 0 and int(dut.o_quiet_q.value)
             await tick(i_commit_valid=0, i_done_mask=0)
