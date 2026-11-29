@@ -576,9 +576,9 @@ module vec_unit #(
   logic [$clog2(Depth):0] count_q;
   logic push, pop, issued_non_grp_q;
   logic non_grp_busy_q;
-  logic [31:0] non_grp_wr_mask_q;
+  logic [31:0] non_grp_wr_mask_q, non_grp_rw_mask_q;
   logic eng_idle, eng_grp_ready;
-  logic [31:0] eng_wr_mask;
+  logic [31:0] eng_wr_mask, eng_rd_mask;
 
   // Active VMU state and register masks (registered on launch, cleared on
   // vmu_done) for engine-alongside-VMU overlap without combinational paths
@@ -664,7 +664,10 @@ module vec_unit #(
       viq_rw_mask_q[tail_q] <= push_rd_mask | push_wr_mask;
       viq_wr_mask_q[tail_q] <= push_wr_mask;
     end
-    if (pop_non_grp) non_grp_wr_mask_q <= e_wr_mask;
+    if (pop_non_grp) begin
+      non_grp_wr_mask_q <= e_wr_mask;
+      non_grp_rw_mask_q <= e_rw_mask;
+    end
     if (i_rst) begin
       viq_valid_q      <= '0;
       head_q           <= '0;
@@ -701,6 +704,17 @@ module vec_unit #(
     end
   end
 
+  // Register reservations of retired vector arithmetic that has left the
+  // queue. The group pipeline exports its pending writes (through stage W)
+  // and the reads of the instruction it sequences; an auxiliary executor
+  // keeps its whole instruction's registers, destination included, from the
+  // edge after its issue pulse until it is idle. The queue's entries carry
+  // read-and-write masks (an old destination counts as read) and are ordered
+  // by the queue itself.
+  logic [31:0] arith_res_rd, arith_res_wr;
+  assign arith_res_wr = eng_wr_mask | (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0);
+  assign arith_res_rd = eng_rd_mask | (non_grp_busy_q ? non_grp_rw_mask_q : 32'd0);
+
   vec_engine #(
       .VLEN       (VLEN),
       .SPLIT_ISSUE(1'b1)
@@ -714,6 +728,8 @@ module vec_unit #(
       .o_idle        (eng_idle),
       .o_grp_ready   (eng_grp_ready),
       .o_wr_mask     (eng_wr_mask),
+      .i_rd_mask     (e_rw_mask),
+      .o_rd_mask     (eng_rd_mask),
       .i_insn        (e_insn),
       .i_vsew        (e_vtype[5:3]),
       .i_vlmul       (e_vtype[2:0]),
@@ -1455,6 +1471,26 @@ module vec_unit #(
       assert (!vhead_vrf_read_en || port4_grant[1]);
       assert (!vmu_xr_en || port4_grant[2]);
       assert (!(vmu_xw_en && vhead_vrf_write_en));
+      // Executing arithmetic and the memory unit never meet on a register:
+      // while the memory unit owns a load's destination group, arithmetic
+      // neither reads nor writes it, and while it owns a store's source
+      // group, arithmetic does not write it. Each memory-side VRF access
+      // stays outside the arithmetic reservations.
+      assert (!vmu_busy_q || ((((arith_res_rd | arith_res_wr) & vmu_wr_mask_q) == 32'd0) &&
+                              (!vmu_is_store_q || ((arith_res_wr & vmu_mask_q) == 32'd0))))
+      else
+        $error(
+            "vec_unit: arithmetic reservations rd %08x wr %08x meet memory registers %08x",
+            arith_res_rd,
+            arith_res_wr,
+            vmu_mask_q
+        );
+      assert (!vmu_xw_en || (!arith_res_rd[vmu_xw_addr] && !arith_res_wr[vmu_xw_addr]))
+      else $error("vec_unit: memory load wrote v%0d inside an arithmetic reservation", vmu_xw_addr);
+      assert (!vmu_xr_en || !arith_res_wr[vmu_xr_addr])
+      else $error("vec_unit: memory store read v%0d with an arithmetic write pending", vmu_xr_addr);
+      assert (!vhead_vrf_write_en ||
+              (!arith_res_rd[vhead_vrf_write_addr] && !arith_res_wr[vhead_vrf_write_addr]));
       assert (!(fp_read_q && hmmu_rf_read_en));
       assert (!(desc_launch_valid && vmem_desc_valid_q));
     end
