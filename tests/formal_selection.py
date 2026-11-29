@@ -57,6 +57,12 @@ FIXTURE_PROOFS = {
     "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug": (
         ROOT / "formal/vec_head_prepare.sby"
     ),
+    **{
+        f"tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[{case}]": (
+            ROOT / "formal/vec_unit_prepare.sby"
+        )
+        for case in ("aux_release", "group_sources")
+    },
     "tests/test_vec_vrf_read_arbiter_mutations.py::test_port4_rejects_capture_grant_theft": (
         ROOT / "formal/vec_vrf_read_arbiter.sby"
     ),

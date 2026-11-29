@@ -5404,6 +5404,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tests/test_vec_vrf_read_arbiter_mutations.py",
             "tests/test_vec_head_prepare_mutations.py",
             "tests/test_vec_vmu_mutations.py",
+            "tests/test_vec_unit_prepare_mutations.py",
             "--collect-only",
             "-q",
             "-m",
@@ -5487,6 +5488,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_vec_head_prepare_mutations.py::"):
             assert shard_name == "Vector head preparation", node
             selected_limits_s[shard_name].append(300)
+        if node.startswith("tests/test_vec_unit_prepare_mutations.py::"):
+            assert shard_name == "Vector head preparation", node
+            selected_limits_s[shard_name].append(600)
         if node.startswith("tests/test_vec_vmu_mutations.py::"):
             assert shard_name == "Vector memory contexts", node
             selected_limits_s[shard_name].append(600)
@@ -5520,7 +5524,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Floating-point and vector memory": 142,
         "Scalar-vector memory boundary": 110,
         "Vector read ownership": 45,
-        "Vector head preparation": 291,
+        "Vector head preparation": 311,
         "Vector memory contexts": 130,
         "Other tasks": 124,
     }
