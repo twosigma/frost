@@ -122,6 +122,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
     ("tomasulo_wrapper_commit_bus", "cover"): 360,
+    ("rs_payload_twin", "bmc_operands"): 2700,
     ("coherence_home", "coh_home_cmo_cover"): 6000,
     ("coherence_home", "coh_home_cmo_fast_cover"): 600,
     ("coherent_hart_cache", "coh_hart_maint_prove"): 7200,
@@ -195,7 +196,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_intervening_same_value"): 10800,
     ("coherence_store_boundary", "bmc_intervening_other_value"): 15840,
     ("coherence_store_boundary", "bmc_intervening_fatal"): 1200,
-    ("coherence_store_boundary", "bmc_amo_same"): 6600,
+    ("coherence_store_boundary", "bmc_amo_same"): 12600,
     ("coherence_store_boundary", "bmc_amo_other"): 6900,
     ("coherence_store_boundary", "bmc_amo_other_home_state"): 600,
     ("coherence_store_boundary", "bmc_amo_other_home_id"): 13800,
@@ -1316,6 +1317,8 @@ FORMAL_TARGETS = [
             "uncached_seg_fault_bmc",
             "uncached_seg_irq_bmc",
             "uncached_cover",
+            "run_hold_prove",
+            "run_hold_cover",
         ),
     ),
     FormalTarget(
@@ -3937,6 +3940,14 @@ SBY_TASKS = [
         "uncached_cover",
         "Uncached head run reachability: retirement, alignment/bus faults, FoF trim, IRQ stop, withheld grant.",
     ),
+    (
+        "run_hold_prove",
+        "Unbounded hold on mid-run head mismatch after first element and inductive pending head-fault flag.",
+    ),
+    (
+        "run_hold_cover",
+        "Mid-run mismatch hold, response consumption, resume to completion, and flush cancellation witnesses from reset.",
+    ),
     ("bmc", "Check assertions up to the configured depth"),
     ("bmc_cdb", "Compare the first valid CDB packet across wrapper copies."),
     ("bmc_cdb_2", "Compare the second valid CDB packet across wrapper copies."),
@@ -5275,7 +5286,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         )
     split_shard_limits_minutes = {
         "Frontend and predictor": 150,
-        "Block proofs": 150,
+        "Tomasulo wrapper": 180,
+        "Block proofs": 180,
         "Floating-point and vector memory": 140,
         "Other tasks": 124,
     }
@@ -5284,12 +5296,47 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             shard_name,
             shard_timeouts_s.get(shard_name),
         )
+    wrapper_ids = {
+        f"{target.name}_{task}"
+        for target in FORMAL_TARGETS
+        if target.name in {"tomasulo_wrapper", "tomasulo_wrapper_commit_bus"}
+        for task in target.tasks
+    }
+    assert {
+        node.split("[", 1)[1].rstrip("]")
+        for node in selected_by_shard["Tomasulo wrapper"]
+    } == wrapper_ids
+    assert len(wrapper_ids) == 12
+    assert len(selected_by_shard["Block proofs"]) == 29
+    # Per-task maxima across the four newest completed main proof runs and
+    # current-source local runs; sources and measurements are in formal/README.md.
+    measured_s = {
+        "Tomasulo wrapper": 3946.24,
+        "Block proofs": 3639.86,
+        "Store boundary AMO same": 5477.64,
+    }
+    for shard_name, task_time_s in measured_s.items():
+        assert (
+            2.2 * (task_time_s + FORMAL_SHARD_SETUP_S)
+            <= shard_timeouts_s[shard_name]
+            <= 360 * 60
+        ), (shard_name, task_time_s, shard_timeouts_s[shard_name])
+    amo_same_limit_s = sby_timeouts["coherence_store_boundary"]["bmc_amo_same"]
+    assert amo_same_limit_s == formal_task_timeout_s(
+        "coherence_store_boundary", "bmc_amo_same"
+    )
+    assert amo_same_limit_s >= 2.2 * measured_s["Store boundary AMO same"]
+    operand_limit_s = sby_timeouts["rs_payload_twin"]["bmc_operands"]
+    assert operand_limit_s == formal_task_timeout_s("rs_payload_twin", "bmc_operands")
+    assert operand_limit_s >= 2.2 * 1185.02
     for test_id, expected_shard in (
         ("backing_btb_bmc_four_way", "Frontend and predictor"),
         ("fetch_parcel_queue_bmc", "Frontend and predictor"),
         ("predictor_fetch_contract_cover_backing", "Frontend and predictor"),
         ("cache_flash_valid_bmc_fast", "Block proofs"),
         ("rs_payload_twin_bmc_operands", "Block proofs"),
+        ("vec_vmt_vmt_bmc", "Block proofs"),
+        ("vec_vmt_cover", "Block proofs"),
         ("fp_forward_wake_bmc", "Floating-point and vector memory"),
         ("vec_head_mmu_stride_bmc", "Floating-point and vector memory"),
         ("vec_hold_rows_vhold_sq_bmc", "Floating-point and vector memory"),
@@ -11015,7 +11062,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "d09dccd46f90225774a5c354cd7b7347cd24963d12ffac1f4316830d898ad625",
+            "rs_payload_twin.sby": "b2e21c757df2e40fbd75c60f6722948f0dd3bbcc5fdb528126469e17d19fc659",
             "rs_payload_twin_formal.sv": "bf55b92f3eb8eda22aef16b2268c2a1c1f458f946711b536cdc397fbb008ae61",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
@@ -11066,6 +11113,8 @@ def test_rs_payload_twin_assertion_groups(
                 raise AssertionError(str(error)) from error
             depth = 6 if task == "bmc_commit_2" else 5
             options = ["mode bmc", f"depth {depth}"]
+            if task == "bmc_operands":
+                options.append("timeout 2700")
             engine = "smtbmc boolector"
             cover_check = []
             if task == "bmc_commit_2":
@@ -14837,6 +14886,7 @@ def test_fatal_frame_validation(
 @pytest.mark.parametrize(
     "target_name,task,expected_timeout",
     (
+        ("rs_payload_twin", "bmc_operands", 2700),
         ("csr_file", "bmc", 5400),
         ("csr_file", "bmc_perf_off", 5400),
         ("reorder_buffer", "bmc", 5400),
@@ -14861,7 +14911,7 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_intervening_same_value", 10800),
         ("coherence_store_boundary", "bmc_intervening_other_value", 15840),
         ("coherence_store_boundary", "bmc_intervening_fatal", 1200),
-        ("coherence_store_boundary", "bmc_amo_same", 6600),
+        ("coherence_store_boundary", "bmc_amo_same", 12600),
         ("coherence_store_boundary", "bmc_amo_other", 6900),
         ("coherence_store_boundary", "bmc_amo_other_home_state", 600),
         ("coherence_store_boundary", "bmc_amo_other_home_id", 13800),

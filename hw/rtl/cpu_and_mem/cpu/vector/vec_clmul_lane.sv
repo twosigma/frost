@@ -61,7 +61,7 @@ module vec_clmul_lane (
     if (i_rst) s1_valid <= 1'b0;
     else s1_valid <= s0_valid;
     s1_high <= s0_high;
-    s1_part <= part;
+    for (int g = 0; g < 8; g++) s1_part[g] <= part[g];
   end
 
   logic [127:0] product;
