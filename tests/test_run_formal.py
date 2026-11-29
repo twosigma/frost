@@ -163,23 +163,23 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_multi_data2_bmc"): 4200,
     ("coherence_l1d", "coh_l1d_multi_data3_bmc"): 4200,
     ("coherence_l1d", "coh_l1d_ways_data_bmc"): 5100,
-    ("coherence_l1d", "coh_l1d_zero_bmc"): 10800,
+    ("coherence_l1d", "coh_l1d_zero_bmc"): 18000,
     ("coherence_l1d", "coh_l1d_zero_multi_bmc"): 18000,
     ("coherence_l1d", "coh_l1d_zero_cover"): 14400,
-    ("coherence_l1d", "coh_l1d_full_bmc"): 10800,
+    ("coherence_l1d", "coh_l1d_full_bmc"): 18000,
     ("coherence_l1d", "coh_l1d_full_multi_bmc"): 18000,
     ("coherence_l1d", "coh_l1d_zero_payload_bmc"): 5400,
     ("coherence_l1d", "coh_l1d_full_payload_bmc"): 5700,
     ("coherence_l1d", "coh_l1d_full_cover"): 7200,
     ("coherence_l1d", "coh_l1d_full_lookahead_cover"): 7200,
-    ("coherence_l1d", "coh_l1d_withdraw_full_bmc"): 10800,
-    ("coherence_l1d", "coh_l1d_withdraw_zero_bmc"): 10800,
+    ("coherence_l1d", "coh_l1d_withdraw_full_bmc"): 18000,
+    ("coherence_l1d", "coh_l1d_withdraw_zero_bmc"): 18000,
     ("coherence_l1d", "coh_l1d_withdraw_full_payload_bmc"): 5400,
     ("coherence_l1d", "coh_l1d_withdraw_zero_payload_bmc"): 5400,
     ("coherence_l1d", "coh_l1d_withdraw_full_cover"): 5160,
     ("coherence_l1d", "coh_l1d_full_hold_cover"): 1200,
     ("coherence_l1d", "coh_l1d_buffer_contract_bmc"): 900,
-    ("coherence_l1d", "coh_l1d_zero_stream_line_bmc"): 3600,
+    ("coherence_l1d", "coh_l1d_zero_stream_line_bmc"): 4200,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep0_bmc"): 6120,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_read_bmc"): 2100,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_store_bmc"): 600,
@@ -586,6 +586,9 @@ FORMAL_TARGETS = [
             "coh_l1d_rd_match_prove",
             "coh_l1d_rd_match_multi_prove",
             "coh_l1d_rd_match_stream_prove",
+            "coh_l1d_buffer_lemma_prove",
+            "coh_l1d_buffer_lemma_withdraw_prove",
+            "coh_l1d_buffer_lemma_stream_prove",
             "coh_l1d_bmc",
             "coh_l1d_multi_bmc",
             "coh_l1d_multi_hold_bmc",
@@ -2450,6 +2453,18 @@ SBY_TASKS = [
     (
         "coh_l1d_rd_match_stream_prove",
         "Unbounded induction of registered read-to-store sector matches with eight endpoints, eight store records and four streams.",
+    ),
+    (
+        "coh_l1d_buffer_lemma_prove",
+        "Store buffer helper lemmas by induction on the one-endpoint zero-line model, with no assumption.",
+    ),
+    (
+        "coh_l1d_buffer_lemma_withdraw_prove",
+        "Store buffer helper lemmas by induction on the one-endpoint withdrawn-put model, with no assumption.",
+    ),
+    (
+        "coh_l1d_buffer_lemma_stream_prove",
+        "Store buffer helper lemmas by induction on the three-endpoint zero stream model, with no assumption.",
     ),
     (
         "stream_prove",
@@ -5239,6 +5254,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tests/test_fp_forward_wake_mutations.py",
             "tests/test_probe_launch_mutations.py",
             "tests/test_lq_port1_amo_mutations.py",
+            "tests/test_coherence_l1d_lemma_mutations.py",
             "--collect-only",
             "-q",
             "-m",
@@ -5301,6 +5317,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name == "Floating-point and vector memory", node
         if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
             assert shard_name == "Load queue", node
+        if node.startswith("tests/test_coherence_l1d_lemma_mutations.py::"):
+            assert shard_name == "Coherence L1D and bridges", node
         selected_by_shard[shard_name].append(node)
         if node.startswith("tests/test_run_formal.py::") and "[" in node:
             test_id = node.split("[", 1)[1].rstrip("]")
@@ -5646,7 +5664,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d": (
         "converted in its own commit; its conflict tasks cut every flop, then run opt -full and sat",
         {
-            "coh_l1d_perf_prove coh_l1d_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_store_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_path_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_free_ep_bmc coh_l1d_stream_free_store_bmc coh_l1d_stream_free_data_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_store_prove coh_l1d_stream_data_prove coh_l1d_stream_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
+            "coh_l1d_perf_prove coh_l1d_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_store_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_path_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_free_ep_bmc coh_l1d_stream_free_store_bmc coh_l1d_stream_free_data_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_store_prove coh_l1d_stream_data_prove coh_l1d_stream_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_buffer_lemma_prove coh_l1d_buffer_lemma_withdraw_prove coh_l1d_buffer_lemma_stream_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -11292,8 +11310,94 @@ def assertion_command(line: str) -> bool:
     return line.startswith(("select -assert-", "chformal "))
 
 
+def test_store_buffer_lemma_tasks_share_their_bmc_models() -> None:
+    """Prove the store buffer lemmas on the models of the BMCs that assume them.
+
+    Each lemma task builds the same model as its zero-line control BMC or the
+    zero stream line BMC, with the lemmas as assertions, and keeps only those
+    five assertions, with no assumption or cover. The full-line BMCs are the
+    zero-line models with the zero write held low (and FULL_WRITES, which adds
+    only covers), so the zero-line proofs cover them.
+    """
+    lemma_reads = {
+        "read -sv -D STORE_BUFFER_LEMMAS -D STORE_BUFFER_LEMMA_PROVE coherence_store_buffer.sv": (
+            "read -sv -D STORE_BUFFER_LEMMAS coherence_store_buffer.sv"
+        )
+    }
+    control_commands = [
+        "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_prefetch_conflict_split",
+        "select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert2assume c:p_bounded_rd_store_match",
+        "select -assert-min 1 c:p_zero_* t:$check %i r:FLAVOR=assert %i",
+    ]
+    lemma_commands = [
+        "select -assert-count 5 c:*p_sb_lemma_* t:$check %i r:FLAVOR=assert %i",
+        "chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_sb_lemma_* %d",
+        "chformal -assume -remove",
+        "chformal -cover -remove",
+        "select -assert-count 5 t:$check r:FLAVOR=assert %i",
+        "select -assert-none t:$check r:FLAVOR=assume %i",
+    ]
+    pairs = (
+        (
+            "coh_l1d_buffer_lemma_prove",
+            "coh_l1d_zero_bmc",
+            "coh_l1d_full_bmc",
+            control_commands + lemma_commands,
+        ),
+        (
+            "coh_l1d_buffer_lemma_withdraw_prove",
+            "coh_l1d_withdraw_zero_bmc",
+            "coh_l1d_withdraw_full_bmc",
+            control_commands + lemma_commands,
+        ),
+        (
+            "coh_l1d_buffer_lemma_stream_prove",
+            "coh_l1d_zero_stream_line_bmc",
+            None,
+            lemma_commands,
+        ),
+    )
+    for lemma_task, zero_task, full_task, proof_commands in pairs:
+        proof = l1d_task_config(lemma_task)
+        zero = l1d_task_config(zero_task)
+        full = l1d_task_config(full_task or zero_task)
+        model = [
+            lemma_reads.get(line, line)
+            for line in proof["[script]"]
+            if not assertion_command(line)
+        ]
+        assert model == [
+            line for line in zero["[script]"] if not assertion_command(line)
+        ], lemma_task
+        assert [
+            line for line in proof["[script]"] if assertion_command(line)
+        ] == proof_commands
+        assert proof["[files]"] == zero["[files]"] == full["[files]"]
+        assert dict(line.split(maxsplit=1) for line in proof["[options]"]) == {
+            "mode": "prove",
+            "depth": "2",
+            "timeout": "600",
+            "aigsmt": "boolector",
+        }
+        assert proof["[engines]"] == ["smtbmc boolector"]
+        full_model = [
+            line.replace(" -D FULL_WRITES", "")
+            for line in full["[script]"]
+            if not assertion_command(line) and line != "connect -set i_write_zero 1'b0"
+        ]
+        assert full_model == [
+            line for line in zero["[script]"] if not assertion_command(line)
+        ], full_task
+
+
 def test_zero_payload_partition_models_match() -> None:
-    """Keep zero control and byte payload checks at depth 40 without added assumptions."""
+    """Keep zero control and byte payload checks at depth 40 on one model.
+
+    The control BMC differs only in assuming the store buffer lemmas that the
+    lemma tasks prove by induction; the payload BMC adds no assumption.
+    """
     control = l1d_task_config("coh_l1d_zero_bmc")
     payload = l1d_task_config("coh_l1d_zero_payload_bmc")
     control_commands = [
@@ -11302,6 +11406,8 @@ def test_zero_payload_partition_models_match() -> None:
         "select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i",
         "chformal -assert2assume c:p_bounded_rd_store_match",
         "select -assert-min 1 c:p_zero_* t:$check %i r:FLAVOR=assert %i",
+        "select -assert-count 5 c:*p_sb_lemma_* t:$check %i r:FLAVOR=assume %i",
+        "select -assert-count 215 t:$check r:FLAVOR=assert %i",
     ]
     data = " ".join(f"c:p_store_data_{index}" for index in range(1, 6))
     payload_commands = [
@@ -11324,7 +11430,11 @@ def test_zero_payload_partition_models_match() -> None:
             line.replace(" -D STORE_DATA_PROOF", "")
             for line in part["[script]"]
             if not assertion_command(line)
-        ] == [line for line in control["[script]"] if not assertion_command(line)]
+        ] == [
+            line.replace(" -D STORE_BUFFER_LEMMAS", "")
+            for line in control["[script]"]
+            if not assertion_command(line)
+        ]
         control_options = dict(line.split(maxsplit=1) for line in control["[options]"])
         payload_options = dict(line.split(maxsplit=1) for line in part["[options]"])
         assert control_options["mode"] == "bmc" and control_options["depth"] == "40"
@@ -11393,6 +11503,10 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
         "chformal -assert2assume c:p_bounded_rd_store_match",
         "select -assert-min 1 c:p_zero_* t:$check %i r:FLAVOR=assert %i",
     ]
+    lemma_guards = [
+        "select -assert-count 5 c:*p_sb_lemma_* t:$check %i r:FLAVOR=assume %i",
+        "select -assert-count 215 t:$check r:FLAVOR=assert %i",
+    ]
     data = " ".join(f"c:p_store_data_{index}" for index in range(1, 6))
     payload_properties = [
         f"select -assert-count 5 {data}",
@@ -11427,11 +11541,11 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
         },
     }
     for suffix, depth, timeout, engine in (
-        ("bmc", "40", "10800", "abc bmc3 -g"),
+        ("bmc", "40", "18000", "abc bmc3 -g"),
         ("multi_bmc", "30", "18000", "abc bmc3 -c"),
         ("payload_bmc", "40", "5400", "abc bmc3 -c"),
         ("stream_hint_bmc", "31", "1200", "abc bmc3 -c"),
-        ("stream_line_bmc", "31", "3600", "abc bmc3 -g"),
+        ("stream_line_bmc", "31", "4200", "abc bmc3 -g"),
         ("stream_upper_ep0_bmc", "31", "6120", "abc bmc3 -c"),
         ("stream_upper_ep1_read_bmc", "31", "2100", "abc bmc3 -c"),
         ("stream_upper_ep1_store_bmc", "31", "600", "abc bmc3 -g"),
@@ -11443,11 +11557,18 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
         payload = suffix == "payload_bmc"
         hint = suffix == "stream_hint_bmc"
         turn = hint or suffix in hinted
+        # The one-endpoint control BMC and the stream line BMC assume the store
+        # buffer lemmas that coh_l1d_buffer_lemma_prove and
+        # coh_l1d_buffer_lemma_stream_prove prove, with the lemma count guarded
+        # (and, for the control BMC, its property count).
+        lemmas = suffix in ("bmc", "stream_line_bmc")
         define = " -D STORE_DATA_PROOF" if payload else ""
         if suffix in hinted:
             define = hinted[suffix][1]
         endpoints = " -set MISSES 3" if turn or suffix == "multi_bmc" else ""
         properties = control_properties
+        if lemmas:
+            properties = control_properties + lemma_guards
         if payload:
             properties = payload_properties
         if hint:
@@ -11475,11 +11596,15 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
                 "select -assert-count 1 t:$check r:FLAVOR=assert %i",
                 "check -assert",
             ]
+            if lemmas:
+                properties = lemma_guards[:1] + properties
         script = (
             reads
             + [
                 f"read -formal -sv -D ZERO_WRITES{define} coherence_read_payload.sv coherence_l1d.sv",
-                "read -sv coherence_store_buffer.sv",
+                "read -sv -D STORE_BUFFER_LEMMAS coherence_store_buffer.sv"
+                if lemmas
+                else "read -sv coherence_store_buffer.sv",
                 "read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv",
                 f"chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2{endpoints} coherence_l1d",
             ]
@@ -11652,7 +11777,10 @@ def zero_stream_checks(config: dict[str, list[str]]) -> set[tuple[str | int, ...
     A task counts only as a bounded check of depth 31 or more whose script is
     exactly the model's apart from its assertion selection and the
     upper-request case macros: no tie-off, cutpoint, assumption change or
-    other added line. Each check is ``(property,)``, or
+    other added line. The one exception is the store buffer read with
+    STORE_BUFFER_LEMMAS and its lemma count guard: those lemmas are proven on
+    this model by coh_l1d_buffer_lemma_stream_prove, which
+    test_store_buffer_lemma_tasks_share_their_bmc_models pins. Each check is ``(property,)``, or
     ``("p_zero_no_upper_request", endpoint, operation)`` for one case of that
     property, with operation ``""`` for the whole endpoint case and ``"rest"``
     for the operations that no one-operation case names.
@@ -11716,6 +11844,18 @@ def zero_stream_checks(config: dict[str, list[str]]) -> set[tuple[str | int, ...
     if config.get("[files]") != files:
         return set()
     script = config.get("[script]", [])
+    lemma_read = "read -sv -D STORE_BUFFER_LEMMAS coherence_store_buffer.sv"
+    lemma_guard = (
+        "select -assert-count 5 c:*p_sb_lemma_* t:$check %i r:FLAVOR=assume %i"
+    )
+    if lemma_read in script:
+        if script.count(lemma_guard) != 1:
+            return set()
+        script = [
+            "read -sv coherence_store_buffer.sv" if line == lemma_read else line
+            for line in script
+            if line != lemma_guard
+        ]
     selection = [
         line for line in script if assertion_command(line) or line == "check -assert"
     ]
@@ -11913,11 +12053,11 @@ def test_full_line_safety_models_pinned() -> None:
         "select -assert-count 5 t:$check r:FLAVOR=assert %i",
     ]
     for task, depth, timeout, engine in (
-        ("coh_l1d_full_bmc", "40", "10800", "abc bmc3 -g"),
+        ("coh_l1d_full_bmc", "40", "18000", "abc bmc3 -g"),
         ("coh_l1d_full_multi_bmc", "30", "18000", "abc bmc3 -c"),
         ("coh_l1d_full_payload_bmc", "40", "5700", "abc bmc3 -c"),
-        ("coh_l1d_withdraw_full_bmc", "40", "10800", "abc bmc3 -g"),
-        ("coh_l1d_withdraw_zero_bmc", "40", "10800", "abc bmc3 -g"),
+        ("coh_l1d_withdraw_full_bmc", "40", "18000", "abc bmc3 -g"),
+        ("coh_l1d_withdraw_zero_bmc", "40", "18000", "abc bmc3 -g"),
         ("coh_l1d_withdraw_full_payload_bmc", "40", "5400", "abc bmc3 -c"),
         ("coh_l1d_withdraw_zero_payload_bmc", "40", "5400", "abc bmc3 -c"),
     ):
@@ -11933,6 +12073,9 @@ def test_full_line_safety_models_pinned() -> None:
             if task.startswith("coh_l1d_withdraw_")
             else []
         )
+        # The one-endpoint control BMCs assume the store buffer lemmas that
+        # the two lemma tasks prove, with the lemma and property counts guarded.
+        lemmas = not payload and "multi" not in task
         control_properties = [
             "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
             "chformal -assert2assume c:p_prefetch_conflict_split",
@@ -11940,12 +12083,21 @@ def test_full_line_safety_models_pinned() -> None:
             "chformal -assert2assume c:p_bounded_rd_store_match",
             f"select -assert-min 1 c:p_{'full' if full else 'zero'}_* t:$check %i "
             "r:FLAVOR=assert %i",
-        ]
+        ] + (
+            [
+                "select -assert-count 5 c:*p_sb_lemma_* t:$check %i r:FLAVOR=assume %i",
+                "select -assert-count 215 t:$check r:FLAVOR=assert %i",
+            ]
+            if lemmas
+            else []
+        )
         script = (
             reads
             + [
                 f"read -formal -sv{defines} coherence_read_payload.sv coherence_l1d.sv",
-                "read -sv coherence_store_buffer.sv",
+                "read -sv -D STORE_BUFFER_LEMMAS coherence_store_buffer.sv"
+                if lemmas
+                else "read -sv coherence_store_buffer.sv",
                 "read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv",
                 f"chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2{endpoints} coherence_l1d",
             ]
@@ -12105,7 +12257,12 @@ def test_zero_cover_keeps_reset_and_legal_input_profile() -> None:
     """Keep every cover, reset and interface assumption under a public-input profile."""
     control = l1d_task_config("coh_l1d_zero_bmc")
     cover = l1d_task_config("coh_l1d_zero_cover")
-    model = [line for line in control["[script]"] if not assertion_command(line)]
+    # The control BMC alone assumes the store buffer lemmas.
+    model = [
+        line.replace(" -D STORE_BUFFER_LEMMAS", "")
+        for line in control["[script]"]
+        if not assertion_command(line)
+    ]
     idle_inputs = (
         "i_read_valid",
         "i_fatal_stop",

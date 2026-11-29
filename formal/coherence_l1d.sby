@@ -68,7 +68,15 @@ coh_l1d_local_control_bmc single narrow localschedule localscheduled localcontro
 coh_l1d_local_ways_prove ways narrow local owner padded
 
 # cbo.zero writes: the zero-line control and data checks with zero writes on.
-coh_l1d_zero_bmc single narrow zcontrol control_single zero
+# The single-endpoint zero-line, full-line and withdrawn-put control BMCs
+# assume the store buffer's helper lemmas. The two lemma tasks prove them by
+# induction on the same models with every other assertion, assumption and
+# cover removed: the zero-line model and the zero-line withdrawn-put model,
+# whose free cbo.zero input also covers the matching full-line model. The
+# zero stream line task below assumes them too.
+coh_l1d_buffer_lemma_prove single narrow zcontrol zero bufdefines sblemmaprove
+coh_l1d_buffer_lemma_withdraw_prove single narrow zcontrol zero withdraw bufdefines sblemmaprove
+coh_l1d_zero_bmc single narrow zcontrol control_single zero bufdefines sblemmas
 coh_l1d_zero_multi_bmc multi narrow zcontrol control_multi padded zero zmulti
 coh_l1d_zero_payload_bmc single narrow data zpayload zero
 coh_l1d_zero_cover single narrow zcovers zsingle covermode zero
@@ -86,7 +94,10 @@ coh_l1d_zero_stream_hint_bmc turnstream multi narrow cadical padded zero zstream
 # its five parts together are that case. Endpoint 0's case runs on CaDiCaL,
 # unlike the other cases: on CaDiCaL its time per frame grows steadily, and
 # on Glucose single late frames of this case take about half an hour.
-coh_l1d_zero_stream_line_bmc turnstream multi narrow padded zero zstreamline
+coh_l1d_zero_stream_line_bmc turnstream multi narrow padded zero zstreamline bufdefines sblemmas
+# The same-block twin rule assumes the store buffer lemmas, which this task
+# proves on its model as the two lemma tasks above do on theirs.
+coh_l1d_buffer_lemma_stream_prove turnstream multi narrow padded zero zstreamlemma bufdefines sblemmaprove
 coh_l1d_zero_stream_upper_ep0_bmc turnstream multi narrow cadical padded zero zstreamupper upperep0
 coh_l1d_zero_stream_upper_ep1_read_bmc turnstream multi narrow cadical padded zero zstreamupper upperep1read
 coh_l1d_zero_stream_upper_ep1_store_bmc turnstream multi narrow padded zero zstreamupper upperglucose upperep1store
@@ -100,7 +111,7 @@ coh_l1d_zero_request_cover turnstream multi stream1 zrequest zrequestcover cover
 
 # Full-line stores: the zero-line and full-pair checks with every write a
 # scalar store, so the depth goes to filling and pairing records.
-coh_l1d_full_bmc single narrow fcontrol control_single zero fullonly
+coh_l1d_full_bmc single narrow fcontrol control_single zero fullonly bufdefines sblemmas
 coh_l1d_full_multi_bmc multi narrow fcontrol control_multi padded zero zmulti fullonly
 coh_l1d_full_payload_bmc single narrow data fpayload zero fullonly
 coh_l1d_full_cover single narrow fcovers fsingle covermode zero fullonly
@@ -108,8 +119,8 @@ coh_l1d_full_lookahead_cover multi narrow fcovers flook covermode zero padded fu
 
 # Full-line and zero-line stores with the absorbed-put withdrawal that
 # cpu_top sets with MEMORY_LINK_STAGES above 0 (WITHDRAW_ABSORBED_W).
-coh_l1d_withdraw_full_bmc single narrow fcontrol control_single zero fullonly withdraw
-coh_l1d_withdraw_zero_bmc single narrow zcontrol control_single zero withdraw
+coh_l1d_withdraw_full_bmc single narrow fcontrol control_single zero fullonly withdraw bufdefines sblemmas
+coh_l1d_withdraw_zero_bmc single narrow zcontrol control_single zero withdraw bufdefines sblemmas
 coh_l1d_withdraw_full_payload_bmc single narrow data fpayload zero fullonly withdraw
 coh_l1d_withdraw_zero_payload_bmc single narrow data zpayload zero withdraw
 coh_l1d_withdraw_full_cover single narrow fwcover covermode zero fullonly withdraw
@@ -222,6 +233,23 @@ control_single: timeout 10800
 # With free_undefined.ys on Glucose, coh_l1d_bmc measured 5,005 s against its
 # 14,400 s allowance (2.88x headroom) inside its dedicated CI job.
 coh_l1d_bmc: timeout 14400
+# The one-endpoint zero-line, full-line and withdrawn-put control BMCs assume
+# the store buffer lemmas. On one shared host coh_l1d_zero_bmc took 8,355 s,
+# coh_l1d_full_bmc 6,460 s, coh_l1d_withdraw_full_bmc 6,020 s and
+# coh_l1d_withdraw_zero_bmc 8,542 s, and coh_l1d_zero_bmc ran up to 1.35 times
+# as long at any frame as before the store buffer moved its record data into
+# distributed RAM, when it took up to 91 minutes in CI. Scaled the same way,
+# the slowest would take about 125 minutes in CI; 300 minutes is 2.4 times
+# that. Each task has its own job.
+coh_l1d_zero_bmc: timeout 18000
+coh_l1d_full_bmc: timeout 18000
+coh_l1d_withdraw_full_bmc: timeout 18000
+coh_l1d_withdraw_zero_bmc: timeout 18000
+# The store buffer lemmas close by 2-step induction; each of the three lemma
+# tasks took under a minute on a shared host.
+sblemmaprove: mode prove
+sblemmaprove: depth 2
+sblemmaprove: timeout 600
 control_multi: timeout 18000
 # Split coh_l1d_multi_bmc into seven disjoint parts with no cross-partition
 # assumptions (verified times: hold 1,671 s, atomic 4,212 s, store 4,871 s,
@@ -264,7 +292,10 @@ zmulti: depth 30
 contract: timeout 900
 zstreamhint: depth 31
 zstreamline: depth 31
-zstreamline: timeout 3600
+# coh_l1d_zero_stream_line_bmc assumes the store buffer lemmas: without them it
+# did not finish its 31 frames in 3,600 s on a shared host, and with them it
+# took 1,652 s there. 4,200 s is 2.5 times that.
+zstreamline: timeout 4200
 zstreamupper: depth 31
 # Measured: the endpoint 0 and 2 cases take about 46 and 10 minutes, and
 # endpoint 1's read, store, look-ahead, prefetch and remaining-operation parts
@@ -308,6 +339,7 @@ coh_l1d_zero_bmc: abc bmc3 -g
 coh_l1d_full_bmc: abc bmc3 -g
 coh_l1d_withdraw_full_bmc: abc bmc3 -g
 coh_l1d_withdraw_zero_bmc: abc bmc3 -g
+sblemmaprove: smtbmc boolector
 pdr: abc pdr
 control_multi: abc bmc3 -c
 control_stream: abc bmc3
@@ -361,6 +393,7 @@ zcovers: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d
 zpayload: read -formal -sv -D ZERO_WRITES -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
 zstreamhint: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
 zstreamline: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
+zstreamlemma: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
 upperep0: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=0 coherence_read_payload.sv coherence_l1d.sv
 upperep1read: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP=ReadOp coherence_read_payload.sv coherence_l1d.sv
 upperep1store: read -formal -sv -D ZERO_WRITES -D ZERO_UPPER_EP=1 -D ZERO_UPPER_OP=StoreOp coherence_read_payload.sv coherence_l1d.sv
@@ -399,6 +432,8 @@ answer: read -formal -sv -D READ_ANSWER_PROOF coherence_read_payload.sv coherenc
 ~bufdefines: read -sv coherence_store_buffer.sv
 streamread: read -sv -D SNAPSHOT_OWNER_PROOF coherence_store_buffer.sv
 contract: read -sv -D BUFFER_CONTRACT coherence_store_buffer.sv
+sblemmas: read -sv -D STORE_BUFFER_LEMMAS coherence_store_buffer.sv
+sblemmaprove: read -sv -D STORE_BUFFER_LEMMAS -D STORE_BUFFER_LEMMA_PROVE coherence_store_buffer.sv
 ~streamread: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 streamread: read -sv -D SNAPSHOT_OWNER_PROOF sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 single: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
@@ -465,6 +500,20 @@ fcontrol: chformal -assert2assume c:p_prefetch_conflict_split
 fcontrol: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
 fcontrol: chformal -assert2assume c:p_bounded_rd_store_match
 fcontrol: select -assert-min 1 c:p_full_* t:$check %i r:FLAVOR=assert %i
+# The lemma-assuming BMCs assume the five store buffer lemmas, and the four
+# control BMCs keep every assertion.
+sblemmas: select -assert-count 5 c:*p_sb_lemma_* t:$check %i r:FLAVOR=assume %i
+coh_l1d_zero_bmc: select -assert-count 215 t:$check r:FLAVOR=assert %i
+coh_l1d_full_bmc: select -assert-count 215 t:$check r:FLAVOR=assert %i
+coh_l1d_withdraw_zero_bmc: select -assert-count 215 t:$check r:FLAVOR=assert %i
+coh_l1d_withdraw_full_bmc: select -assert-count 215 t:$check r:FLAVOR=assert %i
+# The lemma tasks keep only the five lemmas, with no assumption.
+sblemmaprove: select -assert-count 5 c:*p_sb_lemma_* t:$check %i r:FLAVOR=assert %i
+sblemmaprove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_sb_lemma_* %d
+sblemmaprove: chformal -assume -remove
+sblemmaprove: chformal -cover -remove
+sblemmaprove: select -assert-count 5 t:$check r:FLAVOR=assert %i
+sblemmaprove: select -assert-none t:$check r:FLAVOR=assume %i
 streamscript: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 streamscript: chformal -assert2assume c:p_prefetch_conflict_split
 streamscript: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
@@ -592,6 +641,7 @@ zstreamline: select -assert-count 1 c:p_zero_acquire_line
 zstreamline: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_zero_acquire_line %d
 zstreamline: select -assert-count 1 t:$check r:FLAVOR=assert %i
 zstreamline: check -assert
+zstreamlemma: check -assert
 zstreamupper: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
 zstreamupper: chformal -assert2assume c:p_bounded_rd_store_match
 zstreamupper: select -assert-count 1 c:p_zero_no_upper_request_ep

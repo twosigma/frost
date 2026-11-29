@@ -1271,8 +1271,13 @@ advance and hint consumption and advances from its second hit input.
 Separate conflict proofs check both selector values with arbitrary controller
 state. They match the control configurations: one and three endpoints without
 look-ahead, and eight endpoints with look-ahead. Each control task uses its
-matching guarded conflict identity as a lemma. The consumer guards, acquisition
-window and protocol checks are separate assertions.
+matching guarded conflict identity as a lemma. The one-endpoint zero-line,
+full-line and withdrawn-put control tasks and the zero stream line task also
+assume the store buffer's helper lemmas, which relate its occupancy count,
+pointers and valid flags and the single-register copies of the youngest
+record's sector and contributor count to the records; three induction tasks
+prove them on the same models with no assumption. The consumer guards, acquisition window and protocol checks are
+separate assertions.
 Separate bounded tasks check ordered head payload, grant-byte merging
 and array, probe and hit-path bytes in each 64-bit word through 40 cycles with concurrent
 endpoints.

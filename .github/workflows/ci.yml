@@ -1711,7 +1711,7 @@ jobs:
           # in dedicated jobs sized from their task allowances.
           - shard: Coherence L1D zero control
             pytest_filter: coh_l1d_zero_bmc
-            timeout_minutes: 200
+            timeout_minutes: 320
           - shard: Coherence L1D zero multi-endpoint
             pytest_filter: coh_l1d_zero_multi_bmc
             timeout_minutes: 330
@@ -1725,12 +1725,12 @@ jobs:
             timeout_minutes: 180
           # The two hinted zero stream BMCs that finish within an hour (the
           # original stream properties and the same-block twin rule) and the two
-          # scheduled full-buffer zero covers: 140 minutes of allowances.
+          # scheduled full-buffer zero covers: 150 minutes of allowances.
           - shard: Coherence L1D zero schedules
             pytest_filter: >-
               coh_l1d_zero_stream_hint_bmc or coh_l1d_zero_stream_line_bmc or
               coh_l1d_zero_progress_cover or coh_l1d_zero_request_cover
-            timeout_minutes: 150
+            timeout_minutes: 160
           # Upper-sector request exclusion with the store queue's hints free, by
           # holding endpoint: endpoints 0 and 2 share a job (127 minutes of
           # allowances); endpoint 1's case, split by the operation in
@@ -1744,7 +1744,7 @@ jobs:
             timeout_minutes: 75
           - shard: Coherence L1D full control
             pytest_filter: coh_l1d_full_bmc
-            timeout_minutes: 200
+            timeout_minutes: 320
           - shard: Coherence L1D full multi-endpoint
             pytest_filter: coh_l1d_full_multi_bmc
             timeout_minutes: 330
@@ -1768,10 +1768,10 @@ jobs:
           # BMC has a job of its own; both payload BMCs share a third.
           - shard: Coherence L1D withdrawn puts, full-line control
             pytest_filter: coh_l1d_withdraw_full_bmc
-            timeout_minutes: 200
+            timeout_minutes: 320
           - shard: Coherence L1D withdrawn puts, zero-line control
             pytest_filter: coh_l1d_withdraw_zero_bmc
-            timeout_minutes: 200
+            timeout_minutes: 320
           - shard: Coherence L1D withdrawn puts, payloads
             pytest_filter: coh_l1d_withdraw and payload
             timeout_minutes: 210
@@ -1796,7 +1796,8 @@ jobs:
           - shard: Coherence L1D no-store holds
             pytest_filter: coh_l1d_stream_free_nostore_hold_bmc
             timeout_minutes: 75
-          # The remaining L1D covers, local and stream tasks, and AXI bridges.
+          # The remaining L1D covers, local and stream tasks, the store buffer
+          # lemma proofs and their planted bugs, and AXI bridges.
           - shard: Coherence L1D and bridges
             pytest_filter: >-
               axi_coherent_bridge or
@@ -2097,6 +2098,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
+            tests/test_coherence_l1d_lemma_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -2109,6 +2111,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
+            tests/test_coherence_l1d_lemma_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks

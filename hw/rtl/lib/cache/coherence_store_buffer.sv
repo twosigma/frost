@@ -650,4 +650,55 @@ module coherence_store_buffer #(
       assert (!i_acquire && !(i_pop && i_seal && i_seal_index == o_head));
     end
 `endif
+`ifdef STORE_BUFFER_LEMMAS
+  // Helper lemmas for the bounded proofs of a controller that drives this
+  // buffer. Occupancy is kept three ways (the count, the head and next
+  // pointers, and the valid flags), and the youngest record's sector and
+  // contributor count are also copied in youngest_addr_q and
+  // youngest_contributors_q for the combining compare. A bounded check that
+  // reads them rebuilds their agreement from the whole write history at
+  // every frame; these lemmas state it. The pointer and contributor lemmas
+  // hold for every input sequence. The others hold while, since the last
+  // reset, no write has allocated a record in a full buffer and no pop has
+  // found it empty: the parts of the interface contract they need, which the
+  // controller's own checks assert. With STORE_BUFFER_LEMMA_PROVE they are
+  // assertions, which the lemma tasks of coherence_l1d.sby prove by induction
+  // on the L1D's models with no assumption; a task that defines only
+  // STORE_BUFFER_LEMMAS assumes them.
+  // The formatter joins macro arguments onto one line; keep these as written.
+  // verilog_format: off
+`ifdef STORE_BUFFER_LEMMA_PROVE
+`define SB_LEMMA(name, prop) name : assert (prop);
+`else
+`define SB_LEMMA(name, prop) name : assume (prop);
+`endif
+  logic f_lemma_reset_q = 1'b0;
+  logic f_lemma_contract_q = 1'b0;
+  logic f_lemma_valid_ok;
+  always_comb begin
+    f_lemma_valid_ok = 1'b1;
+    for (int age = 0; age < RECORDS; age++)
+      if (o_valid[IndexBits'(o_head + IndexBits'(age))] != (CountBits'(age) < o_count))
+        f_lemma_valid_ok = 1'b0;
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_lemma_reset_q <= 1'b1;
+      f_lemma_contract_q <= 1'b1;
+    end else if ((allocate && o_count >= CountBits'(RECORDS)) || (i_pop && o_count == '0)) begin
+      f_lemma_contract_q <= 1'b0;
+    end
+    if (f_lemma_reset_q && !i_rst) begin
+      `SB_LEMMA(p_sb_lemma_next, next_q == IndexBits'(o_head + IndexBits'(o_count)))
+      `SB_LEMMA(p_sb_lemma_contributors, youngest_contributors_q == o_contributors[youngest])
+      if (f_lemma_contract_q) begin
+        `SB_LEMMA(p_sb_lemma_count, o_count <= CountBits'(RECORDS))
+        `SB_LEMMA(p_sb_lemma_valid, f_lemma_valid_ok)
+        `SB_LEMMA(p_sb_lemma_sector, youngest_addr_q == sector_q[youngest])
+      end
+    end
+  end
+`undef SB_LEMMA
+  // verilog_format: on
+`endif
 endmodule

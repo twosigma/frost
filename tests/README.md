@@ -1977,6 +1977,14 @@ removing the `push_prev_q` push-match term from `coherent_sector_hold`).
 against `load_queue:prove_port1_amo`: dropping `older_amo_block_d` from
 `issue_block_q` (testing both SQ-forward and L0-hit collisions and unmodified
 induction rejection) and clearing the allocation-time `older_amo_dep_d` rebuild.
+`test_coherence_l1d_lemma_mutations.py` plants bugs in the store buffer
+against the helper lemmas that the one-endpoint zero-line, full-line and
+withdrawn-put control BMCs and the zero stream line BMC assume: a twin
+allocation that leaves its sector unrecorded must fail
+`coherence_l1d:coh_l1d_buffer_lemma_prove` (run as an 8-frame bounded search
+from reset), and an upper-sector flag set across blocks, which keeps every
+lemma, must still fail `coherence_l1d:coh_l1d_zero_bmc` and
+`coherence_l1d:coh_l1d_zero_stream_line_bmc` with the lemmas assumed.
 The standalone `aplic_msi_mutations.py` diagnostic
 checks the baseline and isolated mutants with both cocotb and formal.
 Tests that relocate a checkout proof use `sby_config.stage_proof` to copy the
@@ -2000,8 +2008,9 @@ Use `--shard` to select another formal job.
 
 The default timeout is 40 minutes; task-specific SBY and runner allowances are listed together in
 the [formal guide](../formal/README.md). The single-endpoint L1D control BMC
-keeps depth 40 with a 180-minute allowance in a 200-minute job; the
-multi-endpoint control BMC has 300 minutes in its own 330-minute job. The
+keeps depth 40 with a 240-minute allowance in a 260-minute job; the
+multi-endpoint control BMC is split into seven tasks with 71- to 252-minute
+allowances in 90- to 275-minute jobs. The
 L1D data tasks run in three jobs (330, 330 and 270 minutes), with each word
 variant taking its representative's measured allowance. The remaining L1D
 tasks and AXI bridges retain their 330-minute job. The scheduled local
