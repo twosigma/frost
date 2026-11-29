@@ -18,7 +18,8 @@ Each test builds a valid Sv39 hierarchy in DDR (with distinct S-mode, global,
 U-mode, and remappable 4 KiB pages plus an S-mode gigapage over low BRAM trap
 vectors) and then mixes:
   - all four (x0 / register) operand forms of sinval.vma under Bare and Sv39,
-  - live PTE remaps bracketed by sfence.w.inval ... sinval.vma ... sfence.inval.ir,
+  - live PTE remaps bracketed by sfence.w.inval ... sinval.vma ... sfence.inval.ir
+    for both ASIDs sharing the hierarchy,
   - M/S/U privilege and mstatus.TVM transitions, including U->S and U->M trap
     entries whose very first instruction at stvec/mtvec is sfence.w.inval or
     sfence.inval.ir,
@@ -26,6 +27,11 @@ vectors) and then mixes:
   - reserved SYSTEM funct3=000 neighbours (rd/rs1 != 0, funct7=0001100 with
     rs2=2..31, and hypervisor fences hfence.vvma/gvma and hinval.vvma/gvma),
   - Sstc stimecmp register and immediate CSR accesses across (STCE, TM).
+
+Each trace is one .noshrink strand: privilege, register values, and translation
+ordering depend on earlier instructions. Removing individual instructions can
+turn an ordered access into a legal stale-translation result that differs from
+Sail's fresh walk.
 """
 
 import random
@@ -151,7 +157,7 @@ def _ld(rd: int, base: int, offset: int) -> int:
 
 
 def _setup_lines(rng: random.Random) -> list[str]:
-    """Emit the .noshrink setup building page tables, CSRs, and seed registers."""
+    """Build page tables, CSRs, and seed registers for the protected trace."""
     words: list[int] = []
 
     # Fixed control/address registers x1..x15:
@@ -299,7 +305,6 @@ def write_tests(directory: Path, count: int, seed: int, length: int) -> list[Pat
     for index in range(count):
         lines = [f"# Svinval test {index}, seed {seed}", ".noshrink"]
         lines.extend(_setup_lines(rng))
-        lines.append(".shrink")
 
         priv = "M"
         tvm = 0
@@ -372,6 +377,14 @@ def write_tests(directory: Path, count: int, seed: int, length: int) -> list[Pat
                     sinval_vma(match_rs1, match_rs2),
                     f"sinval.vma x{match_rs1}, x{match_rs2} (remap)",
                 )
+                # Both ASIDs use this leaf. A selective invalidation of only
+                # the current ASID permits stale translations after a switch.
+                if match_rs2:
+                    other_asid_reg = 15 if satp_asid == 1 else 14
+                    emit(
+                        sinval_vma(match_rs1, other_asid_reg),
+                        f"sinval.vma x{match_rs1}, x{other_asid_reg} (shared root)",
+                    )
                 if rng.randrange(2):
                     extra_rs1, extra_rs2 = _pick_sinval_operands(rng)
                     emit(sinval_vma(extra_rs1, extra_rs2), "sinval.vma extra")

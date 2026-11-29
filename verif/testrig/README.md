@@ -403,6 +403,30 @@ from `sail_frost.json`.
 The tests come from a seed: `--seed` repeats a run, and without it the runner
 picks one and prints it. They are written to `tests/testrig_logs/atomics/`.
 
+## Svinval
+
+`--svinval N` mixes selective invalidations, live leaf remaps, privilege and
+ASID switches, malformed SYSTEM instructions, and Sstc accesses. ASIDs 1 and
+2 share one page-table root. Every remap orders the PTE store with
+`sfence.w.inval`, invalidates both ASIDs with `sinval.vma`, and ends with
+`sfence.inval.ir`. A selective invalidation for the current ASID is followed
+by one for the other ASID, using the same VA filter. All four VA/ASID operand
+forms remain exercised.
+
+Invalidating only the current ASID allows the other ASID to retain an old
+mapping. Sail walks the updated tables, so comparing a later access in that
+other ASID can report a legal difference. A `satp` write does not supply the
+missing ordering. See the [privileged specification, SFENCE.VMA and Svinval](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html)
+and the [original failure analysis](svinval_failure_20261129.txt).
+
+Each generated trace is one `.noshrink` strand. Removing a fence, a PTE-value
+instruction, or a privilege/ASID transition can invalidate the generator's
+ordering guarantees. Register results, stores, next PCs, traps, and privilege
+modes continue through the ordinary strict comparison. The ordered fault
+trace checks both a full Svinval sequence and `sfence.vma`; socket controls
+run the real comparison engine and require stale data or missing page faults
+after either sequence to fail.
+
 ## Scalar floating point and Zcb
 
 QuickCheckVEngine's `float`, `float64`, `double`, and `double64` templates
@@ -757,6 +781,8 @@ CI's TestRIG jobs replays all of them before its random run.
 | [`lrsc_older_store.S`](traces/lrsc_older_store.S) | An older store to the other word of the reserved doubleword drains before LR and permits the following SC |
 | [`pte_nonleaf_dau.S`](traces/pte_nonleaf_dau.S) | A non-leaf PTE with D, A, or U set raises a page fault |
 | [`svinval_sstc.S`](traces/svinval_sstc.S) | Svinval encodings, `mstatus.TVM`/U-mode legality, reserved `SYSTEM` `funct3=000` fields, and Sstc `stimecmp` gating across `menvcfg.STCE` and `mcounteren.TM` |
+| [`svinval_shared_root.S`](traces/svinval_shared_root.S) | Shared leaf remaps invalidate both ASIDs before switching back; preserves the original seed-1885204601 test with the missing invalidations added |
+| [`svinval_ordered_faults.S`](traces/svinval_ordered_faults.S) | Warm a valid translation, clear its PTE, and require a load page fault after a full Svinval sequence or selective `sfence.vma` |
 | [`svpbmt_pbmte.S`](traces/svpbmt_pbmte.S) | PBMTE readback and PBMT page faults; Sail does not check the uncached alias transport or cache coherence |
 | [`svnapot_leaf.S`](traces/svnapot_leaf.S) | A 64 KiB NAPOT leaf (N, PPN[3:0] = 1000) translates two of its pages with PPN[3:0] = VA[15:12]; N with another PPN[3:0], in a 2 MiB leaf or in a pointer is a page fault |
 | [`ssu64xl_uxl.S`](traces/ssu64xl_uxl.S) | `mstatus.UXL`/`SXL` and `sstatus.UXL` read 2 and keep 2 when written with 3, 0 and 1 (UXLEN is 64) |
