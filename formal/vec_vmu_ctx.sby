@@ -40,7 +40,7 @@ ctx_bmc: select -assert-count 19 t:$check r:FLAVOR=assert %i
 ctx_cover: select -assert-count 19 t:$check r:FLAVOR=assert %i
 route_bmc: select -assert-count 22 t:$check r:FLAVOR=assert %i
 ctx_bmc: select -assert-count 0 t:$check r:FLAVOR=cover %i
-ctx_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
+ctx_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
 route_bmc: select -assert-count 0 t:$check r:FLAVOR=cover %i
 
 [files]

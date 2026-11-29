@@ -1178,13 +1178,19 @@ line-client identities (IDs 2..7) to the coherence home, freeing the `vec_vmt`
 entry once all sector responses and VRF writes finish. Each command owns one
 of two instruction contexts until it completes, and every identity records
 its context, request kind, sector, byte mask and VRF routing, so a response
-never uses another command's state; contexts complete one per cycle. A
+never uses another command's state; contexts complete one per cycle. One
+datapath forms the sectors of one command at a time, in instruction order,
+into a two-entry request queue; a store sector's 32 bytes are copied into
+its entry when the last VRF beat is read, and the entry is free again when
+the line client takes the request. A
 retired load span may start in the free context while an older load drains,
 once a registered check made a cycle after the descriptor appears finds that
 its destination group does not meet the live load's; stores, element runs
 and partial launches start only in an empty unit. The unit reports the
-registers its live loads and stores own, and the vector unit orders younger
-arithmetic against them. A failed sector response after retirement, or during a partial
+registers its live loads own until their last write and the registers its
+live stores read until every byte is captured, and the vector unit orders
+younger arithmetic against them, so arithmetic may overwrite a store's
+source while the store waits for its acknowledgements. A failed sector response after retirement, or during a partial
 first-page run ahead of a second-page fault, suppresses any VRF write and
 raises a sticky hart fatal error alongside `o_cache_fatal`.
 

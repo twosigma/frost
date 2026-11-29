@@ -1190,7 +1190,8 @@ The `vec_vmu_v*` bench also runs random programs of loads and stores on shared
 registers and sectors through both contexts, holding each command for random
 cycles and answering requests after random delays in random order; registers
 and memory must equal in-order execution, a command that must run alone never
-starts beside another, and two commands must have been live at once.
+starts beside another, two commands must have been live at once, and a store
+must have released its source registers while waiting for acknowledgements.
 The head-control bench additionally cancels unpublished preparation across
 span, walk and holding phases on head/configuration/privilege/interrupt/flush
 changes. It delays obsolete replies across cancellation, checks store drain
@@ -1204,8 +1205,9 @@ stores and arithmetic on shared registers through the production unit, with
 stalled requests and responses returned after random delays in random order,
 and compare every stored byte with an in-order reference. They require
 independent multiply-adds to issue while a load is in flight, loads to start
-while older arithmetic on other registers runs, and two independent loads to
-be in the memory unit at once.
+while older arithmetic on other registers runs, two independent loads to be
+in the memory unit at once, and arithmetic to overwrite a store's source
+registers once the store has captured them.
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page
