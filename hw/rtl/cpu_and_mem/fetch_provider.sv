@@ -933,23 +933,6 @@ module fetch_provider #(
   logic direct_fill;
   assign direct_fill = i_line_resp_valid && fill_busy_q[resp_slot] && fill_sent_q[resp_slot] &&
       !fill_discard_q[resp_slot] && !(ENABLE_RESPONSE_ERRORS && i_line_resp_error);
-  // Each word and the tag keep local copies of the two pending write indices.
-  // Capture them with fill_line_q so the response selects its index locally.
-  // DONT_TOUCH keeps independent address muxes for the array write ports.
-  (* dont_touch = "true" *) logic [1:0][SlotGroups-1:0][DirectIndexBits-1:0] direct_index_q;
-  if (DIRECT_LOOKUP) begin : gen_direct_write_indices
-    always_ff @(posedge i_clk) begin
-      for (int p = 0; p < 2; p++) begin
-        if (!i_rst && !fill_busy_q[p] && want_fill[p]) begin
-          for (int g = 0; g < SlotGroups; g++) begin
-            direct_index_q[p][g] <= cand_line[p][DirectIndexBits-1:0];
-          end
-        end
-      end
-    end
-  end else begin : gen_no_direct_write_indices
-    assign direct_index_q = '0;
-  end
   logic [SlotGroups-1:0] direct_install;
   always_comb begin
     for (int g = 0; g < SlotGroups; g++) begin
@@ -964,14 +947,14 @@ module fetch_provider #(
     if (DIRECT_LOOKUP) begin
       for (int w = 0; w < WordsPerLine; w++) begin
         if (direct_install[w]) begin
-          direct_data_q[w][direct_index_q[resp_slot][w]] <=
+          direct_data_q[w][fill_line_q[resp_slot][DirectIndexBits-1:0]] <=
               i_line_resp_rdata[w*32+:32];
-          direct_sb_q[w][direct_index_q[resp_slot][w]] <=
+          direct_sb_q[w][fill_line_q[resp_slot][DirectIndexBits-1:0]] <=
               fill_sideband[w*SbWidth+:SbWidth];
         end
       end
       if (direct_install[TagGroup])
-        vs_line_q[direct_index_q[resp_slot][TagGroup]] <= fill_line_q[resp_slot];
+        vs_line_q[fill_line_q[resp_slot][DirectIndexBits-1:0]] <= fill_line_q[resp_slot];
     end
     if (i_rst || i_invalidate) begin
       vs_valid_q  <= '0;
@@ -1164,8 +1147,6 @@ module fetch_provider #(
       assert (present1 == (error_present1 ||
           (vs_valid_q[direct_idx1] && vs_line_q[direct_idx1] == win_line1)));
       for (int p = 0; p < 2; p++) begin
-        if (fill_busy_q[p])
-          assert (direct_index_q[p] == {SlotGroups{fill_line_q[p][DirectIndexBits-1:0]}});
         assert (vs_hit[p] == (vs_valid_q[vs_hit_idx[p]] &&
             vs_line_q[vs_hit_idx[p]] == cand_line_q[p]));
         assert (cand_present[p] ==

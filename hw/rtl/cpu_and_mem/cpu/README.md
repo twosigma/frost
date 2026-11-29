@@ -476,11 +476,6 @@ executable under the configured PMA. The standalone
 CPU defaults to strict uncached access. The fixed-latency `low_bram_fetch_presenter`
 serves only the positional TestRIG fixture and component tests.
 
-The Normal cache keeps a write-index copy for each word and for the tag, captured
-with each fill slot's line address. A returning response selects its slot's index
-at each array, alongside the existing per-word busy and discard copies. These
-copies preserve the fill and publication cycles.
-
 IF tolerates any provider latency. When no valid window arrives, F0 holds `o_pc`
 and F1 retains its launched request (`f1_req_q` and `f1_pred_hold_q`) while the
 provider completes the owed fetch, and drain continues emptying any buffered
