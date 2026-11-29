@@ -43,12 +43,22 @@
   routed by that record alone. A context completes (o_done, with its VMT
   index when the command frees one) on the edge after its last response
   and, for a load, after its last VRF write; at most one context completes
-  per cycle. o_load_mask and o_store_mask name the registers of live loads
-  and stores until completion; o_store_busy covers a store until its last
-  acknowledgement. A command is accepted only while no context is live.
+  per cycle.
+
+  With no context live, any command is accepted. A retired load span
+  (i_free_vmt_on_done) may also start in the free context while an older
+  load drains, once the issue datapath is idle and a registered check, made
+  from the command a cycle after it was first presented, finds that its
+  destination group does not meet the live load's (their VRF writes would
+  otherwise reorder). Stores, element runs and partial launches start only
+  when the unit is empty. o_load_mask and o_store_mask name the registers
+  of live loads and stores until completion; o_store_busy covers a store
+  until its last acknowledgement. CONCURRENT = 0 keeps one command in the
+  unit at a time, for comparison.
 */
 module vec_vmu #(
     parameter int unsigned VLEN = 256,
+    parameter bit CONCURRENT = 1'b1,
     localparam int unsigned NumSlots = 6,
     localparam int unsigned SlotBits = 3,
     localparam int unsigned NumCtx = 2,
@@ -367,9 +377,19 @@ module vec_vmu #(
   assign ctx_enter_done[0] = ctx_drained[0];
   assign ctx_enter_done[1] = ctx_drained[1] && !ctx_drained[0];
 
-  logic alloc_ctx, cmd_accept;
+  // Ordering check of the presented command against the live contexts,
+  // registered and used a cycle after the command first appears: the
+  // command changes only at an acceptance, and otherwise the live set only
+  // shrinks, which cannot make a clear verdict wrong.
+  logic cmd_conflict, cmd_seen_q, cmd_clear_q;
+  assign cmd_conflict = i_is_store || (|(ctx_live_q & ctx_store_q)) ||
+                        (|(cmd_reg_mask & o_load_mask));
+
+  logic alloc_ctx, cmd_accept, unit_empty, overlap_ok;
   assign alloc_ctx = !ctx_free[0];
-  assign o_ready = (issue_state_q == VMU_IDLE) && !(|ctx_live_q) && !(|ctx_done_q);
+  assign unit_empty = !(|ctx_live_q) && !(|ctx_done_q);
+  assign overlap_ok = CONCURRENT && i_free_vmt_on_done && (|ctx_free) && cmd_seen_q && cmd_clear_q;
+  assign o_ready = (issue_state_q == VMU_IDLE) && (unit_empty || overlap_ok);
   assign cmd_accept = i_cmd_valid && o_ready;
 
   // --------------------------------------------------------------------------
@@ -388,7 +408,11 @@ module vec_vmu #(
       ctx_live_q    <= '0;
       ctx_done_q    <= '0;
       ctx_issuing_q <= '0;
+      cmd_seen_q    <= 1'b0;
+      cmd_clear_q   <= 1'b0;
     end else begin
+      cmd_seen_q <= i_cmd_valid && !cmd_accept;
+      cmd_clear_q <= !cmd_conflict;
       xw_en_q <= 1'b0;
 
       if (i_fatal_stop || resp_error_now || fatal_q) begin
@@ -638,6 +662,24 @@ module vec_vmu #(
 `ifndef SYNTHESIS
 `ifndef FORMAL
   logic vmu_reset_seen_q = 1'b0;
+  // The presented command's fields, compared with the cycle before.
+  localparam int unsigned HoldW = 2 * SegW + 2 * VmtPpnBits + VmtIdxW + 53;
+  logic [HoldW-1:0] cmd_hold, cmd_hold_q;
+  assign cmd_hold = {
+    i_is_store,
+    i_vd_vs3,
+    i_seg0,
+    i_seg1,
+    i_free_vmt_on_done,
+    i_vmt_idx,
+    i_ppn0,
+    i_ppn1,
+    i_page_offset,
+    i_first_elem,
+    i_last_elem,
+    i_eew_log2
+  };
+  always @(posedge i_clk) cmd_hold_q <= cmd_hold;
   riscv_pkg::vmt_seg_t req_seg0, req_seg1;
   logic pa_in_seg0, pa_in_seg1;
   assign req_seg0 = ctx_seg0_q[iss_ctx_q];
@@ -656,8 +698,9 @@ module vec_vmu #(
     if (vmu_reset_seen_q && !i_rst) begin
       // The descriptor supports one contiguous row; its row stride is zero.
       assert (!i_cmd_valid || ((i_row_count == 16'd1) && (i_row_stride == 64'd0)));
-      // Command only fires when the unit can take it.
-      assert (!i_cmd_valid || o_ready);
+      // A presented command holds still until the unit takes it: the
+      // registered ordering check is made from the command a cycle earlier.
+      assert (!(cmd_seen_q && i_cmd_valid) || (cmd_hold == cmd_hold_q));
       // Every response delivered to vec_vmu must target an outstanding slot in IDs 2..7.
       assert (!i_lc_resp_valid ||
               ((i_lc_resp_id >= LineIdBits'(LineIdBase)) &&

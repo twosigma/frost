@@ -282,3 +282,211 @@ async def test_response_error_is_fatal(dut: Any) -> None:
     put(dut, rst=1)
     await edge(dut)
     assert int(dut.o_idle.value) and not int(dut.o_fatal.value)
+
+
+def seg_bits(ppnbits: int, ppn: int, lo: int, hi: int) -> int:
+    """Pack a riscv_pkg::vmt_seg_t {valid, ppn, s_lo, s_hi}."""
+    return (1 << (ppnbits + 14)) | (ppn << 14) | (lo << 7) | hi
+
+
+def command(
+    regbytes: int, ppnbits: int, store: int, vd: int, nregs: int, offset: int, page: int
+) -> dict[str, int]:
+    """Describe a byte-element command and its VMT segments."""
+    nbytes = nregs * regbytes
+    ppn0, ppn1 = 0x83000 + page, 0x83100 + page
+    last = offset + nbytes - 1
+    if last < 4096:
+        seg0, seg1 = seg_bits(ppnbits, ppn0, offset >> 5, last >> 5), 0
+    else:
+        seg0 = seg_bits(ppnbits, ppn0, offset >> 5, 127)
+        seg1 = seg_bits(ppnbits, ppn1, 0, (last - 4096) >> 5)
+    return {
+        "store": store,
+        "vd": vd,
+        "nbytes": nbytes,
+        "offset": offset,
+        "ppn0": ppn0,
+        "ppn1": ppn1,
+        "seg0": seg0,
+        "seg1": seg1,
+    }
+
+
+def pa_of(cmd: dict[str, int], b: int) -> int:
+    """Return the physical address of command byte b."""
+    linear = cmd["offset"] + b
+    page = cmd["ppn1"] if linear >= 4096 else cmd["ppn0"]
+    return (page << 12) | (linear & 4095)
+
+
+async def run_program(
+    dut: Any, rng: random.Random, cmds: list[dict[str, int]], spans: list[int]
+) -> dict[str, int]:
+    """Run commands through the unit against an in-order byte model."""
+    vlen = len(dut.i_active_mask)
+    regbytes = vlen // 8
+    regs = [bytearray(rng.randbytes(regbytes)) for _ in range(32)]
+    mem: dict[int, int] = {}
+    for c in cmds:
+        for b in range(c["nbytes"]):
+            mem.setdefault(pa_of(c, b), rng.randrange(256))
+    # The architectural result: every command in order.
+    want_regs = [bytearray(r) for r in regs]
+    want_mem = dict(mem)
+    for c in cmds:
+        for b in range(c["nbytes"]):
+            reg, off = c["vd"] + b // regbytes, b % regbytes
+            if c["store"]:
+                want_mem[pa_of(c, b)] = want_regs[reg][off]
+            else:
+                want_regs[reg][off] = want_mem[pa_of(c, b)]
+    put(
+        dut,
+        clk=0,
+        rst=1,
+        fatal_stop=0,
+        cmd_valid=0,
+        row_stride=0,
+        row_count=1,
+        eew_log2=0,
+        first_elem=0,
+        active_mask=(1 << vlen) - 1,
+        xr_data=0,
+        lc_req_ready=0,
+        lc_resp_valid=0,
+        lc_resp_id=2,
+        lc_resp_data=0,
+        lc_resp_error=0,
+    )
+    await edge(dut)
+    await edge(dut)
+    put(dut, rst=0)
+    stats = {"overlapped": 0, "posted": 0, "two_live": 0}
+    pending: list[dict[str, int]] = []
+    nxt = 0
+    live: dict[int, int] = {}  # vmt index -> command index
+    xr = 0
+    for cycle in range(20000):
+        inputs: dict[str, int] = {
+            "lc_req_ready": int(rng.random() < 0.7),
+            "lc_resp_valid": 0,
+            "xr_grant": int(rng.random() < 0.8),
+            "xr_data": xr,
+        }
+        if nxt < len(cmds) and rng.random() < 0.8:
+            c = cmds[nxt]
+            inputs.update(
+                cmd_valid=1,
+                ppn0=c["ppn0"],
+                ppn1=c["ppn1"],
+                page_offset=c["offset"],
+                last_elem=c["nbytes"] - 1,
+                is_store=c["store"],
+                vd_vs3=c["vd"],
+                vmt_idx=nxt % 4,
+                free_vmt_on_done=spans[nxt],
+                seg0=c["seg0"],
+                seg1=c["seg1"],
+            )
+        else:
+            inputs["cmd_valid"] = 0
+        due = [p for p in pending if p["due"] <= cycle]
+        if due and rng.random() < 0.6:
+            pick = rng.choice(due)
+            pending.remove(pick)
+            inputs.update(
+                lc_resp_valid=1, lc_resp_id=pick["id"], lc_resp_data=pick["data"]
+            )
+        put(dut, **inputs)
+        await Timer(1, unit="ns")
+        # Sample before the edge: acceptance, the request, the VRF ports.
+        if inputs["cmd_valid"] and int(dut.o_ready.value):
+            if live:
+                stats["overlapped"] += 1
+                if any(cmds[i]["store"] for i in live.values()):
+                    stats["posted"] += 1
+            assert len(live) < 2, "a third command entered the unit"
+            if not spans[nxt]:
+                assert not live, "a serial command started beside another"
+            live[nxt % 4] = nxt
+            nxt += 1
+        if len(live) == 2:
+            stats["two_live"] += 1
+        if int(dut.o_lc_req_valid.value) and inputs["lc_req_ready"]:
+            rid = int(dut.o_lc_req_id.value)
+            addr = int(dut.o_lc_req_addr.value)
+            assert all(p["id"] != rid for p in pending), "identity reused"
+            if int(dut.o_lc_req_write.value):
+                data = int(dut.o_lc_req_data.value)
+                mask = int(dut.o_lc_req_mask.value)
+                for b in range(32):
+                    if mask >> b & 1:
+                        mem[addr + b] = (data >> (8 * b)) & 255
+                payload = 0
+            else:
+                payload = int.from_bytes(
+                    bytes(mem.get(addr + b, 0) for b in range(32)), "little"
+                )
+            delay = rng.choice([1, 3, 8, 17, 30])
+            pending.append({"id": rid, "data": payload, "due": cycle + delay})
+        # A read takes the register as it was before this edge's write.
+        xr = (
+            int.from_bytes(regs[int(dut.o_xr_addr.value)], "little")
+            if int(dut.o_xr_en.value)
+            else 0
+        )
+        if int(dut.o_xw_en.value):
+            addr = int(dut.o_xw_addr.value)
+            be = int(dut.o_xw_be.value)
+            data = int(dut.o_xw_data.value)
+            for b in range(regbytes):
+                if be >> b & 1:
+                    regs[addr][b] = (data >> (8 * b)) & 255
+        if int(dut.o_done.value):
+            idx = int(dut.o_vmt_done_idx.value)
+            assert idx in live, "completion of a command that is not live"
+            assert int(dut.o_vmt_done_valid.value) == spans[live.pop(idx)]
+        await edge(dut)
+        if nxt == len(cmds) and not live and not pending and int(dut.o_idle.value):
+            break
+    else:
+        raise AssertionError(f"program did not drain: {nxt}/{len(cmds)}, live {live}")
+    assert regs == want_regs, "register contents differ from in-order execution"
+    for addr, value in want_mem.items():
+        assert mem[addr] == value, f"memory byte {addr:#x} differs"
+    return stats
+
+
+@cocotb.test()
+async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
+    """Random programs on shared registers and sectors match in-order execution."""
+    vlen = len(dut.i_active_mask)
+    regbytes = vlen // 8
+    ppnbits = len(dut.i_seg0) - 15
+    rng = random.Random(0xC7 + vlen)
+    totals = {"overlapped": 0, "posted": 0, "two_live": 0}
+    for _ in range(24):
+        cmds = []
+        spans = []
+        for _ in range(rng.randrange(4, 9)):
+            nregs = rng.choice([1, 2])
+            vd = rng.choice([8, 10, 12, 14])
+            offset = rng.choice([0, 8, 32, 96, 4096 - regbytes, 4096 - 40])
+            cmds.append(
+                command(
+                    regbytes,
+                    ppnbits,
+                    rng.randrange(2),
+                    vd,
+                    nregs,
+                    offset,
+                    rng.randrange(2),
+                )
+            )
+            spans.append(int(rng.random() < 0.85))
+        stats = await run_program(dut, rng, cmds, spans)
+        for k, v in stats.items():
+            totals[k] += v
+    cocotb.log.info("context overlap %s", totals)
+    assert totals["overlapped"] > 0 and totals["two_live"] > 0, totals

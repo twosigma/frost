@@ -170,8 +170,9 @@ class Harness:
         self.note("group_beside_memory", bool(int(dut.pop_grp.value)) and vmu_busy)
         self.note(
             "memory_beside_arith",
-            bool(int(dut.vmu_cmd_valid.value)) and not int(dut.eng_idle.value),
+            bool(int(dut.vmu_accept.value)) and not int(dut.eng_idle.value),
         )
+        self.note("two_memory_commands", int(dut.u_vmu.ctx_live_q.value) == 3)
         await RisingEdge(dut.i_clk)
         self.cycle += 1
         return s
@@ -370,6 +371,24 @@ async def test_memory_beside_older_arithmetic(dut: Any) -> None:
     events = await check_program(dut, 0x2A3 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
     assert events.get("memory_beside_arith", 0) > 0, events
+
+
+@cocotb.test()
+async def test_loads_share_the_memory_unit(dut: Any) -> None:
+    """Independent loads overlap in the memory unit; their consumer waits for both."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = [Op("vmv", vd=6, scalar=1)]
+    for k in range(8):
+        program += [
+            Op("vle", vd=1, addr=BASE + 2 * k * r),
+            Op("vle", vd=2, addr=BASE + (2 * k + 1) * r),
+            Op("vmacc", vd=6, vs1=1, vs2=2),
+        ]
+    program += [Op("vse", vd=6, addr=BASE + 6144)]
+    events = await check_program(dut, 0x2B2 + vlen, program)
+    dut._log.info(f"VLEN={vlen} overlap events {events}")
+    assert events.get("two_memory_commands", 0) > 0, events
 
 
 @cocotb.test()

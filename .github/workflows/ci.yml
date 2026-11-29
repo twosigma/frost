@@ -1938,8 +1938,14 @@ jobs:
           # new vector proofs join them.
           - shard: Vector
             pytest_filter: >-
-              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
+              csr_file_vector or vec_lmul_legality or
+              (vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker
             timeout_minutes: 141
+          # The memory unit's context proofs: two 1,800-second BMCs, a
+          # 600-second cover, a 600-second mutation and ten minutes setup.
+          - shard: Vector memory contexts
+            pytest_filter: vec_vmu_ctx or test_vec_vmu_mutations
+            timeout_minutes: 90
           # The line client link proofs, in two jobs: the zero-stage BMC, the
           # two-identity one-stage BMC and the cover take about an hour; the
           # four- and eight-identity BMCs about forty minutes.
@@ -2107,6 +2113,7 @@ jobs:
             tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
+            tests/test_vec_vmu_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -2122,6 +2129,7 @@ jobs:
             tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
+            tests/test_vec_vmu_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks
