@@ -1094,8 +1094,9 @@ module coherence_l1d #(
       if (hint_valid_q && (!hint_in_window ||
           (hint_checked_q && !hint_eligible_q) ||
           (prefetch_busy && lookup_addr_q == hint_addr_q))) hint_valid_q <= 1'b0;
-      // A resident hint is dropped without a lookup.
-      if (PrefetchPort && hint_known_q && !hint_absent_q) hint_valid_q <= 1'b0;
+      // Only the current hint can retire on its resident result. The result
+      // remains registered until consumption replaces it with the next hint.
+      if (PrefetchPort && hint_valid_q && hint_known_q && !hint_absent_q) hint_valid_q <= 1'b0;
     end
   end
   // The port reads the hint's set when no load is offered (the address select
@@ -5563,6 +5564,92 @@ module coherence_l1d #(
         (f_scenario == 2 && request_live && !atomic_granted_q) ||
         (f_scenario == 3 && pending_q && f_installs_q != 0))));
     if (probe_capture) f_probe_sent_q <= 1;
+  end
+`endif
+`ifdef PREFETCH_HINT_COVER
+  // Preload A, then miss on its three predecessors to confirm a stream.
+  // The next hint B is absent and must be checked after A is discarded.
+  localparam logic [ADDR_WIDTH-1:0] HintA = ADDR_WIDTH'(32'h80000060);
+  localparam logic [ADDR_WIDTH-1:0] HintB = HintA + ADDR_WIDTH'(32);
+  logic [2:0] f_hint_reads_q, f_hint_steps_q;
+  logic [MISSES-1:0] f_hint_grants_q, f_hint_releases_q;
+  logic f_hint_read, f_hint_g_valid, f_hint_u_valid;
+  coh_g_t f_hint_g;
+  coh_u_t f_hint_u;
+  logic [MISSES-1:0][8:0] f_hint_d_q, f_hint_c_q;
+  logic [MISSES-1:0][ADDR_WIDTH-1:0] f_hint_d_addr, f_hint_c_addr;
+  for (genvar ep = 0; ep < MISSES; ep++) begin : gen_hint_packets
+    coh_d_t d;
+    coh_c_t c;
+    assign d = o_d[ep];
+    assign c = o_c[ep];
+    assign f_hint_d_q[ep] = d.q;
+    assign f_hint_d_addr[ep] = d.addr;
+    assign f_hint_c_q[ep] = c.q;
+    assign f_hint_c_addr[ep] = c.addr;
+  end
+  assign f_hint_read = active && phase_q == Idle && !any_live &&
+      rd_valid_q == 0 && !o_read_valid && f_hint_reads_q < 4;
+  always_comb begin
+    f_hint_g_valid = 1'b0;
+    f_hint_u_valid = 1'b0;
+    f_hint_g = '0;
+    f_hint_u = '0;
+    for (int ep = MISSES - 1; ep >= 0; ep--) begin
+      if (f_hint_grants_q[ep]) begin
+        f_hint_g_valid = 1'b1;
+        f_hint_g.opcode = coherence_pkg::GrantS;
+        f_hint_g.q = f_hint_d_q[ep];
+        f_hint_g.tid = 6'(ep);
+        f_hint_g.addr = f_hint_d_addr[ep];
+      end
+      if (f_hint_releases_q[ep]) begin
+        f_hint_u_valid = 1'b1;
+        f_hint_u.q = f_hint_c_q[ep];
+        f_hint_u.tid = 6'(ep);
+        f_hint_u.addr = f_hint_c_addr[ep];
+      end
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_hint_reads_q <= '0;
+      f_hint_steps_q <= '0;
+      f_hint_grants_q <= '0;
+      f_hint_releases_q <= '0;
+    end else begin
+      if (i_read_valid) f_hint_reads_q <= f_hint_reads_q + 1'b1;
+      for (int ep = 0; ep < MISSES; ep++) begin
+        if (o_d_valid[ep] && i_d_ready[ep]) f_hint_grants_q[ep] <= 1'b1;
+        if (i_g_valid && ep_g_ready[ep]) f_hint_grants_q[ep] <= 1'b0;
+        if (o_c_valid[ep] && i_c_ready[ep]) f_hint_releases_q[ep] <= 1'b1;
+        if (i_u_valid && ep_u_ready[ep]) f_hint_releases_q[ep] <= 1'b0;
+      end
+      case (f_hint_steps_q)
+        0: if (hint_valid_q && hint_known_q && !hint_absent_q &&
+            hint_addr_q == HintA && hint_in_window) f_hint_steps_q <= 1;
+        1: if (stream_consume && stream_addr == HintB) f_hint_steps_q <= 2;
+        2: if (hint_port_take && hint_addr_q == HintB) f_hint_steps_q <= 3;
+        3: if (hint_valid_q && hint_known_q && hint_absent_q &&
+            hint_addr_q == HintB) f_hint_steps_q <= 4;
+        default: begin end
+      endcase
+      p_hint_resident_then_absent : cover (f_hint_steps_q == 4 &&
+          phase_q == Acquire && operation_q == PrefetchOp && lookup_addr_q == HintB &&
+          |(ep_request_valid & ep_request_ready));
+    end
+    assume (i_rst == !f_past_valid);
+    assume (!i_fatal_stop && !i_maint_valid && !i_sc_valid && !i_sc_commit);
+    assume (i_write_mask == 0 && !i_write_atomic && !i_write_sc);
+    assume (!i_p_valid && !i_wa_valid);
+    assume (i_read_valid == f_hint_read && i_read_id == 0 && i_read_kind == ReadLoad);
+    assume (i_address == (f_hint_reads_q == 0 ? HintA :
+        ADDR_WIDTH'(32'h80000000) + ADDR_WIDTH'((f_hint_reads_q - 1) * 32)));
+    assume (i_read_size == 3 && i_read_tag == 0);
+    assume (i_d_ready == '1 && i_c_ready == '1 && i_read_ready && i_r_ready && i_w_ready);
+    assume (i_sc_result_ready && i_cut_admit_ready && i_cut_admit_clean && i_cut_inval_done);
+    assume (i_g_valid == f_hint_g_valid && i_g == f_hint_g);
+    assume (i_u_valid == f_hint_u_valid && i_u == f_hint_u);
   end
 `endif
 `ifdef STREAM_COVER

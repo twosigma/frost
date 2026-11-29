@@ -824,6 +824,54 @@ async def stream_page_end_and_atomic_cancellation(dut: Any) -> None:
 
 
 @cocotb.test()
+async def resident_hint_keeps_next_absent_hint(dut: Any) -> None:
+    """Check and acquire the hint immediately after a resident hint is dropped."""
+    b = StreamPrivate(dut)
+    if b.endpoints < 4:
+        return
+    await b.reset()
+    base = 0x80000020
+    resident, absent = base + 64, base + 96
+    await b.issue(7, resident)
+    await b.drain(1)
+    await b.seed_before(base)
+    await b.issue(0, base)
+    await b.requests_at_least(1)
+    await b.grant(0)
+    await b.release(0)
+    await b.issue(1, base + 32)
+    dropped = consumed = checked = False
+    for _ in range(250):
+        if (
+            b.get("hint_valid_q")
+            and b.get("hint_addr_q") == resident
+            and b.get("hint_known_q")
+            and not b.get("hint_absent_q")
+        ):
+            assert not dropped
+            dropped = True
+        if dropped and b.get("stream_consume") and not consumed:
+            assert b.get("stream_addr") == absent
+            consumed = True
+            await b.tick()
+            assert b.get("hint_valid_q"), "resident result discarded the next hint"
+            assert b.get("hint_addr_q") == absent and not b.get("hint_known_q")
+            continue
+        if consumed and b.get("hint_port_take") and b.get("hint_addr_q") == absent:
+            checked = True
+        if any(request[2] == absent for _, request in b.requests):
+            break
+        await b.tick()
+    assert dropped and consumed and checked
+    matches = [(ep, r) for ep, r in b.requests if r[2] == absent]
+    assert len(matches) == 1, "the next absent hint was not acquired exactly once"
+    ep, request = matches[0]
+    assert request[0] == 0 and b.get("ld_prefetch_q") >> ep & 1
+    assert not any(r[2] == resident for _, r in b.requests)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
 async def resident_hint_preserves_waiting_data(dut: Any) -> None:
     """Discard a resident hint without overwriting a held demand word."""
     b = StreamPrivate(dut)
@@ -1703,7 +1751,9 @@ async def attached_answers_bound_a_ready_hit(dut: Any) -> None:
             await b.issue(slot, missing + 8 * (slot % 4))
         await b.tick(25)
         assert b.get("rd_wait_q") & 0x7E == 0x7E
-        await b.send_grant(0)
+        # Finish installation before offering the hit, so its port read cannot
+        # collide with the grant's same-set write. All seven answers remain held.
+        await b.grant(0)
         await b.issue(7, resident + 8)
         take = hit = None
         for _ in range(80):

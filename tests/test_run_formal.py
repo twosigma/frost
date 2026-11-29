@@ -131,6 +131,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_bmc"): 5100,
     ("coherence_l1d", "coh_l1d_stream_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_cover"): 1200,
+    ("coherence_l1d", "coh_l1d_hint_cover"): 1200,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_bmc"): 10800,
@@ -589,6 +590,7 @@ FORMAL_TARGETS = [
             "coh_l1d_stream_prove",
             "coh_l1d_stream_outlier_prove",
             "coh_l1d_stream_cover",
+            "coh_l1d_hint_cover",
             "coh_l1d_snapshot_cover",
             "coh_l1d_turn_cover",
             "coh_l1d_local_prove",
@@ -2440,7 +2442,7 @@ SBY_TASKS = [
     ),
     (
         "coh_l1d_stream_owned_prove",
-        "Unbounded: read-slot ownership, the selected read's kind and shadow lookups with eight endpoints, by induction.",
+        "Unbounded: read-slot ownership, selected read kinds, shadow lookups and local atomic stability with eight endpoints, by induction.",
     ),
     (
         "coh_l1d_stream_snapshot_prove",
@@ -2463,6 +2465,10 @@ SBY_TASKS = [
         "Payload identities and holds with arbitrary inputs and no stores through all 24 cycles.",
     ),
     ("coh_l1d_stream_cover", "Two speculative endpoints and demand attachment."),
+    (
+        "coh_l1d_hint_cover",
+        "A resident hint is dropped, then its absent successor is checked and acquired.",
+    ),
     (
         "coh_l1d_snapshot_cover",
         "StoreConditional grant ordering against live writebacks and snapshot probe lookups.",
@@ -5017,6 +5023,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "coh_l1d_stream_prove",
             "coh_l1d_stream_outlier_prove",
             "coh_l1d_snapshot_cover",
+            "coh_l1d_hint_cover",
             "coh_l1d_stream_free_bmc",
             "coh_l1d_stream_bmc",
             "coh_l1d_stream_hold_bmc",
@@ -5579,7 +5586,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d": (
         "converted in its own commit; its conflict tasks cut every flop, then run opt -full and sat",
         {
-            "coh_l1d_perf_prove coh_l1d_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_store_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_path_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
+            "coh_l1d_perf_prove coh_l1d_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_store_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_path_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_cover coh_l1d_hint_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -12815,6 +12822,9 @@ def test_stream_owned_lemma_model_matches() -> None:
     lemmas = "c:p_owned_* c:p_selected_kind c:p_path_shadowed"
     # The read ownership task proves its lemmas, with the local atomic facts that
     # the endpoint-0 lemmas need, from the design alone.
+    stable = " ".join(
+        f"c:p_local_{field}_stable" for field in ("addr", "tag", "size", "way", "read")
+    )
     local_facts = (
         "c:p_local_failed_owned c:p_owned_* c:p_local_write_pending "
         "c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo "
@@ -12822,10 +12832,11 @@ def test_stream_owned_lemma_model_matches() -> None:
         "c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed"
     )
     assert [line for line in owned["[script]"] if assertion_command(line)] == [
-        f"chformal -assert -remove t:$check r:FLAVOR=assert %i {local_facts}"
-        + " %u" * 13
+        f"chformal -assert -remove t:$check r:FLAVOR=assert %i {local_facts} {stable}"
+        + " %u" * 18
         + " %d",
-        "select -assert-count 38 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 43 t:$check r:FLAVOR=assert %i",
+        f"select -assert-count 5 {stable} %u %u %u %u t:$check %i r:FLAVOR=assert %i",
     ]
     # The snapshot ownership task assumes only the read ownership lemmas.
     assert [line for line in snapshot["[script]"] if assertion_command(line)] == [
@@ -12845,6 +12856,7 @@ def test_stream_owned_lemma_model_matches() -> None:
     )
     assert f"chformal -assert2assume {lemmas}" in proof_commands
     assert "chformal -assert -remove c:p_local_*" in proof_commands
+    assert "select -assert-count 163 t:$check r:FLAVOR=assert %i" in proof_commands
     assert (
         "select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i"
         in proof_commands

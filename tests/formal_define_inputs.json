@@ -326,6 +326,7 @@
   "coherence_l1d:coh_l1d_full_lookahead_cover": ["design 0 read 6: read -formal -sv -DZERO_WRITES -DFULL_WRITES coherence_read_payload.sv coherence_l1d.sv"],
   "coherence_l1d:coh_l1d_full_multi_bmc": ["design 0 read 6: read -formal -sv -DZERO_WRITES -DFULL_WRITES coherence_read_payload.sv coherence_l1d.sv"],
   "coherence_l1d:coh_l1d_full_payload_bmc": ["design 0 read 6: read -formal -sv -DZERO_WRITES -DFULL_WRITES -DSTORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv"],
+  "coherence_l1d:coh_l1d_hint_cover": ["design 0 read 6: read -formal -sv -DPREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d.sv"],
   "coherence_l1d:coh_l1d_local_control_bmc": ["design 0 read 6: read -formal -sv -DLOCAL_ATOMIC_PROOF -DLOCAL_ATOMIC_COVER coherence_read_payload.sv coherence_l1d.sv"],
   "coherence_l1d:coh_l1d_local_cover": ["design 0 read 6: read -formal -sv -DLOCAL_ATOMIC_PROOF -DLOCAL_ATOMIC_COVER coherence_read_payload.sv coherence_l1d.sv"],
   "coherence_l1d:coh_l1d_local_data_bmc": ["design 0 read 6: read -formal -sv -DLOCAL_ATOMIC_PROOF -DLOCAL_ATOMIC_COVER coherence_read_payload.sv coherence_l1d.sv"],

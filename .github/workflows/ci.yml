@@ -1803,6 +1803,7 @@ jobs:
             pytest_filter: coh_l1d_stream_free_nostore_hold_bmc
             timeout_minutes: 75
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
+          # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
             pytest_filter: >-
               axi_coherent_bridge or
@@ -1815,7 +1816,7 @@ jobs:
               coh_l1d_withdraw or coh_l1d_buffer_contract or
               coh_l1d_multi_data or coh_l1d_store_ or coh_l1d_ways_data or
               (coh_l1d_local and (prove or bmc))))
-            timeout_minutes: 330
+            timeout_minutes: 350
           # The four-record boundary checks run to depth 114 with the hit path,
           # split into control (22 assertions) and the four watched-store load
           # value checks (1 assertion each) so every partition finishes under
