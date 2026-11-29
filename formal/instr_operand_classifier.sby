@@ -1,6 +1,7 @@
 [tasks]
 bmc
 vector_bmc
+rvy_bmc
 
 [options]
 mode bmc
@@ -10,9 +11,12 @@ depth 1
 smtbmc boolector
 
 [script]
-read -sv riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv
-read -formal -sv instr_operand_classifier_equiv.sv
-# bmc is the default build; vector_bmc adds the vector floating-point decode.
+~rvy_bmc: read -sv riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv
+~rvy_bmc: read -formal -sv instr_operand_classifier_equiv.sv
+rvy_bmc: read -sv -D FROST_RVY=1 riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv
+rvy_bmc: read -formal -sv -D FROST_RVY=1 instr_operand_classifier_equiv.sv
+# bmc is the default build; vector_bmc adds the vector floating-point decode;
+# rvy_bmc is the build with FROST_RVY=1, which decodes the capability operations.
 vector_bmc: chparam -set VECTOR 1 instr_operand_classifier_equiv
 hierarchy -top instr_operand_classifier_equiv
 script free_undefined.ys

@@ -1291,6 +1291,9 @@ module cpu_ooo #(
   logic [                   4:0] vec_rf_read_addr;
   logic [                   4:0] extra_rf_read_addr;
   logic [   riscv_pkg::ValW-1:0] ma_extra_int_read_data;
+  // RVY only: that register has not been written since reset and reads as
+  // NULL (ooo_register_files). Without RVY it has no driver.
+  logic                          ma_extra_int_read_null;
   logic [riscv_pkg::FpWidth-1:0] ma_extra_fp_read_data;
 
   // Regfile write ports (driven by commit_actions, consumed by
@@ -1318,6 +1321,7 @@ module cpu_ooo #(
       .EXTRA_READ_PORT(MISALIGNED_HW || VECTOR)
   ) ooo_register_files_inst (
       .i_clk,
+      .i_rst,
       .i_port0_int_we  (port0_int_we),
       .i_port0_int_addr(port0_int_addr),
       .i_port0_int_data(port0_int_data),
@@ -1351,6 +1355,7 @@ module cpu_ooo #(
       .o_fp_rf_dispatch_rs3_data_2(fp_rf_dispatch_rs3_data_2),
       .i_extra_read_addr(extra_rf_read_addr),
       .o_extra_int_read_data(ma_extra_int_read_data),
+      .o_extra_int_read_null(ma_extra_int_read_null),
       .o_extra_fp_read_data(ma_extra_fp_read_data)
   );
 
@@ -5973,7 +5978,9 @@ module cpu_ooo #(
         .o_rf_read_addr(ma_rf_read_addr),
         // The integer file's RAM does not hold x0 at zero; readers substitute it.
         .i_rf_read_data(ma_rf_read_fp ? ma_extra_fp_read_data[XLEN-1:0] :
-                        (ma_rf_read_addr == 5'd0) ? '0 : ma_extra_int_read_data[XLEN-1:0]),
+                        ((ma_rf_read_addr == 5'd0) ||
+                         (riscv_pkg::RVY && ma_extra_int_read_null)) ? '0 :
+                        ma_extra_int_read_data[XLEN-1:0]),
         .o_wb_valid(ma_wb_valid),
         .o_wb_fp(ma_wb_fp),
         .o_wb_rd(ma_wb_rd),
@@ -7594,7 +7601,9 @@ module cpu_ooo #(
         .i_int_take_armed(int_take_armed),
         .o_rf_read_en(vec_rf_read_en),
         .o_rf_read_addr(vec_rf_read_addr),
-        .i_rf_read_data((vec_rf_read_addr == 5'd0) ? '0 : ma_extra_int_read_data[XLEN-1:0]),
+        .i_rf_read_data(((vec_rf_read_addr == 5'd0) ||
+                         (riscv_pkg::RVY && ma_extra_int_read_null)) ? '0 :
+                        ma_extra_int_read_data[XLEN-1:0]),
         .i_translate(csr_translation_active),
         .i_eff_priv_u(csr_mmu_eff_priv_u),
         .i_sum(csr_mmu_sum),

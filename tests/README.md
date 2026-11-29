@@ -6352,6 +6352,9 @@ assertions. The unmodified proof runs with ABC.
 against `load_queue:prove_port1_amo`: dropping `older_amo_block_d` from
 `issue_block_q` (testing both SQ-forward and L0-hit collisions and unmodified
 induction rejection) and clearing the allocation-time `older_amo_dep_d` rebuild.
+`test_rvy_cap_mutation.py` does the same for the RVY capability proofs: each
+case changes one expression of a capability helper or of the operand classifier
+and requires the proof that covers it to fail at the assertion named.
 `test_coherence_l1d_path_mutations.py` plants two bugs in a private copy of
 `coherence_l1d.sv`. Each stage that proves the L1D hit-path read-slot facts,
 and each stage that assumes them, must fail `p_route_path_request` with a

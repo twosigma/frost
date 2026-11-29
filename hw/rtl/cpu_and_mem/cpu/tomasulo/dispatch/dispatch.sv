@@ -479,6 +479,23 @@ module dispatch #(
         imm     = '0;
       end
     endcase
+
+`ifdef FROST_RVY
+    // RVY immediates: YADDI's I-type increment, and the length YBNDSWI's
+    // 9-bit immediate encodes. Each shares its register form's operation and is told
+    // apart by funct3. Without RVY neither is decoded and this does not exist.
+    if (riscv_pkg::RVY && (op == riscv_pkg::YADD) &&
+        (i_from_id_to_ex.instruction.funct3 == 3'b100)) begin
+      use_imm = 1'b1;
+      imm     = i_from_id_to_ex.immediate_i_type;
+    end
+    if (riscv_pkg::RVY && (op == riscv_pkg::YBNDSW) &&
+        (i_from_id_to_ex.instruction.funct3 == 3'b101)) begin
+      use_imm = 1'b1;
+      imm = riscv_pkg::ybndswi_len({i_from_id_to_ex.instruction.funct7[3:0],
+                                    i_from_id_to_ex.instruction.source_reg_2});
+    end
+`endif
   end
 
   // Predicted branch info
@@ -682,6 +699,21 @@ module dispatch #(
         imm_2     = '0;
       end
     endcase
+
+`ifdef FROST_RVY
+    // RVY immediates (see slot 1).
+    if (riscv_pkg::RVY && (op_2 == riscv_pkg::YADD) &&
+        (i_from_id_to_ex_2.instruction.funct3 == 3'b100)) begin
+      use_imm_2 = 1'b1;
+      imm_2     = i_from_id_to_ex_2.immediate_i_type;
+    end
+    if (riscv_pkg::RVY && (op_2 == riscv_pkg::YBNDSW) &&
+        (i_from_id_to_ex_2.instruction.funct3 == 3'b101)) begin
+      use_imm_2 = 1'b1;
+      imm_2 = riscv_pkg::ybndswi_len({i_from_id_to_ex_2.instruction.funct7[3:0],
+                                      i_from_id_to_ex_2.instruction.source_reg_2});
+    end
+`endif
   end
 
   // Slot-2 predicted branch info.

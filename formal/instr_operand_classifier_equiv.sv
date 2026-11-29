@@ -44,7 +44,9 @@ module instr_operand_classifier_equiv #(
   assign spec_lr = (instruction.opcode == riscv_pkg::OPC_AMO) &&
                    ((instruction.funct3 == 3'b010) || (instruction.funct3 == 3'b011)) &&
                    (instruction.funct7[6:2] == 5'b00010) &&
-                   (instruction.source_reg_2 == 5'b0);
+                   (instruction.source_reg_2 == 5'b0) &&
+      // RVY: a memory access with base x0 is reserved.
+      !(riscv_pkg::RVY && (instruction.source_reg_1 == 5'b0));
   // Format field 10 (H) of the FP opcodes, from the instruction listings. The
   // forms with a rounding mode accept modes 0 to 4 and 7 (dynamic).
   logic fp_opcode, fma_opcode, rm_ok, spec_half, spec_half_transfer;
@@ -190,6 +192,12 @@ module instr_operand_classifier_equiv #(
       riscv_pkg::ROLW, riscv_pkg::RORW, riscv_pkg::PACKW,
       riscv_pkg::CSR_REG, riscv_pkg::CSR_IMM,
       riscv_pkg::ECALL, riscv_pkg::EBREAK, riscv_pkg::ILLEGAL,
+`ifdef FROST_RVY
+      riscv_pkg::YMV, riscv_pkg::YADD, riscv_pkg::YADDRW,
+      riscv_pkg::YSH1ADD, riscv_pkg::YSH2ADD, riscv_pkg::YSH3ADD, riscv_pkg::YSH4ADD,
+      riscv_pkg::YSH1ADD_UW, riscv_pkg::YSH2ADD_UW, riscv_pkg::YSH3ADD_UW,
+      riscv_pkg::YSH4ADD_UW,
+`endif
       riscv_pkg::PAUSE, riscv_pkg::MOP:
       rs_type_pre = riscv_pkg::RS_INT;
 
@@ -200,6 +208,13 @@ module instr_operand_classifier_equiv #(
       riscv_pkg::REM, riscv_pkg::REMU,
       riscv_pkg::MULW, riscv_pkg::DIVW, riscv_pkg::DIVUW,
       riscv_pkg::REMW, riscv_pkg::REMUW,
+`ifdef FROST_RVY
+      riscv_pkg::YBASER, riscv_pkg::YPERMR, riscv_pkg::YTOPR, riscv_pkg::YLENR,
+      riscv_pkg::YTAGR, riscv_pkg::YTYPER, riscv_pkg::YHIR,
+      riscv_pkg::YEQ, riscv_pkg::YSS, riscv_pkg::YAMASK, riscv_pkg::YPERMC,
+      riscv_pkg::YHIW, riscv_pkg::YBNDSW, riscv_pkg::YBNDSRW,
+      riscv_pkg::YBLD, riscv_pkg::YSEALE, riscv_pkg::YUNSEALS,
+`endif
       riscv_pkg::VSETVLI, riscv_pkg::VSETIVLI, riscv_pkg::VSETVL:
       rs_type_pre = riscv_pkg::RS_MUL;
 
@@ -406,6 +421,17 @@ module instr_operand_classifier_equiv #(
       riscv_pkg::FMV_X_W, riscv_pkg::FMV_X_D, riscv_pkg::FMV_X_H,
       riscv_pkg::FCVTMOD_W_D, riscv_pkg::FLEQ_S, riscv_pkg::FLTQ_S,
       riscv_pkg::FLEQ_D, riscv_pkg::FLTQ_D,
+`ifdef FROST_RVY
+      riscv_pkg::YMV, riscv_pkg::YADD, riscv_pkg::YADDRW,
+      riscv_pkg::YSH1ADD, riscv_pkg::YSH2ADD, riscv_pkg::YSH3ADD, riscv_pkg::YSH4ADD,
+      riscv_pkg::YSH1ADD_UW, riscv_pkg::YSH2ADD_UW, riscv_pkg::YSH3ADD_UW,
+      riscv_pkg::YSH4ADD_UW,
+      riscv_pkg::YBASER, riscv_pkg::YPERMR, riscv_pkg::YTOPR, riscv_pkg::YLENR,
+      riscv_pkg::YTAGR, riscv_pkg::YTYPER, riscv_pkg::YHIR,
+      riscv_pkg::YEQ, riscv_pkg::YSS, riscv_pkg::YAMASK, riscv_pkg::YPERMC,
+      riscv_pkg::YHIW, riscv_pkg::YBNDSW, riscv_pkg::YBNDSRW,
+      riscv_pkg::YBLD, riscv_pkg::YSEALE, riscv_pkg::YUNSEALS,
+`endif
       riscv_pkg::VSETVLI, riscv_pkg::VSETIVLI, riscv_pkg::VSETVL, riscv_pkg::VTOX:
       has_int_dest_pre = 1'b1;
       default: has_int_dest_pre = 1'b0;
@@ -486,6 +512,9 @@ module instr_operand_classifier_equiv #(
       op_for_pre_decode != riscv_pkg::FLI_H &&
       op_for_pre_decode != riscv_pkg::ILLEGAL &&
       op_for_pre_decode != riscv_pkg::FETCH_FAULT &&
+`ifdef FROST_RVY
+      op_for_pre_decode != riscv_pkg::YSEALE &&
+`endif
       op_for_pre_decode != riscv_pkg::VSETIVLI &&
       op_for_pre_decode != riscv_pkg::VARITH &&
       op_for_pre_decode != riscv_pkg::VTOX &&
@@ -526,8 +555,22 @@ module instr_operand_classifier_equiv #(
       riscv_pkg::AMOXOR, riscv_pkg::AMOAND, riscv_pkg::AMOOR,
       riscv_pkg::AMOMIN, riscv_pkg::AMOMAX,
       riscv_pkg::AMOMINU, riscv_pkg::AMOMAXU,
+`ifdef FROST_RVY
+      riscv_pkg::YADDRW,
+      riscv_pkg::YSH1ADD, riscv_pkg::YSH2ADD, riscv_pkg::YSH3ADD, riscv_pkg::YSH4ADD,
+      riscv_pkg::YSH1ADD_UW, riscv_pkg::YSH2ADD_UW, riscv_pkg::YSH3ADD_UW,
+      riscv_pkg::YSH4ADD_UW,
+      riscv_pkg::YEQ, riscv_pkg::YSS, riscv_pkg::YPERMC, riscv_pkg::YHIW,
+      riscv_pkg::YBNDSRW, riscv_pkg::YBLD, riscv_pkg::YSEALE,
+      riscv_pkg::YUNSEALS,
+`endif
       riscv_pkg::VSETVL:
       uses_int_rs2_pre = !uses_fp_rs2_pre;
+      // The immediate forms, YADDI and YBNDSWI, share these operations.
+`ifdef FROST_RVY
+      riscv_pkg::YADD, riscv_pkg::YBNDSW:
+      uses_int_rs2_pre = !uses_fp_rs2_pre && (instruction.funct3 == 3'b000);
+`endif
       default: uses_int_rs2_pre = 1'b0;
     endcase
   end

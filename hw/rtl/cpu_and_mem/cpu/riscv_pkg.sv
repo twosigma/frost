@@ -58,7 +58,8 @@ package riscv_pkg;
     OPC_FNMADD    = 7'b1001111,  // FNMADD.S/D/H
     OPC_OP_FP     = 7'b1010011,  // Scalar FP operations (S/D/H)
     OPC_OP_V      = 7'b1010111,  // Vector configuration and element arithmetic
-    OPC_OP_VE     = 7'b1110111   // Vector cryptographic element groups
+    OPC_OP_VE     = 7'b1110111,  // Vector cryptographic element groups
+    OPC_RVY_A     = 7'b1111011   // RVY capability operations (custom-3), with RVY only
   } opc_e;
 
   // Instruction-memory predecode sideband bits, stored per 32-bit word.
@@ -4803,6 +4804,9 @@ package riscv_pkg;
   // Guarded from synthesis because Yosys cannot resolve enum values inside
   // package functions.  Modules that need these during synthesis must inline
   // equivalent logic using fully-qualified riscv_pkg:: enum references.
+  // These tables do not list the RVY capability operations: the core takes
+  // their station and operands from instr_operand_classifier, and nothing
+  // calls these functions for them.
 `ifndef SYNTHESIS
 
   function automatic rs_type_e get_rs_type(instr_op_e op);

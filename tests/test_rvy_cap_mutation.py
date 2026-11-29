@@ -29,10 +29,12 @@ from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = Path("hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv")
+CLASSIFIER = Path("hw/rtl/cpu_and_mem/cpu/id_stage/instr_operand_classifier.sv")
 # Each case runs one sby task; this is its allowance in the formal CI plan.
 MUTATION_TIMEOUT_S = 600
 BOUNDS_PROOF = ROOT / "formal/rvy_bounds_equiv.sby"
 CAP_PROOF = ROOT / "formal/rvy_cap_equiv.sby"
+CLASSIFIER_PROOF = ROOT / "formal/instr_operand_classifier.sby"
 
 
 def expect_failure(
@@ -150,3 +152,17 @@ def test_cap_proof_rejects_mutation(
 ) -> None:
     """Each group of the capability helper proof reports a changed helper."""
     expect_failure(tmp_path, CAP_PROOF, task, PKG, original, mutated, assertion)
+
+
+@pytest.mark.formal
+def test_classifier_proof_rejects_rvy_mutation(tmp_path: Path) -> None:
+    """The RVY classifier task reports YMV classified as reading rs2."""
+    expect_failure(
+        tmp_path,
+        CLASSIFIER_PROOF,
+        "rvy_bmc",
+        CLASSIFIER,
+        "raw_class.uses_int_rs2 = i_instr.source_reg_2 != '0;",
+        "raw_class.uses_int_rs2 = 1'b1;",
+        "p_uses_int_rs2",
+    )

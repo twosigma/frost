@@ -41,6 +41,9 @@ module ooo_register_files #(
     localparam int unsigned IntW = riscv_pkg::RVY ? riscv_pkg::ValW : XLEN
 ) (
     input logic i_clk,
+    // CPU reset, read with RVY only: it returns every integer register to
+    // the NULL capability (see int_rf_read_null).
+    input logic i_rst,
 
     // ROB-commit write ports (port 0 = slot 1, port 1 = slot 2).
     input logic                          i_port0_int_we,
@@ -94,6 +97,10 @@ module ooo_register_files #(
     // Extra read port (EXTRA_READ_PORT): both files at one address.
     input  logic [                   4:0] i_extra_read_addr,
     output logic [              IntW-1:0] o_extra_int_read_data,
+    // RVY only: the register the extra port reads has not been written since
+    // reset, so the reader takes NULL in place of o_extra_int_read_data.
+    // Without RVY it has no driver and no reader.
+    output logic                          o_extra_int_read_null,
     output logic [riscv_pkg::FpWidth-1:0] o_extra_fp_read_data
 );
 
@@ -193,6 +200,40 @@ module ooo_register_files #(
       .o_read_data(int_rf_read_data)
   );
 
+  // RVY: every CPU reset clears every capability tag, and the integer
+  // registers reset to the NULL capability (zero address, zero metadata, no
+  // tag), which is the all-zero value. The register file is a RAM without a
+  // reset, and a warm reset or a randomized start leaves it holding old or
+  // arbitrary values, possibly tagged. One bit per register records a write
+  // since reset; a register not yet written reads as NULL. int_rf_read_null
+  // marks each dispatch read port's register as not yet written. Without RVY
+  // it has no driver and each use is under a constant riscv_pkg::RVY test,
+  // so the reads are the file's.
+  logic [3:0] int_rf_read_null;
+  if (riscv_pkg::RVY) begin : gen_rvy_reset_null
+    logic [31:0] written_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) written_q <= '0;
+      else begin
+        if (port0_int_we && (|port0_int_addr)) written_q[port0_int_addr] <= 1'b1;
+        if (port1_int_we && (|port1_int_addr)) written_q[port1_int_addr] <= 1'b1;
+      end
+    end
+    // A flat vector, five bits a port: Yosys's Verilog frontend mis-reads a
+    // multidimensional packed array declared in a generate block.
+    logic [4*5-1:0] read_addr;
+    assign read_addr = {
+      from_id_to_ex_2.instruction.source_reg_2,
+      from_id_to_ex_2.instruction.source_reg_1,
+      from_id_to_ex.instruction.source_reg_2,
+      from_id_to_ex.instruction.source_reg_1
+    };
+    for (genvar rp = 0; rp < 4; rp++) begin : gen_read
+      assign int_rf_read_null[rp] = !written_q[read_addr[5*rp+:5]];
+    end
+    assign o_extra_int_read_null = !written_q[i_extra_read_addr];
+  end
+
   // Slot-1 commit bypass uses same-cycle writes; port 1 wins a same-address hit.
   logic int_hit_dp_rs1_p1, int_hit_dp_rs1_p0;
   logic int_hit_dp_rs2_p1, int_hit_dp_rs2_p0;
@@ -213,9 +254,11 @@ module ooo_register_files #(
   assign int_bypass_data_dp_rs2 = int_hit_dp_rs2_p1 ? port1_int_data : port0_int_data;
 
   assign int_rf_dispatch_rs1_data = int_rf_wb_bypass_dispatch_rs1 ? int_bypass_data_dp_rs1 :
-                                    int_rf_read_data[IntW-1:0];
+                                    ((riscv_pkg::RVY && int_rf_read_null[0]) ? '0 :
+                                     int_rf_read_data[IntW-1:0]);
   assign int_rf_dispatch_rs2_data = int_rf_wb_bypass_dispatch_rs2 ? int_bypass_data_dp_rs2 :
-                                    int_rf_read_data[2*IntW-1:IntW];
+                                    ((riscv_pkg::RVY && int_rf_read_null[1]) ? '0 :
+                                     int_rf_read_data[2*IntW-1:IntW]);
 
   // Commit bypass for the slot-2 reads: same as slot 1.
   logic int_hit_dp_rs1_2_p1, int_hit_dp_rs1_2_p0;
@@ -235,9 +278,11 @@ module ooo_register_files #(
   assign int_bypass_data_dp_rs2_2 = int_hit_dp_rs2_2_p1 ? port1_int_data : port0_int_data;
 
   assign int_rf_dispatch_rs1_data_2 = int_rf_wb_bypass_dispatch_rs1_2 ? int_bypass_data_dp_rs1_2 :
-                                      int_rf_read_data[3*IntW-1:2*IntW];
+                                      ((riscv_pkg::RVY && int_rf_read_null[2]) ? '0 :
+                                       int_rf_read_data[3*IntW-1:2*IntW]);
   assign int_rf_dispatch_rs2_data_2 = int_rf_wb_bypass_dispatch_rs2_2 ? int_bypass_data_dp_rs2_2 :
-                                      int_rf_read_data[4*IntW-1:3*IntW];
+                                      ((riscv_pkg::RVY && int_rf_read_null[3]) ? '0 :
+                                       int_rf_read_data[4*IntW-1:3*IntW]);
 
   // FP register file, with the same two write ports as the integer file.
   localparam int unsigned FpRfWrPorts = 2;

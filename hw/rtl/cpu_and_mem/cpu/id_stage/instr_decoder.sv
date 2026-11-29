@@ -771,6 +771,88 @@ module instr_decoder #(
       end
     endcase
 
+`ifdef FROST_RVY
+    // RVY capability operations (riscv-cheri, "RVY instruction encodings"),
+    // purecap with Zylg. Every encoding of this opcode that is not listed is
+    // illegal: the Zyhybrid forms (YMODEW and
+    // YMODESW at funct7 0101011, YMODER at funct5 00110), Zyseal's YUNSEALT
+    // and Zybndsrdw's YBNDSRDW, which are not implemented; and capability
+    // loads, stores and atomics (funct3 001, 010, 011) until their memory
+    // path exists.
+    // Without RVY the opcode has no arm above, so it stays illegal and this
+    // decode does not exist.
+    if (riscv_pkg::RVY && (i_instr.opcode == riscv_pkg::OPC_RVY_A)) begin
+      o_illegal = 1'b0;
+      unique case (i_instr.funct3)
+        3'b000:
+        unique case (i_instr.funct7)
+          // funct7[2:0] names the capability operands: rs2, rs1, rd.
+          7'b0000001: o_instr_op = riscv_pkg::YHIW;
+          // YADD with rs2 = x0 is YMV.
+          7'b0000011:
+          o_instr_op = (i_instr.source_reg_2 == 5'd0) ? riscv_pkg::YMV : riscv_pkg::YADD;
+          7'b0001011: o_instr_op = riscv_pkg::YADDRW;
+          7'b0010011: o_instr_op = riscv_pkg::YPERMC;
+          7'b0011011: o_instr_op = riscv_pkg::YBNDSW;
+          7'b0100011: o_instr_op = riscv_pkg::YBNDSRW;
+          7'b0000101: o_instr_op = riscv_pkg::YSH1ADD;
+          7'b0001101: o_instr_op = riscv_pkg::YSH2ADD;
+          7'b0010101: o_instr_op = riscv_pkg::YSH3ADD;
+          7'b0011101: o_instr_op = riscv_pkg::YSH4ADD;
+          7'b0100101: o_instr_op = riscv_pkg::YSH1ADD_UW;
+          7'b0101101: o_instr_op = riscv_pkg::YSH2ADD_UW;
+          7'b0110101: o_instr_op = riscv_pkg::YSH3ADD_UW;
+          7'b0111101: o_instr_op = riscv_pkg::YSH4ADD_UW;
+          7'b0000110: o_instr_op = riscv_pkg::YEQ;
+          7'b0001110: o_instr_op = riscv_pkg::YSS;
+          7'b0000111: o_instr_op = riscv_pkg::YUNSEALS;
+          7'b0001111: o_instr_op = riscv_pkg::YBLD;
+          // YSEALE defines rs1 as 0.
+          7'b0010111:
+          if (i_instr.source_reg_1 == 5'd0) o_instr_op = riscv_pkg::YSEALE;
+          else o_illegal = 1'b1;
+          // One-operand forms: bits 24:20 select the operation.
+          7'b1111000:
+          if (i_instr.source_reg_2 == 5'd0) o_instr_op = riscv_pkg::YAMASK;
+          else o_illegal = 1'b1;
+          7'b1111010:
+          unique case (i_instr.source_reg_2)
+            5'b00000: o_instr_op = riscv_pkg::YBASER;
+            5'b00001: o_instr_op = riscv_pkg::YPERMR;
+            5'b00010: o_instr_op = riscv_pkg::YTOPR;
+            5'b00011: o_instr_op = riscv_pkg::YLENR;
+            5'b00100: o_instr_op = riscv_pkg::YTAGR;
+            5'b00101: o_instr_op = riscv_pkg::YTYPER;
+            5'b00111: o_instr_op = riscv_pkg::YHIR;
+            default:  o_illegal = 1'b1;
+          endcase
+          default: o_illegal = 1'b1;
+        endcase
+        // YADDI and YBNDSWI are YADD and YBNDSW with an immediate, which
+        // dispatch selects by funct3.
+        3'b100: o_instr_op = riscv_pkg::YADD;
+        // YBNDSWI: bits 31:29 are 111 and bits 28:20 the 9-bit immediate.
+        3'b101:
+        if (i_instr.funct7[6:4] == 3'b111) o_instr_op = riscv_pkg::YBNDSW;
+        else o_illegal = 1'b1;
+        default: o_illegal = 1'b1;
+      endcase
+    end
+`endif
+
+    // RVY: a memory access is authorised by the capability in its base
+    // register, and x0 holds the NULL capability, so every load, store and
+    // atomic encoding with rs1 = x0 is reserved (riscv-cheri, "Capability
+    // Checks"; the Sail's valid_mem_base_reg) and decoded as illegal. The
+    // vector loads and stores share the FP opcodes.
+    if (riscv_pkg::RVY && (i_instr.source_reg_1 == 5'd0) &&
+        ((i_instr.opcode == riscv_pkg::OPC_LOAD) || (i_instr.opcode == riscv_pkg::OPC_STORE) ||
+         (i_instr.opcode == riscv_pkg::OPC_LOAD_FP) ||
+         (i_instr.opcode == riscv_pkg::OPC_STORE_FP) ||
+         (i_instr.opcode == riscv_pkg::OPC_AMO))) begin
+      o_illegal = 1'b1;
+    end
+
     // Reserved rounding mode check: rm=101 and rm=110 are reserved per RISC-V spec.
     // FP instructions that use funct3 as sub-operation (FSGNJ, FMIN/FMAX, FEQ/FLT/FLE,
     // FCLASS, FMV) already validate funct3 via specific case arms above.

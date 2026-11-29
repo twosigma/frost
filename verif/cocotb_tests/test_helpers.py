@@ -18,7 +18,7 @@ from typing import Any
 from dataclasses import dataclass, field
 from cocotb.triggers import FallingEdge
 
-from config import DUTSignalPaths
+from config import MASK_XLEN, DUTSignalPaths, RVY
 from encoders.op_tables import LOADS, STORES
 from utils.validation import HardwareAssertions
 
@@ -111,6 +111,9 @@ class DUTInterface:
         # Injected instructions bypass fetch, but their PCs still use IF.
         # Disable prediction so trained BTB entries cannot redirect those PCs.
         self.dut.i_disable_branch_prediction.value = 1
+
+        # Registers given a value by write_register (see _mark_registers_written).
+        self._deposited_registers = 0
 
     @property
     def clock(self) -> Any:
@@ -224,7 +227,18 @@ class DUTInterface:
             ram_index: Configured RAM path the fallback reads (0 = rs1, 1 = rs2)
 
         Returns:
-            Register value
+            Register value. With RVY this is the register's address (its
+            XLEN value); read_register_value returns the whole capability.
+        """
+        value = self.read_register_value(reg, ram_index)
+        return value & MASK_XLEN if RVY else value
+
+    def read_register_value(self, reg: int, ram_index: int = 0) -> int:
+        """Read a whole integer register: with RVY the capability value.
+
+        The value is the register file's entry: address, metadata, capability
+        tag and derived fields (riscv_pkg::yval_t). Without RVY it is the
+        register value, as read_register returns.
         """
         HardwareAssertions.assert_register_valid(reg)
         if reg == 0:
@@ -255,6 +269,8 @@ class DUTInterface:
             self._deposit_regfile_value(
                 regfile_inst, self._INT_RF_READ_PORTS, reg, value
             )
+            self._deposited_registers |= 1 << reg
+            self._mark_registers_written()
             return
         # Fallback for a DUT without the cpu_ooo hierarchy: flat rs1 and rs2
         # RAMs at the configured paths.
@@ -262,6 +278,22 @@ class DUTInterface:
         ram_rs2 = self._get_regfile_ram(1)
         ram_rs1[reg].value = value
         ram_rs2[reg].value = value
+
+    def _mark_registers_written(self) -> None:
+        """Make the registers deposited by write_register readable with RVY.
+
+        With RVY an integer register reads as NULL from reset until it is
+        written, whatever its RAM holds, so a deposited value would not be
+        seen. This sets the written flag of each deposited register, as a
+        commit would. Without RVY there is no such flag.
+        """
+        if not RVY or not self._deposited_registers:
+            return
+        try:
+            flags = self.dut.device_under_test.ooo_register_files_inst.gen_rvy_reset_null.written_q
+        except Exception:
+            return
+        flags.value = int(flags.value) | self._deposited_registers
 
     async def wait_ready(self) -> int:
         """Wait for readiness; return elapsed cycles for CSR counter synchronization."""
@@ -289,4 +321,7 @@ class DUTInterface:
         while not bool(self.dut.o_rst_done.value):
             await FallingEdge(self.clock)
             cycle_count += 1
+        # The reset returned every register to NULL (RVY): restore the view of
+        # the values deposited before it.
+        self._mark_registers_written()
         return cycle_count

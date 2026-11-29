@@ -242,6 +242,53 @@ module instr_operand_classifier #(
       default: ;  // Illegal opcode: i_illegal selects the neutral class.
     endcase
 
+    // RVY capability operations. The decoder owns legality (i_illegal);
+    // this follows funct7[2:0], which names the register operands. Address
+    // arithmetic uses INT_RS, the capability unit's operations MUL_RS.
+    // Without RVY the opcode has no arm above and this does not exist.
+    if (riscv_pkg::RVY && (i_instr.opcode == riscv_pkg::OPC_RVY_A)) begin
+      raw_class.has_int_dest = 1'b1;
+      unique case (i_instr.funct3)
+        3'b000:
+        unique case (i_instr.funct7)
+          // YADD; with rs2 = x0 it is YMV, which reads rs1 only.
+          7'b0000011: begin
+            raw_class.uses_int_rs1 = 1'b1;
+            raw_class.uses_int_rs2 = i_instr.source_reg_2 != '0;
+          end
+          // YADDRW and YSHnADD[.UW]
+          7'b0001011, 7'b0000101, 7'b0001101, 7'b0010101, 7'b0011101,
+          7'b0100101, 7'b0101101, 7'b0110101, 7'b0111101: begin
+            raw_class.uses_int_rs1 = 1'b1;
+            raw_class.uses_int_rs2 = 1'b1;
+          end
+          // One-operand forms: bits 24:20 select the operation.
+          7'b1111010, 7'b1111000: begin
+            raw_class.rs_type = riscv_pkg::RS_MUL;
+            raw_class.uses_int_rs1 = 1'b1;
+          end
+          // YSEALE reads cs2 only; its rs1 field is 0.
+          7'b0010111: begin
+            raw_class.rs_type = riscv_pkg::RS_MUL;
+            raw_class.uses_int_rs2 = 1'b1;
+          end
+          default: begin
+            raw_class.rs_type = riscv_pkg::RS_MUL;
+            raw_class.uses_int_rs1 = 1'b1;
+            raw_class.uses_int_rs2 = 1'b1;
+          end
+        endcase
+        // YADDI: cs1 and an immediate.
+        3'b100: raw_class.uses_int_rs1 = 1'b1;
+        // YBNDSWI: cs1 and an immediate.
+        default: begin
+          raw_class.rs_type = riscv_pkg::RS_MUL;
+          raw_class.uses_int_rs1 = 1'b1;
+        end
+      endcase
+
+    end
+
     selected_class = raw_class;
     if (i_inject_nop) begin
       selected_class = '0;

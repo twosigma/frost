@@ -3681,8 +3681,9 @@ FORMAL_TARGETS = [
     FormalTarget(
         "instr_operand_classifier.sby",
         "Direct instruction operand classes match operation decoding and fault "
-        "overrides, without and with the vector floating-point decode",
-        tasks=("bmc", "vector_bmc"),
+        "overrides, without and with the vector floating-point decode, and with "
+        "the RVY capability operations",
+        tasks=("bmc", "vector_bmc", "rvy_bmc"),
     ),
     FormalTarget(
         "rvy_bounds_equiv.sby",
@@ -10511,6 +10512,7 @@ SBY_TASKS = [
         "vector_presat_bmc",
         "Generate a 20-frame witness satisfying the original vector CSR model",
     ),
+    ("rvy_bmc", "Bounded model checking of the build with FROST_RVY=1"),
     ("prove_rvy", "Unbounded checks of the build with FROST_RVY=1"),
     ("cover_rvy", "Cover checking of the build with FROST_RVY=1"),
     ("perm", "RVY permission bit field and permission reduction equal the reference"),
