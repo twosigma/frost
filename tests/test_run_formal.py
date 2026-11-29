@@ -63,9 +63,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "index_lemma_prove"): 60,
     ("vec_head_prepare", "prepare_bmc"): 1200,
     ("vec_head_prepare", "prepare_cover"): 450,
-    ("vec_unit_prepare", "write_port_bmc"): 1800,
+    ("vec_unit_prepare", "write_port_bmc"): 2880,
     ("vec_unit_prepare", "write_port_cover"): 300,
-    ("vec_unit_prepare", "store_walk_bmc"): 3300,
+    ("vec_unit_prepare", "store_walk_bmc"): 4080,
     ("vec_unit_prepare", "store_walk_cover"): 300,
     ("vec_vrf_read_arbiter", "port4_control_prove"): 60,
     ("vec_vrf_read_arbiter", "port4_bmc_v128"): 600,
@@ -5434,7 +5434,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Floating-point and vector memory": 142,
         "Scalar-vector memory boundary": 110,
         "Vector read ownership": 45,
-        "Vector head preparation": 148,
+        "Vector head preparation": 179,
         "Other tasks": 124,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():

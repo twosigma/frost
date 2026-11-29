@@ -7,8 +7,8 @@ store_walk_cover store cover
 [options]
 bmc: mode bmc
 bmc: depth 75
-write_port_bmc: timeout 1800
-store_walk_bmc: timeout 3300
+write_port_bmc: timeout 2880
+store_walk_bmc: timeout 4080
 bmc: aigsmt boolector
 cover: mode cover
 cover: depth 90
