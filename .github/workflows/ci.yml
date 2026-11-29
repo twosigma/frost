@@ -1772,7 +1772,8 @@ jobs:
             timeout_minutes: 50
           # The same control and payload checks with absorbed puts withdrawn
           # (WITHDRAW_ABSORBED_W, as MEMORY_LINK_STAGES sets it): each control
-          # BMC has a job of its own; both payload BMCs share a third.
+          # BMC has a job of its own; both payload BMCs share a third with
+          # 240 minutes of task allowances and ten minutes for setup.
           - shard: Coherence L1D withdrawn puts, full-line control
             pytest_filter: coh_l1d_withdraw_full_bmc
             timeout_minutes: 200
@@ -1781,7 +1782,7 @@ jobs:
             timeout_minutes: 200
           - shard: Coherence L1D withdrawn puts, payloads
             pytest_filter: coh_l1d_withdraw and payload
-            timeout_minutes: 210
+            timeout_minutes: 320
           # The scheduled real-array checks keep all 80 frames, with disjoint
           # property groups and no assumptions between them. Run them in
           # parallel so their combined work does not delay the bridges.

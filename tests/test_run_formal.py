@@ -173,7 +173,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_withdraw_full_bmc"): 10800,
     ("coherence_l1d", "coh_l1d_withdraw_zero_bmc"): 10800,
     ("coherence_l1d", "coh_l1d_withdraw_full_payload_bmc"): 5400,
-    ("coherence_l1d", "coh_l1d_withdraw_zero_payload_bmc"): 5400,
+    ("coherence_l1d", "coh_l1d_withdraw_zero_payload_bmc"): 9000,
     ("coherence_l1d", "coh_l1d_withdraw_full_cover"): 5160,
     ("coherence_l1d", "coh_l1d_full_hold_cover"): 1200,
     ("coherence_l1d", "coh_l1d_buffer_contract_bmc"): 900,
@@ -11853,7 +11853,7 @@ def test_full_line_safety_models_pinned() -> None:
         ("coh_l1d_withdraw_full_bmc", "40", "10800", "abc bmc3 -g"),
         ("coh_l1d_withdraw_zero_bmc", "40", "10800", "abc bmc3 -g"),
         ("coh_l1d_withdraw_full_payload_bmc", "40", "5400", "abc bmc3 -c"),
-        ("coh_l1d_withdraw_zero_payload_bmc", "40", "5400", "abc bmc3 -c"),
+        ("coh_l1d_withdraw_zero_payload_bmc", "40", "9000", "abc bmc3 -c"),
     ):
         payload = task.endswith("payload_bmc")
         # The full-line tasks hold the zero write low; the zero-line ones

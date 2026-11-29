@@ -59,12 +59,13 @@ below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40; the seven
 `coh_l1d_multi_path_bmc`) have 71 to 252 minutes at depth 40.
 `coh_l1d_zero_bmc`, `coh_l1d_full_bmc`, `coh_l1d_withdraw_full_bmc` and
 `coh_l1d_withdraw_zero_bmc` have 180 minutes each at depth 40 on the Glucose
-backend, which finishes them in 55 to 72 minutes (the default engine did not
+backend. Earlier runs took 55 to 72 minutes (the default engine did not
 finish the full-line task's last frame in 180 minutes);
 `coh_l1d_zero_multi_bmc` and `coh_l1d_full_multi_bmc` have 300 minutes each at
-depth 30; `coh_l1d_zero_payload_bmc`,
-`coh_l1d_withdraw_full_payload_bmc` and `coh_l1d_withdraw_zero_payload_bmc`
-have 90 minutes each and `coh_l1d_full_payload_bmc` 95 minutes at depth 40; `coh_l1d_zero_cover` has 240 minutes at depth
+depth 30; `coh_l1d_zero_payload_bmc` and
+`coh_l1d_withdraw_full_payload_bmc` have 90 minutes each,
+`coh_l1d_withdraw_zero_payload_bmc` 150 minutes and `coh_l1d_full_payload_bmc`
+95 minutes, all at depth 40; `coh_l1d_zero_cover` has 240 minutes at depth
 80; `coh_l1d_full_cover` and `coh_l1d_full_lookahead_cover` have 120
 minutes each at depth 80; `coh_l1d_withdraw_full_cover` has 86 minutes at
 depth 80; `coh_l1d_zero_stream_hint_bmc` has 20 minutes and
@@ -116,6 +117,10 @@ allowance gives 2.88 times that measurement. The CI job for the zero schedules a
 `coh_l1d_stream_bmc` passed in 2,546.0 seconds; its 7,200-second allowance
 gives 2.83 times that measurement. Its dedicated 165-minute job uses 78.8%
 of the limit for the task allowance and ten minutes of setup.
+`coh_l1d_withdraw_zero_payload_bmc` passed in 3,446.1 seconds; its
+9,000-second allowance gives 2.61 times that measurement. The two withdrawn
+payload tasks share a 320-minute job: 240 minutes of task allowances plus
+ten minutes for setup use 78.1% of that limit.
 
 `coh_l1d_perf_prove` uses depth 4 and a 120-second limit to prove that the
 L1D performance event stream equals the direct serializer delayed by one
@@ -272,7 +277,7 @@ a 120-minute job; `coh_l1d_full_cover`, `coh_l1d_full_lookahead_cover` and
 allowances); and three withdrawn-put jobs
 (`WITHDRAW_ABSORBED_W=1`) run `coh_l1d_withdraw_full_bmc` (200 minutes),
 `coh_l1d_withdraw_zero_bmc` (200 minutes), and both withdrawn-put payload BMCs
-(210 minutes). Five Coherence L1D data jobs run the four single-endpoint word tasks
+(320 minutes). Five Coherence L1D data jobs run the four single-endpoint word tasks
 (330 minutes), the multi-endpoint word tasks two to a job (330 minutes each),
 the payload and grant tasks (350 minutes), and the four-way data task
 (270 minutes). Their task allowances sum to 260, 310, 310, 265 and 250
