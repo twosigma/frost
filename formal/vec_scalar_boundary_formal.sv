@@ -311,7 +311,7 @@ module vec_scalar_boundary_formal #(
       .i_sq_check_addr_c('0),
       .i_sq_check_addr_d('0),
       .i_sq_check_rob_tag('0),
-      .i_sq_check_size('0),
+      .i_sq_check_size(riscv_pkg::MEM_SIZE_BYTE),
       .o_sq_all_older_addrs_known(),
       .o_sq_forward(),
       .o_mem_write_en(store_en),
