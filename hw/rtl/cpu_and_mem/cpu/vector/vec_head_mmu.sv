@@ -2048,7 +2048,13 @@ module vec_head_mmu #(
 
 
 `ifdef FORMAL
+  // The run-hold proof leaves the shared read grant free with every other
+  // input; its cover task and the other component tasks assume it.
+`ifndef VEC_HEAD_MMU_RUN_HOLD_PROOF
   always_comb assume (i_vrf_read_grant);
+`elsif VEC_HEAD_MMU_RUN_HOLD_COVER_PROOF
+  always_comb assume (i_vrf_read_grant);
+`endif
 `ifndef VEC_HEAD_MMU_PREPARE_PROOF
 `ifndef VEC_HEAD_MMU_RUN_HOLD_PROOF
   // Retained component tasks exercise the serialized interface. Preparation

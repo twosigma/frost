@@ -31,12 +31,16 @@ from test_pa_bridge_mutation import PROOF as PA_BRIDGE_PROOF
 from test_predictor_mutations import MUTATIONS
 from test_probe_launch_mutations import BOUNDARY_PROOF as PROBE_BOUNDARY_PROOF
 from test_probe_launch_mutations import LQ_PROOF as PROBE_LQ_PROOF
+from test_vec_head_mmu_run_hold_mutations import MUTATIONS as RUN_HOLD_MUTATIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PROOFS = {
-    "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_launch_advance": (
-        ROOT / "formal/vec_head_mmu.sby"
-    ),
+    **{
+        f"tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[{case}]": (
+            ROOT / "formal/vec_head_mmu.sby"
+        )
+        for case in RUN_HOLD_MUTATIONS
+    },
     **{
         f"tests/test_vec_head_mmu_lemma_mutations.py::{case}": (
             ROOT / "formal/vec_head_mmu.sby"

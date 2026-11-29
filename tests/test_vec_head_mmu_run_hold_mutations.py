@@ -45,6 +45,8 @@ MUTATIONS = {
         "assign prepare_cancel = preparing_q && !run_started_q &&",
         "assign prepare_cancel = preparing_q &&",
         (
+            "p_midrun_mismatch_never_idle",
+            "p_midrun_mismatch_keeps_started",
             "p_midrun_mismatch_holds_state",
             "p_midrun_mismatch_holds_ctrl",
             "p_midrun_mismatch_seek_stable",
