@@ -256,11 +256,11 @@ zstreamhint: depth 31
 zstreamline: depth 31
 zstreamline: timeout 5400
 zstreamupper: depth 31
-# Endpoint 0 previously completed in about 46 minutes, and endpoint 2 in 1022
+# Endpoint 0 completed in 3382 seconds, and endpoint 2 in 1022
 # seconds. Endpoint 1's read, store, look-ahead, prefetch and remaining-operation
 # parts completed in 1615, 312, 27, 370 and 24 seconds. Each allowance is at
 # least 2.2 times its measurement for slower CI runners.
-coh_l1d_zero_stream_upper_ep0_bmc: timeout 6120
+coh_l1d_zero_stream_upper_ep0_bmc: timeout 9000
 coh_l1d_zero_stream_upper_ep1_read_bmc: timeout 4200
 coh_l1d_zero_stream_upper_ep1_store_bmc: timeout 900
 coh_l1d_zero_stream_upper_ep1_lookahead_bmc: timeout 300

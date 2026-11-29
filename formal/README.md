@@ -70,7 +70,7 @@ depth 30; `coh_l1d_zero_payload_bmc` has 120 minutes,
 minutes each at depth 80; `coh_l1d_withdraw_full_cover` has 86 minutes at
 depth 80; `coh_l1d_zero_stream_hint_bmc` has 20 minutes and
 `coh_l1d_zero_stream_line_bmc` 90 minutes at depth 31, the upper-sector endpoint 0 and 2
-cases 102 and 45 minutes, and endpoint 1's read, store, look-ahead, prefetch and
+cases 150 and 45 minutes, and endpoint 1's read, store, look-ahead, prefetch and
 remaining-operation parts 70, 15, 5, 15 and 5 minutes, all at depth 31;
 `coh_l1d_zero_stream_bmc` has 20 minutes at depth 170; and
 `coh_l1d_zero_progress_cover` and `coh_l1d_zero_request_cover` have 20 and 40
@@ -104,9 +104,10 @@ endpoint 1 CI job allows 155 minutes: its 110 minutes of task allowances plus
 seconds; the 900-second allowance gives 2.89 times that measurement.
 Its read case passed in 1,614.5 seconds; the 4,200-second allowance gives
 2.60 times that measurement. Endpoint 2's case passed in 1,021.1 seconds;
-its 2,700-second allowance gives 2.64 times that measurement. The endpoint
-0 and 2 CI job allows 200 minutes: 147 minutes of task allowances plus
-10 minutes for setup use 78.5% of that limit.
+its 2,700-second allowance gives 2.64 times that measurement. Endpoint 0's
+case passed in 3,381.7 seconds; its 9,000-second allowance gives 2.66 times
+that measurement. The endpoint 0 and 2 CI job allows 260 minutes: 195 minutes
+of task allowances plus ten minutes for setup use 78.8% of that limit.
 `coh_l1d_turn_cover` passed in 475.8 seconds and has a 1,200-second allowance,
 giving 2.52 times that measurement. Its dedicated 40-minute job uses 75% of
 the limit for the task allowance and ten minutes of setup.
@@ -271,8 +272,8 @@ alone with a 260-minute limit. `coh_l1d_zero_payload_bmc`,
 240-minute job (180 minutes of allowances); `coh_l1d_zero_stream_hint_bmc`,
 `coh_l1d_zero_stream_line_bmc`, `coh_l1d_zero_progress_cover` and
 `coh_l1d_zero_request_cover` share a 230-minute job (170 minutes of
-allowances); the endpoint 0 and 2 upper-sector cases share a 200-minute job
-(147 minutes of allowances), and endpoint 1's five parts share a 155-minute
+allowances); the endpoint 0 and 2 upper-sector cases share a 260-minute job
+(195 minutes of allowances), and endpoint 1's five parts share a 155-minute
 job (110 minutes of allowances);
 `coh_l1d_full_hold_cover` and `coh_l1d_buffer_contract_bmc` share a 50-minute
 job (35 minutes of allowances); `coh_l1d_full_payload_bmc` runs in
