@@ -9406,3 +9406,185 @@ if RVY:
             await dut_if.step()
         assert woken_issue is not None, "the woken operand did not issue"
         assert woken_issue["src1_value"] == cap, f"got {woken_issue['src1_value']:#x}"
+
+
+# ============================================================================
+# RVY: every data access is authorised by the capability in its base register
+# ============================================================================
+if RVY:
+    _Y_W, _Y_R, _Y_LM, _Y_LG, _Y_SL = 46, 47, 50, 51, 52
+    _Y_ROOT = rvy_cap_model.ROOT_META
+    # Root without W (and SL, which needs W) and without R (and LM, LG, which
+    # need R): both pass integrity, so only the permission refuses.
+    _Y_NO_W = _Y_ROOT & ~((1 << _Y_W) | (1 << _Y_SL))
+    _Y_NO_R = _Y_ROOT & ~((1 << _Y_R) | (1 << _Y_LM) | (1 << _Y_LG))
+    # Exact bounds [0x8000_1000, 0x8000_1020) at address 0x8000_1000.
+    _Y_BOUNDED = _Y_ROOT | (1 << 26) | (0x200 << 3) | (0x004 << 17)
+    _CHERI_LOAD, _CHERI_STORE = 17, 18  # riscv_pkg::ExcCodeCheri*Fault
+
+    def _rvy_access_ok(
+        addr: int, meta: int, tag: bool, eff: int, nbytes: int, read: bool, write: bool
+    ) -> bool:
+        """Apply riscv_pkg::yaccess_ok without translation, from the model."""
+        d = rvy_cap_model.decode(addr, meta)
+        infinite = d.base == 0 and d.top >= 1 << 64
+        in_range = not d.malformed and eff >= d.base and eff + nbytes <= d.top
+        return (
+            tag
+            and not (meta >> 27) & 1
+            and not d.malformed
+            and (not read or bool((meta >> _Y_R) & 1))
+            and (not write or bool((meta >> _Y_W) & 1))
+            and (infinite or in_range)
+        )
+
+    @cocotb.test()
+    async def test_rvy_store_authority(dut: Any) -> None:
+        """A store its base capability refuses takes the CHERI store fault.
+
+        The refusal is decided at MEM_RS issue over every byte of the store,
+        withholds the store's issue as a PMA fault does, and completes with
+        internal cause 18 and the effective address.
+        """
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        for meta in (_Y_NO_W, _Y_NO_R, _Y_BOUNDED):
+            assert not rvy_cap_model.decode(base, meta).malformed
+        bounds = rvy_cap_model.decode(base, _Y_BOUNDED)
+        assert (bounds.base, bounds.top) == (0x8000_1000, 0x8000_1020)
+        cases = [
+            # name, metadata, tag, immediate, log2(bytes)
+            ("root", _Y_ROOT, True, 0, 2),
+            ("untagged", _Y_ROOT, False, 0, 2),
+            ("null", 0, False, 0, 2),
+            ("sealed", _Y_ROOT | (1 << 27), True, 0, 2),
+            ("reserved-bit", _Y_ROOT | (1 << 53), True, 0, 2),
+            ("no-write", _Y_NO_W, True, 0, 2),
+            ("no-read-still-stores", _Y_NO_R, True, 0, 2),
+            ("bounded-first-byte", _Y_BOUNDED, True, 0, 0),
+            ("bounded-last-dword", _Y_BOUNDED, True, 0x18, 3),
+            ("bounded-last-byte", _Y_BOUNDED, True, 0x1F, 0),
+            ("bounded-one-past", _Y_BOUNDED, True, 0x20, 0),
+            ("bounded-dword-crosses-top", _Y_BOUNDED, True, 0x1C, 3),
+            ("bounded-word-crosses-top", _Y_BOUNDED, True, 0x1E, 2),
+            ("bounded-half-crosses-top", _Y_BOUNDED, True, 0x1F, 1),
+            ("bounded-below-base", _Y_BOUNDED, True, -1, 0),
+            ("bounded-dword-below-base", _Y_BOUNDED, True, -8, 3),
+        ]
+        refused = 0
+        for tag, (name, meta, ctag, imm, size) in enumerate(cases):
+            await dut_if.reset_dut()
+            dut_if.set_fu_ready(RS_MEM, True)
+            dut.i_trap_misaligned_accesses.value = 0
+            cap = rvy_cap_model.pack(base, meta, ctag)
+            eff = (base + imm) & MASK_XLEN
+            ok = _rvy_access_ok(base, meta, ctag, eff, 1 << size, False, True)
+            issue = await present_store_via_mem_rs(
+                dut_if,
+                tag=tag,
+                base_addr=cap,
+                store_data=0xC0DE_0000 | tag,
+                imm=imm,
+                op=OP_SD,
+                mem_size=size,
+            )
+            assert issue["src1_value"] == cap, name
+            assert int(dut.sq_effective_addr.value) == eff, name
+            assert bool(dut.mem_iss_cheri_fault.value) != ok, name
+            assert bool(dut.store_misalign_issue.value) != ok, name
+            assert bool(dut.store_issue_fire.value) == ok, name
+            if not ok:
+                refused += 1
+                await dut_if.step()
+                cdb = dut_if.read_cdb_output()
+                if not cdb.valid:
+                    cdb = await wait_for_cdb(dut_if)
+                assert cdb.tag == tag and cdb.exception, name
+                assert cdb.exc_cause == _CHERI_STORE, name
+                assert cdb.value == eff, name
+        assert refused == 11, refused
+
+    @cocotb.test()
+    async def test_rvy_store_authority_outranks_pma_and_alignment(dut: Any) -> None:
+        """A refused store out of the PMA map and misaligned is the CHERI fault."""
+        dut_if, _model = await setup_test(dut)
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        dut.i_trap_misaligned_accesses.value = 1
+        base = 0x0003_FFFF
+        cap = rvy_cap_model.pack(base, _Y_ROOT, False)
+        await present_store_via_mem_rs(
+            dut_if, tag=9, base_addr=cap, store_data=0xDEAD_BEEF, imm=2
+        )
+        assert bool(dut.store_pma_issue.value)
+        assert bool(dut.store_addr_misaligned.value)
+        assert bool(dut.mem_iss_cheri_fault.value)
+        await dut_if.step()
+        cdb = dut_if.read_cdb_output()
+        if not cdb.valid:
+            cdb = await wait_for_cdb(dut_if)
+        assert cdb.tag == 9 and cdb.exception
+        assert cdb.exc_cause == _CHERI_STORE
+        assert cdb.value == base + 2
+
+    @cocotb.test()
+    async def test_rvy_load_authority(dut: Any) -> None:
+        """A load its base capability refuses takes the CHERI load fault.
+
+        The refused load never asks memory for its address and completes with
+        internal cause 17 and the effective address; a load without W on its
+        authority is not refused.
+        """
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        cases = [
+            ("untagged", _Y_ROOT, False, 0, False),
+            ("no-read", _Y_NO_R, True, 0, False),
+            ("sealed", _Y_ROOT | (1 << 27), True, 0, False),
+            ("bounded-word-crosses-top", _Y_BOUNDED, True, 0x1E, False),
+            ("no-write-still-loads", _Y_NO_W, True, 0, True),
+            ("bounded-last-word", _Y_BOUNDED, True, 0x1C, True),
+        ]
+        for name, meta, ctag, imm, expected_ok in cases:
+            await dut_if.reset_dut()
+            dut_if.set_fu_ready(RS_MEM, True)
+            dut.i_trap_misaligned_accesses.value = 0
+            eff = base + imm
+            assert (
+                _rvy_access_ok(base, meta, ctag, eff, 4, True, False) == expected_ok
+            ), name
+            tag = await dut_if.dispatch(make_int_req(pc=0xB004, rd=9))
+            dut_if.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_LW,
+                src1_ready=True,
+                src1_value=rvy_cap_model.pack(base, meta, ctag),
+                src2_ready=True,
+                src3_ready=True,
+                imm=imm,
+                use_imm=True,
+                mem_size=2,
+                mem_signed=False,
+            )
+            await dut_if.step()
+            dut_if.clear_rs_dispatch()
+            launched = False
+            cdb = None
+            for _ in range(12):
+                await Timer(1, unit="ps")
+                request = dut_if.read_lq_mem_request()
+                if request["en"]:
+                    launched = True
+                    assert request["addr"] >> 3 == eff >> 3, name
+                    break
+                seen = dut_if.read_cdb_output()
+                if seen.valid and seen.tag == tag:
+                    cdb = seen
+                    break
+                await dut_if.step()
+            assert launched == expected_ok, name
+            if not expected_ok:
+                assert cdb is not None and cdb.exception, name
+                assert cdb.exc_cause == _CHERI_LOAD, name
+                assert cdb.value == eff, name

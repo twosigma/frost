@@ -1624,6 +1624,13 @@ module cpu_ooo #(
     else if (!pipeline_ctrl.stall) copy_ld_q <= copy_ld_go;
   end
 
+  // With RVY the move writes an integer without a tag, and a load through it
+  // must not take its authority from the move's source, so the option is
+  // refused at elaboration.
+  if (riscv_pkg::RVY && MOV_LOAD_STEER) begin : gen_rvy_mov_load_steer_refused
+    $fatal(1, "cpu_ooo: FROST_RVY=1 cannot be built with MOV_LOAD_STEER=1");
+  end
+
   // MOV_LOAD_STEER also matches ADD rd,x0,rs / LD rt,offset(rd), under the
   // same qualification, and carries the LD's read index rather than a select:
   // copy_ld means slot 1's rs1, which is x0 here. ID's own rs1 is the index
@@ -3757,7 +3764,9 @@ module cpu_ooo #(
       .i_vec_restart_forbidden(dispatch_vec_restart_forbidden),
       .i_vec_vstart_nonzero(vec_vstart_nonzero),
       .i_slot2_is_vector(dispatch_slot2_is_vector),
-      .i_copy_ld(dispatch_copy_ld),
+      // RVY: the copy is an integer without a tag, which authorises nothing, so
+      // its LD must take the copy and not the source.
+      .i_copy_ld(dispatch_copy_ld && !riscv_pkg::RVY),
       .i_clk,
       .i_rst_n(~rst_leaf[RstLeafDispatch]),
 

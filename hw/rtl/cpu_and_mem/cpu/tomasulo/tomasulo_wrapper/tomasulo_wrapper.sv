@@ -1073,6 +1073,9 @@ module tomasulo_wrapper #(
   riscv_pkg::fu_complete_t cdb_arb_in_1;
   riscv_pkg::fu_complete_t cdb_arb_in_2;
   riscv_pkg::fu_complete_t cdb_arb_in_3;
+  // RVY: the MEM adapter's result is the fault of an op its authorising
+  // capability refused ("RVY memory authority" section; zero without RVY).
+  logic rvy_mem_cheri_hit;
   riscv_pkg::fu_complete_t cdb_arb_in_4;
   riscv_pkg::fu_complete_t cdb_arb_in_5;
   riscv_pkg::fu_complete_t cdb_arb_in_6;
@@ -1082,6 +1085,15 @@ module tomasulo_wrapper #(
     cdb_arb_in_1 = mul_adapter_to_arbiter.valid ? mul_adapter_to_arbiter : i_fu_complete_1;
     cdb_arb_in_2 = div_adapter_to_arbiter.valid ? div_adapter_to_arbiter : i_fu_complete_2;
     cdb_arb_in_3 = mem_adapter_to_arbiter.valid ? mem_adapter_to_arbiter : i_fu_complete_3;
+    // RVY: the fault of a memory op its authorising capability refused is
+    // the CHERI fault, whichever fault the op completed with. The LQ
+    // completes a refused load, LR or AMO as a parked fault with a
+    // load-family cause (4, 5 or 13) or, for an AMO, a store-family one
+    // (6, 7 or 15: bit 1 set); a refused store or SC arrives with the CHERI
+    // store fault already.
+    if (riscv_pkg::RVY && rvy_mem_cheri_hit)
+      cdb_arb_in_3.exc_cause = mem_adapter_to_arbiter.exc_cause[1] ?
+          riscv_pkg::ExcCodeCheriStoreFault : riscv_pkg::ExcCodeCheriLoadFault;
     cdb_arb_in_4 = fp_adapter_to_arbiter.valid ? fp_adapter_to_arbiter : i_fu_complete_4;
     // The vector-config adapter on slot 5 is present when VECTOR is set.
     cdb_arb_in_5 = vcfg_adapter_to_arbiter.valid ? vcfg_adapter_to_arbiter : i_fu_complete_5;
@@ -2055,6 +2067,14 @@ module tomasulo_wrapper #(
   logic store_misalign_issue_legacy;
   logic dmmu_store_fault;
   logic dmmu_store_ok;
+  // RVY: the capability that authorises the access issuing from MEM_RS
+  // refuses it (driven in the "RVY memory authority" section below; zero
+  // without RVY). It outranks every other data fault (riscv-cheri,
+  // "Synchronous exception priority"): the store and its SQ updates are
+  // withheld as for a PMA fault, and the cause is the CHERI store fault.
+  logic mem_iss_cheri_fault;
+  // The same verdict for the op leaving the data MMU's S2.
+  logic dmmu_out_cheri;
 
   // Store immediates are sign-extended S-immediates or zero (SC, cbo.zero), so
   // they can move the base by at most one 4 KiB page. The low 13-bit sum
@@ -2102,6 +2122,8 @@ module tomasulo_wrapper #(
       !store_addr_pma_ok;
   assign store_misalign_issue_legacy =
       store_pma_issue ||
+      (riscv_pkg::RVY && !i_translation_active &&
+       o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && mem_iss_cheri_fault) ||
       (!i_translation_active && i_trap_misaligned_accesses &&
        o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
        store_addr_misaligned);
@@ -2120,6 +2142,7 @@ module tomasulo_wrapper #(
   assign store_issue_translated = dmmu_store_ok && !dmmu_out_is_sc;
   assign store_issue_untranslated_without_pma =
       o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && !mem_rs_issue_is_sc &&
+      !(riscv_pkg::RVY && mem_iss_cheri_fault) &&
       (!i_trap_misaligned_accesses || !store_addr_misaligned);
   // The store PMA verdict and the untranslated completion at issue (the
   // address lies where no bus response can fault the store). The
@@ -2170,13 +2193,13 @@ module tomasulo_wrapper #(
   );
   assign store_misalign_issue_full_ref =
       !i_translation_active && o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
-      (!store_addr_pma_ok_full_ref ||
+      (!store_addr_pma_ok_full_ref || (riscv_pkg::RVY && mem_iss_cheri_fault) ||
        (i_trap_misaligned_accesses && store_addr_misaligned_full_ref));
   assign store_issue_fire_full_ref = i_translation_active ?
       (dmmu_store_ok && !dmmu_out_is_sc) :
       (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
        (o_mem_rs_issue.op != riscv_pkg::SC) &&
-       store_addr_pma_ok_full_ref &&
+       store_addr_pma_ok_full_ref && !(riscv_pkg::RVY && mem_iss_cheri_fault) &&
        (!i_trap_misaligned_accesses || !store_addr_misaligned_full_ref));
   always @(posedge i_clk) begin
     if (i_rst_n && sc_check_armed && (i_translation_active === 1'b0) && !$isunknown(
@@ -2296,6 +2319,10 @@ module tomasulo_wrapper #(
         store_misalign_fu_complete.exc_cause = riscv_pkg::exc_cause_t'(
             riscv_pkg::ExcStoreAddrMisalign[riscv_pkg::ExcCauseWidth-1:0]);
       endcase
+      // RVY: the authority's refusal is the cause, whatever kind the MMU
+      // resolved the refused op with.
+      if (riscv_pkg::RVY && dmmu_out_cheri)
+        store_misalign_fu_complete.exc_cause = riscv_pkg::ExcCodeCheriStoreFault;
       // The MMU parks the virtual address for xtval on every fault.
       store_misalign_fu_complete.value = {
         {(riscv_pkg::ValW - riscv_pkg::XLEN) {1'b0}}, dmmu_out_addr
@@ -2305,6 +2332,9 @@ module tomasulo_wrapper #(
       store_misalign_fu_complete.exc_cause = riscv_pkg::exc_cause_t'(
           store_pma_issue ? riscv_pkg::ExcStoreAccessFault[riscv_pkg::ExcCauseWidth-1:0] :
                             riscv_pkg::ExcStoreAddrMisalign[riscv_pkg::ExcCauseWidth-1:0]);
+      // RVY: the authority's refusal comes first (the strobe is a store's).
+      if (riscv_pkg::RVY && mem_iss_cheri_fault)
+        store_misalign_fu_complete.exc_cause = riscv_pkg::ExcCodeCheriStoreFault;
       // Carry the faulting VA in value for the ROB's xtval. The privileged spec
       // allows zero; a nonzero xtval must be the faulting VA.
       store_misalign_fu_complete.value = {
@@ -5070,7 +5100,13 @@ module tomasulo_wrapper #(
     lq_addr_update.is_mmio = lq_addr_is_mmio;
     // Translation-stage faults arrive only from the data MMU; this
     // untranslated producer never faults (the LQ's own staged checks do).
-    lq_addr_update.fault_kind = riscv_pkg::DFAULT_NONE;
+    // RVY: an access its authorising capability refuses is parked as a
+    // fault with its address and never launches; the parked fault outranks
+    // the LQ's PMA and alignment checks, and its cause becomes the CHERI
+    // fault where the MEM adapter's result enters the CDB arbiter
+    // (rvy_mem_cheri_hit).
+    lq_addr_update.fault_kind = (riscv_pkg::RVY && mem_iss_cheri_fault) ?
+        riscv_pkg::DFAULT_ACCESS : riscv_pkg::DFAULT_NONE;
     lq_addr_update.amo_rs2 = o_mem_rs_issue.src2_value[riscv_pkg::XLEN-1:0];
   end
 
@@ -5540,6 +5576,8 @@ module tomasulo_wrapper #(
       .i_iss_atomic(dmmu_iss_is_amo || dmmu_iss_is_lr || mem_rs_issue_atomic_pma),
       .i_iss_store_data(o_mem_rs_issue.src2_value[riscv_pkg::XLEN-1:0]),
       .i_iss_amo_rs2(o_mem_rs_issue.src2_value[riscv_pkg::XLEN-1:0]),
+      .i_iss_cheri(mem_iss_cheri_fault),
+      .o_iss_out_cheri(dmmu_out_cheri),
       .o_iss_out_valid(dmmu_out_valid),
       .o_iss_out_lq_capture_valid(dmmu_out_lq_capture_valid),
       .o_iss_out_sq_capture_valid(dmmu_out_sq_capture_valid),
@@ -5579,6 +5617,68 @@ module tomasulo_wrapper #(
       (dmmu_out_fault != riscv_pkg::DFAULT_NONE);
   assign dmmu_store_ok = dmmu_out_valid && dmmu_out_needs_sq &&
       (dmmu_out_fault == riscv_pkg::DFAULT_NONE);
+
+  // ===========================================================================
+  // RVY memory authority
+  // ===========================================================================
+  // Every data access is authorised by a capability (riscv-cheri,
+  // "Capability Checks" and "Changes to Load/Stores"): integer and FP loads
+  // and stores, LR, SC and the AMOs alike. The check is made on the access
+  // issuing from MEM_RS, over every byte of it, at the address the queues
+  // and the data MMU take. A load or LR needs R, a store or SC needs W and
+  // an AMO needs both. A refusal is the CHERI load fault for a load or LR
+  // and the CHERI store fault for a store, SC or AMO, with the effective
+  // address as the trap value, before misalignment, translation and PMA.
+  //
+  // The cache-block operations also issue from MEM_RS. Their rule differs
+  // (the whole block, at the base address) and is not applied here: they
+  // are not checked.
+  if (riscv_pkg::RVY) begin : gen_rvy_mem_auth
+    // The authorising capability. The RVY build is always in capability pointer
+    // mode, where it is the base register; this is the one place a build
+    // with integer pointer mode selects ddc instead.
+    riscv_pkg::yval_t mem_authority_cap;
+    assign mem_authority_cap = riscv_pkg::yval_t'(o_mem_rs_issue.src1_value);
+    logic mem_access_needs_read, mem_access_needs_write, mem_rs_issue_is_cbo;
+    // LQ residents read: loads, LR and the AMOs. SQ residents and the AMOs
+    // write.
+    assign mem_access_needs_read = !o_mem_rs_issue.mem_needs_sq;
+    assign mem_access_needs_write = o_mem_rs_issue.mem_needs_sq || dmmu_iss_is_amo;
+    assign mem_rs_issue_is_cbo = mem_rs_issue_is_cmo ||
+        (o_mem_rs_issue.op == riscv_pkg::CBO_ZERO);
+    assign mem_iss_cheri_fault = !mem_rs_issue_is_cbo && !riscv_pkg::yaccess_ok(
+        mem_authority_cap, lq_effective_addr,
+        riscv_pkg::YAccLenW'(1) << o_mem_rs_issue.mem_size,
+        mem_access_needs_read, mem_access_needs_write, i_translation_active);
+
+    // Whether a memory op's authority refused it, by ROB tag. Every op that
+    // completes through the MEM adapter issued from MEM_RS first, and the
+    // bit is written there (at the data MMU's result under translation), so
+    // it describes the op that completes with the tag.
+    logic [riscv_pkg::ReorderBufferDepth-1:0] mem_cheri_by_tag;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) mem_cheri_by_tag <= '0;
+      else if (i_translation_active) begin
+        if (dmmu_out_lq_capture_valid || dmmu_out_sq_capture_valid)
+          mem_cheri_by_tag[dmmu_out_tag] <= dmmu_out_cheri;
+      end else if (lq_addr_update.valid || (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq))
+        mem_cheri_by_tag[o_mem_rs_issue.rob_tag] <= mem_iss_cheri_fault;
+    end
+    assign rvy_mem_cheri_hit = mem_adapter_to_arbiter.valid && mem_adapter_to_arbiter.exception &&
+        mem_cheri_by_tag[mem_adapter_to_arbiter.tag];
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // A refused op never completes without a fault.
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && mem_adapter_to_arbiter.valid && mem_cheri_by_tag[mem_adapter_to_arbiter.tag])
+        p_rvy_refused_access_faults : assert (mem_adapter_to_arbiter.exception);
+    end
+`endif
+`endif
+  end else begin : gen_no_rvy_mem_auth
+    assign mem_iss_cheri_fault = 1'b0;
+    assign rvy_mem_cheri_hit = 1'b0;
+  end
 
   // Delay early packets two cycles to align with registered MMU lookups.
   // Flush drops delayed valids: otherwise a stale address could reach a
@@ -5806,6 +5906,7 @@ module tomasulo_wrapper #(
   // without store_misalign_issue.
   (* keep = "true" *) logic store_update_without_pma;
   assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
+      !(riscv_pkg::RVY && mem_iss_cheri_fault) &&
       (!i_trap_misaligned_accesses || !store_addr_misaligned);
 `ifndef SYNTHESIS
 `ifdef FORMAL

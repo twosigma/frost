@@ -83,6 +83,7 @@ module dmmu (
     input logic i_iss_atomic,  // AMO, LR or SC: checked against the atomic PMA map
     input logic [riscv_pkg::XLEN-1:0] i_iss_store_data,
     input logic [riscv_pkg::XLEN-1:0] i_iss_amo_rs2,
+    input logic i_iss_cheri = 1'b0,
 
     // Issue port out: one pulse per resolved op, from the S2 registers.
     output logic o_iss_out_valid,
@@ -101,6 +102,7 @@ module dmmu (
     output logic o_iss_out_is_cmo,
     output logic [riscv_pkg::XLEN-1:0] o_iss_out_store_data,
     output logic [riscv_pkg::XLEN-1:0] o_iss_out_amo_rs2,
+    output logic o_iss_out_cheri,
 
     // LQ look-ahead: the surviving S1 tag, or the live issue tag.
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_pre_rob_tag,
@@ -966,6 +968,8 @@ module dmmu (
   assign o_iss_out_addr = s2_pa_q ? riscv_pkg::XLEN'({s2_ppn_q, s2_va_q[11:0]}) : s2_va_q;
   assign o_iss_out_is_mmio = s2_is_mmio_q;
   assign o_iss_out_fault = s2_fault_q;
+  // RVY: the refusal output of the live dmmu, which is constant without RVY.
+  assign o_iss_out_cheri = 1'b0;
   assign o_iss_out_needs_sq = s2_needs_sq_q;
   assign o_iss_out_is_sc = s2_is_sc_q;
   assign o_iss_out_is_cmo = s2_is_cmo_q;

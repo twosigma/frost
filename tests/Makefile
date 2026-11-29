@@ -1182,6 +1182,7 @@ DDR_RUNTIME_PATTERNS := $(foreach arg,$(FROST_DDR_TIMING_ARGS),$(firstword $(sub
 COCOTB_PLUSARGS += $(patsubst -G%,+%,$(FROST_DDR_TIMING_ARGS))
 endif
 FROST_VERILATOR_EXTRA_ARGS ?=
+include $(dir $(lastword $(MAKEFILE_LIST)))../hw/sim/rvy_options.mk
 
 ifneq ($(strip $(FROST_VERILATOR_EXTRA_ARGS)),)
 	EXTRA_ARGS += $(filter-out $(DDR_RUNTIME_PATTERNS),$(FROST_VERILATOR_EXTRA_ARGS))

@@ -82,6 +82,7 @@ SIM_FAST_MAINT ?= 1
 MEMORY_LINK_STAGES ?= 0
 MISALIGNED_HW ?= $(if $(filter 0,$(ENABLE_CACHED_TIER)),0,1)
 FROST_VERILATOR_EXTRA_ARGS ?=
+include $(ROOT)/hw/sim/rvy_options.mk
 
 ifneq ($(MEM_CONFIG),bram)
 ifneq ($(MEM_CONFIG),ddr)

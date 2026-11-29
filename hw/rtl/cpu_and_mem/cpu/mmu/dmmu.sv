@@ -86,6 +86,10 @@ module dmmu (
     input logic i_iss_atomic,  // AMO, LR or SC: checked against the atomic PMA map
     input logic [riscv_pkg::XLEN-1:0] i_iss_store_data,
     input logic [riscv_pkg::XLEN-1:0] i_iss_amo_rs2,
+    // RVY: the op's authorising capability refused the access. The op
+    // resolves with a fault and its virtual address and never walks;
+    // o_iss_out_cheri says the fault is that refusal, whatever its kind.
+    input logic i_iss_cheri = 1'b0,
 
     // Issue port out: one pulse per resolved op, from the S2 registers.
     output logic o_iss_out_valid,
@@ -105,6 +109,7 @@ module dmmu (
     output logic o_iss_out_is_cmo,
     output logic [riscv_pkg::XLEN-1:0] o_iss_out_store_data,
     output logic [riscv_pkg::XLEN-1:0] o_iss_out_amo_rs2,
+    output logic o_iss_out_cheri,
 
     // LQ look-ahead: the surviving S1 tag, or the live issue tag.
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_pre_rob_tag,
@@ -228,8 +233,18 @@ module dmmu (
     endcase
   end
 
+  // RVY: an op whose authorising capability refused it (i_iss_cheri) is
+  // resolved exactly as an op at a non-canonical address is: a fault that
+  // keeps the virtual address, without a walk, a DTLB verdict or the
+  // last-page bypass. The refusal rides beside the S0, S1 and S2 payloads
+  // (gen_rvy_auth_pipe below).
   logic s1_noncanonical;
-  assign s1_noncanonical = !riscv_pkg::sv39_va_canonical(s1_q.va);
+  if (riscv_pkg::RVY) begin : gen_rvy_auth
+    logic s0_cheri_q, s1_cheri_q, s2_cheri_q;
+    assign s1_noncanonical = !riscv_pkg::sv39_va_canonical(s1_q.va) || s1_cheri_q;
+  end else begin : gen_no_rvy_auth
+    assign s1_noncanonical = !riscv_pkg::sv39_va_canonical(s1_q.va);
+  end
 
   // DTLB port 0 = issue, ports 1/2 = early slots.
   logic [2:0][riscv_pkg::Sv39VpnBits-1:0] tlb_vpn;
@@ -598,7 +613,11 @@ module dmmu (
   end
 
   logic iss_noncanonical;
-  assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va);
+  if (riscv_pkg::RVY) begin : gen_rvy_iss_auth
+    assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va) || i_iss_cheri;
+  end else begin : gen_no_rvy_iss_auth
+    assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va);
+  end
 
   // For an expected sum bit T, its carry-in must be A ^ B ^ T and its
   // carry-out is (A & B) | ((A ^ B) & ~T). Compare adjacent carries in
@@ -1057,6 +1076,31 @@ module dmmu (
   assign o_iss_out_is_cmo = s2_is_cmo_q;
   assign o_iss_out_store_data = s2_store_data_q;
   assign o_iss_out_amo_rs2 = s2_amo_rs2_q;
+
+  // RVY: the refusal bit of each payload, loaded with it. A refused op never
+  // bypasses to S2 (iss_noncanonical), so S2's bit comes from S1 alone.
+  if (riscv_pkg::RVY) begin : gen_rvy_auth_pipe
+    always_ff @(posedge i_clk) begin
+      if (!s0_valid_q) gen_rvy_auth.s0_cheri_q <= i_iss_cheri;
+      if (s1_can_load)
+        gen_rvy_auth.s1_cheri_q <= s1_take_s0 ? gen_rvy_auth.s0_cheri_q : i_iss_cheri;
+      gen_rvy_auth.s2_cheri_q <= s1_move && gen_rvy_auth.s1_cheri_q;
+    end
+    assign o_iss_out_cheri = gen_rvy_auth.s2_cheri_q;
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // A refused op leaves S2 with a fault and its virtual address.
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && s2_valid_q && gen_rvy_auth.s2_cheri_q) begin
+        p_rvy_cheri_faults : assert (s2_fault_q != riscv_pkg::DFAULT_NONE);
+        p_rvy_cheri_keeps_va : assert (!s2_pa_q);
+      end
+    end
+`endif
+`endif
+  end else begin : gen_no_rvy_auth_pipe
+    assign o_iss_out_cheri = 1'b0;
+  end
 
   // A surviving S1 operation owns the next S2 packet. Otherwise the LQ
   // may prepare a match for the incoming load before its translation is

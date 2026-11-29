@@ -29,7 +29,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS, TLB_FLUSH_FIELDS
-from config import pma_cached_limit
+from config import RVY, pma_cached_limit
 from utils.packed_structs import assert_port_width, pack_struct
 
 
@@ -1731,3 +1731,85 @@ async def test_s1_cache_refill_dtlb(dut: Any) -> None:
     dut.i_walk_resp_valid.value = 0
     _check(dut, op, remapped)
     await _paired_cycle(dut)
+
+
+# RVY: an op its authorising capability refused (i_iss_cheri) is resolved as a
+# fault that keeps its virtual address, whatever the page tables say.
+if RVY:
+
+    def _check_refused(dut: Any, op: Op) -> None:
+        assert int(dut.o_iss_out_valid.value), op
+        assert int(dut.o_iss_out_rob_tag.value) == op.tag, op
+        assert int(dut.o_iss_out_cheri.value), op
+        assert int(dut.o_iss_out_fault.value) != NONE, op
+        assert int(dut.o_iss_out_addr.value) == op.va, op
+        assert int(dut.o_iss_out_needs_sq.value) == op.needs_sq, op
+        assert int(dut.o_iss_out_lq_capture_valid.value) == 1 - op.needs_sq, op
+        assert int(dut.o_iss_out_sq_capture_valid.value) == op.needs_sq, op
+
+    @cocotb.test()
+    async def test_rvy_refused_op_faults_with_its_address(dut: Any) -> None:
+        """A refused op takes no bypass, DTLB verdict or walk, and is flagged."""
+        await _setup(dut)
+        dut.i_iss_cheri.value = 0
+        leaf = Leaf(vpn=0x400, ppn=0x80000)
+        op0 = Op(va=0x400010, tag=1)
+        await _install(dut, leaf)
+        # A resident DTLB hit takes the issue bypass: its result is out one
+        # cycle after issue.
+        _issue(dut, op0)
+        await _cycle(dut)
+        dut.i_iss_valid.value = 0
+        _check(dut, op0, leaf)
+        assert int(dut.o_iss_out_fault.value) == NONE
+        assert not int(dut.o_iss_out_cheri.value)
+        await _cycle(dut)
+
+        # On the page the DTLB holds: no bypass, and the clean leaf is not
+        # applied.
+        op1 = Op(va=0x400018, tag=2)
+        _issue(dut, op1)
+        dut.i_iss_cheri.value = 1
+        await _cycle(dut)
+        assert not int(dut.o_iss_out_valid.value), "a refused op must not bypass"
+        dut.i_iss_valid.value = 0
+        dut.i_iss_cheri.value = 0
+        await _cycle(dut)
+        _check_refused(dut, op1)
+
+        # A store on a page with no translation: no walk is requested.
+        await _clear(dut)
+        op2 = Op(va=0x7FF0_0020, tag=4, needs_sq=1, store=1)
+        _issue(dut, op2)
+        dut.i_iss_cheri.value = 1
+        await _cycle(dut)
+        assert not int(dut.o_walk_req_valid.value), "a refused op must not walk"
+        dut.i_iss_valid.value = 0
+        dut.i_iss_cheri.value = 0
+        await _cycle(dut)
+        _check_refused(dut, op2)
+        assert not int(dut.o_walk_req_valid.value)
+
+        # Misaligned as well: the flag is set. A refused op resolves as a
+        # non-canonical address does, and that page fault outranks a
+        # misaligned trap, so the kind is a page fault; the core replaces it
+        # with the refusal's cause.
+        op3 = Op(va=0x400011, tag=5, size=3, trap_misaligned=1)
+        _issue(dut, op3)
+        dut.i_iss_cheri.value = 1
+        await _cycle(dut)
+        dut.i_iss_valid.value = 0
+        dut.i_iss_cheri.value = 0
+        await _cycle(dut)
+        _check_refused(dut, op3)
+        assert int(dut.o_iss_out_fault.value) == PAGE
+
+        # The next op is not flagged, and resolves cleanly.
+        await _install(dut, leaf)
+        op4 = Op(va=0x400020, tag=6)
+        _issue(dut, op4)
+        await _cycle(dut)
+        dut.i_iss_valid.value = 0
+        _check(dut, op4, leaf)
+        assert int(dut.o_iss_out_fault.value) == NONE
+        assert not int(dut.o_iss_out_cheri.value)

@@ -3825,6 +3825,69 @@ package riscv_pkg;
     ystore_tag = ctag && a.c && (a.sl || meta[YMetaG]);
   endfunction
 
+  // The authority check of a data access (riscv-cheri, "Capability Checks";
+  // the Sail's ext_data_get_addr), in two parts so that a client checking
+  // many ranges against one capability (a vector access) decodes it once.
+  //
+  // yaccess_decode gives what the check needs of the authorising capability:
+  // its bounds, whether it may authorise anything (capability tag set,
+  // unsealed, passing integrity), its R and W permissions, and whether its
+  // bounds are infinite (base 0 and top at least 2^XLEN).
+  typedef struct packed {
+    logic [XLEN:0]   top;
+    logic [XLEN-1:0] base;
+    logic            ok;
+    logic            r;
+    logic            w;
+    logic infinite;
+  } yacc_t;
+
+  // Width of an access length in bytes: a scalar is 1 to 8, a capability 16,
+  // a cache block 64, a vector span up to 512.
+  localparam int unsigned YAccLenW = 12;
+
+  function automatic yacc_t yaccess_decode(input yval_t authority);
+    ydrv_t d;
+    ybounds_t b;
+    d = ydrv(authority);
+    b = ybounds(authority.addr, authority.meta, d);
+    yaccess_decode.top = b.top;
+    yaccess_decode.base = b.base;
+    yaccess_decode.ok = authority.ctag && !authority.meta[YMetaCT] && !d.malformed;
+    yaccess_decode.r = authority.meta[YMetaApLo+2];
+    yaccess_decode.w = authority.meta[YMetaApLo+1];
+    yaccess_decode.infinite = !d.malformed && (b.base == '0) && b.top[XLEN];
+  endfunction
+
+  // yaccess_range_ok says whether the decoded authority allows an access of
+  // `bytes` bytes (at least 1) at effective_addr: R for a read, W for a
+  // write, and every byte in bounds. The range is compared in XLEN+1 bits,
+  // so an access that runs past the top of the address space is in bounds
+  // only of infinite bounds, which contain every access. Under translation
+  // an access that is not wholly at valid (canonical Sv39) addresses also
+  // fails unless the bounds are infinite ("Invalid Virtual Address
+  // Handling": the bounds cannot be decoded there).
+  function automatic logic yaccess_range_ok(input yacc_t c, input logic [XLEN-1:0] effective_addr,
+                                            input logic [YAccLenW-1:0] bytes, input logic need_read,
+                                            input logic need_write, input logic translation_active);
+    logic range_ok, va_ok;
+    logic [XLEN:0] end_excl;
+    end_excl = {1'b0, effective_addr} + (XLEN + 1)'(bytes);
+    range_ok = (effective_addr >= c.base) && (end_excl <= c.top);
+    va_ok = sv39_va_canonical(effective_addr) && !end_excl[XLEN] &&
+        sv39_va_canonical(XLEN'(end_excl - (XLEN + 1)'(1)));
+    yaccess_range_ok = c.ok && (!need_read || c.r) && (!need_write || c.w) &&
+        (c.infinite || (range_ok && (!translation_active || va_ok)));
+  endfunction
+
+  // Both parts, for a client that checks one range.
+  function automatic logic yaccess_ok(input yval_t authority, input logic [XLEN-1:0] effective_addr,
+                                      input logic [YAccLenW-1:0] bytes, input logic need_read,
+                                      input logic need_write, input logic translation_active);
+    yaccess_ok = yaccess_range_ok(yaccess_decode(authority), effective_addr, bytes, need_read,
+                                  need_write, translation_active);
+  endfunction
+
   // Whether a carried value is well formed: its derived fields are those of
   // its metadata, and a set capability tag implies integrity (no operation
   // grants a tag to a capability failing it). Every scalar is well formed.

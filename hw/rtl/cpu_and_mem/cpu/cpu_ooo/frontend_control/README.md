@@ -91,7 +91,7 @@ because the queue's output shadow has no reset of its own.
 [Dispatch](../../tomasulo/dispatch/README.md#source-operands)
 uses it to select the copy's pre-rename operand.
 
-`cpu_ooo`'s `MOV_LOAD_STEER` parameter (on by default) also matches
+`cpu_ooo`'s `MOV_LOAD_STEER` parameter (on by default, off with RVY) also matches
 `add rd,x0,rs`, the form `c.mv` expands to, ahead of an integer LD on `rd`,
 under the same qualification and with all three registers nonzero. Five more
 shadow bits then carry slot 2's rs1 read index: `rs` for such a pair, otherwise

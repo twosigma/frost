@@ -41,6 +41,7 @@ module dmmu_ppn_equiv_harness (
     input wire [ 0:0] i_iss_atomic,
     input wire [63:0] i_iss_store_data,
     input wire [63:0] i_iss_amo_rs2,
+    input wire [ 0:0] i_iss_cheri,
     input wire [ 0:0] i_early_valid,
     input wire [63:0] i_early_va,
     input wire [ 0:0] i_early2_valid,
@@ -62,6 +63,7 @@ module dmmu_ppn_equiv_harness (
   wire [0:0] g_o_iss_out_is_cmo, c_o_iss_out_is_cmo;
   wire [63:0] g_o_iss_out_store_data, c_o_iss_out_store_data;
   wire [63:0] g_o_iss_out_amo_rs2, c_o_iss_out_amo_rs2;
+  wire [0:0] g_o_iss_out_cheri, c_o_iss_out_cheri;
   wire [4:0] g_o_pre_rob_tag, c_o_pre_rob_tag;
   wire [0:0] g_o_pre_needs_lq, c_o_pre_needs_lq;
   wire [0:0] g_o_stall, c_o_stall;
@@ -108,6 +110,7 @@ module dmmu_ppn_equiv_harness (
       .i_iss_atomic(i_iss_atomic),
       .i_iss_store_data(i_iss_store_data),
       .i_iss_amo_rs2(i_iss_amo_rs2),
+      .i_iss_cheri(i_iss_cheri),
       .o_iss_out_valid(g_o_iss_out_valid),
       .o_iss_out_lq_capture_valid(g_o_iss_out_lq_capture_valid),
       .o_iss_out_sq_capture_valid(g_o_iss_out_sq_capture_valid),
@@ -119,6 +122,7 @@ module dmmu_ppn_equiv_harness (
       .o_iss_out_is_cmo(g_o_iss_out_is_cmo),
       .o_iss_out_store_data(g_o_iss_out_store_data),
       .o_iss_out_amo_rs2(g_o_iss_out_amo_rs2),
+      .o_iss_out_cheri(g_o_iss_out_cheri),
       .o_pre_rob_tag(g_o_pre_rob_tag),
       .o_pre_needs_lq(g_o_pre_needs_lq),
       .o_stall(g_o_stall),
@@ -174,6 +178,7 @@ module dmmu_ppn_equiv_harness (
       .i_iss_atomic(i_iss_atomic),
       .i_iss_store_data(i_iss_store_data),
       .i_iss_amo_rs2(i_iss_amo_rs2),
+      .i_iss_cheri(i_iss_cheri),
       .o_iss_out_valid(c_o_iss_out_valid),
       .o_iss_out_lq_capture_valid(c_o_iss_out_lq_capture_valid),
       .o_iss_out_sq_capture_valid(c_o_iss_out_sq_capture_valid),
@@ -186,6 +191,7 @@ module dmmu_ppn_equiv_harness (
       .o_iss_out_is_cmo(c_o_iss_out_is_cmo),
       .o_iss_out_store_data(c_o_iss_out_store_data),
       .o_iss_out_amo_rs2(c_o_iss_out_amo_rs2),
+      .o_iss_out_cheri(c_o_iss_out_cheri),
       .o_pre_rob_tag(c_o_pre_rob_tag),
       .o_pre_needs_lq(c_o_pre_needs_lq),
       .o_stall(c_o_stall),
@@ -258,6 +264,7 @@ module dmmu_ppn_equiv_harness (
       p_o_iss_out_is_cmo : assert (g_o_iss_out_is_cmo == c_o_iss_out_is_cmo);
       p_o_iss_out_store_data : assert (g_o_iss_out_store_data == c_o_iss_out_store_data);
       p_o_iss_out_amo_rs2 : assert (g_o_iss_out_amo_rs2 == c_o_iss_out_amo_rs2);
+      p_o_iss_out_cheri : assert (g_o_iss_out_cheri == c_o_iss_out_cheri);
       p_o_pre_rob_tag : assert (g_o_pre_rob_tag == c_o_pre_rob_tag);
       p_o_pre_needs_lq : assert (g_o_pre_needs_lq == c_o_pre_needs_lq);
       p_o_stall : assert (g_o_stall == c_o_stall);
