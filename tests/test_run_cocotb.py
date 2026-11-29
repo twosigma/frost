@@ -3017,6 +3017,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
     ),
+    "ldlat_probe": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="ldlat_probe",
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        description=(
+            "Load-to-use cycle limits for dependent loads, translation off and Sv39 "
+            "over 1 to 16 DTLB-resident pages"
+        ),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DLDLAT_LIMITS"),
+            ("COCOTB_MAX_CYCLES", "3000000"),
+        ),
+    ),
     "ptw_coherence_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",

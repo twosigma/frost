@@ -272,7 +272,8 @@
             "fplat_probe": 348,
             "raytrace": 900,
             "walk_past_test": 243,
-            "svpbmt_cmo_test_inval_flush": 3327
+            "svpbmt_cmo_test_inval_flush": 3327,
+            "ldlat_probe": 750
           }
         },
         {
