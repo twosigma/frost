@@ -1308,6 +1308,8 @@ FORMAL_TARGETS = [
             "uncached_seg_fault_bmc",
             "uncached_seg_irq_bmc",
             "uncached_cover",
+            "run_hold_prove",
+            "run_hold_cover",
         ),
     ),
     FormalTarget(
@@ -3918,6 +3920,14 @@ SBY_TASKS = [
     (
         "uncached_cover",
         "Uncached head run reachability: retirement, alignment/bus faults, FoF trim, IRQ stop, withheld grant.",
+    ),
+    (
+        "run_hold_prove",
+        "Unbounded hold on mid-run head mismatch after first element and inductive pending head-fault flag.",
+    ),
+    (
+        "run_hold_cover",
+        "Mid-run mismatch hold, response consumption, resume to completion, and flush cancellation witnesses from reset.",
     ),
     ("bmc", "Check assertions up to the configured depth"),
     ("bmc_cdb", "Compare the first valid CDB packet across wrapper copies."),

@@ -1071,7 +1071,24 @@ its first access, and interrupt and debug-halt takes (`sq_committed_empty_for_tr
 When one reaches the ROB head and older committed vector work has drained,
 `vector/vec_head_mmu.sv` samples the head metadata and head-match predicate in
 local registers. It rechecks the match after admission and before raising the
-interrupt shield. A flush suppresses walks and publications immediately and
+interrupt shield. Once an element run has started (`run_started_q`), a head
+mismatch without a full flush or fatal stop holds every non-response run state
+(`HM_RUN_SEEK`, `HM_RUN_IDX`, `HM_RUN_IDX_CAP` while preserving the single
+captured VRF index word, `HM_RUN_IDX_ADD`, `HM_RUN_ADDR`, `HM_RUN_SPLIT`,
+`HM_CHECK_P0/P1`, `HM_WALK_REQ_P0/P1`, `HM_WALK_EVAL_P0/P1`, `HM_RUN_ARM`,
+`HM_RUN_SETTLE`, `HM_RUN_LAUNCH`, `HM_RUN_UNC_RD`, `HM_RUN_UNC_PRE`,
+`HM_RUN_TRIM`, `HM_RUN_TRIM_SETTLE`, `HM_FAULT_ARM`, and `HM_FAULT_SETTLE`)
+rather than advancing without a matching head or returning to idle and replaying
+elements from `vstart`, while states waiting on already-accepted work
+(`HM_WALK_WAIT_P0/P1`, `HM_RUN_WAIT`, `HM_RUN_UNC_WAIT`, `HM_RUN_UNC_WB`,
+`HM_CDB_OK/FAULT`, and `HM_WAIT_RETIRE`) continue to consume accepted responses
+without launching new requests. In `cpu_ooo.sv` (`i_head_safe`, `i_head_tag`,
+`i_rob_empty`, and `mispredict_recovery_pending` in
+`misprediction_flush_controller.sv`), an admitted vector memory op at `tag_q`
+cannot retire ahead of its CDB completion and no branch can commit at the ROB
+head ahead of it, so a mid-run head mismatch before `HM_WAIT_RETIRE` without
+`flush_q` or `fatal_q` stays unreachable (checked by simulation and formal
+assertions). A flush suppresses walks and publications immediately and
 clears the local state on the following edge; the trap's `vstart` sideband
 remains available on the trap-taking edge. A local CDB acknowledgement
 suppresses duplicate completion while the state machine enters its retirement
@@ -1087,8 +1104,12 @@ the physical page segments in `vec_vmt`, and completes on CDB slot 6 to retire
 alone in slot 1 (`vstart` cleared; VS set Dirty on loads and when `vstart` was
 nonzero). The head unit receives the registered commit one cycle after the
 table retires the entry. A simulation check forbids a full flush in that
-cycle because it would mask the registered commit. Faults are reported
-precisely at the head (`xtval` holds the first
+cycle because it would mask the registered commit. While a synchronous vector
+memory fault is pending for the matching ROB head (`HM_CDB_FAULT` and
+`HM_WAIT_TRAP`), the head unit raises `o_vmem_head_fault`, which excludes the
+faulting vector memory op from `cpu_ooo`'s misaligned-access assist without
+relying on the interrupt shield (which stays high through `HM_WAIT_RETIRE` for
+non-faulting vector ops). Faults are reported precisely at the head (`xtval` holds the first
 active byte's virtual address in the faulting page, or the second page's base
 when a single element straddles into a faulting second page); if earlier whole
 elements lie on a valid first page before a faulting second page, `vec_vmu`

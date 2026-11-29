@@ -1108,6 +1108,8 @@
   "vec_head_mmu:index_fault_e2_bmc": ["design 0 read 3: read -formal -DVEC_HEAD_MMU_STRIDE_PROOF -DVEC_HEAD_MMU_INDEXED -DVEC_HEAD_MMU_INDEX_NOIRQ_PROOF -DVEC_HEAD_MMU_RUN_FAULT_E2_PROOF -sv vec_head_mmu.sv"],
   "vec_head_mmu:index_irq_bmc": ["design 0 read 3: read -formal -DVEC_HEAD_MMU_STRIDE_PROOF -DVEC_HEAD_MMU_INDEXED -DVEC_HEAD_MMU_INDEX_IRQ_PROOF -DVEC_HEAD_MMU_INDEX_IRQ_FLUSH_PROOF -sv vec_head_mmu.sv"],
   "vec_head_mmu:index_irq_resume_bmc": ["design 0 read 3: read -formal -DVEC_HEAD_MMU_STRIDE_PROOF -DVEC_HEAD_MMU_INDEXED -DVEC_HEAD_MMU_INDEX_IRQ_PROOF -DVEC_HEAD_MMU_INDEX_IRQ_RESUME_PROOF -sv vec_head_mmu.sv"],
+  "vec_head_mmu:run_hold_cover": ["design 0 read 3: read -formal -DVEC_HEAD_MMU_RUN_HOLD_PROOF -DVEC_HEAD_MMU_RUN_HOLD_COVER_PROOF -sv vec_head_mmu.sv"],
+  "vec_head_mmu:run_hold_prove": ["design 0 read 3: read -formal -DVEC_HEAD_MMU_RUN_HOLD_PROOF -sv vec_head_mmu.sv"],
   "vec_head_mmu:stride_bmc": ["design 0 read 3: read -formal -DVEC_HEAD_MMU_STRIDE_PROOF -DVEC_HEAD_MMU_RUN_NOFAULT_PROOF -sv vec_head_mmu.sv"],
   "vec_head_mmu:stride_cover": ["design 0 read 3: read -formal -DVEC_HEAD_MMU_STRIDE_PROOF -sv vec_head_mmu.sv"],
   "vec_head_mmu:stride_fault_e0_bmc": ["design 0 read 3: read -formal -DVEC_HEAD_MMU_STRIDE_PROOF -DVEC_HEAD_MMU_RUN_FAULT_E0_PROOF -sv vec_head_mmu.sv"],
