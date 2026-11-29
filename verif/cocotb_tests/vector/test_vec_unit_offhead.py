@@ -1089,7 +1089,7 @@ async def test_nearly_full_viq_staged_commit_and_port_handoff(dut: Any) -> None:
 
 @cocotb.test()
 async def test_vmu_done_idle_handoff(dut: Any) -> None:
-    """Verify zero-bubble vmu_done -> vec_backend_idle_q handoff and hazard gating."""
+    """Verify admitted-span handoff beside a load and the zero-bubble idle handoff."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = VecUnitBench(dut)
     await b.reset()
@@ -1118,10 +1118,11 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
                 "vec_backend_idle_q set while VMU descriptor pending"
             )
 
-    # Part A: Back-to-back vle32.v (tag 0) -> vse32.v (tag 1).
-    # On the cycle after tag 0 pulses vmu_done, vec_backend_idle_q must rise
-    # immediately with vmu_idle so prepared tag 1 executes its arm transition
-    # without an extra service cycle.
+    # Part A: Back-to-back vle32.v (tag 0) -> vse32.v (tag 1), with the
+    # load's sector answered after 24 cycles. Tag 1 arms, completes and
+    # retires while tag 0's load is still in the memory unit; its descriptor
+    # waits in the handoff latch and launches on the first cycle the unit is
+    # idle again, with no extra service cycle.
     await b.tick(
         i_alloc=1,
         i_alloc_tag=0,
@@ -1142,6 +1143,7 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
     )
 
     lc_pending: list[int] = []
+    lc_due: list[int] = []
     t0_cdb = False
     t0_wait = 0
     t0_ret = False
@@ -1151,7 +1153,7 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
     saw_t0_done = False
     after_t0_done = 0
 
-    for _ in range(150):
+    for cycle in range(150):
         pulses: dict[str, int] = {}
         if t0_cdb and not t0_ret:
             t0_wait += 1
@@ -1168,29 +1170,22 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
                 pulses["i_head_tag"] = 2
                 pulses["i_rob_empty"] = 1
                 t1_ret = True
-        if lc_pending:
+        if lc_pending and lc_due[0] <= cycle:
             pulses["i_lc_resp_valid"] = 1
             pulses["i_lc_resp_id"] = lc_pending.pop(0)
             pulses["i_lc_resp_data"] = 0x11223344_55667788
+            lc_due.pop(0)
 
         s = await b.tick(**pulses)
         _check_invariants(s)
         if s["o_lc_req_valid"]:
             lc_pending.append(int(s["o_lc_req_id"]))
+            lc_due.append(cycle + 24)
 
         if saw_t0_done and after_t0_done == 1:
-            assert s["vmu_idle"] == 1
-            assert s["vec_backend_idle_q"] == 1, (
-                "vec_backend_idle_q delayed after vmu_done"
-            )
-            assert s["hm_vec_idle"] == 1
-            assert s["hm_state"] == 49  # HM_PREPARED executes its saved arm now
-            assert s["hm_preparing"] and not s["hm_effects"]
-            after_t0_done = 2
-        elif saw_t0_done and after_t0_done == 2:
-            assert s["hm_state"] == 25, (
-                f"expected HM_COMMIT_SETTLE on vmu_done+2, got {s['hm_state']}"
-            )
+            assert t1_ret, "admitted store did not retire beside the load"
+            assert s["vmu_idle"] == 1 and s["vmem_desc_valid"] == 1
+            assert s["vmu_cmd_valid"] == 1, "waiting descriptor did not launch at once"
             after_t0_done = 3
 
         if t0_ret and not saw_t0_done and s["vmu_done"]:
