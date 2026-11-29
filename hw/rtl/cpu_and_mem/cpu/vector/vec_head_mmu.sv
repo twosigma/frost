@@ -1053,18 +1053,6 @@ module vec_head_mmu #(
         fault_vstart_en_q <= 1'b0;
         unc_bus_hold_q    <= 1'b0;
         unc_req_q         <= 1'b0;
-      end else if (prepare_cancel) begin
-        state_q           <= HM_IDLE;
-        preparing_q       <= 1'b0;
-        wait_q            <= 1'b0;
-        walk_reissue_q    <= 1'b0;
-        shield_q          <= 1'b0;
-        fault_pending_q   <= 1'b0;
-        fault_vstart_en_q <= 1'b0;
-        run_started_q     <= 1'b0;
-        idx_vrf_cap_q     <= 1'b0;
-        unc_bus_hold_q    <= 1'b0;
-        unc_req_q         <= 1'b0;
       end else if (preparing_q && !run_started_q && !i_vec_idle &&
                    (prepare_terminal || (state_q == HM_PREPARED))) begin
         if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
@@ -1091,7 +1079,7 @@ module vec_head_mmu #(
             if (head_vmem_q && (i_vec_idle || prepare_eligible) &&
                 !walk_owner_pending_q && !i_csr_wb_pending && !i_int_take_armed &&
                 !i_vcfg_commit_valid && !i_vl_trim_pending &&
-                !i_tlb_invalidate && !i_flush_en) begin
+                !i_tlb_invalidate && !i_flush_en && !prepare_cancel) begin
               preparing_q     <= prepare_eligible;
               prepare_epoch_q <= prepare_epoch_q + 2'd1;
               tag_q           <= head_tag_q;
@@ -1831,6 +1819,27 @@ module vec_head_mmu #(
 
           default: ;  // HM_FATAL holds until reset
         endcase
+      end
+
+      // Cancelled preparation returns to HM_IDLE. Only control state is
+      // overridden here, which keeps the cancel inputs off the write enables
+      // of the datapath registers above. A register the case loads on this
+      // edge holds no live value: the next attempt loads it again before
+      // using it (a one-page access still carries a stale second-page PPN in
+      // its descriptor, which the VMU never selects). HM_IDLE does not start
+      // an attempt on a cancel edge.
+      if (prepare_cancel && !fatal_q && !flush_q) begin
+        state_q           <= HM_IDLE;
+        preparing_q       <= 1'b0;
+        wait_q            <= 1'b0;
+        walk_reissue_q    <= 1'b0;
+        shield_q          <= 1'b0;
+        fault_pending_q   <= 1'b0;
+        fault_vstart_en_q <= 1'b0;
+        run_started_q     <= 1'b0;
+        idx_vrf_cap_q     <= 1'b0;
+        unc_bus_hold_q    <= 1'b0;
+        unc_req_q         <= 1'b0;
       end
     end
   end
