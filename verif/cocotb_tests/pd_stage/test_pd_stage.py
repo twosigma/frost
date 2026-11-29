@@ -24,7 +24,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
-from config import MASK_XLEN
+from config import MASK_XLEN, RVY
 from cocotb_tests.cpu_structs import (
     IF_TO_PD_FIELDS,
     PD_TARGET_SPLIT,
@@ -46,6 +46,7 @@ INSTRUCTION_SOURCE_FIELDS_MASK = (0x1F << 20) | (0x1F << 15)
 INSTRUCTION_NON_SOURCE_MASK = 0xFFFFFFFF ^ INSTRUCTION_SOURCE_FIELDS_MASK
 OPC_BRANCH = 0b1100011
 OPC_OP_IMM = 0b0010011
+OPC_RVY_A = 0b1111011
 OPC_OP = 0b0110011
 
 BASE_PC = 0x80001000
@@ -59,6 +60,17 @@ def _pack_pipeline_ctrl(fields: Mapping[str, int | bool]) -> int:
 def _pack_if_to_pd(fields: Mapping[str, int | bool]) -> int:
     """Pack a from_if_to_pd_t value."""
     return _pack_struct(IF_TO_PD_FIELDS, fields)
+
+
+def _stack_adjust(addi: int) -> int:
+    """Return the expansion of C.ADDI4SPN or C.ADDI16SP given its RV64C form.
+
+    The RV64C form is an ADDI; with RVY the build expands the same fields to
+    YADDI (funct3 100 on the capability opcode).
+    """
+    if not RVY:
+        return addi
+    return (addi & ~0x707F) | (0b100 << 12) | OPC_RVY_A
 
 
 @cache
@@ -444,7 +456,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
         (0x0185, 0x00118193, False),  # C.ADDI x3, 1
         (0x0189, 0x00218193, False),  # C.ADDI x3, 2
         (0x7181, 0xFFFE01B7, False),  # C.LUI x3, -32
-        (0x7101, 0xE0010113, False),  # C.ADDI16SP -512 (rd == x2)
+        (0x7101, _stack_adjust(0xE0010113), False),  # C.ADDI16SP -512 (rd == x2)
         (0x9002, 0x00100073, False),  # C.EBREAK
         (0x9C41, 0x02840433, False),  # Zcb C.MUL x8, x8, x8
         (0x9C79, 0x00000000, True),  # Reserved Zcb unary selector 110
@@ -508,7 +520,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
     await _advance_cycle(dut)
     held = _read_pd_packet(dut)
     _drive_pipeline_ctrl(dut, {"stall": True})
-    drive_compressed(0x7101, 0xE0010113)
+    drive_compressed(0x7101, _stack_adjust(0xE0010113))
     await _advance_cycle(dut)
     assert _read_pd_packet(dut) == held
     _drive_pipeline_ctrl(dut, {"stall": True, "flush": True})
@@ -518,7 +530,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
     _drive_pipeline_ctrl(dut, {"flush": True})
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
-    assert packet["instruction"] == 0xE0010113
+    assert packet["instruction"] == _stack_adjust(0xE0010113)
     assert packet["source_reg_2_early"] == 0
     assert packet["inject_nop"] is True
 
@@ -534,7 +546,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
     await _advance_cycle(dut)
     assert _read_pd_packet(dut)["source_reg_2_early"] == 1
     _drive_pipeline_ctrl(dut, {"reset": True, "stall": True})
-    drive_compressed(0x7101, 0xE0010113)
+    drive_compressed(0x7101, _stack_adjust(0xE0010113))
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
     assert packet["instruction"] == 0x00100073
@@ -544,7 +556,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
     _drive_pipeline_ctrl(dut, {})
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
-    assert packet["instruction"] == 0xE0010113
+    assert packet["instruction"] == _stack_adjust(0xE0010113)
     assert packet["source_reg_2_early"] == 0
     assert packet["inject_nop"] is False
 
@@ -590,7 +602,7 @@ async def test_illegal_compressed_flag_ignores_nop_slots(dut: Any) -> None:
     """Illegal compressed status is payload and is ignored on an invalid packet."""
     await _setup_test(dut)
     zero_imm_addi4spn = (1 << 2) | 0b00
-    expanded = _pack_i(imm=0, rs1=2, funct3=0, rd=9, opcode=OPC_OP_IMM)
+    expanded = _stack_adjust(_pack_i(imm=0, rs1=2, funct3=0, rd=9, opcode=OPC_OP_IMM))
 
     _drive_if_packet(
         dut,
@@ -658,7 +670,8 @@ async def test_rvc_illegal_flag_comes_from_predecode_through_packet_lifecycle(
         )
 
     cases = (
-        (0x0004, 0x00010493, True),  # C.ADDI4SPN with reserved zero immediate.
+        # C.ADDI4SPN with reserved zero immediate.
+        (0x0004, _stack_adjust(0x00010493), True),
         (0x0185, 0x00118193, False),  # Legal C.ADDI x3, 1.
         (0x9C79, 0x00000000, True),  # Reserved Zcb unary selector 110.
         (0x9002, 0x00100073, False),  # C.EBREAK remains legal here.
@@ -693,10 +706,10 @@ async def test_rvc_illegal_flag_comes_from_predecode_through_packet_lifecycle(
     assert packet["instruction"] == 0
     assert packet["inject_nop"] is True
     _drive_pipeline_ctrl(dut, {})
-    drive(0x0004, 0x00010493, bubble=True)
+    drive(0x0004, _stack_adjust(0x00010493), bubble=True)
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
-    assert packet["instruction"] == 0x00010493
+    assert packet["instruction"] == _stack_adjust(0x00010493)
     assert packet["inject_nop"] is True
 
     drive(0x9C79, 0)

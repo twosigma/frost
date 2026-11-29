@@ -214,12 +214,15 @@ module pd_stage #(
   // parcel whose expansion sets bits 6 and 4 (OPC_CSR). Keep the older trap and
   // discard its younger slot at the same PD edge, before either can steer or
   // allocate history.
+  // RVY: the capability forms expand to OPC_RVY_A, which sets bits 6 and 4
+  // too and does not trap here, so c.ebreak is also told by bit 3 clear.
   logic pd_slot1_illegal_rvc, pd_slot1_traps_rvc, pd_older_illegal, pd_slot2_nop;
   logic pd_slot2_predictable;
   assign pd_slot1_illegal_rvc = pd_sel_compressed && decomp_illegal;
   assign pd_slot1_traps_rvc = pd_sel_compressed &&
       (decomp_illegal ||
-       (i_from_if_to_pd.rvc_extra_predecoded[6] && i_from_if_to_pd.rvc_extra_predecoded[4]));
+       (i_from_if_to_pd.rvc_extra_predecoded[6] && i_from_if_to_pd.rvc_extra_predecoded[4] &&
+        !(riscv_pkg::RVY && i_from_if_to_pd.rvc_extra_predecoded[3])));
   assign pd_older_illegal = pd_slot1_traps_rvc && !i_from_if_to_pd.sel_nop &&
                             !i_from_if_to_pd.fetch_fault;
   assign pd_slot2_predictable = !pd_older_illegal && !i_from_if_to_pd_2.decomp_illegal;

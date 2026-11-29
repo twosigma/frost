@@ -3750,8 +3750,9 @@ FORMAL_TARGETS = [
         "rvc_predecode.sby",
         "RV64C/Zcb/Zcmop expansion and sources match every parcel, MOPs permit pairing, "
         "compressed direct jumps expand to legal JAL x0, and both halves match the "
-        "control, branch and slot-2 start predicates",
-        tasks=("bmc",),
+        "control, branch and slot-2 start predicates; the same for the RV64Y "
+        "capability-mode expansion of an RVY build",
+        tasks=("bmc", "rvy_bmc", "rvy_nop_bmc"),
     ),
     FormalTarget(
         "dispatch_admission.sby",
@@ -10738,6 +10739,10 @@ SBY_TASKS = [
         "Generate a 20-frame witness satisfying the original vector CSR model",
     ),
     ("rvy_bmc", "Bounded model checking of the build with FROST_RVY=1"),
+    (
+        "rvy_nop_bmc",
+        "Bounded model checking of the FROST_RVY=1 build with C.ADDI rd, 0 a no-op",
+    ),
     ("prove_rvy", "Unbounded checks of the build with FROST_RVY=1"),
     ("cover_rvy", "Cover checking of the build with FROST_RVY=1"),
     ("perm", "RVY permission bit field and permission reduction equal the reference"),

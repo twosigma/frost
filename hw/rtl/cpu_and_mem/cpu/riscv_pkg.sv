@@ -27,6 +27,20 @@ package riscv_pkg;
   // benches, since package payload widths stay 64.
   localparam int unsigned XLEN = 64;
 
+  // The static CPU integration configuration (described with its defaults
+  // further down) is read here, ahead of everything that depends on it: the
+  // instruction-memory predecode below expands 16-bit instructions by FROST_RVY.
+`ifdef FROST_CPU_CONFIG
+  `include `FROST_CPU_CONFIG
+`endif
+  // RVY is on exactly when FROST_RVY is defined, as 1 (coherence_types.svh
+  // derives FROST_RVY_ON with the same text; cpu_top rejects other values).
+`ifdef FROST_RVY
+  `define FROST_RVY_ON 1
+`else
+  `define FROST_RVY_ON 0
+`endif
+
   // ===========================================================================
   // Section 1: Instruction Opcodes
   // ===========================================================================
@@ -105,6 +119,23 @@ package riscv_pkg;
   localparam int unsigned ImemSbCondBranchHi = 83;
   localparam int unsigned ImemSbSlot2StartNonctrlLo = 84;
   localparam int unsigned ImemSbSlot2StartNonctrlHi = 85;
+
+  // The compressed decode mode of the imem_rvc_* functions: 0 is RV64C, 1 the
+  // RV64Y capability-mode table (riscv-cheri, "Zca"),
+  // which each function applies after its RV64C table. An RVY build is
+  // purecap, so the mode is the constant RVY; a build with an integer pointer
+  // mode would pass it as an argument and keep both expansions.
+  localparam bit ImemRvcCapMode = (`FROST_RVY_ON != 0);
+
+  // RV64Y reserves C.ADDI rd, 0 with rd != x0 ("Zca HINT Encodings") and the
+  // capability-mode expansion makes it illegal. The specification may yet
+  // make it a no-op that keeps rd and its tag: FROST_RVY_C_ADDI_ZERO_NOP
+  // selects that, expanding it to ADDI x0, rd, 0. No effect without RVY.
+`ifdef FROST_RVY_C_ADDI_ZERO_NOP
+  localparam bit RvyCAddiZeroIllegal = 1'b0;
+`else
+  localparam bit RvyCAddiZeroIllegal = 1'b1;
+`endif
 
   // Predecode is word-local: each halfword's fields depend only on that
   // halfword; native classes use its opcode and funct3.
@@ -426,6 +457,16 @@ package riscv_pkg;
           rs2 = 5'd0;
         end
       endcase
+`ifdef FROST_RVY
+      // Capability mode: C.YMV (C.MV with rd != x0) is YMV rd, rs2, whose
+      // rs1 field holds the source. The other capability forms keep rs1 and
+      // rs2[1] of the RV64C forms in their encodings.
+      if (ImemRvcCapMode && (parcel[1:0] == 2'b10) && (parcel[15:12] == 4'b1000) &&
+          (rs2_full != 5'd0) && (rd_full != 5'd0)) begin
+        rs1 = rs2_full;
+        rs2 = 5'd0;
+      end
+`endif
       imem_rvc_source_fields = {rs2[1], rs1};
     end
   endfunction
@@ -489,11 +530,27 @@ package riscv_pkg;
         end
         default: imem_rvc_bits24_20 = 5'd0;
       endcase
+`ifdef FROST_RVY
+      // Capability mode: the 16-scaled offsets of C.LY and C.LYSP, and the
+      // empty rs2 field of C.YMV. C.SY and C.SYSP keep rs2 here, and the two
+      // stack adjustments keep their immediates.
+      if (ImemRvcCapMode) begin
+        unique case ({
+          c[1:0], c[15:13]
+        })
+          5'b00_001: imem_rvc_bits24_20 = {c[11], 4'b0000};
+          5'b10_001: imem_rvc_bits24_20 = {c[6], 4'b0000};
+          5'b10_100: if (!c[12] && (c[6:2] != 5'd0) && (c[11:7] != 5'd0)) imem_rvc_bits24_20 = 5'd0;
+          default: ;
+        endcase
+      end
+`endif
     end
   endfunction
 
   // Full RV64C expansion: {illegal, instruction[31:0]}. Must match
-  // rvc_decompressor, including reserved encodings and hints.
+  // rvc_decompressor, including reserved encodings and hints. In capability
+  // mode (ImemRvcCapMode) it is the RV64Y expansion.
   function automatic logic [32:0] imem_rvc_expand(input logic [15:0] i_instr_compressed);
     logic i_rd_is_x2;
     logic [31:0] o_instr_expanded;
@@ -512,6 +569,9 @@ package riscv_pkg;
     localparam logic [6:0] OpcOp = 7'b0110011;
     localparam logic [6:0] OpcOpImm32 = 7'b0011011;
     localparam logic [6:0] OpcOp32 = 7'b0111011;
+`ifdef FROST_RVY
+    localparam logic [6:0] OpcRvyA = 7'b1111011;
+`endif
     logic [4:0] rd_full, rs1_full, rs2_full;
     logic [4:0] rd_prime, rs1_prime, rs2_prime;
     logic [11:0] imm_addi4spn;
@@ -824,6 +884,101 @@ package riscv_pkg;
         // -----------------------------------------------------------------------
         default: o_instr_expanded = {16'b0, i_instr_compressed};
       endcase
+`ifdef FROST_RVY
+
+      // -------------------------------------------------------------------------
+      // RV64Y capability mode: the forms that differ from RV64C
+      // -------------------------------------------------------------------------
+      // The Zcd encodings are the capability loads and stores, with 16-scaled
+      // offsets: C.LY/C.SY offset[8|7:6|5:4] in bits [10], [6:5], [12:11];
+      // C.LYSP offset[9:6|5|4] in bits [5:2], [12], [6]; C.SYSP
+      // offset[9:6|5:4] in bits [10:7], [12:11]. LY is I-type with funct3 001
+      // and SY S-type with funct3 010 on the capability opcode.
+      if (ImemRvcCapMode) begin
+        unique case ({
+          quadrant, funct3
+        })
+          5'b00_000: begin  // C.ADDI4SPN = YADDI rd', sp, nzuimm (zero stays illegal)
+            o_instr_expanded[14:12] = 3'b100;
+            o_instr_expanded[6:0]   = OpcRvyA;
+          end
+          5'b00_001:  // C.LY = LY rd', offset(rs1')
+          o_instr_expanded = {
+            3'b0,
+            i_instr_compressed[10],
+            i_instr_compressed[6:5],
+            i_instr_compressed[12:11],
+            4'b0000,
+            rs1_prime,
+            3'b001,
+            rd_prime,
+            OpcRvyA
+          };
+          5'b00_101:  // C.SY = SY rs2', offset(rs1')
+          o_instr_expanded = {
+            3'b0,
+            i_instr_compressed[10],
+            i_instr_compressed[6:5],
+            i_instr_compressed[12],
+            rs2_prime,
+            rs1_prime,
+            3'b010,
+            i_instr_compressed[11],
+            4'b0000,
+            OpcRvyA
+          };
+          5'b01_000: begin  // C.ADDI rd != x0, imm = 0: reserved
+            if ((rd_full != 5'd0) && (shamt6 == 6'b0)) begin
+              if (RvyCAddiZeroIllegal) o_illegal = 1'b1;
+              else o_instr_expanded[11:7] = 5'd0;  // ADDI x0, rd, 0
+            end
+          end
+          5'b01_011: begin  // C.ADDI16SP = YADDI sp, sp, nzimm (zero stays illegal)
+            if (i_rd_is_x2) begin
+              o_instr_expanded[14:12] = 3'b100;
+              o_instr_expanded[6:0]   = OpcRvyA;
+            end
+          end
+          5'b01_100: begin  // C.SRLI and C.SRAI with shamt = 0: reserved
+            if (!i_instr_compressed[11] && (shamt6 == 6'b0)) o_illegal = 1'b1;
+          end
+          5'b10_000: begin  // C.SLLI rd != x0, shamt = 0: reserved
+            if ((rd_full != 5'd0) && (shamt6 == 6'b0)) o_illegal = 1'b1;
+          end
+          5'b10_001: begin  // C.LYSP = LY rd, offset(sp); rd = x0 reserved
+            o_instr_expanded = {
+              2'b0,
+              i_instr_compressed[5:2],
+              i_instr_compressed[12],
+              i_instr_compressed[6],
+              4'b0000,
+              5'd2,
+              3'b001,
+              rd_full,
+              OpcRvyA
+            };
+            if (rd_full == 5'd0) o_illegal = 1'b1;
+          end
+          5'b10_100: begin  // C.YMV = YMV rd, rs2; rd = x0 stays the C.MV hint
+            if (!i_instr_compressed[12] && (rs2_full != 5'd0) && (rd_full != 5'd0))
+              o_instr_expanded = {7'b0000011, 5'd0, rs2_full, 3'b000, rd_full, OpcRvyA};
+          end
+          5'b10_101:  // C.SYSP = SY rs2, offset(sp)
+          o_instr_expanded = {
+            2'b0,
+            i_instr_compressed[10:7],
+            i_instr_compressed[12],
+            rs2_full,
+            5'd2,
+            3'b010,
+            i_instr_compressed[11],
+            4'b0000,
+            OpcRvyA
+          };
+          default: ;
+        endcase
+      end
+`endif
       imem_rvc_expand = {o_illegal, o_instr_expanded};
     end
   endfunction
@@ -1716,16 +1871,7 @@ package riscv_pkg;
   // command line or in FROST_CPU_CONFIG (a quoted include-file path). All
   // users of riscv_pkg in one build share this configuration. FROST's SoC
   // uses the defaults; an independent SoC supplies its own map.
-`ifdef FROST_CPU_CONFIG
-  `include `FROST_CPU_CONFIG
-`endif
-  // RVY is on exactly when FROST_RVY is defined, as 1 (coherence_types.svh
-  // derives FROST_RVY_ON with the same text; cpu_top rejects other values).
-`ifdef FROST_RVY
-  `define FROST_RVY_ON 1
-`else
-  `define FROST_RVY_ON 0
-`endif
+  // FROST_CPU_CONFIG is included at the top of the package.
 `ifndef FROST_DDR_CAPACITY_LOG2_BYTES
   `define FROST_DDR_CAPACITY_LOG2_BYTES 30
 `endif

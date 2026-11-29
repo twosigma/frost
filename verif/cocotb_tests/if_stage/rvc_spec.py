@@ -163,3 +163,44 @@ def expand(c: int) -> int | None:
         else _bits(c, (-1, -1, 9, 10, 11, 12, 7, 8))
     )
     return _s(0x27 if f == 5 else 0x23, 2, rt, imm, 3 if double else 2)
+
+
+def expand_capmode(c: int, c_addi_zero_illegal: bool = True) -> int | None:
+    """Return the RV64Y capability-mode equivalent, or None for a reserved parcel.
+
+    From riscv-cheri v0.9.10.1 ("Zca", the 16-bit instruction pages and the
+    RV64Y load/store mapping table). The capability forms are matched first
+    and every other parcel decodes as RV64C, as the reference model does.
+    c_addi_zero_illegal is the design's switch for C.ADDI rd, 0 with rd != x0:
+    reserved, or a no-op that leaves rd unchanged.
+    """
+    q, f = c & 3, c >> 13
+    rd, rt = (c >> 7) & 31, (c >> 2) & 31
+    rp, tp = 8 + ((c >> 7) & 7), 8 + ((c >> 2) & 7)
+    zero = not _bits(c, (2, 3, 4, 5, 6, 12))
+    if q == 0:
+        if f == 0:  # C.ADDI4SPN: YADDI cd', csp, nzuimm
+            imm = _bits(c, (-1, -1, 6, 5, 11, 12, 7, 8, 9, 10))
+            return _i(0x7B, tp, 2, imm, 4) if imm else None
+        if f in (1, 5):  # C.LY, C.SY: offset[5:4|8] and offset[7:6]
+            imm = _bits(c, (-1, -1, -1, -1, 11, 12, 5, 6, 10))
+            return _i(0x7B, tp, rp, imm, 1) if f == 1 else _s(0x7B, rp, tp, imm, 2)
+    elif q == 1:
+        if f == 0 and rd and zero:  # reserved hint
+            return None if c_addi_zero_illegal else _i(0x13, 0, rd, 0)
+        if f == 3 and rd == 2:  # C.ADDI16SP: YADDI csp, csp, nzimm
+            imm = _bits(c, (-1, -1, -1, -1, 6, 2, 5, 3, 4, 12), True)
+            return _i(0x7B, 2, 2, imm, 4) if imm else None
+        if f == 4 and not c & 0x800 and zero:  # C.SRLI, C.SRAI by 0: reserved
+            return None
+    elif q == 2:
+        if f == 0 and rd and zero:  # C.SLLI by 0: reserved
+            return None
+        if f == 1:  # C.LYSP: offset[5], offset[4|9:6]; cd != 0
+            imm = _bits(c, (-1, -1, -1, -1, 6, 12, 2, 3, 4, 5))
+            return _i(0x7B, rd, 2, imm, 1) if rd else None
+        if f == 4 and not c & 0x1000 and rt and rd:  # C.YMV: YMV cd, cs2
+            return _r(0x7B, rd, rt, 0, 0, 3)
+        if f == 5:  # C.SYSP: offset[5:4|9:6]
+            return _s(0x7B, 2, rt, _bits(c, (-1, -1, -1, -1, 11, 12, 7, 8, 9, 10)), 2)
+    return expand(c)

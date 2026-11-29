@@ -16,7 +16,8 @@
 
 // The fill-time RV64C expansion (with Zcb and Zcmop) must equal the
 // independent reference decoder for every 16-bit parcel, including reserved
-// and native encodings.
+// and native encodings. With FROST_RVY=1 both are the RV64Y capability-mode
+// expansion, and the capability opcode is told from c.ebreak's by bit 3.
 module rvc_predecode_equiv;
   (* anyconst *) logic [15:0] parcel;
   logic [31:0] expanded;
@@ -75,7 +76,8 @@ module rvc_predecode_equiv;
     if (parcel[1:0] != 2'b11) begin
       assert (riscv_pkg::imem_rvc_bits24_20(parcel, rd_is_x2) == expanded[24:20]);
       assert (source_fields == {expanded[21], expanded[19:15]});
-      assert ((expanded[6] && expanded[4]) == (parcel == 16'h9002));
+      assert ((expanded[6] && expanded[4] && !(riscv_pkg::RVY && expanded[3])) ==
+              (parcel == 16'h9002));
     end
     if (parcel[6:0] == 7'h73) begin
       assert (paired_sideband[riscv_pkg::ImemSbNativeSerializeLo] == (parcel[14:12] != 3'b100));

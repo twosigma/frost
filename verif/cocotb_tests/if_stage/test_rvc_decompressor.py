@@ -21,7 +21,8 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
-from cocotb_tests.if_stage.rvc_spec import expand as spec_expand
+from cocotb_tests.if_stage.rvc_spec import expand, expand_capmode
+from config import RVY
 
 
 OPC_LUI = 0b0110111
@@ -34,6 +35,10 @@ OPC_OP_IMM = 0b0010011
 OPC_OP = 0b0110011
 OPC_OP_IMM_32 = 0b0011011
 OPC_OP_32 = 0b0111011
+OPC_RVY_A = 0b1111011
+# The stack adjustments C.ADDI4SPN and C.ADDI16SP: ADDI, or YADDI with RVY.
+STACK_ADJUST_FUNCT3 = 0b100 if RVY else 0b000
+STACK_ADJUST_OPCODE = OPC_RVY_A if RVY else OPC_OP_IMM
 
 
 def _load_predecode_generator() -> ModuleType:
@@ -52,6 +57,13 @@ def _load_predecode_generator() -> ModuleType:
 
 
 _PREDECODE = _load_predecode_generator()
+
+
+def spec_expand(raw: int) -> int | None:
+    """Return the oracle's expansion in the build's mode: RV64Y with RVY."""
+    if RVY:
+        return expand_capmode(raw, _PREDECODE.C_ADDI_ZERO_ILLEGAL)
+    return expand(raw)
 
 
 async def _settle() -> None:
@@ -302,7 +314,10 @@ async def test_quadrant3_non_compressed_parcel_passes_through(dut: Any) -> None:
 
 @cocotb.test()
 async def test_c_addi4spn_expands_and_zero_immediate_is_illegal(dut: Any) -> None:
-    """C.ADDI4SPN expands to ADDI xN, x2, nzuimm and rejects zero immediates."""
+    """C.ADDI4SPN expands to ADDI xN, x2, nzuimm and rejects zero immediates.
+
+    With RVY the expansion is YADDI xN, x2, nzuimm.
+    """
     raw = (
         (0b000 << 13)
         | (0b01 << 11)
@@ -321,9 +336,9 @@ async def test_c_addi4spn_expands_and_zero_immediate_is_illegal(dut: Any) -> Non
         expanded=_pack_i(
             imm=_imm_addi4spn(raw),
             rs1=2,
-            funct3=0b000,
+            funct3=STACK_ADJUST_FUNCT3,
             rd=_rd_prime(raw),
-            opcode=OPC_OP_IMM,
+            opcode=STACK_ADJUST_OPCODE,
         ),
     )
 
@@ -336,9 +351,9 @@ async def test_c_addi4spn_expands_and_zero_immediate_is_illegal(dut: Any) -> Non
         expanded=_pack_i(
             imm=0,
             rs1=2,
-            funct3=0b000,
+            funct3=STACK_ADJUST_FUNCT3,
             rd=_rd_prime(zero_imm_raw),
-            opcode=OPC_OP_IMM,
+            opcode=STACK_ADJUST_OPCODE,
         ),
         illegal=True,
     )
@@ -432,7 +447,10 @@ async def test_c_addi_and_c_li_sign_extend_ci_immediates(dut: Any) -> None:
 async def test_c_lui_and_c_addi16sp_expand_and_reject_zero_immediates(
     dut: Any,
 ) -> None:
-    """C.LUI and C.ADDI16SP expand and reject architecturally invalid immediates."""
+    """C.LUI and C.ADDI16SP expand and reject architecturally invalid immediates.
+
+    With RVY C.ADDI16SP expands to YADDI x2, x2, nzimm.
+    """
     lui_raw = _pack_compressed(
         funct3=0b011,
         quadrant=0b01,
@@ -459,9 +477,9 @@ async def test_c_lui_and_c_addi16sp_expand_and_reject_zero_immediates(
         expanded=_pack_i(
             imm=_imm_addi16sp(addi16sp_raw),
             rs1=2,
-            funct3=0b000,
+            funct3=STACK_ADJUST_FUNCT3,
             rd=2,
-            opcode=OPC_OP_IMM,
+            opcode=STACK_ADJUST_OPCODE,
         ),
     )
 
@@ -918,3 +936,76 @@ async def test_rv64_shift_shamt6_carries_bit12(dut: Any) -> None:
             opcode=OPC_OP_IMM,
         ),
     )
+
+
+@cocotb.test(skip=not RVY)
+async def test_rvy_capability_forms_expand_to_their_32_bit_encodings(dut: Any) -> None:
+    """With RVY the capability forms expand to YMV, YADDI, LY and SY.
+
+    The expected words are assembled by hand from the 32-bit encodings: LY is
+    I-type with funct3 001, SY S-type with funct3 010, YADDI I-type with
+    funct3 100 and YMV funct7 0000011 with rs2 = x0, all on opcode 1111011.
+    The forms RV64Y leaves alone keep their RV64C expansions.
+    """
+    for raw, expanded, name in (
+        (0x8736, 0x0606877B, "c.ymv a4, a3"),
+        (0x2094, 0x000496FB, "c.ly a3, 0(s1)"),
+        (0x3094, 0x020496FB, "c.ly a3, 32(s1)"),
+        (0x3C60, 0x1F04147B, "c.ly s0, 496(s0)"),
+        (0xA094, 0x00D4A07B, "c.sy a3, 0(s1)"),
+        (0xB094, 0x02D4A07B, "c.sy a3, 32(s1)"),
+        (0x3682, 0x020116FB, "c.lysp a3, 32(sp)"),
+        (0x30FE, 0x3F0110FB, "c.lysp ra, 1008(sp)"),
+        (0xB036, 0x02D1207B, "c.sysp a3, 32(sp)"),
+        (0xBF86, 0x3E11287B, "c.sysp ra, 1008(sp)"),
+        (0x6105, 0x0201417B, "c.addi16sp sp, 32"),
+        (0x713D, 0xFE01417B, "c.addi16sp sp, -32"),
+        (0x0814, 0x010146FB, "c.addi4spn a3, sp, 16"),
+        (0x8682, 0x00068067, "c.jr a3"),
+        (0x9682, 0x000680E7, "c.jalr a3"),
+        (0x800A, 0x00200033, "c.mv x0, x2 (hint)"),
+        (0x96B6, 0x00D686B3, "c.add a3, a3"),
+        (0x0685, 0x00168693, "c.addi a3, 1"),
+        (0x0686, 0x00169693, "c.slli a3, 1"),
+        (0x0001, 0x00000013, "c.nop"),
+        (0x0002, 0x00001013, "c.slli x0, 0 (hint)"),
+    ):
+        _drive(dut, raw)
+        await _settle()
+        assert int(dut.o_instr_expanded.value) == expanded, name
+        assert bool(dut.o_illegal.value) is False, name
+
+
+@cocotb.test(skip=not RVY)
+async def test_rvy_reserved_encodings_are_illegal(dut: Any) -> None:
+    """With RVY the RV64Y-reserved encodings are flagged illegal.
+
+    C.LYSP with rd = x0, and the former hints that would clear a capability's
+    tag: C.SLLI rd != x0, C.SRLI and C.SRAI with a zero shift amount, and
+    C.ADDI rd != x0 with a zero immediate. The last is illegal unless the
+    build makes it a no-op (FROST_RVY_C_ADDI_ZERO_NOP), which expands to
+    ADDI x0, rd, 0.
+    """
+    for raw, name in (
+        (0x2002, "c.lysp x0, 0(sp)"),
+        (0x0082, "c.slli x1, 0"),
+        (0x0F82, "c.slli x31, 0"),
+        (0x8001, "c.srli x8, 0"),
+        (0x8381, "c.srli x15, 0"),
+        (0x8401, "c.srai x8, 0"),
+        (0x8781, "c.srai x15, 0"),
+    ):
+        _drive(dut, raw)
+        await _settle()
+        assert bool(dut.o_illegal.value) is True, name
+
+    for raw, rd in ((0x0081, 1), (0x0F81, 31)):
+        _drive(dut, raw)
+        await _settle()
+        if _PREDECODE.C_ADDI_ZERO_ILLEGAL:
+            assert bool(dut.o_illegal.value) is True, f"c.addi x{rd}, 0"
+        else:
+            _assert_decode(
+                dut,
+                expanded=_pack_i(imm=0, rs1=rd, funct3=0, rd=0, opcode=OPC_OP_IMM),
+            )

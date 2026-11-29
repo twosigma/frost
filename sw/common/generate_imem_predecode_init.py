@@ -35,12 +35,43 @@ the ASIC flow's SRAM macros load the block-RAM images into the macros.
 Vivado uses a separate init file for each synthesized memory. The predecode
 functions mirror those in riscv_pkg, including ``imem_make_sideband`` and
 ``imem_rvc_expand``.
+
+An RVY build decodes 16-bit instructions in RV64Y capability mode
+(riscv-cheri, "Zca"), so its images differ: ``--rvy`` selects them here, and
+a simulation bench that imports this module gets the mode of its build from
+the ``FROST_RVY`` define in ``FROST_VERILATOR_EXTRA_ARGS`` (``CAP_MODE``).
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+import re
 from pathlib import Path
+
+
+def _verilog_define(name: str) -> str | None:
+    """Return the value FROST_VERILATOR_EXTRA_ARGS defines for name, or None.
+
+    Both +define+NAME[=VALUE] and -DNAME[=VALUE] are recognized; the last
+    wins, and a define without a value returns the empty string.
+    """
+    value = None
+    for argument in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split():
+        match = re.fullmatch(rf"(?:\+define\+|-D){name}(?:=(\S*))?", argument)
+        if match:
+            value = match.group(1) or ""
+    return value
+
+
+# The compressed decode mode of the build (riscv_pkg::RVY): RV64Y capability
+# mode when FROST_RVY is defined and not 0, RV64C otherwise.
+CAP_MODE = _verilog_define("FROST_RVY") not in (None, "0")
+# riscv_pkg::RvyCAddiZeroIllegal: in capability mode C.ADDI rd, 0 with
+# rd != x0 is illegal unless FROST_RVY_C_ADDI_ZERO_NOP is defined.
+C_ADDI_ZERO_ILLEGAL = _verilog_define("FROST_RVY_C_ADDI_ZERO_NOP") is None
+
+OPC_RVY_A = 0b1111011
 
 OPC_MISC_MEM = 0b0001111
 OPC_CSR = 0b1110011
@@ -205,7 +236,75 @@ def zcb_unary_bits24_20(sel: int) -> int:
     return {0b000: 0b11111, 0b101: 0b11111, 0b001: 0b00100, 0b011: 0b00101}.get(sel, 0)
 
 
-def rvc_expand(raw: int) -> tuple[int, bool]:
+def rvc_expand(raw: int, cap_mode: bool | None = None) -> tuple[int, bool]:
+    """Return the expansion of one parcel and its reserved flag.
+
+    This is the RV64C expansion (with Zcb and Zcmop), or with ``cap_mode`` the
+    RV64Y capability-mode expansion; the default is the build's ``CAP_MODE``.
+    Mirrors ``riscv_pkg::imem_rvc_expand``, which applies the capability forms
+    after the RV64C table in the same way.
+    """
+    expanded, illegal = _rvc_expand_rv64c(raw)
+    if not (CAP_MODE if cap_mode is None else cap_mode):
+        return expanded, illegal
+
+    def field(hi: int, lo: int) -> int:
+        return (raw >> lo) & ((1 << (hi - lo + 1)) - 1)
+
+    q, f = raw & 3, (raw >> 13) & 7
+    rd, rs2 = field(11, 7), field(6, 2)
+    rp, sp = 8 | field(4, 2), 8 | field(9, 7)
+    shamt = (field(12, 12) << 5) | rs2
+
+    def with_op(funct3: int) -> int:
+        """Return the RV64C expansion with a capability opcode and funct3."""
+        return (expanded & ~0x707F) | (funct3 << 12) | OPC_RVY_A
+
+    def load(imm: int, base: int, dest: int) -> int:
+        return (imm << 20) | (base << 15) | (0b001 << 12) | (dest << 7) | OPC_RVY_A
+
+    def store(imm: int, src: int, base: int) -> int:
+        return (
+            ((imm >> 5) << 25)
+            | (src << 20)
+            | (base << 15)
+            | (0b010 << 12)
+            | ((imm & 31) << 7)
+            | OPC_RVY_A
+        )
+
+    # C.LY/C.SY offset[8|7:6|5:4] is in bits [10], [6:5], [12:11].
+    ly = (field(10, 10) << 8) | (field(6, 5) << 6) | (field(12, 11) << 4)
+    if q == 0:
+        if f == 0:  # C.ADDI4SPN = YADDI rd', sp, nzuimm
+            return with_op(0b100), illegal
+        if f == 1:  # C.LY
+            return load(ly, sp, rp), False
+        if f == 5:  # C.SY
+            return store(ly, rp, sp), False
+    elif q == 1:
+        if f == 0 and rd != 0 and shamt == 0:  # C.ADDI rd != x0, 0: reserved
+            if C_ADDI_ZERO_ILLEGAL:
+                return expanded, True
+            return expanded & ~0xF80, False  # ADDI x0, rd, 0
+        if f == 3 and rd == 2:  # C.ADDI16SP = YADDI sp, sp, nzimm
+            return with_op(0b100), illegal
+        if f == 4 and field(11, 11) == 0 and shamt == 0:  # C.SRLI/C.SRAI by 0
+            return expanded, True
+    elif q == 2:
+        if f == 0 and rd != 0 and shamt == 0:  # C.SLLI rd != x0 by 0
+            return expanded, True
+        if f == 1:  # C.LYSP: offset[9:6|5|4] in bits [5:2], [12], [6]
+            imm = (field(5, 2) << 6) | (field(12, 12) << 5) | (field(6, 6) << 4)
+            return load(imm, 2, rd), rd == 0
+        if f == 4 and not field(12, 12) and rs2 != 0 and rd != 0:  # C.YMV
+            return (0b0000011 << 25) | (rs2 << 15) | (rd << 7) | OPC_RVY_A, False
+        if f == 5:  # C.SYSP: offset[9:6|5:4] in bits [10:7], [12:11]
+            return store((field(10, 7) << 6) | (field(12, 11) << 4), rs2, 2), False
+    return expanded, illegal
+
+
+def _rvc_expand_rv64c(raw: int) -> tuple[int, bool]:
     """Return the complete RV64C expansion (with Zcb and Zcmop) and reserved flag."""
     q, f = raw & 3, raw >> 13
 
@@ -371,7 +470,36 @@ def rvc_extra(raw: int) -> int:
     return (int(illegal) << 22) | ((expanded >> 25) << 15) | (expanded & 0x7FFF)
 
 
-def rvc_bits24_20(parcel: int) -> int:
+def rvc_bits24_20(parcel: int, cap_mode: bool | None = None) -> int:
+    """Return bits [24:20] of one RVC parcel's expansion in a decode mode.
+
+    The RV64C value, except in capability mode (the default is ``CAP_MODE``)
+    for the 16-scaled offsets of C.LY and C.LYSP and the empty rs2 field of
+    C.YMV. Mirrors ``riscv_pkg::imem_rvc_bits24_20``.
+    """
+    c = parcel & 0xFFFF
+    if CAP_MODE if cap_mode is None else cap_mode:
+        key = (c & 3, c >> 13)
+        if key == (0, 0b001):
+            return ((c >> 11) & 1) << 4
+        if key == (2, 0b001):
+            return ((c >> 6) & 1) << 4
+        if _is_c_ymv(c):
+            return 0
+    return _rvc_bits24_20_rv64c(c)
+
+
+def _is_c_ymv(parcel: int) -> bool:
+    """Return whether a parcel is C.YMV in capability mode: C.MV with rd != x0."""
+    return (
+        (parcel & 3) == 2
+        and (parcel >> 12) == 0b1000
+        and ((parcel >> 2) & 31) != 0
+        and ((parcel >> 7) & 31) != 0
+    )
+
+
+def _rvc_bits24_20_rv64c(parcel: int) -> int:
     """Return bits [24:20] of one RVC parcel's 32-bit expansion.
 
     This is rs2 for register formats and immediate bits otherwise, and zero for
@@ -432,7 +560,20 @@ def rvc_bits24_20(parcel: int) -> int:
     return 0
 
 
-def rvc_source_fields(parcel: int) -> tuple[int, int]:
+def rvc_source_fields(parcel: int, cap_mode: bool | None = None) -> tuple[int, int]:
+    """Return rs1 and an rs2 value whose bit 1 matches the expansion in a mode.
+
+    The RV64C fields, except in capability mode (the default is ``CAP_MODE``)
+    for C.YMV, whose rs1 field holds the source. Mirrors
+    ``riscv_pkg::imem_rvc_source_fields``.
+    """
+    parcel &= 0xFFFF
+    if (CAP_MODE if cap_mode is None else cap_mode) and _is_c_ymv(parcel):
+        return (parcel >> 2) & 0x1F, 0
+    return _rvc_source_fields_rv64c(parcel)
+
+
+def _rvc_source_fields_rv64c(parcel: int) -> tuple[int, int]:
     """Return rs1 and an rs2 value whose bit 1 matches the RVC expansion.
 
     All rs1 bits and rs2[1] are exact literal instruction fields, including
@@ -821,7 +962,19 @@ def main() -> int:
         option = replica_name.replace("_", "-")
         parser.add_argument(f"--even-{option}", type=Path, required=True)
         parser.add_argument(f"--odd-{option}", type=Path, required=True)
+    parser.add_argument(
+        "--rvy",
+        action="store_true",
+        help=(
+            "write the images of an RVY build, whose 16-bit instructions expand "
+            "in RV64Y capability mode (default: RV64C, or FROST_RVY in "
+            "FROST_VERILATOR_EXTRA_ARGS)"
+        ),
+    )
     args = parser.parse_args()
+    if args.rvy:
+        global CAP_MODE
+        CAP_MODE = True
 
     words = parse_verilog_hex(args.sw_mem)
     even_words, odd_words = split_words(words, args.depth_words, args.image_words)
