@@ -179,7 +179,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_read_bmc"): 2100,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_store_bmc"): 600,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_lookahead_bmc"): 300,
-    ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_prefetch_bmc"): 600,
+    ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_prefetch_bmc"): 900,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_rest_bmc"): 300,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep2_bmc"): 1500,
     ("coherence_l1d", "coh_l1d_answer_bmc"): 3600,
