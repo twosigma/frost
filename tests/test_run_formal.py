@@ -928,7 +928,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "fetch_shadow_capture.sby",
         "Fetch shadows and grouped direct-cache writes match qualified captures; "
-        "indexed hits match complete tags",
+        "write-index copies follow pending fills and indexed hits match complete tags",
         tasks=(
             "prove",
             "cover",
