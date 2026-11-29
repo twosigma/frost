@@ -6960,6 +6960,24 @@ for _vlen in (128, 256, 512):
     )
 
 for _vlen in (128, 256, 512):
+    TEST_REGISTRY[f"vec_stream_bench_v{_vlen}"] = CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="vec_stream_bench",
+        nic_mac_clocks=False,
+        description=(
+            f"Streaming vector memory benchmark at VLEN {_vlen} in cached DDR: copies at "
+            f"m1, two m1 registers, m4 and m8, and the i32 add strip; CLI-only"
+        ),
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        verilator_extra_args=("-GVECTOR=1", f"-GVLEN={_vlen}"),
+        extra_env=(
+            ("VLEN", str(_vlen)),
+            ("COCOTB_MAX_CYCLES", "4000000"),
+            ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+        ),
+    )
     TEST_REGISTRY[f"vec_perf_bench_v{_vlen}"] = CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
