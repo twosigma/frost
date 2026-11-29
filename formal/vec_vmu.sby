@@ -12,7 +12,7 @@ timeout 180
 # Registers that load the constant descriptor, and the unused store datapath,
 # keep arbitrary initial values, which the BMC carries in every frame. The
 # request queue removed a cycle from every sector, so 34 frames keep the
-# slack past the shortest completion that 40 frames gave before. The BMC has
+# margin past the shortest completion that 40 frames gave before. The BMC has
 # 40 minutes.
 bmc: timeout 2400
 
