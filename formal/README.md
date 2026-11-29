@@ -41,7 +41,8 @@ Run through the pinned Docker image:
 
 Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
-run. The runner's default timeout is 40 minutes. `csr_file:bmc`,
+run. The runner's default timeout is 40 minutes;
+`rs_payload_twin:bmc_operands` has 45 minutes. `csr_file:bmc`,
 `csr_file:bmc_perf_off`, `csr_file:vector_bmc`, and `reorder_buffer:bmc` each
 have 90 minutes.
 The 75-minute ROB retirement successor job allows 10 minutes for setup,
@@ -119,8 +120,10 @@ fast test checks task membership, matching SBY and runner limits, and the sum
 against the workflow limit.
 
 The following data and store BMC allowances, except those of
-`coherence_store_home`, round twice the measured runtime up to
-five-minute increments. Measurements ran beside one other formal job.
+`coherence_store_home` and `coherence_store_boundary:bmc_amo_same`, round
+twice the measured runtime up to five-minute increments. The same-sector AMO
+flow allowance leaves at least 2.2 times its measured runtime, as detailed
+below. The earlier local measurements ran beside one other formal job.
 Word variants share their word-0 representative's allowance;
 the listed L1D store-data BMCs keep depth 40.
 
@@ -150,7 +153,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_intervening_other_flow` | 13,200 / 220 |
 | `coherence_store_boundary` | `bmc_intervening_same_value` | 10,800 / 180 |
 | `coherence_store_boundary` | `bmc_intervening_other_value` | 15,840 / 264 |
-| `coherence_store_boundary` | `bmc_amo_same` | 6,600 / 110 |
+| `coherence_store_boundary` | `bmc_amo_same` | 12,600 / 210 |
 | `coherence_store_boundary` | `bmc_amo_other` | 6,900 / 115 |
 | `coherence_store_boundary` | `bmc_amo_other_c2b` | 5,400 / 90 |
 | `coherence_store_boundary` | `bmc_amo_other_home_state` | 600 / 10 |
@@ -298,7 +301,15 @@ Fast tests pin the complete contracts, source
 specialization, registration, shard membership and allowances.
 
 The store-boundary AMO flow BMCs run in dedicated jobs: `bmc_amo_same` in a
-130-minute job (110-minute allowance plus setup). The different-sector
+230-minute job (210-minute allowance plus 20 minutes for setup). It took
+5,477.64 seconds in [main run 46098319719, job 140862620401](https://github.com/twosigma/frost/actions/runs/46098319719/job/140862620401),
+following 5,327.64 seconds in [run 45941057653](https://github.com/twosigma/frost/actions/runs/45941057653/job/140349875393)
+and 5,081.68 seconds in [run 46029156161](https://github.com/twosigma/frost/actions/runs/46029156161/job/140626077798).
+The matching 12,600-second SBY and runner limits give 2.30 times the largest
+measurement; the CI job gives 2.27 times that measurement plus the conservative
+10-minute setup budget. This fits below the hosted runner's 360-minute maximum
+without splitting the existing 16-assertion flow proof. Its property guards,
+depth, engine and define inputs are unchanged. The different-sector
 assertions run as four tasks without cross-partition assumptions:
 `bmc_amo_other` (14 assertions) in a 135-minute job, `bmc_amo_other_c2b` (the two
 C2b write-busy assertions) and `bmc_amo_other_home_state` in a 120-minute job,
@@ -324,7 +335,7 @@ the hart maintenance covers and the reset-state lemma induction) and the
 tasks with a 210-minute limit. The home
 tasks run in two jobs: the default home tasks in a 355-minute job and
 the `FAST_TAG_LAUNCH=1` home tasks in a 165-minute job.
-Ten jobs split the rest: Vector (the vector CSR
+Fourteen jobs split the rest: Vector (the vector CSR
 tasks, `vec_vtype_tracker`, `vec_lmul_legality_equiv` and `vec_vmu`, 141
 minutes), two Line client links jobs (98 and 80 minutes), Memory
 management (the page table
@@ -336,16 +347,91 @@ blocks (its helper blocks, its AMO datapath and the range holds at its
 address-update port, 77: about 2.2 times their 30 minutes on a development
 host, plus setup), Frontend and predictor (branch prediction hand-off, release,
 walk-past and fetch shadow capture, backing BTB, predictor fetch contract and
-predictor mutations, 150), Block proofs (the flash-valid cache bits, the vector
-memory tracker, the wrapper and payload-twin operand comparisons, the
-reservation station and rename checkpoint proofs, and the home's seat logic,
-150), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
-shim, engine-op and mutation proofs alongside the vector memory head and
-store-queue hold proofs, 140), and Other tasks (124). Other tasks takes every task that no
+predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
+and both `tomasulo_wrapper_commit_bus` tasks, 180), Block proofs (the flash-valid
+cache bits, the vector memory tracker, the payload-twin operand comparisons, the
+reservation station and rename checkpoint proofs, the home's seat logic,
+and the completion-mask mutation, 180), Floating-point and vector memory (scalar
+FP forward-wake, launch-squash, shim, engine-op and mutation proofs alongside the
+vector memory head proofs, their mutations and the store-queue hold proofs,
+142), Scalar-vector memory boundary (the composed scalar NC/IO boundary
+tasks and their mutations, 110), Vector read ownership (the shared VRF read
+grant tasks and mutation, 45), Vector head preparation (the head preparation
+and composed unit tasks and their mutations, 148), and Other tasks (124). Other
+tasks takes every task that no
 other job selects, so new small equivalence proofs and block proofs go there
 unless they belong to one of the named areas; the fast test that requires
 exactly one job per task checks the placement.
 Job limits include image setup.
+
+The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper
+and 29 in Block proofs. The newest completed main measurements before the
+16-entry store queue and vector engine updates give these task-duration sums
+(seconds, excluding setup):
+
+| Main run and job | Tomasulo wrapper (12 tasks) | Block proofs (29 tasks) |
+| --- | ---: | ---: |
+| [45880835128 / 140148404287](https://github.com/twosigma/frost/actions/runs/45880835128/job/140148404287) | 3,286.11 | 2,715.72 |
+| [45941057653 / 140349879804](https://github.com/twosigma/frost/actions/runs/45941057653/job/140349879804) | 3,295.48 | 2,818.13 |
+| [46029156161 / 140626083452](https://github.com/twosigma/frost/actions/runs/46029156161/job/140626083452) | 3,658.28 | 3,388.39 |
+| [46098319719 / 140862623037](https://github.com/twosigma/frost/actions/runs/46098319719/job/140862623037) | 3,924.26 | 3,428.15 |
+
+These sums use the per-task `--durations=0` call records, including the commit
+bus in the wrapper group. Summing each task's maximum across these four runs
+gives 3,929.60 and 3,506.58 seconds respectively. The last job's pytest total
+was 7,352.84 seconds and its setup took about 2.9 minutes. The new limits use
+the larger 10-minute setup budget and at least 2.2 times each group's measured
+time; local measurements of the updated sources are recorded below.
+
+Fresh local runs on 2026-11-28 used RTL from `3091a7bd0`, including the
+16-entry store queue and vector engine updates, in the `frost` image with
+Yosys/SBY 0.70. All 41 tasks passed using the CI depths, engines and runner
+limits in effect before this change, with at most two formal batches running
+together. The vector tracker
+tasks took 86.12 seconds (`vmt_bmc`) and 1.47 seconds (`cover`). The table sums
+the per-task pytest call durations by target; the budget column takes each
+task's maximum across the four hosted runs and its fresh local measurement.
+Use the two jobs' `pytest_filter` values in [the workflow](../.github/workflows/ci.yml)
+with `pytest tests/test_run_formal.py -m formal -k FILTER -v --durations=0`
+inside the image to repeat the measurements.
+
+| Target | Tasks | Local seconds | Budget seconds |
+| --- | ---: | ---: | ---: |
+| `tomasulo_wrapper` | 10 | 2,784.04 | 3,832.37 |
+| `tomasulo_wrapper_commit_bus` | 2 | 107.76 | 113.87 |
+| `cache_flash_valid` | 6 | 709.19 | 722.78 |
+| `vec_vmt` | 2 | 87.59 | 90.05 |
+| `reservation_station` | 4 | 435.24 | 435.91 |
+| `rs_mem_broadcast` | 3 | 76.03 | 77.09 |
+| `rat_checkpoint_restore` | 9 | 818.48 | 873.34 |
+| `home_seat_next_equiv` | 4 | 251.93 | 255.67 |
+| `rs_payload_twin` (operand task) | 1 | 1,185.02 | 1,185.02 |
+
+The historical job budgets include the conservative setup allowance:
+
+| Job | Per-task maxima plus 600-second setup | CI limit | Margin |
+| --- | ---: | ---: | ---: |
+| Tomasulo wrapper | 4,546.24 seconds (75.77 minutes) | 180 minutes | 2.38 times |
+| Block proofs | 4,239.86 seconds (70.66 minutes) | 180 minutes | 2.55 times |
+
+The completion-mask update adds a mutation case to Block proofs. Its revised
+tracker pair took 92.84 seconds; the current budget conservatively adds 100
+seconds for that entire pair and the mutation's full 180-second allowance to
+the historical aggregate, without subtracting the old tracker pair. Including
+setup, the resulting 4,519.86-second bound has 2.38 times margin in 180 minutes.
+
+Fast tests require exactly 12 wrapper cases and 30 Block proofs cases (29 proof
+tasks and one mutation), exclusive placement of every formal case, matching
+SBY and runner limits for `bmc_amo_same` and
+`bmc_operands`, and at least 2.2 times the recorded measurements plus setup
+within the hosted 360-minute ceiling.
+The existing define-input declarations continue to cover these tasks; the
+runner unit tests check their membership and read scopes.
+
+The payload twin's operand task has matching 2,700-second SBY and runner
+allowances, 2.28 times its 1,185.02-second local result. The former generic
+2,400-second runner backstop gave only 2.03 times that result. Its proof
+script, depth, engine, property guards and define inputs keep the same values.
 
 In Block proofs, the `rs_mem_broadcast` portable proof (`prove`) took 53
 seconds and the Xilinx LUT proof (`prove_prims`) took 52. Both use depth-2
@@ -508,7 +594,8 @@ CI runs these comparisons in a formal shard of their own, `Primitive forms`,
 which takes the `*_twin` targets and the read select's `xilinx` tasks, and also
 the INT_RS issue-tag copy proofs `rs_issue_tag_banks` and `rs_issue_tag_copies`
 and the tagged predictor's table-copy proof `tage_copy_convergence`. The
-payload twin's operand group runs with the wrapper in `Block proofs`.
+payload twin's operand group runs in `Block proofs`; the wrapper and its
+registered commit bus run in `Tomasulo wrapper`.
 
 ## Targets
 
@@ -763,7 +850,7 @@ the failing assertion.
 | `vec_lmul_legality_equiv` | `bmc`: `vec_arith_legality`, which forms the queue head's registered legality, equals `vector_arith_illegal` for every vtype and instruction, including floating point and the crypto geometry and architectural group bounds at VLEN 128, 256 and 512; given that value for slot 1's own instruction, dispatch's illegal flag (VECTOR=1) equals the arithmetic rule (which VTOF, `vfmv.f.s`, also takes), the vill rule for VTOX and the nonzero-vstart trap rule. Carry-less multiply, whole-register moves and the scalar inserts (`vmv.s.x`, `vfmv.s.f`) permit nonzero vstart, and element groups permit multiples of four; scalar extraction ignores it, while population and first-set reject it. Covers every vtype, instruction, operation and restart flag; combinational. `prove`: `vec_dispatch_legality`'s registered result matches the head's legality under the current vtype and its instruction's restart classes whenever it is ready, assuming that an unpopped, unflushed queue head keeps its instruction and that a known vtype changes only on an allocation or a flush (the core assertion checks the result at every vector arithmetic allocation); `cover` reaches a ready legal and a ready illegal result. These prove the restructured form against the reference function, not the reference against the specification |
 | `vec_hold_rows` | Range-ordering holds against the vector memory table, driven by a ghost program with two allocations a cycle, flush tag rollback, and retirement only as the head passes. A flushed table entry is freed on the flush edge or the next. Table ranges are fixed once published and can change after reuse. Scalar addresses are written once and confined to four pages, and the starting sequence can place tags near wrap. An older live table entry holds a scalar entry when the vector range or scalar address is unknown, the ranges share a byte, or the scalar entry is atomic. Cache-block entries use their aligned 64-byte block. A settled hold always has such a cause. Once every vector entry is free, every hold is released. Eventual memory completion requires environment fairness. `vhold_lq_bmc` and `vhold_sq_bmc` check two scalar and two table entries for 8 frames with the load queue's address-update port and the store queue's per-entry addresses, respectively. `vhold_lq_cover` and `cover` search 16 frames in those two configurations, respectively. Both cover slot-2 allocation behind a table entry, free and reallocation, table range reuse, unknown-to-known release, tag wrap, a retired table entry, a flush-cleanup entry that overlaps a settled scalar entry without holding it, and a scalar allocation during cleanup. Both cleanup witnesses forbid head advancement on any rollback edge in their traces. The store-queue cover also isolates a hold from a single neighboring sector within a scalar cache block. Each task has a 1,800-second solver limit; NC/IO classification is latched with scalar address updates and conservatively holds only older vector entries, with covers for differing alias PPNs, address maturation and younger-only release. Property-only guards retain three assertions and 11 LQ / 12 SQ covers |
 | `vec_vmu` | A 193-byte read crossing seven sectors: request order and count, identity conservation, completion after every sector response (`o_done` mutually exclusive with `o_idle`/`i_cmd_valid` and returning to `o_idle` on the next edge), request stability under backpressure, and preparation-register stability when the selected slot is full. Bounded to 40 frames; 90-frame covers for completion and a full slot use concrete fair response schedules, either prompt or delayed until the slots fill. The safety check permits arbitrary response order and request stalls. Masked byte data and other widths are checked by the unit bench. Registers that load the constant descriptor, and the unused store datapath, keep arbitrary initial values, so the BMC has a 2,400-second limit; the cover has 180 seconds. Both run in the Vector job |
-| `vec_head_mmu` | A two-page four-element load with successful translation or a page-one fault: responses echo the accepted request VPN, no descriptor before both distinct pages have responded, one CDB completion and one descriptor per instruction, the page-fault cause on a faulting completion, normal launch at retirement, every commit of the instruction consumed by that launch, partial launch bounded below the faulting element, older-store drain and the registered interrupt shield. The commit arrives at least two cycles after the CDB accepts the completion (the registered CDB and the registered commit bus); `vec_unit` clears the head's vector memory flag one cycle after that acceptance through `vhead_cdb_done_q`, and the harness allows either the acceptance-edge clear or the registered one-cycle-later clear (N or N+1). Bounded to 48 frames (`bmc`, 1,200 seconds) with 90-frame covers (`cover`, 180 seconds) including a commit at the earliest such cycle under both clears, in Floating-point and vector memory. `stride_bmc` (no fault), `stride_fault_e0_bmc` (element-0 page-0/1 faults), `stride_fault_e2_bmc` (element-2 page-2 fault) and `stride_cover` run a three-element strided load or store at VLEN 128, and `index_bmc` (uninterrupted, no fault), `index_fault_e0_bmc` (uninterrupted, element-0 page-0/1 faults), `index_fault_e2_bmc` (uninterrupted, element-2 page-2 fault), `index_irq_bmc` (mid-run interrupt pause and flush to idle), `index_irq_resume_bmc` (mid-run interrupt withdrawal and resume) and `index_cover` run an ordered or unordered indexed load or store whose index register gives the same elements; the elements straddle and share three pages, with any one page faulting and the base tagged under either pointer-masking length, a walker that answers in the next cycle and a memory unit that completes an element in the cycle after its launch: walks request the masked page numbers, each element's descriptor covers that element alone in element order after its pages have responded and older stores have drained, under the shield, one at a time, with the shield dropping between completed elements and advertising the next element as `vstart`; when an interrupt is armed at a boundary, admission pauses with `vstart` equal to the next element, a flush returns cleanly to idle, and a withdrawn interrupt resumes the run; the completion follows exactly the elements before the faulting one, with the load/store page-fault cause, that element as `vstart` and its address (or the next page's base) as `xtval`; loads report each register write; no range is written and retirement frees the entry. All ten tasks run 60 frames, enough for the run to retire; the indexed tasks fix pointer masking off, while the strided ones cover pointer masking alongside the between-element shield drop and `vstart` sideband; the element-0 fault tasks allow 300 seconds each, `stride_bmc` and `stride_fault_e2_bmc` allow 1,080 seconds each, and the other six allow 900 seconds each. `uncached_bmc` (normal), `uncached_fault_bmc` (misalignment and element-1 bus error / FoF trim), `uncached_irq_bmc` (mid-run interrupt stop), `uncached_seg_bmc` (segment normal), `uncached_seg_fault_bmc` (segment misalignment and bus error), `uncached_seg_irq_bmc` (segment mid-run interrupt stop) and `uncached_cover` run a two-element unit-stride, strided, fault-only-first, or two-field segment load or store at VLEN 128 targeting low BRAM or MMIO, with optional misalignment, element-1 bus error, or mid-run interrupt stop, and an unconstrained per-cycle grant-allow signal so the environment can withhold the registered port grant arbitrarily: every beat follows older-store drain, a full cycle of settled head shield, and a registered bus-hold/grant handshake, flies alone with exact element/field address and width order, never emits a cached VMU descriptor or VMT range, reports alignment faults with exact `vstart` and `xtval`, reports bus-error faults with exact cause, `vstart`, and VRF write count (bus-error `xtval` is checked in the `vec_head_mmu_v*` unit bench; fault-only-first element 1 instead trims `vl`), and pauses with `vstart = 1` and suppresses later launches on a mid-run interrupt flush. `uncached_cover` also reaches a beat launched after a withheld grant. `uncached_bmc`, `uncached_fault_bmc` and `uncached_irq_bmc` cover unit-stride, strided and fault-only-first forms to 36 frames (600, 900 and 600 seconds); `uncached_seg_bmc`, `uncached_seg_fault_bmc` and `uncached_seg_irq_bmc` cover two-field segments to 44 frames (600, 900 and 600 seconds); `uncached_cover` covers all forms to 44 frames (900 seconds). The head-fault signal tracks the synchronous fault states and stays low during successful retirement; started runs hold every non-response state across a head mismatch, including launch, page checks and indexed preparation. Accepted memory/walker replies and synchronous index data still drain; an unissued first launch abandons safely. `run_hold_prove` also checks the inductive PREPARED resume-state domain, held preparation with shield/fault low, and cancellation returns to idle. It proves those transitions and the inductive fault-state flag with unrestricted inputs at depth 2, with 17 assertions and no covers; its SBY and runner allowance is 60 seconds in the 142-minute Floating-point and vector memory shard. A separate 60-second planted launch-advance check must fail the transition safety property and produce a witness; it checks the unrestricted transition contract, not reset reachability. The older-store drain before every translated walk can last any number of cycles, so every later state can occur at almost any frame of a bounded check. Helper invariants state the registers of each reachable state: `span_lemma_prove`, `stride_lemma_prove` and `index_lemma_prove` prove them, with the task properties, by induction at depth 4 (43, 70 and 70 assertions; 4, 3 and 6 covers retained; 60 seconds each) under the span environment and the most general strided and indexed environments (every fault page and, for the indexed form, every interrupt mode). `bmc`, `cover` and the strided and indexed bounded and cover tasks assume them, with unchanged depths, properties and environments. `cover`, `stride_cover` and `index_cover` also reach a completion after a page check held 24 cycles by the drain. Three planted bugs, 120 seconds each, check both directions: a walk before the drain fails the strided invariants, and a wrong fault `vstart` output or a partial launch past page 0 fails `stride_fault_e0_bmc` or `bmc` with the invariants assumed. The bounded cached, strided/indexed and uncached tasks respectively guard 15, 27 and 27 assertions and retain their 4, 3/6 and 7 covers; `cover`, `stride_cover` and `index_cover` have 5, 4 and 7 |
+| `vec_head_mmu` | A two-page four-element load with successful translation or a page-one fault: responses echo the accepted request VPN, no descriptor before both distinct pages have responded, one CDB completion and one descriptor per instruction, the page-fault cause on a faulting completion, normal launch at retirement, every commit of the instruction consumed by that launch, partial launch bounded below the faulting element, older-store drain, the registered interrupt shield, and the pending head-fault flag (`o_vmem_head_fault` high on faulting completions and low on non-faulting completions and retirement wait). The commit arrives at least two cycles after the CDB accepts the completion (the registered CDB and the registered commit bus); `vec_unit` clears the head's vector memory flag one cycle after that acceptance through `vhead_cdb_done_q`, and the harness allows either the acceptance-edge clear or the registered one-cycle-later clear (N or N+1). Bounded to 48 frames (`bmc`, 1,200 seconds) with 90-frame covers (`cover`, 180 seconds) including a commit at the earliest such cycle under both clears, in Floating-point and vector memory. `stride_bmc` (no fault), `stride_fault_e0_bmc` (element-0 page-0/1 faults), `stride_fault_e2_bmc` (element-2 page-2 fault) and `stride_cover` run a three-element strided load or store at VLEN 128, and `index_bmc` (uninterrupted, no fault), `index_fault_e0_bmc` (uninterrupted, element-0 page-0/1 faults), `index_fault_e2_bmc` (uninterrupted, element-2 page-2 fault), `index_irq_bmc` (mid-run interrupt pause and flush to idle), `index_irq_resume_bmc` (mid-run interrupt withdrawal and resume) and `index_cover` run an ordered or unordered indexed load or store whose index register gives the same elements; the elements straddle and share three pages, with any one page faulting and the base tagged under either pointer-masking length, a walker that answers in the next cycle and a memory unit that completes an element in the cycle after its launch: walks request the masked page numbers, each element's descriptor covers that element alone in element order after its pages have responded and older stores have drained, under the shield, one at a time, with the shield dropping between completed elements and advertising the next element as `vstart`; when an interrupt is armed at a boundary, admission pauses with `vstart` equal to the next element, a flush returns cleanly to idle, and a withdrawn interrupt resumes the run; the completion follows exactly the elements before the faulting one, with the load/store page-fault cause, that element as `vstart` and its address (or the next page's base) as `xtval`; loads report each register write; no range is written and retirement frees the entry. All ten tasks run 60 frames, enough for the run to retire; the indexed tasks fix pointer masking off, while the strided ones cover pointer masking alongside the between-element shield drop and `vstart` sideband; the element-0 fault tasks allow 300 seconds each, `stride_bmc` and `stride_fault_e2_bmc` allow 1,080 seconds each, and the other six allow 900 seconds each. `uncached_bmc` (normal), `uncached_fault_bmc` (misalignment and element-1 bus error / FoF trim), `uncached_irq_bmc` (mid-run interrupt stop), `uncached_seg_bmc` (segment normal), `uncached_seg_fault_bmc` (segment misalignment and bus error), `uncached_seg_irq_bmc` (segment mid-run interrupt stop) and `uncached_cover` run a two-element unit-stride, strided, fault-only-first, or two-field segment load or store at VLEN 128 targeting low BRAM or MMIO, with optional misalignment, element-1 bus error, or mid-run interrupt stop, and an unconstrained per-cycle grant-allow signal so the environment can withhold the registered port grant arbitrarily: every beat follows older-store drain, a full cycle of settled head shield, and a registered bus-hold/grant handshake, flies alone with exact element/field address and width order, never emits a cached VMU descriptor or VMT range, reports alignment faults with exact `vstart` and `xtval`, reports bus-error faults with exact cause, `vstart`, and VRF write count (bus-error `xtval` is checked in the `vec_head_mmu_v*` unit bench; fault-only-first element 1 instead trims `vl`), and pauses with `vstart = 1` and suppresses later launches on a mid-run interrupt flush. `uncached_cover` also reaches a beat launched after a withheld grant. `uncached_bmc`, `uncached_fault_bmc` and `uncached_irq_bmc` cover unit-stride, strided and fault-only-first forms to 36 frames (600, 900 and 600 seconds); `uncached_seg_bmc`, `uncached_seg_fault_bmc` and `uncached_seg_irq_bmc` cover two-field segments to 44 frames (600, 900 and 600 seconds); `uncached_cover` covers all forms to 44 frames (900 seconds). `run_hold_prove` is an unbounded depth-2 proof from arbitrary state with all inputs free (60 seconds): an inductive structural invariant restricts `run_started_q` to the run-path states (`run_q && !has_p0_only_elems_q`), `idx_vrf_cap_q` to `HM_RUN_IDX_CAP`, and `HM_PREPARED` to a saved arm or seek state with a matching `run_q`; across every run-path state (no selected subset), once `run_started_q` is set, `!head_matches_q` without reset, `flush_q`, or `fatal_q` holds every non-response run state (element seek, indexed prep with single-capture `idx_vrf_q`, address/split, per-page checks/walk request/walk evaluation, arm/settle/launch, uncached read/pre, trim, and fault arm/settle) together with `run_started_q`, `shield_q`, `unc_bus_hold_q`, and in-progress datapath registers while suppressing new publications and VRF reads, keeps already-accepted-work states (`HM_WALK_WAIT_P0/P1`, `HM_RUN_WAIT`, `HM_RUN_UNC_WAIT`, `HM_RUN_UNC_WB`) and post-run states (`HM_CDB_OK`, `HM_CDB_FAULT`, `HM_WAIT_RETIRE`, `HM_WAIT_TRAP`) responding only to accepted work without abandoning to `HM_IDLE`, cleanly abandons pre-start settle/launch/uncached states and holds pre-start walk requests on `!head_matches_q` (unpublished preparation instead cancels to `HM_IDLE`), and proves that `fault_pending_q` inductively tracks `HM_CDB_FAULT`/`HM_WAIT_TRAP` and gates `o_vmem_head_fault`. Preparation cancellation and parking in `HM_PREPARED` apply only before a run starts, so neither can release a held run; parked preparation keeps the shield and fault flag low, and cancellation returns to idle. The task guards 37 assertions and no covers. `run_hold_cover` (40 frames, 900 seconds, with all 37 `run_hold_prove` assertions active and no assumption keeping the head matched or forbidding flushes) starts a two-element translated indexed load from reset and witnesses, after element 0 completes: holds in `HM_RUN_LAUNCH` (from `HM_RUN_ARM`), `HM_CHECK_P0`, and `HM_RUN_IDX_CAP` (with `idx_vrf_cap_q` retaining the captured index word across a cycle where `i_vrf_read_data` changes to a distinct stale value), walk (`HM_WALK_WAIT_P0`) and VMU (`HM_RUN_WAIT`) responses consumed during a mismatch, resume on head rematch through element-1 launch, CDB completion and retirement without any flush, and flush cancellation back to `HM_IDLE` during a hold, both generally and specifically while `HM_RUN_IDX_CAP` holds with `idx_vrf_cap_q` set. Five planted bugs, 60 seconds each, must fail `run_hold_prove` checked as a depth-3 bounded search from an unrestricted state and produce a witness: a launch that advances without its head, preparation cancellation or parking without the started-run guard, an index word recaptured while held, and a store-data read while held. Both run-hold tasks run in the 142-minute Floating-point and vector memory shard. The older-store drain before every translated walk can last any number of cycles, so every later state can occur at almost any frame of a bounded check. Helper invariants state the registers of each reachable state: `span_lemma_prove`, `stride_lemma_prove` and `index_lemma_prove` prove them, with the task properties, by induction at depth 4 (43, 70 and 70 assertions; 4, 3 and 6 covers retained; 60 seconds each) under the span environment and the most general strided and indexed environments (every fault page and, for the indexed form, every interrupt mode). `bmc`, `cover` and the strided and indexed bounded and cover tasks assume them, with unchanged depths, properties and environments. `cover`, `stride_cover` and `index_cover` also reach a completion after a page check held 24 cycles by the drain. Three planted bugs, 120 seconds each, check both directions: a walk before the drain fails the strided invariants, and a wrong fault `vstart` output or a partial launch past page 0 fails `stride_fault_e0_bmc` or `bmc` with the invariants assumed. The bounded cached, strided/indexed and uncached tasks respectively guard 15, 27 and 27 assertions and retain their 4, 3/6 and 7 covers; `cover`, `stride_cover` and `index_cover` have 5, 4 and 7 |
 | `vec_scalar_boundary` | Production LQ, precise SQ and VMT with a concrete older retired vector owner and nondeterministically delayed completion. The scalar NC alias and device address have PPNs distinct from the cached vector range; neither request may issue before vector completion, including the address-update edge. Disjoint cached accesses and scalars older than a live unretired vector have reachable requests while that vector stays live. Eight 28-frame tasks (`vscalar_{nc,io,cached,younger}_{bmc,cover}`), with no response-fairness assumptions; NC/IO tasks guard four assertions and three covers, controls guard two assertions and two covers. Each task and each missing-MMIO-term mutation has a 600-second allowance in the 110-minute Scalar-vector memory boundary job. Component-local formal environments are disabled; only the composed harness supplies assumptions and properties |
 | `vec_head_prepare` | Unpublished preparation with delayed older-store acknowledgements, independently owned walk responses, cancellation and same-VPN retry. Sixteen assertions check private metadata/faults, no VRF read, store-safe walks, head/epoch ownership, drain before epoch reuse, consumed fresh responses and inert obsolete responses. Eight covers include bare/translated overlap, prepared faults, cancellation with an old reply, retirement and uncached fallback. BMC depth 40 (1,200 seconds); coverage depth 55 (450 seconds). The store-guard, prepared-fault and corrupted-epoch mutations each have 300 seconds and must emit named safety witnesses |
 | `vec_unit_prepare` | Production head, descriptor handoff, read arbiter and VMU composition. The arithmetic engine is abstracted as idle for a two-memory-instruction trace, with arbitrary VRF data; memory request/response control remains concrete. Cached-load to uncached-load checks write-port exclusion and full drain; cached-store to translated-load checks the actual older-store summary through acknowledgement. Both check read grants and retained serialized launch. Five/six assertions and two covers per mode, BMC depth 75 (1,800 seconds for write-port exclusion, 3,300 seconds for store-to-walk ordering), coverage depth 90 (300 seconds). The write-port check uses the bit-level engine; the store-ordering check uses the SMT engine. Together with the head tasks and three mutations these use the 148-minute preparation shard |

@@ -72,9 +72,9 @@ def test_stride_lemmas_reject_walk_before_drain(tmp_path: Path) -> None:
     output = _run_mutant(
         tmp_path,
         "stride_lemma_prove",
-        "            end else if (walk_safe_q) begin\n"
-        "              walk_vpn_q     <= check_va[0][38:12];",
-        "            end else begin\n              walk_vpn_q     <= check_va[0][38:12];",
+        "              end else if (walk_safe_q) begin\n"
+        "                walk_vpn_q     <= check_va[0][38:12];",
+        "              end else begin\n                walk_vpn_q     <= check_va[0][38:12];",
         # The same invariants, checked as a bounded search from reset so the
         # failure is a reachable trace rather than an induction step.
         {

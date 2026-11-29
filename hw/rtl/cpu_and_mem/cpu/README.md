@@ -1096,13 +1096,29 @@ and settle states. Uncached/element and partial execution waits for the full
 older backend, including pending VRF writeback, before resuming its original
 service path. It rechecks the match after admission and before raising the
 interrupt shield. Once an element run has started (`run_started_q`), a head
-mismatch without a full flush or fatal stop holds every non-response state,
-including launch, page checks and indexed preparation. Accepted memory and
-walker responses, synchronous index captures and registered completions still
-finish before the next hold point. A suppressed first launch returns to idle;
-a suppressed later launch waits for the same head and emits its descriptor
-once. The matching-head path gains no service cycle. A flush suppresses walks and publications immediately and
-clears the local state on the following edge; the trap's `vstart` sideband
+mismatch without a full flush or fatal stop holds every non-response run state
+(`HM_RUN_SEEK`, `HM_RUN_IDX`, `HM_RUN_IDX_CAP` while preserving the single
+captured VRF index word, `HM_RUN_IDX_ADD`, `HM_RUN_ADDR`, `HM_RUN_SPLIT`,
+`HM_CHECK_P0/P1`, `HM_WALK_REQ_P0/P1`, `HM_WALK_EVAL_P0/P1`, `HM_RUN_ARM`,
+`HM_RUN_SETTLE`, `HM_RUN_LAUNCH`, `HM_RUN_UNC_RD`, `HM_RUN_UNC_PRE`,
+`HM_RUN_TRIM`, `HM_RUN_TRIM_SETTLE`, `HM_FAULT_ARM`, and `HM_FAULT_SETTLE`)
+rather than advancing without a matching head or returning to idle and replaying
+elements from `vstart`, while states waiting on already-accepted work
+(`HM_WALK_WAIT_P0/P1`, `HM_RUN_WAIT`, `HM_RUN_UNC_WAIT`, `HM_RUN_UNC_WB`,
+`HM_CDB_OK/FAULT`, and `HM_WAIT_RETIRE`) continue to consume accepted responses
+without launching new requests or reading the VRF. Preparation cancellation and
+the `HM_PREPARED` park apply only before a run starts, so neither can release a
+held run. A suppressed first launch returns to idle; a suppressed later launch
+waits for the same head and emits its descriptor once. The matching-head path
+gains no service cycle. In `cpu_ooo.sv` (`i_head_safe`, `i_head_tag`,
+`i_rob_empty`, and `mispredict_recovery_pending` in
+`misprediction_flush_controller.sv`), an admitted vector memory op at `tag_q`
+cannot retire ahead of its CDB completion and no branch can commit at the ROB
+head ahead of it, so a mid-run head mismatch before `HM_WAIT_RETIRE` without
+`flush_q` or `fatal_q` stays unreachable (checked by simulation and formal
+assertions; the head-control unit bench defines `FROST_TEST_VEC_HEAD_MISMATCH`
+to drive such mismatches directly). A flush suppresses walks and publications
+immediately and clears the local state on the following edge; the trap's `vstart` sideband
 remains available on the trap-taking edge. A local CDB acknowledgement
 suppresses duplicate completion while the state machine enters its retirement
 or trap wait. The unit reads `rs1` through the integer register file's extra

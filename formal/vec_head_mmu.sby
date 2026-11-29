@@ -18,8 +18,8 @@ uncached_seg_bmc
 uncached_seg_fault_bmc
 uncached_seg_irq_bmc
 uncached_cover
-
 run_hold_prove
+run_hold_cover
 span_lemma_prove
 stride_lemma_prove
 index_lemma_prove
@@ -63,6 +63,16 @@ uncached_seg_irq_bmc: mode bmc
 uncached_seg_irq_bmc: depth 44
 uncached_cover: mode cover
 uncached_cover: depth 44
+run_hold_prove: mode prove
+run_hold_prove: depth 2
+run_hold_cover: mode cover
+run_hold_cover: depth 40
+span_lemma_prove: mode prove
+span_lemma_prove: depth 4
+stride_lemma_prove: mode prove
+stride_lemma_prove: depth 4
+index_lemma_prove: mode prove
+index_lemma_prove: depth 4
 bmc: timeout 1200
 cover: timeout 180
 stride_bmc: timeout 1080
@@ -82,18 +92,10 @@ uncached_seg_bmc: timeout 600
 uncached_seg_fault_bmc: timeout 900
 uncached_seg_irq_bmc: timeout 600
 uncached_cover: timeout 900
-
-run_hold_prove: mode prove
-run_hold_prove: depth 2
 run_hold_prove: timeout 60
-span_lemma_prove: mode prove
-span_lemma_prove: depth 4
+run_hold_cover: timeout 900
 span_lemma_prove: timeout 60
-stride_lemma_prove: mode prove
-stride_lemma_prove: depth 4
 stride_lemma_prove: timeout 60
-index_lemma_prove: mode prove
-index_lemma_prove: depth 4
 index_lemma_prove: timeout 60
 
 [engines]
@@ -121,6 +123,11 @@ uncached_seg_bmc: read -formal -D VEC_HEAD_MMU_UNCACHED_PROOF -D VEC_HEAD_MMU_UN
 uncached_seg_fault_bmc: read -formal -D VEC_HEAD_MMU_UNCACHED_PROOF -D VEC_HEAD_MMU_UNCACHED_SEG_PROOF -D VEC_HEAD_MMU_UNCACHED_FAULT_PROOF -sv vec_head_mmu.sv
 uncached_seg_irq_bmc: read -formal -D VEC_HEAD_MMU_UNCACHED_PROOF -D VEC_HEAD_MMU_UNCACHED_SEG_PROOF -D VEC_HEAD_MMU_UNCACHED_IRQ_PROOF -sv vec_head_mmu.sv
 uncached_cover: read -formal -D VEC_HEAD_MMU_UNCACHED_PROOF -sv vec_head_mmu.sv
+run_hold_prove: read -formal -D VEC_HEAD_MMU_RUN_HOLD_PROOF -sv vec_head_mmu.sv
+run_hold_cover: read -formal -D VEC_HEAD_MMU_RUN_HOLD_PROOF -D VEC_HEAD_MMU_RUN_HOLD_COVER_PROOF -sv vec_head_mmu.sv
+span_lemma_prove: read -formal -D VEC_HEAD_MMU_PROOF -D VEC_HEAD_MMU_SPAN_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
+stride_lemma_prove: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
+index_lemma_prove: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
 bmc: chparam -set VLEN 256 vec_head_mmu
 cover: chparam -set VLEN 256 vec_head_mmu
 stride_bmc: chparam -set VLEN 128 vec_head_mmu
@@ -140,13 +147,10 @@ uncached_seg_bmc: chparam -set VLEN 128 vec_head_mmu
 uncached_seg_fault_bmc: chparam -set VLEN 128 vec_head_mmu
 uncached_seg_irq_bmc: chparam -set VLEN 128 vec_head_mmu
 uncached_cover: chparam -set VLEN 128 vec_head_mmu
-run_hold_prove: read -formal -D VEC_HEAD_MMU_RUN_HOLD_PROOF -sv vec_head_mmu.sv
 run_hold_prove: chparam -set VLEN 128 vec_head_mmu
-span_lemma_prove: read -formal -D VEC_HEAD_MMU_PROOF -D VEC_HEAD_MMU_SPAN_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
+run_hold_cover: chparam -set VLEN 128 vec_head_mmu
 span_lemma_prove: chparam -set VLEN 256 vec_head_mmu
-stride_lemma_prove: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
 stride_lemma_prove: chparam -set VLEN 128 vec_head_mmu
-index_lemma_prove: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
 index_lemma_prove: chparam -set VLEN 128 vec_head_mmu
 hierarchy -top vec_head_mmu
 script free_undefined.ys
@@ -189,9 +193,10 @@ uncached_seg_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 uncached_seg_fault_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 uncached_seg_irq_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 uncached_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
-
-run_hold_prove: select -assert-count 17 t:$check r:FLAVOR=assert %i
+run_hold_prove: select -assert-count 37 t:$check r:FLAVOR=assert %i
 run_hold_prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
+run_hold_cover: select -assert-count 37 t:$check r:FLAVOR=assert %i
+run_hold_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
 span_lemma_prove: select -assert-count 43 t:$check r:FLAVOR=assert %i
 span_lemma_prove: select -assert-count 4 t:$check r:FLAVOR=cover %i
 stride_lemma_prove: select -assert-count 70 t:$check r:FLAVOR=assert %i

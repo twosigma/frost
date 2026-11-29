@@ -3975,7 +3975,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "Vector head translation: private preparation, cancelled walk ownership, "
                 "flush, trap, interrupt, head-move holds and accepted-response drain"
             ),
-            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
+            # The bench drives the ROB head directly, including mid-run mismatches.
+            verilator_extra_args=(
+                "--assert",
+                "+define+FROST_TEST_VEC_HEAD_MISMATCH",
+                f"-GVLEN={vlen}",
+            ),
         )
         for vlen in (128, 256, 512)
     },
