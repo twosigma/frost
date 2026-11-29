@@ -5280,6 +5280,18 @@ module coherence_l1d #(
       p_owned_operation : assert (operation_q <= (TwinLine ? TwinOp : LookaheadOp) &&
           (StreamEnabled || operation_q != PrefetchOp));
       p_owned_free : assert (!load_ep_free || f_owner_free);
+`ifdef STREAM_UNBOUNDED_PROOF
+      // Grant lookup uses the captured prefetch class while the endpoint
+      // retains the class of its current acquisition.
+      if (operation_q == GrantOp && grant_ep_q != '0 &&
+          (phase_q == Lookup || phase_q == LookupWait))
+        p_owned_grant_prefetch : assert (grant_prefetch_q == ld_prefetch_q[grant_ep_q]);
+      // An active shadow lookup without a hit-path answer still owns its load.
+      if (active && operation_q == ReadOp && (phase_q == Lookup || phase_q == LookupWait) &&
+          shadow_q && !path_hit_q)
+        p_owned_shadow_kind : assert (rd_kind_q[selected_read_q] == ReadLoad &&
+            (phase_q != LookupWait || selected_kind_q == ReadLoad));
+`endif
       // Endpoint 0's read-install flag matches UpdateWait on a non-store,
       // non-SC grant for endpoint 0.
       p_owned_install_read : assert (install_read_q == (phase_q == UpdateWait &&

@@ -2442,7 +2442,7 @@ SBY_TASKS = [
     ),
     (
         "coh_l1d_stream_owned_prove",
-        "Unbounded: read-slot ownership, selected read kinds, shadow lookups and local atomic stability with eight endpoints, by induction.",
+        "Unbounded: read-slot ownership, selected read kinds, shadow lookups, grant prefetch classification and local atomic stability with eight endpoints, by induction.",
     ),
     (
         "coh_l1d_stream_snapshot_prove",
@@ -12835,14 +12835,16 @@ def test_stream_owned_lemma_model_matches() -> None:
         f"chformal -assert -remove t:$check r:FLAVOR=assert %i {local_facts} {stable}"
         + " %u" * 18
         + " %d",
-        "select -assert-count 43 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 45 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 1 c:p_owned_grant_prefetch t:$check %i r:FLAVOR=assert %i",
+        "select -assert-count 1 c:p_owned_shadow_kind t:$check %i r:FLAVOR=assert %i",
         f"select -assert-count 5 {stable} %u %u %u %u t:$check %i r:FLAVOR=assert %i",
     ]
     # The snapshot ownership task assumes only the read ownership lemmas.
     assert [line for line in snapshot["[script]"] if assertion_command(line)] == [
         "chformal -assert -remove t:$check r:FLAVOR=assert %i "
         "a:src=*coherence_request_endpoint.sv:* %i",
-        f"select -assert-count 27 t:$check r:FLAVOR=assert %i {lemmas} %u %u %i",
+        f"select -assert-count 29 t:$check r:FLAVOR=assert %i {lemmas} %u %u %i",
         f"chformal -assert2assume {lemmas}",
         "chformal -assert -remove t:$check r:FLAVOR=assert %i "
         "c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* %u %u %d",
@@ -12851,11 +12853,22 @@ def test_stream_owned_lemma_model_matches() -> None:
     ]
     proof_commands = [line for line in proof["[script]"] if assertion_command(line)]
     assert (
-        f"select -assert-count 27 t:$check r:FLAVOR=assert %i {lemmas} %u %u %i"
+        f"select -assert-count 29 t:$check r:FLAVOR=assert %i {lemmas} %u %u %i"
         in proof_commands
     )
     assert f"chformal -assert2assume {lemmas}" in proof_commands
     assert "chformal -assert -remove c:p_local_*" in proof_commands
+    local_lemmas = (
+        " ".join(name for name in local_facts.split() if name.startswith("c:p_local_"))
+        + " "
+        + stable
+    )
+    assert (
+        f"select -assert-count 16 {local_lemmas}"
+        + " %u" * 15
+        + " t:$check %i r:FLAVOR=assert %i"
+    ) in proof_commands
+    assert f"chformal -assert2assume {local_lemmas}" in proof_commands
     assert "select -assert-count 163 t:$check r:FLAVOR=assert %i" in proof_commands
     assert (
         "select -assert-count 1 c:p_snapshot_absorbed_clean t:$check %i r:FLAVOR=assert %i"
