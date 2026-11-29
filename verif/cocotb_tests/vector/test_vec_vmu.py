@@ -362,7 +362,7 @@ async def run_program(
     await edge(dut)
     await edge(dut)
     put(dut, rst=0)
-    stats = {"overlapped": 0, "posted": 0, "two_live": 0}
+    stats = {"overlapped": 0, "posted": 0, "two_live": 0, "store_released": 0}
     pending: list[dict[str, int]] = []
     nxt = 0
     live: dict[int, int] = {}  # vmt index -> command index
@@ -413,6 +413,9 @@ async def run_program(
             nxt += 1
         if len(live) == 2:
             stats["two_live"] += 1
+        # A live store whose source registers are already free for writers.
+        if int(dut.o_store_busy.value) and int(dut.o_store_mask.value) == 0:
+            stats["store_released"] += 1
         if int(dut.o_lc_req_valid.value) and inputs["lc_req_ready"]:
             rid = int(dut.o_lc_req_id.value)
             addr = int(dut.o_lc_req_addr.value)
@@ -465,7 +468,7 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
     regbytes = vlen // 8
     ppnbits = len(dut.i_seg0) - 15
     rng = random.Random(0xC7 + vlen)
-    totals = {"overlapped": 0, "posted": 0, "two_live": 0}
+    totals = {"overlapped": 0, "posted": 0, "two_live": 0, "store_released": 0}
     for _ in range(24):
         cmds = []
         spans = []
@@ -490,3 +493,4 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
             totals[k] += v
     cocotb.log.info("context overlap %s", totals)
     assert totals["overlapped"] > 0 and totals["two_live"] > 0, totals
+    assert totals["store_released"] > 0, totals

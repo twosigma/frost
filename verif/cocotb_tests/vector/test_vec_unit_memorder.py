@@ -173,6 +173,14 @@ class Harness:
             bool(int(dut.vmu_accept.value)) and not int(dut.eng_idle.value),
         )
         self.note("two_memory_commands", int(dut.u_vmu.ctx_live_q.value) == 3)
+        live = int(dut.u_vmu.ctx_live_q.value) & int(dut.u_vmu.ctx_store_q.value)
+        masks = int(dut.u_vmu.ctx_mask_q.value)
+        wr = int(dut.e_wr_mask.value)
+        self.note(
+            "arith_beside_captured_store",
+            bool(int(dut.pop.value))
+            and any(live >> c & 1 and wr & (masks >> (32 * c)) for c in range(2)),
+        )
         await RisingEdge(dut.i_clk)
         self.cycle += 1
         return s
@@ -389,6 +397,23 @@ async def test_loads_share_the_memory_unit(dut: Any) -> None:
     events = await check_program(dut, 0x2B2 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
     assert events.get("two_memory_commands", 0) > 0, events
+
+
+@cocotb.test()
+async def test_arith_overwrites_captured_store_source(dut: Any) -> None:
+    """Arithmetic may overwrite a store's source once every byte is captured."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = [Op("vmv", vd=4, scalar=9)]
+    for k in range(8):
+        program += [
+            Op("vse", vd=4, addr=BASE + 2 * k * r),
+            Op("vadd", vd=4, vs2=4, scalar=k + 1),
+            Op("vse", vd=4, addr=BASE + (2 * k + 1) * r),
+        ]
+    events = await check_program(dut, 0x2C1 + vlen, program)
+    dut._log.info(f"VLEN={vlen} overlap events {events}")
+    assert events.get("arith_beside_captured_store", 0) > 0, events
 
 
 @cocotb.test()

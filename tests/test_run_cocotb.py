@@ -3980,19 +3980,28 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_vmu_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
-        description="VMU sector ordering, byte masks and stalled slots at VLEN 128",
+        description=(
+            "VMU sector ordering, byte masks, stalled slots and two-context programs "
+            "against in-order execution at VLEN 128"
+        ),
         verilator_extra_args=("--assert", "-GVLEN=128"),
     ),
     "vec_vmu_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
-        description="VMU sector ordering, byte masks and stalled slots at VLEN 256",
+        description=(
+            "VMU sector ordering, byte masks, stalled slots and two-context programs "
+            "against in-order execution at VLEN 256"
+        ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
     ),
     "vec_vmu_v512": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
-        description="VMU sector ordering, byte masks and stalled slots at VLEN 512",
+        description=(
+            "VMU sector ordering, byte masks, stalled slots and two-context programs "
+            "against in-order execution at VLEN 512"
+        ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
     "vec_engine_v256": CocotbRunConfig(
