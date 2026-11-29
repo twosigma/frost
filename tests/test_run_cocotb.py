@@ -3943,6 +3943,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
+    "vec_page_reuse": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_page_reuse",
+        hdl_toplevel_module="vec_page_reuse",
+        description=(
+            "Head translation reuse: two entries, registered per-page lookups, held copies, "
+            "least-recently-used replacement and clearing ahead of fills, against a model"
+        ),
+        verilator_extra_args=("--assert",),
+    ),
     "vec_vmu_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",

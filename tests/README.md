@@ -1197,6 +1197,15 @@ memory and strides CI shard in both BRAM and DDR tiers. It checks that partial u
 strided vector loads in Debug Mode write the completed elements before a page
 fault re-parks the hart and leave `mstatus.VS` Dirty.
 
+The `vec_page_reuse` bench drives the head's translation reuse helper with
+directed sequences and random traffic against a cycle model of its two
+entries, registered per-page lookups and least-recently-used replacement: a
+held copy outlives its evicted entry, a fill loses to an invalidation in the
+same cycle, and an epoch change matches nothing. The head bench checks that
+successful cached walks fill normalized 4 KiB frames of a 2 MiB leaf, that an
+Svpbmt NC leaf evaluated in `HM_WALK_EVAL_P0` never fills, and that the
+entries drop when the instruction ends.
+
 The `vec_vmt` bench checks all six distinct completion pairs, simultaneous
 retirement/completion/flush, pre-edge allocation, generation wrap and random
 lifecycle traffic. The composed formal proof uses the production two-producer

@@ -983,6 +983,58 @@ module vec_head_mmu #(
     end
   end
 
+  // Translation reuse within a translated element run. A matching, successful
+  // cached walk response consumed in HM_WALK_WAIT_P0/P1 fills an entry with
+  // the normalized 4 KiB page; HM_WALK_EVAL_* never fills, and faults,
+  // invalid PTEs and NC, IO or device leaves never reach the fill. Page 0 of
+  // an element is looked up in HM_RUN_SPLIT and held in HM_CHECK_P0. Page 1
+  // is looked up afresh in the cycle that enters HM_CHECK_P1 (the page-0
+  // check, its walk response or its PMA evaluation) and held there. Entries
+  // and results drop in HM_IDLE (the start and end of every instruction),
+  // on flush or fatal cleanup, on a change of the sampled translation
+  // context and on translation invalidation.
+  logic reuse_clear, reuse_fill, reuse_context_changed;
+  logic [1:0] reuse_lookup, reuse_hold, reuse_use, reuse_hit;
+  logic [riscv_pkg::VmtPpnBits-1:0] reuse_ppn0, reuse_ppn1, reuse_fill_ppn;
+  assign reuse_context_changed = (i_translate != translate_q) ||
+      (i_eff_priv_u != eff_priv_u_q) || (i_sum != sum_q) || (i_mxr != mxr_q) ||
+      (i_pm_mode != pm_mode_q);
+  assign reuse_clear = (state_q == HM_IDLE) || flush_q || fatal_q || reuse_context_changed;
+  assign reuse_fill = run_q && !preparing_q && !walk_reissue_q && !i_tlb_invalidate &&
+                      walk_resp_match &&
+                      (((state_q == HM_WALK_WAIT_P0) && walk_cached_fast[0]) ||
+                       ((state_q == HM_WALK_WAIT_P1) && walk_cached_fast[1]));
+  assign reuse_fill_ppn = (state_q == HM_WALK_WAIT_P1) ? walk_pa[1][12+:riscv_pkg::VmtPpnBits] :
+                                                         walk_pa[0][12+:riscv_pkg::VmtPpnBits];
+  assign reuse_lookup[0] = translate_q && run_q && (state_q == HM_RUN_SPLIT);
+  assign reuse_hold[0] = (state_q == HM_CHECK_P0);
+  assign reuse_lookup[1] = translate_q && run_q &&
+      ((state_q == HM_CHECK_P0) || (state_q == HM_WALK_WAIT_P0) || (state_q == HM_WALK_EVAL_P0));
+  assign reuse_hold[1] = (state_q == HM_CHECK_P1);
+  assign reuse_use = 2'b00;
+
+  vec_page_reuse u_page_reuse (
+      .i_clk        (i_clk),
+      .i_rst        (i_rst),
+      .i_epoch      (prepare_epoch_q),
+      .i_clear      (reuse_clear),
+      .i_invalidate (i_tlb_invalidate),
+      .i_fill_valid (reuse_fill),
+      .i_fill_vpn   (walk_vpn_q),
+      .i_fill_ppn   (reuse_fill_ppn),
+      .i_lookup     (reuse_lookup),
+      .i_hold       (reuse_hold),
+      .i_lookup_vpn0(check_va[0][38:12]),
+      .i_lookup_vpn1(check_va[1][38:12]),
+      .i_use        (reuse_use),
+      .o_hit        (reuse_hit),
+      .o_ppn0       (reuse_ppn0),
+      .o_ppn1       (reuse_ppn1)
+  );
+  // The head does not take a reuse hit yet.
+  logic unused_reuse;
+  assign unused_reuse = &{1'b0, reuse_hit, reuse_ppn0, reuse_ppn1};
+
   // After the pages of the span (or of one run element) are translated.
   hm_state_e translated_next;
   assign translated_next = run_q ? HM_RUN_ARM : HM_COMMIT_ARM;
@@ -3861,3 +3913,221 @@ module vec_head_mmu #(
 `endif
 
 endmodule : vec_head_mmu
+
+// Translation reuse for one element run of vec_head_mmu: two entries, each
+// the normalized 4 KiB physical page of a successful cached walk, keyed by
+// the pointer-masked virtual page number and the head's attempt epoch. Each
+// page of an element has a registered lookup that copies the page of a
+// matching entry, so a later eviction never changes a result; a hold keeps
+// the result while the head waits, and any other cycle drops it. Clearing
+// (the end of the instruction, a squash or a change of translation context)
+// and translation invalidation drop every entry and result, ahead of a fill
+// or lookup in the same cycle. A fill replaces the entry used least recently.
+module vec_page_reuse #(
+    parameter int unsigned VpnBits   = riscv_pkg::Sv39VpnBits,
+    parameter int unsigned PpnBits   = riscv_pkg::VmtPpnBits,
+    parameter int unsigned EpochBits = 2
+) (
+    input  logic                 i_clk,
+    input  logic                 i_rst,
+    input  logic [EpochBits-1:0] i_epoch,
+    input  logic                 i_clear,
+    input  logic                 i_invalidate,
+    // A matching, successful cached walk response for i_fill_vpn
+    input  logic                 i_fill_valid,
+    input  logic [  VpnBits-1:0] i_fill_vpn,
+    input  logic [  PpnBits-1:0] i_fill_ppn,
+    // Per page of an element: look up i_lookup_vpn<p>, or hold the result
+    input  logic [          1:0] i_lookup,
+    input  logic [          1:0] i_hold,
+    input  logic [  VpnBits-1:0] i_lookup_vpn0,
+    input  logic [  VpnBits-1:0] i_lookup_vpn1,
+    // The head took page p's registered hit in this cycle
+    input  logic [          1:0] i_use,
+    output logic [          1:0] o_hit,
+    output logic [  PpnBits-1:0] o_ppn0,
+    output logic [  PpnBits-1:0] o_ppn1
+);
+  logic [1:0] ent_valid_q;
+  logic [1:0][VpnBits-1:0] ent_vpn_q;
+  logic [1:0][EpochBits-1:0] ent_epoch_q;
+  logic [1:0][PpnBits-1:0] ent_ppn_q;
+  logic victim_q;
+  logic [1:0] res_hit_q, res_slot_q;
+  logic [1:0][PpnBits-1:0] res_ppn_q;
+  logic kill;
+  logic [1:0][VpnBits-1:0] lookup_vpn;
+  logic [1:0][1:0] match;  // [page][entry]
+
+  assign kill = i_clear || i_invalidate;
+  assign lookup_vpn[0] = i_lookup_vpn0;
+  assign lookup_vpn[1] = i_lookup_vpn1;
+  for (genvar p = 0; p < 2; p++) begin : gen_page
+    for (genvar s = 0; s < 2; s++) begin : gen_entry
+      assign match[p][s] = ent_valid_q[s] && (ent_vpn_q[s] == lookup_vpn[p]) &&
+                           (ent_epoch_q[s] == i_epoch);
+    end
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      ent_valid_q <= '0;
+      victim_q    <= 1'b0;
+      res_hit_q   <= '0;
+    end else if (kill) begin
+      ent_valid_q <= '0;
+      victim_q    <= 1'b0;
+      res_hit_q   <= '0;
+    end else begin
+      for (int p = 0; p < 2; p++) begin
+        if (i_lookup[p]) res_hit_q[p] <= |match[p];
+        else if (!i_hold[p]) res_hit_q[p] <= 1'b0;
+      end
+      if (i_fill_valid) begin
+        ent_valid_q[victim_q] <= 1'b1;
+        victim_q <= !victim_q;
+      end else if (i_use[0] && res_hit_q[0]) begin
+        victim_q <= !res_slot_q[0];
+      end else if (i_use[1] && res_hit_q[1]) begin
+        victim_q <= !res_slot_q[1];
+      end
+    end
+  end
+
+  // Keys, pages and copies need no reset: the valid and hit bits qualify them.
+  always_ff @(posedge i_clk) begin
+    if (i_fill_valid) begin
+      ent_vpn_q[victim_q]   <= i_fill_vpn;
+      ent_epoch_q[victim_q] <= i_epoch;
+      ent_ppn_q[victim_q]   <= i_fill_ppn;
+    end
+    for (int p = 0; p < 2; p++) begin
+      if (i_lookup[p]) begin
+        res_slot_q[p] <= !match[p][0];
+        res_ppn_q[p]  <= match[p][0] ? ent_ppn_q[0] : ent_ppn_q[1];
+      end
+    end
+  end
+
+  assign o_hit  = res_hit_q;
+  assign o_ppn0 = res_ppn_q[0];
+  assign o_ppn1 = res_ppn_q[1];
+
+  // The formatter breaks each $past argument onto its own lines; keep these as written.
+  // verilog_format: off
+`ifdef VEC_PAGE_REUSE_PROOF
+  // Every input is free after reset. A watched translation (any page, frame
+  // and epoch) records whether it was filled since the last clear or
+  // invalidation; every entry and registered hit holding it must have been.
+  (* anyconst *) logic [VpnBits-1:0] f_vpn;
+  (* anyconst *) logic [PpnBits-1:0] f_ppn;
+  (* anyconst *) logic [EpochBits-1:0] f_epoch;
+  logic f_past_valid = 1'b0;
+  logic f_filled_q;
+  always_ff @(posedge i_clk) begin
+    f_past_valid <= 1'b1;
+    if (!f_past_valid) assume (i_rst);
+    if (i_rst) f_filled_q <= 1'b0;
+    else if (kill) f_filled_q <= 1'b0;
+    else if (i_fill_valid && (i_fill_vpn == f_vpn) && (i_fill_ppn == f_ppn) && (i_epoch == f_epoch))
+      f_filled_q <= 1'b1;
+    if (f_past_valid && !$past(i_rst)) begin
+      // Clearing and invalidation win over a fill and a lookup in their cycle.
+      if ($past(kill)) p_kill_wins : assert ((ent_valid_q == '0) && (res_hit_q == '0));
+      // The newest fill is never the next victim; a taken hit protects its
+      // entry from the next fill.
+      if ($past(!kill && i_fill_valid)) begin
+        p_fill_kept :
+        assert (ent_valid_q[!victim_q] && (ent_vpn_q[!victim_q] == $past(i_fill_vpn)) &&
+                (ent_epoch_q[!victim_q] == $past(i_epoch)) &&
+                (ent_ppn_q[!victim_q] == $past(i_fill_ppn)));
+      end else if ($past(!kill && i_use[0] && res_hit_q[0])) begin
+        p_use_protects : assert (victim_q == !$past(res_slot_q[0]));
+      end
+    end
+  end
+  // The page and epoch each registered result was looked up for, and the
+  // lookup's view of the entries
+  logic [1:0][VpnBits-1:0] f_res_vpn_q;
+  logic [1:0][EpochBits-1:0] f_res_epoch_q;
+  logic [1:0] f_match0, f_match1;
+  logic [PpnBits-1:0] f_ppn_e0, f_ppn_e1, f_res_ppn0, f_res_ppn1;
+  assign f_match0 = match[0];
+  assign f_match1 = match[1];
+  assign f_ppn_e0 = ent_ppn_q[0];
+  assign f_ppn_e1 = ent_ppn_q[1];
+  // The frames the head reads with each hit
+  assign f_res_ppn0 = o_ppn0;
+  assign f_res_ppn1 = o_ppn1;
+  always_ff @(posedge i_clk) begin
+    for (int q = 0; q < 2; q++) begin
+      if (i_lookup[q]) begin
+        f_res_vpn_q[q]   <= lookup_vpn[q];
+        f_res_epoch_q[q] <= i_epoch;
+      end
+    end
+  end
+  always_comb begin
+    if (f_past_valid) begin
+      if (ent_valid_q[0] && (ent_vpn_q[0] == f_vpn) && (ent_epoch_q[0] == f_epoch) &&
+          (ent_ppn_q[0] == f_ppn))
+        p_entry0_provenance : assert (f_filled_q);
+      if (ent_valid_q[1] && (ent_vpn_q[1] == f_vpn) && (ent_epoch_q[1] == f_epoch) &&
+          (ent_ppn_q[1] == f_ppn))
+        p_entry1_provenance : assert (f_filled_q);
+      if (res_hit_q[0] && (f_res_vpn_q[0] == f_vpn) && (f_res_epoch_q[0] == f_epoch) &&
+          (f_res_ppn0 == f_ppn))
+        p_hit0_provenance : assert (f_filled_q);
+      if (res_hit_q[1] && (f_res_vpn_q[1] == f_vpn) && (f_res_epoch_q[1] == f_epoch) &&
+          (f_res_ppn1 == f_ppn))
+        p_hit1_provenance : assert (f_filled_q);
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    if (f_past_valid && !$past(i_rst)) begin
+      // A lookup hits exactly when a valid entry has its page and epoch, and
+      // copies the frame of such an entry; a held result keeps its copy
+      // whatever the entries do; otherwise the result drops.
+      if ($past(!kill && i_lookup[0])) begin
+        p_lookup0_exact :
+        assert ((res_hit_q[0] == $past(|f_match0)) &&
+                (!res_hit_q[0] || ($past(f_match0[0]) && (f_res_ppn0 == $past(f_ppn_e0))) ||
+                 ($past(f_match0[1]) && (f_res_ppn0 == $past(f_ppn_e1)))));
+      end else if ($past(!kill && i_hold[0])) begin
+        p_hold0_stable :
+        assert ((res_hit_q[0] == $past(res_hit_q[0])) &&
+                (!res_hit_q[0] || (f_res_ppn0 == $past(f_res_ppn0))));
+      end else begin
+        p_idle0_drops : assert (!res_hit_q[0]);
+      end
+      if ($past(!kill && i_lookup[1])) begin
+        p_lookup1_exact :
+        assert ((res_hit_q[1] == $past(|f_match1)) &&
+                (!res_hit_q[1] || ($past(f_match1[0]) && (f_res_ppn1 == $past(f_ppn_e0))) ||
+                 ($past(f_match1[1]) && (f_res_ppn1 == $past(f_ppn_e1)))));
+      end else if ($past(!kill && i_hold[1])) begin
+        p_hold1_stable :
+        assert ((res_hit_q[1] == $past(res_hit_q[1])) &&
+                (!res_hit_q[1] || (f_res_ppn1 == $past(f_res_ppn1))));
+      end else begin
+        p_idle1_drops : assert (!res_hit_q[1]);
+      end
+    end
+  end
+  // Reachability: a hit on a filled entry, both entries live with a hit on
+  // each page from different entries, a held copy that outlives its evicted
+  // entry, and a hit dropped by invalidation.
+  always_ff @(posedge i_clk) begin
+    if (f_past_valid && !$past(i_rst) && !i_rst) begin
+      c_hit_after_fill : cover (o_hit[0] && f_filled_q && (o_ppn0 == f_ppn));
+      c_both_pages :
+      cover ((ent_valid_q == 2'b11) && (res_hit_q == 2'b11) && (res_slot_q[0] != res_slot_q[1]));
+      c_evicted_copy :
+      cover (res_hit_q[1] && $past(i_hold[1] && i_fill_valid && (victim_q == res_slot_q[1])) &&
+             (ent_vpn_q[res_slot_q[1]] != f_res_vpn_q[1]));
+      c_dropped : cover ($past(res_hit_q[0] && i_invalidate) && !res_hit_q[0]);
+    end
+  end
+`endif
+  // verilog_format: on
+endmodule : vec_page_reuse

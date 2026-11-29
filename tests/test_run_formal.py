@@ -61,6 +61,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "span_lemma_prove"): 60,
     ("vec_head_mmu", "stride_lemma_prove"): 60,
     ("vec_head_mmu", "index_lemma_prove"): 60,
+    ("vec_head_mmu", "page_reuse_prove"): 60,
+    ("vec_head_mmu", "page_reuse_cover"): 60,
     ("vec_head_prepare", "prepare_bmc"): 1200,
     ("vec_head_prepare", "prepare_cover"): 450,
     ("vec_unit_prepare", "write_port_bmc"): 2880,
@@ -1312,7 +1314,8 @@ FORMAL_TARGETS = [
         "Head vector translation before access, precise partial faults, commit shield "
         "and consumption of every commit; strided, indexed and uncached element runs in "
         "order with each element translated first, mid-run interrupt boundaries, precise "
-        "mid-run faults and pointer masking, with helper invariants proved by induction",
+        "mid-run faults and pointer masking, with helper invariants proved by induction; "
+        "translation reuse provenance, held copies and drop priority",
         tasks=(
             "bmc",
             "cover",
@@ -1338,6 +1341,8 @@ FORMAL_TARGETS = [
             "span_lemma_prove",
             "stride_lemma_prove",
             "index_lemma_prove",
+            "page_reuse_prove",
+            "page_reuse_cover",
         ),
     ),
     FormalTarget(
@@ -4063,6 +4068,16 @@ SBY_TASKS = [
         "index_lemma_prove",
         "Indexed head helper invariants and properties by induction for every fault page and "
         "interrupt mode, depth 4.",
+    ),
+    (
+        "page_reuse_prove",
+        "Head translation reuse by induction: entry and hit provenance, exact lookups, held "
+        "copies and drop priority, depth 3.",
+    ),
+    (
+        "page_reuse_cover",
+        "Head translation reuse reachability: hits from both entries, an evicted held copy and "
+        "a dropped hit.",
     ),
     ("bmc", "Check assertions up to the configured depth"),
     ("bmc_cdb", "Compare the first valid CDB packet across wrapper copies."),

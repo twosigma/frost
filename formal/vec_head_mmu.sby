@@ -23,6 +23,8 @@ run_hold_cover
 span_lemma_prove
 stride_lemma_prove
 index_lemma_prove
+page_reuse_prove reuse
+page_reuse_cover reuse
 
 [options]
 bmc: mode bmc
@@ -97,6 +99,12 @@ run_hold_cover: timeout 900
 span_lemma_prove: timeout 60
 stride_lemma_prove: timeout 60
 index_lemma_prove: timeout 60
+page_reuse_prove: mode prove
+page_reuse_prove: depth 3
+page_reuse_prove: timeout 60
+page_reuse_cover: mode cover
+page_reuse_cover: depth 10
+page_reuse_cover: timeout 60
 
 [engines]
 smtbmc boolector
@@ -152,9 +160,12 @@ run_hold_cover: chparam -set VLEN 128 vec_head_mmu
 span_lemma_prove: chparam -set VLEN 256 vec_head_mmu
 stride_lemma_prove: chparam -set VLEN 128 vec_head_mmu
 index_lemma_prove: chparam -set VLEN 128 vec_head_mmu
-hierarchy -top vec_head_mmu
+reuse: read -formal -D VEC_PAGE_REUSE_PROOF -sv vec_head_mmu.sv
+~reuse: hierarchy -top vec_head_mmu
+reuse: hierarchy -top vec_page_reuse
 script free_undefined.ys
-prep -top vec_head_mmu
+~reuse: prep -top vec_head_mmu
+reuse: prep -top vec_page_reuse
 bmc: select -assert-count 15 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 15 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 4 t:$check r:FLAVOR=cover %i
@@ -203,6 +214,8 @@ stride_lemma_prove: select -assert-count 70 t:$check r:FLAVOR=assert %i
 stride_lemma_prove: select -assert-count 3 t:$check r:FLAVOR=cover %i
 index_lemma_prove: select -assert-count 70 t:$check r:FLAVOR=assert %i
 index_lemma_prove: select -assert-count 6 t:$check r:FLAVOR=cover %i
+reuse: select -assert-count 13 t:$check r:FLAVOR=assert %i
+reuse: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

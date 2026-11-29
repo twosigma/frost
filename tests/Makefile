@@ -522,6 +522,13 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_page_reuse)
+# The head's translation reuse helper, declared beside the head in its file
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),ma_engine)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/misaligned/misaligned.f

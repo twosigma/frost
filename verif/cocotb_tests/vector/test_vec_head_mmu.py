@@ -844,8 +844,12 @@ async def _uncached_case(
     irq_withdraw_cycles: int | None = None,
     store_vregs: dict[int, int] | None = None,
     read_fn: Any = None,
+    observe: Any = None,
 ) -> dict[str, Any]:
-    """Run one vector memory instruction through cached and/or uncached ports."""
+    """Run one vector memory instruction through cached and/or uncached ports.
+
+    observe, if given, is called with the cycle number after every edge.
+    """
     vlen = len(dut.i_vrf_read_data)
     sew_code = eew_log2 if vsew_log2 is None else vsew_log2
     regs = {10: base & ((1 << 64) - 1), 11: stride & ((1 << 64) - 1)}
@@ -1129,6 +1133,8 @@ async def _uncached_case(
         bus_hold_prev = bus_hold
         port_rdy_prev = bool(port_rdy)
         await edge(dut)
+        if observe is not None:
+            observe(cycle)
     else:
         raise AssertionError("uncached case did not complete")
 
@@ -1511,3 +1517,72 @@ async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
     )
     assert res_irq_res["exc"] is None and res_irq_res["freed"]
     assert len(res_irq_res["unc_beats"]) == 4 and len(res_irq_res["vrf_writes"]) == 4
+
+
+def _reuse_entries(dut: Any) -> list[tuple[int, int, int] | None]:
+    """Read the head's translation reuse entries as (page, frame, epoch) or None."""
+    reuse = dut.u_page_reuse
+    valid = int(reuse.ent_valid_q.value)
+    vpns, ppns, epochs = (
+        int(x.value) for x in (reuse.ent_vpn_q, reuse.ent_ppn_q, reuse.ent_epoch_q)
+    )
+    vpn_w = len(reuse.ent_vpn_q) // 2
+    ppn_w = len(reuse.ent_ppn_q) // 2
+    epoch_w = len(reuse.ent_epoch_q) // 2
+    return [
+        (
+            (vpns >> (vpn_w * s)) & ((1 << vpn_w) - 1),
+            (ppns >> (ppn_w * s)) & ((1 << ppn_w) - 1),
+            (epochs >> (epoch_w * s)) & ((1 << epoch_w) - 1),
+        )
+        if (valid >> s) & 1
+        else None
+        for s in range(2)
+    ]
+
+
+@cocotb.test()
+async def test_reuse_fills_normalized_pages(dut: Any) -> None:
+    """Successful cached walks fill normalized 4 KiB pages; NC and EVAL leaves never do."""
+    # vlse32.v v8, (x10), x11: one element on each of pages 0x400..0x403. Pages
+    # 0x400, 0x401 and 0x403 are one 2 MiB leaf, whose 4 KiB frames differ;
+    # page 0x402 is an Svpbmt NC alias evaluated in HM_WALK_EVAL_P0.
+    vlse32 = (
+        (2 << 26) | (1 << 25) | (11 << 20) | (10 << 15) | (6 << 12) | (8 << 7) | 0x07
+    )
+    super_leaf = {"ppn": 0x83200, "level": 1}
+    page_map = {
+        0x400: super_leaf,
+        0x401: super_leaf,
+        0x402: {"ppn": 0xC0010, "pbmt": 1},
+        0x403: super_leaf,
+    }
+    seen: dict[int, int] = {}
+
+    def observe(cycle: int) -> None:
+        for entry in _reuse_entries(dut):
+            if entry is None:
+                continue
+            vpn, ppn, epoch = entry
+            assert epoch == int(dut.prepare_epoch_q.value), (cycle, entry)
+            assert seen.setdefault(vpn, ppn) == ppn, (cycle, entry, seen)
+
+    res = await _uncached_case(
+        dut,
+        insn=vlse32,
+        base=0x400FF0,
+        stride=0x1000,
+        vl=4,
+        eew_log2=2,
+        store=0,
+        translate=1,
+        page_map=page_map,
+        observe=observe,
+    )
+    assert res["exc"] is None and res["freed"], res
+    assert [d["ppn0"] for d in res["cached_descs"]] == [0x83200, 0x83201, 0x83203]
+    assert [b["addr"] for b in res["unc_beats"]] == [0xC0010FF0]
+    assert seen == {0x400: 0x83200, 0x401: 0x83201, 0x403: 0x83203}, seen
+    assert _reuse_entries(dut) == [None, None], (
+        "the reuse entries outlived the instruction"
+    )
