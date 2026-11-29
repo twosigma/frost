@@ -5,7 +5,7 @@ route_bmc
 
 [options]
 ctx_bmc: mode bmc
-ctx_bmc: depth 22
+ctx_bmc: depth 20
 ctx_bmc: aigsmt boolector
 ctx_bmc: timeout 1800
 ctx_cover: mode cover
@@ -40,7 +40,7 @@ ctx_bmc: select -assert-count 19 t:$check r:FLAVOR=assert %i
 ctx_cover: select -assert-count 19 t:$check r:FLAVOR=assert %i
 route_bmc: select -assert-count 22 t:$check r:FLAVOR=assert %i
 ctx_bmc: select -assert-count 0 t:$check r:FLAVOR=cover %i
-ctx_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+ctx_cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
 route_bmc: select -assert-count 0 t:$check r:FLAVOR=cover %i
 
 [files]

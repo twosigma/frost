@@ -48,12 +48,20 @@
   and, for a load, after its last VRF write; at most one context completes
   per cycle.
 
-  With no context live, any command is accepted. A retired load span
-  (i_free_vmt_on_done) may also start in the free context while an older
-  load drains, once the issue datapath is idle and a registered check, made
-  from the command a cycle after it was first presented, finds that its
-  destination group does not meet the live load's (their VRF writes would
-  otherwise reorder). Stores, element runs and partial launches start only
+  With no context live, any command is accepted. A retired span
+  (i_free_vmt_on_done) may also start in the free context while the other
+  command drains, once the issue datapath is idle and a registered check,
+  made from the command a cycle after it was first presented, finds no
+  conflict with the live command: its registers must not meet a live load's
+  destination group (a later load would reorder their writes; a later store
+  would read before the load's data arrives), and its VMT sectors, which
+  cover every sector it may touch, must not meet those of a live store, or
+  for a store those of a live load. A store is therefore posted: once its
+  payload is captured the next span can start while the store waits for its
+  acknowledgements, and its VMT entry stays live until the last of them.
+  The coherence home keeps admitted requests to one sector in order, and
+  this unit admits them in instruction order, but the check keeps the local
+  rule independent of that. Element runs and partial launches start only
   when the unit is empty. A store's source registers are free for later
   writers once every byte is captured: the datapath starts a later command
   only after the store's last sector is queued. o_load_mask and
@@ -385,13 +393,26 @@ module vec_vmu #(
   assign ctx_enter_done[0] = ctx_drained[0];
   assign ctx_enter_done[1] = ctx_drained[1] && !ctx_drained[0];
 
+  // Segments as riscv_pkg::vmt_seg_t bits: {valid, ppn, s_lo, s_hi}
+  function automatic logic seg_overlap(input logic [SegW-1:0] a, input logic [SegW-1:0] b);
+    seg_overlap = a[SegW-1] && b[SegW-1] && (a[SegW-2:14] == b[SegW-2:14]) &&
+                  (a[13:7] <= b[6:0]) && (b[13:7] <= a[6:0]);
+  endfunction
+
   // Ordering check of the presented command against the live contexts,
   // registered and used a cycle after the command first appears: the
   // command changes only at an acceptance, and otherwise the live set only
   // shrinks, which cannot make a clear verdict wrong.
   logic cmd_conflict, cmd_seen_q, cmd_clear_q;
-  assign cmd_conflict = i_is_store || (|(ctx_live_q & ctx_store_q)) ||
-                        (|(cmd_reg_mask & o_load_mask));
+  always_comb begin
+    cmd_conflict = |(cmd_reg_mask & o_load_mask);
+    for (int c = 0; c < NumCtx; c++) begin
+      logic meet0, meet1;
+      meet0 = seg_overlap(i_seg0, ctx_seg0_q[c]) || seg_overlap(i_seg0, ctx_seg1_q[c]);
+      meet1 = seg_overlap(i_seg1, ctx_seg0_q[c]) || seg_overlap(i_seg1, ctx_seg1_q[c]);
+      if (ctx_live_q[c] && (ctx_store_q[c] || i_is_store) && (meet0 || meet1)) cmd_conflict = 1'b1;
+    end
+  end
 
   logic alloc_ctx, cmd_accept, unit_empty, overlap_ok;
   assign alloc_ctx = !ctx_free[0];
@@ -760,7 +781,11 @@ module vec_vmu #(
 
 `ifdef VEC_VMU_CTX_COVER
   always_ff @(posedge i_clk) begin
-    if (!i_rst) c_queue_full : cover (pay_valid_q == 2'b11);
+    if (!i_rst) begin
+      // Reachable once a posted store drains beside a load.
+      c_done_collision : cover (ctx_drained == 2'b11);
+      c_queue_full : cover (pay_valid_q == 2'b11);
+    end
   end
 `endif
 

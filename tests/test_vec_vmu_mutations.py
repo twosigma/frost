@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Negative witnesses for the memory unit's context ordering and completion."""
+"""Negative witnesses for the memory unit's context ordering, completion and posting."""
 
 from collections import deque
 from pathlib import Path
@@ -26,13 +26,39 @@ from sby_config import stage_proof
 ROOT = Path(__file__).resolve().parents[1]
 
 # Each planted bug, the text it replaces in vec_vmu.sv and the safety
-# property that must fail.
+# properties of which one must fail.
 MUTATIONS = {
     # A later load may share the destination group of a live load.
     "register_order": (
-        "(|(cmd_reg_mask & o_load_mask))",
-        "1'b0",
-        "p_loads_disjoint",
+        "cmd_conflict = |(cmd_reg_mask & o_load_mask);",
+        "cmd_conflict = 1'b0;",
+        ("p_loads_disjoint",),
+    ),
+    # Both contexts may complete on one edge, losing one completion.
+    "completion": (
+        "assign ctx_enter_done[1] = ctx_drained[1] && !ctx_drained[0];",
+        "assign ctx_enter_done[1] = ctx_drained[1];",
+        # The lost command leaves the unit idle with a stale busy or mask output.
+        ("p_idle_empty", "p_store_busy", "p_load_mask"),
+    ),
+    # A command may complete once its requests are issued, before their
+    # responses arrive.
+    "early_completion": (
+        "ctx_drained[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_slot_busy[c] && !ctx_wb_busy[c];",
+        "ctx_drained[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_wb_busy[c];",
+        ("p_done_drained",),
+    ),
+    # A later load may read a sector a posted store has not finished writing.
+    "memory_raw": (
+        "(ctx_store_q[c] || i_is_store)",
+        "i_is_store",
+        ("p_after_older_store",),
+    ),
+    # A later store may write a sector an older load has not finished reading.
+    "memory_war": (
+        "(ctx_store_q[c] || i_is_store)",
+        "ctx_store_q[c]",
+        ("p_store_after_older_load",),
     ),
 }
 
@@ -40,7 +66,7 @@ MUTATIONS = {
 @pytest.mark.formal
 @pytest.mark.parametrize("bug", sorted(MUTATIONS))
 def test_vec_vmu_context_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
-    """Every context-ordering mutation must fail a named property with a trace."""
+    """Every context-ordering mutation must fail one of its named properties with a trace."""
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys is unavailable")
     proof = stage_proof(ROOT / "formal/vec_vmu_ctx.sby", ROOT, tmp_path)
@@ -49,7 +75,7 @@ def test_vec_vmu_context_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     assert proof.read_text(encoding="utf-8").count("ctx_bmc: abc bmc3") == 1
     source = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv"
     text = source.read_text(encoding="utf-8")
-    old, new, property_name = MUTATIONS[bug]
+    old, new, properties = MUTATIONS[bug]
     assert text.count(old) == 1, bug
     source.write_text(text.replace(old, new), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
@@ -65,5 +91,5 @@ def test_vec_vmu_context_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     with logfile.open(encoding="utf-8") as log:
         output = "".join(deque(log, maxlen=120))
     assert result.returncode != 0, f"Mutation survived: {bug}"
-    assert "DONE (FAIL," in output and property_name in output, output
+    assert "DONE (FAIL," in output and any(p in output for p in properties), output
     assert list(proof.parent.glob("vec_vmu_ctx_ctx_bmc/engine_*/trace*.vcd")), output

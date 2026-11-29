@@ -275,7 +275,7 @@ def test_vector_directed_replay(
     plan = test_testrig.prepare_inputs(arguments, tmp_path, config)
     trace_dir = tmp_path / "vector"
     assert plan.command == ["-d", str(trace_dir)]
-    expected = (45, instructions + 27737) if vector_directed else (15, instructions)
+    expected = (46, instructions + 27841) if vector_directed else (15, instructions)
     assert (plan.traces, plan.instructions) == expected
     assert len(list(trace_dir.glob("vector_42_*.S"))) == 12
     for family in ("integer", "fp", "memory"):
@@ -303,6 +303,7 @@ def test_vector_directed_replay(
         ("vector_scalar_nc_io_order.S", 89, 72),
         ("vector_prepare_pte_order.S", 62, 21),
         ("vector_page_reuse.S", 759, 201),
+        ("vector_posted_order.S", 104, 110),
         ("vector_int_widen_narrow.S", 1753, 871),
         ("vector_fixed_point.S", 1701, 1206),
         ("vector_fp_single.S", 1446, 1068),
@@ -859,6 +860,63 @@ def _check_prepare_pte_order_readbacks(
     )
 
 
+def _check_posted_order_readbacks(
+    trace: Path, blocks: list[str], words: list[int]
+) -> None:
+    """Require each overlapping operation immediately after its vector store."""
+    stores = [
+        i
+        for i, word in enumerate(words)
+        if test_testrig.run_stats.is_vector_store(word)
+    ]
+    # The cached store and what follows it at once, without a fence or CSR:
+    # a load of its bytes, a store into its sector, an uncached load and
+    # store, a fence, and an AMO with an LR/SC pair.
+    windows = {
+        0x02046427: (0x02046487,),  # vse32.v v8, (s0): vle32.v v9, (s0)
+        0x020F65A7: (0x020FE627,),  # vse32.v v11, (t5): vse32.v v12, (t6)
+        0x0206E727: (0x0204E787, 0x0204E727),  # vse32.v v14, (a3): uncached load, store
+        0x0207E627: (0x0FF0000F,),  # vse32.v v12, (a5): fence
+        0x020E6727: (
+            0x006E252F,
+            0x100EA52F,
+            0x186EA5AF,
+        ),  # vse32.v v14, (t3): AMO, LR, SC
+    }
+    seen = []
+    omit: set[int] = set()
+    for index in stores:
+        window = windows.get(words[index])
+        if window is None or index in omit:
+            continue
+        assert tuple(words[index + 1 : index + 1 + len(window)]) == window, (
+            f"{trace.name}: the overlapping operation must follow its store at once"
+        )
+        for offset in range(1, len(window) + 1):
+            if window[offset - 1] != 0x0FF0000F:
+                assert re.search(r"(?m)^\.assert trap == 0\b", blocks[index + offset])
+            omit.add(index + offset)
+        seen.append(words[index])
+    assert sorted(seen) == sorted(windows), f"{trace.name}: missing an overlap case"
+    # The second store into the sector and the uncached store are read back
+    # word by word after the windows, with asserted values.
+    loads = {
+        (word >> 15 & 0x1F, (word >> 20) & 0xFFF)
+        for i, word in enumerate(words)
+        if word & 0x707F == 0x6003
+        and re.search(r"(?m)^\.assert rd_wdata == ", blocks[i])
+    }
+    for offset in (8, 12, 16, 20):
+        assert (30, offset) in loads, f"{trace.name}: second sector store byte {offset}"
+    for offset in (0, 4, 8, 12):
+        assert (9, offset) in loads, f"{trace.name}: uncached store byte {offset}"
+    _check_vector_mem_store_readbacks(
+        trace,
+        [b for i, b in enumerate(blocks) if i not in omit],
+        [w for i, w in enumerate(words) if i not in omit],
+    )
+
+
 def _check_vector_store_readbacks(traces: Iterable[Path]) -> None:
     """Each vector store must assert a trap or read back all written elements."""
     for trace in traces:
@@ -874,6 +932,9 @@ def _check_vector_store_readbacks(traces: Iterable[Path]) -> None:
             continue
         if trace.name == "vector_scalar_nc_io_order.S":
             _check_nc_io_order_readbacks(trace, blocks, words)
+            continue
+        if trace.name == "vector_posted_order.S":
+            _check_posted_order_readbacks(trace, blocks, words)
             continue
         if trace.name in (
             "vector_unit_stride.S",
@@ -5137,6 +5198,7 @@ def test_vector_vstart_resume_two_sail_agree(tmp_path: Path, vlen: int) -> None:
         "vector_scalar_nc_io_order.S",
         "vector_prepare_pte_order.S",
         "vector_page_reuse.S",
+        "vector_posted_order.S",
     ),
 )
 def test_vector_uncached_words_match_assembler(tmp_path: Path, trace_name: str) -> None:

@@ -67,7 +67,13 @@ FIXTURE_PROOFS = {
         f"tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[{case}]": (
             ROOT / "formal/vec_vmu_ctx.sby"
         )
-        for case in ("register_order",)
+        for case in (
+            "completion",
+            "early_completion",
+            "memory_raw",
+            "memory_war",
+            "register_order",
+        )
     },
     **{
         f"tests/test_vec_scalar_boundary_mutations.py::test_vec_scalar_boundary_rejects_missing_mmio[{case}]": (

@@ -33,7 +33,7 @@
 // no store request to a sector of an older live load, no two live loads
 // sharing a destination register, no gather of a register an older live
 // load still writes, and no load write of a register an older live store has
-// not finished reading. With VMU_ROUTE_PROOF, a watched byte of one load
+// not finished reading. With VEC_VMU_ROUTE_PROOF, a watched byte of one load
 // command must reach its register with the data its sector's response
 // carried, under arbitrary response order across the contexts.
 module vec_vmu_ctx_formal (
@@ -391,19 +391,24 @@ module vec_vmu_ctx_formal (
     assume (f_present && f_xr_grant);
     assume ((f_resp_data == '0) && (f_xr_data == '0));
   end
-  logic f_both_loads_q;
+  logic f_posted_q, f_both_loads_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
+      f_posted_q     <= 1'b0;
       f_both_loads_q <= 1'b0;
     end else begin
       for (int j = 0; j < NCmd; j++) begin
         if (req_fire && (2'(j) < f_rq_k_q) && f_live_q[j] && !f_store[j] && !f_store[f_rq_k_q])
           f_both_loads_q <= 1'b1;
+        // A later command's request while an older store waits for its
+        // acknowledgements: the store is posted.
+        if (req_fire && (2'(j) < f_rq_k_q) && f_live_q[j] && f_store[j]) f_posted_q <= 1'b1;
       end
       c_two_live : cover (f_live_count == 2'd2);
       // The third command takes a context a completed command freed.
       c_context_reuse : cover (accept && (f_acc_q == 2'd2));
       c_loads_overlap : cover (f_both_loads_q);
+      c_posted_store : cover (f_posted_q);
       c_four_identities :
       cover (f_out_q[0] + f_out_q[1] + f_out_q[2] + f_out_q[3] + f_out_q[4] + f_out_q[5] == 3'd4);
       c_reordered : cover (lc_resp_valid && (f_out_cmd_q[f_resp_slot] != 2'd0) && f_live_q[0]);
