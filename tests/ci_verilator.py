@@ -530,8 +530,9 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "[cache_counters_openocd] or [hw_debug_check_openocd]",
             },
         },
-        # The unit benches run serially in two jobs of about equal duration.
-        # tests/test_run_cocotb.py assigns each bench to one of them.
+        # Two unit jobs retain room to grow under the six-hour hosted limit.
+        # tests/test_run_cocotb.py assigns the benches; the fast shard check
+        # budgets them from fixtures/ci_unit_budgets.json, including uploads.
         {
             "mem_config": "bram",
             "shard": {

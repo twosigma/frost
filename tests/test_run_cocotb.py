@@ -7053,10 +7053,11 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in two jobs of about equal duration (the "Unit
-# Tests A" and "Unit Tests B" shards of the Verilator job). The benches below
-# belong to job B and carry the cocotb_unit_b mark; every other bench is in job
-# A and carries cocotb_unit_a. A new bench joins job A until it is added here.
+# CI runs the unit benches in "Unit Tests A" and "Unit Tests B". The benches
+# below carry cocotb_unit_b; every other bench carries cocotb_unit_a. The fast
+# shard check charges each bench against fixtures/ci_unit_budgets.json and
+# requires both jobs to stay below 288 minutes, including setup and uploads.
+# New benches join A; add their budget and move benches to B when needed.
 UNIT_TESTS_IN_JOB_B = frozenset(
     {
         "aplic_default",
@@ -7104,7 +7105,9 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "coherence_line_client_link1",
         "coherence_prefetch",
         "coherence_prefetch_contention_off",
+        "coherence_stale_line",
         "coherence_stale_line_prefetch_l2",
+        "coherence_stale_line_pressure",
         "coherence_store_pressure_link1",
         "coherence_stream_dirty",
         "coherent_axi_ingress",
@@ -7120,6 +7123,9 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "data_mem_request_router_axi",
         "data_mem_response_mux",
         "data_mem_response_mux_xilinx",
+        "ddr_dma_reset",
+        "ddr_dma_reset_link",
+        "ddr_dma_reset_stopped",
         "debug_fetch_barrier",
         "debug_module",
         "decoded_bundle_queue",

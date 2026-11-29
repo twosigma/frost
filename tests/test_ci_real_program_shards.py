@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Keep every collected real program in one appropriately sized CI shard."""
+"""Keep every collected program and unit bench in one suitably sized CI shard."""
 
 import json
 import re
@@ -56,6 +56,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
 COMPLEMENT = "Runtime and other"
 SHARD_TITLE_PREFIX = "Real Programs ("
 BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_real_program_budgets.json"
+UNIT_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_unit_budgets.json"
 DEFAULT_TIMEOUT_MINUTES = 240
 TIMEOUT_CEILING_MINUTES = 300
 LONG_PROGRAM_SECONDS = 30 * 60
@@ -248,7 +249,9 @@ def test_toggle_job_timeouts_fit_budgeted_work() -> None:
         if "excluded_cases" in budget:
             continue
         if name.startswith("Unit Tests"):
-            assert emitted[tier, name]["timeout_minutes"] == ceil(1.8 * observed / 60)
+            assert emitted[tier, name]["timeout_minutes"] == min(
+                360, ceil(1.8 * observed / 60)
+            )
             continue
         parts = budget["parts"]
         if observed > 216 * 60:
@@ -479,7 +482,7 @@ def test_program_shards_fit_wall_time_budgets(
 
 
 def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
-    """Require each unit bench to select one of the two unit-test CI jobs."""
+    """Require one job per bench and measured plans below 80% of the job limit."""
     jobs = [
         job["shard"]
         for job in VERILATOR_MATRIX["include"]
@@ -510,14 +513,23 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         ]
     wrong = {name: names for name, names in selected.items() if len(names) != 1}
     assert not wrong, f"Unit benches must select exactly one job: {wrong}"
-    counts = [
-        sum(job == [n] for job in selected.values())
-        for n in ("Unit Tests A", "Unit Tests B")
-    ]
-    assert min(counts) > 0
-    # The assignment halves the benches by measured time, so neither job may
-    # hold much more than half of them.
-    assert max(counts) <= 0.6 * len(UNIT_TESTS), counts
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    case_seconds = budgets["case_seconds"]
+    assert case_seconds.keys() == set(UNIT_TESTS), "update unit-bench budgets"
+    assert all(
+        type(seconds) is int and seconds > 0 for seconds in case_seconds.values()
+    )
+    overhead = budgets["job_overhead_seconds"]
+    assert type(overhead) is int and overhead >= 0
+    toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
+    for job in jobs:
+        cases = [name for name, matches in selected.items() if matches == [job["name"]]]
+        assert cases, job["name"]
+        planned = overhead + sum(case_seconds[name] for name in cases)
+        timeout = job.get("timeout_minutes", 360) * 60
+        assert planned < timeout * 80 // 100, (job["name"], planned, timeout)
+        # Unit coverage is identical in regular and manual toggle runs.
+        assert toggle_budgets[job["name"]]["observed_seconds"] == planned
 
 
 def test_shard_time_limits_stay_within_github_and_policy(
