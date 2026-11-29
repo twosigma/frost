@@ -903,18 +903,21 @@ module vec_unit #(
       !flush_spec_d1_q && !i_flush_en && (|ov_pend_q);
 
   // Older-ROB hazard check for the selected tag (pure flop inputs, aligned
-  // power-of-two register-group membership without subtractors).
-  logic [TagW-1:0] ov_age;
+  // power-of-two register-group membership without subtractors). Entry j is
+  // older when it lies in the circular interval [head_tag_q, ov_tag_q): each
+  // constant index is compared with both tags, and one shared bit says
+  // whether the interval wraps, so no age subtraction sits on this path.
+  logic ov_no_wrap;
   logic [RobDepth-1:0] ov_rob_blk;
   logic ov_older_rob_hazard;
-  assign ov_age = ov_tag_q - head_tag_q;
+  assign ov_no_wrap = (head_tag_q <= ov_tag_q);
   always_comb begin
     for (int j = 0; j < RobDepth; j++) begin
-      logic [TagW-1:0] j_age;
-      logic j_older;
+      logic j_from_head, j_before_ov, j_older;
       logic hit_vs2, hit_v0, hit_vl;
-      j_age = TagW'(j) - head_tag_q;
-      j_older = (j_age < ov_age);
+      j_from_head = (TagW'(j) >= head_tag_q);
+      j_before_ov = (TagW'(j) < ov_tag_q);
+      j_older = ov_no_wrap ? (j_from_head && j_before_ov) : (j_from_head || j_before_ov);
       hit_vs2 = rob_vload_q[j] ||
           (rob_vwrite_q[j] && reg_in_aligned_group(ov_vs2, rob_vd_q[j], rob_wlog2_q[j]));
       hit_v0 = ov_masked && (rob_vload_q[j] || rob_wr_v0_q[j]);
