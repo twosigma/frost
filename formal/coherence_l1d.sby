@@ -190,7 +190,7 @@ putselect: timeout 600
 longbmc: timeout 3600
 # With full-line stores in the model the scripted stream BMC takes about 37
 # minutes; CI runners take up to about 2.2 times as long.
-coh_l1d_stream_bmc: timeout 5100
+coh_l1d_stream_bmc: timeout 7200
 streamscript: depth 42
 nostore: depth 24
 bulk: depth 32
@@ -252,7 +252,7 @@ zmulti: depth 30
 contract: timeout 900
 zstreamhint: depth 31
 zstreamline: depth 31
-zstreamline: timeout 3600
+zstreamline: timeout 5400
 zstreamupper: depth 31
 # Endpoint 0 previously completed in about 46 minutes, and endpoint 2 in 1022
 # seconds. Endpoint 1's read, store, look-ahead, prefetch and remaining-operation

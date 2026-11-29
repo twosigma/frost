@@ -128,7 +128,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherent_hart_cache", "coh_hart_maint_free_owned_prove"): 7200,
     ("coherent_hart_cache", "coh_hart_maint_free_prove"): 7200,
     ("coherent_hart_cache", "coh_hart_maint_four_bmc"): 7200,
-    ("coherence_l1d", "coh_l1d_stream_bmc"): 5100,
+    ("coherence_l1d", "coh_l1d_stream_bmc"): 7200,
     ("coherence_l1d", "coh_l1d_stream_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_cover"): 1200,
     ("coherence_l1d", "coh_l1d_hint_cover"): 1200,
@@ -177,7 +177,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_withdraw_full_cover"): 5160,
     ("coherence_l1d", "coh_l1d_full_hold_cover"): 1200,
     ("coherence_l1d", "coh_l1d_buffer_contract_bmc"): 900,
-    ("coherence_l1d", "coh_l1d_zero_stream_line_bmc"): 3600,
+    ("coherence_l1d", "coh_l1d_zero_stream_line_bmc"): 5400,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep0_bmc"): 6120,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_read_bmc"): 4200,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_store_bmc"): 900,
@@ -5070,7 +5070,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherent_hart_cache_coh_hart_maint_owned_prove": "Hart maintenance",
         "coherent_hart_cache_coh_hart_maint_free_owned_prove": "Hart snapshot ownership",
         "coherent_hart_cache_coh_hart_maint_free_prove": "Hart snapshot ownership",
-        "coherence_l1d_coh_l1d_stream_bmc": "Hart maintenance",
+        "coherence_l1d_coh_l1d_stream_bmc": "Coherence L1D scripted control",
         "coherence_l1d_coh_l1d_stream_free_nostore_bmc": "Hart maintenance",
         "coherence_l1d_coh_l1d_stream_outlier_prove": "Hart maintenance",
         "coherence_l1d_coh_l1d_stream_free_bmc": "Coherence L1D free stream",
@@ -11381,7 +11381,7 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
         ("multi_bmc", "30", "18000", "abc bmc3 -c"),
         ("payload_bmc", "40", "5400", "abc bmc3 -c"),
         ("stream_hint_bmc", "31", "1200", "abc bmc3 -c"),
-        ("stream_line_bmc", "31", "3600", "abc bmc3 -g"),
+        ("stream_line_bmc", "31", "5400", "abc bmc3 -g"),
         ("stream_upper_ep0_bmc", "31", "6120", "abc bmc3 -c"),
         ("stream_upper_ep1_read_bmc", "31", "4200", "abc bmc3 -g"),
         ("stream_upper_ep1_store_bmc", "31", "900", "abc bmc3 -g"),
@@ -12636,7 +12636,7 @@ def test_stream_partition_models_match(prefix: str, depth: int, scripted: bool) 
             assert options == {
                 "mode": "bmc",
                 "depth": str(depth),
-                "timeout": "5100" if scripted and role == "bmc" else "3600",
+                "timeout": "7200" if scripted and role == "bmc" else "3600",
                 "aigsmt": "boolector",
                 "expect": "PASS",
             }
@@ -13087,7 +13087,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         assert config.keys() == {"[options]", "[engines]", "[script]", "[files]"}
         options = dict(line.split(maxsplit=1) for line in config["[options]"])
         options.setdefault("expect", "PASS")
-        timeout = {"coh_l1d_stream_bmc": "5100"}.get(task, "3600")
+        timeout = {"coh_l1d_stream_bmc": "7200"}.get(task, "3600")
         if outlier:
             timeout = "2400"
         elif bulk:
@@ -14971,7 +14971,7 @@ def test_fatal_frame_validation(
         ("coherent_hart_cache", "coh_hart_maint_free_owned_prove", 7200),
         ("coherent_hart_cache", "coh_hart_maint_free_prove", 7200),
         ("coherent_hart_cache", "coh_hart_maint_four_bmc", 7200),
-        ("coherence_l1d", "coh_l1d_stream_bmc", 5100),
+        ("coherence_l1d", "coh_l1d_stream_bmc", 7200),
         ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_outlier_prove", 2400),
         ("coherence_l1d", "coh_l1d_stream_hold_bmc", 3600),

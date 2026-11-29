@@ -1731,12 +1731,12 @@ jobs:
             timeout_minutes: 180
           # The two hinted zero stream BMCs that finish within an hour (the
           # original stream properties and the same-block twin rule) and the two
-          # scheduled full-buffer zero covers: 140 minutes of allowances.
+          # scheduled full-buffer zero covers: 170 minutes of allowances.
           - shard: Coherence L1D zero schedules
             pytest_filter: >-
               coh_l1d_zero_stream_hint_bmc or coh_l1d_zero_stream_line_bmc or
               coh_l1d_zero_progress_cover or coh_l1d_zero_request_cover
-            timeout_minutes: 150
+            timeout_minutes: 230
           # Upper-sector request exclusion with the store queue's hints free, by
           # holding endpoint: endpoints 0 and 2 share a job (147 minutes of
           # allowances); endpoint 1's case, split by the operation in
@@ -1795,8 +1795,13 @@ jobs:
           - shard: Coherence L1D local control
             pytest_filter: coh_l1d_local_control_bmc
             timeout_minutes: 80
+          # The scripted control task has 120 minutes of allowance; with ten
+          # minutes for setup, it uses less than 80% of its job limit.
+          - shard: Coherence L1D scripted control
+            pytest_filter: coh_l1d_stream_bmc
+            timeout_minutes: 165
           # Keep the scripted stream's payload holds at the same depth as
-          # its control assertions, in parallel with the hart job.
+          # its control assertions, in a parallel job.
           - shard: Coherence L1D scripted holds
             pytest_filter: coh_l1d_stream_hold_bmc
             timeout_minutes: 75
@@ -1926,12 +1931,12 @@ jobs:
             pytest_filter: coh_l1d_stream_free_bmc or coh_array4_port_bmc
             timeout_minutes: 330
           # The hart maintenance composition proof and its ownership lemmas
-          # share a job with the scripted and store-free eight-endpoint L1D
-          # stream BMCs and their independent unbounded payload proof.
+          # share a job with the store-free eight-endpoint L1D stream BMC and
+          # its independent unbounded payload proof: 240 minutes of allowances.
           - shard: Hart maintenance
             pytest_filter: >-
               coh_hart_maint_prove or coh_hart_maint_owned_prove or
-              coh_l1d_stream_bmc or coh_l1d_stream_free_nostore_bmc or
+              coh_l1d_stream_free_nostore_bmc or
               coh_l1d_stream_outlier_prove
             timeout_minutes: 335
           # Two 120-minute PDR allowances and ten minutes for setup.

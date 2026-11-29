@@ -68,7 +68,7 @@ have 90 minutes each and `coh_l1d_full_payload_bmc` 95 minutes at depth 40; `coh
 80; `coh_l1d_full_cover` and `coh_l1d_full_lookahead_cover` have 120
 minutes each at depth 80; `coh_l1d_withdraw_full_cover` has 86 minutes at
 depth 80; `coh_l1d_zero_stream_hint_bmc` has 20 minutes and
-`coh_l1d_zero_stream_line_bmc` 60 minutes at depth 31, the upper-sector endpoint 0 and 2
+`coh_l1d_zero_stream_line_bmc` 90 minutes at depth 31, the upper-sector endpoint 0 and 2
 cases 102 and 45 minutes, and endpoint 1's read, store, look-ahead, prefetch and
 remaining-operation parts 70, 15, 5, 15 and 5 minutes, all at depth 31;
 `coh_l1d_zero_stream_bmc` has 20 minutes at depth 170; and
@@ -78,7 +78,7 @@ minutes at depths 160 and 170. The full-line hold cover
 contract task (`coh_l1d_buffer_contract_bmc`) 15 minutes at depth 30.
 `coh_l1d_answer_bmc` and `coh_l1d_stream_answer_bmc` have 60 minutes each at
 depths 20 and 16.
-`coh_l1d_stream_free_bmc` has 180 minutes and `coh_l1d_stream_bmc` 85 minutes;
+`coh_l1d_stream_free_bmc` has 180 minutes and `coh_l1d_stream_bmc` 120 minutes;
 `coh_l1d_stream_hold_bmc`, `coh_l1d_stream_free_nostore_bmc` and
 `coh_l1d_stream_free_nostore_hold_bmc` have 60 minutes each.
 The allowances of the zero stream tasks are at least 2.2 times, and those of
@@ -109,6 +109,13 @@ its 2,700-second allowance gives 2.64 times that measurement. The endpoint
 `coh_l1d_turn_cover` passed in 475.8 seconds and has a 1,200-second allowance,
 giving 2.52 times that measurement. Its dedicated 40-minute job uses 75% of
 the limit for the task allowance and ten minutes of setup.
+`coh_l1d_zero_stream_line_bmc` passed in 1,876.7 seconds; its 5,400-second
+allowance gives 2.88 times that measurement. The CI job for the zero schedules allows
+230 minutes: 170 minutes of task allowances plus ten minutes for setup use
+78.3% of that limit.
+`coh_l1d_stream_bmc` passed in 2,546.0 seconds; its 7,200-second allowance
+gives 2.83 times that measurement. Its dedicated 165-minute job uses 78.8%
+of the limit for the task allowance and ten minutes of setup.
 
 `coh_l1d_perf_prove` uses depth 4 and a 120-second limit to prove that the
 L1D performance event stream equals the direct serializer delayed by one
@@ -215,9 +222,11 @@ no assumptions. No case assumes a result from another case.
 CI assigns the CSR profiling-on, CSR profiling-off, and reorder-buffer tasks
 to separate jobs with 124-, 120-, and 125-minute limits. These jobs also run selected
 local-atomic tasks, and the CSR profiling-on job runs the L1D local ownership
-proofs. The hart maintenance proof, its ownership induction, the scripted
-and store-free eight-endpoint L1D stream control BMCs, and their independent
-unbounded payload proof share a job with a 335-minute limit.
+proofs. The hart maintenance proof, its ownership induction, the store-free
+eight-endpoint L1D stream control BMC and its independent unbounded payload
+proof share a job with a 335-minute limit. Their 240 minutes of allowances
+plus ten minutes for setup use 74.6% of that limit. The scripted L1D stream
+control BMC has its own 165-minute job.
 Hart snapshot ownership runs two additional PDR tasks on the same
 free-state model. The first proves all 286 ownership facts without
 assumptions. The read-request fact pairs each IF or PTW bridge with its
@@ -252,7 +261,7 @@ alone with a 260-minute limit. `coh_l1d_zero_payload_bmc`,
 `coh_l1d_zero_lookahead_cover` and `coh_l1d_zero_stream_bmc` share a
 180-minute job (150 minutes of allowances); `coh_l1d_zero_stream_hint_bmc`,
 `coh_l1d_zero_stream_line_bmc`, `coh_l1d_zero_progress_cover` and
-`coh_l1d_zero_request_cover` share a 150-minute job (140 minutes of
+`coh_l1d_zero_request_cover` share a 230-minute job (170 minutes of
 allowances); the endpoint 0 and 2 upper-sector cases share a 200-minute job
 (147 minutes of allowances), and endpoint 1's five parts share a 155-minute
 job (110 minutes of allowances);
@@ -286,7 +295,7 @@ The 42-cycle scripted stream checks are also partitioned: `coh_l1d_stream_bmc`
 keeps every assertion except five wide payload identities and holds, which
 `coh_l1d_stream_hold_bmc` checks. Both retain the original scripted model,
 interface assumptions and depth 42. Both use BMC3 with CaDiCaL. The control
-task has 5,100 seconds in the hart maintenance job. The hold task has
+task has 7,200 seconds in its own 165-minute job. The hold task has
 3,600 seconds in a parallel 75-minute job. Fast tests check that the two
 selections cover the full model and that neither assumes the other's facts.
 
