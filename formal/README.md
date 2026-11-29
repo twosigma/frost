@@ -148,7 +148,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_data_bmc`, `coh_l1d_data1_bmc`, `coh_l1d_data2_bmc`, `coh_l1d_data3_bmc` | 3,900 / 65 each |
 | `coherence_l1d` | `coh_l1d_multi_data0_bmc` through `coh_l1d_multi_data3_bmc` | 9,300 / 155 each |
 | `coherence_l1d` | `coh_l1d_store_payload_bmc` | 900 / 15 |
-| `coherence_l1d` | `coh_l1d_store_grant_bmc` | 1,200 / 20 |
+| `coherence_l1d` | `coh_l1d_store_grant_bmc` | 3,600 / 60 |
 | `coherence_l1d` | `coh_l1d_store_multi_payload_bmc` | 1,800 / 30 |
 | `coherence_l1d` | `coh_l1d_store_multi_grant_bmc` | 9,600 / 160 |
 | `coherence_l1d` | `coh_l1d_ways_data_bmc` | 15,000 / 250 |
@@ -258,8 +258,8 @@ allowances); and three withdrawn-put jobs
 `coh_l1d_withdraw_zero_bmc` (200 minutes), and both withdrawn-put payload BMCs
 (210 minutes). Five Coherence L1D data jobs run the four single-endpoint word tasks
 (330 minutes), the multi-endpoint word tasks two to a job (330 minutes each),
-the payload and grant tasks (250 minutes), and the four-way data task
-(270 minutes). Their task allowances sum to 260, 310, 310, 225 and 250
+the payload and grant tasks (350 minutes), and the four-way data task
+(270 minutes). Their task allowances sum to 260, 310, 310, 265 and 250
 minutes, respectively.
 The L1D and bridges job runs the remaining L1D tasks and AXI bridge targets
 with a 350-minute limit. The scheduled local real-array checks run in

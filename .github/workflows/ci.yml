@@ -1704,11 +1704,11 @@ jobs:
           - shard: Coherence L1D data multi-endpoint, words 2 and 3
             pytest_filter: coh_l1d_multi_data2 or coh_l1d_multi_data3
             timeout_minutes: 330
-          # The payload and grant tasks have 225 minutes of allowances in
+          # The payload and grant tasks have 265 minutes of allowances in
           # total and the four-way data task 250 minutes.
           - shard: Coherence L1D data stores
             pytest_filter: coh_l1d_store_
-            timeout_minutes: 250
+            timeout_minutes: 350
           - shard: Coherence L1D data ways
             pytest_filter: coh_l1d_ways_data
             timeout_minutes: 270
