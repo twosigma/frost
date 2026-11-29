@@ -297,7 +297,8 @@ stream model, the ownership proof retains 43 assertions: its previous 38,
 including all 27 read ownership lemmas, plus the five
 `p_local_{addr,tag,size,way,read}_stable` checks. The snapshot proof retains 53.
 Exact property counts guard these selections and the five stability checks
-within the ownership proof.
+within the ownership proof. The read-status reference retires both buffered
+and bypassed responses after every completion source.
 `coh_l1d_hint_cover` preloads a resident sector, trains the stream with three
 preceding misses, and covers dropping that hint followed by checking and
 acquiring its absent successor. It retains exactly one cover at depth 160

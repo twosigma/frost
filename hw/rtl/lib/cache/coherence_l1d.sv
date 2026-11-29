@@ -4286,6 +4286,7 @@ module coherence_l1d #(
           reference_ready_next[slot] = 1'b1;
     end
     if ((!o_read_valid || i_read_ready) && rd_response) reference_ready_next[rd_result] = 1'b0;
+    else if (bypass_valid) reference_ready_next[bypass_id] = 1'b0;
     if (sim_reset_seen_q && !i_rst) p_read_status_exact :
     assert ({rd_valid_next, rd_miss_next, rd_ready_next, rd_error_next} ==
         {reference_valid_next, reference_miss_next, reference_ready_next, reference_error_next});
