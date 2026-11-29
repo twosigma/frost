@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.formal
-@pytest.mark.parametrize("bug", ["store_walk", "prepared_fault", "epoch"])
+@pytest.mark.parametrize("bug", ["store_walk", "prepared_fault", "epoch", "admission"])
 def test_preparation_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     """Every guard mutation must produce a named safety failure and a trace."""
     if shutil.which("sby") is None:
@@ -59,6 +59,12 @@ def test_preparation_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
             "(walk_epoch_q == prepare_epoch_q) &&",
             "(walk_epoch_q != prepare_epoch_q) &&",
             "p_fresh_reply_consumed",
+        ),
+        # Admission must release only a fault-free cached span.
+        "admission": (
+            "assign span_go = i_span_admit && (service_state == HM_COMMIT_ARM) && !zero_active_q && !run_q;",
+            "assign span_go = i_span_admit;",
+            "p_execution_after_drain",
         ),
     }
     old, new, property_name = changes[bug]

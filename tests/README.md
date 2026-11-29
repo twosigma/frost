@@ -1190,13 +1190,16 @@ The head-control bench additionally cancels unpublished preparation across
 span, walk and holding phases on head/configuration/privilege/interrupt/flush
 changes. It delays obsolete replies across cancellation, checks store drain
 before translation and holds prepared faults and uncached/partial fallbacks
-until the older backend drains. The composed unit bench checks ready handoff
-from PREPARED while preserving the engine/VMU launch interlock.
+until the older backend drains, while an admitted fault-free cached span arms
+beside it. The composed unit bench checks that an admitted store retires
+while the load before it is still in flight and launches on the first idle
+cycle.
 The `vec_unit_memorder_v*` benches run retired programs of vector loads,
 stores and arithmetic on shared registers through the production unit, with
 stalled requests and responses returned after random delays in random order,
 and compare every stored byte with an in-order reference. They require
-independent multiply-adds to issue while a load is in flight.
+independent multiply-adds to issue while a load is in flight, and loads to
+start while older arithmetic on other registers runs.
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page

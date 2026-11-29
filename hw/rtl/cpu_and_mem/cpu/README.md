@@ -1080,11 +1080,21 @@ head-match predicate in local registers. Ordinary unmasked unit-stride
 loads/stores with nonzero `vl` and zero `vstart` may prepare legality, base,
 span and translation while older vector work drains. Masked, indexed,
 strided, segment, whole-register, mask and fault-only-first forms keep their
-serialized admission. Preparation neither reads `v0` nor changes the existing
-engine/VMU execution interlock.
+serialized admission. Preparation does not read `v0`.
 
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
-an already-ready result bypasses that holding state. Prepared success,
+an already-ready result bypasses that holding state. A prepared span that
+translated to cached DDR without a fault also leaves that state once
+`vec_unit` admits it (`i_span_admit`, registered): the descriptor latch is
+empty, and since only the head fills it, it stays empty for this
+instruction's retirement; and every older arithmetic instruction has left
+the queue, so none waits to be ordered behind the descriptor. The span then
+arms, publishes its range, completes and retires while older vector work
+still executes, and its descriptor launches once the memory unit is idle and
+the registered reservations of older executing arithmetic no longer meet its
+register group (read or written for a load, written for a store). The cycle
+after an arithmetic issue is also excluded, because its registers reach the
+registered reservations a cycle later. Prepared success,
 fault and uncached-fallback metadata stays private: no VMT publication,
 CDB completion, shield, fault indication, data request or VRF write. Context
 or vector-configuration changes, pending CSR writes, head replacement,
@@ -1132,7 +1142,7 @@ off-head vector-to-scalar reads. A read retains its owner through synchronous
 capture. Retired VMU gathering has priority at the next free boundary;
 nonowners stall. Off-head readers reserve ownership while waiting for operand
 hazards or VMU drain, so releasing a hazard adds no arbitration cycle; the
-actual read still obeys those hazards and the existing head claim. Backend execution and uncached admission remain serialized. On indexed stores, data
+actual read still obeys those hazards and the existing head claim. Uncached admission remains serialized behind the whole backend. On indexed stores, data
 and index groups may overlap only at equal element widths. Both checks cover
 every data field of a segment. The unit then computes the active byte span
 from `vl`, `vstart` and `v0`, translates

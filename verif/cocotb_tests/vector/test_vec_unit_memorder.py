@@ -168,6 +168,10 @@ class Harness:
         vmu_busy = not int(dut.vmu_idle.value)
         self.note("aux_beside_memory", bool(int(dut.pop_non_grp.value)) and vmu_busy)
         self.note("group_beside_memory", bool(int(dut.pop_grp.value)) and vmu_busy)
+        self.note(
+            "memory_beside_arith",
+            bool(int(dut.vmu_cmd_valid.value)) and not int(dut.eng_idle.value),
+        )
         await RisingEdge(dut.i_clk)
         self.cycle += 1
         return s
@@ -342,6 +346,30 @@ async def test_auxiliary_arithmetic_beside_memory(dut: Any) -> None:
     events = await check_program(dut, 0x2A2 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
     assert events.get("aux_beside_memory", 0) > 0, events
+
+
+@cocotb.test()
+async def test_memory_beside_older_arithmetic(dut: Any) -> None:
+    """Loads start beside older arithmetic on other registers; hazards still wait."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = [Op("vmv", vd=v, scalar=v + 2) for v in range(1, 7)]
+    for k in range(6):
+        program += [
+            # Older and independent of v4: the load may start while it runs.
+            Op("vmacc", vd=6, vs1=1, vs2=2),
+            Op("vle", vd=4, addr=BASE + k * r),
+            # Reads the load's data.
+            Op("vmacc", vd=5, vs1=4, vs2=1),
+            # Read what the arithmetic before them wrote.
+            Op("vse", vd=6, addr=BASE + 4096 + 2 * k * r),
+            Op("vse", vd=5, addr=BASE + 4096 + (2 * k + 1) * r),
+            # Overwrites a source of the first multiply-add of the next round.
+            Op("vle", vd=2, addr=BASE + (k + 8) * r),
+        ]
+    events = await check_program(dut, 0x2A3 + vlen, program)
+    dut._log.info(f"VLEN={vlen} overlap events {events}")
+    assert events.get("memory_beside_arith", 0) > 0, events
 
 
 @cocotb.test()

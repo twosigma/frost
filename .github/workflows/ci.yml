@@ -2020,10 +2020,10 @@ jobs:
           - shard: Vector read ownership
             pytest_filter: vec_vrf_read_arbiter
             timeout_minutes: 45
-          # Six tasks (12960 seconds), three mutations (900), ten minutes setup.
+          # Eight tasks (15660 seconds), four mutations (1200), ten minutes setup.
           - shard: Vector head preparation
             pytest_filter: vec_head_prepare or vec_unit_prepare
-            timeout_minutes: 241
+            timeout_minutes: 291
           # Small equivalence proofs and block proofs without a dedicated
           # shard use this job, including wfi_commit_guard prove and cover.
           - shard: Other tasks

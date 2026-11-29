@@ -93,6 +93,7 @@ class Bench:
             i_commit_exception=0,
             i_vec_idle=1,
             i_prepare_enable=0,
+            i_span_admit=0,
             i_older_vec_store_busy=0,
             i_vcfg_commit_valid=0,
             i_vl_trim_pending=0,
@@ -850,6 +851,61 @@ async def test_prepared_fault_and_fallback_wait_for_drain(dut: Any) -> None:
             await b.tick()
             assert int(dut.state_q.value) == CDB_FAULT
             assert int(dut.o_vmem_head_fault.value)
+
+
+@cocotb.test()
+async def test_admitted_span_arms_beside_older_work(dut: Any) -> None:
+    """Only a fault-free cached span arms on admission; others wait to drain."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    for fault, uncached, split, resume in (
+        (False, False, False, COMMIT_ARM),
+        (False, False, True, COMMIT_ARM),
+        (True, False, False, FAULT_ARM),
+        (True, False, True, PARTIAL_ARM),
+        (False, True, False, RUN_SEEK),
+    ):
+        await reach_preparation(
+            b,
+            PREPARED,
+            translated=True,
+            fault=fault,
+            uncached=uncached,
+            split=split,
+        )
+        assert int(dut.prepared_resume_q.value) == resume
+        if resume == COMMIT_ARM:
+            # The admitted span arms on the next edge with the backend busy,
+            # publishes its range under the shield and completes.
+            sample = await b.tick(i_walk_resp_valid=0, i_span_admit=1)
+            assert not sample["o_cdb_done"]
+            assert int(dut.state_q.value) == COMMIT_SETTLE
+            assert int(dut.o_vmem_head_shield.value) and not int(dut.preparing_q.value)
+            sample = await b.tick(i_span_admit=0, i_grant=1)
+            assert sample["o_vmt_range_valid"]
+            assert int(dut.state_q.value) == CDB_OK
+            continue
+        for _ in range(8):
+            sample = await b.tick(i_walk_resp_valid=0, i_span_admit=1, i_grant=1)
+            no_prepared_effect(sample, dut)
+            assert int(dut.state_q.value) == PREPARED, (resume, int(dut.state_q.value))
+        sample = await b.tick(i_span_admit=0, i_vec_idle=1)
+        assert int(dut.state_q.value) != PREPARED
+    # A span admitted before it reaches its arm state never holds.
+    await b.reset(fault=True, insn=0x0200E407, vtype=0x10)
+    await b.tick(i_prepare_enable=1, i_vec_idle=0, i_span_admit=1)
+    for _ in range(90):
+        state = int(dut.state_q.value)
+        assert state != PREPARED
+        if state == COMMIT_SETTLE:
+            break
+        response = state in (WALK_WAIT_P0, WALK_WAIT_P1)
+        await b.tick(
+            i_walk_resp_valid=int(response),
+            i_walk_resp=leaf_reply(int(dut.o_walk_vpn.value)),
+        )
+    else:
+        raise AssertionError("admitted span did not arm")
 
 
 @cocotb.test()

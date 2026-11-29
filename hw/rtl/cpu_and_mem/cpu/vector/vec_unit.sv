@@ -716,6 +716,22 @@ module vec_unit #(
   logic [31:0] arith_res_rd, arith_res_wr;
   assign arith_res_wr = eng_wr_mask | (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0);
   assign arith_res_rd = eng_rd_mask | (non_grp_busy_q ? non_grp_rw_mask_q : 32'd0);
+  // Registered copies for memory launch checks. A pop on the previous edge is
+  // not in them yet (arith_pop_d1_q); while a descriptor waits no instruction
+  // pops, so the copies only shrink until it launches.
+  logic [31:0] arith_res_rd_q, arith_res_wr_q;
+  logic arith_pop_d1_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      arith_res_rd_q <= 32'd0;
+      arith_res_wr_q <= 32'd0;
+      arith_pop_d1_q <= 1'b0;
+    end else begin
+      arith_res_rd_q <= arith_res_rd;
+      arith_res_wr_q <= arith_res_wr;
+      arith_pop_d1_q <= pop;
+    end
+  end
 
   vec_engine #(
       .VLEN       (VLEN),
@@ -787,6 +803,18 @@ module vec_unit #(
                             !varith_commit_only && !desc_launch_valid;
   end
   assign vtox_backend_ready = vec_backend_idle_q && !o_vmem_head_shield && !i_csr_wb_pending;
+
+  // A prepared cached span may arm while older vector work executes once its
+  // retirement handoff has a place (the latch is empty and only the head can
+  // fill it) and every older arithmetic instruction has left the queue, so
+  // none can be ordered behind the descriptor while pops wait for it.
+  logic span_admit_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) span_admit_q <= 1'b0;
+    else
+      span_admit_q <= !vmem_desc_valid_q && !desc_launch_valid && (count_q == '0) &&
+                      !cpush_valid_q && !varith_commit_only && !o_vmu_fatal && !i_fatal_stop;
+  end
 
   // Include every store handoff through its final acknowledgement. A head
   // instruction doing unpublished preparation owns none of these stages.
@@ -1166,6 +1194,7 @@ module vec_unit #(
       .i_commit_exception       (i_commit_exception),
       .i_vec_idle               (vec_backend_idle_q && (xs == X_IDLE)),
       .i_prepare_enable         (xs == X_IDLE),
+      .i_span_admit             (span_admit_q),
       .i_older_vec_store_busy   (older_vec_store_busy_q),
       .i_vcfg_commit_valid      (i_vcfg_commit_valid),
       .i_vl_trim_pending        (o_vl_trim_valid),
@@ -1249,16 +1278,24 @@ module vec_unit #(
 
   // Handoff latch: never cleared by i_flush_all, because retired vector memory
   // instructions must run to completion across any younger mispredict/trap flush.
-  assign vmu_cmd_valid = vmem_desc_valid_q && vmu_idle && eng_idle && !issued_non_grp_q &&
+  // The descriptor's register group is formed as it enters the latch. Older
+  // arithmetic may still be executing when it launches: a load waits while
+  // its group is read or written there, a store while its group is written.
+  logic [4:0] desc_first_r, desc_last_r;
+  logic [31:0] desc_launch_mask, vmem_desc_mask_q;
+  logic desc_arith_hazard;
+  assign desc_first_r = desc_launch_vd_vs3 +
+      5'((desc_launch_first_elem << desc_launch_eew_log2) >> ByteBits);
+  assign desc_last_r = desc_launch_vd_vs3 +
+      5'((desc_launch_last_elem << desc_launch_eew_log2) >> ByteBits);
+  assign desc_launch_mask = vec_grp_mask(desc_first_r, 4'(desc_last_r - desc_first_r) + 4'd1);
+  assign desc_arith_hazard = |(vmem_desc_mask_q & (vmem_desc_is_store_q ? arith_res_wr_q :
+                                                   (arith_res_rd_q | arith_res_wr_q)));
+  assign vmu_cmd_valid = vmem_desc_valid_q && vmu_idle && !desc_arith_hazard && !arith_pop_d1_q &&
                          !i_fatal_stop && !o_vmu_fatal;
 
-  logic [4:0] vmu_first_r, vmu_last_r;
   logic [31:0] vmu_launch_mask;
-  assign vmu_first_r = vmem_desc_vd_vs3_q +
-      5'((vmem_desc_first_elem_q << vmem_desc_eew_log2_q) >> ByteBits);
-  assign vmu_last_r = vmem_desc_vd_vs3_q +
-      5'((vmem_desc_last_elem_q << vmem_desc_eew_log2_q) >> ByteBits);
-  assign vmu_launch_mask = vec_grp_mask(vmu_first_r, 4'(vmu_last_r - vmu_first_r) + 4'd1);
+  assign vmu_launch_mask = vmem_desc_mask_q;
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -1306,6 +1343,7 @@ module vec_unit #(
       vmem_desc_free_vmt_q    <= desc_launch_free_vmt;
       vmem_desc_seg0_q        <= desc_launch_seg0;
       vmem_desc_seg1_q        <= desc_launch_seg1;
+      vmem_desc_mask_q        <= desc_launch_mask;
     end
   end
 
@@ -1501,9 +1539,19 @@ module vec_unit #(
 `endif
 
 `ifdef VEC_UNIT_PREPARE_PROOF
-  // Exercise the actual head, descriptor handoff and VMU together. Arithmetic
-  // is absent from this trace, so the arithmetic engine is abstracted as idle;
-  // its VRF read data remains arbitrary. All memory control is production RTL.
+  // Exercise the actual head, descriptor handoff and VMU together. The
+  // memory modes have no arithmetic, so the arithmetic engine is abstracted
+  // as idle; its VRF read data remains arbitrary. All memory control is
+  // production RTL.
+  //
+  // The arithmetic mode (VEC_UNIT_ARITH_PROOF) retires one vector arithmetic
+  // instruction (vadd.vx through the group pipeline or vmacc.vv through an
+  // auxiliary executor) and one cached vle8.v or vse8.v, in either order,
+  // with registers from v8..v11 that may or may not meet. The engine is a
+  // ghost: an issued instruction holds every register it names for an
+  // arbitrary time and exports them as its reservations while it is busy.
+  // The memory unit must never write a register that executing or older
+  // unfinished arithmetic reads or writes, nor gather a register it writes.
   logic f_past_valid = 1'b0;
   logic [2:0] f_start_q;
   logic f_cdb_d1_q, f_cdb_d2_q, f_first_retired_q, f_second_retired_q;
@@ -1518,6 +1566,42 @@ module vec_unit #(
 `else
   localparam bit FStoreWalk = 1'b0;
 `endif
+`ifdef VEC_UNIT_ARITH_PROOF
+  localparam bit FArith = 1'b1;
+`else
+  localparam bit FArith = 1'b0;
+`endif
+  // The trace's configuration, chosen freely in the reset cycle and fixed
+  // afterwards (this frontend leaves anyconst attributes unread).
+  (* anyseq *)logic [8:0] f_cfg_in;
+  logic [8:0] f_cfg_q;
+  logic f_arith_first, f_arith_aux, f_mem_store;
+  logic [1:0] f_a_vd, f_a_vs, f_m_vd;
+  assign {f_arith_first, f_arith_aux, f_mem_store, f_a_vd, f_a_vs, f_m_vd} = f_cfg_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) f_cfg_q <= f_cfg_in;
+  end
+  (* anyseq *) logic f_arith_retire, f_g_done;
+  logic [4:0] fa_vd, fa_vs, fm_vd;
+  logic [31:0] fa_wr, fa_rw, fa_insn, fm_insn;
+  logic [TagW-1:0] fa_tag;
+  logic fa_alloc, fa_commit, g_busy_q, a_retired_q, a_done_q, a_pending;
+  assign fa_vd = 5'd8 + 5'(f_a_vd);
+  assign fa_vs = 5'd8 + 5'(f_a_vs);
+  assign fm_vd = 5'd8 + 5'(f_m_vd);
+  // vadd.vx reads vs2 and writes vd; vmacc.vv reads vs1 = vs2 and vd too.
+  assign fa_wr = 32'd1 << fa_vd;
+  assign fa_rw = fa_wr | (32'd1 << fa_vs);
+  assign fa_insn = f_arith_aux ? {6'h2d, 1'b1, fa_vs, fa_vs, 3'd2, fa_vd, 7'h57} :
+                                 {6'h00, 1'b1, fa_vs, 5'd1, 3'd4, fa_vd, 7'h57};
+  assign fm_insn = {12'h020, 5'd1, 3'd0, fm_vd, f_mem_store ? 7'h27 : 7'h07};
+  assign fa_tag = f_arith_first ? TagW'(3) : TagW'(4);
+  assign fa_alloc = FArith && (f_start_q == (f_arith_first ? 3'd1 : 3'd2));
+  // The arithmetic instruction retires as the head once allocated two
+  // cycles; the memory instruction retires two cycles after its completion.
+  assign fa_commit = FArith && f_arith_retire && !i_rob_empty && (i_head_tag == fa_tag) &&
+                     !a_retired_q && (f_start_q >= (f_arith_first ? 3'd3 : 3'd4));
+  assign a_pending = a_retired_q && !a_done_q;
   always_comb begin
     assume (i_rst == !f_past_valid);
     assume (!i_fatal_stop && !i_flush_all && !i_flush_spec && !i_flush_en);
@@ -1526,18 +1610,35 @@ module vec_unit #(
             i_rob_empty == f_second_retired_q);
     assume (i_alloc == (f_start_q == 1 || f_start_q == 2));
     assume (i_alloc_tag == (f_start_q == 1 ? TagW'(3) : TagW'(4)));
-    assume (!i_alloc_2 && !i_alloc_is_varith && !i_alloc_is_vtox && !i_alloc_is_vcfg &&
-            !i_alloc_is_vfscalar && i_alloc_is_vmem &&
-            i_alloc_is_vload == !(FStoreWalk && f_start_q == 1));
-    assume (i_alloc_insn == ((FStoreWalk && f_start_q == 1) ? 32'h02008427 : 32'h02008407));
-    assume (i_alloc_vmt_idx == (f_start_q == 1 ? VmtIdxW'(0) : VmtIdxW'(1)));
+    assume (!i_alloc_2 && !i_alloc_is_vtox && !i_alloc_is_vcfg && !i_alloc_is_vfscalar);
+    if (FArith) begin
+      assume (i_alloc_is_varith == fa_alloc && i_alloc_is_vmem == !fa_alloc);
+      assume (i_alloc_is_vload == (!fa_alloc && !f_mem_store));
+      assume (i_alloc_insn == (fa_alloc ? fa_insn : fm_insn));
+      assume (i_alloc_vmt_idx == VmtIdxW'(0));
+      assume (i_commit_valid == (f_cdb_d2_q || fa_commit) && !i_commit_exception);
+      assume (i_commit_tag == (fa_commit ? fa_tag : f_tag_d2_q));
+      assume (i_rf_read_data == 64'h80000100);
+      // The ghost engine: busy from the edge after an issue pulse until an
+      // arbitrary later edge; the group pipeline exports its reservations.
+      assume (eng_idle == !g_busy_q && eng_grp_ready == !g_busy_q);
+      assume (eng_wr_mask == ((g_busy_q && !f_arith_aux) ? fa_wr : 32'd0));
+      assume (eng_rd_mask == ((g_busy_q && !f_arith_aux) ? fa_rw : 32'd0));
+      assume (!i_translate);
+    end else begin
+      assume (!i_alloc_is_varith && i_alloc_is_vmem &&
+              i_alloc_is_vload == !(FStoreWalk && f_start_q == 1));
+      assume (i_alloc_insn == ((FStoreWalk && f_start_q == 1) ? 32'h02008427 : 32'h02008407));
+      assume (i_alloc_vmt_idx == (f_start_q == 1 ? VmtIdxW'(0) : VmtIdxW'(1)));
+      assume (i_commit_valid == f_cdb_d2_q && i_commit_tag == f_tag_d2_q && !i_commit_exception);
+      assume (i_rf_read_data == (!f_first_retired_q ? 64'h80000100 :
+                                 FStoreWalk ? 64'h400100 : 64'h20100));
+      assume (eng_idle && eng_grp_ready && eng_wr_mask == 0 && eng_rd_mask == 0);
+      assume (i_translate == (FStoreWalk && f_first_retired_q));
+    end
     assume (i_alloc_vtype == 0 && i_vl == 1 && i_vtype == 0 && i_vstart == 0);
-    assume (i_commit_valid == f_cdb_d2_q && i_commit_tag == f_tag_d2_q && !i_commit_exception);
     assume (!i_vcfg_commit_valid && i_grant);
-    assume (i_rf_read_data == (!f_first_retired_q ? 64'h80000100 :
-                               FStoreWalk ? 64'h400100 : 64'h20100));
-    assume (eng_idle && eng_grp_ready && eng_wr_mask == 0);
-    assume (i_translate == (FStoreWalk && f_first_retired_q) && !i_eff_priv_u &&
+    assume (!i_eff_priv_u &&
             !i_sum && !i_mxr && i_pm_mode == riscv_pkg::EnvcfgPmmOff && !i_tlb_invalidate);
     assume (i_lc_resp_valid == (f_reply && f_lc_pending_q[i_lc_resp_id]));
     assume (!i_lc_resp_error && !i_unc_resp_error);
@@ -1561,7 +1662,16 @@ module vec_unit #(
       f_walk_pending_q <= 1'b0;
       f_cached_write_seen_q <= 1'b0;
       f_prepared_overlap_q <= 1'b0;
+      g_busy_q <= 1'b0;
+      a_retired_q <= 1'b0;
+      a_done_q <= 1'b0;
     end else begin
+      if (pop) g_busy_q <= 1'b1;
+      else if (g_busy_q && f_g_done) begin
+        g_busy_q <= 1'b0;
+        a_done_q <= 1'b1;
+      end
+      if (fa_commit) a_retired_q <= 1'b1;
       if (f_start_q != 3'd7) f_start_q <= f_start_q + 3'd1;
       f_cdb_d1_q <= o_vtox_complete.valid && i_grant;
       f_cdb_d2_q <= f_cdb_d1_q;
@@ -1583,15 +1693,23 @@ module vec_unit #(
       p_write_port_exclusive : assert (!(vmu_xw_en && vhead_vrf_write_en));
       p_uncached_after_full_drain :
       assert (!o_unc_req_valid || (!vmu_busy_q && !vmem_desc_valid_q && vmu_idle && !vmu_xw_en));
-      p_launch_stays_serial :
-      assert (!vmu_cmd_valid || (eng_idle && !issued_non_grp_q && vmu_idle));
+      p_memory_launch_serial : assert (!vmu_cmd_valid || vmu_idle);
       p_read_grant_exclusive : assert ($onehot0({vmu_xr_en, vhead_vrf_read_en, ov_xr_en}));
       p_read_grant_owned : assert (({vmu_xr_en, vhead_vrf_read_en, ov_xr_en} & ~port4_grant) == 0);
       if (FStoreWalk && o_walk_req_valid) begin
         p_walk_after_vector_ack :
         assert (f_first_retired_q && f_lc_pending_q == 0 && !vmu_busy_q && !vmem_desc_valid_q);
       end
-      if (!FStoreWalk) begin
+      if (FArith) begin
+        p_load_write_outside_arith : assert (!vmu_xw_en || !g_busy_q || !fa_rw[vmu_xw_addr]);
+        p_store_read_outside_arith : assert (!vmu_xr_en || !g_busy_q || !fa_wr[vmu_xr_addr]);
+        if (f_arith_first) begin
+          p_older_arith_before_load : assert (!vmu_xw_en || !a_pending || !fa_rw[vmu_xw_addr]);
+          p_older_arith_before_store : assert (!vmu_xr_en || !a_pending || !fa_wr[vmu_xr_addr]);
+        end
+        c_memory_beside_arith : cover (vmu_cmd_valid && g_busy_q);
+        c_arith_beside_memory : cover (pop && !vmu_idle);
+      end else if (!FStoreWalk) begin
         c_cached_then_uncached_write : cover (f_cached_write_seen_q && vhead_vrf_write_en);
         c_preparation_with_cached_load : cover (f_prepared_overlap_q && o_unc_req_valid);
       end else begin

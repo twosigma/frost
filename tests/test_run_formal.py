@@ -70,6 +70,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "write_port_cover"): 300,
     ("vec_unit_prepare", "store_walk_bmc"): 7200,
     ("vec_unit_prepare", "store_walk_cover"): 300,
+    ("vec_unit_prepare", "arith_bmc"): 2400,
+    ("vec_unit_prepare", "arith_cover"): 300,
     ("vec_vrf_read_arbiter", "port4_control_prove"): 60,
     ("vec_vrf_read_arbiter", "port4_bmc_v128"): 600,
     ("vec_vrf_read_arbiter", "port4_cover_v128"): 60,
@@ -1392,12 +1394,14 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_unit_prepare.sby",
-        "Production head and VMU composition: shared write-port exclusion, uncached full drain, read ownership and vector-store-to-walk ordering",
+        "Production head and VMU composition: shared write-port exclusion, uncached full drain, read ownership, vector-store-to-walk ordering and memory beside arithmetic",
         tasks=(
             "write_port_bmc",
             "write_port_cover",
             "store_walk_bmc",
             "store_walk_cover",
+            "arith_bmc",
+            "arith_cover",
         ),
     ),
     FormalTarget(
@@ -3941,23 +3945,37 @@ SBY_TASKS = [
     ("port4_cover_v256", "Shared VRF read grant and synchronous capture cover_v256."),
     ("port4_bmc_v512", "Shared VRF read grant and synchronous capture bmc_v512."),
     ("port4_cover_v512", "Shared VRF read grant and synchronous capture cover_v512."),
-    ("prepare_bmc", "Head preparation ownership and serial execution prepare_bmc."),
-    ("prepare_cover", "Head preparation ownership and serial execution prepare_cover."),
+    (
+        "prepare_bmc",
+        "Head preparation ownership, admission and memory order prepare_bmc.",
+    ),
+    (
+        "prepare_cover",
+        "Head preparation ownership, admission and memory order prepare_cover.",
+    ),
     (
         "write_port_bmc",
-        "Head preparation ownership and serial execution write_port_bmc.",
+        "Head preparation ownership, admission and memory order write_port_bmc.",
     ),
     (
         "write_port_cover",
-        "Head preparation ownership and serial execution write_port_cover.",
+        "Head preparation ownership, admission and memory order write_port_cover.",
     ),
     (
         "store_walk_bmc",
-        "Head preparation ownership and serial execution store_walk_bmc.",
+        "Head preparation ownership, admission and memory order store_walk_bmc.",
     ),
     (
         "store_walk_cover",
-        "Head preparation ownership and serial execution store_walk_cover.",
+        "Head preparation ownership, admission and memory order store_walk_cover.",
+    ),
+    (
+        "arith_bmc",
+        "Memory unit beside a ghost arithmetic engine, register reservations, 45 frames.",
+    ),
+    (
+        "arith_cover",
+        "Memory unit beside a ghost arithmetic engine, both overlap directions.",
     ),
     (
         "vhold_lq_bmc",
@@ -5484,7 +5502,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Floating-point and vector memory": 142,
         "Scalar-vector memory boundary": 110,
         "Vector read ownership": 45,
-        "Vector head preparation": 241,
+        "Vector head preparation": 291,
         "Other tasks": 124,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():

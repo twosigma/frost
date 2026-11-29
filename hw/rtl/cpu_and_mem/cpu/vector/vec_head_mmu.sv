@@ -23,7 +23,13 @@
   A VLOAD or VSTORE dispatches with RS_NONE and waits for the ROB head. Once at
   the head with older CSR work settled, this unit prepares ordinary unmasked
   unit-stride spans while older vector work drains. Other forms wait for the
-  backend before preparation. All forms keep execution and publication serial:
+  backend before preparation. A prepared span that translates to cached DDR
+  without a fault may also arm, complete and retire while older vector work
+  still executes, once vec_unit reports that its retirement handoff has a
+  place and that no older arithmetic waits to issue (i_span_admit); vec_unit
+  then orders its memory work behind that older work. Faults, fallbacks to
+  an element run and every other form wait for the backend to drain.
+  Publication stays in instruction order:
 
     1. Reads architectural vl, vtype, vstart, integer base rs1 (via the extra
        integer RF read port; a strided form's stride rs2 follows on the same
@@ -119,6 +125,8 @@ module vec_head_mmu #(
     input logic i_vec_idle,
     // Only ordinary unmasked spans may prepare while older work drains.
     input logic i_prepare_enable = 1'b0,
+    // A prepared cached span may arm beside older vector work (registered)
+    input logic i_span_admit = 1'b0,
     input logic i_older_vec_store_busy = 1'b0,
     input logic i_vcfg_commit_valid = 1'b0,
     input logic i_vl_trim_pending = 1'b0,
@@ -950,6 +958,10 @@ module vec_head_mmu #(
   // PREPARED executes the saved arm/seek transition on the first ready edge.
   // A ready instruction bypasses PREPARED altogether.
   assign service_state = (state_q == HM_PREPARED) ? prepared_resume_q : state_q;
+  // A cached span with active elements is also ready once its handoff is
+  // admitted; vec_unit orders its memory work behind older vector work.
+  logic span_go;
+  assign span_go = i_span_admit && (service_state == HM_COMMIT_ARM) && !zero_active_q && !run_q;
 
   // Svvptc requires older stores to finish before a translated lookup starts.
   // Keep this admission rendezvous out of the shared walk request cone.
@@ -1126,7 +1138,7 @@ module vec_head_mmu #(
         fault_vstart_en_q <= 1'b0;
         unc_bus_hold_q    <= 1'b0;
         unc_req_q         <= 1'b0;
-      end else if (preparing_q && !run_started_q && !i_vec_idle &&
+      end else if (preparing_q && !run_started_q && !(i_vec_idle || span_go) &&
                    (prepare_terminal || (state_q == HM_PREPARED))) begin
         if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
         state_q         <= HM_PREPARED;
@@ -2186,7 +2198,7 @@ module vec_head_mmu #(
   // Retained component tasks exercise the serialized interface. Preparation
   // cancellation and ownership are covered by their dedicated composed tasks.
   always_comb begin
-    assume (!i_prepare_enable && !i_older_vec_store_busy);
+    assume (!i_prepare_enable && !i_span_admit && !i_older_vec_store_busy);
     assume (!i_vcfg_commit_valid && !i_vl_trim_pending && !i_flush_en);
   end
 `endif
@@ -3508,10 +3520,18 @@ module vec_head_mmu #(
       end
       if ($past(
               !i_rst && !flush_q && !fatal_q && !prepare_cancel &&
-                preparing_q && !run_started_q && !i_vec_idle &&
+                preparing_q && !run_started_q && !(i_vec_idle || span_go) &&
                 (prepare_terminal || state_q == HM_PREPARED)
           )) begin
         p_prepared_hold_private : assert (state_q == HM_PREPARED && !shield_q && !fault_pending_q);
+      end
+      // Admission releases only a held cached span: a held fault, partial
+      // run or element-run fallback still waits for the backend to drain.
+      if ($past(
+              !i_rst && !flush_q && !fatal_q && !prepare_cancel && preparing_q && !run_started_q &&
+                !i_vec_idle && state_q == HM_PREPARED && prepared_resume_q != HM_COMMIT_ARM
+          )) begin
+        p_admission_only_spans : assert (state_q == HM_PREPARED);
       end
       if ($past(
               i_rst || state_q != HM_PREPARED ||
@@ -4363,7 +4383,15 @@ module vec_head_mmu #(
           end
         end
         if ($rose(shield_q)) begin
-          p_execution_after_drain : assert ($past(i_vec_idle));
+          // A fault-free cached span may arm on admission; a translated
+          // fault or uncached fallback arms only after the older backend
+          // drains. Without translation the span is cached and faultless.
+          p_execution_after_drain :
+          assert ($past(
+              i_vec_idle
+          ) || ($past(
+              i_span_admit
+          ) && (!f_translated || (!f_fault && !f_uncached))));
         end
       end
       c_bare_overlap : cover (!f_translated && state_q == HM_PREPARED && !i_vec_idle);
@@ -4374,6 +4402,7 @@ module vec_head_mmu #(
       c_store_drain : cover (f_older_store && walk_accept && f_older_done_q);
       c_cancelled_reply_drained : cover (f_drained_cancel_q && walk_accept);
       c_retire : cover (o_desc_valid && i_commit_valid);
+      c_admitted_arm : cover (f_past_valid && $rose(shield_q) && !$past(i_vec_idle));
       c_uncached_fallback : cover (f_uncached && state_q == HM_RUN_ADDR && !preparing_q);
     end
   end
