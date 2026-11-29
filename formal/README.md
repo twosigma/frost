@@ -70,7 +70,7 @@ minutes each at depth 80; `coh_l1d_withdraw_full_cover` has 86 minutes at
 depth 80; `coh_l1d_zero_stream_hint_bmc` has 20 minutes and
 `coh_l1d_zero_stream_line_bmc` 60 minutes at depth 31, the upper-sector endpoint 0 and 2
 cases 102 and 25 minutes, and endpoint 1's read, store, look-ahead, prefetch and
-remaining-operation parts 35, 10, 5, 5 and 5 minutes, all at depth 31;
+remaining-operation parts 35, 10, 5, 10 and 5 minutes, all at depth 31;
 `coh_l1d_zero_stream_bmc` has 20 minutes at depth 170; and
 `coh_l1d_zero_progress_cover` and `coh_l1d_zero_request_cover` have 20 and 40
 minutes at depths 160 and 170. The full-line hold cover
@@ -95,6 +95,11 @@ of its four eight-endpoint witnesses.
 `coh_array4_port_bmc` has 100 minutes at depth 24. The L1D, store and
 hit-port allowances match in the SBY configurations and the runner.
 Individual SBY tasks can set shorter limits.
+
+`coh_l1d_zero_stream_upper_ep1_prefetch_bmc` passed in 233.8 seconds;
+its 600-second allowance gives 2.57 times that measurement. The hinted
+endpoint 1 CI job allows 95 minutes: its 65 minutes of task allowances plus
+10 minutes for setup use 78.9% of that limit.
 
 `coh_l1d_perf_prove` uses depth 4 and a 120-second limit to prove that the
 L1D performance event stream equals the direct serializer delayed by one
