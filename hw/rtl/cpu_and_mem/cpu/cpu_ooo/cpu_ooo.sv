@@ -36,9 +36,14 @@
 `ifndef FROST_CBO_INVAL_AS_FLUSH
 `define FROST_CBO_INVAL_AS_FLUSH 0
 `endif
-// -DFROST_MOV_LOAD_STEER=0 clears MOV_LOAD_STEER in the same way.
+// -DFROST_MOV_LOAD_STEER=0 clears MOV_LOAD_STEER in the same way. It is off by
+// default in an RVY build, which does not support it.
 `ifndef FROST_MOV_LOAD_STEER
+`ifdef FROST_RVY
+`define FROST_MOV_LOAD_STEER 0
+`else
 `define FROST_MOV_LOAD_STEER 1
+`endif
 `endif
 module cpu_ooo #(
     // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
@@ -1258,10 +1263,10 @@ module cpu_ooo #(
   // FP data width, also used below by the commit-side write-port packing.
   localparam int unsigned FpW = riscv_pkg::FpWidth;
 
-  logic [              XLEN-1:0] int_rf_dispatch_rs1_data;
-  logic [              XLEN-1:0] int_rf_dispatch_rs2_data;
-  logic [              XLEN-1:0] int_rf_dispatch_rs1_data_2;
-  logic [              XLEN-1:0] int_rf_dispatch_rs2_data_2;
+  logic [   riscv_pkg::ValW-1:0] int_rf_dispatch_rs1_data;
+  logic [   riscv_pkg::ValW-1:0] int_rf_dispatch_rs2_data;
+  logic [   riscv_pkg::ValW-1:0] int_rf_dispatch_rs1_data_2;
+  logic [   riscv_pkg::ValW-1:0] int_rf_dispatch_rs2_data_2;
   logic [               FpW-1:0] fp_rf_dispatch_rs1_data;
   logic [               FpW-1:0] fp_rf_dispatch_rs2_data;
   logic [               FpW-1:0] fp_rf_dispatch_rs3_data;
@@ -1285,20 +1290,20 @@ module cpu_ooo #(
   logic                          vec_rf_read_en;
   logic [                   4:0] vec_rf_read_addr;
   logic [                   4:0] extra_rf_read_addr;
-  logic [              XLEN-1:0] ma_extra_int_read_data;
+  logic [   riscv_pkg::ValW-1:0] ma_extra_int_read_data;
   logic [riscv_pkg::FpWidth-1:0] ma_extra_fp_read_data;
 
   // Regfile write ports (driven by commit_actions, consumed by
   // ooo_register_files) and retire status.
   logic                          port0_int_we;
   logic [                   4:0] port0_int_addr;
-  logic [              XLEN-1:0] port0_int_data;
+  logic [   riscv_pkg::ValW-1:0] port0_int_data;
   logic                          port0_fp_we;
   logic [                   4:0] port0_fp_addr;
   logic [               FpW-1:0] port0_fp_data;
   logic                          port1_int_we;
   logic [                   4:0] port1_int_addr;
-  logic [              XLEN-1:0] port1_int_data;
+  logic [   riscv_pkg::ValW-1:0] port1_int_data;
   logic                          port1_fp_we;
   logic [                   4:0] port1_fp_addr;
   logic [               FpW-1:0] port1_fp_data;
@@ -4331,6 +4336,23 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
   // The bypass qualifiers must track the architectural write enables
   // cycle-for-cycle outside reset/full-flush cycles.
+  // What an integer register write may hold with RVY. No unit produces a
+  // capability yet, so every write is a scalar, zero above XLEN. A commit that
+  // adds a capability producer restates this check for that producer; it is
+  // not to be removed.
+  if (riscv_pkg::RVY) begin : gen_rvy_int_write_checks
+    always_ff @(posedge i_clk) begin
+      if (reset_seen_q && !i_rst) begin
+        if (port0_int_we) begin
+          p_port0_int_write_is_scalar : assert (riscv_pkg::val_is_scalar(port0_int_data));
+        end
+        if (port1_int_we) begin
+          p_port1_int_write_is_scalar : assert (riscv_pkg::val_is_scalar(port1_int_data));
+        end
+      end
+    end
+  end
+
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !rst_self && !flush_all) begin
       assert (bypass_p0_int_we_q == (port0_int_we && |port0_int_addr))
@@ -4390,10 +4412,10 @@ module cpu_ooo #(
   assign dbg_interrupt_resume_pc = interrupt_resume_pc;
   assign dbg_port0_int_we = port0_int_we;
   assign dbg_port0_int_addr = port0_int_addr;
-  assign dbg_port0_int_data = port0_int_data;
+  assign dbg_port0_int_data = port0_int_data[XLEN-1:0];
   assign dbg_port1_int_we = port1_int_we;
   assign dbg_port1_int_addr = port1_int_addr;
-  assign dbg_port1_int_data = port1_int_data;
+  assign dbg_port1_int_data = port1_int_data[XLEN-1:0];
   assign dbg_commit_dest_valid = rob_commit_comb.dest_valid;
   assign dbg_commit_dest_rf = rob_commit_comb.dest_rf;
   assign dbg_commit_dest_reg = rob_commit_comb.dest_reg;
@@ -5937,7 +5959,7 @@ module cpu_ooo #(
         .o_rf_read_addr(ma_rf_read_addr),
         // The integer file's RAM does not hold x0 at zero; readers substitute it.
         .i_rf_read_data(ma_rf_read_fp ? ma_extra_fp_read_data[XLEN-1:0] :
-                        (ma_rf_read_addr == 5'd0) ? '0 : ma_extra_int_read_data),
+                        (ma_rf_read_addr == 5'd0) ? '0 : ma_extra_int_read_data[XLEN-1:0]),
         .o_wb_valid(ma_wb_valid),
         .o_wb_fp(ma_wb_fp),
         .o_wb_rd(ma_wb_rd),
@@ -7558,7 +7580,7 @@ module cpu_ooo #(
         .i_int_take_armed(int_take_armed),
         .o_rf_read_en(vec_rf_read_en),
         .o_rf_read_addr(vec_rf_read_addr),
-        .i_rf_read_data((vec_rf_read_addr == 5'd0) ? '0 : ma_extra_int_read_data),
+        .i_rf_read_data((vec_rf_read_addr == 5'd0) ? '0 : ma_extra_int_read_data[XLEN-1:0]),
         .i_translate(csr_translation_active),
         .i_eff_priv_u(csr_mmu_eff_priv_u),
         .i_sum(csr_mmu_sum),

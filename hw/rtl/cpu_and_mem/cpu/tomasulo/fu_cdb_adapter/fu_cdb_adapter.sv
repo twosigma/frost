@@ -64,7 +64,7 @@ module fu_cdb_adapter #(
     // Unqualified held_result.value: the wrapper's pending ALU fallback and
     // captured pass-through value for restore after the CDB register.
     // See the CDB arbiter README, "Live ALU values".
-    output logic [riscv_pkg::FLEN-1:0] o_held_value,
+    output logic [riscv_pkg::ValW-1:0] o_held_value,
 
     // A result is held here (back-pressure for the producer)
     output logic o_result_pending,

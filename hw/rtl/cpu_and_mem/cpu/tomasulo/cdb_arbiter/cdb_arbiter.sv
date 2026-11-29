@@ -35,7 +35,7 @@
 // Three data bits and two selects fit in one LUT6 per output bit.
 (* keep_hierarchy = "yes" *)
 module cdb_live_value_restore #(
-    parameter int unsigned WIDTH = riscv_pkg::FLEN
+    parameter int unsigned WIDTH = riscv_pkg::ValW
 ) (
     input  logic [WIDTH-1:0] i_tree_fallback_value,
     input  logic             i_select_alu_live,
@@ -79,11 +79,11 @@ module cdb_arbiter #(
     // value_is_live marks a valid shim result passing through an idle adapter.
     // Fallbacks use the held payload register directly or a test-injected value.
     input logic                       i_alu_value_is_live,
-    input logic [riscv_pkg::FLEN-1:0] i_alu_live_value,
-    input logic [riscv_pkg::FLEN-1:0] i_alu_tree_fallback_value,
+    input logic [riscv_pkg::ValW-1:0] i_alu_live_value,
+    input logic [riscv_pkg::ValW-1:0] i_alu_tree_fallback_value,
     input logic                       i_alu2_value_is_live,
-    input logic [riscv_pkg::FLEN-1:0] i_alu2_live_value,
-    input logic [riscv_pkg::FLEN-1:0] i_alu2_tree_fallback_value,
+    input logic [riscv_pkg::ValW-1:0] i_alu2_live_value,
+    input logic [riscv_pkg::ValW-1:0] i_alu2_tree_fallback_value,
 
     // speculative_flush_all: full flush or commit-time misprediction recovery.
     // Clears both lane valids and o_grant; payloads and o_grant_raw ignore it.
@@ -94,8 +94,8 @@ module cdb_arbiter #(
 
     // Tree values and valid-qualified live selects used by o_cdb/o_cdb_2.
     // The wrapper registers these and restores live values after that edge.
-    output logic [riscv_pkg::FLEN-1:0] o_lane0_tree_fallback_value,
-    output logic [riscv_pkg::FLEN-1:0] o_lane1_tree_fallback_value,
+    output logic [riscv_pkg::ValW-1:0] o_lane0_tree_fallback_value,
+    output logic [riscv_pkg::ValW-1:0] o_lane1_tree_fallback_value,
     output logic                       o_lane0_select_alu_live,
     output logic                       o_lane0_select_alu2_live,
     output logic                       o_lane1_select_alu_live,
@@ -268,8 +268,8 @@ module cdb_arbiter #(
   assign o_lane1_select_alu_live     = lane1_select_alu_live;
   assign o_lane1_select_alu2_live    = lane1_select_alu2_live;
 
-  (* keep = "true" *)logic [riscv_pkg::FLEN-1:0] lane0_restored_value;
-  (* keep = "true" *)logic [riscv_pkg::FLEN-1:0] lane1_restored_value;
+  (* keep = "true" *)logic [riscv_pkg::ValW-1:0] lane0_restored_value;
+  (* keep = "true" *)logic [riscv_pkg::ValW-1:0] lane1_restored_value;
 
   (* dont_touch = "yes" *) cdb_live_value_restore u_lane0_live_value_restore (
       .i_tree_fallback_value(tree_root.first.request.value),

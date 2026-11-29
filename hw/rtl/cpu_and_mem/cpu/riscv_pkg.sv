@@ -1602,6 +1602,12 @@ package riscv_pkg;
 `ifdef FROST_CPU_CONFIG
   `include `FROST_CPU_CONFIG
 `endif
+  // RVY is on exactly when FROST_RVY is defined, as 1.
+`ifdef FROST_RVY
+  `define FROST_RVY_ON 1
+`else
+  `define FROST_RVY_ON 0
+`endif
 `ifndef FROST_DDR_CAPACITY_LOG2_BYTES
   `define FROST_DDR_CAPACITY_LOG2_BYTES 30
 `endif
@@ -3206,6 +3212,37 @@ package riscv_pkg;
   // Alias for FP register width (FLEN) - uses FpWidth from Section 5
   localparam int unsigned FLEN = FpWidth;  // 64 bits for D extension
 
+  // RVY (CHERI capabilities) is an optional build, off by default: FROST_RVY=1
+  // selects capability-valued integer registers. The static CPU configuration
+  // above supplies the setting.
+  localparam bit RVY = (`FROST_RVY_ON != 0);
+
+  // An RV64Y integer register value: the 64-bit address, the 64 metadata bits
+  // of the in-memory capability format, the validity tag, and the decoded
+  // bounds fields kept beside them so that consumers do not decode again.
+  localparam int unsigned YDrvW = 25;
+  localparam int unsigned YMetaW = 64;
+  typedef struct packed {
+    logic [YDrvW-1:0]  drv_x;
+    logic              tag;
+    logic [YMetaW-1:0] meta;
+    logic [XLEN-1:0]   addr;
+  } yval_t;
+  // $bits(yval_t), written as a sum for tools that do not evaluate $bits of a
+  // struct type in a constant expression.
+  localparam int unsigned YValW = YDrvW + 1 + YMetaW + XLEN;
+
+  // Width of a register value in the rename, issue, completion and commit
+  // paths. Without RVY it is FLEN; with RVY the same paths carry a yval_t,
+  // and a scalar or FP value occupies the low bits with zeros above.
+  localparam int unsigned ValW  = RVY ? YValW : FLEN;
+
+  // Whether a carried value is a scalar: zero above XLEN. Always true without
+  // RVY. Checks of what a carrier may hold are written with this function.
+  function automatic logic val_is_scalar(input logic [ValW-1:0] v);
+    val_is_scalar = (v == ValW'(v[XLEN-1:0]));
+  endfunction
+
   // CDB arbiter input slots
   localparam int unsigned NumFus = 8;
 
@@ -3376,7 +3413,7 @@ package riscv_pkg;
   typedef struct packed {
     logic                             valid;
     logic [ReorderBufferTagWidth-1:0] tag;
-    logic [FLEN-1:0]                  value;      // Result value to write to Reorder Buffer entry
+    logic [ValW-1:0]                  value;      // Result value to write to Reorder Buffer entry
     logic                             exception;
     exc_cause_t                       exc_cause;
     fp_flags_t                        fp_flags;
@@ -3407,7 +3444,7 @@ package riscv_pkg;
     logic dest_rf;  // 0=INT, 1=FP
     logic [RegAddrWidth-1:0] dest_reg;
     logic dest_valid;  // Has destination register to write
-    logic [FLEN-1:0] value;
+    logic [ValW-1:0] value;
     logic is_store;
     logic is_fp_store;
     logic exception;
@@ -3496,7 +3533,7 @@ package riscv_pkg;
   typedef struct packed {
     logic                             renamed;  // Source is renamed (wait for Reorder Buffer tag)
     logic [ReorderBufferTagWidth-1:0] tag;      // Meaningful only if renamed; otherwise unspecified
-    logic [FLEN-1:0]                  value;    // Value from regfile if not renamed
+    logic [ValW-1:0]                  value;    // Value from regfile if not renamed
   } rat_lookup_t;
 
   // ---------------------------------------------------------------------------
@@ -3524,15 +3561,15 @@ package riscv_pkg;
     // Source 1
     logic                             src1_ready;
     logic [ReorderBufferTagWidth-1:0] src1_tag;
-    logic [FLEN-1:0]                  src1_value;
+    logic [ValW-1:0]                  src1_value;
     // Source 2
     logic                             src2_ready;
     logic [ReorderBufferTagWidth-1:0] src2_tag;
-    logic [FLEN-1:0]                  src2_value;
+    logic [ValW-1:0]                  src2_value;
     // Source 3 (FMA only)
     logic                             src3_ready;
     logic [ReorderBufferTagWidth-1:0] src3_tag;
-    logic [FLEN-1:0]                  src3_value;
+    logic [ValW-1:0]                  src3_value;
     // Immediate or precomputed PC value: branch target, AUIPC result,
     // fetch-fault xtval, or JALR link address. JAL's target is also carried
     // here at dispatch, but JAL never enters a station.
@@ -3578,9 +3615,9 @@ package riscv_pkg;
     logic                             valid;
     logic [ReorderBufferTagWidth-1:0] rob_tag;
     instr_op_e                        op;
-    logic [FLEN-1:0]                  src1_value;
-    logic [FLEN-1:0]                  src2_value;
-    logic [FLEN-1:0]                  src3_value;           // For FMA
+    logic [ValW-1:0]                  src1_value;
+    logic [ValW-1:0]                  src2_value;
+    logic [ValW-1:0]                  src3_value;           // For FMA
     logic [XLEN-1:0]                  imm;                  // See rs_dispatch_t.imm
     logic                             use_imm;
     logic [11:0]                      jalr_imm;             // See rs_dispatch_t.jalr_imm
@@ -3684,26 +3721,26 @@ package riscv_pkg;
   typedef struct packed {
     logic                             valid;
     logic [ReorderBufferTagWidth-1:0] rob_tag;
-    logic [FLEN-1:0]                  data;
+    logic [ValW-1:0]                  data;
   } sq_data_update_t;
 
   // Store-to-load forwarding check result
   typedef struct packed {
     logic            match;        // Address match found
     logic            can_forward;  // Size compatible, can forward
-    logic [FLEN-1:0] data;         // Forwarded data
+    logic [ValW-1:0] data;         // Forwarded data
   } sq_forward_result_t;
 
   // ---------------------------------------------------------------------------
   // CDB (Common Data Bus) Structures
   // ---------------------------------------------------------------------------
-  // FLEN-wide CDB to support FP double precision results.
+  // ValW-wide CDB: an integer register value or an FP double precision result.
 
   // CDB broadcast (from functional unit to RS/Reorder Buffer/RAT)
   typedef struct packed {
     logic                             valid;      // Broadcast valid
     logic [ReorderBufferTagWidth-1:0] tag;        // Reorder Buffer tag of producing instruction
-    logic [FLEN-1:0]                  value;      // Result value (FLEN for FP double)
+    logic [ValW-1:0]                  value;      // Result value (see ValW)
     logic                             exception;  // Exception occurred
     exc_cause_t                       exc_cause;  // Exception cause
     fp_flags_t                        fp_flags;   // FP exception flags
@@ -3714,7 +3751,7 @@ package riscv_pkg;
   typedef struct packed {
     logic                             valid;      // FU has result ready
     logic [ReorderBufferTagWidth-1:0] tag;
-    logic [FLEN-1:0]                  value;
+    logic [ValW-1:0]                  value;
     logic                             exception;
     exc_cause_t                       exc_cause;
     fp_flags_t                        fp_flags;

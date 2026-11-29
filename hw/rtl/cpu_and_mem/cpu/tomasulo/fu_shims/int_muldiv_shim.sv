@@ -436,7 +436,7 @@ module int_muldiv_shim #(
       o_mul_fu_complete = '0;
       o_mul_fu_complete.valid = mul_completing;
       o_mul_fu_complete.tag = mul_trk_tag[MulPipeDepth-1];
-      o_mul_fu_complete.value = mul_fifo_value_wr_data;
+      o_mul_fu_complete.value = riscv_pkg::ValW'(mul_fifo_value_wr_data);
     end
   end else begin : gen_buffered_mul
     // ---------------------------------------------------------------------------
@@ -534,7 +534,7 @@ module int_muldiv_shim #(
       o_mul_fu_complete.tag = mul_fifo_tag[mul_fifo_rd_ptr];
       if (mul_fifo_count != '0 && !mul_fifo_flushed[mul_fifo_rd_ptr]) begin
         o_mul_fu_complete.valid     = 1'b1;
-        o_mul_fu_complete.value     = mul_fifo_value_rd;
+        o_mul_fu_complete.value     = riscv_pkg::ValW'(mul_fifo_value_rd);
         o_mul_fu_complete.exception = 1'b0;
         o_mul_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
         o_mul_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);
@@ -622,7 +622,7 @@ module int_muldiv_shim #(
   always_comb begin
     o_div_fu_complete.valid     = div_done;
     o_div_fu_complete.tag       = div_tag_q;
-    o_div_fu_complete.value     = riscv_pkg::FLEN'(div_result);
+    o_div_fu_complete.value     = riscv_pkg::ValW'(div_result);
     o_div_fu_complete.exception = 1'b0;
     o_div_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
     o_div_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);
@@ -713,7 +713,7 @@ module int_muldiv_shim #(
       o_vcfg_record.vl = held_vl_q;
       o_vcfg_fu_complete.valid = held_valid_q;
       o_vcfg_fu_complete.tag = held_tag_q;
-      o_vcfg_fu_complete.value = riscv_pkg::FLEN'(held_vl_q);
+      o_vcfg_fu_complete.value = riscv_pkg::ValW'(held_vl_q);
       o_vcfg_fu_complete.exception = 1'b0;
       o_vcfg_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
       o_vcfg_fu_complete.fp_flags = riscv_pkg::fp_flags_t'('0);
@@ -1034,19 +1034,22 @@ module int_muldiv_shim #(
           assert (o_mul_fu_complete.tag == f_full_tag[MulPipeDepth-1]);
           case (f_full_rsel[MulPipeDepth-1])
             MUL_SEL_HIGH:
-            assert (o_mul_fu_complete.value == riscv_pkg::FLEN'(mul_product[2*MulXlen-1:MulXlen]));
+            assert (o_mul_fu_complete.value == riscv_pkg::ValW'(mul_product[2*MulXlen-1:MulXlen]));
             MUL_SEL_SEXT_W:
-            assert (o_mul_fu_complete.value == riscv_pkg::FLEN'($signed(mul_product[31:0])));
-            default: assert (o_mul_fu_complete.value == riscv_pkg::FLEN'(mul_product[MulXlen-1:0]));
+            // The carrier holds the sign-extended word zero-extended to ValW.
+            assert (o_mul_fu_complete.value == riscv_pkg::ValW'(
+                $unsigned(riscv_pkg::FLEN'($signed(mul_product[31:0])))));
+            default: assert (o_mul_fu_complete.value == riscv_pkg::ValW'(mul_product[MulXlen-1:0]));
           endcase
         end
         if (f_word_live[WordMulDepth-1]) begin
           assert (o_mul_fu_complete.tag == f_word_tag[WordMulDepth-1]);
-          assert (o_mul_fu_complete.value == riscv_pkg::FLEN'($signed(word_mul_product[31:0])));
+          assert (o_mul_fu_complete.value == riscv_pkg::ValW'(
+              $unsigned(riscv_pkg::FLEN'($signed(word_mul_product[31:0])))));
         end
         if (f_cl_live[ClMulDepth-1]) begin
           assert (o_mul_fu_complete.tag == f_cl_tag[ClMulDepth-1]);
-          assert (o_mul_fu_complete.value == riscv_pkg::FLEN'(cl_result));
+          assert (o_mul_fu_complete.value == riscv_pkg::ValW'(cl_result));
         end
         if (o_mul_fu_complete.valid)
           assert (!o_mul_fu_complete.exception && o_mul_fu_complete.fp_flags == '0);

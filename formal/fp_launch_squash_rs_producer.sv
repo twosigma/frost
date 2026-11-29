@@ -204,8 +204,10 @@ module fp_launch_squash_rs_producer (
     if (!f_init) begin
       c_forward_during_engine_op :
       cover (f_woken && shim_issue_valid && i_engine_busy &&
-             rs_issue_raw.rob_tag == f_woken_tag && rs_issue_raw.src1_value == i_fwd_value &&
-             rs_issue_raw.src2_value == i_fwd_value && rs_issue_raw.src3_value == i_fwd_value);
+             rs_issue_raw.rob_tag == f_woken_tag &&
+             rs_issue_raw.src1_value == riscv_pkg::ValW'(i_fwd_value) &&
+             rs_issue_raw.src2_value == riscv_pkg::ValW'(i_fwd_value) &&
+             rs_issue_raw.src3_value == riscv_pkg::ValW'(i_fwd_value));
       // A full or partial flush covered the previous cycle's issue.
       c_flushed_issue : cover (f_prev_flushed_issue && i_rst_n);
       // FP_RS issues again two cycles after a flushed issue.

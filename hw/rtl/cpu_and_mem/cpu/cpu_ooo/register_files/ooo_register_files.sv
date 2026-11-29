@@ -36,17 +36,19 @@ module ooo_register_files #(
     // One more read port on each file, for a reader outside dispatch (the
     // misaligned-access engine). It has no write bypass: the reader reads only
     // after every write it depends on has landed.
-    parameter bit EXTRA_READ_PORT = 1'b0
+    parameter bit EXTRA_READ_PORT = 1'b0,
+    // Integer register width: XLEN, or a capability value with RVY.
+    localparam int unsigned IntW = riscv_pkg::RVY ? riscv_pkg::ValW : XLEN
 ) (
     input logic i_clk,
 
     // ROB-commit write ports (port 0 = slot 1, port 1 = slot 2).
     input logic                          i_port0_int_we,
     input logic [                   4:0] i_port0_int_addr,
-    input logic [              XLEN-1:0] i_port0_int_data,
+    input logic [              IntW-1:0] i_port0_int_data,
     input logic                          i_port1_int_we,
     input logic [                   4:0] i_port1_int_addr,
-    input logic [              XLEN-1:0] i_port1_int_data,
+    input logic [              IntW-1:0] i_port1_int_data,
     input logic                          i_port0_fp_we,
     input logic [                   4:0] i_port0_fp_addr,
     input logic [riscv_pkg::FpWidth-1:0] i_port0_fp_data,
@@ -78,10 +80,10 @@ module ooo_register_files #(
     input logic [29:0] i_bypass_src_addr,
 
     // Resolved (post-bypass) read results.
-    output logic [              XLEN-1:0] o_int_rf_dispatch_rs1_data,
-    output logic [              XLEN-1:0] o_int_rf_dispatch_rs2_data,
-    output logic [              XLEN-1:0] o_int_rf_dispatch_rs1_data_2,
-    output logic [              XLEN-1:0] o_int_rf_dispatch_rs2_data_2,
+    output logic [              IntW-1:0] o_int_rf_dispatch_rs1_data,
+    output logic [              IntW-1:0] o_int_rf_dispatch_rs2_data,
+    output logic [              IntW-1:0] o_int_rf_dispatch_rs1_data_2,
+    output logic [              IntW-1:0] o_int_rf_dispatch_rs2_data_2,
     output logic [riscv_pkg::FpWidth-1:0] o_fp_rf_dispatch_rs1_data,
     output logic [riscv_pkg::FpWidth-1:0] o_fp_rf_dispatch_rs2_data,
     output logic [riscv_pkg::FpWidth-1:0] o_fp_rf_dispatch_rs3_data,
@@ -91,7 +93,7 @@ module ooo_register_files #(
 
     // Extra read port (EXTRA_READ_PORT): both files at one address.
     input  logic [                   4:0] i_extra_read_addr,
-    output logic [              XLEN-1:0] o_extra_int_read_data,
+    output logic [              IntW-1:0] o_extra_int_read_data,
     output logic [riscv_pkg::FpWidth-1:0] o_extra_fp_read_data
 );
 
@@ -100,10 +102,10 @@ module ooo_register_files #(
   // --- Port aliases.
   logic            port0_int_we;
   logic [     4:0] port0_int_addr;
-  logic [XLEN-1:0] port0_int_data;
+  logic [IntW-1:0] port0_int_data;
   logic            port1_int_we;
   logic [     4:0] port1_int_addr;
-  logic [XLEN-1:0] port1_int_data;
+  logic [IntW-1:0] port1_int_data;
   logic            port0_fp_we;
   logic [     4:0] port0_fp_addr;
   logic [ FpW-1:0] port0_fp_data;
@@ -154,25 +156,25 @@ module ooo_register_files #(
   // Integer register file.
   localparam int unsigned IntRfWrPorts = 2;
   // Each dispatch slot reads rs1 and rs2 for the RAT.
-  logic [           4*XLEN-1:0] int_rf_read_data;
+  logic [           4*IntW-1:0] int_rf_read_data;
   logic [     IntRfWrPorts-1:0] int_rf_write_enable;
   logic [   IntRfWrPorts*5-1:0] int_rf_write_addr;
-  logic [IntRfWrPorts*XLEN-1:0] int_rf_write_data;
+  logic [IntRfWrPorts*IntW-1:0] int_rf_write_data;
   logic                         int_rf_wb_bypass_dispatch_rs1;
   logic                         int_rf_wb_bypass_dispatch_rs2;
   logic                         int_rf_wb_bypass_dispatch_rs1_2;
   logic                         int_rf_wb_bypass_dispatch_rs2_2;
-  logic [             XLEN-1:0] int_rf_dispatch_rs1_data;
-  logic [             XLEN-1:0] int_rf_dispatch_rs2_data;
-  logic [             XLEN-1:0] int_rf_dispatch_rs1_data_2;
-  logic [             XLEN-1:0] int_rf_dispatch_rs2_data_2;
+  logic [             IntW-1:0] int_rf_dispatch_rs1_data;
+  logic [             IntW-1:0] int_rf_dispatch_rs2_data;
+  logic [             IntW-1:0] int_rf_dispatch_rs1_data_2;
+  logic [             IntW-1:0] int_rf_dispatch_rs2_data_2;
 
   assign int_rf_write_enable = {port1_int_we, port0_int_we};
   assign int_rf_write_addr   = {port1_int_addr, port0_int_addr};
   assign int_rf_write_data   = {port1_int_data, port0_int_data};
 
   generic_regfile #(
-      .DATA_WIDTH(XLEN),
+      .DATA_WIDTH(IntW),
       .NUM_READ_PORTS(4),
       .NUM_WRITE_PORTS(IntRfWrPorts),
       .HARDWIRE_ZERO(1)
@@ -204,16 +206,16 @@ module ooo_register_files #(
   assign int_rf_wb_bypass_dispatch_rs1 = int_hit_dp_rs1_p1 || int_hit_dp_rs1_p0;
   assign int_rf_wb_bypass_dispatch_rs2 = int_hit_dp_rs2_p1 || int_hit_dp_rs2_p0;
 
-  logic [XLEN-1:0] int_bypass_data_dp_rs1;
-  logic [XLEN-1:0] int_bypass_data_dp_rs2;
+  logic [IntW-1:0] int_bypass_data_dp_rs1;
+  logic [IntW-1:0] int_bypass_data_dp_rs2;
 
   assign int_bypass_data_dp_rs1 = int_hit_dp_rs1_p1 ? port1_int_data : port0_int_data;
   assign int_bypass_data_dp_rs2 = int_hit_dp_rs2_p1 ? port1_int_data : port0_int_data;
 
   assign int_rf_dispatch_rs1_data = int_rf_wb_bypass_dispatch_rs1 ? int_bypass_data_dp_rs1 :
-                                    int_rf_read_data[XLEN-1:0];
+                                    int_rf_read_data[IntW-1:0];
   assign int_rf_dispatch_rs2_data = int_rf_wb_bypass_dispatch_rs2 ? int_bypass_data_dp_rs2 :
-                                    int_rf_read_data[2*XLEN-1:XLEN];
+                                    int_rf_read_data[2*IntW-1:IntW];
 
   // Commit bypass for the slot-2 reads: same as slot 1.
   logic int_hit_dp_rs1_2_p1, int_hit_dp_rs1_2_p0;
@@ -227,15 +229,15 @@ module ooo_register_files #(
   assign int_rf_wb_bypass_dispatch_rs1_2 = int_hit_dp_rs1_2_p1 || int_hit_dp_rs1_2_p0;
   assign int_rf_wb_bypass_dispatch_rs2_2 = int_hit_dp_rs2_2_p1 || int_hit_dp_rs2_2_p0;
 
-  logic [XLEN-1:0] int_bypass_data_dp_rs1_2;
-  logic [XLEN-1:0] int_bypass_data_dp_rs2_2;
+  logic [IntW-1:0] int_bypass_data_dp_rs1_2;
+  logic [IntW-1:0] int_bypass_data_dp_rs2_2;
   assign int_bypass_data_dp_rs1_2 = int_hit_dp_rs1_2_p1 ? port1_int_data : port0_int_data;
   assign int_bypass_data_dp_rs2_2 = int_hit_dp_rs2_2_p1 ? port1_int_data : port0_int_data;
 
   assign int_rf_dispatch_rs1_data_2 = int_rf_wb_bypass_dispatch_rs1_2 ? int_bypass_data_dp_rs1_2 :
-                                      int_rf_read_data[3*XLEN-1:2*XLEN];
+                                      int_rf_read_data[3*IntW-1:2*IntW];
   assign int_rf_dispatch_rs2_data_2 = int_rf_wb_bypass_dispatch_rs2_2 ? int_bypass_data_dp_rs2_2 :
-                                      int_rf_read_data[4*XLEN-1:3*XLEN];
+                                      int_rf_read_data[4*IntW-1:3*IntW];
 
   // FP register file, with the same two write ports as the integer file.
   localparam int unsigned FpRfWrPorts = 2;
@@ -356,7 +358,7 @@ module ooo_register_files #(
   // above.
   if (EXTRA_READ_PORT) begin : gen_extra_read
     generic_regfile #(
-        .DATA_WIDTH(XLEN),
+        .DATA_WIDTH(IntW),
         .NUM_READ_PORTS(1),
         .NUM_WRITE_PORTS(IntRfWrPorts),
         .HARDWIRE_ZERO(1)

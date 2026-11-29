@@ -18,11 +18,11 @@
 // original bus words, independently of the DUT's lane and repair selectors.
 logic pending, delivered, killed, crossed, partial;
 logic [$clog2(DEPTH)-1:0] row;
-logic [FLEN-1:0] x, y;
+logic [riscv_pkg::ValW-1:0] x, y;
 logic [ReorderBufferTagWidth-1:0] saved_tag;
 logic [$clog2(DEPTH)-1:0] written_row;
 logic [ReorderBufferTagWidth-1:0] written_tag;
-logic [FLEN-1:0] written_x, written_y;
+logic [riscv_pkg::ValW-1:0] written_x, written_y;
 wire straight = i_dispatch_2.src1_tag == i_cdb.tag && i_dispatch_2.src2_tag == i_cdb_2.tag;
 wire reverse_lanes = i_dispatch_2.src1_tag == i_cdb_2.tag && i_dispatch_2.src2_tag == i_cdb.tag;
 wire match = dispatch_fire_2 && !i_flush_all && !i_flush_en && !rs_valid[alloc_idx_2] &&

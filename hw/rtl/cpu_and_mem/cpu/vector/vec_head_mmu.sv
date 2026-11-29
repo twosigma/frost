@@ -2404,7 +2404,7 @@ module vec_head_mmu #(
         o_vhead_complete.tag       = tag_q;
         o_vhead_complete.exception = 1'b1;
         o_vhead_complete.exc_cause = fault_cause_q;
-        o_vhead_complete.value     = riscv_pkg::FLEN'(fault_tval_q);
+        o_vhead_complete.value     = riscv_pkg::ValW'(fault_tval_q);
       end
     end
   end
@@ -3152,7 +3152,7 @@ module vec_head_mmu #(
                                  (f_launches == f_fault_elem && f_dones == f_fault_elem)) &&
                   o_vmem_fault_vstart == 16'(f_dones) &&
                   o_vhead_complete.exc_cause == f_expected_cause &&
-                  o_vhead_complete.value == riscv_pkg::FLEN'(f_expected_tval));
+                  o_vhead_complete.value == riscv_pkg::ValW'(f_expected_tval));
         end
       end
       if (f_cdb_accepted) f_cdb_registered <= 1'b1;
@@ -3752,7 +3752,7 @@ module vec_head_mmu #(
                   (f_store ? riscv_pkg::ExcCauseWidth'(riscv_pkg::ExcStoreAddrMisalign) :
                              riscv_pkg::ExcCauseWidth'(riscv_pkg::ExcLoadAddrMisalign)) &&
                   o_vmem_fault_vstart_valid && o_vmem_fault_vstart == 16'd0 &&
-                  o_vhead_complete.value == riscv_pkg::FLEN'(f_base_addr));
+                  o_vhead_complete.value == riscv_pkg::ValW'(f_base_addr));
         end else if (f_bus_err) begin
           if (f_form == 2'd2) begin
             p_unc_fof_bus_trim :

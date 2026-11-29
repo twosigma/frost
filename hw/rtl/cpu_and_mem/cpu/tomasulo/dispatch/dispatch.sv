@@ -145,10 +145,10 @@ module dispatch #(
     // Bypassed integer register-file reads at i_rs1_addr/i_rs2_addr (slot 1)
     // and i_rs1_addr_2/i_rs2_addr_2 (slot 2): the RAT lookups' value source.
     // Used only with RAW_INT_RF_VALUES.
-    input logic [riscv_pkg::XLEN-1:0] i_int_rf_rs1_data,
-    input logic [riscv_pkg::XLEN-1:0] i_int_rf_rs2_data,
-    input logic [riscv_pkg::XLEN-1:0] i_int_rf_rs1_data_2,
-    input logic [riscv_pkg::XLEN-1:0] i_int_rf_rs2_data_2,
+    input logic [riscv_pkg::ValW-1:0] i_int_rf_rs1_data,
+    input logic [riscv_pkg::ValW-1:0] i_int_rf_rs2_data,
+    input logic [riscv_pkg::ValW-1:0] i_int_rf_rs1_data_2,
+    input logic [riscv_pkg::ValW-1:0] i_int_rf_rs2_data_2,
 
     // =========================================================================
     // RAT Rename (to tomasulo_wrapper: writes the dest mapping)
@@ -1207,23 +1207,23 @@ module dispatch #(
 
   logic                                        int_src1_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] int_src1_tag;
-  logic [                 riscv_pkg::FLEN-1:0] int_src1_value;
+  logic [                 riscv_pkg::ValW-1:0] int_src1_value;
 
   logic                                        int_src2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] int_src2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] int_src2_value;
+  logic [                 riscv_pkg::ValW-1:0] int_src2_value;
 
   logic                                        fp_src1_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src1_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src1_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src1_value;
 
   logic                                        fp_src2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src2_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src2_value;
 
   logic                                        fp_src3_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src3_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src3_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src3_value;
 
   logic                                        bypass_valid_1_next;
   logic                                        bypass_valid_2_next;
@@ -1527,19 +1527,19 @@ module dispatch #(
   // Resolved slot-2 operands for the per-RS packet builders.
   logic                                        int_src1_2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] int_src1_2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] int_src1_2_value;
+  logic [                 riscv_pkg::ValW-1:0] int_src1_2_value;
   logic                                        int_src2_2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] int_src2_2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] int_src2_2_value;
+  logic [                 riscv_pkg::ValW-1:0] int_src2_2_value;
   logic                                        fp_src1_2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src1_2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src1_2_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src1_2_value;
   logic                                        fp_src2_2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src2_2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src2_2_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src2_2_value;
   logic                                        fp_src3_2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src3_2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src3_2_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src3_2_value;
 
   always_comb begin
     int_src1_2_ready = !int_src1_2_eff.renamed;
@@ -1565,16 +1565,13 @@ module dispatch #(
   // Each INT packet value is masked by source use, the x0 check, and, in
   // slot 2, the absence of a RAW waiting for slot 1's result. A paired LD
   // takes slot 1's bypassed RF read under the same select as its RAT tag.
-  logic [riscv_pkg::FLEN-1:0] int_src1_read, int_src2_read;
-  logic [riscv_pkg::FLEN-1:0] int_src1_2_read, int_src2_2_read;
-  assign int_src1_read = RAW_INT_RF_VALUES ?
-      {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs1_data} : i_int_src1.value;
-  assign int_src2_read = RAW_INT_RF_VALUES ?
-      {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs2_data} : i_int_src2.value;
-  assign int_src1_2_read = i_copy_ld ? int_src1_read : RAW_INT_RF_VALUES ?
-      {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs1_data_2} : i_int_src1_2.value;
-  assign int_src2_2_read = RAW_INT_RF_VALUES ?
-      {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs2_data_2} : i_int_src2_2.value;
+  logic [riscv_pkg::ValW-1:0] int_src1_read, int_src2_read;
+  logic [riscv_pkg::ValW-1:0] int_src1_2_read, int_src2_2_read;
+  assign int_src1_read   = RAW_INT_RF_VALUES ? i_int_rf_rs1_data : i_int_src1.value;
+  assign int_src2_read   = RAW_INT_RF_VALUES ? i_int_rf_rs2_data : i_int_src2.value;
+  assign int_src1_2_read = i_copy_ld ? int_src1_read :
+      RAW_INT_RF_VALUES ? i_int_rf_rs1_data_2 : i_int_src1_2.value;
+  assign int_src2_2_read = RAW_INT_RF_VALUES ? i_int_rf_rs2_data_2 : i_int_src2_2.value;
 
   // Read qualifiers: for slot 2, no wait for slot 1, and with
   // RAW_INT_RF_VALUES a nonzero source register (the lookup value already

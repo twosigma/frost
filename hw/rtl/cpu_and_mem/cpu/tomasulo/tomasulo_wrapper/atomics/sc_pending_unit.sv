@@ -446,11 +446,11 @@ module sc_pending_unit #(
       sc_fu_complete.valid = sc_fire_now;
       sc_fu_complete.tag = coherent_selected_q ? coherent_tag_q : head_tag;
       sc_fu_complete.value = {
-        {(riscv_pkg::FLEN - 1) {1'b0}}, ~(coherent_selected_q ? i_coherent_success : sc_success)
+        {(riscv_pkg::ValW - 1) {1'b0}}, ~(coherent_selected_q ? i_coherent_success : sc_success)
       };
       if (coherent_selected_q && i_coherent_error) begin
         o_sc_value_zero = coherent_vaddr_q == '0;
-        sc_fu_complete.value = riscv_pkg::FLEN'(coherent_vaddr_q);
+        sc_fu_complete.value = riscv_pkg::ValW'(coherent_vaddr_q);
         sc_fu_complete.exception = 1'b1;
         sc_fu_complete.exc_cause = riscv_pkg::exc_cause_t'(riscv_pkg::ExcStoreAccessFault);
       end
@@ -630,7 +630,7 @@ module sc_pending_unit #(
         assert (sc_fu_complete.tag == coherent_tag_q);
         if (i_coherent_error) begin
           assert (sc_fu_complete.exception);
-          assert (sc_fu_complete.value == riscv_pkg::FLEN'(coherent_vaddr_q));
+          assert (sc_fu_complete.value == riscv_pkg::ValW'(coherent_vaddr_q));
         end
         assert (i_coherent_result_valid && o_coherent_result_ready);
       end

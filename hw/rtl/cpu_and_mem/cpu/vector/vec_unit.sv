@@ -1566,7 +1566,7 @@ module vec_unit #(
     vtox_only_complete           = '0;
     vtox_only_complete.valid     = (xs == X_OUT);
     vtox_only_complete.tag       = vtox_tag_q;
-    vtox_only_complete.value     = riscv_pkg::FLEN'(xres_q);
+    vtox_only_complete.value     = riscv_pkg::ValW'(xres_q);
     vtox_only_complete.exception = group_bounds_fault_q;
     vtox_only_complete.exc_cause = riscv_pkg::exc_cause_t'(2);
   end
@@ -1856,7 +1856,7 @@ module vec_unit #(
     ov_complete       = '0;
     ov_complete.valid = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !i_flush_en;
     ov_complete.tag   = ov_tag_q;
-    ov_complete.value = riscv_pkg::FLEN'(ov_res_q);
+    ov_complete.value = riscv_pkg::ValW'(ov_res_q);
   end
 
   // --------------------------------------------------------------------------

@@ -347,17 +347,17 @@ module reorder_buffer #(
     // =========================================================================
     // Channels 1-3: slot-1 sources. Channels 4-6: slot-2 sources.
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_1,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_1,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_1,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_2,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_2,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_2,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_3,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_3,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_3,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_4,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_4,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_4,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_5,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_5,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_5,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_6,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_6
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_6
 );
 
 `ifndef SYNTHESIS
@@ -372,7 +372,7 @@ module reorder_buffer #(
   localparam int unsigned ReorderBufferCountWidth = ReorderBufferTagWidth + 1;
   localparam int unsigned CheckpointIdWidth = riscv_pkg::CheckpointIdWidth;
   localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
+  localparam int unsigned ValW = riscv_pkg::ValW;
   localparam int unsigned ExcCauseWidth = riscv_pkg::ExcCauseWidth;
   localparam int unsigned FpFlagsWidth = 5;  // $bits(riscv_pkg::fp_flags_t): nv,dz,of,uf,nx
   localparam int unsigned RegAddrWidth = riscv_pkg::RegAddrWidth;
@@ -700,7 +700,7 @@ module reorder_buffer #(
   logic head_dest_rf;
   logic [RegAddrWidth-1:0] head_dest_reg;  // from RAM
   logic head_dest_valid;
-  logic [FLEN-1:0] head_value;  // from RAM
+  logic [ValW-1:0] head_value;  // from RAM
   logic head_is_store;
   logic head_is_fp_store;
   logic head_is_branch;
@@ -747,7 +747,7 @@ module reorder_buffer #(
   logic head_next_dest_rf;
   logic [RegAddrWidth-1:0] head_next_dest_reg;
   logic head_next_dest_valid;
-  logic [FLEN-1:0] head_next_value;
+  logic [ValW-1:0] head_next_value;
   logic head_next_is_store;
   logic head_next_is_fp_store;
   logic head_next_is_branch;
@@ -1018,9 +1018,9 @@ module reorder_buffer #(
 
   // Forward value and FP flags from CDB, with lane 0 priority. Plain stores
   // do not write these fields.
-  logic [FLEN-1:0] head_value_eff;
+  logic [ValW-1:0] head_value_eff;
   riscv_pkg::fp_flags_t head_fp_flags_eff;
-  logic [FLEN-1:0] head_next_value_eff;
+  logic [ValW-1:0] head_next_value_eff;
   riscv_pkg::fp_flags_t head_next_fp_flags_eff;
   assign head_value_eff = head_cdb_bypass_l1 ? i_cdb_write.value :
       head_cdb_bypass_l2 ? i_cdb_write_2.value : head_value;
@@ -1125,16 +1125,16 @@ module reorder_buffer #(
       riscv_pkg::exc_cause_t'(riscv_pkg::ExcIllegalInstr) : '0;
 
   // Allocation data for fields whose value depends on the instruction type.
-  logic [FLEN-1:0] alloc_value_data;
-  logic [FLEN-1:0] alloc_value_data_2;
+  logic [ValW-1:0] alloc_value_data;
+  logic [ValW-1:0] alloc_value_data_2;
   always_comb begin
     // Store each branch or jump link (pc + 2 or pc + 4) at allocation.
-    if (i_alloc_req.is_branch) alloc_value_data = {{(FLEN - XLEN) {1'b0}}, i_alloc_req.link_addr};
+    if (i_alloc_req.is_branch) alloc_value_data = {{(ValW - XLEN) {1'b0}}, i_alloc_req.link_addr};
     else alloc_value_data = '0;
   end
   always_comb begin
     if (i_alloc_req_2.is_branch)
-      alloc_value_data_2 = {{(FLEN - XLEN) {1'b0}}, i_alloc_req_2.link_addr};
+      alloc_value_data_2 = {{(ValW - XLEN) {1'b0}}, i_alloc_req_2.link_addr};
     else alloc_value_data_2 = '0;
   end
 
@@ -1410,7 +1410,7 @@ module reorder_buffer #(
   // Value ports 0 and 1 allocate; ports 2 and 3 take CDB lanes 0 and 1.
   // Read replicas serve head, head+1 and six dispatch-repair channels.
   // Allocation banks store zero-extended XLEN links, saving upper bits when
-  // FLEN > XLEN.
+  // ValW > XLEN.
   //
   // Allocation writes bank data immediately and stages the LVT update one
   // cycle. Staged read overrides expose the value at alloc+1, when a JAL
@@ -1421,7 +1421,7 @@ module reorder_buffer #(
   if (!SharedLinkBank) begin : g_value_lvt
     mwp_dist_ram_ohread #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
@@ -1446,7 +1446,7 @@ module reorder_buffer #(
     // Widen-commit replica: head+1 read port for value.
     mwp_dist_ram_ohread #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
@@ -1471,7 +1471,7 @@ module reorder_buffer #(
     // Dispatch bypass value read ports (same write data as above, different read addresses)
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
@@ -1489,7 +1489,7 @@ module reorder_buffer #(
 
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
@@ -1507,7 +1507,7 @@ module reorder_buffer #(
 
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
@@ -1526,7 +1526,7 @@ module reorder_buffer #(
     // Slot-2 done-repair bypass read ports.
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
@@ -1544,7 +1544,7 @@ module reorder_buffer #(
 
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
@@ -1562,7 +1562,7 @@ module reorder_buffer #(
 
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
@@ -1583,7 +1583,7 @@ module reorder_buffer #(
     // follows slot 1's branch flag. A non-branch partner only updates the LVT.
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
+        .DATA_WIDTH (ValW),
         .LINK_WIDTH (XLEN),
         .ONEHOT_READ(1'b1)
     ) u_rob_value_head (
@@ -1608,7 +1608,7 @@ module reorder_buffer #(
     // Widen-commit replica: head+1 read port for value.
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
+        .DATA_WIDTH (ValW),
         .LINK_WIDTH (XLEN),
         .ONEHOT_READ(1'b1)
     ) u_rob_value_head_next (
@@ -1633,7 +1633,7 @@ module reorder_buffer #(
     // Dispatch bypass value read ports (same write data as above, different read addresses)
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
+        .DATA_WIDTH (ValW),
         .LINK_WIDTH (XLEN),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_1 (
@@ -1657,7 +1657,7 @@ module reorder_buffer #(
 
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
+        .DATA_WIDTH (ValW),
         .LINK_WIDTH (XLEN),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_2 (
@@ -1681,7 +1681,7 @@ module reorder_buffer #(
 
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
+        .DATA_WIDTH (ValW),
         .LINK_WIDTH (XLEN),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_3 (
@@ -1706,7 +1706,7 @@ module reorder_buffer #(
     // Slot-2 done-repair bypass read ports.
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
+        .DATA_WIDTH (ValW),
         .LINK_WIDTH (XLEN),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_4 (
@@ -1730,7 +1730,7 @@ module reorder_buffer #(
 
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
+        .DATA_WIDTH (ValW),
         .LINK_WIDTH (XLEN),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_5 (
@@ -1754,7 +1754,7 @@ module reorder_buffer #(
 
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
+        .DATA_WIDTH (ValW),
         .LINK_WIDTH (XLEN),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_6 (

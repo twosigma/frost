@@ -441,22 +441,22 @@ module tomasulo_wrapper #(
     // the FP capture-edge wait register relies on that interface contract.
     input  logic                                        i_bypass_valid_1,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_1,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_1,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_1,
     input  logic                                        i_bypass_valid_2,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_2,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_2,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_2,
     input  logic                                        i_bypass_valid_3,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_3,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_3,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_3,
     input  logic                                        i_bypass_valid_4,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_4,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_4,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_4,
     input  logic                                        i_bypass_valid_5,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_5,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_5,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_5,
     input  logic                                        i_bypass_valid_6,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_6,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_6,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_6,
     // Per-station register copies of the six requests (index
     // riscv_pkg::RepairCopy*; element k is channel k+1), equal to the ports
     // above on every cycle: INT_RS, MUL_RS and MEM_RS read their own copy.
@@ -495,15 +495,15 @@ module tomasulo_wrapper #(
     output riscv_pkg::rat_lookup_t                               o_fp_src3_2,
 
     // RAT Regfile data - slot 1
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data1,
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data2,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data1,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data1,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data3,
 
     // RAT Regfile data - slot 2 (2-wide dispatch)
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data1_2,
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data2_2,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data1_2,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data2_2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data1_2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data2_2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data3_2,
@@ -829,8 +829,8 @@ module tomasulo_wrapper #(
   // entry it allocated), to the FP dispatch buffer, and to the store
   // early-address repair. Only slot 1 carries FP compute ops, so the
   // three-source FP buffer uses channels 1 to 3.
-  logic [riscv_pkg::FLEN-1:0] bypass_value_1, bypass_value_2, bypass_value_3;
-  logic [riscv_pkg::FLEN-1:0] bypass_value_4, bypass_value_5, bypass_value_6;
+  logic [riscv_pkg::ValW-1:0] bypass_value_1, bypass_value_2, bypass_value_3;
+  logic [riscv_pkg::ValW-1:0] bypass_value_4, bypass_value_5, bypass_value_6;
   logic done_repair_valid_1;
   logic done_repair_valid_2;
   logic done_repair_valid_3;
@@ -981,7 +981,7 @@ module tomasulo_wrapper #(
   // Do not use dont_touch here; it prevents that replication.
   (* keep = "true", equivalent_register_removal = "no", max_fanout = 24 *)
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] cdb_bus_int_rs_tag;
-  // INT_RS reads only value[XLEN-1:0]; its packet zero-extends to FLEN.
+  // INT_RS reads only value[XLEN-1:0]; its packet zero-extends to ValW.
   // Keep value copies unreplicated to limit wiring; tag copies may replicate.
   (* keep = "true", dont_touch = "true", equivalent_register_removal = "no" *)
   logic [riscv_pkg::XLEN-1:0] cdb_bus_int_rs_value;
@@ -1030,17 +1030,17 @@ module tomasulo_wrapper #(
   logic alu_result_via_alu2;
   logic alu_adapter_result_pending;
   logic alu2_adapter_result_pending;
-  logic [riscv_pkg::FLEN-1:0] alu_adapter_held_value;
-  logic [riscv_pkg::FLEN-1:0] alu2_adapter_held_value;
+  logic [riscv_pkg::ValW-1:0] alu_adapter_held_value;
+  logic [riscv_pkg::ValW-1:0] alu2_adapter_held_value;
   logic alu_value_is_live;
   logic alu2_value_is_live;
-  logic [riscv_pkg::FLEN-1:0] alu_tree_fallback_value;
-  logic [riscv_pkg::FLEN-1:0] alu2_tree_fallback_value;
+  logic [riscv_pkg::ValW-1:0] alu_tree_fallback_value;
+  logic [riscv_pkg::ValW-1:0] alu2_tree_fallback_value;
 
   // Only fallback values feed the CDB value registers; live ALU values use
   // the registered restore selects below.
-  logic [riscv_pkg::FLEN-1:0] cdb_lane0_tree_fallback_value_comb;
-  logic [riscv_pkg::FLEN-1:0] cdb_lane1_tree_fallback_value_comb;
+  logic [riscv_pkg::ValW-1:0] cdb_lane0_tree_fallback_value_comb;
+  logic [riscv_pkg::ValW-1:0] cdb_lane1_tree_fallback_value_comb;
   logic cdb_lane0_select_alu_live_comb;
   logic cdb_lane0_select_alu2_live_comb;
   logic cdb_lane1_select_alu_live_comb;
@@ -1052,8 +1052,8 @@ module tomasulo_wrapper #(
   logic cdb_lane0_select_alu2_live_q;
   logic cdb_lane1_select_alu_live_q;
   logic cdb_lane1_select_alu2_live_q;
-  logic [riscv_pkg::FLEN-1:0] cdb_bus_restored_value;
-  logic [riscv_pkg::FLEN-1:0] cdb_bus_2_restored_value;
+  logic [riscv_pkg::ValW-1:0] cdb_bus_restored_value;
+  logic [riscv_pkg::ValW-1:0] cdb_bus_2_restored_value;
   logic [riscv_pkg::XLEN-1:0] cdb_bus_int_rs_restored_value;
   logic [riscv_pkg::XLEN-1:0] cdb_bus_2_int_rs_restored_value;
   logic [riscv_pkg::XLEN-1:0] sq_cdb_bus_restored_value;
@@ -1267,7 +1267,7 @@ module tomasulo_wrapper #(
     // Bits above XLEN are zero, not the broadcast value: INT_RS never reads
     // them, and the local copy register is XLEN wide (see its declaration).
     cdb_bus_int_rs_qualified.value = {
-      {(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, cdb_bus_int_rs_restored_value
+      {(riscv_pkg::ValW - riscv_pkg::XLEN) {1'b0}}, cdb_bus_int_rs_restored_value
     };
   end
 
@@ -1394,7 +1394,7 @@ module tomasulo_wrapper #(
     cdb_bus_2_int_rs_qualified.tag = cdb_bus_2_int_rs_tag;
     // Bits above XLEN are zero, as for lane 0's XLEN-wide local value copy.
     cdb_bus_2_int_rs_qualified.value = {
-      {(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, cdb_bus_2_int_rs_restored_value
+      {(riscv_pkg::ValW - riscv_pkg::XLEN) {1'b0}}, cdb_bus_2_int_rs_restored_value
     };
   end
 
@@ -1460,6 +1460,22 @@ module tomasulo_wrapper #(
         assert (sq_cdb_bus_2_restored_value == cdb_bus_2.value[riscv_pkg::XLEN-1:0]);
         p_int_rs_cdb_lane1_value_identity :
         assert (cdb_bus_2_int_rs_restored_value == cdb_bus_2.value[riscv_pkg::XLEN-1:0]);
+      end
+    end
+  end
+
+  // What a broadcast may carry with RVY. No unit produces a capability yet,
+  // so every value is a scalar, zero above XLEN, which is also why the
+  // XLEN-wide INT_RS and store-queue copies above lose nothing. A commit that
+  // adds a capability producer restates this check for that producer; it is
+  // not to be removed.
+  if (riscv_pkg::RVY) begin : gen_rvy_cdb_value_checks
+    always_comb begin
+      if (i_rst_n && sc_check_armed && cdb_bus.valid) begin
+        p_cdb_lane0_value_is_scalar : assert (riscv_pkg::val_is_scalar(cdb_bus.value));
+      end
+      if (i_rst_n && sc_check_armed && cdb_bus_2.valid) begin
+        p_cdb_lane1_value_is_scalar : assert (riscv_pkg::val_is_scalar(cdb_bus_2.value));
       end
     end
   end
@@ -2270,7 +2286,7 @@ module tomasulo_wrapper #(
       endcase
       // The MMU parks the virtual address for xtval on every fault.
       store_misalign_fu_complete.value = {
-        {(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, dmmu_out_addr
+        {(riscv_pkg::ValW - riscv_pkg::XLEN) {1'b0}}, dmmu_out_addr
       };
     end else begin
       store_misalign_fu_complete.tag = o_mem_rs_issue.rob_tag;
@@ -2280,7 +2296,7 @@ module tomasulo_wrapper #(
       // Carry the faulting VA in value for the ROB's xtval. The privileged spec
       // allows zero; a nonzero xtval must be the faulting VA.
       store_misalign_fu_complete.value = {
-        {(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, sq_effective_addr
+        {(riscv_pkg::ValW - riscv_pkg::XLEN) {1'b0}}, sq_effective_addr
       };
     end
   end
@@ -4213,9 +4229,9 @@ module tomasulo_wrapper #(
   // be the last delivery of a source. Snoop them for the incoming packet
   // even when replacing a departing packet. Production uses E1 repair and
   // keeps this compare and value mux off its dispatch path.
-  function automatic logic [riscv_pkg::FLEN:0] fp_entry_source(
+  function automatic logic [riscv_pkg::ValW:0] fp_entry_source(
       input logic ready, input logic [riscv_pkg::ReorderBufferTagWidth-1:0] tag,
-      input logic [riscv_pkg::FLEN-1:0] value);
+      input logic [riscv_pkg::ValW-1:0] value);
     if (!ready && cdb_bus_fp_qualified.valid && tag == cdb_bus_fp_qualified.tag)
       fp_entry_source = {1'b1, cdb_bus_fp_qualified.value};
     else if (!ready && cdb_bus_2_fp_qualified.valid && tag == cdb_bus_2_fp_qualified.tag)
@@ -4746,11 +4762,11 @@ module tomasulo_wrapper #(
           (speculative_flush_en && is_younger(tag, i_flush_tag, head_tag));
       wire take_0 = lane_take_0 && int_rs_issue_raw.rob_tag == tag;
       wire take_1 = lane_take_1 && int_rs_issue_2_raw.rob_tag == tag;
-      wire [riscv_pkg::FLEN-1:0] word = take_0 ? alu_shim_out.value : alu2_shim_out.value;
+      wire [riscv_pkg::ValW-1:0] word = take_0 ? alu_shim_out.value : alu2_shim_out.value;
       wire bus0 = cdb_bus_valid && cdb_bus.tag == tag;
       wire bus1 = cdb_bus_2_valid && cdb_bus_2.tag == tag;
       logic offer_q;
-      logic [riscv_pkg::FLEN-1:0] word_q;
+      logic [riscv_pkg::ValW-1:0] word_q;
       always_ff @(posedge i_clk) begin
         if (!i_rst_n) begin
           offer_q <= 1'b0;
@@ -5818,7 +5834,7 @@ module tomasulo_wrapper #(
     if (i_translation_active) begin
       sq_data_update.valid   = dmmu_store_ok;
       sq_data_update.rob_tag = dmmu_out_tag;
-      sq_data_update.data    = dmmu_out_store_data;
+      sq_data_update.data    = riscv_pkg::ValW'(dmmu_out_store_data);
     end else begin
       sq_data_update.valid = store_update_without_pma && store_addr_pma_ok;
       sq_data_update.rob_tag = o_mem_rs_issue.rob_tag;
@@ -6316,7 +6332,7 @@ module tomasulo_wrapper #(
         is_younger(source.tag, i_flush_tag, head_tag));
     logic expect_hold_q, expect_cdb_q;
     logic [TagWidth-1:0] tag_q;
-    logic [riscv_pkg::FLEN-1:0] value_q;
+    logic [riscv_pkg::ValW-1:0] value_q;
     wire hold_killed = speculative_flush_all || (speculative_flush_en &&
         is_younger(tag_q, i_flush_tag, head_tag));
     wire lane0 = cdb_bus_valid && cdb_bus.fu_type == riscv_pkg::FU_FP_DIV &&
@@ -6459,7 +6475,8 @@ module tomasulo_wrapper #(
         else if (offer_q && killed) killed_offer_q <= 1'b1;
       end
 `endif
-      logic [riscv_pkg::FLEN-1:0] word_q;
+      // The forwarded FP word, zero-extended as an FP result is on the CDB.
+      logic [riscv_pkg::ValW-1:0] word_q;
       logic [$clog2(ServiceLimit+1)-1:0] services_q;
 
       always_ff @(posedge i_clk) begin
@@ -6481,7 +6498,7 @@ module tomasulo_wrapper #(
           // while take_word_q is high.
           wake_q <= wake;
           take_word_q <= wake && !killed;
-          if (take_word_q) word_q <= fp_fwd_value;
+          if (take_word_q) word_q <= riscv_pkg::ValW'(fp_fwd_value);
           if (killed || bus0 || bus1) begin
             issued_q <= 1'b0;
             offer_q <= 1'b0;

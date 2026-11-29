@@ -106,7 +106,7 @@ module perf_csr_half_test_harness #(
     raw_commit.exception = i_raw_exception;
     raw_commit.csr_addr = i_raw_address;
     raw_commit.csr_op = i_raw_op;
-    raw_commit.value = i_raw_value;
+    raw_commit.value = riscv_pkg::ValW'(i_raw_value);
     raw_commit.dest_reg = i_raw_rd;
     raw_commit.dest_valid = |i_raw_rd;
     allocation = '0;
@@ -237,7 +237,7 @@ module perf_csr_half_test_harness #(
         .i_csr_read_enable(o_read_enable),
         .i_csr_address(commit_q.csr_addr),
         .i_csr_op(commit_q.csr_op),
-        .i_csr_write_data(commit_q.value),
+        .i_csr_write_data(commit_q.value[riscv_pkg::XLEN-1:0]),
         .i_csr_write_enable(o_read_enable),
         .o_csr_read_data(read_data[k]),
         .o_csr_read_data_comb(read_comb[k]),

@@ -144,7 +144,7 @@ module int_alu_shim #(
     o_fu_complete.tag       = i_rs_issue.rob_tag;
     // The RS clears this hint for conditional branches.
     o_fu_complete.valid     = i_rs_issue.valid & i_issue_writes_cdb_hint;
-    o_fu_complete.value     = riscv_pkg::FLEN'(alu_result);
+    o_fu_complete.value     = riscv_pkg::ValW'(alu_result);
     o_fu_complete.exception = 1'b0;
     o_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
     o_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);

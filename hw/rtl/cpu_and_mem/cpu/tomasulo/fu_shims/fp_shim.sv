@@ -542,8 +542,8 @@ module fp_shim #(
         .i_op    (i_rs_issue.op),
         .i_half  (half_fmt),
         .i_rm    (i_rs_issue.rm),
-        .i_src1  (i_rs_issue.src1_value),
-        .i_src2  (i_rs_issue.src2_value),
+        .i_src1  (i_rs_issue.src1_value[riscv_pkg::FLEN-1:0]),
+        .i_src2  (i_rs_issue.src2_value[riscv_pkg::FLEN-1:0]),
         .i_kill  (kill),
         .o_idle  (d_idle),
         .o_done  (d_done),
@@ -569,9 +569,10 @@ module fp_shim #(
       .i_start    (start && !is_div_op),
       .i_op       (i_rs_issue.op),
       .i_rm       (i_rs_issue.rm),
-      .i_src1     (i_rs_issue.src1_value),
-      .i_src2     (i_rs_issue.src2_value),
-      .i_src3     (i_rs_issue.src3_value),
+      // FP operands are the low FLEN bits of the value carriers.
+      .i_src1     (i_rs_issue.src1_value[riscv_pkg::FLEN-1:0]),
+      .i_src2     (i_rs_issue.src2_value[riscv_pkg::FLEN-1:0]),
+      .i_src3     (i_rs_issue.src3_value[riscv_pkg::FLEN-1:0]),
       // Zfa FLI's constant index (dispatch places the rs1 field in imm).
       .i_fli_index(i_rs_issue.imm[4:0]),
       .i_half     (half_fmt),
@@ -588,7 +589,7 @@ module fp_shim #(
   always_comb begin
     o_fu_complete.valid     = eng_done;
     o_fu_complete.tag       = tag_q;
-    o_fu_complete.value     = eng_result;
+    o_fu_complete.value     = riscv_pkg::ValW'(eng_result);
     o_fu_complete.exception = 1'b0;
     o_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
     o_fu_complete.fp_flags  = eng_flags;
@@ -783,9 +784,9 @@ module fp_shim #(
         .i_valid (fma_in),
         .i_op    (i_rs_issue.op),
         .i_rm    (i_rs_issue.rm),
-        .i_src1  (i_rs_issue.src1_value),
-        .i_src2  (i_rs_issue.src2_value),
-        .i_src3  (i_rs_issue.src3_value),
+        .i_src1  (i_rs_issue.src1_value[riscv_pkg::FLEN-1:0]),
+        .i_src2  (i_rs_issue.src2_value[riscv_pkg::FLEN-1:0]),
+        .i_src3  (i_rs_issue.src3_value[riscv_pkg::FLEN-1:0]),
         .i_half  (half_fmt),
         .o_valid (pipe_valid_unused),
         .o_result(pipe_result),
@@ -870,8 +871,8 @@ module fp_shim #(
     always_ff @(posedge i_clk) begin
       if (fast_in) begin
         fast_s1_dec     <= fast_decode_op(i_rs_issue.op, half_fmt);
-        fast_s1_opa     <= i_rs_issue.src1_value;
-        fast_s1_opb     <= i_rs_issue.src2_value;
+        fast_s1_opa     <= i_rs_issue.src1_value[riscv_pkg::FLEN-1:0];
+        fast_s1_opb     <= i_rs_issue.src2_value[riscv_pkg::FLEN-1:0];
         fast_s1_fli_idx <= i_rs_issue.imm[4:0];
       end
     end
@@ -1210,7 +1211,7 @@ module fp_shim #(
       o_pipe_complete          = '0;
       o_pipe_complete.valid    = fifo_nonempty && !fifo_head_flushed;
       o_pipe_complete.tag      = fifo_tag[fifo_rd_ptr];
-      o_pipe_complete.value    = fifo_rd_data[riscv_pkg::FLEN-1:0];
+      o_pipe_complete.value    = riscv_pkg::ValW'(fifo_rd_data[riscv_pkg::FLEN-1:0]);
       o_pipe_complete.fp_flags = riscv_pkg::fp_flags_t'(fifo_rd_data[riscv_pkg::FLEN+:5]);
     end
 `endif

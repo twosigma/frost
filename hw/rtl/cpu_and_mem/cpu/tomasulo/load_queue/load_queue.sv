@@ -422,7 +422,7 @@ module load_queue #(
     l0_index_lo = dword ^ tag_lo;
   endfunction
   localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
+  localparam int unsigned ValW = riscv_pkg::ValW;
   localparam int unsigned IdxWidth = $clog2(DEPTH);
   localparam int unsigned PtrWidth = IdxWidth + 1;
   localparam int unsigned CountWidth = $clog2(DEPTH + 1);
@@ -686,7 +686,7 @@ module load_queue #(
   logic       [    XLEN-1:0]               amo_write_value;
 
   // ===========================================================================
-  // lq_data LUTRAM: FLEN-wide single-beat payloads
+  // lq_data LUTRAM: ValW-wide single-beat payloads
   // ===========================================================================
   // lq_data payload is only read at issue_cdb_idx (CDB broadcast).
   // Writes come from two independent sources that can overlap:
@@ -694,21 +694,21 @@ module load_queue #(
   //   Port 1 (local):    cache hit / SQ forward / AMO write completion
   // Value semantics: DOUBLE loads store the full aligned beat; every other
   // load stores its extracted-int result (or, for FLW, the addressed raw
-  // word) zero-extended into FLEN. NaN-boxing happens at CDB broadcast.
+  // word) zero-extended into ValW. NaN-boxing happens at CDB broadcast.
 
   // Forward declaration (used as LUTRAM read address)
   logic       [IdxWidth-1:0]               issue_cdb_idx;
 
-  logic       [    FLEN-1:0]               lq_data_rd;  // LUTRAM async read at issue_cdb_idx
+  logic       [    ValW-1:0]               lq_data_rd;  // LUTRAM async read at issue_cdb_idx
 
   // Write port signals
   logic       [         1:0]               lq_data_we;
   logic       [         1:0][IdxWidth-1:0] lq_data_wr_addr;
-  logic       [         1:0][    FLEN-1:0] lq_data_wd;
+  logic       [         1:0][    ValW-1:0] lq_data_wd;
 
   mwp_dist_ram #(
       .ADDR_WIDTH(IdxWidth),
-      .DATA_WIDTH(FLEN),
+      .DATA_WIDTH(ValW),
       .NUM_WRITE_PORTS(2)
   ) u_lq_data (
       .i_clk,
@@ -3772,7 +3772,7 @@ module load_queue #(
       .i_is_load_halfword       (lu_cache_is_half),
       .i_is_load_unsigned       (lu_cache_is_unsigned),
       .i_data_memory_address    (sq_check_addr_q),
-      .i_data_memory_read_data  (i_sq_forward.data),
+      .i_data_memory_read_data  (i_sq_forward.data[riscv_pkg::MemDataBits-1:0]),
       .o_data_loaded_from_memory(lu_fwd_out)
   );
 
@@ -3784,7 +3784,7 @@ module load_queue #(
   // Keep response acceptance and SQ age/issue guards on the write enables,
   // rather than using them to zero every address and data bit while idle.
   logic ram_cache_payload_select;
-  logic [FLEN-1:0] ram_sq_payload;
+  logic [ValW-1:0] ram_sq_payload;
   // sq_head_amo_clear implies sq_check_is_amo_q, which excludes both
   // cache and forward writes. Its ROB-head comparison is not a data select.
   assign ram_cache_payload_select = ENABLE_L0_FAST_PATH &&
@@ -3792,9 +3792,9 @@ module load_queue #(
       (sq_no_older_store || (i_sq_all_older_addrs_known && !i_sq_forward.match));
   assign ram_sq_payload = ram_cache_payload_select ?
       ((sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) ?
-       cache_lookup_data : FLEN'(lu_cache_out)) :
+       ValW'(cache_lookup_data) : ValW'(lu_cache_out)) :
       ((sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) ?
-       i_sq_forward.data : FLEN'(lu_fwd_out));
+       ValW'(i_sq_forward.data[riscv_pkg::MemDataBits-1:0]) : ValW'(lu_fwd_out));
 
   // Apply the L0 hit after the other write permissions. Reset clears every
   // valid bit, so a write in a reset cycle reaches no live entry.
@@ -3812,11 +3812,11 @@ module load_queue #(
     lq_data_we[0] = !i_flush_all && accept_mem_response && !issued_is_amo;
     lq_data_wr_addr[0] = issued_idx;
     lq_data_wd[0] = (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) ?
-        i_mem_read_data : FLEN'(lu_data_out);
+        ValW'(i_mem_read_data) : ValW'(lu_data_out);
 
     lq_data_we[1] = ram_non_hit_write || (ram_hit_write_eligible && cache_lookup_hit);
     lq_data_wr_addr[1] = amo_data_wr_fire ? amo_entry_idx : sq_check_idx;
-    lq_data_wd[1] = amo_data_wr_fire ? FLEN'(amo_old_value) : ram_sq_payload;
+    lq_data_wd[1] = amo_data_wr_fire ? ValW'(amo_old_value) : ram_sq_payload;
   end
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -3829,7 +3829,7 @@ module load_queue #(
 `ifdef F_LQ_RAM_PAYLOAD_PROOF
   logic [1:0] f_ram_we;
   logic [1:0][IdxWidth-1:0] f_ram_addr;
-  logic [1:0][FLEN-1:0] f_ram_data;
+  logic [1:0][ValW-1:0] f_ram_data;
   always_comb begin
     f_ram_we   = '0;
     f_ram_addr = '0;
@@ -3845,12 +3845,12 @@ module load_queue #(
       end else if (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) begin
         // FLD/RV64 LD: the full aligned beat in one write
         f_ram_we[0]   = 1'b1;
-        f_ram_data[0] = i_mem_read_data;
+        f_ram_data[0] = ValW'(i_mem_read_data);
       end else begin
         // LR / FLW / INT: extracted result (FLW's word arm is its addressed
-        // raw word), zero-extended into FLEN
+        // raw word), zero-extended into ValW
         f_ram_we[0]   = 1'b1;
-        f_ram_data[0] = FLEN'(lu_data_out);
+        f_ram_data[0] = ValW'(lu_data_out);
       end
     end
 
@@ -3864,21 +3864,21 @@ module load_queue #(
       if (amo_state == AMO_WRITE_ACTIVE && i_amo_mem_write_done) begin
         f_ram_we[1]   = 1'b1;
         f_ram_addr[1] = amo_entry_idx;
-        f_ram_data[1] = FLEN'(amo_old_value);
+        f_ram_data[1] = ValW'(amo_old_value);
       end else if (cache_hit_fast_path) begin
         f_ram_we[1] = 1'b1;
         f_ram_addr[1] = sq_check_idx;
         // FLD takes the full cached dword line; FLW/INT extract from it
         // (FLW's word arm is its addressed raw word).
         f_ram_data[1]      = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE)
-            ? cache_lookup_data : FLEN'(lu_cache_out);
+            ? ValW'(cache_lookup_data) : ValW'(lu_cache_out);
       end else if (sq_do_forward) begin
         f_ram_we[1] = 1'b1;
         f_ram_addr[1] = sq_check_idx;
         // FLD takes the forwarded dword image raw; FLW/INT extract their
         // addressed word/half/byte from the image beat.
         f_ram_data[1]      = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE)
-            ? i_sq_forward.data : FLEN'(lu_fwd_out);
+            ? ValW'(i_sq_forward.data[riscv_pkg::MemDataBits-1:0]) : ValW'(lu_fwd_out);
       end
     end
   end
@@ -4107,17 +4107,17 @@ module load_queue #(
       // The value stays zero; see o_fu_complete_bus_error.
       issue_cdb_result.value = '0;
     end else if (riscv_pkg::mem_size_e'(lq_size_issue_cdb_rd) == riscv_pkg::MEM_SIZE_DOUBLE) begin
-      // FLD/RV64 LD: raw 64-bit beat from the LUTRAM
+      // FLD/RV64 LD: the beat from the LUTRAM, written zero-extended to ValW
       issue_cdb_result.value = lq_data_rd;
     end else if (lq_is_fp[issue_cdb_idx]) begin
       // FLW: NaN-box the stored 32-bit word; FLH: the stored halfword
-      issue_cdb_result.value = {
+      issue_cdb_result.value = ValW'({
         32'hFFFF_FFFF,
         fp_box_upper16(lq_size_issue_cdb_rd, lq_data_rd[31:16]),
         lq_data_rd[15:0]
-      };
+      });
     end else begin
-      // INT load: stored value is already zero-extended into FLEN
+      // INT load: stored value is already zero-extended into ValW
       issue_cdb_result.value = lq_data_rd;
     end
   end
@@ -4150,9 +4150,9 @@ module load_queue #(
   logic bypass_fire;
   logic [IdxWidth-1:0] bypass_idx;
   logic [ReorderBufferTagWidth-1:0] bypass_tag;
-  logic [FLEN-1:0] bypass_value;
-  logic [FLEN-1:0] resp_bypass_value;
-  logic [FLEN-1:0] cache_hit_bypass_value;
+  logic [ValW-1:0] bypass_value;
+  logic [ValW-1:0] resp_bypass_value;
+  logic [ValW-1:0] cache_hit_bypass_value;
 
   // A bypass cannot fire during a partial flush. Its response predicate
   // therefore does not need the age-dependent issued_entry_flushed term,
@@ -4229,48 +4229,49 @@ module load_queue #(
   always_comb begin
     if (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) begin
       // LD / FLD / LR.D: preserve all 64 response bits, including FP payloads.
-      resp_bypass_value = i_mem_read_data;
+      resp_bypass_value = ValW'(i_mem_read_data);
     end else if (issued_is_fp) begin
       // FLW: NaN-box the addressed raw word (lu_data_out's word arm); FLH:
       // the addressed halfword
-      resp_bypass_value = {
+      resp_bypass_value = ValW'({
         32'hFFFF_FFFF, fp_box_upper16(issued_size, lu_data_out[31:16]), lu_data_out[15:0]
-      };
+      });
     end else begin
       // INT / LR: load_unit already selected the lane and extension
-      resp_bypass_value = FLEN'(lu_data_out);
+      resp_bypass_value = ValW'(lu_data_out);
     end
   end
 
   always_comb begin
     if (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) begin
       // FLD from L0: the full cached dword line
-      cache_hit_bypass_value = cache_lookup_data;
+      cache_hit_bypass_value = ValW'(cache_lookup_data);
     end else if (sq_check_is_fp_q) begin
       // FLW/FLH from L0: NaN-box the addressed word or half of the cached beat
-      cache_hit_bypass_value = {
+      cache_hit_bypass_value = ValW'({
         32'hFFFF_FFFF, fp_box_upper16(sq_check_size_q, lu_cache_out[31:16]), lu_cache_out[15:0]
-      };
+      });
     end else begin
       // INT from L0: cache-path load_unit already did byte/half extract
-      cache_hit_bypass_value = FLEN'(lu_cache_out);
+      cache_hit_bypass_value = ValW'(lu_cache_out);
     end
   end
 
   // Forward-bypass payload: mirrors the forward write-port formatting.
-  logic [FLEN-1:0] fwd_bypass_value;
+  logic [ValW-1:0] fwd_bypass_value;
   always_comb begin
     if (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) begin
-      // FLD from FSD: full 64-bit image straight from the SQ
-      fwd_bypass_value = i_sq_forward.data;
+      // FLD from FSD, LD from SD: the 64-bit memory image from the SQ. The
+      // forwarded word is ValW wide; a scalar load takes the memory width.
+      fwd_bypass_value = ValW'(i_sq_forward.data[riscv_pkg::MemDataBits-1:0]);
     end else if (sq_check_is_fp_q) begin
       // FLW/FLH: NaN-box the addressed word or half of the forwarded image
-      fwd_bypass_value = {
+      fwd_bypass_value = ValW'({
         32'hFFFF_FFFF, fp_box_upper16(sq_check_size_q, lu_fwd_out[31:16]), lu_fwd_out[15:0]
-      };
+      });
     end else begin
       // INT: fwd-path load_unit already did byte/half extract + extension
-      fwd_bypass_value = FLEN'(lu_fwd_out);
+      fwd_bypass_value = ValW'(lu_fwd_out);
     end
   end
 
@@ -4297,25 +4298,25 @@ module load_queue #(
   // sq_do_forward is fully qualified at its own assign and disjoint from
   // cache_hit_fast_path, so it distinguishes the two sq_check-sourced arms.
   assign bypass_value =
-      misalign_bypass_data_sel ? {{(FLEN - XLEN) {1'b0}}, sq_check_addr_q} :
+      misalign_bypass_data_sel ? {{(ValW - XLEN) {1'b0}}, sq_check_addr_q} :
       resp_bypass_data_sel ? resp_bypass_value :
       sq_do_forward ? fwd_bypass_value :
       cache_hit_bypass_value;
 
   // Prepare the independent fault/cache arm before selecting late response
   // and forwarding data. Preserve priority: issue > response > fault > forward/cache.
-  (* keep = "true" *) logic [FLEN-1:0] cdb_value_other;
+  (* keep = "true" *) logic [ValW-1:0] cdb_value_other;
   (* keep = "true" *) logic cdb_value_select_response;
   (* keep = "true" *) logic cdb_value_select_forward;
-  logic [FLEN-1:0] cdb_value_next;
+  logic [ValW-1:0] cdb_value_next;
   assign cdb_value_other = issue_cdb_found ? issue_cdb_result.value :
-      coherent_address_fault ? {{(FLEN - XLEN) {1'b0}}, sq_check_addr_q} :
+      coherent_address_fault ? {{(ValW - XLEN) {1'b0}}, sq_check_addr_q} :
       cache_hit_bypass_value;
   assign cdb_value_select_response = !issue_cdb_found && resp_bypass_data_sel;
   assign cdb_value_select_forward = !issue_cdb_found &&
       !coherent_address_fault && coherent_forward_ok;
 `ifdef FROST_XILINX_PRIMS
-  for (genvar value_bit = 0; value_bit < FLEN; value_bit++) begin : gen_cdb_value
+  for (genvar value_bit = 0; value_bit < ValW; value_bit++) begin : gen_cdb_value
     (* dont_touch = "true" *) LUT5 #(
         .INIT(32'hf0f0ccaa)
     ) u_select (
@@ -4339,7 +4340,7 @@ module load_queue #(
         p_coherent_cdb_value_exact : assert (cdb_value_next ==
             (issue_cdb_found ? issue_cdb_result.value :
              (!resp_bypass_data_sel && sq_check_misaligned) ?
-             {{(FLEN - XLEN) {1'b0}}, sq_check_addr_q} :
+             {{(ValW - XLEN) {1'b0}}, sq_check_addr_q} :
              resp_bypass_data_sel ? resp_bypass_value :
              sq_do_forward ? fwd_bypass_value : cache_hit_bypass_value));
         if (!issue_cdb_found) begin
@@ -4362,10 +4363,9 @@ module load_queue #(
   // Independent little-endian reference for every aligned integer load.
   // Shift the beat first, then extend the selected low field. Check both
   // bypass values and the corresponding RAM write payloads.
-  function automatic logic [FLEN-1:0] f_int_load(input logic [63:0] beat,
-                                                input logic [2:0] offset,
-                                                input riscv_pkg::mem_size_e size,
-                                                input logic sign_ext);
+  function automatic logic [riscv_pkg::FLEN-1:0] f_int_load(
+      input logic [63:0] beat, input logic [2:0] offset, input riscv_pkg::mem_size_e size,
+      input logic sign_ext);
     logic [63:0] lane;
     lane = beat >> {offset, 3'b000};
     case (size)
@@ -4376,9 +4376,9 @@ module load_queue #(
     endcase
   endfunction
 
-  wire [FLEN-1:0] f_hit_value = f_int_load(cache_lookup_data, sq_check_addr_q[2:0],
-                                         sq_check_size_q, sq_check_sign_ext_q);
-  wire [FLEN-1:0] f_read_value = f_int_load(i_mem_read_data, issued_addr[2:0],
+  wire [riscv_pkg::FLEN-1:0] f_hit_value = f_int_load(
+      cache_lookup_data, sq_check_addr_q[2:0], sq_check_size_q, sq_check_sign_ext_q);
+  wire [riscv_pkg::FLEN-1:0] f_read_value = f_int_load(i_mem_read_data, issued_addr[2:0],
       riscv_pkg::mem_size_e'(issued_size), issued_sign_ext);
   always_comb begin
     if (!sq_check_is_fp_q && !is_load_misaligned(sq_check_size_q, sq_check_addr_q))

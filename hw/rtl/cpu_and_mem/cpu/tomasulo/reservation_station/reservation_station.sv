@@ -248,22 +248,22 @@ module reservation_station #(
     // uses the saved allocation targets and ignores these tags in synthesis.
     input logic                                        i_repair_valid_1,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_1,
-    input logic [                 riscv_pkg::FLEN-1:0] i_repair_value_1,
+    input logic [                 riscv_pkg::ValW-1:0] i_repair_value_1,
     input logic                                        i_repair_valid_2,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_2,
-    input logic [                 riscv_pkg::FLEN-1:0] i_repair_value_2,
+    input logic [                 riscv_pkg::ValW-1:0] i_repair_value_2,
     input logic                                        i_repair_valid_3,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_3,
-    input logic [                 riscv_pkg::FLEN-1:0] i_repair_value_3,
+    input logic [                 riscv_pkg::ValW-1:0] i_repair_value_3,
     input logic                                        i_repair_valid_4,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_4,
-    input logic [                 riscv_pkg::FLEN-1:0] i_repair_value_4,
+    input logic [                 riscv_pkg::ValW-1:0] i_repair_value_4,
     input logic                                        i_repair_valid_5,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_5,
-    input logic [                 riscv_pkg::FLEN-1:0] i_repair_value_5,
+    input logic [                 riscv_pkg::ValW-1:0] i_repair_value_5,
     input logic                                        i_repair_valid_6,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_repair_tag_6,
-    input logic [                 riscv_pkg::FLEN-1:0] i_repair_value_6,
+    input logic [                 riscv_pkg::ValW-1:0] i_repair_value_6,
 
     // =========================================================================
     // Issue Interface (to Functional Unit)
@@ -279,8 +279,8 @@ module reservation_station #(
     input  logic                 [                 riscv_pkg::FLEN-1:0] i_fwd_value = '0,
     // B2B_WAKEUP only: the ALU results of the packets in INT_RS's two
     // stage-2 registers, valid whenever the register holds a packet.
-    input  logic                 [                 riscv_pkg::FLEN-1:0] i_b2b_value = '0,
-    input  logic                 [                 riscv_pkg::FLEN-1:0] i_b2b_value_2 = '0,
+    input  logic                 [                 riscv_pkg::ValW-1:0] i_b2b_value = '0,
+    input  logic                 [                 riscv_pkg::ValW-1:0] i_b2b_value_2 = '0,
     // B2B_EXTERNAL_LANES only: INT_RS's lanes, lane k at index k.
     input  logic                 [                                 1:0] i_b2b_lane_valid = '0,
     input logic [1:0] i_b2b_lane_admitted = '0,
@@ -377,7 +377,7 @@ module reservation_station #(
   // ===========================================================================
   localparam int unsigned ReorderBufferTagWidth = riscv_pkg::ReorderBufferTagWidth;
   localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
+  localparam int unsigned ValW = riscv_pkg::ValW;
   localparam int unsigned CheckpointIdWidth = riscv_pkg::CheckpointIdWidth;
   localparam int unsigned CountWidth = $clog2(DEPTH + 1);
   localparam int unsigned DispatchFullThreshold =
@@ -441,7 +441,7 @@ module reservation_station #(
     end
   endfunction
 
-  function automatic logic [FLEN-1:0] done_repair_value(
+  function automatic logic [ValW-1:0] done_repair_value(
       input logic [ReorderBufferTagWidth-1:0] tag);
     begin
       if (ALLOC_INDEXED_REPAIR) begin
@@ -474,13 +474,13 @@ module reservation_station #(
   assign dispatch_op = i_dispatch.op;
   wire dispatch_src1_ready = i_dispatch.src1_ready;
   wire [ReorderBufferTagWidth-1:0] dispatch_src1_tag = i_dispatch.src1_tag;
-  wire [FLEN-1:0] dispatch_src1_value = i_dispatch.src1_value;
+  wire [ValW-1:0] dispatch_src1_value = i_dispatch.src1_value;
   wire dispatch_src2_ready = i_dispatch.src2_ready;
   wire [ReorderBufferTagWidth-1:0] dispatch_src2_tag = i_dispatch.src2_tag;
-  wire [FLEN-1:0] dispatch_src2_value = i_dispatch.src2_value;
+  wire [ValW-1:0] dispatch_src2_value = i_dispatch.src2_value;
   wire dispatch_src3_ready = i_dispatch.src3_ready;
   wire [ReorderBufferTagWidth-1:0] dispatch_src3_tag = i_dispatch.src3_tag;
-  wire [FLEN-1:0] dispatch_src3_value = i_dispatch.src3_value;
+  wire [ValW-1:0] dispatch_src3_value = i_dispatch.src3_value;
   wire [XLEN-1:0] dispatch_imm = i_dispatch.imm;
   wire [11:0] dispatch_jalr_imm = i_dispatch.jalr_imm;
   wire dispatch_use_imm = i_dispatch.use_imm;
@@ -512,13 +512,13 @@ module reservation_station #(
       DISPATCH_REPAIR_BYPASS && !dispatch_src3_ready && done_repair_match(
       dispatch_src3_tag
   );
-  wire [FLEN-1:0] dispatch_src1_stored_value = dispatch_src1_repair_match ? done_repair_value(
+  wire [ValW-1:0] dispatch_src1_stored_value = dispatch_src1_repair_match ? done_repair_value(
       dispatch_src1_tag
   ) : dispatch_src1_value;
-  wire [FLEN-1:0] dispatch_src2_stored_value = dispatch_src2_repair_match ? done_repair_value(
+  wire [ValW-1:0] dispatch_src2_stored_value = dispatch_src2_repair_match ? done_repair_value(
       dispatch_src2_tag
   ) : dispatch_src2_value;
-  wire [FLEN-1:0] dispatch_src3_stored_value = dispatch_src3_repair_match ? done_repair_value(
+  wire [ValW-1:0] dispatch_src3_stored_value = dispatch_src3_repair_match ? done_repair_value(
       dispatch_src3_tag
   ) : dispatch_src3_value;
   // Lane 1 as both dispatch slots compare it, for the match and the deferral.
@@ -583,13 +583,13 @@ module reservation_station #(
   assign dispatch_op_2 = i_dispatch_2.op;
   wire dispatch_src1_ready_2 = i_dispatch_2.src1_ready;
   wire [ReorderBufferTagWidth-1:0] dispatch_src1_tag_2 = i_dispatch_2.src1_tag;
-  wire [FLEN-1:0] dispatch_src1_value_2 = i_dispatch_2.src1_value;
+  wire [ValW-1:0] dispatch_src1_value_2 = i_dispatch_2.src1_value;
   wire dispatch_src2_ready_2 = i_dispatch_2.src2_ready;
   wire [ReorderBufferTagWidth-1:0] dispatch_src2_tag_2 = i_dispatch_2.src2_tag;
-  wire [FLEN-1:0] dispatch_src2_value_2 = i_dispatch_2.src2_value;
+  wire [ValW-1:0] dispatch_src2_value_2 = i_dispatch_2.src2_value;
   wire dispatch_src3_ready_2 = i_dispatch_2.src3_ready;
   wire [ReorderBufferTagWidth-1:0] dispatch_src3_tag_2 = i_dispatch_2.src3_tag;
-  wire [FLEN-1:0] dispatch_src3_value_2 = i_dispatch_2.src3_value;
+  wire [ValW-1:0] dispatch_src3_value_2 = i_dispatch_2.src3_value;
   wire [XLEN-1:0] dispatch_imm_2 = i_dispatch_2.imm;
   wire [11:0] dispatch_jalr_imm_2 = i_dispatch_2.jalr_imm;
   wire dispatch_use_imm_2 = i_dispatch_2.use_imm;
@@ -621,13 +621,13 @@ module reservation_station #(
       DISPATCH_REPAIR_BYPASS && !dispatch_src3_ready_2 && done_repair_match(
       dispatch_src3_tag_2
   );
-  wire [FLEN-1:0] dispatch_src1_stored_value_2 = dispatch_src1_repair_match_2 ? done_repair_value(
+  wire [ValW-1:0] dispatch_src1_stored_value_2 = dispatch_src1_repair_match_2 ? done_repair_value(
       dispatch_src1_tag_2
   ) : dispatch_src1_value_2;
-  wire [FLEN-1:0] dispatch_src2_stored_value_2 = dispatch_src2_repair_match_2 ? done_repair_value(
+  wire [ValW-1:0] dispatch_src2_stored_value_2 = dispatch_src2_repair_match_2 ? done_repair_value(
       dispatch_src2_tag_2
   ) : dispatch_src2_value_2;
-  wire [FLEN-1:0] dispatch_src3_stored_value_2 = dispatch_src3_repair_match_2 ? done_repair_value(
+  wire [ValW-1:0] dispatch_src3_stored_value_2 = dispatch_src3_repair_match_2 ? done_repair_value(
       dispatch_src3_tag_2
   ) : dispatch_src3_value_2;
   wire dispatch_src1_cdb0_match_2 =
@@ -690,9 +690,9 @@ module reservation_station #(
   (* max_fanout = 48 *) riscv_pkg::instr_op_e stage2_op = riscv_pkg::instr_op_e'(0);
   logic stage2_is_divide;  // DIVIDE_ISSUE_GATE: the entry's divide bit, loaded with stage2
   logic stage2_is_sc;
-  logic [FLEN-1:0] stage2_src1_value;
-  logic [FLEN-1:0] stage2_src2_value;
-  logic [FLEN-1:0] stage2_src3_value;
+  logic [ValW-1:0] stage2_src1_value;
+  logic [ValW-1:0] stage2_src2_value;
+  logic [ValW-1:0] stage2_src3_value;
   logic [XLEN-1:0] stage2_imm;
   logic [11:0] stage2_jalr_imm;
   logic stage2_use_imm;
@@ -719,23 +719,23 @@ module reservation_station #(
 
   // Masks select captured CDB values after stage2 when operands are not
   // captured fully resolved. Replicate mask bits for fanout.
-  (* max_fanout = 8 *) logic [FLEN-1:0] stage2_src1_bypass_mask;
-  (* max_fanout = 8 *) logic [FLEN-1:0] stage2_src1_bypass_mask_l1;
-  (* max_fanout = 8 *) logic [FLEN-1:0] stage2_src2_bypass_mask;
-  (* max_fanout = 8 *) logic [FLEN-1:0] stage2_src2_bypass_mask_l1;
-  (* max_fanout = 8 *) logic [FLEN-1:0] stage2_src3_bypass_mask;
-  (* max_fanout = 8 *) logic [FLEN-1:0] stage2_src3_bypass_mask_l1;
-  logic [FLEN-1:0] stage2_cdb_value;  // lane-0 CDB value captured at issue time
-  logic [FLEN-1:0] stage2_cdb_value_l1;  // lane-1 CDB value captured at issue time
+  (* max_fanout = 8 *) logic [ValW-1:0] stage2_src1_bypass_mask;
+  (* max_fanout = 8 *) logic [ValW-1:0] stage2_src1_bypass_mask_l1;
+  (* max_fanout = 8 *) logic [ValW-1:0] stage2_src2_bypass_mask;
+  (* max_fanout = 8 *) logic [ValW-1:0] stage2_src2_bypass_mask_l1;
+  (* max_fanout = 8 *) logic [ValW-1:0] stage2_src3_bypass_mask;
+  (* max_fanout = 8 *) logic [ValW-1:0] stage2_src3_bypass_mask_l1;
+  logic [ValW-1:0] stage2_cdb_value;  // lane-0 CDB value captured at issue time
+  logic [ValW-1:0] stage2_cdb_value_l1;  // lane-1 CDB value captured at issue time
 
   // FWD_WAKE: per-source forward masks, the first cycle after the issue edge
   // (i_fwd_value is the forwarded result then), and its copy for a held packet.
-  (* max_fanout = 8 *) logic [FLEN-1:0] stage2_src1_fwd_mask;
-  (* max_fanout = 8 *) logic [FLEN-1:0] stage2_src2_fwd_mask;
-  (* max_fanout = 8 *) logic [FLEN-1:0] stage2_src3_fwd_mask;
+  (* max_fanout = 8 *) logic [ValW-1:0] stage2_src1_fwd_mask;
+  (* max_fanout = 8 *) logic [ValW-1:0] stage2_src2_fwd_mask;
+  (* max_fanout = 8 *) logic [ValW-1:0] stage2_src3_fwd_mask;
   (* max_fanout = 16 *) logic stage2_fwd_first_q;
-  logic [FLEN-1:0] stage2_fwd_value_q;
-  logic [FLEN-1:0] stage2_fwd_value;
+  logic [riscv_pkg::FLEN-1:0] stage2_fwd_value_q;
+  logic [ValW-1:0] stage2_fwd_value;  // zero-extended, as an FP result is on the CDB
 `ifndef SYNTHESIS
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (!i_rst_n) reset_seen_q <= 1'b1;
@@ -745,8 +745,8 @@ module reservation_station #(
   // tracks stage2 lifetime and independently records the three-arm CDB bypass
   // result on every issue edge.
   logic primary_operand_oracle_valid_q;
-  logic [FLEN-1:0] primary_src1_value_oracle_q;
-  logic [FLEN-1:0] primary_src2_value_oracle_q;
+  logic [ValW-1:0] primary_src1_value_oracle_q;
+  logic [ValW-1:0] primary_src2_value_oracle_q;
 `endif
 `endif
 
@@ -793,14 +793,14 @@ module reservation_station #(
 
   logic [ReorderBufferTagWidth-1:0] rs_src1_tag[DEPTH];
   logic [ReorderBufferTagWidth-1:0] rs_src1_issue_tag[DEPTH];
-  logic [FLEN-1:0] rs_src1_value[DEPTH];
+  logic [ValW-1:0] rs_src1_value[DEPTH];
 
   logic [ReorderBufferTagWidth-1:0] rs_src2_tag[DEPTH];
   logic [ReorderBufferTagWidth-1:0] rs_src2_issue_tag[DEPTH];
-  logic [FLEN-1:0] rs_src2_value[DEPTH];
+  logic [ValW-1:0] rs_src2_value[DEPTH];
 
   logic [ReorderBufferTagWidth-1:0] rs_src3_tag[DEPTH];
-  logic [FLEN-1:0] rs_src3_value[DEPTH];
+  logic [ValW-1:0] rs_src3_value[DEPTH];
 
   // Without src3, tie it ready so synthesis can remove its storage and wakeup.
   assign rs_src3_ready = HAS_SRC3 ? rs_src3_ready_q : {DEPTH{1'b1}};
@@ -813,8 +813,8 @@ module reservation_station #(
   logic [DEPTH-1:0] src2_cdb_pend_lane;
   logic [DEPTH-1:0] src3_cdb_pend;
   logic [DEPTH-1:0] src3_cdb_pend_lane;
-  logic [FLEN-1:0] cdb0_value_q;
-  logic [FLEN-1:0] cdb1_value_q;
+  logic [ValW-1:0] cdb0_value_q;
+  logic [ValW-1:0] cdb1_value_q;
 
   // ===========================================================================
   // Internal Signals
@@ -852,20 +852,20 @@ module reservation_station #(
   // CDB value once per slot and source, or use that slot's repair value when
   // no delivery is pending. Preserve write priority even if repair and CDB
   // data differ.
-  function automatic logic [FLEN-1:0] deferred_or_repair(
+  function automatic logic [ValW-1:0] deferred_or_repair(
       input logic [DEPTH-1:0] target, input logic [DEPTH-1:0] pending,
-      input logic [DEPTH-1:0] pending_lane, input logic [FLEN-1:0] lane0_value,
-      input logic [FLEN-1:0] lane1_value, input logic [FLEN-1:0] repair_value);
+      input logic [DEPTH-1:0] pending_lane, input logic [ValW-1:0] lane0_value,
+      input logic [ValW-1:0] lane1_value, input logic [ValW-1:0] repair_value);
     deferred_or_repair = (|(target & pending)) ?
         ((|(target & pending & pending_lane)) ? lane1_value : lane0_value) : repair_value;
   endfunction
 
-  logic [FLEN-1:0] indexed_delivery_1;
-  logic [FLEN-1:0] indexed_delivery_2;
-  logic [FLEN-1:0] indexed_delivery_3;
-  logic [FLEN-1:0] indexed_delivery_4;
-  logic [FLEN-1:0] indexed_delivery_5;
-  logic [FLEN-1:0] indexed_delivery_6;
+  logic [ValW-1:0] indexed_delivery_1;
+  logic [ValW-1:0] indexed_delivery_2;
+  logic [ValW-1:0] indexed_delivery_3;
+  logic [ValW-1:0] indexed_delivery_4;
+  logic [ValW-1:0] indexed_delivery_5;
+  logic [ValW-1:0] indexed_delivery_6;
 
   assign indexed_delivery_1 = deferred_or_repair(
       repair_slot1_target_q,
@@ -2400,10 +2400,10 @@ module reservation_station #(
   // B2B_WAKEUP: the primary winner's sources woken by lane 0 or lane 1.
   logic issue_src1_b2b_0, issue_src1_b2b_1, issue_src2_b2b_0, issue_src2_b2b_1;
   logic [ReorderBufferTagWidth-1:0] primary_issue_tag;
-  logic [FLEN-1:0] issue_src1_resident, issue_src2_resident;
-  logic [FLEN-1:0] issue_src1_final, issue_src2_final;
-  logic [FLEN-1:0] src1_resident[DEPTH];
-  logic [FLEN-1:0] src2_resident[DEPTH];
+  logic [ValW-1:0] issue_src1_resident, issue_src2_resident;
+  logic [ValW-1:0] issue_src1_final, issue_src2_final;
+  logic [ValW-1:0] src1_resident[DEPTH];
+  logic [ValW-1:0] src2_resident[DEPTH];
   always_comb begin
     for (int i = 0; i < DEPTH; i++) begin
       src1_resident[i] = (src1_repair_sel[i] != 3'd0) ? repair_value_for_sel(src1_repair_sel[i]) :
@@ -2416,15 +2416,15 @@ module reservation_station #(
     localparam int unsigned NumGroups = (DEPTH + 3) / 4;
     localparam int unsigned GroupIdxWidth = (NumGroups > 1) ? $clog2(NumGroups) : 1;
     localparam int unsigned NumGroupSlots = 1 << GroupIdxWidth;
-    localparam int unsigned HalfFlen = FLEN / 2;
+    localparam int unsigned HalfFlen = riscv_pkg::FLEN / 2;
     logic [3:0] group_ready[NumGroupSlots];
     // Keep group selection independent of the combined index.
     (* keep = "true" *) logic [NumGroupSlots-1:0] group_any;
     (* keep = "true" *) logic [1:0] group_pick[NumGroupSlots];
     (* keep = "true" *) logic [GroupIdxWidth-1:0] group_idx;
     // Preserve per-group results for the second selection step.
-    (* keep = "true" *) logic [FLEN-1:0] group_src1_resident[NumGroupSlots];
-    (* keep = "true" *) logic [FLEN-1:0] group_src2_resident[NumGroupSlots];
+    (* keep = "true" *) logic [ValW-1:0] group_src1_resident[NumGroupSlots];
+    (* keep = "true" *) logic [ValW-1:0] group_src2_resident[NumGroupSlots];
     (* keep = "true" *) logic [ReorderBufferTagWidth+2:0] group_metadata[NumGroupSlots];
     assign payload_group_idx = PayloadGroupIdxWidth'(group_idx);
     for (genvar g = 0; g < int'(PayloadGroups); g++) begin : gen_payload_pick
@@ -2460,8 +2460,8 @@ module reservation_station #(
       (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src2_hi;
       (* keep = "true", dont_touch = "true" *) logic [3:0] issue_b2b_lo, issue_b2b_hi;
       (* keep = "true", dont_touch = "true" *) logic [3:0] issue_bypass_lo, issue_bypass_hi;
-      (* keep = "true" *) logic [FLEN-1:0] issue_src1_non_b2b;
-      (* keep = "true" *) logic [FLEN-1:0] issue_src2_non_b2b;
+      (* keep = "true" *) logic [ValW-1:0] issue_src1_non_b2b;
+      (* keep = "true" *) logic [ValW-1:0] issue_src2_non_b2b;
 
       for (genvar valids = 0; valids < 4; valids++) begin : gen_case
         localparam bit Valid0 = (valids & 1) != 0;
@@ -2625,13 +2625,13 @@ module reservation_station #(
               group_src1_resident[g][HalfFlen-1:0] = src1_resident[4*g+j][HalfFlen-1:0];
             end
             if (((4 * g + j) < int'(DEPTH)) && (group_pick_src1_hi[g] == 2'(j))) begin
-              group_src1_resident[g][FLEN-1:HalfFlen] = src1_resident[4*g+j][FLEN-1:HalfFlen];
+              group_src1_resident[g][ValW-1:HalfFlen] = src1_resident[4*g+j][ValW-1:HalfFlen];
             end
             if (((4 * g + j) < int'(DEPTH)) && (group_pick_src2_lo[g] == 2'(j))) begin
               group_src2_resident[g][HalfFlen-1:0] = src2_resident[4*g+j][HalfFlen-1:0];
             end
             if (((4 * g + j) < int'(DEPTH)) && (group_pick_src2_hi[g] == 2'(j))) begin
-              group_src2_resident[g][FLEN-1:HalfFlen] = src2_resident[4*g+j][FLEN-1:HalfFlen];
+              group_src2_resident[g][ValW-1:HalfFlen] = src2_resident[4*g+j][ValW-1:HalfFlen];
             end
           end
         end
@@ -2644,11 +2644,11 @@ module reservation_station #(
           if (group_idx_src1_lo == GroupIdxWidth'(g))
             issue_src1_resident[HalfFlen-1:0] = group_src1_resident[g][HalfFlen-1:0];
           if (group_idx_src1_hi == GroupIdxWidth'(g))
-            issue_src1_resident[FLEN-1:HalfFlen] = group_src1_resident[g][FLEN-1:HalfFlen];
+            issue_src1_resident[ValW-1:HalfFlen] = group_src1_resident[g][ValW-1:HalfFlen];
           if (group_idx_src2_lo == GroupIdxWidth'(g))
             issue_src2_resident[HalfFlen-1:0] = group_src2_resident[g][HalfFlen-1:0];
           if (group_idx_src2_hi == GroupIdxWidth'(g))
-            issue_src2_resident[FLEN-1:HalfFlen] = group_src2_resident[g][FLEN-1:HalfFlen];
+            issue_src2_resident[ValW-1:HalfFlen] = group_src2_resident[g][ValW-1:HalfFlen];
         end
       end
       assign {issue_src2_bypass_l1, issue_src2_bypass, issue_src1_bypass_l1, issue_src1_bypass} =
@@ -2663,33 +2663,33 @@ module reservation_station #(
            {HalfFlen{!issue_bypass_lo[0] && !issue_bypass_lo[1]}}) |
           (i_cdb.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[0]}}) |
           (i_cdb_2.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[1]}});
-      assign issue_src1_non_b2b[FLEN-1:HalfFlen] =
-          (issue_src1_resident[FLEN-1:HalfFlen] &
-           {(FLEN - HalfFlen){!issue_bypass_hi[0] && !issue_bypass_hi[1]}}) |
-          (i_cdb.value[FLEN-1:HalfFlen] & {(FLEN - HalfFlen){issue_bypass_hi[0]}}) |
-          (i_cdb_2.value[FLEN-1:HalfFlen] & {(FLEN - HalfFlen){issue_bypass_hi[1]}});
+      assign issue_src1_non_b2b[ValW-1:HalfFlen] =
+          (issue_src1_resident[ValW-1:HalfFlen] &
+           {(ValW - HalfFlen){!issue_bypass_hi[0] && !issue_bypass_hi[1]}}) |
+          (i_cdb.value[ValW-1:HalfFlen] & {(ValW - HalfFlen){issue_bypass_hi[0]}}) |
+          (i_cdb_2.value[ValW-1:HalfFlen] & {(ValW - HalfFlen){issue_bypass_hi[1]}});
       assign issue_src2_non_b2b[HalfFlen-1:0] =
           (issue_src2_resident[HalfFlen-1:0] &
            {HalfFlen{!issue_bypass_lo[2] && !issue_bypass_lo[3]}}) |
           (i_cdb.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[2]}}) |
           (i_cdb_2.value[HalfFlen-1:0] & {HalfFlen{issue_bypass_lo[3]}});
-      assign issue_src2_non_b2b[FLEN-1:HalfFlen] =
-          (issue_src2_resident[FLEN-1:HalfFlen] &
-           {(FLEN - HalfFlen){!issue_bypass_hi[2] && !issue_bypass_hi[3]}}) |
-          (i_cdb.value[FLEN-1:HalfFlen] & {(FLEN - HalfFlen){issue_bypass_hi[2]}}) |
-          (i_cdb_2.value[FLEN-1:HalfFlen] & {(FLEN - HalfFlen){issue_bypass_hi[3]}});
+      assign issue_src2_non_b2b[ValW-1:HalfFlen] =
+          (issue_src2_resident[ValW-1:HalfFlen] &
+           {(ValW - HalfFlen){!issue_bypass_hi[2] && !issue_bypass_hi[3]}}) |
+          (i_cdb.value[ValW-1:HalfFlen] & {(ValW - HalfFlen){issue_bypass_hi[2]}}) |
+          (i_cdb_2.value[ValW-1:HalfFlen] & {(ValW - HalfFlen){issue_bypass_hi[3]}});
       assign issue_src1_final[HalfFlen-1:0] =
           issue_b2b_lo[0] ? i_b2b_value[HalfFlen-1:0] :
           issue_b2b_lo[1] ? i_b2b_value_2[HalfFlen-1:0] : issue_src1_non_b2b[HalfFlen-1:0];
-      assign issue_src1_final[FLEN-1:HalfFlen] =
-          issue_b2b_hi[0] ? i_b2b_value[FLEN-1:HalfFlen] :
-          issue_b2b_hi[1] ? i_b2b_value_2[FLEN-1:HalfFlen] : issue_src1_non_b2b[FLEN-1:HalfFlen];
+      assign issue_src1_final[ValW-1:HalfFlen] =
+          issue_b2b_hi[0] ? i_b2b_value[ValW-1:HalfFlen] :
+          issue_b2b_hi[1] ? i_b2b_value_2[ValW-1:HalfFlen] : issue_src1_non_b2b[ValW-1:HalfFlen];
       assign issue_src2_final[HalfFlen-1:0] =
           issue_b2b_lo[2] ? i_b2b_value[HalfFlen-1:0] :
           issue_b2b_lo[3] ? i_b2b_value_2[HalfFlen-1:0] : issue_src2_non_b2b[HalfFlen-1:0];
-      assign issue_src2_final[FLEN-1:HalfFlen] =
-          issue_b2b_hi[2] ? i_b2b_value[FLEN-1:HalfFlen] :
-          issue_b2b_hi[3] ? i_b2b_value_2[FLEN-1:HalfFlen] : issue_src2_non_b2b[FLEN-1:HalfFlen];
+      assign issue_src2_final[ValW-1:HalfFlen] =
+          issue_b2b_hi[2] ? i_b2b_value[ValW-1:HalfFlen] :
+          issue_b2b_hi[3] ? i_b2b_value_2[ValW-1:HalfFlen] : issue_src2_non_b2b[ValW-1:HalfFlen];
     end else begin : gen_direct_group_select
       (* keep = "true" *) logic [3:0] group_bypass[NumGroupSlots];
       (* keep = "true" *) logic [3:0] group_b2b[NumGroupSlots];
@@ -2751,13 +2751,13 @@ module reservation_station #(
       assign {issue_src2_b2b_1, issue_src2_b2b_0, issue_src1_b2b_1, issue_src1_b2b_0} =
           group_b2b[group_idx];
       assign issue_src1_final = issue_src1_b2b_0 ? i_b2b_value : issue_src1_b2b_1 ? i_b2b_value_2 :
-          ((issue_src1_resident & {FLEN{!issue_src1_bypass && !issue_src1_bypass_l1}}) |
-           (i_cdb.value & {FLEN{issue_src1_bypass}}) |
-           (i_cdb_2.value & {FLEN{issue_src1_bypass_l1}}));
+          ((issue_src1_resident & {ValW{!issue_src1_bypass && !issue_src1_bypass_l1}}) |
+           (i_cdb.value & {ValW{issue_src1_bypass}}) |
+           (i_cdb_2.value & {ValW{issue_src1_bypass_l1}}));
       assign issue_src2_final = issue_src2_b2b_0 ? i_b2b_value : issue_src2_b2b_1 ? i_b2b_value_2 :
-          ((issue_src2_resident & {FLEN{!issue_src2_bypass && !issue_src2_bypass_l1}}) |
-           (i_cdb.value & {FLEN{issue_src2_bypass}}) |
-           (i_cdb_2.value & {FLEN{issue_src2_bypass_l1}}));
+          ((issue_src2_resident & {ValW{!issue_src2_bypass && !issue_src2_bypass_l1}}) |
+           (i_cdb.value & {ValW{issue_src2_bypass}}) |
+           (i_cdb_2.value & {ValW{issue_src2_bypass_l1}}));
     end
 
     // Encode the index for indexed consumers. Payload, metadata and validity
@@ -2784,13 +2784,13 @@ module reservation_station #(
       src2_b2b_1[issue_idx], src2_b2b_0[issue_idx], src1_b2b_1[issue_idx], src1_b2b_0[issue_idx]
     };
     assign issue_src1_final = issue_src1_b2b_0 ? i_b2b_value : issue_src1_b2b_1 ? i_b2b_value_2 :
-        ((issue_src1_resident & {FLEN{!issue_src1_bypass && !issue_src1_bypass_l1}}) |
-         (i_cdb.value & {FLEN{issue_src1_bypass}}) |
-         (i_cdb_2.value & {FLEN{issue_src1_bypass_l1}}));
+        ((issue_src1_resident & {ValW{!issue_src1_bypass && !issue_src1_bypass_l1}}) |
+         (i_cdb.value & {ValW{issue_src1_bypass}}) |
+         (i_cdb_2.value & {ValW{issue_src1_bypass_l1}}));
     assign issue_src2_final = issue_src2_b2b_0 ? i_b2b_value : issue_src2_b2b_1 ? i_b2b_value_2 :
-        ((issue_src2_resident & {FLEN{!issue_src2_bypass && !issue_src2_bypass_l1}}) |
-         (i_cdb.value & {FLEN{issue_src2_bypass}}) |
-         (i_cdb_2.value & {FLEN{issue_src2_bypass_l1}}));
+        ((issue_src2_resident & {ValW{!issue_src2_bypass && !issue_src2_bypass_l1}}) |
+         (i_cdb.value & {ValW{issue_src2_bypass}}) |
+         (i_cdb_2.value & {ValW{issue_src2_bypass_l1}}));
   end
 `ifndef SYNTHESIS
 `ifdef FORMAL
@@ -3083,7 +3083,7 @@ module reservation_station #(
   end
   assign o_perf_two_ready_one_issued = perf_two_ready_one_issued_q;
 
-  function automatic logic [FLEN-1:0] repair_value_for_sel(input logic [2:0] sel);
+  function automatic logic [ValW-1:0] repair_value_for_sel(input logic [2:0] sel);
     begin
       case (sel)
         3'd1: repair_value_for_sel = i_repair_value_1;
@@ -3352,7 +3352,7 @@ module reservation_station #(
        (stage2_fwd_value & stage2_src3_fwd_mask)) : '0;
   // The forwarded result is live the cycle after the issue edge; a packet
   // held longer reads its captured copy.
-  assign stage2_fwd_value = stage2_fwd_first_q ? i_fwd_value : stage2_fwd_value_q;
+  assign stage2_fwd_value = ValW'(stage2_fwd_first_q ? i_fwd_value : stage2_fwd_value_q);
   assign o_issue.imm = stage2_imm;
   assign o_issue.jalr_imm = stage2_jalr_imm;
   assign o_issue.use_imm = stage2_use_imm;
@@ -3751,9 +3751,9 @@ module reservation_station #(
       logic [ReorderBufferTagWidth-1:0] stage2b_rob_tag;
       // Limit port-1 opcode fanout. Two-state initial values as for stage2_op.
       (* max_fanout = 48 *) riscv_pkg::instr_op_e stage2b_op = riscv_pkg::instr_op_e'(0);
-      logic [FLEN-1:0] stage2b_src1_value;
-      logic [FLEN-1:0] stage2b_src2_value;
-      logic [FLEN-1:0] stage2b_src3_value;
+      logic [ValW-1:0] stage2b_src1_value;
+      logic [ValW-1:0] stage2b_src2_value;
+      logic [ValW-1:0] stage2b_src3_value;
       logic [XLEN-1:0] stage2b_imm;
       logic [11:0] stage2b_jalr_imm;
       logic stage2b_use_imm;
@@ -3780,9 +3780,9 @@ module reservation_station #(
       riscv_pkg::branch_taken_op_e stage2b_branch_op = riscv_pkg::branch_taken_op_e'(0);
 
       logic [ReorderBufferTagWidth-1:0] issue2_rob_tag_selected;
-      logic [FLEN-1:0] issue2_src1_value_selected;
-      logic [FLEN-1:0] issue2_src2_value_selected;
-      logic [FLEN-1:0] issue2_src3_value_selected;
+      logic [ValW-1:0] issue2_src1_value_selected;
+      logic [ValW-1:0] issue2_src2_value_selected;
+      logic [ValW-1:0] issue2_src3_value_selected;
       logic issue2_src1_cdb_bypass_selected;
       logic issue2_src2_cdb_bypass_selected;
       logic issue2_src3_cdb_bypass_selected;
@@ -3791,9 +3791,9 @@ module reservation_station #(
       logic issue2_src3_cdb_bypass_l1_selected;
       logic issue2_use_imm_selected;
       logic issue2_writes_cdb_hint_selected;
-      logic [FLEN-1:0] issue2_src1_value_effective;
-      logic [FLEN-1:0] issue2_src2_value_effective;
-      logic [FLEN-1:0] issue2_src3_value_effective;
+      logic [ValW-1:0] issue2_src1_value_effective;
+      logic [ValW-1:0] issue2_src2_value_effective;
+      logic [ValW-1:0] issue2_src3_value_effective;
       logic issue2_shift_uses_imm_selected;
       logic [5:0] issue2_shift_imm_selected;
 
@@ -3808,18 +3808,18 @@ module reservation_station #(
       // edge, so the captured operands are checked across stalls, flushes,
       // and back-to-back refill.
       logic stage2b_operand_oracle_valid_q;
-      logic [FLEN-1:0] stage2b_src1_value_oracle_q;
-      logic [FLEN-1:0] stage2b_src2_value_oracle_q;
-      logic [FLEN-1:0] stage2b_src3_value_oracle_q;
+      logic [ValW-1:0] stage2b_src1_value_oracle_q;
+      logic [ValW-1:0] stage2b_src2_value_oracle_q;
+      logic [ValW-1:0] stage2b_src3_value_oracle_q;
 `endif
 `endif
 
       // Resolve each entry's CDB bypass before the one-hot operand read. Lane 0
       // wins duplicate matches. With B2B_PORT1, apply the back-to-back ALU
-      // result at the final post-select mux stage, parameterized on FLEN.
-      localparam int unsigned Port1HalfFlen = FLEN / 2;
-      (* keep = "true" *) logic [FLEN-1:0] issue2_src1_non_b2b;
-      (* keep = "true" *) logic [FLEN-1:0] issue2_src2_non_b2b;
+      // result at the final post-select mux stage, parameterized on ValW.
+      localparam int unsigned Port1HalfFlen = riscv_pkg::FLEN / 2;
+      (* keep = "true" *) logic [ValW-1:0] issue2_src1_non_b2b;
+      (* keep = "true" *) logic [ValW-1:0] issue2_src2_non_b2b;
       wire [3:0] issue2_b2b_mux_lo = PREPARE_ISSUE_CONTROLS ?
           coherent_issue2_b2b_lo : issue2_b2b_sel;
       wire [3:0] issue2_b2b_mux_hi = PREPARE_ISSUE_CONTROLS ?
@@ -3833,17 +3833,17 @@ module reservation_station #(
               src1_cdb_bypass_l1[i] ? i_cdb_2.value :
               (src1_repair_sel[i] != 3'd0) ? repair_value_for_sel(
               src1_repair_sel[i]
-          ) : rs_src1_value[i]) & {FLEN{issue_sel_2[i]}};
+          ) : rs_src1_value[i]) & {ValW{issue_sel_2[i]}};
           issue2_src2_non_b2b |= (src2_cdb_bypass[i] ? i_cdb.value :
               src2_cdb_bypass_l1[i] ? i_cdb_2.value :
               (src2_repair_sel[i] != 3'd0) ? repair_value_for_sel(
               src2_repair_sel[i]
-          ) : rs_src2_value[i]) & {FLEN{issue_sel_2[i]}};
+          ) : rs_src2_value[i]) & {ValW{issue_sel_2[i]}};
           if (HAS_SRC3) begin
             issue2_src3_value_effective |= (src3_cdb_bypass[i] ? i_cdb.value :
                 src3_cdb_bypass_l1[i] ? i_cdb_2.value :
                 (src3_repair_sel[i] != 3'd0) ? repair_value_for_sel(src3_repair_sel[i]) :
-                rs_src3_value[i]) & {FLEN{issue_sel_2[i]}};
+                rs_src3_value[i]) & {ValW{issue_sel_2[i]}};
           end
         end
       end
@@ -3852,18 +3852,18 @@ module reservation_station #(
             issue2_b2b_mux_lo[0] ? i_b2b_value[Port1HalfFlen-1:0] :
             issue2_b2b_mux_lo[1] ? i_b2b_value_2[Port1HalfFlen-1:0] :
             issue2_src1_non_b2b[Port1HalfFlen-1:0];
-        assign issue2_src1_value_effective[FLEN-1:Port1HalfFlen] =
-            issue2_b2b_mux_hi[0] ? i_b2b_value[FLEN-1:Port1HalfFlen] :
-            issue2_b2b_mux_hi[1] ? i_b2b_value_2[FLEN-1:Port1HalfFlen] :
-            issue2_src1_non_b2b[FLEN-1:Port1HalfFlen];
+        assign issue2_src1_value_effective[ValW-1:Port1HalfFlen] =
+            issue2_b2b_mux_hi[0] ? i_b2b_value[ValW-1:Port1HalfFlen] :
+            issue2_b2b_mux_hi[1] ? i_b2b_value_2[ValW-1:Port1HalfFlen] :
+            issue2_src1_non_b2b[ValW-1:Port1HalfFlen];
         assign issue2_src2_value_effective[Port1HalfFlen-1:0] =
             issue2_b2b_mux_lo[2] ? i_b2b_value[Port1HalfFlen-1:0] :
             issue2_b2b_mux_lo[3] ? i_b2b_value_2[Port1HalfFlen-1:0] :
             issue2_src2_non_b2b[Port1HalfFlen-1:0];
-        assign issue2_src2_value_effective[FLEN-1:Port1HalfFlen] =
-            issue2_b2b_mux_hi[2] ? i_b2b_value[FLEN-1:Port1HalfFlen] :
-            issue2_b2b_mux_hi[3] ? i_b2b_value_2[FLEN-1:Port1HalfFlen] :
-            issue2_src2_non_b2b[FLEN-1:Port1HalfFlen];
+        assign issue2_src2_value_effective[ValW-1:Port1HalfFlen] =
+            issue2_b2b_mux_hi[2] ? i_b2b_value[ValW-1:Port1HalfFlen] :
+            issue2_b2b_mux_hi[3] ? i_b2b_value_2[ValW-1:Port1HalfFlen] :
+            issue2_src2_non_b2b[ValW-1:Port1HalfFlen];
       end else begin : gen_issue2_no_b2b_postmux
         assign issue2_src1_value_effective = issue2_src1_non_b2b;
         assign issue2_src2_value_effective = issue2_src2_non_b2b;
@@ -3891,10 +3891,10 @@ module reservation_station #(
           issue2_shift_imm_selected |= rs_shift_imm[i] & {6{issue_sel_2[i]}};
           issue2_src1_value_selected |= ((src1_repair_sel[i] != 3'd0) ? repair_value_for_sel(
               src1_repair_sel[i]
-          ) : rs_src1_value[i]) & {FLEN{issue_sel_2[i]}};
+          ) : rs_src1_value[i]) & {ValW{issue_sel_2[i]}};
           issue2_src2_value_selected |= ((src2_repair_sel[i] != 3'd0) ? repair_value_for_sel(
               src2_repair_sel[i]
-          ) : rs_src2_value[i]) & {FLEN{issue_sel_2[i]}};
+          ) : rs_src2_value[i]) & {ValW{issue_sel_2[i]}};
           issue2_src1_cdb_bypass_selected |= src1_cdb_bypass[i] & issue_sel_2[i];
           issue2_src2_cdb_bypass_selected |= src2_cdb_bypass[i] & issue_sel_2[i];
           issue2_src1_cdb_bypass_l1_selected |= src1_cdb_bypass_l1[i] & issue_sel_2[i];
@@ -3904,7 +3904,7 @@ module reservation_station #(
           if (HAS_SRC3) begin
             issue2_src3_value_selected |= ((src3_repair_sel[i] != 3'd0) ? repair_value_for_sel(
                 src3_repair_sel[i]
-            ) : rs_src3_value[i]) & {FLEN{issue_sel_2[i]}};
+            ) : rs_src3_value[i]) & {ValW{issue_sel_2[i]}};
             issue2_src3_cdb_bypass_selected |= src3_cdb_bypass[i] & issue_sel_2[i];
             issue2_src3_cdb_bypass_l1_selected |= src3_cdb_bypass_l1[i] & issue_sel_2[i];
           end
@@ -3918,7 +3918,7 @@ module reservation_station #(
         logic [5:0] shift_choice[DEPTH];
         (* keep = "true" *) logic [5:0] coherent_shift_non_b2b;
         for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
-          logic [FLEN-1:0] operand;
+          logic [ValW-1:0] operand;
           assign operand = src2_cdb_bypass[entry] ? i_cdb.value :
               src2_cdb_bypass_l1[entry] ? i_cdb_2.value :
               (src2_repair_sel[entry] != 3'd0) ? repair_value_for_sel(
@@ -4342,9 +4342,9 @@ module reservation_station #(
       // Reference copy with the issue_fire_2 stage2b load enable.
       logic [ReorderBufferTagWidth-1:0] f_ref_stage2b_rob_tag;
       riscv_pkg::instr_op_e f_ref_stage2b_op;
-      logic [FLEN-1:0] f_ref_stage2b_src1_value;
-      logic [FLEN-1:0] f_ref_stage2b_src2_value;
-      logic [FLEN-1:0] f_ref_stage2b_src3_value;
+      logic [ValW-1:0] f_ref_stage2b_src1_value;
+      logic [ValW-1:0] f_ref_stage2b_src2_value;
+      logic [ValW-1:0] f_ref_stage2b_src3_value;
       logic [XLEN-1:0] f_ref_stage2b_imm;
       logic [11:0] f_ref_stage2b_jalr_imm;
       logic f_ref_stage2b_use_imm;
@@ -4937,24 +4937,24 @@ module reservation_station #(
     end
   endfunction
 
-  function automatic logic [FLEN-1:0] indexed_write_value(
-      input logic [5:0] select, input logic [FLEN-1:0] dispatch1, input logic [FLEN-1:0] dispatch2,
-      input logic [FLEN-1:0] live0, input logic [FLEN-1:0] live1, input logic [FLEN-1:0] delivery1,
-      input logic [FLEN-1:0] delivery2);
+  function automatic logic [ValW-1:0] indexed_write_value(
+      input logic [5:0] select, input logic [ValW-1:0] dispatch1, input logic [ValW-1:0] dispatch2,
+      input logic [ValW-1:0] live0, input logic [ValW-1:0] live1, input logic [ValW-1:0] delivery1,
+      input logic [ValW-1:0] delivery2);
     indexed_write_value =
-        ({FLEN{select[0]}} & dispatch1) | ({FLEN{select[1]}} & dispatch2) |
-        ({FLEN{select[2]}} & live0) | ({FLEN{select[3]}} & live1) |
-        ({FLEN{select[4]}} & delivery1) | ({FLEN{select[5]}} & delivery2);
+        ({ValW{select[0]}} & dispatch1) | ({ValW{select[1]}} & dispatch2) |
+        ({ValW{select[2]}} & live0) | ({ValW{select[3]}} & live1) |
+        ({ValW{select[4]}} & delivery1) | ({ValW{select[5]}} & delivery2);
   endfunction
 
   localparam int unsigned EntryIndexWidth = $clog2(DEPTH);
   logic [DEPTH-1:0] indexed_dispatch1_write, indexed_dispatch2_write;
   (* keep = "true" *) logic [5:0] indexed_src1_write_sel[DEPTH];
-  logic [FLEN-1:0] indexed_src1_write_data[DEPTH];
+  logic [ValW-1:0] indexed_src1_write_data[DEPTH];
   (* keep = "true" *) logic [5:0] indexed_src2_write_sel[DEPTH];
-  logic [FLEN-1:0] indexed_src2_write_data[DEPTH];
+  logic [ValW-1:0] indexed_src2_write_data[DEPTH];
   (* keep = "true" *) logic [5:0] indexed_src3_write_sel[DEPTH];
-  logic [FLEN-1:0] indexed_src3_write_data[DEPTH];
+  logic [ValW-1:0] indexed_src3_write_data[DEPTH];
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_indexed_value_write
     if (ALLOC_INDEXED_REPAIR) begin : gen_enabled
       assign indexed_dispatch1_write[entry] = BROADCAST_FREE_SOURCE_VALUES ?
@@ -5266,9 +5266,9 @@ module reservation_station #(
         if (HAS_SRC3 && src3_cdb_pend[i])
           rs_src3_value[i] <= src3_cdb_pend_lane[i] ? cdb1_value_q : cdb0_value_q;
       end
-      if (src1_fwd_pend[i]) rs_src1_value[i] <= i_fwd_value;
-      if (src2_fwd_pend[i]) rs_src2_value[i] <= i_fwd_value;
-      if (HAS_SRC3 && src3_fwd_pend[i]) rs_src3_value[i] <= i_fwd_value;
+      if (src1_fwd_pend[i]) rs_src1_value[i] <= ValW'(i_fwd_value);
+      if (src2_fwd_pend[i]) rs_src2_value[i] <= ValW'(i_fwd_value);
+      if (HAS_SRC3 && src3_fwd_pend[i]) rs_src3_value[i] <= ValW'(i_fwd_value);
     end
   end
 
@@ -5398,21 +5398,21 @@ module reservation_station #(
             (src2_repair_sel[issue_idx] != 3'd0) ? repair_value_for_sel(
             src2_repair_sel[issue_idx]
         ) : rs_src2_value[issue_idx];
-        stage2_src1_bypass_mask <= {FLEN{src1_cdb_bypass[issue_idx]}};
-        stage2_src2_bypass_mask <= {FLEN{src2_cdb_bypass[issue_idx]}};
-        stage2_src1_bypass_mask_l1 <= {FLEN{src1_cdb_bypass_l1[issue_idx]}};
-        stage2_src2_bypass_mask_l1 <= {FLEN{src2_cdb_bypass_l1[issue_idx]}};
-        stage2_src1_fwd_mask <= {FLEN{src1_fwd_wake[issue_idx]}};
-        stage2_src2_fwd_mask <= {FLEN{src2_fwd_wake[issue_idx]}};
+        stage2_src1_bypass_mask <= {ValW{src1_cdb_bypass[issue_idx]}};
+        stage2_src2_bypass_mask <= {ValW{src2_cdb_bypass[issue_idx]}};
+        stage2_src1_bypass_mask_l1 <= {ValW{src1_cdb_bypass_l1[issue_idx]}};
+        stage2_src2_bypass_mask_l1 <= {ValW{src2_cdb_bypass_l1[issue_idx]}};
+        stage2_src1_fwd_mask <= {ValW{src1_fwd_wake[issue_idx]}};
+        stage2_src2_fwd_mask <= {ValW{src2_fwd_wake[issue_idx]}};
       end
       if (!HAS_SRC3) stage2_src3_fwd_mask <= '0;
       if (HAS_SRC3) begin
         stage2_src3_value <= (src3_repair_sel[issue_idx] != 3'd0) ? repair_value_for_sel(
             src3_repair_sel[issue_idx]
         ) : rs_src3_value[issue_idx];
-        stage2_src3_bypass_mask <= {FLEN{src3_cdb_bypass[issue_idx]}};
-        stage2_src3_bypass_mask_l1 <= {FLEN{src3_cdb_bypass_l1[issue_idx]}};
-        stage2_src3_fwd_mask <= {FLEN{src3_fwd_wake[issue_idx]}};
+        stage2_src3_bypass_mask <= {ValW{src3_cdb_bypass[issue_idx]}};
+        stage2_src3_bypass_mask_l1 <= {ValW{src3_cdb_bypass_l1[issue_idx]}};
+        stage2_src3_fwd_mask <= {ValW{src3_fwd_wake[issue_idx]}};
       end
       stage2_cdb_value <= i_cdb.value;
       stage2_cdb_value_l1 <= i_cdb_2.value;
@@ -5605,17 +5605,17 @@ module reservation_station #(
                 (((src1_repair_sel[issue_idx] != 3'd0) ? repair_value_for_sel(
                 src1_repair_sel[issue_idx]
             ) : rs_src1_value[issue_idx]) &
-                {FLEN{!src1_cdb_bypass[issue_idx] && !src1_cdb_bypass_l1[issue_idx]}}) |
-                (i_cdb.value & {FLEN{src1_cdb_bypass[issue_idx]}}) |
-                (i_cdb_2.value & {FLEN{src1_cdb_bypass_l1[issue_idx]}});
+                {ValW{!src1_cdb_bypass[issue_idx] && !src1_cdb_bypass_l1[issue_idx]}}) |
+                (i_cdb.value & {ValW{src1_cdb_bypass[issue_idx]}}) |
+                (i_cdb_2.value & {ValW{src1_cdb_bypass_l1[issue_idx]}});
             primary_src2_value_oracle_q <=
                 src2_b2b_0[issue_idx] ? i_b2b_value : src2_b2b_1[issue_idx] ? i_b2b_value_2 :
                 (((src2_repair_sel[issue_idx] != 3'd0) ? repair_value_for_sel(
                 src2_repair_sel[issue_idx]
             ) : rs_src2_value[issue_idx]) &
-                {FLEN{!src2_cdb_bypass[issue_idx] && !src2_cdb_bypass_l1[issue_idx]}}) |
-                (i_cdb.value & {FLEN{src2_cdb_bypass[issue_idx]}}) |
-                (i_cdb_2.value & {FLEN{src2_cdb_bypass_l1[issue_idx]}});
+                {ValW{!src2_cdb_bypass[issue_idx] && !src2_cdb_bypass_l1[issue_idx]}}) |
+                (i_cdb.value & {ValW{src2_cdb_bypass[issue_idx]}}) |
+                (i_cdb_2.value & {ValW{src2_cdb_bypass_l1[issue_idx]}});
           end else if (stage2_accept) begin
             primary_operand_oracle_valid_q <= 1'b0;
           end
@@ -6357,7 +6357,7 @@ module reservation_station #(
     wire take_0 = held_0 && stage2_accept;
     wire take_1 = held_1 && stage2b_accept_any;
     wire removed = (held_0 && stage2_should_flush) || (held_1 && stage2b_flush_any);
-    localparam int unsigned PacketWidth = riscv_pkg::InstrOpWidth + 1 + XLEN + 2 * FLEN + 5 + 6;
+    localparam int unsigned PacketWidth = riscv_pkg::InstrOpWidth + 1 + XLEN + 2 * ValW + 5 + 6;
     wire [PacketWidth-1:0] packet_0 = {
       stage2_op,
       stage2_use_imm,
@@ -6401,7 +6401,7 @@ module reservation_station #(
 
     // Each issue edge captures the woken word into the stage-2 operand.
     logic [3:0] f_port0_wake_q;
-    logic [FLEN-1:0] f_word_0_q, f_word_1_q;
+    logic [ValW-1:0] f_word_0_q, f_word_1_q;
     always @(posedge i_clk) begin
       f_port0_wake_q <= (i_rst_n && issue_fire) ?
           {issue_src2_b2b_1, issue_src2_b2b_0, issue_src1_b2b_1, issue_src1_b2b_0} : '0;
@@ -6487,7 +6487,7 @@ module reservation_station #(
       end
     end
     logic [3:0] f_wake_q;
-    logic [FLEN-1:0] f_word_0_q, f_word_1_q;
+    logic [ValW-1:0] f_word_0_q, f_word_1_q;
     always @(posedge i_clk) begin
       f_wake_q <= (i_rst_n && issue_fire) ?
           {issue_src2_b2b_1, issue_src2_b2b_0, issue_src1_b2b_1, issue_src1_b2b_0} : '0;
@@ -6544,13 +6544,13 @@ module reservation_station #(
 `endif
 
 `ifdef RS_INDEXED_DEFERRED_FOLD_LOCAL_PROOF
-  function automatic logic [FLEN:0] f_original_indexed_write(
+  function automatic logic [ValW:0] f_original_indexed_write(
       input logic dispatch1, input logic dispatch2, input logic resident, input logic ready,
       input logic live0, input logic live1, input logic target1, input logic target2,
       input logic repair1, input logic repair2, input logic pending, input logic lane,
-      input logic [FLEN-1:0] d1, input logic [FLEN-1:0] d2, input logic [FLEN-1:0] c0,
-      input logic [FLEN-1:0] c1, input logic [FLEN-1:0] r1, input logic [FLEN-1:0] r2,
-      input logic [FLEN-1:0] q0, input logic [FLEN-1:0] q1);
+      input logic [ValW-1:0] d1, input logic [ValW-1:0] d2, input logic [ValW-1:0] c0,
+      input logic [ValW-1:0] c1, input logic [ValW-1:0] r1, input logic [ValW-1:0] r2,
+      input logic [ValW-1:0] q0, input logic [ValW-1:0] q1);
     begin
       f_original_indexed_write = '0;
       if (dispatch1) f_original_indexed_write = {1'b1, d1};
@@ -6566,7 +6566,7 @@ module reservation_station #(
   endfunction
 
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_fold_write_proof
-    wire [FLEN:0] reference_src1 = f_original_indexed_write(
+    wire [ValW:0] reference_src1 = f_original_indexed_write(
         indexed_dispatch1_write[entry],
         indexed_dispatch2_write[entry],
         rs_valid[entry],
@@ -6591,12 +6591,12 @@ module reservation_station #(
     always_comb begin
       if (i_rst_n) begin
         assert ($onehot0(indexed_src1_write_sel[entry]));
-        assert ((|indexed_src1_write_sel[entry]) == reference_src1[FLEN]);
-        if (reference_src1[FLEN])
-          assert (indexed_src1_write_data[entry] == reference_src1[FLEN-1:0]);
+        assert ((|indexed_src1_write_sel[entry]) == reference_src1[ValW]);
+        if (reference_src1[ValW])
+          assert (indexed_src1_write_data[entry] == reference_src1[ValW-1:0]);
       end
     end
-    wire [FLEN:0] reference_src2 = f_original_indexed_write(
+    wire [ValW:0] reference_src2 = f_original_indexed_write(
         indexed_dispatch1_write[entry],
         indexed_dispatch2_write[entry],
         rs_valid[entry],
@@ -6621,13 +6621,13 @@ module reservation_station #(
     always_comb begin
       if (i_rst_n) begin
         assert ($onehot0(indexed_src2_write_sel[entry]));
-        assert ((|indexed_src2_write_sel[entry]) == reference_src2[FLEN]);
-        if (reference_src2[FLEN])
-          assert (indexed_src2_write_data[entry] == reference_src2[FLEN-1:0]);
+        assert ((|indexed_src2_write_sel[entry]) == reference_src2[ValW]);
+        if (reference_src2[ValW])
+          assert (indexed_src2_write_data[entry] == reference_src2[ValW-1:0]);
       end
     end
     if (HAS_SRC3) begin : gen_src3
-      wire [FLEN:0] reference_src3 = f_original_indexed_write(
+      wire [ValW:0] reference_src3 = f_original_indexed_write(
           indexed_dispatch1_write[entry],
           indexed_dispatch2_write[entry],
           rs_valid[entry],
@@ -6652,9 +6652,9 @@ module reservation_station #(
       always_comb begin
         if (i_rst_n) begin
           assert ($onehot0(indexed_src3_write_sel[entry]));
-          assert ((|indexed_src3_write_sel[entry]) == reference_src3[FLEN]);
-          if (reference_src3[FLEN])
-            assert (indexed_src3_write_data[entry] == reference_src3[FLEN-1:0]);
+          assert ((|indexed_src3_write_sel[entry]) == reference_src3[ValW]);
+          if (reference_src3[ValW])
+            assert (indexed_src3_write_data[entry] == reference_src3[ValW-1:0]);
         end
       end
     end
@@ -6766,17 +6766,17 @@ module reservation_station #(
   logic [ReorderBufferTagWidth-1:0] f_ref_stage2_rob_tag;
   riscv_pkg::instr_op_e f_ref_stage2_op;
   logic f_ref_stage2_is_divide;
-  logic [FLEN-1:0] f_ref_stage2_src1_value;
-  logic [FLEN-1:0] f_ref_stage2_src2_value;
-  logic [FLEN-1:0] f_ref_stage2_src3_value;
-  logic [FLEN-1:0] f_ref_stage2_src1_bypass_mask;
-  logic [FLEN-1:0] f_ref_stage2_src1_bypass_mask_l1;
-  logic [FLEN-1:0] f_ref_stage2_src2_bypass_mask;
-  logic [FLEN-1:0] f_ref_stage2_src2_bypass_mask_l1;
-  logic [FLEN-1:0] f_ref_stage2_src3_bypass_mask;
-  logic [FLEN-1:0] f_ref_stage2_src3_bypass_mask_l1;
-  logic [FLEN-1:0] f_ref_stage2_cdb_value;
-  logic [FLEN-1:0] f_ref_stage2_cdb_value_l1;
+  logic [ValW-1:0] f_ref_stage2_src1_value;
+  logic [ValW-1:0] f_ref_stage2_src2_value;
+  logic [ValW-1:0] f_ref_stage2_src3_value;
+  logic [ValW-1:0] f_ref_stage2_src1_bypass_mask;
+  logic [ValW-1:0] f_ref_stage2_src1_bypass_mask_l1;
+  logic [ValW-1:0] f_ref_stage2_src2_bypass_mask;
+  logic [ValW-1:0] f_ref_stage2_src2_bypass_mask_l1;
+  logic [ValW-1:0] f_ref_stage2_src3_bypass_mask;
+  logic [ValW-1:0] f_ref_stage2_src3_bypass_mask_l1;
+  logic [ValW-1:0] f_ref_stage2_cdb_value;
+  logic [ValW-1:0] f_ref_stage2_cdb_value_l1;
   logic [XLEN-1:0] f_ref_stage2_imm;
   logic [11:0] f_ref_stage2_jalr_imm;
   logic f_ref_stage2_use_imm;
@@ -6818,17 +6818,17 @@ module reservation_station #(
         f_ref_stage2_src2_value <= src2_b2b_0[issue_idx] ? i_b2b_value :
             src2_b2b_1[issue_idx] ? i_b2b_value_2 : (src2_repair_sel[issue_idx] != 3'd0) ?
             repair_value_for_sel(src2_repair_sel[issue_idx]) : rs_src2_value[issue_idx];
-        f_ref_stage2_src1_bypass_mask <= {FLEN{src1_cdb_bypass[issue_idx]}};
-        f_ref_stage2_src2_bypass_mask <= {FLEN{src2_cdb_bypass[issue_idx]}};
-        f_ref_stage2_src1_bypass_mask_l1 <= {FLEN{src1_cdb_bypass_l1[issue_idx]}};
-        f_ref_stage2_src2_bypass_mask_l1 <= {FLEN{src2_cdb_bypass_l1[issue_idx]}};
+        f_ref_stage2_src1_bypass_mask <= {ValW{src1_cdb_bypass[issue_idx]}};
+        f_ref_stage2_src2_bypass_mask <= {ValW{src2_cdb_bypass[issue_idx]}};
+        f_ref_stage2_src1_bypass_mask_l1 <= {ValW{src1_cdb_bypass_l1[issue_idx]}};
+        f_ref_stage2_src2_bypass_mask_l1 <= {ValW{src2_cdb_bypass_l1[issue_idx]}};
       end
       if (HAS_SRC3) begin
         f_ref_stage2_src3_value <= (src3_repair_sel[issue_idx] != 3'd0) ? repair_value_for_sel(
             src3_repair_sel[issue_idx]
         ) : rs_src3_value[issue_idx];
-        f_ref_stage2_src3_bypass_mask <= {FLEN{src3_cdb_bypass[issue_idx]}};
-        f_ref_stage2_src3_bypass_mask_l1 <= {FLEN{src3_cdb_bypass_l1[issue_idx]}};
+        f_ref_stage2_src3_bypass_mask <= {ValW{src3_cdb_bypass[issue_idx]}};
+        f_ref_stage2_src3_bypass_mask_l1 <= {ValW{src3_cdb_bypass_l1[issue_idx]}};
       end
       f_ref_stage2_cdb_value <= i_cdb.value;
       f_ref_stage2_cdb_value_l1 <= i_cdb_2.value;
@@ -6907,9 +6907,9 @@ module reservation_station #(
     // follows the wake, including when a flush clears the row on that edge.
     (* anyconst *) logic [$clog2(DEPTH)-1:0] f_row;
     logic [2:0] f_match, f_cdb;
-    logic [3*FLEN-1:0] f_masks, f_expected_masks, f_operands;
+    logic [3*ValW-1:0] f_masks, f_expected_masks, f_operands;
     assign f_masks = {stage2_src3_fwd_mask, stage2_src2_fwd_mask, stage2_src1_fwd_mask};
-    assign f_expected_masks = {{FLEN{f_match[2]}}, {FLEN{f_match[1]}}, {FLEN{f_match[0]}}};
+    assign f_expected_masks = {{ValW{f_match[2]}}, {ValW{f_match[1]}}, {ValW{f_match[0]}}};
     assign f_operands = {o_issue.src1_value, o_issue.src2_value, o_issue.src3_value};
     assign f_match[0] = i_fwd_wake_valid && !rs_src1_ready[issue_idx] &&
         !src1_cdb_pend[issue_idx] && !src1_fwd_pend[issue_idx] &&
@@ -6929,11 +6929,11 @@ module reservation_station #(
         if ($past(issue_fire)) begin
           p_forward_mask : assert (f_masks == $past(f_expected_masks));
           if ($past(f_match[0] && !f_cdb[0]))
-            p_forward_src1 : assert (o_issue.src1_value == i_fwd_value);
+            p_forward_src1 : assert (o_issue.src1_value == ValW'(i_fwd_value));
           if ($past(f_match[1] && !f_cdb[1]))
-            p_forward_src2 : assert (o_issue.src2_value == i_fwd_value);
+            p_forward_src2 : assert (o_issue.src2_value == ValW'(i_fwd_value));
           if ($past(f_match[2] && !f_cdb[2]))
-            p_forward_src3 : assert (o_issue.src3_value == i_fwd_value);
+            p_forward_src3 : assert (o_issue.src3_value == ValW'(i_fwd_value));
         end
         if ($past(stage2_valid && !stage2_accept && !stage2_should_flush))
           p_held_forward_operands :
@@ -6941,13 +6941,13 @@ module reservation_station #(
         if (int'(f_row) < DEPTH) begin
           if ($past(src1_fwd_pend[f_row]))
             p_resident_forward_src1 :
-            assert (rs_src1_ready[f_row] && rs_src1_value[f_row] == $past(i_fwd_value));
+            assert (rs_src1_ready[f_row] && rs_src1_value[f_row] == ValW'($past(i_fwd_value)));
           if ($past(src2_fwd_pend[f_row]))
             p_resident_forward_src2 :
-            assert (rs_src2_ready[f_row] && rs_src2_value[f_row] == $past(i_fwd_value));
+            assert (rs_src2_ready[f_row] && rs_src2_value[f_row] == ValW'($past(i_fwd_value)));
           if ($past(src3_fwd_pend[f_row]))
             p_resident_forward_src3 :
-            assert (rs_src3_ready[f_row] && rs_src3_value[f_row] == $past(i_fwd_value));
+            assert (rs_src3_ready[f_row] && rs_src3_value[f_row] == ValW'($past(i_fwd_value)));
         end
       end
     end

@@ -90,7 +90,7 @@ module sq_forwarding_unit #(
     // (registered winning slot) and returns the raw store payload during the
     // LQ consume cycle.
     output logic [  $clog2(DEPTH)-1:0] o_sq_data_fwd_idx,
-    input  logic [riscv_pkg::FLEN-1:0] i_sq_data_fwd_data,
+    input  logic [riscv_pkg::ValW-1:0] i_sq_data_fwd_data,
 
     output logic o_sq_all_older_addrs_known,
     output riscv_pkg::sq_forward_result_t o_sq_forward
@@ -98,7 +98,7 @@ module sq_forwarding_unit #(
 
   localparam int unsigned ReorderBufferTagWidth = riscv_pkg::ReorderBufferTagWidth;
   localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
+  localparam int unsigned ValW = riscv_pkg::ValW;
   localparam int unsigned MemSizeWidth = 2;
   localparam int unsigned DwordAddrWidth = XLEN - 3;
   localparam int unsigned IdxWidth = $clog2(DEPTH);

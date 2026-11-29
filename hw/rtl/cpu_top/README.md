@@ -340,6 +340,7 @@ The CPU map is a build configuration shared by all modules using `riscv_pkg`. Su
 | `FROST_PMA_DEVICE2_BASE` / `..._BYTES` | `0x48000000` / `0x200000` | Third Device region |
 | `FROST_PMA_LEGACY_DEVICE_STORES` | 1 | Select FROST-specific decoding on the default map, including the DDR alias for supported apertures. Set 0 for generic region decoding |
 | `FROST_CPU_DEBUG_BASE` | `0x17c00` | Debug execution slice; the whole nonwrapping 1 KiB must avoid cached DDR. When debug is used, map it into executable uncached Normal memory below 4 GiB |
+| `FROST_RVY` | undefined (off) / 1 | Optional RVY (CHERI capability) build. Defined as 1, it sizes the register value paths for capabilities (`riscv_pkg::ValW`); left undefined, they keep their ordinary width. Other values are not supported |
 
 Regions use nonoverlapping, page-aligned half-open intervals; elaboration checks alignment, overflow and overlap. A zero size disables an uncached or Device region. The cached region always has its configured power-of-two size. The executable uncached prefix must fit within its data region. Physical width is derived from the highest region limit, with a minimum of 32 bits and a maximum of 56 bits. Device addresses may be above 4 GiB. There is one cached region and one uncached memory region in this implementation; it is not a runtime-programmable PMA table.
 

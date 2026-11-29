@@ -530,6 +530,9 @@ module frost_rvfi_platform #(
   initial begin
     if (MISALIGNED_HW && (ENABLE_CACHED_TIER == 0))
       $fatal(1, "frost_rvfi_platform: MISALIGNED_HW requires ENABLE_CACHED_TIER != 0");
+    // As cpu_top: the vector unit has no capability rules yet.
+    if (riscv_pkg::RVY && VECTOR)
+      $fatal(1, "frost_rvfi_platform: FROST_RVY=1 cannot be built with the vector unit (VECTOR=1)");
     if ((MmioAddr != {riscv_pkg::MmioFirstPage, 12'h000}) ||
         ((MmioAddr + MmioSizeBytes) != {riscv_pkg::MmioLastPage + 20'd1, 12'h000}) ||
         ({AplicWindowSel, 22'h00_0000} != {riscv_pkg::AplicFirstPage, 12'h000}) ||

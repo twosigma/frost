@@ -317,7 +317,7 @@ module store_queue #(
   // ===========================================================================
   localparam int unsigned ReorderBufferTagWidth = riscv_pkg::ReorderBufferTagWidth;
   localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
+  localparam int unsigned ValW = riscv_pkg::ValW;
   localparam int unsigned IdxWidth = $clog2(DEPTH);
   localparam int unsigned PtrWidth = IdxWidth + 1;  // Extra MSB for full/empty
   localparam int unsigned CountWidth = $clog2(DEPTH + 1);
@@ -370,7 +370,7 @@ module store_queue #(
   // replicate across the beat (the strobes select the addressed lanes),
   // doubles pass through single-beat.
   function automatic logic [riscv_pkg::MemDataBits-1:0] gen_write_data(
-      input logic [FLEN-1:0] data, input riscv_pkg::mem_size_e size);
+      input logic [ValW-1:0] data, input riscv_pkg::mem_size_e size);
     begin
       case (size)
         riscv_pkg::MEM_SIZE_BYTE:   gen_write_data = {8{data[7:0]}};
@@ -483,13 +483,13 @@ module store_queue #(
 
   // Read outputs
   logic [IdxWidth-1:0] drain_idx_q;  // drain cursor (see Drain Cursor below)
-  logic [FLEN-1:0] sq_data_drain_rd;  // read at drain_idx_q (drain cursor)
+  logic [ValW-1:0] sq_data_drain_rd;  // read at drain_idx_q (drain cursor)
   logic [IdxWidth-1:0] sq_data_fwd_rd_idx;  // registered winning index from forwarding unit
-  logic [FLEN-1:0] sq_data_fwd_rd;  // read at sq_data_fwd_rd_idx (LQ consume cycle)
+  logic [ValW-1:0] sq_data_fwd_rd;  // read at sq_data_fwd_rd_idx (LQ consume cycle)
 
   sdp_dist_ram #(
       .ADDR_WIDTH(IdxWidth),
-      .DATA_WIDTH(FLEN)
+      .DATA_WIDTH(ValW)
   ) u_sq_data_fwd (
       .i_clk,
       .i_write_enable (sq_data_we),
@@ -503,7 +503,7 @@ module store_queue #(
 
   sdp_dist_ram #(
       .ADDR_WIDTH(IdxWidth),
-      .DATA_WIDTH(FLEN)
+      .DATA_WIDTH(ValW)
   ) u_sq_data_drain (
       .i_clk,
       .i_write_enable (sq_data_we),
@@ -3052,7 +3052,7 @@ endmodule
   // every slot and bit that the selected RAM row holds its pre-edge payload
   // across the capture edge and is shifted by the pre-edge byte offset.
   (* anyconst *) logic [IdxWidth-1:0] f_fwd_watch_slot;
-  (* anyconst *) logic [$clog2(FLEN)-1:0] f_fwd_watch_bit;
+  (* anyconst *) logic [$clog2(ValW)-1:0] f_fwd_watch_bit;
   logic [   DEPTH-1:0] f_data_match;
   logic [IdxWidth-1:0] f_data_wr_idx;
   always_comb begin
@@ -3286,8 +3286,8 @@ endmodule
   // the winning slot's pre-edge RAM payload and byte offset at capture time and
   // verify that the consume-cycle RAM read and shifted forwarding output still
   // match (catching any post-edge overwrite or bypass under FROST_RANDOM_START).
-  logic [FLEN-1:0] sim_fwd_capture_raw_q;
-  logic [FLEN-1:0] sim_fwd_capture_data_q;
+  logic [ValW-1:0] sim_fwd_capture_raw_q;
+  logic [ValW-1:0] sim_fwd_capture_data_q;
   always_ff @(posedge i_clk) begin
     if (i_sq_check_capture_valid) begin
       sim_fwd_capture_raw_q <= u_sq_data_fwd.ram[sq_forwarding_unit_inst.fwd_match_idx];
