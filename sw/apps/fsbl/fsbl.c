@@ -34,6 +34,7 @@
 
 #include "flash_boot.h"
 #include "pointer.h"
+#include "ptr_asm.h"
 #include "uart.h"
 #include <stdint.h>
 
@@ -171,7 +172,10 @@ static void dram_flush_probes(void)
          offset = offset ? offset << 1 : DRAM_BLOCK_BYTES) {
         uintptr_t addr = DRAM_BASE_ADDR + offset;
         /* cbo.flush writes back and invalidates the block through the last-level cache. */
-        __asm__ volatile(".insn i 0x0f, 2, x0, %0, 2" : : "r"(frost_ptr(addr, 64)) : "memory");
+        __asm__ volatile(".insn i 0x0f, 2, x0, %0, 2"
+                         :
+                         : PTR_ASM_REG(frost_ptr(addr, 64))
+                         : "memory");
     }
     __asm__ volatile("fence rw, rw" ::: "memory");
 }
@@ -289,9 +293,23 @@ int main(void)
     __asm__ volatile("fence rw, rw" ::: "memory");
     __asm__ volatile("fence.i" ::: "memory");
 
+#ifdef __CHERI_PURE_CAPABILITY__
+    /* The next stage takes its root capability from the PCC it is entered
+     * with, so the jump goes through the root at the entry address. The device
+     * tree is passed as a data capability for its 128 KiB slot. */
+    void *entry = frost_code_ptr(opensbi_entry);
+    void *dtb = frost_ptr(dtb_addr, 0x20000u);
+    __asm__ volatile("ymv a1, %1\n"
+                     "li a0, 0\n" /* hart 0 */
+                     "jr %0"
+                     :
+                     : "C"(entry), "C"(dtb)
+                     : "a0", "a1", "memory");
+#else
     register uintptr_t a0 __asm__("a0") = 0; /* hart 0 */
     register uintptr_t a1 __asm__("a1") = dtb_addr;
     __asm__ volatile("jr %0" : : "r"(opensbi_entry), "r"(a0), "r"(a1) : "memory");
+#endif
 
     fsbl_halt("OpenSBI returned unexpectedly");
     return 0;

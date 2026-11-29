@@ -1,0 +1,31 @@
+From d44c8f450128c43f9f98f70e63bf92f4a0ca83d8 Mon Sep 17 00:00:00 2001
+From: John Goodacre <220166060+goodacre-manchester@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 09:11:20 +0000
+Subject: [PATCH 4/5] compiler.h: 64-bit memory commands for 64-bit
+ pure-capability builds
+
+MEM_SUPPORT_64BIT_DATA is keyed on __LP64__, which a pure-capability
+RV64 ABI does not define: long is 64 bits there but a pointer is a
+128-bit capability. md.q, mw.q and the other quad-word forms are then
+compiled out and the commands fail without a message.
+
+Also enable them when the build is pure-capability and long is 64 bits.
+---
+ include/compiler.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/include/compiler.h b/include/compiler.h
+index c4e6cbfc4..7d0752e23 100644
+--- a/include/compiler.h
++++ b/include/compiler.h
+@@ -150,7 +150,7 @@ typedef unsigned long int uintptr_t;
+ #define likely(x)	__builtin_expect(!!(x), 1)
+ #define unlikely(x)	__builtin_expect(!!(x), 0)
+
+-#ifdef __LP64__
++#if defined(__LP64__) || (defined(__CHERI_PURE_CAPABILITY__) && __SIZEOF_LONG__ == 8)
+ #define MEM_SUPPORT_64BIT_DATA	1
+ #else
+ #define MEM_SUPPORT_64BIT_DATA	0
+--
+2.43.0

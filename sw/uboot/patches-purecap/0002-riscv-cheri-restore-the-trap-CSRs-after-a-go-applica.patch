@@ -1,0 +1,72 @@
+From de770862fbd6d448e278d34522078cf4a62db512 Mon Sep 17 00:00:00 2001
+From: John Goodacre <220166060+goodacre-manchester@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 09:11:19 +0000
+Subject: [PATCH 2/5] riscv: cheri: restore the trap CSRs after a go
+ application returns
+
+do_go_exec() calls cleanup_before_linux(), which for a CHERI build
+writes the root capability at address 0 to stvec (and mtvec in M-mode)
+and zero to the scratch CSRs. That suits a kernel, which never returns.
+An application started with go does return, and U-Boot then runs with
+no trap vector: the next exception or interrupt jumps to address 0.
+
+Save the CSRs before the call and restore them after the application
+returns.
+---
+ arch/riscv/lib/boot.c | 36 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/arch/riscv/lib/boot.c b/arch/riscv/lib/boot.c
+index 161335abe..38f5c2eb2 100644
+--- a/arch/riscv/lib/boot.c
++++ b/arch/riscv/lib/boot.c
+@@ -5,12 +5,46 @@
+  */
+
+ #include <linux/types.h>
++#include <asm/csr.h>
++#include <asm/global_data.h>
+ #include <asm/u-boot-riscv.h>
++#ifdef __CHERI__
++#include <asm/cheri.h>
++#endif
++
++DECLARE_GLOBAL_DATA_PTR;
+
+ unsigned long do_go_exec(ulong (*entry)(int, char * const []),
+ 			 int argc, char *const argv[])
+ {
++	unsigned long rc;
++#ifdef __CHERI__
++	/*
++	 * cleanup_before_linux() points the trap vector at address 0 and
++	 * clears the scratch register, which is right for a kernel that never
++	 * returns. An application started by go does return: put U-Boot's own
++	 * values back, or its next trap vectors to address 0.
++	 */
++	uintptr_t stvec = cap_csr_read(CSR_STVEC);
++	uintptr_t sscratch = cap_csr_read(CSR_SSCRATCH);
++#if !CONFIG_IS_ENABLED(RISCV_SMODE)
++	uintptr_t mtvec = cap_csr_read(CSR_MTVEC);
++	uintptr_t mscratch = cap_csr_read(CSR_MSCRATCH);
++#endif
++#endif
++
+ 	cleanup_before_linux();
+
+-	return entry(argc, argv);
++	rc = entry(argc, argv);
++
++#ifdef __CHERI__
++	cap_csr_write(CSR_STVEC, stvec);
++	cap_csr_write(CSR_SSCRATCH, sscratch);
++#if !CONFIG_IS_ENABLED(RISCV_SMODE)
++	cap_csr_write(CSR_MTVEC, mtvec);
++	cap_csr_write(CSR_MSCRATCH, mscratch);
++#endif
++#endif
++
++	return rc;
+ }
+--
+2.43.0

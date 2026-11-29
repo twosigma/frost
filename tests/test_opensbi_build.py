@@ -14,7 +14,9 @@
 
 """Check patched OpenSBI handlers and exercise firmware reuse with stand-in tools."""
 
+import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -703,3 +705,101 @@ def test_empty_output_argument_is_refused(
         builder.main()
     assert result.value.code == 2
     assert "output directory must not be empty" in capsys.readouterr().err
+
+
+def test_default_arguments_are_the_gnu_firmware_build(builder: ModuleType) -> None:
+    """Without the port options make gets exactly the GNU firmware arguments."""
+    assert builder.make_arguments("riscv64-linux-", "v1.9") == [
+        "PLATFORM=generic",
+        "CROSS_COMPILE=riscv64-linux-",
+        "PLATFORM_RISCV_XLEN=64",
+        "PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei",
+        "PLATFORM_RISCV_ABI=lp64d",
+        "FW_TEXT_START=0x80000000",
+        "FW_JUMP_OFFSET=0x200000",
+        "FW_JUMP_FDT_OFFSET=",
+        "FW_PAYLOAD=n",
+        "FW_DYNAMIC=n",
+        f"PLATFORM_DEFCONFIG={builder.FROST_DEFCONFIG.name}",
+        "platform-cflags-y=-DFDT_ASSUME_MASK=0x7",
+        "OPENSBI_VERSION_GIT=v1.9",
+        "REPRODUCIBLE=y",
+    ]
+
+
+def test_llvm_build_of_another_source(
+    builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--source, --llvm, --isa and --abi build a port with LLVM and stamp it."""
+    llvm = tmp_path / "llvm"
+    (llvm / "bin").mkdir(parents=True)
+    for name in ("clang", "ld.lld", "llvm-ar", "llvm-objcopy"):
+        tool = llvm / "bin" / name
+        tool.write_text(f"#!/bin/sh\nprintf 'test {name} version 1\\n'\n")
+        tool.chmod(0o755)
+    arguments = builder.make_arguments("unused-", "", str(llvm), "rv64ymac", "l64pc128")
+    assert f"LLVM={llvm}/bin/" in arguments
+    assert "PLATFORM_RISCV_ISA=rv64ymac" in arguments
+    assert "PLATFORM_RISCV_ABI=l64pc128" in arguments
+    assert not any(argument.startswith("CROSS_COMPILE=") for argument in arguments)
+
+    out = tmp_path / "out"
+    command = ["opensbi_build.py", "--out", str(out), "--jobs", "1"]
+    port = ["--source", str(builder.OPENSBI_DIR), "--llvm", str(llvm)]
+    port += ["--isa", "rv64ymac", "--abi", "l64pc128"]
+    monkeypatch.setattr(sys, "argv", command + port)
+    assert builder.main() == 0
+    stamp = json.loads((out / ".frost-build.json").read_text())
+
+    def without_version(values: list[str]) -> list[str]:
+        return [v for v in values if not v.startswith("OPENSBI_VERSION_GIT=")]
+
+    assert without_version(stamp["inputs"]["arguments"]) == without_version(arguments)
+    assert set(stamp["inputs"]["toolchain"]) == {
+        f"{llvm}/bin/{name}" for name in ("clang", "ld.lld", "llvm-ar", "llvm-objcopy")
+    }
+    # The same options again reuse the firmware; the GNU build does not.
+    assert builder.main() == 0
+    assert (tmp_path / "make-calls").read_text().splitlines() == ["make"]
+    monkeypatch.setattr(sys, "argv", command)
+    assert builder.main() == 0
+    assert (tmp_path / "make-calls").read_text().splitlines() == ["make", "make"]
+
+
+def test_port_without_the_frost_patch(
+    builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--no-frost-patch builds the source as it is and stamps the empty patch."""
+    tools = tmp_path / "unpatched-tools"
+    tools.mkdir()
+    make = tools / "make"
+    make.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "out = Path(next(a[2:] for a in sys.argv if a.startswith('O=')))\n"
+        "assert Path('platform.c').read_text() == 'before patch\\n'\n"
+        "firmware = out / 'platform/generic/firmware'\n"
+        "firmware.mkdir(parents=True)\n"
+        "for ext in ('bin', 'elf'):\n"
+        "    (firmware / ('fw_jump.' + ext)).write_text('firmware')\n"
+    )
+    make.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
+    out = tmp_path / "out"
+    command = ["opensbi_build.py", "--out", str(out), "--jobs", "1"]
+    command += ["--source", str(builder.OPENSBI_DIR), "--no-frost-patch"]
+    monkeypatch.setattr(sys, "argv", command)
+    assert builder.main() == 0
+    stamp = json.loads((out / ".frost-build.json").read_text())
+    assert stamp["inputs"]["patch"] == hashlib.sha256(b"").hexdigest()
+
+
+def test_missing_source_is_refused(
+    builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--source must name an OpenSBI checkout."""
+    arguments = ["--out", str(tmp_path / "out"), "--source", str(tmp_path / "none")]
+    monkeypatch.setattr(sys, "argv", ["opensbi_build.py", *arguments])
+    with pytest.raises(SystemExit, match="no OpenSBI source"):
+        builder.main()

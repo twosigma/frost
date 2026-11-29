@@ -26,6 +26,12 @@ prefix is riscv64-linux- (the Bootlin toolchain), found on PATH or else in the
 checkout's Buildroot output, linux/build-mmu/host/bin.
 FROST_LINUX_CROSS_COMPILE or --cross selects another, whose linker must support
 PIE.
+
+The same build serves an OpenSBI port for another instruction set: --source
+names its checkout, --llvm the install prefix of an LLVM that replaces the GNU
+tools, and --isa and --abi what to compile for. --no-frost-patch builds such a
+source without linux/opensbi_frost.patch, for a port it does not apply to. The
+RVY purecap firmware is built this way (sw/uboot/purecap.mk).
 """
 
 import argparse
@@ -79,14 +85,26 @@ def default_cross(
     return default_riscv_prefix(repo) if configured is None else configured
 
 
-def make_arguments(cross: str, description: str = "") -> list[str]:
+def llvm_tools(llvm: str) -> str:
+    """Return the tool directory of an LLVM install prefix, as OpenSBI's LLVM=."""
+    return str(Path(llvm).absolute() / "bin") + "/"
+
+
+def make_arguments(
+    cross: str,
+    description: str = "",
+    llvm: str | None = None,
+    isa: str | None = None,
+    abi: str | None = None,
+) -> list[str]:
     """Return the firmware options used by both make and the build stamp."""
     return [
         "PLATFORM=generic",
-        f"CROSS_COMPILE={cross}",
+        # OpenSBI takes clang, lld and the LLVM binary tools from LLVM=.
+        f"CROSS_COMPILE={cross}" if llvm is None else f"LLVM={llvm_tools(llvm)}",
         "PLATFORM_RISCV_XLEN=64",
-        f"PLATFORM_RISCV_ISA={PLATFORM_RISCV_ISA}",
-        f"PLATFORM_RISCV_ABI={PLATFORM_RISCV_ABI}",
+        f"PLATFORM_RISCV_ISA={isa or PLATFORM_RISCV_ISA}",
+        f"PLATFORM_RISCV_ABI={abi or PLATFORM_RISCV_ABI}",
         f"FW_TEXT_START=0x{FW_TEXT_START:x}",
         f"FW_JUMP_OFFSET=0x{FW_JUMP_OFFSET:x}",
         # Empty on purpose: pass a1 (the DTB address) through untouched.
@@ -184,12 +202,24 @@ def source_identity(environment: Mapping[str, str]) -> dict[str, str] | None:
 
 
 def build_inputs(
-    cross: str, environment: Mapping[str, str], source: dict[str, str], patch: bytes
+    cross: str,
+    environment: Mapping[str, str],
+    source: dict[str, str],
+    patch: bytes,
+    llvm: str | None = None,
+    isa: str | None = None,
+    abi: str | None = None,
 ) -> dict[str, object]:
     """Describe every selected input without relying on file timestamps."""
     tools = {}
-    for tool in ("gcc", "as", "ld", "ar", "objcopy"):
-        command = cross + tool
+    if llvm is None:
+        commands = [cross + tool for tool in ("gcc", "as", "ld", "ar", "objcopy")]
+    else:
+        commands = [
+            llvm_tools(llvm) + tool
+            for tool in ("clang", "ld.lld", "llvm-ar", "llvm-objcopy")
+        ]
+    for command in commands:
         path = shutil.which(command, path=environment.get("PATH"))
         tools[command] = {
             "path": str(Path(path).resolve()) if path else None,
@@ -201,7 +231,7 @@ def build_inputs(
         "source": source,
         "defconfig": hashlib.sha256(FROST_DEFCONFIG.read_bytes()).hexdigest(),
         "patch": hashlib.sha256(patch).hexdigest(),
-        "arguments": make_arguments(cross, source["description"]),
+        "arguments": make_arguments(cross, source["description"], llvm, isa, abi),
         "environment": {
             key: value
             for key, value in environment.items()
@@ -327,6 +357,8 @@ def stage_source(
     config_dir = source_dir / "platform" / "generic" / "configs"
     config_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(FROST_DEFCONFIG, config_dir / FROST_DEFCONFIG.name)
+    if not patch:
+        return
     result = subprocess.run(
         ["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
         cwd=source_dir,
@@ -344,7 +376,16 @@ def stage_source(
         )
 
 
-def build(out_dir: Path, cross: str, jobs: int, verbose: bool = False) -> Path:
+def build(
+    out_dir: Path,
+    cross: str,
+    jobs: int,
+    verbose: bool = False,
+    llvm: str | None = None,
+    isa: str | None = None,
+    abi: str | None = None,
+    frost_patch: bool = True,
+) -> Path:
     """Reuse matching firmware, or build fw_jump in an empty output directory."""
     if not (OPENSBI_DIR / "Makefile").exists():
         sys.exit(
@@ -358,8 +399,12 @@ def build(out_dir: Path, cross: str, jobs: int, verbose: bool = False) -> Path:
         fcntl.flock(lock, fcntl.LOCK_EX)
         environment = build_environment()
         source = source_identity(environment)
-        patch = FROST_PATCH.read_bytes()
-        inputs = build_inputs(cross, environment, source, patch) if source else None
+        patch = FROST_PATCH.read_bytes() if frost_patch else b""
+        inputs = (
+            build_inputs(cross, environment, source, patch, llvm, isa, abi)
+            if source
+            else None
+        )
         stamp = out_dir / BUILD_STAMP
         fw_bin, _ = firmware_paths(out_dir)
         recorded = read_stamp(stamp)
@@ -388,7 +433,9 @@ def build(out_dir: Path, cross: str, jobs: int, verbose: bool = False) -> Path:
                 str(source_dir),
                 f"-j{jobs}",
                 f"O={out_dir}",
-                *make_arguments(cross, source["description"] if source else ""),
+                *make_arguments(
+                    cross, source["description"] if source else "", llvm, isa, abi
+                ),
             ]
             result = subprocess.run(
                 cmd,
@@ -442,8 +489,44 @@ def main() -> int:
     )
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--verbose", action="store_true", help="stream the make output")
+    parser.add_argument(
+        "--source",
+        type=Path,
+        help="OpenSBI source checkout to build (default: the linux/opensbi submodule)",
+    )
+    parser.add_argument(
+        "--llvm",
+        help="LLVM install prefix; its clang, lld and binary tools replace the "
+        "GNU tools named by --cross",
+    )
+    parser.add_argument(
+        "--isa", help=f"PLATFORM_RISCV_ISA (default: {PLATFORM_RISCV_ISA})"
+    )
+    parser.add_argument(
+        "--abi", help=f"PLATFORM_RISCV_ABI (default: {PLATFORM_RISCV_ABI})"
+    )
+    parser.add_argument(
+        "--no-frost-patch",
+        action="store_true",
+        help=f"build the source without {FROST_PATCH.name}, for a port it does "
+        "not apply to",
+    )
     args = parser.parse_args()
-    fw_bin = build(args.out, args.cross, args.jobs, args.verbose)
+    if args.source is not None:
+        global OPENSBI_DIR
+        OPENSBI_DIR = args.source.absolute()
+        if not (OPENSBI_DIR / "Makefile").exists():
+            sys.exit(f"opensbi_build.py: no OpenSBI source in {OPENSBI_DIR}")
+    fw_bin = build(
+        args.out,
+        args.cross,
+        args.jobs,
+        args.verbose,
+        args.llvm,
+        args.isa,
+        args.abi,
+        not args.no_frost_patch,
+    )
     print(f"opensbi_build.py: {fw_bin} ({fw_bin.stat().st_size} bytes)")
     return 0
 

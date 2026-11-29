@@ -1,0 +1,52 @@
+From 1fd59b0a48e9b70f0651f066cec56613f1ce3441 Mon Sep 17 00:00:00 2001
+From: John Goodacre <220166060+goodacre-manchester@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 09:31:03 +0000
+Subject: [PATCH] lib: sbi_hart: enable the RVY thread identifier CSRs below
+ M-mode
+
+With RVY, bit 3 (TIDC) of mstateen0 controls S-mode and U-mode access to
+the thread identifier CSRs stidc and utidc (and vstidc with H). The bit
+resets to zero and mstatus_init() builds mstateen0 from the bits it
+knows, so on a hart with Smstateen every stidc or utidc access below
+M-mode is an illegal instruction, including a kernel's write of utidc
+on a context switch.
+
+Set TIDC in mstateen0 on RVY builds, as is done for the other state
+OpenSBI grants to S-mode. sstateen0 is left to the supervisor, which
+decides whether U-mode may use utidc. A hart without the bit keeps it
+at zero. Nothing changes for a build without RVY.
+---
+ include/sbi/riscv_encoding.h | 2 ++
+ lib/sbi/sbi_hart.c           | 4 ++++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/include/sbi/riscv_encoding.h b/include/sbi/riscv_encoding.h
+index 637387bd..c8f790e5 100644
+--- a/include/sbi/riscv_encoding.h
++++ b/include/sbi/riscv_encoding.h
+@@ -922,6 +922,8 @@
+ #define SMSTATEEN0_CS			(_ULL(1) << SMSTATEEN0_CS_SHIFT)
+ #define SMSTATEEN0_FCSR_SHIFT		1
+ #define SMSTATEEN0_FCSR			(_ULL(1) << SMSTATEEN0_FCSR_SHIFT)
++#define SMSTATEEN0_TIDC_SHIFT		3
++#define SMSTATEEN0_TIDC			(_ULL(1) << SMSTATEEN0_TIDC_SHIFT)
+ #define SMSTATEEN0_CTR_SHIFT		54
+ #define SMSTATEEN0_CTR			(_ULL(1) << SMSTATEEN0_CTR_SHIFT)
+ #define SMSTATEEN0_SRMCFG_SHIFT		55
+diff --git a/lib/sbi/sbi_hart.c b/lib/sbi/sbi_hart.c
+index 45ede928..2c8b7ae4 100644
+--- a/lib/sbi/sbi_hart.c
++++ b/lib/sbi/sbi_hart.c
+@@ -92,6 +92,10 @@ static void mstatus_init(struct sbi_scratch *scratch)
+ 		mstateen_val |= SMSTATEEN_STATEN;
+ 		mstateen_val |= SMSTATEEN0_CONTEXT;
+ 		mstateen_val |= SMSTATEEN0_HSENVCFG;
++#if defined(__riscv_y)
++		/* RVY: let S-mode and U-mode use stidc and utidc. */
++		mstateen_val |= SMSTATEEN0_TIDC;
++#endif
+
+ 		if (sbi_hart_has_extension(scratch, SBI_HART_EXT_SMAIA))
+ 			mstateen_val |= (SMSTATEEN0_AIA | SMSTATEEN0_IMSIC);
+--
+2.43.0

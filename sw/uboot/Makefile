@@ -12,6 +12,12 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
+# FROST_PURECAP=1 builds the RVY purecap firmware instead (purecap.mk).
+FROST_PURECAP ?= 0
+ifeq ($(FROST_PURECAP),1)
+include purecap.mk
+else
+
 # U-Boot v2026.10, built with the FROST drivers in a private source tree.
 UBOOT_REV := 5508406582f6f7120dce0c4b3059819a41788db2
 CROSS_COMPILE ?= riscv64-linux-
@@ -84,3 +90,5 @@ firmware: all dtb
 dtb: $(VCU118_DTB)
 $(VCU118_DTB): $(VCU118_DTS)
 	dtc -I dts -O dtb -o "$@" "$<"
+
+endif
