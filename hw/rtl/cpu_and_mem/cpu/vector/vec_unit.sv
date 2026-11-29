@@ -643,14 +643,16 @@ module vec_unit #(
       push_vs1, push_vs1_log2
   ) : 32'd0) | {31'd0, push_rd_v0};
 
-  // Group-ALU instructions overlap active VMU transfers via per-register
-  // masks; multi-cycle auxiliary executors wait on the registered vmu_busy_q
-  // flag and receive pre-decoded per-executor issue pulses.
+  // Queued instructions run beside an active VMU transfer unless they read
+  // or write a load's destination registers or write a store's source
+  // registers (vmu_hazard, from per-register masks registered on launch).
+  // Multi-cycle auxiliary executors also wait for an idle engine and receive
+  // pre-decoded per-executor issue pulses.
   logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_non_grp;
   assign push = cpush_valid_q;
   assign pop_grp = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard && !issued_non_grp_q &&
       e_is_grp_alu && eng_grp_ready;
-  assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_busy_q &&
+  assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard &&
       !issued_non_grp_q && eng_idle;
   assign pop_int_exec = pop_non_grp_base && e_is_extra;
   assign pop_fp_exec = pop_non_grp_base && e_is_fp;

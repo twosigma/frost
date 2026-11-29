@@ -4072,6 +4072,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
+    **{
+        f"vec_unit_memorder_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_unit_memorder",
+            hdl_toplevel_module="vec_unit",
+            description=(
+                f"Vector unit arithmetic beside memory transfers: register and memory order "
+                f"of retired programs against an in-order reference, with stalled and "
+                f"reordered line-client responses, at VLEN {vlen}"
+            ),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
+        )
+        for vlen in (128, 256, 512)
+    },
     "divider": CocotbRunConfig(
         python_test_module="cocotb_tests.ex_stage.test_divider",
         hdl_toplevel_module="divider",

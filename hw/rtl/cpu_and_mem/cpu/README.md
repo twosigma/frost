@@ -1400,10 +1400,14 @@ legal; the FP16/FP32 conversions of Zvfhmin are always present.
 
 Single-width group-ALU instructions stream through the `vec_engine` pipeline
 back to back (stalling on RAW hazards or in-flight mask-destination compares),
-and register-independent group-ALU instructions pop from the VIQ and run in
-`vec_engine` concurrently with an active `vec_vmu` transfer; multi-cycle
-`vec_int_exec`, `vec_fp_exec` and `vec_crypto_exec` instructions wait for
-`vmu_busy_q` and execute in order without overlapping other engine operations.
+and register-independent instructions pop from the VIQ and run in
+`vec_engine` concurrently with an active `vec_vmu` transfer: an instruction
+waits only while it would read or write a load's destination group or write a
+store's source group. Multi-cycle `vec_int_exec`, `vec_fp_exec` and
+`vec_crypto_exec` instructions keep every register they name reserved while
+they are busy and execute in order without overlapping other engine
+operations. The group pipeline exports the registers it will still write and
+those its sequenced instruction will still read.
 Only active body bytes are written, preserving tails and inactive elements.
 Mask results merge one bit into the previous destination byte. Widening and
 narrowing operations permit the overlaps specified by their source and destination EEWs; reductions read
