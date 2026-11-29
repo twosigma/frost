@@ -1212,6 +1212,7 @@ module cpu_ooo #(
   logic vec_vl_trim_valid;
   logic [15:0] vec_vl_trim;
   logic vec_head_shield;
+  logic vec_head_fault;
   logic vec_walk_req_valid, vec_walk_req_ready, vec_walk_resp_valid;
   logic [riscv_pkg::Sv39VpnBits-1:0] vec_walk_vpn;
   logic vec_lc_req_valid, vec_lc_req_ready, vec_lc_req_write;
@@ -5196,10 +5197,12 @@ module cpu_ooo #(
     logic [ma_pkg::CauseBits-1:0] ma_fault_cause;
     logic [riscv_pkg::PhysAddrBits-1:0] ma_fatal_addr_q;
     // Debug Mode keeps the exception, so a program-buffer access parks.
-    // Vector memory misaligned traps keep vec_head_shield raised in
-    // HM_WAIT_TRAP and take their architectural exception directly with vstart.
+    // Vector memory misaligned traps raise vec_head_fault for the faulting ROB
+    // head (HM_CDB_FAULT / HM_WAIT_TRAP) and take their architectural exception
+    // directly with vstart; a retiring non-faulting vector op leaves
+    // vec_head_fault low even while vec_head_shield clears one cycle later.
     assign ma_exception_assist = coherent_exception_valid && !ma_fault_pending_q &&
-        !rob_head_mem_atomic && !vec_head_shield && !csr_debug_mode &&
+        !rob_head_mem_atomic && !vec_head_fault && !csr_debug_mode &&
         ((rob_trap_cause == riscv_pkg::ExcLoadAddrMisalign[riscv_pkg::ExcCauseWidth-1:0]) ||
          (rob_trap_cause == riscv_pkg::ExcStoreAddrMisalign[riscv_pkg::ExcCauseWidth-1:0]));
     ma_engine #(
@@ -5306,12 +5309,14 @@ module cpu_ooo #(
     assign ma_shield = ma_busy || ma_fault_pending_q;
 `ifndef SYNTHESIS
     logic ma_reset_seen_q = 1'b0;
+    logic ma_misalign_candidate_comb;
     logic ma_shield_masked_comb;
     logic ma_shield_masked_q = 1'b0;
-    assign ma_shield_masked_comb = coherent_exception_valid && !ma_fault_pending_q &&
+    assign ma_misalign_candidate_comb = coherent_exception_valid && !ma_fault_pending_q &&
         !rob_head_mem_atomic && !csr_debug_mode &&
         ((rob_trap_cause == riscv_pkg::ExcLoadAddrMisalign[riscv_pkg::ExcCauseWidth-1:0]) ||
-         (rob_trap_cause == riscv_pkg::ExcStoreAddrMisalign[riscv_pkg::ExcCauseWidth-1:0])) &&
+         (rob_trap_cause == riscv_pkg::ExcStoreAddrMisalign[riscv_pkg::ExcCauseWidth-1:0]));
+    assign ma_shield_masked_comb = ma_misalign_candidate_comb &&
         vec_head_shield && !vec_vmem_fault_vstart_valid;
     always_ff @(posedge i_clk) begin
       if (i_rst) begin
@@ -5330,20 +5335,27 @@ module cpu_ooo #(
         if (ma_hold_q)
           p_ma_no_alloc : assert (!rob_alloc_req.alloc_valid && !rob_alloc_req_2.alloc_valid);
         if (ma_hold) p_ma_hold_registered : assert (ma_hold_q);
-        // Guard the 2-cycle vec_vmem_quiet assumption behind !vec_head_shield
-        // on ma_exception_assist: if a non-faulting stale vec_head_shield
-        // masks a scalar misaligned exception at ROB head, trap_unit must not
-        // take a trap on that cycle or the next (while exception_assist_q holds
-        // the masked 0), and no architectural misaligned trap may fire for a
-        // non-vector instruction when the hardware assist is built.
-        if (ma_shield_masked_comb)
+        // A retiring non-faulting vector op's stale shield must not suppress
+        // ma_exception_assist for a following scalar misaligned access at ROB
+        // head; a faulting vector memory head raises vec_head_fault alongside
+        // vec_head_shield and vec_vmem_fault_vstart_valid so it takes its
+        // architectural exception directly without starting ma_engine.
+        if (ma_misalign_candidate_comb)
+          p_ma_vec_fault_matches_vstart : assert (vec_head_fault == vec_vmem_fault_vstart_valid);
+        if (ma_misalign_candidate_comb && vec_vmem_fault_vstart_valid)
+          p_ma_vec_misalign_excludes_assist :
+          assert (!ma_exception_assist && vec_head_fault && vec_head_shield);
+        if (ma_shield_masked_comb) begin
           p_ma_shield_mask_not_quiet : assert (!vec_vmem_quiet && !trap_taken);
+          p_ma_stale_shield_keeps_assist : assert (ma_exception_assist && !vec_head_fault);
+        end
         if (ma_shield_masked_q) p_ma_shield_mask_holds_next : assert (!trap_taken);
         if (trap_taken && !ma_assist_start && !ma_fault_pending_q &&
             !rob_head_mem_atomic && !csr_debug_mode && !trap_to_d && !trap_no_csr &&
             ((trap_cause_internal == riscv_pkg::ExcLoadAddrMisalign) ||
              (trap_cause_internal == riscv_pkg::ExcStoreAddrMisalign)))
-          p_ma_arch_misalign_is_vec : assert (vec_head_shield && vec_vmem_fault_vstart_valid);
+          p_ma_arch_misalign_is_vec :
+          assert (vec_head_fault && vec_head_shield && vec_vmem_fault_vstart_valid);
       end
     end
 `endif
@@ -6685,6 +6697,7 @@ module cpu_ooo #(
         .o_vl_trim_valid(vec_vl_trim_valid),
         .o_vl_trim(vec_vl_trim),
         .o_vmem_head_shield(vec_head_shield),
+        .o_vmem_head_fault(vec_head_fault),
         .o_vmu_fatal(vec_vmu_fatal),
         .o_vmu_fatal_addr(vec_vmu_fatal_addr),
         .o_commit_hold(vec_commit_hold),
@@ -6834,6 +6847,7 @@ module cpu_ooo #(
     assign vec_vl_trim_valid = 1'b0;
     assign vec_vl_trim = '0;
     assign vec_head_shield = 1'b0;
+    assign vec_head_fault = 1'b0;
     assign vec_rf_read_en = 1'b0;
     assign vec_rf_read_addr = '0;
     assign vec_walk_req_valid = 1'b0;

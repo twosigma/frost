@@ -1990,12 +1990,13 @@ jobs:
             timeout_minutes: 150
           # Scalar floating-point forward-wake, shim, engine-op and mutation
           # proofs alongside the vector memory head and store-queue hold proofs.
+          # Includes the 60-second run-hold proof and its 60-second mutation.
           - shard: Floating-point and vector memory
             pytest_filter: >-
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
               fp_shim or fp_engine_op_class or vec_head_mmu or
               (vec_hold_rows and not lq_)
-            timeout_minutes: 140
+            timeout_minutes: 142
           # Allow 10 minutes for setup, 60 for the bounded check and 5 for cover.
           - shard: ROB retirement successor
             pytest_filter: rob_retire_successor
@@ -2080,6 +2081,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
+            tests/test_vec_head_mmu_run_hold_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -2092,6 +2094,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
+            tests/test_vec_head_mmu_run_hold_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks

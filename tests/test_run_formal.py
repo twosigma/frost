@@ -57,6 +57,7 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_head_mmu", "run_hold_prove"): 60,
     ("imem_predecode_twin", "imem_predecode_live"): 60,
     ("l0_store_boundary_twin", "boundary_twin"): 60,
     ("coherence_store_bank", "coh_store_bank_class_bmc"): 3600,
@@ -1307,6 +1308,7 @@ FORMAL_TARGETS = [
             "uncached_seg_fault_bmc",
             "uncached_seg_irq_bmc",
             "uncached_cover",
+            "run_hold_prove",
         ),
     ),
     FormalTarget(
@@ -3918,6 +3920,10 @@ SBY_TASKS = [
         "uncached_cover",
         "Uncached head run reachability: retirement, alignment/bus faults, FoF trim, IRQ stop, withheld grant.",
     ),
+    (
+        "run_hold_prove",
+        "Unbounded hold of every non-response run state, accepted-work drain and pending head-fault flag.",
+    ),
     ("bmc", "Check assertions up to the configured depth"),
     ("bmc_cdb", "Compare the first valid CDB packet across wrapper copies."),
     ("bmc_cdb_2", "Compare the second valid CDB packet across wrapper copies."),
@@ -5169,6 +5175,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tests/test_fp_forward_wake_mutations.py",
             "tests/test_probe_launch_mutations.py",
             "tests/test_lq_port1_amo_mutations.py",
+            "tests/test_vec_head_mmu_run_hold_mutations.py",
             "--collect-only",
             "-q",
             "-m",
@@ -5229,6 +5236,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name == "Frontend and predictor", node
         if node.startswith("tests/test_fp_forward_wake_mutations.py::"):
             assert shard_name == "Floating-point and vector memory", node
+        if node.startswith("tests/test_vec_head_mmu_run_hold_mutations.py::"):
+            assert shard_name == "Floating-point and vector memory", node
+            selected_limits_s[shard_name].append(60)
         if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
             assert shard_name == "Load queue", node
         selected_by_shard[shard_name].append(node)
@@ -5257,7 +5267,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     split_shard_limits_minutes = {
         "Frontend and predictor": 150,
         "Block proofs": 150,
-        "Floating-point and vector memory": 140,
+        "Floating-point and vector memory": 142,
         "Other tasks": 124,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():

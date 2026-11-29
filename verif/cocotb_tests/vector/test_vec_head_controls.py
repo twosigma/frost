@@ -57,6 +57,7 @@ class Bench:
                 "o_cdb_done",
                 "o_rf_read_en",
                 "o_vrf_read_en",
+                "o_vmem_head_fault",
                 "o_vmem_fault_vstart_valid",
                 "o_vmem_fault_vstart",
                 "o_retire_vload",
@@ -276,29 +277,45 @@ async def test_trap_sideband_and_retired_head_move(dut: Any) -> None:
         await b.reach(CDB_FAULT, fault=True, split=True)
         sample = await b.tick(i_grant=1)
         assert sample["o_cdb_done"] == 1
+        assert sample["o_vmem_head_fault"] == 1
         if acknowledged:
             sample = await b.tick()
             assert sample["o_cdb_done"] == 0
+            assert sample["o_vmem_head_fault"] == 1
             assert int(dut.state_q.value) == WAIT_TRAP
         # Exercise the acknowledgement cycle and the settled trap wait.
         sample = await b.tick(i_flush_all=1, i_head_safe=0)
+        assert sample["o_vmem_head_fault"] == 1
         assert sample["o_vmem_fault_vstart_valid"] == 1
         assert sample["o_vmem_fault_vstart"] == 2
         no_publication(sample)
-        await b.tick(i_flush_all=0, i_head_tag=4, i_head_is_vmem=0)
+        sample = await b.tick(i_flush_all=0, i_head_tag=4, i_head_is_vmem=0)
+        assert sample["o_vmem_head_fault"] == 0
         assert int(dut.state_q.value) == IDLE
+        assert int(dut.o_vmem_head_fault.value) == 0
+    # A pending fault flag applies only to its matching ROB head.
+    await b.reach(WAIT_TRAP, fault=True, split=True)
+    assert int(dut.o_vmem_head_fault.value) == 1
+    await b.tick(i_head_tag=4, i_head_is_vmem=0)
+    assert int(dut.o_vmem_head_fault.value) == 0
     await b.reach(CDB_OK)
     sample = await b.tick(i_grant=1)
     assert sample["o_cdb_done"] == 1
+    assert sample["o_vmem_head_fault"] == 0
     assert int(dut.state_q.value) == CDB_OK
     sample = await b.tick(i_head_tag=4, i_head_is_vmem=0)
     assert sample["o_cdb_done"] == 0, (
         "acknowledgement must suppress duplicate completion"
     )
+    assert sample["o_vmem_head_fault"] == 0
     assert int(dut.state_q.value) == WAIT_RETIRE
+    assert int(dut.o_vmem_head_shield.value) == 1
+    assert int(dut.o_vmem_head_fault.value) == 0
     sample = await b.tick(i_commit_valid=1, i_grant=0)
+    assert sample["o_vmem_head_fault"] == 0
     assert sample["o_desc_valid"] == 1 and sample["o_retire_vload"] == 1
     assert int(dut.state_q.value) == IDLE
+    assert int(dut.o_vmem_head_fault.value) == 0
 
 
 @cocotb.test()
@@ -628,3 +645,94 @@ async def test_uncached_settle_flush_no_launch(dut: Any) -> None:
                 no_publication(sample)
                 assert int(dut.o_unc_req_valid.value) == 0
             assert int(dut.state_q.value) == IDLE
+
+
+@cocotb.test()
+async def test_run_launch_head_mismatch(dut: Any) -> None:
+    """A suppressed later-element launch waits for the same head, then launches once."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    insn = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
+    await b.reset(insn=insn, vl=3, vtype=0x10)
+    done = False
+    for _ in range(100):
+        state = int(dut.state_q.value)
+        if state == RUN_WAIT and not done:
+            await b.tick(i_vmu_done=1)
+            done = True
+            continue
+        if done and state == RUN_ARM:
+            break
+        base = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
+        await b.tick(i_rf_read_data=base, i_vmu_done=0)
+    else:
+        raise AssertionError("No second-element ARM state reached")
+    assert int(dut.run_started_q.value) == 1
+    await b.tick(i_head_safe=0, i_vmu_done=0)
+    assert int(dut.state_q.value) == RUN_LAUNCH
+    assert int(dut.head_matches_q.value) == 0
+    # Descriptor publication and the corresponding FSM transition must agree.
+    sample = await b.tick(i_head_safe=0)
+    assert sample["o_desc_valid"] == 0
+    assert int(dut.state_q.value) == RUN_LAUNCH, (
+        "Suppressed descriptor advanced to RUN_WAIT; no VMU operation exists to complete"
+    )
+    for _ in range(3):
+        sample = await b.tick(i_head_safe=0)
+        assert sample["o_desc_valid"] == 0
+        assert int(dut.state_q.value) == RUN_LAUNCH
+    await b.tick(i_head_safe=1)
+    sample = await b.tick()
+    assert sample["o_desc_valid"] == 1
+    assert int(dut.state_q.value) == RUN_WAIT
+    sample = await b.tick(i_vmu_done=1)
+    assert sample["o_desc_valid"] == 0
+    assert int(dut.state_q.value) == RUN_SEEK
+    # A suppressed first launch has no accepted element to preserve.
+    await b.reset(insn=insn, vl=3, vtype=0x10)
+    for _ in range(80):
+        if int(dut.state_q.value) == RUN_SETTLE:
+            break
+        base = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
+        await b.tick(i_rf_read_data=base)
+    else:
+        raise AssertionError("No first-element settle reached")
+    await b.tick(i_head_safe=0)
+    assert int(dut.state_q.value) == RUN_LAUNCH
+    assert int(dut.run_started_q.value) == 0
+    sample = await b.tick()
+    assert sample["o_desc_valid"] == 0
+    assert int(dut.state_q.value) == IDLE
+    assert int(dut.o_vmem_head_shield.value) == 0
+
+
+@cocotb.test()
+async def test_run_wait_head_mismatch_drains_accepted_element(dut: Any) -> None:
+    """A lost head match holds new work while an accepted element can finish."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    insn = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
+    await b.reset(insn=insn, vl=3, vtype=0x10)
+    for _ in range(80):
+        if int(dut.state_q.value) == RUN_WAIT:
+            break
+        base = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
+        await b.tick(i_rf_read_data=base)
+    else:
+        raise AssertionError("No accepted element reached")
+    await b.tick(i_head_safe=0, i_vmu_done=0)
+    assert int(dut.head_matches_q.value) == 0
+    for _ in range(3):
+        sample = await b.tick()
+        assert sample["o_desc_valid"] == 0
+        assert int(dut.state_q.value) == RUN_WAIT
+    await b.tick(i_vmu_done=1)
+    assert int(dut.state_q.value) == RUN_SEEK
+    assert int(dut.o_vmem_fault_vstart.value) == 1
+    for _ in range(3):
+        sample = await b.tick(i_vmu_done=0)
+        assert sample["o_desc_valid"] == 0
+        assert int(dut.state_q.value) == RUN_SEEK
+    await b.tick(i_head_safe=1)
+    await b.tick()
+    assert int(dut.state_q.value) == RUN_ADDR

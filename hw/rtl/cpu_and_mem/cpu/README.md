@@ -1071,7 +1071,13 @@ its first access, and interrupt and debug-halt takes (`sq_committed_empty_for_tr
 When one reaches the ROB head and older committed vector work has drained,
 `vector/vec_head_mmu.sv` samples the head metadata and head-match predicate in
 local registers. It rechecks the match after admission and before raising the
-interrupt shield. A flush suppresses walks and publications immediately and
+interrupt shield. Once an element run has started (`run_started_q`), a head
+mismatch without a full flush or fatal stop holds every non-response state,
+including launch, page checks and indexed preparation. Accepted memory and
+walker responses, synchronous index captures and registered completions still
+finish before the next hold point. A suppressed first launch returns to idle;
+a suppressed later launch waits for the same head and emits its descriptor
+once. The matching-head path gains no service cycle. A flush suppresses walks and publications immediately and
 clears the local state on the following edge; the trap's `vstart` sideband
 remains available on the trap-taking edge. A local CDB acknowledgement
 suppresses duplicate completion while the state machine enters its retirement
@@ -1087,8 +1093,12 @@ the physical page segments in `vec_vmt`, and completes on CDB slot 6 to retire
 alone in slot 1 (`vstart` cleared; VS set Dirty on loads and when `vstart` was
 nonzero). The head unit receives the registered commit one cycle after the
 table retires the entry. A simulation check forbids a full flush in that
-cycle because it would mask the registered commit. Faults are reported
-precisely at the head (`xtval` holds the first
+cycle because it would mask the registered commit. While a synchronous vector
+memory fault is pending for the matching ROB head (`HM_CDB_FAULT` and
+`HM_WAIT_TRAP`), the head unit raises `o_vmem_head_fault`, which excludes the
+faulting vector memory op from `cpu_ooo`'s misaligned-access assist without
+relying on the interrupt shield (which stays high through `HM_WAIT_RETIRE` for
+non-faulting vector ops). Faults are reported precisely at the head (`xtval` holds the first
 active byte's virtual address in the faulting page, or the second page's base
 when a single element straddles into a faulting second page); if earlier whole
 elements lie on a valid first page before a faulting second page, `vec_vmu`

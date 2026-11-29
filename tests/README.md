@@ -1175,7 +1175,7 @@ the VS-dirty report), and uncached element runs
 strided, indexed and mixed cached/uncached segment beats across widths,
 requiring `i_unc_port_ready` in the cycle before every beat, alignment/PMA/Svpbmt
 NC/IO and bus-error faults with exact `xtval` and `vstart`, fault-only-first
-trimming, and mid-run interrupt boundaries checking `vstart == last_beat_elem +
+trimming, pending head-fault flag behavior (`o_vmem_head_fault`), and mid-run interrupt boundaries checking `vstart == last_beat_elem +
 1`). `test_walk_fault_cause_and_latency` checks page/access fault priority,
 load/store causes, `xtval`, `vstart`, and a single decision edge after a
 registered walker response on either page, including straddling elements and
@@ -2628,3 +2628,9 @@ mask modes and all four fixed-point rounding modes run. Use `--resume` to retain
 an existing prepared corpus and completed results. Clean `tests/` before the RTL
 run and set `FROST_VERILATOR_EXTRA_ARGS` to `-GVECTOR=1 -GVLEN=256` (or the chosen
 length), as for the main generated-suite runner.
+
+The vector head control benches exercise a head mismatch on both the first
+and later cached launch edges, recovery without a duplicate descriptor, and
+completion of an already accepted element while new work remains held.
+The run-hold mutation check uses an unrestricted transition witness; the
+control benches separately reach those launch boundaries from reset.

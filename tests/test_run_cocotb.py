@@ -3970,7 +3970,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_head_controls_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_head_controls",
             hdl_toplevel_module="vec_head_mmu",
-            description="Vector head translation: flush, trap, interrupt and head-move boundaries",
+            description="Vector head translation: flush, trap, interrupt, head-move holds and accepted-response drain",
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
         for vlen in (128, 256, 512)

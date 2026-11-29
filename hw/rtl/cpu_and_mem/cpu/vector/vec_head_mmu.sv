@@ -160,6 +160,7 @@ module vec_head_mmu #(
 
     // Trap & CSR sideband
     output logic        o_vmem_head_shield,
+    output logic        o_vmem_head_fault,
     output logic        o_vmem_fault_vstart_valid,
     output logic [15:0] o_vmem_fault_vstart,
     output logic        o_retire_vload,
@@ -362,6 +363,7 @@ module vec_head_mmu #(
   logic fault_vstart_en_q;
   logic [15:0] fault_vstart_q;
   logic shield_q;
+  logic fault_pending_q;
   logic zero_vmt_done_valid_q;
   logic [VmtIdxW-1:0] zero_vmt_done_idx_q;
 
@@ -893,6 +895,20 @@ module vec_head_mmu #(
   assign commit_hit = (state_q == HM_WAIT_RETIRE) && i_commit_valid &&
                       (i_commit_tag == tag_q) && !i_commit_exception;
 
+  // A lost head match blocks every new run action, including the edge
+  // after ARM. Already accepted work must still capture its response/read
+  // data or consume its registered completion before the next hold point.
+  logic accepted_run_step, run_mismatch_hold;
+  assign accepted_run_step =
+      ((state_q == HM_RUN_WAIT) && i_vmu_done) ||
+      ((state_q == HM_RUN_UNC_WAIT) && !unc_req_q && i_unc_resp_valid) ||
+      (state_q == HM_RUN_UNC_WB) || (state_q == HM_RUN_IDX_CAP) ||
+      (((state_q == HM_WALK_WAIT_P0) || (state_q == HM_WALK_WAIT_P1)) &&
+       (walk_resp_match || walk_reissue_q || i_tlb_invalidate)) ||
+      (((state_q == HM_CDB_OK) || (state_q == HM_CDB_FAULT)) && cdb_accepted_q) ||
+      ((state_q == HM_WAIT_RETIRE) && commit_hit);
+  assign run_mismatch_hold = run_started_q && !head_matches_q && !accepted_run_step;
+
   // After the pages of the span (or of one run element) are translated.
   hm_state_e translated_next;
   assign translated_next = run_q ? HM_RUN_ARM : HM_COMMIT_ARM;
@@ -908,6 +924,7 @@ module vec_head_mmu #(
       walk_reissue_q        <= 1'b0;
       walk_eval_kind_q      <= WE_PAGE_FAULT;
       shield_q              <= 1'b0;
+      fault_pending_q       <= 1'b0;
       run_started_q         <= 1'b0;
       fault_vstart_en_q     <= 1'b0;
       zero_vmt_done_valid_q <= 1'b0;
@@ -928,9 +945,17 @@ module vec_head_mmu #(
                      ((state_q == HM_PARTIAL_RUN) || (state_q == HM_RUN_WAIT))) ||
                     (!cancel_outputs && (state_q == HM_RUN_UNC_WB));
 
+      if (i_tlb_invalidate &&
+          ((state_q == HM_WALK_REQ_P0) || (state_q == HM_WALK_WAIT_P0) ||
+           (state_q == HM_WALK_EVAL_P0) || (state_q == HM_WALK_REQ_P1) ||
+           (state_q == HM_WALK_WAIT_P1) || (state_q == HM_WALK_EVAL_P1))) begin
+        walk_reissue_q <= 1'b1;
+      end
+
       if (fatal_q) begin
         state_q           <= HM_FATAL;
         shield_q          <= 1'b1;
+        fault_pending_q   <= 1'b0;
         run_started_q     <= 1'b0;
         fault_vstart_en_q <= 1'b0;
         unc_bus_hold_q    <= 1'b0;
@@ -942,21 +967,19 @@ module vec_head_mmu #(
         wait_q            <= 1'b0;
         walk_reissue_q    <= 1'b0;
         shield_q          <= 1'b0;
+        fault_pending_q   <= 1'b0;
         run_started_q     <= 1'b0;
         fault_vstart_en_q <= 1'b0;
         unc_bus_hold_q    <= 1'b0;
         unc_req_q         <= 1'b0;
+      end else if (run_mismatch_hold) begin
+        // State and ownership stay live; no new request is emitted. The
+        // unconditional pulse defaults above still clear one-shot outputs.
       end else begin
-        if (i_tlb_invalidate &&
-            ((state_q == HM_WALK_REQ_P0) || (state_q == HM_WALK_WAIT_P0) ||
-             (state_q == HM_WALK_EVAL_P0) || (state_q == HM_WALK_REQ_P1) ||
-             (state_q == HM_WALK_WAIT_P1) || (state_q == HM_WALK_EVAL_P1))) begin
-          walk_reissue_q <= 1'b1;
-        end
-
         unique case (state_q)
           HM_IDLE: begin
             shield_q          <= 1'b0;
+            fault_pending_q   <= 1'b0;
             run_started_q     <= 1'b0;
             fault_vstart_en_q <= 1'b0;
             unc_bus_hold_q    <= 1'b0;
@@ -1352,7 +1375,8 @@ module vec_head_mmu #(
 
           HM_PARTIAL_RUN: begin
             if (i_vmu_done) begin
-              state_q <= HM_CDB_FAULT;
+              fault_pending_q <= 1'b1;
+              state_q         <= HM_CDB_FAULT;
             end
           end
 
@@ -1373,11 +1397,15 @@ module vec_head_mmu #(
           end
 
           HM_FAULT_SETTLE: begin
-            state_q <= head_matches_q ? HM_CDB_FAULT : HM_IDLE;
             if (!head_matches_q) begin
-              shield_q          <= 1'b0;
-              run_started_q     <= 1'b0;
-              fault_vstart_en_q <= 1'b0;
+              if (!run_started_q) begin
+                state_q           <= HM_IDLE;
+                shield_q          <= 1'b0;
+                fault_vstart_en_q <= 1'b0;
+              end
+            end else begin
+              fault_pending_q <= 1'b1;
+              state_q         <= HM_CDB_FAULT;
             end
           end
 
@@ -1482,10 +1510,11 @@ module vec_head_mmu #(
 
           HM_RUN_SETTLE: begin
             if (!head_matches_q) begin
-              state_q        <= HM_IDLE;
-              shield_q       <= 1'b0;
-              run_started_q  <= 1'b0;
-              unc_bus_hold_q <= 1'b0;
+              if (!run_started_q) begin
+                state_q        <= HM_IDLE;
+                shield_q       <= 1'b0;
+                unc_bus_hold_q <= 1'b0;
+              end
             end else if (p0_cached_q) begin
               state_q <= HM_RUN_LAUNCH;
             end else begin
@@ -1497,8 +1526,14 @@ module vec_head_mmu #(
           end
 
           HM_RUN_LAUNCH: begin
-            run_started_q <= 1'b1;
-            state_q       <= HM_RUN_WAIT;
+            if (!head_matches_q && !run_started_q) begin
+              state_q        <= HM_IDLE;
+              shield_q       <= 1'b0;
+              unc_bus_hold_q <= 1'b0;
+            end else begin
+              run_started_q <= 1'b1;
+              state_q       <= HM_RUN_WAIT;
+            end
           end
 
           HM_RUN_WAIT: begin
@@ -1540,10 +1575,13 @@ module vec_head_mmu #(
           end
 
           HM_RUN_TRIM_SETTLE: begin
-            state_q <= head_matches_q ? HM_CDB_OK : HM_IDLE;
             if (!head_matches_q) begin
-              shield_q      <= 1'b0;
-              run_started_q <= 1'b0;
+              if (!run_started_q) begin
+                state_q  <= HM_IDLE;
+                shield_q <= 1'b0;
+              end
+            end else begin
+              state_q <= HM_CDB_OK;
             end
           end
 
@@ -1557,10 +1595,11 @@ module vec_head_mmu #(
           // Uncached store: one cycle to present elem_vrf_reg on the VRF read port.
           HM_RUN_UNC_RD: begin
             if (!head_matches_q) begin
-              state_q        <= HM_IDLE;
-              shield_q       <= 1'b0;
-              run_started_q  <= 1'b0;
-              unc_bus_hold_q <= 1'b0;
+              if (!run_started_q) begin
+                state_q        <= HM_IDLE;
+                shield_q       <= 1'b0;
+                unc_bus_hold_q <= 1'b0;
+              end
             end else begin
               state_q <= HM_RUN_UNC_PRE;
             end
@@ -1570,10 +1609,11 @@ module vec_head_mmu #(
           // grant (i_unc_port_ready) is asserted.
           HM_RUN_UNC_PRE: begin
             if (!head_matches_q) begin
-              state_q        <= HM_IDLE;
-              shield_q       <= 1'b0;
-              run_started_q  <= 1'b0;
-              unc_bus_hold_q <= 1'b0;
+              if (!run_started_q) begin
+                state_q        <= HM_IDLE;
+                shield_q       <= 1'b0;
+                unc_bus_hold_q <= 1'b0;
+              end
             end else if (i_unc_port_ready && !cancel_outputs) begin
               unc_req_q      <= 1'b1;
               unc_is_store_q <= is_store_q;
@@ -1601,6 +1641,7 @@ module vec_head_mmu #(
                   fault_tval_q      <= unc_field_va;
                   fault_vstart_q    <= run_elem_q;
                   fault_vstart_en_q <= 1'b1;
+                  fault_pending_q   <= 1'b1;
                   state_q           <= HM_CDB_FAULT;
                 end
               end else if (!is_store_q) begin
@@ -1669,8 +1710,9 @@ module vec_head_mmu #(
   assign o_rf_read_addr = ((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)) ?
       dec_umop : dec_rs1;
   logic read_index_now, read_store_vrf_now;
-  assign read_index_now = !cancel_outputs && (state_q == HM_RUN_IDX);
-  assign read_store_vrf_now = !cancel_outputs && is_store_q &&
+  assign read_index_now = !cancel_outputs && !run_mismatch_hold && (state_q == HM_RUN_IDX);
+  assign read_store_vrf_now = !cancel_outputs && !run_mismatch_hold &&
+      is_store_q &&
       ((state_q == HM_RUN_UNC_RD) || (state_q == HM_RUN_UNC_PRE));
   assign o_vrf_read_en = read_regs_now || read_index_now || read_store_vrf_now;
   assign o_vrf_read_addr = (state_q == HM_RUN_IDX) ? idx_reg :
@@ -1729,6 +1771,9 @@ module vec_head_mmu #(
   assign run_async_vstart_valid = run_started_q && !shield_q && !flush_q;
 
   assign o_vmem_head_shield = shield_q;
+  // A synchronous vector memory fault is pending for the matching ROB head
+  // (HM_CDB_FAULT or HM_WAIT_TRAP) until flush cleanup.
+  assign o_vmem_head_fault = fault_pending_q && head_matches_q && !flush_q;
   assign o_vmem_fault_vstart_valid =
       (!flush_q && fault_vstart_en_q &&
        ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP))) ||
@@ -1783,7 +1828,7 @@ module vec_head_mmu #(
       // A run element launches under the shield, from the ROB head, for
       // an active element, and the run never takes Case C's partial path.
       assert (!run_launch || (shield_q && active_mask_q[run_elem_q[ElemIdxW-1:0]]));
-      assert (!(state_q == HM_RUN_LAUNCH && !cancel_outputs) || head_matches_q);
+      assert (!run_mismatch_hold || !(o_desc_valid || o_walk_req_valid || o_vrf_read_en));
       assert (!(run_q && (state_q == HM_PARTIAL_ARM)));
       // The VMT range is written only for a span.
       assert (!(o_vmt_range_valid && run_q && !zero_active_q));
@@ -1801,12 +1846,16 @@ module vec_head_mmu #(
       assert (!o_vrf_write_en || (!is_store_q && shield_q));
       assert (!(((state_q == HM_WALK_EVAL_P0) && (walk_class[0] == WK_CACHED)) ||
                 ((state_q == HM_WALK_EVAL_P1) && (walk_class[1] == WK_CACHED))));
-      // A started run must never take the mid-run !head_matches_q abandon path;
-      // only a full flush (flush_q) or fatal stop (fatal_q) may tear down a
-      // started run once elements have executed.
-      assert (!(!flush_q && !fatal_q && !head_matches_q && run_started_q &&
-                ((state_q == HM_RUN_SETTLE) || (state_q == HM_RUN_UNC_RD) ||
-                 (state_q == HM_RUN_UNC_PRE) || (state_q == HM_RUN_TRIM_SETTLE))));
+      // Head fault flag matches the synchronous fault states for this head and
+      // never stays high during non-faulting completion or retirement wait.
+      assert (fault_pending_q == ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP)));
+      assert (!o_vmem_head_fault || (shield_q && head_matches_q && !flush_q));
+      assert (!((state_q == HM_CDB_OK) || (state_q == HM_WAIT_RETIRE)) || !o_vmem_head_fault);
+      assert (!(o_vhead_complete.valid && o_vhead_complete.exception) || o_vmem_head_fault);
+      assert (!(o_vhead_complete.valid && !o_vhead_complete.exception) || !o_vmem_head_fault);
+      // A temporary mismatch is held defensively. Accepted responses can
+      // finish, but resuming the head must not require an unissued request.
+
     end
   end
 `endif
@@ -1849,6 +1898,9 @@ module vec_head_mmu #(
     assume (!i_vmu_done || f_launched);
     if (!i_rst) begin
       p_cached_no_unc_req : assert (!o_unc_req_valid && !o_unc_bus_hold && !o_vrf_write_en);
+      p_head_fault_state :
+      assert (fault_pending_q == ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP)));
+      if (state_q == HM_WAIT_RETIRE) p_head_fault_low_retire : assert (!o_vmem_head_fault);
     end
     if (i_walk_resp_valid) begin
       assume (f_walk_pending);
@@ -1907,6 +1959,7 @@ module vec_head_mmu #(
       end
       if (o_vhead_complete.valid) begin
         p_commit_shield : assert (o_vmem_head_shield && $past(o_vmem_head_shield));
+        p_head_fault_exact : assert (o_vmem_head_fault == f_page1_fault);
         p_fault_cause :
         assert (o_vhead_complete.exception == f_page1_fault &&
                 (!f_page1_fault ||
@@ -2101,6 +2154,11 @@ module vec_head_mmu #(
       f_irq_flushed_q <= 1'b0;
     end else begin
       p_stride_no_unc : assert (!o_unc_req_valid && !o_unc_bus_hold && !o_vrf_write_en);
+      p_stride_midrun_mismatch_unreachable :
+      assert (!(!flush_q && !fatal_q && !head_matches_q && run_started_q &&
+                ((state_q == HM_RUN_SETTLE) || (state_q == HM_RUN_UNC_RD) ||
+                 (state_q == HM_RUN_UNC_PRE) || (state_q == HM_RUN_TRIM_SETTLE) ||
+                 (state_q == HM_FAULT_SETTLE))));
       if (f_irq_flush_now) f_irq_flushed_q <= 1'b1;
       if (((f_irq_mode == 2'd1) || (f_irq_mode == 2'd3)) &&
           (f_dones == 3'd1) && (state_q == HM_RUN_ARM)) begin
@@ -2166,6 +2224,7 @@ module vec_head_mmu #(
       if (o_cdb_done) begin
         f_cdb_accepted <= 1'b1;
         p_single_completion : assert (!f_cdb_accepted);
+        p_stride_head_fault_exact : assert (o_vmem_head_fault == (f_fault_page != 2'd3));
         if (f_fault_page == 2'd3) begin
           p_complete_all :
           assert (f_launches == 3'd3 && f_dones == 3'd3 && !o_vhead_complete.exception);
@@ -2186,6 +2245,7 @@ module vec_head_mmu #(
       if (i_commit_valid) p_commit_no_launch : assert (!o_desc_valid && o_retire_vload != f_store);
       if (f_past_valid && $past(i_commit_valid)) p_commit_frees : assert (o_zero_vmt_done_valid);
       p_no_range : assert (!o_vmt_range_valid);
+      if (state_q == HM_WAIT_RETIRE) p_stride_head_fault_low_retire : assert (!o_vmem_head_fault);
       if (o_vhead_complete.valid) begin
         p_commit_shield : assert (o_vmem_head_shield && $past(o_vmem_head_shield));
       end
@@ -2208,7 +2268,8 @@ module vec_head_mmu #(
       if (f_irq_flushed_q) p_flushed_no_launch : assert (!o_desc_valid);
       if (f_past_valid && $past(f_irq_flushed_q)) begin
         p_flushed_clean :
-        assert (!o_vmem_head_shield && !o_vmem_fault_vstart_valid && !o_desc_valid);
+        assert (!o_vmem_head_shield && !o_vmem_head_fault && !o_vmem_fault_vstart_valid &&
+                !o_desc_valid);
       end
       // Loads report each VRF write by the completion (the pulse is
       // registered one cycle after the element's completion).
@@ -2377,6 +2438,12 @@ module vec_head_mmu #(
       if (i_sq_committed_empty) f_drained <= 1'b1;
       p_unc_no_desc : assert (!o_desc_valid);
       p_unc_no_vmt_range : assert (!o_vmt_range_valid);
+      p_unc_midrun_mismatch_unreachable :
+      assert (!(!flush_q && !fatal_q && !head_matches_q && run_started_q &&
+                ((state_q == HM_RUN_SETTLE) || (state_q == HM_RUN_UNC_RD) ||
+                 (state_q == HM_RUN_UNC_PRE) || (state_q == HM_RUN_TRIM_SETTLE) ||
+                 (state_q == HM_FAULT_SETTLE))));
+      if (state_q == HM_WAIT_RETIRE) p_unc_head_fault_low_retire : assert (!o_vmem_head_fault);
       if (o_unc_req_valid) begin
         f_unc_launches <= f_unc_launches + 3'd1;
         f_unc_busy <= 1'b1;
@@ -2408,6 +2475,7 @@ module vec_head_mmu #(
       if (o_cdb_done) begin
         f_cdb_accepted <= 1'b1;
         p_unc_single_cdb : assert (!f_cdb_accepted);
+        p_unc_head_fault_exact : assert (o_vmem_head_fault == o_vhead_complete.exception);
         if (f_misalign) begin
           p_unc_misalign_exact :
           assert (o_vhead_complete.exception && f_unc_launches == 3'd0 &&
@@ -2449,6 +2517,8 @@ module vec_head_mmu #(
         p_unc_irq_vstart : assert (o_vmem_fault_vstart_valid && o_vmem_fault_vstart == 16'd1);
       end
       if (f_irq_flushed_q) p_unc_flushed_no_launch : assert (!o_unc_req_valid);
+      if (f_past_valid && $past(f_irq_flushed_q))
+        p_unc_flushed_no_head_fault : assert (!o_vmem_head_fault);
       c_unc_unit_retire :
       cover (f_form == 2'd0 && !f_misalign && !f_bus_err && !f_irq_stop && i_commit_valid);
       c_unc_seg_retire :
@@ -2458,6 +2528,78 @@ module vec_head_mmu #(
       c_unc_fof_bus_trim : cover (f_bus_err && f_form == 2'd2 && i_commit_valid);
       c_unc_irq_stop : cover (f_irq_stop && f_irq_flushed_q && (state_q == HM_IDLE));
       c_unc_withheld_grant : cover (o_unc_req_valid && f_withheld_grant_q);
+    end
+  end
+`endif
+
+`ifdef VEC_HEAD_MMU_RUN_HOLD_PROOF
+  // Unbounded transition proof from arbitrary state with all inputs free:
+  //   1. Once run_started_q is set, !head_matches_q without reset, flush_q, or
+  //      fatal_q holds state, run_started_q, shield_q, and unc_bus_hold_q (and
+  //      launches no uncached request) across every non-response state instead of
+  //      abandoning to HM_IDLE and replaying from vstart.
+  //   2. Before run_started_q is set, !head_matches_q in the settle/uncached
+  //      states still cleanly returns to HM_IDLE with shield (and bus hold)
+  //      cleared.
+  //   3. fault_pending_q inductively tracks (HM_CDB_FAULT || HM_WAIT_TRAP),
+  //      clears on reset/flush_q/fatal_q, and gates o_vmem_head_fault with
+  //      head_matches_q and !flush_q.
+  logic f_past_valid = 1'b0;
+  always_comb begin
+    p_head_fault_comb :
+    assert (o_vmem_head_fault == (fault_pending_q && head_matches_q && !flush_q));
+    p_mismatch_no_new_access :
+    assert (!run_mismatch_hold || !(o_desc_valid || o_walk_req_valid || o_vrf_read_en));
+  end
+  always_ff @(posedge i_clk) begin
+    f_past_valid <= 1'b1;
+    if (f_past_valid) begin
+      if ($past(i_rst)) begin
+        p_rst_fault_pending : assert (!fault_pending_q && !o_vmem_head_fault);
+        p_rst_run_started : assert (!run_started_q);
+      end else if ($past(flush_q) || $past(fatal_q)) begin
+        p_flush_or_fatal_clears_fault : assert (!fault_pending_q && !o_vmem_head_fault);
+        p_flush_or_fatal_clears_started : assert (!run_started_q);
+      end else if ($past(run_started_q) && !$past(head_matches_q)) begin
+        if ($past(run_mismatch_hold)) begin
+          p_midrun_mismatch_holds_state : assert (state_q == $past(state_q));
+          p_midrun_mismatch_keeps_started : assert (run_started_q);
+          p_midrun_mismatch_keeps_shield : assert (shield_q == $past(shield_q));
+          p_midrun_mismatch_keeps_bus_hold : assert (unc_bus_hold_q == $past(unc_bus_hold_q));
+          p_midrun_mismatch_no_unc_req : assert (!unc_req_q);
+        end
+      end else if (!$past(run_started_q) && !$past(head_matches_q)) begin
+        if (($past(
+                state_q
+            ) == HM_RUN_LAUNCH) || ($past(
+                state_q
+            ) == HM_RUN_SETTLE) || ($past(
+                state_q
+            ) == HM_RUN_UNC_RD) || ($past(
+                state_q
+            ) == HM_RUN_UNC_PRE)) begin
+          p_prestart_unc_mismatch_abandons :
+          assert ((state_q == HM_IDLE) && !shield_q && !unc_bus_hold_q);
+        end else if (($past(
+                state_q
+            ) == HM_RUN_TRIM_SETTLE) || ($past(
+                state_q
+            ) == HM_FAULT_SETTLE)) begin
+          p_prestart_settle_mismatch_abandons : assert ((state_q == HM_IDLE) && !shield_q);
+        end
+      end
+      if ($past(
+              i_rst
+          ) || ($past(
+              fault_pending_q
+          ) == (($past(
+              state_q
+          ) == HM_CDB_FAULT) || ($past(
+              state_q
+          ) == HM_WAIT_TRAP)))) begin
+        p_fault_pending_inductive :
+        assert (fault_pending_q == ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP)));
+      end
     end
   end
 `endif

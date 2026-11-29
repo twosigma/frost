@@ -34,6 +34,9 @@ from test_probe_launch_mutations import LQ_PROOF as PROBE_LQ_PROOF
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PROOFS = {
+    "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_launch_advance": (
+        ROOT / "formal/vec_head_mmu.sby"
+    ),
     "tests/test_pa_bridge_mutation.py::test_wide_bridge_rejects_32_bit_offset": (
         PA_BRIDGE_PROOF
     ),
