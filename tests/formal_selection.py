@@ -37,6 +37,16 @@ FIXTURE_PROOFS = {
     "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_launch_advance": (
         ROOT / "formal/vec_head_mmu.sby"
     ),
+    **{
+        f"tests/test_vec_head_mmu_lemma_mutations.py::{case}": (
+            ROOT / "formal/vec_head_mmu.sby"
+        )
+        for case in (
+            "test_stride_lemmas_reject_walk_before_drain",
+            "test_stride_bmc_rejects_fault_vstart",
+            "test_span_bmc_rejects_partial_boundary",
+        )
+    },
     "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug": (
         ROOT / "formal/vec_head_prepare.sby"
     ),

@@ -2131,6 +2131,189 @@ module vec_head_mmu #(
       c_earliest_commit_d1 : cover (f_vmem_clear_d1 && i_commit_valid && !$past(f_cdb_registered));
     end
   end
+
+  // The formatter joins macro arguments onto one line; keep these as written.
+  // verilog_format: off
+`ifdef VEC_HEAD_MMU_SPAN_LEMMAS
+  // Helper lemmas for the span tasks. The older-store drain before each
+  // translated walk can last any number of cycles, so every later state can
+  // occur at almost any frame of a bounded check, which would have to rebuild
+  // each register from its history. These relations give the registers of
+  // each reachable state directly. span_lemma_prove proves them, with the
+  // properties above, by induction under this environment; bmc and cover
+  // assume them.
+`ifdef VEC_HEAD_MMU_LEMMA_PROVE
+`define VHM_LEMMA(name, prop) name : assert (prop);
+`else
+`define VHM_LEMMA(name, prop) name : assume (prop);
+`endif
+  logic f_s_idle, f_s_wait, f_s_span, f_s_p0, f_s_p1, f_s_commit, f_s_partial;
+  logic f_s_from_span2, f_s_from_p1_span1, f_s_from_p1_add;
+  assign f_s_idle = (state_q == HM_IDLE);
+  assign f_s_wait = (state_q == HM_WAIT);
+  assign f_s_span = (state_q == HM_SPAN0) || (state_q == HM_SPAN1) || (state_q == HM_SPAN1_ADD) ||
+                    (state_q == HM_SPAN2) || (state_q == HM_P1_SPAN0) ||
+                    (state_q == HM_P1_SPAN1) || (state_q == HM_P1_SPAN1_ADD) ||
+                    (state_q == HM_P1_SPAN1_TVAL);
+  assign f_s_p0 = (state_q == HM_CHECK_P0) || (state_q == HM_WALK_REQ_P0) ||
+                  (state_q == HM_WALK_WAIT_P0);
+  assign f_s_p1 = (state_q == HM_CHECK_P1) || (state_q == HM_WALK_REQ_P1) ||
+                  (state_q == HM_WALK_WAIT_P1);
+  assign f_s_commit = (state_q == HM_COMMIT_ARM) || (state_q == HM_COMMIT_SETTLE) ||
+                      (state_q == HM_CDB_OK) || (state_q == HM_WAIT_RETIRE);
+  assign f_s_partial = (state_q == HM_PARTIAL_ARM) || (state_q == HM_PARTIAL_SETTLE) ||
+                       (state_q == HM_PARTIAL_RUN) || (state_q == HM_CDB_FAULT) ||
+                       (state_q == HM_WAIT_TRAP);
+  assign f_s_from_span2 = (state_q == HM_P1_SPAN0) || (state_q == HM_P1_SPAN1) ||
+                          f_s_from_p1_span1;
+  assign f_s_from_p1_span1 = (state_q == HM_P1_SPAN1_ADD) || f_s_from_p1_add;
+  assign f_s_from_p1_add = (state_q == HM_P1_SPAN1_TVAL) || f_s_p0 || f_s_p1 || f_s_commit ||
+                           f_s_partial;
+  // Set on the edge out of HM_P1_SPAN1_TVAL, before any drain wait, so it has
+  // the same value in every trace of a given length; the facts fixed before
+  // the first page check then hold unconditionally once it is set.
+  logic f_s_span_seen = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) f_s_span_seen <= 1'b0;
+    else if (state_q == HM_P1_SPAN1_TVAL) f_s_span_seen <= 1'b1;
+  end
+  always_comb begin
+    if (f_past_valid) begin
+      `VHM_LEMMA(l_s_states,
+          f_s_idle || f_s_wait || (state_q == HM_DECODE) || f_s_span || f_s_p0 || f_s_p1 ||
+          f_s_commit || f_s_partial)
+      `VHM_LEMMA(l_s_span_seen,
+          f_s_span_seen == (f_s_p0 || f_s_p1 || f_s_commit || f_s_partial ||
+                            (f_s_idle && f_retired)))
+      `VHM_LEMMA(l_s_quiet,
+          !preparing_q && !run_started_q && !unc_bus_hold_q && !unc_req_q && !walk_reissue_q &&
+          p0_cached_q && p1_cached_q && !flush_q && !fatal_q && !zero_vmt_done_valid_q &&
+          (span_p1_q == (state_q == HM_P1_SPAN0)) && (head_tag_q == TagW'(3)) &&
+          (head_vmt_idx_q == '0) && (head_insn_q == 32'h02056407))
+      if (!f_s_idle || f_s_span_seen) begin
+        `VHM_LEMMA(l_s_admitted,
+            (tag_q == TagW'(3)) && (insn_q == 32'h02056407) && (vmt_idx_q == '0))
+      end
+      if (!(f_s_idle || f_s_wait) || f_s_span_seen) begin
+        `VHM_LEMMA(l_s_sampled,
+            (vl_q == 16'd4) && (vtype_q == 9'h10) && (vstart_q == 16'd0) && translate_q &&
+            !eff_priv_u_q && !sum_q && !mxr_q)
+      end
+      if (!(f_s_idle || f_s_wait || (state_q == HM_DECODE)) || f_s_span_seen) begin
+        `VHM_LEMMA(l_s_decoded,
+            (rs1_q == XLEN'(64'h400ff8)) && !is_store_q && !is_whole_q && !is_mask_q &&
+            vm_q && (vd_vs3_q == 5'd8) && (eew_log2_q == 2'd2) && (evl_q == 16'd4) &&
+            (active_mask_q == VLEN'(4'hf)) && !run_q && !idx_q && !ff_q && !trim_q &&
+            (nf_q == 3'd0) && (emul_regs_log2_q == 2'd0) && (seg_last_q == XLEN'(3)) &&
+            (stride_q == XLEN'(4)))
+      end
+      if (!(f_s_idle || f_s_wait || (state_q == HM_DECODE) || (state_q == HM_SPAN0) ||
+            (state_q == HM_SPAN1)) || f_s_span_seen) begin
+        `VHM_LEMMA(l_s_span1,
+            !zero_active_q && (first_p0_elem_q == 16'd0) && (last_active_elem_q == 16'd3) &&
+            (run_elem_q == 16'd0))
+      end
+      if (((state_q == HM_SPAN2) || f_s_from_span2) || f_s_span_seen) begin
+        `VHM_LEMMA(l_s_span_add,
+            (va_first_q == XLEN'(64'h400ff8)) && (va_last_end_q == XLEN'(64'h401007)) &&
+            (cand_p1_q == 16'd2))
+      end
+      if (f_s_from_span2 || f_s_span_seen) begin
+        `VHM_LEMMA(l_s_span2,
+            has_p1_q && (p1_mask_q == VLEN'(4'b1100)) && (p0_only_mask_q == VLEN'(4'b0011)))
+      end
+      if (f_s_from_p1_span1 || f_s_span_seen) begin
+        `VHM_LEMMA(l_s_p1_span1,
+            (first_p1_elem_q == 16'd2) && (last_p0_only_elem_q == 16'd1) && has_p0_only_elems_q)
+      end
+      if (f_s_from_p1_add || f_s_span_seen) begin
+        `VHM_LEMMA(l_s_p1_add,
+            (va_first_p1_q == XLEN'(64'h401000)) && (va_last_p0_only_end_q == XLEN'(64'h400fff)))
+      end
+      if (f_s_span_seen) begin
+        `VHM_LEMMA(l_s_tval, p1_tval_q == XLEN'(64'h401000))
+      end
+      if ((state_q == HM_WALK_REQ_P0) || (state_q == HM_WALK_WAIT_P0)) begin
+        `VHM_LEMMA(l_s_walk_vpn0, walk_vpn_q == 27'h400)
+      end
+      if ((state_q == HM_WALK_REQ_P1) || (state_q == HM_WALK_WAIT_P1)) begin
+        `VHM_LEMMA(l_s_walk_vpn1, walk_vpn_q == 27'h401)
+      end
+      `VHM_LEMMA(l_s_walk_owner,
+          (f_walk_pending == walk_owner_pending_q) &&
+          (f_walk_pending == ((state_q == HM_WALK_WAIT_P0) || (state_q == HM_WALK_WAIT_P1))) &&
+          (!f_walk_pending || ((f_pending_vpn == walk_vpn_q) && (walk_owner_vpn_q == walk_vpn_q) &&
+                               walk_owner_usable_q && (walk_epoch_q == prepare_epoch_q))))
+      if (f_s_p1) begin
+        `VHM_LEMMA(l_s_page0_done, (f_walks == 2'd1) && (f_pages_checked == 2'b01))
+      end else if (f_s_commit || f_s_partial || (f_s_idle && f_retired)) begin
+        `VHM_LEMMA(l_s_pages_done, (f_walks == 2'd2) && (f_pages_checked == 2'b11))
+      end else begin
+        `VHM_LEMMA(l_s_pages_none, (f_walks == 2'd0) && (f_pages_checked == 2'b00))
+      end
+      `VHM_LEMMA(l_s_outcome,
+          (!f_s_commit || !f_page1_fault) && (!f_s_partial || f_page1_fault) &&
+          (fault_vstart_en_q == f_s_partial))
+      if (f_s_partial) begin
+        `VHM_LEMMA(l_s_fault_regs,
+            (fault_vstart_q == 16'd2) &&
+            (fault_cause_q == riscv_pkg::ExcCauseWidth'(riscv_pkg::ExcLoadPageFault)) &&
+            (fault_tval_q == XLEN'(64'h401000)))
+      end
+      if (f_s_partial && (state_q != HM_PARTIAL_ARM)) begin
+        `VHM_LEMMA(l_s_partial_seg, seg1_q == '0)
+      end
+      `VHM_LEMMA(l_s_shield,
+          (shield_q == ((state_q == HM_COMMIT_SETTLE) || (state_q == HM_CDB_OK) ||
+                        (state_q == HM_WAIT_RETIRE) || (state_q == HM_PARTIAL_SETTLE) ||
+                        (state_q == HM_PARTIAL_RUN) || (state_q == HM_CDB_FAULT) ||
+                        (state_q == HM_WAIT_TRAP))) &&
+          (fault_pending_q == ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP))))
+      `VHM_LEMMA(l_s_launched,
+          f_launched == ((state_q == HM_PARTIAL_RUN) || (state_q == HM_CDB_FAULT) ||
+                         (state_q == HM_WAIT_TRAP) || (f_s_idle && f_retired)))
+      if ((state_q == HM_CDB_OK) || (state_q == HM_CDB_FAULT)) begin
+        `VHM_LEMMA(l_s_cdb_wait,
+            (cdb_accepted_q == f_cdb_accepted) && !f_cdb_registered && !f_retired)
+      end else if ((state_q == HM_WAIT_RETIRE) || (state_q == HM_WAIT_TRAP) ||
+                   (f_s_idle && f_retired)) begin
+        `VHM_LEMMA(l_s_cdb_done,
+            f_cdb_accepted && f_cdb_registered && !cdb_accepted_q && (f_retired == f_s_idle))
+      end else begin
+        `VHM_LEMMA(l_s_cdb_none,
+            !f_cdb_accepted && !f_cdb_registered && !cdb_accepted_q && !f_retired)
+      end
+      if (!f_s_idle && !(f_s_wait && !wait_q)) begin
+        `VHM_LEMMA(l_s_head_match, head_matches_q)
+      end
+      if (f_s_idle && f_retired) begin
+        `VHM_LEMMA(l_s_idle_done, !head_vmem_q)
+      end
+    end
+  end
+`ifdef VEC_HEAD_MMU_LEMMA_COVER
+  // The assumed lemmas still admit a page check held 24 cycles by the drain,
+  // after which the instruction completes on the CDB.
+  logic [4:0] f_s_drain_wait_q = '0;
+  logic f_s_long_drain_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_s_drain_wait_q <= '0;
+      f_s_long_drain_q <= 1'b0;
+    end else begin
+      if (((state_q == HM_CHECK_P0) || (state_q == HM_CHECK_P1)) && !walk_safe_q) begin
+        if (f_s_drain_wait_q != 5'd31) f_s_drain_wait_q <= f_s_drain_wait_q + 5'd1;
+      end else begin
+        f_s_drain_wait_q <= '0;
+      end
+      if (f_s_drain_wait_q == 5'd24) f_s_long_drain_q <= 1'b1;
+      c_s_long_drain_complete : cover (f_s_long_drain_q && o_cdb_done);
+    end
+  end
+`endif
+`undef VHM_LEMMA
+`endif
+  // verilog_format: on
 `endif
 
 `ifdef VEC_HEAD_MMU_STRIDE_PROOF
@@ -2447,6 +2630,285 @@ module vec_head_mmu #(
 `endif
     end
   end
+
+  // The formatter joins macro arguments onto one line; keep these as written.
+  // verilog_format: off
+`ifdef VEC_HEAD_MMU_STRIDE_LEMMAS
+  // Helper lemmas for the strided and indexed tasks, for the same reason as
+  // the span lemmas: the older-store drain before every translated walk can
+  // last any number of cycles. stride_lemma_prove and index_lemma_prove prove
+  // them, with the properties above, by induction under the most general
+  // strided and indexed environments (every fault page and interrupt mode);
+  // the strided and indexed bounded and cover tasks only restrict those
+  // environments and assume them.
+`ifdef VEC_HEAD_MMU_LEMMA_PROVE
+`define VHM_LEMMA(name, prop) name : assert (prop);
+`else
+`define VHM_LEMMA(name, prop) name : assume (prop);
+`endif
+  logic [31:0] f_l_insn;
+  logic [2:0] f_l_k, f_l_page0, f_l_pages;
+  logic [1:0] f_l_fp;
+  logic [XLEN-1:0] f_l_off, f_l_va, f_l_va_last, f_l_p1_tval;
+  logic [riscv_pkg::VmtPpnBits-1:0] f_l_ppn0, f_l_ppn1;
+  logic f_l_strad;
+  logic f_l_idle, f_l_wait, f_l_prep, f_l_seek, f_l_split, f_l_p0, f_l_p1, f_l_arm;
+  logic f_l_vmu, f_l_fault, f_l_done, f_l_elem, f_l_addressed, f_l_checked;
+  logic f_l_fresh, f_l_before_arm1, f_l_after_arm1;
+  assign f_l_insn = f_indexed ? ((f_ordered ? 32'h0f056407 : 32'h07056407) |
+                                 (f_store ? 32'h20 : 32'h0)) :
+                                (f_store ? 32'h0ab56427 : 32'h0ab56407);
+  // Element k: its offset from the base, masked first and last byte, pages
+  // translated before launch, and the leaf PPNs the walker returns for them.
+  assign f_l_k = run_elem_q[2:0];
+  assign f_l_off = (f_l_k == 3'd0) ? XLEN'(0) : (f_l_k == 3'd1) ? XLEN'(64'h800) :
+                                                                  XLEN'(64'h1000);
+  assign f_l_va = XLEN'(64'h400ffe) + f_l_off;
+  assign f_l_va_last = XLEN'(64'h401001) + f_l_off;
+  assign f_l_p1_tval = {f_l_va_last[XLEN-1:12], 12'h000};
+  assign f_l_strad = f_straddles(f_l_k);
+  assign f_l_fp = f_first_page(f_l_k);
+  assign f_l_page0 = 3'b001 << f_l_fp;
+  assign f_l_pages = f_l_page0 | (f_l_strad ? (f_l_page0 << 1) : 3'b000);
+  assign f_l_ppn0 = (f_l_fp == 2'd0) ? riscv_pkg::VmtPpnBits'(20'h83000) :
+                                       riscv_pkg::VmtPpnBits'(20'h83100);
+  assign f_l_ppn1 = (f_l_fp == 2'd0) ? riscv_pkg::VmtPpnBits'(20'h83100) :
+                                       riscv_pkg::VmtPpnBits'(20'h83200);
+  // Disjoint state classes of one attempt.
+  assign f_l_idle = (state_q == HM_IDLE);
+  assign f_l_wait = (state_q == HM_WAIT);
+  assign f_l_prep = (state_q == HM_DECODE) || (state_q == HM_SPAN0) || (state_q == HM_SPAN1) ||
+                    (!f_indexed && ((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)));
+  assign f_l_seek = (state_q == HM_RUN_SEEK) || (state_q == HM_RUN_ADDR) ||
+                    (f_indexed && ((state_q == HM_RUN_IDX) || (state_q == HM_RUN_IDX_CAP) ||
+                                   (state_q == HM_RUN_IDX_ADD)));
+  assign f_l_split = (state_q == HM_RUN_SPLIT);
+  assign f_l_p0 = (state_q == HM_CHECK_P0) || (state_q == HM_WALK_REQ_P0) ||
+                  (state_q == HM_WALK_WAIT_P0);
+  assign f_l_p1 = (state_q == HM_CHECK_P1) || (state_q == HM_WALK_REQ_P1) ||
+                  (state_q == HM_WALK_WAIT_P1);
+  assign f_l_arm = (state_q == HM_RUN_ARM) || (state_q == HM_RUN_SETTLE) ||
+                   (state_q == HM_RUN_LAUNCH);
+  assign f_l_vmu = (state_q == HM_RUN_WAIT);
+  assign f_l_fault = (state_q == HM_FAULT_ARM) || (state_q == HM_FAULT_SETTLE) ||
+                     (state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP);
+  assign f_l_done = (state_q == HM_CDB_OK) || (state_q == HM_WAIT_RETIRE);
+  assign f_l_checked = f_l_p0 || f_l_p1 || f_l_arm || f_l_vmu || f_l_fault || f_l_done;
+  assign f_l_addressed = f_l_split || f_l_checked;
+  assign f_l_elem = f_l_seek || f_l_addressed;
+  assign f_l_fresh = f_l_idle && !f_retired && !f_irq_flushed_q;
+  // Element 1's arm counts the interrupt wait in the indexed interrupt modes.
+  assign f_l_before_arm1 = f_l_wait || f_l_prep || f_l_fresh ||
+      (f_l_elem && (f_l_k == 3'd0)) ||
+      ((f_l_k == 3'd1) && (f_l_seek || f_l_split || f_l_p0 || f_l_p1));
+  assign f_l_after_arm1 = ((f_l_k == 3'd1) && ((state_q == HM_RUN_LAUNCH) || f_l_vmu)) ||
+      (f_l_elem && (f_l_k == 3'd2)) || (f_l_idle && f_retired);
+  // Set on the edge out of the first HM_RUN_SPLIT, before any drain wait, so
+  // it has the same value in every trace of a given length; the facts fixed
+  // before the first page check then hold unconditionally once it is set.
+  logic f_l_split_seen = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) f_l_split_seen <= 1'b0;
+    else if (state_q == HM_RUN_SPLIT) f_l_split_seen <= 1'b1;
+  end
+  always_comb begin
+    if (f_past_valid) begin
+      `VHM_LEMMA(l_states,
+          f_l_idle || f_l_wait || f_l_prep || f_l_elem)
+      `VHM_LEMMA(l_split_seen,
+          f_l_split_seen == !(f_l_fresh || f_l_wait || f_l_prep ||
+                              ((f_l_k == 3'd0) && (f_l_seek || f_l_split))))
+      `VHM_LEMMA(l_quiet,
+          !preparing_q && !unc_bus_hold_q && !unc_req_q && !walk_reissue_q && !span_p1_q &&
+          p0_cached_q && p1_cached_q && !fatal_q && (head_tag_q == TagW'(3)) &&
+          (head_vmt_idx_q == '0) && (head_insn_q == f_l_insn) && (f_irq_wait_q != 2'd3) &&
+          ((f_irq_mode != 2'd0) || (f_irq_wait_q == 2'd0)) &&
+          ((f_irq_mode == 2'd1) || !f_irq_flushed_q) && !(f_retired && f_irq_flushed_q))
+      if (!f_l_idle || f_l_split_seen) begin
+        `VHM_LEMMA(l_admitted, (tag_q == TagW'(3)) && (insn_q == f_l_insn) && (vmt_idx_q == '0))
+      end
+      if (!(f_l_idle || f_l_wait) || f_l_split_seen) begin
+        `VHM_LEMMA(l_sampled,
+            (vl_q == 16'd3) && (vtype_q == 9'h10) && (vstart_q == 16'd0) && translate_q &&
+            !eff_priv_u_q && !sum_q && !mxr_q && (pm_mode_q == f_pm))
+      end
+      if (!(f_l_idle || f_l_wait || (state_q == HM_DECODE)) || f_l_split_seen) begin
+        `VHM_LEMMA(l_decoded,
+            (rs1_q == {f_tag, 57'h400ffe}) && (is_store_q == f_store) && !is_whole_q &&
+            !is_mask_q && vm_q && (vd_vs3_q == 5'd8) && (eew_log2_q == 2'd2) &&
+            (evl_q == 16'd3) && (active_mask_q == VLEN'(3'b111)) && run_q &&
+            (idx_q == f_indexed) && !ff_q && !trim_q && (nf_q == 3'd0) &&
+            (emul_regs_log2_q == 2'd0) && (seg_last_q == XLEN'(3)) &&
+            (vs2_q == (f_indexed ? 5'd16 : 5'd11)) && (ieew_log2_q == 2'd2))
+      end
+      if (!(f_l_idle || f_l_wait || (state_q == HM_DECODE) || (state_q == HM_STRIDE_RD) ||
+            (state_q == HM_STRIDE_CAP)) || f_l_split_seen) begin
+        `VHM_LEMMA(l_stride, stride_q == (f_indexed ? XLEN'(4) : XLEN'(64'h800)))
+      end
+      if (f_l_elem || f_l_split_seen) begin
+        `VHM_LEMMA(l_span, !zero_active_q && (last_active_elem_q == 16'd2))
+      end
+      if (f_l_elem) begin
+        `VHM_LEMMA(l_element,
+            (run_elem_q <= 16'({1'b0, f_fault_elem})) && (run_elem_q <= 16'd2) &&
+            (!(f_l_arm || f_l_vmu) || (f_l_k < f_fault_elem)) &&
+            (!f_l_done || (f_fault_page == 2'd3)) &&
+            (!f_l_fault || ((f_l_k == f_fault_elem) && (f_fault_page != 2'd3))))
+      end
+      if ((f_l_elem && !f_indexed) || (f_indexed && ((state_q == HM_RUN_ADDR) ||
+                                                    f_l_addressed))) begin
+        `VHM_LEMMA(l_run_addr, run_addr_q == rs1_q + f_l_off)
+      end
+      if (f_indexed && ((state_q == HM_RUN_SEEK) || (state_q == HM_RUN_IDX)) &&
+          (f_l_k == 3'd0)) begin
+        `VHM_LEMMA(l_run_addr_first, run_addr_q == rs1_q)
+      end
+      if (state_q == HM_RUN_IDX_CAP) begin
+        `VHM_LEMMA(l_index_addr, f_vrf_addr_q == 5'd16)
+      end
+      if (state_q == HM_RUN_IDX_ADD) begin
+        `VHM_LEMMA(l_index_data, idx_vrf_q == VLEN'(96'h00001000_00000800_00000000))
+      end
+      if (f_l_addressed) begin
+        `VHM_LEMMA(l_address,
+            (va_first_q == f_l_va) && (va_last_end_q == f_l_va_last) &&
+            (first_p0_elem_q == run_elem_q) && (first_p1_elem_q == run_elem_q) &&
+            !has_p0_only_elems_q && (field_q == 3'd0))
+      end
+      if (f_l_checked) begin
+        `VHM_LEMMA(l_split, (has_p1_q == f_l_strad) && (p1_tval_q == f_l_p1_tval))
+      end
+      if ((state_q == HM_WALK_REQ_P0) || (state_q == HM_WALK_WAIT_P0)) begin
+        `VHM_LEMMA(l_walk_vpn0, walk_vpn_q == f_l_va[38:12])
+      end
+      if ((state_q == HM_WALK_REQ_P1) || (state_q == HM_WALK_WAIT_P1)) begin
+        `VHM_LEMMA(l_walk_vpn1, walk_vpn_q == f_l_va_last[38:12])
+      end
+      `VHM_LEMMA(l_walk_owner,
+          (f_walk_pending == walk_owner_pending_q) &&
+          (f_walk_pending == ((state_q == HM_WALK_WAIT_P0) || (state_q == HM_WALK_WAIT_P1))) &&
+          (!f_walk_pending || ((f_pending_vpn == walk_vpn_q) && (walk_owner_vpn_q == walk_vpn_q) &&
+                               walk_owner_usable_q && (walk_epoch_q == prepare_epoch_q))))
+      if (f_l_p1 || f_l_arm || f_l_vmu) begin
+        `VHM_LEMMA(l_ppn0, ppn0_q == f_l_ppn0)
+      end
+      if ((f_l_arm || f_l_vmu) && f_l_strad) begin
+        `VHM_LEMMA(l_ppn1, ppn1_q == f_l_ppn1)
+      end
+      // Every state after the first page check has seen older stores drain.
+      if (f_l_split_seen && !((f_l_k == 3'd0) && (state_q == HM_CHECK_P0))) begin
+        `VHM_LEMMA(l_drained, f_drained)
+      end
+      // Pages translated since the last launch.
+      if (f_l_wait || f_l_prep || f_l_fresh || f_l_seek || f_l_split || f_l_p0 || f_l_vmu ||
+          f_l_done || (f_l_idle && f_retired)) begin
+        `VHM_LEMMA(l_ok_none, f_ok_since == 3'd0)
+      end
+      if (f_l_p1) begin
+        `VHM_LEMMA(l_ok_page0, (f_ok_since == f_l_page0) && (f_fault_page != f_l_fp))
+      end
+      if (f_l_arm || (f_l_idle && f_irq_flushed_q)) begin
+        `VHM_LEMMA(l_ok_pages, f_ok_since == f_l_pages)
+      end
+      if (f_l_fault) begin
+        `VHM_LEMMA(l_ok_fault,
+            f_ok_since == ((f_fault_page == 2'd0) ? 3'd0 : f_l_page0))
+      end
+      // Launch and completion counts of the harness.
+      if (f_l_wait || f_l_prep || f_l_fresh) begin
+        `VHM_LEMMA(l_count_none, (f_launches == 3'd0) && (f_dones == 3'd0) && !f_vmu_busy)
+      end
+      if (f_l_seek || f_l_split || f_l_p0 || f_l_p1 || f_l_arm || f_l_fault ||
+          (f_l_idle && f_irq_flushed_q)) begin
+        `VHM_LEMMA(l_count_elem,
+            (f_launches == f_l_k) && (f_dones == f_l_k) && !f_vmu_busy)
+      end
+      if (f_l_vmu) begin
+        `VHM_LEMMA(l_count_vmu,
+            (f_launches == f_l_k + 3'd1) && (f_dones == f_l_k) && f_vmu_busy)
+      end
+      if (f_l_done || (f_l_idle && f_retired)) begin
+        `VHM_LEMMA(l_count_all,
+            (f_launches == 3'd3) && (f_dones == 3'd3) && !f_vmu_busy && (f_l_k == 3'd2))
+      end
+      `VHM_LEMMA(l_dirty,
+          f_store ? ((f_dirties == 3'd0) && !vs_dirty_q) :
+                    ((f_dirties + 3'(vs_dirty_q) == f_dones) &&
+                     (!vs_dirty_q || (state_q == HM_RUN_SEEK) || (state_q == HM_CDB_OK))))
+      `VHM_LEMMA(l_started, run_started_q == (!f_l_idle && (f_launches != 3'd0)))
+      // Shield, synchronous fault state and fault payload.
+      `VHM_LEMMA(l_shield,
+          (shield_q == ((state_q == HM_RUN_SETTLE) || (state_q == HM_RUN_LAUNCH) || f_l_vmu ||
+                        (state_q == HM_FAULT_SETTLE) || (state_q == HM_CDB_FAULT) ||
+                        (state_q == HM_WAIT_TRAP) || f_l_done)) &&
+          (fault_pending_q == ((state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP))) &&
+          (fault_vstart_en_q == f_l_fault))
+      if (f_l_fault) begin
+        `VHM_LEMMA(l_fault_regs,
+            (fault_vstart_q == run_elem_q) &&
+            (fault_cause_q == (f_store ? riscv_pkg::ExcCauseWidth'(riscv_pkg::ExcStorePageFault) :
+                                         riscv_pkg::ExcCauseWidth'(riscv_pkg::ExcLoadPageFault))) &&
+            (fault_tval_q == f_fault_tval))
+      end
+      // Completion and retirement.
+      if ((state_q == HM_CDB_OK) || (state_q == HM_CDB_FAULT)) begin
+        `VHM_LEMMA(l_cdb_wait, (cdb_accepted_q == f_cdb_accepted) && !f_cdb_registered &&
+                               !f_retired)
+      end else if ((state_q == HM_WAIT_RETIRE) || (state_q == HM_WAIT_TRAP) ||
+                   (f_l_idle && f_retired)) begin
+        `VHM_LEMMA(l_cdb_done, f_cdb_accepted && f_cdb_registered && !cdb_accepted_q &&
+                               (f_retired == f_l_idle))
+      end else begin
+        `VHM_LEMMA(l_cdb_none, !f_cdb_accepted && !f_cdb_registered && !cdb_accepted_q &&
+                               !f_retired)
+      end
+      `VHM_LEMMA(l_zero_done, !zero_vmt_done_valid_q || (f_l_idle && f_retired))
+      // Head match, and the interrupt modes of the indexed tasks.
+      if (!f_l_idle && !(f_l_wait && !wait_q) && !f_irq_flushed_q) begin
+        `VHM_LEMMA(l_head_match, head_matches_q)
+      end
+      if (f_irq_flushed_q) begin
+        `VHM_LEMMA(l_flushed,
+            !head_matches_q && (f_irq_mode == 2'd1) && (f_irq_wait_q == 2'd2) &&
+            (f_l_k == 3'd1) && (f_l_idle || (state_q == HM_RUN_LAUNCH)))
+      end
+      `VHM_LEMMA(l_flush_q, flush_q == (f_irq_flushed_q && (state_q == HM_RUN_LAUNCH)))
+      if (f_l_idle && (f_retired || f_irq_flushed_q)) begin
+        `VHM_LEMMA(l_idle_done, !head_vmem_q && !shield_q && !run_started_q && !f_walk_pending)
+      end
+      if (f_irq_mode != 2'd0) begin
+        if (f_l_before_arm1) begin
+          `VHM_LEMMA(l_irq_before, f_irq_wait_q == 2'd0)
+        end
+        if (f_l_after_arm1) begin
+          `VHM_LEMMA(l_irq_after, f_irq_wait_q == 2'd2)
+        end
+      end
+    end
+  end
+`ifdef VEC_HEAD_MMU_LEMMA_COVER
+  // The assumed lemmas still admit a page check held 24 cycles by the drain,
+  // after which the instruction completes on the CDB.
+  logic [4:0] f_l_drain_wait_q = '0;
+  logic f_l_long_drain_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_l_drain_wait_q <= '0;
+      f_l_long_drain_q <= 1'b0;
+    end else begin
+      if (((state_q == HM_CHECK_P0) || (state_q == HM_CHECK_P1)) && !walk_safe_q) begin
+        if (f_l_drain_wait_q != 5'd31) f_l_drain_wait_q <= f_l_drain_wait_q + 5'd1;
+      end else begin
+        f_l_drain_wait_q <= '0;
+      end
+      if (f_l_drain_wait_q == 5'd24) f_l_long_drain_q <= 1'b1;
+      c_l_long_drain_complete : cover (f_l_long_drain_q && o_cdb_done);
+    end
+  end
+`endif
+`undef VHM_LEMMA
+`endif
+  // verilog_format: on
 `endif
 
 `ifdef VEC_HEAD_MMU_UNCACHED_PROOF

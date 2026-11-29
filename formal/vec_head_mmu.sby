@@ -20,6 +20,9 @@ uncached_seg_irq_bmc
 uncached_cover
 
 run_hold_prove
+span_lemma_prove
+stride_lemma_prove
+index_lemma_prove
 
 [options]
 bmc: mode bmc
@@ -83,6 +86,15 @@ uncached_cover: timeout 900
 run_hold_prove: mode prove
 run_hold_prove: depth 2
 run_hold_prove: timeout 60
+span_lemma_prove: mode prove
+span_lemma_prove: depth 4
+span_lemma_prove: timeout 60
+stride_lemma_prove: mode prove
+stride_lemma_prove: depth 4
+stride_lemma_prove: timeout 60
+index_lemma_prove: mode prove
+index_lemma_prove: depth 4
+index_lemma_prove: timeout 60
 
 [engines]
 smtbmc boolector
@@ -90,18 +102,18 @@ smtbmc boolector
 [script]
 read -formal -sv riscv_pkg.sv
 read -formal -sv ma_pkg.sv
-bmc: read -formal -D VEC_HEAD_MMU_PROOF -sv vec_head_mmu.sv
-cover: read -formal -D VEC_HEAD_MMU_PROOF -sv vec_head_mmu.sv
-stride_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_RUN_NOFAULT_PROOF -sv vec_head_mmu.sv
-stride_fault_e0_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_RUN_FAULT_E0_PROOF -sv vec_head_mmu.sv
-stride_fault_e2_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_RUN_FAULT_E2_PROOF -sv vec_head_mmu.sv
-stride_cover: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -sv vec_head_mmu.sv
-index_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_INDEX_NOIRQ_PROOF -D VEC_HEAD_MMU_RUN_NOFAULT_PROOF -sv vec_head_mmu.sv
-index_fault_e0_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_INDEX_NOIRQ_PROOF -D VEC_HEAD_MMU_RUN_FAULT_E0_PROOF -sv vec_head_mmu.sv
-index_fault_e2_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_INDEX_NOIRQ_PROOF -D VEC_HEAD_MMU_RUN_FAULT_E2_PROOF -sv vec_head_mmu.sv
-index_irq_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_INDEX_IRQ_PROOF -D VEC_HEAD_MMU_INDEX_IRQ_FLUSH_PROOF -sv vec_head_mmu.sv
-index_irq_resume_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_INDEX_IRQ_PROOF -D VEC_HEAD_MMU_INDEX_IRQ_RESUME_PROOF -sv vec_head_mmu.sv
-index_cover: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -sv vec_head_mmu.sv
+bmc: read -formal -D VEC_HEAD_MMU_PROOF -D VEC_HEAD_MMU_SPAN_LEMMAS -sv vec_head_mmu.sv
+cover: read -formal -D VEC_HEAD_MMU_PROOF -D VEC_HEAD_MMU_SPAN_LEMMAS -D VEC_HEAD_MMU_LEMMA_COVER -sv vec_head_mmu.sv
+stride_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_RUN_NOFAULT_PROOF -sv vec_head_mmu.sv
+stride_fault_e0_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_RUN_FAULT_E0_PROOF -sv vec_head_mmu.sv
+stride_fault_e2_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_RUN_FAULT_E2_PROOF -sv vec_head_mmu.sv
+stride_cover: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_LEMMA_COVER -sv vec_head_mmu.sv
+index_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_INDEX_NOIRQ_PROOF -D VEC_HEAD_MMU_RUN_NOFAULT_PROOF -sv vec_head_mmu.sv
+index_fault_e0_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_INDEX_NOIRQ_PROOF -D VEC_HEAD_MMU_RUN_FAULT_E0_PROOF -sv vec_head_mmu.sv
+index_fault_e2_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_INDEX_NOIRQ_PROOF -D VEC_HEAD_MMU_RUN_FAULT_E2_PROOF -sv vec_head_mmu.sv
+index_irq_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_INDEX_IRQ_PROOF -D VEC_HEAD_MMU_INDEX_IRQ_FLUSH_PROOF -sv vec_head_mmu.sv
+index_irq_resume_bmc: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_INDEX_IRQ_PROOF -D VEC_HEAD_MMU_INDEX_IRQ_RESUME_PROOF -sv vec_head_mmu.sv
+index_cover: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_LEMMA_COVER -sv vec_head_mmu.sv
 uncached_bmc: read -formal -D VEC_HEAD_MMU_UNCACHED_PROOF -D VEC_HEAD_MMU_UNCACHED_ELEM_PROOF -D VEC_HEAD_MMU_UNCACHED_OK_PROOF -sv vec_head_mmu.sv
 uncached_fault_bmc: read -formal -D VEC_HEAD_MMU_UNCACHED_PROOF -D VEC_HEAD_MMU_UNCACHED_ELEM_PROOF -D VEC_HEAD_MMU_UNCACHED_FAULT_PROOF -sv vec_head_mmu.sv
 uncached_irq_bmc: read -formal -D VEC_HEAD_MMU_UNCACHED_PROOF -D VEC_HEAD_MMU_UNCACHED_ELEM_PROOF -D VEC_HEAD_MMU_UNCACHED_IRQ_PROOF -sv vec_head_mmu.sv
@@ -130,13 +142,19 @@ uncached_seg_irq_bmc: chparam -set VLEN 128 vec_head_mmu
 uncached_cover: chparam -set VLEN 128 vec_head_mmu
 run_hold_prove: read -formal -D VEC_HEAD_MMU_RUN_HOLD_PROOF -sv vec_head_mmu.sv
 run_hold_prove: chparam -set VLEN 128 vec_head_mmu
+span_lemma_prove: read -formal -D VEC_HEAD_MMU_PROOF -D VEC_HEAD_MMU_SPAN_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
+span_lemma_prove: chparam -set VLEN 256 vec_head_mmu
+stride_lemma_prove: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
+stride_lemma_prove: chparam -set VLEN 128 vec_head_mmu
+index_lemma_prove: read -formal -D VEC_HEAD_MMU_STRIDE_PROOF -D VEC_HEAD_MMU_INDEXED -D VEC_HEAD_MMU_STRIDE_LEMMAS -D VEC_HEAD_MMU_LEMMA_PROVE -sv vec_head_mmu.sv
+index_lemma_prove: chparam -set VLEN 128 vec_head_mmu
 hierarchy -top vec_head_mmu
 script free_undefined.ys
 prep -top vec_head_mmu
 bmc: select -assert-count 15 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 15 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 4 t:$check r:FLAVOR=cover %i
-cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 stride_bmc: select -assert-count 27 t:$check r:FLAVOR=assert %i
 stride_fault_e0_bmc: select -assert-count 27 t:$check r:FLAVOR=assert %i
 stride_fault_e2_bmc: select -assert-count 27 t:$check r:FLAVOR=assert %i
@@ -144,7 +162,7 @@ stride_cover: select -assert-count 27 t:$check r:FLAVOR=assert %i
 stride_bmc: select -assert-count 3 t:$check r:FLAVOR=cover %i
 stride_fault_e0_bmc: select -assert-count 3 t:$check r:FLAVOR=cover %i
 stride_fault_e2_bmc: select -assert-count 3 t:$check r:FLAVOR=cover %i
-stride_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+stride_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
 index_bmc: select -assert-count 27 t:$check r:FLAVOR=assert %i
 index_fault_e0_bmc: select -assert-count 27 t:$check r:FLAVOR=assert %i
 index_fault_e2_bmc: select -assert-count 27 t:$check r:FLAVOR=assert %i
@@ -156,7 +174,7 @@ index_fault_e0_bmc: select -assert-count 6 t:$check r:FLAVOR=cover %i
 index_fault_e2_bmc: select -assert-count 6 t:$check r:FLAVOR=cover %i
 index_irq_bmc: select -assert-count 6 t:$check r:FLAVOR=cover %i
 index_irq_resume_bmc: select -assert-count 6 t:$check r:FLAVOR=cover %i
-index_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+index_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
 uncached_bmc: select -assert-count 27 t:$check r:FLAVOR=assert %i
 uncached_fault_bmc: select -assert-count 27 t:$check r:FLAVOR=assert %i
 uncached_irq_bmc: select -assert-count 27 t:$check r:FLAVOR=assert %i
@@ -174,6 +192,12 @@ uncached_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 run_hold_prove: select -assert-count 17 t:$check r:FLAVOR=assert %i
 run_hold_prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
+span_lemma_prove: select -assert-count 43 t:$check r:FLAVOR=assert %i
+span_lemma_prove: select -assert-count 4 t:$check r:FLAVOR=cover %i
+stride_lemma_prove: select -assert-count 70 t:$check r:FLAVOR=assert %i
+stride_lemma_prove: select -assert-count 3 t:$check r:FLAVOR=cover %i
+index_lemma_prove: select -assert-count 70 t:$check r:FLAVOR=assert %i
+index_lemma_prove: select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

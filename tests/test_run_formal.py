@@ -58,6 +58,9 @@ SBY_TASK_TIMEOUT_S = 2400
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "run_hold_prove"): 60,
+    ("vec_head_mmu", "span_lemma_prove"): 60,
+    ("vec_head_mmu", "stride_lemma_prove"): 60,
+    ("vec_head_mmu", "index_lemma_prove"): 60,
     ("vec_head_prepare", "prepare_bmc"): 1200,
     ("vec_head_prepare", "prepare_cover"): 450,
     ("vec_unit_prepare", "write_port_bmc"): 1800,
@@ -1308,7 +1311,7 @@ FORMAL_TARGETS = [
         "Head vector translation before access, precise partial faults, commit shield "
         "and consumption of every commit; strided, indexed and uncached element runs in "
         "order with each element translated first, mid-run interrupt boundaries, precise "
-        "mid-run faults and pointer masking",
+        "mid-run faults and pointer masking, with helper invariants proved by induction",
         tasks=(
             "bmc",
             "cover",
@@ -1330,6 +1333,9 @@ FORMAL_TARGETS = [
             "uncached_seg_irq_bmc",
             "uncached_cover",
             "run_hold_prove",
+            "span_lemma_prove",
+            "stride_lemma_prove",
+            "index_lemma_prove",
         ),
     ),
     FormalTarget(
@@ -3976,7 +3982,11 @@ SBY_TASKS = [
         "stride_fault_e2_bmc",
         "Strided head run (element-2 page-2 fault): elements 0-1 before precise mid-run fault, 60 frames.",
     ),
-    ("stride_cover", "Strided head run reachability: retirement, mid-run fault, tag."),
+    (
+        "stride_cover",
+        "Strided head run reachability under the helper invariants: retirement, mid-run fault, "
+        "tag, long older-store drain.",
+    ),
     (
         "index_bmc",
         "Indexed head run (uninterrupted, no fault): index reads, order, translation first, retirement, 60 frames.",
@@ -3997,7 +4007,11 @@ SBY_TASKS = [
         "index_irq_resume_bmc",
         "Indexed head run (mid-run interrupt withdrawal and resume to completion or fault), 60 frames.",
     ),
-    ("index_cover", "Indexed head run reachability: retirement, mid-run fault."),
+    (
+        "index_cover",
+        "Indexed head run reachability under the helper invariants: retirement, mid-run fault, "
+        "interrupts, long older-store drain.",
+    ),
     (
         "uncached_bmc",
         "Uncached unit-stride, strided and FoF normal runs: order, shield, withheld grant, retirement, 36 frames.",
@@ -4029,6 +4043,19 @@ SBY_TASKS = [
     (
         "run_hold_prove",
         "Unbounded hold of every non-response run state, accepted-work drain and pending head-fault flag.",
+    ),
+    (
+        "span_lemma_prove",
+        "Span head helper invariants and properties by induction, depth 4.",
+    ),
+    (
+        "stride_lemma_prove",
+        "Strided head helper invariants and properties by induction for every fault page, depth 4.",
+    ),
+    (
+        "index_lemma_prove",
+        "Indexed head helper invariants and properties by induction for every fault page and "
+        "interrupt mode, depth 4.",
     ),
     ("bmc", "Check assertions up to the configured depth"),
     ("bmc_cdb", "Compare the first valid CDB packet across wrapper copies."),
@@ -5285,6 +5312,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tests/test_probe_launch_mutations.py",
             "tests/test_lq_port1_amo_mutations.py",
             "tests/test_vec_head_mmu_run_hold_mutations.py",
+            "tests/test_vec_head_mmu_lemma_mutations.py",
             "tests/test_vec_scalar_boundary_mutations.py",
             "tests/test_vec_vmt_mutations.py",
             "tests/test_vec_vrf_read_arbiter_mutations.py",
@@ -5352,6 +5380,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_vec_head_mmu_run_hold_mutations.py::"):
             assert shard_name == "Floating-point and vector memory", node
             selected_limits_s[shard_name].append(60)
+        if node.startswith("tests/test_vec_head_mmu_lemma_mutations.py::"):
+            assert shard_name == "Floating-point and vector memory", node
+            selected_limits_s[shard_name].append(120)
         if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
             assert shard_name == "Load queue", node
         if node.startswith("tests/test_vec_scalar_boundary_mutations.py::"):

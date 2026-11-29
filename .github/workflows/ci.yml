@@ -1990,7 +1990,8 @@ jobs:
             timeout_minutes: 153
           # Scalar floating-point forward-wake, shim, engine-op and mutation
           # proofs alongside the vector memory head and store-queue hold proofs.
-          # Includes the 60-second run-hold proof and its 60-second mutation.
+          # Includes the 60-second run-hold proof and its 60-second mutation, the
+          # three 60-second head invariant proofs and their 120-second mutations.
           - shard: Floating-point and vector memory
             pytest_filter: >-
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
@@ -2094,7 +2095,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
-            tests/test_vec_head_mmu_run_hold_mutations.py \
+            tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
@@ -2108,7 +2109,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
-            tests/test_vec_head_mmu_run_hold_mutations.py \
+            tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
