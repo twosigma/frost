@@ -5286,11 +5286,15 @@ module coherence_l1d #(
       if (operation_q == GrantOp && grant_ep_q != '0 &&
           (phase_q == Lookup || phase_q == LookupWait))
         p_owned_grant_prefetch : assert (grant_prefetch_q == ld_prefetch_q[grant_ep_q]);
+      c_owned_grant_prefetch : cover (operation_q == GrantOp && grant_ep_q != '0 &&
+          (phase_q == Lookup || phase_q == LookupWait) && grant_prefetch_q);
       // An active shadow lookup without a hit-path answer still owns its load.
       if (active && operation_q == ReadOp && (phase_q == Lookup || phase_q == LookupWait) &&
           shadow_q && !path_hit_q)
         p_owned_shadow_kind : assert (rd_kind_q[selected_read_q] == ReadLoad &&
             (phase_q != LookupWait || selected_kind_q == ReadLoad));
+      c_owned_shadow_kind : cover (active && operation_q == ReadOp &&
+          phase_q == LookupWait && shadow_q && !path_hit_q);
 `endif
       // Endpoint 0's read-install flag matches UpdateWait on a non-store,
       // non-SC grant for endpoint 0.
@@ -5354,8 +5358,8 @@ module coherence_l1d #(
       // waiter on the same slot.
       p_owned_not_waiting : assert (!(rd_owned_q & rd_wait_q));
 `ifdef STREAM_UNBOUNDED_PROOF
-      // The stream tasks have no local atomic proof, so they state its failed
-      // read ownership here. A read lookup's read also stays valid and unready,
+      // The stream tasks also state failed-read ownership directly. A read
+      // lookup's read stays valid and unready,
       // so its slot is not reallocated before LookupWait ends. The hit path may
       // answer a shadow lookup's read once it hits, and holds the hit from
       // stage 4 on.

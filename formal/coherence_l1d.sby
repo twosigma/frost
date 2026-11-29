@@ -19,9 +19,11 @@ coh_l1d_stream_free_nostore_bmc stream multi control control_stream padded nosto
 coh_l1d_stream_free_nostore_hold_bmc stream multi control cadical padded nostore payloadhold
 coh_l1d_stream_free_bmc stream multi control cadical padded bulk streambounded
 coh_l1d_stream_outlier_prove stream multi control padded pdr outlier
-coh_l1d_stream_owned_prove stream multi padded streamread epphase streamowned bufdefines
-coh_l1d_stream_snapshot_prove stream multi padded streamread epphase streamsnap bufdefines
-coh_l1d_stream_prove stream multi padded pdr unbounded streamread epphase bufdefines
+coh_l1d_stream_owned_prove stream multi padded streamread streamrtl epphase streamowned bufdefines
+coh_l1d_stream_owned_cover stream multi padded streamread streamrtl epphase ownedcovers bufdefines covermode
+coh_l1d_stream_prefetch_cover stream multi padded streamread epphase ownedprefetch bufdefines covermode wordcover
+coh_l1d_stream_snapshot_prove stream multi padded streamread streamrtl epphase streamsnap bufdefines
+coh_l1d_stream_prove stream multi padded pdr unbounded streamread streamrtl epphase bufdefines
 coh_l1d_stream_cover stream multi streamcovers covermode padded
 coh_l1d_hint_cover multi hintcovers covermode padded wordcover
 coh_l1d_snapshot_cover single snapcover covermode wordcover
@@ -139,6 +141,12 @@ covermode: timeout 600
 streamcovers: timeout 1200
 hintcovers: depth 160
 hintcovers: timeout 1200
+turncovers: timeout 1200
+ownedcovers: depth 80
+ownedcovers: timeout 600
+ownedprefetch: depth 160
+ownedprefetch: skip 64
+ownedprefetch: timeout 1800
 # The hit-path covers use free inputs, so they need longer than the scripted
 # covers.
 pathcovers: depth 40
@@ -252,7 +260,7 @@ zstreamupper: depth 31
 # at least 2.2 times that for slower CI runners.
 coh_l1d_zero_stream_upper_ep0_bmc: timeout 6120
 coh_l1d_zero_stream_upper_ep1_read_bmc: timeout 2100
-coh_l1d_zero_stream_upper_ep1_store_bmc: timeout 600
+coh_l1d_zero_stream_upper_ep1_store_bmc: timeout 900
 coh_l1d_zero_stream_upper_ep1_lookahead_bmc: timeout 300
 coh_l1d_zero_stream_upper_ep1_prefetch_bmc: timeout 900
 coh_l1d_zero_stream_upper_ep1_rest_bmc: timeout 300
@@ -309,6 +317,8 @@ fwcover: smtbmc boolector
 fhcover: smtbmc boolector
 streamcovers: smtbmc boolector
 hintcovers: smtbmc boolector
+ownedcovers: smtbmc boolector
+ownedprefetch: smtbmc boolector
 turncovers: smtbmc boolector
 owner: abc pdr
 owned: smtbmc boolector
@@ -335,7 +345,8 @@ perfretime: read -formal -sv -D PERF_EVENT_PROOF coherence_read_payload.sv coher
 control: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
 # The stream ownership tasks also read the local atomic facts, which the endpoint-0
 # install and done lemmas need; they add checks and formal helper registers only.
-streamread: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
+streamrtl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
+ownedprefetch: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D PREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d.sv
 snapcover: read -formal -sv -D SNAPSHOT_OWNER_COVER coherence_read_payload.sv coherence_l1d.sv
 zcontrol: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
 zcovers: read -formal -sv -D ZERO_WRITES coherence_read_payload.sv coherence_l1d.sv
@@ -513,6 +524,14 @@ streamcovers: select -assert-count 4 t:$check r:FLAVOR=cover %i
 hintcovers: select -assert-count 1 c:p_hint_resident_then_absent t:$check %i r:FLAVOR=cover %i
 hintcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:p_hint_resident_then_absent %d
 hintcovers: select -assert-count 1 t:$check r:FLAVOR=cover %i
+ownedcovers: select -assert-count 1 c:c_owned_shadow_kind t:$check %i r:FLAVOR=cover %i
+ownedcovers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_owned_shadow_kind %d
+ownedcovers: select -assert-count 1 t:$check r:FLAVOR=cover %i
+ownedcovers: delete -output w:*
+ownedprefetch: select -assert-count 1 c:c_owned_grant_prefetch t:$check %i r:FLAVOR=cover %i
+ownedprefetch: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_owned_grant_prefetch %d
+ownedprefetch: select -assert-count 1 t:$check r:FLAVOR=cover %i
+ownedprefetch: delete -output w:*
 snapcover: select -assert-count 5 c:c_sc_wb_* c:c_snapshot_* %u t:$check %i r:FLAVOR=cover %i
 snapcover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_sc_wb_* c:c_snapshot_* %u %d
 snapcover: select -assert-count 5 t:$check r:FLAVOR=cover %i
@@ -740,7 +759,7 @@ conflict: opt_clean
 # Leave only the check's cone.
 putselect: delete -output w:*
 opt
-# Keep word operations for the long scheduled SMT covers.
+# Keep word operations for selected cover tasks.
 ~wordcover: techmap
 opt -fast
 setundef -anyseq

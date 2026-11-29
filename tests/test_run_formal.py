@@ -132,6 +132,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_cover"): 1200,
     ("coherence_l1d", "coh_l1d_hint_cover"): 1200,
+    ("coherence_l1d", "coh_l1d_turn_cover"): 1200,
+    ("coherence_l1d", "coh_l1d_stream_owned_cover"): 600,
+    ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 1800,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_bmc"): 10800,
@@ -177,7 +180,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_zero_stream_line_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep0_bmc"): 6120,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_read_bmc"): 2100,
-    ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_store_bmc"): 600,
+    ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_store_bmc"): 900,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_lookahead_bmc"): 300,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_prefetch_bmc"): 900,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_rest_bmc"): 300,
@@ -586,6 +589,8 @@ FORMAL_TARGETS = [
             "coh_l1d_stream_free_nostore_bmc",
             "coh_l1d_stream_free_nostore_hold_bmc",
             "coh_l1d_stream_owned_prove",
+            "coh_l1d_stream_owned_cover",
+            "coh_l1d_stream_prefetch_cover",
             "coh_l1d_stream_snapshot_prove",
             "coh_l1d_stream_prove",
             "coh_l1d_stream_outlier_prove",
@@ -2465,6 +2470,14 @@ SBY_TASKS = [
         "Payload identities and holds with arbitrary inputs and no stores through all 24 cycles.",
     ),
     ("coh_l1d_stream_cover", "Two speculative endpoints and demand attachment."),
+    (
+        "coh_l1d_stream_owned_cover",
+        "An unanswered shadow lookup on the stream ownership model.",
+    ),
+    (
+        "coh_l1d_stream_prefetch_cover",
+        "A prefetch grant lookup after stream training on the eight-endpoint ownership model.",
+    ),
     (
         "coh_l1d_hint_cover",
         "A resident hint is dropped, then its absent successor is checked and acquired.",
@@ -4510,6 +4523,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
+    ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 64,
     ("axi_coherent_bridge", "cover_soc"): 60,
     ("coherence_l1d", "coh_l1d_zero_cover"): 48,
     ("coherence_l1d", "coh_l1d_zero_progress_cover"): 128,
@@ -5019,6 +5033,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ]
         + [
             "coh_l1d_stream_owned_prove",
+            "coh_l1d_stream_owned_cover",
+            "coh_l1d_stream_prefetch_cover",
             "coh_l1d_stream_snapshot_prove",
             "coh_l1d_stream_prove",
             "coh_l1d_stream_outlier_prove",
@@ -5080,6 +5096,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_l1d_coh_l1d_zero_stream_upper_ep1_read_bmc": (
             "Coherence L1D zero stream, hinted endpoint 1"
         ),
+        "coherence_l1d_coh_l1d_stream_owned_cover": "Coherence L1D ownership covers",
+        "coherence_l1d_coh_l1d_stream_prefetch_cover": "Coherence L1D ownership covers",
+        "coherence_l1d_coh_l1d_turn_cover": "Coherence L1D turn cover",
         "coherence_l1d_coh_l1d_zero_stream_upper_ep1_store_bmc": (
             "Coherence L1D zero stream, hinted endpoint 1"
         ),
@@ -5586,7 +5605,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d": (
         "converted in its own commit; its conflict tasks cut every flop, then run opt -full and sat",
         {
-            "coh_l1d_perf_prove coh_l1d_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_store_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_path_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_cover coh_l1d_hint_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
+            "coh_l1d_perf_prove coh_l1d_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_store_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_path_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_owned_cover coh_l1d_stream_prefetch_cover coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_cover coh_l1d_hint_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_zero_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -11365,9 +11384,9 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
         ("stream_line_bmc", "31", "3600", "abc bmc3 -g"),
         ("stream_upper_ep0_bmc", "31", "6120", "abc bmc3 -c"),
         ("stream_upper_ep1_read_bmc", "31", "2100", "abc bmc3 -g"),
-        ("stream_upper_ep1_store_bmc", "31", "600", "abc bmc3 -g"),
+        ("stream_upper_ep1_store_bmc", "31", "900", "abc bmc3 -g"),
         ("stream_upper_ep1_lookahead_bmc", "31", "300", "abc bmc3 -g"),
-        ("stream_upper_ep1_prefetch_bmc", "31", "300", "abc bmc3 -g"),
+        ("stream_upper_ep1_prefetch_bmc", "31", "900", "abc bmc3 -g"),
         ("stream_upper_ep1_rest_bmc", "31", "300", "abc bmc3 -g"),
         ("stream_upper_ep2_bmc", "31", "1500", "abc bmc3 -g"),
     ):
@@ -12793,6 +12812,49 @@ def test_local_sector_lemma_models_match() -> None:
             altered[side].setdefault(section, []).append(line)
             with pytest.raises(AssertionError):
                 validate(*altered)
+
+
+def test_stream_owned_cover_model_matches() -> None:
+    """Reach both lemma cases on the eight-endpoint ownership geometry."""
+    owned = l1d_task_config("coh_l1d_stream_owned_prove")
+    for name, label, depth, timeout, skip in (
+        ("owned", "shadow_kind", "80", "600", None),
+        ("prefetch", "grant_prefetch", "160", "1800", "64"),
+    ):
+        cover = l1d_task_config(f"coh_l1d_stream_{name}_cover")
+        assert cover["[engines]"] == ["smtbmc boolector"]
+        options = {"mode": "cover", "depth": depth, "timeout": timeout}
+        if skip is not None:
+            options["skip"] = skip
+        assert dict(line.split(maxsplit=1) for line in cover["[options]"]) == options
+        for section in owned.keys() - {"[options]", "[engines]", "[script]"}:
+            assert owned[section] == cover[section]
+        selection = f"c:c_owned_{label}"
+        assert [line for line in cover["[script]"] if "c:c_owned_" in line] == [
+            f"select -assert-count 1 {selection} t:$check %i r:FLAVOR=cover %i",
+            f"chformal -cover -remove t:$check r:FLAVOR=cover %i {selection} %d",
+        ]
+        assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+        assert cover["[script]"].count("delete -output w:*") == 1
+        assert not any(
+            "assert2assume" in line or "-assume" in line or "cutpoint" in line
+            for line in cover["[script]"]
+        )
+        # The prefetch witness adds only the existing public-input hint driver.
+        # Both tasks retain the proof's source, parameters and interface model.
+        expected = [line for line in owned["[script]"] if not assertion_command(line)]
+        model = [
+            line.replace(" -D PREFETCH_HINT_COVER", "")
+            for line in cover["[script]"]
+            if not assertion_command(line) and line != "delete -output w:*"
+        ]
+        if name == "prefetch":
+            assert (
+                sum(" -D PREFETCH_HINT_COVER" in line for line in cover["[script]"])
+                == 1
+            )
+            expected.remove("techmap")
+        assert model == expected
 
 
 def test_stream_owned_lemma_model_matches() -> None:
