@@ -493,4 +493,4 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
             totals[k] += v
     cocotb.log.info("context overlap %s", totals)
     assert totals["overlapped"] > 0 and totals["two_live"] > 0, totals
-    assert totals["store_released"] > 0, totals
+    assert totals["store_released"] > 0 and totals["posted"] > 0, totals

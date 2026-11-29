@@ -177,6 +177,10 @@ class Harness:
         masks = int(dut.u_vmu.ctx_mask_q.value)
         wr = int(dut.e_wr_mask.value)
         self.note(
+            "memory_beside_posted_store",
+            bool(int(dut.vmu_accept.value)) and live != 0,
+        )
+        self.note(
             "arith_beside_captured_store",
             bool(int(dut.pop.value))
             and any(live >> c & 1 and wr & (masks >> (32 * c)) for c in range(2)),
@@ -414,6 +418,30 @@ async def test_arith_overwrites_captured_store_source(dut: Any) -> None:
     events = await check_program(dut, 0x2C1 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
     assert events.get("arith_beside_captured_store", 0) > 0, events
+
+
+@cocotb.test()
+async def test_copy_posts_stores(dut: Any) -> None:
+    """A copy loop's next load starts while the previous store waits for its acknowledgement."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = []
+    for k in range(10):
+        program += [
+            Op("vle", vd=1, addr=BASE + k * r),
+            Op("vse", vd=1, addr=BASE + 4096 + k * r),
+        ]
+    # A store and a load of the same bytes, and two stores to one sector.
+    program += [
+        Op("vmv", vd=3, scalar=0x5A5A5A5A),
+        Op("vse", vd=3, addr=BASE + 4096),
+        Op("vle", vd=2, addr=BASE + 4096),
+        Op("vse", vd=2, addr=BASE + 6144),
+        Op("vse", vd=1, addr=BASE + 6144),
+    ]
+    events = await check_program(dut, 0x2C2 + vlen, program)
+    dut._log.info(f"VLEN={vlen} overlap events {events}")
+    assert events.get("memory_beside_posted_store", 0) > 0, events
 
 
 @cocotb.test()

@@ -5521,7 +5521,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Scalar-vector memory boundary": 110,
         "Vector read ownership": 45,
         "Vector head preparation": 291,
-        "Vector memory contexts": 90,
+        "Vector memory contexts": 130,
         "Other tasks": 124,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():

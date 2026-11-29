@@ -1182,11 +1182,16 @@ never uses another command's state; contexts complete one per cycle. One
 datapath forms the sectors of one command at a time, in instruction order,
 into a two-entry request queue; a store sector's 32 bytes are copied into
 its entry when the last VRF beat is read, and the entry is free again when
-the line client takes the request. A
-retired load span may start in the free context while an older load drains,
-once a registered check made a cycle after the descriptor appears finds that
-its destination group does not meet the live load's; stores, element runs
-and partial launches start only in an empty unit. The unit reports the
+the line client takes the request. A retired span may start in the free
+context while the other command drains, once a registered check made a cycle
+after the descriptor appears finds no conflict: its registers must not meet
+a live load's destination group, and its VMT sectors must not meet a live
+store's, or for a store a live load's. A store is therefore posted: once
+its payload is captured, the next span starts while the store waits for its
+acknowledgements, and its VMT entry, which holds scalar accesses to its
+sectors and every fence-like drain, stays live until the last of them; the
+Svvptc walk guard waits for it through the unit's store-busy output. Element runs and partial launches start only in an empty
+unit, and uncached accesses wait for the whole unit to drain. The unit reports the
 registers its live loads own until their last write and the registers its
 live stores read until every byte is captured, and the vector unit orders
 younger arithmetic against them, so arithmetic may overwrite a store's
