@@ -1857,6 +1857,17 @@ file or in a package that the file imports or names, or with a named type
 and packed dimensions of its own. It matches source text and is not a full
 SystemVerilog parser.
 
+The fast check `test_vector_rtl_has_no_whole_unpacked_array_assignments`
+requires explicit element copies in the vector unit, including every
+unpacked dimension of a subarray. Native `read_verilog` rejects assignments
+such as `pm[0] <= m_comb` when `pm` has two unpacked dimensions. The check
+recognizes dimensions written on declarations, including comma-separated
+names, and checks both sides of blocking, nonblocking and continuous
+assignments. It ignores comments and strings; dimensions hidden in unpacked
+typedefs are outside this source-text check. Its regression cases include
+the multiplier's operand and product pipeline copies and their element-wise
+replacements.
+
 The standalone Ethernet MAC/PCS has its own
 [simulation and synthesis checks](net10g/README.md).
 
