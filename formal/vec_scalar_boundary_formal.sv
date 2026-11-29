@@ -71,8 +71,7 @@ module vec_scalar_boundary_formal #(
       .i_range_idx(IW'(0)),
       .i_range_seg0(segment),
       .i_range_seg1('0),
-      .i_done_valid(vector_done),
-      .i_done_idx(IW'(0)),
+      .i_done_mask(riscv_pkg::VmtDepth'(vector_done)),
       .o_view(view),
       .o_gen(),
       .o_quiet_q()

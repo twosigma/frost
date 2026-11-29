@@ -1190,6 +1190,12 @@ memory and strides CI shard in both BRAM and DDR tiers. It checks that partial u
 strided vector loads in Debug Mode write the completed elements before a page
 fault re-parks the hart and leave `mstatus.VS` Dirty.
 
+The `vec_vmt` bench checks all six distinct completion pairs, simultaneous
+retirement/completion/flush, pre-edge allocation, generation wrap and random
+lifecycle traffic. The composed formal proof uses the production two-producer
+completion merger; its dropped-completion mutation must produce a safety
+counterexample.
+
 The `vec_hold_rows` and `vec_hold_rows_direct` unit benches use the load and
 store queue address interfaces, respectively. Their reference model rolls
 back the ROB tag on a flush, keeps retired vector memory entries live until

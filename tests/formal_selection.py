@@ -37,6 +37,9 @@ FIXTURE_PROOFS = {
     "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_launch_advance": (
         ROOT / "formal/vec_head_mmu.sby"
     ),
+    "tests/test_vec_vmt_mutations.py::test_vec_vmt_rejects_dropped_completion": (
+        ROOT / "formal/vec_vmt.sby"
+    ),
     **{
         f"tests/test_vec_scalar_boundary_mutations.py::test_vec_scalar_boundary_rejects_missing_mmio[{case}]": (
             ROOT / "formal/vec_scalar_boundary.sby"

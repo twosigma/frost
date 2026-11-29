@@ -1066,7 +1066,11 @@ whole-register and the mask forms that way, and the others are illegal there.
 The table lists the vector memory instructions in flight in program order for
 the load and store queues' range holds (including 64-byte block holds on
 Zicbom entries), marks an entry retired on the edge the ROB head passes it, and
-frees entries one cycle after a flush removes them. Its registered
+frees unretired entries one cycle after a flush removes them. Head zero/run
+completion and final VMU service each decode their index into a four-bit mask;
+the OR releases both owners if they finish on the same edge, including an
+entry retiring on that edge. Allocation uses only entries free before the
+edge, so a completion cannot free a reused generation. Its registered
 "no live retired entry" output holds the serializer's FENCE, FENCE.I and
 SFENCE.VMA drain, the store-conditional unit's firing and arming, the
 misaligned-access engine before

@@ -3980,7 +3980,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmt",
         hdl_toplevel_module="vec_vmt",
         description=(
-            "Vector memory table allocation, retirement, registered flush cleanup, completion and ranges "
+            "Vector memory table allocation, retirement, registered flush cleanup, paired completions, generations and ranges "
             "against a model of its lifecycle"
         ),
     ),

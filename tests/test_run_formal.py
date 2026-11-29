@@ -1353,7 +1353,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_vmt.sby",
         "Vector memory table lifecycle: allocation into free entries, retirement "
-        "exactly as the head passes, registered flush cleanup, fixed ranges and the exact "
+        "exactly as the head passes, registered flush cleanup, independent paired completions, "
+        "retained completion ownership and generations, fixed ranges and the exact "
         "no-live-retired-entry output",
         tasks=("vmt_bmc", "cover"),
     ),
@@ -5210,6 +5211,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tests/test_lq_port1_amo_mutations.py",
             "tests/test_vec_head_mmu_run_hold_mutations.py",
             "tests/test_vec_scalar_boundary_mutations.py",
+            "tests/test_vec_vmt_mutations.py",
             "--collect-only",
             "-q",
             "-m",
@@ -5278,6 +5280,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_vec_scalar_boundary_mutations.py::"):
             assert shard_name == "Scalar-vector memory boundary", node
             selected_limits_s[shard_name].append(600)
+        if node.startswith("tests/test_vec_vmt_mutations.py::"):
+            assert shard_name == "Block proofs", node
+            selected_limits_s[shard_name].append(180)
         selected_by_shard[shard_name].append(node)
         if node.startswith("tests/test_run_formal.py::") and "[" in node:
             test_id = node.split("[", 1)[1].rstrip("]")
@@ -5303,7 +5308,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         )
     split_shard_limits_minutes = {
         "Frontend and predictor": 150,
-        "Block proofs": 150,
+        "Block proofs": 153,
         "Floating-point and vector memory": 142,
         "Scalar-vector memory boundary": 110,
         "Other tasks": 124,

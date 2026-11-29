@@ -6531,8 +6531,9 @@ module cpu_ooo #(
     logic vec_alloc_is_varith, vec_alloc_is_vtox, vec_alloc_is_vmem;
     logic vec_alloc_is_vload, vec_alloc_is_vcfg;
     logic [VecVmtIdxW-1:0] vec_vmt_alloc_idx;
-    logic vec_vmt_range_valid, vec_vmt_done_valid;
-    logic [VecVmtIdxW-1:0] vec_vmt_range_idx, vec_vmt_done_idx;
+    logic vec_vmt_range_valid;
+    logic [VecVmtIdxW-1:0] vec_vmt_range_idx;
+    logic [riscv_pkg::VmtDepth-1:0] vec_vmt_done_mask;
     logic [VecSegW-1:0] vec_vmt_range_seg0, vec_vmt_range_seg1;
 
     assign vec_alloc = rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready;
@@ -6663,8 +6664,7 @@ module cpu_ooo #(
         .o_vmt_range_idx(vec_vmt_range_idx),
         .o_vmt_range_seg0(vec_vmt_range_seg0),
         .o_vmt_range_seg1(vec_vmt_range_seg1),
-        .o_vmt_done_valid(vec_vmt_done_valid),
-        .o_vmt_done_idx(vec_vmt_done_idx),
+        .o_vmt_done_mask(vec_vmt_done_mask),
         .o_lc_req_valid(vec_lc_req_valid),
         .i_lc_req_ready(vec_lc_req_ready),
         .o_lc_req_write(vec_lc_req_write),
@@ -6729,8 +6729,7 @@ module cpu_ooo #(
         .i_range_idx(vec_vmt_range_idx),
         .i_range_seg0(vec_vmt_range_seg0),
         .i_range_seg1(vec_vmt_range_seg1),
-        .i_done_valid(vec_vmt_done_valid),
-        .i_done_idx(vec_vmt_done_idx),
+        .i_done_mask(vec_vmt_done_mask),
         .o_view(vec_vmt_view),
         .o_gen(),
         .o_quiet_q(vec_vmem_quiet)

@@ -116,8 +116,7 @@ module vec_unit #(
     output logic                    [               VmtIdxW-1:0] o_vmt_range_idx,
     output logic                    [                  SegW-1:0] o_vmt_range_seg0,
     output logic                    [                  SegW-1:0] o_vmt_range_seg1,
-    output logic                                                 o_vmt_done_valid,
-    output logic                    [               VmtIdxW-1:0] o_vmt_done_idx,
+    output logic                    [riscv_pkg::VmtDepth-1:0]    o_vmt_done_mask,
     // Coherence line-client port (identities 2..7)
     output logic                                                 o_lc_req_valid,
     input  logic                                                 i_lc_req_ready,
@@ -1300,8 +1299,11 @@ module vec_unit #(
 
   assign o_vtox_complete = vhead_complete.valid ? vhead_complete :
       (vtox_only_complete.valid ? vtox_only_complete : ov_complete);
-  assign o_vmt_done_valid = zero_vmt_done_valid || vmu_vmt_done_valid;
-  assign o_vmt_done_idx = zero_vmt_done_valid ? zero_vmt_done_idx : vmu_vmt_done_idx;
+  vec_vmt_completion u_vmt_completion (
+      .i_head_valid(zero_vmt_done_valid), .i_head_idx(zero_vmt_done_idx),
+      .i_mem_valid(vmu_vmt_done_valid), .i_mem_idx(vmu_vmt_done_idx),
+      .o_done_mask(o_vmt_done_mask)
+  );
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -1396,7 +1398,11 @@ module vec_unit #(
         );
       if (xs == X_OUT && xi[6:0] == riscv_pkg::OPC_OP_VE) assert (xres_q == 64'(xi));
       assert (!(vhead_complete.valid && vtox_only_complete.valid));
-      assert (!(zero_vmt_done_valid && vmu_vmt_done_valid));
+      // Distinct owners may finish together; no completion can be dropped.
+      assert (!(zero_vmt_done_valid && vmu_vmt_done_valid) ||
+              zero_vmt_done_idx != vmu_vmt_done_idx);
+      assert (!zero_vmt_done_valid || o_vmt_done_mask[zero_vmt_done_idx]);
+      assert (!vmu_vmt_done_valid || o_vmt_done_mask[vmu_vmt_done_idx]);
       assert ($onehot0({ov_xr_en, vhead_vrf_read_en, vmu_xr_en}));
       assert (!(vmu_xw_en && vhead_vrf_write_en));
       assert (!(fp_read_q && hmmu_rf_read_en));

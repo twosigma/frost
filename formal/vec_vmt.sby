@@ -5,6 +5,7 @@ cover
 [options]
 vmt_bmc: mode bmc
 vmt_bmc: depth 14
+vmt_bmc: aigsmt boolector
 cover: mode cover
 cover: depth 14
 timeout 1800
@@ -20,8 +21,8 @@ read -formal -sv vec_vmt_formal.sv
 hierarchy -top vec_vmt_formal
 script free_undefined.ys
 prep -top vec_vmt_formal
-select -assert-count 24 t:$check r:FLAVOR=assert %i
-select -assert-count 9 t:$check r:FLAVOR=cover %i
+select -assert-count 39 t:$check r:FLAVOR=assert %i
+select -assert-count 26 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
