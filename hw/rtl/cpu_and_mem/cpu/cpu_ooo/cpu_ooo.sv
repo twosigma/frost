@@ -456,6 +456,14 @@ module cpu_ooo #(
   // Live checkpoints whose branch or JALR is unresolved (ooo_pipeline_control).
   logic [riscv_pkg::NumCheckpoints-1:0] checkpoint_unresolved;
 
+  // Frontend backpressure may follow fatal stop by one edge. Retirement
+  // and new data-side requests remain gated by i_fatal_stop directly.
+  (* dont_touch = "true" *) logic frontend_fatal_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) frontend_fatal_q <= 1'b0;
+    else frontend_fatal_q <= i_fatal_stop;
+  end
+
   ooo_pipeline_control #(
       .QUEUED_FRONTEND(DECODED_QUEUE_DEPTH != 0),
       .XLEN(XLEN)
@@ -473,7 +481,7 @@ module cpu_ooo #(
       .i_mret_taken(xret_taken),
       .i_trap_target(trap_target),
       .i_dispatch_stall(dispatch_stall),
-      .i_frontend_resource_stall(decoded_queue_full || i_fatal_stop),
+      .i_frontend_resource_stall(decoded_queue_full || frontend_fatal_q),
       .i_csr_wb_pending(csr_wb_pending),
       .i_branch_resolved_correct(branch_resolved_correct),
       .i_branch_resolved_checkpoint_id(branch_resolved_checkpoint_id),

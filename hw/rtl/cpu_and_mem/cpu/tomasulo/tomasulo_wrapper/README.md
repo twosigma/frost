@@ -118,9 +118,10 @@ signals and ROB head tag.
 
 `i_backend_recovery_hold` is not a flush. While it is high, the wrapper blocks
 dispatch into every station, blocks issue, and holds the FP dispatch buffer.
-A fatal memory error stops architectural retirement, front-end admission,
-and new memory requests from its latched flag, on the cycle after the
-failure. Its execution-only hold reaches the wrapper one clock later, keeping
+A fatal memory error stops architectural retirement and new memory requests
+from its latched flag, on the cycle after the failure. Front-end admission
+stops through local fatal registers one clock later. The execution-only
+hold also reaches the wrapper one clock later, keeping
 the fatal flag out of the branch completion path; results produced in that
 interval cannot retire or launch new side effects.
 The early-recovery controller registers the combined execution hold on the
