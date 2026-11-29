@@ -384,6 +384,10 @@ class ReorderBufferInterface:
         self.dut.i_wfi_illegal.value = 0
         self.dut.i_priv_is_u.value = 0
         self.dut.i_debug_mode.value = 0
+        # RVY: the PCC grants the system-register permission.
+        self.dut.i_rvy_asr_denied.value = 0
+        # RVY: Smstateen blocks neither stidc nor utidc.
+        self.dut.i_rvy_tidc_blocked.value = 0
         # Enable all counters. Allocation legality uses i_counter_blocked,
         # not this input.
         self.dut.i_mcounteren.value = 0x7FF

@@ -35,6 +35,12 @@ MUTATION_TIMEOUT_S = 600
 BOUNDS_PROOF = ROOT / "formal/rvy_bounds_equiv.sby"
 CAP_PROOF = ROOT / "formal/rvy_cap_equiv.sby"
 CLASSIFIER_PROOF = ROOT / "formal/instr_operand_classifier.sby"
+CSR_CAPS = Path("hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv")
+CSR_FILE = Path("hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv")
+CSR_FILE_RVY_PROOF = ROOT / "formal/csr_file_rvy.sby"
+CSR_CAPS_PROOF = ROOT / "formal/rvy_csr_caps.sby"
+INF_HARNESS = Path("formal/rvy_inf_equiv.sv")
+INF_PROOF = ROOT / "formal/rvy_inf_equiv.sby"
 
 
 def expect_failure(
@@ -165,4 +171,118 @@ def test_classifier_proof_rejects_rvy_mutation(tmp_path: Path) -> None:
         "raw_class.uses_int_rs2 = i_instr.source_reg_2 != '0;",
         "raw_class.uses_int_rs2 = 1'b1;",
         "p_uses_int_rs2",
+    )
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("original", "mutated", "assertion"),
+    (
+        # An odd write to mepc keeps the capability tag.
+        (
+            "if (ylen_write ? wr_yval.addr[0] : i_mepc_new_value[0]) mepc_wr.ctag = 1'b0;",
+            "if (ylen_write ? 1'b0 : i_mepc_new_value[0]) mepc_wr.ctag = 1'b0;",
+            "p_mepc_odd_untagged",
+        ),
+        # An odd write to dpc keeps the capability tag.
+        (
+            "if (ylen_write ? wr_yval.addr[0] : i_dpc_new_value[0]) dpc_wr.ctag = 1'b0;",
+            "if (ylen_write ? wr_yval.addr[0] : 1'b0) dpc_wr.ctag = 1'b0;",
+            "p_dpc_odd_untagged",
+        ),
+        # A null capability CSR reset with zero derived fields.
+        (
+            "mscratch_cap_q <= riscv_pkg::YPccNull;",
+            "mscratch_cap_q <= '0;",
+            "p_mscratch_wellformed",
+        ),
+        # The vectored range checked against cause 11 instead of 13.
+        (
+            "top_addr = base_addr + XLEN'(4 * HiCause);",
+            "top_addr = base_addr + XLEN'(44);",
+            "p_mtvec_vector_range",
+        ),
+        # The address-set rule without its sealed check.
+        (
+            "keep_tag = cap.ctag && !cap.meta[riscv_pkg::YMetaCT] &&",
+            "keep_tag = cap.ctag &&",
+            # Either trap vector's property reports it.
+            "tvec_never_sealed",
+        ),
+        # A code-pointer CSR that ignores an invalid address.
+        (
+            "code_addr_valid = !translation_active || (drv.e == 6'(riscv_pkg::YMaxE)) ||",
+            "code_addr_valid = 1'b1 || (drv.e == 6'(riscv_pkg::YMaxE)) ||",
+            # Either supervisor code pointer's property reports it.
+            "_invalid_va_untagged",
+        ),
+        # The debug root read as a null capability.
+        (
+            "riscv_pkg::CsrDrootc: read_cap = riscv_pkg::YPccRoot;",
+            "riscv_pkg::CsrDrootc: read_cap = riscv_pkg::YPccNull;",
+            "p_drootc_reads_root",
+        ),
+    ),
+)
+def test_csr_caps_proof_rejects_mutation(
+    tmp_path: Path, original: str, mutated: str, assertion: str
+) -> None:
+    """The capability CSR proof reports a changed write, reset or read rule."""
+    expect_failure(
+        tmp_path, CSR_CAPS_PROOF, "bmc", CSR_CAPS, original, mutated, assertion
+    )
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("source_file", "original", "mutated", "assertion"),
+    (
+        # senvcfg.Y dropped from the readback.
+        (
+            CSR_FILE,
+            "(XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit) |\n"
+            "      (XLEN'(riscv_pkg::RVY) << riscv_pkg::EnvcfgYBit);",
+            "(XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit);",
+            "p_rvy_envcfg_y",
+        ),
+        # Pointer masking offered to an RVY build.
+        (
+            PKG,
+            "localparam bit SsnpmPmlen7  = (`FROST_RVY == 0) &&",
+            "localparam bit SsnpmPmlen7  = (`FROST_RVY == 1) &&",
+            "p_rvy_pmm_zero",
+        ),
+    ),
+)
+def test_csr_file_rvy_proof_rejects_mutation(
+    tmp_path: Path, source_file: Path, original: str, mutated: str, assertion: str
+) -> None:
+    """The RVY csr_file proof reports a missing Y bit or a writable PMM."""
+    expect_failure(
+        tmp_path, CSR_FILE_RVY_PROOF, "bmc", source_file, original, mutated, assertion
+    )
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("original", "mutated"),
+    (
+        # E = 51 counted as infinite.
+        (
+            "assign e_max = (d.e == 6'(riscv_pkg::YMaxE));",
+            "assign e_max = (d.e >= 6'd51);",
+        ),
+        # The exact definition without its base test.
+        (
+            "assign exact_inf = (b.base == '0) && b.top[64];",
+            "assign exact_inf = b.top[64];",
+        ),
+    ),
+)
+def test_inf_proof_rejects_mutation(
+    tmp_path: Path, original: str, mutated: str
+) -> None:
+    """The infinite-bounds proof tells E == 52 from a wider or base-blind test."""
+    expect_failure(
+        tmp_path, INF_PROOF, "bmc", INF_HARNESS, original, mutated, "p_e52_iff_exact"
     )

@@ -111,9 +111,10 @@ module trap_unit #(
     input logic i_sstatus_sie_direct,
 
     // Delegation state. i_mideleg_s packs {SEI, STI, SSI}; i_medeleg indexes
-    // by the synchronous cause code (bits 15:0).
-    input logic [ 2:0] i_mideleg_s,
-    input logic [15:0] i_medeleg,
+    // by the synchronous cause code (bits 15:0; with RVY also the CHERI
+    // causes 32 to 36).
+    input logic [2:0] i_mideleg_s,
+    input logic [riscv_pkg::MedelegW-1:0] i_medeleg,
 
     // Current privilege mode. An interrupt targeting mode x is taken whenever
     // running below x regardless of x's global enable, and never when running
@@ -679,7 +680,16 @@ module trap_unit #(
   assign exception_assist = exception_pending && exception_assist_q;
   assign exception_in_debug = exception_pending && i_debug_mode && !exception_replay &&
       !exception_assist;
-  assign exception_to_s = (i_priv != riscv_pkg::PrivM) && i_medeleg[exception_cause_q[3:0]] &&
+  // The medeleg bit of the registered cause. Without RVY every cause that
+  // reaches here is below 16 and its low four bits index medeleg. With RVY
+  // the index is six bits, so the CHERI causes 32 to 36 select their own
+  // bits, and a cause medeleg has no bit for is not delegated.
+  localparam int unsigned MedelegIdxW = $clog2(riscv_pkg::MedelegW);
+  assign exception_to_s = (i_priv != riscv_pkg::PrivM) &&
+      i_medeleg[exception_cause_q[MedelegIdxW-1:0]] &&
+      (!riscv_pkg::RVY || ((exception_cause_q[XLEN-1:MedelegIdxW] == '0) &&
+                           (exception_cause_q[MedelegIdxW-1:0] <
+                            MedelegIdxW'(riscv_pkg::MedelegW)))) &&
       !exception_ebreak_to_d && !exception_replay && !exception_assist;
 
   // All three interrupt classes select the interrupt PC and zero trap

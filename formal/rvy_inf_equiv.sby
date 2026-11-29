@@ -1,0 +1,27 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+cover: mode cover
+depth 1
+
+[engines]
+smtbmc boolector
+
+[script]
+# RVY (FROST_RVY=1) infinite bounds: for every address and every metadata
+# word passing integrity, E == 52 (the capability CSRs' test) holds exactly
+# when the bounds have base 0 and top >= 2^64 (riscv_pkg::ypcc_chk's infinite),
+# on riscv_pkg's decode and on rvy_cap_reference's. No assumptions.
+read_slang --top rvy_inf_equiv --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_cap_reference.sv rvy_inf_equiv.sv
+hierarchy -top rvy_inf_equiv
+script free_undefined.ys
+prep -top rvy_inf_equiv
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+rvy_cap_reference.sv
+rvy_inf_equiv.sv
+free_undefined.ys

@@ -1470,6 +1470,41 @@ package riscv_pkg;
   localparam bit [11:0] CsrDscratch0 = 12'h7B2;
   localparam bit [11:0] CsrDscratch1 = 12'h7B3;
   localparam bit [11:0] CsrDdata = 12'h7B4;
+  // RVY CSRs (riscv-cheri CHERI_CSR.csv); they exist only with RVY. The
+  // thread identifier capabilities, one per privilege level:
+  localparam bit [11:0] CsrUtidc = 12'h07F;
+  localparam bit [11:0] CsrStidc = 12'h17F;
+  localparam bit [11:0] CsrMtidc = 12'h37F;
+  // The debug root capability and its selector. They require Debug Mode, as
+  // the other debug CSRs do. Only the Root Executable capability is exposed,
+  // so the selector is read-only zero.
+  localparam bit [11:0] CsrDrootcsel = 12'h7BD;
+  localparam bit [11:0] CsrDrootc = 12'h7BE;
+  // menvcfg.Y and senvcfg.Y (bit 9, riscv-cheri img/menvcfgmodereg.edn and
+  // img/senvcfgreg.edn): RVY is enabled below the CSR's level. Read-only one
+  // with RVY, which has no integer-pointer mode to fall back to; read-only
+  // zero without it.
+  localparam int unsigned EnvcfgYBit = 9;
+  // The TIDC bit (bit 3) of mstateen0 and sstateen0 (riscv-cheri
+  // riscv-priv-integration.adoc, "Smstateen Integration" and "Ssstateen
+  // Integration"): below M, stidc and utidc need mstateen0.TIDC, and in
+  // U-mode utidc also needs sstateen0.TIDC. Writable with RVY; read-only
+  // zero without it.
+  localparam int unsigned StateenTidcBit = 3;
+
+  // Whether a CSR access needs the system-register permission (ASR) of the
+  // PCC, with RVY (riscv-unpriv-integration.adoc, "ASR-permission"): every
+  // access to a privileged CSR, which is one whose address names a privilege
+  // level above U (bits 9:8), and a write to a thread identifier CSR at any
+  // level. Unprivileged CSRs (FP state, vector state, the user counters)
+  // need none. Debug Mode grants the permission (debug-integration.adoc);
+  // the caller applies that.
+  function automatic logic rvy_csr_needs_asr(input logic [11:0] addr, input logic write_intent);
+    unique case (addr)
+      CsrMtidc, CsrStidc, CsrUtidc: rvy_csr_needs_asr = write_intent;
+      default: rvy_csr_needs_asr = (addr[9:8] != 2'b00);
+    endcase
+  endfunction
   // dcsr fields. xdebugver=4 (0.13); stepie/stopcount/stoptime hardwired 0;
   // mprven hardwired 1 (MPRV keeps its M-mode meaning in Debug Mode).
   localparam int unsigned DcsrEbreakMBit = 15;
@@ -1612,6 +1647,16 @@ package riscv_pkg;
   // an external write to its line. trap_unit changes no CSR or privilege
   // state; this custom-use cause is never architecturally visible.
   localparam bit [XLEN-1:0] ExcMemReplay = XLEN'(24);
+  // RVY causes (riscv-cheri attributes.adoc, cheri_excep_cause_*), raised
+  // only with RVY: the CHERI instruction, load and store/AMO access faults of
+  // a failed PCC or authority check, the load capability fault (Svyrg, which
+  // FROST does not implement) and the store/AMO page fault of a capability
+  // store through a page without PTE.Y.
+  localparam bit [XLEN-1:0] ExcCheriInstrFault = XLEN'(32);
+  localparam bit [XLEN-1:0] ExcCheriLoadFault = XLEN'(33);
+  localparam bit [XLEN-1:0] ExcCheriStoreFault = XLEN'(34);
+  localparam bit [XLEN-1:0] ExcCheriPteLoadFault = XLEN'(35);
+  localparam bit [XLEN-1:0] ExcCheriPteStoreFault = XLEN'(36);
 
   // medeleg implemented-bit mask (WARL): causes 0-9, 12, 13, and 15 are
   // delegable. Cause 11 (ecall from M) is read-only zero per the privileged
@@ -2166,8 +2211,12 @@ package riscv_pkg;
 
   // Offer each PMLEN only when every configured physical region lies below
   // 2**(XLEN-PMLEN-2), as required by the equivalence argument above.
-  localparam bit SsnpmPmlen7  = PmaAddressLimit <= (64'(1) << (XLEN - 7 - 2));
-  localparam bit SsnpmPmlen16 = PmaAddressLimit <= (64'(1) << (XLEN - 16 - 2));
+  // An RVY build offers neither: it has no pointer masking, so senvcfg.PMM
+  // is read-only zero there (the RVY pointer-masking chapter is experimental
+  // and changes the base capability instructions).
+  localparam bit SsnpmPmlen7 = (`FROST_RVY_ON == 0) && (PmaAddressLimit <= (64'(1) << (XLEN - 7 - 2)));
+  localparam bit SsnpmPmlen16 = (`FROST_RVY_ON == 0) &&
+      (PmaAddressLimit <= (64'(1) << (XLEN - 16 - 2)));
 
   // senvcfg.PMM write legalization: an unsupported value keeps the old one.
   function automatic logic [1:0] pmm_warl(input logic [1:0] written, input logic [1:0] old);
@@ -3310,7 +3359,15 @@ package riscv_pkg;
   // Width of a register value in the rename, issue, completion and commit
   // paths. Without RVY it is FLEN; with RVY the same paths carry a yval_t,
   // and a scalar or FP value occupies the low bits with zeros above.
-  localparam int unsigned ValW  = RVY ? YValW : FLEN;
+  localparam int unsigned ValW = RVY ? YValW : FLEN;
+
+  // medeleg with RVY: the CHERI causes 32 to 36 are also delegable
+  // (riscv-priv-integration.adoc, "Machine Trap Delegation Register"), so
+  // the register is 37 bits wide. Without RVY it is the 16 bits of
+  // MedelegMask.
+  localparam int unsigned MedelegW = RVY ? 37 : 16;
+  localparam bit [XLEN-1:0] MedelegMaskFull =
+      MedelegMask | (RVY ? XLEN'(64'h0000_001F_0000_0000) : XLEN'(0));
 
   // Whether a carried value is a scalar: zero above XLEN. Always true without
   // RVY. Checks of what a carrier may hold are written with this function.
@@ -3335,6 +3392,8 @@ package riscv_pkg;
   localparam int unsigned YMetaG = 43;  // Zylg global flag
   localparam int unsigned YMetaP = 44;  // Zyhybrid pointer mode: reserved here
   localparam int unsigned YMetaApLo = 45;
+  localparam int unsigned YMetaX = YMetaApLo + 3;  // execute permission
+  localparam int unsigned YMetaAsr = YMetaApLo + 4;  // system-register permission
   localparam int unsigned YMW = 14;  // mantissa width of T and B
   localparam int unsigned YMaxE = 52;  // CAP_MAX_E
 
@@ -3750,7 +3809,11 @@ package riscv_pkg;
     ydrv_t             drv;
     logic              ctag;
   } ypcc_t;
+  localparam int unsigned YPccW = YMetaW + YDrvW + 1;  // $bits(ypcc_t)
   localparam ypcc_t YPccRoot = {YRootMeta, YDrvZero, 1'b1};
+  // A null capability in the same form: zero metadata, the derived fields of
+  // zero metadata, no capability tag.
+  localparam ypcc_t YPccNull = {YMetaW'(0), YDrvZero, 1'b0};
 
   // CDB arbiter input slots
   localparam int unsigned NumFus = 8;
@@ -3805,6 +3868,21 @@ package riscv_pkg;
 
   typedef logic [ExcCauseWidth-1:0] exc_cause_t;
 
+  // RVY: the CHERI causes 32 to 36 do not fit exc_cause_t. Inside the core
+  // they travel as 16 to 20, which no other cause uses (like ExcMemReplay,
+  // these codes are never architecturally visible), and exc_cause_arch gives
+  // the architectural cause where cpu_ooo hands it to trap_unit.
+  localparam exc_cause_t ExcCodeCheriInstrFault = 5'd16;  // ExcCheriInstrFault (32)
+  localparam exc_cause_t ExcCodeCheriLoadFault = 5'd17;  // ExcCheriLoadFault (33)
+  localparam exc_cause_t ExcCodeCheriStoreFault = 5'd18;  // ExcCheriStoreFault (34)
+  localparam exc_cause_t ExcCodeCheriPteLoadFault = 5'd19;  // ExcCheriPteLoadFault (35)
+  localparam exc_cause_t ExcCodeCheriPteStoreFault = 5'd20;  // ExcCheriPteStoreFault (36)
+
+  function automatic logic [XLEN-1:0] exc_cause_arch(input exc_cause_t cause);
+    exc_cause_arch = (RVY && (cause[4:3] == 2'b10) && (cause[2:0] <= 3'd4)) ?
+        (ExcCheriInstrFault | XLEN'(cause[2:0])) : XLEN'(cause);
+  endfunction
+
   // xtval of a synchronous exception at the ROB head; cpu_ooo ("xtval for
   // synchronous exceptions") says where each source comes from. A data
   // misaligned, page or access fault reports its address after the
@@ -3832,6 +3910,12 @@ package riscv_pkg;
       ExcIllegalInstr[ExcCauseWidth-1:0]: exception_tval = XLEN'(insn);
       default: exception_tval = '0;
     endcase
+    // RVY: a CHERI load or store/AMO access fault reports the address of the
+    // access, parked in the entry's value slot like a page fault's. A CHERI
+    // instruction access fault reports zero (the default above); xepc has
+    // its address. An RVY build has no pointer masking, so no transform.
+    if (RVY && ((cause == ExcCodeCheriLoadFault) || (cause == ExcCodeCheriStoreFault)))
+      exception_tval = value;
   endfunction
 
   // The pointer-masking mode exception_tval applies for a cause, Off for a

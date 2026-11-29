@@ -297,6 +297,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/commit/commit_actions.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/commit_bus/commit_bus_pipeline.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv \
         $(ROOT)/hw/sim/perf_csr_half_test_harness.sv
 VERILOG_SOURCES :=

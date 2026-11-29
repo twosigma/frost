@@ -290,7 +290,8 @@ def formal_cases(root: Path = ROOT) -> list[SlangCase]:
     settings. Replay final-top chparam settings only. Secondary-module
     rewrites, deletes, renames, cutpoints, and solver commands are not replayed.
     Replay explicit typed blackboxes. Deleted child types use their real
-    interfaces as blackboxes.
+    interfaces as blackboxes, and so does an RTL module copied in from a
+    stashed design under its own name.
     """
     cases: dict[tuple[object, ...], SlangCase] = {}
     for sby in sorted((root / "formal").glob("*.sby")):
@@ -438,6 +439,20 @@ def formal_cases(root: Path = ROOT) -> list[SlangCase]:
                             parameters[words[-1]][words[i + 1]] = words[i + 2]
                 elif words[0] in ("prep", "hierarchy") and "-top" in words:
                     top = words[words.index("-top") + 1]
+                elif words[:2] == ["design", "-copy-from"] and "-as" in words:
+                    # An RTL module copied in under its own name from a
+                    # stashed design was read in that design's view (an
+                    # earlier segment). Where this view does not read its
+                    # source, it is a typed black box, as a deleted child is.
+                    module = words[words.index("-as") + 1]
+                    if (
+                        module == words[-1]
+                        and len(list((root / "hw/rtl").rglob(module + ".sv"))) == 1
+                        and not any(
+                            Path(s).stem == module for u in units for s in u.sources
+                        )
+                    ):
+                        abstracts.add(module)
                 elif words[0] == "delete":
                     abstracts.update(
                         w[2:].lstrip("*")

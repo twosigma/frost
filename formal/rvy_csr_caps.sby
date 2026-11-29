@@ -1,0 +1,28 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 6
+cover: mode cover
+cover: depth 6
+
+[engines]
+smtbmc boolector
+
+[script]
+# The RVY capability CSRs, built with FROST_RVY=1: every capability CSR stays
+# well formed from reset, null capabilities reset with the bounds of zero
+# metadata, an odd write to mepc, sepc or dpc clears the capability tag,
+# mtvec and stvec never hold a tagged sealed capability or one whose largest
+# vector is unrepresentable, and drootc reads the Infinite capability.
+read_slang --top rvy_csr_caps --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_csr_caps.sv
+hierarchy -top rvy_csr_caps
+script free_undefined.ys
+prep -top rvy_csr_caps -flatten
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv
+free_undefined.ys

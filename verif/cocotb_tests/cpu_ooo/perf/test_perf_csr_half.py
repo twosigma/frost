@@ -28,6 +28,7 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+from config import RVY
 
 from cocotb_tests.directed import CheckedBins
 from .csr_state import ADDRESSES, CSR_CASES, FCSR, FFLAGS, FRM, MSCRATCH, CsrState
@@ -1120,19 +1121,22 @@ async def test_pbmte_readback_and_rmw(dut: Any) -> None:
     menvcfg, senvcfg = 0x30A, 0x10A
     pbmte = 1 << 62
     cbo = 0xD1
-    assert await s.access(menvcfg) == 0
+    # With RVY both registers also read their Y bit (bit 9), which is
+    # read-only one.
+    y = (1 << 9) if RVY else 0
+    assert await s.access(menvcfg) == y
     await s.access(menvcfg, pbmte | cbo, 1)
-    assert await s.access(menvcfg) == pbmte | cbo
+    assert await s.access(menvcfg) == pbmte | cbo | y
     await s.access(menvcfg, pbmte, 3)
-    assert await s.access(menvcfg) == cbo
+    assert await s.access(menvcfg) == cbo | y
     await s.access(menvcfg, pbmte, 2)
-    assert await s.access(menvcfg) == pbmte | cbo
+    assert await s.access(menvcfg) == pbmte | cbo | y
     await s.access(senvcfg, pbmte | cbo, 1)
-    assert await s.access(senvcfg) == cbo
-    assert await s.access(menvcfg) == pbmte | cbo
+    assert await s.access(senvcfg) == cbo | y
+    assert await s.access(menvcfg) == pbmte | cbo | y
     await s.step(rst=1, raw_valid=0)
     await s.step(rst=0)
-    assert await s.access(menvcfg) == 0
+    assert await s.access(menvcfg) == y
 
 
 @cocotb.test()

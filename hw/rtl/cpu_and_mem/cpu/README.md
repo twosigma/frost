@@ -1417,6 +1417,10 @@ define the following fields. All eight registers reset to zero.
 | `mstateen3` | `0x30F` | `0x8000000000000000` | SE3 (63): `sstateen3` |
 | `sstateen0`–`sstateen3` | `0x10C`–`0x10F` | `0` | No implemented user state requires these enables |
 
+With RVY, bit 3 (TIDC) of `mstateen0` and `sstateen0` is also writable.
+Below M, `stidc` and `utidc` need `mstateen0`.TIDC, and `utidc` in U-mode
+also needs `sstateen0`.TIDC, which reads zero while `mstateen0`.TIDC is zero.
+
 All other bits are read-only zero. In state-enable register 0, C (0) has
 no custom state accessible below M: profiling CSRs require M and `ddata`
 requires Debug Mode. FCSR (1) reads zero because `misa.F=1`; F/D use FS,

@@ -253,6 +253,16 @@ module reorder_buffer #(
     // legal only in Debug Mode. The allocation legality check samples this
     // registered bit; it changes only through a flushing trap or DRET.
     input logic i_debug_mode,
+    // RVY: the PCC lacks the system-register permission (ASR). The
+    // allocation legality check samples it for privileged CSR accesses, MRET
+    // and SRET. Every change of the PCC flushes the younger entries, so the
+    // sample remains exact for every surviving entry.
+    input logic i_rvy_asr_denied = 1'b0,
+    // RVY: Smstateen blocks an access to stidc ([0]) or utidc ([1]) at the
+    // current privilege (csr_file: mstateen0.TIDC below M, and sstateen0.TIDC
+    // too for utidc in U-mode). Only a CSR write changes either, and CSRs
+    // serialize, so the sample remains exact.
+    input logic [1:0] i_rvy_tidc_blocked = '0,
 
     // mcounteren counter-enable bits from csr_file ([0]=CY/cycle, [1]=TM/time,
     // [2]=IR/instret, [3..10]=HPM3..HPM10).
@@ -453,6 +463,15 @@ module reorder_buffer #(
     csr_is_uhpm_zero = (addr[11:5] == 7'b1100_000) && (addr[4:0] >= 5'd11);
   endfunction
 
+  // RVY CSRs: the thread identifier capabilities and the debug root
+  // capability with its selector. They exist only with RVY (the caller
+  // tests riscv_pkg::RVY).
+  function automatic logic csr_is_rvy(input logic [11:0] addr);
+    csr_is_rvy = (addr == riscv_pkg::CsrMtidc) || (addr == riscv_pkg::CsrStidc) ||
+        (addr == riscv_pkg::CsrUtidc) || (addr == riscv_pkg::CsrDrootcsel) ||
+        (addr == riscv_pkg::CsrDrootc);
+  endfunction
+
   // CSR existence map. An access to an address outside this set raises
   // illegal-instruction at every privilege, as the privileged spec requires.
   // OpenSBI probes optional CSRs by catching that trap, so reading
@@ -514,7 +533,9 @@ module reorder_buffer #(
       riscv_pkg::CsrMperfSel, riscv_pkg::CsrMperfCtl, riscv_pkg::CsrMperfData,
       riscv_pkg::CsrMperfDataH, riscv_pkg::CsrMperfCount:
       csr_addr_exists = 1'b1;
-      default: csr_addr_exists = csr_is_mhpm(addr) || csr_is_uhpm_zero(addr) || csr_is_vector(addr);
+      default:
+      csr_addr_exists = csr_is_mhpm(addr) || csr_is_uhpm_zero(addr) || csr_is_vector(addr) ||
+          (riscv_pkg::RVY && csr_is_rvy(addr));
     endcase
   endfunction
 
@@ -528,6 +549,19 @@ module reorder_buffer #(
         (addr == riscv_pkg::CsrVxrm) || (addr == riscv_pkg::CsrVcsr) ||
         (addr == riscv_pkg::CsrVl) || (addr == riscv_pkg::CsrVtype) ||
         (addr == riscv_pkg::CsrVlenb));
+  endfunction
+
+  // RVY (the caller tests riscv_pkg::RVY): an instruction that needs the
+  // system-register permission of the PCC
+  // (riscv-cheri riscv-unpriv-integration.adoc, "ASR-permission"): an access
+  // to a privileged CSR or a write to a thread identifier CSR, MRET and SRET.
+  // DRET needs none, and Debug Mode grants the permission. Without it the
+  // instruction is illegal, like one lacking privilege; it has no effect, so
+  // a refused mtopei or stopei access claims no interrupt.
+  function automatic logic rvy_asr_fault(input riscv_pkg::reorder_buffer_alloc_req_t req);
+    rvy_asr_fault = i_rvy_asr_denied && !i_debug_mode &&
+        ((req.is_csr && riscv_pkg::rvy_csr_needs_asr(req.csr_addr, req.csr_write_intent)) ||
+         ((req.is_mret || req.is_sret) && !req.is_dret));
   endfunction
 
   function automatic logic csr_static_illegal(input logic is_csr, input logic [11:0] addr,
@@ -588,7 +622,11 @@ module reorder_buffer #(
           csr_static_illegal(req.is_csr, req.csr_addr, req.csr_write_intent) ||
           (fs_gated_op(req.is_fp_instruction, req.is_csr, req.csr_addr) && i_mstatus_fs_off) ||
           (req.is_csr && csr_is_vector(req.csr_addr) && i_mstatus_vs_off) ||
-          (req.fp_dyn_rm && (i_frm > riscv_pkg::FRM_RMM));
+          (req.fp_dyn_rm && (i_frm > riscv_pkg::FRM_RMM)) ||
+          (riscv_pkg::RVY && rvy_asr_fault(req)) ||
+          (riscv_pkg::RVY && req.is_csr &&
+           (((req.csr_addr == riscv_pkg::CsrStidc) && i_rvy_tidc_blocked[0]) ||
+            ((req.csr_addr == riscv_pkg::CsrUtidc) && i_rvy_tidc_blocked[1])));
     end
   endfunction
 

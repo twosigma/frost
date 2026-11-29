@@ -2106,7 +2106,7 @@ module frost_rvfi_platform #(
       .i_trap_target(cpu_inst.trap_entry_target),
       .i_priv(cpu_inst.csr_priv),
       .i_csr_wb_pending(cpu_inst.commit_actions_inst.csr_wb_pending),
-      .i_csr_wb_data(cpu_inst.commit_actions_inst.csr_read_data),
+      .i_csr_wb_data(cpu_inst.commit_actions_inst.csr_read_data[riscv_pkg::XLEN-1:0]),
       .i_sq_commit_valid(cpu_inst.u_tomasulo.sq_commit_valid),
       .i_sq_commit_valid_2(cpu_inst.u_tomasulo.sq_commit_valid_2),
       .i_sq_write_en(cpu_inst.sq_mem_write_en),

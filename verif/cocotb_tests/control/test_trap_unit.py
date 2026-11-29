@@ -19,6 +19,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
+from config import RVY
 
 
 MSTATUS_MIE = 1 << 3
@@ -1198,3 +1199,47 @@ async def test_csr_refresh_does_not_stall_other_control_takes(dut: Any) -> None:
             break
     else:
         raise AssertionError("CSR refresh blocked debug entry")
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_rvy_cheri_causes_delegate_by_their_own_medeleg_bit(dut: Any) -> None:
+        """Causes 32 to 36 delegate by medeleg bits 32 to 36, never by a low alias."""
+        Clock(dut.i_clk, 10, unit="ns").start()
+        for cause in range(32, 37):
+            for medeleg, to_s in (
+                (0, False),
+                (1 << cause, True),
+                # Every other bit set, including the low-bit aliases 0 to 4.
+                (((1 << 37) - 1) & ~(1 << cause), False),
+            ):
+                await _reset(dut)
+                dut.i_priv.value = PRIV_U
+                dut.i_medeleg.value = medeleg
+                dut.i_exception_cause.value = cause
+                dut.i_exception_valid.value = 1
+                await RisingEdge(dut.i_clk)
+                dut.i_exception_valid.value = 0
+                await Timer(1, unit="ns")
+                assert int(dut.o_trap_taken.value) == 1, cause
+                assert int(dut.o_trap_to_s.value) == int(to_s), (cause, hex(medeleg))
+                assert int(dut.o_trap_cause.value) == cause
+                assert int(dut.o_trap_target.value) == (0x5000 if to_s else 0x1000)
+
+    @cocotb.test()
+    async def test_rvy_cheri_causes_from_m_never_delegate(dut: Any) -> None:
+        """A CHERI exception taken in M mode stays in M mode."""
+        Clock(dut.i_clk, 10, unit="ns").start()
+        for cause in range(32, 37):
+            await _reset(dut)
+            dut.i_priv.value = PRIV_M
+            dut.i_medeleg.value = (1 << 37) - 1
+            dut.i_exception_cause.value = cause
+            dut.i_exception_valid.value = 1
+            await RisingEdge(dut.i_clk)
+            dut.i_exception_valid.value = 0
+            await Timer(1, unit="ns")
+            assert int(dut.o_trap_taken.value) == 1, cause
+            assert int(dut.o_trap_to_s.value) == 0, cause
+            assert int(dut.o_trap_cause.value) == cause

@@ -90,6 +90,7 @@ from cocotb_tests.debug.jtag_dtm import (
     store,
 )
 from cocotb_tests.sim_assertions import simulation_assertions_enabled
+from config import RVY
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     RESET_CYCLES,
@@ -124,11 +125,16 @@ CSR_STVAL = 0x143
 
 
 def _expected_misa() -> int:
-    """Return the ISA register value selected by the simulation build."""
+    """Return the ISA register value selected by the simulation build.
+
+    RV64 IMAFDC + B + S + U, V (bit 21) when the build advertises it, X (bit
+    23) with the profiling counters, and Y (bit 24) with RVY.
+    """
     return (
         0x8000_0000_0014_112F
         | (int(os.environ.get("FROST_EXPECT_MISA_V", "0")) << 21)
         | (int(os.environ.get("FROST_EXPECT_MISA_X", "0")) << 23)
+        | (int(RVY) << 24)
     )
 
 

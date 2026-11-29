@@ -14,6 +14,7 @@ smtbmc boolector
 
 [script]
 read -sv riscv_pkg.sv
+read -sv rvy_csr_caps.sv
 read_verilog -formal -D SYNTHESIS -D CSR_SSCOFPMF_PROOF -sv csr_file.sv
 prove_integrated: chparam -set COMMIT_EXCLUDES_CONTROL_TAKE 1 csr_file
 prove_perf_off: chparam -set COMMIT_EXCLUDES_CONTROL_TAKE 1 -set PERF_COUNTERS 0 csr_file
@@ -29,5 +30,6 @@ select -assert-none t:$check r:FLAVOR=assume %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv
 ../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
 free_undefined.ys

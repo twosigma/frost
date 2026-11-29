@@ -34,7 +34,9 @@ module commit_actions #(
     input riscv_pkg::reorder_buffer_commit_t                          i_rob_commit,
     input riscv_pkg::reorder_buffer_commit_t                          i_rob_commit_2,
     input logic                                                       i_rob_commit_valid,
-    input logic                              [              XLEN-1:0] i_csr_read_data,
+    // The value a committing CSR instruction read: with RVY a capability
+    // CSR's whole capability.
+    input logic                              [   riscv_pkg::ValW-1:0] i_csr_read_data,
     // Registered in cpu_ooo: an instruction retired without a ROB commit in
     // the previous cycle.
     input logic                                                       i_retired_without_commit,
@@ -70,10 +72,10 @@ module commit_actions #(
   localparam int unsigned ValW = riscv_pkg::ValW;
 
   // Port aliases.
-  riscv_pkg::reorder_buffer_commit_t            rob_commit;
-  riscv_pkg::reorder_buffer_commit_t            rob_commit_2;
-  logic                                         rob_commit_valid;
-  logic                              [XLEN-1:0] csr_read_data;
+  riscv_pkg::reorder_buffer_commit_t                       rob_commit;
+  riscv_pkg::reorder_buffer_commit_t                       rob_commit_2;
+  logic                                                    rob_commit_valid;
+  logic                              [riscv_pkg::ValW-1:0] csr_read_data;
   assign rob_commit       = i_rob_commit;
   assign rob_commit_2     = i_rob_commit_2;
   assign rob_commit_valid = i_rob_commit_valid;

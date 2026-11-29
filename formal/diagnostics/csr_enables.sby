@@ -12,7 +12,7 @@ smtbmc boolector
 [script]
 # csr_file:bmc, leaving privilege, mutually exclusive takes and commit intact.
 read -formal -sv riscv_pkg.sv
-read -formal -sv csr_file.sv
+read -formal -sv rvy_csr_caps.sv csr_file.sv
 hierarchy -top csr_file
 script free_undefined.ys
 prep -top csr_file
@@ -23,5 +23,6 @@ select -assert-count 31 t:$check r:FLAVOR=cover %i
 
 [files]
 ../../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../../hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv
 ../../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
 ../free_undefined.ys

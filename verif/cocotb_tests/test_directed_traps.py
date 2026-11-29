@@ -31,7 +31,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
-from config import MASK32, MASK_XLEN, NOP_INSTRUCTION, PIPELINE_DEPTH, XLEN
+from config import MASK32, MASK_XLEN, NOP_INSTRUCTION, PIPELINE_DEPTH, RVY, XLEN
 from encoders.op_tables import I_ALU
 from models.memory_model import MemoryModel
 from cocotb_tests.test_helpers import DUTInterface, read_port_ram_entry
@@ -2426,3 +2426,138 @@ async def test_single_cycle_csr_irq_refresh(dut: Any) -> None:
         assert (
             not core.csr_irq_update_q.value and not core.csr_irq_dispatch_hold_q.value
         )
+
+
+# ============================================================================
+# RVY: capability CSRs through the whole core
+# ============================================================================
+RVY_ROOT_META = 0xF01F_E800_0000_0000  # riscv_pkg::YRootMeta, the Infinite capability
+
+
+def rvy_value(addr: int, meta: int = 0, tag: int = 0) -> int:
+    """Return a register value: address, metadata, capability tag.
+
+    The derived fields above the tag are stored XORed with those of zero
+    metadata, and the Infinite capability has the same ones, so they are zero
+    for both forms used here.
+    """
+    return (tag << 128) | (meta << 64) | addr
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_directed_rvy_capability_csrs(dut: Any) -> None:
+        """CSR instructions read and write capability CSRs whole.
+
+        CSRRW with a register writes metadata and tag; the other forms write
+        the address by the address-set rule; an odd write to mepc clears the
+        tag; an integer result has no metadata; menvcfg.Y and senvcfg.Y read
+        one.
+        """
+        from encoders.op_tables import CSRS, I_ALU
+
+        config = TestConfig(num_loops=100)
+        dut_if = DUTInterface(dut)
+        dut_if.instruction = 0x00000013
+        Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+        await dut_if.reset_dut(config.reset_cycles)
+
+        async def issue(instr: int) -> None:
+            await FallingEdge(dut_if.clock)
+            await dut_if.wait_ready()
+            dut_if.instruction = instr
+            await RisingEdge(dut_if.clock)
+
+        async def run(*instrs: int) -> None:
+            for instr in instrs:
+                await issue(instr)
+            # A CSR instruction executes alone at the head of the ROB.
+            for _ in range(4 * PIPELINE_DEPTH):
+                await issue(0x00000013)
+
+        csrrw, csrrs = CSRS["csrrw"], CSRS["csrrs"]
+        csrrwi, csrrsi = CSRS["csrrwi"], CSRS["csrrsi"]
+        addi, _ = I_ALU["addi"]
+        mtvec, mscratch, mepc = 0x305, 0x340, 0x341
+        utidc, stidc, senvcfg, menvcfg = 0x07F, 0x17F, 0x10A, 0x30A
+        root = rvy_value(0, RVY_ROOT_META, 1)
+
+        await run()
+
+        # mtvec resets to the Infinite capability, and a read gives it whole.
+        await run(csrrs(5, mtvec, 0))
+        assert dut_if.read_register_value(5) == root
+
+        # A whole write (CSRRW with a register) keeps metadata and tag.
+        await run(csrrw(0, mscratch, 5), csrrs(6, mscratch, 0))
+        assert dut_if.read_register_value(6) == root
+
+        # An odd write to mepc clears its tag and stores the even address.
+        await run(csrrwi(0, mepc, 1), csrrs(7, mepc, 0))
+        assert dut_if.read_register_value(7) == rvy_value(0, RVY_ROOT_META, 0)
+
+        # A whole write of an even address restores it.
+        await run(csrrw(0, mepc, 5), csrrs(8, mepc, 0))
+        assert dut_if.read_register_value(8) == root
+
+        # An integer result has no metadata, so writing it whole to mtvec
+        # leaves a null capability at that address.
+        await run(addi(9, 0, 0x100), csrrw(0, mtvec, 9), csrrs(10, mtvec, 0))
+        assert dut_if.read_register_value(9) == 0x100
+        assert dut_if.read_register_value(10) == rvy_value(0x100)
+
+        # The set form changes the address only (the address-set rule).
+        await run(csrrsi(0, mscratch, 8), csrrs(11, mscratch, 0))
+        assert dut_if.read_register_value(11) == rvy_value(8, RVY_ROOT_META, 1)
+
+        # Thread identifier capabilities: whole, and address only.
+        await run(csrrw(0, utidc, 5), csrrs(12, utidc, 0))
+        assert dut_if.read_register_value(12) == root
+        await run(csrrsi(0, stidc, 5), csrrs(13, stidc, 0))
+        assert dut_if.read_register_value(13) == rvy_value(5)
+
+        # The Y bit (bit 9) of both environment configuration registers.
+        await run(csrrs(14, senvcfg, 0), csrrs(15, menvcfg, 0))
+        assert dut_if.read_register_value(14) == 1 << 9
+        assert dut_if.read_register_value(15) == 1 << 9
+
+        # Integer arithmetic on a capability gives an integer.
+        await run(addi(16, 5, 4))
+        assert dut_if.read_register_value(16) == 4
+
+    @cocotb.test()
+    async def test_directed_rvy_reset_clears_register_tags(dut: Any) -> None:
+        """A capability left in the register file does not survive a reset.
+
+        The file is a RAM that keeps its contents through a reset. x5 holds a
+        tagged capability there; after the reset YMV copies it and YTAGR reads
+        its tag, and both see NULL.
+        """
+        config = TestConfig(num_loops=100)
+        dut_if = DUTInterface(dut)
+        dut_if.instruction = 0x00000013
+        Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+        # Deposit into the RAM without marking the register as written.
+        tagged = rvy_value(0x8000_1000, RVY_ROOT_META, 1)
+        dut_if._deposit_regfile_value(
+            dut_if._int_regfile_inst(), dut_if._INT_RF_READ_PORTS, 5, tagged
+        )
+        await dut_if.reset_dut(config.reset_cycles)
+        assert dut_if.read_register_value(5) == tagged, "the RAM lost the deposit"
+
+        async def issue(instr: int) -> None:
+            await FallingEdge(dut_if.clock)
+            await dut_if.wait_ready()
+            dut_if.instruction = instr
+            await RisingEdge(dut_if.clock)
+
+        opc_rvy = 0x7B
+        ymv_x6_x5 = (0b0000011 << 25) | (5 << 15) | (6 << 7) | opc_rvy
+        ytagr_x7_x5 = (
+            (0b1111010 << 25) | (0b00100 << 20) | (5 << 15) | (7 << 7) | opc_rvy
+        )
+        for instr in (0x00000013,) * 8 + (ymv_x6_x5, ytagr_x7_x5) + (0x00000013,) * 24:
+            await issue(instr)
+        assert dut_if.read_register_value(6) == 0, "YMV copied a stale capability"
+        assert dut_if.read_register_value(7) == 0, "YTAGR read a stale tag"

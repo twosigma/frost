@@ -40,7 +40,7 @@ vector_presat_bmc: smtbmc boolector -- -g
 
 [script]
 read -formal -sv riscv_pkg.sv
-read -formal -sv csr_file.sv
+read -formal -sv rvy_csr_caps.sv csr_file.sv
 # The top-level default: profiling counters absent.
 bmc_perf_off: chparam -set PERF_COUNTERS 0 csr_file
 # The vector state (mstatus.VS and the vector CSRs) at VLEN 256.
@@ -70,5 +70,6 @@ vector_bmc: select -assert-count 188 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv
 ../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
 free_undefined.ys

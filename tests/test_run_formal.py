@@ -3721,6 +3721,26 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "rvy_inf_equiv.sby",
+        "RVY infinite bounds: the capability CSRs' E == 52 test equals base 0 and "
+        "top at least 2^64 for every capability passing integrity",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "rvy_csr_caps.sby",
+        "RVY capability CSRs stay well formed from reset, an odd write to mepc, "
+        "sepc or dpc clears the capability tag, the trap vectors hold no sealed or "
+        "unrepresentable capability, and the debug root reads the Infinite capability",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "csr_file_rvy.sby",
+        "CSR state transitions with RVY: the csr_file properties on the RVY build, "
+        "the read-only Y bits of menvcfg and senvcfg, senvcfg.PMM read-only zero, "
+        "and scalar reads of the CSRs that are not capabilities",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
         "decoded_bundle_queue.sby",
         "Decoded bundles preserve FIFO order through bypass, backpressure, flush, and "
         "wraparound",
@@ -16324,10 +16344,10 @@ TWIN_COMPARISONS = {
         primitive_points=2,
         all_points=14717,
         top="csr_file",
-        gold_inputs=("read -sv -D SYNTHESIS riscv_pkg.sv csr_file.sv",),
+        gold_inputs=("read -sv -D SYNTHESIS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv",),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
-            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
+            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv",
         ),
         registers=116,
         clock="i_clk",
@@ -16341,12 +16361,12 @@ TWIN_COMPARISONS = {
         all_points=14949,
         top="csr_file",
         gold_inputs=(
-            "read -sv -D SYNTHESIS riscv_pkg.sv csr_file.sv",
+            "read -sv -D SYNTHESIS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv",
             "chparam -set VECTOR 1 -set VLEN 256 csr_file",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
-            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
+            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv",
             "chparam -set VECTOR 1 -set VLEN 256 csr_file",
         ),
         registers=131,

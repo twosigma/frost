@@ -990,7 +990,7 @@ module cpu_ooo #(
   logic [XLEN-1:0] csr_mstatus, csr_mie, csr_mepc;
   logic [XLEN-1:0] csr_stvec, csr_sepc;
   logic csr_sstatus_sie_direct;
-  logic [15:0] csr_medeleg;
+  logic [riscv_pkg::MedelegW-1:0] csr_medeleg;
   logic [2:0] csr_mideleg_s;
   logic [2:0] csr_s_pending;
   logic [riscv_pkg::CounterMaskBits-1:0] csr_scounteren;
@@ -998,6 +998,7 @@ module cpu_ooo #(
   logic csr_lcof_pending, csr_mideleg_lcof;
   logic csr_stimecmp_blocked;
   logic [7:0] csr_stateen_blocked;
+  logic [1:0] csr_rvy_tidc_blocked;
   logic csr_mireg_illegal, csr_sireg_illegal, csr_stopei_illegal;
   logic csr_sret_illegal, csr_sfence_illegal, csr_wfi_illegal, csr_priv_is_u;
   // Registered translation-invalidate pulse from csr_file: every satp access,
@@ -3004,7 +3005,10 @@ module cpu_ooo #(
   logic [2:0] frm_csr;
 
   // CSR read data
-  logic [XLEN-1:0] csr_read_data;  // registered (1-cycle latency)
+  logic [riscv_pkg::ValW-1:0] csr_read_data;  // registered (1-cycle latency)
+  // RVY: the architectural PCC without its address (see gen_rvy_pcc).
+  // Without RVY it has no driver, and nothing reads it.
+  riscv_pkg::ypcc_t rvy_arch_pcc;
   logic [XLEN-1:0] csr_mtvec;
   logic csr_mtvec_traps_misaligned;  // |mtvec[XLEN-1:2], registered in csr_file
 
@@ -3189,6 +3193,8 @@ module cpu_ooo #(
       .i_stateen_blocked(csr_stateen_blocked),
       .i_sireg_illegal(csr_sireg_illegal),
       .i_stopei_illegal(csr_stopei_illegal),
+      .i_rvy_asr_denied(riscv_pkg::RVY && !rvy_arch_pcc.meta[riscv_pkg::YMetaAsr]),
+      .i_rvy_tidc_blocked(csr_rvy_tidc_blocked),
       .i_sret_illegal(csr_sret_illegal),
       .i_sfence_illegal(csr_sfence_illegal),
       .i_wfi_illegal(csr_wfi_illegal),
@@ -5346,6 +5352,49 @@ module cpu_ooo #(
       rob_trap_cause, csr_mmu_pm_mode
   );
 
+`ifndef SYNTHESIS
+  // RVY: the trap value and cause rules of the CHERI faults, checked once at
+  // the start of simulation: the faulting address for a CHERI load or
+  // store/AMO access fault, zero for a CHERI instruction access fault, the
+  // instruction bits for an illegal instruction, and the architectural cause
+  // numbers of the internal codes.
+  if (riscv_pkg::RVY) begin : gen_rvy_trap_value_rule
+    localparam logic [XLEN-1:0] Pc = 64'h0000_0000_8000_1000;
+    localparam logic [XLEN-1:0] Va = 64'h0000_0000_9000_2345;
+    localparam logic [31:0] Insn = 32'h3000_2573;
+    function automatic logic [XLEN-1:0] tval_of(input riscv_pkg::exc_cause_t cause);
+      tval_of = riscv_pkg::exception_tval(
+          cause, Pc, Va, 1'b0, '0, Insn, riscv_pkg::EnvcfgPmmOff, 1'b0
+      );
+    endfunction
+    initial begin
+      p_tval_cheri_load : assert (tval_of(riscv_pkg::ExcCodeCheriLoadFault) == Va);
+      p_tval_cheri_store : assert (tval_of(riscv_pkg::ExcCodeCheriStoreFault) == Va);
+      p_tval_cheri_instr : assert (tval_of(riscv_pkg::ExcCodeCheriInstrFault) == '0);
+      p_tval_illegal :
+      assert (tval_of(riscv_pkg::ExcIllegalInstr[riscv_pkg::ExcCauseWidth-1:0]) == XLEN'(Insn));
+      p_cause_cheri :
+      assert ((riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcCodeCheriInstrFault
+      ) == riscv_pkg::ExcCheriInstrFault) && (riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcCodeCheriLoadFault
+      ) == riscv_pkg::ExcCheriLoadFault) && (riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcCodeCheriStoreFault
+      ) == riscv_pkg::ExcCheriStoreFault) && (riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcCodeCheriPteLoadFault
+      ) == riscv_pkg::ExcCheriPteLoadFault) && (riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcCodeCheriPteStoreFault
+      ) == riscv_pkg::ExcCheriPteStoreFault));
+      p_cause_other :
+      assert ((riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcMemReplay[riscv_pkg::ExcCauseWidth-1:0]
+      ) == riscv_pkg::ExcMemReplay) && (riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcStorePageFault[riscv_pkg::ExcCauseWidth-1:0]
+      ) == riscv_pkg::ExcStorePageFault));
+    end
+  end
+`endif
+
   // Remap the shim's ExcEcallMmode at commit: U=8, S=9, M=11. trap_unit
   // arbitrates this cause with interrupts before csr_file writes xcause.
   // The tval mux uses the original cause; every ECALL has tval=0.
@@ -5527,16 +5576,17 @@ module cpu_ooo #(
   end
 
   // RVY: the architectural and speculative PCC metadata. They reset to the
-  // Infinite capability and have no writer or reader yet.
+  // Infinite capability and have no writer yet. The architectural PCC is
+  // what a trap saves to mepc, sepc or dpc, and its system-register
+  // permission gates privileged CSR accesses and MRET/SRET (reorder_buffer).
   if (riscv_pkg::RVY) begin : gen_rvy_pcc
     riscv_pkg::ypcc_t spec_pcc;
-    riscv_pkg::ypcc_t arch_pcc;
     rvy_pcc u_rvy_pcc (
         .i_clk,
         .i_rst,
         .i_flush_all(flush_all),
         .o_spec_pcc (spec_pcc),
-        .o_arch_pcc (arch_pcc)
+        .o_arch_pcc (rvy_arch_pcc)
     );
   end
 
@@ -5556,6 +5606,7 @@ module cpu_ooo #(
       .i_csr_address(rob_commit.csr_addr),
       .i_csr_op(rob_commit.csr_op),
       .i_csr_write_data(csr_write_data_from_commit),
+      .i_csr_write_yval(rob_commit.value),
       .i_csr_write_enable(csr_commit_fire),
       .o_csr_read_data(csr_read_data),
       .o_csr_read_data_comb(),
@@ -5599,6 +5650,8 @@ module cpu_ooo #(
       .i_trap_cause(trap_cause_internal),
       // xtval from the trap unit's registered capture (zero for interrupts).
       .i_trap_value(trap_value_internal),
+      .i_rvy_pcc(rvy_arch_pcc),
+      .i_rvy_pcc_addr('0),
       .i_mret_taken(mret_taken),
       .i_sret_taken(sret_taken),
       .o_mstatus(csr_mstatus),
@@ -5622,6 +5675,7 @@ module cpu_ooo #(
       .o_stimecmp_blocked(csr_stimecmp_blocked),
       .o_mireg_illegal(csr_mireg_illegal),
       .o_stateen_blocked(csr_stateen_blocked),
+      .o_rvy_tidc_blocked(csr_rvy_tidc_blocked),
       .o_sireg_illegal(csr_sireg_illegal),
       .o_stopei_illegal(csr_stopei_illegal),
       .o_m_iselect(imsic_select[0]),
@@ -7123,9 +7177,13 @@ module cpu_ooo #(
       // An engine fault is the misaligned instruction's exception; the ROB
       // holds nothing then.
       .i_exception_valid(coherent_exception_valid || ma_fault_pending_q),
+      // With RVY exc_cause_arch gives a CHERI cause its architectural
+      // number (32 to 36) and zero-extends every other cause.
       .i_exception_cause(ma_fault_pending_q ? {{(XLEN - $bits(
           ma_fault_cause_q
-      )) {1'b0}}, ma_fault_cause_q} : {{(XLEN - $bits(
+      )) {1'b0}}, ma_fault_cause_q} : riscv_pkg::RVY ? riscv_pkg::exc_cause_arch(
+          rob_trap_cause_remapped
+      ) : {{(XLEN - $bits(
           rob_trap_cause_remapped
       )) {1'b0}}, rob_trap_cause_remapped}),
       .i_exception_tval(trap_exception_tval),

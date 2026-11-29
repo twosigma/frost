@@ -4478,3 +4478,270 @@ if RVY:
             await FallingEdge(dut_if.clock)
             dut_if.clear_cdb_write()
         assert seen == WIDE_VALUE, f"got {seen!r}"
+
+
+# ============================================================================
+# RVY: the system-register permission (ASR) of the PCC
+# ============================================================================
+# Every CSR address the core implements, with its ASR class
+# (riscv-cheri riscv-unpriv-integration.adoc, "ASR-permission"):
+#   "any"   - a privileged CSR: every access needs ASR
+#   "write" - a thread identifier CSR: only a write needs ASR
+#   "none"  - an unprivileged CSR: no access needs ASR
+#   "debug" - a debug CSR: legal only in Debug Mode, which grants ASR
+# The third field says whether an M-mode read is legal in this bench with ASR
+# granted (it has no vector unit, and it is not in Debug Mode).
+ASR_CLASS_TABLE: list[tuple[str, int, str, bool]] = (
+    [
+        ("fflags", 0x001, "none", True),
+        ("frm", 0x002, "none", True),
+        ("fcsr", 0x003, "none", True),
+        ("vstart", 0x008, "none", False),
+        ("vxsat", 0x009, "none", False),
+        ("vxrm", 0x00A, "none", False),
+        ("vcsr", 0x00F, "none", False),
+        ("utidc", 0x07F, "write", True),
+        ("cycle", 0xC00, "none", True),
+        ("time", 0xC01, "none", True),
+        ("instret", 0xC02, "none", True),
+    ]
+    + [(f"hpmcounter{n}", 0xC00 + n, "none", True) for n in range(3, 32)]
+    + [
+        ("vl", 0xC20, "none", False),
+        ("vtype", 0xC21, "none", False),
+        ("vlenb", 0xC22, "none", False),
+        ("sstatus", 0x100, "any", True),
+        ("sie", 0x104, "any", True),
+        ("stvec", 0x105, "any", True),
+        ("scounteren", 0x106, "any", True),
+        ("senvcfg", 0x10A, "any", True),
+        ("sscratch", 0x140, "any", True),
+        ("sepc", 0x141, "any", True),
+        ("scause", 0x142, "any", True),
+        ("stval", 0x143, "any", True),
+        ("sip", 0x144, "any", True),
+        ("stimecmp", 0x14D, "any", True),
+        ("siselect", 0x150, "any", True),
+        ("sireg", 0x151, "any", True),
+        ("stopei", 0x15C, "any", True),
+        ("stidc", 0x17F, "write", True),
+        ("satp", 0x180, "any", True),
+        ("scountovf", 0xDA0, "any", True),
+        ("stopi", 0xDB0, "any", True),
+        ("mstatus", 0x300, "any", True),
+        ("misa", 0x301, "any", True),
+        ("medeleg", 0x302, "any", True),
+        ("mideleg", 0x303, "any", True),
+        ("mie", 0x304, "any", True),
+        ("mtvec", 0x305, "any", True),
+        ("mcounteren", 0x306, "any", True),
+        ("mvien", 0x308, "any", True),
+        ("mvip", 0x309, "any", True),
+        ("menvcfg", 0x30A, "any", True),
+        ("mcountinhibit", 0x320, "any", True),
+    ]
+    + [(f"mhpmevent{n}", 0x320 + n, "any", True) for n in range(3, 32)]
+    + [
+        ("mscratch", 0x340, "any", True),
+        ("mepc", 0x341, "any", True),
+        ("mcause", 0x342, "any", True),
+        ("mtval", 0x343, "any", True),
+        ("mip", 0x344, "any", True),
+        ("miselect", 0x350, "any", True),
+        ("mireg", 0x351, "any", True),
+        ("mtopei", 0x35C, "any", True),
+        ("mtidc", 0x37F, "write", True),
+        ("dcsr", 0x7B0, "debug", False),
+        ("dpc", 0x7B1, "debug", False),
+        ("dscratch0", 0x7B2, "debug", False),
+        ("dscratch1", 0x7B3, "debug", False),
+        ("ddata", 0x7B4, "debug", False),
+        ("drootcsel", 0x7BD, "debug", False),
+        ("drootc", 0x7BE, "debug", False),
+        ("mperfsel", 0x7C0, "any", True),
+        ("mperfctl", 0x7C1, "any", True),
+        ("mcycle", 0xB00, "any", True),
+        ("minstret", 0xB02, "any", True),
+    ]
+    + [(f"mhpmcounter{n}", 0xB00 + n, "any", True) for n in range(3, 32)]
+    + [
+        ("mvendorid", 0xF11, "any", True),
+        ("marchid", 0xF12, "any", True),
+        ("mimpid", 0xF13, "any", True),
+        ("mhartid", 0xF14, "any", True),
+        ("mconfigptr", 0xF15, "any", True),
+        ("mtopi", 0xFB0, "any", True),
+        ("mperfdata", 0xFC0, "any", True),
+        ("mperfdatah", 0xFC1, "any", True),
+        ("mperfcount", 0xFC2, "any", True),
+    ]
+)
+
+
+def asr_needed(asr_class: str, write_intent: bool) -> bool:
+    """Whether an access of this class needs ASR outside Debug Mode."""
+    return asr_class in ("any", "debug") or (asr_class == "write" and write_intent)
+
+
+async def alloc_faults(
+    dut: Any,
+    dut_if: ReorderBufferInterface,
+    req: AllocationRequest,
+    *,
+    asr_denied: bool,
+    debug_mode: bool = False,
+    complete: bool = True,
+    tidc_blocked: int = 0,
+) -> tuple[bool, int, bool]:
+    """Allocate req from reset and return (fault, cause, started).
+
+    complete broadcasts the entry's completion, which a CSR needs before the
+    serializer takes it; an xRET is done at allocation and takes none.
+    """
+    await dut_if.reset_dut(RESET_CYCLES)
+    dut.i_priv.value = PRIV_M
+    dut.i_priv_is_u.value = 0
+    dut.i_debug_mode.value = int(debug_mode)
+    dut.i_rvy_asr_denied.value = int(asr_denied)
+    dut.i_rvy_tidc_blocked.value = tidc_blocked
+    tag = await drive_single_alloc(dut_if, req)
+    if complete:
+        dut_if.drive_cdb_write(CDBWrite(tag=tag, value=0))
+    await RisingEdge(dut_if.clock)
+    await FallingEdge(dut_if.clock)
+    dut_if.clear_cdb_write()
+    started = dut_if.csr_start or dut_if.mret_start
+    return dut_if.trap_pending, dut_if.trap_cause, started
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_rvy_asr_class_of_every_csr(dut: Any) -> None:
+        """Each CSR access is refused without ASR exactly as its class says.
+
+        A refused access is an illegal instruction (cause 2) recorded at
+        allocation, so the CSR operation never starts and has no side effect.
+        """
+        dut_if, _ = await setup_test(dut)
+        addresses = [row[1] for row in ASR_CLASS_TABLE]
+        assert len(set(addresses)) == len(addresses), "duplicate address in the table"
+        checked = 0
+        for name, addr, asr_class, m_read_legal in ASR_CLASS_TABLE:
+            for write_intent in (False, True):
+                req = AllocationRequest(
+                    pc=0x2200,
+                    dest_reg=6,
+                    dest_valid=True,
+                    is_csr=True,
+                    csr_addr=addr,
+                    csr_write_intent=write_intent,
+                    csr_op=1 if write_intent else 0,
+                )
+                base_fault, _, base_started = await alloc_faults(
+                    dut, dut_if, req, asr_denied=False
+                )
+                if not write_intent:
+                    assert base_fault == (not m_read_legal), (name, base_fault)
+                assert base_started == (not base_fault), name
+                fault, cause, started = await alloc_faults(
+                    dut, dut_if, req, asr_denied=True
+                )
+                expect = base_fault or asr_needed(asr_class, write_intent)
+                assert fault == expect, (name, hex(addr), write_intent, fault)
+                assert started == (not expect), (name, hex(addr), write_intent)
+                if fault:
+                    assert cause == EXC_ILLEGAL_INSTR, (name, cause)
+                checked += 1
+        assert checked == 2 * len(ASR_CLASS_TABLE)
+        cocotb.log.info("checked %d CSR accesses", checked)
+
+    @cocotb.test()
+    async def test_rvy_tidc_stateen_blocks(dut: Any) -> None:
+        """Smstateen's TIDC blocks refuse stidc ([0]) and utidc ([1]) only.
+
+        csr_file folds the privilege, mstateen0.TIDC and sstateen0.TIDC into
+        i_rvy_tidc_blocked; a blocked access is an illegal instruction
+        recorded at allocation, and no other CSR is affected.
+        """
+        dut_if, _ = await setup_test(dut)
+        targets = {"stidc": 0b01, "utidc": 0b10}
+        csrs = (
+            ("stidc", 0x17F),
+            ("utidc", 0x07F),
+            ("mtidc", 0x37F),
+            ("sscratch", 0x140),
+        )
+        for name, addr in csrs:
+            for blocked in range(4):
+                for write_intent in (False, True):
+                    req = AllocationRequest(
+                        pc=0x2200,
+                        dest_reg=6,
+                        dest_valid=True,
+                        is_csr=True,
+                        csr_addr=addr,
+                        csr_write_intent=write_intent,
+                        csr_op=1 if write_intent else 0,
+                    )
+                    fault, cause, started = await alloc_faults(
+                        dut, dut_if, req, asr_denied=False, tidc_blocked=blocked
+                    )
+                    expect = bool(blocked & targets.get(name, 0))
+                    assert fault == expect, (name, blocked, write_intent, fault)
+                    assert started == (not expect), (name, blocked, write_intent)
+                    if fault:
+                        assert cause == EXC_ILLEGAL_INSTR, (name, cause)
+
+    @cocotb.test()
+    async def test_rvy_asr_debug_mode_grants(dut: Any) -> None:
+        """Debug Mode grants ASR: debug and privileged CSRs stay accessible."""
+        dut_if, _ = await setup_test(dut)
+        for name, addr, asr_class, _ in ASR_CLASS_TABLE:
+            if asr_class not in ("debug", "write") and name not in (
+                "mstatus",
+                "stopei",
+                "mtopei",
+            ):
+                continue
+            req = AllocationRequest(
+                pc=0x2200,
+                dest_reg=6,
+                dest_valid=True,
+                is_csr=True,
+                csr_addr=addr,
+                csr_write_intent=True,
+                csr_op=1,
+            )
+            fault, _, started = await alloc_faults(
+                dut, dut_if, req, asr_denied=True, debug_mode=True
+            )
+            assert not fault and started, (name, hex(addr))
+
+    @cocotb.test()
+    async def test_rvy_asr_xret(dut: Any) -> None:
+        """MRET and SRET need ASR; DRET does not."""
+        dut_if, _ = await setup_test(dut)
+        cases = [
+            ("mret", dict(is_mret=True), False, True),
+            ("sret", dict(is_mret=True, is_sret=True), False, True),
+            ("dret", dict(is_mret=True, is_dret=True), True, False),
+        ]
+        for name, flags, debug_mode, needs_asr in cases:
+            req = AllocationRequest(pc=0x2300, **flags)
+            fault, _, started = await alloc_faults(
+                dut,
+                dut_if,
+                req,
+                asr_denied=False,
+                debug_mode=debug_mode,
+                complete=False,
+            )
+            assert not fault and started, name
+            fault, cause, started = await alloc_faults(
+                dut, dut_if, req, asr_denied=True, debug_mode=debug_mode, complete=False
+            )
+            assert fault == needs_asr, name
+            assert started == (not needs_asr), name
+            if fault:
+                assert cause == EXC_ILLEGAL_INSTR, name

@@ -141,6 +141,35 @@ def test_formal_design_reset_splits_views(tmp_path: Path) -> None:
     assert "-DMACRO" in gate.units[0].options
 
 
+def test_formal_copied_in_module_is_a_typed_black_box(tmp_path: Path) -> None:
+    """An RTL module copied from a stashed design is not read again in the next view."""
+    formal = tmp_path / "formal"
+    rtl = tmp_path / "hw/rtl"
+    formal.mkdir()
+    rtl.mkdir(parents=True)
+    for name in ("pkg.sv", "child.sv", "dut.sv"):
+        (rtl / name).touch()
+    (formal / "copy.sby").write_text(
+        "[tasks]\nbmc\n[script]\n"
+        "read_slang --top child --single-unit pkg.sv child.sv\n"
+        "design -stash kept\ndesign -reset\n"
+        "read -formal -sv pkg.sv\nread -formal -sv dut.sv\n"
+        "design -copy-from kept -as child child\n"
+        "design -copy-from kept -as renamed child\nprep -top dut\n"
+        "[files]\n../hw/rtl/pkg.sv\n../hw/rtl/child.sv\n../hw/rtl/dut.sv\n"
+    )
+    child, dut = slang.formal_cases(tmp_path)
+    assert (child.name, dut.name) == ("formal/copy/bmc/1", "formal/copy/bmc/2")
+    assert (child.top, child.abstracts) == ("child", ())
+    # The copy under another name is left to the view's own sources.
+    assert (dut.top, dut.abstracts) == ("dut", ("child",))
+    assert [Path(s).name for u in child.units for s in u.sources] == [
+        "pkg.sv",
+        "child.sv",
+    ]
+    assert [Path(s).name for u in dut.units for s in u.sources] == ["pkg.sv", "dut.sv"]
+
+
 def test_formal_read_slang_extracts_top_and_defines(tmp_path: Path) -> None:
     """A read_slang view records its top, defines and typed blackboxes."""
     formal = tmp_path / "formal"
