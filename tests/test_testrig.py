@@ -113,6 +113,7 @@ VECTOR_DIRECTED_TRACES = tuple(
         "uncached",
         "scalar_nc_io_order",
         "prepare_pte_order",
+        "page_reuse",
         "int_widen_narrow",
         "fixed_point",
         "fp_single",

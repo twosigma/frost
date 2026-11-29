@@ -93,6 +93,7 @@
           "name": "reserved forms and restart",
           "overhead_seconds": 2150,
           "case_seconds": {
+            "vec_page_reuse_test_v256": 1250,
             "vec_uncached_grant_test_v256": 90,
             "vec_uncached_test_v256": 180,
             "vec_vstart_irq_test_v256": 1200,

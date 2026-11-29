@@ -275,7 +275,7 @@ def test_vector_directed_replay(
     plan = test_testrig.prepare_inputs(arguments, tmp_path, config)
     trace_dir = tmp_path / "vector"
     assert plan.command == ["-d", str(trace_dir)]
-    expected = (44, instructions + 26978) if vector_directed else (15, instructions)
+    expected = (45, instructions + 27737) if vector_directed else (15, instructions)
     assert (plan.traces, plan.instructions) == expected
     assert len(list(trace_dir.glob("vector_42_*.S"))) == 12
     for family in ("integer", "fp", "memory"):
@@ -302,6 +302,7 @@ def test_vector_directed_replay(
         ("vector_uncached.S", 953, 493),
         ("vector_scalar_nc_io_order.S", 89, 72),
         ("vector_prepare_pte_order.S", 62, 21),
+        ("vector_page_reuse.S", 759, 201),
         ("vector_int_widen_narrow.S", 1753, 871),
         ("vector_fixed_point.S", 1701, 1206),
         ("vector_fp_single.S", 1446, 1068),
@@ -5135,6 +5136,7 @@ def test_vector_vstart_resume_two_sail_agree(tmp_path: Path, vlen: int) -> None:
         "vector_uncached.S",
         "vector_scalar_nc_io_order.S",
         "vector_prepare_pte_order.S",
+        "vector_page_reuse.S",
     ),
 )
 def test_vector_uncached_words_match_assembler(tmp_path: Path, trace_name: str) -> None:

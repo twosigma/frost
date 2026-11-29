@@ -1525,6 +1525,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=128"),
         include_in_pytest=False,
     ),
+    **{
+        f"vec_page_reuse_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_page_reuse_test",
+            nic_mac_clocks=False,
+            description=(
+                f"Translated strided, indexed and segment runs reusing page translations at "
+                f"VLEN {vlen}: page patterns, a 2 MiB leaf, an invalid-to-valid PTE retry, a "
+                "lost write permission, NC fallback and the canonical boundary, then timing"
+                + ("" if vlen == 256 else "; CLI-only")
+            ),
+            verilator_extra_args=("--assert", "-GVECTOR=1", f"-GVLEN={vlen}"),
+            rerun_after_reset=False,
+            extra_env=(("COCOTB_MAX_CYCLES", "4000000"),),
+            include_in_pytest=(vlen == 256),
+        )
+        for vlen in (128, 256, 512)
+    },
     "vec_order_test_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",

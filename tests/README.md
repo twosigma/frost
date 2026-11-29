@@ -708,7 +708,7 @@ of its memory and ALU loop.
 
 | Entries that run once | Reason |
 | --- | --- |
-| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fplat_probe`, `irq_take_latency`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v256` | Run time |
+| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fplat_probe`, `irq_take_latency`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v256`, `vec_page_reuse_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
@@ -1228,6 +1228,20 @@ completion, and frees flushed table entries on the cleanup edge. Both benches
 require an overlapping surviving scalar entry that stays unheld during
 cleanup, a scalar allocation on the cleanup edge, and reuse of a cleaned
 table index on the following edge.
+
+The `vec_page_reuse_test_v128`, `vec_page_reuse_test_v256`, and
+`vec_page_reuse_test_v512` programs run translated strided, indexed and
+segment loads and stores whose element runs reuse earlier page
+translations, under MPRV with MPP = S, and check every loaded element and
+stored byte through scalar accesses: one, two and three pages, a page per
+element, every index width, a third element whose first page replaces the
+entry its second page reads, a 2 MiB leaf, an invalid PTE made valid by a
+store without a fence and retried from `vstart`, a store after write
+permission is removed (which faults and writes nothing), elements
+alternating with an Svpbmt NC page in low BRAM, and an element straddling
+into the noncanonical `0x40_0000_0000` after one at `0xffff_ffc0_0000_0010`
+with the same 27-bit page number. They then print the cycles of five
+back-to-back warm same-page instructions of each form, translated and bare.
 
 The `vec_stride_test_v128`, `vec_stride_test_v256`, and `vec_stride_test_v512`
 programs check strided vector loads and stores: every element width and EMUL

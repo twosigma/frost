@@ -517,7 +517,7 @@ legal controls. The memory trace checks traps before an access.
 [Integer](vector_source_widths_integer.S) · [Floating point](vector_source_widths_fp.S)
 · [Memory](vector_source_widths_memory.S)
 
-The `--vector-directed` option replays 29 directed base-V and Zfa traces (the
+The `--vector-directed` option replays 30 directed base-V and Zfa traces (the
 directed segment trace `vector_segment.S` runs with `--vector-segments`):
 
 | Trace | Instruction family and coverage |
@@ -538,6 +538,7 @@ directed segment trace `vector_segment.S` runs with `--vector-segments`):
 | [`vector_vstart_resume.S`](vector_vstart_resume.S) | Nonzero-`vstart` resumption across strided, indexed (including in-place `vd == vs2`), segment, and fault-only-first loads and stores: prestart preservation, `vstart >= vl`, fault-only-first trimming at `i > vstart` and `i == vstart`, fault-triggered resumption, and scalar store readbacks |
 | [`vector_uncached.S`](vector_uncached.S) | Uncached vector loads and stores across low BRAM, MMIO, APLIC, and IMSIC windows (unit-stride `e8..e64`, masked, mask `vlm`/`vsm`, whole-register under `vill`, strided, ordered and unordered indexed, mixed DDR/BRAM/MMIO/APLIC gather, unit-stride and strided segments, fault-only-first trimming at `0x40000` and `0x40031000`, alignment and unmapped PMA faults, partial element-1 `vstart` traps, nonzero-`vstart` resume, and scalar store readbacks) |
 | [`vector_scalar_nc_io_order.S`](vector_scalar_nc_io_order.S) | Retired cached vector stores followed immediately by scalar NC/IO loads and stores, without an intervening fence or CSR write, with scalar and vector-store value readbacks. Sv39 NC/IO mappings use the fixture's device shadow RAM; the fixed BRAM write path does not support scalar NC/IO stores. The fixture does not model DDR alias transport, which the LQ/SQ boundary tests cover |
+| [`vector_page_reuse.S`](vector_page_reuse.S) | Aligned translated strided, indexed and segment vector loads whose element runs reuse earlier page translations, with scalar lane readbacks: one page, two-field segments crossing and sharing pages, two pages alternating, a third indexed segment whose first page replaces the entry its second page reads, an invalid PTE made valid by a store without a fence and retried from `vstart`, a store trapping after write permission is removed, a user-mode load of a supervisor page after supervisor ones, elements alternating with an NC page, and loads faulting on a noncanonical second or first page whose 27-bit page number an earlier segment or element translated |
 | [`vector_prepare_pte_order.S`](vector_prepare_pte_order.S) | A cached vector store makes an invalid Sv39 leaf valid immediately before a translated vector load, without a fence or CSR write; complete PTE, dependent/independent arithmetic, and cached-to-uncached fallback values have scalar readbacks |
 | [`vector_int_compare.S`](vector_int_compare.S) | Vector, scalar, and immediate integer comparisons at `SEW = 32` and `64`, mask-undisturbed preservation, and signed/unsigned ordering |
 | [`vector_int_widen_narrow.S`](vector_int_widen_narrow.S) | Widening add/sub/mul/macc, `vzext`/`vsext`, narrowing right shifts, shift-amount masking, legal overlaps, and illegal width/LMUL traps |
