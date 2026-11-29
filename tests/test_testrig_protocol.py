@@ -569,7 +569,7 @@ def test_svinval_generator_reproducibility_and_coverage(tmp_path: Path) -> None:
     assert texts_a == texts_b
 
     joined = "\n".join(texts_a)
-    assert ".noshrink" in joined and ".shrink" in joined
+    assert ".noshrink" in joined and ".shrink" not in joined
     assert "0x18000073" in joined  # sfence.w.inval
     assert "0x18100073" in joined  # sfence.inval.ir
     assert "0x16000073" in joined  # sinval.vma x0, x0
