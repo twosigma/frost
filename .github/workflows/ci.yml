@@ -1848,14 +1848,15 @@ jobs:
             pytest_filter: coherence_store_boundary_bmc_intervening_other_value
             timeout_minutes: 284
           # The AMO flow BMCs each have their own job with 20 minutes of setup.
-          # The same-sector flow BMC has a 110-minute allowance. The
+          # The same-sector flow BMC has a 210-minute allowance, over 2.2
+          # times its 5,477.64-second main-run measurement. The
           # different-sector assertions split into the flow BMC (115 minutes), the
           # C2b write-busy BMC (90 minutes) with the home grant-state BMC (10
           # minutes), and the home completion-identity BMC (230 minutes).
           - shard: Store boundary AMO same
             pytest_filter: >-
               coherence_store_boundary and bmc_amo_same and not (fatal or owner)
-            timeout_minutes: 130
+            timeout_minutes: 230
           - shard: Store boundary AMO other
             pytest_filter: >-
               coherence_store_boundary and bmc_amo_other and not
@@ -1978,16 +1979,21 @@ jobs:
               fetch_parcel_queue or fetch_shadow_capture or (backing_btb and not _twin) or
               predictor_fetch_contract or test_predictor_mutations
             timeout_minutes: 150
-          # The longest remaining block proofs: the flash-valid cache bits, the
-          # vector memory tracker, the issue and rename blocks, the payload
-          # twin's operand comparisons and the home's seat logic.
+          # Isolate the wrapper and its registered commit bus from the other
+          # block proofs. Both jobs allow at least 2.2 times their measured
+          # tasks plus ten minutes of setup, as formal/README.md lists.
+          - shard: Tomasulo wrapper
+            pytest_filter: tomasulo_wrapper
+            timeout_minutes: 180
+          # Flash-valid cache bits, the vector memory tracker, issue and rename
+          # blocks, payload-twin operands and the home's seat logic.
           - shard: Block proofs
             pytest_filter: >-
-              cache_flash_valid or vec_vmt or tomasulo_wrapper or reservation_station_bmc or
+              cache_flash_valid or vec_vmt or reservation_station_bmc or
               reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               rs_payload_twin_bmc_operands
-            timeout_minutes: 150
+            timeout_minutes: 180
           # Scalar floating-point forward-wake, shim, engine-op and mutation
           # proofs alongside the vector memory head and store-queue hold proofs.
           - shard: Floating-point and vector memory

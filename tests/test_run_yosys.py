@@ -1378,6 +1378,10 @@ _SCALAR_TYPES = {"logic", "bit", "reg", "wire"}
 _VECTOR_TYPES = {"int", "integer", "byte", "shortint", "longint", "time"}
 # Words that can stand where a declaration's type does but are not types.
 _NOT_TYPES = {
+    "always",
+    "always_comb",
+    "always_ff",
+    "always_latch",
     "and",
     "assign",
     "automatic",
@@ -1391,6 +1395,7 @@ _NOT_TYPES = {
     "end",
     "enum",
     "export",
+    "final",
     "for",
     "foreach",
     "force",
@@ -1399,6 +1404,7 @@ _NOT_TYPES = {
     "genvar",
     "if",
     "import",
+    "initial",
     "inout",
     "input",
     "interface",
@@ -1432,8 +1438,9 @@ _NOT_TYPES = {
 }
 _TYPE_NAME = r"(?:[A-Za-z_]\w*\s*::\s*)?[A-Za-z_]\w*"
 _DECLARATION = re.compile(
-    rf"\b(?P<type>{_TYPE_NAME})\s*(?:\b(?:signed|unsigned)\b\s*)?"
-    rf"(?P<dims>(?:{_DIM}\s*)*)(?P<name>[A-Za-z_]\w*)\s*(?:{_DIM}\s*)*(?=[;,=)])"
+    rf"\b(?P<type>{_TYPE_NAME})\b\s*(?:\b(?:signed|unsigned)\b\s*)?"
+    rf"(?P<dims>(?:{_DIM}\s*)*)(?P<name>[A-Za-z_]\w*)\s*"
+    rf"(?P<unpacked>(?:{_DIM}\s*)*)(?=[;,=)])"
 )
 _TYPEDEF_SIMPLE = re.compile(
     rf"\s*(?P<base>{_TYPE_NAME})\s*(?:\b(?:signed|unsigned)\b\s*)?"
@@ -1616,6 +1623,117 @@ def multidimensional_generate_arrays(
 
 def _rtl_sources() -> list[Path]:
     return sorted((Path(__file__).resolve().parents[1] / "hw/rtl").rglob("*.sv"))
+
+
+def whole_unpacked_array_assignments(source: str) -> list[tuple[int, str]]:
+    """Find assignments missing an element select on an unpacked dimension.
+
+    Native read_verilog rejects subarray copies such as pm[0] <= m_comb.
+    Require explicit element copies for every unpacked shape, checking
+    both sides, including comma-separated declarations. Like the
+    generate-array check, this checks source forms, not SystemVerilog types;
+    unpacked dimensions hidden in typedefs are outside its scope.
+    """
+    text = _blank_strings_and_comments(source)
+    # Allow an array element in an index expression, e.g. data[tags[i]].
+    select = r"\[(?:[^\[\];]|\[[^\[\];]*\])*\]"
+    reference = rf"[A-Za-z_]\w*\s*(?:{select}\s*)*"
+    assignment = re.compile(
+        rf"\b(?P<lhs>{reference})(?:<=|(?<![<>=!])=(?!=))\s*"
+        rf"(?P<rhs>{reference})?"
+    )
+    declarator = re.compile(
+        rf",\s*(?P<name>[A-Za-z_]\w*)\s*"
+        rf"(?P<unpacked>(?:{_DIM}\s*)*)(?=[;,=)])"
+    )
+    found = []
+    for module in re.finditer(r"\bmodule\b.*?\bendmodule\b", text, flags=re.S):
+        body = module.group()
+        arrays: dict[str, int] = {}
+        for declaration in _DECLARATION.finditer(body):
+            if declaration.group("type") in _NOT_TYPES:
+                continue
+            arrays[declaration.group("name")] = len(
+                re.findall(_DIM, declaration.group("unpacked"))
+            )
+            end = declaration.end()
+            while more := declarator.match(body, end):
+                arrays[more.group("name")] = len(
+                    re.findall(_DIM, more.group("unpacked"))
+                )
+                end = more.end()
+        for match in assignment.finditer(body):
+            for side in ("lhs", "rhs"):
+                value = match.group(side)
+                if not value:
+                    continue
+                name = value.split("[", 1)[0].strip()
+                if len(re.findall(select, value)) < arrays.get(name, 0):
+                    offset = module.start() + match.start(side)
+                    found.append((text.count("\n", 0, offset) + 1, name))
+    return found
+
+
+def test_vector_rtl_has_no_whole_unpacked_array_assignments() -> None:
+    """Keep whole-array copies out of the vector unit's native synthesis path."""
+    root = Path(__file__).resolve().parents[1]
+    found = [
+        f"{path.relative_to(root)}:{line}: {name}"
+        for path in (root / "hw/rtl/cpu_and_mem/cpu/vector").glob("*.sv")
+        for line, name in whole_unpacked_array_assignments(path.read_text())
+    ]
+    assert not found, "Copy unpacked arrays element by element:\n" + "\n".join(found)
+
+
+@pytest.mark.parametrize(
+    "copy, expected",
+    [
+        ("sa_ax <= ax_d;", ["sa_ax", "ax_d"]),
+        ("sa_ay <= ay_d;", ["sa_ay", "ay_d"]),
+        ("pm[0] <= m_comb;", ["pm", "m_comb"]),
+        ("pm[k] <= pm[k-1];", ["pm", "pm"]),
+        ("pm[0][q] <= m_comb[q];", []),
+        ("pm[k][q] <= pm[k-1][q];", []),
+        ("sa_ax[k] <= ax_d[k];", []),
+        ("sa_ay[k] <= ay_d[k];", []),
+        ("assign sa_ax = ax_d;", ["sa_ax", "ax_d"]),
+        ("sa_ax = ax_d;", ["sa_ax", "ax_d"]),
+        ("sa_ax <= '0;", ["sa_ax"]),
+        ("sa_ax[tags[k]] <= ax_d[tags[k]];", []),
+        ('// pm[0] <= m_comb;\n $display("pm[k] <= pm[k-1];");', []),
+    ],
+)
+def test_unpacked_array_check(copy: str, expected: list[str]) -> None:
+    """Flag main's operand/subarray copies, accepting explicit element copies."""
+    source = f"""\
+module m(input logic clk);
+  logic signed [32:0] sa_ax[4], sa_ay[4], ax_d[4], ay_d[4];
+  logic signed [65:0] pm[3][4], m_comb[4];
+  int tags[4];
+  always_ff @(posedge clk) begin
+    {copy}
+  end
+endmodule
+"""
+    assert [name for _, name in whole_unpacked_array_assignments(source)] == expected
+
+
+def test_unpacked_array_check_keeps_lines_and_module_scope() -> None:
+    """Packed dimensions, same names in another module and comments are safe."""
+    source = """\
+module arrays;
+  logic[7:0] x[4], y[4];
+  // x <= y;
+  /* x <= y;
+     x <= y; */
+  always_comb x = y;
+endmodule
+module packed_words;
+  logic [3:0][7:0] x, y;
+  always_comb x = y;
+endmodule
+"""
+    assert whole_unpacked_array_assignments(source) == [(6, "x"), (6, "y")]
 
 
 def test_rtl_generate_blocks_have_no_multidimensional_packed_arrays() -> None:
