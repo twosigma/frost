@@ -1,0 +1,297 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Capability-wide debug access on an RVY build, through JTAG.
+
+No debugger drives RVY's capability-wide abstract commands, so this bench
+plays one against the frost toplevel built with FROST_RVY=1: it halts the
+hart and, with abstract commands alone, reads and writes an integer register
+as a capability, reads and rewrites dpc (the saved program counter
+capability), and moves capabilities through dscratch0, drootc and mscratch,
+checking the address, the metadata and the capability tag each time
+(riscv-cheri debug-integration.adoc). A capability CSR is reached as the
+specification describes: a capability-wide transfer of a temporary register
+and csrrw in the program buffer.
+
+The program in memory does not matter and no memory access is made: every
+instruction the hart runs in Debug Mode is a CSR instruction.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import cocotb
+
+from config import RVY
+
+from cocotb_tests.debug.jtag_dtm import (
+    CMDERR_NOT_SUPPORTED,
+    CSR_DCSR,
+    CSR_DPC,
+    CSR_DROOTC,
+    CSR_DROOTCSEL,
+    CSR_DSCRATCH0,
+    CSR_MSCRATCH,
+    DCSR_CAUSE_HALTREQ,
+    DCSR_CAUSE_MASK,
+    DCSR_CAUSE_SHIFT,
+    DCSR_CAUSE_STEP,
+    DCSR_STEP,
+    DM_DATA0,
+    DM_DATA2,
+    DM_DATA3,
+    DM_DATA10,
+    DM_HARTINFO,
+    DMSTATUS_ALLHALTED,
+    DMSTATUS_ALLRUNNING,
+    FROST_IDCODE,
+    GPR_REGNO_BASE,
+    DebugModule,
+    Dtm,
+    JtagDriver,
+    csrr,
+    csrw,
+)
+from cocotb_tests.debug.test_debug import _reset
+from cocotb_tests.test_real_program import (
+    CLK_PERIOD_NS,
+    generate_divided_clock,
+    start_clocks,
+    start_cpu_clock,
+    takes_last_edge,
+)
+
+# The Infinite capability's metadata (riscv_pkg::YRootMeta), the same without
+# the system-register permission (a strict subset of the root), and with a
+# reserved bit set, which fails the integrity check.
+ROOT_META = 0xF01F_E800_0000_0000
+NO_ASR_META = ROOT_META & ~(1 << 49)
+MALFORMED_META = ROOT_META | (1 << 53)
+ADDR_A = 0x0000_0000_8000_1230
+ADDR_B = 0x0000_0012_3456_7898
+S0, S1 = DebugModule.S0, DebugModule.S1
+
+
+async def _read_int_csr(dm: DebugModule, csr: int) -> int:
+    """Read an integer CSR through s1, which the caller has saved."""
+    await dm.exec_progbuf([csrr(S1, csr)])
+    return await dm.read_gpr(S1)
+
+
+async def _write_int_csr(dm: DebugModule, csr: int, value: int) -> None:
+    await dm.write_gpr(S1, value)
+    await dm.exec_progbuf([csrw(csr, S1)])
+
+
+if RVY:
+
+    @cocotb.test()
+    @takes_last_edge
+    async def test_debug_rvy_capability_access(dut: Any) -> None:
+        """Read and write capabilities in registers and CSRs by abstract commands."""
+        start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
+        start_cpu_clock(dut)
+        cocotb.start_soon(generate_divided_clock(dut))
+        log = cocotb.log
+
+        jtag = JtagDriver(dut, half_period=4)
+        await _reset(dut)
+        await jtag.reset()
+        dtm = Dtm(jtag, idle_cycles=0)
+        dtm.trace = os.environ.get("FROST_DMI_TRACE") == "1"
+        assert await dtm.idcode() == FROST_IDCODE
+        dm = DebugModule(dtm, log)
+        await dm.activate()
+
+        # ---- What the module advertises -------------------------------------
+        abstractcs = await dm.abstractcs()
+        assert abstractcs & 0xF == 11, f"datacount: abstractcs {abstractcs:#x}"
+        assert (abstractcs >> 24) & 0x1F == 8, (
+            f"progbufsize: abstractcs {abstractcs:#x}"
+        )
+        hartinfo = await dtm.read(DM_HARTINFO)
+        assert hartinfo & 0xFFF == 0x7B4 and (hartinfo >> 16) & 1 == 0, (
+            f"hartinfo {hartinfo:#x}"
+        )
+        assert (hartinfo >> 20) & 0xF >= 1 and (hartinfo >> 12) & 0xF >= 1
+
+        # ---- Halt; save the temporaries whole --------------------------------
+        await dm.halt()
+        saved_s0 = await dm.read_cap_gpr(S0)
+        saved_s1 = await dm.read_cap_gpr(S1)
+        log.info(
+            f"halted: s0 {saved_s0[0]:#x} meta {saved_s0[1]:#x} tag {saved_s0[2]}, "
+            f"s1 {saved_s1[0]:#x} meta {saved_s1[1]:#x} tag {saved_s1[2]}"
+        )
+
+        # ---- An integer register as a capability -----------------------------
+        # Full capability access: a tagged round trip.
+        await dm.write_cap_gpr(S0, ADDR_A, ROOT_META, 1)
+        # A register write leaves the data registers as the debugger set them.
+        assert await dtm.read(DM_DATA0) == ADDR_A & 0xFFFF_FFFF
+        assert await dtm.read(DM_DATA2) == ROOT_META & 0xFFFF_FFFF
+        assert await dtm.read(DM_DATA3) == ROOT_META >> 32
+        assert await dtm.read(DM_DATA10) & 1 == 1
+        assert await dm.read_cap_gpr(S0) == (ADDR_A, ROOT_META, 1)
+        # A 128-bit read returns the same bits and no tag; smaller reads return
+        # the address. None of them changes the register.
+        assert await dm.read_cap_gpr(S0, tagged=False) == (ADDR_A, ROOT_META, 0)
+        assert await dm.read_gpr(S0) == ADDR_A
+        assert await dtm.read(DM_DATA2) == 0 and await dtm.read(DM_DATA3) == 0
+        assert await dm.read_gpr(S0, size=32) == ADDR_A & 0xFFFF_FFFF
+        assert await dm.read_cap_gpr(S0) == (ADDR_A, ROOT_META, 1)
+        # A strict subset of the root keeps its tag.
+        await dm.write_cap_gpr(S0, ADDR_B, NO_ASR_META, 1)
+        assert await dm.read_cap_gpr(S0) == (ADDR_B, NO_ASR_META, 1)
+        # A value failing the integrity check is written without its tag.
+        await dm.write_cap_gpr(S0, ADDR_A, MALFORMED_META, 1)
+        assert await dm.read_cap_gpr(S0) == (ADDR_A, MALFORMED_META, 0)
+        # A 128-bit write over a tagged register writes every bit and clears
+        # the tag, whatever data10 holds.
+        await dm.write_cap_gpr(S0, ADDR_A, ROOT_META, 1)
+        await dm.write_cap_gpr(S0, ADDR_B, ROOT_META, 1, tagged=False)
+        assert await dm.read_cap_gpr(S0) == (ADDR_B, ROOT_META, 0)
+        # A 64-bit write over a tagged register writes an integer.
+        await dm.write_cap_gpr(S0, ADDR_A, ROOT_META, 1)
+        await dm.write_gpr(S0, ADDR_B)
+        assert await dm.read_cap_gpr(S0) == (ADDR_B, 0, 0)
+        # x0 reads as the NULL capability and ignores a capability write.
+        await dm.write_cap_gpr(0, ADDR_A, ROOT_META, 1)
+        assert await dm.read_cap_gpr(0) == (0, 0, 0)
+        # Sizes with no meaning are refused.
+        for aarsize in (5, 6):
+            await dm.command(
+                (aarsize << 20) | (1 << 17) | (GPR_REGNO_BASE + S0),
+                CMDERR_NOT_SUPPORTED,
+            )
+            await dm.clear_cmderr()
+
+        # ---- dpc: the program counter capability saved at entry ---------------
+        dcsr = await _read_int_csr(dm, CSR_DCSR)
+        assert (dcsr & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT == DCSR_CAUSE_HALTREQ, (
+            f"dcsr {dcsr:#x}"
+        )
+        dpc = await dm.read_cap_csr(CSR_DPC)
+        log.info(f"dpc at halt: {dpc[0]:#x} meta {dpc[1]:#x} tag {dpc[2]}")
+        assert dpc[0] & 1 == 0, f"dpc {dpc[0]:#x} is odd"
+        # The hart has run under the Infinite capability since reset, and the
+        # value saved from the PCC is not sealed.
+        assert dpc[1] == ROOT_META and dpc[2] == 1, (
+            f"dpc metadata {dpc[1]:#x} tag {dpc[2]}"
+        )
+        # The debugger rewrites it whole: bounds, permissions and tag.
+        await dm.write_cap_csr(CSR_DPC, ADDR_A, NO_ASR_META, 1)
+        assert await dm.read_cap_csr(CSR_DPC) == (ADDR_A, NO_ASR_META, 1)
+        # An untagged value stays untagged.
+        await dm.write_cap_csr(CSR_DPC, ADDR_B, ROOT_META, 0)
+        assert await dm.read_cap_csr(CSR_DPC) == (ADDR_B, ROOT_META, 0)
+        # An odd address cannot be stored: bit 0 reads zero and the tag is cleared.
+        await dm.write_cap_csr(CSR_DPC, ADDR_A | 1, ROOT_META, 1)
+        assert await dm.read_cap_csr(CSR_DPC) == (ADDR_A, ROOT_META, 0)
+        # An integer written by csrrw is a whole write of an untagged value.
+        await _write_int_csr(dm, CSR_DPC, ADDR_B)
+        assert await dm.read_cap_csr(CSR_DPC) == (ADDR_B, 0, 0)
+        await dm.write_cap_csr(CSR_DPC, *dpc)
+        assert await dm.read_cap_csr(CSR_DPC) == dpc
+
+        # ---- dscratch0, drootc and a capability CSR outside the debug set ------
+        await dm.write_cap_csr(CSR_DSCRATCH0, ADDR_B, NO_ASR_META, 1)
+        assert await dm.read_cap_csr(CSR_DSCRATCH0) == (ADDR_B, NO_ASR_META, 1)
+        await dm.write_cap_csr(CSR_DSCRATCH0, ADDR_A, ROOT_META, 0)
+        assert await dm.read_cap_csr(CSR_DSCRATCH0) == (ADDR_A, ROOT_META, 0)
+        # drootc is the root of the debugger's authority; writes are ignored.
+        assert await dm.read_cap_csr(CSR_DROOTC) == (0, ROOT_META, 1)
+        await dm.write_cap_csr(CSR_DROOTC, ADDR_A, NO_ASR_META, 1)
+        assert await dm.read_cap_csr(CSR_DROOTC) == (0, ROOT_META, 1)
+        assert await _read_int_csr(dm, CSR_DROOTCSEL) == 0
+        await _write_int_csr(dm, CSR_DROOTCSEL, 1)
+        assert await _read_int_csr(dm, CSR_DROOTCSEL) == 0
+        # mscratch, with the system-register permission implicit in Debug Mode.
+        mscratch = await dm.read_cap_csr(CSR_MSCRATCH)
+        await dm.write_cap_csr(CSR_MSCRATCH, ADDR_A, NO_ASR_META, 1)
+        assert await dm.read_cap_csr(CSR_MSCRATCH) == (ADDR_A, NO_ASR_META, 1)
+        await dm.write_cap_csr(CSR_MSCRATCH, *mscratch)
+
+        # ---- The program buffer moves a capability through ddata ---------------
+        # csrrw ddata, s0 with no transfer stores the whole register, and
+        # csrrs s0, ddata reads it back with its tag.
+        await dm.write_cap_gpr(S0, ADDR_B, NO_ASR_META, 1)
+        await dm.exec_progbuf([csrw(0x7B4, S0)])
+        assert await dtm.read(DM_DATA0) == ADDR_B & 0xFFFF_FFFF
+        assert await dtm.read(DM_DATA2) == NO_ASR_META & 0xFFFF_FFFF
+        assert await dtm.read(DM_DATA3) == NO_ASR_META >> 32
+        assert await dtm.read(DM_DATA10) & 1 == 1
+        await dm.write_gpr(S0, 0)
+        await dm.write_cap_gpr(S1, ADDR_B, NO_ASR_META, 1)  # refill the data registers
+        await dm.exec_progbuf([csrr(S0, 0x7B4)])
+        assert await dm.read_cap_gpr(S0) == (ADDR_B, NO_ASR_META, 1)
+
+        # ---- Step and resume under the restored dpc ----------------------------
+        await _write_int_csr(dm, CSR_DCSR, dcsr | DCSR_STEP)
+        await dm.write_cap_gpr(S0, *saved_s0)
+        await dm.write_cap_gpr(S1, *saved_s1)
+        assert await dm.read_cap_gpr(S0) == saved_s0
+        assert await dm.read_cap_gpr(S1) == saved_s1
+        status = await dm.resume(wait_halted=True)
+        assert status & DMSTATUS_ALLHALTED
+        saved_s1 = await dm.read_cap_gpr(S1)
+        dcsr_step = await _read_int_csr(dm, CSR_DCSR)
+        assert (dcsr_step & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT == DCSR_CAUSE_STEP, (
+            f"dcsr {dcsr_step:#x}"
+        )
+        stepped = await dm.read_cap_csr(CSR_DPC)
+        log.info(
+            f"dpc after a step: {stepped[0]:#x} meta {stepped[1]:#x} tag {stepped[2]}"
+        )
+        assert stepped[1] == ROOT_META and stepped[2] == 1, (
+            f"dpc after a step: metadata {stepped[1]:#x} tag {stepped[2]}"
+        )
+        await _write_int_csr(dm, CSR_DCSR, dcsr & ~DCSR_STEP)
+        await dm.write_cap_gpr(S1, *saved_s1)
+        status = await dm.resume()
+        assert status & DMSTATUS_ALLRUNNING and not status & DMSTATUS_ALLHALTED
+        # Halt once more: Debug Mode is entered again and dpc is a capability.
+        await dm.halt()
+        again = await dm.read_cap_csr(CSR_DPC)
+        log.info(
+            f"dpc at the second halt: {again[0]:#x} meta {again[1]:#x} tag {again[2]}"
+        )
+        assert again[1] == ROOT_META and again[2] == 1
+        assert (await dm.abstractcs()) & (7 << 8) == 0
+        await dm.resume()
+
+else:
+
+    @cocotb.test()
+    async def test_debug_rvy_needs_an_rvy_build(dut: Any) -> None:
+        """Without RVY there is nothing to test here; say so and pass."""
+        cocotb.log.info(
+            "FROST_RVY is not set: capability-wide debug access does not exist"
+        )

@@ -65,6 +65,31 @@
  * overflowed during the command, see debug_slice_writer). dmactive = 0 holds
  * the other registers in reset. dmstatus retains its preset fields.
  *
+ * RVY (riscv_pkg::RVY; riscv-cheri debug-integration.adoc, "Abstract
+ * Commands"). The integer registers hold capabilities, so a register
+ * transfer also has two capability-wide sizes, and the data registers are
+ * data0..data10 at 0x04-0x0e (datacount 11):
+ *   aarsize 4  the 128 bits of the register: address in data0/1, metadata in
+ *              data2/3. No capability tag moves: a read does not return it
+ *              and a write clears it.
+ *   aarsize 7  the whole capability: as aarsize 4, with the capability tag
+ *              in bit 0 of data10.
+ * A 32- or 64-bit write still writes a value with zero metadata and no tag.
+ * ddata is then a capability CSR (riscv_pkg::DbgDataW bits to and from the
+ * hart), which the same two instructions move whole. The module presents
+ * it in the view of the command that is running:
+ *   32/64-bit transfer         {data1,data0}, zero metadata, no tag; a write
+ *                              by the hart clears data2, data3 and data10.
+ *   aarsize 4                  data0..3, no tag; a write clears data10.
+ *   aarsize 7, or no transfer  data0..3 with the tag of data10. The hart
+ *   (program buffer only)      sees the tag only if the value is well formed
+ *                              and a capability subset of the debug root
+ *                              (drootc, the Infinite capability): a debugger
+ *                              cannot forge a capability outside the root.
+ * data4..data9 are the argument words Access Register does not use; they are
+ * plain read/write words. abstractauto covers data0 and data1 only. Without
+ * RVY none of this exists: datacount is 2 and 0x06-0x0e read zero.
+ *
  * Reset: i_rst is soc_top's system reset (the board-level reset, which
  * on X3 follows the clock lock and DDR readiness, and the image-load reset),
  * and it resets this module too, dmactive included. Debug Spec 0.13.2
@@ -99,9 +124,11 @@ module debug_module #(
     output logic        o_haltreq,
     output logic        o_go,
     output logic [31:0] o_go_addr,
-    output logic [63:0] o_data,           // {data1, data0} as the ddata CSR
+    // {data1, data0} as the ddata CSR; with RVY the metadata and the
+    // capability tag above them, in the running command's view.
+    output logic [riscv_pkg::DbgDataW-1:0] o_data,
     input  logic        i_data_we,
-    input  logic [63:0] i_data_wdata,
+    input  logic [riscv_pkg::DbgDataW-1:0] i_data_wdata,
     input  logic        i_debug_mode,     // halted
     input  logic        i_parked,         // halted and idle in the park loop
     input  logic        i_cmd_err,        // the last command re-parked on an exception
@@ -140,6 +167,8 @@ module debug_module #(
   // ---------------------------------------------------------------------------
   localparam logic [6:0] AddrData0 = 7'h04;
   localparam logic [6:0] AddrData1 = 7'h05;
+  localparam logic [6:0] AddrData2 = 7'h06;  // data2..data10: with RVY only
+  localparam logic [6:0] AddrData10 = 7'h0e;
   localparam logic [6:0] AddrDmcontrol = 7'h10;
   localparam logic [6:0] AddrDmstatus = 7'h11;
   localparam logic [6:0] AddrHartinfo = 7'h12;
@@ -272,6 +301,10 @@ module debug_module #(
   logic [2:0] progbuf_idx;
   assign sel_progbuf = (addr[6:3] == AddrProgbuf0[6:3]);  // 0x20..0x27
   assign progbuf_idx = addr[2:0];
+  // RVY: data2..data10. Never selected without RVY.
+  logic sel_data_hi;
+  logic [31:0] data_hi_rdata;
+  assign sel_data_hi = riscv_pkg::RVY && (addr >= AddrData2) && (addr <= AddrData10);
 
   logic [31:0] dmstatus, dmcontrol_rd, hartinfo, abstractcs, abstractauto_rd;
   always_comb begin
@@ -303,7 +336,7 @@ module debug_module #(
     abstractcs[28:24] = 5'(ProgbufWords);
     abstractcs[12] = cmd_busy;
     abstractcs[10:8] = cmderr_q;
-    abstractcs[3:0] = 4'd2;  // datacount
+    abstractcs[3:0] = riscv_pkg::RVY ? 4'd11 : 4'd2;  // datacount
     abstractauto_rd = '0;
     abstractauto_rd[1:0] = autoexecdata_q;
   end
@@ -322,7 +355,7 @@ module debug_module #(
         AddrCommand:      rdata = '0;  // write-only (section 3.12.7)
         AddrAbstractauto: rdata = abstractauto_rd;
         AddrHaltsum0:     rdata = {31'b0, halted};
-        default:          rdata = sel_progbuf ? progbuf_q[progbuf_idx] : '0;
+        default:          rdata = sel_progbuf ? progbuf_q[progbuf_idx] : data_hi_rdata;
       endcase
     end
   end
@@ -362,10 +395,14 @@ module debug_module #(
   assign cmd_write = cmd_value[16];
   assign cmd_regno = cmd_value[15:0];
 
+  // RVY: the two capability-wide sizes, for reads and writes.
+  logic cmd_size_cap;
+  assign cmd_size_cap = riscv_pkg::RVY && (cmd_aarsize == 3'd4 || cmd_aarsize == 3'd7);
   logic cmd_unsupported;
   assign cmd_unsupported = (cmd_type != 8'd0) || cmd_postinc ||
       (cmd_transfer && ((cmd_regno[15:5] != 11'h080) ||  // GPRs x0..x31 only
-      (cmd_aarsize != 3'd2 && cmd_aarsize != 3'd3) || (cmd_write && cmd_aarsize != 3'd3)));
+      (cmd_aarsize != 3'd2 && cmd_aarsize != 3'd3 && !cmd_size_cap) ||
+      (cmd_write && cmd_aarsize != 3'd3 && !cmd_size_cap)));
 
   logic [4:0] cmd_xn;
   assign cmd_xn = cmd_regno[4:0];
@@ -450,9 +487,10 @@ module debug_module #(
 
   // Section 3.12.6: status polling and command reads are harmless.
   // Any write to abstractcs while busy counts, including a W1C attempt.
+  // RVY's data2..data10 count as data0/1 do.
   logic busy_access;
   assign busy_access = ((dmi_read || dmi_write) &&
-      (addr == AddrData0 || addr == AddrData1 || sel_progbuf)) ||
+      (addr == AddrData0 || addr == AddrData1 || sel_data_hi || sel_progbuf)) ||
       (dmi_write && (addr == AddrCommand || addr == AddrAbstractcs || addr == AddrAbstractauto));
 
   logic [SliceWords-1:0] coherent_dirty_next;
@@ -640,8 +678,82 @@ module debug_module #(
                                             riscv_pkg::DebugAbstractAddr;
     end
   end
-  assign o_data = {data1_q, data0_q};
   assign o_ndmreset = ndmreset_q;
+
+  // ---------------------------------------------------------------------------
+  // RVY: data2..data10 and the capability view of ddata
+  // ---------------------------------------------------------------------------
+  if (riscv_pkg::RVY) begin : gen_rvy_data
+    localparam int unsigned XLEN = riscv_pkg::XLEN;
+    localparam int unsigned MetaW = riscv_pkg::YMetaW;
+
+    logic [31:0] data_hi_q[2:10];
+    // The view of the last accepted command (see the header).
+    logic view_scalar_q;  // 32/64-bit transfer: metadata reads zero
+    logic view_tagged_q;  // aarsize 7 or no transfer: the tag moves too
+
+    // The hart's write above data0/data1 (which the block above stores).
+    logic [MetaW-1:0] hart_meta;
+    logic hart_ctag;
+    assign hart_meta = i_data_wdata[XLEN+:MetaW];
+    assign hart_ctag = i_data_wdata[XLEN+MetaW];
+
+    always_ff @(posedge i_clk) begin
+      if (i_rst || dm_clear) begin
+        for (int i = 2; i <= 10; i++) data_hi_q[i] <= '0;
+        view_scalar_q <= 1'b0;
+        view_tagged_q <= 1'b1;
+      end else begin
+        if (dmi_write && sel_data_hi && !cmd_busy) data_hi_q[addr[3:0]-4'd4] <= wdata;
+        // The hart's ddata write: the metadata and the tag, as far as the
+        // view carries them.
+        if (i_data_we) begin
+          data_hi_q[2]  <= view_scalar_q ? '0 : hart_meta[31:0];
+          data_hi_q[3]  <= view_scalar_q ? '0 : hart_meta[63:32];
+          data_hi_q[10] <= {31'b0, view_tagged_q && hart_ctag};
+        end
+        if (cmd_accept) begin
+          view_scalar_q <= cmd_transfer && !cmd_size_cap;
+          view_tagged_q <= !cmd_transfer || (cmd_aarsize == 3'd7);
+        end
+      end
+    end
+    assign data_hi_rdata = sel_data_hi ? data_hi_q[addr[3:0]-4'd4] : '0;
+
+    // The capability the hart reads from ddata. A tag is offered only on a
+    // well-formed value that is a capability subset of the debug root.
+    logic [riscv_pkg::YValW-1:0] view_val;  // a riscv_pkg::yval_t
+    logic [MetaW-1:0] view_meta;
+    logic view_ctag;
+    assign view_meta = view_scalar_q ? '0 : {data_hi_q[3], data_hi_q[2]};
+    assign view_val = riscv_pkg::ymake({data1_q, data0_q}, view_meta, 1'b0);
+    assign view_ctag = view_tagged_q && !view_scalar_q && data_hi_q[10][0] &&
+        !riscv_pkg::ymalformed(view_meta) &&
+        riscv_pkg::ysubset(view_val, riscv_pkg::YRootVal);
+    assign o_data = {view_ctag, view_meta, data1_q, data0_q};
+
+`ifdef FORMAL
+    // No tag the debugger supplies reaches the hart on a malformed value, on
+    // a value outside the debug root, or in a view that carries no tag.
+    always_comb begin
+      if (o_data[XLEN+MetaW]) begin
+        p_debug_tag_well_formed : assert (!riscv_pkg::ymalformed(o_data[XLEN+:MetaW]));
+        p_debug_tag_root_subset :
+        assert (riscv_pkg::ysubset(
+            riscv_pkg::ymake(o_data[XLEN-1:0], o_data[XLEN+:MetaW], 1'b1), riscv_pkg::YRootVal
+        ));
+      end
+      if (!view_tagged_q) p_debug_untagged_view : assert (!o_data[XLEN+MetaW]);
+      if (view_scalar_q) p_debug_scalar_view : assert (o_data[XLEN+:MetaW+1] == '0);
+      c_debug_tag_offered : cover (o_data[XLEN+MetaW]);
+      c_debug_tag_refused :
+      cover (view_tagged_q && !view_scalar_q && data_hi_q[10][0] && !o_data[XLEN+MetaW]);
+    end
+`endif
+  end else begin : gen_no_rvy_data
+    assign data_hi_rdata = '0;
+    assign o_data = {data1_q, data0_q};
+  end
 
 `ifndef SYNTHESIS
   // A resume GO raised in Debug Mode can read 1 on the first clock outside it,

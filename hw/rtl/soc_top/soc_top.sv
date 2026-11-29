@@ -328,9 +328,9 @@ module soc_top #(
     output logic o_dbg_haltreq,
     output logic o_dbg_go,
     output logic [31:0] o_dbg_go_addr,
-    output logic [63:0] o_dbg_data,
+    output logic [riscv_pkg::DbgDataW-1:0] o_dbg_data,
     input logic i_dbg_data_we,
-    input logic [63:0] i_dbg_data_wdata,
+    input logic [riscv_pkg::DbgDataW-1:0] i_dbg_data_wdata,
     input logic i_debug_mode,
     input logic i_dbg_parked,
     input logic i_dbg_cmd_err,
@@ -1099,7 +1099,7 @@ module soc_top #(
 
   logic dbg_haltreq, dbg_go, dbg_data_we, dbg_debug_mode, dbg_parked, dbg_cmd_err, dbg_go_taken;
   logic [31:0] dbg_go_addr;
-  logic [63:0] dbg_data, dbg_data_wdata;
+  logic [riscv_pkg::DbgDataW-1:0] dbg_data, dbg_data_wdata;
   logic dbg_bram_store;
   logic [31:0] dbg_bram_store_addr;
   // A fabric reset discards transport ownership, so reset CPU owners too.

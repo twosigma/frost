@@ -254,6 +254,7 @@ LOCAL_GROUPS = {
     "The pointer-masking program needs a separate VLEN 256 build to run its vector accesses": [
         "pm_test_v256",
     ],
+    "RVY debug abstract access, whose program the RVY LLVM builds": ["debug_rvy_test"],
 }
 LOCAL_ONLY = {key: reason for reason, keys in LOCAL_GROUPS.items() for key in keys}
 

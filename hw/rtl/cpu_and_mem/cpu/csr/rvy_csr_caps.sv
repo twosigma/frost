@@ -39,8 +39,9 @@
  * csv/CHERI_CSR.csv). csr_file keeps their address halves, with upstream's
  * WARL rules. This module holds the rest of each: the metadata, its derived
  * fields and the capability tag (riscv_pkg::ypcc_t). It also holds the
- * thread identifier capabilities mtidc, stidc and utidc whole, and answers
- * the read-only debug root drootc and its selector drootcsel.
+ * thread identifier capabilities mtidc, stidc and utidc whole, answers
+ * the read-only debug root drootc and its selector drootcsel, and forms the
+ * capability that ddata reads from the debug module's data registers.
  *
  * Reset. mtvec, stvec, mepc and sepc reset to the Infinite capability; every
  * other capability CSR resets to a null capability with no tag.
@@ -120,6 +121,10 @@ module rvy_csr_caps #(
     input logic [            XLEN-1:0] i_trap_pc,
     input logic [riscv_pkg::YPccW-1:0] i_pcc,
     input logic [            XLEN-1:0] i_pcc_addr,
+
+    // ddata: the metadata and, in the top bit, the capability tag the debug
+    // module presents with data0/data1 (riscv_pkg::DbgDataW above XLEN).
+    input logic [riscv_pkg::YMetaW:0] i_dbg_data_cap,
 
     // Read: csr_file's XLEN read value (zero for the CSRs held here whole),
     // and the value the instruction reads.
@@ -324,6 +329,19 @@ module rvy_csr_caps #(
   // Read value. csr_file's read multiplexer gives the address of every CSR
   // it holds; the thread identifiers join it here, and drootc and drootcsel
   // read a zero address.
+  //
+  // ddata reads the capability the debug module presents. Its derived fields
+  // are decoded here, and the tag is refused on metadata failing integrity,
+  // so the value read is well formed whatever the debug module holds.
+  riscv_pkg::ypcc_t ddata_cap;
+  riscv_pkg::ydrv_t ddata_drv;
+  assign ddata_drv = riscv_pkg::yderive(i_dbg_data_cap[riscv_pkg::YMetaW-1:0]);
+  assign ddata_cap = {
+    i_dbg_data_cap[riscv_pkg::YMetaW-1:0],
+    ddata_drv,
+    i_dbg_data_cap[riscv_pkg::YMetaW] && !ddata_drv.malformed
+  };
+
   riscv_pkg::ypcc_t read_cap;
   logic [XLEN-1:0] read_addr;
   always_comb begin
@@ -353,6 +371,7 @@ module rvy_csr_caps #(
           read_addr = utidc_q;
         end
         riscv_pkg::CsrDrootc: read_cap = riscv_pkg::YPccRoot;
+        riscv_pkg::CsrDdata: read_cap = ddata_cap;
         default: ;
       endcase
     end

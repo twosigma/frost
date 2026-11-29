@@ -1954,6 +1954,11 @@ the `addi` instructions that replace them each retire once, even with a
 delayed instruction fill and a slice write overlapping the rewrite. It also
 runs an indirect jump from the program buffer until ITTAGE hits on it, and
 checks that no ITTAGE or backing-BTB hit reaches PD in Debug Mode.
+`debug_rvy_test` is for an RVY build (`FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1`).
+It halts the hart and, by abstract commands over JTAG, reads and writes an
+integer register as a capability (128 bits, and 128 bits with the capability
+tag), `dpc`, `dscratch0`, `drootc` and `mscratch`, checking address, metadata
+and tag. Without RVY it has nothing to check.
 The debug-module unit bench checks stalled slice requests and overlapping
 program-buffer writes. The reservation-station unit checks capacity after
 second-port issue, dual issue, simultaneous dispatch and issue, and flush.
@@ -2919,7 +2924,9 @@ address and data are unspecified, although section 6.1.5 lists zero for both.
 enables across program-buffer words, attempts to clear errors while busy,
 halt priority with a prior resume acknowledgement and a full-width `ddata`
 write following a narrow read. The registered GO tests check slice completion after reactivation,
-stable targets, acknowledgement, reset and module deactivation. The first halt waits
+stable targets, acknowledgement, reset and module deactivation. On an RVY build it also checks the eleven data registers,
+the capability-wide transfer sizes, and the tag and metadata the module presents
+to the hart for each kind of command. The first halt waits
 for slice publication. The write that activates the module ignores
 `haltreq`, `ndmreset` and `resumereq`, and repeating it applies them.
 Core reset cancels commands and resumes awaiting GO acceptance. `ndmreset`

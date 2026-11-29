@@ -181,9 +181,9 @@ module cpu_tb #(
   logic i_dbg_haltreq;
   logic i_dbg_go;
   logic [31:0] i_dbg_go_addr;
-  logic [63:0] i_dbg_data;
+  logic [riscv_pkg::DbgDataW-1:0] i_dbg_data;
   logic o_dbg_data_we;
-  logic [63:0] o_dbg_data_wdata;
+  logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata;
   logic o_debug_mode;
   logic o_dbg_parked;
   logic o_dbg_cmd_err;

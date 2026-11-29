@@ -3542,6 +3542,12 @@ package riscv_pkg;
   // and a scalar or FP value occupies the low bits with zeros above.
   localparam int unsigned ValW = RVY ? YValW : FLEN;
 
+  // Width of the debug module's data registers as the hart's ddata CSR reads
+  // and writes them. Without RVY it is {data1, data0}. With RVY ddata moves a
+  // capability: the address in {data1, data0}, the metadata in
+  // {data3, data2} above it, and the capability tag in the top bit.
+  localparam int unsigned DbgDataW = RVY ? (XLEN + YMetaW + 1) : 64;
+
   // medeleg with RVY: the CHERI causes 32 to 36 are also delegable
   // (riscv-priv-integration.adoc, "Machine Trap Delegation Register"), so
   // the register is 37 bits wide. Without RVY it is the 16 bits of
@@ -3650,6 +3656,13 @@ package riscv_pkg;
 
   function automatic ydrv_t ydrv(input yval_t v);
     ydrv = v.drv_x ^ YDrvZero;
+  endfunction
+
+  // Whether metadata fails the integrity check (yderive's verdict alone).
+  function automatic logic ymalformed(input logic [YMetaW-1:0] meta);
+    ydrv_t d;
+    d = yderive(meta);
+    ymalformed = d.malformed;
   endfunction
 
   // The Infinite capability with address 0 and its tag set.

@@ -451,6 +451,17 @@ until clear before clearing error bits by writing ones.
 Debugger memory accesses run through the program buffer. There is no
 system bus access.
 
+With RVY the integer registers hold capabilities. Abstract register access
+then also takes the 128 bits of a register (`aarsize` 4, data0-data3) and the
+whole capability with its tag (`aarsize` 7, the tag in bit 0 of data10);
+`datacount` is 11. A write of any other size, and a 128-bit write, clears the
+tag, and a tag written by the debugger is kept only on a well-formed
+capability within the debug root `drootc`. A capability CSR such as `dpc` is
+reached through a temporary register and `csrrw` in the program buffer. A
+debugger's memory accesses are ordinary loads and stores in the program
+buffer, checked against the capability in their base register, which the
+debugger derives from `drootc`.
+
 After activation the Debug Module holds the first `haltreq` until the slice
 writer has made the park loop (`jal x0, 0` at `0x17c00`) visible to fetch.
 Later command and program-buffer writes leave the halt level alone. Each

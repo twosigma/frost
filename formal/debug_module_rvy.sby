@@ -1,0 +1,30 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 2
+cover: mode cover
+cover: depth 2
+
+[engines]
+smtbmc boolector
+
+[script]
+# The debug module built with FROST_RVY=1: the capability tag it offers the
+# hart through ddata is never set on a value failing the integrity check, on
+# a value that is not a capability subset of the debug root, or while the
+# running command's transfer carries no tag (a 32-, 64- or 128-bit Access
+# Register), and a 32- or 64-bit transfer offers zero metadata. The
+# properties hold in every state, so the proof needs no reset.
+read_slang --top debug_module --single-unit -DFORMAL -DSYNTHESIS -DFROST_RVY=1 riscv_pkg.sv debug_dirty_next.sv debug_module.sv
+hierarchy -top debug_module
+script free_undefined.ys
+prep -top debug_module -flatten
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/debug/debug_dirty_next.sv
+../hw/rtl/cpu_and_mem/debug/debug_module.sv
+free_undefined.ys

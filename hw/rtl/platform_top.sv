@@ -402,9 +402,9 @@ module platform_top #(
   logic dbg_haltreq;
   logic dbg_go;
   logic [31:0] dbg_go_addr;
-  logic [63:0] dbg_data;
+  logic [riscv_pkg::DbgDataW-1:0] dbg_data;
   logic dbg_data_we;
-  logic [63:0] dbg_data_wdata;
+  logic [riscv_pkg::DbgDataW-1:0] dbg_data_wdata;
   logic debug_mode;
   logic dbg_parked;
   logic dbg_cmd_err;

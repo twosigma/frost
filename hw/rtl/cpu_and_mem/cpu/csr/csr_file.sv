@@ -290,10 +290,11 @@ module csr_file #(
     input  logic [ 2:0] i_trap_dbg_cause,
     input  logic        i_dret_taken,      // DRET is being executed
     // ddata (0x7B4): the debug module's data0/data1 pair, forwarded. The
-    // write data is valid while o_dbg_data_we is set.
-    input  logic [63:0] i_dbg_data,
+    // write data is valid while o_dbg_data_we is set. With RVY both carry a
+    // capability: {capability tag, metadata, address}.
+    input  logic [riscv_pkg::DbgDataW-1:0] i_dbg_data,
     output logic        o_dbg_data_we,
-    output logic [63:0] o_dbg_data_wdata,
+    output logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata,
 
     // CSR outputs for trap/interrupt handling
     output logic [XLEN-1:0] o_mstatus,
@@ -2367,9 +2368,26 @@ module csr_file #(
     end
   end
   // ddata: the write lands in the debug module's data0/data1 storage.
-  assign o_dbg_data_we = i_csr_write_enable && i_csr_read_enable &&
-      (i_csr_address == riscv_pkg::CsrDdata);
-  assign o_dbg_data_wdata = ddata_new_value[63:0];
+  // With RVY ddata moves a capability (riscv_pkg::DbgDataW). A CSRRW with a
+  // register operand writes the whole of rs1: address, metadata and
+  // capability tag. Every other writing form writes the Zicsr result as an
+  // address with zero metadata and no tag. An access that does not write
+  // (the csrrs xN, ddata, x0 of an abstract register write) leaves the debug
+  // module's data registers alone, so that the words above data1 survive it.
+  if (riscv_pkg::RVY) begin : gen_rvy_dbg_data
+    // The capability tag and the metadata of rs1 (riscv_pkg::yval_t: they sit
+    // above the address, in the order ddata carries them).
+    logic [riscv_pkg::YMetaW:0] dbg_write_cap;
+    assign dbg_write_cap = (i_csr_op == riscv_pkg::CSR_RW) ?
+        i_csr_write_yval[XLEN+riscv_pkg::YMetaW:XLEN] : '0;
+    assign o_dbg_data_we = i_csr_write_enable && i_csr_read_enable && csr_write_intent &&
+        (i_csr_address == riscv_pkg::CsrDdata);
+    assign o_dbg_data_wdata = {dbg_write_cap, ddata_new_value[63:0]};
+  end else begin : gen_no_rvy_dbg_data
+    assign o_dbg_data_we = i_csr_write_enable && i_csr_read_enable &&
+        (i_csr_address == riscv_pkg::CsrDdata);
+    assign o_dbg_data_wdata = ddata_new_value[63:0];
+  end
 
   // Invalidate one cycle after every enabled satp access, including pure
   // reads and Bare-to-Bare writes. For mstatus, invalidate on a change to
@@ -2828,7 +2846,9 @@ module csr_file #(
   // Their address halves are the XLEN registers above, with upstream's WARL
   // rules; rvy_csr_caps holds the rest of each (metadata, derived fields and
   // capability tag), the thread identifier capabilities mtidc, stidc and
-  // utidc, and the read-only debug root drootc with its selector. It follows
+  // utidc, and the read-only debug root drootc with its selector. It also
+  // forms the capability a read of ddata returns from the metadata and tag
+  // the debug module presents. It follows
   // the write arms of the address registers: a CSR instruction's write, then
   // the trap entry that saves the PCC to sepc, mepc or dpc.
   //
@@ -2874,6 +2894,7 @@ module csr_file #(
         .i_trap_pc,
         .i_pcc(i_rvy_pcc),
         .i_pcc_addr(i_rvy_pcc_addr),
+        .i_dbg_data_cap(i_dbg_data[riscv_pkg::DbgDataW-1:XLEN]),
         .i_csr_read_enable,
         .i_csr_read_addr(csr_read_data_comb |
                          (XLEN'(i_csr_read_enable && (i_csr_address == riscv_pkg::CsrSstateen0) &&
@@ -3547,7 +3568,8 @@ module csr_file #(
             (i_csr_address != riscv_pkg::CsrDscratch0) &&
             (i_csr_address != riscv_pkg::CsrDscratch1) &&
             (i_csr_address != riscv_pkg::CsrMtidc) && (i_csr_address != riscv_pkg::CsrStidc) &&
-            (i_csr_address != riscv_pkg::CsrUtidc) && (i_csr_address != riscv_pkg::CsrDrootc))
+            (i_csr_address != riscv_pkg::CsrUtidc) && (i_csr_address != riscv_pkg::CsrDrootc) &&
+            (i_csr_address != riscv_pkg::CsrDdata))
           p_rvy_scalar_csr_read : assert (riscv_pkg::val_is_scalar(rvy_read_value));
       end
       p_dcsr_prv_valid : assert (dcsr_prv != 2'b10);

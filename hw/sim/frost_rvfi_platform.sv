@@ -1026,7 +1026,7 @@ module frost_rvfi_platform #(
   // Hart interface (cpu_ooo <-> debug module).
   logic dbg_haltreq, dbg_go, dbg_data_we, dbg_debug_mode, dbg_parked, dbg_cmd_err, dbg_go_taken;
   logic [31:0] dbg_go_addr;
-  logic [63:0] dbg_data, dbg_data_wdata;
+  logic [riscv_pkg::DbgDataW-1:0] dbg_data, dbg_data_wdata;
   logic dbg_bram_store;
   logic [31:0] dbg_bram_store_addr;
   logic [7:0] dbg_bram_store_strb;

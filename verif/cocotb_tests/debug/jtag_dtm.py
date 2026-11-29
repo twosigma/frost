@@ -47,6 +47,9 @@ DMI_STATUS_BUSY = 3
 
 DM_DATA0 = 0x04
 DM_DATA1 = 0x05
+DM_DATA2 = 0x06  # data2..data10 exist with RVY only
+DM_DATA3 = 0x07
+DM_DATA10 = 0x0E
 DM_DMCONTROL = 0x10
 DM_DMSTATUS = 0x11
 DM_HARTINFO = 0x12
@@ -104,6 +107,9 @@ CSR_DPC = 0x7B1
 CSR_DSCRATCH0 = 0x7B2
 CSR_DSCRATCH1 = 0x7B3
 CSR_DDATA = 0x7B4
+CSR_DROOTCSEL = 0x7BD  # RVY
+CSR_DROOTC = 0x7BE  # RVY
+CSR_MSCRATCH = 0x340
 CSR_MISA = 0x301
 CSR_MSTATUS = 0x300
 CSR_MEPC = 0x341
@@ -454,8 +460,12 @@ class DebugModule:
         postexec: bool = False,
         transfer: bool = True,
     ) -> int:
-        """Encode an Access Register abstract-command word."""
-        aarsize = {32: 2, 64: 3, 128: 4}[size]
+        """Encode an Access Register abstract-command word.
+
+        ``size`` 129 is RVY's full capability access (aarsize 7): the 128
+        bits of the register and its capability tag.
+        """
+        aarsize = {32: 2, 64: 3, 128: 4, 129: 7}[size]
         return (
             (0 << 24)
             | (aarsize << 20)
@@ -482,6 +492,57 @@ class DebugModule:
         await self.command(
             self.access_register(GPR_REGNO_BASE + n, write=True, size=64)
         )
+
+    # ---- RVY: capability-wide register access ------------------------------
+    async def read_cap_gpr(self, n: int, tagged: bool = True) -> tuple[int, int, int]:
+        """Read GPR ``n`` as a capability: (address, metadata, capability tag).
+
+        ``tagged`` selects full capability access (aarsize 7); without it
+        the 128 bits are read (aarsize 4) and the tag returned is data10's,
+        which that read clears.
+        """
+        await self.command(
+            self.access_register(
+                GPR_REGNO_BASE + n, write=False, size=129 if tagged else 128
+            )
+        )
+        words = [await self.dtm.read(DM_DATA0 + i) for i in range(4)]
+        tag = (await self.dtm.read(DM_DATA10)) & 1
+        return words[0] | (words[1] << 32), words[2] | (words[3] << 32), tag
+
+    async def write_cap_gpr(
+        self, n: int, addr: int, meta: int, tag: int, tagged: bool = True
+    ) -> None:
+        """Write GPR ``n`` as a capability.
+
+        The hart receives the tag only from full capability access, and
+        only for a well-formed value within the debug root.
+        """
+        for i, word in enumerate(
+            (addr & 0xFFFFFFFF, addr >> 32, meta & 0xFFFFFFFF, meta >> 32)
+        ):
+            await self.dtm.write(DM_DATA0 + i, word)
+        await self.dtm.write(DM_DATA10, tag & 1)
+        await self.command(
+            self.access_register(
+                GPR_REGNO_BASE + n, write=True, size=129 if tagged else 128
+            )
+        )
+
+    async def read_cap_csr(self, csr: int) -> tuple[int, int, int]:
+        """Read a capability CSR via the progbuf, preserving s0 whole."""
+        saved = await self.read_cap_gpr(self.S0)
+        await self.exec_progbuf([csrr(self.S0, csr)])
+        value = await self.read_cap_gpr(self.S0)
+        await self.write_cap_gpr(self.S0, *saved)
+        return value
+
+    async def write_cap_csr(self, csr: int, addr: int, meta: int, tag: int) -> None:
+        """Write a capability CSR whole (csrrw) via the progbuf, preserving s0."""
+        saved = await self.read_cap_gpr(self.S0)
+        await self.write_cap_gpr(self.S0, addr, meta, tag)
+        await self.exec_progbuf([csrw(csr, self.S0)])
+        await self.write_cap_gpr(self.S0, *saved)
 
     async def write_progbuf(self, insns: list[int]) -> None:
         """Load ``insns`` into progbuf0..7."""

@@ -377,9 +377,11 @@ module cpu_ooo #(
     input  logic        i_dbg_haltreq,          // dmcontrol.haltreq
     input  logic        i_dbg_go,               // redirect a parked hart to i_dbg_go_addr
     input  logic [31:0] i_dbg_go_addr,
-    input  logic [63:0] i_dbg_data,             // data0/data1 as the ddata CSR
+    // The debug module's data registers as the ddata CSR: data0/data1, and
+    // with RVY the metadata words and the capability tag above them.
+    input  logic [riscv_pkg::DbgDataW-1:0] i_dbg_data,
     output logic        o_dbg_data_we,
-    output logic [63:0] o_dbg_data_wdata,
+    output logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata,
     output logic        o_debug_mode,           // hart is in Debug Mode (halted)
     output logic        o_dbg_parked,           // ...and sits in the park loop (no command running)
     output logic        o_dbg_cmd_err,          // the last command ended in an exception

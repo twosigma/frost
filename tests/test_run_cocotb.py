@@ -3449,6 +3449,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
     ),
+    # RVY builds only (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): without
+    # RVY the module has one test that says so and passes.
+    "debug_rvy_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_rvy",
+        hdl_toplevel_module="frost",
+        app_name="debug_target",
+        description=(
+            "RVY: capability-wide abstract access to registers, dpc and capability CSRs"
+        ),
+        include_in_pytest=False,
+        rerun_after_reset=False,
+    ),
     "debug_openocd_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_openocd",
         hdl_toplevel_module="frost",

@@ -3854,6 +3854,13 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
+        "debug_module_rvy.sby",
+        "Debug module with RVY: the capability tag offered to the hart through ddata "
+        "is never set on a malformed value, outside the debug root, or by a transfer "
+        "that carries no tag",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "decoded_bundle_queue.sby",
         "Decoded bundles preserve FIFO order through bypass, backpressure, flush, and "
         "wraparound",
