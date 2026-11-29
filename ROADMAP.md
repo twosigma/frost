@@ -621,6 +621,12 @@ and targeted microbenchmarks give these items:
    streaming scale, add and triad loops spend less than 0.3%. Taking
    ownership of a single 32-byte sector without fetching its 64-byte home
    line would still need per-sector L2 validity tracking.
+   Hiding store-miss latency is still open. A first version checked the
+   next store record's sector on the hit port while the head record
+   installed, and gave a record that would miss the look-ahead turn first.
+   It gained much less than estimated and made the target clock harder to
+   meet, so it was not merged; a lighter version may still be worth
+   building.
 2. Data translation. Under Sv39, a clean hit in any of the 16 DTLB entries
    sends a load or store directly to DMMU stage S2. Faults, concurrent
    refills and mixed-attribute superpages go through S1.
