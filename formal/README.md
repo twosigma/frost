@@ -62,8 +62,8 @@ below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40; the seven
 backend. Earlier runs took 55 to 72 minutes (the default engine did not
 finish the full-line task's last frame in 180 minutes);
 `coh_l1d_zero_multi_bmc` and `coh_l1d_full_multi_bmc` have 300 minutes each at
-depth 30; `coh_l1d_zero_payload_bmc` and
-`coh_l1d_withdraw_full_payload_bmc` have 90 minutes each,
+depth 30; `coh_l1d_zero_payload_bmc` has 120 minutes,
+`coh_l1d_withdraw_full_payload_bmc` 90 minutes,
 `coh_l1d_withdraw_zero_payload_bmc` 150 minutes and `coh_l1d_full_payload_bmc`
 95 minutes, all at depth 40; `coh_l1d_zero_cover` has 240 minutes at depth
 80; `coh_l1d_full_cover` and `coh_l1d_full_lookahead_cover` have 120
@@ -121,6 +121,10 @@ of the limit for the task allowance and ten minutes of setup.
 9,000-second allowance gives 2.61 times that measurement. The two withdrawn
 payload tasks share a 320-minute job: 240 minutes of task allowances plus
 ten minutes for setup use 78.1% of that limit.
+`coh_l1d_zero_payload_bmc` passed in 2,629.6 seconds; its 7,200-second
+allowance gives 2.74 times that measurement. Its job with the look-ahead
+cover and scheduled stream check allows 240 minutes: 180 minutes of task
+allowances plus ten minutes for setup use 79.2% of that limit.
 
 `coh_l1d_perf_prove` uses depth 4 and a 120-second limit to prove that the
 L1D performance event stream equals the direct serializer delayed by one
@@ -264,7 +268,7 @@ multi-endpoint jobs run `coh_l1d_zero_multi_bmc` and `coh_l1d_full_multi_bmc`
 alone with 330-minute limits, and the zero cover job runs `coh_l1d_zero_cover`
 alone with a 260-minute limit. `coh_l1d_zero_payload_bmc`,
 `coh_l1d_zero_lookahead_cover` and `coh_l1d_zero_stream_bmc` share a
-180-minute job (150 minutes of allowances); `coh_l1d_zero_stream_hint_bmc`,
+240-minute job (180 minutes of allowances); `coh_l1d_zero_stream_hint_bmc`,
 `coh_l1d_zero_stream_line_bmc`, `coh_l1d_zero_progress_cover` and
 `coh_l1d_zero_request_cover` share a 230-minute job (170 minutes of
 allowances); the endpoint 0 and 2 upper-sector cases share a 200-minute job

@@ -228,7 +228,8 @@ coh_l1d_store_payload_bmc: timeout 900
 # The zero and full payload BMCs build the L1D with both twin kinds; they
 # took about 40 minutes in earlier runs on a loaded host. The full-line one
 # took 41 minutes and gets about 2.2 times that for slower CI runners.
-coh_l1d_zero_payload_bmc: timeout 5400
+# The zero case completed in 2630 seconds; this gives 2.74 times that.
+coh_l1d_zero_payload_bmc: timeout 7200
 coh_l1d_full_payload_bmc: timeout 5700
 # The withdrawn zero case completed in 3447 seconds; this gives 2.61 times that.
 coh_l1d_withdraw_zero_payload_bmc: timeout 9000

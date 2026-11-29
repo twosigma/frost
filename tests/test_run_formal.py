@@ -166,7 +166,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_zero_cover"): 14400,
     ("coherence_l1d", "coh_l1d_full_bmc"): 10800,
     ("coherence_l1d", "coh_l1d_full_multi_bmc"): 18000,
-    ("coherence_l1d", "coh_l1d_zero_payload_bmc"): 5400,
+    ("coherence_l1d", "coh_l1d_zero_payload_bmc"): 7200,
     ("coherence_l1d", "coh_l1d_full_payload_bmc"): 5700,
     ("coherence_l1d", "coh_l1d_full_cover"): 7200,
     ("coherence_l1d", "coh_l1d_full_lookahead_cover"): 7200,
@@ -11280,7 +11280,7 @@ def test_zero_payload_partition_models_match() -> None:
         control_options = dict(line.split(maxsplit=1) for line in control["[options]"])
         payload_options = dict(line.split(maxsplit=1) for line in part["[options]"])
         assert control_options["mode"] == "bmc" and control_options["depth"] == "40"
-        assert payload_options == control_options | {"timeout": "5400"}
+        assert payload_options == control_options | {"timeout": "7200"}
         assert part["[engines]"] == ["abc bmc3 -c"]
 
     validate(payload)
@@ -11379,7 +11379,7 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
     for suffix, depth, timeout, engine in (
         ("bmc", "40", "10800", "abc bmc3 -g"),
         ("multi_bmc", "30", "18000", "abc bmc3 -c"),
-        ("payload_bmc", "40", "5400", "abc bmc3 -c"),
+        ("payload_bmc", "40", "7200", "abc bmc3 -c"),
         ("stream_hint_bmc", "31", "1200", "abc bmc3 -c"),
         ("stream_line_bmc", "31", "5400", "abc bmc3 -g"),
         ("stream_upper_ep0_bmc", "31", "6120", "abc bmc3 -c"),

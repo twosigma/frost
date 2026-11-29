@@ -1724,11 +1724,12 @@ jobs:
           - shard: Coherence L1D zero cover
             pytest_filter: coh_l1d_zero_cover
             timeout_minutes: 260
+          # 180 minutes of task allowances plus ten minutes for setup.
           - shard: Coherence L1D zero payload and stream
             pytest_filter: >-
               coh_l1d_zero_payload_bmc or coh_l1d_zero_lookahead_cover or
               coh_l1d_zero_stream_bmc
-            timeout_minutes: 180
+            timeout_minutes: 240
           # The two hinted zero stream BMCs that finish within an hour (the
           # original stream properties and the same-block twin rule) and the two
           # scheduled full-buffer zero covers: 170 minutes of allowances.
