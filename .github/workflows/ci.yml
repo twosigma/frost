@@ -330,6 +330,8 @@ jobs:
     # Real-program jobs allow four hours, including setup and coverage uploads,
     # unless the shard sets timeout_minutes. Allow 1.8 times the planned
     # wall time, rounded up within the applicable ceiling.
+    # Unit jobs use the six-hour hosted ceiling; the fast shard check keeps
+    # their measured plans below 80% of it, including setup and uploads.
     timeout-minutes: ${{ matrix.shard.timeout_minutes || (startsWith(matrix.shard.name, 'Unit Tests') && 360 || 240) }}
     strategy:
       fail-fast: false

@@ -376,6 +376,8 @@ It checks the change from two packed banks to four when the tag entry
 grows from 36 to 37 bits.
 
 The coherence cluster stress and fill cases run in Cocotb Unit Tests B.
+The stale-line reuse cases and the three `ddr_dma_reset*` benches also run in B;
+see the [unit-bench shard budgets](#unit-bench-shard-budgets).
 The stress cases vary memory response order and delay, grant and release
 backpressure, and masked CPU and DMA writes. They check that every DMA read
 matches a whole installed prefix of the CPU store stream, and check CPU
@@ -2350,7 +2352,7 @@ and Fast Python Tests jobs locally.
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; the three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have two shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (two jobs of about equal duration, split by the `cocotb_unit_a` and `cocotb_unit_b` marks), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Cocotb unit benches (two jobs sized by measured duration, split by the `cocotb_unit_a` and `cocotb_unit_b` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB; generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR, in groups of extensions, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both; each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
@@ -2535,6 +2537,74 @@ The pytest markers:
 
 The `pytest` shortcut collects only `tests/test_run_cocotb.py`; select the
 other markers with `./scripts/frost.py run pytest tests -m <marker>`.
+
+### Unit-bench shard budgets
+
+Unit Tests A and B each run once on the BRAM axis with line, branch, cover-point
+and toggle coverage, in regular CI and manual toggle runs. Their job limit is
+360 minutes. Keep each planned job below 288 minutes (80% of that limit),
+including setup and coverage uploads. Tests are assigned in
+`UNIT_TESTS_IN_JOB_B` in [test_run_cocotb.py](test_run_cocotb.py); every other
+collected unit bench joins A. Budget new benches before adding them to CI and
+move work to the lighter job when needed.
+
+The following hosted runs supplied the `--durations=0` measurements, including
+local simulator compilation within each pytest call. Job totals include setup
+and coverage uploads; all figures are minutes.
+
+| Run / commit | A test step / job | B test step / job |
+| --- | ---: | ---: |
+| [46098319719](https://github.com/twosigma/frost/actions/runs/46098319719) / `9854cd25d` | 249.0 / 253.8 | 159.8 / 163.0 |
+| [46152220109](https://github.com/twosigma/frost/actions/runs/46152220109) / `328985ff1` | 224.8 / 229.3 | 124.3 / 129.8 |
+| [46209746620](https://github.com/twosigma/frost/actions/runs/46209746620) / `7da410852` | 311.1 / 316.9 | 159.0 / 162.5 |
+
+In the latest run, A spent 28.1 and 26.3 minutes on
+`coherence_stale_line_pressure` and `coherence_stale_line`, respectively, and
+29.1 minutes on `ddr_dma_reset`, `ddr_dma_reset_link` and
+`ddr_dma_reset_stopped`. The platform DMA/DDR reset families took another
+35.0 minutes, `frost_reset_release` 9.7 minutes, and the five CPU-top cases
+40.3 minutes. The stale-line cases came from `91085aff1` (slab-like node reuse)
+and `f6e73af21` (copy beside a stream); the DDR-DMA reset cases came from
+`d8b34dc98` (reset coherent DMA owners together).
+
+Between the last two runs A gained 12 benches, all through the default A
+assignment: `4570d8807` added the registered-VRF FP/crypto and off-head variants
+(12.1 minutes), and `26bd4e08a` added the split-issue engine variants
+(2.6 minutes). Both landed in `3091a7bd0`. Existing A tests accounted for
+the remaining 71.5 minutes of the increase. B's selection stayed at 180 tests,
+yet its test step grew by 34.8 minutes. Median per-test elapsed ratios were
+1.34 for existing A tests and 1.30 for B. The unchanged cache benches also
+slowed: both stale-line cases ran identical simulated lengths in all three
+runs, but together grew from 42.8 to 54.3 minutes between the last two. The
+logs therefore indicate variation in hosted execution speed as well as new
+vector coverage; the added benches alone do not explain the increase.
+
+Both stale-line cases and all three DDR-DMA reset cases now run in B,
+retaining all 407 tests exactly once (222 in A, 185 in B). Replaying the latest
+per-test durations gives test steps of 227.6 and 242.5 minutes, or jobs of
+233.4 and 246.0 minutes using that run's observed overhead. No extra job is
+needed.
+
+[ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
+and each test's largest elapsed time across the three runs, rounded up to
+seconds. Each job also receives ten minutes for setup and coverage uploads,
+more than the observed overhead in any of the six jobs. This conservative
+plan changes as follows:
+
+| Assignment | A planned minutes | B planned minutes |
+| --- | ---: | ---: |
+| Before moving the five benches | 322.9 | 172.6 |
+| Current | 239.4 | 256.1 |
+
+The fast shard check evaluates the actual mark and keyword selectors, requires
+exactly one selection and a budget for every unit bench, and enforces the 80%
+limit. Refresh the per-test measurements when workloads or compilation costs
+change. The unit entries in
+[ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same planned
+totals in `observed_seconds`, with their own source runs; the remaining toggle
+entries retain the file's original source run. Both manual unit jobs use
+the 360-minute limit. The 216-minute split policy above applies to toggle
+program jobs; unit benches follow the 288-minute policy here.
 
 ### Reusing formal and synthesis results
 
