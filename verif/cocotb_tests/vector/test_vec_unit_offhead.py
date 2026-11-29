@@ -288,11 +288,12 @@ class VecUnitBench:
             "cpush_valid": int(dut.cpush_valid_q.value),
             "count": int(dut.count_q.value),
             "flush_spec_d1": int(dut.flush_spec_d1_q.value),
-            "vmu_busy": int(dut.vmu_busy_q.value),
+            "vmu_busy": int(dut.vmu_busy.value),
             "vhead_port_claim": int(dut.vhead_port_claim_q.value),
             "vmu_done": int(dut.vmu_done.value),
             "vmu_idle": int(dut.vmu_idle.value),
             "vmu_cmd_valid": int(dut.vmu_cmd_valid.value),
+            "vmu_accept": int(dut.vmu_accept.value),
             "vmem_desc_valid": int(dut.vmem_desc_valid_q.value),
             "vec_backend_idle_q": int(dut.vec_backend_idle_q.value),
             "hm_state": int(dut.u_head_mmu.state_q.value),
@@ -929,7 +930,7 @@ async def test_nearly_full_viq_staged_commit_and_port_handoff(dut: Any) -> None:
     # Part B: Port-4 handoff between u_head_mmu / u_vmu (unit-stride vector store
     # masked vse32.v of v19 at tag 0) and masked vcpop.m of v16 at tag 1 (pauses in
     # OV_CHK across vhead_port_claim_q and in OV_RD0 with ov_s2_cap_q == 1
-    # across vmu_busy_q!). Distinct store data in v19 ensures an overwrite of
+    # across vmu_busy!). Distinct store data in v19 ensures an overwrite of
     # ov_s2_q during OV_RD0 changes the popcount.
     v0_pat = 0x5555_AAAA_3333_555F
     v16_pat = 0xFFFF_00FF_0F0F_F0FD
@@ -1109,9 +1110,6 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
 
     def _check_invariants(s: dict[str, int]) -> None:
         assert not (s["vmu_done"] and s["vmu_idle"]), "vmu_done overlapped vmu_idle"
-        assert not (s["vmu_done"] and s["vmu_cmd_valid"]), (
-            "vmu_done overlapped vmu_cmd_valid"
-        )
         if s["vec_backend_idle_q"]:
             assert s["vmu_idle"] == 1, "vec_backend_idle_q set while VMU active"
             assert s["vmem_desc_valid"] == 0, (
@@ -1185,12 +1183,13 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
         if saw_t0_done and after_t0_done == 1:
             assert t1_ret, "admitted store did not retire beside the load"
             assert s["vmu_idle"] == 1 and s["vmem_desc_valid"] == 1
-            assert s["vmu_cmd_valid"] == 1, "waiting descriptor did not launch at once"
+            assert s["vmu_accept"] == 1, "waiting descriptor did not launch at once"
             after_t0_done = 3
 
         if t0_ret and not saw_t0_done and s["vmu_done"]:
             assert s["vmu_idle"] == 0
-            assert s["vmu_cmd_valid"] == 0
+            # The store reads the load's destination: it waits for the load.
+            assert s["vmu_accept"] == 0
             assert s["vec_backend_idle_q"] == 0
             saw_t0_done = True
             after_t0_done = 1

@@ -72,6 +72,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "store_walk_cover"): 300,
     ("vec_unit_prepare", "arith_bmc"): 2400,
     ("vec_unit_prepare", "arith_cover"): 300,
+    ("vec_vmu_ctx", "ctx_bmc"): 1800,
+    ("vec_vmu_ctx", "ctx_cover"): 600,
+    ("vec_vmu_ctx", "route_bmc"): 1800,
     ("vec_vrf_read_arbiter", "port4_control_prove"): 60,
     ("vec_vrf_read_arbiter", "port4_bmc_v128"): 600,
     ("vec_vrf_read_arbiter", "port4_cover_v128"): 60,
@@ -1311,6 +1314,13 @@ FORMAL_TARGETS = [
         "vec_vmu.sby",
         "Vector sector order, identity conservation and stalled preparation registers",
         tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "vec_vmu_ctx.sby",
+        "Vector memory unit contexts: identity conservation, command and sector order, "
+        "completion once per command, register and memory order between live commands "
+        "and watched-byte load routing under arbitrary response order",
+        tasks=("ctx_bmc", "ctx_cover", "route_bmc"),
     ),
     FormalTarget(
         "vec_head_mmu.sby",
@@ -3973,6 +3983,9 @@ SBY_TASKS = [
         "arith_bmc",
         "Memory unit beside a ghost arithmetic engine, register reservations, 45 frames.",
     ),
+    ("ctx_bmc", "Memory unit contexts against a three-command ghost, 36 frames."),
+    ("ctx_cover", "Memory unit context overlap reachability, 40 frames."),
+    ("route_bmc", "Memory unit watched-byte load routing across contexts, 36 frames."),
     (
         "arith_cover",
         "Memory unit beside a ghost arithmetic engine, both overlap directions.",
@@ -5347,6 +5360,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Scalar-vector memory boundary",
         "Vector read ownership",
         "Vector head preparation",
+        "Vector memory contexts",
         "Load queue",
         "Coherence store lookup banks",
         "Coherence home fast",
@@ -5389,6 +5403,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tests/test_vec_vmt_mutations.py",
             "tests/test_vec_vrf_read_arbiter_mutations.py",
             "tests/test_vec_head_prepare_mutations.py",
+            "tests/test_vec_vmu_mutations.py",
             "--collect-only",
             "-q",
             "-m",
@@ -5472,6 +5487,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_vec_head_prepare_mutations.py::"):
             assert shard_name == "Vector head preparation", node
             selected_limits_s[shard_name].append(300)
+        if node.startswith("tests/test_vec_vmu_mutations.py::"):
+            assert shard_name == "Vector memory contexts", node
+            selected_limits_s[shard_name].append(600)
         selected_by_shard[shard_name].append(node)
         if node.startswith("tests/test_run_formal.py::") and "[" in node:
             test_id = node.split("[", 1)[1].rstrip("]")
@@ -5503,6 +5521,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Scalar-vector memory boundary": 110,
         "Vector read ownership": 45,
         "Vector head preparation": 291,
+        "Vector memory contexts": 90,
         "Other tasks": 124,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():

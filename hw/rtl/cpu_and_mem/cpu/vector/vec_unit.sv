@@ -38,6 +38,8 @@
 module vec_unit #(
     parameter  int unsigned VLEN           = 256,
     parameter  bit          CACHED_TIER_EN = 1'b1,
+    // 0 keeps one command in vec_vmu at a time (comparison configuration)
+    parameter  bit          VMU_CONCURRENT = 1'b1,
     localparam int unsigned XLEN           = riscv_pkg::XLEN,
     localparam int unsigned TagW           = riscv_pkg::ReorderBufferTagWidth,
     localparam int unsigned VmtIdxW        = $clog2(riscv_pkg::VmtDepth),
@@ -582,11 +584,10 @@ module vec_unit #(
   logic eng_idle, eng_grp_ready;
   logic [31:0] eng_wr_mask, eng_rd_mask;
 
-  // Active VMU state and register masks (registered on launch, cleared on
-  // vmu_done) for engine-alongside-VMU overlap without combinational paths
-  // from u_vmu into u_engine issue logic.
-  logic vmu_busy_q, vmu_is_store_q;
-  logic [31:0] vmu_wr_mask_q, vmu_mask_q;
+  // The memory unit's live commands own registers: a load's destination
+  // group until its last VRF write, a store's source group until it is
+  // captured (vmu_load_mask, vmu_store_mask, from its context registers).
+  logic vmu_busy;
 
   logic [31:0] e_insn;
   logic [63:0] e_scalar;
@@ -605,7 +606,7 @@ module vec_unit #(
   assign e_wr_mask = viq_wr_mask_q[head_q];
 
   logic vmu_hazard;
-  assign vmu_hazard = |((vmu_is_store_q ? e_wr_mask : e_rw_mask) & vmu_mask_q);
+  assign vmu_hazard = |((e_rw_mask & vmu_load_mask) | (e_wr_mask & vmu_store_mask));
 
   // One-cycle commit staging register between the registered commit bus and
   // the VIQ arrays so i_commit_tag never fans out across mask expansion and
@@ -825,8 +826,7 @@ module vec_unit #(
     else
       older_vec_store_busy_q <= o_vstore_commit ||
         (desc_launch_valid && desc_launch_is_store) ||
-        (vmem_desc_valid_q && vmem_desc_is_store_q) ||
-        (vmu_busy_q && vmu_is_store_q && !vmu_done);
+        (vmem_desc_valid_q && vmem_desc_is_store_q) || vmu_store_busy;
   end
 
   always_ff @(posedge i_clk) begin
@@ -984,7 +984,7 @@ module vec_unit #(
   logic [31:0] backend_wr_mask_live, backend_wr_mask_q;
   logic backend_vload_live, backend_push_d1_q, backend_vload_d1_q;
   assign backend_wr_mask_live = viq_all_wr_mask | eng_wr_mask |
-      (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0) | vmu_wr_mask_q;
+      (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0) | vmu_load_mask;
   assign backend_vload_live = (desc_launch_valid && !desc_launch_is_store) ||
       (vmem_desc_valid_q && !vmem_desc_is_store_q);
   always_ff @(posedge i_clk) begin
@@ -1024,7 +1024,7 @@ module vec_unit #(
   assign ov_port4_req = !flush_spec_d1_q && !ov_partial_killed &&
       (((ov_state_q == OV_IDLE) && (|ov_pend_q)) ||
        (ov_state_q == OV_CHK) || (ov_state_q == OV_RD0));
-  assign ov_port4_busy = !port4_grant[0] || vmu_busy_q || vhead_port_claim_q;
+  assign ov_port4_busy = !port4_grant[0] || vmu_busy || vhead_port_claim_q;
   vec_vrf_read_arbiter u_port4_arbiter (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -1293,38 +1293,24 @@ module vec_unit #(
   assign desc_launch_mask = vec_grp_mask(desc_first_r, 4'(desc_last_r - desc_first_r) + 4'd1);
   assign desc_arith_hazard = |(vmem_desc_mask_q & (vmem_desc_is_store_q ? arith_res_wr_q :
                                                    (arith_res_rd_q | arith_res_wr_q)));
-  assign vmu_cmd_valid = vmem_desc_valid_q && vmu_idle && !desc_arith_hazard && !arith_pop_d1_q &&
+  // The memory unit takes the descriptor when it is ready for it (o_ready:
+  // idle, or a free context and no conflict with its live command).
+  logic vmu_accept;
+  assign vmu_cmd_valid = vmem_desc_valid_q && !desc_arith_hazard && !arith_pop_d1_q &&
                          !i_fatal_stop && !o_vmu_fatal;
-
-  logic [31:0] vmu_launch_mask;
-  assign vmu_launch_mask = vmem_desc_mask_q;
+  assign vmu_accept = vmu_cmd_valid && vmu_ready;
+  assign vmu_busy = !vmu_idle;
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       vmem_desc_valid_q <= 1'b0;
-      vmu_busy_q        <= 1'b0;
-      vmu_is_store_q    <= 1'b0;
-      vmu_wr_mask_q     <= 32'd0;
-      vmu_mask_q        <= 32'd0;
     end else if (i_fatal_stop || o_vmu_fatal) begin
       vmem_desc_valid_q <= 1'b0;
-      vmu_busy_q        <= 1'b0;
-      vmu_wr_mask_q     <= 32'd0;
-      vmu_mask_q        <= 32'd0;
     end else begin
-      if (vmu_done) begin
-        vmu_busy_q    <= 1'b0;
-        vmu_wr_mask_q <= 32'd0;
-        vmu_mask_q    <= 32'd0;
-      end
       if (desc_launch_valid) begin
         vmem_desc_valid_q <= 1'b1;
-      end else if (vmu_cmd_valid) begin
+      end else if (vmu_accept) begin
         vmem_desc_valid_q <= 1'b0;
-        vmu_busy_q        <= 1'b1;
-        vmu_is_store_q    <= vmem_desc_is_store_q;
-        vmu_wr_mask_q     <= vmem_desc_is_store_q ? 32'd0 : vmu_launch_mask;
-        vmu_mask_q        <= vmu_launch_mask;
       end
     end
   end
@@ -1350,7 +1336,8 @@ module vec_unit #(
   end
 
   vec_vmu #(
-      .VLEN(VLEN)
+      .VLEN      (VLEN),
+      .CONCURRENT(VMU_CONCURRENT)
   ) u_vmu (
       .i_clk             (i_clk),
       .i_rst             (i_rst),
@@ -1463,10 +1450,10 @@ module vec_unit #(
         );
       assert (!vhead_vrf_read_en || vhead_port_claim_q)
       else $error("vec_unit: vhead_vrf_read_en asserted without vhead_port_claim_q");
-      assert (!vmu_xr_en || vmu_busy_q)
-      else $error("vec_unit: vmu_xr_en asserted without vmu_busy_q");
-      assert (!(vmu_busy_q && vhead_vrf_read_en))
-      else $error("vec_unit: vmu_busy_q and vhead_vrf_read_en overlapped on port 4");
+      assert (!vmu_xr_en || vmu_busy)
+      else $error("vec_unit: vmu_xr_en asserted with the memory unit idle");
+      assert (!(vmu_busy && vhead_vrf_read_en))
+      else $error("vec_unit: an active memory unit and vhead_vrf_read_en overlapped on port 4");
       assert (!(xs == X_OUT && (i_rob_empty || i_head_tag != vtox_tag_q)))
       else
         $error(
@@ -1487,16 +1474,13 @@ module vec_unit #(
       else $error("vec_unit: registered backend idle disagreed with live backend idle");
       assert (!(vmu_done && vmu_idle))
       else $error("vec_unit: vmu_done and vmu_idle asserted in the same cycle");
-      assert (!(vmu_done && vmu_cmd_valid))
-      else $error("vec_unit: vmu_done overlapped a new VMU command launch");
+      // Serial commands (element runs, partial launches) start in an empty unit.
+      assert (!vmu_accept || vmem_desc_free_vmt_q || vmu_idle)
+      else $error("vec_unit: a serial memory command launched beside another");
       assert (!(alloc_q_valid && i_commit_valid && (i_commit_tag == alloc_q_tag)))
       else $error("vec_unit: commit arrived for tag still in alloc_q (%0d)", alloc_q_tag);
-      assert (vmu_idle || vmu_busy_q || o_vmu_fatal)
-      else $error("vec_unit: VMU active with vmu_busy_q clear");
       assert ($onehot0({pop_grp, pop_int_exec, pop_fp_exec, pop_crypto_exec}))
       else $error("vec_unit: multiple engine issue pulses active at once");
-      assert (vmu_idle || (|vmu_mask_q) || o_vmu_fatal)
-      else $error("vec_unit: VMU active with empty registered VMU register mask");
       assert (backend_push_d1_q || backend_vload_d1_q ||
               ((backend_wr_mask_live & ~backend_wr_mask_q) == 32'd0))
       else
@@ -1518,32 +1502,20 @@ module vec_unit #(
       assert (!vhead_vrf_read_en || port4_grant[1]);
       assert (!vmu_xr_en || port4_grant[2]);
       assert (!(vmu_xw_en && vhead_vrf_write_en));
-      // One command at a time: the unit's ownership outputs match the
-      // registers this unit recorded at launch until the done pulse.
-      assert (vmu_ready == vmu_idle);
-      assert (!vmu_busy_q || vmu_done ||
-              ((vmu_is_store_q ? vmu_store_mask : vmu_load_mask) == vmu_mask_q))
-      else
-        $error(
-            "vec_unit: memory unit masks %08x/%08x, launch mask %08x",
-            vmu_load_mask,
-            vmu_store_mask,
-            vmu_mask_q
-        );
-      assert (vmu_store_busy == (vmu_busy_q && vmu_is_store_q && !vmu_done));
       // Executing arithmetic and the memory unit never meet on a register:
       // while the memory unit owns a load's destination group, arithmetic
       // neither reads nor writes it, and while it owns a store's source
       // group, arithmetic does not write it. Each memory-side VRF access
       // stays outside the arithmetic reservations.
-      assert (!vmu_busy_q || ((((arith_res_rd | arith_res_wr) & vmu_wr_mask_q) == 32'd0) &&
-                              (!vmu_is_store_q || ((arith_res_wr & vmu_mask_q) == 32'd0))))
+      assert ((((arith_res_rd | arith_res_wr) & vmu_load_mask) == 32'd0) &&
+              ((arith_res_wr & vmu_store_mask) == 32'd0))
       else
         $error(
-            "vec_unit: arithmetic reservations rd %08x wr %08x meet memory registers %08x",
+            "vec_unit: arithmetic reservations rd %08x wr %08x meet memory registers %08x/%08x",
             arith_res_rd,
             arith_res_wr,
-            vmu_mask_q
+            vmu_load_mask,
+            vmu_store_mask
         );
       assert (!vmu_xw_en || (!arith_res_rd[vmu_xw_addr] && !arith_res_wr[vmu_xw_addr]))
       else $error("vec_unit: memory load wrote v%0d inside an arithmetic reservation", vmu_xw_addr);
@@ -1709,16 +1681,16 @@ module vec_unit #(
         f_walk_vpn_q <= o_walk_vpn;
       end
       if (vmu_xw_en) f_cached_write_seen_q <= 1'b1;
-      if (u_head_mmu.preparing_q && vmu_busy_q) f_prepared_overlap_q <= 1'b1;
+      if (u_head_mmu.preparing_q && vmu_busy) f_prepared_overlap_q <= 1'b1;
       p_write_port_exclusive : assert (!(vmu_xw_en && vhead_vrf_write_en));
       p_uncached_after_full_drain :
-      assert (!o_unc_req_valid || (!vmu_busy_q && !vmem_desc_valid_q && vmu_idle && !vmu_xw_en));
-      p_memory_launch_serial : assert (!vmu_cmd_valid || vmu_idle);
+      assert (!o_unc_req_valid || (!vmem_desc_valid_q && vmu_idle && !vmu_xw_en));
+      p_serial_launch_alone : assert (!vmu_accept || vmem_desc_free_vmt_q || vmu_idle);
       p_read_grant_exclusive : assert ($onehot0({vmu_xr_en, vhead_vrf_read_en, ov_xr_en}));
       p_read_grant_owned : assert (({vmu_xr_en, vhead_vrf_read_en, ov_xr_en} & ~port4_grant) == 0);
       if (FStoreWalk && o_walk_req_valid) begin
         p_walk_after_vector_ack :
-        assert (f_first_retired_q && f_lc_pending_q == 0 && !vmu_busy_q && !vmem_desc_valid_q);
+        assert (f_first_retired_q && f_lc_pending_q == 0 && !vmu_store_busy && !vmem_desc_valid_q);
       end
       if (FArith) begin
         p_load_write_outside_arith : assert (!vmu_xw_en || !g_busy_q || !fa_rw[vmu_xw_addr]);
