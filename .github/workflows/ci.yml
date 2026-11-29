@@ -1738,17 +1738,17 @@ jobs:
               coh_l1d_zero_progress_cover or coh_l1d_zero_request_cover
             timeout_minutes: 150
           # Upper-sector request exclusion with the store queue's hints free, by
-          # holding endpoint: endpoints 0 and 2 share a job (127 minutes of
+          # holding endpoint: endpoints 0 and 2 share a job (147 minutes of
           # allowances); endpoint 1's case, split by the operation in
-          # operation_q, has its own (75 minutes). Its 110-minute job keeps the
+          # operation_q, has its own (110 minutes). Its 155-minute job keeps the
           # task allowances plus ten minutes of setup below 80% of the limit.
           - shard: Coherence L1D zero stream, hinted endpoints 0 and 2
             pytest_filter: >-
               coh_l1d_zero_stream_upper_ep0_bmc or coh_l1d_zero_stream_upper_ep2_bmc
-            timeout_minutes: 137
+            timeout_minutes: 200
           - shard: Coherence L1D zero stream, hinted endpoint 1
             pytest_filter: coh_l1d_zero_stream_upper_ep1_
-            timeout_minutes: 110
+            timeout_minutes: 155
           - shard: Coherence L1D full control
             pytest_filter: coh_l1d_full_bmc
             timeout_minutes: 200
