@@ -93,7 +93,7 @@ async def test_sectors_and_writeback(dut: Any) -> None:
                     wanted[8 + vb // regbytes][vb % regbytes] = (
                         (pa + b) * 13 + 7
                     ) & 255
-        segbits = len(dut.i_dbg_seg0)
+        segbits = len(dut.i_seg0)
         ppnbits = segbits - 15
         seg0 = (1 << (ppnbits + 14)) | (0x83000 << 14) | 127
         seg1 = (1 << (ppnbits + 14)) | (0x83100 << 14) | 127
@@ -116,8 +116,8 @@ async def test_sectors_and_writeback(dut: Any) -> None:
             vd_vs3=8,
             vmt_idx=2,
             free_vmt_on_done=case % 3 != 0,
-            dbg_seg0=seg0,
-            dbg_seg1=seg1,
+            seg0=seg0,
+            seg1=seg1,
             xr_data=0,
             lc_req_ready=0,
             lc_resp_valid=0,
@@ -228,7 +228,7 @@ async def test_sectors_and_writeback(dut: Any) -> None:
 @cocotb.test()
 async def test_response_error_is_fatal(dut: Any) -> None:
     """An errored sector cannot update the VRF or release its VMT entry."""
-    ppnbits = len(dut.i_dbg_seg0) - 15
+    ppnbits = len(dut.i_seg0) - 15
     put(
         dut,
         clk=0,
@@ -248,8 +248,8 @@ async def test_response_error_is_fatal(dut: Any) -> None:
         vd_vs3=8,
         vmt_idx=2,
         free_vmt_on_done=1,
-        dbg_seg0=(1 << (ppnbits + 14)) | (0x83000 << 14),
-        dbg_seg1=0,
+        seg0=(1 << (ppnbits + 14)) | (0x83000 << 14),
+        seg1=0,
         xr_data=0,
         lc_req_ready=1,
         lc_resp_valid=0,

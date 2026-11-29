@@ -1175,7 +1175,10 @@ fault-only-first, or uncached element run use the same `vstart` path; a
 partial-load fault in Debug Mode re-parks without that `vstart` update. After retirement,
 `vector/vec_vmu.sv` splits the access into 32-byte sectors across six
 line-client identities (IDs 2..7) to the coherence home, freeing the `vec_vmt`
-entry once all sector responses and VRF writes finish. A failed sector response after retirement, or during a partial
+entry once all sector responses and VRF writes finish. Each command owns one
+of two instruction contexts until it completes, and every identity records
+its context, request kind, sector, byte mask and VRF routing, so a response
+never uses another command's state; contexts complete one per cycle. A failed sector response after retirement, or during a partial
 first-page run ahead of a second-page fault, suppresses any VRF write and
 raises a sticky hart fatal error alongside `o_cache_fatal`.
 

@@ -559,7 +559,9 @@ module vec_unit #(
   logic vmem_desc_free_vmt_q;
   logic [SegW-1:0] vmem_desc_seg0_q, vmem_desc_seg1_q;
 
-  logic vmu_idle, vmu_done, vmu_cmd_valid;
+  logic vmu_idle, vmu_idle_next, vmu_ready, vmu_done, vmu_cmd_valid;
+  logic vmu_store_busy;
+  logic [31:0] vmu_load_mask, vmu_store_mask;
   logic vmu_vmt_done_valid;
   logic [VmtIdxW-1:0] vmu_vmt_done_idx;
   logic zero_vmt_done_valid;
@@ -799,7 +801,7 @@ module vec_unit #(
     if (i_rst) vec_backend_idle_q <= 1'b1;
     else
       vec_backend_idle_q <= eng_idle && (count_q == '0) && !cpush_valid_q && !issued_non_grp_q &&
-                            (vmu_idle || vmu_done) && !vmem_desc_valid_q &&
+                            vmu_idle_next && !vmem_desc_valid_q &&
                             !varith_commit_only && !desc_launch_valid;
   end
   assign vtox_backend_ready = vec_backend_idle_q && !o_vmem_head_shield && !i_csr_wb_pending;
@@ -1367,12 +1369,17 @@ module vec_unit #(
       .i_vd_vs3          (vmem_desc_vd_vs3_q),
       .i_vmt_idx         (vmem_desc_vmt_idx_q),
       .i_free_vmt_on_done(vmem_desc_free_vmt_q),
-      .i_dbg_seg0        (vmem_desc_seg0_q),
-      .i_dbg_seg1        (vmem_desc_seg1_q),
+      .i_seg0            (vmem_desc_seg0_q),
+      .i_seg1            (vmem_desc_seg1_q),
+      .o_ready           (vmu_ready),
       .o_idle            (vmu_idle),
+      .o_idle_next       (vmu_idle_next),
       .o_done            (vmu_done),
       .o_vmt_done_valid  (vmu_vmt_done_valid),
       .o_vmt_done_idx    (vmu_vmt_done_idx),
+      .o_load_mask       (vmu_load_mask),
+      .o_store_mask      (vmu_store_mask),
+      .o_store_busy      (vmu_store_busy),
       .o_xr_req          (vmu_xr_req),
       .i_xr_grant        (port4_grant[2]),
       .o_xr_en           (vmu_xr_en),
@@ -1511,6 +1518,19 @@ module vec_unit #(
       assert (!vhead_vrf_read_en || port4_grant[1]);
       assert (!vmu_xr_en || port4_grant[2]);
       assert (!(vmu_xw_en && vhead_vrf_write_en));
+      // One command at a time: the unit's ownership outputs match the
+      // registers this unit recorded at launch until the done pulse.
+      assert (vmu_ready == vmu_idle);
+      assert (!vmu_busy_q || vmu_done ||
+              ((vmu_is_store_q ? vmu_store_mask : vmu_load_mask) == vmu_mask_q))
+      else
+        $error(
+            "vec_unit: memory unit masks %08x/%08x, launch mask %08x",
+            vmu_load_mask,
+            vmu_store_mask,
+            vmu_mask_q
+        );
+      assert (vmu_store_busy == (vmu_busy_q && vmu_is_store_q && !vmu_done));
       // Executing arithmetic and the memory unit never meet on a register:
       // while the memory unit owns a load's destination group, arithmetic
       // neither reads nor writes it, and while it owns a store's source
