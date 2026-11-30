@@ -46,9 +46,8 @@ ignore writes, and writes to the read-only ones still trap. The C library then
 sees no counters, every delta is 0, and reports print
 `Profiling counters: absent`.
 
-Taking a snapshot runs code before the timed region, which can change
-predictor state, so compare scores only between runs built with the same
-setting.
+Snapshot capture and counter reads can change predictor state, so compare
+scores only between runs built with the same setting and snapshot placement.
 
 ## CSR interface
 
@@ -508,7 +507,10 @@ garbage value that later gets used as the cache-counter array address.
 
 `tomasulo_profile_take_snapshot()` writes 1 to `mperfctl`, records
 `rdcycle64()` and `rdinstret64()`, then reads indices 0–105 through `mperfsel`,
-`mperfdata`, and `mperfdatah`.
+`mperfdata`, and `mperfdatah`. These timestamps precede the counter-array
+zeroing and read loop. For kernel-only cycles, take separate cycle readings
+after the starting snapshot and before the ending snapshot, as `ddr_bench`
+does. Its instruction and profiling-counter deltas still span the snapshots.
 
 `tomasulo_profile_read_cache_pair()` reads the current (end) and preceding
 (start) cache snapshots into the two bound 28-entry arrays. It reads only the
