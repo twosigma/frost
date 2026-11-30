@@ -318,6 +318,7 @@ can be debugged and where each one first stops.
 | `ddr_smc_test/` | Self-modifying code in DDR: store, `fence.i`, then execute cold and warm |
 | `ddr_test/` | Cached-DDR loads and stores, byte strobes, evictions, the preloaded `.ddr_rodata` image, and AMOs |
 | `debug_target/` | Debuggee with known symbols for the JTAG debug tests; waits for a debugger to write its flags |
+| `device_shield_test/` | With the hardware's L2 reset sweep (`SIM_FAST_MAINT=0`), a device store and a device read at the ROB head wait under the interrupt shield for cached-DDR stores ahead of them, a timer interrupt due meanwhile is taken once, and the data reads back intact; `-DSTALL_EXTERNAL_WINDOW` sends the store to the external AXI4-Lite window, which the bench never answers, for the shield check's negative probe |
 | `dma_torture/` | DMA test engine against the CPU caches: visibility, ordering, atomics and evictions racing engine writes, the completion interrupt, abort and reuse |
 | `drain_trapframe_test/` | Trap-frame stores to DDR must survive the L1D evicting their line during a timer interrupt |
 | `ecc_scrub_test/` | In simulation, eight atomic no-op writes preserve a patterned line and cause exactly one DDR writeback after eviction; a clean read causes none |
