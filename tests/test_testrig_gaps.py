@@ -15,10 +15,12 @@
 """Fast checks for the directed TestRIG gap traces."""
 
 import importlib
+import re
 import shutil
 import socket
 import subprocess
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -28,6 +30,7 @@ TRACES_DIR = REPO_ROOT / "verif" / "testrig" / "traces"
 README_PATH = REPO_ROOT / "verif" / "testrig" / "README.md"
 
 testrig = importlib.import_module("test_testrig")
+preamble = importlib.import_module("testrig.preamble")
 svinval = testrig.svinval
 
 GAP_TRACES = (
@@ -37,10 +40,63 @@ GAP_TRACES = (
     "cbo_pending_stores.S",
 )
 
+_SECTION_RE = re.compile(r"^#\s+([0-9]+[a-z])\.\s")
+_WORD_DIRECTIVE_RE = re.compile(r"\.4byte\s+(0x[0-9a-fA-F]+|[0-9]+)")
+
+
+@dataclass(frozen=True)
+class _TraceInsn:
+    word: int
+    line_no: int
+    section: str
+
+
+def _parse_trace_text(text: str, *, require_noshrink: bool = True) -> list[_TraceInsn]:
+    """Parse a directed .S trace strictly, rejecting any unsupported directive."""
+    insns: list[_TraceInsn] = []
+    protected = False
+    section = "setup"
+    seen_sections: set[str] = set()
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        code = raw_line.split("#", 1)[0].strip()
+        if not code:
+            sec_match = _SECTION_RE.match(raw_line.lstrip())
+            if sec_match is not None:
+                sec_id = sec_match.group(1)
+                if sec_id in seen_sections:
+                    raise AssertionError(
+                        f"duplicate section {sec_id!r} at line {line_no}"
+                    )
+                seen_sections.add(sec_id)
+                section = sec_id
+            continue
+        if code == ".noshrink":
+            protected = True
+            continue
+        if code == ".shrink":
+            protected = False
+            continue
+        word_match = _WORD_DIRECTIVE_RE.fullmatch(code)
+        if word_match is None:
+            raise AssertionError(f"unsupported trace line {line_no}: {raw_line!r}")
+        word = int(word_match.group(1), 0)
+        if not (0 <= word <= 0xFFFF_FFFF):
+            raise AssertionError(
+                f"out-of-range .4byte value at line {line_no}: {raw_line!r}"
+            )
+        if require_noshrink and not protected:
+            raise AssertionError(
+                f"instruction outside .noshrink at line {line_no}: {raw_line!r}"
+            )
+        insns.append(_TraceInsn(word=word, line_no=line_no, section=section))
+    if require_noshrink and not protected:
+        raise AssertionError("trace ended outside .noshrink")
+    return insns
+
 
 def _trace_words(name: str) -> list[int]:
-    lines = (TRACES_DIR / name).read_text(encoding="utf-8").splitlines()
-    return [int(line.split()[1], 16) for line in lines if line.startswith(".4byte")]
+    text = (TRACES_DIR / name).read_text(encoding="utf-8")
+    return [insn.word for insn in _parse_trace_text(text)]
 
 
 @pytest.mark.parametrize("name", GAP_TRACES)
@@ -50,20 +106,8 @@ def test_gap_traces_registered_and_noshrink(name: str) -> None:
     assert path.is_file(), f"missing trace {path}"
     text = path.read_text(encoding="utf-8")
     assert f"traces/{name}" in README_PATH.read_text(encoding="utf-8")
-
-    protected = False
-    words = 0
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped == ".noshrink":
-            protected = True
-        elif stripped == ".shrink":
-            protected = False
-        elif stripped.startswith(".4byte"):
-            assert protected, (name, line)
-            words += 1
-    assert words > 100
-    assert protected
+    insns = _parse_trace_text(text, require_noshrink=True)
+    assert len(insns) > 100
 
 
 def test_pte_store_load_covers_ordered_and_unordered_cases() -> None:
@@ -257,26 +301,79 @@ def _apply_csr_write(
     )
 
 
-def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
-    """Decode privilege and menvcfg/senvcfg CBIE state at each cbo.inval.
+@dataclass(frozen=True)
+class _CboInvalEvent:
+    section: str
+    occurrence: int
+    word_index: int
+    line_no: int
+    pc: int
+    priv: int
+    m_cbie: int
+    s_cbie: int
+    phys_line: int
+    has_pending_store: bool
+    has_delayed_store: bool
 
-    Soundness: only a closed set of non-branching RV64 instructions and modeled
-    CSRs is accepted; any unmodeled instruction, unmodeled CSR, unmodeled CSR
-    control bit, or unknown operand fails immediately rather than keeping stale
-    register or privilege state. Every CSR read or write is checked against its
-    architectural privilege and read-only bits, and every fetch, load, store,
-    and CBO is checked against Sv39 translation, envcfg enables, alignment, and
-    PMA bounds. Only the trace's modeled M-mode traps (ecall, CBIE=00 cbo.inval,
-    and faulting cbo.zero) transition to M-mode, and any other trap fails, so
-    every counted cbo.inval mode is guaranteed to match execution.
+
+@dataclass(frozen=True)
+class _ExpectedCboInval:
+    section: str
+    occurrence: int
+    priv: int
+    m_cbie: int
+    s_cbie: int
+    require_delayed_store: bool
+
+
+_EXPECTED_CBO_INVAL_CASES = (
+    _ExpectedCboInval("3a", 0, priv=3, m_cbie=3, s_cbie=0, require_delayed_store=True),
+    _ExpectedCboInval("3b", 0, priv=3, m_cbie=3, s_cbie=0, require_delayed_store=True),
+    _ExpectedCboInval("3c", 0, priv=3, m_cbie=3, s_cbie=0, require_delayed_store=False),
+    _ExpectedCboInval("4a", 0, priv=1, m_cbie=1, s_cbie=0, require_delayed_store=True),
+    _ExpectedCboInval("4c", 0, priv=1, m_cbie=3, s_cbie=0, require_delayed_store=True),
+    _ExpectedCboInval("4c", 1, priv=1, m_cbie=3, s_cbie=0, require_delayed_store=True),
+    _ExpectedCboInval("5d", 0, priv=1, m_cbie=0, s_cbie=0, require_delayed_store=False),
+    _ExpectedCboInval("5e", 0, priv=0, m_cbie=3, s_cbie=1, require_delayed_store=False),
+    _ExpectedCboInval("5f", 0, priv=0, m_cbie=3, s_cbie=3, require_delayed_store=True),
+    _ExpectedCboInval("5f", 1, priv=0, m_cbie=3, s_cbie=3, require_delayed_store=True),
+)
+
+
+def _is_device_pa(pa: int) -> bool:
+    """Return True if pa lies in the MMIO, APLIC, or IMSIC device windows."""
+    return (
+        0x4000_0000 <= pa < 0x4003_1000
+        or 0x4400_0000 <= pa < 0x4440_0000
+        or 0x4800_0000 <= pa < 0x4820_0000
+    )
+
+
+def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]:
+    """Decode every cbo.inval's privilege, CBIE, and pending-store line state.
+
+    Soundness: trace parsing accepts only .noshrink/.shrink and single .4byte
+    words, and execution accepts only a closed set of non-branching RV64
+    instructions and modeled CSRs; any other directive, instruction, CSR,
+    unmodeled CSR bit, or unknown operand fails immediately. Every CSR read or
+    write is checked against its architectural privilege and read-only bits,
+    and every fetch, load, store, and CBO is checked against Sv39 translation,
+    envcfg enables, alignment, and PMA bounds starting at preamble.TEST_START_PC.
+    Only the trace's modeled M-mode traps (ecall, CBIE=00 cbo.inval, and
+    faulting cbo.zero) transition to M-mode while serializing ops clear
+    pending-store state, so each individually checked cbo.inval row matches
+    execution's privilege, CBIE, and same-line undrained store state.
     """
-    # The TestRIG preamble starts in M-mode at PC 0x100 with zeroed registers,
-    # zeroed CSRs, and zeroed memory.
+    # The TestRIG preamble starts in M-mode at preamble.TEST_START_PC (0x8000_0000)
+    # with zeroed registers, Sail-reset CSRs, and zeroed memory.
     regs: list[int | None] = [0] * 32
+    reg_delayed_idx: list[int | None] = [None] * 32
     mem: dict[int, int | None] = {}
     pt_pages: set[int] = set()
     pt_dirty = False
-    pc = 0x100
+    # Maps physical 64-byte cache line -> (last_store_idx, last_delayed_store_idx).
+    pending_stores: dict[int, tuple[int, int | None]] = {}
+    pc: int = preamble.TEST_START_PC
     priv = 3
     mstatus = 0
     medeleg = 0
@@ -285,10 +382,17 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
     senvcfg = 0
     satp = 0
     mepc = 0
-    inval_modes: set[tuple[int, int, int]] = set()
+    inval_events: list[_CboInvalEvent] = []
+    section_inval_counts: dict[str, int] = {}
+
+    def _drain_pending_stores() -> None:
+        nonlocal reg_delayed_idx
+        pending_stores.clear()
+        reg_delayed_idx = [None] * 32
 
     def _trap_to_m() -> None:
         nonlocal pc, priv, mstatus, mepc
+        _drain_pending_stores()
         mepc = pc
         mstatus = (mstatus & ~_MSTATUS_MPP_MASK) | (priv << 11)
         priv = 3
@@ -317,7 +421,8 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
             )
         return translated
 
-    for index, word in enumerate(words):
+    for index, insn in enumerate(insns):
+        word = insn.word
         # 1. Check instruction fetch permission/PMA at current PC and privilege.
         if pc & 3:
             raise AssertionError(
@@ -360,6 +465,7 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                 regs[rd] = (
                     (word & 0xFFFFF000) | (-1 << 32 if word & 0x80000000 else 0)
                 ) & _MASK64
+                reg_delayed_idx[rd] = None
         elif opcode == 0x13:  # OP-IMM (explicit whitelist)
             src = regs[rs1]
             if funct3 == 0:  # addi
@@ -380,6 +486,7 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                 )
             if rd:
                 regs[rd] = result
+                reg_delayed_idx[rd] = reg_delayed_idx[rs1]
         elif opcode == 0x1B and funct3 == 0:  # addiw
             src = regs[rs1]
             if rd:
@@ -390,8 +497,10 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                     regs[rd] = (
                         val32 | (-1 << 32 if val32 & 0x80000000 else 0)
                     ) & _MASK64
+                reg_delayed_idx[rd] = reg_delayed_idx[rs1]
         elif opcode == 0x33:  # OP (explicit whitelist)
             src1, src2 = regs[rs1], regs[rs2]
+            is_divu = False
             if (funct7, funct3) == (0x00, 0):  # add
                 result = (
                     None if src1 is None or src2 is None else (src1 + src2) & _MASK64
@@ -407,6 +516,7 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
             elif (funct7, funct3) == (0x00, 7):  # and
                 result = None if src1 is None or src2 is None else src1 & src2
             elif (funct7, funct3) == (0x01, 5):  # divu (never traps in RV64M)
+                is_divu = True
                 result = (
                     None
                     if src1 is None or src2 is None
@@ -416,8 +526,22 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                 raise AssertionError(
                     f"unmodeled instruction at word {index}: {word:#010x}"
                 )
+            if is_divu:
+                # An older store can drain while a younger multi-cycle divu
+                # holds up retirement of a subsequent cbo.inval.
+                pending_stores.clear()
             if rd:
                 regs[rd] = result
+                if is_divu:
+                    reg_delayed_idx[rd] = (
+                        index if src2 is not None and src2 != 0 else None
+                    )
+                else:
+                    d1, d2 = reg_delayed_idx[rs1], reg_delayed_idx[rs2]
+                    if d1 is not None and d2 is not None:
+                        reg_delayed_idx[rd] = max(d1, d2)
+                    else:
+                        reg_delayed_idx[rd] = d1 if d1 is not None else d2
         elif opcode == 0x03 and funct3 in (0, 1, 2, 3, 4, 5, 6):  # aligned integer load
             base = regs[rs1]
             if base is None:
@@ -430,13 +554,16 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                 raise AssertionError(
                     f"misaligned load va={va:#x} size={size} at word {index}: {word:#010x}"
                 )
-            pa, _ = _translate_checked(va, _eff_data_priv(), "load", index, word)
+            pa, pbmt = _translate_checked(va, _eff_data_priv(), "load", index, word)
             if _pma_region(pa) is None:
                 raise AssertionError(
                     f"load access fault at pa={pa:#x} at word {index}: {word:#010x}"
                 )
+            if pbmt != 0 or _is_device_pa(pa):
+                _drain_pending_stores()
             if rd:
                 regs[rd] = None
+                reg_delayed_idx[rd] = None
         elif opcode == 0x23 and funct3 in (0, 1, 2, 3):  # aligned integer store
             base = regs[rs1]
             if base is None:
@@ -449,11 +576,19 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                 raise AssertionError(
                     f"misaligned store va={va:#x} size={size} at word {index}: {word:#010x}"
                 )
-            pa, _ = _translate_checked(va, _eff_data_priv(), "store", index, word)
+            pa, pbmt = _translate_checked(va, _eff_data_priv(), "store", index, word)
             if _pma_region(pa) is None:
                 raise AssertionError(
                     f"store access fault at pa={pa:#x} at word {index}: {word:#010x}"
                 )
+            data_delay = reg_delayed_idx[rs2]
+            is_delayed = data_delay is not None and (index - data_delay) <= 8
+            if pbmt != 0 or _is_device_pa(pa):
+                _drain_pending_stores()
+            phys_line = pa & ~63
+            prev = pending_stores.get(phys_line)
+            prev_delayed = prev[1] if prev is not None else None
+            pending_stores[phys_line] = (index, index if is_delayed else prev_delayed)
             val = regs[rs2]
             if funct3 == 3 and val is not None:
                 mem[pa] = val
@@ -471,7 +606,7 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
             and rs1 == 0
             and (word >> 28) == 0
         ):
-            pass  # standard RV64I fence
+            _drain_pending_stores()  # standard RV64I fence drains pending stores
         elif (word & 0x00007FFF) == 0x0000200F:  # Zicbom / Zicboz
             funct12 = (word >> 20) & 0xFFF
             m_cbie = (menvcfg >> 4) & 3
@@ -484,15 +619,14 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                 env_trap = (priv == 1 and m_cbie == 0) or (
                     priv == 0 and (m_cbie == 0 or s_cbie == 0)
                 )
-                if env_trap:
-                    inval_modes.add((priv, m_cbie, s_cbie))
-                    _trap_to_m()
-                    regs[0] = 0
-                    continue
                 base = regs[rs1]
                 if base is None:
                     raise AssertionError(
                         f"unknown cbo.inval base x{rs1} at word {index}: {word:#010x}"
+                    )
+                if reg_delayed_idx[rs1] is not None:
+                    raise AssertionError(
+                        f"cbo.inval address x{rs1} depends on divu at word {index}: {word:#010x}"
                     )
                 pa, _ = _translate_checked(
                     base, _eff_data_priv(), "cbo_inval", index, word
@@ -501,6 +635,38 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                     raise AssertionError(
                         f"cbo.inval access fault at pa={pa:#x} at word {index}: {word:#010x}"
                     )
+                phys_line = pa & ~63
+                store_state = pending_stores.get(phys_line)
+                has_pending_store = (
+                    store_state is not None and (index - store_state[0]) <= 4
+                )
+                has_delayed_store = (
+                    store_state is not None
+                    and store_state[1] is not None
+                    and (index - store_state[1]) <= 4
+                )
+                occ = section_inval_counts.get(insn.section, 0)
+                section_inval_counts[insn.section] = occ + 1
+                inval_events.append(
+                    _CboInvalEvent(
+                        section=insn.section,
+                        occurrence=occ,
+                        word_index=index,
+                        line_no=insn.line_no,
+                        pc=pc,
+                        priv=priv,
+                        m_cbie=m_cbie,
+                        s_cbie=s_cbie,
+                        phys_line=phys_line,
+                        has_pending_store=has_pending_store,
+                        has_delayed_store=has_delayed_store,
+                    )
+                )
+                if env_trap:
+                    _trap_to_m()
+                    regs[0] = 0
+                    reg_delayed_idx[0] = None
+                    continue
                 if (pa >> 12) in pt_pages:
                     raise AssertionError(
                         f"cbo.inval on active page-table page pa={pa:#x} at word {index}"
@@ -510,11 +676,10 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                     or (priv == 1 and m_cbie == 3)
                     or (priv == 0 and m_cbie == 3 and s_cbie == 3)
                 ):
-                    blk = pa & ~63
                     for off in range(0, 64, 8):
-                        if blk + off in mem:
-                            mem[blk + off] = None
-                inval_modes.add((priv, m_cbie, s_cbie))
+                        if phys_line + off in mem:
+                            mem[phys_line + off] = None
+                _drain_pending_stores()
             elif funct12 in (0x001, 0x002):  # cbo.clean / cbo.flush
                 if (priv == 1 and not m_cbcfe) or (
                     priv == 0 and not (m_cbcfe and s_cbcfe)
@@ -534,6 +699,7 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                         f"cbo.clean/flush access fault at pa={pa:#x} "
                         f"at word {index}: {word:#010x}"
                     )
+                _drain_pending_stores()
             elif funct12 == 0x004:  # cbo.zero (only faulting paths are modeled)
                 cbze_trap = (priv == 1 and not m_cbze) or (
                     priv == 0 and not (m_cbze and s_cbze)
@@ -541,6 +707,7 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                 if cbze_trap:
                     _trap_to_m()
                     regs[0] = 0
+                    reg_delayed_idx[0] = None
                     continue
                 base = regs[rs1]
                 if base is None:
@@ -565,12 +732,14 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                 if isinstance(cbo_res, str):
                     _trap_to_m()
                     regs[0] = 0
+                    reg_delayed_idx[0] = None
                     continue
                 pa, _ = cbo_res
                 pma = _pma_region(pa)
                 if pma is None or not pma[1]:
                     _trap_to_m()
                     regs[0] = 0
+                    reg_delayed_idx[0] = None
                     continue
                 raise AssertionError(
                     f"retiring cbo.zero at pa={pa:#x} is unmodeled at word {index}: {word:#010x}"
@@ -589,6 +758,7 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                     f"sfence.vma traps on TVM=1 at word {index}: {word:#010x}"
                 )
             pt_dirty = False
+            _drain_pending_stores()
         elif word == 0x30200073:  # mret
             if priv != 3:
                 raise AssertionError(
@@ -602,6 +772,7 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
             if mpp != 3:
                 mstatus &= ~_MSTATUS_MPRV_MASK  # mret to <M clears MPRV
             pc = mepc
+            _drain_pending_stores()
             regs[0] = 0
             continue
         elif word == 0x00000073:  # ecall -> M (medeleg is asserted 0)
@@ -720,6 +891,7 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                     mepc = next_mepc & ~1
                 else:  # mcause / mtval
                     _apply_csr_write(0, funct3, rs1, regs, csr, index, word)
+            _drain_pending_stores()
             if rd:
                 regs[rd] = None
         else:
@@ -727,96 +899,140 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
 
         pc = next_pc
         regs[0] = 0
+        reg_delayed_idx[0] = None
 
-    return inval_modes
+    return inval_events
 
 
-def _section_word_index(header_prefix: str) -> int:
-    """Return the first .4byte word index under a section comment in cbo_pending_stores.S."""
-    lines = (
+def _cbo_trace_lines() -> list[str]:
+    return (
         (TRACES_DIR / "cbo_pending_stores.S").read_text(encoding="utf-8").splitlines()
     )
-    target_line = next(
-        i for i, line in enumerate(lines) if line.startswith(header_prefix)
-    )
-    return sum(1 for line in lines[:target_line] if line.startswith(".4byte"))
 
 
-def _assert_cbo_pending_stores_coverage(words: list[int]) -> None:
-    """Assert cbo_pending_stores covers all four CBO ops and S/U CBIE=01, 11, 00."""
+def _find_section_line(lines: list[str], header_prefix: str, hex_word: str) -> int:
+    """Return the line index of `.4byte <hex_word>` inside the given section."""
+    start = next(i for i, line in enumerate(lines) if line.startswith(header_prefix))
+    needle = f".4byte {hex_word}"
+    for i in range(start + 1, len(lines)):
+        if _SECTION_RE.match(lines[i].lstrip()):
+            break
+        if lines[i].lstrip().startswith(needle):
+            return i
+    raise AssertionError(f"{needle!r} not found in section {header_prefix!r}")
+
+
+def _assert_cbo_pending_stores_coverage(text: str) -> None:
+    """Assert cbo_pending_stores covers all four CBO ops and every expected cbo.inval row."""
+    insns = _parse_trace_text(text, require_noshrink=True)
     cbo_funct12 = {
-        (word >> 20) & 0xFFF for word in words if (word & 0x00007FFF) == 0x0000200F
+        (insn.word >> 20) & 0xFFF
+        for insn in insns
+        if (insn.word & 0x00007FFF) == 0x0000200F
     }
     assert {0x000, 0x001, 0x002, 0x004}.issubset(cbo_funct12)
 
-    inval_modes = _cbo_inval_modes(words)
-    # M-mode invalidate, S-mode CBIE=01 / CBIE=11 / CBIE=00, and U-mode CBIE=01 / CBIE=11.
-    assert any(p == 3 for p, _, _ in inval_modes)
-    assert any(p == 1 and m == 1 for p, m, _ in inval_modes)
-    assert any(p == 1 and m == 3 for p, m, _ in inval_modes)
-    assert any(p == 1 and m == 0 for p, m, _ in inval_modes)
-    assert any(p == 0 and m == 3 and s == 1 for p, m, s in inval_modes)
-    assert any(p == 0 and m == 3 and s == 3 for p, m, s in inval_modes)
+    events = _analyze_cbo_pending_stores(insns)
+    observed = {(ev.section, ev.occurrence): ev for ev in events}
+    expected_keys = {(row.section, row.occurrence) for row in _EXPECTED_CBO_INVAL_CASES}
+    assert set(observed) == expected_keys, (
+        f"cbo.inval case set mismatch: got {sorted(observed)}, expected {sorted(expected_keys)}"
+    )
+    for row in _EXPECTED_CBO_INVAL_CASES:
+        ev = observed[(row.section, row.occurrence)]
+        got_mode = (ev.priv, ev.m_cbie, ev.s_cbie)
+        want_mode = (row.priv, row.m_cbie, row.s_cbie)
+        assert got_mode == want_mode, (
+            f"case {row.section}#{row.occurrence} (line {ev.line_no}, pc={ev.pc:#x}): "
+            f"got (priv, m_cbie, s_cbie)={got_mode}, expected {want_mode}"
+        )
+        assert ev.has_pending_store, (
+            f"case {row.section}#{row.occurrence} (line {ev.line_no}): "
+            f"cbo.inval targets physical line {ev.phys_line:#x} without an undrained same-line store"
+        )
+        if row.require_delayed_store:
+            assert ev.has_delayed_store, (
+                f"case {row.section}#{row.occurrence} (line {ev.line_no}): "
+                f"cbo.inval targets physical line {ev.phys_line:#x} without a delayed same-line store"
+            )
 
 
 def test_cbo_pending_stores_covers_all_four_cbo_ops() -> None:
-    """cbo_pending_stores.S covers all four CBO ops and S/U CBIE=01, 11, 00."""
-    _assert_cbo_pending_stores_coverage(_trace_words("cbo_pending_stores.S"))
+    """cbo_pending_stores.S covers all four CBO ops and every expected cbo.inval row."""
+    _assert_cbo_pending_stores_coverage("\n".join(_cbo_trace_lines()) + "\n")
+
+
+def test_cbo_pending_stores_accepts_harmless_m_mode_edits() -> None:
+    """Adding an unrelated M-mode nop and valid load does not trip the guard."""
+    lines = _cbo_trace_lines()
+    target = _find_section_line(lines, "# 1a. M-mode:", "0x04028793")
+    mutated = (
+        lines[:target]
+        + [
+            ".4byte 0x00000013 # nop",
+            ".4byte 0x0002bc03 # ld x24, 0(x5)",
+        ]
+        + lines[target:]
+    )
+    _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
 
 
 @pytest.mark.parametrize(
-    ("replacement", "unknown_match"),
+    ("replacement", "expected_match"),
     (
-        (0x30019073, None),  # csrw mstatus, x3 (x3=0x1800 -> MPP=M, runs in M-mode)
-        (0x3001A073, None),  # csrs mstatus, x3 (x3=0x1800 -> MPP=M, runs in M-mode)
-        (0x300C9073, "cannot determine operand x25"),  # csrw mstatus, x25 (loaded reg)
+        (
+            "0x30019073",
+            r"case 5f#0.*\(3, 3, 3\), expected \(0, 3, 3\)",
+        ),  # csrw mstatus, x3 (x3=0x1800 -> MPP=M, runs in M-mode)
+        (
+            "0x3001a073",
+            r"case 5f#0.*\(3, 3, 3\), expected \(0, 3, 3\)",
+        ),  # csrs mstatus, x3 (x3=0x1800 -> MPP=M, runs in M-mode)
+        (
+            "0x300c9073",
+            "cannot determine operand x25",
+        ),  # csrw mstatus, x25 (loaded reg)
     ),
     ids=("csrw_mpp_m", "csrs_mpp_m", "csrw_unknown_reg"),
 )
 def test_cbo_pending_stores_privilege_guard_rejects_m_mode_regressions(
-    replacement: int, unknown_match: str | None
+    replacement: str, expected_match: str
 ) -> None:
     """Mutating U-mode CBIE=11 setup to enter M-mode or use an unknown operand must fail."""
-    words = _trace_words("cbo_pending_stores.S")
-    # Section 5f begins: addi x15, x0, 112; csrw senvcfg, x15; csrc mstatus, x3; ...
-    csrc_index = _section_word_index("# 5f. U-mode ") + 2
-    assert words[csrc_index] == 0x3001B073
-    mutated = list(words)
-    mutated[csrc_index] = replacement
-    if unknown_match is None:
-        assert (0, 3, 3) not in _cbo_inval_modes(mutated)
-    with pytest.raises(AssertionError, match=unknown_match):
-        _assert_cbo_pending_stores_coverage(mutated)
+    lines = _cbo_trace_lines()
+    csrc_line = _find_section_line(lines, "# 5f. U-mode ", "0x3001b073")
+    mutated = list(lines)
+    mutated[csrc_line] = f".4byte {replacement}"
+    with pytest.raises(AssertionError, match=expected_match):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
 
 
 def test_cbo_pending_stores_privilege_guard_handles_csrrwi_mstatus() -> None:
     """Csrrwi to mstatus clears MPP=0 (U-mode), catching a broken S-mode CBIE=11 entry."""
-    word_index = _section_word_index("# 4c. S-mode ")
-    words = _trace_words("cbo_pending_stores.S")
-    # Find csrs mstatus, x4 (0x30022073) in section 4c and replace with csrrwi x0, mstatus, 0.
-    csrs_index = next(
-        i for i in range(word_index, word_index + 12) if words[i] == 0x30022073
-    )
-    mutated = list(words)
-    mutated[csrs_index] = 0x30005073  # csrrwi x0, mstatus, 0 -> MPP=0 (U) instead of S
+    lines = _cbo_trace_lines()
+    csrs_line = _find_section_line(lines, "# 4c. S-mode ", "0x30022073")
+    mutated = list(lines)
+    mutated[csrs_line] = ".4byte 0x30005073 # csrrwi x0, mstatus, 0"
     with pytest.raises(
         AssertionError, match=r"instruction fetch fault at pc=0x100 \(priv=0\)"
     ):
-        _assert_cbo_pending_stores_coverage(mutated)
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
 
 
 def test_cbo_pending_stores_guard_rejects_unmodeled_mop_reg_write() -> None:
     """Inserting mop.r.0 x15, x0 before csrw senvcfg, x15 must fail rather than keep stale x15."""
-    words = _trace_words("cbo_pending_stores.S")
-    csrc_index = _section_word_index("# 5f. U-mode ") + 2
-    assert words[csrc_index] == 0x3001B073
+    lines = _cbo_trace_lines()
+    csrc_line = _find_section_line(lines, "# 5f. U-mode ", "0x3001b073")
     mutated = (
-        words[: csrc_index + 1]
-        + [0x81C047F3, 0x10A79073]  # mop.r.0 x15, x0; csrw senvcfg, x15
-        + words[csrc_index + 1 :]
+        lines[: csrc_line + 1]
+        + [
+            ".4byte 0x81c047f3 # mop.r.0 x15, x0",
+            ".4byte 0x10a79073 # csrw senvcfg, x15",
+        ]
+        + lines[csrc_line + 1 :]
     )
     with pytest.raises(AssertionError, match="unmodeled instruction"):
-        _assert_cbo_pending_stores_coverage(mutated)
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
 
 
 @pytest.mark.parametrize(
@@ -831,20 +1047,98 @@ def test_cbo_pending_stores_guard_rejects_trapping_zero_source_csr_read(
     section_prefix: str, expected_priv: int
 ) -> None:
     """Inserting csrrs x0, mstatus, x0 right after S/U mret traps to M-mode and must fail."""
-    word_index = _section_word_index(section_prefix)
-    words = _trace_words("cbo_pending_stores.S")
-    mret_index = next(
-        i for i in range(word_index, word_index + 16) if words[i] == 0x30200073
-    )
+    lines = _cbo_trace_lines()
+    mret_line = _find_section_line(lines, section_prefix, "0x30200073")
     mutated = (
-        words[: mret_index + 1]
-        + [0x30002073]  # csrrs x0, mstatus, x0 (M-only CSR read)
-        + words[mret_index + 1 :]
+        lines[: mret_line + 1]
+        + [".4byte 0x30002073 # csrrs x0, mstatus, x0"]
+        + lines[mret_line + 1 :]
     )
     with pytest.raises(
         AssertionError, match=f"CSR 0x300 access traps from priv={expected_priv}"
     ):
-        _assert_cbo_pending_stores_coverage(mutated)
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
+
+
+@pytest.mark.parametrize(
+    "directive",
+    (
+        ".2byte 0x9002 # c.ebreak",
+        ".word 0x00000073",
+        ".half 0x9002",
+        ".insn 4, 0x00000073",
+    ),
+    ids=("2byte_c_ebreak", "word_ecall", "half_c_ebreak", "insn_ecall"),
+)
+def test_cbo_pending_stores_guard_rejects_unsupported_directives(
+    directive: str,
+) -> None:
+    """Inserting raw .2byte/.word/.half/.insn directives after U-mode mret must fail."""
+    lines = _cbo_trace_lines()
+    mret_line = _find_section_line(lines, "# 5f. U-mode ", "0x30200073")
+    mutated = lines[: mret_line + 1] + [directive] + lines[mret_line + 1 :]
+    with pytest.raises(AssertionError, match="unsupported trace line"):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
+
+
+@pytest.mark.parametrize(
+    ("inserted_lines", "expected_match"),
+    (
+        (
+            [".4byte 0x00000073 # ecall"],
+            r"case 5f#1.*\(3, 3, 3\), expected \(0, 3, 3\)",
+        ),
+        (
+            [
+                ".4byte 0x00000073 # ecall",
+                ".4byte 0x10a85073 # csrrwi x0, senvcfg, 16 (CBIE=01)",
+                ".4byte 0x30200073 # mret",
+            ],
+            r"case 5f#1.*\(0, 3, 1\), expected \(0, 3, 3\)",
+        ),
+    ),
+    ids=("ecall_before_second_u_inval", "ecall_csrrwi_mret_cbie01"),
+)
+def test_cbo_pending_stores_guard_rejects_second_u_inval_regression(
+    inserted_lines: list[str], expected_match: str
+) -> None:
+    """A passing first U-mode invalidate must not mask a regressed second invalidate."""
+    lines = _cbo_trace_lines()
+    inval2_line = _find_section_line(lines, "# 5f. U-mode ", "0x0009a00f")
+    mutated = lines[:inval2_line] + inserted_lines + lines[inval2_line:]
+    with pytest.raises(AssertionError, match=expected_match):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
+
+
+def test_cbo_pending_stores_guard_rejects_retargeted_inval_line() -> None:
+    """Retargeting U-mode cbo.inval away from the pending-store line 0x80006040 must fail."""
+    lines = _cbo_trace_lines()
+    addi_line = _find_section_line(lines, "# 5f. U-mode ", "0x05758913")
+    inval2_line = _find_section_line(lines, "# 5f. U-mode ", "0x0009a00f")
+    mutated = list(lines)
+    mutated[addi_line] = ".4byte 0x40058913 # addi x18, x11, 1024 (line 0x80006400)"
+    mutated[inval2_line] = ".4byte 0x0009200f # cbo.inval (x18)"
+    with pytest.raises(
+        AssertionError,
+        match=r"case 5f#0.*0x80006400 without an undrained same-line store",
+    ):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
+
+
+def test_cbo_pending_stores_guard_rejects_drain_before_inval() -> None:
+    """Inserting a fence between the delayed store and cbo.inval drains the store and must fail."""
+    lines = _cbo_trace_lines()
+    inval1_line = _find_section_line(lines, "# 5f. U-mode ", "0x0009200f")
+    mutated = (
+        lines[:inval1_line]
+        + [".4byte 0x0ff0000f # fence iorw, iorw"]
+        + lines[inval1_line:]
+    )
+    with pytest.raises(
+        AssertionError,
+        match=r"case 5f#0.*0x80006040 without an undrained same-line store",
+    ):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
 
 
 def test_svpbmt_and_va_alias_traces_exercise_target_ops() -> None:
