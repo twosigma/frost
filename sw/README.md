@@ -400,7 +400,7 @@ can be debugged and where each one first stops.
 | `nic_loopback/` | NIC loopback, descriptor rings, interrupts, filtering, and reset during traffic |
 | `nic_rate/` | Simulation TX rate benchmark running the rate cases of `nic_sg_loopback` with cold buffers |
 | `nic_sg_loopback/` | Scatter-gather and offload NIC loopback test comparing every received byte over MAC or PMA loopback with fixed DDR rings |
-| `node_reuse_test/` | Slab-like reuse of sixteen 256-byte cached-DDR nodes strided by 512 KiB so they alias the same L1D and L2 sets, mixing `memset`, `memcpy`, `cbo.zero`, and partial stores and verifying every load against a shadow copy |
+| `node_reuse_test/` | Slab-like reuse of sixteen 256-byte cached-DDR nodes strided by 512 KiB so they alias the same L1D and L2 sets, mixing `memset`, `memcpy`, `cbo.zero`, and partial stores, checking sampled readbacks (`+0x80` free pointers, 0-11 destination words per copy, and random 8-word load passes) and a final full scan of all nodes against a shadow copy |
 | `ns16550_irq_console_test/` | Console output written one byte per THRE interrupt, each claimed through the APLIC |
 | `ns16550_test/` | The 16550 UART registers: Linux 8250 initialization, register file, LSR.THRE and LSR.TEMT around a write, and transmit |
 | `odd_halfword_pred_test/` | Pinned-alignment odd-halfword 32-bit loop branches and `jal ra` calls predicted by slot 1, even jumps to 32-bit odd targets, cache-line- and Sv39-page-spanning calls (with the second page unmapped for an `xtval = P + 2` fault and RAS check, then mapped and retried), and overlapping 32-bit instructions across odd BTB entries |

@@ -419,16 +419,19 @@ ASID switches, malformed SYSTEM instructions, and Sstc accesses. ASIDs 1 and
 by one for the other ASID, using the same VA filter. All four VA/ASID operand
 forms remain exercised.
 
-Invalidating only the current ASID allows the other ASID to retain an old
-mapping. Sail walks the updated tables, so comparing a later access in that
-other ASID can report a legal difference. A `satp` write does not supply the
-missing ordering. See the [privileged specification, SFENCE.VMA and Svinval](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html)
+Invalidating only the current ASID lets either side keep the old mapping for
+the other ASID until an invalidation covers it. Sail 0.16 caches translations
+in a 64-entry direct-mapped, ASID-tagged TLB that only `SFENCE.VMA` and
+`SINVAL.VMA` flush. A later access in that other ASID can differ legally when
+one side keeps the old mapping and the other walks the updated table. The
+generator must invalidate every ASID that can use a remapped page, and a
+`satp` write does not supply the missing ordering. See the [privileged specification, SFENCE.VMA and Svinval](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html)
 and the [original failure analysis](svinval_failure_20261129.txt).
 
 Each generated trace is one `.noshrink` strand. Removing a fence, a PTE-value
 instruction, or a privilege/ASID transition can invalidate the generator's
 ordering guarantees. Register results, stores, next PCs, traps, and privilege
-modes continue through the ordinary strict comparison. The ordered fault
+modes continue through the ordinary comparison. The ordered fault
 trace checks both a full Svinval sequence and `sfence.vma`; socket controls
 run the real comparison engine and require stale data or missing page faults
 after either sequence to fail.
@@ -745,10 +748,12 @@ Several architectural and harness rules keep the comparison deterministic:
 - A leading `cbo.inval` in a cached store/load sequence is preceded by
   `cbo.clean`. This gives both implementations the same value to reload after
   invalidation. The directed cache tests exercise discarding a dirty block.
-- Sail walks page tables in memory on every access, whereas FROST caches
+- Sail 0.16 caches translations in a 64-entry direct-mapped, ASID-tagged TLB
+  that only `SFENCE.VMA` and `SINVAL.VMA` flush, whereas FROST caches
   translations across its L1 ITLB, L1 DTLB, 256-entry S1 4 KiB data cache,
-  2,048-entry L2 TLB, superpage array, and walk cache. Each non-zero ASID binds
-  to one root table, valid-PTE edits pair with
+  2,048-entry L2 TLB, superpage array, and walk cache; without a covering
+  invalidation, either side may legally keep an old mapping. Each non-zero ASID
+  binds to one root table, valid-PTE edits pair with
   a matching `SFENCE.VMA`, and `Svvptc` invalid-to-valid upgrades install the
   leaf in the fault handler and drain committed stores via `mret` or `sret`
   without a fence.
@@ -781,7 +786,7 @@ CI's TestRIG jobs replays all of them before its random run.
 | [`envcfg_fiom.S`](traces/envcfg_fiom.S) | `menvcfg.FIOM`, `senvcfg.FIOM` and both CBZE bits are writable |
 | [`fence_r0.S`](traces/fence_r0.S) | `fence r,0` retires |
 | [`fp_csr_fs.S`](traces/fp_csr_fs.S) | Pure reads of `fflags`, `frm` and `fcsr` preserve Initial and Clean FS, and writes set FS to Dirty even when the value is unchanged |
-| [`hpm_counters.S`](traces/hpm_counters.S) | Writable machine counter 3, zero-only machine counter/selector 31, and absent user alias 11 |
+| [`hpm_counters.S`](traces/hpm_counters.S) | Writable machine counter 3, zero-only machine counter/selector 31, and user alias 11 (M-mode zero read and write trap; S- and U-mode accesses also trap) |
 | [`imsic_window_load.S`](traces/imsic_window_load.S) | An aligned doubleword load in the IMSIC window reaches the TestRIG device RAM without an access fault |
 | [`instret_nops.S`](traces/instret_nops.S) | NOP and C.NOP count in `minstret` |
 | [`lr_reserved_rs2.S`](traces/lr_reserved_rs2.S) | Reserved `LR.W`/`LR.D` encodings with nonzero `rs2` trap as illegal without creating a reservation; legal `rs2 = 0` forms still pair with `SC` |
