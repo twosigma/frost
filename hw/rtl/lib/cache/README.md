@@ -1248,6 +1248,14 @@ induction. A 48-cycle saturation case holds an older record while 33 writes
 target one younger byte, then checks the split at 32 contributors and ordered
 drain of all records.
 
+The zero-control BMC also uses three buffer-state facts proved separately
+with free data, reset and handshake inputs: the next pointer is the head plus the count modulo four,
+and occupancy and valid flags agree while no invalid occupancy change has
+occurred since reset. The observer records such a change and disables the
+last two facts afterwards; it constrains no input. The matching component
+cover reaches four occupied records with these facts active. These checks
+are enabled only by `STORE_BUFFER_STATE_LEMMAS` in the formal tasks.
+
 Formal targets `coherence_home_completions`, `coherence_control`, `coherence_array`,
 `coherence_home`, `coherence_prefetch_agent`, `coherence_prefetch_pause`, `coherence_l1d` and `coherent_cpu` check endpoint service,
 representative byte values, bounded controller transitions and CPU ownership.

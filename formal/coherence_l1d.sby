@@ -62,7 +62,9 @@ coh_l1d_local_control_bmc single localschedule localscheduled localcontrol
 coh_l1d_local_ways_prove ways local owner padded
 
 # cbo.zero writes: the zero-line control and data checks with zero writes on.
-coh_l1d_zero_bmc single zcontrol control_single zero
+coh_l1d_zero_buffer_prove buflemmas bufprove
+coh_l1d_zero_buffer_cover buflemmas bufcover covermode
+coh_l1d_zero_bmc single zcontrol control_single zero bufdefines bufstate
 coh_l1d_zero_multi_bmc multi zcontrol control_multi padded zero zmulti
 coh_l1d_zero_payload_bmc single data zpayload zero
 coh_l1d_zero_cover single zcovers zsingle covermode zero
@@ -293,7 +295,15 @@ perfretime: mode prove
 perfretime: depth 4
 perfretime: timeout 120
 
+bufprove: mode prove
+bufprove: depth 4
+bufcover: mode cover
+bufcover: depth 12
+buflemmas: timeout 60
+
 [engines]
+bufprove: abc pdr
+bufcover: smtbmc boolector
 perfretime: smtbmc boolector
 coh_l1d_bmc: abc bmc3
 # With zero writes and full-line stores in the model, Glucose finishes the
@@ -308,7 +318,7 @@ pdr: abc pdr
 ~multigrant:
 control_multi: abc bmc3 -c
 --
-multigrant: abc dc2; bmc3 -c
+multigrant: abc dc2; bmc3 -c -S 139
 control_stream: abc bmc3
 data: abc bmc3 -c
 cadical: abc bmc3 -c
@@ -345,6 +355,7 @@ localcovers: smtbmc boolector
 answer: abc bmc3 -c
 
 [script]
+~buflemmas:
 read -sv coherence_read_stream.sv
 read -sv cache_perf_pkg.sv
 read -sv coherence_pkg.sv
@@ -401,6 +412,7 @@ answer: read -formal -sv -D READ_ANSWER_PROOF coherence_read_payload.sv coherenc
 ~bufdefines: read -sv coherence_store_buffer.sv
 streamread: read -sv -D SNAPSHOT_OWNER_PROOF coherence_store_buffer.sv
 contract: read -sv -D BUFFER_CONTRACT coherence_store_buffer.sv
+bufstate: read -sv -D STORE_BUFFER_STATE_LEMMAS coherence_store_buffer.sv
 ~streamread: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 streamread: read -sv -D SNAPSHOT_OWNER_PROOF sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 single: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
@@ -416,6 +428,9 @@ ways: chparam -set CACHE_BYTES 256 -set WAYS 4 -set TAG_BITS 2 -set MISSES 3 coh
 ~conflict: hierarchy -top coherence_l1d
 ~conflict: script free_undefined.ys
 ~conflict: prep -flatten -top coherence_l1d
+# These three facts are proved with every buffer input free in the component task.
+bufstate: select -assert-count 3 c:*p_buffer_state_* t:$check %i r:FLAVOR=assert %i
+bufstate: chformal -assert2assume c:*p_buffer_state_*
 conflict: hierarchy -check -top coherence_l1d
 conflict: script free_undefined.ys
 conflict: flatten
@@ -797,6 +812,21 @@ covers: select -assert-count 232 t:$check r:FLAVOR=assert %i
 covers: select -assert-count 9 t:$check r:FLAVOR=cover %i
 localcovers: select -assert-count 243 t:$check r:FLAVOR=assert %i
 localcovers: select -assert-count 3 t:$check r:FLAVOR=cover %i
+
+--
+buflemmas:
+bufprove: read -sv -D STORE_BUFFER_STATE_LEMMAS coherence_store_buffer.sv
+bufcover: read -sv -D STORE_BUFFER_STATE_LEMMAS -D STORE_BUFFER_STATE_COVER coherence_store_buffer.sv
+chparam -set ADDR_WIDTH 32 -set TAG_BITS 2 -set EP_BITS 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_store_buffer
+hierarchy -top coherence_store_buffer
+script free_undefined.ys
+prep -flatten -top coherence_store_buffer
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+select -assert-none t:$check r:FLAVOR=assume %i
+bufprove: select -assert-none t:$check r:FLAVOR=cover %i
+bufcover: chformal -assert -remove
+bufcover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+--
 
 [files]
 ../hw/rtl/lib/cache/coherence_read_stream.sv

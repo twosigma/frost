@@ -1716,7 +1716,7 @@ jobs:
           # and the matching full-line and withdrawn-put control BMCs, each run
           # in dedicated jobs sized from their task allowances.
           - shard: Coherence L1D zero control
-            pytest_filter: coh_l1d_zero_bmc
+            pytest_filter: coh_l1d_zero_bmc or coh_l1d_zero_buffer
             timeout_minutes: 360
           - shard: Coherence L1D zero multi-endpoint
             pytest_filter: coh_l1d_zero_multi_bmc

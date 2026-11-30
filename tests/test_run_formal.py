@@ -162,6 +162,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_multi_data3_bmc"): 9300,
     ("coherence_l1d", "coh_l1d_ways_data_bmc"): 15000,
     ("coherence_l1d", "coh_l1d_zero_bmc"): 16500,
+    ("coherence_l1d", "coh_l1d_zero_buffer_prove"): 60,
+    ("coherence_l1d", "coh_l1d_zero_buffer_cover"): 60,
     ("coherence_l1d", "coh_l1d_zero_multi_bmc"): 18000,
     ("coherence_l1d", "coh_l1d_zero_cover"): 14400,
     ("coherence_l1d", "coh_l1d_full_bmc"): 10800,
@@ -627,6 +629,8 @@ FORMAL_TARGETS = [
             "coh_l1d_multi_data2_bmc",
             "coh_l1d_multi_data3_bmc",
             "coh_l1d_ways_data_bmc",
+            "coh_l1d_zero_buffer_prove",
+            "coh_l1d_zero_buffer_cover",
             "coh_l1d_zero_bmc",
             "coh_l1d_zero_multi_bmc",
             "coh_l1d_zero_payload_bmc",
@@ -2724,6 +2728,14 @@ SBY_TASKS = [
     (
         "coh_l1d_ways_data_bmc",
         "Four-way array, probe and hit-path bytes in word 0 with three endpoints.",
+    ),
+    (
+        "coh_l1d_zero_buffer_prove",
+        "Prove buffer pointer, occupancy and validity facts without RTL assumptions.",
+    ),
+    (
+        "coh_l1d_zero_buffer_cover",
+        "Reach four occupied records while the independently proved buffer facts apply.",
     ),
     (
         "coh_l1d_zero_bmc",
@@ -5086,6 +5098,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_l1d_coh_l1d_multi_acquire_bmc": "Coherence L1D multi-endpoint acquire",
         "coherence_l1d_coh_l1d_multi_path_bmc": "Coherence L1D multi-endpoint path",
         "coherence_l1d_coh_l1d_zero_bmc": "Coherence L1D zero control",
+        "coherence_l1d_coh_l1d_zero_buffer_prove": "Coherence L1D zero control",
+        "coherence_l1d_coh_l1d_zero_buffer_cover": "Coherence L1D zero control",
         "coherence_l1d_coh_l1d_zero_multi_bmc": "Coherence L1D zero multi-endpoint",
         "coherence_l1d_coh_l1d_zero_cover": "Coherence L1D zero cover",
         "coherence_l1d_coh_l1d_zero_stream_upper_ep0_bmc": (
@@ -5276,7 +5290,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 assert matches == [shard], (node, matches)
         if any(f"[coherence_l1d_{prefix}" in node for prefix in data_prefixes):
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
-    assert len(selected_by_shard["Coherence L1D zero control"]) == 1
+    assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     assert len(selected_by_shard["Coherence L1D zero cover"]) == 1
     assert len(selected_by_shard["Coherence L1D local holds"]) == 1
     for task in ("prove", "cover"):
@@ -11247,9 +11261,141 @@ def assertion_command(line: str) -> bool:
     return line.startswith(("select -assert-", "chformal "))
 
 
-def test_zero_payload_partition_models_match() -> None:
-    """Keep zero control and byte payload checks at depth 40 without added assumptions."""
+ZERO_BUFFER_STATE_COMMANDS = (
+    "select -assert-count 3 c:*p_buffer_state_* t:$check %i r:FLAVOR=assert %i",
+    "chformal -assert2assume c:*p_buffer_state_*",
+)
+
+
+def without_zero_buffer_state_lemmas(
+    config: dict[str, list[str]],
+) -> dict[str, list[str]]:
+    """Compare original models after removing only the separately proved facts."""
+    copied = {section: list(lines) for section, lines in config.items()}
+    script = copied["[script]"]
+    read = "read -sv -D STORE_BUFFER_STATE_LEMMAS coherence_store_buffer.sv"
+    assert script.count(read) == 1
+    for command in ZERO_BUFFER_STATE_COMMANDS:
+        assert script.count(command) == 1
+    copied["[script]"] = [
+        "read -sv coherence_store_buffer.sv" if line == read else line
+        for line in script
+        if line not in ZERO_BUFFER_STATE_COMMANDS
+    ]
+    return copied
+
+
+def test_zero_buffer_state_models_and_dependency() -> None:
+    """Require an assumption-free component theorem before the zero BMC uses it."""
+    names = ("coh_l1d_zero_buffer_prove", "coh_l1d_zero_buffer_cover")
+    common = [
+        "chparam -set ADDR_WIDTH 32 -set TAG_BITS 2 -set EP_BITS 1 "
+        "-set ZERO_LINE 1 -set FULL_LINE 1 coherence_store_buffer",
+        "hierarchy -top coherence_store_buffer",
+        *(" ".join(command) for command in UNDEFINED_OPENING),
+        "prep -flatten -top coherence_store_buffer",
+        "select -assert-count 3 t:$check r:FLAVOR=assert %i",
+        "select -assert-none t:$check r:FLAVOR=assume %i",
+    ]
     control = l1d_task_config("coh_l1d_zero_bmc")
+    assert [
+        line
+        for line in control["[script]"]
+        if line.startswith("chformal -assert2assume")
+    ] == [
+        "chformal -assert2assume c:*p_buffer_state_*",
+        "chformal -assert2assume c:p_prefetch_conflict_split",
+    ]
+    for name in names:
+        cover = name.endswith("_cover")
+        config = l1d_task_config(name)
+        assert config["[files]"] == control["[files]"]
+        assert config["[engines]"] == ["smtbmc boolector" if cover else "abc pdr"]
+        options = {
+            "mode": "cover" if cover else "prove",
+            "depth": "12" if cover else "4",
+            "timeout": "60",
+        }
+        if not cover:
+            options["aigsmt"] = "boolector"
+        assert dict(line.split(maxsplit=1) for line in config["[options]"]) == options
+        flags = " -D STORE_BUFFER_STATE_COVER" if cover else ""
+        ending = (
+            [
+                "chformal -assert -remove",
+                "select -assert-count 1 t:$check r:FLAVOR=cover %i",
+            ]
+            if cover
+            else ["select -assert-none t:$check r:FLAVOR=cover %i"]
+        )
+        assert config["[script]"] == [
+            f"read -sv -D STORE_BUFFER_STATE_LEMMAS{flags} coherence_store_buffer.sv",
+            *common,
+            *ending,
+        ]
+        assert formal_task_timeout_s("coherence_l1d", name) == 60
+    without_zero_buffer_state_lemmas(control)
+    target = next(target for target in FORMAL_TARGETS if target.name == "coherence_l1d")
+    assert all(
+        target.tasks.index(name) < target.tasks.index("coh_l1d_zero_bmc")
+        for name in names
+    )
+    root = Path(__file__).resolve().parents[1]
+    rtl = root / "hw/rtl/lib/cache"
+    owner = re.sub(
+        r"\s+",
+        "",
+        re.sub(
+            r"//[^\n]*|/\*.*?\*/",
+            "",
+            (rtl / "coherence_l1d.sv").read_text(),
+            flags=re.S,
+        ),
+    )
+    for declaration in (
+        "parameterintunsignedADDR_WIDTH=32",
+        "parameterintunsignedMISSES=1",
+        "parameterintunsignedHOME_LINE_BYTES=64",
+        "parameterbitZERO_LINE=1'b1",
+        "parameterbitFULL_LINE=1'b1",
+        "localparamintunsignedEpBits=MISSES>1?$clog2(MISSES):1",
+    ):
+        assert declaration in owner
+    assert (
+        ".ADDR_WIDTH(ADDR_WIDTH),.TAG_BITS(TAG_BITS),.EP_BITS(EpBits),.ZERO_LINE(ZERO_LINE),.FULL_LINE(FULL_LINE&&HOME_LINE_BYTES==64)"
+        in owner
+    )
+    source = (rtl / "coherence_store_buffer.sv").read_text()
+    block = source.split("`ifdef STORE_BUFFER_STATE_LEMMAS\n", 1)[1].removesuffix(
+        "endmodule\n"
+    )
+    block = re.sub(r"//[^\n]*|/\*.*?\*/", "", block, flags=re.S)
+    assert not re.search(
+        r"\b(assume|restrict|force|bind|input|output|assign|parameter|function|task)\b",
+        block,
+    )
+    assignments = re.sub(r"\b(?:assert|cover)\s*\([^;]*\)\s*;", "", block)
+    assert set(re.findall(r"\b([A-Za-z_]\w*)\s*(?:<=|=(?!=))", assignments)) == {
+        "f_state_seen_q",
+        "f_state_bad_q",
+        "f_state_valid",
+        "age",
+    }
+    assert re.findall(r"\b(p_buffer_state_\w+)\s*:\s*assert\b", block) == [
+        "p_buffer_state_next",
+        "p_buffer_state_count",
+        "p_buffer_state_valid",
+    ]
+    assert re.findall(r"^`(\w+)(?:[ \t]+(\w+))?[ \t]*$", block, re.M) == [
+        ("ifdef", "STORE_BUFFER_STATE_COVER"),
+        ("endif", ""),
+        ("endif", ""),
+    ]
+
+
+def test_zero_payload_partition_models_match() -> None:
+    """Keep both depth-40 partitions with separately proved buffer facts."""
+    control = without_zero_buffer_state_lemmas(l1d_task_config("coh_l1d_zero_bmc"))
     payload = l1d_task_config("coh_l1d_zero_payload_bmc")
     control_commands = [
         "select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i",
@@ -11422,7 +11568,9 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
             reads
             + [
                 f"read -formal -sv -D ZERO_WRITES{define} coherence_read_payload.sv coherence_l1d.sv",
-                "read -sv coherence_store_buffer.sv",
+                "read -sv -D STORE_BUFFER_STATE_LEMMAS coherence_store_buffer.sv"
+                if suffix == "bmc"
+                else "read -sv coherence_store_buffer.sv",
                 "read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv",
                 f"chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2{endpoints} coherence_l1d",
             ]
@@ -11432,6 +11580,7 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
                 *(" ".join(c) for c in UNDEFINED_OPENING),
                 "prep -flatten -top coherence_l1d",
             ]
+            + (list(ZERO_BUFFER_STATE_COMMANDS) if suffix == "bmc" else [])
             + properties
             + [
                 "memory_map",
@@ -12035,7 +12184,7 @@ def test_store_buffer_contract_assertions_mirror_its_assumptions() -> None:
 
 def test_zero_cover_keeps_reset_and_legal_input_profile() -> None:
     """Keep every cover, reset and interface assumption under a public-input profile."""
-    control = l1d_task_config("coh_l1d_zero_bmc")
+    control = without_zero_buffer_state_lemmas(l1d_task_config("coh_l1d_zero_bmc"))
     cover = l1d_task_config("coh_l1d_zero_cover")
     model = [line for line in control["[script]"] if not assertion_command(line)]
     idle_inputs = (
@@ -12497,7 +12646,7 @@ def test_l1d_multi_partitions_complete() -> None:
             for line in parts[name]
         )
         grant = name == "coh_l1d_multi_grant_bmc"
-        engine = "abc dc2; bmc3 -c" if grant else "abc bmc3 -c"
+        engine = "abc dc2; bmc3 -c -S 139" if grant else "abc bmc3 -c"
         assert configs[name]["[engines]"] == [engine]
         opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
         assert opts["mode"] == "bmc"
@@ -15023,6 +15172,8 @@ def test_fatal_frame_validation(
         ("coherence_home_twin", "home_twin_four", 2400),
         ("coherence_home_twin", "home_twin_addr40", 600),
         ("coherence_l1d", "coh_l1d_stream_free_bmc", 15000),
+        ("coherence_l1d", "coh_l1d_zero_buffer_prove", 60),
+        ("coherence_l1d", "coh_l1d_zero_buffer_cover", 60),
         ("coherence_l1d", "coh_l1d_multi_bmc", 7740),
         ("coherence_l1d", "coh_l1d_multi_hold_bmc", 4260),
         ("coherence_l1d", "coh_l1d_multi_atomic_bmc", 10740),

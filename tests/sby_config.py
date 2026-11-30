@@ -100,7 +100,7 @@ ENGINE_FORMS: dict[tuple[str, ...], frozenset[str]] = {
     ("abc", "bmc3", "-c"): frozenset({"bmc"}),
     ("abc", "bmc3", "-c", "-S", "139"): frozenset({"bmc"}),
     ("abc", "bmc3", "-g"): frozenset({"bmc"}),
-    ("abc", "dc2;", "bmc3", "-c"): frozenset({"bmc"}),
+    ("abc", "dc2;", "bmc3", "-c", "-S", "139"): frozenset({"bmc"}),
     ("abc", "dc2;", "bmc3", "-g"): frozenset({"bmc"}),
     ("abc", "pdr"): frozenset({"prove"}),
     ("abc", "pdr", "-r"): frozenset({"prove"}),
