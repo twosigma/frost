@@ -116,7 +116,7 @@ module lq_l0_cache #(
   localparam int unsigned IndexWidth = $clog2(DEPTH);
   // Include every configured physical address bit in the tag; otherwise
   // upper DDR lines can falsely hit a low-address L0 entry.
-  localparam int unsigned TagWidth   = riscv_pkg::PhysAddrBits - 3 - IndexWidth;
+  localparam int unsigned TagWidth = riscv_pkg::PhysAddrBits - 3 - IndexWidth;
 
   // Four adjacent dwords form one DMA line. The index needs at least one
   // bit above that line, and at least one physical tag bit must remain.

@@ -1105,8 +1105,8 @@ module if_stage #(
   // parallel 3-bit-chunk LUT trees to keep carry chains and provider_q muxing
   // off the F1 accept/resteer cone.
   localparam int unsigned ServedWordBits = XLEN - 2;
-  localparam int unsigned TagChunkCount  = (ServedWordBits + 2) / 3;
-  localparam int unsigned TagGroupCount  = (TagChunkCount + 5) / 6;
+  localparam int unsigned TagChunkCount = (ServedWordBits + 2) / 3;
+  localparam int unsigned TagGroupCount = (TagChunkCount + 5) / 6;
   (* keep = "true" *)logic [TagChunkCount-1:0] f1_tag_low_chunk;
   (* keep = "true" *)logic [TagChunkCount-1:0] f1_tag_high_chunk;
   (* keep = "true" *)logic [TagGroupCount-1:0] f1_tag_low_group;
@@ -2760,8 +2760,7 @@ module if_stage #(
     p_fault_packet_clears_slot1_taken :
     assert (!o_from_if_to_pd.fetch_fault || !o_from_if_to_pd.btb_predicted_taken);
     p_fault_packet_clears_slot2_taken :
-    assert (!(s2_fault || o_from_if_to_pd_2.fetch_fault) ||
-            !o_from_if_to_pd_2.btb_predicted_taken);
+    assert (!(s2_fault || o_from_if_to_pd_2.fetch_fault) || !o_from_if_to_pd_2.btb_predicted_taken);
     p_fault_f0_vetoes_span_btb : assert (!fetch_fault0_live || !f0_span_btb_fire);
     p_fault_f0_clears_ras_op : assert (!fetch_fault0_live || (!f0_ras_push && !f0_ras_pop));
   end

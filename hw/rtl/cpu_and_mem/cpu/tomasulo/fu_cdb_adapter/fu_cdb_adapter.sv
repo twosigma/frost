@@ -459,7 +459,8 @@ module fu_cdb_adapter #(
           cover_always_granted_passthrough_non_younger :
           cover (i_fu_result.valid && i_flush_en && !i_fu_result_younger && !i_flush &&
                  o_fu_complete.valid && i_grant);
-          cover_always_granted_full_flush : cover (i_fu_result.valid && i_flush && o_fu_complete.valid);
+          cover_always_granted_full_flush :
+          cover (i_fu_result.valid && i_flush && o_fu_complete.valid);
           cover_always_granted_held_value :
           cover (f_past_valid && $past(i_rst_n && i_fu_result.valid) &&
                  (o_held_value == $past(i_fu_result.value)) && (o_held_value != '0));
