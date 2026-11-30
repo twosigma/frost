@@ -8,7 +8,11 @@ coh_l1d_multi_bmc multi control control_multi multiparts multiother padded
 coh_l1d_multi_hold_bmc multi control control_multi multiparts multihold padded
 coh_l1d_multi_atomic_bmc multi control control_multi multiparts multiatomic padded
 coh_l1d_multi_store_bmc multi control control_multi multiparts multistore padded
-coh_l1d_multi_grant_bmc multi control control_multi multiparts multigrant padded
+coh_l1d_multi_grant_bmc multi control control_multi multiparts multigrant grantcontrol padded
+coh_l1d_multi_grant_ep0_bmc multi control_multi multiparts multigrant grantmodified grant0 padded
+coh_l1d_multi_grant_ep1_bmc multi control_multi multiparts multigrant grantmodified grant1 padded
+coh_l1d_multi_grant_ep2_bmc multi control_multi multiparts multigrant grantmodified grant2 padded
+coh_l1d_multi_grant_ep3_bmc multi control_multi multiparts multigrant grantmodified grant3 padded
 coh_l1d_multi_acquire_bmc multi control control_multi multiparts multiacquire padded
 coh_l1d_multi_path_bmc multi control control_multi multiparts multipath padded
 # The scripted and the free stream control BMCs use the cadical engine. On the
@@ -203,22 +207,26 @@ unbounded: timeout 2400
 outlier: timeout 2400
 nostore: timeout 3600
 # The control BMCs check four ordered store records, local atomics and
-# look-ahead admission. Each runs in its own CI job.
+# look-ahead admission. Their CI jobs group tasks by measured cost.
 control_single: depth 40
 control_single: timeout 10800
 # With free_undefined.ys, coh_l1d_bmc measured 10,283 s; give it headroom
 # inside its dedicated CI job.
 coh_l1d_bmc: timeout 14400
 control_multi: timeout 18000
-# Split coh_l1d_multi_bmc into seven disjoint parts with no cross-partition
-# assumptions (verified times: hold 1,935 s, atomic 4,367 s, store 3,146 s,
-# grant 3,468 s, acquire 3,314 s, path 6,106 s, complement 3,000 s; >= 2.2x
-# rounded up to whole minutes).
+# The seven assertion groups have no cross-partition assumptions. The grant
+# group is subdivided below without restricting histories. Other measured
+# times: hold 1,935 s, atomic 4,367 s, store 3,146 s, acquire 3,314 s,
+# path 6,106 s, complement 3,000 s; allowances include execution margin.
 coh_l1d_multi_bmc: timeout 7740
 coh_l1d_multi_hold_bmc: timeout 4260
 coh_l1d_multi_atomic_bmc: timeout 10740
 coh_l1d_multi_store_bmc: timeout 8760
-coh_l1d_multi_grant_bmc: timeout 16500
+coh_l1d_multi_grant_bmc: timeout 660
+coh_l1d_multi_grant_ep0_bmc: timeout 1920
+coh_l1d_multi_grant_ep1_bmc: timeout 14760
+coh_l1d_multi_grant_ep2_bmc: timeout 6060
+coh_l1d_multi_grant_ep3_bmc: timeout 120
 coh_l1d_multi_acquire_bmc: timeout 7980
 coh_l1d_multi_path_bmc: timeout 15120
 # Data tasks get about twice their measured duration, rounded up to five
@@ -365,6 +373,10 @@ epphase: read -formal -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
 perfretime: read -formal -sv -D PERF_EVENT_PROOF coherence_read_payload.sv coherence_l1d.sv
 control: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
+grant0: read -formal -sv -D GRANT_CHECK_EP=0 coherence_read_payload.sv coherence_l1d.sv
+grant1: read -formal -sv -D GRANT_CHECK_EP=1 coherence_read_payload.sv coherence_l1d.sv
+grant2: read -formal -sv -D GRANT_CHECK_EP=2 coherence_read_payload.sv coherence_l1d.sv
+grant3: read -formal -sv -D GRANT_CHECK_EP=3 coherence_read_payload.sv coherence_l1d.sv
 # The stream ownership tasks also read the local atomic facts, which the endpoint-0
 # install and done lemmas need; they add checks and formal helper registers only.
 streamrtl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
@@ -438,11 +450,13 @@ conflict: opt_expr -keepdc -noclkinv
 # The matching conflict proof supplies this guarded, clocked identity.
 control: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 control: chformal -assert2assume c:p_prefetch_conflict_split
+grantmodified: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
+grantmodified: chformal -assert2assume c:p_prefetch_conflict_split
 # Partition coh_l1d_multi_bmc into seven disjoint subsets with no assumptions
 # between them: 11 hold/local-atomic + 68 early unnamed (79), 9 atomic,
 # 15 store, 14 grant (with the four grant-launch checks), 8 acquire/request,
-# 36 path/read/shadow + 39 4xxx unnamed (75), and the remaining 42 unnamed
-# assertions (5xxx and later) in coh_l1d_multi_bmc.
+# 36 path/read/shadow + 39 4xxx unnamed (75), and the remaining 42
+# assertions in coh_l1d_multi_bmc. The grant group has five tasks below.
 multiparts: select -assert-count 242 t:$check r:FLAVOR=assert %i
 multihold: select -assert-count 79 t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable c:p_bounded_local_atomic_idle %u %u %u %u %u %u %u %u %u %u %i t:$check r:FLAVOR=assert %i c:p_* %d a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:2* %u %u %i %u
 multihold: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_grant_mux_exact c:p_local_image_stable c:p_load_payload_held c:p_reply_hold c:p_snapshot_credit_data c:p_local_addr_stable c:p_local_read_stable c:p_local_size_stable c:p_local_tag_stable c:p_local_way_stable c:p_bounded_local_atomic_idle %u %u %u %u %u %u %u %u %u %u %i t:$check r:FLAVOR=assert %i c:p_* %d a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* c:$assert$coherence_l1d.sv:2* %u %u %i %u %d
@@ -456,6 +470,16 @@ multistore: select -assert-count 15 t:$check r:FLAVOR=assert %i
 multigrant: select -assert-count 14 t:$check r:FLAVOR=assert %i c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_bounded_grant_pick_live c:p_bounded_grant_launched c:p_bounded_grant_launch_idle c:p_bounded_grant_launch_next c:p_bounded_grant_victim_spares_atomic %u %u %u %u %u %u %u %u %u %u %u %u %u %i
 multigrant: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_bounded_grant_pick_live c:p_bounded_grant_launched c:p_bounded_grant_launch_idle c:p_bounded_grant_launch_next c:p_bounded_grant_victim_spares_atomic %u %u %u %u %u %u %u %u %u %u %u %u %u %i %d
 multigrant: select -assert-count 14 t:$check r:FLAVOR=assert %i
+# Modified-line preservation needs much longer ownership histories than the
+# other grant checks. Its four cases guard only this assertion by grant_ep_q:
+# MISSES=3 gives EpBits=2, so 0..3 exhaust its values, including the padded
+# index. No case constrains an input or assumes another case's result.
+# All five BMCs retain depth 40 and all twelve original covers.
+multigrant: select -assert-count 12 t:$check r:FLAVOR=cover %i
+grantcontrol: chformal -assert -remove c:p_grant_keeps_modified
+grantcontrol: select -assert-count 13 t:$check r:FLAVOR=assert %i
+grantmodified: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_keeps_modified %d
+grantmodified: select -assert-count 1 t:$check r:FLAVOR=assert %i
 multiacquire: select -assert-count 8 t:$check r:FLAVOR=assert %i c:p_acquire_index c:p_acquire_read_payload c:p_acquire_read_role c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_payload c:p_request_ready_payload %u %u %u %u %u %u %u %i
 multiacquire: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_acquire_index c:p_acquire_read_payload c:p_acquire_read_role c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_payload c:p_request_ready_payload %u %u %u %u %u %u %u %i %d
 multiacquire: select -assert-count 8 t:$check r:FLAVOR=assert %i
@@ -776,6 +800,8 @@ perfretime: chformal -assume -remove t:$check r:FLAVOR=assume %i c:p_perf_retime
 perfretime: chformal -cover -remove
 perfretime: cutpoint w:perf_raw w:perf_merge_hit_new w:perf_merge_miss_new
 perfretime: delete -output w:*
+# Remove port visibility while retaining every property and its fan-in.
+multigrant: delete -output w:*
 memory_map
 conflict: select -assert-min 1 t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff
 conflict: cutpoint t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff

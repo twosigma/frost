@@ -52,21 +52,21 @@ The 75-minute ROB retirement successor job allows 10 minutes for setup,
 `coherence_store_boundary:cover_four` have 120 minutes.
 The `coherence_store_boundary` four-record and intervening-load partitions
 each stay at or under 264 minutes (15,840 seconds), as listed in the table
-below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40; the seven
-`coh_l1d_multi_bmc` partition tasks (`coh_l1d_multi_hold_bmc`,
-`coh_l1d_multi_bmc`, `coh_l1d_multi_acquire_bmc`, `coh_l1d_multi_store_bmc`,
-`coh_l1d_multi_grant_bmc`, `coh_l1d_multi_atomic_bmc`, and
-`coh_l1d_multi_path_bmc`) have 71 to 275 minutes at depth 40.
+below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40. The
+three-endpoint control assertions run in eleven BMC tasks at depth 40: the
+hold, complement, acquire, store, atomic and path groups, the thirteen-check
+grant control task, and four endpoint cases of Modified-line preservation.
+Their individual allowances are listed below.
 `coh_l1d_full_bmc` and `coh_l1d_withdraw_full_bmc` have 180 minutes each;
 `coh_l1d_zero_bmc` and `coh_l1d_withdraw_zero_bmc` have 275 minutes, all at
 depth 40 on the Glucose backend. Earlier runs took 55 to 72 minutes (the
 default engine did not finish the full-line task's last frame in 180 minutes).
-`coh_l1d_zero_bmc` and `coh_l1d_multi_grant_bmc` optimize the combinational
+`coh_l1d_zero_bmc` and the five grant BMCs optimize the combinational
 AIG with `dc2` before BMC3, using Glucose and CaDiCaL respectively. This
 preserves the transition relation, inputs, assumptions, assertions and depth.
-The grant allowance plus ten minutes of setup uses 79.17% of its dedicated
-360-minute job. The zero job also runs `coh_l1d_zero_buffer_prove` and
-`coh_l1d_zero_buffer_cover`, each with 60 seconds: 277 minutes of allowances
+The two grant jobs run the five BMCs. The zero job also
+runs `coh_l1d_zero_buffer_prove` and `coh_l1d_zero_buffer_cover`, each with
+60 seconds: 277 minutes of allowances
 plus ten minutes of setup use 79.72% of its 360-minute limit. The component
 PDR task proves three buffer-state invariants without RTL assumptions;
 the 12-cycle cover reaches four occupied records with the invariants active.
@@ -176,7 +176,11 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_multi_bmc` | 7,740 / 129 |
 | `coherence_l1d` | `coh_l1d_multi_acquire_bmc` | 7,980 / 133 |
 | `coherence_l1d` | `coh_l1d_multi_store_bmc` | 8,760 / 146 |
-| `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 16,500 / 275 |
+| `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 660 / 11 |
+| `coherence_l1d` | `coh_l1d_multi_grant_ep0_bmc` | 1,920 / 32 |
+| `coherence_l1d` | `coh_l1d_multi_grant_ep1_bmc` | 14,760 / 246 |
+| `coherence_l1d` | `coh_l1d_multi_grant_ep2_bmc` | 6,060 / 101 |
+| `coherence_l1d` | `coh_l1d_multi_grant_ep3_bmc` | 120 / 2 |
 | `coherence_l1d` | `coh_l1d_multi_atomic_bmc` | 10,740 / 179 |
 | `coherence_l1d` | `coh_l1d_multi_path_bmc` | 15,120 / 252 |
 | `coherence_l1d` | `coh_l1d_zero_bmc` | 16,500 / 275 |
@@ -275,13 +279,47 @@ while `bmc_intervening_other_flow`, `bmc_intervening_same_value` and
 `bmc_intervening_other_value` run in dedicated 240-, 200- and 284-minute jobs.
 
 The L1D control job runs `coh_l1d_bmc` alone with a 260-minute limit (240-minute
-allowance plus setup), and the three-endpoint control assertions run across seven
+allowance plus setup), and the three-endpoint control assertions run across eight
 dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
 minutes, 79 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 42
 assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
-`coh_l1d_multi_store_bmc` (170 minutes, 15 assertions), `coh_l1d_multi_grant_bmc`
-(360 minutes, 14 assertions), `coh_l1d_multi_atomic_bmc` (200 minutes, 9
-assertions) and `coh_l1d_multi_path_bmc` (275 minutes, 75 assertions).
+`coh_l1d_multi_store_bmc` (170 minutes, 15 assertions), the grant family
+(180 minutes for control and endpoints 0/2/3; 270 minutes for endpoint 1),
+`coh_l1d_multi_atomic_bmc` (200 minutes, 9 assertions) and
+`coh_l1d_multi_path_bmc` (275 minutes, 75 assertions).
+
+The grant family keeps thirteen original assertions together and checks
+`p_grant_keeps_modified` in four cases, `coh_l1d_multi_grant_ep0_bmc` through
+`coh_l1d_multi_grant_ep3_bmc`. Only the assertion is guarded by the selected
+`grant_ep_q` value; operational logic, inputs, assumptions and depth are
+unchanged. Three endpoints give a two-bit index, so the four cases exhaust
+all encodings, including the padded index. Their conjunction is exactly
+the original assertion. All five tasks preserve all twelve original covers.
+All five BMCs are required to replace the former grant task.
+Every existing cover task is unchanged. The BMCs check every step from zero
+through 39; BMC mode does not query cover reachability. Separate mutation
+checks allow a failed grant to launch, suppress dirty-victim data validity,
+or report a Modified state during a grant hit. Both the original and split
+models fail the same assertions at steps 12, 27 and 30, respectively.
+
+On the same source and image, the original grant task passed in 10,437
+seconds. The five replacement tasks passed in 286 seconds (control),
+845 (endpoint 0), 6,692 (endpoint 1), 2,731 (endpoint 2) and 38 (padded
+endpoint 3). The largest query is 36% shorter; the sum is 10,592 seconds,
+about 1.5% greater. Splitting permits parallel CI execution and sufficient
+margin within each job limit. Each task allowance exceeds 2.2 times its
+measured duration; the numbers above use the slower completed repeat where
+available. The original and endpoint 1 ran concurrently on the shared host.
+
+This proof still uses one way, two 32-byte sets, 32-bit addresses, three
+request endpoints, eight read slots, four store records and two write-back
+slots. Scalar and sector data are already outside the final grant cone;
+address comparisons, store masks and ownership histories dominate its cost.
+Deleting top output ports earlier does not remove additional state because
+the AIG backend already performs that deletion. Depth 40 is retained:
+external backpressure and repeated transactions give no finite longest
+grant history from which to justify a smaller bound.
+
 The zero-line control job runs `coh_l1d_zero_bmc`, its independent
 `coh_l1d_zero_buffer_prove` dependency and the matching component cover
 with a 360-minute limit. The full-line control job runs `coh_l1d_full_bmc`
