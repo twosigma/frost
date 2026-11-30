@@ -305,8 +305,8 @@ entry on a lane wake (see [dual issue](#dual-issue-int_rs)).
   counts the lanes in every candidate ready vector, so the load queue's match
   still names the entry that issues.
 
-Conditional branches do not write the CDB and wake nothing. FP_RS wakes from
-the CDB only.
+Conditional branches do not write the CDB and wake nothing. FP_RS wakes on
+integer ALU results from the CDB only; its FP forward wake is unchanged.
 
 ## Storage
 
