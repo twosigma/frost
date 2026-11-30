@@ -1672,7 +1672,7 @@ jobs:
             pytest_filter: coh_l1d_bmc
             timeout_minutes: 260
           # The three-endpoint control BMC is partitioned into seven tasks with
-          # 71- to 278-minute allowances inside 90- to 360-minute jobs.
+          # 71- to 277-minute allowances inside 90- to 360-minute jobs.
           - shard: Coherence L1D multi-endpoint
             pytest_filter: coh_l1d_multi_bmc
             timeout_minutes: 150
@@ -1685,8 +1685,8 @@ jobs:
           - shard: Coherence L1D multi-endpoint store
             pytest_filter: coh_l1d_multi_store_bmc
             timeout_minutes: 170
-          # The grant task alone gets 16,679 seconds: with 600 seconds for setup,
-          # this is the largest whole-second limit below 80% of six hours.
+          # The calibrated grant allowance is 277 minutes; with ten minutes
+          # for setup, it uses 79.72% of its dedicated 360-minute job.
           - shard: Coherence L1D multi-endpoint grant
             pytest_filter: coh_l1d_multi_grant_bmc
             timeout_minutes: 360

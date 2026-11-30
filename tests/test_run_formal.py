@@ -150,7 +150,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_multi_hold_bmc"): 4260,
     ("coherence_l1d", "coh_l1d_multi_atomic_bmc"): 10740,
     ("coherence_l1d", "coh_l1d_multi_store_bmc"): 8760,
-    ("coherence_l1d", "coh_l1d_multi_grant_bmc"): 16679,
+    ("coherence_l1d", "coh_l1d_multi_grant_bmc"): 16620,
     ("coherence_l1d", "coh_l1d_multi_acquire_bmc"): 7980,
     ("coherence_l1d", "coh_l1d_multi_path_bmc"): 15120,
     ("coherence_l1d", "coh_l1d_local_control_bmc"): 3600,
@@ -5346,12 +5346,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     grant_limit = formal_task_timeout_s("coherence_l1d", "coh_l1d_multi_grant_bmc")
     assert sby_timeouts["coherence_l1d"]["coh_l1d_multi_grant_bmc"] == grant_limit
     assert shard_timeouts_s[grant_shard] == 360 * 60
-    assert grant_limit == 16679
+    assert grant_limit == 16620
     assert 5 * (grant_limit + FORMAL_SHARD_SETUP_S) < 4 * shard_timeouts_s[grant_shard]
-    assert (
-        5 * (grant_limit + 1 + FORMAL_SHARD_SETUP_S)
-        == 4 * shard_timeouts_s[grant_shard]
-    )
+    grant_ci_estimate_s = 2813.92 * 10568.134440 / 4572.087639
+    assert grant_limit >= 2.2 * grant_ci_estimate_s
     assert len(selected_by_shard["Coherence L1D zero cover"]) == 1
     assert len(selected_by_shard["Coherence L1D local holds"]) == 1
     for task in ("prove", "cover"):
@@ -12776,7 +12774,7 @@ def test_l1d_multi_partitions_complete() -> None:
         opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
         assert opts["mode"] == "bmc"
         assert opts["depth"] == "40"
-        ceiling = 16679 if grant else 15840
+        ceiling = 16620 if grant else 15840
         assert int(opts["timeout"]) <= ceiling
         assert formal_task_timeout_s("coherence_l1d", name) <= ceiling
 
@@ -15308,7 +15306,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_multi_hold_bmc", 4260),
         ("coherence_l1d", "coh_l1d_multi_atomic_bmc", 10740),
         ("coherence_l1d", "coh_l1d_multi_store_bmc", 8760),
-        ("coherence_l1d", "coh_l1d_multi_grant_bmc", 16679),
+        ("coherence_l1d", "coh_l1d_multi_grant_bmc", 16620),
         ("coherence_l1d", "coh_l1d_multi_acquire_bmc", 7980),
         ("coherence_l1d", "coh_l1d_multi_path_bmc", 15120),
         ("coherence_l1d", "coh_l1d_local_control_bmc", 3600),

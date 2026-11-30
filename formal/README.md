@@ -56,7 +56,7 @@ below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40; the seven
 `coh_l1d_multi_bmc` partition tasks (`coh_l1d_multi_hold_bmc`,
 `coh_l1d_multi_bmc`, `coh_l1d_multi_acquire_bmc`, `coh_l1d_multi_store_bmc`,
 `coh_l1d_multi_grant_bmc`, `coh_l1d_multi_atomic_bmc`, and
-`coh_l1d_multi_path_bmc`) have 71 to about 278 minutes at depth 40.
+`coh_l1d_multi_path_bmc`) have 71 to 277 minutes at depth 40.
 `coh_l1d_full_bmc` and `coh_l1d_withdraw_full_bmc` have 180 minutes each;
 `coh_l1d_zero_bmc` and `coh_l1d_withdraw_zero_bmc` have 275 minutes, all at
 depth 40 on the Glucose backend. Earlier runs took 55 to 72 minutes (the
@@ -64,10 +64,8 @@ default engine did not finish the full-line task's last frame in 180 minutes).
 `coh_l1d_zero_bmc` and `coh_l1d_multi_grant_bmc` optimize the combinational
 AIG with `dc2` before BMC3, using Glucose and CaDiCaL respectively. This
 preserves the transition relation, inputs, assumptions, assertions and depth.
-The grant task has 16,679 seconds in its dedicated 360-minute job, the
-largest whole-second allowance below 80% after 600 seconds of setup. It is
-exempt from the 2.2-times margin for this change; the proof will be shrunk or
-split afterwards. The zero job also runs `coh_l1d_zero_buffer_prove` and
+The grant allowance plus ten minutes of setup uses 79.72% of its dedicated
+360-minute job. The zero job also runs `coh_l1d_zero_buffer_prove` and
 `coh_l1d_zero_buffer_cover`, each with 60 seconds: 277 minutes of allowances
 plus ten minutes of setup use 79.72% of its 360-minute limit. The component
 PDR task proves three buffer-state invariants without RTL assumptions;
@@ -171,9 +169,10 @@ The following table lists the data and store BMC allowances. The
 multi-endpoint L1D data words, store grant and four-way data tasks allow at
 least 2.2 times their measured runtime, rounded up to five-minute increments.
 The same-sector AMO flow allowance also leaves at least 2.2 times its measured
-runtime, as detailed below. The multi-endpoint grant control task uses the
-hosted-job maximum described above. The earlier local measurements ran beside
-one other formal job. Word variants share their representative's allowance;
+runtime, as detailed below. The multi-endpoint grant control task allows 2.5553
+times its calibrated CI estimate, as detailed below. The earlier local
+measurements ran beside one other formal job. Word variants share their
+representative's allowance;
 the listed L1D store-data BMCs keep depth 40.
 
 | Target | Task | SBY and runner timeout (seconds / minutes) |
@@ -182,7 +181,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_multi_bmc` | 7,740 / 129 |
 | `coherence_l1d` | `coh_l1d_multi_acquire_bmc` | 7,980 / 133 |
 | `coherence_l1d` | `coh_l1d_multi_store_bmc` | 8,760 / 146 |
-| `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 16,679 / about 278 |
+| `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 16,620 / 277 |
 | `coherence_l1d` | `coh_l1d_multi_atomic_bmc` | 10,740 / 179 |
 | `coherence_l1d` | `coh_l1d_multi_path_bmc` | 15,120 / 252 |
 | `coherence_l1d` | `coh_l1d_zero_bmc` | 16,500 / 275 |
@@ -294,6 +293,17 @@ assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
 `coh_l1d_multi_store_bmc` (170 minutes, 15 assertions), `coh_l1d_multi_grant_bmc`
 (360 minutes, 14 assertions), `coh_l1d_multi_atomic_bmc` (200 minutes, 9
 assertions) and `coh_l1d_multi_path_bmc` (275 minutes, 75 assertions).
+The grant allowance uses a CI estimate from paired runs on the same host.
+Main `7beacf895` passed in 4,572.09 seconds and `dfac6a115` in 10,568.13
+seconds, both through frames 0–39. Their ratio, 2.311446, scales the available
+main CI maximum of 2,813.92 seconds to 6,504.22 seconds. The 16,620-second
+allowance gives 2.5553 times that estimate. The CI reference is
+[run 46209746620](https://github.com/twosigma/frost/actions/runs/46209746620/job/141197556227):
+the available history contains one fresh execution of this task; four newer
+job invocations reused its pass marker. The paired runs removed only their
+timeout directives and used a six-hour outer ceiling. The grant run retained
+all 14 assertions and its registered model parameters.
+
 The zero-line control job runs `coh_l1d_zero_bmc`, its independent
 `coh_l1d_zero_buffer_prove` dependency and the matching component cover
 with a 360-minute limit. The full-line control job runs `coh_l1d_full_bmc`

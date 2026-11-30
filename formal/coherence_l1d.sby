@@ -211,16 +211,17 @@ control_single: timeout 10800
 coh_l1d_bmc: timeout 14400
 control_multi: timeout 18000
 # Split coh_l1d_multi_bmc into seven disjoint parts with no cross-partition
-# assumptions (verified times: hold 1,935 s, atomic 4,367 s, store 3,146 s,
-# acquire 3,314 s, path 6,106 s, complement 3,000 s; >= 2.2x rounded up to
-# whole minutes). The grant task uses the hosted-job maximum below.
+# assumptions. The original split measured hold 1,935 s, atomic 4,367 s,
+# store 3,146 s, grant 3,468 s, acquire 3,314 s, path 6,106 s and complement
+# 3,000 s, with allowances rounded up to whole minutes for >= 2.2x margin.
 coh_l1d_multi_bmc: timeout 7740
 coh_l1d_multi_hold_bmc: timeout 4260
 coh_l1d_multi_atomic_bmc: timeout 10740
 coh_l1d_multi_store_bmc: timeout 8760
-# The grant task runs alone with the largest whole-second allowance below
-# 80% of a six-hour job after 600 seconds of setup.
-coh_l1d_multi_grant_bmc: timeout 16679
+# Paired main/current runs took 4,572.09/10,568.13 s. Against the main CI
+# maximum of 2,813.92 s, the ratio estimates 6,504.22 s in CI; 16,620 s
+# leaves 2.555x margin and, with 600 s of setup, 79.72% of the 360-minute job.
+coh_l1d_multi_grant_bmc: timeout 16620
 coh_l1d_multi_acquire_bmc: timeout 7980
 coh_l1d_multi_path_bmc: timeout 15120
 # Data tasks get about twice their measured duration, rounded up to five
