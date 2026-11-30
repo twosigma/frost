@@ -2412,6 +2412,17 @@ module cpu_ooo #(
   // router uses device_request_pending_q to check staging; only trap_unit
   // consumes this shield.
   logic device_read_shield_q;
+  // The vector commit hold keeps vector arithmetic out of a nearly full
+  // vector issue queue, and holds every commit to do so. It does not hold the
+  // access under the device shield, which is the ROB head: a scalar access
+  // enters no vector queue, and nothing that retires beside it in slot 2 is
+  // vector arithmetic or configuration. The access launches and commits, and
+  // an interrupt its shield defers follows it, without waiting for a long
+  // vector instruction. When the registered commit shows the access's own
+  // commit, the shield is still up for a cycle, but the head is the next
+  // instruction, which the hold covers again.
+  logic vec_commit_hold_eff;
+  assign vec_commit_hold_eff = vec_commit_hold && !(device_read_shield_q && !rob_commit_valid);
   // An armed interrupt take holds the next device access while the shield is
   // down. Without it, a device access a few instructions behind a store (two
   // device stores, or a cached store and then a device read) re-raises the
@@ -2813,7 +2824,7 @@ module cpu_ooo #(
       // during that recovery cycle so younger wrong-path entries cannot retire.
       .i_commit_hold(csr_commit_fire || trap_mret_commit_hold_q ||
                      mispredict_recovery_pending || i_fatal_stop || coherent_retire_hold ||
-                     vec_commit_hold),
+                     vec_commit_hold_eff),
 
       // ROB external coordination
       .o_csr_start(csr_start),
