@@ -3,17 +3,27 @@ vhold_lq_bmc lq_tasks
 vhold_sq_bmc sq_tasks
 vhold_sq_cursor_bmc sq_tasks
 vhold_lq_cover cover_tasks lq_tasks
+vhold_lq_bmc_cover cover_tasks lq_tasks
 cover cover_tasks sq_tasks
+vhold_sq_bmc_cover cover_tasks sq_tasks
 vhold_sq_cursor_cover cover_tasks sq_tasks
+vhold_sq_cursor_bmc_cover cover_tasks sq_tasks
 
 [options]
 vhold_lq_bmc: aigsmt boolector
 vhold_lq_bmc: mode bmc
-lq_tasks: depth 8
+vhold_lq_bmc: depth 8
+vhold_lq_bmc_cover: depth 8
 vhold_sq_bmc: mode bmc
+vhold_sq_bmc: depth 9
+vhold_sq_bmc_cover: depth 9
 vhold_sq_cursor_bmc: mode bmc
+vhold_sq_cursor_bmc: depth 9
+vhold_sq_cursor_bmc_cover: depth 9
 cover_tasks: mode cover
-sq_tasks: depth 9
+vhold_lq_cover: depth 16
+cover: depth 16
+vhold_sq_cursor_cover: depth 16
 timeout 1800
 
 [engines]
@@ -26,18 +36,16 @@ read -formal -sv vec_hold_rows.sv
 read -formal -sv vec_hold_rows_formal.sv
 cover: chparam -set DIRECT_ADDR 1 vec_hold_rows_formal
 vhold_sq_bmc: chparam -set DIRECT_ADDR 1 vec_hold_rows_formal
+vhold_sq_bmc_cover: chparam -set DIRECT_ADDR 1 vec_hold_rows_formal
 vhold_sq_cursor_bmc: chparam -set DIRECT_ADDR 1 -set CURSOR_ONLY 1 vec_hold_rows_formal
 vhold_sq_cursor_cover: chparam -set DIRECT_ADDR 1 -set CURSOR_ONLY 1 vec_hold_rows_formal
+vhold_sq_cursor_bmc_cover: chparam -set DIRECT_ADDR 1 -set CURSOR_ONLY 1 vec_hold_rows_formal
 hierarchy -top vec_hold_rows_formal
 script free_undefined.ys
 prep -top vec_hold_rows_formal
 select -assert-count 3 t:$check r:FLAVOR=assert %i
-vhold_lq_bmc: select -assert-count 9 t:$check r:FLAVOR=cover %i
-vhold_lq_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
-vhold_sq_bmc: select -assert-count 10 t:$check r:FLAVOR=cover %i
-vhold_sq_cursor_bmc: select -assert-count 10 t:$check r:FLAVOR=cover %i
-cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
-vhold_sq_cursor_cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
+lq_tasks: select -assert-count 9 t:$check r:FLAVOR=cover %i
+sq_tasks: select -assert-count 10 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

@@ -1,15 +1,19 @@
 [tasks]
 bmc
 cover
+cover_bmc
 
 [options]
 bmc: aigsmt boolector
 bmc: mode bmc
 bmc: depth 40
 cover: mode cover
-cover: depth 40
+cover: depth 90
+cover_bmc: mode cover
+cover_bmc: depth 40
 timeout 180
 cover: timeout 300
+cover_bmc: timeout 300
 # Registers that load the constant descriptor, and the unused store datapath,
 # keep arbitrary initial values, which the BMC carries in every frame. It
 # takes twelve to twenty minutes on the build host and has 50 minutes.
@@ -18,6 +22,7 @@ bmc: timeout 3000
 [engines]
 bmc: abc bmc3
 cover: smtbmc boolector
+cover_bmc: smtbmc boolector
 
 [script]
 read -formal -sv riscv_pkg.sv

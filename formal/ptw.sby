@@ -14,16 +14,20 @@ cover_external cover_mode external
 bmc_mode: mode bmc
 bmc_mode: aigsmt boolector
 cover_mode: mode cover
-bmc: depth 40
-cover: depth 40
+bmc: depth 64
+bmc: timeout 3600
+cover: depth 64
 bmc_nopwc: depth 16
 bmc_replace: depth 40
-bmc_wide: depth 40
-cover_wide: depth 40
-bmc_2g: depth 40
-cover_2g: depth 40
-bmc_external: depth 40
-cover_external: depth 40
+bmc_wide: depth 64
+bmc_wide: timeout 3600
+cover_wide: depth 64
+bmc_2g: depth 64
+bmc_2g: timeout 3600
+cover_2g: depth 64
+bmc_external: depth 64
+bmc_external: timeout 3600
+cover_external: depth 64
 
 [engines]
 bmc_mode: abc bmc3

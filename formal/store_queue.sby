@@ -1,14 +1,20 @@
 [tasks]
 bmc bmc_mode
 cover cover_mode
+bmc_cover cover_mode
 bmc_trusted bmc_mode trusted
 cover_trusted cover_mode trusted
+bmc_trusted_cover cover_mode trusted
 
 [options]
 bmc_mode: mode bmc
 bmc_mode: aigsmt boolector
+bmc_mode: depth 14
 cover_mode: mode cover
-depth 14
+cover: depth 20
+cover_trusted: depth 20
+bmc_cover: depth 14
+bmc_trusted_cover: depth 14
 
 [engines]
 bmc_mode: abc bmc3
