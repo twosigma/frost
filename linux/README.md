@@ -92,7 +92,7 @@ The board and simulation share one physical map.
 | `[0x4003_0000, +4 KiB)` | DMA-coherent NIC, bound by the `frost_net10g` driver ([device-tree binding](buildroot-external/board/frost/frost,net10g.yaml)) |
 | `[0x4400_0000, +4 MiB)` | AIA APLIC with direct and MSI delivery, with M and S domains at `0x4400_0000` and `0x4400_8000`, each 32 KiB and each with one IDC for hart 0. Sources 1 to 5 are the UART, external pin (RJ-45 NIC on VCU118), DMA test engine, QSFP NIC, and memory error unit. OpenSBI delegates all sources to S mode and disables the M-domain node in Linux's DT. |
 | `[0x4800_0000, +2 MiB)` | IMSIC device window. Machine files start at `0x4800_0000` and supervisor files at `0x4810_0000`, with 4 KiB per hart and 63 identities per file. |
-| `[0x8000_0000, +1 GiB)` | Cached DDR. The DTB advertises the board's DDR size: 1 GiB on X3. |
+| `[0x8000_0000, +DDR size)` | Cached DDR. The DTB advertises the board's DDR size: 1 GiB on X3, 2 GiB on VCU118. |
 
 SYSRESET has the same memory contract as debug `ndmreset`: it preserves
 BRAM and DDR storage while discarding dirty cache lines. On the X3 JTAG
@@ -162,8 +162,9 @@ hi/lo/hi loop, and an 8-byte store to `mtimecmp` lands atomically.
 `timebase-frequency` equals the CPU clock: `mtime` counts every core cycle,
 with no divider. (Simulation builds can scale it with the `SIM_TIMER_SPEEDUP`
 parameter.) The packer writes the timebase and the UART's `clock-frequency`
-into the DTB from `FPGA_CPU_CLK_FREQ`. The loader supplies 322.265625 MHz by
-default, and `FROST_CPU_CLK_HZ` overrides it for divided-clock bitstreams.
+into the DTB from `FPGA_CPU_CLK_FREQ`. The loader supplies the selected board's
+default CPU clock, and `FROST_CPU_CLK_HZ` overrides it on X3 divided-clock
+builds.
 Because OpenSBI leaves `menvcfg.STCE=1`, the kernel programs its timer
 directly through Sstc (`stimecmp`) instead of an SBI call.
 
@@ -492,7 +493,8 @@ is the boot shim for low BRAM, `sw_ddr.{mem,txt}` is the DDR image, and
 DDR image holds OpenSBI, the pinned Debian kernel, and the test initramfs from
 the [Buildroot flow](buildroot-external/README.md).
 
-Linux boots are tested on X3 hardware and under QEMU. RTL simulation covers
+Linux boots are supported on X3 and VCU118 hardware and tested under QEMU.
+RTL simulation covers
 OpenSBI and directed bare-metal tests, but not a full Linux boot. On the
 board, the [hardware regression](../fpga/README.md#hardware-regression) boots
 Debian from its NFS root, and `fpga/linux_boot_soak.py` boots the test image

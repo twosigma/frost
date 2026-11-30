@@ -2728,6 +2728,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         "loops and during an LR/SC increment loop, and every increment lands once",
         extra_env=(("COCOTB_MAX_CYCLES", "400000"),),
     ),
+    # The hardware's L2 reset sweep (SIM_FAST_MAINT=0) runs while the program
+    # starts from low BRAM, so a device store waits thousands of cycles for
+    # cached stores ahead of it. In the ddr tier the program cannot start
+    # before the sweep ends, so it runs in the bram tier only.
+    "device_shield_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="device_shield_test",
+        nic_mac_clocks=False,
+        description=(
+            "A device store waits under the interrupt shield for cached stores held by the "
+            "L2 reset sweep and a device read for later cache misses; a timer interrupt due "
+            "during the store's wait is taken once"
+        ),
+        verilator_extra_args=("-GSIM_FAST_MAINT=0",),
+        extra_env=(("COCOTB_MAX_CYCLES", "200000"),),
+    ),
     "ns16550_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -6765,6 +6782,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Negative probe: trip nic_engine assertion control under selective visibility",
         include_in_pytest=False,
     ),
+    # Negative probe invoked by tests/test_frost_signal_visibility.py: the
+    # bench never answers the external AXI4-Lite window, so a device store
+    # there holds the interrupt shield after the cached stores ahead of it
+    # drain, and the shield check must fire.
+    "device_shield_stall_probe": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="device_shield_test",
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=("-GSIM_FAST_MAINT=0", "-GEXT_AXIL_WINDOW=1"),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DSTALL_EXTERNAL_WINDOW"),
+            ("COCOTB_MAX_CYCLES", "200000"),
+        ),
+        description=(
+            "Negative probe: a device store the external window never answers trips "
+            "the interrupt shield check once older stores drain"
+        ),
+        include_in_pytest=False,
+    ),
 }
 
 TEST_REGISTRY["memerr_test_seeded"] = replace(
@@ -7068,11 +7106,12 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in "Unit Tests A" and "Unit Tests B". The benches
-# below carry cocotb_unit_b; every other bench carries cocotb_unit_a. The fast
-# shard check charges each bench against fixtures/ci_unit_budgets.json and
-# requires both jobs to stay below 288 minutes, including setup and uploads.
-# New benches join A; add their budget and move benches to B when needed.
+# CI runs the unit benches in "Unit Tests A", "Unit Tests B", and "Unit Tests C".
+# The benches below carry cocotb_unit_b or cocotb_unit_c; every other bench
+# carries cocotb_unit_a. The fast shard check charges each bench against
+# fixtures/ci_unit_budgets.json and requires every job to stay below 288
+# minutes, including setup and uploads. New benches join A; add their budget
+# and move benches to B or C when needed.
 UNIT_TESTS_IN_JOB_B = frozenset(
     {
         "aplic_default",
@@ -7120,9 +7159,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "coherence_line_client_link1",
         "coherence_prefetch",
         "coherence_prefetch_contention_off",
-        "coherence_stale_line",
-        "coherence_stale_line_prefetch_l2",
-        "coherence_stale_line_pressure",
         "coherence_store_pressure_link1",
         "coherence_stream_dirty",
         "coherent_axi_ingress",
@@ -7134,7 +7170,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "commit_actions",
         "cpu_axi_master",
         "cpu_memory_fabric_line",
-        "cpu_top_writethrough_custom_map",
         "data_mem_request_router_axi",
         "data_mem_response_mux",
         "data_mem_response_mux_xilinx",
@@ -7146,7 +7181,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "decoded_bundle_queue",
         "decoded_bundle_queue_depth2",
         "decoded_bundle_queue_split_stall",
-        "directed_traps",
         "divider",
         "dma_errors",
         "dmmu",
@@ -7262,6 +7296,24 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "x3_ddr_init_shallow",
     }
 )
+UNIT_TESTS_IN_JOB_C = frozenset(
+    {
+        "coherence_stale_line",
+        "coherence_stale_line_prefetch_l2",
+        "coherence_stale_line_pressure",
+        "cpu_top_boundary",
+        "cpu_top_custom_map",
+        "cpu_top_early_jal_ras_flush",
+        "cpu_top_strict_map",
+        "cpu_top_writethrough",
+        "cpu_top_writethrough_custom_map",
+        "directed_traps",
+        "platform_dma_reset",
+        "platform_dma_reset_async",
+        "platform_ext_ddr_reset",
+        "platform_ext_ddr_reset_link",
+    }
+)
 UNIT_TEST_PARAMS = [
     pytest.param(
         name,
@@ -7270,6 +7322,8 @@ UNIT_TEST_PARAMS = [
             pytest.mark.cocotb_unit,
             pytest.mark.cocotb_unit_b
             if name in UNIT_TESTS_IN_JOB_B
+            else pytest.mark.cocotb_unit_c
+            if name in UNIT_TESTS_IN_JOB_C
             else pytest.mark.cocotb_unit_a,
         ],
     )
@@ -7297,6 +7351,7 @@ DDR_TIER_EXCLUDE = {
     in {
         "ecc_scrub_test",
         "cache_counters_openocd",
+        "device_shield_test",
         "fencei_jit_bench",
         "hw_debug_check_openocd",
     }

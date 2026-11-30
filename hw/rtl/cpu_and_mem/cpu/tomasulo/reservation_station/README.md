@@ -54,9 +54,9 @@ edge. The same comparison feeds the ready check, so an entry can issue in the
 cycle its last operand is broadcast, taking the value straight from the CDB.
 Both lanes feed this bypass in every instance (`LANE1_ISSUE_BYPASS`). The two
 lanes never carry the same tag, so at most one lane matches a given source.
-The wrapper can place a staged load result into an idle input lane for INT_RS
-and MEM_RS. The same capture and issue rules apply to that early token; see
-[early load wakeup](../tomasulo_wrapper/README.md#early-load-wakeup).
+The wrapper can place a staged load result into an idle input lane for INT_RS,
+MEM_RS, and FP_RS. The same capture and issue rules apply to that early token;
+see [early load wakeup](../tomasulo_wrapper/README.md#early-load-wakeup).
 
 ### During the dispatch cycle
 

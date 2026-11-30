@@ -133,15 +133,15 @@ cases import RTLIL processes with `--no-proc --best-effort-hierarchy
 while the import omits initial state and image-loading work.
 
 Vector-enabled `frost` cases check the X3 and opt-in VCU118 configurations
-(`VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, Xilinx primitives, the external
-DDR port, BSCAN debug, and hardware misaligned accesses, with VCU118's 32 KiB
-L1I, 4 MiB L2, 2 GiB DDR aperture, and 1 Gb/s Ethernet) and the simulation
-configuration at VLEN 128, 256, and 512. These cases elaborate the vector
+(`VECTOR=1`, `VLEN=256`, Xilinx primitives, the external DDR port, BSCAN debug,
+and hardware misaligned accesses, with VCU118 adding `VECTOR_ADVERTISE=1`,
+32 KiB L1I, 4 MiB L2, 2 GiB DDR aperture, and 1 Gb/s Ethernet) and the
+simulation configuration at VLEN 128, 256, and 512. These cases elaborate the vector
 engine with the same declaration rules as the default tops. They check FROST's
 RTL without elaborating vendor IP or board clock and transceiver wrappers.
 
 The same four simulation variants, without `SYNTHESIS`, check both complete
-tops and 22 independent module roots, including the load queue and L1D.
+tops and 24 independent module roots, including the load queue and L1D.
 
 Formal views are extracted from every `.sby`: task tags, independent read
 commands and their `FORMAL`/`SYNTHESIS` defaults, persistent defines, include
@@ -603,9 +603,13 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world
 Block benches ignore this setting, and so do applications with a fixed
 layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs
 in `DDR_TIER_EXCLUDE`: the DDR probes (`ddr_*`), which already target DDR,
-the fetch fuzzers (`*_fetch_fuzz`), which use their own build, and
+the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
+`fencei_jit_bench`, whose generated code already runs in DDR, and
 `ecc_scrub_test`, `cache_counters_openocd` and `hw_debug_check_openocd`, whose
-programs run from BRAM in either tier.
+programs run from BRAM in either tier. `device_shield_test` (with
+`SIM_FAST_MAINT=0`) needs its device store to wait for the L2's reset
+sweep; a program in DDR cannot start before the sweep ends, so it runs in
+the BRAM tier only.
 `served_window_resteer_fetch_fuzz` turns off the optional Normal read caches
 so that its loop meets the SoC's AXI instruction-delay model. Each reset run
 must see both injected AXI delays and predicted-target fetch waits and finish
@@ -633,7 +637,7 @@ its measured 5.38 million cycles). The driver runs in BRAM, but all generated
 code runs in cached DDR and exercises the L1I's one-cycle valid clear. Moving
 the driver to DDR adds no invalidation case, so the DDR tier skips it. The
 benchmark retains its full default sections and iteration count. The cycle
-budget ends a hung run before the CI job's six-hour limit.
+budget ends a hung run before the CI job's four-hour limit.
 
 `vm_test` and its aperture configurations use a three-million-cycle
 budget. `ptw_recovery_test` uses twelve million cycles for its complete
@@ -1039,12 +1043,14 @@ BRAM. Each test runs once; the application jobs cover reset and rerun in the
 BRAM tier. Both startup stubs initialize `a4`, which the pinned suite's
 `RVTEST_INIT_GPRS` omits but its hints signatures record. This makes the
 initial state match Spike without assuming GPRs clear on reset.
-The extensions are I, M, A, F, D, C, B (including Zbc), K (Zbkb), Zicond, Zifencei,
-privilege, D_Zcd, and hints; Zcf exists only on RV32. The tests come from the
-suite's `rv64i_m` directory; F and D also run the tests that RV32 and RV64
-share, which the suite keeps under `rv32i_m/F` and `rv32i_m/D`, except the
-`*_b15` fused multiply-add sets in subdirectories, which together are too
-large to simulate. Every test runs with XLEN=64 and FLEN=64. The filters and
+The extensions are I, M, A, F, D, C, B (including Zbc), K (Zbkb), Zicond,
+Zifencei, privilege, D_Zcd, hints, CMO (`cbo.zero`), F_Zfa, D_Zfa, Zfh (Zfhmin
+subset), and Zimop; Zcf exists only on RV32. Most tests come from the suite's
+`rv64i_m` directory; F and D also run the RV64-compatible tests that the suite
+keeps under `rv32i_m/F` and `rv32i_m/D` (except the `*_b15` fused multiply-add
+sets in subdirectories, which together are too large to simulate), and Zfh runs
+its RV64-compatible tests from `rv32i_m/Zfh`. Every test runs with XLEN=64 and
+FLEN=64. The filters and
 exclusions in the runner define the exact set.
 
 ```bash
@@ -2038,15 +2044,21 @@ own 75-minute job; `coh_l1d_stream_free_nostore_bmc` checks every other
 assertion. Both keep the original no-store constraint and 3,600-second
 limit, and the same fast tests guard their model and property coverage.
 
-The four-record store-boundary BMC runs to depth 114 with a 300-minute
-allowance in its own 330-minute job. Its depth-120 cover task reaches handoff
-at frame 57 and drain at frame 92; restoring the BMC to depth 120 is an open
+The four-record store-boundary BMC runs to depth 114 as eight tasks across six
+jobs (140, 225, 260, 270, 270 and 160 minutes, with task allowances from 60 to
+250 minutes). Its depth-120 cover task reaches handoff at frame 57 and drain at
+frame 92; restoring the BMC to depth 120 is an open
 [verification item](../ROADMAP.md#verification). The intervening-load BMC
-keeps depth 140 and has 330 minutes in its own 350-minute job. The same-sector AMO flow
-BMC has its own job, and the different-sector AMO assertions run as four
-tasks in three jobs (the flow BMC, the C2b write-busy and home grant-state
-BMCs, and the home completion-identity BMC); SC and the remaining boundary
-cases share a 240-minute job. Store-home BMCs and covers share a 240-minute job. The
+keeps depth 140 as five BMC tasks and a sticky-fatal induction across four jobs
+(182, 240, 200 and 284 minutes, with BMC allowances from 20 to 264 minutes).
+The same-sector AMO flow BMC has its own job; the non-fatal different-sector
+AMO assertions run as four tasks in three jobs (the flow BMC, the C2b
+write-busy and home grant-state BMCs, and the home completion-identity BMC);
+AMO fatal/sticky checks, AMO owner/cover checks, and the two probe-launch
+shards each have their own jobs; and SC and the remaining boundary cases share
+a 330-minute job. Non-link store-home BMCs and covers share a 240-minute job,
+while registered-link store-home tasks run in the Coherence links (200-minute)
+and Coherence links pressure (180-minute) jobs. The
 [formal guide](../formal/README.md) records every task's allowance and the
 other CI job limits. `--verbose` prints solver output.
 
@@ -2352,7 +2364,7 @@ and Fast Python Tests jobs locally.
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; the three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have two shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (two jobs sized by measured duration, split by the `cocotb_unit_a` and `cocotb_unit_b` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Cocotb unit benches (three jobs sized by measured duration, split by the `cocotb_unit_a`, `cocotb_unit_b` and `cocotb_unit_c` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB; generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR, in groups of extensions, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both; each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
@@ -2363,10 +2375,10 @@ and Fast Python Tests jobs locally.
 | TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`. The first job also replays the saved counterexamples and runs `--crypto 50`, `--svinval 50`, `--sscofpmf`, and `--wfi` |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | The 78 jobs cover CSR profiling on and off (two jobs), the ROB, coherence (two jobs), coherence home (two jobs), store lookup banks, coherent-array equivalence (two jobs), store home, hart and home links (two jobs), L1D control and multi-endpoint control (eight jobs), L1D data (three jobs), L1D zero (control, multi-endpoint, cover, payload and stream, schedules, and two hinted-stream jobs), L1D full-line (control, multi-endpoint, payload, covers, and holds), L1D withdrawn puts (full-line control, zero-line control, and payloads), L1D local real-array (three jobs), L1D scripted and no-store holds (two jobs), L1D and bridges, store boundary (seventeen jobs), L1D free stream, hart maintenance, hart snapshot ownership, primitive forms, vector (CSR, legality, memory unit, and vtype tracker), line client links (two jobs), memory management (page table walker, TLBs, MMUs, and interrupt controllers), load queue (its own proofs and its helper blocks), frontend and predictor, Tomasulo wrapper, block proofs, floating-point and vector memory, ROB retirement successor, and Other tasks. The hart maintenance job runs the maintenance proof, its ownership induction, the independent unbounded stream payload proof, and the scripted control and store-free L1D stream BMCs. The Other tasks job collects the remaining small equivalence and block proofs. See the [formal guide](../formal/README.md) for budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | The 82 jobs cover CSR profiling on and off (two jobs), the ROB, coherence (two jobs), coherence home (two jobs), store lookup banks, coherent-array equivalence (two jobs), store home, hart and home links (two jobs), L1D control and multi-endpoint control (eight jobs), L1D data (four jobs), L1D zero (control, multi-endpoint, cover, payload and stream, schedules, and two hinted-stream jobs), L1D full-line (control, multi-endpoint, payload, covers, and holds), L1D withdrawn puts (full-line control, zero-line control, and payloads), L1D local real-array (three jobs), L1D scripted and no-store holds (two jobs), L1D and bridges, store boundary (nineteen jobs), L1D free stream, hart maintenance, hart snapshot ownership, primitive forms, vector (CSR, legality, memory unit, and vtype tracker), line client links (two jobs), memory management (page table walker, TLBs, MMUs, and interrupt controllers), load queue (its own proofs and its helper blocks), frontend and predictor, Tomasulo wrapper, block proofs, floating-point and vector memory, vector head MMU, ROB retirement successor, and Other tasks. The hart maintenance job runs the maintenance proof, its ownership induction, the independent unbounded stream payload proof, and the scripted control and store-free L1D stream BMCs. The Other tasks job collects the remaining small equivalence and block proofs. See the [formal guide](../formal/README.md) for budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
-| Coverage | One job merges coverage from 33 jobs into a report |
+| Coverage | One job merges coverage from 34 jobs into a report |
 
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
@@ -2418,7 +2430,7 @@ differs from the model's by more than the tolerance in
 `perf-modeling/calibration/ci_baseline.json`, and it prints the figures and
 deltas either way.
 
-The report covers 33 of the simulating jobs, chosen so that it keeps 99.9% of
+The report covers 34 of the simulating jobs, chosen so that it keeps 99.9% of
 the line, branch and cover points that every job together would reach, with no
 cover point lost. They are Arch Tests (I B C / bram); the Real Programs jobs
 Debug and UART, both OpenSBI smoke configurations, cold and warm OpenSBI reset,
@@ -2430,7 +2442,7 @@ SRAM macros in BRAM and C library and RTOS, DMA NIC and coherence, Interrupts,
 Memory link stage (other programs) and Privilege and MMU in DDR; four Physical address aperture jobs
 (1 GiB / Bare access, 1 GiB / Unit boundaries, 128 GiB / DMA, 128 GiB / NIC);
 riscv-tests (all suites / bram / p); riscv-torture (ddr / paged); TestRIG
-shards 1, 2 and 4; and both unit-bench jobs. Debug and UART collects
+shards 1, 2 and 4; and all three unit-bench jobs. Debug and UART collects
 `irq_take_hold_test` in BRAM. Interrupts collects it in DDR. A model build
 with coverage takes about 2.3 times as long and a simulation about a quarter
 longer, so the other jobs build without it. The `coverage` field of a matrix
@@ -2449,7 +2461,7 @@ regenerates generated HDL sources into `tests/sim_build/` through
 `make -C tests coverage-sources` using the same Makefile rules used by the unit
 benches.
 
-The manual `toggle_coverage` input runs the shared image build, the two
+The manual `toggle_coverage` input runs the shared image build, the three
 unit-bench jobs, the whole-SoC Verilator shards selected for toggle coverage,
 and Coverage Report. It takes precedence over the vector and proof inputs.
 Each full OpenSBI smoke boot must fit its own toggle-mode job budget as a
@@ -2489,7 +2501,7 @@ change; "Runtime and other" excludes the same prefix. In regular CI, each
 real-program job has a four-hour timeout, including setup and coverage uploads,
 unless its shard sets `timeout_minutes`. Size the timeout at 1.8 times the planned wall
 time, rounded up to whole minutes. The real-program ceiling is 300 minutes.
-CoreMark-PRO nnet and both OpenSBI smoke variants use that ceiling.
+Debug and UART, CoreMark-PRO nnet and both OpenSBI smoke variants use that ceiling.
 CoreMark-PRO loops has a 340-minute exception for its single workload.
 
 The fast budget check adds the job overhead and the cost of every selected
@@ -2502,7 +2514,7 @@ selection. If the ceiling prevents the 1.8 multiplier, the recorded plan caps
 the selection's total cost.
 
 The other job families have a ceiling of 360 minutes, which is also the
-default for jobs without a configured timeout. In regular CI only the two cocotb
+default for jobs without a configured timeout. In regular CI only the three cocotb
 unit jobs use 360-minute limits.
 
 Give each program that boots OpenSBI its own BRAM-only shard with coverage,
@@ -2528,7 +2540,7 @@ The pytest markers:
 | --- | --- |
 | `cocotb` | Simulation targets |
 | `cocotb_unit` | Unit benches |
-| `cocotb_unit_a`, `cocotb_unit_b` | The unit benches of CI's first and second unit-test job |
+| `cocotb_unit_a`, `cocotb_unit_b`, `cocotb_unit_c` | The unit benches of CI's first, second and third unit-test job |
 | `cocotb_real_program` | Application tests |
 | `coremark_pro` | CoreMark-PRO workloads |
 | `synthesis` | Yosys checks |
@@ -2540,13 +2552,13 @@ other markers with `./scripts/frost.py run pytest tests -m <marker>`.
 
 ### Unit-bench shard budgets
 
-Unit Tests A and B each run once on the BRAM axis with line, branch, cover-point
+Unit Tests A, B and C each run once on the BRAM axis with line, branch, cover-point
 and toggle coverage, in regular CI and manual toggle runs. Their job limit is
 360 minutes. Keep each planned job below 288 minutes (80% of that limit),
 including setup and coverage uploads. Tests are assigned in
-`UNIT_TESTS_IN_JOB_B` in [test_run_cocotb.py](test_run_cocotb.py); every other
-collected unit bench joins A. Budget new benches before adding them to CI and
-move work to the lighter job when needed.
+`UNIT_TESTS_IN_JOB_B` and `UNIT_TESTS_IN_JOB_C` in [test_run_cocotb.py](test_run_cocotb.py);
+every other collected unit bench joins A. Budget new benches before adding them
+to CI and move work to a lighter job when needed.
 
 The following hosted runs supplied the `--durations=0` measurements, including
 local simulator compilation within each pytest call. Job totals include setup
@@ -2579,11 +2591,11 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-Both stale-line cases and all three DDR-DMA reset cases now run in B,
-retaining all 407 tests exactly once (222 in A, 185 in B). Replaying the latest
-per-test durations gives test steps of 227.6 and 242.5 minutes, or jobs of
-233.4 and 246.0 minutes using that run's observed overhead. No extra job is
-needed.
+Splitting the 407 benches across three jobs moves the six `cpu_top_*` cases,
+the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
+`directed_traps` into C (213 in A, 180 in B, 14 in C), retaining all 407 tests
+exactly once and leaving over 115 minutes of headroom below the 288-minute
+ceiling in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
@@ -2591,10 +2603,11 @@ seconds. Each job also receives ten minutes for setup and coverage uploads,
 more than the observed overhead in any of the six jobs. This conservative
 plan changes as follows:
 
-| Assignment | A planned minutes | B planned minutes |
-| --- | ---: | ---: |
-| Before moving the five benches | 322.9 | 172.6 |
-| Current | 239.4 | 256.1 |
+| Assignment | A planned minutes | B planned minutes | C planned minutes |
+| --- | ---: | ---: | ---: |
+| Before moving the five benches | 322.9 | 172.6 | — |
+| Two-way rebalance | 239.4 | 256.1 | — |
+| Current (three-way split) | 164.1 | 169.1 | 172.4 |
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces the 80%
@@ -2602,9 +2615,10 @@ limit. Refresh the per-test measurements when workloads or compilation costs
 change. The unit entries in
 [ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same planned
 totals in `observed_seconds`, with their own source runs; the remaining toggle
-entries retain the file's original source run. Both manual unit jobs use
-the 360-minute limit. The 216-minute split policy above applies to toggle
-program jobs; unit benches follow the 288-minute policy here.
+entries retain the file's original source run. All three manual unit jobs use
+`toggle_job_minutes` within the 360-minute limit. The 216-minute split policy
+above applies to toggle program jobs; unit benches follow the 288-minute policy
+here.
 
 ### Reusing formal and synthesis results
 
