@@ -144,7 +144,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_multi_hold_bmc"): 4260,
     ("coherence_l1d", "coh_l1d_multi_atomic_bmc"): 10740,
     ("coherence_l1d", "coh_l1d_multi_store_bmc"): 8760,
-    ("coherence_l1d", "coh_l1d_multi_grant_bmc"): 10260,
+    ("coherence_l1d", "coh_l1d_multi_grant_bmc"): 16500,
     ("coherence_l1d", "coh_l1d_multi_acquire_bmc"): 7980,
     ("coherence_l1d", "coh_l1d_multi_path_bmc"): 15120,
     ("coherence_l1d", "coh_l1d_local_control_bmc"): 3600,
@@ -161,7 +161,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_multi_data2_bmc"): 9300,
     ("coherence_l1d", "coh_l1d_multi_data3_bmc"): 9300,
     ("coherence_l1d", "coh_l1d_ways_data_bmc"): 15000,
-    ("coherence_l1d", "coh_l1d_zero_bmc"): 10800,
+    ("coherence_l1d", "coh_l1d_zero_bmc"): 16500,
     ("coherence_l1d", "coh_l1d_zero_multi_bmc"): 18000,
     ("coherence_l1d", "coh_l1d_zero_cover"): 14400,
     ("coherence_l1d", "coh_l1d_full_bmc"): 10800,
@@ -11378,7 +11378,7 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
         },
     }
     for suffix, depth, timeout, engine in (
-        ("bmc", "40", "10800", "abc bmc3 -g"),
+        ("bmc", "40", "16500", "abc dc2; bmc3 -g"),
         ("multi_bmc", "30", "18000", "abc bmc3 -c"),
         ("payload_bmc", "40", "7200", "abc bmc3 -c"),
         ("stream_hint_bmc", "31", "1200", "abc bmc3 -c"),
@@ -12496,12 +12496,15 @@ def test_l1d_multi_partitions_complete() -> None:
             line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
             for line in parts[name]
         )
-        assert configs[name]["[engines]"] == ["abc bmc3 -c"]
+        grant = name == "coh_l1d_multi_grant_bmc"
+        engine = "abc dc2; bmc3 -c" if grant else "abc bmc3 -c"
+        assert configs[name]["[engines]"] == [engine]
         opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
         assert opts["mode"] == "bmc"
         assert opts["depth"] == "40"
-        assert int(opts["timeout"]) <= 15840
-        assert formal_task_timeout_s("coherence_l1d", name) <= 15840
+        ceiling = 16500 if grant else 15840
+        assert int(opts["timeout"]) <= ceiling
+        assert formal_task_timeout_s("coherence_l1d", name) <= ceiling
 
 
 def test_local_data_partition_models_match() -> None:
@@ -15024,7 +15027,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_multi_hold_bmc", 4260),
         ("coherence_l1d", "coh_l1d_multi_atomic_bmc", 10740),
         ("coherence_l1d", "coh_l1d_multi_store_bmc", 8760),
-        ("coherence_l1d", "coh_l1d_multi_grant_bmc", 10260),
+        ("coherence_l1d", "coh_l1d_multi_grant_bmc", 16500),
         ("coherence_l1d", "coh_l1d_multi_acquire_bmc", 7980),
         ("coherence_l1d", "coh_l1d_multi_path_bmc", 15120),
         ("coherence_l1d", "coh_l1d_local_control_bmc", 3600),

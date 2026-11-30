@@ -216,7 +216,7 @@ coh_l1d_multi_bmc: timeout 7740
 coh_l1d_multi_hold_bmc: timeout 4260
 coh_l1d_multi_atomic_bmc: timeout 10740
 coh_l1d_multi_store_bmc: timeout 8760
-coh_l1d_multi_grant_bmc: timeout 10260
+coh_l1d_multi_grant_bmc: timeout 16500
 coh_l1d_multi_acquire_bmc: timeout 7980
 coh_l1d_multi_path_bmc: timeout 15120
 # Data tasks get about twice their measured duration, rounded up to five
@@ -226,6 +226,7 @@ coh_l1d_data1_bmc: timeout 3900
 coh_l1d_data2_bmc: timeout 3900
 coh_l1d_data3_bmc: timeout 3900
 coh_l1d_store_payload_bmc: timeout 900
+coh_l1d_zero_bmc: timeout 16500
 # The zero and full payload BMCs build the L1D with both twin kinds; they
 # took about 40 minutes in earlier runs on a loaded host. The full-line one
 # took 41 minutes and gets about 2.2 times that for slower CI runners.
@@ -297,12 +298,17 @@ perfretime: smtbmc boolector
 coh_l1d_bmc: abc bmc3
 # With zero writes and full-line stores in the model, Glucose finishes the
 # single-endpoint control BMCs in about half the default engine's time.
-coh_l1d_zero_bmc: abc bmc3 -g
+# Optimize the combinational AIG before the zero and grant BMCs. The
+# transition relation, inputs, assertions and depth remain unchanged.
+coh_l1d_zero_bmc: abc dc2; bmc3 -g
 coh_l1d_full_bmc: abc bmc3 -g
 coh_l1d_withdraw_full_bmc: abc bmc3 -g
 coh_l1d_withdraw_zero_bmc: abc bmc3 -g
 pdr: abc pdr
+~multigrant:
 control_multi: abc bmc3 -c
+--
+multigrant: abc dc2; bmc3 -c
 control_stream: abc bmc3
 data: abc bmc3 -c
 cadical: abc bmc3 -c

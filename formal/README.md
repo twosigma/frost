@@ -56,11 +56,16 @@ below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40; the seven
 `coh_l1d_multi_bmc` partition tasks (`coh_l1d_multi_hold_bmc`,
 `coh_l1d_multi_bmc`, `coh_l1d_multi_acquire_bmc`, `coh_l1d_multi_store_bmc`,
 `coh_l1d_multi_grant_bmc`, `coh_l1d_multi_atomic_bmc`, and
-`coh_l1d_multi_path_bmc`) have 71 to 252 minutes at depth 40.
-`coh_l1d_zero_bmc`, `coh_l1d_full_bmc` and `coh_l1d_withdraw_full_bmc` have
-180 minutes each, and `coh_l1d_withdraw_zero_bmc` has 275 minutes, all at
+`coh_l1d_multi_path_bmc`) have 71 to 275 minutes at depth 40.
+`coh_l1d_full_bmc` and `coh_l1d_withdraw_full_bmc` have 180 minutes each;
+`coh_l1d_zero_bmc` and `coh_l1d_withdraw_zero_bmc` have 275 minutes, all at
 depth 40 on the Glucose backend. Earlier runs took 55 to 72 minutes (the
-default engine did not finish the full-line task's last frame in 180 minutes);
+default engine did not finish the full-line task's last frame in 180 minutes).
+`coh_l1d_zero_bmc` and `coh_l1d_multi_grant_bmc` optimize the combinational
+AIG with `dc2` before BMC3, using Glucose and CaDiCaL respectively. This
+preserves the transition relation, inputs, assumptions, assertions and depth.
+Their 275-minute allowances plus ten minutes of setup use 79.17% of their
+dedicated 360-minute jobs.
 `coh_l1d_zero_multi_bmc` and `coh_l1d_full_multi_bmc` have 300 minutes each at
 depth 30; `coh_l1d_zero_payload_bmc` has 120 minutes,
 `coh_l1d_withdraw_full_payload_bmc` 90 minutes,
@@ -167,9 +172,10 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_multi_bmc` | 7,740 / 129 |
 | `coherence_l1d` | `coh_l1d_multi_acquire_bmc` | 7,980 / 133 |
 | `coherence_l1d` | `coh_l1d_multi_store_bmc` | 8,760 / 146 |
-| `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 10,260 / 171 |
+| `coherence_l1d` | `coh_l1d_multi_grant_bmc` | 16,500 / 275 |
 | `coherence_l1d` | `coh_l1d_multi_atomic_bmc` | 10,740 / 179 |
 | `coherence_l1d` | `coh_l1d_multi_path_bmc` | 15,120 / 252 |
+| `coherence_l1d` | `coh_l1d_zero_bmc` | 16,500 / 275 |
 | `coherence_l1d` | `coh_l1d_data_bmc`, `coh_l1d_data1_bmc`, `coh_l1d_data2_bmc`, `coh_l1d_data3_bmc` | 3,900 / 65 each |
 | `coherence_l1d` | `coh_l1d_multi_data0_bmc` through `coh_l1d_multi_data3_bmc` | 9,300 / 155 each |
 | `coherence_l1d` | `coh_l1d_store_payload_bmc` | 900 / 15 |
@@ -269,9 +275,10 @@ dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
 minutes, 79 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 42
 assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
 `coh_l1d_multi_store_bmc` (170 minutes, 15 assertions), `coh_l1d_multi_grant_bmc`
-(195 minutes, 14 assertions), `coh_l1d_multi_atomic_bmc` (200 minutes, 9
-assertions) and `coh_l1d_multi_path_bmc` (275 minutes, 75 assertions). The zero-line and full-line control jobs run `coh_l1d_zero_bmc` and
-`coh_l1d_full_bmc` alone with 200-minute limits, the zero-line and full-line
+(360 minutes, 14 assertions), `coh_l1d_multi_atomic_bmc` (200 minutes, 9
+assertions) and `coh_l1d_multi_path_bmc` (275 minutes, 75 assertions).
+The zero-line and full-line control jobs run `coh_l1d_zero_bmc` and
+`coh_l1d_full_bmc` alone with 360- and 200-minute limits respectively; the zero-line and full-line
 multi-endpoint jobs run `coh_l1d_zero_multi_bmc` and `coh_l1d_full_multi_bmc`
 alone with 330-minute limits, and the zero cover job runs `coh_l1d_zero_cover`
 alone with a 260-minute limit. `coh_l1d_zero_payload_bmc`,
