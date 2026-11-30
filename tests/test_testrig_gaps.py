@@ -90,60 +90,180 @@ def test_pte_store_load_covers_ordered_and_unordered_cases() -> None:
     assert unordered_x0_loads >= 4
 
 
-def test_cbo_pending_stores_covers_all_four_cbo_ops() -> None:
-    """cbo_pending_stores.S covers all four CBO ops and S/U CBIE=01, 11, 00."""
-    words = _trace_words("cbo_pending_stores.S")
-    cbo_funct12 = {
-        (word >> 20) & 0xFFF for word in words if (word & 0x00007FFF) == 0x0000200F
-    }
-    assert {0x000, 0x001, 0x002, 0x004}.issubset(cbo_funct12)
+_MASK64 = (1 << 64) - 1
+_MASK32 = (1 << 32) - 1
+_MSTATUS_MPP_MASK = 0x1800
 
-    # Track menvcfg/senvcfg CBIE fields and privilege transitions from the
-    # encoded words so S-mode and U-mode CBIE=01/11 coverage cannot drift.
-    regs = [0] * 32
+
+def _apply_csr_write(
+    current: int,
+    funct3: int,
+    rs1: int,
+    regs: list[int | None],
+    csr: int,
+    index: int,
+    word: int,
+) -> int:
+    """Apply any RV64 CSR write form (csrrw/s/c and immediate variants)."""
+    if funct3 == 1:  # csrrw
+        operand = regs[rs1]
+        if operand is None:
+            raise AssertionError(
+                f"cannot determine operand x{rs1} for csrrw {csr:#x} "
+                f"at word {index}: {word:#010x}"
+            )
+        return operand & _MASK64
+    if funct3 in (2, 3):  # csrrs / csrrc
+        if rs1 == 0:
+            return current
+        operand = regs[rs1]
+        if operand is None:
+            raise AssertionError(
+                f"cannot determine operand x{rs1} for csr op {csr:#x} "
+                f"at word {index}: {word:#010x}"
+            )
+        return (
+            (current | operand) & _MASK64
+            if funct3 == 2
+            else (current & ~operand) & _MASK64
+        )
+    if funct3 == 5:  # csrrwi
+        return rs1
+    if funct3 == 6:  # csrrsi
+        return (current | rs1) & _MASK64 if rs1 != 0 else current
+    if funct3 == 7:  # csrrci
+        return (current & ~rs1) & _MASK64 if rs1 != 0 else current
+    raise AssertionError(
+        f"unsupported CSR funct3={funct3} for {csr:#x} at word {index}: {word:#010x}"
+    )
+
+
+def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
+    """Decode privilege and menvcfg/senvcfg CBIE state at each cbo.inval."""
+    # The TestRIG preamble zeroes x0..x31, mstatus, menvcfg, and senvcfg in M-mode.
+    regs: list[int | None] = [0] * 32
     priv = 3
-    mpp = 3
+    mstatus = 0
     menvcfg = 0
     senvcfg = 0
     inval_modes: set[tuple[int, int, int]] = set()
-    for word in words:
+
+    def _trap_to_m() -> None:
+        nonlocal priv, mstatus
+        mstatus = (mstatus & ~_MSTATUS_MPP_MASK) | (priv << 11)
+        priv = 3
+
+    for index, word in enumerate(words):
         opcode = word & 0x7F
         rd = (word >> 7) & 31
         funct3 = (word >> 12) & 7
         rs1 = (word >> 15) & 31
         rs2 = (word >> 20) & 31
+        funct7 = (word >> 25) & 0x7F
         imm_i = (word >> 20) - (4096 if word & 0x80000000 else 0)
-        if opcode == 0x37 and rd:
-            regs[rd] = (word & 0xFFFFF000) | (-1 << 32 if word & 0x80000000 else 0)
-            regs[rd] &= (1 << 64) - 1
-        elif opcode == 0x13 and rd:
-            if funct3 == 0:
-                regs[rd] = (regs[rs1] + imm_i) & ((1 << 64) - 1)
-            elif funct3 == 1:
-                regs[rd] = (regs[rs1] << (imm_i & 63)) & ((1 << 64) - 1)
-            elif funct3 == 5:
-                regs[rd] = regs[rs1] >> (imm_i & 63)
-        elif opcode == 0x1B and funct3 == 0 and rd:  # addiw
-            val32 = (regs[rs1] + imm_i) & 0xFFFFFFFF
-            regs[rd] = (val32 | (-1 << 32 if val32 & 0x80000000 else 0)) & (
-                (1 << 64) - 1
-            )
-        elif opcode == 0x33 and funct3 == 6 and (word >> 25) == 0 and rd:
-            regs[rd] = regs[rs1] | regs[rs2]
+
+        if opcode == 0x37:  # lui
+            if rd:
+                regs[rd] = (
+                    (word & 0xFFFFF000) | (-1 << 32 if word & 0x80000000 else 0)
+                ) & _MASK64
+        elif opcode == 0x13:  # OP-IMM
+            if rd:
+                src = regs[rs1]
+                if src is None:
+                    regs[rd] = None
+                elif funct3 == 0:  # addi
+                    regs[rd] = (src + imm_i) & _MASK64
+                elif funct3 == 1 and (word >> 26) == 0:  # slli
+                    regs[rd] = (src << (imm_i & 63)) & _MASK64
+                elif funct3 == 4:  # xori
+                    regs[rd] = (src ^ (imm_i & _MASK64)) & _MASK64
+                elif funct3 == 5 and (word >> 26) == 0:  # srli
+                    regs[rd] = src >> (imm_i & 63)
+                elif funct3 == 6:  # ori
+                    regs[rd] = (src | (imm_i & _MASK64)) & _MASK64
+                elif funct3 == 7:  # andi
+                    regs[rd] = (src & (imm_i & _MASK64)) & _MASK64
+                else:
+                    regs[rd] = None
+        elif opcode == 0x1B:  # OP-IMM-32
+            if rd:
+                src = regs[rs1]
+                if src is not None and funct3 == 0:  # addiw
+                    val32 = (src + imm_i) & _MASK32
+                    regs[rd] = (
+                        val32 | (-1 << 32 if val32 & 0x80000000 else 0)
+                    ) & _MASK64
+                else:
+                    regs[rd] = None
+        elif opcode == 0x33:  # OP
+            if rd:
+                src1, src2 = regs[rs1], regs[rs2]
+                if src1 is None or src2 is None:
+                    regs[rd] = None
+                elif funct7 == 0 and funct3 == 0:  # add
+                    regs[rd] = (src1 + src2) & _MASK64
+                elif funct7 == 0x20 and funct3 == 0:  # sub
+                    regs[rd] = (src1 - src2) & _MASK64
+                elif funct7 == 0 and funct3 == 4:  # xor
+                    regs[rd] = src1 ^ src2
+                elif funct7 == 0 and funct3 == 6:  # or
+                    regs[rd] = src1 | src2
+                elif funct7 == 0 and funct3 == 7:  # and
+                    regs[rd] = src1 & src2
+                elif funct7 == 1 and funct3 == 5:  # divu
+                    regs[rd] = _MASK64 if src2 == 0 else src1 // src2
+                else:
+                    regs[rd] = None
+        elif opcode in (0x03, 0x17, 0x2F, 0x3B, 0x67, 0x6F):
+            if rd:
+                regs[rd] = None
         elif word == 0x30200073:  # mret
+            if priv != 3:
+                raise AssertionError(
+                    f"mret outside M-mode (priv={priv}) at word {index}: {word:#010x}"
+                )
+            mpp = (mstatus >> 11) & 3
+            if mpp == 2:
+                raise AssertionError(f"mret with reserved MPP=2 at word {index}")
             priv = mpp
+            mstatus &= ~_MSTATUS_MPP_MASK  # mret clears MPP to U-mode (0)
+        elif word == 0x10200073:  # sret
+            raise AssertionError(f"unsupported sret at word {index}: {word:#010x}")
         elif word == 0x00000073:  # ecall -> M
-            priv = 3
-        elif opcode == 0x73 and funct3 in (1, 2, 3):
+            _trap_to_m()
+        elif opcode == 0x73 and funct3 in (1, 2, 3, 5, 6, 7):
             csr = (word >> 20) & 0xFFF
-            if csr == 0x30A and funct3 == 1:
-                menvcfg = regs[rs1]
-            elif csr == 0x10A and funct3 == 1:
-                senvcfg = regs[rs1]
-            elif csr == 0x300 and funct3 == 3 and (regs[rs1] & 0x1800) == 0x1800:
-                mpp = 0
-            elif csr == 0x300 and funct3 == 2 and (regs[rs1] & 0x1800) == 0x0800:
-                mpp = 1
+            writes_csr = funct3 in (1, 5) or rs1 != 0
+            if csr == 0x300 and writes_csr:  # mstatus
+                if priv != 3:
+                    raise AssertionError(
+                        f"mstatus write outside M-mode (priv={priv}) "
+                        f"at word {index}: {word:#010x}"
+                    )
+                next_mstatus = _apply_csr_write(
+                    mstatus, funct3, rs1, regs, csr, index, word
+                )
+                if ((next_mstatus >> 11) & 3) == 2:
+                    raise AssertionError(
+                        f"reserved mstatus.MPP=2 write at word {index}: {word:#010x}"
+                    )
+                mstatus = next_mstatus
+            elif csr == 0x30A and writes_csr:  # menvcfg
+                if priv != 3:
+                    raise AssertionError(
+                        f"menvcfg write outside M-mode (priv={priv}) "
+                        f"at word {index}: {word:#010x}"
+                    )
+                menvcfg = _apply_csr_write(menvcfg, funct3, rs1, regs, csr, index, word)
+            elif csr == 0x10A and writes_csr:  # senvcfg
+                if priv == 0:
+                    raise AssertionError(
+                        f"senvcfg write in U-mode at word {index}: {word:#010x}"
+                    )
+                senvcfg = _apply_csr_write(senvcfg, funct3, rs1, regs, csr, index, word)
+            if rd:
+                regs[rd] = None
         elif (word & 0x00007FFF) == 0x0000200F:
             funct12 = (word >> 20) & 0xFFF
             if funct12 == 0x000:  # cbo.inval
@@ -153,10 +273,22 @@ def test_cbo_pending_stores_covers_all_four_cbo_ops() -> None:
                 if (priv == 1 and m_cbie == 0) or (
                     priv == 0 and (m_cbie == 0 or s_cbie == 0)
                 ):
-                    priv = 3
+                    _trap_to_m()
             elif funct12 == 0x004:  # cbo.zero faults back to M in this trace
-                priv = 3
+                _trap_to_m()
+        regs[0] = 0
 
+    return inval_modes
+
+
+def _assert_cbo_pending_stores_coverage(words: list[int]) -> None:
+    """Assert cbo_pending_stores covers all four CBO ops and S/U CBIE=01, 11, 00."""
+    cbo_funct12 = {
+        (word >> 20) & 0xFFF for word in words if (word & 0x00007FFF) == 0x0000200F
+    }
+    assert {0x000, 0x001, 0x002, 0x004}.issubset(cbo_funct12)
+
+    inval_modes = _cbo_inval_modes(words)
     # M-mode invalidate, S-mode CBIE=01 / CBIE=11 / CBIE=00, and U-mode CBIE=01 / CBIE=11.
     assert any(p == 3 for p, _, _ in inval_modes)
     assert any(p == 1 and m == 1 for p, m, _ in inval_modes)
@@ -164,6 +296,65 @@ def test_cbo_pending_stores_covers_all_four_cbo_ops() -> None:
     assert any(p == 1 and m == 0 for p, m, _ in inval_modes)
     assert any(p == 0 and m == 3 and s == 1 for p, m, s in inval_modes)
     assert any(p == 0 and m == 3 and s == 3 for p, m, s in inval_modes)
+
+
+def test_cbo_pending_stores_covers_all_four_cbo_ops() -> None:
+    """cbo_pending_stores.S covers all four CBO ops and S/U CBIE=01, 11, 00."""
+    _assert_cbo_pending_stores_coverage(_trace_words("cbo_pending_stores.S"))
+
+
+@pytest.mark.parametrize(
+    ("replacement", "unknown_match"),
+    (
+        (0x30019073, None),  # csrw mstatus, x3 (x3=0x1800 -> MPP=M, runs in M-mode)
+        (0x3001A073, None),  # csrs mstatus, x3 (x3=0x1800 -> MPP=M, runs in M-mode)
+        (0x300C9073, "cannot determine operand x25"),  # csrw mstatus, x25 (loaded reg)
+    ),
+    ids=("csrw_mpp_m", "csrs_mpp_m", "csrw_unknown_reg"),
+)
+def test_cbo_pending_stores_privilege_guard_rejects_m_mode_regressions(
+    replacement: int, unknown_match: str | None
+) -> None:
+    """Mutating U-mode CBIE=11 setup to enter M-mode or use an unknown operand must fail."""
+    lines = (
+        (TRACES_DIR / "cbo_pending_stores.S").read_text(encoding="utf-8").splitlines()
+    )
+    # Locate the exact csrc mstatus, x3 (0x3001b073) entering section 5f (U-mode CBIE=11).
+    target_line = next(
+        i for i, line in enumerate(lines) if line.startswith("# 5f. U-mode ")
+    )
+    word_index = sum(1 for line in lines[:target_line] if line.startswith(".4byte"))
+    words = _trace_words("cbo_pending_stores.S")
+    # Section 5f begins: addi x15, x0, 112; csrw senvcfg, x15; csrc mstatus, x3; ...
+    csrc_index = word_index + 2
+    assert words[csrc_index] == 0x3001B073
+    mutated = list(words)
+    mutated[csrc_index] = replacement
+    if unknown_match is None:
+        assert (0, 3, 3) not in _cbo_inval_modes(mutated)
+    with pytest.raises(AssertionError, match=unknown_match):
+        _assert_cbo_pending_stores_coverage(mutated)
+
+
+def test_cbo_pending_stores_privilege_guard_handles_csrrwi_mstatus() -> None:
+    """Csrrwi to mstatus clears MPP=0 (U-mode), catching a broken S-mode CBIE=11 entry."""
+    lines = (
+        (TRACES_DIR / "cbo_pending_stores.S").read_text(encoding="utf-8").splitlines()
+    )
+    target_line = next(
+        i for i, line in enumerate(lines) if line.startswith("# 4c. S-mode ")
+    )
+    word_index = sum(1 for line in lines[:target_line] if line.startswith(".4byte"))
+    words = _trace_words("cbo_pending_stores.S")
+    # Find csrs mstatus, x4 (0x30022073) in section 4c and replace with csrrwi x0, mstatus, 0.
+    csrs_index = next(
+        i for i in range(word_index, word_index + 12) if words[i] == 0x30022073
+    )
+    mutated = list(words)
+    mutated[csrs_index] = 0x30005073  # csrrwi x0, mstatus, 0 -> MPP=0 (U) instead of S
+    assert not any(p == 1 and m == 3 for p, m, _ in _cbo_inval_modes(mutated))
+    with pytest.raises(AssertionError):
+        _assert_cbo_pending_stores_coverage(mutated)
 
 
 def test_svpbmt_and_va_alias_traces_exercise_target_ops() -> None:
