@@ -13,5 +13,5 @@
 #    limitations under the License.
 
 # Store-stream benchmark: memset, copy, partial-line and cbo.zero kernels over cached DDR.
-SRC_C := ../../lib/src/uart.c main.c
+SRC_C := ../../lib/src/uart.c ../../lib/src/tomasulo_profile_cache.c main.c
 include ../../common/common.mk

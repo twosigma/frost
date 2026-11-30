@@ -125,6 +125,8 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     // that.
     input logic i_hp_valid = 1'b0,
     input logic [ADDR_WIDTH-1:0] i_hp_addr = '0,
+    // The request only checks residency: its hit does not mark the way recent.
+    input logic i_hp_no_touch = 1'b0,
     output logic o_hp_ready,
     output logic o_hp_hit,
     output logic [63:0] o_hp_dword,
@@ -455,7 +457,7 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   assign bank_raddr = HIT_PORT && !claim ? hp_set : set_q;
   localparam int unsigned DwordBits = $clog2(LINE_BYTES / 8);
   logic [TagEntryBits-1:0] copy_rdata[WAYS];
-  logic hp2_valid_q, hp3_hit_q;
+  logic hp2_valid_q, hp3_hit_q, hp2_no_touch_q, hp3_no_touch_q;
   logic [TagBits-1:0] hp2_tag_q;
   logic [SetBits-1:0] hp2_set_q, hp3_set_q;
   logic [DwordBits-1:0] hp2_dword_q, hp3_dword_q;
@@ -509,19 +511,21 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
       hp2_valid_q <= hp_take;
       hp3_hit_q   <= hp2_valid_q && |hp_ways;
     end
-    hp2_tag_q   <= i_hp_addr[ADDR_WIDTH-1:OffsetBits+SetBits];
-    hp2_set_q   <= hp_set;
+    hp2_tag_q <= i_hp_addr[ADDR_WIDTH-1:OffsetBits+SetBits];
+    hp2_no_touch_q <= i_hp_no_touch;
+    hp3_no_touch_q <= hp2_no_touch_q;
+    hp2_set_q <= hp_set;
     hp2_dword_q <= i_hp_addr[OffsetBits-1:3];
-    hp3_ways_q  <= hp_ways;
-    hp3_set_q   <= hp2_set_q;
+    hp3_ways_q <= hp_ways;
+    hp3_set_q <= hp2_set_q;
     hp3_dword_q <= hp2_dword_q;
-    o_hp_data   <= hp_dword;
+    o_hp_data <= hp_dword;
   end
   assign o_hp_hit = hp3_hit_q;
   assign o_hp_dword = hp_dword;
   // A hit marks its way recent in stage 3, unless the array writes
-  // replacement state in that cycle.
-  assign hp_touch = hp3_hit_q;
+  // replacement state in that cycle or the request only checked residency.
+  assign hp_touch = hp3_hit_q && !hp3_no_touch_q;
   assign hp_touch_set = hp3_set_q;
 
   assign select_data = visit_q ||

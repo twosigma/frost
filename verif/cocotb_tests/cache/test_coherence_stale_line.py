@@ -942,16 +942,14 @@ async def zero_twin_beside_stream(dut: Any) -> None:
 
 
 @cocotb.test()
-async def zero_push_during_prefetch_lookup(dut: Any) -> None:
-    """Refuse a stream prefetch whose block receives a cbo.zero before array_valid.
+async def zero_push_before_prefetch_decision(dut: Any) -> None:
+    """Refuse a stream prefetch whose block receives a cbo.zero before its decision.
 
-    Three ascending demand misses confirm a stream. On the cycle before the tag
-    array replies to the stream prefetcher's LookupWait for the upper sector of
-    a 64-byte block, a cbo.zero of that block pushes: on the array_valid cycle
-    lookup_conflict_q is still low so the controller steps to Acquire while
-    lookup_conflict latches the pending twin and the twin allocates its record.
-    Acquire drops the prefetch under !prefetch_acquire_ok without sending a
-    speculative GetS.
+    Three ascending demand misses confirm a stream. When Idle selects the
+    checked, absent upper sector of a 64-byte block, a cbo.zero pushes for that
+    block. In the fast decision cycle lookup_conflict_q is still low, so the
+    controller steps to Acquire while sampling the pending twin's conflict.
+    Acquire drops the prefetch under !prefetch_acquire_ok without sending GetS.
     """
     c = FullCluster(dut)
     await c.reset()
@@ -974,13 +972,14 @@ async def zero_push_during_prefetch_lookup(dut: Any) -> None:
     pushed = False
     for _ in range(200):
         if (
-            int(dut.hart.phase_q.value) == 2
-            and int(dut.hart.array.phase_q.value) == 3
-            and int(dut.hart.array.count_q.value) == 1
-            and int(dut.hart.operation_q.value) == 7
-            and int(dut.hart.lookup_addr_q.value) == block + 32
+            int(dut.hart.phase_q.value) == 0
+            and int(dut.hart.idle_phase_rest.value) == 2
+            and int(dut.hart.operation_next.value) == 7
+            and int(dut.hart.hint_addr_q.value) == block + 32
         ):
             assert c.get("o_store_ready") == 1
+            assert int(dut.hart.hint_known_q.value) == 1
+            assert int(dut.hart.hint_absent_q.value) == 1
             await c.set(
                 i_address=block,
                 i_write_data=0,
@@ -992,17 +991,20 @@ async def zero_push_during_prefetch_lookup(dut: Any) -> None:
             await c.tick()
             await c.set(i_write_mask=0, i_write_zero=0)
             assert int(dut.hart.phase_q.value) == 2
-            assert int(dut.hart.array_valid.value) == 1
+            assert int(dut.hart.prefetch_fast.value) == 1
+            assert int(dut.hart.array_valid.value) == 0
+            assert int(dut.hart.lookup_conflict_q.value) == 0
             assert int(dut.hart.store_twin_pending.value) == 1
             await c.tick()
             assert int(dut.hart.phase_q.value) == 3
             assert int(dut.hart.operation_q.value) == 7
             assert int(dut.hart.prefetch_acquire_ok.value) == 0
             assert int(dut.hart.acquire_ready.value) == 1
+            assert int(dut.hart.ep_request_valid.value) == 0
             pushed = True
             break
         await c.tick()
-    assert pushed, "stream prefetch never entered LookupWait for block + 32"
+    assert pushed, "stream prefetch never selected block + 32 for its decision"
     for _ in range(200):
         if int(dut.hart.rd_valid_q.value) == 0 and not c.get("o_read_valid"):
             break

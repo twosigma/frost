@@ -141,3 +141,4 @@
 - Grew the store queue to 16 entries with a fixed-priority ring-order forwarding pick, a fan-out cap on the early store-address copy, and updated forwarding and twin formal proofs.
 - Measured the vector unit with RVV microbenchmarks and handshake tracing, which guided the engine-side vector performance work (group skipping beyond `vl`, pipelined 64-bit-lane multiply/MAC and pipelined reductions, group-ALU pipelining with VMU overlap, and off-head vector-to-scalar execution).
 - Added `ldlat_probe`, a load-to-use latency regression over dependent-load rings with translation off and under Sv39
+- Added `GRANT_LAUNCH` and `PREFETCH_PORT` to the coherent L1D: a grant from Idle starts its install lookup in the same cycle, and stream-prefetch residency checks use the hit port

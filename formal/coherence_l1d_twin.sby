@@ -41,13 +41,13 @@ select -assert-count 4 a:init
 select -assert-none i:* o:* %i
 single: select -assert-count 590 t:$dff
 multi: select -assert-count 625 t:$dff
-stream: select -assert-count 746 t:$dff
+stream: select -assert-count 750 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 644 t:$anyseq
-multi: select -assert-count 673 t:$anyseq
-stream: select -assert-count 721 t:$anyseq
+single: select -assert-count 650 t:$anyseq
+multi: select -assert-count 679 t:$anyseq
+stream: select -assert-count 735 t:$anyseq
 autoname t:$anyseq
 rename -top gold
 design -stash gold
@@ -80,13 +80,13 @@ select -assert-count 4 a:init
 select -assert-none i:* o:* %i
 single: select -assert-count 590 t:$dff
 multi: select -assert-count 625 t:$dff
-stream: select -assert-count 746 t:$dff
+stream: select -assert-count 750 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 644 t:$anyseq
-multi: select -assert-count 673 t:$anyseq
-stream: select -assert-count 721 t:$anyseq
+single: select -assert-count 650 t:$anyseq
+multi: select -assert-count 679 t:$anyseq
+stream: select -assert-count 735 t:$anyseq
 autoname t:$anyseq
 rename -top gate
 design -stash gate
@@ -102,13 +102,13 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-single: select -assert-count 807 t:$anyseq
-single: select -assert-count 103 t:$anyseq n:*_gold %i
-single: select -assert-count 103 t:$anyseq n:*_gate %i
-multi: select -assert-count 773 t:$anyseq
+single: select -assert-count 819 t:$anyseq
+single: select -assert-count 109 t:$anyseq n:*_gold %i
+single: select -assert-count 109 t:$anyseq n:*_gate %i
+multi: select -assert-count 779 t:$anyseq
 multi: select -assert-count 52 t:$anyseq n:*_gold %i
 multi: select -assert-count 52 t:$anyseq n:*_gate %i
-stream: select -assert-count 784 t:$anyseq
+stream: select -assert-count 798 t:$anyseq
 stream: select -assert-count 56 t:$anyseq n:*_gold %i
 stream: select -assert-count 56 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
