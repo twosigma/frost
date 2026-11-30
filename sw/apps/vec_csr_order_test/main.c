@@ -132,6 +132,8 @@ int main(void)
     check("flags survive independent CSR accesses", got, 8);
     __asm__ volatile("csrr %0, mstatus" : "=r"(got));
     check("status survives independent CSR accesses", got & STATUS_MASK, STATUS_MASK);
+    if (checks != 14)
+        failures++;
     uart_printf("vector CSR ordering: %u checks, %u failures\r\n%s\r\n",
                 checks,
                 failures,
