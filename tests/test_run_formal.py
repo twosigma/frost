@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 import ci_reuse
 import l0_store_boundary
@@ -4620,6 +4621,16 @@ def registered_task_mode(task_name: str) -> str:
 
 # Reviewed against the image's SBY engine adapters and yosys-smtbmc/ABC help.
 # These lists concern checking coverage; sby_config's syntax rules still apply.
+SBY_CHECKING_OPTION_REASONS = {
+    "mode": "requires bounded checking, complete induction or existential cover",
+    "depth": "declares a positive checked horizon or induction search bound",
+    "timeout": "limits resources while the default PASS-only expectation remains",
+    "aigsmt": "selects the reviewed AIG witness reconstruction solver",
+    "multiclock": "models the declared clock steps without removing checks",
+    "vcd": "suppresses waveform output without removing checks",
+    "vcd_sim": "replays witnesses without changing the solver queries",
+    "skip": "pins an existential cover query window while retaining transitions",
+}
 SMTBMC_ENGINE_FLAGS = {
     "--nomem": "maps memories to logic without removing checks",
     "--syn": "synthesizes the model without removing checks",
@@ -4816,7 +4827,6 @@ def _sticky_flag_definition(
 
 def _formal_ci_task_pairs(root: Path) -> set[tuple[str, str]]:
     """Derive registered cases selected by the workflow's actual proof command."""
-    import yaml  # type: ignore[import-untyped]
     from _pytest.mark.expression import Expression
 
     workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
@@ -4926,6 +4936,67 @@ def selected_final_frame_gaps(
     ]
 
 
+def checking_option_gaps(
+    filename: str,
+    task: str,
+    cfg: sby_config.TaskConfig,
+    *,
+    source_path: Path | None,
+    formal_dir: Path | None,
+) -> list[str]:
+    """Enforce the reviewed task options independently of the checkout reader."""
+    gaps: list[str] = []
+
+    def reject(option: str, reason: str) -> None:
+        value = cfg.options.get(option, "<missing>")
+        gaps.append(
+            f"{filename}:{task or '<default>'}: option {option!r}: "
+            f"[options] value {value!r}: {reason}"
+        )
+
+    for option, value in cfg.options.items():
+        if option not in SBY_CHECKING_OPTION_REASONS:
+            reject(option, "outside the reviewed task-option allowlist")
+        elif not sby_config.OPTION_SPECS[option].fullmatch(value):
+            reject(option, "outside the reviewed values for this option")
+    mode = cfg.options.get("mode")
+    if mode is None:
+        reject("mode", "an explicit bmc, prove or cover mode is required")
+    if "depth" not in cfg.options and not (
+        mode == "prove"
+        and cfg.engines
+        and all(engine and engine[0] == "abc" for engine in cfg.engines)
+    ):
+        reject(
+            "depth",
+            "an explicit positive depth is required except for unbounded ABC proofs",
+        )
+    if "aigsmt" in cfg.options and mode not in ("bmc", "prove"):
+        reject("aigsmt", "witness reconstruction applies only to bmc and prove")
+    if "skip" in cfg.options and sby_config.POS_INT.fullmatch(cfg.options["skip"]):
+        skip = int(cfg.options["skip"])
+        pin = (
+            SKIP_PINNED.get((source_path.stem, task))
+            if source_path is not None and source_path.parent == formal_dir
+            else None
+        )
+        if mode != "cover":
+            reject("skip", "skipping queries is allowed only for pinned cover tasks")
+        elif not cfg.engines or any(
+            not engine or engine[0] not in ("smtbmc", "btor") for engine in cfg.engines
+        ):
+            reject("skip", "cover query windows require smtbmc or btor engines")
+        elif pin != skip:
+            reject(
+                "skip", "the cover query window is not pinned for this file and task"
+            )
+        elif sby_config.POS_INT.fullmatch(cfg.options.get("depth", "")) and skip >= int(
+            cfg.options["depth"]
+        ):
+            reject("skip", "the cover query window must begin before the depth")
+    return gaps
+
+
 def engine_checking_gaps(
     filename: str,
     task: str,
@@ -4933,13 +5004,16 @@ def engine_checking_gaps(
     *,
     source_path: Path | None = None,
     task_configs: dict[str, sby_config.TaskConfig] | None = None,
+    formal_dir: Path | None = None,
 ) -> list[str]:
-    """Reject engine arguments that can bypass the task's mode or frame range.
+    """Reject task options and engine arguments that bypass required checking.
 
     Unknown arguments fail closed, including solver arguments after ``--``.
     Check every engine, even when another engine could return PASS first.
     """
-    gaps: list[str] = []
+    gaps = checking_option_gaps(
+        filename, task, cfg, source_path=source_path, formal_dir=formal_dir
+    )
 
     def reject(option: str, reason: str) -> None:
         gaps.append(f"{filename}:{task or '<default>'}: option {option!r}: {reason}")
@@ -4977,6 +5051,7 @@ def engine_checking_gaps(
                 if kind == "smtbmc"
                 else {key: SMTBMC_ENGINE_FLAGS[key] for key in ("--nomem", "--syn")}
             )
+            solvers = SMTBMC_SOLVERS if kind == "smtbmc" else {"btormc"}
             while arguments and arguments[0].startswith("-") and arguments[0] != "--":
                 option = arguments.pop(0)
                 if option == "--seed" or option.startswith("--seed="):
@@ -4997,9 +5072,20 @@ def engine_checking_gaps(
                     continue
                 else:
                     flags([option], allowed)
+                    if option not in allowed and "=" not in option:
+                        # Keep an unreviewed flag's operands in one diagnostic.
+                        while (
+                            arguments
+                            and arguments[0] not in solvers
+                            and (
+                                not arguments[0].startswith("-")
+                                or re.fullmatch(r"-[0-9]+(?::[0-9]+)*", arguments[0])
+                            )
+                        ):
+                            arguments.pop(0)
             if arguments and arguments[0] != "--":
                 solver = arguments.pop(0)
-                if solver not in (SMTBMC_SOLVERS if kind == "smtbmc" else {"btormc"}):
+                if solver not in solvers:
                     reject(solver, "unreviewed solver choice")
             elif kind == "btor":
                 reject("<missing solver>", "btor requires btormc")
@@ -5063,6 +5149,7 @@ def sby_engine_checking_gaps(
                     cfg,
                     source_path=root / filename,
                     task_configs=task_configs,
+                    formal_dir=root / FORMAL_DIR,
                 )
             )
     return gaps
@@ -5269,6 +5356,254 @@ def _engine_guard_resolved_text(tasks: dict[str, sby_config.TaskConfig]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _engine_guard_option_sample(engine: str, options: dict[str, str]) -> str:
+    """Build one named task without consulting the checkout-only reader."""
+    entries = "\n".join(f"{key} {value}" for key, value in options.items())
+    return (
+        f"[tasks]\nchecked\n[options]\n{entries}\n"
+        f"[engines]\n{engine}\n[script]\nprep -top top\n"
+    )
+
+
+@pytest.mark.parametrize("mode", ["bmc", "prove", "cover", "live"])
+@pytest.mark.parametrize("common", [False, True])
+def test_engine_guard_checks_mode_qualified_sections(mode: str, common: bool) -> None:
+    """Every active mode section is checked, with or without common engines."""
+    text = _engine_guard_option_sample(
+        "abc bmc3 -S 5", {"mode": mode, "depth": "20"}
+    ).replace("[engines]", f"[engines {mode}]")
+    if common:
+        text = text.replace(
+            f"[engines {mode}]", f"[engines]\nsmtbmc boolector\n[engines {mode}]"
+        )
+    filename = f"formal/nested/{mode}.sby"
+    gaps = sby_engine_checking_gaps({filename: text})
+    assert any(gap.startswith(f"{filename}:checked: option '-S':") for gap in gaps), (
+        gaps
+    )
+
+
+def test_sby_dump_selects_engines_for_each_task_mode() -> None:
+    """Combine common and matching-mode engines in SBY order, without leakage."""
+    selected = {
+        "bmc": "abc bmc3 -c",
+        "prove": "abc pdr",
+        "cover": "btor btormc",
+        "live": "abc bmc3 -S 5",
+    }
+    text = "[tasks]\n" + "\n".join(selected) + "\n[options]\ndepth 20\n"
+    text += "\n".join(f"{mode}: mode {mode}" for mode in selected)
+    text += "\n[engines]\nsmtbmc boolector\n"
+    text += "\n".join(
+        f"[engines {mode}]\n{engine}" for mode, engine in selected.items()
+    )
+    text += "\n[script]\nprep -top top\n"
+    filename = "formal/nested/modes.sby"
+    outcome = sby_config.sby_outcomes({filename: text})[filename]
+    assert "error" not in outcome, outcome
+    for mode, engine in selected.items():
+        assert outcome["tasks"][mode]["engines"] == [
+            ["smtbmc", "boolector"],
+            engine.split(),
+        ]
+    gaps = sby_engine_checking_gaps({filename: text})
+    assert gaps and all(gap.startswith(f"{filename}:live:") for gap in gaps), gaps
+    assert any("option '-S':" in gap for gap in gaps), gaps
+
+
+@pytest.mark.parametrize("inactive", ["prove", "cover", "live"])
+def test_engine_guard_ignores_inactive_mode_sections(inactive: str) -> None:
+    """A section that SBY would not run cannot affect the active task's audit."""
+    text = _engine_guard_option_sample(
+        "smtbmc boolector", {"mode": "bmc", "depth": "20"}
+    ).replace("[script]", f"[engines {inactive}]\nabc bmc3 -S 5\n[script]")
+    assert not sby_engine_checking_gaps({"formal/nested/inactive.sby": text})
+
+
+@pytest.mark.parametrize("engine", ["smtbmc boolector", "btor btormc"])
+@pytest.mark.parametrize(
+    "option,value",
+    [
+        ("expect", "FAIL"),
+        ("wait", "on"),
+        ("fst", "on"),
+        ("cycle_width", "10"),
+        ("witrename", "off"),
+        ("aigfolds", "on"),
+        ("aigvmap", "on"),
+        ("aigsyms", "on"),
+        ("smtc", "hidden.smtc"),
+        ("tbtop", "other"),
+        ("append", "1"),
+        ("append_assume", "off"),
+        ("make_model", "prep"),
+        ("skip_prep", "on"),
+        ("assume_early", "off"),
+        ("cover_assert", "on"),
+        ("future_option", "on"),
+        ("mode", "prep"),
+        ("mode", "live"),
+        ("mode", "other"),
+        ("mode", None),
+        ("depth", "0"),
+        ("depth", "-1"),
+        ("depth", "-20"),
+        ("depth", "invalid"),
+        ("depth", None),
+        ("timeout", "0"),
+        ("timeout", "-1"),
+        ("aigsmt", "z3"),
+        ("multiclock", "off"),
+        ("vcd", "on"),
+        ("vcd_sim", "off"),
+        ("skip", "0"),
+        ("skip", "-1"),
+    ],
+)
+def test_engine_guard_rejects_task_option_overrides(
+    engine: str, option: str, value: str | None
+) -> None:
+    """Nested configurations reject each unreviewed option, value and mode."""
+    options = {"mode": "cover" if option == "cover_assert" else "bmc", "depth": "20"}
+    if value is None:
+        del options[option]
+    else:
+        options[option] = value
+    filename = f"formal/nested/option_{option}.sby"
+    text = _engine_guard_option_sample(engine, options)
+    gaps = sby_engine_checking_gaps({filename: text})
+    assert any(
+        gap.startswith(f"{filename}:checked: option {option!r}:") for gap in gaps
+    ), gaps
+
+
+@pytest.mark.parametrize("mode", ["bmc", "prove", "cover"])
+def test_engine_guard_rejects_unpinned_skip(mode: str) -> None:
+    """Skip cannot remove safety queries or create an unreviewed cover window."""
+    filename = "formal/nested/unpinned_skip.sby"
+    text = _engine_guard_option_sample(
+        "smtbmc boolector", {"mode": mode, "depth": "20", "skip": "10"}
+    )
+    gaps = sby_engine_checking_gaps({filename: text})
+    assert any(gap.startswith(f"{filename}:checked: option 'skip':") for gap in gaps), (
+        gaps
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "nested_copy",
+        "wrong_skip",
+        "at_depth",
+        "past_depth",
+        "wrong_engine",
+        "aigsmt_cover",
+    ],
+)
+def test_engine_guard_pins_cover_options(change: str) -> None:
+    """Only the original cover file/task/window and supported engine are allowed."""
+    root = Path(__file__).resolve().parents[1]
+    (target, task), skip = next(iter(sorted(SKIP_PINNED.items())))
+    path = root / FORMAL_DIR / f"{target}.sby"
+    cfg = sby_config.source(path).task(task)
+    options = dict(cfg.options)
+    filename = f"formal/{target}.sby"
+    option = "skip"
+    if change == "nested_copy":
+        filename = f"formal/nested/{target}.sby"
+    elif change == "wrong_skip":
+        options["skip"] = str(skip + 1)
+    elif change == "at_depth":
+        options["depth"] = str(skip)
+    elif change == "past_depth":
+        options["depth"] = str(skip - 1)
+    elif change == "aigsmt_cover":
+        option = "aigsmt"
+        options["aigsmt"] = "boolector"
+    if change == "wrong_engine":
+        cfg = replace(cfg, engines=[["abc", "bmc3"]])
+    cfg = replace(cfg, options=options)
+    gaps = sby_engine_checking_gaps(
+        {filename: _engine_guard_resolved_text({task: cfg})}
+    )
+    assert any(
+        gap.startswith(f"{filename}:{task}: option {option!r}:") for gap in gaps
+    ), gaps
+
+
+def test_engine_guard_allows_reviewed_task_options() -> None:
+    """Accept main's task options, pinned covers and depth-free unbounded proofs."""
+    root = Path(__file__).resolve().parents[1]
+    texts = {
+        "formal/nested/reviewed.sby": _engine_guard_option_sample(
+            "smtbmc boolector",
+            {
+                "mode": "bmc",
+                "depth": "20",
+                "timeout": "30",
+                "aigsmt": "boolector",
+                "multiclock": "on",
+                "vcd": "off",
+                "vcd_sim": "on",
+            },
+        ),
+        "formal/nested/unbounded.sby": _engine_guard_option_sample(
+            "abc pdr", {"mode": "prove"}
+        ),
+    }
+    for target, _ in SKIP_PINNED:
+        path = root / FORMAL_DIR / f"{target}.sby"
+        texts[f"formal/{target}.sby"] = sby_config.read_checked_text(path)
+    assert not sby_engine_checking_gaps(texts)
+
+
+@pytest.mark.parametrize(
+    "option,operand",
+    [("-t", "1"), ("-t", "-1"), ("--start", "5"), ("--future-flag", "setting")],
+)
+def test_engine_guard_reports_one_error_for_flag_operand(
+    option: str, operand: str
+) -> None:
+    """An unknown pre-solver option produces one diagnostic for that option."""
+    filename = "formal/nested/operand.sby"
+    text = _engine_guard_option_sample(
+        f"smtbmc {option} {operand} boolector", {"mode": "bmc", "depth": "20"}
+    )
+    gaps = sby_engine_checking_gaps({filename: text})
+    assert len(gaps) == 1 and gaps[0].startswith(
+        f"{filename}:checked: option {option!r}:"
+    ), gaps
+
+
+def test_engine_guard_checks_nested_options_without_checkout_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recursive audit enforces options even outside the checkout dialect."""
+    path = tmp_path / "formal/nested/unsafe.sby"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        _engine_guard_option_sample("smtbmc boolector", {"mode": "prep", "depth": "20"})
+    )
+
+    def unexpected_reader(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("The standalone audit must not rely on the checkout reader")
+
+    monkeypatch.setattr(sby_config, "source", unexpected_reader)
+    monkeypatch.setattr(sby_config, "read_source", unexpected_reader)
+    gaps = sby_engine_checking_gaps(
+        {
+            source.relative_to(tmp_path).as_posix(): source.read_text()
+            for source in (tmp_path / FORMAL_DIR).rglob("*.sby")
+        },
+        root=tmp_path,
+    )
+    assert any(
+        gap.startswith("formal/nested/unsafe.sby:checked: option 'mode':")
+        for gap in gaps
+    ), gaps
+
+
 @pytest.mark.parametrize(
     "missing,reason",
     [
@@ -5276,6 +5611,8 @@ def _engine_guard_resolved_text(tasks: dict[str, sby_config.TaskConfig]) -> str:
         ("extra_assertion", "exactly one assertion"),
         ("assumption", "no assumptions"),
         ("earlier_start", "last frame"),
+        ("alternate_sat_solver", "selected-frame result validation"),
+        ("default_sat_solver", "selected-frame result validation"),
         ("unvalidated_task", "selected-frame result validation"),
         ("unregistered_companion", "registered CI companion"),
         ("companion_not_in_ci", "registered CI companion"),
@@ -5292,8 +5629,6 @@ def test_engine_guard_requires_sticky_final_frame_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str, reason: str
 ) -> None:
     """Removing any part of the exception rejects -S with its task and reason."""
-    import yaml
-
     root = Path(__file__).resolve().parents[1]
     original = root / FORMAL_DIR / "coherence_store_boundary.sby"
     fixture = tmp_path / "repo"
@@ -5344,6 +5679,17 @@ def test_engine_guard_requires_sticky_final_frame_evidence(
         tasks[task] = replace(cfg, _script=tuple(script))
     elif missing == "earlier_start":
         tasks[task] = replace(cfg, engines=[[*cfg.engines[0][:-1], "138"]])
+    elif missing == "alternate_sat_solver":
+        tasks[task] = replace(
+            cfg,
+            engines=[
+                ["-g" if argument == "-c" else argument for argument in cfg.engines[0]]
+            ],
+        )
+    elif missing == "default_sat_solver":
+        tasks[task] = replace(
+            cfg, engines=[[argument for argument in cfg.engines[0] if argument != "-c"]]
+        )
     elif missing == "unvalidated_task":
         tasks.pop(task)
         task += "_unvalidated"
@@ -5468,7 +5814,12 @@ def registered_task_config_gaps(
         tasks[task_name] = cfg
     gaps.extend(
         engine_checking_gaps(
-            path.name, task_name, cfg, source_path=path, task_configs=tasks
+            path.name,
+            task_name,
+            cfg,
+            source_path=path,
+            task_configs=tasks,
+            formal_dir=formal_dir,
         )
     )
 
@@ -5843,7 +6194,6 @@ def check_formal_shard_budgets(
 
 def test_atomic_proof_pairs_and_formal_shards() -> None:
     """Require proof dependencies and one CI shard for every formal case."""
-    import yaml
     from _pytest.mark.expression import Expression
 
     root = Path(__file__).resolve().parents[1]
@@ -11547,7 +11897,6 @@ def test_home_twin_snapshot_budget() -> None:
 
 def test_home_shard_budget() -> None:
     """The complete home task limits and image setup fit their CI jobs."""
-    import yaml
     from _pytest.mark.expression import Expression
 
     root = Path(__file__).resolve().parents[1]

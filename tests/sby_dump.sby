@@ -22,9 +22,13 @@ for path, text in json.load(sys.stdin).items():
                 config, _, _, _ = read_sbyconfig(lines, taskname)
                 cfg = SbyConfig()
                 cfg.parse_config(config)
+                active_mode = cfg.options.get("mode")
                 configs[taskname or ""] = dict(
                     script=cfg.script, files=cfg.files, inline=cfg.verbatim_files,
-                    options=cfg.options, engines=cfg.engines.get(None, []),
+                    options=cfg.options,
+                    engines=cfg.engines.get(None, []) + (
+                        cfg.engines.get(active_mode, []) if active_mode is not None else []
+                    ),
                 )
         result[path] = {"tasks": configs}
     except (SbyAbort, SystemExit, Exception) as error:

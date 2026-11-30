@@ -1414,10 +1414,33 @@ cycles, which clears arbitrary memory history.
    The registration test also checks engine coverage independently of those
    exact forms. It reads every `.sby` recursively under `formal/` and uses
    SymbiYosys to resolve every task, including task/group tags, negated tags,
-   tagged blocks and configurations with no named task. Every engine entry
-   is checked. In-memory negative controls exercise each selector form and
+   tagged blocks and configurations with no named task. It checks the common
+   engines plus the `[engines <mode>]` section for each task's resolved mode,
+   in the same order as SymbiYosys; inactive mode sections are excluded.
+   The recursive audit validates task options itself, including in subdirectories
+   outside the checkout reader's dialect. In-memory negative controls exercise
+   each option and selector form and
    require diagnostics naming the file, task and rejected option. These are
    configuration checks; they prepare no models and run no solvers.
+
+   Only the following task options and values used on main are reviewed.
+   Other keys are refused, including `expect`, `smtc`, `skip_prep`,
+   `assume_early`, `cover_assert`, `make_model`, `append` and `append_assume`;
+   zero or negative depths and modes outside `bmc`/`prove`/`cover` are refused
+   even in a standalone configuration. Cover `skip` values require the original
+   top-level file, task and exact `SKIP_PINNED` value, a supported SMT/BTOR engine,
+   and a window that begins before the declared depth.
+
+   | Task option | Why it preserves checking |
+   | --- | --- |
+   | `mode bmc`, `prove`, `cover` | Selects bounded checking, complete induction or existential cover; an explicit mode is required |
+   | `depth <positive integer>` | Declares the checked horizon or induction search bound; required except for unbounded ABC proofs |
+   | `timeout <positive integer>` | Limits resources while the default PASS-only expectation still requires a successful result |
+   | `aigsmt boolector` in BMC/prove | Reconstructs AIG witnesses with the reviewed solver |
+   | `multiclock on` | Models the declared clock steps without removing checks |
+   | `vcd off` | Suppresses waveform output without removing checks |
+   | `vcd_sim on` | Replays witnesses without changing solver queries |
+   | Pinned cover `skip <positive integer>` | Restricts existential queries while retaining every transition from reset to the witness |
 
    Engine and downstream solver arguments must preserve the mode and all
    checked frames. Unreviewed arguments fail, including arguments after
@@ -1432,8 +1455,8 @@ cycles, which clears arbitrary memory history.
    for BMC, where it is redundant, and `--induction` is refused in every
    repository mode.
 
-   The coverage allowlist below was checked against the container's installed
-   SBY engine adapters and `yosys-smtbmc --help`, `yosys-abc` command help and
+   The coverage allowlists were checked against the container's installed
+   SBY option readers, engine adapters and `yosys-smtbmc --help`, `yosys-abc` command help and
    `btormc --help`. The separate `ENGINE_FORMS` syntax restrictions still
    apply to registered configurations.
 
