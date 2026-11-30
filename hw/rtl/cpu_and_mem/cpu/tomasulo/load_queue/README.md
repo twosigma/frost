@@ -481,7 +481,9 @@ The simulation watchdog in `cpu_ooo` counts each shielded cycle once: toward
 65,536 cycles while that drain is incomplete (`sq_committed_empty_for_trap`
 low), which covers cache initialization such as the L2's reset sweep, and
 otherwise toward 4,096 cycles, the time the shield alone defers interrupts.
-Each counter accumulates its phase's cycles until reset or shield release.
+Both counts are per access: each accumulates its phase's cycles until reset,
+shield release or the access's commit, so device accesses back to back,
+which keep the shield up from one to the next, each start a new count.
 
 ## L0 cache
 

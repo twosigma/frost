@@ -3560,13 +3560,15 @@ module cpu_ooo #(
   // L1D store buffer empty. That drain can include cache initialization, such
   // as the L2's reset sweep, and external memory, so its cycles count toward
   // the longer drain bound. The service bound counts the cycles in which the
-  // shield alone defers interrupts.
+  // shield alone defers interrupts. Both count per access: a commit while the
+  // shield is up is the shielded access's own, and a device access right
+  // behind it may keep the shield up for itself.
   localparam int unsigned DeviceShieldWatchdogCycles = 4096;
   localparam int unsigned DeviceShieldDrainWatchdogCycles = 65536;
   int unsigned device_shield_stuck_cnt;
   int unsigned device_shield_drain_cnt;
   always @(posedge i_clk) begin
-    if (!reset_seen_q || i_rst || !device_read_shield_q) begin
+    if (!reset_seen_q || i_rst || !device_read_shield_q || rob_commit_valid) begin
       device_shield_stuck_cnt <= 0;
     end else if (sq_committed_empty_for_trap) begin
       device_shield_stuck_cnt <= device_shield_stuck_cnt + 1;
@@ -3585,7 +3587,7 @@ module cpu_ooo #(
     end
   end
   always @(posedge i_clk) begin
-    if (!reset_seen_q || i_rst || !device_read_shield_q) begin
+    if (!reset_seen_q || i_rst || !device_read_shield_q || rob_commit_valid) begin
       device_shield_drain_cnt <= 0;
     end else if (!sq_committed_empty_for_trap) begin
       device_shield_drain_cnt <= device_shield_drain_cnt + 1;

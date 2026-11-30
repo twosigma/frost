@@ -79,7 +79,7 @@
       "debug_openocd_test": 2318,
       "debug_progbuf_btb_test": 68,
       "debug_test": 3021,
-      "device_shield_test": 60,
+      "device_shield_test": 80,
       "dma_torture": 602,
       "dma_torture_equal_lines": 601,
       "dma_torture_link1": 792,

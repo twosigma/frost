@@ -2762,7 +2762,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "A device store waits under the interrupt shield for cached stores held by the "
             "L2 reset sweep and a device read for later cache misses; a timer interrupt due "
-            "during the store's wait is taken once"
+            "during the store's wait is taken once; device stores back to back stay within "
+            "the shield check's per-access bound"
         ),
         verilator_extra_args=("-GSIM_FAST_MAINT=0",),
         extra_env=(("COCOTB_MAX_CYCLES", "200000"),),
