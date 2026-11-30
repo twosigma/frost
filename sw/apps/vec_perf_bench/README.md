@@ -8,6 +8,36 @@ Run `./scripts/frost.py cocotb vec_perf_bench_v128` (and `_v256`, `_v512`).
 All runs use cached DDR and the same vector-length-agnostic program, built for
 minimum VLEN 128. Use the repository container for comparable measurements.
 
+CI checks every `PAIR` row against [known_slower.json](known_slower.json), keyed
+by kernel and VLEN. An unlisted pair with vector cycles greater than or equal
+to scalar fails. A listed pair that now wins also fails: remove its exception
+in the same change. The integer counts decide the result, even when the printed
+ratio rounds to 1.000. Missing, duplicate, incorrect and malformed rows fail.
+
+The initial [baseline](baseline.json), measured on 2026-11-30, records 53
+workloads at each width on main and the comparison tree. Main initially loses
+43, 38 and 37 pairs at VLEN 128, 256 and 512: 118 of 159 total. These are the
+initial exceptions; the list is allowed only to shrink. Retain the historical
+measurements and workload coverage when adding future cases. A new workload
+must pass without adding an exception.
+
+The fast suite compares the list with the PR base or push predecessor. CI
+fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default
+to `origin/main`. An unavailable base is an error. To check explicitly, run
+`./scripts/frost.py run python3 tests/vector_perf.py check-list --base-ref origin/main`.
+Saved UART output can be checked with `check-log --vlen 128 <log>` instead.
+
+All widths run in the Vector programs, scalar comparisons CI shard. This shard
+runs on the BRAM matrix axis, with the program forced into cached DDR. The
+DDR axis skips the duplicate. The shard uses the normal simulator build with
+coverage collection disabled to bound its runtime.
+Each run has a two-million-cycle limit. The comparisons pin DDR latency to
+80 cycles, jitter and response reordering to zero, and the cocotb seed to 1.
+For comparable cycle counts the performance entries use default zero register
+initialization, matching the archived measurements. They override the job's
+randomized startup setting: even a fixed random seed changes scalar costs
+enough to reverse narrow wins. Optional CSV capture is off in CI.
+
 The original instruction probes remain: four-element `vadd` at m1/m4/m8,
 independent and dependent adds, engine/memory overlap, integer multiply/MAC,
 reductions, and vector-to-scalar results. They report cycles per operation and

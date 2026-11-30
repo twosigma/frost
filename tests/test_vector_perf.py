@@ -1,0 +1,315 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Exercise vector performance regressions, recoveries and exception history."""
+
+import json
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from vector_perf import (
+    BASELINE,
+    KNOWN_SLOWER,
+    ROOT,
+    WIDTHS,
+    Counts,
+    check_history,
+    check_output,
+    initial_exceptions,
+    read_baseline,
+    read_exceptions,
+)
+
+
+@pytest.fixture
+def baseline() -> dict[tuple[str, int], Counts]:
+    """Provide one persistent loss and one winner at each supported width."""
+    return {
+        (name, width): Counts(100, cycles)
+        for width in WIDTHS
+        for name, cycles in [("loss", 120), ("win", 80)]
+    }
+
+
+def output(width: int = 128) -> str:
+    """Supply a complete small UART sample with a successful completion marker."""
+    return (
+        f"PAIR loss vlen={width} scalar=100 vector=120 ratio=1.200 id=1 OK\n"
+        f"PAIR win vlen={width} scalar=100 vector=80 ratio=0.800 id=2 OK\n"
+        "<<PASS>>\n"
+    )
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_recorded_main_counts_validate_with_the_initial_exceptions(width: int) -> None:
+    """The frozen record remains replayable after future exceptions are removed."""
+    baseline = read_baseline((ROOT / BASELINE).read_text())
+    lines = []
+    rows = [(p, c) for p, c in baseline.items() if p[1] == width]
+    for ident, (pair, counts) in enumerate(rows, 1):
+        milli = (counts.vector * 1000 + counts.scalar // 2) // counts.scalar
+        lines.append(
+            f"PAIR {pair[0]} vlen={width} scalar={counts.scalar} vector={counts.vector} "
+            f"ratio={milli // 1000}.{milli % 1000:03d} id={ident} OK"
+        )
+    checked = check_output(
+        "\n".join(lines) + "\n<<PASS>>",
+        width,
+        baseline=baseline,
+        exceptions=initial_exceptions(baseline),
+    )
+    assert checked == dict(rows)
+
+
+@pytest.mark.parametrize("vector,ratio", [(101, "1.010"), (100, "1.000")])
+def test_new_loss_or_tie_fails(baseline: dict, vector: int, ratio: str) -> None:
+    """Reject both regressions past scalar and equality with scalar."""
+    text = output().replace("vector=80 ratio=0.800", f"vector={vector} ratio={ratio}")
+    with pytest.raises(ValueError, match="new slower pair: win/VLEN128"):
+        check_output(
+            text, 128, baseline=baseline, exceptions=initial_exceptions(baseline)
+        )
+
+
+def test_a_recovery_requires_removing_its_exception(baseline: dict) -> None:
+    """Make recovery fail until the corresponding exception is removed."""
+    text = output().replace("vector=120 ratio=1.200", "vector=99 ratio=0.990")
+    known = initial_exceptions(baseline)
+    with pytest.raises(ValueError, match="recovered pair must leave"):
+        check_output(text, 128, baseline=baseline, exceptions=known)
+    known.remove(("loss", 128))
+    check_output(text, 128, baseline=baseline, exceptions=known)
+
+
+def test_rounded_ratio_does_not_turn_a_strict_win_into_a_tie(baseline: dict) -> None:
+    """Decide the threshold from counts when the printed ratio rounds to one."""
+    text = output().replace(
+        "scalar=100 vector=80 ratio=0.800", "scalar=10000 vector=9999 ratio=1.000"
+    )
+    rows = check_output(
+        text, 128, baseline=baseline, exceptions=initial_exceptions(baseline)
+    )
+    assert not rows["win", 128].loses
+
+
+def test_exception_is_specific_to_vector_length(baseline: dict) -> None:
+    """Do not let a narrow-width exception excuse a wider-width loss."""
+    with pytest.raises(ValueError, match="new slower pair: loss/VLEN256"):
+        check_output(output(256), 256, baseline=baseline, exceptions={("loss", 128)})
+
+
+@pytest.mark.parametrize(
+    "old,new,message",
+    [
+        (
+            "PAIR win vlen=128 scalar=100 vector=80 ratio=0.800 id=2 OK\n",
+            "",
+            "incomplete workload",
+        ),
+        ("PAIR win ", "PAIR absent ", "unknown="),
+        ("vlen=128", "vlen=256", "wrong VLEN"),
+        ("id=2", "id=1", "duplicate comparison"),
+        ("id=2", "id=4", "consecutive"),
+        ("ratio=1.200", "ratio=1.201", "ratio disagrees"),
+        ("scalar=100", "scalar=0", "nonpositive"),
+        (" OK", " FAIL", "incorrect vector result"),
+        ("vector=120", "vector=garbage", "malformed"),
+        ("<<PASS>>", "", "missing successful"),
+    ],
+)
+def test_invalid_output_cannot_hide_a_pair(
+    baseline: dict, old: str, new: str, message: str
+) -> None:
+    """Fail closed for missing coverage, malformed data and incorrect results."""
+    with pytest.raises(ValueError, match=message):
+        check_output(
+            output().replace(old, new),
+            128,
+            baseline=baseline,
+            exceptions=initial_exceptions(baseline),
+        )
+
+
+def test_duplicate_kernel_rows_fail_even_with_distinct_ids(baseline: dict) -> None:
+    """Reject a repeated kernel even when its row identifier is different."""
+    text = output() + "PAIR win vlen=128 scalar=100 vector=80 ratio=0.800 id=3 OK\n"
+    with pytest.raises(ValueError, match="duplicate comparison"):
+        check_output(
+            text, 128, baseline=baseline, exceptions=initial_exceptions(baseline)
+        )
+
+
+@pytest.mark.parametrize(
+    "names,message",
+    [
+        (["loss", "loss"], "duplicate exception"),
+        (["win"], "outside the initial"),
+        (["unknown"], "outside the initial"),
+    ],
+)
+def test_exception_file_rejects_duplicates_and_unmeasured_losses(
+    baseline: dict, names: list[str], message: str
+) -> None:
+    """Keep exception entries unique and inside the measured initial losers."""
+    data = {str(w): ["loss"] for w in WIDTHS}
+    data["128"] = names
+    with pytest.raises(ValueError, match=message):
+        read_exceptions(json.dumps(data), baseline)
+
+
+def git(root: Path, *args: str) -> str:
+    """Run isolated history operations with an explicit test identity."""
+    return subprocess.check_output(
+        [
+            "git",
+            "-c",
+            "user.name=Regression test",
+            "-c",
+            "user.email=test@example.invalid",
+            *args,
+        ],
+        cwd=root,
+        text=True,
+    ).strip()
+
+
+def write_policy(root: Path, known: dict[str, list[str]]) -> None:
+    """Write a minimal three-width policy into an isolated repository."""
+    directory = root / BASELINE.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    raw = {
+        "schema_version": 1,
+        "measurements": {
+            "main": {
+                str(w): [
+                    {"kernel": "loss", "scalar": 100, "vector": 120},
+                    {"kernel": "win", "scalar": 100, "vector": 80},
+                ]
+                for w in WIDTHS
+            }
+        },
+    }
+    (root / BASELINE).write_text(json.dumps(raw))
+    (root / KNOWN_SLOWER).write_text(json.dumps(known))
+
+
+def commit(root: Path) -> str:
+    """Checkpoint the isolated policy and return its immutable revision."""
+    git(root, "add", ".")
+    git(root, "commit", "--allow-empty", "-qm", "Record comparison policy")
+    return git(root, "rev-parse", "HEAD")
+
+
+def test_git_history_rejects_readding_a_removed_pair(tmp_path: Path) -> None:
+    """Exercise a removal followed by a forbidden re-addition through Git history."""
+    git(tmp_path, "init", "-q")
+    known = {str(w): ["loss"] for w in WIDTHS}
+    write_policy(tmp_path, known)
+    original = commit(tmp_path)
+    known["128"] = []
+    write_policy(tmp_path, known)
+    check_history(original, root=tmp_path)
+    recovered = commit(tmp_path)
+    known["128"] = ["loss"]
+    write_policy(tmp_path, known)
+    with pytest.raises(ValueError, match="only shrink; added"):
+        check_history(recovered, root=tmp_path)
+
+
+def test_initial_list_is_exact_and_missing_base_is_an_error(tmp_path: Path) -> None:
+    """Require the measured initial list and a resolvable comparison revision."""
+    git(tmp_path, "init", "-q")
+    before_gate = commit(tmp_path)
+    known = {str(w): ["loss"] for w in WIDTHS}
+    write_policy(tmp_path, known)
+    check_history(before_gate, root=tmp_path)
+    known["128"] = []
+    write_policy(tmp_path, known)
+    with pytest.raises(ValueError, match="initial exception list must equal"):
+        check_history(before_gate, root=tmp_path)
+    with pytest.raises(ValueError, match="cannot resolve ratchet base"):
+        check_history("no-such-revision", root=tmp_path)
+
+
+def test_removing_benchmark_coverage_cannot_bypass_the_gate(tmp_path: Path) -> None:
+    """Prevent deleting a workload from the historical roster to hide a loss."""
+    git(tmp_path, "init", "-q")
+    known = {str(w): ["loss"] for w in WIDTHS}
+    write_policy(tmp_path, known)
+    before = commit(tmp_path)
+    path = tmp_path / BASELINE
+    raw = json.loads(path.read_text())
+    for rows in raw["measurements"]["main"].values():
+        rows.pop()
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="workload coverage must be retained"):
+        check_history(before, root=tmp_path)
+
+
+def test_checked_in_exceptions_only_shrink() -> None:
+    """Check the working policy against the supplied CI or local base."""
+    check_history()
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_each_width_is_collected_once_with_fixed_memory_and_seed(width: int) -> None:
+    """Collect every width once with reproducible performance settings."""
+    from test_run_cocotb import DDR_TIER_EXCLUDE, REAL_PROGRAM_TESTS, TEST_REGISTRY
+
+    name = f"vec_perf_bench_v{width}"
+    config = TEST_REGISTRY[name]
+    assert name in REAL_PROGRAM_TESTS and name in DDR_TIER_EXCLUDE
+    assert not config.rerun_after_reset
+    assert {
+        "-GDDR_MODEL_LATENCY=80",
+        "-GDDR_MODEL_LATENCY_JITTER=0",
+        "-GDDR_MODEL_REORDER=0",
+    } <= set(config.verilator_extra_args)
+    env = dict(config.extra_env)
+    assert env["FROST_COCOTB_MEM_CONFIG"] == "ddr"
+    assert env["COCOTB_RANDOM_SEED"] == "1"
+    assert env["FROST_RANDOM_START_SEED"] == ""
+    assert env["FROST_RANDOM_START"] == "0"
+    assert int(env["COCOTB_MAX_CYCLES"]) <= 2_000_000
+
+
+@pytest.mark.parametrize("coverage", ("0", "1"))
+@pytest.mark.parametrize("width", WIDTHS)
+def test_job_randomization_cannot_change_the_performance_sample(
+    monkeypatch: pytest.MonkeyPatch, coverage: str, width: int
+) -> None:
+    """Keep archived startup conditions when a CI job requests random startup."""
+    from ci_sim_models import settings
+    from test_run_cocotb import CocotbRunner
+
+    monkeypatch.setenv("FROST_RANDOM_START_SEED", "changing-job-seed")
+    monkeypatch.setenv("FROST_RANDOM_START", "1")
+    monkeypatch.setenv("FROST_DDR_MODEL_SEED", "changing-memory-seed")
+    monkeypatch.setenv("FROST_COVERAGE", coverage)
+    monkeypatch.delenv("FROST_SIM_MODELS", raising=False)
+    runner = CocotbRunner.for_test(f"vec_perf_bench_v{width}")
+    try:
+        env = runner.setup_environment()
+        assert env["FROST_RANDOM_START_SEED"] == ""
+        assert env["FROST_RANDOM_START"] == "0"
+        assert "FROST_RANDOM_START" not in settings("frost", env)
+        assert env["FROST_DDR_TIMING_ARGS"].split() == [
+            "-GDDR_MODEL_LATENCY=80",
+            "-GDDR_MODEL_LATENCY_JITTER=0",
+            "-GDDR_MODEL_REORDER=0",
+        ]
+    finally:
+        runner.restore_environment()

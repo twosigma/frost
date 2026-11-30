@@ -6027,6 +6027,11 @@ async def test_real_program(dut: Any) -> None:
                 words = read_low_bram_words(dut, address, length // 4)
                 with open(os.environ["FROST_ARCH_SIGNATURE_FILE"], "a") as signature:
                     signature.write(" ".join(f"{word:08x}" for word in words) + "\n")
+        if app_name == "vec_perf_bench":
+            from vector_perf import check_output
+
+            rows = check_output(uart_monitor.get_output(), int(os.environ["VLEN"]))
+            cocotb.log.info("Vector/scalar ratchet checked %d pairs", len(rows))
         if line_monitor is not None:
             await check_uart_line(dut, uart_monitor, line_monitor)
         if coverage is not None:
