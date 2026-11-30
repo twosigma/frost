@@ -6701,7 +6701,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("coherence_sc_wa", "sc_wa_s3_prove", 321.25),
     ):
         assert sby_timeouts[measured_target][measured_task] >= 2.2 * measured_task_s
-        assert formal_task_timeout_s(measured_target, measured_task) >= sby_timeouts[measured_target][measured_task]
+        assert (
+            formal_task_timeout_s(measured_target, measured_task)
+            >= sby_timeouts[measured_target][measured_task]
+        )
     assert len(selected_by_shard["Coherence L1D zero cover"]) == 1
     assert len(selected_by_shard["Coherence L1D local holds"]) == 1
     for task in ("prove", "cover"):
@@ -11894,7 +11897,11 @@ def test_coherence_sc_wa_contract() -> None:
         prove_cfg = formal_task_config(target.name, prove_task)
         prove_opts = dict(line.split(None, 1) for line in prove_cfg["[options]"])
         prove_timeout = 780 if stages >= 2 else 600
-        assert prove_opts == {"mode": "prove", "depth": "2", "timeout": str(prove_timeout)}
+        assert prove_opts == {
+            "mode": "prove",
+            "depth": "2",
+            "timeout": str(prove_timeout),
+        }
         assert formal_task_timeout_s(target.name, prove_task) == prove_timeout
         assert prove_cfg["[engines]"] == ["smtbmc boolector"]
         prove_script = prove_cfg["[script]"]
