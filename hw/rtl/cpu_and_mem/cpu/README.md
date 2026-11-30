@@ -258,14 +258,13 @@ branch's lookup matches a tag, is used either way; otherwise the bimodal
 direction can only turn a branch without a taken BTB prediction (a miss, or
 a hit predicted not-taken) to taken. Slot 2 uses the tagged predictor only
 (it has no bimodal lookup): a tagged match can turn a slot-2 branch without a
-taken BTB prediction to taken, or veto a taken slot-2 BTB prediction after
-its fetch bubble. When the chosen direction differs from fetch's, PD
+taken BTB prediction to taken, or veto a taken slot-2 BTB prediction. When the
+chosen direction differs from fetch's, PD
 redirects fetch to PC + offset, or for not-taken to the next instruction, at
 a cost of two bubbles, and ID gives the branch the new prediction so the
 branch unit checks the path fetch follows. Commit trains the bimodal entry
-at the carried index, not at the branch's own PC, because the fetch PC that
-read the predictor can differ from the branch PC after a stall replay or at
-a halfword boundary. A slot-2 branch's training waits, one deep, for a cycle
+at the carried halfword index (`PC[BpDirIdxBits:1]`), which IF forms from
+each slot's own PC and passes through the pipeline. A slot-2 branch's training waits, one deep, for a cycle
 in which slot 1 does not train; a newer one replaces it.
 
 The tagged predictor (`tage_predictor`) follows TAGE. Four tables hash the
@@ -373,8 +372,9 @@ it the most recently used way of its set. Its sets are indexed
 by the PC's word, like the BTB. An entry's tag holds the PC bits above the
 index and PC[1], with its size and whether it was trained on a return; the
 target is kept in a separate array. A miss allocates an invalid way or the
-way the set's replacement state names; a target in another 4 GiB region
-invalidates the entry, as in the BTB. Reset clears one set per cycle, and
+way the set's replacement state names; a target in another `2^PhysAddrBits`-byte
+region (4 GiB at the default 1 GiB DDR aperture) invalidates the entry, as in
+the BTB. Reset clears one set per cycle, and
 the backing BTB makes no predictions until every set is clear.
 
 The lookup follows the fetch PC (`o_pc`): the set of `o_pc`'s word and the set
@@ -389,7 +389,7 @@ through the queue, stalls and cross-window pairing preserve the exact backing
 hit without re-reading the array; `if_stage` still exposes slot 2's return type
 and target by slot-1 size directly from the head parcel views (`view1` for
 compressed slot 1, `view2` for native slot 1) and gates `o_backing_hit[1]` on
-staying within slot 1's 4 GiB physical-address region. A fetch redirect discards
+staying within slot 1's `2^PhysAddrBits`-byte physical-address region. A fetch redirect discards
 outstanding reads. PD registers a candidate for a slot-1 or slot-2 JAL or JALR
 whose backing entry has the instruction's size.
 When the slot's BTB prediction was not taken, the candidate fires the PD
@@ -1462,12 +1462,14 @@ Neither table carries a privilege tag; a matching jump can use a surviving
 entry and recover if its target differs, just as for an entry trained at
 retirement.
 
-### 4 GiB target limit
+### Target region limit
 
-The BTB stores the low 32 bits of each target and takes the upper bits from
-the branch's own PC, so a stored target is usable only if the branch and its
-target share a 4 GiB region. Training with a target in another region
-invalidates the entry, so the BTB never supplies a wrong target: a taken
+The BTB stores the low `PhysAddrBits` bits of each target (32 bits at the
+default 1 GiB DDR aperture, scaling with larger memory maps) and takes the
+upper bits from the branch's own PC, so a stored target is usable only if the
+branch and its target share a `2^PhysAddrBits`-byte region (4 GiB by default).
+Training with a target in another region invalidates the entry, so the BTB
+never supplies a wrong target: a taken
 crossing conditional branch can still be predicted by the PD redirect, and a
 crossing JAL mispredicts. A return that hits a valid entry predicts from the
 return address stack while the stack holds an entry, and the stack holds
