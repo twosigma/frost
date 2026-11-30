@@ -1219,6 +1219,10 @@ module if_stage #(
   // queue, or PD.
   logic f1_fault0_eff;
   assign f1_fault0_eff = i_instr_fault0 || f1_req_q.span_veto;
+  // Short window (registered with the request): word 1 reads as faulted, as a
+  // veto on predictions into it rather than a fetch fault. Named for probes.
+  logic f1_short_win;
+  assign f1_short_win = f1_req_q.short_win;
   assign hw_fault = {i_instr_fault1, i_instr_fault1, f1_fault0_eff, f1_fault0_eff};
   assign hw_fault_page = {
     i_instr_fault1_page, i_instr_fault1_page, i_instr_fault0_page, i_instr_fault0_page
