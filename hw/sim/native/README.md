@@ -198,9 +198,9 @@ On every simulated clock cycle, host software evaluates the combinational and
 sequential logic of the SoC in C++, depending on host processor, thread count,
 and memory-tier activity; RTL simulation is far slower than hardware.
 
-Bare-metal CoreMark prints `Baremetal Coremark 1 iterations, assuming 20000 Hz
+Bare-metal CoreMark prints `Baremetal Coremark 1 iterations, assuming 10000 Hz
 FPGA clock` because simulation builds compile CoreMark with `ITERATIONS=1` and
-a nominal 20 kHz constant to satisfy CoreMark's minimum-time check in a single
+a nominal 10 kHz constant to satisfy CoreMark's minimum-time check in a single
 iteration. The printed `Total time`, `Iterations/Sec`, and `CoreMark 1.0` score
 lines are not meaningful at simulation speed; `CoreMark ticks` (`Total ticks`)
 is the simulated CPU's cycle count for that iteration.

@@ -2067,7 +2067,7 @@ def test_frost_native_vlt_exposes_only_harness_signals() -> None:
 def _sample_coremark_uart(ticks: int, *, flags: str = "-O2 -march=rv64gcb") -> bytes:
     """Build representative CoreMark 2K UART output for invariant unit tests."""
     return (
-        b"\r\nBaremetal Coremark 1 iterations, assuming 20000 Hz FPGA clock.\r\n"
+        b"\r\nBaremetal Coremark 1 iterations, assuming 10000 Hz FPGA clock.\r\n"
         b"2K performance run parameters for coremark.\r\n"
         b"CoreMark Size    : 666\r\n"
         + f"Total ticks      : {ticks}\r\n".encode("ascii")
