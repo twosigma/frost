@@ -93,6 +93,125 @@ def test_pte_store_load_covers_ordered_and_unordered_cases() -> None:
 _MASK64 = (1 << 64) - 1
 _MASK32 = (1 << 32) - 1
 _MSTATUS_MPP_MASK = 0x1800
+_MSTATUS_MPRV_MASK = 1 << 17
+_MSTATUS_MODELED_MASK = _MSTATUS_MPP_MASK | _MSTATUS_MPRV_MASK
+_MENVCFG_MODELED_MASK = (1 << 62) | 0xF0  # PBMTE, CBZE, CBCFE, CBIE
+_SENVCFG_MODELED_MASK = 0xF0  # CBZE, CBCFE, CBIE
+_MODELED_CSRS = frozenset(
+    {
+        0x10A,  # senvcfg
+        0x180,  # satp
+        0x300,  # mstatus
+        0x302,  # medeleg
+        0x305,  # mtvec
+        0x30A,  # menvcfg
+        0x341,  # mepc
+        0x342,  # mcause
+        0x343,  # mtval
+    }
+)
+# FROST TestRIG physical memory regions (riscv_pkg.sv / verif/testrig/sail_frost.json):
+# (base, end_exclusive, supports_fetch, supports_cbo_zero, supports_pte_read).
+_PMA_REGIONS = (
+    (0x0000_0000, 0x0002_0000, True, True, False),  # low BRAM (executable half)
+    (0x0002_0000, 0x0004_0000, False, True, False),  # low BRAM (data-only half)
+    (0x4000_0000, 0x4003_1000, False, False, False),  # MMIO device RAM
+    (0x4400_0000, 0x4440_0000, False, False, False),  # APLIC device RAM
+    (0x4800_0000, 0x4820_0000, False, False, False),  # IMSIC device RAM
+    (0x8000_0000, 0xC000_0000, True, True, True),  # cached DDR
+)
+
+
+def _pma_region(pa: int) -> tuple[bool, bool, bool] | None:
+    """Return (fetch_ok, cbo_zero_ok, pte_read_ok) for pa, or None if unmapped."""
+    for base, end, fetch_ok, cbo_zero_ok, pte_read_ok in _PMA_REGIONS:
+        if base <= pa < end:
+            return (fetch_ok, cbo_zero_ok, pte_read_ok)
+    return None
+
+
+def _sv39_translate(
+    va: int,
+    eff_priv: int,
+    satp: int,
+    pbmte: bool,
+    access: str,
+    mem: dict[int, int | None],
+    pt_pages: set[int],
+) -> tuple[int, int] | str:
+    """Translate va under bare or Sv39 (SUM=0, MXR=0); return (pa, pbmt) or fault text."""
+    mode = (satp >> 60) & 0xF
+    if eff_priv == 3 or mode == 0:
+        return (va, 0)
+    if mode != 8:
+        return f"unsupported satp.MODE={mode}"
+    if (va >> 38) not in (0, (1 << 26) - 1):
+        return f"non-canonical Sv39 VA {va:#x}"
+
+    ppn = satp & ((1 << 44) - 1)
+    for level in (2, 1, 0):
+        vpn = (va >> (12 + 9 * level)) & 0x1FF
+        pte_pa = (ppn << 12) + vpn * 8
+        pte_pma = _pma_region(pte_pa)
+        if pte_pma is None or not pte_pma[2]:
+            return f"PTE access fault at {pte_pa:#x}"
+        pt_pages.add(pte_pa >> 12)
+        pte = mem.get(pte_pa, 0)
+        if pte is None:
+            return f"unknown PTE contents at {pte_pa:#x}"
+
+        v = pte & 1
+        r = (pte >> 1) & 1
+        w = (pte >> 2) & 1
+        x = (pte >> 3) & 1
+        u = (pte >> 4) & 1
+        a = (pte >> 6) & 1
+        d = (pte >> 7) & 1
+        res_60_54 = (pte >> 54) & 0x7F
+        pbmt = (pte >> 61) & 3
+        n_bit = (pte >> 63) & 1
+        pte_ppn = (pte >> 10) & ((1 << 44) - 1)
+        if not v or (not r and w) or res_60_54 or n_bit:
+            return f"invalid PTE {pte:#x} at level {level}"
+
+        if not r and not x:
+            if level == 0 or d or a or u or pbmt:
+                return f"invalid non-leaf PTE {pte:#x} at level {level}"
+            ppn = pte_ppn
+            continue
+
+        if level > 0 and (pte_ppn & ((1 << (9 * level)) - 1)):
+            return f"misaligned superpage PTE {pte:#x} at level {level}"
+        if pbmt == 3 or (pbmt != 0 and not pbmte):
+            return f"invalid PBMT={pbmt} (PBMTE={int(pbmte)})"
+        if eff_priv == 0 and not u:
+            return f"U-mode access to S-only page {va:#x}"
+        if eff_priv == 1 and u:
+            return f"S-mode access to U-mode page {va:#x}"
+
+        if access == "exec":
+            if not x or not a or pbmt != 0:
+                return f"exec permission fault at {va:#x}"
+        elif access in ("load", "cmo"):
+            if not r or not a:
+                return f"{access} permission fault at {va:#x}"
+        elif access == "store":
+            if not w or not a or not d:
+                return f"store permission fault at {va:#x}"
+        elif access == "cbo_inval":
+            if not r or not w or not a or not d or pbmt != 0:
+                return f"cbo.inval permission fault at {va:#x}"
+        elif access == "cbo_zero":
+            if not w or not a or not d or pbmt != 0:
+                return f"cbo.zero permission fault at {va:#x}"
+        else:
+            return f"unknown access kind {access}"
+
+        shift = 12 + 9 * level
+        pa = ((pte_ppn >> (9 * level)) << shift) | (va & ((1 << shift) - 1))
+        return (pa, pbmt)
+
+    return f"Sv39 walk did not terminate for {va:#x}"
 
 
 def _apply_csr_write(
@@ -139,21 +258,92 @@ def _apply_csr_write(
 
 
 def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
-    """Decode privilege and menvcfg/senvcfg CBIE state at each cbo.inval."""
-    # The TestRIG preamble zeroes x0..x31, mstatus, menvcfg, and senvcfg in M-mode.
+    """Decode privilege and menvcfg/senvcfg CBIE state at each cbo.inval.
+
+    Soundness: only a closed set of non-branching RV64 instructions and modeled
+    CSRs is accepted; any unmodeled instruction, unmodeled CSR, unmodeled CSR
+    control bit, or unknown operand fails immediately rather than keeping stale
+    register or privilege state. Every CSR read or write is checked against its
+    architectural privilege and read-only bits, and every fetch, load, store,
+    and CBO is checked against Sv39 translation, envcfg enables, alignment, and
+    PMA bounds. Only the trace's modeled M-mode traps (ecall, CBIE=00 cbo.inval,
+    and faulting cbo.zero) transition to M-mode, and any other trap fails, so
+    every counted cbo.inval mode is guaranteed to match execution.
+    """
+    # The TestRIG preamble starts in M-mode at PC 0x100 with zeroed registers,
+    # zeroed CSRs, and zeroed memory.
     regs: list[int | None] = [0] * 32
+    mem: dict[int, int | None] = {}
+    pt_pages: set[int] = set()
+    pt_dirty = False
+    pc = 0x100
     priv = 3
     mstatus = 0
+    medeleg = 0
+    mtvec = 0
     menvcfg = 0
     senvcfg = 0
+    satp = 0
+    mepc = 0
     inval_modes: set[tuple[int, int, int]] = set()
 
     def _trap_to_m() -> None:
-        nonlocal priv, mstatus
+        nonlocal pc, priv, mstatus, mepc
+        mepc = pc
         mstatus = (mstatus & ~_MSTATUS_MPP_MASK) | (priv << 11)
         priv = 3
+        pc = mtvec
+
+    def _eff_data_priv() -> int:
+        if priv == 3 and (mstatus & _MSTATUS_MPRV_MASK):
+            return (mstatus >> 11) & 3
+        return priv
+
+    def _translate_checked(
+        va: int, eff_priv: int, access: str, index: int, word: int
+    ) -> tuple[int, int]:
+        if eff_priv < 3 and ((satp >> 60) & 0xF) == 8 and pt_dirty:
+            raise AssertionError(
+                f"translated {access} after unordered page-table/satp update "
+                f"at word {index}: {word:#010x}"
+            )
+        translated = _sv39_translate(
+            va, eff_priv, satp, bool((menvcfg >> 62) & 1), access, mem, pt_pages
+        )
+        if isinstance(translated, str):
+            raise AssertionError(
+                f"{access} fault at va={va:#x} (priv={eff_priv}) "
+                f"at word {index}: {translated} ({word:#010x})"
+            )
+        return translated
 
     for index, word in enumerate(words):
+        # 1. Check instruction fetch permission/PMA at current PC and privilege.
+        if pc & 3:
+            raise AssertionError(
+                f"misaligned instruction pc={pc:#x} at word {index}: {word:#010x}"
+            )
+        if priv < 3 and ((satp >> 60) & 0xF) == 8 and pt_dirty:
+            raise AssertionError(
+                f"instruction fetch after unordered page-table/satp update "
+                f"at word {index}: {word:#010x}"
+            )
+        fetch_res = _sv39_translate(
+            pc, priv, satp, bool((menvcfg >> 62) & 1), "exec", mem, pt_pages
+        )
+        if isinstance(fetch_res, str):
+            raise AssertionError(
+                f"instruction fetch fault at pc={pc:#x} (priv={priv}) "
+                f"at word {index}: {fetch_res} ({word:#010x})"
+            )
+        fetch_pa, _ = fetch_res
+        fetch_pma = _pma_region(fetch_pa)
+        if fetch_pma is None or not fetch_pma[0]:
+            raise AssertionError(
+                f"instruction fetch access fault at pa={fetch_pa:#x} (priv={priv}) "
+                f"at word {index}: {word:#010x}"
+            )
+
         opcode = word & 0x7F
         rd = (word >> 7) & 31
         funct3 = (word >> 12) & 7
@@ -161,63 +351,244 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
         rs2 = (word >> 20) & 31
         funct7 = (word >> 25) & 0x7F
         imm_i = (word >> 20) - (4096 if word & 0x80000000 else 0)
+        imm_s_raw = ((word >> 25) << 5) | rd
+        imm_s = imm_s_raw - (4096 if imm_s_raw & 0x800 else 0)
+        next_pc = (pc + 4) & _MASK64
 
         if opcode == 0x37:  # lui
             if rd:
                 regs[rd] = (
                     (word & 0xFFFFF000) | (-1 << 32 if word & 0x80000000 else 0)
                 ) & _MASK64
-        elif opcode == 0x13:  # OP-IMM
+        elif opcode == 0x13:  # OP-IMM (explicit whitelist)
+            src = regs[rs1]
+            if funct3 == 0:  # addi
+                result = None if src is None else (src + imm_i) & _MASK64
+            elif funct3 == 1 and (word >> 26) == 0:  # slli
+                result = None if src is None else (src << (imm_i & 63)) & _MASK64
+            elif funct3 == 4:  # xori
+                result = None if src is None else (src ^ (imm_i & _MASK64)) & _MASK64
+            elif funct3 == 5 and (word >> 26) == 0:  # srli
+                result = None if src is None else src >> (imm_i & 63)
+            elif funct3 == 6:  # ori
+                result = None if src is None else (src | (imm_i & _MASK64)) & _MASK64
+            elif funct3 == 7:  # andi
+                result = None if src is None else (src & (imm_i & _MASK64)) & _MASK64
+            else:
+                raise AssertionError(
+                    f"unmodeled instruction at word {index}: {word:#010x}"
+                )
             if rd:
-                src = regs[rs1]
+                regs[rd] = result
+        elif opcode == 0x1B and funct3 == 0:  # addiw
+            src = regs[rs1]
+            if rd:
                 if src is None:
                     regs[rd] = None
-                elif funct3 == 0:  # addi
-                    regs[rd] = (src + imm_i) & _MASK64
-                elif funct3 == 1 and (word >> 26) == 0:  # slli
-                    regs[rd] = (src << (imm_i & 63)) & _MASK64
-                elif funct3 == 4:  # xori
-                    regs[rd] = (src ^ (imm_i & _MASK64)) & _MASK64
-                elif funct3 == 5 and (word >> 26) == 0:  # srli
-                    regs[rd] = src >> (imm_i & 63)
-                elif funct3 == 6:  # ori
-                    regs[rd] = (src | (imm_i & _MASK64)) & _MASK64
-                elif funct3 == 7:  # andi
-                    regs[rd] = (src & (imm_i & _MASK64)) & _MASK64
                 else:
-                    regs[rd] = None
-        elif opcode == 0x1B:  # OP-IMM-32
-            if rd:
-                src = regs[rs1]
-                if src is not None and funct3 == 0:  # addiw
                     val32 = (src + imm_i) & _MASK32
                     regs[rd] = (
                         val32 | (-1 << 32 if val32 & 0x80000000 else 0)
                     ) & _MASK64
-                else:
-                    regs[rd] = None
-        elif opcode == 0x33:  # OP
+        elif opcode == 0x33:  # OP (explicit whitelist)
+            src1, src2 = regs[rs1], regs[rs2]
+            if (funct7, funct3) == (0x00, 0):  # add
+                result = (
+                    None if src1 is None or src2 is None else (src1 + src2) & _MASK64
+                )
+            elif (funct7, funct3) == (0x20, 0):  # sub
+                result = (
+                    None if src1 is None or src2 is None else (src1 - src2) & _MASK64
+                )
+            elif (funct7, funct3) == (0x00, 4):  # xor
+                result = None if src1 is None or src2 is None else src1 ^ src2
+            elif (funct7, funct3) == (0x00, 6):  # or
+                result = None if src1 is None or src2 is None else src1 | src2
+            elif (funct7, funct3) == (0x00, 7):  # and
+                result = None if src1 is None or src2 is None else src1 & src2
+            elif (funct7, funct3) == (0x01, 5):  # divu (never traps in RV64M)
+                result = (
+                    None
+                    if src1 is None or src2 is None
+                    else (_MASK64 if src2 == 0 else src1 // src2)
+                )
+            else:
+                raise AssertionError(
+                    f"unmodeled instruction at word {index}: {word:#010x}"
+                )
             if rd:
-                src1, src2 = regs[rs1], regs[rs2]
-                if src1 is None or src2 is None:
-                    regs[rd] = None
-                elif funct7 == 0 and funct3 == 0:  # add
-                    regs[rd] = (src1 + src2) & _MASK64
-                elif funct7 == 0x20 and funct3 == 0:  # sub
-                    regs[rd] = (src1 - src2) & _MASK64
-                elif funct7 == 0 and funct3 == 4:  # xor
-                    regs[rd] = src1 ^ src2
-                elif funct7 == 0 and funct3 == 6:  # or
-                    regs[rd] = src1 | src2
-                elif funct7 == 0 and funct3 == 7:  # and
-                    regs[rd] = src1 & src2
-                elif funct7 == 1 and funct3 == 5:  # divu
-                    regs[rd] = _MASK64 if src2 == 0 else src1 // src2
-                else:
-                    regs[rd] = None
-        elif opcode in (0x03, 0x17, 0x2F, 0x3B, 0x67, 0x6F):
+                regs[rd] = result
+        elif opcode == 0x03 and funct3 in (0, 1, 2, 3, 4, 5, 6):  # aligned integer load
+            base = regs[rs1]
+            if base is None:
+                raise AssertionError(
+                    f"unknown load base x{rs1} at word {index}: {word:#010x}"
+                )
+            size = 1 << (funct3 & 3)
+            va = (base + imm_i) & _MASK64
+            if va & (size - 1):
+                raise AssertionError(
+                    f"misaligned load va={va:#x} size={size} at word {index}: {word:#010x}"
+                )
+            pa, _ = _translate_checked(va, _eff_data_priv(), "load", index, word)
+            if _pma_region(pa) is None:
+                raise AssertionError(
+                    f"load access fault at pa={pa:#x} at word {index}: {word:#010x}"
+                )
             if rd:
                 regs[rd] = None
+        elif opcode == 0x23 and funct3 in (0, 1, 2, 3):  # aligned integer store
+            base = regs[rs1]
+            if base is None:
+                raise AssertionError(
+                    f"unknown store base x{rs1} at word {index}: {word:#010x}"
+                )
+            size = 1 << funct3
+            va = (base + imm_s) & _MASK64
+            if va & (size - 1):
+                raise AssertionError(
+                    f"misaligned store va={va:#x} size={size} at word {index}: {word:#010x}"
+                )
+            pa, _ = _translate_checked(va, _eff_data_priv(), "store", index, word)
+            if _pma_region(pa) is None:
+                raise AssertionError(
+                    f"store access fault at pa={pa:#x} at word {index}: {word:#010x}"
+                )
+            val = regs[rs2]
+            if funct3 == 3 and val is not None:
+                mem[pa] = val
+            else:
+                mem[pa & ~7] = None
+            page = pa >> 12
+            if ((satp >> 60) & 0xF) == 8 and (
+                page in pt_pages or page == (satp & ((1 << 44) - 1))
+            ):
+                pt_dirty = True
+        elif (
+            opcode == 0x0F
+            and funct3 == 0
+            and rd == 0
+            and rs1 == 0
+            and (word >> 28) == 0
+        ):
+            pass  # standard RV64I fence
+        elif (word & 0x00007FFF) == 0x0000200F:  # Zicbom / Zicboz
+            funct12 = (word >> 20) & 0xFFF
+            m_cbie = (menvcfg >> 4) & 3
+            s_cbie = (senvcfg >> 4) & 3
+            m_cbcfe = (menvcfg >> 6) & 1
+            s_cbcfe = (senvcfg >> 6) & 1
+            m_cbze = (menvcfg >> 7) & 1
+            s_cbze = (senvcfg >> 7) & 1
+            if funct12 == 0x000:  # cbo.inval
+                env_trap = (priv == 1 and m_cbie == 0) or (
+                    priv == 0 and (m_cbie == 0 or s_cbie == 0)
+                )
+                if env_trap:
+                    inval_modes.add((priv, m_cbie, s_cbie))
+                    _trap_to_m()
+                    regs[0] = 0
+                    continue
+                base = regs[rs1]
+                if base is None:
+                    raise AssertionError(
+                        f"unknown cbo.inval base x{rs1} at word {index}: {word:#010x}"
+                    )
+                pa, _ = _translate_checked(
+                    base, _eff_data_priv(), "cbo_inval", index, word
+                )
+                if _pma_region(pa) is None:
+                    raise AssertionError(
+                        f"cbo.inval access fault at pa={pa:#x} at word {index}: {word:#010x}"
+                    )
+                if (pa >> 12) in pt_pages:
+                    raise AssertionError(
+                        f"cbo.inval on active page-table page pa={pa:#x} at word {index}"
+                    )
+                if (
+                    priv == 3
+                    or (priv == 1 and m_cbie == 3)
+                    or (priv == 0 and m_cbie == 3 and s_cbie == 3)
+                ):
+                    blk = pa & ~63
+                    for off in range(0, 64, 8):
+                        if blk + off in mem:
+                            mem[blk + off] = None
+                inval_modes.add((priv, m_cbie, s_cbie))
+            elif funct12 in (0x001, 0x002):  # cbo.clean / cbo.flush
+                if (priv == 1 and not m_cbcfe) or (
+                    priv == 0 and not (m_cbcfe and s_cbcfe)
+                ):
+                    raise AssertionError(
+                        f"cbo.clean/flush traps on CBCFE=0 (priv={priv}) "
+                        f"at word {index}: {word:#010x}"
+                    )
+                base = regs[rs1]
+                if base is None:
+                    raise AssertionError(
+                        f"unknown cbo.clean/flush base x{rs1} at word {index}: {word:#010x}"
+                    )
+                pa, _ = _translate_checked(base, _eff_data_priv(), "cmo", index, word)
+                if _pma_region(pa) is None:
+                    raise AssertionError(
+                        f"cbo.clean/flush access fault at pa={pa:#x} "
+                        f"at word {index}: {word:#010x}"
+                    )
+            elif funct12 == 0x004:  # cbo.zero (only faulting paths are modeled)
+                cbze_trap = (priv == 1 and not m_cbze) or (
+                    priv == 0 and not (m_cbze and s_cbze)
+                )
+                if cbze_trap:
+                    _trap_to_m()
+                    regs[0] = 0
+                    continue
+                base = regs[rs1]
+                if base is None:
+                    raise AssertionError(
+                        f"unknown cbo.zero base x{rs1} at word {index}: {word:#010x}"
+                    )
+                eff_priv = _eff_data_priv()
+                if eff_priv < 3 and ((satp >> 60) & 0xF) == 8 and pt_dirty:
+                    raise AssertionError(
+                        f"cbo.zero after unordered page-table/satp update "
+                        f"at word {index}: {word:#010x}"
+                    )
+                cbo_res = _sv39_translate(
+                    base,
+                    eff_priv,
+                    satp,
+                    bool((menvcfg >> 62) & 1),
+                    "cbo_zero",
+                    mem,
+                    pt_pages,
+                )
+                if isinstance(cbo_res, str):
+                    _trap_to_m()
+                    regs[0] = 0
+                    continue
+                pa, _ = cbo_res
+                pma = _pma_region(pa)
+                if pma is None or not pma[1]:
+                    _trap_to_m()
+                    regs[0] = 0
+                    continue
+                raise AssertionError(
+                    f"retiring cbo.zero at pa={pa:#x} is unmodeled at word {index}: {word:#010x}"
+                )
+            else:
+                raise AssertionError(
+                    f"unmodeled instruction at word {index}: {word:#010x}"
+                )
+        elif word == 0x12000073:  # sfence.vma x0, x0
+            if priv == 0:
+                raise AssertionError(
+                    f"sfence.vma traps in U-mode at word {index}: {word:#010x}"
+                )
+            if priv == 1 and ((mstatus >> 20) & 1):
+                raise AssertionError(
+                    f"sfence.vma traps on TVM=1 at word {index}: {word:#010x}"
+                )
+            pt_dirty = False
         elif word == 0x30200073:  # mret
             if priv != 3:
                 raise AssertionError(
@@ -228,57 +599,147 @@ def _cbo_inval_modes(words: list[int]) -> set[tuple[int, int, int]]:
                 raise AssertionError(f"mret with reserved MPP=2 at word {index}")
             priv = mpp
             mstatus &= ~_MSTATUS_MPP_MASK  # mret clears MPP to U-mode (0)
-        elif word == 0x10200073:  # sret
-            raise AssertionError(f"unsupported sret at word {index}: {word:#010x}")
-        elif word == 0x00000073:  # ecall -> M
+            if mpp != 3:
+                mstatus &= ~_MSTATUS_MPRV_MASK  # mret to <M clears MPRV
+            pc = mepc
+            regs[0] = 0
+            continue
+        elif word == 0x00000073:  # ecall -> M (medeleg is asserted 0)
+            assert medeleg == 0
             _trap_to_m()
+            regs[0] = 0
+            continue
         elif opcode == 0x73 and funct3 in (1, 2, 3, 5, 6, 7):
             csr = (word >> 20) & 0xFFF
             writes_csr = funct3 in (1, 5) or rs1 != 0
-            if csr == 0x300 and writes_csr:  # mstatus
-                if priv != 3:
-                    raise AssertionError(
-                        f"mstatus write outside M-mode (priv={priv}) "
-                        f"at word {index}: {word:#010x}"
-                    )
-                next_mstatus = _apply_csr_write(
-                    mstatus, funct3, rs1, regs, csr, index, word
+            min_priv = (csr >> 8) & 3
+            is_ro = ((csr >> 10) & 3) == 3
+            # Check architectural CSR privilege and read-only rules on EVERY
+            # read or write, independent of write intent.
+            if min_priv == 2 or priv < min_priv:
+                raise AssertionError(
+                    f"CSR {csr:#x} access traps from priv={priv} "
+                    f"at word {index}: {word:#010x}"
                 )
-                if ((next_mstatus >> 11) & 3) == 2:
-                    raise AssertionError(
-                        f"reserved mstatus.MPP=2 write at word {index}: {word:#010x}"
+            if is_ro and writes_csr:
+                raise AssertionError(
+                    f"write to read-only CSR {csr:#x} at word {index}: {word:#010x}"
+                )
+            if csr not in _MODELED_CSRS:
+                raise AssertionError(
+                    f"unmodeled CSR {csr:#x} at word {index}: {word:#010x}"
+                )
+            if csr == 0x180 and priv == 1 and ((mstatus >> 20) & 1):
+                raise AssertionError(
+                    f"satp access traps on TVM=1 at word {index}: {word:#010x}"
+                )
+
+            if writes_csr:
+                if csr == 0x300:  # mstatus
+                    next_mstatus = _apply_csr_write(
+                        mstatus, funct3, rs1, regs, csr, index, word
                     )
-                mstatus = next_mstatus
-            elif csr == 0x30A and writes_csr:  # menvcfg
-                if priv != 3:
-                    raise AssertionError(
-                        f"menvcfg write outside M-mode (priv={priv}) "
-                        f"at word {index}: {word:#010x}"
+                    if next_mstatus & ~_MSTATUS_MODELED_MASK:
+                        raise AssertionError(
+                            f"unmodeled mstatus bits {next_mstatus:#x} "
+                            f"at word {index}: {word:#010x}"
+                        )
+                    if ((next_mstatus >> 11) & 3) == 2:
+                        raise AssertionError(
+                            f"reserved mstatus.MPP=2 write at word {index}: {word:#010x}"
+                        )
+                    mstatus = next_mstatus
+                elif csr == 0x302:  # medeleg
+                    next_medeleg = _apply_csr_write(
+                        medeleg, funct3, rs1, regs, csr, index, word
                     )
-                menvcfg = _apply_csr_write(menvcfg, funct3, rs1, regs, csr, index, word)
-            elif csr == 0x10A and writes_csr:  # senvcfg
-                if priv == 0:
-                    raise AssertionError(
-                        f"senvcfg write in U-mode at word {index}: {word:#010x}"
+                    if next_medeleg != 0:
+                        raise AssertionError(
+                            f"non-zero medeleg {next_medeleg:#x} is unmodeled "
+                            f"at word {index}: {word:#010x}"
+                        )
+                    medeleg = next_medeleg
+                elif csr == 0x305:  # mtvec
+                    next_mtvec = _apply_csr_write(
+                        mtvec, funct3, rs1, regs, csr, index, word
                     )
-                senvcfg = _apply_csr_write(senvcfg, funct3, rs1, regs, csr, index, word)
+                    if next_mtvec & 3:
+                        raise AssertionError(
+                            f"non-direct mtvec {next_mtvec:#x} at word {index}: {word:#010x}"
+                        )
+                    mtvec = next_mtvec
+                elif csr == 0x30A:  # menvcfg
+                    next_menvcfg = _apply_csr_write(
+                        menvcfg, funct3, rs1, regs, csr, index, word
+                    )
+                    if next_menvcfg & ~_MENVCFG_MODELED_MASK:
+                        raise AssertionError(
+                            f"unmodeled menvcfg bits {next_menvcfg:#x} "
+                            f"at word {index}: {word:#010x}"
+                        )
+                    if ((next_menvcfg >> 4) & 3) == 2:
+                        raise AssertionError(
+                            f"reserved menvcfg.CBIE=10 write at word {index}: {word:#010x}"
+                        )
+                    menvcfg = next_menvcfg
+                elif csr == 0x10A:  # senvcfg
+                    next_senvcfg = _apply_csr_write(
+                        senvcfg, funct3, rs1, regs, csr, index, word
+                    )
+                    if next_senvcfg & ~_SENVCFG_MODELED_MASK:
+                        raise AssertionError(
+                            f"unmodeled senvcfg bits {next_senvcfg:#x} "
+                            f"at word {index}: {word:#010x}"
+                        )
+                    if ((next_senvcfg >> 4) & 3) == 2:
+                        raise AssertionError(
+                            f"reserved senvcfg.CBIE=10 write at word {index}: {word:#010x}"
+                        )
+                    senvcfg = next_senvcfg
+                elif csr == 0x180:  # satp
+                    next_satp = _apply_csr_write(
+                        satp, funct3, rs1, regs, csr, index, word
+                    )
+                    mode = (next_satp >> 60) & 0xF
+                    asid = (next_satp >> 44) & 0xFFFF
+                    if mode not in (0, 8):
+                        raise AssertionError(
+                            f"unsupported satp.MODE={mode} at word {index}: {word:#010x}"
+                        )
+                    if mode == 8 and asid >= 512:
+                        raise AssertionError(
+                            f"satp ASID={asid} exceeds 9-bit width at word {index}: {word:#010x}"
+                        )
+                    if next_satp != satp:
+                        pt_dirty = True
+                    satp = next_satp
+                elif csr == 0x341:  # mepc
+                    next_mepc = _apply_csr_write(
+                        mepc, funct3, rs1, regs, csr, index, word
+                    )
+                    mepc = next_mepc & ~1
+                else:  # mcause / mtval
+                    _apply_csr_write(0, funct3, rs1, regs, csr, index, word)
             if rd:
                 regs[rd] = None
-        elif (word & 0x00007FFF) == 0x0000200F:
-            funct12 = (word >> 20) & 0xFFF
-            if funct12 == 0x000:  # cbo.inval
-                m_cbie = (menvcfg >> 4) & 3
-                s_cbie = (senvcfg >> 4) & 3
-                inval_modes.add((priv, m_cbie, s_cbie))
-                if (priv == 1 and m_cbie == 0) or (
-                    priv == 0 and (m_cbie == 0 or s_cbie == 0)
-                ):
-                    _trap_to_m()
-            elif funct12 == 0x004:  # cbo.zero faults back to M in this trace
-                _trap_to_m()
+        else:
+            raise AssertionError(f"unmodeled instruction at word {index}: {word:#010x}")
+
+        pc = next_pc
         regs[0] = 0
 
     return inval_modes
+
+
+def _section_word_index(header_prefix: str) -> int:
+    """Return the first .4byte word index under a section comment in cbo_pending_stores.S."""
+    lines = (
+        (TRACES_DIR / "cbo_pending_stores.S").read_text(encoding="utf-8").splitlines()
+    )
+    target_line = next(
+        i for i, line in enumerate(lines) if line.startswith(header_prefix)
+    )
+    return sum(1 for line in lines[:target_line] if line.startswith(".4byte"))
 
 
 def _assert_cbo_pending_stores_coverage(words: list[int]) -> None:
@@ -316,17 +777,9 @@ def test_cbo_pending_stores_privilege_guard_rejects_m_mode_regressions(
     replacement: int, unknown_match: str | None
 ) -> None:
     """Mutating U-mode CBIE=11 setup to enter M-mode or use an unknown operand must fail."""
-    lines = (
-        (TRACES_DIR / "cbo_pending_stores.S").read_text(encoding="utf-8").splitlines()
-    )
-    # Locate the exact csrc mstatus, x3 (0x3001b073) entering section 5f (U-mode CBIE=11).
-    target_line = next(
-        i for i, line in enumerate(lines) if line.startswith("# 5f. U-mode ")
-    )
-    word_index = sum(1 for line in lines[:target_line] if line.startswith(".4byte"))
     words = _trace_words("cbo_pending_stores.S")
     # Section 5f begins: addi x15, x0, 112; csrw senvcfg, x15; csrc mstatus, x3; ...
-    csrc_index = word_index + 2
+    csrc_index = _section_word_index("# 5f. U-mode ") + 2
     assert words[csrc_index] == 0x3001B073
     mutated = list(words)
     mutated[csrc_index] = replacement
@@ -338,13 +791,7 @@ def test_cbo_pending_stores_privilege_guard_rejects_m_mode_regressions(
 
 def test_cbo_pending_stores_privilege_guard_handles_csrrwi_mstatus() -> None:
     """Csrrwi to mstatus clears MPP=0 (U-mode), catching a broken S-mode CBIE=11 entry."""
-    lines = (
-        (TRACES_DIR / "cbo_pending_stores.S").read_text(encoding="utf-8").splitlines()
-    )
-    target_line = next(
-        i for i, line in enumerate(lines) if line.startswith("# 4c. S-mode ")
-    )
-    word_index = sum(1 for line in lines[:target_line] if line.startswith(".4byte"))
+    word_index = _section_word_index("# 4c. S-mode ")
     words = _trace_words("cbo_pending_stores.S")
     # Find csrs mstatus, x4 (0x30022073) in section 4c and replace with csrrwi x0, mstatus, 0.
     csrs_index = next(
@@ -352,8 +799,51 @@ def test_cbo_pending_stores_privilege_guard_handles_csrrwi_mstatus() -> None:
     )
     mutated = list(words)
     mutated[csrs_index] = 0x30005073  # csrrwi x0, mstatus, 0 -> MPP=0 (U) instead of S
-    assert not any(p == 1 and m == 3 for p, m, _ in _cbo_inval_modes(mutated))
-    with pytest.raises(AssertionError):
+    with pytest.raises(
+        AssertionError, match=r"instruction fetch fault at pc=0x100 \(priv=0\)"
+    ):
+        _assert_cbo_pending_stores_coverage(mutated)
+
+
+def test_cbo_pending_stores_guard_rejects_unmodeled_mop_reg_write() -> None:
+    """Inserting mop.r.0 x15, x0 before csrw senvcfg, x15 must fail rather than keep stale x15."""
+    words = _trace_words("cbo_pending_stores.S")
+    csrc_index = _section_word_index("# 5f. U-mode ") + 2
+    assert words[csrc_index] == 0x3001B073
+    mutated = (
+        words[: csrc_index + 1]
+        + [0x81C047F3, 0x10A79073]  # mop.r.0 x15, x0; csrw senvcfg, x15
+        + words[csrc_index + 1 :]
+    )
+    with pytest.raises(AssertionError, match="unmodeled instruction"):
+        _assert_cbo_pending_stores_coverage(mutated)
+
+
+@pytest.mark.parametrize(
+    ("section_prefix", "expected_priv"),
+    (
+        ("# 5f. U-mode ", 0),
+        ("# 4c. S-mode ", 1),
+    ),
+    ids=("u_mode_mstatus_read", "s_mode_mstatus_read"),
+)
+def test_cbo_pending_stores_guard_rejects_trapping_zero_source_csr_read(
+    section_prefix: str, expected_priv: int
+) -> None:
+    """Inserting csrrs x0, mstatus, x0 right after S/U mret traps to M-mode and must fail."""
+    word_index = _section_word_index(section_prefix)
+    words = _trace_words("cbo_pending_stores.S")
+    mret_index = next(
+        i for i in range(word_index, word_index + 16) if words[i] == 0x30200073
+    )
+    mutated = (
+        words[: mret_index + 1]
+        + [0x30002073]  # csrrs x0, mstatus, x0 (M-only CSR read)
+        + words[mret_index + 1 :]
+    )
+    with pytest.raises(
+        AssertionError, match=f"CSR 0x300 access traps from priv={expected_priv}"
+    ):
         _assert_cbo_pending_stores_coverage(mutated)
 
 
