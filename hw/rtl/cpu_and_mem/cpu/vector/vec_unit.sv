@@ -606,14 +606,6 @@ module vec_unit #(
   endfunction
   logic [1:0] viq_csr_q[Depth];
   logic [1:0] active_csr_q;
-  always_comb begin
-    o_csr_pending = (varith_commit_only ? csr_effects(insn_q[i_commit_tag]) : 2'b00) |
-        (cpush_valid_q ? csr_effects(cpush_entry_q[EntryW-1-:32]) : 2'b00) |
-        (non_grp_busy_q ? active_csr_q : 2'b00);
-    for (int q = 0; q < Depth; q++) begin
-      if (viq_valid_q[q]) o_csr_pending |= viq_csr_q[q];
-    end
-  end
   logic non_grp_busy_q;
   logic [31:0] non_grp_wr_mask_q;
   logic eng_idle, eng_grp_ready;
@@ -665,6 +657,15 @@ module vec_unit #(
       cpush_vd_q <= rob_vd_q[i_commit_tag];
       cpush_wlog2_q <= rob_wlog2_q[i_commit_tag];
       cpush_meta_q <= rob_meta_q[i_commit_tag];
+    end
+  end
+
+  always_comb begin
+    o_csr_pending = (varith_commit_only ? csr_effects(insn_q[i_commit_tag]) : 2'b00) |
+        (cpush_valid_q ? csr_effects(cpush_entry_q[EntryW-1-:32]) : 2'b00) |
+        (non_grp_busy_q ? active_csr_q : 2'b00);
+    for (int q = 0; q < Depth; q++) begin
+      if (viq_valid_q[q]) o_csr_pending |= viq_csr_q[q];
     end
   end
 
