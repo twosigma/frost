@@ -272,7 +272,7 @@ def test_formal_key_ignores_everything_else(tmp_path: Path, change: str) -> None
         task_line = test_run_formal.SBY_TASKS[0][1]
         edit(module, task_line, task_line + " ")
     elif change == "other_timeout":
-        edit(module, '("csr_file", "bmc"): 5400,', '("csr_file", "bmc"): 5401,')
+        edit(module, '("csr_file", "bmc"): 6900,', '("csr_file", "bmc"): 6901,')
     elif change == "other_function":
         edit(
             module,

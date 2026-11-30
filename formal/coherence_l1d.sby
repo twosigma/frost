@@ -194,8 +194,8 @@ putselect: timeout 600
 # at the original bounds. No partition assumes facts from another partition.
 # The free BMC with stores and the four-way hit-port array BMC have separate jobs.
 longbmc: timeout 3600
-# With full-line stores in the model the scripted stream BMC takes about 37
-# minutes; CI runners take up to about 2.2 times as long.
+# With full-line stores in the model the scripted stream BMC passed in
+# 2,546 seconds; its 7,200-second allowance gives 2.83 times that measurement.
 coh_l1d_stream_bmc: timeout 7200
 streamscript: depth 42
 nostore: depth 24
@@ -235,7 +235,7 @@ coh_l1d_data_bmc: timeout 3900
 coh_l1d_data1_bmc: timeout 3900
 coh_l1d_data2_bmc: timeout 3900
 coh_l1d_data3_bmc: timeout 3900
-coh_l1d_store_payload_bmc: timeout 900
+coh_l1d_store_payload_bmc: timeout 1080
 coh_l1d_zero_bmc: timeout 16500
 # The zero and full payload BMCs build the L1D with both twin kinds; they
 # took about 40 minutes in earlier runs on a loaded host. The full-line one

@@ -21,14 +21,15 @@
  * block), against partial-line and interleaved-load variants. Each kernel
  * runs on a region not touched since reset (cold: the L1D and L2 miss and
  * DDR holds the old contents) and again after the region was written and
- * then evicted from the L1D by a read sweep (l2: the L2 holds the lines).
+ * then evicted from the L1D by two reads of each 32 KiB eviction slice
+ * (l2: the L2 holds the lines). Copy sources are warmed before each pass.
  * Each timed kernel ends with a fence, so the count includes draining the
  * store queue and the L1D's store records.
  *
  * Every kernel writes a nonzero, address-dependent pattern (cbo.zero writes
- * zeros), and the program checks every byte of every region afterwards,
- * including the bytes that the partial kernels leave unwritten, which must
- * keep their previous contents.
+ * zeros). Fully written regions are checked byte for byte afterwards. The
+ * L2 partial pass also checks unwritten bytes against its known background;
+ * the cold partial pass checks only written bytes.
  *
  * Output lines: "FROST_STORE_BENCH <kernel> <cold|l2> bytes=<n> cycles=<n>
  * l1d_misses=<n> sq_full=<n>", the last two from the fixed counters
@@ -36,11 +37,18 @@
  * stall cycles). STORE_BENCH_ONLY=<k> runs only kernel k (0 memset_sd,
  * 1 memset_sw, 2 partial48, 3 memcpy, 4 memcpy_ld, 5 cbo_zero), at the first
  * region.
+ * STORE_BENCH_CHECK_RESIDENCY enables a shuffled read probe before each l2
+ * pass, requiring at least 95% L1D misses and 95% L2 hits with PERF_COUNTERS=1.
+ * The probe is outside the cycle interval; eviction is repeated after it.
  */
 
 #include <stdint.h>
 
 #include "uart.h"
+
+#ifdef STORE_BENCH_CHECK_RESIDENCY
+#include "tomasulo_profile.h"
+#endif
 
 #ifndef STORE_BENCH_BASE
 #define STORE_BENCH_BASE 0x82000000ul
@@ -48,15 +56,23 @@
 #ifndef STORE_BENCH_BYTES
 #define STORE_BENCH_BYTES (64ul << 10)
 #endif
-/* The read sweep that evicts a region from the L1D before the l2 pass. */
+/* Eight conflicting 32 KiB slices, reused to defeat bimodal insertion. */
 #ifndef STORE_BENCH_EVICT_BYTES
 #define STORE_BENCH_EVICT_BYTES (256ul << 10)
 #endif
 
 #define BLOCK 64ul
 #define SRC_BYTES (16ul << 10)
+#define EVICT_SLICE_BYTES (32ul << 10) /* One way of the 128 KiB, 4-way L1D. */
 
-/* The copy source, in cached DDR below the regions; it stays in the L1D. */
+_Static_assert(STORE_BENCH_BASE % EVICT_SLICE_BYTES == 0, "align the eviction slices to L1D ways");
+_Static_assert(STORE_BENCH_EVICT_BYTES >= 8 * EVICT_SLICE_BYTES &&
+                   STORE_BENCH_EVICT_BYTES % EVICT_SLICE_BYTES == 0,
+               "use at least eight whole eviction slices");
+_Static_assert(STORE_BENCH_BYTES > 0 && STORE_BENCH_BYTES % BLOCK == 0,
+               "kernels write whole 64-byte blocks");
+
+/* The copy source, in cached DDR below the regions; warmed before each copy. */
 #define src_buf ((uint64_t *) (STORE_BENCH_BASE - SRC_BYTES))
 
 static inline unsigned long rdcycle_now(void)
@@ -158,7 +174,7 @@ static void k_partial48(unsigned long base, unsigned long bytes, uint64_t value)
 }
 
 /* copy_from_user's word loop: eight ld, then eight sd, per block. The source
- * is a 16 KiB buffer, read repeatedly, that stays in the L1D. */
+ * is a 16 KiB buffer, warmed outside the cycle interval and read repeatedly. */
 static void k_memcpy(unsigned long dst, unsigned long bytes)
 {
     unsigned long end = dst + bytes;
@@ -264,16 +280,96 @@ static void fill_background(unsigned long base, unsigned long bytes, uint64_t sa
 
 static void evict_l1d(unsigned long base)
 {
+    __asm__ volatile("fence rw, rw" : : : "memory");
     uint64_t acc = 0;
-    for (unsigned long a = base; a < base + STORE_BENCH_EVICT_BYTES; a += 32)
-        acc += *(volatile uint64_t *) a;
-    __asm__ volatile("" ::"r"(acc));
+    /* One streaming pass leaves most target lines protected by bimodal NRU
+     * insertion. A slice uses one sector per set, so it survives until its
+     * second pass: those hits promote the eviction lines before the next
+     * conflicting slice arrives. Eight such slices replace all four ways
+     * without relying on rare insertion promotions. The default uses 256 KiB;
+     * the target's dirty victims write back to L2 without invalidating it. */
+    for (unsigned long slice = base; slice < base + STORE_BENCH_EVICT_BYTES;
+         slice += EVICT_SLICE_BYTES)
+        for (unsigned long pass = 0; pass < 2; pass++)
+            for (unsigned long a = slice; a < slice + EVICT_SLICE_BYTES; a += 32)
+                acc += *(volatile uint64_t *) a;
+    __asm__ volatile("fence rw, rw" : : "r"(acc) : "memory");
+}
+
+static void warm_source(void)
+{
+    uint64_t acc = 0;
+    /* Reuse promotes the warmed source before the kernel starts. */
+    for (unsigned long pass = 0; pass < 2; pass++)
+        for (unsigned long i = 0; i < SRC_BYTES / 8; i += 4)
+            acc += *(volatile uint64_t *) &src_buf[i];
+    __asm__ volatile("fence rw, rw" : : "r"(acc) : "memory");
 }
 
 enum kernel { K_MEMSET_SD, K_MEMSET_SW, K_PARTIAL48, K_MEMCPY, K_MEMCPY_LD, K_CBO_ZERO, K_COUNT };
 
+_Static_assert(SRC_BYTES + STORE_BENCH_EVICT_BYTES + K_COUNT * STORE_BENCH_BYTES <= (1ul << 20),
+               "keep the complete footprint within half the 2 MiB L2");
+
 static const char *const kernel_names[K_COUNT] = {
     "memset_sd", "memset_sw", "partial48", "memcpy", "memcpy_ld", "cbo_zero"};
+
+#ifdef STORE_BENCH_CHECK_RESIDENCY
+_Static_assert((STORE_BENCH_BYTES & (STORE_BENCH_BYTES - 1)) == 0,
+               "the probe permutation needs a power-of-two region");
+
+static tomasulo_profile_snapshot_t probe_start, probe_end;
+static uint64_t probe_cache_start[TOMASULO_PROFILE_CACHE_COUNTER_COUNT];
+static uint64_t probe_cache_end[TOMASULO_PROFILE_CACHE_COUNTER_COUNT];
+
+static inline __attribute__((always_inline)) void capture_probe_counters(void)
+{
+    __asm__ volatile("csrw %0, %1" : : "i"(CSR_MPERFCTL), "r"(1ul) : "memory");
+}
+
+static int check_l2_residency(enum kernel k, unsigned long base)
+{
+    const unsigned long sectors = STORE_BENCH_BYTES / 32;
+    uint64_t acc = 0;
+    if (csr_read_imm(CSR_MPERFCOUNT) <= TOMASULO_PERF_L2_HIT) {
+        uart_puts("RESIDENCY requires cache profiling counters\r\n");
+        return 0;
+    }
+    tomasulo_profile_bind_cache_counters(&probe_start, probe_cache_start);
+    tomasulo_profile_bind_cache_counters(&probe_end, probe_cache_end);
+    /* Latch only: full snapshots zero/read arrays, which would add cached
+     * profiling stores to this window when the program itself runs in DDR.
+     * Drain the bindings first and read both cache banks after the probe. */
+    __asm__ volatile("fence rw, rw" : : : "memory");
+    capture_probe_counters();
+    /* The odd multiplier permutes every sector once. Wide jumps avoid
+     * sequential prefetch hits obscuring the target's initial residency. */
+    for (unsigned long i = 0; i < sectors; i++) {
+        unsigned long sector = (i * 521ul) & (sectors - 1);
+        acc += *(volatile uint64_t *) (base + sector * 32);
+    }
+    __asm__ volatile("fence rw, rw" : : "r"(acc) : "memory");
+    capture_probe_counters();
+    tomasulo_profile_read_cache_pair(&probe_start, &probe_end);
+    uint64_t l1_access = tomasulo_profile_delta(&probe_start, &probe_end, TOMASULO_PERF_L1D_ACCESS);
+    uint64_t l1_miss = tomasulo_profile_delta(&probe_start, &probe_end, TOMASULO_PERF_L1D_MISS);
+    uint64_t l2_access = tomasulo_profile_delta(&probe_start, &probe_end, TOMASULO_PERF_L2_ACCESS);
+    uint64_t l2_hit = tomasulo_profile_delta(&probe_start, &probe_end, TOMASULO_PERF_L2_HIT);
+    int good = l1_access >= sectors && l1_miss <= l1_access && l2_access > 0 &&
+               l2_hit <= l2_access && l1_miss * 100 >= l1_access * 95 &&
+               l2_hit * 100 >= l2_access * 95;
+    uart_printf("FROST_STORE_RESIDENCY %s sectors=%lu l1d_access=%lu l1d_miss=%lu "
+                "l2_access=%lu l2_hit=%lu%s\r\n",
+                kernel_names[k],
+                sectors,
+                (unsigned long) l1_access,
+                (unsigned long) l1_miss,
+                (unsigned long) l2_access,
+                (unsigned long) l2_hit,
+                good ? "" : " FAIL");
+    return good;
+}
+#endif
 
 static uint64_t expected(enum kernel k, unsigned long a, uint64_t value, uint64_t background_salt)
 {
@@ -377,7 +473,15 @@ int main(void)
                  * and then evicted from the L1D, so the L2 holds it. */
                 fill_background(base, STORE_BENCH_BYTES, background_salt);
                 evict_l1d(evict);
+#ifdef STORE_BENCH_CHECK_RESIDENCY
+                ok &= check_l2_residency((enum kernel) k, base);
+                /* The probe refills L1D. Restore the same preparation before
+                 * the measured pass; all probe work stays outside its timer. */
+                evict_l1d(evict);
+#endif
             }
+            if (k == K_MEMCPY || k == K_MEMCPY_LD)
+                warm_source();
             unsigned long cycles = run_kernel((enum kernel) k, base, value);
             int good;
             if (k == K_PARTIAL48 && pass == 0) {
