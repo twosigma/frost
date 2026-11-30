@@ -390,7 +390,7 @@ induction from the state after reset with every other register free.
 Two PDR tasks check maintenance with unspecified initial values left
 free. One proves all 286 ownership facts. The other assumes those
 facts and proves the remaining 89 assertions.
-Forty-five other `.sby` files run such an optimization after their own
+Thirty-nine other `.sby` files run such an optimization after their own
 `setundef` or without one, and nineteen files in `DONT_CARE_OPEN` (one of
 them without `opt`: `coherence_read_capture.sby`) run a plain `memory_map`.
 Planned: `-keepdc` in those files, re-measured. In every command of every script, the fast check
@@ -401,11 +401,12 @@ lists as open it pins every other command, in order. It also pins commands
 that read undefined bits as defined, in the scripts above and in the
 17 in-script comparisons (which run `equiv_simple` after opening both
 forms with `free_undefined.ys` and prove every point).
-`rs_payload_twin.sby` starts both copies from a zero state; the
-store-home BMCs run `peepopt`, and its compact covers `abc` and
-`opt -fine`, which merges equal multiplexer output bits; the load-queue
-capture checks run `abc` after cutting every flip-flop; and the AXI
-bridge's partitions map their assertions with a file of their own. In
+`rs_payload_twin.sby` starts both copies from a zero state; `immu_bare.sby`
+runs `opt -purge`; the store-home BMCs run `peepopt`, and both its compact
+covers and `coherence_sc_wa.sby`'s covers run `abc` and
+`opt -keepdc -mux_bool -fine`, which merges equal multiplexer output bits;
+the load-queue capture checks run `abc` after cutting every flip-flop; and
+the AXI bridge's partitions map their assertions with a file of their own. In
 files named above, the L1D conflict proofs run `opt -full` and `sat` after
 cutting every flip-flop. The hart reset-state task starts from `sim`'s
 state after the reset cycle. The original two hart maintenance covers
@@ -760,18 +761,17 @@ and targeted microbenchmarks give these items:
     the start of a fetch word that does not pair with the next one, and
     alignment flags (`-falign-loops`, `-falign-jumps`) for self-built
     software.
-11. Cached load launch. When the store queue is not empty, a staged load to
-    cached DDR waits for its store-queue probe verdict before launching its
-    read; an option on `main`, switched off by default (`LQ_PROBE_LAUNCH`),
-    lets an ordinary cached DDR load that misses the L0 launch during the
-    probe instead. If the verdict finds no overlapping older store and the
-    load misses the L0, the read is kept; if an older store forwards, blocks
-    or has an unknown address, or if the L0 hits or a flush occurs, the
-    speculative read is discarded. Device loads, LRs, AMOs, misaligned or
-    faulting loads, and low-BRAM loads keep waiting for the verdict. Enabling
-    the option for cached memory is in progress, with an optional filter to
-    skip early launch on matching older store addresses if forwarding
-    discards too many reads. A combinational store-queue probe at load
+11. Cached load launch. By default in the CPU and SoC tops
+    (`LQ_PROBE_LAUNCH=1`, gated by `CACHED_TIER_EN`), an ordinary cached DDR
+    load that misses the L0 launches its read during the store-queue probe
+    when the store queue is not empty. If the verdict finds no overlapping
+    older store and the load misses the L0, the read is kept; if an older
+    store forwards, blocks or has an unknown address, or if the L0 hits or a
+    flush occurs, the speculative read is discarded. Device loads, LRs, AMOs,
+    misaligned or faulting loads, and low-BRAM loads still wait for the
+    verdict. An optional filter to skip early launch on matching older store
+    addresses if forwarding discards too many reads remains open. A
+    combinational store-queue probe at load
     staging is an alternative that would also cover low-BRAM loads, but
     places the store-queue compare, L0 lookup and capture in one cycle and
     carries higher risk at the target clock.
