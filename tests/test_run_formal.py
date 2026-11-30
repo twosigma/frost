@@ -488,6 +488,8 @@ FORMAL_TARGETS = [
             "coh_rs_issue2_5_prove",
             "coh_rs_issue2_2_prove",
             "coh_rs_issue2_3_prove",
+            "coh_rs_issue2_8_lower_prove",
+            "coh_rs_issue2_16_lower_prove",
         ),
     ),
     FormalTarget(
@@ -1673,6 +1675,13 @@ FORMAL_TARGETS = [
         "Each INT_RS issue-tag copy in tomasulo_wrapper equals its tag after one clock edge, "
         "from any initial state, by induction",
         tasks=("prove",),
+    ),
+    FormalTarget(
+        "rs_b2b_wakeup.sby",
+        "Back-to-back wakeup: INT_RS with both ALU shims (lane copies, one wakeup per woken source, "
+        "the forwarded word taken by every consumer and by the unit), and MEM_RS and MUL_RS "
+        "on INT_RS's lanes (one wakeup per woken source, the captured word)",
+        tasks=("bmc", "cover", "mem_bmc", "mem_cover", "mul_bmc", "mul_cover"),
     ),
     FormalTarget(
         "rs_primary_payload.sby",
@@ -3098,6 +3107,14 @@ SBY_TASKS = [
     ),
     ("coh_rs_issue2_8_prove", "Coherent second-issue equality at eight entries."),
     ("coh_rs_issue2_16_prove", "Coherent second-issue equality at sixteen entries."),
+    (
+        "coh_rs_issue2_8_lower_prove",
+        "Coherent second-issue equality at eight entries with a separate exclusion vector.",
+    ),
+    (
+        "coh_rs_issue2_16_lower_prove",
+        "Coherent second-issue equality at sixteen entries with a separate exclusion vector.",
+    ),
     ("coh_rs_issue2_5_prove", "Coherent second-issue equality at five entries."),
     ("coh_rs_issue2_2_prove", "Coherent second-issue equality at two entries."),
     ("coh_rs_issue2_3_prove", "Coherent second-issue equality at three entries."),
@@ -4045,6 +4062,22 @@ SBY_TASKS = [
     ),
     ("bmc_32x32", "Line alignment with 32-byte lines and 32 data bytes."),
     ("cover", "Search for reachable cover scenarios"),
+    (
+        "mem_bmc",
+        "Check assertions up to the configured depth in the MEM station configuration",
+    ),
+    (
+        "mem_cover",
+        "Search for reachable cover scenarios in the MEM station configuration",
+    ),
+    (
+        "mul_bmc",
+        "Check assertions up to the configured depth in the MUL station configuration",
+    ),
+    (
+        "mul_cover",
+        "Search for reachable cover scenarios in the MUL station configuration",
+    ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
@@ -6937,8 +6970,8 @@ TWIN_COMPARISONS = {
         ),
         registers=288,
         clock="i_clk",
-        gold_only_free=155,
-        gate_only_free=155,
+        gold_only_free=156,
+        gate_only_free=156,
         equiv_free=12,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
@@ -6989,8 +7022,8 @@ TWIN_COMPARISONS = {
         gate_inputs=(f"read -sv -D SYNTHESIS {RS_TWIN_SOURCES}", RS_BANKS_GATE_PARAMS),
         registers=388,
         clock="i_clk",
-        gold_only_free=271,
-        gate_only_free=271,
+        gold_only_free=272,
+        gate_only_free=272,
         equiv_free=15,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
@@ -7028,8 +7061,8 @@ TWIN_COMPARISONS = {
         ),
         registers=388,
         clock="i_clk",
-        gold_only_free=271,
-        gate_only_free=271,
+        gold_only_free=272,
+        gate_only_free=272,
         equiv_free=15,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
