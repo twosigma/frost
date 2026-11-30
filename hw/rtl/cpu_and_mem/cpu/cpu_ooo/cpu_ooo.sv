@@ -1232,8 +1232,8 @@ module cpu_ooo #(
   logic [XLEN-1:0] vec_l0_inval_addr;
   logic vec_vmu_fatal;
   logic [riscv_pkg::PhysAddrBits-1:0] vec_vmu_fatal_addr;
-  // The vector unit's hold for its nearly full issue queue, and the commit
-  // hold made from it (see vec_commit_hold's assignment).
+  // Queue pressure qualified by the current head's VIQ use, and its
+  // ROB-facing commit-hold alias.
   logic vec_queue_commit_hold, vec_commit_hold;
   logic vec_idle;
   logic [1:0] vec_csr_pending;
