@@ -11,13 +11,13 @@ instruction memory. The SoC instantiates the instruction memory in data-only
 mode. The CPU performs fetch predecode after the AXI response. Normal CPU
 stores do not silently rewrite the separate instruction copy.
 
-Coherent builds capture the debug mirror address while its hold slot is empty.
+`soc_top` captures the debug mirror address while its hold slot is empty.
 An occupied slot holds its address until the slice writer accepts it. The held
-address is selected only while the slot is valid. The coherent debug module
+address is selected only while the slot is valid. The debug module
 computes dirty-word updates for both debug-request acceptance outcomes. Request
 readiness selects the result after reseeding, word clearing and command writes.
 Writes to program-buffer and abstract-command words take priority over clearing.
-The coherent slice writer counts accepted requests with per-bit carry predicates.
+The slice writer counts accepted requests with per-bit carry predicates.
 An accepted request toggles each bit whose lower bits are all ones.
 Request readiness qualifies the carry predicates. Request validity selects
 between the prepared count and the held count.

@@ -38,7 +38,7 @@ Glue that is large enough to stand alone lives in submodules:
 | `sq_early_addr_pipeline` | `store_addr/` | Early store addresses for both dispatch slots, with persistent repair |
 | `sc_pending_unit` | `atomics/` | Store-conditional table and fire decision |
 | `lq_coherence_port` | `coherence/` | The core's side of the DMA coherence handshake: holds atomics off an admitted line, invalidates the LQ's copies, and marks loads that observed the line for replay (see the [cache library](../../../../lib/cache/README.md)) |
-| `mem_wakeup_merge` | `wakeup/` | Early load wakeup for INT_RS and MEM_RS |
+| `mem_wakeup_merge` | `wakeup/` | Early load wakeup for INT_RS, MEM_RS, and FP_RS |
 | `tomasulo_perf_counters` | `perf/` | The back-end profiling counters |
 
 The rest stays in `tomasulo_wrapper.sv`: CDB registration, flush
@@ -62,7 +62,7 @@ adapter wiring.
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |
 | `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, `0x4000_0000` | Cached (DDR) region, for LQ and SQ tier tagging |
 | `PERF_COUNTERS` | 1 | 0 leaves out `tomasulo_perf_counters`; `o_perf_counter_data` then reads zero |
-| `VECTOR` | 0 | 1 enables vector CSR legality at ROB allocation while `mstatus.VS` is not Off, runs `vsetvli`/`vsetivli`/`vsetvl` in `int_muldiv_shim` through `u_vcfg_adapter` on CDB slot 5, and exports `o_vcfg_commit` and `o_vcfg_in_flight` |
+| `VECTOR` | 0 | 1 enables vector CSR legality at ROB allocation while `mstatus.VS` is not Off, runs `vsetvli`/`vsetivli`/`vsetvl` in `int_muldiv_shim` through `u_vcfg_adapter` on CDB slot 5, exports `o_vcfg_commit` and `o_vcfg_in_flight`, and passes `VECTOR` to `load_queue` for vector low-BRAM store invalidations (`i_vec_inval_*`) |
 | `VLEN` | 256 | Vector register width in bits (128, 256, or 512), passed to `int_muldiv_shim` for `vec_cfg_unit` when `VECTOR=1` |
 | `REGISTERED_SECTOR_MATCH` | 0 | Register the LQ's same-sector matches against coherent L1D store pushes and atomic state; `cpu_ooo` sets 1 |
 
@@ -179,7 +179,7 @@ which the wrapper formal target checks. `o_tlb_invalidate` is the ROB's
 SFENCE.VMA window OR the CSR file's `i_csr_translation_flush_req`.
 
 Both CDB lanes are registered once after the arbiter. The ROB and stations
-receive the registered lanes; INT_RS and MEM_RS also receive early load
+receive the registered lanes; INT_RS, MEM_RS, and FP_RS also receive early load
 results as described below. The grants stay combinational, so an
 adapter can clear its holding register in the cycle it is granted. The
 wrapper also keeps copies of each lane's register for particular consumers
@@ -212,16 +212,18 @@ Slot 5 (`FU_FP_MUL`) carries the vector-config unit's results through its own
 registered adapter when `VECTOR` is set. The wrapper keeps a side record per ROB
 tag of each vector-config result (new `vtype`, `vl`, VLMAX, whether rs1 was
 x0) and, when that tag commits, presents the `vl`/`vtype` update to the CSR
-file on `o_vcfg_commit`. Slot 6 (`FU_FP_DIV`) carries the FP pipeline's adapter and cpu_ooo's test
-input, which the vector unit drives with its vector-to-scalar results (held
-until granted) and which is zero without the unit. The test input takes the
+file on `o_vcfg_commit`. Slot 6 (`FU_FP_DIV`) carries the FP pipeline's adapter
+and `cpu_ooo`'s test input, which the vector unit drives with its off-head
+vector-to-scalar results and ROB-head completions (held until granted) and
+which is zero without the unit. The test input takes the
 slot first: the arbiter sees it whenever it is valid, and the FP pipeline
 adapter's grant is slot 6's grant without it; slot 5's test input does the same without
 the unit.
 
 With refill off, a granted adapter always returns to idle.
 `REGISTER_OUTPUT=1` removes the same-cycle pass-through, adding a cycle to
-every DIV and FP result. The [adapter README](../fu_cdb_adapter/README.md)
+every DIV, FP engine/divider, and vector-config result (the FP pipeline adapter
+keeps `REGISTER_OUTPUT=0`). The [adapter README](../fu_cdb_adapter/README.md)
 describes each parameter.
 
 A pending ALU adapter receives no input; simulation asserts this for both
@@ -490,7 +492,8 @@ This is safe because:
   the CDB is two lanes wide. The wrapper asserts that every injected packet is
   also broadcast in the same cycle.
 - The token is built from registered LQ state and ignores recovery. During
-  recovery INT_RS and MEM_RS accept no dispatch and select no entry for stage 2.
+  recovery INT_RS, MEM_RS, and FP_RS accept no dispatch and select no entry for
+  stage 2.
   A packet in stage 2 captured its operands earlier, so a token in a
   recovery cycle can only mark sources ready in surviving resident entries. A
   surviving consumer is older than the recovery point, so its producer load is

@@ -216,11 +216,8 @@ same-cycle alignment with other counters shifts.
 | 40 | `MEM_RS_TWO_READY_ONE_ISSUED` | cycle | MEM_RS issued while two or more entries had all operands ready, so its single issue port was the limit (registered in the RS, one cycle late) |
 | 41 | `CDB_OVERSUBSCRIBED` | cycle | Three or more FU completions requested the two-lane CDB, so at least one had to wait (registered in the wrapper, one cycle late) |
 
-The IF 2-wide rate is 24 / 23. Counters 25–30 are mutually exclusive. Their
-sum equals the 1-wide handoffs (23 − 24), except for handoffs held 1-wide by a
-pending slot-1 prediction (such as a released predecessor whose slot-2 branch,
-compressed or 32-bit at an odd halfword, waits for its own slot-1 handoff),
-which go uncounted.
+The IF 2-wide rate is 24 / 23. Counters 25–30 are mutually exclusive and
+partition the 1-wide handoffs, so their sum equals `23 − 24`.
 
 The dispatch 2-wide rate is 32 / 0, and the number of instructions
 dispatched is 0 + 32.

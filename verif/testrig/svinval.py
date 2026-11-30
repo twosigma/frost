@@ -30,8 +30,10 @@ vectors) and then mixes:
 
 Each trace is one .noshrink strand: privilege, register values, and translation
 ordering depend on earlier instructions. Removing individual instructions can
-turn an ordered access into a legal stale-translation result that differs from
-Sail's fresh walk.
+allow either side to keep the old mapping until an invalidation that covers
+it; Sail 0.16 caches translations in a 64-entry direct-mapped, ASID-tagged TLB
+that only SFENCE.VMA and SINVAL.VMA flush, so an access that is legal on both
+sides can still differ between them.
 """
 
 import random
