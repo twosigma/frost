@@ -35,8 +35,8 @@
  *
  * Each slot has one fill engine. The window's two lines can fill concurrently;
  * a non-straddling window may prefetch the following line. A straddling
- * window is short: it is ready on word 0 alone and publishes word 1 as
- * faulted, and the front end steps +4 after it to the next line's word 0, so
+ * window is short: it is ready on word 0 alone (word 1 unused), and the
+ * front end steps +4 after it to the next line's word 0, so
  * a straight-line stream realigns and never waits on two lines. Retargeted fills
  * complete into their slots because the line port cannot abort. Invalidation
  * discards pending fills so pre-fence.i data cannot revalidate a slot.
@@ -114,8 +114,8 @@ module fetch_provider #(
     output logic [riscv_pkg::XLEN-3:0] o_served_prev_word,
     output logic o_served_prev_word_valid,
     // Per-word fault flags of the served window ({fault, page kind}). Word 1
-    // of a short window (last word of a FETCH_LINE_BYTES line) reads as
-    // faulted: the front end never uses it.
+    // of a short window (last word of a FETCH_LINE_BYTES line) is unused by
+    // the front end; its payload may be undefined.
     output logic o_served_fault0,
     output logic o_served_fault0_page,
     output logic o_served_fault1,
@@ -505,9 +505,9 @@ module fetch_provider #(
   // pair forms no window at all.
   //
   // A window at the last word of a FETCH_LINE_BYTES line is short: the front
-  // end steps +4 after it and never uses its word 1, so it needs word 0 only
-  // and publishes word 1 as faulted (which vetoes any fast-BTB prediction into
-  // word 1). With LINE_BYTES == FETCH_LINE_BYTES that is exactly a straddling
+  // end steps +4 after it and never uses its word 1 (if_stage vetoes any
+  // fast-BTB prediction into it), so it needs word 0 only; word 1's payload is
+  // then undefined. With LINE_BYTES == FETCH_LINE_BYTES that is exactly a straddling
   // window, and every other window's word 1 shares word 0's line, so readiness
   // reduces to word 0. Prefetch selection is unchanged: a straddle still fills
   // word 1's line, which the next (line-aligned) window needs.
@@ -581,8 +581,7 @@ module fetch_provider #(
     served_prev_word_valid_q <= |fetch_addr[riscv_pkg::XLEN-1:2];
     served_fault0_q <= window_fault0;
     served_fault0_page_q <= fetch_fault0_page;
-    // A short window's word 1 is never used: publish it as faulted.
-    served_fault1_q <= window_fault1 || window_short;
+    served_fault1_q <= window_fault1;
     served_fault1_page_q <= fetch_fault1_page;
     bank_sel_q <= fetch_addr[2];
     ddr_instr_q <= {ddr_word1, ddr_word0};
@@ -1276,7 +1275,7 @@ module fetch_provider #(
   logic f_pair_served_valid_q;
   logic [3:0] f_pair_served_translation_q;
   logic [1:0] f_pair_error_q, f_pair_data_q;
-  // A short window (last word of a fetch line) publishes word 1 as faulted.
+  // A short window (last word of a fetch line) is ready on word 0 alone.
   logic f_pair_short_q;
   wire f_pair_raw_error0 = slot_valid_q[win_line0[0]] && slot_error_q[win_line0[0]] &&
       slot_line_q[win_line0[0]] == win_line0;
@@ -1376,11 +1375,11 @@ module fetch_provider #(
         p_pair_published_faults :
         assert ({o_served_fault0, o_served_fault0_page, o_served_fault1, o_served_fault1_page} == {
           ask_fault0_q || f_pair_error_q[0], ask_fault0_page_q,
-          ask_fault1_q || f_pair_error_q[1] || f_pair_short_q, ask_fault1_page_q
+          ask_fault1_q || f_pair_error_q[1], ask_fault1_page_q
         });
         p_pair_published_payload :
         assert ((o_served_fault0 || f_pair_data_q[0]) &&
-                (o_served_fault0 || o_served_fault1 || f_pair_data_q[1]));
+                (o_served_fault0 || o_served_fault1 || f_pair_short_q || f_pair_data_q[1]));
       end
       if ($past(i_invalidate))
         p_pair_invalidate_expires : assert (!ask_pa_valid_q);

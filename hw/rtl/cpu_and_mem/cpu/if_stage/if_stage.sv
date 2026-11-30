@@ -219,6 +219,8 @@ module if_stage #(
     logic [riscv_pkg::BpDirIdxBits-3:0] even_dir_idx;
     // Short window: the request is the last word of a fetch line (word 0 only).
     logic short_win;
+    // span_veto, or a short window's fast-BTB prediction into word 1.
+    logic btb_veto;
     logic span_veto;
     logic span_tail;
     logic btb_taken;
@@ -1277,7 +1279,11 @@ module if_stage #(
   logic f1_false_btb;
 
   assign f1_btb_pos = f1_src_btb_pos;
-  assign f1_btb_fault = f1_fault0_eff ||
+  // f1_req_q.btb_veto registers span_veto together with a short window's
+  // prediction into word 1 (positions 2-3, or a 32-bit instruction at hw[1]):
+  // word 1 belongs to the next line's window, so F1 rejects it as a false BTB
+  // (a resteer to pc + 4, or a span cancel) without a new input on this cone.
+  assign f1_btb_fault = i_instr_fault0 || f1_req_q.btb_veto ||
       (i_instr_fault1 && (f1_btb_pos[1] || (f1_btb_pos == 2'd1 && !hw_comp[1])));
 
   always_comb begin
@@ -1658,14 +1664,18 @@ module if_stage #(
       f1_req_q.btb_is_call        <= 1'b0;
       f1_req_q.btb_is_return      <= 1'b0;
       f1_req_q.ras_ckpt_from_live <= 1'b0;
+      f1_req_q.btb_veto           <= 1'b0;
     end else if (f1_req_data_we) begin
-      f1_start_off_q              <= pc[1];
-      f1_req_q.span_veto          <= f0_span_fault_veto;
-      f1_req_q.span_tail          <= i_instr_valid && f0_span_btb_fire;
-      f1_req_q.btb_taken          <= f0_btb_valid;
-      f1_req_q.btb_is_span        <= f0_btb_valid && btb_is_span;
-      f1_req_q.btb_is_call        <= btb_is_call;
-      f1_req_q.btb_is_return      <= btb_is_return;
+      f1_start_off_q <= pc[1];
+      f1_req_q.span_veto <= f0_span_fault_veto;
+      f1_req_q.btb_veto <= f0_span_fault_veto || (&pc[$clog2(
+          FETCH_LINE_BYTES
+      )-1:2] && (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed)));
+      f1_req_q.span_tail <= i_instr_valid && f0_span_btb_fire;
+      f1_req_q.btb_taken <= f0_btb_valid;
+      f1_req_q.btb_is_span <= f0_btb_valid && btb_is_span;
+      f1_req_q.btb_is_call <= btb_is_call;
+      f1_req_q.btb_is_return <= btb_is_return;
       f1_req_q.ras_ckpt_from_live <= ras_restore_pure_pop_q;
     end
   end
