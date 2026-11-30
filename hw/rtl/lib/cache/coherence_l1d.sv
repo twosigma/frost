@@ -2784,9 +2784,11 @@ module coherence_l1d #(
       if (active && phase_q == LookupWait && array_valid && operation_q == LookaheadOp)
         store_read_turn_q <= 1'b1;
       if (store_pop && operation_q == GrantOp) store_read_turn_q <= 1'b1;
+      // A speculative endpoint serving an attached demand consumes the read
+      // turn, matching the demand classification in grant_store_turn_next.
       if (active && ((phase_q == Lookup && operation_q == ReadOp) ||
           ((phase_q == Lookup || phase_q == LookupWait) && operation_q == GrantOp &&
-           !selected_grant_store && !grant_prefetch_q)))
+           !selected_grant_store && (!grant_prefetch_q || ld_pf_attached_q[grant_ep_q]))))
         store_read_turn_q <= 1'b0;
       grant_store_turn_q <= grant_store_turn_next;
       demand_load_grant_hold_q <= demand_load_grant_eligible && !grant_store_turn_next;
@@ -5167,7 +5169,7 @@ module coherence_l1d #(
 `ifdef FORMAL
 `ifdef STORE_BANK_PROOF
   always_ff @(posedge i_clk) if (!i_rst) begin
-    if (array_ready && ((active && phase_q == Lookup) || probe_launch)) begin
+    if (array_ready && ((active && phase_q == Lookup) || probe_launch || grant_launch)) begin
       p_store_no_bank_exact : assert (array_no_bank == (phase_q == Lookup && !probe_launch &&
           ((operation_q == StoreOp &&
             !store_zero[store_head_index] && !store_twin[store_head_index]) ||
@@ -5198,6 +5200,8 @@ module coherence_l1d #(
     c_look_no_bank_take : cover (active && operation_q == LookaheadOp && path_take && f_store_tags);
     c_look_no_bank_miss : cover (active && phase_q == LookupWait && array_valid &&
         operation_q == LookaheadOp && array_resp_no_bank && !array_hit && f_row_tainted);
+    c_look_no_bank_hint_port : cover (active && phase_q == Lookup &&
+        operation_q == LookaheadOp && array_no_bank && hint_port_take);
   end
 `endif
 `ifdef STORE_DATA_PROOF

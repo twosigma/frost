@@ -3019,3 +3019,72 @@ async def stage1_attach_and_speculative_grant_priority_without_starvation(
         await b.complete(idx)
     await b.checked()
     assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def promoted_grant_consumes_waiting_read_turn(dut: Any) -> None:
+    """A promoted prefetch consumes the read turn earned by a store lookup."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 4:
+        return
+    await b.reset()
+    base = 0x80030020
+    await b.seed_before(base)
+    await b.issue(0, base)
+    await b.issue(1, base + 32)
+    await b.requests_at_least(3)
+    pf_idx = next(i for i, (_, req) in enumerate(b.requests) if req[2] == base + 64)
+    pf_ep = b.requests[pf_idx][0]
+    assert (b.get("ld_prefetch_q") >> pf_ep) & 1
+    for idx in range(len(b.requests)):
+        if idx != pf_idx:
+            await b.send_grant(idx)
+            await b.complete(idx)
+    await b.set(i_read_ready=1)
+    for _ in range(40):
+        if 0 not in b.expected and 1 not in b.expected:
+            break
+        await b.tick()
+    await b.issue(2, base + 64)
+    await b.attached(1 << 2, pf_ep, merged=False)
+    assert (b.get("ld_pf_attached_q") >> pf_ep) & 1
+
+    # Allocate the other load before the store: the final store lookup leaves
+    # its read turn pending, without forcing any internal controller state.
+    other_idx = len(b.requests)
+    await b.issue(4, 0x80054000)
+    await b.requests_at_least(other_idx + 1)
+    other_ep = b.requests[other_idx][0]
+    store_idx = len(b.requests)
+    await b.store(0x80050000, 0x135724689ABCDEF0)
+    await b.requests_at_least(store_idx + 1)
+    store_ep = b.requests[store_idx][0]
+    assert len({pf_ep, other_ep, store_ep}) == 3
+    assert b.get("store_read_turn_q")
+
+    await _hold_on_probe(b, 0x80058000)
+    await b.send_grant(store_idx)
+    await b.send_grant(pf_idx)
+    await b.tick(2)
+    assert b.get("store_read_turn_q") and b.get("read_waiting_q")
+    await b.set(i_r_ready=1)
+    order: list[int] = []
+    other_granted = False
+    for _ in range(160):
+        if b.get("grant_valid") and b.get("grant_accept"):
+            order.append(b.get("grant_pick"))
+            if len(order) == 3:
+                break
+        if order and not other_granted and b.get("phase_q") != 0:
+            await b.send_grant(other_idx)
+            other_granted = True
+            continue
+        await b.tick()
+    assert order == [pf_ep, store_ep, other_ep], (
+        f"Promoted demand must consume the pending read turn: {order}; "
+        f"expected {[pf_ep, store_ep, other_ep]}"
+    )
+    for idx in (pf_idx, store_idx, other_idx):
+        await b.complete(idx)
+    await b.checked()
+    assert not b.get("o_fatal")

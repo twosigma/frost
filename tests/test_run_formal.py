@@ -91,8 +91,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home_twin", "home_twin_addr40"): 660,
     ("coherence_sc_wa", "sc_wa_s0_prove"): 600,
     ("coherence_sc_wa", "sc_wa_s1_prove"): 600,
-    ("coherence_sc_wa", "sc_wa_s2_prove"): 600,
-    ("coherence_sc_wa", "sc_wa_s3_prove"): 600,
+    ("coherence_sc_wa", "sc_wa_s2_prove"): 780,
+    ("coherence_sc_wa", "sc_wa_s3_prove"): 780,
     ("coherence_sc_wa", "sc_wa_s0_cover"): 1200,
     ("coherence_sc_wa", "sc_wa_s1_cover"): 1200,
     ("coherence_sc_wa", "sc_wa_s2_cover"): 1200,
@@ -214,7 +214,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_load_same"): 3300,
     ("coherence_store_boundary", "bmc_amo_same"): 12600,
     ("coherence_store_boundary", "bmc_amo_other"): 6900,
-    ("coherence_store_boundary", "bmc_amo_other_home_state"): 660,
+    ("coherence_store_boundary", "bmc_amo_other_home_state"): 960,
     ("coherence_store_boundary", "bmc_amo_other_home_id"): 14700,
     ("coherence_store_boundary", "bmc_amo_other_c2b"): 6900,
     ("coherence_store_boundary", "bmc_amo_same_owner"): 3300,
@@ -3607,11 +3607,11 @@ SBY_TASKS = [
     ),
     (
         "coh_store_bank_multi_prove",
-        "Multi-endpoint store and lookahead no-bank classification and scratch-byte isolation.",
+        "Multi-endpoint store and lookahead no-bank classification with prefetch and scratch-byte isolation.",
     ),
     (
         "coh_store_bank_multi_cover",
-        "Multi-endpoint store and lookahead bank-sharing hits, misses and scratch capture.",
+        "Multi-endpoint store and lookahead demand/prefetch bank sharing, misses and scratch capture.",
     ),
     (
         "coh_arbiter24_prove",
@@ -5362,6 +5362,22 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert 5 * (grant_limit + FORMAL_SHARD_SETUP_S) < 4 * shard_timeouts_s[grant_shard]
     grant_ci_estimate_s = 2813.92 * 10568.134440 / 4572.087639
     assert grant_limit >= 2.2 * grant_ci_estimate_s
+    for shard_name, minutes in (
+        ("Coherence store lookup banks", 240),
+        ("Store boundary AMO other C2b", 180),
+    ):
+        assert shard_timeouts_s[shard_name] == minutes * 60
+        assert 5 * (sum(selected_limits_s[shard_name]) + FORMAL_SHARD_SETUP_S) < (
+            4 * shard_timeouts_s[shard_name]
+        ), (shard_name, selected_limits_s[shard_name], minutes)
+    for target, task, measured_task_s in (
+        ("coherence_store_boundary", "bmc_amo_other_home_state", 413.96),
+        ("coherence_l1d", "coh_l1d_local_cover", 340.16),
+        ("coherence_sc_wa", "sc_wa_s2_prove", 308.67),
+        ("coherence_sc_wa", "sc_wa_s3_prove", 321.25),
+    ):
+        assert sby_timeouts[target][task] >= 2.2 * measured_task_s
+        assert formal_task_timeout_s(target, task) >= sby_timeouts[target][task]
     assert len(selected_by_shard["Coherence L1D zero cover"]) == 1
     assert len(selected_by_shard["Coherence L1D local holds"]) == 1
     for task in ("prove", "cover"):
@@ -15282,7 +15298,7 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_load_same", 3300),
         ("coherence_store_boundary", "bmc_amo_same", 12600),
         ("coherence_store_boundary", "bmc_amo_other", 6900),
-        ("coherence_store_boundary", "bmc_amo_other_home_state", 660),
+        ("coherence_store_boundary", "bmc_amo_other_home_state", 960),
         ("coherence_store_boundary", "bmc_amo_other_home_id", 14700),
         ("coherence_store_boundary", "bmc_amo_other_c2b", 6900),
         ("coherence_store_boundary", "bmc_amo_same_owner", 3300),
