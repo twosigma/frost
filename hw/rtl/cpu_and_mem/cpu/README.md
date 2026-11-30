@@ -1024,8 +1024,8 @@ Floating-point arithmetic uses the same queue. A vector FP instruction is an FP
 instruction for `mstatus.FS` (Off makes it illegal, at ID and again at
 allocation) and uses `frm`: a reserved rounding mode makes every vector FP
 instruction illegal at allocation, including moves and compares, which the
-specification permits. A `VARITH_F` instruction obtains its f-register operand through FP_RS,
-including ordinary producer dependencies and flush handling. The FP engine
+specification permits. A `VARITH_F` instruction obtains its f-register operand
+through FP_RS, including ordinary producer dependencies and flush handling. The FP engine
 returns the raw scalar bits on CDB slot 4 with zero flags; retirement carries
 that value into the committed vector queue. The vector lane applies NaN boxing
 and raises flags only for active elements. `vfmv.f.s`

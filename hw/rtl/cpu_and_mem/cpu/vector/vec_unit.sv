@@ -81,8 +81,7 @@ module vec_unit #(
     output logic                                                 o_fp_flags_valid,
     output logic                    [                       4:0] o_fp_flags,
     // Optional standalone OPFVF scalar service (cpu_ooo ties this request low):
-    // read at the
-    // ROB head through the register files' extra read port (o_rf_read_addr)
+    // read at the ROB head through the register files' extra read port (o_rf_read_addr)
     input  logic                                                 i_alloc_is_vfscalar,
     input  logic                    [                      63:0] i_fp_read_data,
     // ROB head & ordering inputs

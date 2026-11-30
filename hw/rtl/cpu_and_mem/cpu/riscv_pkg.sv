@@ -1150,7 +1150,7 @@ package riscv_pkg;
     // zero to rd. It reads no register and selects no ALU result group.
     MOP,
     VARITH_F,                   // V: vector FP arithmetic with an f-register scalar operand,
-                                // read at the ROB head; the engine executes it after commit
+                                // captured through FP_RS; the engine executes it after commit
     VTOF,                       // V: vfmv.f.s, executed off the ROB head once source writes
                                 // drain; no reservation station
     VARITH_C,                   // Cryptographic element groups
