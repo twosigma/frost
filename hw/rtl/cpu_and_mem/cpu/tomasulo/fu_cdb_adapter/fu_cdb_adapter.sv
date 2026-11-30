@@ -288,158 +288,191 @@ module fu_cdb_adapter #(
     end
   end
 
+  // When pending and not partially flushed: output is always valid
+  always_comb begin
+    if (i_rst_n && result_pending && !partial_flush_held) begin
+      p_pending_valid : assert (o_fu_complete.valid);
+    end
+  end
+
+  // When idle with valid input and not partially flushed: pass-through mode
+  // presents output immediately; registered-output mode captures first.
+  always_comb begin
+    if (!REGISTER_OUTPUT && !result_pending && i_fu_result.valid && !partial_flush_input) begin
+      p_passthrough_valid : assert (o_fu_complete.valid);
+      p_passthrough_exc :
+      assert (o_fu_complete.exception == i_fu_result.exception &&
+              o_fu_complete.exc_cause == i_fu_result.exc_cause &&
+              o_fu_complete.fp_flags == i_fu_result.fp_flags);
+    end
+    if (REGISTER_OUTPUT && !result_pending) begin
+      p_registered_idle_output_invalid : assert (!o_fu_complete.valid);
+    end
+  end
+
+  // A completion is never offered for a result that a partial flush kills in
+  // this cycle, whether held or passing through.
+  always_comb begin
+    if (result_pending && partial_flush_held) begin
+      p_partial_flush_held_suppresses_valid : assert (!o_fu_complete.valid);
+    end
+    if (!REGISTER_OUTPUT && !result_pending && partial_flush_input) begin
+      p_partial_flush_input_suppresses_valid : assert (!o_fu_complete.valid);
+    end
+  end
+
+  // Without grant refill, a grant always empties the adapter: a result
+  // arriving with the grant is not captured.
+  always @(posedge i_clk) begin
+    if (f_past_valid && !ALLOW_GRANT_REFILL && $past(result_pending && i_grant)) begin
+      p_no_grant_refill : assert (!result_pending);
+    end
+  end
+
   // o_result_pending mirrors internal state
   always_comb begin
     p_pending_equals_output : assert (o_result_pending == result_pending);
   end
 
-  // Pass-through vs registered-output mode assertions (gated by static mode so
-  // non-applicable modes do not leave vacuous branches).
-  generate
-    if (!REGISTER_OUTPUT) begin : gen_passthrough_asserts
-      always_comb begin
-        if (!result_pending && i_fu_result.valid && !partial_flush_input) begin
-          p_passthrough_valid : assert (o_fu_complete.valid);
-          p_passthrough_tag : assert (o_fu_complete.tag == i_fu_result.tag);
-          p_passthrough_value : assert (o_fu_complete.value == i_fu_result.value);
-          p_passthrough_exc :
-          assert (o_fu_complete.exception == i_fu_result.exception &&
-                  o_fu_complete.exc_cause == i_fu_result.exc_cause &&
-                  o_fu_complete.fp_flags == i_fu_result.fp_flags);
-        end
-        if (!result_pending && partial_flush_input) begin
-          p_partial_flush_input_suppresses_valid : assert (!o_fu_complete.valid);
-        end
-      end
-    end else begin : gen_registered_asserts
-      always_comb begin
-        if (!result_pending) begin
-          p_registered_idle_output_invalid : assert (!o_fu_complete.valid);
-        end
-      end
+  // Tag stable while pending (no grant, no flush, no partial flush)
+  always @(posedge i_clk) begin
+    if (f_past_valid && i_rst_n && $past(
+            i_rst_n
+        ) && $past(
+            result_pending
+        ) && result_pending && !partial_flush_held && !$past(
+            i_grant
+        ) && !$past(
+            i_flush
+        ) && !$past(
+            partial_flush_held
+        )) begin
+      p_tag_stable : assert (o_fu_complete.tag == $past(o_fu_complete.tag));
     end
+  end
 
-    if (!ALLOW_GRANT_REFILL_PAYLOAD_WRITE) begin : gen_simplified_payload_asserts
-      // In this mode, every valid input is captured and must arrive while idle.
-      always @(posedge i_clk) begin
-        if (f_past_valid && i_rst_n && $past(i_rst_n) && $past(i_fu_result.valid)) begin
-          p_simplified_payload_capture : assert (held_result == $past(i_fu_result));
-        end
-      end
+  // Value stable while pending (no grant, no flush, no partial flush)
+  always @(posedge i_clk) begin
+    if (f_past_valid && i_rst_n && $past(
+            i_rst_n
+        ) && $past(
+            result_pending
+        ) && result_pending && !partial_flush_held && !$past(
+            i_grant
+        ) && !$past(
+            i_flush
+        ) && !$past(
+            partial_flush_held
+        )) begin
+      p_value_stable : assert (o_fu_complete.value == $past(o_fu_complete.value));
     end
+  end
 
-    if (ALWAYS_GRANTED) begin : gen_always_granted_asserts
-      // Even without pending state, every valid input updates o_held_value.
-      always @(posedge i_clk) begin
-        if (f_past_valid && i_rst_n && $past(i_rst_n && i_fu_result.valid)) begin
-          p_always_granted_held_value : assert (o_held_value == $past(i_fu_result.value));
-        end
-      end
-    end else begin : gen_pending_asserts
-      // When pending and not partially flushed: output is always valid
-      always_comb begin
-        if (i_rst_n && result_pending && !partial_flush_held) begin
-          p_pending_valid : assert (o_fu_complete.valid);
-        end
-        if (result_pending && partial_flush_held) begin
-          p_partial_flush_held_suppresses_valid : assert (!o_fu_complete.valid);
-        end
-      end
-
-      if (!ALLOW_GRANT_REFILL) begin : gen_no_grant_refill_assert
-        // Without grant refill, a grant always empties the adapter: a result
-        // arriving with the grant is not captured.
-        always @(posedge i_clk) begin
-          if (f_past_valid && $past(result_pending && i_grant)) begin
-            p_no_grant_refill : assert (!result_pending);
-          end
-        end
-      end
-
-      // Tag, value, and exception fields stable while pending
-      always @(posedge i_clk) begin
-        if (f_past_valid && i_rst_n && $past(
-                i_rst_n
-            ) && $past(
-                result_pending
-            ) && result_pending && !partial_flush_held && !$past(
-                i_grant
-            ) && !$past(
-                i_flush
-            ) && !$past(
-                partial_flush_held
-            )) begin
-          p_tag_stable : assert (o_fu_complete.tag == $past(o_fu_complete.tag));
-          p_value_stable : assert (o_fu_complete.value == $past(o_fu_complete.value));
-          p_exc_stable :
-          assert (o_fu_complete.exception == $past(
-              o_fu_complete.exception
-          ) && o_fu_complete.exc_cause == $past(
-              o_fu_complete.exc_cause
-          ) && o_fu_complete.fp_flags == $past(
-              o_fu_complete.fp_flags
-          ));
-        end
-      end
-
-      // Latch correctness: after captured idle input, next-cycle output matches.
-      always @(posedge i_clk) begin
-        if (f_past_valid && i_rst_n && $past(
-                i_rst_n
-            ) && !$past(
-                result_pending
-            ) && $past(
-                i_fu_result.valid
-            ) && (REGISTER_OUTPUT || !$past(
-                i_grant
-            )) && !$past(
-                i_flush
-            ) && !$past(
-                partial_flush_input
-            ) && !partial_flush_held) begin
-          p_latch_correct : assert (o_fu_complete == $past(i_fu_result));
-        end
-      end
-
-      // Grant clears pending (when no new input, no flush)
-      always @(posedge i_clk) begin
-        if (f_past_valid && i_rst_n && $past(
-                result_pending
-            ) && $past(
-                i_grant
-            ) && !$past(
-                i_fu_result.valid
-            ) && !$past(
-                i_flush
-            ) && !$past(
-                partial_flush_held
-            )) begin
-          p_grant_clears : assert (!result_pending);
-        end
-      end
-
-      // Flush clears pending
-      always @(posedge i_clk) begin
-        if (f_past_valid && i_rst_n && $past(i_flush)) begin
-          p_flush_clears : assert (!result_pending);
-        end
-      end
-
-      // Partial flush of held result clears pending
-      always @(posedge i_clk) begin
-        if (f_past_valid && i_rst_n && $past(partial_flush_held) && !$past(i_flush)) begin
-          p_partial_flush_clears : assert (!result_pending);
-        end
-      end
-
-      // A reset edge leaves the adapter idle, whatever it held.
-      always @(posedge i_clk) begin
-        if (f_past_valid && !$past(i_rst_n)) begin
-          p_reset_idle : assert (!result_pending);
-        end
-      end
+  // Exception fields stable while pending (no grant, no flush, no partial flush)
+  always @(posedge i_clk) begin
+    if (f_past_valid && i_rst_n && $past(
+            i_rst_n
+        ) && $past(
+            result_pending
+        ) && result_pending && !partial_flush_held && !$past(
+            i_grant
+        ) && !$past(
+            i_flush
+        ) && !$past(
+            partial_flush_held
+        )) begin
+      p_exc_stable :
+      assert (o_fu_complete.exception == $past(
+          o_fu_complete.exception
+      ) && o_fu_complete.exc_cause == $past(
+          o_fu_complete.exc_cause
+      ) && o_fu_complete.fp_flags == $past(
+          o_fu_complete.fp_flags
+      ));
     end
-  endgenerate
+  end
+
+  // Pass-through: tag matches input (when not partially flushed)
+  always_comb begin
+    if (!REGISTER_OUTPUT && !result_pending && i_fu_result.valid && !partial_flush_input) begin
+      p_passthrough_tag : assert (o_fu_complete.tag == i_fu_result.tag);
+    end
+  end
+
+  // Pass-through: value matches input (when not partially flushed)
+  always_comb begin
+    if (!REGISTER_OUTPUT && !result_pending && i_fu_result.valid && !partial_flush_input) begin
+      p_passthrough_value : assert (o_fu_complete.value == i_fu_result.value);
+    end
+  end
+
+  // Latch correctness: after captured idle input, next-cycle output matches.
+  always @(posedge i_clk) begin
+    if (f_past_valid && i_rst_n && $past(
+            i_rst_n
+        ) && !$past(
+            result_pending
+        ) && $past(
+            i_fu_result.valid
+        ) && (REGISTER_OUTPUT || !$past(
+            i_grant
+        )) && !$past(
+            i_flush
+        ) && !$past(
+            partial_flush_input
+        ) && !partial_flush_held) begin
+      p_latch_correct : assert (o_fu_complete == $past(i_fu_result));
+    end
+  end
+
+  // In this mode, every valid input is captured and must arrive while idle.
+  always @(posedge i_clk) begin
+    if (f_past_valid && i_rst_n && !ALLOW_GRANT_REFILL_PAYLOAD_WRITE && $past(
+            i_rst_n
+        ) && $past(
+            i_fu_result.valid
+        )) begin
+      p_simplified_payload_capture : assert (held_result == $past(i_fu_result));
+    end
+  end
+
+  // Grant clears pending (when no new input, no flush)
+  always @(posedge i_clk) begin
+    if (f_past_valid && i_rst_n && $past(
+            result_pending
+        ) && $past(
+            i_grant
+        ) && !$past(
+            i_fu_result.valid
+        ) && !$past(
+            i_flush
+        ) && !$past(
+            partial_flush_held
+        )) begin
+      p_grant_clears : assert (!result_pending);
+    end
+  end
+
+  // Flush clears pending
+  always @(posedge i_clk) begin
+    if (f_past_valid && i_rst_n && $past(i_flush)) begin
+      p_flush_clears : assert (!result_pending);
+    end
+  end
+
+  // Partial flush of held result clears pending
+  always @(posedge i_clk) begin
+    if (f_past_valid && i_rst_n && $past(partial_flush_held) && !$past(i_flush)) begin
+      p_partial_flush_clears : assert (!result_pending);
+    end
+  end
+
+  // A reset edge leaves the adapter idle, whatever it held.
+  always @(posedge i_clk) begin
+    if (f_past_valid && !$past(i_rst_n)) begin
+      p_reset_idle : assert (!result_pending);
+    end
+  end
 
   // -------------------------------------------------------------------------
   // Cover properties
@@ -447,13 +480,102 @@ module fu_cdb_adapter #(
   always @(posedge i_clk) begin
     if (i_rst_n) begin
       cover_idle : cover (!result_pending && !i_fu_result.valid);
+
       cover_passthrough_granted : cover (!result_pending && i_fu_result.valid && i_grant);
+
+      cover_passthrough_not_granted : cover (!result_pending && i_fu_result.valid && !i_grant);
+
+      cover_grant_clears : cover (result_pending && i_grant && !i_fu_result.valid);
+
+      cover_back_to_back : cover (result_pending && i_grant && i_fu_result.valid);
+
+      cover_flush_pending : cover (result_pending && i_flush);
+
+      cover_partial_flush_pending : cover (partial_flush_held);
+
       cover_partial_flush_passthrough : cover (partial_flush_input);
+    end
+    if (f_past_valid && !i_rst_n) begin
+      cover_reset_while_pending : cover (result_pending);
+    end
+    if (i_rst_n) begin
+      cover_partial_flush_held_offered : cover (result_pending && partial_flush_held);
     end
   end
 
   generate
-    if (ALWAYS_GRANTED) begin : gen_always_granted_covers
+    if (REGISTER_OUTPUT) begin : gen_registered_output_cover
+      // A captured result reaches the registered output.
+      always @(posedge i_clk) begin
+        if (i_rst_n) cover_registered_output_valid : cover (o_fu_complete.valid);
+      end
+    end
+  endgenerate
+
+  // -------------------------------------------------------------------------
+  // A tag squashed in held state or an incoming refill must not reappear on a
+  // valid output until a new input presents it under ROB tag reuse. See the
+  // tomasulo README, "CDB priority and tag reuse".
+  // -------------------------------------------------------------------------
+  (* anyconst *) logic [TagW-1:0] f_watch_tag;
+
+  logic f_watch_squashed_now;
+  assign f_watch_squashed_now = (i_flush_en && is_younger(
+      f_watch_tag, i_flush_tag, i_rob_head_tag
+  ) && ((result_pending && held_result.tag == f_watch_tag) ||
+        (i_fu_result.valid && i_fu_result.tag == f_watch_tag))) ||
+      (i_flush && ((result_pending && held_result.tag == f_watch_tag) ||
+                   (i_fu_result.valid && i_fu_result.tag == f_watch_tag)));
+
+  logic f_watch_refire;
+  assign f_watch_refire = i_fu_result.valid && (i_fu_result.tag == f_watch_tag);
+
+  logic f_watch_dead_q;
+  initial f_watch_dead_q = 1'b0;
+  always @(posedge i_clk) begin
+    if (!i_rst_n) f_watch_dead_q <= 1'b0;
+    else if (f_watch_squashed_now) f_watch_dead_q <= 1'b1;
+    else if (f_watch_refire) f_watch_dead_q <= 1'b0;
+  end
+
+  always_comb begin
+    if (i_rst_n && f_watch_dead_q && !f_watch_refire && o_fu_complete.valid) begin
+      p_no_stale_output : assert (o_fu_complete.tag != f_watch_tag);
+    end
+  end
+
+  always @(posedge i_clk) begin
+    if (i_rst_n) begin
+      cover_watch_squashed_held : cover (f_watch_squashed_now && result_pending);
+      cover_watch_squashed_refill :
+      cover (f_watch_squashed_now && result_pending && i_grant && i_fu_result.valid);
+    end
+  end
+
+  // Cover the adapter staying pending for two or more cycles (contention),
+  // counting grant-refill cycles.
+  reg [1:0] f_pending_count;
+  initial f_pending_count = 2'd0;
+  always @(posedge i_clk) begin
+    if (!i_rst_n || !result_pending) f_pending_count <= 2'd0;
+    else if (f_pending_count < 2'd3) f_pending_count <= f_pending_count + 2'd1;
+  end
+
+  always @(posedge i_clk) begin
+    if (i_rst_n) begin
+      cover_multi_cycle_pending : cover (f_pending_count >= 2'd2 && result_pending);
+    end
+  end
+
+  generate
+    if (ALWAYS_GRANTED) begin : gen_always_granted_formal
+      // Even without pending state, every valid input updates o_held_value.
+      always @(posedge i_clk) begin
+        if (f_past_valid && i_rst_n && $past(i_rst_n && i_fu_result.valid)) begin
+          p_always_granted_held_value : assert (o_held_value == $past(i_fu_result.value));
+        end
+      end
+
       always @(posedge i_clk) begin
         if (i_rst_n) begin
           cover_always_granted_passthrough_non_younger :
@@ -464,96 +586,6 @@ module fu_cdb_adapter #(
           cover_always_granted_held_value :
           cover (f_past_valid && $past(i_rst_n && i_fu_result.valid) &&
                  (o_held_value == $past(i_fu_result.value)) && (o_held_value != '0));
-        end
-      end
-    end else begin : gen_pending_covers
-      always @(posedge i_clk) begin
-        if (i_rst_n) begin
-          cover_passthrough_not_granted : cover (!result_pending && i_fu_result.valid && !i_grant);
-          cover_grant_clears : cover (result_pending && i_grant && !i_fu_result.valid);
-          cover_flush_pending : cover (result_pending && i_flush);
-          cover_partial_flush_pending : cover (partial_flush_held);
-          cover_partial_flush_held_offered : cover (result_pending && partial_flush_held);
-        end
-        if (f_past_valid && !i_rst_n) begin
-          cover_reset_while_pending : cover (result_pending);
-        end
-      end
-
-      if (ALLOW_GRANT_REFILL_PAYLOAD_WRITE) begin : gen_refill_covers
-        always @(posedge i_clk) begin
-          if (i_rst_n) begin
-            cover_back_to_back : cover (result_pending && i_grant && i_fu_result.valid);
-          end
-        end
-      end
-
-      if (REGISTER_OUTPUT) begin : gen_registered_output_cover
-        // A captured result reaches the registered output.
-        always @(posedge i_clk) begin
-          if (i_rst_n) cover_registered_output_valid : cover (o_fu_complete.valid);
-        end
-      end
-
-      // -----------------------------------------------------------------------
-      // A tag squashed in held state or an incoming refill must not reappear on
-      // a valid output until a new input presents it under ROB tag reuse. See
-      // the tomasulo README, "CDB priority and tag reuse".
-      // -----------------------------------------------------------------------
-      (* anyconst *) logic [TagW-1:0] f_watch_tag;
-
-      logic f_watch_squashed_now;
-      assign f_watch_squashed_now = (i_flush_en && is_younger(
-          f_watch_tag, i_flush_tag, i_rob_head_tag
-      ) && ((result_pending && held_result.tag == f_watch_tag) ||
-            (i_fu_result.valid && i_fu_result.tag == f_watch_tag))) ||
-          (i_flush && ((result_pending && held_result.tag == f_watch_tag) ||
-                       (i_fu_result.valid && i_fu_result.tag == f_watch_tag)));
-
-      logic f_watch_refire;
-      assign f_watch_refire = i_fu_result.valid && (i_fu_result.tag == f_watch_tag);
-
-      logic f_watch_dead_q;
-      initial f_watch_dead_q = 1'b0;
-      always @(posedge i_clk) begin
-        if (!i_rst_n) f_watch_dead_q <= 1'b0;
-        else if (f_watch_squashed_now) f_watch_dead_q <= 1'b1;
-        else if (f_watch_refire) f_watch_dead_q <= 1'b0;
-      end
-
-      always_comb begin
-        if (i_rst_n && f_watch_dead_q && !f_watch_refire && o_fu_complete.valid) begin
-          p_no_stale_output : assert (o_fu_complete.tag != f_watch_tag);
-        end
-      end
-
-      always @(posedge i_clk) begin
-        if (i_rst_n) begin
-          cover_watch_squashed_held : cover (f_watch_squashed_now && result_pending);
-        end
-      end
-
-      if (ALLOW_GRANT_REFILL_PAYLOAD_WRITE) begin : gen_watch_refill_cover
-        always @(posedge i_clk) begin
-          if (i_rst_n) begin
-            cover_watch_squashed_refill :
-            cover (f_watch_squashed_now && result_pending && i_grant && i_fu_result.valid);
-          end
-        end
-      end
-
-      // Cover the adapter staying pending for two or more cycles (contention),
-      // counting grant-refill cycles.
-      reg [1:0] f_pending_count;
-      initial f_pending_count = 2'd0;
-      always @(posedge i_clk) begin
-        if (!i_rst_n || !result_pending) f_pending_count <= 2'd0;
-        else if (f_pending_count < 2'd3) f_pending_count <= f_pending_count + 2'd1;
-      end
-
-      always @(posedge i_clk) begin
-        if (i_rst_n) begin
-          cover_multi_cycle_pending : cover (f_pending_count >= 2'd2 && result_pending);
         end
       end
     end
