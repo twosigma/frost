@@ -564,6 +564,7 @@ module vec_unit #(
   logic vmu_idle, vmu_idle_next, vmu_ready, vmu_done, vmu_cmd_valid;
   logic vmu_store_busy;
   logic [31:0] vmu_load_mask, vmu_store_mask;
+  logic [31:0] vmu_load_mask_kept, vmu_store_mask_kept;
   logic vmu_vmt_done_valid;
   logic [VmtIdxW-1:0] vmu_vmt_done_idx;
   logic zero_vmt_done_valid;
@@ -588,6 +589,9 @@ module vec_unit #(
   // group until its last VRF write, a store's source group until it is
   // captured (vmu_load_mask, vmu_store_mask, from its context registers).
   logic vmu_busy;
+  // The memory unit's busy state a cycle ahead (its idle-after-this-edge
+  // output and the command it accepts now), for the off-head read port.
+  logic vmu_busy_q;
 
   logic [31:0] e_insn;
   logic [63:0] e_scalar;
@@ -653,9 +657,15 @@ module vec_unit #(
   // pre-decoded per-executor issue pulses.
   logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_non_grp;
   assign push = cpush_valid_q;
-  assign pop_grp = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard && !issued_non_grp_q &&
-      e_is_grp_alu && eng_grp_ready;
-  assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard &&
+  // Issue reads the hazard verdict from a register: it is computed a cycle
+  // ahead for the instruction that will be at the head (this one, the next
+  // on a pop, or the one pushed now when the queue empties) against the
+  // memory unit's masks after this edge, the command it accepts now
+  // included. It equals vmu_hazard whenever the queue holds an instruction.
+  logic vmu_hazard_q;
+  assign pop_grp = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
+      !issued_non_grp_q && e_is_grp_alu && eng_grp_ready;
+  assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
       !issued_non_grp_q && eng_idle;
   assign pop_int_exec = pop_non_grp_base && e_is_extra;
   assign pop_fp_exec = pop_non_grp_base && e_is_fp;
@@ -1024,7 +1034,7 @@ module vec_unit #(
   assign ov_port4_req = !flush_spec_d1_q && !ov_partial_killed &&
       (((ov_state_q == OV_IDLE) && (|ov_pend_q)) ||
        (ov_state_q == OV_CHK) || (ov_state_q == OV_RD0));
-  assign ov_port4_busy = !port4_grant[0] || vmu_busy || vhead_port_claim_q;
+  assign ov_port4_busy = !port4_grant[0] || vmu_busy_q || vhead_port_claim_q;
   vec_vrf_read_arbiter u_port4_arbiter (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -1301,6 +1311,53 @@ module vec_unit #(
   assign vmu_accept = vmu_cmd_valid && vmu_ready;
   assign vmu_busy = !vmu_idle;
 
+  // Next cycle's head instruction and its overlap with the memory unit's
+  // registers after this edge. Each candidate head is checked against the
+  // kept masks and the latched descriptor's group (the register group the
+  // memory unit gives the command it accepts) separately, so the pop, push
+  // and accept decisions only select among finished verdicts.
+  logic [$clog2(Depth)-1:0] head_p1;
+  logic nh_from_push;
+  assign head_p1 = head_q + 1'b1;
+  assign nh_from_push = push && (count_q == ($clog2(Depth) + 1)'(pop));
+  function automatic logic vmu_overlap(input logic [31:0] rw, input logic [31:0] wr,
+                                       input logic [31:0] load_mask, input logic [31:0] store_mask);
+    vmu_overlap = |((rw & load_mask) | (wr & store_mask));
+  endfunction
+  function automatic logic cmd_overlap(input logic [31:0] rw, input logic [31:0] wr,
+                                       input logic is_store, input logic [31:0] mask);
+    cmd_overlap = |((is_store ? wr : rw) & mask);
+  endfunction
+  logic [31:0] push_rw_mask;
+  logic hz_stay, hz_adv, hz_push, hz_stay_cmd, hz_adv_cmd, hz_push_cmd, hz_next;
+  assign push_rw_mask = push_rd_mask | push_wr_mask;
+  assign hz_stay = vmu_overlap(e_rw_mask, e_wr_mask, vmu_load_mask_kept, vmu_store_mask_kept);
+  assign hz_adv = vmu_overlap(
+      viq_rw_mask_q[head_p1], viq_wr_mask_q[head_p1], vmu_load_mask_kept, vmu_store_mask_kept
+  );
+  assign hz_push = vmu_overlap(push_rw_mask, push_wr_mask, vmu_load_mask_kept, vmu_store_mask_kept);
+  assign hz_stay_cmd = cmd_overlap(e_rw_mask, e_wr_mask, vmem_desc_is_store_q, vmem_desc_mask_q);
+  assign hz_adv_cmd = cmd_overlap(
+      viq_rw_mask_q[head_p1], viq_wr_mask_q[head_p1], vmem_desc_is_store_q, vmem_desc_mask_q
+  );
+  assign hz_push_cmd = cmd_overlap(
+      push_rw_mask, push_wr_mask, vmem_desc_is_store_q, vmem_desc_mask_q
+  );
+  always_comb begin
+    if (nh_from_push) hz_next = hz_push || (vmu_accept && hz_push_cmd);
+    else if (pop) hz_next = hz_adv || (vmu_accept && hz_adv_cmd);
+    else hz_next = hz_stay || (vmu_accept && hz_stay_cmd);
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      vmu_hazard_q <= 1'b0;
+      vmu_busy_q   <= 1'b0;
+    end else begin
+      vmu_hazard_q <= hz_next;
+      vmu_busy_q   <= !(vmu_idle_next && !vmu_accept);
+    end
+  end
+
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       vmem_desc_valid_q <= 1'b0;
@@ -1366,6 +1423,8 @@ module vec_unit #(
       .o_vmt_done_idx    (vmu_vmt_done_idx),
       .o_load_mask       (vmu_load_mask),
       .o_store_mask      (vmu_store_mask),
+      .o_load_mask_kept  (vmu_load_mask_kept),
+      .o_store_mask_kept (vmu_store_mask_kept),
       .o_store_busy      (vmu_store_busy),
       .o_xr_req          (vmu_xr_req),
       .i_xr_grant        (port4_grant[2]),
@@ -1474,6 +1533,13 @@ module vec_unit #(
       else $error("vec_unit: registered backend idle disagreed with live backend idle");
       assert (!(vmu_done && vmu_idle))
       else $error("vec_unit: vmu_done and vmu_idle asserted in the same cycle");
+      // The registered issue verdict and busy state match the live ones.
+      assert ((count_q == '0) || (vmu_hazard_q == vmu_hazard))
+      else $error("vec_unit: registered memory overlap verdict disagreed with the head");
+      assert (vmu_busy_q == vmu_busy)
+      else $error("vec_unit: registered memory unit busy state disagreed with its idle output");
+      assert (!vmem_desc_valid_q || (vmem_desc_mask_q == u_vmu.cmd_reg_mask))
+      else $error("vec_unit: descriptor register group disagreed with the memory unit's");
       // Serial commands (element runs, partial launches) start in an empty unit.
       assert (!vmu_accept || vmem_desc_free_vmt_q || vmu_idle)
       else $error("vec_unit: a serial memory command launched beside another");
