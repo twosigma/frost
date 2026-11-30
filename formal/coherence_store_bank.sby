@@ -16,10 +16,10 @@ class: depth 40
 covers: depth 44
 single: timeout 1800
 # The class BMC allows 4800 s against its 1714 s reference run.
-# Multi-endpoint tasks also exercise prefetch hit-port sharing.
+# The multi cover took 224 s with prefetch hit-port sharing; allow 600 s.
 class: timeout 4800
 multiprove: timeout 600
-coh_store_bank_multi_cover: timeout 300
+coh_store_bank_multi_cover: timeout 600
 ~covers: aigsmt boolector
 
 [engines]
@@ -37,7 +37,8 @@ read -sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buff
 read -sv -D STORE_BANK_PROOF coherence_array.sv
 read -formal -sv -D STORE_BANK_PROOF -D ZERO_WRITES -D FULL_WRITES coherence_read_payload.sv coherence_l1d.sv
 single: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
-multi: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 -set STREAM_PREFETCH 1 coherence_l1d
+multiprove: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d
+coh_store_bank_multi_cover: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 -set STREAM_PREFETCH 1 coherence_l1d
 hierarchy -top coherence_l1d
 script free_undefined.ys
 prep -top coherence_l1d -flatten

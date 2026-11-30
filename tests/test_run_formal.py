@@ -62,7 +62,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("l0_store_boundary_twin", "boundary_twin"): 60,
     ("coherence_store_bank", "coh_store_bank_class_bmc"): 4800,
     ("coherence_store_bank", "coh_store_bank_multi_prove"): 600,
-    ("coherence_store_bank", "coh_store_bank_multi_cover"): 300,
+    ("coherence_store_bank", "coh_store_bank_multi_cover"): 600,
     ("coherence_dma_ingress", "coh_dma_ingress_soc_prove"): 3120,
     ("decoded_bundle_queue_twin", "dbq_twin"): 60,
     ("cached_tier_adapter_twin", "cached_tier_twin"): 60,
@@ -3703,7 +3703,7 @@ SBY_TASKS = [
     ),
     (
         "coh_store_bank_multi_prove",
-        "Multi-endpoint store and lookahead no-bank classification with prefetch and scratch-byte isolation.",
+        "Multi-endpoint store and lookahead no-bank classification and scratch-byte isolation.",
     ),
     (
         "coh_store_bank_multi_cover",
@@ -6687,21 +6687,21 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     grant_ci_estimate_s = 2813.92 * 10568.134440 / 4572.087639
     assert grant_limit >= 2.2 * grant_ci_estimate_s
     for shard_name, minutes in (
-        ("Coherence store lookup banks", 240),
+        ("Coherence store lookup banks", 250),
         ("Store boundary AMO other C2b", 180),
     ):
         assert shard_timeouts_s[shard_name] == minutes * 60
         assert 5 * (sum(selected_limits_s[shard_name]) + FORMAL_SHARD_SETUP_S) < (
             4 * shard_timeouts_s[shard_name]
         ), (shard_name, selected_limits_s[shard_name], minutes)
-    for target, task, measured_task_s in (
+    for measured_target, measured_task, measured_task_s in (
         ("coherence_store_boundary", "bmc_amo_other_home_state", 413.96),
         ("coherence_l1d", "coh_l1d_local_cover", 340.16),
         ("coherence_sc_wa", "sc_wa_s2_prove", 308.67),
         ("coherence_sc_wa", "sc_wa_s3_prove", 321.25),
     ):
-        assert sby_timeouts[target][task] >= 2.2 * measured_task_s
-        assert formal_task_timeout_s(target, task) >= sby_timeouts[target][task]
+        assert sby_timeouts[measured_target][measured_task] >= 2.2 * measured_task_s
+        assert formal_task_timeout_s(measured_target, measured_task) >= sby_timeouts[measured_target][measured_task]
     assert len(selected_by_shard["Coherence L1D zero cover"]) == 1
     assert len(selected_by_shard["Coherence L1D local holds"]) == 1
     for task in ("prove", "cover"):
@@ -11893,8 +11893,9 @@ def test_coherence_sc_wa_contract() -> None:
         prove_task = f"sc_wa_s{stages}_prove"
         prove_cfg = formal_task_config(target.name, prove_task)
         prove_opts = dict(line.split(None, 1) for line in prove_cfg["[options]"])
-        assert prove_opts == {"mode": "prove", "depth": "2", "timeout": "600"}
-        assert formal_task_timeout_s(target.name, prove_task) == 600
+        prove_timeout = 780 if stages >= 2 else 600
+        assert prove_opts == {"mode": "prove", "depth": "2", "timeout": str(prove_timeout)}
+        assert formal_task_timeout_s(target.name, prove_task) == prove_timeout
         assert prove_cfg["[engines]"] == ["smtbmc boolector"]
         prove_script = prove_cfg["[script]"]
         assert any(

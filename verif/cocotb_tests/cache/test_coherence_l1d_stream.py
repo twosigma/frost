@@ -3084,6 +3084,7 @@ async def promoted_grant_consumes_waiting_read_turn(dut: Any) -> None:
         f"Promoted demand must consume the pending read turn: {order}; "
         f"expected {[pf_ep, store_ep, other_ep]}"
     )
+    dut._log.info("Promoted demand, waiting store, other load: %s", order)
     for idx in (pf_idx, store_idx, other_idx):
         await b.complete(idx)
     await b.checked()
