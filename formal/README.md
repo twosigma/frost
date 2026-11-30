@@ -1407,10 +1407,97 @@ cycles, which clears arbitrary memory history.
    lines, `[files]` entries and `[file <name>.ys]` bodies take none.
    `[options]` keys and values (`OPTION_SPECS`) and `[engines]` entries
    (`ENGINE_FORMS`) are closed lists in `tests/sby_config.py`: `mode` must be
-   `bmc`, `prove` or `cover` matching the registered task's mode, `skip` and
-   start-frame `-S` engines are allowed only where pinned, and `[files]` accepts
+   `bmc`, `prove` or `cover` matching the registered task's mode, `skip` is
+   allowed only for pinned cover tasks, and `[files]` accepts
    only `.sv`, `.v`, `.svh`, `.vh` and pinned `.ys` files, with one source path
    and a unique destination basename per entry.
+   The registration test also checks engine coverage independently of those
+   exact forms. It reads every `.sby` recursively under `formal/` and uses
+   SymbiYosys to resolve every task, including task/group tags, negated tags,
+   tagged blocks and configurations with no named task. It checks the common
+   engines plus the `[engines <mode>]` section for each task's resolved mode,
+   in the same order as SymbiYosys; inactive mode sections are excluded.
+   The recursive audit validates task options itself, including in subdirectories
+   outside the checkout reader's dialect. In-memory negative controls exercise
+   each option and selector form and
+   require diagnostics naming the file, task and rejected option. These are
+   configuration checks; they prepare no models and run no solvers.
+
+   Only the following task options and values used on main are reviewed.
+   Other keys are refused, including `expect`, `smtc`, `skip_prep`,
+   `assume_early`, `cover_assert`, `make_model`, `append` and `append_assume`;
+   zero or negative depths and modes outside `bmc`/`prove`/`cover` are refused
+   even in a standalone configuration. Cover `skip` values require the original
+   top-level file, task and exact `SKIP_PINNED` value, a supported SMT/BTOR engine,
+   and a window that begins before the declared depth.
+
+   | Task option | Why it preserves checking |
+   | --- | --- |
+   | `mode bmc`, `prove`, `cover` | Selects bounded checking, complete induction or existential cover; an explicit mode is required |
+   | `depth <positive integer>` | Declares the checked horizon or induction search bound; required except for unbounded ABC proofs |
+   | `timeout <positive integer>` | Limits resources while the default PASS-only expectation still requires a successful result |
+   | `aigsmt boolector` in BMC/prove | Reconstructs AIG witnesses with the reviewed solver |
+   | `multiclock on` | Models the declared clock steps without removing checks |
+   | `vcd off` | Suppresses waveform output without removing checks |
+   | `vcd_sim on` | Replays witnesses without changing solver queries |
+   | Pinned cover `skip <positive integer>` | Restricts existential queries while retaining every transition from reset to the witness |
+
+   Engine and downstream solver arguments must preserve the mode and all
+   checked frames. Unreviewed arguments fail, including arguments after
+   smtbmc's `--`. Rejected shortcuts include unvalidated `-S`, `--start`, `--skip`, engine
+   depth overrides (`-t`, `--depth`, ABC `-F`, BTORMC `-kmin`/`--bound-min`
+   and `-kmax`/`--bound-max`), ABC frame jumps (`-J`) and resource/abstraction
+   limits (`-T`, `-H`, `-G`, `-C`, `-D`, `-I`). Attached and `=` values cannot
+   bypass the check. smtbmc's `--final-only`, `--assume-skipped`, ranged/strided
+   `-t`, raw `-i`/`-c`/`-g`, constraint/witness inputs and dummy solver are
+   refused, as are BTORMC `--stop-first` and `--kind` overrides. A prove task
+   must retain both base case and induction: `--basecase` is accepted only
+   for BMC, where it is redundant, and `--induction` is refused in every
+   repository mode.
+
+   The coverage allowlists were checked against the container's installed
+   SBY option readers, engine adapters and `yosys-smtbmc --help`, `yosys-abc` command help and
+   `btormc --help`. The separate `ENGINE_FORMS` syntax restrictions still
+   apply to registered configurations.
+
+   | Engine argument | Why it preserves checking |
+   | --- | --- |
+   | smtbmc solver choice: `boolector`, `z3`, `yices`, `bitwuzla`, `cvc4`, `cvc5`, `mathsat` (or the default) | Selects an SMT solver without changing the queries |
+   | smtbmc/btor `--nomem` | Maps memories to logic without removing checks |
+   | smtbmc/btor `--syn` | Synthesizes the model without removing checks |
+   | smtbmc `--stbv`, `--stdt` | Changes the state encoding without removing checks |
+   | smtbmc `--presat` (engine or downstream) | Adds an assumption-consistency query |
+   | smtbmc `--nopresat` | Omits that extra query while retaining assertion checks |
+   | smtbmc `--unroll` (engine or downstream), `--nounroll` (engine) | Changes function representation without changing the frame range |
+   | smtbmc `--dumpsmt2` | Writes solver input for inspection |
+   | smtbmc `--progress`; downstream `--noprogress` | Changes progress display |
+   | smtbmc `--keep-going` (engine or downstream) | Continues checking after a failure |
+   | smtbmc/btor `--seed <integer>` or `--seed=<integer>` | Changes search order without changing queries |
+   | smtbmc `--basecase` in BMC only | Repeats the mode's existing choice of base-case checking |
+   | smtbmc `--` | Introduces downstream arguments, each checked against its own allowlist |
+   | downstream smtbmc `--noincr` | Restarts the solver for each query without removing queries |
+   | downstream smtbmc `--noinfo` | Omits diagnostic property details |
+   | downstream smtbmc `--nocomments` | Omits comments from solver input |
+   | downstream smtbmc `--track-assumes` | Tracks existing assumptions without adding constraints |
+   | downstream smtbmc `--minimize-assumes` | Minimizes reported assumption sets |
+   | downstream smtbmc `-v` | Enables diagnostic output |
+   | btor `btormc` | Checks BMC or cover at the depth supplied by SBY; no downstream overrides are allowed |
+   | ABC `dc2;`, `lcorr;` | Optimizes combinational logic or merges latches with proven correspondence before checking |
+   | ABC `bmc3 -c`, `-g`, `-s` | Selects a SAT solver without changing the frame range |
+   | ABC `bmc3 -r` | Disables periodic restarts without removing checks |
+   | ABC `pdr -r` | Increases generalization effort without removing checks |
+   | ABC `bmc3 -v`, `pdr -v` | Enables diagnostic output |
+   | ABC `bmc3 -c -S 139` with the final-frame evidence below | A sticky flag cannot have been set earlier if it is clear at the final checked frame |
+
+   A start at `depth - 1` is allowed only for a single post-reset assertion with
+   no assumptions, a registered companion selected by CI that proves the same
+   flag sticky by induction on the same design, and the runner's selected-frame
+   result validation covering the task and engine. The guard derives the
+   assertion partition, reset, flag relationship, shared design and CI coverage
+   from the resolved scripts, RTL and workflow, so the three existing
+   `coherence_store_boundary.sby` fatal checks pass without a new task-name
+   allowlist; negative controls remove each required condition.
+
    Designs saved (`design -save`), stashed (`design -stash`), loaded
    (`design -load`), copied from (`design -copy-from`) or used as mapping
    templates (`techmap -max_iter 1 -map %<name>`) must have their own opening.

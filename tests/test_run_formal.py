@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 import ci_reuse
 import l0_store_boundary
@@ -4587,6 +4588,8 @@ FATAL_START_FRAME_TASKS: frozenset[tuple[str, str]] = frozenset(
         ("coherence_store_boundary", "bmc_intervening_fatal"),
     }
 )
+# Share the engine/frame contract with the runner's result validation.
+FATAL_START_FRAME_ENGINE = ("abc", "bmc3", "-c", "-S", "139")
 
 ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
     "axi_coherent_bridge": frozenset(
@@ -4614,6 +4617,1155 @@ def registered_task_mode(task_name: str) -> str:
     if inferred is None:
         raise ValueError(f"Task {task_name!r} has no unambiguous registered mode")
     return inferred
+
+
+# Reviewed against the image's SBY engine adapters and yosys-smtbmc/ABC help.
+# These lists concern checking coverage; sby_config's syntax rules still apply.
+SBY_CHECKING_OPTION_REASONS = {
+    "mode": "requires bounded checking, complete induction or existential cover",
+    "depth": "declares a positive checked horizon or induction search bound",
+    "timeout": "limits resources while the default PASS-only expectation remains",
+    "aigsmt": "selects the reviewed AIG witness reconstruction solver",
+    "multiclock": "models the declared clock steps without removing checks",
+    "vcd": "suppresses waveform output without removing checks",
+    "vcd_sim": "replays witnesses without changing the solver queries",
+    "skip": "pins an existential cover query window while retaining transitions",
+}
+SMTBMC_ENGINE_FLAGS = {
+    "--nomem": "maps memories to logic without removing checks",
+    "--syn": "synthesizes the model without removing checks",
+    "--stbv": "uses bit-vector state encoding without removing checks",
+    "--stdt": "uses datatype state encoding without removing checks",
+    "--presat": "adds an assumption-consistency check",
+    "--nopresat": "omits the extra consistency query, retaining assertion checks",
+    "--unroll": "unrolls functions without changing the checked frames",
+    "--nounroll": "keeps functions without changing the checked frames",
+    "--dumpsmt2": "writes solver input for inspection",
+    "--progress": "enables progress display",
+    "--keep-going": "continues checking after a failure",
+}
+SMTBMC_SOLVER_FLAGS = {
+    "--presat": "adds an assumption-consistency check",
+    "--unroll": "unrolls functions without changing the checked frames",
+    "--noprogress": "disables progress display",
+    "--noincr": "restarts the solver for each query without removing queries",
+    "--noinfo": "omits diagnostic property details",
+    "--nocomments": "omits comments from solver input",
+    "--keep-going": "continues checking after a failure",
+    "--track-assumes": "tracks assumptions without adding constraints",
+    "--minimize-assumes": "minimizes reported assumption sets",
+    "-v": "enables diagnostic output",
+}
+SMTBMC_SOLVERS = frozenset(
+    {"boolector", "z3", "yices", "bitwuzla", "cvc4", "cvc5", "mathsat"}
+)
+ABC_CHECKING_FLAGS = {
+    "bmc3": {
+        "-c": "selects the SAT solver without changing the frame range",
+        "-g": "selects the SAT solver without changing the frame range",
+        "-s": "selects the SAT solver without changing the frame range",
+        "-r": "disables periodic restarts without removing checks",
+        "-v": "enables diagnostic output",
+    },
+    "pdr": {
+        "-r": "increases generalization effort without removing checks",
+        "-v": "enables diagnostic output",
+    },
+}
+ABC_CHECKING_PREP = {
+    "dc2": "optimizes combinational logic without changing its function",
+    "lcorr": "merges latches only after proving their correspondence",
+}
+
+
+def _isolated_assertion(
+    path: Path, cfg: sby_config.TaskConfig
+) -> tuple[str, list[tuple[str, ...]]]:
+    """Read the assertion partition and guards without building a model."""
+    commands = [
+        command.args
+        for command in replace(cfg, options={}, engines=[]).parsed(
+            path.parent, expand_opening=False
+        )
+    ]
+    named = [
+        command[3][2:]
+        for command in commands
+        if command[:3] == ("select", "-assert-count", "1")
+        and len(command) == 4
+        and command[3].startswith("c:")
+    ]
+    if len(named) != 1 or not sby_config.IDENT.fullmatch(named[0]):
+        raise sby_config.ConfigError("requires exactly one named assertion")
+    label = named[0]
+    partition = (
+        "chformal",
+        "-assert",
+        "-remove",
+        "t:$check",
+        "r:FLAVOR=assert",
+        "%i",
+        f"c:{label}",
+        "%d",
+    )
+    guards = {
+        ("select", "-assert-count", "1", "t:$check", "r:FLAVOR=assert", "%i"),
+        ("select", "-assert-count", "1", f"c:{label}"),
+        ("select", "-assert-none", "t:$assume"),
+        ("select", "-assert-none", "t:$check", "r:FLAVOR=assume", "%i"),
+    }
+    if partition not in commands or not guards <= set(commands):
+        raise sby_config.ConfigError(
+            "requires exactly one assertion and guards enforcing no assumptions"
+        )
+    position = commands.index(partition)
+    tail = commands[position + 1 :]
+    lowering = {
+        ("memory_map",),
+        ("opt",),
+        ("techmap",),
+        ("opt", "-fast"),
+        ("setundef", "-anyseq"),
+        ("opt_clean",),
+        ("check", "-assert"),
+    }
+    if not guards <= set(tail) or any(
+        command not in guards | lowering for command in tail
+    ):
+        raise sby_config.ConfigError(
+            "assertion isolation and no assumptions must hold through the script's end"
+        )
+    prep = [i for i, command in enumerate(commands) if command[0] == "prep"]
+    if len(prep) != 1 or prep[0] >= position:
+        raise sby_config.ConfigError("requires one shared prepared design")
+    model = [
+        command
+        for command in commands[:position]
+        if not (
+            command[0] == "select"
+            and len(command) > 1
+            and command[1].startswith("-assert-")
+        )
+    ]
+    return label, model
+
+
+def _sticky_flag_definition(
+    tokens: list[str], assertion: str, sticky: str
+) -> str | None:
+    """Recognize the same flag, clock and one-time reset in both assertions."""
+    sites = [i for i, token in enumerate(tokens) if token == assertion]
+    sticky_sites = [i for i, token in enumerate(tokens) if token == sticky]
+    if len(sites) != 1 or len(sticky_sites) != 1:
+        return None
+    index, sticky_index = sites[0], sticky_sites[0]
+    flag = tokens[index + 5] if index + 8 <= len(tokens) else ""
+    if not sby_config.IDENT.fullmatch(flag) or tokens[index : index + 8] != (
+        f"{assertion} : assert ( ! {flag} ) ;".split()
+    ):
+        return None
+    prefix = tokens[sticky_index - 19 : sticky_index]
+    if len(prefix) != 19:
+        return None
+    define, clock, reset = prefix[1], prefix[6], prefix[11]
+    if (
+        prefix
+        != (
+            f"`ifdef {define} always_ff @ ( posedge {clock} ) "
+            f"if ( ! {reset} && ! $past ( {reset} ) )"
+        ).split()
+        or tokens[sticky_index : sticky_index + 14]
+        != f"{sticky} : assert ( ! $past ( {flag} ) || {flag} ) ; `endif".split()
+        or tokens.count(define) != 1
+    ):
+        return None
+
+    # The bounded assertion must run on that clock on every post-reset sample.
+    always = [i for i in range(index) if tokens[i] == "always_ff"]
+    if not always:
+        return None
+    begin = always[-1]
+    if tokens[begin : begin + 12] != (
+        f"always_ff @ ( posedge {clock} ) begin if ( {reset} ) begin".split()
+    ):
+        return None
+    blocks: list[int] = []
+    for i in range(begin, index):
+        if tokens[i] == "begin":
+            blocks.append(i)
+        elif tokens[i] == "end":
+            if not blocks:
+                return None
+            blocks.pop()
+    if (
+        len(blocks) != 2
+        or tokens[blocks[-1] - 2 : blocks[-1] + 1] != ["end", "else", "begin"]
+        or tokens[index - 1] not in (";", "end", "begin")
+    ):
+        return None
+
+    # A reset that can recur would break persistence across the checked horizon.
+    for i in range(5, len(tokens) - 16):
+        if tokens[i : i + 4] != ["wire", reset, "=", "!"]:
+            continue
+        past = tokens[i + 4]
+        reset_once = (
+            f"logic {past} = 0 ; wire {reset} = ! {past} ; "
+            f"always_ff @ ( posedge {clock} ) {past} <= 1 ;"
+        ).split()
+        if tokens[i - 5 : i + 16] == reset_once and all(
+            sum(
+                token == name and tokens[j + 1] in ("=", "<=")
+                for j, token in enumerate(tokens[:-1])
+            )
+            == count
+            for name, count in ((past, 2), (reset, 1))
+        ):
+            return define
+    return None
+
+
+def _formal_ci_task_pairs(root: Path) -> set[tuple[str, str]]:
+    """Derive registered cases selected by the workflow's actual proof command."""
+    from _pytest.mark.expression import Expression
+
+    workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
+    job = workflow["jobs"]["test-formal"]
+    runs = [str(step.get("run", "")).replace("\\\n", " ") for step in job["steps"]]
+    if not any(
+        "pytest tests/test_run_formal.py" in run
+        and "--collect-only" not in run
+        and '-m formal -k "$PYTEST_FILTER"' in run
+        for run in runs
+    ):
+        return set()
+    filters = [
+        Expression.compile(shard["pytest_filter"])
+        for shard in job["strategy"]["matrix"]["include"]
+    ]
+    registered = {name for name, _ in SBY_TASKS}
+    pairs: set[tuple[str, str]] = set()
+    for target in FORMAL_TARGETS:
+        for task in target.tasks:
+            if task not in registered:
+                continue
+            node = f"tests/test_run_formal.py::TestFormalVerification::test_formal[{target.name}_{task}]"
+
+            def matches_keyword(
+                word: str, /, **kwargs: str | int | bool | None
+            ) -> bool:
+                return not kwargs and word.casefold() in node.casefold()
+
+            if any(expression.evaluate(matches_keyword) for expression in filters):
+                pairs.add((target.name, task))
+    return pairs
+
+
+def selected_final_frame_gaps(
+    path: Path | None,
+    task: str,
+    cfg: sby_config.TaskConfig,
+    tasks: dict[str, sby_config.TaskConfig] | None,
+) -> list[str]:
+    """Derive the sole final-frame exception from the scripts, RTL and CI."""
+    engine = cfg.engines[0] if len(cfg.engines) == 1 else []
+    try:
+        start = int(engine[engine.index("-S") + 1])
+        depth = int(cfg.options["depth"])
+    except (ValueError, IndexError, KeyError):
+        return ["requires one BMC engine with a numeric start frame and depth"]
+    if cfg.options.get("mode") != "bmc" or start != depth - 1:
+        return ["start frame must be the last frame of the BMC depth"]
+    if path is None or tasks is None:
+        return ["missing same-file assertion and companion evidence"]
+    if (path.stem, task) not in FATAL_START_FRAME_TASKS or tuple(
+        engine
+    ) != FATAL_START_FRAME_ENGINE:
+        return ["selected-frame result validation does not cover this task and engine"]
+    try:
+        cfg.validate()
+        assertion, model = _isolated_assertion(path, cfg)
+        prep = next(command for command in model if command[0] == "prep")
+        top = prep[prep.index("-top") + 1]
+        harness = path.parent / cfg.files[f"{top}.sv"]
+        tokens = harness_tokens(harness)
+        ci_pairs = _formal_ci_task_pairs(path.parent.parent)
+        for name, companion in tasks.items():
+            if (
+                companion.options.get("mode") != "prove"
+                or (path.stem, name) not in ci_pairs
+            ):
+                continue
+            if companion.files != cfg.files or companion.options.get(
+                "multiclock"
+            ) != cfg.options.get("multiclock"):
+                continue
+            if (
+                int(companion.options.get("depth", "0")) < 2
+                or not companion.engines
+                or companion.engines[0][0] != "smtbmc"
+            ):
+                continue
+            if engine_checking_gaps(path.name, name, companion):
+                continue
+            try:
+                companion.validate()
+                sticky, companion_model = _isolated_assertion(path, companion)
+            except sby_config.ConfigError:
+                continue
+            define = _sticky_flag_definition(tokens, assertion, sticky)
+            if define is None:
+                continue
+            normalized = []
+            changed = 0
+            for command in companion_model:
+                words = list(command)
+                if ("-D", define) in tuple(zip(words, words[1:])):
+                    if command[0] != "read" or f"{top}.sv" not in command:
+                        break
+                    position = words.index(define)
+                    del words[position - 1 : position + 1]
+                    changed += 1
+                normalized.append(tuple(words))
+            if changed == 1 and normalized == model:
+                return []
+    except (sby_config.ConfigError, OSError, KeyError, ValueError) as error:
+        return [f"cannot establish the final-frame pattern: {error}"]
+    return [
+        "requires a registered CI companion proving the same flag sticky by induction on the same design"
+    ]
+
+
+def checking_option_gaps(
+    filename: str,
+    task: str,
+    cfg: sby_config.TaskConfig,
+    *,
+    source_path: Path | None,
+    formal_dir: Path | None,
+) -> list[str]:
+    """Enforce the reviewed task options independently of the checkout reader."""
+    gaps: list[str] = []
+
+    def reject(option: str, reason: str) -> None:
+        value = cfg.options.get(option, "<missing>")
+        gaps.append(
+            f"{filename}:{task or '<default>'}: option {option!r}: "
+            f"[options] value {value!r}: {reason}"
+        )
+
+    for option, value in cfg.options.items():
+        if option not in SBY_CHECKING_OPTION_REASONS:
+            reject(option, "outside the reviewed task-option allowlist")
+        elif not sby_config.OPTION_SPECS[option].fullmatch(value):
+            reject(option, "outside the reviewed values for this option")
+    mode = cfg.options.get("mode")
+    if mode is None:
+        reject("mode", "an explicit bmc, prove or cover mode is required")
+    if "depth" not in cfg.options and not (
+        mode == "prove"
+        and cfg.engines
+        and all(engine and engine[0] == "abc" for engine in cfg.engines)
+    ):
+        reject(
+            "depth",
+            "an explicit positive depth is required except for unbounded ABC proofs",
+        )
+    if "aigsmt" in cfg.options and mode not in ("bmc", "prove"):
+        reject("aigsmt", "witness reconstruction applies only to bmc and prove")
+    if "skip" in cfg.options and sby_config.POS_INT.fullmatch(cfg.options["skip"]):
+        skip = int(cfg.options["skip"])
+        pin = (
+            SKIP_PINNED.get((source_path.stem, task))
+            if source_path is not None and source_path.parent == formal_dir
+            else None
+        )
+        if mode != "cover":
+            reject("skip", "skipping queries is allowed only for pinned cover tasks")
+        elif not cfg.engines or any(
+            not engine or engine[0] not in ("smtbmc", "btor") for engine in cfg.engines
+        ):
+            reject("skip", "cover query windows require smtbmc or btor engines")
+        elif pin != skip:
+            reject(
+                "skip", "the cover query window is not pinned for this file and task"
+            )
+        elif sby_config.POS_INT.fullmatch(cfg.options.get("depth", "")) and skip >= int(
+            cfg.options["depth"]
+        ):
+            reject("skip", "the cover query window must begin before the depth")
+    return gaps
+
+
+def engine_checking_gaps(
+    filename: str,
+    task: str,
+    cfg: sby_config.TaskConfig,
+    *,
+    source_path: Path | None = None,
+    task_configs: dict[str, sby_config.TaskConfig] | None = None,
+    formal_dir: Path | None = None,
+) -> list[str]:
+    """Reject task options and engine arguments that bypass required checking.
+
+    Unknown arguments fail closed, including solver arguments after ``--``.
+    Check every engine, even when another engine could return PASS first.
+    """
+    gaps = checking_option_gaps(
+        filename, task, cfg, source_path=source_path, formal_dir=formal_dir
+    )
+
+    def reject(option: str, reason: str) -> None:
+        gaps.append(f"{filename}:{task or '<default>'}: option {option!r}: {reason}")
+
+    def flags(arguments: list[str], allowed: dict[str, str]) -> None:
+        rejected_option = False
+        for argument in arguments:
+            if rejected_option and not argument.startswith("-"):
+                # The rejected option's operand needs no separate diagnostic.
+                rejected_option = False
+                continue
+            rejected_option = False
+            if argument in allowed:
+                continue
+            reason = "not reviewed to preserve the mode and all checked frames"
+            if re.fullmatch(r"-S[0-9]*|--(?:start|skip)(?:=.*)?", argument):
+                reason = "can skip initial frames; checking must start at frame zero"
+            elif argument in ("--basecase", "--induction"):
+                reason = "omits part of the checking required by this mode"
+            reject(argument, reason)
+            rejected_option = argument.startswith("-")
+
+    if not cfg.engines:
+        reject("<missing engine>", "missing checking engine")
+    for engine in cfg.engines:
+        if not engine:
+            reject("<empty engine>", "missing checking engine")
+            continue
+        kind, *arguments = engine
+        if kind in ("smtbmc", "btor"):
+            if kind == "btor" and cfg.options.get("mode") not in ("bmc", "cover"):
+                reject(kind, "btormc cannot discharge prove mode")
+            allowed = (
+                SMTBMC_ENGINE_FLAGS
+                if kind == "smtbmc"
+                else {key: SMTBMC_ENGINE_FLAGS[key] for key in ("--nomem", "--syn")}
+            )
+            solvers = SMTBMC_SOLVERS if kind == "smtbmc" else {"btormc"}
+            while arguments and arguments[0].startswith("-") and arguments[0] != "--":
+                option = arguments.pop(0)
+                if option == "--seed" or option.startswith("--seed="):
+                    # A seed changes search order without changing the queries.
+                    value = (
+                        option.partition("=")[2]
+                        if "=" in option
+                        else (arguments.pop(0) if arguments else "")
+                    )
+                    if not re.fullmatch(r"[0-9]+", value):
+                        reject(option, "seed must be a nonnegative integer")
+                elif (
+                    option == "--basecase"
+                    and kind == "smtbmc"
+                    and cfg.options.get("mode") == "bmc"
+                ):
+                    # BMC already checks only the base case, so this is redundant.
+                    continue
+                else:
+                    flags([option], allowed)
+                    if option not in allowed and "=" not in option:
+                        # Keep an unreviewed flag's operands in one diagnostic.
+                        while (
+                            arguments
+                            and arguments[0] not in solvers
+                            and (
+                                not arguments[0].startswith("-")
+                                or re.fullmatch(r"-[0-9]+(?::[0-9]+)*", arguments[0])
+                            )
+                        ):
+                            arguments.pop(0)
+            if arguments and arguments[0] != "--":
+                solver = arguments.pop(0)
+                if solver not in solvers:
+                    reject(solver, "unreviewed solver choice")
+            elif kind == "btor":
+                reject("<missing solver>", "btor requires btormc")
+            if arguments and arguments[0] == "--":
+                arguments.pop(0)
+                flags(arguments, SMTBMC_SOLVER_FLAGS if kind == "smtbmc" else {})
+            else:
+                # SBY forwards extra positional solver arguments with -S.
+                flags(arguments, {})
+        elif kind == "abc":
+            commands = [part.split() for part in " ".join(arguments).split(";")]
+            for command in commands[:-1]:
+                if not command or command[0] not in ABC_CHECKING_PREP:
+                    reject(" ".join(command), "unreviewed ABC preparation command")
+                flags(command[1:], {})
+            command = commands[-1]
+            if not command or command[0] not in ABC_CHECKING_FLAGS:
+                reject(" ".join(command), "unreviewed ABC checking command")
+                continue
+            expected_mode = "bmc" if command[0] == "bmc3" else "prove"
+            if cfg.options.get("mode") != expected_mode:
+                reject(command[0], f"requires mode {expected_mode!r}")
+            if command[0] == "bmc3" and "-S" in command:
+                reasons = selected_final_frame_gaps(
+                    source_path, task, cfg, task_configs
+                )
+                if reasons:
+                    reject("-S", "; ".join(reasons))
+                position = command.index("-S")
+                del command[position : position + 2]
+            flags(command[1:], ABC_CHECKING_FLAGS[command[0]])
+        else:
+            reject(kind, "unreviewed engine")
+    return gaps
+
+
+def sby_engine_checking_gaps(
+    texts: dict[str, str], *, root: Path | None = None
+) -> list[str]:
+    """Check in-memory configurations after SBY resolves all task selectors.
+
+    Only parse configurations: do not prepare a model or start a solver. Use
+    SBY directly so the separate exact engine forms cannot mask this guard.
+    """
+    gaps: list[str] = []
+    if root is None:
+        root = Path(__file__).resolve().parents[1]
+    for filename, outcome in sby_config.sby_outcomes(texts).items():
+        if "error" in outcome:
+            gaps.append(f"{filename}: configuration error: {outcome['error']}")
+            continue
+        task_configs = {
+            task: sby_config.TaskConfig.from_raw(**fields)
+            for task, fields in outcome["tasks"].items()
+        }
+        for task, cfg in task_configs.items():
+            gaps.extend(
+                engine_checking_gaps(
+                    filename,
+                    task,
+                    cfg,
+                    source_path=root / filename,
+                    task_configs=task_configs,
+                    formal_dir=root / FORMAL_DIR,
+                )
+            )
+    return gaps
+
+
+def _engine_guard_sample(engine: str, mode: str, layout: str) -> str:
+    """Build a configuration that exercises SBY's engine task selectors."""
+    safe = "smtbmc boolector"
+    engines = {
+        "global": engine,
+        "task": f"checked: {engine}\nsibling: {safe}",
+        "group": f"selected: {engine}\n~selected: {safe}",
+        "negated": f"~sibling: {engine}\nsibling: {safe}",
+        "block": f"selected:\n{engine}\n--\n~selected: {safe}",
+        "negated_block": f"~sibling:\n{engine}\n--\nsibling: {safe}",
+        "second_engine": f"{safe}\n{engine}",
+        "default": engine,
+    }[layout]
+    tasks = "" if layout == "default" else "[tasks]\nchecked selected\nsibling\n"
+    return (
+        f"{tasks}[options]\nmode {mode}\ndepth 160\n"
+        f"[engines]\n{engines}\n[script]\nprep -top top\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "global",
+        "task",
+        "group",
+        "negated",
+        "block",
+        "negated_block",
+        "second_engine",
+        "default",
+    ],
+)
+def test_engine_guard_rejects_checking_shortcuts(layout: str) -> None:
+    """In-memory shortcuts fail with the file, selected task and exact option."""
+    cases: list[tuple[str, str, str]] = []
+    # All requested spellings, including attached values and downstream options.
+    for prefix in (
+        "abc bmc3 -c",
+        "abc dc2; bmc3 -g",
+        "smtbmc",
+        "smtbmc boolector --",
+        "btor btormc",
+    ):
+        for shortcut in (
+            "-S 139",
+            "-S139",
+            "--start 139",
+            "--start=139",
+            "--skip 139",
+            "--skip=139",
+            "-t 1",
+            "-t1",
+            "--depth 1",
+            "--depth=1",
+        ):
+            cases.append((f"{prefix} {shortcut}", "bmc", shortcut.split()[0]))
+    # Additional coverage-changing options in the installed engine help/adapters.
+    for shortcut in (
+        "-F 1",
+        "-F1",
+        "-J 139",
+        "-J139",
+        "-cS 139",
+        "-T 1",
+        "-H 1",
+        "-G 1",
+        "-C 1",
+        "-D 1",
+        "-I 1",
+    ):
+        cases.append((f"abc bmc3 {shortcut}", "bmc", shortcut.split()[0]))
+    for shortcut in (
+        "-t 139:160",
+        "-t 0:2:160",
+        "--final-only",
+        "--assume-skipped 1",
+        "-i",
+        "-c",
+        "-g",
+        "--smtc hidden.smtc",
+        "--cex hidden.cex",
+        "--aig hidden",
+        "--yw hidden.yw",
+        "--btorwit hidden.wit",
+        "--dummy hidden",
+    ):
+        cases.append((f"smtbmc boolector -- {shortcut}", "bmc", shortcut.split()[0]))
+    for shortcut in (
+        "-kmin 139",
+        "-kmin139",
+        "--bound-min=139",
+        "-kmax 1",
+        "-kmax1",
+        "--bound-max=1",
+        "--stop-first 1",
+        "--kind",
+    ):
+        cases.append((f"btor btormc {shortcut}", "bmc", shortcut.split()[0]))
+    for mode in ("bmc", "prove", "cover"):
+        cases.append(("smtbmc --induction boolector", mode, "--induction"))
+        if mode != "bmc":
+            cases.append(("smtbmc --basecase boolector", mode, "--basecase"))
+    for shortcut in ("-F 1", "-T 1", "-C 1"):
+        cases.append((f"abc lcorr; pdr {shortcut}", "prove", shortcut.split()[0]))
+    cases.extend(
+        [
+            ("abc dc2 -S 139; bmc3 -c", "bmc", "-S"),
+            ("abc bmc3 --future-shortcut", "bmc", "--future-shortcut"),
+            ("smtbmc boolector -- --future-shortcut", "bmc", "--future-shortcut"),
+            ("smtbmc z3 -- -- -t 1", "bmc", "-t"),
+        ]
+    )
+    texts = {
+        f"nested/shortcut_{index}.sby": _engine_guard_sample(engine, mode, layout)
+        for index, (engine, mode, _) in enumerate(cases)
+    }
+    gaps = sby_engine_checking_gaps(texts)
+    for index, (_, _, option) in enumerate(cases):
+        filename = f"nested/shortcut_{index}.sby"
+        tasks = (
+            ("<default>",)
+            if layout == "default"
+            else ("checked", "sibling")
+            if layout in ("global", "second_engine")
+            else ("checked",)
+        )
+        for task in tasks:
+            expected = f"{filename}:{task}: option {option!r}:"
+            assert any(gap.startswith(expected) for gap in gaps), (expected, gaps)
+        if tasks == ("checked",):
+            assert not any(gap.startswith(f"{filename}:sibling:") for gap in gaps)
+
+
+def test_engine_guard_allows_complete_checking_options() -> None:
+    """Solver choices, encodings and diagnostics preserve the task's checking."""
+    cases = [
+        (
+            "smtbmc --unroll --presat boolector -- --presat --unroll --noprogress --noincr",
+            "prove",
+        ),
+        ("smtbmc --basecase --nopresat z3", "bmc"),
+        ("smtbmc --seed 7 --keep-going boolector -- --keep-going", "bmc"),
+        (
+            "smtbmc --seed=7 --nomem --syn --stbv --stdt --nounroll --dumpsmt2 --progress z3",
+            "cover",
+        ),
+        (
+            "smtbmc boolector -- --noinfo --nocomments --track-assumes --minimize-assumes -v",
+            "prove",
+        ),
+        ("btor --nomem --syn --seed 7 btormc", "bmc"),
+        ("abc bmc3 -c -g -s -r -v", "bmc"),
+        ("abc dc2; bmc3 -c", "bmc"),
+        ("abc lcorr; pdr -r -v", "prove"),
+        *((f"smtbmc {solver}", "bmc") for solver in sorted(SMTBMC_SOLVERS)),
+        *(
+            (" ".join(engine), mode)
+            for engine, modes in sby_config.ENGINE_FORMS.items()
+            if "-S" not in engine
+            for mode in sorted(modes)
+        ),
+    ]
+    texts = {
+        f"allowed_{index}.sby": _engine_guard_sample(engine, mode, "group")
+        for index, (engine, mode) in enumerate(cases)
+    }
+    assert not sby_engine_checking_gaps(texts)
+
+
+@pytest.mark.parametrize("target,task", sorted(FATAL_START_FRAME_TASKS))
+def test_engine_guard_allows_sticky_final_frame(target: str, task: str) -> None:
+    """Each existing final-frame check has the required file-derived evidence."""
+    root = Path(__file__).resolve().parents[1]
+    path = root / FORMAL_DIR / f"{target}.sby"
+    source = sby_config.source(path)
+    tasks = {name: source.task(name) for name in source.tasks}
+    assert not selected_final_frame_gaps(path, task, tasks[task], tasks)
+    assert not sby_engine_checking_gaps(
+        {path.relative_to(root).as_posix(): sby_config.read_checked_text(path)}
+    )
+
+
+def _engine_guard_resolved_text(tasks: dict[str, sby_config.TaskConfig]) -> str:
+    """Serialize isolated task edits as an in-memory SBY configuration."""
+    lines = ["[tasks]", *tasks, "[options]"]
+    for name, cfg in tasks.items():
+        lines.extend(f"{name}: {key} {value}" for key, value in cfg.options.items())
+    lines.append("[engines]")
+    for name, cfg in tasks.items():
+        lines.extend(f"{name}: {' '.join(engine)}" for engine in cfg.engines)
+    lines.append("[script]")
+    for name, cfg in tasks.items():
+        lines.extend(
+            f"{name}: {' '.join(command.args)}"
+            for command in sby_config.parse_script_lines(cfg._script)
+        )
+    lines.extend(["[files]", *next(iter(tasks.values())).files.values()])
+    return "\n".join(lines) + "\n"
+
+
+def _engine_guard_option_sample(engine: str, options: dict[str, str]) -> str:
+    """Build one named task without consulting the checkout-only reader."""
+    entries = "\n".join(f"{key} {value}" for key, value in options.items())
+    return (
+        f"[tasks]\nchecked\n[options]\n{entries}\n"
+        f"[engines]\n{engine}\n[script]\nprep -top top\n"
+    )
+
+
+@pytest.mark.parametrize("mode", ["bmc", "prove", "cover", "live"])
+@pytest.mark.parametrize("common", [False, True])
+def test_engine_guard_checks_mode_qualified_sections(mode: str, common: bool) -> None:
+    """Every active mode section is checked, with or without common engines."""
+    text = _engine_guard_option_sample(
+        "abc bmc3 -S 5", {"mode": mode, "depth": "20"}
+    ).replace("[engines]", f"[engines {mode}]")
+    if common:
+        text = text.replace(
+            f"[engines {mode}]", f"[engines]\nsmtbmc boolector\n[engines {mode}]"
+        )
+    filename = f"formal/nested/{mode}.sby"
+    gaps = sby_engine_checking_gaps({filename: text})
+    assert any(gap.startswith(f"{filename}:checked: option '-S':") for gap in gaps), (
+        gaps
+    )
+
+
+def test_sby_dump_selects_engines_for_each_task_mode() -> None:
+    """Combine common and matching-mode engines in SBY order, without leakage."""
+    selected = {
+        "bmc": "abc bmc3 -c",
+        "prove": "abc pdr",
+        "cover": "btor btormc",
+        "live": "abc bmc3 -S 5",
+    }
+    text = "[tasks]\n" + "\n".join(selected) + "\n[options]\ndepth 20\n"
+    text += "\n".join(f"{mode}: mode {mode}" for mode in selected)
+    text += "\n[engines]\nsmtbmc boolector\n"
+    text += "\n".join(
+        f"[engines {mode}]\n{engine}" for mode, engine in selected.items()
+    )
+    text += "\n[script]\nprep -top top\n"
+    filename = "formal/nested/modes.sby"
+    outcome = sby_config.sby_outcomes({filename: text})[filename]
+    assert "error" not in outcome, outcome
+    for mode, engine in selected.items():
+        assert outcome["tasks"][mode]["engines"] == [
+            ["smtbmc", "boolector"],
+            engine.split(),
+        ]
+    gaps = sby_engine_checking_gaps({filename: text})
+    assert gaps and all(gap.startswith(f"{filename}:live:") for gap in gaps), gaps
+    assert any("option '-S':" in gap for gap in gaps), gaps
+
+
+@pytest.mark.parametrize("inactive", ["prove", "cover", "live"])
+def test_engine_guard_ignores_inactive_mode_sections(inactive: str) -> None:
+    """A section that SBY would not run cannot affect the active task's audit."""
+    text = _engine_guard_option_sample(
+        "smtbmc boolector", {"mode": "bmc", "depth": "20"}
+    ).replace("[script]", f"[engines {inactive}]\nabc bmc3 -S 5\n[script]")
+    assert not sby_engine_checking_gaps({"formal/nested/inactive.sby": text})
+
+
+@pytest.mark.parametrize("engine", ["smtbmc boolector", "btor btormc"])
+@pytest.mark.parametrize(
+    "option,value",
+    [
+        ("expect", "FAIL"),
+        ("wait", "on"),
+        ("fst", "on"),
+        ("cycle_width", "10"),
+        ("witrename", "off"),
+        ("aigfolds", "on"),
+        ("aigvmap", "on"),
+        ("aigsyms", "on"),
+        ("smtc", "hidden.smtc"),
+        ("tbtop", "other"),
+        ("append", "1"),
+        ("append_assume", "off"),
+        ("make_model", "prep"),
+        ("skip_prep", "on"),
+        ("assume_early", "off"),
+        ("cover_assert", "on"),
+        ("future_option", "on"),
+        ("mode", "prep"),
+        ("mode", "live"),
+        ("mode", "other"),
+        ("mode", None),
+        ("depth", "0"),
+        ("depth", "-1"),
+        ("depth", "-20"),
+        ("depth", "invalid"),
+        ("depth", None),
+        ("timeout", "0"),
+        ("timeout", "-1"),
+        ("aigsmt", "z3"),
+        ("multiclock", "off"),
+        ("vcd", "on"),
+        ("vcd_sim", "off"),
+        ("skip", "0"),
+        ("skip", "-1"),
+    ],
+)
+def test_engine_guard_rejects_task_option_overrides(
+    engine: str, option: str, value: str | None
+) -> None:
+    """Nested configurations reject each unreviewed option, value and mode."""
+    options = {"mode": "cover" if option == "cover_assert" else "bmc", "depth": "20"}
+    if value is None:
+        del options[option]
+    else:
+        options[option] = value
+    filename = f"formal/nested/option_{option}.sby"
+    text = _engine_guard_option_sample(engine, options)
+    gaps = sby_engine_checking_gaps({filename: text})
+    assert any(
+        gap.startswith(f"{filename}:checked: option {option!r}:") for gap in gaps
+    ), gaps
+
+
+@pytest.mark.parametrize("mode", ["bmc", "prove", "cover"])
+def test_engine_guard_rejects_unpinned_skip(mode: str) -> None:
+    """Skip cannot remove safety queries or create an unreviewed cover window."""
+    filename = "formal/nested/unpinned_skip.sby"
+    text = _engine_guard_option_sample(
+        "smtbmc boolector", {"mode": mode, "depth": "20", "skip": "10"}
+    )
+    gaps = sby_engine_checking_gaps({filename: text})
+    assert any(gap.startswith(f"{filename}:checked: option 'skip':") for gap in gaps), (
+        gaps
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "nested_copy",
+        "wrong_skip",
+        "at_depth",
+        "past_depth",
+        "wrong_engine",
+        "aigsmt_cover",
+    ],
+)
+def test_engine_guard_pins_cover_options(change: str) -> None:
+    """Only the original cover file/task/window and supported engine are allowed."""
+    root = Path(__file__).resolve().parents[1]
+    (target, task), skip = next(iter(sorted(SKIP_PINNED.items())))
+    path = root / FORMAL_DIR / f"{target}.sby"
+    cfg = sby_config.source(path).task(task)
+    options = dict(cfg.options)
+    filename = f"formal/{target}.sby"
+    option = "skip"
+    if change == "nested_copy":
+        filename = f"formal/nested/{target}.sby"
+    elif change == "wrong_skip":
+        options["skip"] = str(skip + 1)
+    elif change == "at_depth":
+        options["depth"] = str(skip)
+    elif change == "past_depth":
+        options["depth"] = str(skip - 1)
+    elif change == "aigsmt_cover":
+        option = "aigsmt"
+        options["aigsmt"] = "boolector"
+    if change == "wrong_engine":
+        cfg = replace(cfg, engines=[["abc", "bmc3"]])
+    cfg = replace(cfg, options=options)
+    gaps = sby_engine_checking_gaps(
+        {filename: _engine_guard_resolved_text({task: cfg})}
+    )
+    assert any(
+        gap.startswith(f"{filename}:{task}: option {option!r}:") for gap in gaps
+    ), gaps
+
+
+def test_engine_guard_allows_reviewed_task_options() -> None:
+    """Accept main's task options, pinned covers and depth-free unbounded proofs."""
+    root = Path(__file__).resolve().parents[1]
+    texts = {
+        "formal/nested/reviewed.sby": _engine_guard_option_sample(
+            "smtbmc boolector",
+            {
+                "mode": "bmc",
+                "depth": "20",
+                "timeout": "30",
+                "aigsmt": "boolector",
+                "multiclock": "on",
+                "vcd": "off",
+                "vcd_sim": "on",
+            },
+        ),
+        "formal/nested/unbounded.sby": _engine_guard_option_sample(
+            "abc pdr", {"mode": "prove"}
+        ),
+    }
+    for target, _ in SKIP_PINNED:
+        path = root / FORMAL_DIR / f"{target}.sby"
+        texts[f"formal/{target}.sby"] = sby_config.read_checked_text(path)
+    assert not sby_engine_checking_gaps(texts)
+
+
+@pytest.mark.parametrize(
+    "option,operand",
+    [("-t", "1"), ("-t", "-1"), ("--start", "5"), ("--future-flag", "setting")],
+)
+def test_engine_guard_reports_one_error_for_flag_operand(
+    option: str, operand: str
+) -> None:
+    """An unknown pre-solver option produces one diagnostic for that option."""
+    filename = "formal/nested/operand.sby"
+    text = _engine_guard_option_sample(
+        f"smtbmc {option} {operand} boolector", {"mode": "bmc", "depth": "20"}
+    )
+    gaps = sby_engine_checking_gaps({filename: text})
+    assert len(gaps) == 1 and gaps[0].startswith(
+        f"{filename}:checked: option {option!r}:"
+    ), gaps
+
+
+def test_engine_guard_checks_nested_options_without_checkout_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recursive audit enforces options even outside the checkout dialect."""
+    path = tmp_path / "formal/nested/unsafe.sby"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        _engine_guard_option_sample("smtbmc boolector", {"mode": "prep", "depth": "20"})
+    )
+
+    def unexpected_reader(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("The standalone audit must not rely on the checkout reader")
+
+    monkeypatch.setattr(sby_config, "source", unexpected_reader)
+    monkeypatch.setattr(sby_config, "read_source", unexpected_reader)
+    gaps = sby_engine_checking_gaps(
+        {
+            source.relative_to(tmp_path).as_posix(): source.read_text()
+            for source in (tmp_path / FORMAL_DIR).rglob("*.sby")
+        },
+        root=tmp_path,
+    )
+    assert any(
+        gap.startswith("formal/nested/unsafe.sby:checked: option 'mode':")
+        for gap in gaps
+    ), gaps
+
+
+@pytest.mark.parametrize(
+    "missing,reason",
+    [
+        ("no_companion", "registered CI companion"),
+        ("extra_assertion", "exactly one assertion"),
+        ("assumption", "no assumptions"),
+        ("earlier_start", "last frame"),
+        ("alternate_sat_solver", "selected-frame result validation"),
+        ("default_sat_solver", "selected-frame result validation"),
+        ("unvalidated_task", "selected-frame result validation"),
+        ("unregistered_companion", "registered CI companion"),
+        ("companion_not_in_ci", "registered CI companion"),
+        ("basecase_only", "registered CI companion"),
+        ("wrong_flag", "registered CI companion"),
+        ("different_design", "registered CI companion"),
+        ("post_prep_design_change", "registered CI companion"),
+        ("recurring_reset", "registered CI companion"),
+        ("conditional_assertion", "registered CI companion"),
+        ("late_assumption", "no assumptions"),
+    ],
+)
+def test_engine_guard_requires_sticky_final_frame_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str, reason: str
+) -> None:
+    """Removing any part of the exception rejects -S with its task and reason."""
+    root = Path(__file__).resolve().parents[1]
+    original = root / FORMAL_DIR / "coherence_store_boundary.sby"
+    fixture = tmp_path / "repo"
+    path = sby_config.stage_proof(original, root, fixture)
+    workflow_path = fixture / ".github/workflows/ci.yml"
+    workflow_path.parent.mkdir(parents=True)
+    workflow_path.write_bytes((root / ".github/workflows/ci.yml").read_bytes())
+    source = sby_config.source(path)
+    all_tasks = {name: source.task(name) for name in source.tasks}
+    task = next(
+        name
+        for name, cfg in all_tasks.items()
+        if any("-S" in engine for engine in cfg.engines)
+    )
+    tasks = {
+        name: cfg
+        for name, cfg in all_tasks.items()
+        if name == task or cfg.options["mode"] == "prove"
+    }
+    companions = set(tasks) - {task}
+    cfg = tasks[task]
+    if missing == "no_companion":
+        tasks = {task: cfg}
+    elif missing == "extra_assertion":
+        tasks[task] = replace(
+            cfg,
+            _script=tuple(
+                line.replace(
+                    "c:p_no_fatal %d", "c:p_no_fatal c:p_load_value %u %d"
+                ).replace(
+                    "select -assert-count 1 t:$check r:FLAVOR=assert %i",
+                    "select -assert-count 2 t:$check r:FLAVOR=assert %i",
+                )
+                for line in cfg._script
+            ),
+        )
+    elif missing == "assumption":
+        script = []
+        for line in cfg._script:
+            if line.startswith("chformal -assert -remove t:$check"):
+                script.append("chformal -assert2assume c:p_load_value")
+            script.append(
+                line.replace(
+                    "select -assert-none t:$check r:FLAVOR=assume %i",
+                    "select -assert-count 1 t:$check r:FLAVOR=assume %i",
+                )
+            )
+        tasks[task] = replace(cfg, _script=tuple(script))
+    elif missing == "earlier_start":
+        tasks[task] = replace(cfg, engines=[[*cfg.engines[0][:-1], "138"]])
+    elif missing == "alternate_sat_solver":
+        tasks[task] = replace(
+            cfg,
+            engines=[
+                ["-g" if argument == "-c" else argument for argument in cfg.engines[0]]
+            ],
+        )
+    elif missing == "default_sat_solver":
+        tasks[task] = replace(
+            cfg, engines=[[argument for argument in cfg.engines[0] if argument != "-c"]]
+        )
+    elif missing == "unvalidated_task":
+        tasks.pop(task)
+        task += "_unvalidated"
+        tasks[task] = cfg
+    elif missing == "unregistered_companion":
+        monkeypatch.setattr(
+            sys.modules[__name__],
+            "FORMAL_TARGETS",
+            [
+                replace(
+                    target,
+                    tasks=tuple(
+                        name for name in target.tasks if name not in companions
+                    ),
+                )
+                if target.sby_file == path.name
+                else target
+                for target in FORMAL_TARGETS
+            ],
+        )
+    elif missing == "companion_not_in_ci":
+        workflow = yaml.safe_load(workflow_path.read_text())
+        for shard in workflow["jobs"]["test-formal"]["strategy"]["matrix"]["include"]:
+            shard["pytest_filter"] = f"({shard['pytest_filter']}) and not fatal_sticky"
+        workflow_path.write_text(yaml.safe_dump(workflow))
+    elif missing in ("basecase_only", "different_design", "post_prep_design_change"):
+        for name in companions:
+            companion = tasks[name]
+            if missing == "basecase_only":
+                tasks[name] = replace(
+                    companion, engines=[["smtbmc", "--basecase", "boolector"]]
+                )
+            elif missing == "different_design":
+                tasks[name] = replace(
+                    companion,
+                    _script=tuple(
+                        "chparam -set PROBE_LAUNCH 1 coherence_store_boundary_formal"
+                        if line == "hierarchy -top coherence_store_boundary_formal"
+                        else line
+                        for line in companion._script
+                    ),
+                )
+            else:
+                script = list(companion._script)
+                script.insert(script.index("check -assert") + 1, "cutpoint w:l1_fatal")
+                tasks[name] = replace(companion, _script=tuple(script))
+                assert (
+                    _isolated_assertion(path, tasks[name])[0]
+                    == (_isolated_assertion(path, companion)[0])
+                )
+    elif missing == "late_assumption":
+        tasks[task] = replace(
+            cfg, _script=(*cfg._script, "chformal -assert2assume c:p_no_fatal")
+        )
+    else:
+        harness = path.parent / cfg.files["coherence_store_boundary_formal.sv"]
+        old, new = {
+            "wrong_flag": (
+                "$past(l1_fatal) || l1_fatal",
+                "$past(l1_atomic_live) || l1_atomic_live",
+            ),
+            "recurring_reset": ("past_q <= 1;", "past_q <= !past_q;"),
+            "conditional_assertion": (
+                "p_no_fatal : assert",
+                "if (offer_normal_load) p_no_fatal : assert",
+            ),
+        }[missing]
+        text = harness.read_text()
+        assert text.count(old) == 1
+        harness.write_text(text.replace(old, new))
+    gaps = sby_engine_checking_gaps(
+        {"formal/coherence_store_boundary.sby": _engine_guard_resolved_text(tasks)},
+        root=fixture,
+    )
+    prefix = f"formal/coherence_store_boundary.sby:{task}: option '-S':"
+    assert any(gap.startswith(prefix) and reason in gap for gap in gaps), gaps
 
 
 def registered_task_config_gaps(
@@ -4654,9 +5806,22 @@ def registered_task_config_gaps(
             f"SKIP_PINNED entry {SKIP_PINNED[key]} missing from {target_name}:{task_name}"
         )
 
-    uses_start_frame = tuple(cfg.engines[0]) == ("abc", "bmc3", "-c", "-S", "139")
-    if uses_start_frame != (key in FATAL_START_FRAME_TASKS):
-        gaps.append(f"start-frame engine pin mismatch on {target_name}:{task_name}")
+    path = formal_dir / f"{target_name}.sby"
+    tasks = None
+    if any("-S" in engine for engine in cfg.engines):
+        source = sby_config.source(path)
+        tasks = {name: source.task(name) for name in source.tasks}
+        tasks[task_name] = cfg
+    gaps.extend(
+        engine_checking_gaps(
+            path.name,
+            task_name,
+            cfg,
+            source_path=path,
+            task_configs=tasks,
+            formal_dir=formal_dir,
+        )
+    )
 
     if cfg.inline_files:
         gaps.append(
@@ -4904,8 +6069,17 @@ def test_fp_engine_op_formal_matches_wrapper_params() -> None:
 
 
 def test_formal_target_tasks_are_registered() -> None:
-    """Every SBY file and task must participate in CLI and pytest execution."""
+    """Every SBY task must be registered and preserve its mode and checked frames."""
     formal_dir = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    engine_gaps = sby_engine_checking_gaps(
+        {
+            path.relative_to(
+                formal_dir.parent
+            ).as_posix(): sby_config.read_checked_text(path)
+            for path in sorted(formal_dir.rglob("*.sby"))
+        }
+    )
+    assert not engine_gaps, "\n".join(engine_gaps)
     files = [target.sby_file for target in FORMAL_TARGETS]
     assert len(files) == len(set(files)), "Duplicate formal target registration"
     assert set(files) == {path.name for path in formal_dir.glob("*.sby")}
@@ -5020,7 +6194,6 @@ def check_formal_shard_budgets(
 
 def test_atomic_proof_pairs_and_formal_shards() -> None:
     """Require proof dependencies and one CI shard for every formal case."""
-    import yaml  # type: ignore[import-untyped]
     from _pytest.mark.expression import Expression
 
     root = Path(__file__).resolve().parents[1]
@@ -10724,7 +11897,6 @@ def test_home_twin_snapshot_budget() -> None:
 
 def test_home_shard_budget() -> None:
     """The complete home task limits and image setup fit their CI jobs."""
-    import yaml
     from _pytest.mark.expression import Expression
 
     root = Path(__file__).resolve().parents[1]
@@ -13676,11 +14848,12 @@ def fatal_frame_completed(output: str) -> bool:
     """Require a complete frame-139 evaluation of fatal status."""
     # ABC's nonzero start-frame summary can report zero completed frames.
     # The per-frame result distinguishes a checked horizon from an empty range.
+    frame = int(FATAL_START_FRAME_ENGINE[-1])
     return all(
         re.search(pattern, output)
         for pattern in (
-            r"Params: FramesMax = 140\. Start = 139\. ConfLimit = 0\. TimeOut = 0\.",
-            r"engine_0: 139 \+ :",
+            rf"Params: FramesMax = {frame + 1}\. Start = {frame}\. ConfLimit = 0\. TimeOut = 0\.",
+            rf"engine_0: {frame} \+ :",
             r"engine_0: finished \(returncode=0\)",
             r"engine_0: Status returned by engine: PASS",
             r"DONE \(PASS, rc=0\)",
@@ -14330,13 +15503,7 @@ class FormalRunner:
                     fail(f"unpinned skip option on {target_name}:{task}")
             elif pair in SKIP_PINNED:
                 fail(f"missing pinned skip option on {target_name}:{task}")
-            uses_start = tuple(checkout_cfg.engines[0]) == (
-                "abc",
-                "bmc3",
-                "-c",
-                "-S",
-                "139",
-            )
+            uses_start = tuple(checkout_cfg.engines[0]) == FATAL_START_FRAME_ENGINE
             if uses_start != (pair in FATAL_START_FRAME_TASKS):
                 fail(f"start-frame engine pin mismatch on {target_name}:{task}")
             if require_engine_pass:
