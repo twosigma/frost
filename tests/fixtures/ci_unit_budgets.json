@@ -354,12 +354,12 @@
     "vcu118_sgmii_link": 15,
     "vec_aes_group": 22,
     "vec_clmul_lane": 17,
-    "vec_crypto_exec_reg_v128": 28,
-    "vec_crypto_exec_reg_v256": 34,
-    "vec_crypto_exec_reg_v512": 45,
-    "vec_crypto_exec_v128": 27,
-    "vec_crypto_exec_v256": 33,
-    "vec_crypto_exec_v512": 42,
+    "vec_crypto_exec_reg_v128": 45,
+    "vec_crypto_exec_reg_v256": 93,
+    "vec_crypto_exec_reg_v512": 197,
+    "vec_crypto_exec_v128": 53,
+    "vec_crypto_exec_v256": 65,
+    "vec_crypto_exec_v512": 177,
     "vec_engine_split_v128": 47,
     "vec_engine_split_v256": 53,
     "vec_engine_split_v512": 57,
@@ -434,5 +434,20 @@
     "x3_ddr_init_shallow": 15,
     "x3_ddr_init_two_beats": 14,
     "x3_ecc_reader": 15
-  }
+  },
+  "local_measurements": [
+    {
+      "commit": "eb6781920e363238e4a4c5167f15eecebd44350c",
+      "description": "Clean container builds and expanded group-boundary sweeps; planned seconds include a 2.2x allowance.",
+      "measured_seconds": {
+        "vec_crypto_exec_v128": 23.848,
+        "vec_crypto_exec_v256": 29.483,
+        "vec_crypto_exec_v512": 80.216,
+        "vec_crypto_exec_reg_v128": 20.184,
+        "vec_crypto_exec_reg_v256": 41.892,
+        "vec_crypto_exec_reg_v512": 89.341
+      },
+      "allowance_multiplier": 2.2
+    }
+  ]
 }
