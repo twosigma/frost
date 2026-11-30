@@ -17,17 +17,23 @@ cover_mode: mode cover
 bmc: depth 64
 bmc: timeout 3600
 cover: depth 64
+cover: timeout 180
 bmc_nopwc: depth 16
+bmc_nopwc: timeout 180
 bmc_replace: depth 40
+bmc_replace: timeout 600
 bmc_wide: depth 64
 bmc_wide: timeout 3600
 cover_wide: depth 64
+cover_wide: timeout 180
 bmc_2g: depth 64
 bmc_2g: timeout 3600
 cover_2g: depth 64
+cover_2g: timeout 180
 bmc_external: depth 64
 bmc_external: timeout 3600
 cover_external: depth 64
+cover_external: timeout 180
 
 [engines]
 bmc_mode: abc bmc3

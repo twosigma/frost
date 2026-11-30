@@ -118,9 +118,23 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "vector_bmc"): 6300,
     ("vec_vmu", "bmc"): 3000,
     ("ptw", "bmc"): 3600,
+    ("ptw", "cover"): 180,
+    ("ptw", "bmc_nopwc"): 180,
+    ("ptw", "bmc_replace"): 600,
     ("ptw", "bmc_wide"): 3600,
+    ("ptw", "cover_wide"): 180,
     ("ptw", "bmc_2g"): 3600,
+    ("ptw", "cover_2g"): 180,
     ("ptw", "bmc_external"): 3600,
+    ("ptw", "cover_external"): 180,
+    ("ptw_pbmt_alias", "bmc_small"): 60,
+    ("ptw_pbmt_alias", "bmc_1g"): 60,
+    ("ptw_pbmt_alias", "bmc_4g"): 60,
+    ("ptw_pbmt_alias", "bmc_8g"): 60,
+    ("ptw_pbmt_alias", "bmc_16g"): 60,
+    ("ptw_pbmt_alias", "bmc_32g"): 60,
+    ("ptw_pbmt_alias", "bmc_64g"): 60,
+    ("ptw_pbmt_alias", "bmc_128g"): 60,
     ("reorder_buffer", "bmc"): 6600,
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
@@ -5381,6 +5395,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Store boundary probe launch other",
         "Store boundary probe launch same",
         "Reorder buffer",
+        "Page table walker",
     }
     data_prefixes = (
         "coh_l1d_data",
@@ -5494,7 +5509,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for node in selected_by_shard["Other tasks"]
         )
     split_shard_limits_minutes = {
-        "Page table walker": 320,
+        "Page table walker": 360,
         "Memory management": 120,
         "Frontend and predictor": 150,
         "Tomasulo wrapper": 180,
@@ -5508,11 +5523,26 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             shard_name,
             shard_timeouts_s.get(shard_name),
         )
-    ptw_explicit_limits_s = sum(sby_timeouts["ptw"].values())
+    ptw_effective_limits_s: list[int] = []
+    for node in selected_by_shard["Page table walker"]:
+        assert node.startswith("tests/test_run_formal.py::") and "[" in node, node
+        test_id = node.split("[", 1)[1].rstrip("]")
+        assert test_id in target_by_id, node
+        tgt, tsk = target_by_id[test_id]
+        runner_limit_s = formal_task_timeout_s(tgt, tsk)
+        sby_limit_s = sby_timeouts[tgt].get(tsk)
+        effective_limit_s = (
+            min(sby_limit_s, runner_limit_s)
+            if sby_limit_s is not None
+            else runner_limit_s
+        )
+        assert sby_limit_s == runner_limit_s, (tgt, tsk, sby_limit_s, runner_limit_s)
+        ptw_effective_limits_s.append(effective_limit_s)
+    assert len(ptw_effective_limits_s) == len(selected_by_shard["Page table walker"])
     assert (
-        5 * (ptw_explicit_limits_s + FORMAL_SHARD_SETUP_S)
+        5 * (sum(ptw_effective_limits_s) + FORMAL_SHARD_SETUP_S)
         < 4 * shard_timeouts_s["Page table walker"]
-    )
+    ), (sum(ptw_effective_limits_s), shard_timeouts_s["Page table walker"])
     wrapper_ids = {
         f"{target.name}_{task}"
         for target in FORMAL_TARGETS

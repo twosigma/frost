@@ -1975,9 +1975,10 @@ jobs:
               (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence
             timeout_minutes: 180
           # The vector CSR state, the vector memory unit and the vtype tracker:
-          # the vector CSR BMC takes forty to fifty minutes, the memory unit's
-          # BMC has a 50-minute limit and the tracker's proofs take seconds;
-          # new vector proofs join them.
+          # sized by measured plan (convention b): measured tasks plus ten
+          # minutes of setup stay below 80% of the 158-minute limit, with each
+          # task's limit at least 2.2 times its measured time (vec_vmu:bmc has
+          # a 50-minute limit); new vector proofs join them.
           - shard: Vector
             pytest_filter: >-
               csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
@@ -1991,14 +1992,18 @@ jobs:
           - shard: Line client links (four and eight)
             pytest_filter: line_link1_four_bmc or line_link1_eight_bmc
             timeout_minutes: 80
-          # Page table walker (four depth-64 BMCs at 60 minutes each plus
-          # covers and alias checks: 240 minutes of explicit BMC allowances
-          # plus ten minutes of setup stay below 80% of the 320-minute job).
+          # Page table walker (all 18 ptw and ptw_pbmt_alias tasks): sized by
+          # summed task allowances (convention a): four 60-minute depth-64 BMCs,
+          # 10 minutes for bmc_replace, five 3-minute covers/bmc_nopwc and eight
+          # 1-minute alias checks sum to 273 minutes; with ten minutes of setup
+          # they use 78.6% of the 360-minute job.
           - shard: Page table walker
             pytest_filter: >-
               ptw and not (coherence_ or coherent_ or _twin)
-            timeout_minutes: 320
-          # TLBs, instruction and data MMUs, and the interrupt controllers.
+            timeout_minutes: 360
+          # TLBs, instruction and data MMUs, and the interrupt controllers
+          # (56 tasks): sized by measured plan (convention b): measured tasks
+          # plus ten minutes of setup stay below 80% of the 120-minute limit.
           - shard: Memory management
             pytest_filter: >-
               (tlb or imsic or aplic or immu or dmmu) and not
@@ -2013,7 +2018,10 @@ jobs:
               (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations
             timeout_minutes: 170
           # The load queue's helper blocks, its AMO datapath and the range
-          # holds at its address-update port.
+          # holds at its address-update port: sized by measured plan
+          # (convention b): measured tasks plus ten minutes of setup stay below
+          # 80% of the 95-minute limit, with each task's limit at least 2.2
+          # times its measured time.
           - shard: Load queue blocks
             pytest_filter: >-
               (load_queue_amo or lq_) and not
@@ -2059,7 +2067,10 @@ jobs:
             pytest_filter: rob_retire_successor
             timeout_minutes: 75
           # Small equivalence proofs and block proofs without a dedicated
-          # shard use this job, including wfi_commit_guard prove and cover.
+          # shard use this job, including wfi_commit_guard prove and cover:
+          # sized by measured plan (convention b): measured tasks plus ten
+          # minutes of setup stay below 80% of the 215-minute limit, with each
+          # task's limit at least 2.2 times its measured time.
           - shard: Other tasks
             pytest_filter: >-
               not (csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or

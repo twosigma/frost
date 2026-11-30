@@ -442,16 +442,19 @@ tasks run in two jobs: the default home tasks in a 359-minute job and
 the `FAST_TAG_LAUNCH=1` home tasks in a 170-minute job.
 Thirteen jobs split the rest: Vector (the vector CSR
 tasks, `vec_vtype_tracker`, `vec_lmul_legality_equiv` and `vec_vmu`, 158
-minutes), two Line client links jobs (98 and 80 minutes), Page table walker
-(the `ptw` and `ptw_pbmt_alias` tasks, 320: four 60-minute depth-64 BMC
-allowances plus setup stay under 80%), Memory
-management (the TLBs, instruction and data MMUs and interrupt controllers, 120), Load
+minutes, sized by its measured plan plus setup under 80%), two Line client links jobs (98 and 80 minutes), Page table walker
+(all 18 `ptw` and `ptw_pbmt_alias` tasks, 360: matching SBY and runner allowances
+of four 60-minute depth-64 BMCs, 10 minutes for `bmc_replace`, five 3-minute
+covers/`bmc_nopwc` tasks and eight 1-minute alias checks sum to 273 minutes,
+plus ten minutes of setup = 78.6% of the 360-minute limit), Memory
+management (the 56 TLB, instruction/data MMU and interrupt-controller tasks,
+120, sized by its measured plan), Load
 queue (the ten `load_queue` tasks and the port-1 AMO mutation checks, 170:
 their SBY allowances, about 2.2 times each task's time on a development host,
 sum to 155 minutes, plus setup and mutation headroom), Load queue
 blocks (its helper blocks, its AMO datapath and the range holds at its
-address-update port, 95: about 2.2 times their 36 minutes on a development
-host, plus setup), Frontend and predictor (branch prediction hand-off, release,
+address-update port, 95: sized by its measured plan, about 2.2 times their 36
+minutes on a development host, plus setup), Frontend and predictor (branch prediction hand-off, release,
 walk-past and fetch shadow capture, backing BTB, predictor fetch contract and
 predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
 and both `tomasulo_wrapper_commit_bus` tasks, 180), Block proofs (the flash-valid
@@ -459,7 +462,7 @@ cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
 180), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
 shim, engine-op and mutation proofs alongside the store-queue vector hold
-proofs, 140), Vector head MMU (all `vec_head_mmu` tasks, 140), and Other tasks (215). Other tasks takes every task that no
+proofs, 140), Vector head MMU (all `vec_head_mmu` tasks, 140), and Other tasks (215, sized by its measured plan plus setup under 80%). Other tasks takes every task that no
 other job selects, so new small equivalence proofs and block proofs go there
 unless they belong to one of the named areas; the fast test that requires
 exactly one job per task checks the placement.
