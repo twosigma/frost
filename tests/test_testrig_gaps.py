@@ -63,10 +63,13 @@ def _parse_trace_text(text: str, *, require_noshrink: bool = True) -> list[_Trac
     section = "setup"
     seen_sections: set[str] = set()
     # Split strictly on LF so CR/VT/FF cannot hide instructions from the guard
-    # while QCVEngine ends # comments only at LF (Test.hs:280-303).
+    # while QCVEngine ends # comments only at LF (Test.hs:280-303). Tabs are
+    # accepted as whitespace, matching QCVEngine.
     for line_no, raw_line in enumerate(text.split("\n"), start=1):
         if any(
-            ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in ("\u2028", "\u2029")
+            (ord(ch) < 0x20 and ch != "\t")
+            or 0x7F <= ord(ch) <= 0x9F
+            or ch in ("\u2028", "\u2029")
             for ch in raw_line
         ):
             raise AssertionError(
@@ -341,8 +344,9 @@ class _ExpectedCboInval:
     require_delayed_store: bool
 
 
-# Minimum chained radix-4 divider recurrence steps (divider.sv) required to
-# keep a cached-DDR store's data pending when a younger cbo.inval arrives.
+# Regression floor equal to the shortest delayed divu chain in
+# cbo_pending_stores.S (4a and 5f#1: 4 chained divu x 30 steps = 120),
+# not a derived microarchitectural minimum.
 _MIN_DELAY_RECURRENCE_STEPS = 120
 
 _EXPECTED_CBO_INVAL_CASES = (
@@ -386,7 +390,7 @@ def _divu_recurrence_steps(dividend: int | None, divisor: int | None) -> int:
 def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]:
     """Decode every cbo.inval's privilege, CBIE, and pending-store line state.
 
-    Soundness: trace parsing splits strictly on LF, rejects other control
+    Soundness: trace parsing splits strictly on LF, rejects non-tab control
     characters, accepts only .noshrink/.shrink and single .4byte words, and
     execution accepts only a closed set of non-branching RV64 instructions and
     modeled CSRs; any other directive, instruction, CSR, unmodeled CSR bit, or
@@ -395,11 +399,10 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
     load, store, and CBO is checked against Sv39 translation, envcfg enables,
     alignment, and PMA bounds starting at preamble.TEST_START_PC. Only the
     trace's modeled M-mode traps transition to M-mode, only cached-DDR PBMT=0
-    stores are recorded as pending while precise uncached stores and
-    serializing ops drain them, and divider delay chains are checked against
-    divider.sv's fast-exit and leading-zero-skip step counts. Limitation:
-    cache-miss stalls on loads in the window can also delay retirement
-    depending on cache residency and are not modeled.
+    stores are recorded as pending while loads, divu, precise uncached stores,
+    and serializing ops clear pending-store state, and divider delay chains
+    are checked against divider.sv's fast-exit and leading-zero-skip step
+    counts.
     """
     # The TestRIG preamble starts in M-mode at preamble.TEST_START_PC (0x8000_0000)
     # with zeroed registers, Sail-reset CSRs, and zeroed memory.
@@ -609,6 +612,11 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                 )
             if pbmt != 0 or not _is_cached_ddr_pa(pa):
                 _drain_pending_stores()
+            else:
+                # Any load in the store-to-invalidate window can wait for older
+                # SQ entries to drain (e.g. a wider load overlapping a narrow
+                # store) or stall retirement on a cache miss.
+                pending_stores.clear()
             if rd:
                 regs[rd] = None
                 reg_div_delay[rd] = None
@@ -1034,13 +1042,14 @@ def test_cbo_pending_stores_covers_all_four_cbo_ops() -> None:
 
 
 def test_cbo_pending_stores_accepts_harmless_m_mode_edits() -> None:
-    """Adding an unrelated M-mode nop and valid load does not trip the guard."""
+    """Adding an unrelated M-mode nop (including tab whitespace) and valid load passes."""
     lines = _cbo_trace_lines()
     target = _find_section_line(lines, "# 1a. M-mode:", "0x04028793")
     mutated = (
         lines[:target]
         + [
             ".4byte 0x00000013 # nop",
+            "\t.4byte\t0x00000013\t# tab-spaced nop",
             ".4byte 0x0002bc03 # ld x24, 0(x5)",
         ]
         + lines[target:]
@@ -1328,6 +1337,53 @@ def test_cbo_pending_stores_guard_rejects_short_divu_delay(mode: str) -> None:
         )
     with pytest.raises(
         AssertionError, match=r"case 5f#0.*without a delayed same-line store"
+    ):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
+
+
+@pytest.mark.parametrize(
+    ("section_prefix", "inval_word", "inserted_lines", "case_id"),
+    (
+        (
+            "# 4c. S-mode ",
+            "0x0009200f",
+            [
+                ".4byte 0x01582423 # sw x21, 8(x16)",
+                ".4byte 0x00883c83 # ld x25, 8(x16)",
+            ],
+            "4c#0",
+        ),
+        (
+            "# 5f. U-mode ",
+            "0x0009200f",
+            [
+                ".4byte 0x0159ac23 # sw x21, 24(x19)",
+                ".4byte 0x0189bc83 # ld x25, 24(x19)",
+            ],
+            "5f#0",
+        ),
+        (
+            "# 3a. M-mode:",
+            "0x0007a00f",
+            [
+                ".4byte 0x0157a423 # sw x21, 8(x15)",
+                ".4byte 0x0087bc83 # ld x25, 8(x15)",
+            ],
+            "3a#0",
+        ),
+    ),
+    ids=("before_4c0", "before_5f0", "before_3a0"),
+)
+def test_cbo_pending_stores_guard_rejects_narrow_store_wider_load_drain(
+    section_prefix: str, inval_word: str, inserted_lines: list[str], case_id: str
+) -> None:
+    """Inserting a narrow store plus wider overlapping load before cbo.inval drains SQ and must fail."""
+    lines = _cbo_trace_lines()
+    inval_line = _find_section_line(lines, section_prefix, inval_word)
+    mutated = lines[:inval_line] + inserted_lines + lines[inval_line:]
+    with pytest.raises(
+        AssertionError,
+        match=rf"case {case_id}.*without an undrained cached-DDR same-line store",
     ):
         _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
 

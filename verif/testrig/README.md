@@ -781,7 +781,7 @@ CI's TestRIG jobs replays all of them before its random run.
 | Trace | Checks |
 |-------|--------|
 | [`access_fault_tval.S`](traces/access_fault_tval.S) | Access faults on loads, stores, AMOs and LR write the faulting address to `mtval`, including Bare and Sv39 stores into a device-quadrant gap |
-| [`cbo_pending_stores.S`](traces/cbo_pending_stores.S) | `cbo.clean`, `cbo.flush`, `cbo.inval` (including S/U `CBIE=01` flush-on-inval and deterministic `CBIE=11` post-states), and Sail-comparable faulting `cbo.zero` paths issued immediately on lines with pending cached-DDR stores, plus low-BRAM `cbo.inval` and device-window faulting `cbo.zero` |
+| [`cbo_pending_stores.S`](traces/cbo_pending_stores.S) | `cbo.clean`, `cbo.flush`, `cbo.inval` (including S/U `CBIE=01` flush-on-inval and deterministic `CBIE=11` post-states), and Sail-comparable faulting `cbo.zero` paths on lines with pending cached-DDR stores, plus low-BRAM `cbo.inval`, a device-window faulting `cbo.zero`, and an unmapped-PA faulting `cbo.zero` after a pending cached-DDR store |
 | [`clint_window_load.S`](traces/clint_window_load.S) | A load just below 2^35 faults at the 1 GiB default and reaches DDR with a 64 GiB configuration; Sail relocates its CLINT above the physical map in both configurations |
 | [`envcfg_fiom.S`](traces/envcfg_fiom.S) | `menvcfg.FIOM`, `senvcfg.FIOM` and both CBZE bits are writable |
 | [`fence_r0.S`](traces/fence_r0.S) | `fence r,0` retires |

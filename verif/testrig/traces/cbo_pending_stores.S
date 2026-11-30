@@ -7,11 +7,12 @@
 # preservation, low-BRAM cbo.inval, and device-window / unmapped cbo.zero faults.
 # Note on cbo.zero: Sail 0.16's RVFI-DII recorder enforces a 16-byte write
 # limit (core/rvfi_dii.sail:214) and aborts on any retiring 64-byte cbo.zero.
-# This trace covers cbo.zero on lines with pending cached-DDR stores across
-# Sail-comparable faulting paths (RO alias, D=0 alias, M-mode MPRV=S, S/U
-# CBZE=0, and unmapped PA) plus a precise device-window store, and verifies
-# every prior store survives intact after each trap; retiring 64-byte cbo.zero
-# with pending stores is checked by the cbo_zero_test cocotb benches.
+# This trace covers Sail-comparable faulting cbo.zero paths: same-line
+# pending cached-DDR stores (RO alias, D=0 alias, M-mode MPRV=S, S/U
+# CBZE=0), a precise device-window store, and an unmapped-PA cbo.zero
+# following a pending cached-DDR store, verifying every prior store
+# survives intact after each trap; retiring 64-byte cbo.zero with pending
+# stores is checked by the cbo_zero_test cocotb benches.
 .noshrink
 # Setup constants, Sv39 page tables, and neighbor sentinels
 .4byte 0x10000093 # addi x1, x0, 256
