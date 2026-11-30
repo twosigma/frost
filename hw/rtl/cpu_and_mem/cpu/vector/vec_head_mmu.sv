@@ -962,6 +962,13 @@ module vec_head_mmu #(
   // admitted; vec_unit orders its memory work behind older vector work.
   logic span_go;
   assign span_go = i_span_admit && (service_state == HM_COMMIT_ARM) && !zero_active_q && !run_q;
+  // Unpublished preparation that reaches an arm or a seek waits in
+  // HM_PREPARED until the older backend drains, or for an admitted span.
+  // Only the four arm and seek branches below test it, which keeps it off
+  // the write enables of the datapath registers that other states load.
+  logic prepare_hold;
+  assign prepare_hold = preparing_q && !run_started_q && !(i_vec_idle || span_go) &&
+                        (prepare_terminal || (state_q == HM_PREPARED));
 
   // Svvptc requires older stores to finish before a translated lookup starts.
   // Keep this admission rendezvous out of the shared walk request cone.
@@ -1138,12 +1145,6 @@ module vec_head_mmu #(
         fault_vstart_en_q <= 1'b0;
         unc_bus_hold_q    <= 1'b0;
         unc_req_q         <= 1'b0;
-      end else if (preparing_q && !run_started_q && !(i_vec_idle || span_go) &&
-                   (prepare_terminal || (state_q == HM_PREPARED))) begin
-        if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
-        state_q         <= HM_PREPARED;
-        shield_q        <= 1'b0;
-        fault_pending_q <= 1'b0;
       end else begin
         if (i_tlb_invalidate &&
             ((state_q == HM_WALK_REQ_P0) || (state_q == HM_WALK_WAIT_P0) ||
@@ -1588,7 +1589,12 @@ module vec_head_mmu #(
 
           // Case C: Page 0 valid with Page-0-only elements, Page 1 faults.
           HM_PARTIAL_ARM: begin
-            if (!head_matches_q || i_int_take_armed) begin
+            if (prepare_hold) begin
+              if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
+              state_q         <= HM_PREPARED;
+              shield_q        <= 1'b0;
+              fault_pending_q <= 1'b0;
+            end else if (!head_matches_q || i_int_take_armed) begin
               state_q           <= HM_IDLE;
               fault_vstart_en_q <= 1'b0;
             end else if (i_sq_committed_empty) begin
@@ -1618,7 +1624,12 @@ module vec_head_mmu #(
           // unshielded while an interrupt or debug halt is armed so it takes
           // with vstart = run_elem_q, or raise the shield to report the fault.
           HM_FAULT_ARM: begin
-            if (!head_matches_q || i_int_take_armed) begin
+            if (prepare_hold) begin
+              if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
+              state_q         <= HM_PREPARED;
+              shield_q        <= 1'b0;
+              fault_pending_q <= 1'b0;
+            end else if (!head_matches_q || i_int_take_armed) begin
               if (!run_started_q) begin
                 state_q           <= HM_IDLE;
                 fault_vstart_en_q <= 1'b0;
@@ -1656,7 +1667,12 @@ module vec_head_mmu #(
 
           // Non-faulting completion & retirement.
           HM_COMMIT_ARM: begin
-            if (!head_matches_q || i_int_take_armed) begin
+            if (prepare_hold) begin
+              if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
+              state_q         <= HM_PREPARED;
+              shield_q        <= 1'b0;
+              fault_pending_q <= 1'b0;
+            end else if (!head_matches_q || i_int_take_armed) begin
               state_q <= HM_IDLE;
             end else if (i_sq_committed_empty) begin
               preparing_q <= 1'b0;
@@ -1696,13 +1712,20 @@ module vec_head_mmu #(
           // Element run. Skip elements that are not active; an indexed
           // element reads its index first.
           HM_RUN_SEEK: begin
-            preparing_q <= 1'b0;
-            if (!midrun_mismatch_hold) begin
-              if (active_mask_q[run_elem_q[ElemIdxW-1:0]]) begin
-                state_q <= idx_q ? HM_RUN_IDX : HM_RUN_ADDR;
-              end else begin
-                run_elem_q <= run_elem_q + 16'd1;
-                run_addr_q <= run_addr_q + stride_q;
+            if (prepare_hold) begin
+              if (state_q != HM_PREPARED) prepared_resume_q <= state_q;
+              state_q         <= HM_PREPARED;
+              shield_q        <= 1'b0;
+              fault_pending_q <= 1'b0;
+            end else begin
+              preparing_q <= 1'b0;
+              if (!midrun_mismatch_hold) begin
+                if (active_mask_q[run_elem_q[ElemIdxW-1:0]]) begin
+                  state_q <= idx_q ? HM_RUN_IDX : HM_RUN_ADDR;
+                end else begin
+                  run_elem_q <= run_elem_q + 16'd1;
+                  run_addr_q <= run_addr_q + stride_q;
+                end
               end
             end
           end
@@ -2100,8 +2123,11 @@ module vec_head_mmu #(
   assign o_desc_ppn1 = ppn1_q;
   assign o_desc_page_offset = run_q ? field_off[11:0] : va_first_q[11:0];
   assign o_desc_first_elem = first_p0_elem_q;
+  // Selected by state alone: a descriptor is valid in HM_PARTIAL_SETTLE only
+  // for the partial launch, so the field needs none of the launch terms.
   assign o_desc_last_elem = run_q ? run_elem_q :
-                            partial_launch ? last_p0_only_elem_q : last_active_elem_q;
+                            (state_q == HM_PARTIAL_SETTLE) ? last_p0_only_elem_q :
+                            last_active_elem_q;
   assign o_desc_eew_log2 = eew_log2_q;
   assign o_desc_active_mask = active_mask_q;
   assign o_desc_is_store = is_store_q;
@@ -3512,14 +3538,21 @@ module vec_head_mmu #(
   end
 
   logic f_past_valid = 1'b0;
+  logic f_resume_ok;
+  assign f_resume_ok = (state_q != HM_PREPARED) || (prepared_resume_q == HM_COMMIT_ARM) ||
+                       (prepared_resume_q == HM_FAULT_ARM) ||
+                       (prepared_resume_q == HM_PARTIAL_ARM) || (prepared_resume_q == HM_RUN_SEEK);
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
     if (f_past_valid) begin
       if ($past(i_rst) || $past(f_run_inv)) begin
         p_run_inv_inductive : assert (f_run_inv);
       end
+      // The hold is tested in the arm and seek branches, so the hold
+      // properties cover states whose saved resume state is one of them
+      // (f_resume_ok), which p_prepared_resume_inductive keeps invariant.
       if ($past(
-              !i_rst && !flush_q && !fatal_q && !prepare_cancel &&
+              !i_rst && !flush_q && !fatal_q && !prepare_cancel && f_resume_ok &&
                 preparing_q && !run_started_q && !(i_vec_idle || span_go) &&
                 (prepare_terminal || state_q == HM_PREPARED)
           )) begin
@@ -3528,8 +3561,9 @@ module vec_head_mmu #(
       // Admission releases only a held cached span: a held fault, partial
       // run or element-run fallback still waits for the backend to drain.
       if ($past(
-              !i_rst && !flush_q && !fatal_q && !prepare_cancel && preparing_q && !run_started_q &&
-                !i_vec_idle && state_q == HM_PREPARED && prepared_resume_q != HM_COMMIT_ARM
+              !i_rst && !flush_q && !fatal_q && !prepare_cancel && f_resume_ok && preparing_q &&
+                !run_started_q && !i_vec_idle && state_q == HM_PREPARED &&
+                prepared_resume_q != HM_COMMIT_ARM
           )) begin
         p_admission_only_spans : assert (state_q == HM_PREPARED);
       end
