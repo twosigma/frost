@@ -135,7 +135,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
         {
             "name": "Real Programs (Debug and UART)",
-            "timeout_minutes": 270,
+            "timeout_minutes": 300,
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter_extra": {"bram": "[irq_take_hold_test]"},
@@ -531,7 +531,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "[cache_counters_openocd] or [hw_debug_check_openocd]",
             },
         },
-        # Two unit jobs retain room to grow under the six-hour hosted limit.
+        # Three unit jobs retain room to grow under the six-hour hosted limit.
         # tests/test_run_cocotb.py assigns the benches; the fast shard check
         # budgets them from fixtures/ci_unit_budgets.json, including uploads.
         {
@@ -549,6 +549,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "name": "Unit Tests B",
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_b",
+                "pytest_filter": "test_unit",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests C",
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_c",
                 "pytest_filter": "test_unit",
             },
         },

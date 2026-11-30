@@ -368,13 +368,13 @@ four early-load-wakeup checks. The store queue's precise uncached rule is
 checked in simulation only, not proved of the ROB and cpu_ooo.
 
 Open: restore the four-record store-boundary partitions
-(`coherence_store_boundary:bmc_four_control` and `bmc_four_value_0` through
-`bmc_four_value_3`, currently at depth 114 with the L1D hit path) to depth
-120, and further shorten `bmc_four_value_0` and
-`bmc_intervening_other_value`. Splitting by assertion partition and
-watched-store / sector case brought every partition under 15,840 s;
-restoring depth 120 needs additional lemmas, smaller check cones, or model
-refinement.
+(`coherence_store_boundary:bmc_four_control`, `bmc_four_value_0_w0` through
+`bmc_four_value_0_w3`, and `bmc_four_value_1` through `bmc_four_value_3`,
+currently at depth 114 with the L1D hit path) to depth 120, and further
+shorten `bmc_intervening_other_value`. Splitting by assertion partition,
+load-issue window, and watched-store / sector case brought every partition
+under 15,840 s; restoring depth 120 needs additional lemmas, smaller check
+cones, or model refinement.
 
 Open: `coherence_store_boundary:cover_edges_same_combined` reaches its three
 covers on the back-to-back schedule without itself requiring that the two

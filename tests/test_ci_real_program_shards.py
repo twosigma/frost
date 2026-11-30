@@ -38,6 +38,7 @@ from test_run_cocotb import (
     UNIT_TEST_PARAMS,
     UNIT_TESTS,
     UNIT_TESTS_IN_JOB_B,
+    UNIT_TESTS_IN_JOB_C,
 )
 
 
@@ -488,8 +489,14 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         for job in VERILATOR_MATRIX["include"]
         if job["shard"]["name"].startswith("Unit Tests")
     ]
-    assert [job["name"] for job in jobs] == ["Unit Tests A", "Unit Tests B"]
+    assert [job["name"] for job in jobs] == [
+        "Unit Tests A",
+        "Unit Tests B",
+        "Unit Tests C",
+    ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
+    assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
+    assert not (UNIT_TESTS_IN_JOB_B & UNIT_TESTS_IN_JOB_C), "overlap between B and C"
     assert len(UNIT_TEST_PARAMS) == len(UNIT_TESTS)
     selected: dict[str, list[str]] = {}
     for param in UNIT_TEST_PARAMS:
