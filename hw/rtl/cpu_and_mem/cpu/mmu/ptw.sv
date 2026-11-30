@@ -934,6 +934,8 @@ module ptw #(
       end
       c_pwc_l1_replacement : cover (f_replaced_l1_q && o_resp_valid && o_resp.fault_kind == 0);
       c_pwc_root_replacement : cover (f_replaced_root_q && o_resp_valid && o_resp.fault_kind == 0);
+      c_pwc_l1_hit_after_replacement :
+      cover (f_replaced_l1_q && (state_q == PTW_PWC) && pwc_l1_hit && !i_discard);
     end
   end
   // Name the per-entry scopes, leaving assertion names to the frontend.

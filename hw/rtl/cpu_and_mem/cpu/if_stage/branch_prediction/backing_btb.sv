@@ -853,11 +853,9 @@ module backing_btb #(
   // Formal model (formal/backing_btb.sby)
   // ===========================================================================
   // formal_sets mirrors the update array: every write lands there on its
-  // edge. Its reads are read-old, like the arrays'. The bounded tasks check
-  // the update array and both lookup images against it, image 1 one set
-  // ahead. The proofs define BACKING_BTB_FORMAL_MIRROR_READ, so training
-  // reads the mirror itself and the tag invariants below are inductive
-  // without the arrays' rows; the arrays then only feed the lookup.
+  // edge. Its reads are read-old, like the arrays'. Both the bounded and
+  // unbounded tasks check the update array and both lookup images against
+  // it, image 1 one set ahead, with training reading u_update_ram directly.
   logic [SetBits-1:0] formal_sets[Sets];
   logic [SetBits-1:0] formal_update_read_q;
   logic [1:0][SetBits-1:0] formal_lookup_q;
@@ -1080,12 +1078,14 @@ module backing_btb #(
       cover (o_hit[0] && !aligned && !held_aligned && shifted);
       cover (o_hit[1] && !aligned && !held_aligned && shifted);
       cover (o_hit[0] && !aligned && !held_aligned && shifted && last_set);
-      cover (o_hit[0] && !aligned && !held_aligned && !shifted && held_shifted);
+      if (Sets > 2) cover (o_hit[0] && !aligned && !held_aligned && !shifted && held_shifted);
       cover (c_valid && c_refresh);
       cover (b_valid && b_refresh && !b_hit);
       cover (b_valid && !b_accepted && c_valid && !c_refresh);
       cover (b_valid && b_forward_q);
       cover (b_valid && !b_refresh && !b_hit && &b_way_valid);
+      c_prove_stage_b_mirror_hit :
+      cover (b_valid && !b_forward_q && !b_refresh && b_hit && (b_set == formal_sets[b_index]));
     end
   end
 `endif

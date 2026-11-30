@@ -1,29 +1,37 @@
 [tasks]
-coh_address_class_prove address_class
-coh_candidate_select_prove candidate
-coh_sc_selected_prove sc
-coh_sc_class_small_prove sc sc_small
-coh_sc_class_offset_prove sc sc_offset
-coh_sc_class_size_prove sc sc_size
-coh_sc_class_zero_prove sc sc_zero
-coh_sc_class_wrap_prove sc sc_wrap
-coh_lq_cut_prove lq
-coh_lq_forward_prove lq forward
-coh_lq_forward_normal_prove lq forward normal
-coh_lq_busy_prove lq forward normal busy
-coh_lq_normal_fill_prove lq normal
-coh_lq_cut_probe_launch_prove lq probe_launch
-coh_lq_forward_probe_launch_prove lq forward probe_launch
-coh_lq_forward_normal_probe_launch_prove lq forward normal probe_launch
-coh_lq_busy_probe_launch_prove lq forward normal busy probe_launch
-coh_lq_normal_fill_probe_launch_prove lq normal probe_launch
+coh_address_class_prove address_class d4
+coh_candidate_select_prove candidate d4
+coh_sc_selected_prove sc sc_nonempty d4
+coh_sc_selected_cover sc sc_nonempty sc_cover
+coh_sc_class_small_prove sc sc_small sc_nonempty d4
+coh_sc_class_small_cover sc sc_small sc_nonempty sc_cover
+coh_sc_class_offset_prove sc sc_offset sc_nonempty d4
+coh_sc_class_offset_cover sc sc_offset sc_nonempty sc_cover
+coh_sc_class_size_prove sc sc_size sc_nonempty d4
+coh_sc_class_size_cover sc sc_size sc_nonempty sc_cover
+coh_sc_class_zero_prove sc sc_zero sc_empty d4
+coh_sc_class_zero_cover sc sc_zero sc_empty sc_cover
+coh_sc_class_wrap_prove sc sc_wrap sc_empty d4
+coh_sc_class_wrap_cover sc sc_wrap sc_empty sc_cover
+coh_lq_cut_prove lq d4
+coh_lq_forward_prove lq forward d4
+coh_lq_forward_normal_prove lq forward normal d4
+coh_lq_busy_prove lq forward normal busy d4
+coh_lq_normal_fill_prove lq normal d4
+coh_lq_cut_probe_launch_prove lq probe_launch d4
+coh_lq_forward_probe_launch_prove lq forward probe_launch d4
+coh_lq_forward_normal_probe_launch_prove lq forward normal probe_launch d4
+coh_lq_busy_probe_launch_prove lq forward normal busy probe_launch d4
+coh_lq_normal_fill_probe_launch_prove lq normal probe_launch d4
 coh_lq_selector_prove selector
 coh_lq_selector4_prove selector selector4
 coh_lq_selector16_prove selector selector16
 
 [options]
-mode prove
-~selector: depth 4
+~sc_cover: mode prove
+sc_cover: mode cover
+d4: depth 4
+sc_cover: depth 10
 selector: depth 1
 ~lq: timeout 180
 coh_lq_selector16_prove: timeout 300
@@ -74,12 +82,10 @@ address_class: hierarchy -top coherent_lq_address_store
 address_class: script free_undefined.ys
 address_class: prep -flatten -top coherent_lq_address_store
 coh_address_class_prove: select -assert-count 18 t:$check r:FLAVOR=assert %i
-coh_sc_selected_prove: select -assert-count 11 t:$check r:FLAVOR=assert %i
-coh_sc_class_small_prove: select -assert-count 11 t:$check r:FLAVOR=assert %i
-coh_sc_class_offset_prove: select -assert-count 11 t:$check r:FLAVOR=assert %i
-coh_sc_class_size_prove: select -assert-count 11 t:$check r:FLAVOR=assert %i
-coh_sc_class_zero_prove: select -assert-count 11 t:$check r:FLAVOR=assert %i
-coh_sc_class_wrap_prove: select -assert-count 11 t:$check r:FLAVOR=assert %i
+sc_nonempty: select -assert-count 11 t:$check r:FLAVOR=assert %i
+sc_nonempty: select -assert-count 3 t:$check r:FLAVOR=cover %i
+sc_empty: select -assert-count 12 t:$check r:FLAVOR=assert %i
+sc_empty: select -assert-count 1 t:$check r:FLAVOR=cover %i
 candidate: select -assert-count 1 t:$check r:FLAVOR=assert %i
 lq: select -assert-count 97 t:$check r:FLAVOR=assert %i
 selector: select -assert-count 4 t:$check r:FLAVOR=assert %i

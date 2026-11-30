@@ -1,6 +1,6 @@
 --pycode-begin--
-# Resolve a batch in one SymbiYosys process. The caller checks the source
-# dialect before passing the configuration texts on standard input.
+# Resolve configuration texts in one SymbiYosys process without running
+# models or solvers. Callers enforce their own configuration policies.
 import json
 import sys
 from sby_core import SbyAbort, SbyConfig
@@ -22,9 +22,13 @@ for path, text in json.load(sys.stdin).items():
                 config, _, _, _ = read_sbyconfig(lines, taskname)
                 cfg = SbyConfig()
                 cfg.parse_config(config)
+                active_mode = cfg.options.get("mode")
                 configs[taskname or ""] = dict(
                     script=cfg.script, files=cfg.files, inline=cfg.verbatim_files,
-                    options=cfg.options, engines=cfg.engines.get(None, []),
+                    options=cfg.options,
+                    engines=cfg.engines.get(None, []) + (
+                        cfg.engines.get(active_mode, []) if active_mode is not None else []
+                    ),
                 )
         result[path] = {"tasks": configs}
     except (SbyAbort, SystemExit, Exception) as error:

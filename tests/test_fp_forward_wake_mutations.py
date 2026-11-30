@@ -451,6 +451,11 @@ def _prepare_sby(proof: Path, mutation: Mutation) -> None:
             script = _replace_once(
                 script, "-DFP_FORWARD_WITNESS", "-DFP_FORWARD_DELIVERY"
             )
+            script = _replace_once(
+                script,
+                "\ncover: select -assert-count 10 t:$check r:FLAVOR=cover %i\n",
+                "\ncover: select -assert-count 11 t:$check r:FLAVOR=cover %i\n",
+            )
     else:
         script = _replace_once(script, f"\n{tag}: mode prove\n", f"\n{tag}: mode bmc\n")
         for old_depth in ("depth 3", "depth 4", "depth 8"):

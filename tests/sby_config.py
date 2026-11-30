@@ -1667,7 +1667,8 @@ def sby_outcomes(texts: dict[str, str]) -> dict[str, dict]:
     """Return SymbiYosys's verdict on each configuration text, unchecked.
 
     Each value is {"error": message} when SymbiYosys refuses the text, else
-    {"tasks": {task: configuration fields}}.
+    {"tasks": {task: configuration fields}}. Engines combine the common
+    section with the section for that task's resolved mode, as SBY runs them.
     """
     driver = Path(__file__).with_name("sby_dump.sby")
     run = subprocess.run(

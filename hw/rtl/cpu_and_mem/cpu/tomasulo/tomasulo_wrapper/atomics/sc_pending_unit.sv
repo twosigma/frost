@@ -611,8 +611,10 @@ module sc_pending_unit #(
 
 `ifdef COHERENT_SC_LOCAL_PROOF
   logic [1:0] f_selected_past = '0;
+  logic f_reset_seen = 1'b0;
   always_ff @(posedge i_clk) begin
     f_selected_past <= {f_selected_past[0], 1'b1};
+    if (!i_rst_n) f_reset_seen <= 1'b1;
     if (f_selected_past[1] && i_rst_n && $past(i_rst_n)) begin
       if ($past(coherent_selected_q)) begin
         assert ({coherent_addr_q, coherent_vaddr_q, coherent_size_q, coherent_tag_q} == $past(
@@ -632,6 +634,25 @@ module sc_pending_unit #(
           assert (sc_fu_complete.value == riscv_pkg::FLEN'(coherent_vaddr_q));
         end
         assert (i_coherent_result_valid && o_coherent_result_ready);
+      end
+    end
+  end
+
+  if (CachedSize != 0 && CachedLimit > CachedBase) begin : gen_sc_coherent_covers
+    always_ff @(posedge i_clk) begin
+      if (f_reset_seen && f_selected_past[1] && i_rst_n && $past(i_rst_n)) begin
+        c_sc_coherent_selected_rise : cover (coherent_selected_q && !$past(coherent_selected_q));
+        c_sc_coherent_fire : cover (coherent_selected_q && sc_fire_now && !i_coherent_error);
+        c_sc_coherent_error : cover (coherent_selected_q && sc_fire_now && i_coherent_error);
+      end
+    end
+  end else begin : gen_sc_empty_cached_checks
+    always_ff @(posedge i_clk) begin
+      if (f_selected_past[1] && i_rst_n) begin
+        p_sc_empty_region_no_arm : assert (!sct_head_is_cached && !o_coherent_arm_valid);
+      end
+      if (f_reset_seen && f_selected_past[1] && i_rst_n && $past(i_rst_n)) begin
+        c_sc_noncoherent_fire : cover (!coherent_selected_q && sc_fire_now);
       end
     end
   end
