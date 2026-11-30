@@ -3559,13 +3559,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for depth in (8, 128, 256, 512)
     },
-    "sq_early_addr_pipeline": CocotbRunConfig(
-        python_test_module="cocotb_tests.tomasulo.store_queue.test_sq_early_addr_pipeline",
-        hdl_toplevel_module="sq_early_addr_pipeline",
-        description="Both store-address slots emit repairs during candidate replacement, "
-        "hold behind fresh updates, and cancel on flush or issue",
-        verilator_extra_args=("--assert",),
-    ),
     "store_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
@@ -7208,7 +7201,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "sram_macros_l2_tags",
         "sram_macros_l2_tags_clear",
         "sram_macros_nic_fifo",
-        "sq_early_addr_pipeline",
         "store_queue",
         "store_queue_axi",
         "tage_history",

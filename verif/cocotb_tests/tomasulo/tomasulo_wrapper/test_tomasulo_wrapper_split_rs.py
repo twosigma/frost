@@ -622,7 +622,7 @@ async def test_split_rs_ignores_legacy_single_bus_dispatch(dut: Any) -> None:
 
 @cocotb.test()
 async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None:
-    """Each SQ-local CDB lane emits a repair as its registered copy appears."""
+    """Each SQ-local CDB lane repairs an unready store on the expected edge."""
     cocotb.log.info("=== Test: Split SQ-Local CDB Lane Repair Timing ===")
     dut_if = await setup_test(dut)
 
@@ -668,8 +668,8 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
         assert not (int(dut.u_sq.sq_addr_valid.value) & 1)
         assert not dut_if.read_rs_issue_for(RS_MEM)["valid"]
 
-        # Hold MEM_RS issue so the free-port repair appears independently
-        # of the issue path as soon as the local CDB copy is available.
+        # Hold MEM_RS issue for one cycle so the registered early repair
+        # delivers the SQ address independently of MEM_RS issue.
         dut_if.set_fu_ready(RS_MEM, False)
         dut_if.drive_fu_complete(FU_FP_ADD, tag=producer_tag, value=base_value)
         if target_lane == 1:
@@ -697,8 +697,8 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
         assert not read_sq_early_addr_update(dut)[0]
         assert not dut_if.read_rs_issue_for(RS_MEM)["valid"]
 
-        # First edge: both CDB copies register and the repair emits on the
-        # free SQ port. The queue captures it on the next edge.
+        # First edge: both CDB copies register and the repair pipeline matches
+        # the lane and latches the repaired address into its hold register.
         await dut_if.step()
         dut_if.clear_fu_complete(FU_FP_ADD)
         if target_lane == 1:
@@ -709,6 +709,13 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
             producer_tag,
             base_value & MASK_XLEN,
         )
+        assert not read_sq_early_addr_update(dut)[0]
+        assert not (int(dut.u_sq.sq_addr_valid.value) & 1)
+        assert not dut_if.read_rs_issue_for(RS_MEM)["valid"]
+
+        # Second edge: the registered repair update appears at the SQ port
+        # while MEM_RS issue is still held.
+        await dut_if.step()
         assert read_sq_early_addr_update(dut) == (
             True,
             store_tag,
@@ -718,8 +725,8 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
         assert not (int(dut.u_sq.sq_addr_valid.value) & 1)
         assert not dut_if.read_rs_issue_for(RS_MEM)["valid"]
 
-        # Second edge: SQ consumes the repair update; release MEM_RS so
-        # stage2 presents the store with the same repaired base.
+        # Third edge: SQ consumes the registered repair update; release MEM_RS
+        # so stage2 presents the store with the same repaired base.
         dut_if.set_fu_ready(RS_MEM, True)
         await dut_if.step()
         assert not read_sq_early_addr_update(dut)[0]
