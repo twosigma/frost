@@ -456,6 +456,19 @@ handshake records whether a read is due. The selected slot captures its data
 when the array becomes ready after installation. A load endpoint's Done, and the waits of LR and other
 loads on it, follow installation.
 
+With `GRANT_LAUNCH` (the default), a grant that Idle accepts while the array is
+ready starts its installation lookup in that Idle cycle, as a probe does, so
+its first lookup cycle is LookupWait. The array address in Idle comes from the
+probe input under probe priority and from the selected grant otherwise; only a
+launch requests from Idle. The endpoint's own load leaves on the response
+register in the answering cycle when no other response is ready and the
+register is free, and its slot ends there; attached loads answer through their
+ready flags. The launch and the bypassed answer each take one cycle from a
+dependent L2 hit's hop, which needs both: the next load reaches read selection
+when the installation completes, and the shorter installation and the earlier
+answer meet one cycle sooner (23.5 to 22.5 cycles per hop for
+`l2_capacity_chase`'s 1 MiB L2 hits).
+
 With stream look-ahead enabled, a successful demand installation
 with a reader waiting on that endpoint gives an eligible ordinary read one
 service turn before another load grant. The circular read selector chooses
@@ -1248,6 +1261,14 @@ The `coherence_store_buffer` target proves scalar and byte conservation by
 induction. A 48-cycle saturation case holds an older record while 33 writes
 target one younger byte, then checks the split at 32 contributors and ordered
 drain of all records.
+
+The zero-control BMC also uses three buffer-state facts proved separately
+with free data, reset and handshake inputs: the next pointer is the head plus the count modulo four,
+and occupancy and valid flags agree while no invalid occupancy change has
+occurred since reset. The observer records such a change and disables the
+last two facts afterwards; it constrains no input. The matching component
+cover reaches four occupied records with these facts active. These checks
+are enabled only by `STORE_BUFFER_STATE_LEMMAS` in the formal tasks.
 
 Formal targets `coherence_home_completions`, `coherence_control`, `coherence_array`,
 `coherence_home`, `coherence_prefetch_agent`, `coherence_prefetch_pause`, `coherence_l1d` and `coherent_cpu` check endpoint service,
