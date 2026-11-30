@@ -1048,7 +1048,11 @@ module store_queue #(
   logic [   DEPTH-1:0] drain_mask_rotated;
   logic [IdxWidth-1:0] drain_first_offset;
   logic [IdxWidth-1:0] drain_idx_legacy;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     for (int unsigned i = 0; i < DEPTH; i++) begin
       drain_mask_legacy[i] = drain_mask_base[i] &&
           !(drain_complete_fire_next && (drain_idx_q == IdxWidth'(i)));

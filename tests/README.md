@@ -885,6 +885,24 @@ in ordinary and random-start simulations. Full-board simulation with power-on
 reset tied inactive uses configuration initializers and does not arm the DTM ownership
 assertions. Transport verification requires a power-on reset pulse.
 
+Combinational consistency checks that compare independently evaluated logic
+sample the settled inputs and outputs on each consuming clock's rising edge
+in simulation. Their `FORMAL` branches retain the original `always_comb`
+checks, including checks made while idle; no predicate, reset gate, or input
+assumption is added. Helpers without a functional clock have a simulation-only
+`i_clk` port connected to their caller's clock. That port and its connections
+are absent under `SYNTHESIS` and `FORMAL`. The standalone branch-resolution and
+EX-combination benches pulse it after each input update has settled.
+
+Immediate checks in `always_comb` can observe intermediate values from other
+combinational processes. Coverage instrumentation exposed this in the grant
+selector when nonzero-endpoint credit became available. In Verilator 5.054,
+`assert final` still evaluated this case before settling, so it is not used
+as a substitute for edge sampling. Formal continues to prove all five grant
+identities for every input valuation at 2, 4, and 8 endpoints. See the
+[combinational assertion audit](../docs/combinational_assertions.md) for the
+reviewed locations and the checks that remain combinational.
+
 The whole-SoC program bench holds clocks low through the initial HDL
 evaluation. Production registers keep their seeded state until the driven
 reset reaches them. Runtime assertions stay enabled across warm resets;

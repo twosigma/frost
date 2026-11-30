@@ -849,7 +849,7 @@ module tomasulo_wrapper #(
   logic sc_check_armed;
   /* verilator lint_on MULTIDRIVEN */
 `ifndef FORMAL
-  always_comb begin
+  always @(posedge i_clk) begin
     if (sc_check_armed && !$isunknown(
             {lq_partial_flush_en, speculative_flush_en, speculative_flush_all}
         )) begin
@@ -1325,7 +1325,11 @@ module tomasulo_wrapper #(
 `ifndef SYNTHESIS
   // Check local copies against shared CDB registers and restore selection.
   // Skip pre-reset payload checks because payload/select registers are unreset.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (i_rst_n && sc_check_armed) begin
       p_cdb_lane0_post_q_restore_mux :
       assert (
@@ -1949,7 +1953,7 @@ module tomasulo_wrapper #(
        (o_mem_rs_issue.op != riscv_pkg::SC) &&
        store_addr_pma_ok_full_ref &&
        (!i_trap_misaligned_accesses || !store_addr_misaligned_full_ref));
-  always_comb begin
+  always @(posedge i_clk) begin
     if (i_rst_n && sc_check_armed && (i_translation_active === 1'b0) && !$isunknown(
             {o_mem_rs_issue.valid,
              o_mem_rs_issue.mem_needs_sq,
@@ -2590,6 +2594,7 @@ module tomasulo_wrapper #(
   assign store_complete_valid = i_translation_active ? store_complete_translated :
       store_complete_untranslated;
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     assert (store_complete_valid == (store_issue_fire &&
         (!MEM_RESPONSE_ERRORS ||
@@ -2600,6 +2605,18 @@ module tomasulo_wrapper #(
                  riscv_pkg::XLEN'(CACHED_BASE)) &&
                 ((i_translation_active ? dmmu_out_addr : sq_effective_addr) <
                  riscv_pkg::XLEN'(CACHED_BASE) + riscv_pkg::XLEN'(CACHED_SIZE_BYTES))))));
+`else
+  always @(posedge i_clk)
+    assert (store_complete_valid == (store_issue_fire &&
+        (!MEM_RESPONSE_ERRORS ||
+         (i_translation_active ? dmmu_out_is_cmo : mem_rs_issue_is_cmo) ||
+         (CACHE_NORMAL_MEMORY && riscv_pkg::pma_writethrough_ok(
+             i_translation_active ? dmmu_out_addr : sq_effective_addr
+         )) || (((i_translation_active ? dmmu_out_addr : sq_effective_addr) >=
+                 riscv_pkg::XLEN'(CACHED_BASE)) &&
+                ((i_translation_active ? dmmu_out_addr : sq_effective_addr) <
+                 riscv_pkg::XLEN'(CACHED_BASE) + riscv_pkg::XLEN'(CACHED_SIZE_BYTES))))));
+`endif
 `endif
 
   reorder_buffer #(
@@ -2994,8 +3011,13 @@ module tomasulo_wrapper #(
     end
 `endif
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (i_rst_n && sc_check_armed) begin
+`else
+  always @(posedge i_clk)
+    if (i_rst_n && sc_check_armed) begin
+`endif
       p_issue_cdb_tag_next_exact :
       assert (issue_cdb_tag_next ==
               (lane0_takes_load ? lq_fu_complete_tag_next : cdb_bus_comb.tag));
@@ -3006,7 +3028,11 @@ module tomasulo_wrapper #(
 `endif
 
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (i_rst_n && sc_check_armed) begin
       p_int_rs_issue_cdb_lane0_anchor_phase_identity :
       assert (
@@ -3305,6 +3331,11 @@ module tomasulo_wrapper #(
       .FORMAL_STANDALONE_ENV(1'b0)
   ) u_mem_wakeup_merge (
 `ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
+`ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
       // No reset gate is needed: MEM_RS entries, stage2, pending flags, and LQ
@@ -3323,6 +3354,11 @@ module tomasulo_wrapper #(
   mem_wakeup_merge #(
       .FORMAL_STANDALONE_ENV(1'b0)
   ) u_int_wakeup_merge (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
 `ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
@@ -3347,6 +3383,11 @@ module tomasulo_wrapper #(
   mem_wakeup_merge #(
       .FORMAL_STANDALONE_ENV(1'b0)
   ) u_int_issue_wakeup_merge (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
 `ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
@@ -3396,7 +3437,11 @@ module tomasulo_wrapper #(
 `endif
 
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (sc_check_armed && i_rst_n) begin
       p_int_early_load_matches_mem :
       assert (int_rs_early_load_injected == mem_rs_early_load_injected);
@@ -3699,6 +3744,11 @@ module tomasulo_wrapper #(
       .FORMAL_STANDALONE_ENV(1'b0)
   ) u_fp_wakeup_merge (
 `ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
+`ifndef SYNTHESIS
       .i_check_enable(sc_check_armed && i_rst_n),
 `endif
       .i_enable(mem_rs_early_wakeup_enable),
@@ -3713,7 +3763,11 @@ module tomasulo_wrapper #(
   assign fp_rs_cdb_1 = EARLY_LOAD_WAKEUP ? fp_rs_wakeup_1 : cdb_bus_2_fp_qualified;
 `ifndef SYNTHESIS
   // FP_RS's lanes carry the same valids as MEM_RS's, so the merges agree.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (sc_check_armed && i_rst_n
 `ifndef FORMAL
         && !$isunknown(fp_rs_early_load_injected)
@@ -3927,7 +3981,11 @@ module tomasulo_wrapper #(
 `ifndef SYNTHESIS
   // A pending adapter takes no input, which protects the ALU adapters'
   // simplified payload write enables.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (i_rst_n && sc_check_armed) begin
       p_alu_pending_blocks_payload_refill :
       assert (!(alu_adapter_result_pending && alu_adapter_in.valid));
@@ -4858,10 +4916,17 @@ module tomasulo_wrapper #(
   assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
       (!i_trap_misaligned_accesses || !store_addr_misaligned);
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (!i_translation_active)
       assert ((store_update_without_pma && store_addr_pma_ok) ==
           (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && !store_misalign_issue));
+`else
+  always @(posedge i_clk)
+    if (!i_translation_active)
+      assert ((store_update_without_pma && store_addr_pma_ok) ==
+          (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && !store_misalign_issue));
+`endif
 `endif
   always_comb begin
     if (i_translation_active) begin
@@ -4908,7 +4973,7 @@ module tomasulo_wrapper #(
   // The raw translated-store pulse omits recovery kills, so it may write
   // payload only.  These checks keep any consumer from turning it into
   // architectural visibility or a completion side effect.
-  always_comb begin
+  always @(posedge i_clk) begin
     if (i_rst_n && sc_check_armed && (i_translation_active === 1'b1) && !$isunknown(
             {dmmu_out_valid, dmmu_out_sq_capture_valid, dmmu_out_needs_sq,
              sq_addr_update.valid, sq_data_update.valid, dmmu_store_ok,

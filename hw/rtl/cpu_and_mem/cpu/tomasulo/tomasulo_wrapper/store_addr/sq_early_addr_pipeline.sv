@@ -595,7 +595,11 @@ module sq_early_addr_pipeline (
         (address_fresh_data[slot] & {riscv_pkg::XLEN{sq_take_hi[0]}}) |
         (address_held_data[slot] & {riscv_pkg::XLEN{sq_take_hi[1]}});
 `ifndef SYNTHESIS
+`ifdef FORMAL
     always_comb begin
+`else
+    always @(posedge i_clk) begin
+`endif
       if (reset_seen_q && !$isunknown(
               {i_translation_active, address_final[slot], mmio_final[slot]}
           )) begin
@@ -681,7 +685,11 @@ module sq_early_addr_pipeline (
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_base_reference;
   logic sq_early_addr_repair_match_2_reference;
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_base_2_reference;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     sq_early_addr_repair_match_reference = 1'b1;
     if (sq_early_addr_repair_cond[0]) sq_early_addr_repair_base_reference = done_repair_base_1_q;
     else if (sq_early_addr_repair_cond[1])

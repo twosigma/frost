@@ -2199,7 +2199,11 @@ module load_queue #(
   assign sq_check_misaligned = sq_check_fault_pre_hold &&
       !i_coherent_cut_hold && !coherent_sector_hold;
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb if (sim_reset_seen_q) begin
+`else
+  always @(posedge i_clk) if (sim_reset_seen_q) begin
+`endif
     p_sq_check_misaligned_exact : assert (sq_check_misaligned ==
         (sq_check_parked_fault || sq_check_pma_fault ||
          (i_trap_misaligned_accesses && sq_check_fault_eligible && coherent_staged_misaligned)));
@@ -2679,7 +2683,11 @@ module load_queue #(
   end
 `ifndef SYNTHESIS
   if (1'b1) begin : gen_coherent_gate_checks
+`ifdef FORMAL
     always_comb if (sim_reset_seen_q) begin
+`else
+    always @(posedge i_clk) if (sim_reset_seen_q) begin
+`endif
       p_issue_gate_exact : assert (sq_can_issue ==
           (sq_check_phase2 && sq_check_entry_issueable && !sq_check_misaligned &&
            !sq_commit_interlock && !older_amo_write_pending &&
@@ -2974,7 +2982,11 @@ module load_queue #(
   assign probe_launch_fire = !i_mem_bus_busy && probe_launch_permitted &&
       !(cache_lookup_hit && launch_hit_blocks);
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb if (sim_reset_seen_q) begin
+`else
+  always @(posedge i_clk) if (sim_reset_seen_q) begin
+`endif
     p_mem_read_en_exact : assert (o_mem_read_en == (launch_mem_issue || probe_launch_fire));
     p_launch_hit_last_exact : assert (mem_read_en == (launch_mem_issue || probe_launch_fire));
     p_launch_mem_issue_fast_exact : assert (launch_mem_issue_fast == launch_mem_issue);
@@ -3128,7 +3140,11 @@ module load_queue #(
         !(cache_lookup_hit && launch_hit_blocks);
   end
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb if (sim_reset_seen_q) begin
+`else
+  always @(posedge i_clk) if (sim_reset_seen_q) begin
+`endif
     if (i_rst_n && (!PROBE_LAUNCH || staged_payload_seen_q))
       p_fast_capture_exact : assert (fast_capture == (mem_read_en && !launching_is_cached));
     p_cs_capture_exact : assert (cs_capture == ({CachedSlots{mem_read_en && launching_is_cached}} &
@@ -3440,7 +3456,11 @@ module load_queue #(
       !issued_is_mmio && !issued_is_lr && !issued_is_amo &&
       !(issued_is_cached && (issued_cached_line_invalidated || issued_cached_line_invalidate_now));
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb if (sim_reset_seen_q) begin
+`else
+  always @(posedge i_clk) if (sim_reset_seen_q) begin
+`endif
     p_cache_fill_write_exact : assert (cache_fill_write == cache_fill_valid);
     p_cache_fill_split_exact : assert (cache_fill_write == (i_mem_read_valid &&
         !mem_response_error && (i_mem_read_is_cached ? cache_fill_if_slot : cache_fill_if_fast)));
@@ -5047,7 +5067,12 @@ module load_queue #(
   end
 `ifndef SYNTHESIS
   // Checked out of reset: the staging registers start arbitrary.
+`ifdef FORMAL
   always_comb if (sim_reset_seen_q && i_rst_n && (!PROBE_LAUNCH || staged_payload_seen_q)) begin
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q && i_rst_n && (!PROBE_LAUNCH || staged_payload_seen_q)) begin
+`endif
 `ifndef FORMAL
     if (!$isunknown({amo_launch, mem_read_en, sq_check_is_amo_q}))
 `endif

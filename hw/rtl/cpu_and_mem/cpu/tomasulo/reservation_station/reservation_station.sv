@@ -1883,7 +1883,11 @@ module reservation_station #(
     assign issue_src2_resident = src2_resident[issue_idx];
   end
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (any_ready
 `ifndef FORMAL
         && !$isunknown(
