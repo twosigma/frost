@@ -124,7 +124,7 @@ bind cpu_ooo wfi_commit_guard_formal wfi_guard (
     .i_head_stored_ready(u_tomasulo.u_rob.head_stored_ready),
     .i_slot1_ready(u_tomasulo.u_rob.commit_ready_early),
     .i_unrelated_commit_hold(i_fatal_stop || csr_commit_fire || trap_mret_commit_hold_q ||
-                            coherent_retire_hold || vec_commit_hold_eff),
+                            coherent_retire_hold || vec_commit_hold),
     .i_jal_mispredict_retired(rob_commit_misprediction_raw && rob_commit_comb.is_jal &&
                               !rob_commit_comb.is_wfi),
     .i_commit_recovery(mispredict_recovery_pending),

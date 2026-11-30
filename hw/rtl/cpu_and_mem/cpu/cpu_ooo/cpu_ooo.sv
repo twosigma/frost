@@ -1232,7 +1232,9 @@ module cpu_ooo #(
   logic [XLEN-1:0] vec_l0_inval_addr;
   logic vec_vmu_fatal;
   logic [riscv_pkg::PhysAddrBits-1:0] vec_vmu_fatal_addr;
-  logic vec_commit_hold;
+  // The vector unit's hold for its nearly full issue queue, and the commit
+  // hold made from it (see vec_commit_hold's assignment).
+  logic vec_queue_commit_hold, vec_commit_hold;
   logic vec_idle;
   logic vec_vstart_nonzero, vec_vxsat_set, vec_vtox_commit;
   // FP exception flags of a committed vector instruction's active elements,
@@ -2412,17 +2414,17 @@ module cpu_ooo #(
   // router uses device_request_pending_q to check staging; only trap_unit
   // consumes this shield.
   logic device_read_shield_q;
-  // The vector commit hold keeps vector arithmetic out of a nearly full
-  // vector issue queue, and holds every commit to do so. It does not hold the
-  // access under the device shield, which is the ROB head: a scalar access
-  // enters no vector queue, and nothing that retires beside it in slot 2 is
-  // vector arithmetic or configuration. The access launches and commits, and
-  // an interrupt its shield defers follows it, without waiting for a long
-  // vector instruction. When the registered commit shows the access's own
-  // commit, the shield is still up for a cycle, but the head is the next
-  // instruction, which the hold covers again.
-  logic vec_commit_hold_eff;
-  assign vec_commit_hold_eff = vec_commit_hold && !(device_read_shield_q && !rob_commit_valid);
+  // The vector unit raises vec_queue_commit_hold to keep vector arithmetic out
+  // of its nearly full issue queue, and the ROB's commit hold applies it to
+  // every commit. It does not apply to the access under the device shield,
+  // which is the ROB head: a scalar access enters no vector queue, and
+  // nothing that retires beside it in slot 2 is vector arithmetic or
+  // configuration. The access launches and commits, and an interrupt its
+  // shield defers follows it, without waiting for a long vector instruction.
+  // When the registered commit shows the access's own commit, the shield
+  // stays up for one more cycle while the next instruction is at the head,
+  // and the hold applies to that instruction again.
+  assign vec_commit_hold = vec_queue_commit_hold && !(device_read_shield_q && !rob_commit_valid);
   // An armed interrupt take holds the next device access while the shield is
   // down. Without it, a device access a few instructions behind a store (two
   // device stores, or a cached store and then a device read) re-raises the
@@ -2824,7 +2826,7 @@ module cpu_ooo #(
       // during that recovery cycle so younger wrong-path entries cannot retire.
       .i_commit_hold(csr_commit_fire || trap_mret_commit_hold_q ||
                      mispredict_recovery_pending || i_fatal_stop || coherent_retire_hold ||
-                     vec_commit_hold_eff),
+                     vec_commit_hold),
 
       // ROB external coordination
       .o_csr_start(csr_start),
@@ -6722,7 +6724,7 @@ module cpu_ooo #(
         .o_vmem_head_fault(vec_head_fault),
         .o_vmu_fatal(vec_vmu_fatal),
         .o_vmu_fatal_addr(vec_vmu_fatal_addr),
-        .o_commit_hold(vec_commit_hold),
+        .o_commit_hold(vec_queue_commit_hold),
         .o_idle(vec_idle)
     );
     // A vector load or store takes a VMT entry when it dispatches (slot 1
@@ -6889,7 +6891,7 @@ module cpu_ooo #(
     assign vec_unc_req_wstrb = '0;
     assign vec_vmu_fatal = 1'b0;
     assign vec_vmu_fatal_addr = '0;
-    assign vec_commit_hold = 1'b0;
+    assign vec_queue_commit_hold = 1'b0;
     assign vec_idle = 1'b1;
     assign vec_vstart_nonzero = 1'b0;
     assign vec_vxsat_set = 1'b0;
