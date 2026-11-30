@@ -171,8 +171,8 @@ The following table lists the data and store BMC allowances. The
 multi-endpoint L1D data words, store grant and four-way data tasks allow at
 least 2.2 times their measured runtime, rounded up to five-minute increments.
 The same-sector AMO flow allowance also leaves at least 2.2 times its measured
-runtime, as detailed below. The multi-endpoint grant control task allows 2.5553
-times its calibrated CI estimate, as detailed below. The earlier local
+runtime, as detailed below. The five multi-endpoint grant control tasks each
+allow at least 2.2 times their measured runtime, as detailed below. The earlier local
 measurements ran beside one other formal job. Word variants share their
 representative's allowance;
 the listed L1D store-data BMCs keep depth 40.
