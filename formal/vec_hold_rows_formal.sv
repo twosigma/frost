@@ -54,12 +54,12 @@ module vec_hold_rows_formal #(
 ) (
     input logic i_clk
 );
-  localparam int unsigned IW = D > 1 ? $clog2(D) : 1;
-  localparam int unsigned TW = riscv_pkg::ReorderBufferTagWidth;
-  localparam int unsigned PA = riscv_pkg::PhysAddrBits;
-  localparam int unsigned PW = riscv_pkg::VmtPpnBits;
-  localparam int unsigned EW = riscv_pkg::VmtEntryBits;
-  localparam int unsigned SW = 1 + PW + 14;
+  localparam int unsigned IW   = D > 1 ? $clog2(D) : 1;
+  localparam int unsigned TW   = riscv_pkg::ReorderBufferTagWidth;
+  localparam int unsigned PA   = riscv_pkg::PhysAddrBits;
+  localparam int unsigned PW   = riscv_pkg::VmtPpnBits;
+  localparam int unsigned EW   = riscv_pkg::VmtEntryBits;
+  localparam int unsigned SW   = 1 + PW + 14;
   localparam int unsigned XLEN = riscv_pkg::XLEN;
 
   logic rst = 1'b1;
