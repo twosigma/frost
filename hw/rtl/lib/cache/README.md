@@ -32,7 +32,7 @@ benches compose these modules independently of the CPU hierarchy.
 | `line_port_axi_bridge.sv` | Line port to single-beat AXI4 master; line ids become AXI ids, and each response carries the error bit of its RRESP or BRESP. The NIC's DMA master is one |
 | `axi_behavioral_memory.sv` | Simulation-only DDR model: concurrent transactions, latency and jitter settings, optional out-of-order completion, and injected error responses |
 | `cache_perf_pkg.sv` | Per-cache performance events: access, hit, miss, writeback, refill and identified-prefetch pulses, the L1D hit path's hits, hit-under-miss, the outstanding-miss count, and two stall classes; and the L2's write costs: write misses that fetch their line, and writes that wait for a read of their line |
-| `*_test_harness.sv` | cocotb tops: hierarchy + bridge + memory (with a bench-paced hold on the bridge), and arbiter + bridge + memory |
+| `*_test_harness.sv` | cocotb tops: line-cache hierarchy + bridge + memory (with a bench-paced hold on the bridge), arbiter + bridge + memory, and coherence endpoint, cluster, prefetch and reader harnesses |
 
 ## Line protocol
 
@@ -44,7 +44,7 @@ the bridge (`LINE_BYTES` below):
 
 ```
 request:  valid  ready  write  addr[ADDR_WIDTH]  wdata[8*LINE_BYTES]  wstrb[LINE_BYTES]  id[ID_BITS]  maintenance
-response: valid  id[ID_BITS]  rdata[8*LINE_BYTES]
+response: valid  id[ID_BITS]  rdata[8*LINE_BYTES]  error
 ```
 
 - A request fires on a cycle with `req_valid && req_ready`, and the slave
@@ -72,8 +72,9 @@ response: valid  id[ID_BITS]  rdata[8*LINE_BYTES]
   it and merges the written half (see The L2 line size). Such a write would
   install even while a probe withholds the line's fills (see Probes), so a
   cache with `NUM_PROBE > 0` must not receive one on its upstream port. In
-  the hierarchy that is the L1D, whose writes come from `cached_tier_adapter`
-  and cover at most one 8-byte beat.
+  the component hierarchy that is the L1D, so callers driving its upstream port
+  must not issue full-line writes (limiting writes to partial beats, such as
+  8-byte stores).
 - `maintenance` exists on cache and arbiter ports, not on the hierarchy's
   upstream ports or the bridge. It marks `fence.i` writeback traffic, which
   lower levels leave out of every performance event. It never changes how a
@@ -297,8 +298,9 @@ selected way's row to the response. With `HIT_PORT`, the array also has a
 hit port: a copy of the tags, written with them, and the banks' read address
 when no controller lookup owns the address. A request
 taken with `o_hp_ready` reads the copy and every bank's row of its set on one
-edge; its hit shows two cycles later and the hit way's dword a cycle after
-that, both as of that edge. The port waits while the controller owns the address, during a write to its
+edge; `o_hp_hit` and the hit way's dword on `o_hp_dword` show two cycles later,
+and `o_hp_data` registers `o_hp_dword` a cycle after that, all as of that edge.
+The port waits while the controller owns the address, during a write to its
 set and until the reset sweep ends. Victim selection uses the tag request's
 matching replacement response. With `BIMODAL_INSERT && WAYS > 1` (the L1D),
 the array keeps one NRU reference bit per way in independent single-bit RAMs:
@@ -603,9 +605,10 @@ The recheck reads a registered comparison, and any offered probe excludes the
 hint. A store that arrives on the acquisition edge or the edge before it is
 not compared. It waits for the endpoint like any store that arrives while the
 endpoint is live.
-Nonzero endpoints receive GetS payloads with zero write masks. Demand size
-and offset follow the selected load. Endpoint zero carries the other
-acquisition kinds.
+Nonzero endpoints receive GetS payloads with zero write masks for demand loads
+and speculative hints, and GetM or GetMZero with the store record's byte mask
+when lent to a look-ahead store. Demand size and offset follow the selected
+load. Endpoint zero carries head store, LR, AMO and SC acquisitions.
 Only the speculative endpoint pool uses the conditional hint acceptance
 guard. Endpoint zero and the demand-only endpoints use demand admission.
 The hint and selected lookup have separate comparisons against live ownership.
@@ -758,8 +761,11 @@ to `L1D_NUM_MSHR - 1`. The instruction and walker classes each use IDs 0
 and 1 for two bridge slots. Each IF slot saves its L1I MSHR ID separately
 from its coherent identity. IF and PTW data and errors register at G, after the
 home has merged dirty probe data. Each slot completes C and U independently
-of its reader response and accepts another request only after U. Each class's
-two slots share staged D/C arbiters and return at most one response per cycle.
+of its reader response and accepts another request only after U. The IF and PTW
+slots share `coherent_hart_cache`'s D and C arbiters with the L1D endpoints and
+the Zicbom requester (the D arbiter passes through when idle and latches on
+backpressure; the C arbiter is staged), and each class returns at most one
+response per cycle.
 Their G readiness uses the registered phase and full q match. The home admits
 at most one live request per q and returns that request's address in G.
 An assertion checks the address of every accepted grant.
@@ -774,9 +780,10 @@ release and external response. G matches a slot by q alone: every live slot's q 
 ingress's source, class and epoch 0 with a distinct ID. U also matches the
 granted tid. An assertion checks that a matched G or U carries its slot's
 address and a G its grant opcode. A slot offers C from the cycle after its G, and a fair
-arbiter captures the selected slot's C metadata and holds its presentation. A read's G carries its
-final data, so the read responds from the cycle after its G; a write responds
-on the cycle after its U. One response goes out per cycle, the U's slot first,
+arbiter captures the selected slot's C metadata and holds its presentation. A
+read's G carries its final data, so the read becomes eligible to respond on the
+cycle after its G and pulses its registered response from two cycles after G; a
+write responds on the cycle after its U. One response goes out per cycle, the U's slot first,
 so no response comes later than the cycle after its U. A slot and its opaque ID
 return at the later of the response edge and the U.
 Different sectors can complete out of order. The AXI bridge buffers read lines
@@ -877,8 +884,9 @@ metadata. A reader admitted behind a management request to the same home
 line waits for predecessor release before taking a waiter seat. This lets
 the earlier fill give up its way so the management request can recall it.
 
-A primary GetS, LoadReserved or GetM, whose hit service would read the row
-and send no probe, is granted from the fill's line. Once the fill holds its
+A primary GetS, LoadReserved, GetM or GetMZero, whose hit service would read
+the row and send no probe, is granted from the fill's line (Zicbom CMOs also
+return GrantAck through the forward buffer; see Zicbom write-back). Once the fill holds its
 line and its victim handling has let the install begin, the fill offers the
 primary's sector; fills that may forward take turns. The selector forms its
 blockers in groups of three ready/preferred pairs before reducing the groups.
@@ -991,9 +999,10 @@ Every M sector has a resident L2 merge destination, or a fill that blocks
 its line until the destination is installed. Clean S and L0 copies
 may outlive an L2 replacement. Replacement recalls every victim sector
 without a directory hint, merges dirty replies, and freezes the complete
-victim image before reusing its row. A valid victim reserves one of two
-writeback slots before its first recall. Detached writes use memory IDs 16
-and 17. The physical address stays locked until
+victim image before reusing its row. A valid victim reserves one of the
+`L2_NUM_WB` (two by default) writeback slots before its first recall. Detached
+writes use memory IDs `16` through `16 + L2_NUM_WB - 1` (16 and 17 by default).
+The physical address stays locked until
 a successful memory B response. A failed fill cannot expose the detached
 victim tag. Grants pin their destination through C and U. An absorbed PutM
 keeps its exact slot and epoch until WA cancellation. A completion with no
@@ -1121,8 +1130,9 @@ post-fence visibility after ordinary PutM acknowledgement and probe absorption.
 
 ### The home's prefetcher
 
-`coherence_prefetch_agent` is the home's source 3, a third input of the
-cluster's D and C arbiters beside the hart and the DMA ingress. Two
+`coherence_prefetch_agent` is the home's source 3, one of four inputs to the
+cluster's D and C arbiters alongside the hart cache, the DMA ingress and the
+hart's line client. Two
 `l2_stream_prefetcher` tables choose the lines. Both read a registered copy
 of the home's D acceptance, which adds no load to D readiness. The data
 table, four streams, watches hart 0's GetS and GetM requests, L2 hits
@@ -1222,8 +1232,12 @@ while another read waits.
 `coherence_store_pressure`
 holds both dirty victim slots and delays endpoint releases while ordinary loads
 and probing DMA requests use the production home.
-G and U route by their message source identity. Fair C arbiters select the
-hart and DMA inputs and the hart's data, instruction and walker inputs. Each
+G and U route by message source identity, splitting source 0 between
+`coherent_hart_cache` and the hart's line client on `port_class == 3 && id <
+HartLineIds`, and routing inside `coherent_hart_cache` by `port_class`. Fair C
+arbiters select among the hart cache, DMA ingress, prefetch agent and
+line-client inputs in the cluster, and among the L1D, instruction, walker and
+Zicbom inputs in `coherent_hart_cache`. Each
 arbiter holds its selection during backpressure and acknowledges only that input.
 Every C source, including each DMA ingress slot, holds its offer until
 acceptance, so these arbiters present their captured selection as C validity.
@@ -1533,7 +1547,7 @@ benches. Their default sizes and storage are:
 |----------|------|------|-------------|------|------|------------|----------------------------|-----------------|-------------|
 | L1D | 128 KiB | 32 B | 4 x 1024 | Block RAM per way, 1-cycle read | Block RAM, a bank per way | 4 | 1 | 2 | 4 |
 | L1I | 16 KiB | 32 B | 4 x 128 | Block RAM per way, 1-cycle read | Block RAM, a bank per way | 2 | 1 | 2 (unused) | 0 |
-| L2 | 2 MiB | 64 B | 4 x 8192 | UltraRAM, a set's four ways in one 72-bit row, 3-cycle read | UltraRAM | 4 | 1 (2 in `cpu_top`) | 2 | 0 |
+| L2 | 2 MiB | 64 B | 4 x 8192 | UltraRAM, a set's four ways in one 72-bit row, 3-cycle read | UltraRAM | 4 | 1 | 2 | 0 |
 
 The ways are the hierarchy's `L1D_WAYS`, `L1I_WAYS`, and `L2_WAYS`
 parameters. `L1D_NUM_MSHR` sets its L1D miss slots. `L2_NUM_MSHR`,
@@ -1618,8 +1632,8 @@ decision, the L2 in the write stage.
   cycle the fill arrives.
 - A write to a line whose write-allocate slot is pending merges into that
   slot, and a read of a line with a pending miss takes one of the slot's
-  `NUM_WAITERS` waiter seats: one in the L1s, two in the L2 beside the
-  stream prefetcher. Anything else aimed at a line in transition waits and
+  `NUM_WAITERS` waiter seats: one by default at every level, or two in the L2
+  when `L2_NUM_WAITERS=2` is set beside the stream prefetcher. Anything else aimed at a line in transition waits and
   reads its tags again before deciding, and so does a miss whose set has
   every way owned by pending misses.
 
@@ -1961,22 +1975,27 @@ free the prefetcher's ids: the point is the L2 fill, which takes a way and
 touches the set's replacement state like a demand fill. A demand read that
 arrives while its line's prefetch is pending meets it in the L2's miss slot,
 where the prefetch is the primary request. The L1D reads both halves of the
-line, so the L2's slots have two waiter seats (`L2_NUM_WAITERS`); with one,
-the second half would wait in the decision stage, and all L2 traffic behind
-it, until the fill.
+line, so line-cache configurations with the prefetcher set `L2_NUM_WAITERS=2`
+(from its default of 1); with one waiter seat, the second half waits in the
+decision stage, and all L2 traffic behind it, until the fill completes.
 
 [`ddr_bench`](../../../../sw/apps/ddr_bench/) times memory-bound kernels on
 cold DDR regions, among them four streams whose lines share one set of
 each cache, with the L2's slot-full and conflict stall counts and its write
-costs per kernel.
+costs per kernel. Separate cycle reads bracket the kernel body; both profiling
+snapshots stay outside this interval. The instruction and profiling-counter
+windows span the snapshots, including the starting snapshot's read loop.
 
 ## The page-table walker port
 
 The hardware page-table walker (`ptw.sv`) reads cacheable DDR through the
 two bridge slots of `coherent_hart_cache.gen_walk`. Each dependent 8-byte PTE
-read is a 32-byte ReadOnce.PTW transaction. One walker serves both TLBs
-through a requester mux in `cpu_ooo`, where the data side wins, and one walk
-is in flight at a time. Roots and interior pointers outside cached DDR return an
+read is a 32-byte ReadOnce.PTW transaction. One walker serves the DMMU, IMMU,
+misaligned-access engine (when `MISALIGNED_HW=1`) and vector head translator
+(when `VECTOR=1`) through a requester mux and the L2 TLB (`u_l2tlb`, when
+`L2TLB_SETS > 0`) in `cpu_ooo`, with misaligned and then vector requests taking
+priority when no data op waits in S1 (`!walk_hold`) and data otherwise winning
+over fetch; one walk is in flight at a time. Roots and interior pointers outside cached DDR return an
 access fault before a line request. Walks only read: an access that needs a
 PTE's A or D bit set takes a page fault (Svade). The walker's walk cache of
 upper-level pointers removes one or two of the three reads of a walk; it
@@ -1996,8 +2015,10 @@ a walk that observes the published pointer also observes its table stores.
 a dirty child table through an evicted parent pointer.
 
 SFENCE.VMA drains committed stores through L1D installation and runs the
-L1I/fetch synchronization handshake. The serializer's SFENCE window holds
-both TLBs invalid and discards a walk in flight. An accepted walk read
+L1I/fetch synchronization handshake. The serializer's SFENCE window holds back
+translation installs, bypasses and walk requests, discards any lookup or walk
+in flight, and flushes matching VA/ASID entries from the ITLB, DTLB and L2 TLB
+(or all entries when neither VA nor ASID is specified). An accepted walk read
 consumes G, C and U even if its translation is discarded. Error responses
 follow the same drain; a poisoned walk suppresses its translation response.
 
@@ -2099,7 +2120,7 @@ to answer.
 | `line_port_axi_bridge` | The bridge across a CPU reset against a slave that keeps running: held beats, AW/W pairing, dropped stale responses, and a reused id held back until the stale response for it has arrived; and across the slave's own reset, which withdraws the held beats |
 | `axi_behavioral_memory_*` | Boot-image loading and reset persistence for dense and wide sparse DDR, distinct high-address writes, and TestRIG's empty-memory reset contract |
 | `fence_speed_slow`, `fence_speed_fast` | Maintenance latency; CLI-only |
-| `dma_envelope_lock3` through `dma_envelope_lock8`, `dma_envelope_lock3_mem30`, `dma_envelope_lock3_big_l2` | DMA throughput and latency by lock count and scenario; CLI-only |
+| `dma_envelope_lock3`, `dma_envelope_lock4`, `dma_envelope_lock6`, `dma_envelope_lock8`, `dma_envelope_lock3_mem30`, `dma_envelope_lock3_big_l2` | DMA throughput and latency by lock count and scenario; CLI-only |
 | `l2_slots_4x2`, `l2_slots_8x2`, `l2_slots_16x4` | L2 miss-slot use with every port missing at once, by slot count, with no read waiting more than 1,000 cycles; `l2_slots_8x2` and `l2_slots_16x4` CLI-only |
 
 Run a target with `./scripts/frost.py cocotb <target>`; `--list-tests` prints

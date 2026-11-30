@@ -77,7 +77,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[sstc_test] or [sscofpmf_test] or [ns16550_irq_console_test] or "
                 "[wfi_mepc_test] or [wfi_drain_mepc_test] or [mret_timer_resume_test] "
                 "or [mtimer_stress] or [wfi_lost_tick] or [irq_mie_window] or "
-                "[ns16550_test] or [clint_test] or "
+                "[ns16550_test] or [clint_test] or [device_shield_test] or "
                 "[linux_irq_ddr_test] or [linux_irq_active_ddr_test] or "
                 "[linux_irq_stack_slot_test] or [linux_irq_find_next_slot_test]"
             ),
@@ -135,7 +135,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
         {
             "name": "Real Programs (Debug and UART)",
-            "timeout_minutes": 270,
+            "timeout_minutes": 300,
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter_extra": {"bram": "[irq_take_hold_test]"},
@@ -326,7 +326,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[sscofpmf_test] or [ns16550_irq_console_test] or [wfi_mepc_test] or "
                 "[wfi_drain_mepc_test] or [mret_timer_resume_test] or [mtimer_stress] "
                 "or [wfi_lost_tick] or [irq_mie_window] or [irq_take_hold_test] or "
-                "[ns16550_test] or [clint_test] or [linux_irq_ddr_test] or "
+                "[ns16550_test] or [clint_test] or [device_shield_test] or "
+                "[linux_irq_ddr_test] or "
                 "[linux_irq_active_ddr_test] or [linux_irq_stack_slot_test] or "
                 "[linux_irq_find_next_slot_test] or [branch_pred_test] or [c_ext_test] "
                 "or [cf_ext_test] or [call_stress] or [fpu_test] or "
@@ -530,8 +531,9 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "[cache_counters_openocd] or [hw_debug_check_openocd]",
             },
         },
-        # The unit benches run serially in two jobs of about equal duration.
-        # tests/test_run_cocotb.py assigns each bench to one of them.
+        # Three unit jobs retain room to grow under the six-hour hosted limit.
+        # tests/test_run_cocotb.py assigns the benches; the fast shard check
+        # budgets them from fixtures/ci_unit_budgets.json, including uploads.
         {
             "mem_config": "bram",
             "shard": {
@@ -547,6 +549,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "name": "Unit Tests B",
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_b",
+                "pytest_filter": "test_unit",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests C",
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_c",
                 "pytest_filter": "test_unit",
             },
         },

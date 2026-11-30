@@ -146,6 +146,13 @@ async def test_translation_and_commit(dut: Any) -> None:
                     assert shield_previous and shield, (
                         "side effect preceded the registered shield"
                     )
+                    assert int(dut.o_vmem_head_fault.value) == int(fault_page >= 0), (
+                        "o_vmem_head_fault mismatch on completion"
+                    )
+                if commit_at == cycle:
+                    assert not int(dut.o_vmem_head_fault.value), (
+                        "o_vmem_head_fault asserted during non-faulting retirement"
+                    )
                 if int(dut.o_desc_valid.value):
                     assert cycle >= 90, "descriptor bypassed the older-store drain"
                     assert walks == 2 and response is None, (
@@ -1072,6 +1079,10 @@ async def _uncached_case(
             )
 
         pkt = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
+        if pkt["valid"]:
+            assert int(dut.o_vmem_head_fault.value) == int(pkt["exception"]), (
+                "o_vmem_head_fault mismatch on completion"
+            )
         if pkt["valid"] and completion is None:
             completion = cycle
             if pkt["exception"]:
@@ -1080,6 +1091,10 @@ async def _uncached_case(
                 exc_info = (pkt["exc_cause"], pkt["value"], vs_en, vs_val)
             else:
                 commit_at = cycle + 4
+        if int(dut.i_commit_valid.value):
+            assert not int(dut.o_vmem_head_fault.value), (
+                "o_vmem_head_fault asserted during non-faulting retirement"
+            )
         if int(dut.i_commit_valid.value) and int(dut.o_vl_trim_valid.value):
             vl_trim = int(dut.o_vl_trim.value)
         if int(dut.o_zero_vmt_done_valid.value):
