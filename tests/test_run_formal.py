@@ -117,6 +117,25 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 6300,
+    ("vec_vmu", "bmc"): 3000,
+    ("ptw", "bmc"): 3600,
+    ("ptw", "cover"): 180,
+    ("ptw", "bmc_nopwc"): 180,
+    ("ptw", "bmc_replace"): 600,
+    ("ptw", "bmc_wide"): 3600,
+    ("ptw", "cover_wide"): 180,
+    ("ptw", "bmc_2g"): 3600,
+    ("ptw", "cover_2g"): 180,
+    ("ptw", "bmc_external"): 3600,
+    ("ptw", "cover_external"): 180,
+    ("ptw_pbmt_alias", "bmc_small"): 60,
+    ("ptw_pbmt_alias", "bmc_1g"): 60,
+    ("ptw_pbmt_alias", "bmc_4g"): 60,
+    ("ptw_pbmt_alias", "bmc_8g"): 60,
+    ("ptw_pbmt_alias", "bmc_16g"): 60,
+    ("ptw_pbmt_alias", "bmc_32g"): 60,
+    ("ptw_pbmt_alias", "bmc_64g"): 60,
+    ("ptw_pbmt_alias", "bmc_128g"): 60,
     ("reorder_buffer", "bmc"): 6600,
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
@@ -556,11 +575,17 @@ FORMAL_TARGETS = [
         "Coherent SC ownership, load selection, address/PBMT classification, parking, and reservation cuts.",
         tasks=(
             "coh_sc_selected_prove",
+            "coh_sc_selected_cover",
             "coh_sc_class_small_prove",
+            "coh_sc_class_small_cover",
             "coh_sc_class_offset_prove",
+            "coh_sc_class_offset_cover",
             "coh_sc_class_size_prove",
+            "coh_sc_class_size_cover",
             "coh_sc_class_zero_prove",
+            "coh_sc_class_zero_cover",
             "coh_sc_class_wrap_prove",
+            "coh_sc_class_wrap_cover",
             "coh_lq_cut_prove",
             "coh_lq_forward_prove",
             "coh_lq_forward_normal_prove",
@@ -921,6 +946,8 @@ FORMAL_TARGETS = [
             "home_cover",
             "put_prove",
             "put_cover",
+            "put_slot1_prove",
+            "put_slot1_cover",
             "channel_prove",
             "channel_cover",
             "home_wide",
@@ -928,7 +955,9 @@ FORMAL_TARGETS = [
             "home_pending_wide_prove",
             "home_pending_cover",
             "layout32",
+            "layout32_cover",
             "layout56",
+            "layout56_cover",
         ),
     ),
     FormalTarget(
@@ -1305,7 +1334,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_vmu.sby",
         "Vector sector order, identity conservation and stalled preparation registers",
-        tasks=("bmc", "cover"),
+        tasks=("bmc", "cover", "cover_bmc"),
     ),
     FormalTarget(
         "vec_head_mmu.sby",
@@ -1348,8 +1377,11 @@ FORMAL_TARGETS = [
             "vhold_sq_bmc",
             "vhold_sq_cursor_bmc",
             "vhold_lq_cover",
+            "vhold_lq_bmc_cover",
             "cover",
+            "vhold_sq_bmc_cover",
             "vhold_sq_cursor_cover",
+            "vhold_sq_cursor_bmc_cover",
         ),
     ),
     FormalTarget(
@@ -1701,11 +1733,18 @@ FORMAL_TARGETS = [
         "FP forward offers, ROB tag ownership and both station wakeup lanes in the wrapper",
         tasks=(
             "bmc",
+            "bmc_cover",
             "delivery_bmc",
+            "delivery_cover",
             "cover",
             "fifo_prove",
+            "fifo_cover",
             "route_prove",
             "route_cover",
+            "credit_prove",
+            "credit_cover",
+            "service_prove",
+            "service_cover",
         ),
     ),
     FormalTarget(
@@ -1728,7 +1767,9 @@ FORMAL_TARGETS = [
             "bmc_no_refill",
             "cover_no_refill",
             "bmc_precomputed",
+            "cover_precomputed",
             "bmc_always_granted",
+            "cover_always_granted",
         ),
     ),
     FormalTarget(
@@ -1851,12 +1892,19 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_queue.sby",
         "Store-queue capacity, forwarding, and committed-write preservation",
-        tasks=("bmc", "cover", "bmc_trusted", "cover_trusted"),
+        tasks=(
+            "bmc",
+            "cover",
+            "bmc_cover",
+            "bmc_trusted",
+            "cover_trusted",
+            "bmc_trusted_cover",
+        ),
     ),
     FormalTarget(
         "lq_l0_cache.sby",
         "L0 load-cache data and DMA invalidation at 128 and 256 entries",
-        tasks=("bmc", "cover", "bmc_256", "cover_256"),
+        tasks=("bmc", "prove", "cover", "bmc_256", "prove_256", "cover_256"),
     ),
     FormalTarget(
         "backing_btb.sby",
@@ -1871,6 +1919,7 @@ FORMAL_TARGETS = [
             "prove",
             "prove_four_way",
             "cover",
+            "cover_four_way",
             "size_select",
             "size_select_four_way",
         ),
@@ -2334,6 +2383,14 @@ SBY_TASKS = [
         "Check delivery or recovery of a pipelined result through the registered CDB.",
     ),
     (
+        "bmc_cover",
+        "Reach FP forward wake, engine issue, and recovery covers at the unconstrained BMC depth.",
+    ),
+    (
+        "delivery_cover",
+        "Reach FP forward wake, engine issue, and tag reuse covers at the delivery BMC depth.",
+    ),
+    (
         "route_cover",
         "Reach a stalled FP result and its grant on each registered CDB lane.",
     ),
@@ -2344,6 +2401,26 @@ SBY_TASKS = [
     (
         "fifo_prove",
         "A selected forward word stays in its physical FIFO slot until delivery or recovery.",
+    ),
+    (
+        "fifo_cover",
+        "Reach full FP pipeline FIFO occupancy, service pop, and head delivery.",
+    ),
+    (
+        "credit_prove",
+        "Unbounded proof that fp_pipe_busy blocks FP_RS issue.",
+    ),
+    (
+        "credit_cover",
+        "Reach a staged FP_RS packet blocked by fp_pipe_busy.",
+    ),
+    (
+        "service_prove",
+        "Unbounded proof of the slot-6 forward-service bound across fp_shim, fu_cdb_adapter, cdb_arbiter, and registered CDB.",
+    ),
+    (
+        "service_cover",
+        "Reach the tight slot-6 forward-service maximum (17 service opportunities) across the full FP pipeline FIFO.",
     ),
     ("fp_gate_prove", "FP station engine issue, opcode and busy interlock."),
     ("fp_gate_cover", "FP pipeline bypass, engine release and squashed launch."),
@@ -3145,10 +3222,24 @@ SBY_TASKS = [
     ),
     ("debug_dirty_next_prove", "Debug dirty-word clear and set priority."),
     ("coh_sc_class_small_prove", "Coherent SC class for an aligned four-KiB region."),
+    (
+        "coh_sc_class_small_cover",
+        "Reach coherent SC selection for an aligned four-KiB region.",
+    ),
     ("coh_sc_class_offset_prove", "Coherent SC class for an unaligned base."),
+    ("coh_sc_class_offset_cover", "Reach coherent SC selection for an unaligned base."),
     ("coh_sc_class_size_prove", "Coherent SC class for a non-power-of-two size."),
+    (
+        "coh_sc_class_size_cover",
+        "Reach coherent SC selection for a non-power-of-two size.",
+    ),
     ("coh_sc_class_zero_prove", "Coherent SC class for an empty region."),
+    ("coh_sc_class_zero_cover", "Reach non-coherent SC firing for an empty region."),
     ("coh_sc_class_wrap_prove", "Coherent SC class for a wrapping region limit."),
+    (
+        "coh_sc_class_wrap_cover",
+        "Reach non-coherent SC firing for a wrapping region limit.",
+    ),
     ("mirror_hold_prove", "Debug mirror address equality at sixteen bits."),
     ("mirror_hold15_prove", "Debug mirror address equality at fifteen bits."),
     ("mirror_hold32_prove", "Debug mirror address equality at thirty-two bits."),
@@ -3275,6 +3366,10 @@ SBY_TASKS = [
     (
         "coh_sc_selected_prove",
         "Selected SC payload survives flushes through its result.",
+    ),
+    (
+        "coh_sc_selected_cover",
+        "Reach coherent SC selection rise, normal completion and error completion.",
     ),
     (
         "coh_lq_cut_prove",
@@ -3652,8 +3747,22 @@ SBY_TASKS = [
         "Atomic guard state equality after source qualification.",
     ),
     ("coh_atomic_pair_wide_prove", "Atomic guard state equality at nine tag bits."),
-    ("layout32", "Coherent channel layout at 32 physical address bits"),
-    ("layout56", "Coherent channel layout at 56 physical address bits"),
+    (
+        "layout32",
+        "Coherent channel layout and endpoint proof at 32 physical address bits",
+    ),
+    (
+        "layout32_cover",
+        "Coherent channel layout and endpoint cover at 32 physical address bits",
+    ),
+    (
+        "layout56",
+        "Coherent channel layout and endpoint proof at 56 physical address bits",
+    ),
+    (
+        "layout56_cover",
+        "Coherent channel layout and endpoint cover at 56 physical address bits",
+    ),
     ("request_prove", "Unbounded coherent endpoint safety"),
     ("request_cover", "Coherent endpoint completion reachability"),
     ("request_equiv32", "Request endpoint phase and payload equivalence at 32 bits"),
@@ -3667,6 +3776,8 @@ SBY_TASKS = [
     ("home_cover", "Coherent endpoint completion reachability"),
     ("put_prove", "Unbounded coherent endpoint safety"),
     ("put_cover", "Coherent endpoint completion reachability"),
+    ("put_slot1_prove", "Unbounded coherent put endpoint safety for slot 1"),
+    ("put_slot1_cover", "Coherent put endpoint completion reachability for slot 1"),
     ("channel_prove", "Unbounded coherent endpoint safety"),
     ("channel_cover", "Coherent endpoint completion reachability"),
     ("home_wide", "Coherent home safety with wide physical addresses"),
@@ -3898,19 +4009,31 @@ SBY_TASKS = [
     ),
     (
         "vhold_sq_bmc",
-        "Vector range holds with the store queue's per-entry addresses, 8 frames.",
+        "Vector range holds with the store queue's per-entry addresses, 9 frames.",
     ),
     (
         "vhold_sq_cursor_bmc",
-        "Vector range holds with cursor-only overlap checks for the store queue, 8 frames.",
+        "Vector range holds with cursor-only overlap checks for the store queue, 9 frames.",
     ),
     (
         "vhold_lq_cover",
         "Vector range-hold reachability with the load queue's address-update port, 16 frames.",
     ),
     (
+        "vhold_lq_bmc_cover",
+        "Vector range-hold reachability matching the load-queue BMC depth of 8 frames.",
+    ),
+    (
+        "vhold_sq_bmc_cover",
+        "Vector range-hold reachability matching the store-queue BMC depth of 9 frames.",
+    ),
+    (
         "vhold_sq_cursor_cover",
         "Vector range-hold reachability with cursor-only overlap checks for the store queue, 16 frames.",
+    ),
+    (
+        "vhold_sq_cursor_bmc_cover",
+        "Vector range-hold reachability matching the store-queue cursor-only BMC depth of 9 frames.",
     ),
     (
         "vmt_bmc",
@@ -4161,6 +4284,7 @@ SBY_TASKS = [
     ("bmc_btb_index3", "Bounded relation checking with three BTB index bits"),
     ("bmc_four_way", "Bounded checking with four ways"),
     ("prove_four_way", "Unbounded safety checking with four ways"),
+    ("cover_four_way", "Cover property reachability with four ways"),
     ("bmc_unequal", "Bounded check starting from unequal table copies"),
     ("cover_unequal", "Cover scenarios starting from unequal table copies"),
     (
@@ -4240,6 +4364,7 @@ SBY_TASKS = [
     ("cover_width8", "Cover checking at 8 bits"),
     ("prove_width64", "Unbounded invariant proof at 64 bits"),
     ("bmc_256", "Bounded checking with a 256-entry L0 cache"),
+    ("prove_256", "Unbounded k-induction proof with a 256-entry L0 cache"),
     ("cover_256", "Cover checking with a 256-entry L0 cache"),
     (
         "bmc_trusted",
@@ -4248,6 +4373,14 @@ SBY_TASKS = [
     (
         "cover_trusted",
         "Cover checking with allocation trusted to dispatch, as the core builds it",
+    ),
+    (
+        "bmc_trusted_cover",
+        "Cover checking at the trusted BMC depth of 14 frames",
+    ),
+    (
+        "cover_bmc",
+        "Cover checking matching the bounded BMC depth and defines",
     ),
     (
         "bmc_registered",
@@ -4266,8 +4399,16 @@ SBY_TASKS = [
         "Bounded checking with a precomputed age compare, as the second ALU's adapter",
     ),
     (
+        "cover_precomputed",
+        "Cover checking with a precomputed age compare, as the second ALU's adapter",
+    ),
+    (
         "bmc_always_granted",
         "Bounded checking of an always-granted adapter, as the memory adapter",
+    ),
+    (
+        "cover_always_granted",
+        "Cover checking of an always-granted adapter, as the memory adapter",
     ),
     (
         "cover_registered",
@@ -4512,6 +4653,12 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "dbq_twin": "bmc",
     "imem_predecode_live": "bmc",
     "dmmu_twin": "bmc",
+    "bmc_cover": "cover",
+    "bmc_trusted_cover": "cover",
+    "cover_bmc": "cover",
+    "vhold_lq_bmc_cover": "cover",
+    "vhold_sq_bmc_cover": "cover",
+    "vhold_sq_cursor_bmc_cover": "cover",
     "endpoint32": "prove",
     "endpoint56": "prove",
     "fp_engine_twin": "bmc",
@@ -4577,6 +4724,9 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_l1d", "coh_l1d_zero_progress_cover"): 128,
     ("coherence_l1d", "coh_l1d_zero_request_cover"): 159,
     ("coherence_l1d", "coh_l1d_withdraw_full_cover"): 48,
+    # One reset clock, 10 pipeline cycles, 16 FIFO fills, and 16 service steps
+    # precede the tight 17-service bound on registered CDB broadcast.
+    ("fp_forward_wake", "service_cover"): 43,
     # One reset clock and 512 backing set clears precede the first hit.
     ("predictor_fetch_contract", "cover_backing"): 513,
 }
@@ -6418,6 +6568,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Store boundary probe launch other",
         "Store boundary probe launch same",
         "Reorder buffer",
+        "Page table walker",
     }
     data_prefixes = (
         "coh_l1d_data",
@@ -6531,18 +6682,40 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for node in selected_by_shard["Other tasks"]
         )
     split_shard_limits_minutes = {
+        "Page table walker": 360,
+        "Memory management": 120,
         "Frontend and predictor": 150,
         "Tomasulo wrapper": 180,
         "Block proofs": 180,
         "Floating-point and vector memory": 140,
         "Vector head MMU": 140,
-        "Other tasks": 170,
+        "Other tasks": 215,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():
         assert shard_timeouts_s[shard_name] == minutes * 60, (
             shard_name,
             shard_timeouts_s.get(shard_name),
         )
+    ptw_effective_limits_s: list[int] = []
+    for node in selected_by_shard["Page table walker"]:
+        assert node.startswith("tests/test_run_formal.py::") and "[" in node, node
+        test_id = node.split("[", 1)[1].rstrip("]")
+        assert test_id in target_by_id, node
+        tgt, tsk = target_by_id[test_id]
+        runner_limit_s = formal_task_timeout_s(tgt, tsk)
+        sby_limit_s = sby_timeouts[tgt].get(tsk)
+        effective_limit_s = (
+            min(sby_limit_s, runner_limit_s)
+            if sby_limit_s is not None
+            else runner_limit_s
+        )
+        assert sby_limit_s == runner_limit_s, (tgt, tsk, sby_limit_s, runner_limit_s)
+        ptw_effective_limits_s.append(effective_limit_s)
+    assert len(ptw_effective_limits_s) == len(selected_by_shard["Page table walker"])
+    assert (
+        5 * (sum(ptw_effective_limits_s) + FORMAL_SHARD_SETUP_S)
+        < 4 * shard_timeouts_s["Page table walker"]
+    ), (sum(ptw_effective_limits_s), shard_timeouts_s["Page table walker"])
     wrapper_ids = {
         f"{target.name}_{task}"
         for target in FORMAL_TARGETS
@@ -6585,6 +6758,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("vec_vmt_vmt_bmc", "Block proofs"),
         ("vec_vmt_cover", "Block proofs"),
         ("fp_forward_wake_bmc", "Floating-point and vector memory"),
+        ("ptw_bmc", "Page table walker"),
         ("vec_head_mmu_stride_bmc", "Vector head MMU"),
         ("vec_hold_rows_vhold_sq_bmc", "Floating-point and vector memory"),
         ("store_queue_bmc", "Other tasks"),
@@ -6770,7 +6944,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "backing_btb": (
         "runs memory_map and opt -fast without -keepdc after the opening",
         {
-            "bmc bmc_four_way prove prove_four_way cover size_select size_select_four_way": [
+            "bmc bmc_four_way cover cover_four_way size_select size_select_four_way": [
                 "memory_map",
                 "opt -fast",
             ],
