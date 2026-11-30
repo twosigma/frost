@@ -10,6 +10,8 @@ route_prove route
 route_cover route
 credit_prove credit
 credit_cover credit
+service_prove service
+service_cover service
 
 [options]
 route_prove: mode prove
@@ -20,6 +22,12 @@ credit_prove: mode prove
 credit_prove: depth 2
 credit_cover: mode cover
 credit_cover: depth 6
+service_prove: mode prove
+service_prove: depth 2
+service_cover: mode cover
+service_cover: depth 45
+service_cover: skip 43
+service_cover: vcd off
 cover: vcd off
 smt_cover: vcd off
 fifo: mode prove
@@ -45,6 +53,8 @@ fifo: smtbmc boolector
 fifo_cov: smtbmc boolector
 route: smtbmc boolector
 credit: smtbmc boolector
+service_prove: smtbmc boolector
+service_cover: btor btormc
 
 [script]
 # Read the production wrapper, including the packed struct arrays in the SQ.
@@ -113,6 +123,18 @@ fifo_rtl: prep -top fp_forward_fifo_formal -flatten
 fifo_rtl: select -assert-count 8 t:$check r:FLAVOR=assert %i
 fifo_rtl: select -assert-count 3 t:$check r:FLAVOR=cover %i
 fifo_rtl: select -assert-count 0 t:$check r:FLAVOR=assume %i
+# Prove the slot-6 service bound (services_q <= 17 and < ServiceLimit = 36)
+# unboundedly across the real fp_shim, fu_cdb_adapter, cdb_arbiter, and
+# registered two-lane CDB output stage, and witness the tight bound 17.
+service: read_slang --top fp_forward_service_formal --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF riscv_pkg.sv sdp_dist_ram.sv fp_shim.sv fu_cdb_adapter.sv cdb_arbiter.sv fp_forward_service_formal.sv
+service: hierarchy -top fp_forward_service_formal
+service: script free_undefined.ys
+service: prep -top fp_forward_service_formal
+service: select -assert-count 13 t:$check r:FLAVOR=assert %i
+service: select -assert-count 3 t:$check r:FLAVOR=cover %i
+service: select -assert-count 0 t:$check r:FLAVOR=assume %i
+service_cover: memory_map -keepdc
+service_cover: opt -keepdc
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
@@ -163,3 +185,4 @@ fifo_rtl: select -assert-count 0 t:$check r:FLAVOR=assume %i
 free_undefined.ys
 fp_forward_wake_formal.sv
 fp_forward_fifo_formal.sv
+fp_forward_service_formal.sv
