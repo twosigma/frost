@@ -18,15 +18,16 @@
  * A device access at the ROB head behind a full vector issue queue, with a
  * machine timer interrupt due.
  *
- * vdivu.vv takes 64 cycles per element. A divide at e8/m8 (VLEN elements)
- * runs in the vector engine while six short divides wait in the vector issue
- * queue. That queue raises the vector commit hold, which holds retirement
- * until the long divide finishes, about 8k, 16k or 33k cycles at VLEN 128,
- * 256 or 512. A device access at the ROB head behind the divides holds the
- * device interrupt shield, so it must not wait for the hold: it launches and
- * retires at once. The interrupt that comes due later is taken with mepc at
- * the instruction after the access, which the hold still keeps at the head;
- * the handler's instructions retire once the long divide finishes.
+ * vdivu.vv takes about 75 cycles per element, 64 of them divide steps. A
+ * divide at e8/m8 (VLEN elements) runs in the vector engine while six short
+ * divides wait in the vector issue queue. That queue raises the vector
+ * commit hold, which holds retirement until the long divide finishes, about
+ * 9.6k, 19k or 38k cycles at VLEN 128, 256 or 512. A device access at the
+ * ROB head behind the divides holds the device interrupt shield, so it must
+ * not wait for the hold: it launches and retires at once. The interrupt that
+ * comes due later is taken with mepc at the instruction after the access,
+ * which the hold keeps at the head; the handler's instructions retire once
+ * the long divide finishes.
  *
  * Phase 1 does this with a device store (a FIFO0 push) and phase 2 with a
  * device read (a FIFO0 pop). FIFO0's contents show that each access happened
@@ -54,7 +55,7 @@
 #define MSTATUS_VS (3ul << 9)
 #define CAUSE_MTI ((1ul << 63) | 7ul)
 /* mtime counts core cycles. The access retires within a few hundred cycles
- * of arming, and the long divide lasts at least 8k. */
+ * of arming, and the long divide lasts at least 9k. */
 #define ARM_DELAY 2000u
 #define SPIN_LIMIT 200000u
 /* An e8/m8 register group holds VLEN bytes; VLEN is at most 512. */
