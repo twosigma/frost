@@ -1,6 +1,6 @@
 --pycode-begin--
-# Resolve a batch in one SymbiYosys process. The caller checks the source
-# dialect before passing the configuration texts on standard input.
+# Resolve configuration texts in one SymbiYosys process without running
+# models or solvers. Callers enforce their own configuration policies.
 import json
 import sys
 from sby_core import SbyAbort, SbyConfig

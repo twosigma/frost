@@ -4616,6 +4616,342 @@ def registered_task_mode(task_name: str) -> str:
     return inferred
 
 
+# Reviewed against the image's SBY engine adapters and yosys-smtbmc/ABC help.
+# These lists concern checking coverage; sby_config's syntax rules still apply.
+SMTBMC_ENGINE_FLAGS = {
+    "--nomem": "maps memories to logic without removing checks",
+    "--syn": "synthesizes the model without removing checks",
+    "--stbv": "uses bit-vector state encoding without removing checks",
+    "--stdt": "uses datatype state encoding without removing checks",
+    "--presat": "adds an assumption-consistency check",
+    "--nopresat": "omits the extra consistency query, retaining assertion checks",
+    "--unroll": "unrolls functions without changing the checked frames",
+    "--nounroll": "keeps functions without changing the checked frames",
+    "--dumpsmt2": "writes solver input for inspection",
+    "--progress": "enables progress display",
+    "--keep-going": "continues checking after a failure",
+}
+SMTBMC_SOLVER_FLAGS = {
+    "--presat": "adds an assumption-consistency check",
+    "--unroll": "unrolls functions without changing the checked frames",
+    "--noprogress": "disables progress display",
+    "--noincr": "restarts the solver for each query without removing queries",
+    "--noinfo": "omits diagnostic property details",
+    "--nocomments": "omits comments from solver input",
+    "--keep-going": "continues checking after a failure",
+    "--track-assumes": "tracks assumptions without adding constraints",
+    "--minimize-assumes": "minimizes reported assumption sets",
+    "-v": "enables diagnostic output",
+}
+SMTBMC_SOLVERS = frozenset(
+    {"boolector", "z3", "yices", "bitwuzla", "cvc4", "cvc5", "mathsat"}
+)
+ABC_CHECKING_FLAGS = {
+    "bmc3": {
+        "-c": "selects the SAT solver without changing the frame range",
+        "-g": "selects the SAT solver without changing the frame range",
+        "-s": "selects the SAT solver without changing the frame range",
+        "-r": "disables periodic restarts without removing checks",
+        "-v": "enables diagnostic output",
+    },
+    "pdr": {
+        "-r": "increases generalization effort without removing checks",
+        "-v": "enables diagnostic output",
+    },
+}
+ABC_CHECKING_PREP = {
+    "dc2": "optimizes combinational logic without changing its function",
+    "lcorr": "merges latches only after proving their correspondence",
+}
+
+
+def engine_checking_gaps(
+    filename: str, task: str, cfg: sby_config.TaskConfig
+) -> list[str]:
+    """Reject engine arguments that can bypass the task's mode or frame range.
+
+    Unknown arguments fail closed, including solver arguments after ``--``.
+    Check every engine, even when another engine could return PASS first.
+    """
+    gaps: list[str] = []
+
+    def reject(option: str, reason: str) -> None:
+        gaps.append(f"{filename}:{task or '<default>'}: option {option!r}: {reason}")
+
+    def flags(arguments: list[str], allowed: dict[str, str]) -> None:
+        rejected_option = False
+        for argument in arguments:
+            if rejected_option and not argument.startswith("-"):
+                # The rejected option's operand needs no separate diagnostic.
+                rejected_option = False
+                continue
+            rejected_option = False
+            if argument in allowed:
+                continue
+            reason = "not reviewed to preserve the mode and all checked frames"
+            if re.fullmatch(r"-S[0-9]*|--(?:start|skip)(?:=.*)?", argument):
+                reason = "can skip initial frames; checking must start at frame zero"
+            elif argument in ("--basecase", "--induction"):
+                reason = "omits part of the checking required by this mode"
+            reject(argument, reason)
+            rejected_option = argument.startswith("-")
+
+    if not cfg.engines:
+        reject("<missing engine>", "missing checking engine")
+    for engine in cfg.engines:
+        if not engine:
+            reject("<empty engine>", "missing checking engine")
+            continue
+        kind, *arguments = engine
+        if kind in ("smtbmc", "btor"):
+            if kind == "btor" and cfg.options.get("mode") not in ("bmc", "cover"):
+                reject(kind, "btormc cannot discharge prove mode")
+            allowed = (
+                SMTBMC_ENGINE_FLAGS
+                if kind == "smtbmc"
+                else {key: SMTBMC_ENGINE_FLAGS[key] for key in ("--nomem", "--syn")}
+            )
+            while arguments and arguments[0].startswith("-") and arguments[0] != "--":
+                option = arguments.pop(0)
+                if option == "--seed" or option.startswith("--seed="):
+                    # A seed changes search order without changing the queries.
+                    value = (
+                        option.partition("=")[2]
+                        if "=" in option
+                        else (arguments.pop(0) if arguments else "")
+                    )
+                    if not re.fullmatch(r"[0-9]+", value):
+                        reject(option, "seed must be a nonnegative integer")
+                elif (
+                    option == "--basecase"
+                    and kind == "smtbmc"
+                    and cfg.options.get("mode") == "bmc"
+                ):
+                    # BMC already checks only the base case, so this is redundant.
+                    continue
+                else:
+                    flags([option], allowed)
+            if arguments and arguments[0] != "--":
+                solver = arguments.pop(0)
+                if solver not in (SMTBMC_SOLVERS if kind == "smtbmc" else {"btormc"}):
+                    reject(solver, "unreviewed solver choice")
+            elif kind == "btor":
+                reject("<missing solver>", "btor requires btormc")
+            if arguments and arguments[0] == "--":
+                arguments.pop(0)
+                flags(arguments, SMTBMC_SOLVER_FLAGS if kind == "smtbmc" else {})
+            else:
+                # SBY forwards extra positional solver arguments with -S.
+                flags(arguments, {})
+        elif kind == "abc":
+            commands = [part.split() for part in " ".join(arguments).split(";")]
+            for command in commands[:-1]:
+                if not command or command[0] not in ABC_CHECKING_PREP:
+                    reject(" ".join(command), "unreviewed ABC preparation command")
+                flags(command[1:], {})
+            command = commands[-1]
+            if not command or command[0] not in ABC_CHECKING_FLAGS:
+                reject(" ".join(command), "unreviewed ABC checking command")
+                continue
+            expected_mode = "bmc" if command[0] == "bmc3" else "prove"
+            if cfg.options.get("mode") != expected_mode:
+                reject(command[0], f"requires mode {expected_mode!r}")
+            flags(command[1:], ABC_CHECKING_FLAGS[command[0]])
+        else:
+            reject(kind, "unreviewed engine")
+    return gaps
+
+
+def sby_engine_checking_gaps(texts: dict[str, str]) -> list[str]:
+    """Check in-memory configurations after SBY resolves all task selectors.
+
+    Only parse configurations: do not prepare a model or start a solver. Use
+    SBY directly so the separate exact engine forms cannot mask this guard.
+    """
+    gaps: list[str] = []
+    for filename, outcome in sby_config.sby_outcomes(texts).items():
+        if "error" in outcome:
+            gaps.append(f"{filename}: configuration error: {outcome['error']}")
+            continue
+        for task, fields in outcome["tasks"].items():
+            gaps.extend(
+                engine_checking_gaps(
+                    filename, task, sby_config.TaskConfig.from_raw(**fields)
+                )
+            )
+    return gaps
+
+
+def _engine_guard_sample(engine: str, mode: str, layout: str) -> str:
+    """Build a configuration that exercises SBY's engine task selectors."""
+    safe = "smtbmc boolector"
+    engines = {
+        "global": engine,
+        "task": f"checked: {engine}\nsibling: {safe}",
+        "group": f"selected: {engine}\n~selected: {safe}",
+        "negated": f"~sibling: {engine}\nsibling: {safe}",
+        "block": f"selected:\n{engine}\n--\n~selected: {safe}",
+        "negated_block": f"~sibling:\n{engine}\n--\nsibling: {safe}",
+        "second_engine": f"{safe}\n{engine}",
+        "default": engine,
+    }[layout]
+    tasks = "" if layout == "default" else "[tasks]\nchecked selected\nsibling\n"
+    return (
+        f"{tasks}[options]\nmode {mode}\ndepth 160\n"
+        f"[engines]\n{engines}\n[script]\nprep -top top\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "global",
+        "task",
+        "group",
+        "negated",
+        "block",
+        "negated_block",
+        "second_engine",
+        "default",
+    ],
+)
+def test_engine_guard_rejects_checking_shortcuts(layout: str) -> None:
+    """In-memory shortcuts fail with the file, selected task and exact option."""
+    cases: list[tuple[str, str, str]] = []
+    # All requested spellings, including attached values and downstream options.
+    for prefix in (
+        "abc bmc3 -c",
+        "abc dc2; bmc3 -g",
+        "smtbmc",
+        "smtbmc boolector --",
+        "btor btormc",
+    ):
+        for shortcut in (
+            "-S 139",
+            "-S139",
+            "--start 139",
+            "--start=139",
+            "--skip 139",
+            "--skip=139",
+            "-t 1",
+            "-t1",
+            "--depth 1",
+            "--depth=1",
+        ):
+            cases.append((f"{prefix} {shortcut}", "bmc", shortcut.split()[0]))
+    # Additional coverage-changing options in the installed engine help/adapters.
+    for shortcut in (
+        "-F 1",
+        "-F1",
+        "-J 139",
+        "-J139",
+        "-cS 139",
+        "-T 1",
+        "-H 1",
+        "-G 1",
+        "-C 1",
+        "-D 1",
+        "-I 1",
+    ):
+        cases.append((f"abc bmc3 {shortcut}", "bmc", shortcut.split()[0]))
+    for shortcut in (
+        "-t 139:160",
+        "-t 0:2:160",
+        "--final-only",
+        "--assume-skipped 1",
+        "-i",
+        "-c",
+        "-g",
+        "--smtc hidden.smtc",
+        "--cex hidden.cex",
+        "--aig hidden",
+        "--yw hidden.yw",
+        "--btorwit hidden.wit",
+        "--dummy hidden",
+    ):
+        cases.append((f"smtbmc boolector -- {shortcut}", "bmc", shortcut.split()[0]))
+    for shortcut in (
+        "-kmin 139",
+        "-kmin139",
+        "--bound-min=139",
+        "-kmax 1",
+        "-kmax1",
+        "--bound-max=1",
+        "--stop-first 1",
+        "--kind",
+    ):
+        cases.append((f"btor btormc {shortcut}", "bmc", shortcut.split()[0]))
+    for mode in ("bmc", "prove", "cover"):
+        cases.append(("smtbmc --induction boolector", mode, "--induction"))
+        if mode != "bmc":
+            cases.append(("smtbmc --basecase boolector", mode, "--basecase"))
+    for shortcut in ("-F 1", "-T 1", "-C 1"):
+        cases.append((f"abc lcorr; pdr {shortcut}", "prove", shortcut.split()[0]))
+    cases.extend(
+        [
+            ("abc dc2 -S 139; bmc3 -c", "bmc", "-S"),
+            ("abc bmc3 --future-shortcut", "bmc", "--future-shortcut"),
+            ("smtbmc boolector -- --future-shortcut", "bmc", "--future-shortcut"),
+            ("smtbmc z3 -- -- -t 1", "bmc", "-t"),
+        ]
+    )
+    texts = {
+        f"nested/shortcut_{index}.sby": _engine_guard_sample(engine, mode, layout)
+        for index, (engine, mode, _) in enumerate(cases)
+    }
+    gaps = sby_engine_checking_gaps(texts)
+    for index, (_, _, option) in enumerate(cases):
+        filename = f"nested/shortcut_{index}.sby"
+        tasks = (
+            ("<default>",)
+            if layout == "default"
+            else ("checked", "sibling")
+            if layout in ("global", "second_engine")
+            else ("checked",)
+        )
+        for task in tasks:
+            expected = f"{filename}:{task}: option {option!r}:"
+            assert any(gap.startswith(expected) for gap in gaps), (expected, gaps)
+        if tasks == ("checked",):
+            assert not any(gap.startswith(f"{filename}:sibling:") for gap in gaps)
+
+
+def test_engine_guard_allows_complete_checking_options() -> None:
+    """Solver choices, encodings and diagnostics preserve the task's checking."""
+    cases = [
+        (
+            "smtbmc --unroll --presat boolector -- --presat --unroll --noprogress --noincr",
+            "prove",
+        ),
+        ("smtbmc --basecase --nopresat z3", "bmc"),
+        ("smtbmc --seed 7 --keep-going boolector -- --keep-going", "bmc"),
+        (
+            "smtbmc --seed=7 --nomem --syn --stbv --stdt --nounroll --dumpsmt2 --progress z3",
+            "cover",
+        ),
+        (
+            "smtbmc boolector -- --noinfo --nocomments --track-assumes --minimize-assumes -v",
+            "prove",
+        ),
+        ("btor --nomem --syn --seed 7 btormc", "bmc"),
+        ("abc bmc3 -c -g -s -r -v", "bmc"),
+        ("abc dc2; bmc3 -c", "bmc"),
+        ("abc lcorr; pdr -r -v", "prove"),
+        *((f"smtbmc {solver}", "bmc") for solver in sorted(SMTBMC_SOLVERS)),
+        *(
+            (" ".join(engine), mode)
+            for engine, modes in sby_config.ENGINE_FORMS.items()
+            if "-S" not in engine
+            for mode in sorted(modes)
+        ),
+    ]
+    texts = {
+        f"allowed_{index}.sby": _engine_guard_sample(engine, mode, "group")
+        for index, (engine, mode) in enumerate(cases)
+    }
+    assert not sby_engine_checking_gaps(texts)
+
+
 def registered_task_config_gaps(
     target_name: str,
     task_name: str,
@@ -4654,9 +4990,7 @@ def registered_task_config_gaps(
             f"SKIP_PINNED entry {SKIP_PINNED[key]} missing from {target_name}:{task_name}"
         )
 
-    uses_start_frame = tuple(cfg.engines[0]) == ("abc", "bmc3", "-c", "-S", "139")
-    if uses_start_frame != (key in FATAL_START_FRAME_TASKS):
-        gaps.append(f"start-frame engine pin mismatch on {target_name}:{task_name}")
+    gaps.extend(engine_checking_gaps(f"{target_name}.sby", task_name, cfg))
 
     if cfg.inline_files:
         gaps.append(
@@ -4904,8 +5238,17 @@ def test_fp_engine_op_formal_matches_wrapper_params() -> None:
 
 
 def test_formal_target_tasks_are_registered() -> None:
-    """Every SBY file and task must participate in CLI and pytest execution."""
+    """Every SBY task must be registered and preserve its mode and checked frames."""
     formal_dir = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    engine_gaps = sby_engine_checking_gaps(
+        {
+            path.relative_to(
+                formal_dir.parent
+            ).as_posix(): sby_config.read_checked_text(path)
+            for path in sorted(formal_dir.rglob("*.sby"))
+        }
+    )
+    assert not engine_gaps, "\n".join(engine_gaps)
     files = [target.sby_file for target in FORMAL_TARGETS]
     assert len(files) == len(set(files)), "Duplicate formal target registration"
     assert set(files) == {path.name for path in formal_dir.glob("*.sby")}
