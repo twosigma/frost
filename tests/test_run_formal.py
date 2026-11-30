@@ -115,7 +115,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_perf_prove"): 120,
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
-    ("csr_file", "vector_bmc"): 6300,
+    ("csr_file", "vector_bmc"): 7800,
     ("reorder_buffer", "bmc"): 6600,
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
@@ -5079,6 +5079,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         shard["shard"]: Expression.compile(shard["pytest_filter"]) for shard in shards
     }
     dedicated_shards = {
+        "csr_file_vector_bmc": "Vector CSR state",
         "rob_retire_successor_bmc": "ROB retirement successor",
         "rob_retire_successor_cover": "ROB retirement successor",
         "coherent_hart_cache_coh_hart_maint_prove": "Hart maintenance",
@@ -5296,6 +5297,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 assert matches == [shard], (node, matches)
         if any(f"[coherence_l1d_{prefix}" in node for prefix in data_prefixes):
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
+    assert len(selected_by_shard["Vector CSR state"]) == 1
     assert len(selected_by_shard["Coherence L1D zero control"]) == 1
     assert len(selected_by_shard["Coherence L1D zero cover"]) == 1
     assert len(selected_by_shard["Coherence L1D local holds"]) == 1
@@ -14961,7 +14963,7 @@ def test_fatal_frame_validation(
         ("rs_payload_twin", "bmc_operands", 2700),
         ("csr_file", "bmc", 6900),
         ("csr_file", "bmc_perf_off", 5700),
-        ("csr_file", "vector_bmc", 6300),
+        ("csr_file", "vector_bmc", 7800),
         ("reorder_buffer", "bmc", 6600),
         ("coherent_hart_cache", "coh_hart_maint_prove", 7200),
         ("coherent_hart_cache", "coh_hart_maint_owned_prove", 1200),

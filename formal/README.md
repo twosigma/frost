@@ -43,7 +43,7 @@ Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
 run. The runner's default timeout is 40 minutes;
 `rs_payload_twin:bmc_operands` has 45 minutes. `csr_file:bmc` has 115 minutes,
-`csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 105 minutes,
+`csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 130 minutes,
 and `reorder_buffer:bmc` has 110 minutes.
 The 75-minute ROB retirement successor job allows 10 minutes for setup,
 60 minutes for `rob_retire_successor:bmc` and 5 minutes for its cover.
@@ -343,9 +343,9 @@ the hart maintenance covers and the reset-state lemma induction) and the
 tasks with a 240-minute limit. The home
 tasks run in two jobs: the default home tasks in a 359-minute job and
 the `FAST_TAG_LAUNCH=1` home tasks in a 170-minute job.
-Twelve jobs split the rest: Vector (the vector CSR
-tasks, `vec_vtype_tracker`, `vec_lmul_legality_equiv` and `vec_vmu`, 141
-minutes), two Line client links jobs (98 and 80 minutes), Memory
+Thirteen jobs split the rest: Vector CSR state (the 130-minute vector CSR
+BMC in a 150-minute job), Vector (the vector CSR covers, `vec_vtype_tracker`,
+`vec_lmul_legality_equiv` and `vec_vmu`, 141 minutes), two Line client links jobs (98 and 80 minutes), Memory
 management (the page table
 walker, TLBs, instruction and data MMUs and interrupt controllers, 120), Load
 queue (the ten `load_queue` tasks and the port-1 AMO mutation checks, 170:

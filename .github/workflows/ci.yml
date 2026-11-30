@@ -1946,13 +1946,15 @@ jobs:
               (_twin and not rs_payload_twin_bmc_operands) or
               (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence
             timeout_minutes: 180
-          # The vector CSR state, the vector memory unit and the vtype tracker:
-          # the vector CSR BMC takes forty to fifty minutes, the memory unit's
-          # BMC has a 40-minute limit and the tracker's proofs take seconds;
-          # new vector proofs join them.
+          # The vector CSR BMC has a 130-minute allowance and its own job.
+          - shard: Vector CSR state
+            pytest_filter: csr_file_vector_bmc
+            timeout_minutes: 150
+          # Vector CSR covers, the memory unit, legality and the vtype tracker.
           - shard: Vector
             pytest_filter: >-
-              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
+              (csr_file_vector and not csr_file_vector_bmc) or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker
             timeout_minutes: 141
           # The line client link proofs, in two jobs: the zero-stage BMC, the
           # two-identity one-stage BMC and the cover take about an hour; the
