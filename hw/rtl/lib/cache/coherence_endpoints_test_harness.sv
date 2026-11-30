@@ -177,6 +177,13 @@ module coherence_endpoints_test_harness #(
     assert (coherence_pkg::home_count(2, 24) == 64);
     assert (coherence_pkg::home_count(1, 38) == 64);
   end
+  logic f_past_valid = 1'b0;
+  always_ff @(posedge i_clk) begin
+    f_past_valid <= 1'b1;
+    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+      c_put1_active_release : cover ($past(o_put1_live) && !o_put1_live && !o_put1_fatal);
+    end
+  end
 `endif
   assign o_widths = {
     32'($bits(width_d)),

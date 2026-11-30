@@ -117,5 +117,9 @@ module fp_forward_fifo_formal (
           assert (result.valid && result.tag == tag_q &&
             result.value[bit_index] == word_q && dut.g_pipe.fifo_pop == accept);
       end
+      c_fifo_full_busy : cover (busy && occupancy == Depth);
+      c_fifo_service : cover (queued_q && accept && dut.g_pipe.fifo_pop);
+      c_fifo_head_delivers :
+      cover (queued_q && ahead_q == 0 && !killed(tag_q) && result.valid && accept);
     end
 endmodule
