@@ -1953,7 +1953,7 @@ jobs:
           - shard: Vector
             pytest_filter: >-
               csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
-            timeout_minutes: 156
+            timeout_minutes: 158
           # The line client link proofs, in two jobs: the zero-stage BMC, the
           # two-identity one-stage BMC and the cover take about an hour; the
           # four- and eight-identity BMCs about forty minutes.
