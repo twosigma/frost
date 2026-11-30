@@ -133,15 +133,15 @@ cases import RTLIL processes with `--no-proc --best-effort-hierarchy
 while the import omits initial state and image-loading work.
 
 Vector-enabled `frost` cases check the X3 and opt-in VCU118 configurations
-(`VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, Xilinx primitives, the external
-DDR port, BSCAN debug, and hardware misaligned accesses, with VCU118's 32 KiB
-L1I, 4 MiB L2, 2 GiB DDR aperture, and 1 Gb/s Ethernet) and the simulation
-configuration at VLEN 128, 256, and 512. These cases elaborate the vector
+(`VECTOR=1`, `VLEN=256`, Xilinx primitives, the external DDR port, BSCAN debug,
+and hardware misaligned accesses, with VCU118 adding `VECTOR_ADVERTISE=1`,
+32 KiB L1I, 4 MiB L2, 2 GiB DDR aperture, and 1 Gb/s Ethernet) and the
+simulation configuration at VLEN 128, 256, and 512. These cases elaborate the vector
 engine with the same declaration rules as the default tops. They check FROST's
 RTL without elaborating vendor IP or board clock and transceiver wrappers.
 
 The same four simulation variants, without `SYNTHESIS`, check both complete
-tops and 22 independent module roots, including the load queue and L1D.
+tops and 24 independent module roots, including the load queue and L1D.
 
 Formal views are extracted from every `.sby`: task tags, independent read
 commands and their `FORMAL`/`SYNTHESIS` defaults, persistent defines, include
@@ -603,9 +603,13 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world
 Block benches ignore this setting, and so do applications with a fixed
 layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs
 in `DDR_TIER_EXCLUDE`: the DDR probes (`ddr_*`), which already target DDR,
-the fetch fuzzers (`*_fetch_fuzz`), which use their own build, and
+the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
+`fencei_jit_bench`, whose generated code already runs in DDR, and
 `ecc_scrub_test`, `cache_counters_openocd` and `hw_debug_check_openocd`, whose
-programs run from BRAM in either tier.
+programs run from BRAM in either tier. `device_shield_test` (with
+`SIM_FAST_MAINT=0`) needs its device store to wait for the L2's reset
+sweep; a program in DDR cannot start before the sweep ends, so it runs in
+the BRAM tier only.
 `served_window_resteer_fetch_fuzz` turns off the optional Normal read caches
 so that its loop meets the SoC's AXI instruction-delay model. Each reset run
 must see both injected AXI delays and predicted-target fetch waits and finish
@@ -633,7 +637,7 @@ its measured 5.38 million cycles). The driver runs in BRAM, but all generated
 code runs in cached DDR and exercises the L1I's one-cycle valid clear. Moving
 the driver to DDR adds no invalidation case, so the DDR tier skips it. The
 benchmark retains its full default sections and iteration count. The cycle
-budget ends a hung run before the CI job's six-hour limit.
+budget ends a hung run before the CI job's four-hour limit.
 
 `vm_test` and its aperture configurations use a three-million-cycle
 budget. `ptw_recovery_test` uses twelve million cycles for its complete
@@ -1039,12 +1043,14 @@ BRAM. Each test runs once; the application jobs cover reset and rerun in the
 BRAM tier. Both startup stubs initialize `a4`, which the pinned suite's
 `RVTEST_INIT_GPRS` omits but its hints signatures record. This makes the
 initial state match Spike without assuming GPRs clear on reset.
-The extensions are I, M, A, F, D, C, B (including Zbc), K (Zbkb), Zicond, Zifencei,
-privilege, D_Zcd, and hints; Zcf exists only on RV32. The tests come from the
-suite's `rv64i_m` directory; F and D also run the tests that RV32 and RV64
-share, which the suite keeps under `rv32i_m/F` and `rv32i_m/D`, except the
-`*_b15` fused multiply-add sets in subdirectories, which together are too
-large to simulate. Every test runs with XLEN=64 and FLEN=64. The filters and
+The extensions are I, M, A, F, D, C, B (including Zbc), K (Zbkb), Zicond,
+Zifencei, privilege, D_Zcd, hints, CMO (`cbo.zero`), F_Zfa, D_Zfa, Zfh (Zfhmin
+subset), and Zimop; Zcf exists only on RV32. Most tests come from the suite's
+`rv64i_m` directory; F and D also run the RV64-compatible tests that the suite
+keeps under `rv32i_m/F` and `rv32i_m/D` (except the `*_b15` fused multiply-add
+sets in subdirectories, which together are too large to simulate), and Zfh runs
+its RV64-compatible tests from `rv32i_m/Zfh`. Every test runs with XLEN=64 and
+FLEN=64. The filters and
 exclusions in the runner define the exact set.
 
 ```bash
@@ -2038,15 +2044,21 @@ own 75-minute job; `coh_l1d_stream_free_nostore_bmc` checks every other
 assertion. Both keep the original no-store constraint and 3,600-second
 limit, and the same fast tests guard their model and property coverage.
 
-The four-record store-boundary BMC runs to depth 114 with a 300-minute
-allowance in its own 330-minute job. Its depth-120 cover task reaches handoff
-at frame 57 and drain at frame 92; restoring the BMC to depth 120 is an open
+The four-record store-boundary BMC runs to depth 114 as eight tasks across six
+jobs (140, 225, 260, 270, 270 and 160 minutes, with task allowances from 60 to
+250 minutes). Its depth-120 cover task reaches handoff at frame 57 and drain at
+frame 92; restoring the BMC to depth 120 is an open
 [verification item](../ROADMAP.md#verification). The intervening-load BMC
-keeps depth 140 and has 330 minutes in its own 350-minute job. The same-sector AMO flow
-BMC has its own job, and the different-sector AMO assertions run as four
-tasks in three jobs (the flow BMC, the C2b write-busy and home grant-state
-BMCs, and the home completion-identity BMC); SC and the remaining boundary
-cases share a 240-minute job. Store-home BMCs and covers share a 240-minute job. The
+keeps depth 140 as five BMC tasks and a sticky-fatal induction across four jobs
+(182, 240, 200 and 284 minutes, with BMC allowances from 20 to 264 minutes).
+The same-sector AMO flow BMC has its own job; the non-fatal different-sector
+AMO assertions run as four tasks in three jobs (the flow BMC, the C2b
+write-busy and home grant-state BMCs, and the home completion-identity BMC);
+AMO fatal/sticky checks, AMO owner/cover checks, and the two probe-launch
+shards each have their own jobs; and SC and the remaining boundary cases share
+a 330-minute job. Non-link store-home BMCs and covers share a 240-minute job,
+while registered-link store-home tasks run in the Coherence links (200-minute)
+and Coherence links pressure (180-minute) jobs. The
 [formal guide](../formal/README.md) records every task's allowance and the
 other CI job limits. `--verbose` prints solver output.
 

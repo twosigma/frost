@@ -29,10 +29,10 @@ of a pair can be one.
 
 FP-compute ops (bound for FP_RS) and vector instructions stay out of slot 2;
 FP loads and stores go to MEM_RS and may use either slot. The instruction
-aligner advances past slot 1 alone when the next instruction is an
-FP-compute op, so that op arrives later as slot 1. Dispatch backs this up by
-treating an FP-compute slot 2, or (with `VECTOR=1`) a vector slot 2, as absent
-so slot 1 fires alone. With `REGISTERED_QUEUE_CLASSES=1`, dispatch also takes
+aligner advances past slot 1 alone when the next instruction is an FP-compute
+op or a vector instruction, so that instruction arrives later as slot 1.
+Dispatch backs this up by treating an FP-compute slot 2, or (with `VECTOR=1`) a
+vector slot 2, as absent so slot 1 fires alone. With `REGISTERED_QUEUE_CLASSES=1`, dispatch also takes
 pre-registered slot-1 station selects and vector restart permissions from the
 decoded queue.
 
@@ -92,16 +92,17 @@ rounding mode in program order.
 ## Stalls
 
 Dispatch stalls when a resource it needs is exhausted: the ROB, the target
-station, the LQ (loads, LR, AMOs), the SQ (stores, SC), or the checkpoint
-pool (branches and jumps). ID registers whether an instruction needs an LQ or
-SQ entry (`needs_lq`, `needs_sq`, from the operand classifier). An illegal
-instruction, an FS=Off FP load or store among them, or a fetch fault needs
-neither, whatever its bytes decode as: it goes to INT_RS to raise its
-exception, so it never waits for a full queue. The early back-end recovery
-hold (`i_hold`) blocks firing too. `o_status` gives each slot-1 resource its
-own flag, plus `slot2_block_*` flags for cycles where slot 2 alone holds the
-bundle, so the [counter aggregator](../../cpu_ooo/perf/perf_counter_aggregator.sv)
-can count those causes directly. The recovery hold has no flag of its own.
+station, the LQ (loads, LR, AMOs), the SQ (stores, SC, `cbo.zero`, Zicbom), or
+the checkpoint pool (branches and jumps). ID registers whether an instruction
+needs an LQ or SQ entry (`needs_lq`, `needs_sq`, from the operand classifier).
+An illegal instruction, an FS=Off FP load or store among them, or a fetch fault
+needs neither, whatever its bytes decode as: it goes to INT_RS to raise its
+exception, so it never waits for a full queue. The external `i_hold` input
+(driven by early back-end recovery and the misaligned-access engine) blocks
+firing too. `o_status` gives each slot-1 resource its own flag, plus
+`slot2_block_*` flags for cycles where slot 2 alone holds the bundle, so the
+[counter aggregator](../../cpu_ooo/perf/perf_counter_aggregator.sv) can count
+those causes directly. The external hold has no flag of its own.
 
 `o_stall` is `dispatch_valid && !bundle_fire_ok`: a valid bundle is blocked.
 `o_status.stall` has the same value and feeds the counters. With the decoded

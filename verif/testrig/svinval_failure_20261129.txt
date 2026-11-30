@@ -109,6 +109,7 @@ one .noshrink strand. No filtering, relaxed equality, or Sail setting change.
 Both generator invariants fail before the fix and pass afterward.
 The replay directory contains the original trace with explicit ASID-2
 invalidations in both remap blocks, and a directed valid-to-invalid PTE trace requiring
-page faults after both full Svinval and SFENCE.VMA ordering. Eight real-engine
-socket controls compare ordered remaps and invalidations: equal replies pass;
-stale data and missing page faults must fail for both ordering forms.
+page faults after both full Svinval and SFENCE.VMA ordering. Eight QCVEngine socket
+controls feed synthetic RVFI-DII replies for both ordering forms and verify
+that matching replies pass while QCVEngine's comparison flags stale data and a
+missing trap.
