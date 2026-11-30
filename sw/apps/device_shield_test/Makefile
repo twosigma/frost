@@ -12,6 +12,6 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Directed test: device accesses behind cached stores during the L2 reset sweep.
+# Directed test: device accesses behind cached stores, during and after the L2 reset sweep.
 SRC_C := ../../lib/src/uart.c main.c
 include ../../common/common.mk

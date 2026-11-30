@@ -15,7 +15,7 @@
  */
 
 /*
- * Device accesses behind cached stores that wait for the L2's reset sweep.
+ * Device accesses behind cached stores, during and after the L2's reset sweep.
  *
  * With SIM_FAST_MAINT=0, the hardware's reset timing, the L2 clears one set
  * per cycle after reset (8192 sets for the default 2 MiB, 4-way L2) while

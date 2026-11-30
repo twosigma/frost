@@ -606,7 +606,7 @@ in `DDR_TIER_EXCLUDE`: the DDR probes (`ddr_*`), which already target DDR,
 the fetch fuzzers (`*_fetch_fuzz`), which use their own build, and
 `ecc_scrub_test`, `cache_counters_openocd` and `hw_debug_check_openocd`, whose
 programs run from BRAM in either tier. `device_shield_test` (with
-`SIM_FAST_MAINT=0`) needs its device accesses to wait for the L2's reset
+`SIM_FAST_MAINT=0`) needs its device store to wait for the L2's reset
 sweep; a program in DDR cannot start before the sweep ends, so it runs in
 the BRAM tier only.
 `served_window_resteer_fetch_fuzz` turns off the optional Normal read caches

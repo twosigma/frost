@@ -2738,8 +2738,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="device_shield_test",
         nic_mac_clocks=False,
         description=(
-            "A device store and read wait under the interrupt shield for cached stores "
-            "held by the L2 reset sweep, and a timer interrupt due meanwhile is taken once"
+            "A device store waits under the interrupt shield for cached stores held by the "
+            "L2 reset sweep and a device read for later cache misses; a timer interrupt due "
+            "during the store's wait is taken once"
         ),
         verilator_extra_args=("-GSIM_FAST_MAINT=0",),
         extra_env=(("COCOTB_MAX_CYCLES", "200000"),),
