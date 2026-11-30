@@ -114,7 +114,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_error_cover"): 180,
     ("coherence_l1d", "coh_l1d_perf_prove"): 120,
     ("csr_file", "bmc"): 11400,
-    ("csr_file", "bmc_perf_off"): 5700,
+    ("csr_file", "bmc_perf_off"): 6600,
     ("csr_file", "vector_bmc"): 7800,
     ("reorder_buffer", "bmc"): 6600,
     ("rob_retire_successor", "bmc"): 3600,
@@ -5080,6 +5080,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     }
     dedicated_shards = {
         "csr_file_bmc": "CSR profiling on",
+        "csr_file_bmc_perf_off": "CSR profiling off",
         "csr_file_vector_bmc": "Vector CSR state",
         "rob_retire_successor_bmc": "ROB retirement successor",
         "rob_retire_successor_cover": "ROB retirement successor",
@@ -5299,6 +5300,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if any(f"[coherence_l1d_{prefix}" in node for prefix in data_prefixes):
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
     assert len(selected_by_shard["CSR profiling on"]) == 1
+    assert len(selected_by_shard["CSR profiling off"]) == 1
     assert len(selected_by_shard["Vector CSR state"]) == 1
     assert len(selected_by_shard["Coherence L1D zero control"]) == 1
     assert len(selected_by_shard["Coherence L1D zero cover"]) == 1
@@ -5337,6 +5339,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # current-source local runs; sources and measurements are in formal/README.md.
     measured_s = {
         "CSR profiling on": 5044,
+        "CSR profiling off": 2942,
         "Vector CSR state": 3470,
         "Tomasulo wrapper": 3946.24,
         "Block proofs": 3639.86,
@@ -5350,6 +5353,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ), (shard_name, task_time_s, shard_timeouts_s[shard_name])
     for task, shard_name in (
         ("bmc", "CSR profiling on"),
+        ("bmc_perf_off", "CSR profiling off"),
         ("vector_bmc", "Vector CSR state"),
     ):
         assert formal_task_timeout_s("csr_file", task) >= 2.2 * measured_s[shard_name]
@@ -14971,7 +14975,7 @@ def test_fatal_frame_validation(
     (
         ("rs_payload_twin", "bmc_operands", 2700),
         ("csr_file", "bmc", 11400),
-        ("csr_file", "bmc_perf_off", 5700),
+        ("csr_file", "bmc_perf_off", 6600),
         ("csr_file", "vector_bmc", 7800),
         ("reorder_buffer", "bmc", 6600),
         ("coherent_hart_cache", "coh_hart_maint_prove", 7200),

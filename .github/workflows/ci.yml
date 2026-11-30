@@ -1593,8 +1593,10 @@ jobs:
               (coherent_local_atomic and sc_cover)
             timeout_minutes: 160
           - shard: CSR profiling off
+            pytest_filter: csr_file_bmc_perf_off
+            timeout_minutes: 140
+          - shard: Local atomic proofs
             pytest_filter: >-
-              csr_file_bmc_perf_off or
               (coherent_local_atomic and (amo_bmc or reservation_prove))
             timeout_minutes: 120
           - shard: Reorder buffer
