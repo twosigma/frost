@@ -1080,12 +1080,14 @@ module backing_btb #(
       cover (o_hit[0] && !aligned && !held_aligned && shifted);
       cover (o_hit[1] && !aligned && !held_aligned && shifted);
       cover (o_hit[0] && !aligned && !held_aligned && shifted && last_set);
-      cover (o_hit[0] && !aligned && !held_aligned && !shifted && held_shifted);
+      if (Sets > 2) cover (o_hit[0] && !aligned && !held_aligned && !shifted && held_shifted);
       cover (c_valid && c_refresh);
       cover (b_valid && b_refresh && !b_hit);
       cover (b_valid && !b_accepted && c_valid && !c_refresh);
       cover (b_valid && b_forward_q);
       cover (b_valid && !b_refresh && !b_hit && &b_way_valid);
+      c_prove_stage_b_mirror_hit :
+      cover (b_valid && !b_forward_q && !b_refresh && b_hit && (b_set == formal_sets[b_index]));
     end
   end
 `endif

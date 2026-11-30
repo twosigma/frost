@@ -1851,6 +1851,7 @@ FORMAL_TARGETS = [
             "prove",
             "prove_four_way",
             "cover",
+            "cover_four_way",
             "size_select",
             "size_select_four_way",
         ),
@@ -4129,6 +4130,7 @@ SBY_TASKS = [
     ("bmc_btb_index3", "Bounded relation checking with three BTB index bits"),
     ("bmc_four_way", "Bounded checking with four ways"),
     ("prove_four_way", "Unbounded safety checking with four ways"),
+    ("cover_four_way", "Cover property reachability with four ways"),
     ("bmc_unequal", "Bounded check starting from unequal table copies"),
     ("cover_unequal", "Cover scenarios starting from unequal table copies"),
     (
@@ -5530,7 +5532,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "backing_btb": (
         "runs memory_map and opt -fast without -keepdc after the opening",
         {
-            "bmc bmc_four_way prove prove_four_way cover size_select size_select_four_way": [
+            "bmc bmc_four_way cover cover_four_way size_select size_select_four_way": [
                 "memory_map",
                 "opt -fast",
             ],

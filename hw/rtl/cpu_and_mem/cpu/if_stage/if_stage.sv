@@ -2760,7 +2760,8 @@ module if_stage #(
     p_fault_packet_clears_slot1_taken :
     assert (!o_from_if_to_pd.fetch_fault || !o_from_if_to_pd.btb_predicted_taken);
     p_fault_packet_clears_slot2_taken :
-    assert (!o_from_if_to_pd_2.fetch_fault || !o_from_if_to_pd_2.btb_predicted_taken);
+    assert (!(s2_fault || o_from_if_to_pd_2.fetch_fault) ||
+            !o_from_if_to_pd_2.btb_predicted_taken);
     p_fault_f0_vetoes_span_btb : assert (!fetch_fault0_live || !f0_span_btb_fire);
     p_fault_f0_clears_ras_op : assert (!fetch_fault0_live || (!f0_ras_push && !f0_ras_pop));
   end
@@ -2787,6 +2788,9 @@ module if_stage #(
       cover_slot2_fault_defers_to_slot1 :
       cover (!i_pipeline_ctrl.reset && s1_valid && !s1_fault && s2_fault &&
              o_from_if_to_pd_2.sel_nop);
+      cover_slot2_fault_vetoes_raw_btb :
+      cover (!i_pipeline_ctrl.reset && s1_valid && !s1_fault && s2_fault &&
+             s2_p.btb_taken && !o_from_if_to_pd_2.btb_predicted_taken);
     end
   end
 `endif
