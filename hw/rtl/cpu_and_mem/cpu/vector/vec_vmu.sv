@@ -122,6 +122,10 @@ module vec_vmu #(
     output logic [       31:0] o_load_mask,
     output logic [       31:0] o_store_mask,
     output logic               o_store_busy,
+    // The same masks after this edge for the commands already live; an
+    // accepted command adds its register group from that edge.
+    output logic [       31:0] o_load_mask_kept,
+    output logic [       31:0] o_store_mask_kept,
 
     // VRF read port (1-cycle registered read), granted through capture.
     output logic            o_xr_req,
@@ -396,6 +400,26 @@ module vec_vmu #(
   // One completion per cycle; context 0 goes first when both drain together.
   assign ctx_enter_done[0] = ctx_drained[0];
   assign ctx_enter_done[1] = ctx_drained[1] && !ctx_drained[0];
+
+  // The reported masks after this edge for the contexts already live: a
+  // completing context drops both, and a store whose last sector is queued
+  // on this edge drops its store mask. A fatal stop changes neither.
+  logic fatal_now, capture_last;
+  assign fatal_now = i_fatal_stop || resp_error_now || fatal_q;
+  assign capture_last = !fatal_now && (cur_sec_q == end_sec_q) &&
+      (((issue_state_q == VMU_SEC_ALLOC) && (prep_byte_any_grp_q == 4'b0000)) ||
+       ((issue_state_q == VMU_ST_CAP) && (st_reg_cur_q == st_reg_hi_q)));
+  always_comb begin
+    o_load_mask_kept  = 32'd0;
+    o_store_mask_kept = 32'd0;
+    for (int c = 0; c < NumCtx; c++) begin
+      if (fatal_now || ctx_done_q[c] || !ctx_enter_done[c]) begin
+        o_load_mask_kept = o_load_mask_kept | ctx_load_mask_q[c];
+        if (!(capture_last && (iss_ctx_q == 1'(c))))
+          o_store_mask_kept = o_store_mask_kept | ctx_store_mask_q[c];
+      end
+    end
+  end
 
   // Segments as riscv_pkg::vmt_seg_t bits: {valid, ppn, s_lo, s_hi}
   function automatic logic seg_overlap(input logic [SegW-1:0] a, input logic [SegW-1:0] b);
@@ -743,8 +767,13 @@ module vec_vmu #(
     i_eew_log2
   };
   always @(posedge i_clk) cmd_hold_q <= cmd_hold;
-  // The reported masks as the context flags define them.
-  logic [31:0] ref_load_mask, ref_store_mask;
+  // The reported masks as the context flags define them, and as the kept
+  // masks and the accepted command predicted them a cycle earlier.
+  logic [31:0] ref_load_mask, ref_store_mask, next_load_mask_q, next_store_mask_q;
+  always @(posedge i_clk) begin
+    next_load_mask_q  <= o_load_mask_kept | ((cmd_accept && !i_is_store) ? cmd_reg_mask : 32'd0);
+    next_store_mask_q <= o_store_mask_kept | ((cmd_accept && i_is_store) ? cmd_reg_mask : 32'd0);
+  end
   always_comb begin
     ref_load_mask  = 32'd0;
     ref_store_mask = 32'd0;
@@ -775,8 +804,12 @@ module vec_vmu #(
       // A presented command holds still until the unit takes it: the
       // registered ordering check is made from the command a cycle earlier.
       assert (!(cmd_seen_q && i_cmd_valid) || (cmd_hold == cmd_hold_q));
-      // The registered reported masks follow the context flags exactly.
+      // The registered reported masks follow the context flags exactly, and
+      // the kept masks predict them.
       assert ((o_load_mask == ref_load_mask) && (o_store_mask == ref_store_mask));
+      if (!$past(i_rst)) begin
+        assert ((o_load_mask == next_load_mask_q) && (o_store_mask == next_store_mask_q));
+      end
       // Every response delivered to vec_vmu must target an outstanding slot in IDs 2..7.
       assert (!i_lc_resp_valid ||
               ((i_lc_resp_id >= LineIdBits'(LineIdBase)) &&
