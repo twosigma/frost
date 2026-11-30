@@ -98,6 +98,7 @@ module vec_fp_exec #(
   logic [VLEN-1:0] serial_wdata_q;
   logic [Bytes-1:0] serial_wbe_q;
   logic [15:0] result_byte;
+  logic [1:0] aw, bw, dw;
   assign group_width = aw > dw ? aw : dw;
   assign following_idx = idx_q + 16'd1;
   assign following_abyte = following_idx << aw;
@@ -115,7 +116,6 @@ module vec_fp_exec #(
   logic [4:0] vd, vs1, vs2;
   logic scalar_form, reduce_op, wide, conversion, narrowing, mask_dest;
   logic scalar_move, merge_op, slide_op;
-  logic [1:0] aw, bw, dw;
   logic [15:0] next_source_idx, abyte, abyte_addr, bbyte, dbyte;
   assign f6 = insn_q[31:26];
   assign vd = insn_q[11:7];
