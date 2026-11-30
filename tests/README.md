@@ -2006,13 +2006,10 @@ Use `--shard` to select another formal job.
 '
 ```
 
-The default timeout is 40 minutes; task-specific SBY and runner allowances are listed together in
-the [formal guide](../formal/README.md). The single-endpoint L1D control BMC
-keeps depth 40 with a 180-minute allowance in a 200-minute job; the
-multi-endpoint control BMC has 300 minutes in its own 330-minute job. The
-L1D data tasks run in three jobs (330, 330 and 270 minutes), with each word
-variant taking its representative's measured allowance. The remaining L1D
-tasks and AXI bridges retain their 330-minute job. The scheduled local
+The default timeout is 40 minutes; the [formal guide](../formal/README.md)
+lists each task's SBY and runner allowances alongside its CI job's budget.
+The L1D control partitions, store-data word variants and AXI bridge checks
+use the separate jobs listed there. The scheduled local
 real-array checks cover 80 cycles in three parallel jobs:
 `coh_l1d_local_data_bmc` checks byte preservation and deferred probe data
 (30-minute job, 1,200-second SBY limit), `coh_l1d_local_hold_bmc` checks wide
@@ -2029,6 +2026,12 @@ and hold assertions, checked by `coh_l1d_stream_hold_bmc` in a parallel
 through 42 cycles. The control task has 7,200 seconds in its own 165-minute
 job and includes the three snapshot checks. The hold task has 3,600 seconds.
 Fast tests enforce the model match and complete property coverage.
+
+The free-input stream control BMC with stores keeps depth 32 and has a
+15,000-second allowance in its own 330-minute job. The four-way hit-port
+array BMC has a separate 140-minute job for its 6,000-second allowance.
+Including ten minutes for setup, each job's allowances use less than 80%
+of its limit.
 
 The free-input no-store stream model uses the same partition at depth 24.
 `coh_l1d_stream_free_nostore_hold_bmc` checks the five payload holds in its
@@ -2361,7 +2364,7 @@ and Fast Python Tests jobs locally.
 | TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`. The first job also replays the saved counterexamples and runs `--crypto 50`, `--svinval 50`, `--sscofpmf`, and `--wfi` |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | The jobs cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. The L1D scripted control check, the two stream payload checks, the ownership covers and the grant turn cover have dedicated jobs. The hart maintenance job groups its two hart proofs with the store-free L1D control BMC and the independent stream payload proof. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | The jobs cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. The L1D scripted and free control checks, the four-way hit-port array check, the two stream payload checks, the ownership covers and the grant turn cover have dedicated jobs. The hart maintenance job groups its two hart proofs with the store-free L1D control BMC and the independent stream payload proof. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 33 jobs into a report |

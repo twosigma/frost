@@ -137,7 +137,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 1800,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_hold_bmc"): 3600,
-    ("coherence_l1d", "coh_l1d_stream_free_bmc"): 10800,
+    ("coherence_l1d", "coh_l1d_stream_free_bmc"): 15000,
     ("coherence_array", "coh_array4_port_bmc"): 6000,
     ("coherence_l1d", "coh_l1d_bmc"): 14400,
     ("coherence_l1d", "coh_l1d_multi_bmc"): 7740,
@@ -171,7 +171,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_full_cover"): 7200,
     ("coherence_l1d", "coh_l1d_full_lookahead_cover"): 7200,
     ("coherence_l1d", "coh_l1d_withdraw_full_bmc"): 10800,
-    ("coherence_l1d", "coh_l1d_withdraw_zero_bmc"): 10800,
+    ("coherence_l1d", "coh_l1d_withdraw_zero_bmc"): 16500,
     ("coherence_l1d", "coh_l1d_withdraw_full_payload_bmc"): 5400,
     ("coherence_l1d", "coh_l1d_withdraw_zero_payload_bmc"): 9000,
     ("coherence_l1d", "coh_l1d_withdraw_full_cover"): 5160,
@@ -5074,6 +5074,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_l1d_coh_l1d_stream_free_nostore_bmc": "Hart maintenance",
         "coherence_l1d_coh_l1d_stream_outlier_prove": "Hart maintenance",
         "coherence_l1d_coh_l1d_stream_free_bmc": "Coherence L1D free stream",
+        "coherence_array_coh_array4_port_bmc": "Coherence array hit ports",
         "coherence_l1d_coh_l1d_stream_hold_bmc": "Coherence L1D scripted holds",
         "coherence_l1d_coh_l1d_stream_free_nostore_hold_bmc": "Coherence L1D no-store holds",
         "coherence_l1d_coh_l1d_bmc": "Coherence L1D control",
@@ -11851,7 +11852,7 @@ def test_full_line_safety_models_pinned() -> None:
         ("coh_l1d_full_multi_bmc", "30", "18000", "abc bmc3 -c"),
         ("coh_l1d_full_payload_bmc", "40", "5700", "abc bmc3 -c"),
         ("coh_l1d_withdraw_full_bmc", "40", "10800", "abc bmc3 -g"),
-        ("coh_l1d_withdraw_zero_bmc", "40", "10800", "abc bmc3 -g"),
+        ("coh_l1d_withdraw_zero_bmc", "40", "16500", "abc bmc3 -g"),
         ("coh_l1d_withdraw_full_payload_bmc", "40", "5400", "abc bmc3 -c"),
         ("coh_l1d_withdraw_zero_payload_bmc", "40", "9000", "abc bmc3 -c"),
     ):
@@ -13091,7 +13092,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         if outlier:
             timeout = "2400"
         elif bulk:
-            timeout = "10800"
+            timeout = "15000"
         assert options == {
             "mode": "prove" if outlier else "bmc",
             "depth": depth,
@@ -15018,7 +15019,7 @@ def test_fatal_frame_validation(
         ("coherence_home_twin", "home_twin_small", 600),
         ("coherence_home_twin", "home_twin_four", 2400),
         ("coherence_home_twin", "home_twin_addr40", 600),
-        ("coherence_l1d", "coh_l1d_stream_free_bmc", 10800),
+        ("coherence_l1d", "coh_l1d_stream_free_bmc", 15000),
         ("coherence_l1d", "coh_l1d_multi_bmc", 7740),
         ("coherence_l1d", "coh_l1d_multi_hold_bmc", 4260),
         ("coherence_l1d", "coh_l1d_multi_atomic_bmc", 10740),

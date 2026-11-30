@@ -186,7 +186,7 @@ putselect: timeout 600
 # unbounded outlier proof, whose free-input model covers each specialization.
 # Matching scripted and no-store hold tasks also check those five assertions
 # at the original bounds. No partition assumes facts from another partition.
-# The free BMC with stores shares a job with the four-way hit-port array BMC.
+# The free BMC with stores and the four-way hit-port array BMC have separate jobs.
 longbmc: timeout 3600
 # With full-line stores in the model the scripted stream BMC takes about 37
 # minutes; CI runners take up to about 2.2 times as long.
@@ -195,7 +195,8 @@ streamscript: depth 42
 nostore: depth 24
 bulk: depth 32
 pdr: mode prove
-bulk: timeout 10800
+# The free stream control BMC passed in 5,909 seconds; retain execution margin.
+bulk: timeout 15000
 unbounded: timeout 2400
 outlier: timeout 2400
 nostore: timeout 3600
@@ -231,6 +232,8 @@ coh_l1d_store_payload_bmc: timeout 900
 # The zero case completed in 2630 seconds; this gives 2.74 times that.
 coh_l1d_zero_payload_bmc: timeout 7200
 coh_l1d_full_payload_bmc: timeout 5700
+# The withdrawn zero control case passed in 6,817 seconds; retain execution margin.
+coh_l1d_withdraw_zero_bmc: timeout 16500
 # The withdrawn zero case completed in 3447 seconds; this gives 2.61 times that.
 coh_l1d_withdraw_zero_payload_bmc: timeout 9000
 coh_l1d_withdraw_full_payload_bmc: timeout 5400

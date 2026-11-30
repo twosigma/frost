@@ -57,10 +57,10 @@ below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40; the seven
 `coh_l1d_multi_bmc`, `coh_l1d_multi_acquire_bmc`, `coh_l1d_multi_store_bmc`,
 `coh_l1d_multi_grant_bmc`, `coh_l1d_multi_atomic_bmc`, and
 `coh_l1d_multi_path_bmc`) have 71 to 252 minutes at depth 40.
-`coh_l1d_zero_bmc`, `coh_l1d_full_bmc`, `coh_l1d_withdraw_full_bmc` and
-`coh_l1d_withdraw_zero_bmc` have 180 minutes each at depth 40 on the Glucose
-backend. Earlier runs took 55 to 72 minutes (the default engine did not
-finish the full-line task's last frame in 180 minutes);
+`coh_l1d_zero_bmc`, `coh_l1d_full_bmc` and `coh_l1d_withdraw_full_bmc` have
+180 minutes each, and `coh_l1d_withdraw_zero_bmc` has 275 minutes, all at
+depth 40 on the Glucose backend. Earlier runs took 55 to 72 minutes (the
+default engine did not finish the full-line task's last frame in 180 minutes);
 `coh_l1d_zero_multi_bmc` and `coh_l1d_full_multi_bmc` have 300 minutes each at
 depth 30; `coh_l1d_zero_payload_bmc` has 120 minutes,
 `coh_l1d_withdraw_full_payload_bmc` 90 minutes,
@@ -79,7 +79,7 @@ minutes at depths 160 and 170. The full-line hold cover
 contract task (`coh_l1d_buffer_contract_bmc`) 15 minutes at depth 30.
 `coh_l1d_answer_bmc` and `coh_l1d_stream_answer_bmc` have 60 minutes each at
 depths 20 and 16.
-`coh_l1d_stream_free_bmc` has 180 minutes and `coh_l1d_stream_bmc` 120 minutes;
+`coh_l1d_stream_free_bmc` has 250 minutes and `coh_l1d_stream_bmc` 120 minutes;
 `coh_l1d_stream_hold_bmc`, `coh_l1d_stream_free_nostore_bmc` and
 `coh_l1d_stream_free_nostore_hold_bmc` have 60 minutes each.
 The allowances of the zero stream tasks are at least 2.2 times, and those of
@@ -122,6 +122,9 @@ of the limit for the task allowance and ten minutes of setup.
 9,000-second allowance gives 2.61 times that measurement. The two withdrawn
 payload tasks share a 320-minute job: 240 minutes of task allowances plus
 ten minutes for setup use 78.1% of that limit.
+`coh_l1d_withdraw_zero_bmc` passed in 6,816.6 seconds; its 16,500-second
+allowance gives 2.42 times that measurement. Its 275-minute allowance and
+ten minutes for setup use 79.17% of its 360-minute job.
 `coh_l1d_zero_payload_bmc` passed in 2,629.6 seconds; its 7,200-second
 allowance gives 2.74 times that measurement. Its job with the look-ahead
 cover and scheduled stream check allows 240 minutes: 180 minutes of task
@@ -245,8 +248,12 @@ address and phases across G and C. The second task uses the ownership
 facts to prove the other 89 assertions.
 Their two 120-minute task limits and ten minutes for setup fit the
 250-minute job.
-The free-input stream BMC with stores shares a 330-minute job with the
-four-way hit-port array BMC. The four-record boundary checks run in four jobs:
+The free-input stream BMC with stores passed in 5,908.8 seconds; its
+15,000-second allowance gives 2.54 times that measurement. It runs alone
+in a 330-minute job. The four-way hit-port array BMC has its own
+140-minute job. Their 250- and 100-minute allowances, each with ten
+minutes for setup, use 78.79% and 78.57% of their job limits.
+The four-record boundary checks run in four jobs:
 `bmc_four_control` (22 assertions) and `bmc_four_value_3` share a 140-minute
 job, while `bmc_four_value_0`, `bmc_four_value_1` and `bmc_four_value_2` run
 in dedicated 284-, 200- and 160-minute jobs. The intervening-load boundary
@@ -281,7 +288,7 @@ a 120-minute job; `coh_l1d_full_cover`, `coh_l1d_full_lookahead_cover` and
 `coh_l1d_withdraw_full_cover` share a 340-minute job (326 minutes of
 allowances); and three withdrawn-put jobs
 (`WITHDRAW_ABSORBED_W=1`) run `coh_l1d_withdraw_full_bmc` (200 minutes),
-`coh_l1d_withdraw_zero_bmc` (200 minutes), and both withdrawn-put payload BMCs
+`coh_l1d_withdraw_zero_bmc` (360 minutes), and both withdrawn-put payload BMCs
 (320 minutes). Five Coherence L1D data jobs run the four single-endpoint word tasks
 (330 minutes), the multi-endpoint word tasks two to a job (330 minutes each),
 the payload and grant tasks (350 minutes), and the four-way data task

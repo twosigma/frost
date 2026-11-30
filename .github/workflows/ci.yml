@@ -1778,9 +1778,11 @@ jobs:
           - shard: Coherence L1D withdrawn puts, full-line control
             pytest_filter: coh_l1d_withdraw_full_bmc
             timeout_minutes: 200
+          # The zero-line control case has 275 minutes plus ten for setup;
+          # together they use 79.17% of its 360-minute job.
           - shard: Coherence L1D withdrawn puts, zero-line control
             pytest_filter: coh_l1d_withdraw_zero_bmc
-            timeout_minutes: 200
+            timeout_minutes: 360
           - shard: Coherence L1D withdrawn puts, payloads
             pytest_filter: coh_l1d_withdraw and payload
             timeout_minutes: 320
@@ -1926,12 +1928,16 @@ jobs:
             pytest_filter: >-
               (coherence_store_boundary and probe and same) or test_probe_launch_mutations
             timeout_minutes: 220
-          # The eight-endpoint L1D stream BMC with arbitrary inputs and
-          # stores runs to depth 32, and the four-way hit-port array BMC,
-          # about 50 minutes, shares its job.
+          # The depth-32 free-input stream BMC has a 250-minute allowance.
+          # With ten minutes for setup, its 330-minute job remains below 80%.
           - shard: Coherence L1D free stream
-            pytest_filter: coh_l1d_stream_free_bmc or coh_array4_port_bmc
+            pytest_filter: coh_l1d_stream_free_bmc
             timeout_minutes: 330
+          # The four-way hit-port array BMC has a 100-minute allowance and
+          # ten minutes for setup in a separate 140-minute job.
+          - shard: Coherence array hit ports
+            pytest_filter: coh_array4_port_bmc
+            timeout_minutes: 140
           # The hart maintenance composition proof and its ownership lemmas
           # share a job with the store-free eight-endpoint L1D stream BMC and
           # its independent unbounded payload proof: 240 minutes of allowances.
