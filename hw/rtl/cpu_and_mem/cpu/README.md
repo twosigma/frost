@@ -1204,7 +1204,21 @@ bytes, and then either gives `vec_vmu` a descriptor for that element alone (for
 cached DDR) or issues a single-beat request on the head uncached data port (for
 low BRAM, device windows, and Svpbmt NC/IO pages), waiting for its completion
 before the next element, so the ordered and unordered indexed forms both run in
-element order. A strided form's legality is that of the unit-stride form. An
+element order. Within a translated run, `vec_page_reuse` keeps the two most
+recently used successful cached translations of the instruction as 4 KiB frames
+(each 4 KiB page of a superpage or NAPOT leaf has its own frame), keyed by the
+pointer-masked page number and the attempt epoch. An element whose first page
+is in the table takes that frame at its page check, after the canonicality
+check and the older-store drain, instead of walking; its second page is looked
+up again in the cycle that resolves the first, so the first page's fill cannot
+replace a frame the second page then reads. Only a matching cached walk
+response fills the table; faults, invalid PTEs, NC, IO and device leaves and
+their PMA evaluation never do. The start and end of the instruction, flush, a
+change of translation context and translation invalidation empty the table,
+and an invalidation after an element's first-page check and before the element
+arms sends it back to that check, so both of its pages are checked again while
+the elements already performed stay done. Bare runs and span forms do not use
+the table. A strided form's legality is that of the unit-stride form. An
 indexed form's data has EEW SEW and EMUL LMUL and its index group the width
 field's EEW and the matching EMUL, which must lie in `[1/8, 8]`; both groups
 must be aligned, and a load's destination may overlap the index group only with

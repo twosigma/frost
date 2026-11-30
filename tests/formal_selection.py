@@ -51,6 +51,9 @@ FIXTURE_PROOFS = {
             "test_span_bmc_rejects_partial_boundary",
         )
     },
+    "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug": (
+        ROOT / "formal/vec_head_mmu.sby"
+    ),
     "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug": (
         ROOT / "formal/vec_head_prepare.sby"
     ),

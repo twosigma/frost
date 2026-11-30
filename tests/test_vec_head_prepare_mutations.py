@@ -35,7 +35,7 @@ def test_preparation_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     proof = stage_proof(ROOT / "formal/vec_head_prepare.sby", ROOT, tmp_path)
     script = proof.read_text(encoding="utf-8")
     script = script.replace("prepare_bmc: depth 40", "prepare_bmc: depth 25")
-    script = script.replace("prepare_bmc: timeout 1200", "prepare_bmc: timeout 300")
+    script = script.replace("prepare_bmc: timeout 1500", "prepare_bmc: timeout 300")
     # SMT produces a hierarchical counterexample directly for the mutation.
     script = script.replace("prepare_bmc: abc bmc3", "prepare_bmc: smtbmc boolector")
     proof.write_text(script, encoding="utf-8")

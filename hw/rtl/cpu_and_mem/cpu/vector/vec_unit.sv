@@ -908,7 +908,10 @@ module vec_unit #(
   // constant index is compared with both tags, and one shared bit says
   // whether the interval wraps, so no age subtraction sits on this path.
   logic ov_no_wrap;
-  logic [RobDepth-1:0] ov_rob_blk;
+  // Each entry's block is kept as its own net. Without that, synthesis merged
+  // the blocks and the descriptor-launch term into one chain ahead of the read
+  // enable.
+  (* keep = "true" *) logic [RobDepth-1:0] ov_rob_blk;
   logic ov_older_rob_hazard;
   assign ov_no_wrap = (head_tag_q <= ov_tag_q);
   always_comb begin

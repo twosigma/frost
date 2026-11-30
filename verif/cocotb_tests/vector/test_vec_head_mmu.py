@@ -205,6 +205,62 @@ def _ppn_of(vpn: int) -> int:
     return 0x83000 + (vpn & 0xFFF)
 
 
+def _canonical(va: int) -> bool:
+    """Sv39: bits 63..38 of a virtual address are all equal."""
+    top = (va >> 38) & ((1 << 26) - 1)
+    return top in (0, (1 << 26) - 1)
+
+
+def _frame(leaf: dict[str, int], vpn: int) -> int:
+    """Return the 4 KiB frame a leaf maps vpn to (ma_pkg::leaf_ppn)."""
+    level = leaf.get("level", 0)
+    low = (1 << (9 * level)) - 1
+    return (leaf["ppn"] & ~low) | (vpn & low)
+
+
+def _reuse_walks(elements: list[list[int]], fault_vpns: set[int]) -> list[int]:
+    """Predict the walks of a translated run with the head's two-entry reuse table.
+
+    Each element lists its one or two 27-bit page numbers. Page 0 is looked up
+    before its check; page 1 is looked up in the cycle that resolves page 0, so
+    after a page-0 walk it sees the table from before that walk's fill. A fill
+    replaces the least recently used entry; a taken hit marks its entry used.
+    A faulting walk fills nothing and ends the run.
+    """
+    entries: list[int | None] = [None, None]
+    victim = 0
+    walks: list[int] = []
+
+    def lookup(vpn: int) -> int | None:
+        return 0 if entries[0] == vpn else 1 if entries[1] == vpn else None
+
+    def fill(vpn: int) -> None:
+        nonlocal victim
+        entries[victim] = vpn
+        victim ^= 1
+
+    for pages in elements:
+        slot0 = lookup(pages[0])
+        if slot0 is not None:
+            victim = slot0 ^ 1
+            slot1 = lookup(pages[1]) if len(pages) == 2 else None
+        else:
+            walks.append(pages[0])
+            if pages[0] in fault_vpns:
+                break
+            slot1 = lookup(pages[1]) if len(pages) == 2 else None
+            fill(pages[0])
+        if len(pages) == 2:
+            if slot1 is not None:
+                victim = slot1 ^ 1
+            else:
+                walks.append(pages[1])
+                if pages[1] in fault_vpns:
+                    break
+                fill(pages[1])
+    return walks
+
+
 async def _strided_case(
     dut: Any,
     *,
@@ -226,8 +282,16 @@ async def _strided_case(
     ff: bool = False,
     irq_at_launch: int | None = None,
     irq_withdraw_cycles: int | None = None,
+    leaf_of: Any = None,
+    invalidate_when: Any = None,
 ) -> None:
     """Run one strided or indexed instruction; check every descriptor, fault and pulse.
+
+    leaf_of, if given, maps a page number to its walker leaf (fields of
+    PTW_RESP_FIELDS other than vpn and fault_kind). invalidate_when, if given,
+    is called each cycle with (cycle, dut) and drives translation invalidation;
+    an invalidation discards the walk in flight. Without it, the walks must be
+    exactly those of the head's reuse table.
 
     With indices, the instruction is an indexed form whose index group v16
     holds indices at EEW 2**ieew_log2 bytes; eew_log2 is then the data SEW.
@@ -284,6 +348,7 @@ async def _strided_case(
     # pages include a faulting one.
     expected = []
     fault = None
+    element_pages: list[list[int]] = []
     for i in range(vstart, vl):
         if mask is not None and not (mask >> i) & 1:
             continue
@@ -291,14 +356,19 @@ async def _strided_case(
         va = _pm_transform(ea & ((1 << 64) - 1), pm_mode, 1)
         last = _pm_transform((ea + nf * eew - 1) & ((1 << 64) - 1), pm_mode, 1)
         pages = [va >> 12] + ([last >> 12] if (last >> 12) != (va >> 12) else [])
-        if fault_vpn is not None and (pages[0] & ((1 << 27) - 1)) == fault_vpn:
+        vpns = [pg & ((1 << 27) - 1) for pg in pages]
+        if not _canonical(va):
             fault = (i, va)
             break
-        if (
-            fault_vpn is not None
-            and len(pages) == 2
-            and (pages[1] & ((1 << 27) - 1)) == fault_vpn
-        ):
+        element_pages.append(vpns[:1])
+        if fault_vpn is not None and vpns[0] == fault_vpn:
+            fault = (i, va)
+            break
+        if len(pages) == 2 and not _canonical(last):
+            fault = (i, (last >> 12) << 12)
+            break
+        element_pages[-1] = vpns
+        if fault_vpn is not None and len(pages) == 2 and vpns[1] == fault_vpn:
             fault = (i, (last >> 12) << 12)
             break
         for f in range(nf):
@@ -355,10 +425,20 @@ async def _strided_case(
     await edge(dut)
     put(dut, rst=0)
     launches: list[int] = []
-    # The pages walked for the element now running: every page of a launched
-    # field must be among them.
-    walked: set[int] = set()
-    launched_since_walk = False
+    # Pages answered without a fault since the last invalidation: every page
+    # of a launched field must be among them. And every walk, in order.
+    translated: set[int] = set()
+    walks: list[int] = []
+    invalidations = 0
+
+    def leaf(vpn: int) -> dict[str, int]:
+        if leaf_of is not None:
+            return dict(leaf_of(vpn))
+        return {"ppn": _ppn_of(vpn), "perm_r": 1, "perm_w": 1, "perm_d": 1}
+
+    def frame(vpn: int) -> int:
+        return _frame(leaf(vpn), vpn)
+
     vrf_pending = 0
     dirty = 0
     response = None
@@ -400,6 +480,12 @@ async def _strided_case(
         )
         if do_flush:
             irq_flushed = True
+        invalidate = int(bool(invalidate_when and invalidate_when(cycle, dut)))
+        put(dut, tlb_invalidate=invalidate)
+        if invalidate:
+            response = None
+            translated = set()
+            invalidations += 1
         # The VRF read port answers the previous cycle's address.
         put(dut, vrf_read_data=vregs.get(vrf_pending, 0))
         # The extra read port reads combinationally.
@@ -416,14 +502,13 @@ async def _strided_case(
                     PTW_RESP_FIELDS,
                     {
                         "vpn": vpn,
-                        "ppn": _ppn_of(vpn),
-                        "perm_r": 1,
-                        "perm_w": 1,
-                        "perm_d": 1,
+                        **leaf(vpn),
                         "fault_kind": 2 if vpn == fault_vpn else 0,
                     },
                 ),
             )
+            if vpn != fault_vpn:
+                translated.add(vpn)
             response = None
         if done_at == cycle:
             put(dut, vmu_done=1)
@@ -434,14 +519,10 @@ async def _strided_case(
         if completion is not None and cycle == completion + 3:
             put(dut, grant=1)
         await Timer(1, unit="ns")
-        if int(dut.o_walk_req_valid.value) and cycle % 3 == 0:
+        if int(dut.o_walk_req_valid.value) and cycle % 3 == 0 and not invalidate:
             assert response is None
             response = (cycle + 4, int(dut.o_walk_vpn.value))
-            # A walk after a launch starts the next element's translation.
-            if launched_since_walk:
-                walked = set()
-                launched_since_walk = False
-            walked.add(int(dut.o_walk_vpn.value))
+            walks.append(int(dut.o_walk_vpn.value))
         if int(dut.o_vmem_vs_dirty.value):
             dirty += 1
         assert not int(dut.o_vmt_range_valid.value), "a strided run wrote a VMT range"
@@ -464,15 +545,16 @@ async def _strided_case(
                 elem,
             )
             assert int(dut.o_desc_page_offset.value) == va & 0xFFF
-            missing = {p & ((1 << 27) - 1) for p in pages} - walked
+            # Each page was translated in this instruction since the last
+            # invalidation: by this element's walk or a copy of an earlier one.
+            missing = {p & ((1 << 27) - 1) for p in pages} - translated
             assert not missing, (
                 f"element {elem}'s field at {va:#x} launched before its pages "
                 f"{sorted(hex(p) for p in missing)} were translated"
             )
-            launched_since_walk = True
-            assert int(dut.o_desc_ppn0.value) == _ppn_of(pages[0] & ((1 << 27) - 1))
+            assert int(dut.o_desc_ppn0.value) == frame(pages[0] & ((1 << 27) - 1))
             if len(pages) == 2:
-                assert int(dut.o_desc_ppn1.value) == _ppn_of(pages[1] & ((1 << 27) - 1))
+                assert int(dut.o_desc_ppn1.value) == frame(pages[1] & ((1 << 27) - 1))
             assert int(dut.o_desc_is_store.value) == store
             assert not int(dut.o_desc_free_vmt_on_done.value)
             launches.append(elem)
@@ -534,6 +616,12 @@ async def _strided_case(
         await edge(dut)
     else:
         raise AssertionError("strided run did not complete")
+    model = _reuse_walks(element_pages, {fault_vpn} if fault_vpn is not None else set())
+    if not invalidations:
+        if irq_flushed:
+            assert walks == model[: len(walks)], ([hex(w) for w in walks], model)
+        else:
+            assert walks == model, ([hex(w) for w in walks], [hex(w) for w in model])
     if irq_at_launch is not None and irq_withdraw_cycles is None:
         assert irq_flushed and irq_boundary_seen is not None
         assert not freed
@@ -1586,3 +1674,156 @@ async def test_reuse_fills_normalized_pages(dut: Any) -> None:
     assert _reuse_entries(dut) == [None, None], (
         "the reuse entries outlived the instruction"
     )
+
+
+# hm_state_e values the reuse races aim at
+_CHECK_P0, _WALK_WAIT_P0, _CHECK_P1, _WALK_WAIT_P1, _RUN_ARM = 11, 13, 14, 16, 34
+
+
+@cocotb.test()
+async def test_reuse_walk_patterns(dut: Any) -> None:
+    """Every index width, one-, two- and three-page patterns walk exactly as the table predicts."""
+    vlen = len(dut.i_vrf_read_data)
+    for store in (0, 1):
+        # One page: only the first element walks.
+        await _strided_case(
+            dut, store=store, eew_log2=2, base=0x400100, stride=8, vl=min(vlen // 32, 8)
+        )
+        for ieew_log2, width in ((0, 1), (1, 2), (2, 4), (3, 8)):
+            mask = (1 << (8 * width)) - 1
+            # Two pages alternating: both stay in the table.
+            await _strided_case(
+                dut,
+                store=store,
+                eew_log2=2,
+                base=0x400000,
+                vl=6,
+                indices=[
+                    (0x010 + 0x1000 * (i % 2) * (width > 1)) & mask for i in range(6)
+                ],
+                ieew_log2=ieew_log2,
+            )
+            # Three pages in turn: every element walks (16-bit and wider indices).
+            if width > 1:
+                await _strided_case(
+                    dut,
+                    store=store,
+                    eew_log2=2,
+                    base=0x400000,
+                    vl=6,
+                    indices=[(0x020 + 0x1000 * (i % 3)) & mask for i in range(6)],
+                    ieew_log2=ieew_log2,
+                )
+        # Page 0 of element 2 evicts the entry its page 1 needs; page 1 uses
+        # the copy it looked up as page 0 resolved. Then a hot page with
+        # others around it, which the least recently used choice keeps.
+        await _strided_case(
+            dut,
+            store=store,
+            eew_log2=2,
+            base=0x3FF000,
+            vl=4,
+            indices=[0x1FFE, 0x2010, 0x0FFE, 0x1FF0],
+            ieew_log2=2,
+        )
+        await _strided_case(
+            dut,
+            store=store,
+            eew_log2=2,
+            base=0x400000,
+            vl=8,
+            indices=[0x10, 0x1010, 0x20, 0x2010, 0x30, 0x3010, 0x40, 0x1020],
+            ieew_log2=2,
+        )
+        # Segments of two 32-bit fields straddling pages, strided.
+        await _strided_case(
+            dut, store=store, eew_log2=2, base=0x400FF8, stride=0x10, vl=4, nf=2
+        )
+
+
+@cocotb.test()
+async def test_reuse_superpages_and_canonical(dut: Any) -> None:
+    """Superpage frames are per 4 KiB page; canonicality is checked before any hit."""
+    # A 2 MiB leaf: each 4 KiB page of it walks once and gets its own frame.
+    super_leaf = {"ppn": 0x83200, "level": 1, "perm_r": 1, "perm_w": 1, "perm_d": 1}
+    for store in (0, 1):
+        await _strided_case(
+            dut,
+            store=store,
+            eew_log2=2,
+            base=0x400FF0,
+            stride=0x808,
+            vl=6,
+            leaf_of=lambda vpn: super_leaf,
+        )
+    # vluxei64 with x10 = 0: element 0 maps page 0x4000000 (canonical, at the
+    # top of the address space). Element 1's second page, 0x40_0000_0000, has
+    # the same 27-bit page number but is noncanonical: a page fault on page 1,
+    # with xtval its base, even though the table holds the number.
+    high = (1 << 64) - (1 << 38)
+    for store in (0, 1):
+        await _strided_case(
+            dut,
+            store=store,
+            eew_log2=3,
+            base=0,
+            vl=2,
+            indices=[high + 0x10, 0x3F_FFFF_FFFC],
+            ieew_log2=3,
+            vlmul=1,
+        )
+        # A noncanonical first page with a page number in the table faults
+        # on page 0.
+        await _strided_case(
+            dut,
+            store=store,
+            eew_log2=3,
+            base=0,
+            vl=2,
+            indices=[high + 0x10, 0x40_0000_0010],
+            ieew_log2=3,
+            vlmul=1,
+        )
+
+
+@cocotb.test()
+async def test_reuse_invalidation_races(dut: Any) -> None:
+    """Invalidation at each phase discards reused and checked verdicts before admission."""
+    races = {
+        # Page 0's check holding a hit: the hit is dropped and page 0 walks.
+        "check_p0_hit": lambda st, d: (
+            st == _CHECK_P0 and int(d.u_page_reuse.res_hit_q.value) & 1
+        ),
+        # Page 0's walk in flight: the walk is discarded and reissued.
+        "wait_p0": lambda st, d: st == _WALK_WAIT_P0,
+        # After page 0 took a hit: both pages walk again.
+        "check_p1": lambda st, d: st == _CHECK_P1,
+        "wait_p1": lambda st, d: st == _WALK_WAIT_P1,
+        # Before the element arms.
+        "arm": lambda st, d: st == _RUN_ARM and int(d.run_started_q.value),
+    }
+    for name, race in races.items():
+        for store in (0, 1):
+            seen: list[int] = []
+
+            def when(
+                cycle: int, d: Any, race: Any = race, seen: list[int] = seen
+            ) -> bool:
+                if len(seen) < 2 and race(int(d.state_q.value), d):
+                    seen.append(cycle)
+                    return True
+                return False
+
+            # Elements straddle pages 0x400/0x401 and 0x401/0x402 and reuse
+            # 0x401; every launch checks its frames and that its pages were
+            # answered since the last invalidation.
+            await _strided_case(
+                dut,
+                store=store,
+                eew_log2=2,
+                base=0x400FFE,
+                stride=0x800,
+                vl=4,
+                invalidate_when=when,
+            )
+            assert seen, f"race {name} never occurred"

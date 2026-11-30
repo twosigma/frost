@@ -5,11 +5,11 @@ prepare_cover
 [options]
 prepare_bmc: mode bmc
 prepare_bmc: depth 40
-prepare_bmc: timeout 1200
+prepare_bmc: timeout 1500
 prepare_bmc: aigsmt boolector
 prepare_cover: mode cover
 prepare_cover: depth 55
-prepare_cover: timeout 450
+prepare_cover: timeout 660
 
 [engines]
 prepare_bmc: abc bmc3

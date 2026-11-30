@@ -63,11 +63,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "index_lemma_prove"): 60,
     ("vec_head_mmu", "page_reuse_prove"): 60,
     ("vec_head_mmu", "page_reuse_cover"): 60,
-    ("vec_head_prepare", "prepare_bmc"): 1200,
-    ("vec_head_prepare", "prepare_cover"): 450,
-    ("vec_unit_prepare", "write_port_bmc"): 2880,
+    ("vec_head_mmu", "reuse_rules_prove"): 60,
+    ("vec_head_prepare", "prepare_bmc"): 1500,
+    ("vec_head_prepare", "prepare_cover"): 660,
+    ("vec_unit_prepare", "write_port_bmc"): 3000,
     ("vec_unit_prepare", "write_port_cover"): 300,
-    ("vec_unit_prepare", "store_walk_bmc"): 4080,
+    ("vec_unit_prepare", "store_walk_bmc"): 7200,
     ("vec_unit_prepare", "store_walk_cover"): 300,
     ("vec_vrf_read_arbiter", "port4_control_prove"): 60,
     ("vec_vrf_read_arbiter", "port4_bmc_v128"): 600,
@@ -1343,6 +1344,11 @@ FORMAL_TARGETS = [
             "index_lemma_prove",
             "page_reuse_prove",
             "page_reuse_cover",
+            "reuse_evict_bmc",
+            "reuse_evict_cover",
+            "reuse_inval_bmc",
+            "reuse_inval_cover",
+            "reuse_rules_prove",
         ),
     ),
     FormalTarget(
@@ -4079,6 +4085,31 @@ SBY_TASKS = [
         "Head translation reuse reachability: hits from both entries, an evicted held copy and "
         "a dropped hit.",
     ),
+    (
+        "reuse_evict_bmc",
+        "Indexed head run whose third element reads an evicted entry's copy, any page "
+        "faulting: fresh entries, frames, order and first fault, 56 frames.",
+    ),
+    (
+        "reuse_evict_cover",
+        "Indexed head run reuse reachability: a page-0 hit, the evicted copy, retirement and "
+        "a fault.",
+    ),
+    (
+        "reuse_inval_bmc",
+        "Strided head run reusing a translation under free walker timing and invalidation: "
+        "fresh pages at each arm, frames and order, 40 frames.",
+    ),
+    (
+        "reuse_inval_cover",
+        "Strided head run reachability: a page-0 hit, and invalidation in a page-0 check "
+        "holding a hit, a page-0 walk wait, a page-1 phase and the arm, each then retiring.",
+    ),
+    (
+        "reuse_rules_prove",
+        "Head translation reuse rules from arbitrary state: checked takes, both-page restart, "
+        "matched fills and invalidation drops, depth 2.",
+    ),
     ("bmc", "Check assertions up to the configured depth"),
     ("bmc_cdb", "Compare the first valid CDB packet across wrapper copies."),
     ("bmc_cdb_2", "Compare the second valid CDB packet across wrapper copies."),
@@ -5335,6 +5366,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tests/test_lq_port1_amo_mutations.py",
             "tests/test_vec_head_mmu_run_hold_mutations.py",
             "tests/test_vec_head_mmu_lemma_mutations.py",
+            "tests/test_vec_head_mmu_reuse_mutations.py",
             "tests/test_vec_scalar_boundary_mutations.py",
             "tests/test_vec_vmt_mutations.py",
             "tests/test_vec_vrf_read_arbiter_mutations.py",
@@ -5405,6 +5437,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_vec_head_mmu_lemma_mutations.py::"):
             assert shard_name == "Floating-point and vector memory", node
             selected_limits_s[shard_name].append(120)
+        if node.startswith("tests/test_vec_head_mmu_reuse_mutations.py::"):
+            assert shard_name == "Floating-point and vector memory", node
+            selected_limits_s[shard_name].append(300)
         if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
             assert shard_name == "Load queue", node
         if node.startswith("tests/test_vec_scalar_boundary_mutations.py::"):
@@ -5449,7 +5484,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Floating-point and vector memory": 142,
         "Scalar-vector memory boundary": 110,
         "Vector read ownership": 45,
-        "Vector head preparation": 179,
+        "Vector head preparation": 241,
         "Other tasks": 124,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():

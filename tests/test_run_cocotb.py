@@ -3918,8 +3918,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_head_mmu",
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
-            "partial faults, mid-run interrupt boundaries, and uncached element runs (all forms, "
-            "registered grant, Svpbmt NC/IO, faults and IRQ vstart) at VLEN 128"
+            "partial faults, mid-run interrupt boundaries, uncached element runs (all forms, "
+            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
+            "(walks against a table model, superpage frames, canonicality, invalidation races) "
+            "at VLEN 128"
         ),
         verilator_extra_args=("--assert", "-GVLEN=128"),
     ),
@@ -3928,8 +3930,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_head_mmu",
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
-            "partial faults, mid-run interrupt boundaries, and uncached element runs (all forms, "
-            "registered grant, Svpbmt NC/IO, faults and IRQ vstart) at VLEN 256"
+            "partial faults, mid-run interrupt boundaries, uncached element runs (all forms, "
+            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
+            "(walks against a table model, superpage frames, canonicality, invalidation races) "
+            "at VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
     ),
@@ -3938,8 +3942,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_head_mmu",
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
-            "partial faults, mid-run interrupt boundaries, and uncached element runs (all forms, "
-            "registered grant, Svpbmt NC/IO, faults and IRQ vstart) at VLEN 512"
+            "partial faults, mid-run interrupt boundaries, uncached element runs (all forms, "
+            "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
+            "(walks against a table model, superpage frames, canonicality, invalidation races) "
+            "at VLEN 512"
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
