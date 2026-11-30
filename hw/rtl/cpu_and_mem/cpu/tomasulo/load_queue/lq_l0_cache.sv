@@ -619,7 +619,7 @@ module lq_l0_cache #(
       cover_invalidate_line : cover (i_invalidate_line_valid);
     end
     if (f_past_valid && i_rst_n) begin
-      cover_flush_nonempty : cover ($past(i_flush_all && (|valid)) && (valid == '0));
+      cover_flush_nonempty : cover ($past(i_rst_n && i_flush_all && (|valid)) && (valid == '0));
       cover_dma_suppresses_valid_lookup :
       cover (i_invalidate_line_valid &&
              (i_lookup_addr[5+:(IndexWidth-2)] == i_invalidate_line_addr[5+:(IndexWidth-2)]) &&
