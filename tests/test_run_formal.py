@@ -5319,6 +5319,19 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if any(f"[coherence_l1d_{prefix}" in node for prefix in data_prefixes):
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
+    grant_shard_counts = {
+        "Coherence L1D multi-endpoint grant": 4,
+        "Coherence L1D grant endpoint 1": 1,
+    }
+    for shard_name, count in grant_shard_counts.items():
+        assert len(selected_by_shard[shard_name]) == count
+        assert len(selected_limits_s[shard_name]) == count
+        allowance_s = sum(selected_limits_s[shard_name]) + FORMAL_SHARD_SETUP_S
+        assert 5 * allowance_s < 4 * shard_timeouts_s[shard_name], (
+            shard_name,
+            allowance_s,
+            shard_timeouts_s[shard_name],
+        )
     assert len(selected_by_shard["Coherence L1D zero cover"]) == 1
     assert len(selected_by_shard["Coherence L1D local holds"]) == 1
     for task in ("prove", "cover"):
@@ -12634,7 +12647,6 @@ def test_l1d_multi_partitions_complete() -> None:
         "select -assert-count 12 t:$check r:FLAVOR=cover %i",
         "chformal -assert -remove c:p_grant_keeps_modified",
         "select -assert-count 13 t:$check r:FLAVOR=assert %i",
-        "delete -output w:*",
     ):
         assert grant_script.count(command) == 1
         grant_script.remove(command)
@@ -12767,9 +12779,9 @@ def test_l1d_grant_cases_complete() -> None:
             for line in case["[script]"]
             if line not in case_only
         ] == common
-    rtl = (
-        Path(__file__).resolve().parents[1] / "hw/rtl/lib/cache/coherence_l1d.sv"
-    ).read_text()
+    rtl_dir = Path(__file__).resolve().parents[1] / "hw/rtl/lib/cache"
+    rtl = (rtl_dir / "coherence_l1d.sv").read_text()
+    assert "GRANT_CHECK_EP" not in (rtl_dir / "coherence_read_payload.sv").read_text()
     assert "localparam int unsigned EpBits = MISSES > 1 ? $clog2(MISSES) : 1;" in rtl
     assert "logic [EpBits-1:0] grant_ep_q, grant_pick;" in rtl
     assert rtl.count("GRANT_CHECK_EP") == 2

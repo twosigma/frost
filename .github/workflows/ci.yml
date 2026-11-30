@@ -1685,10 +1685,10 @@ jobs:
             timeout_minutes: 170
           - shard: Coherence L1D multi-endpoint grant
             pytest_filter: coh_l1d_multi_grant_ and not coh_l1d_multi_grant_ep1_bmc
-            timeout_minutes: 180
+            timeout_minutes: 200
           - shard: Coherence L1D grant endpoint 1
             pytest_filter: coh_l1d_multi_grant_ep1_bmc
-            timeout_minutes: 270
+            timeout_minutes: 330
           - shard: Coherence L1D multi-endpoint acquire
             pytest_filter: coh_l1d_multi_acquire_bmc
             timeout_minutes: 155

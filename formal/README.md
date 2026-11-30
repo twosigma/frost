@@ -64,7 +64,9 @@ default engine did not finish the full-line task's last frame in 180 minutes).
 `coh_l1d_zero_bmc` and the five grant BMCs optimize the combinational
 AIG with `dc2` before BMC3, using Glucose and CaDiCaL respectively. This
 preserves the transition relation, inputs, assumptions, assertions and depth.
-The two grant jobs run the five BMCs. The zero job also
+The two grant jobs run the five BMCs within 200- and 330-minute limits.
+Every selected task's allowance plus ten minutes of setup stays below 80%
+of its job's limit, as detailed below. The zero job also
 runs `coh_l1d_zero_buffer_prove` and `coh_l1d_zero_buffer_cover`, each with
 60 seconds: 277 minutes of allowances
 plus ten minutes of setup use 79.72% of its 360-minute limit. The component
@@ -284,7 +286,7 @@ dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
 minutes, 79 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 42
 assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
 `coh_l1d_multi_store_bmc` (170 minutes, 15 assertions), the grant family
-(180 minutes for control and endpoints 0/2/3; 270 minutes for endpoint 1),
+(200 minutes for control and endpoints 0/2/3; 330 minutes for endpoint 1),
 `coh_l1d_multi_atomic_bmc` (200 minutes, 9 assertions) and
 `coh_l1d_multi_path_bmc` (275 minutes, 75 assertions).
 
@@ -306,17 +308,26 @@ On the same source and image, the original grant task passed in 10,437
 seconds. The five replacement tasks passed in 286 seconds (control),
 845 (endpoint 0), 6,692 (endpoint 1), 2,731 (endpoint 2) and 38 (padded
 endpoint 3). The largest query is 36% shorter; the sum is 10,592 seconds,
-about 1.5% greater. Splitting permits parallel CI execution and sufficient
-margin within each job limit. Each task allowance exceeds 2.2 times its
+about 1.5% greater. Splitting permits parallel CI execution. Each task
+allowance exceeds 2.2 times its
 measured duration; the numbers above use the slower completed repeat where
 available. The original and endpoint 1 ran concurrently on the shared host.
+
+The shard guard counts every task selected by each grant job and requires
+the sum of its effective allowances plus 600 seconds of setup to stay
+strictly below 80% of the job timeout. Both jobs remain below 360 minutes.
+
+| Grant job | Tasks | Allowance sum + setup (s) | 80% of job timeout (s) | Job limit (min) |
+| --- | ---: | ---: | ---: | ---: |
+| Control and endpoints 0/2/3 | 4 | 8,760 + 600 = 9,360 | 9,600 | 200 |
+| Endpoint 1 | 1 | 14,760 + 600 = 15,360 | 15,840 | 330 |
 
 This proof still uses one way, two 32-byte sets, 32-bit addresses, three
 request endpoints, eight read slots, four store records and two write-back
 slots. Scalar and sector data are already outside the final grant cone;
 address comparisons, store masks and ownership histories dominate its cost.
-Deleting top output ports earlier does not remove additional state because
-the AIG backend already performs that deletion. Depth 40 is retained:
+Output pruning uses the AIG backend's normal deletion; deleting top output
+ports earlier removed no additional state. Depth 40 is retained:
 external backpressure and repeated transactions give no finite longest
 grant history from which to justify a smaller bound.
 
