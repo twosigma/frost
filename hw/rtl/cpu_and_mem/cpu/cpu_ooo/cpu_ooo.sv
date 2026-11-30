@@ -3539,17 +3539,25 @@ module cpu_ooo #(
   end
 
   // While the device shield defers interrupts, trap_drain_wait must not block
-  // commit. The load must commit and release the shield; detect a stuck shield.
+  // commit. The access must commit and release the shield; detect a stuck
+  // shield. Each shielded cycle counts toward one of two bounds. A take waits
+  // for committed stores and retired vector memory operations to drain
+  // (sq_committed_empty_for_trap) with or without the shield, and both
+  // shielded accesses wait for older committed stores before they launch: the
+  // router accepts a parked Device read only with sq_committed_empty, and the
+  // SQ launches a precise uncached store only with no write in flight and the
+  // L1D store buffer empty. That drain can include cache initialization, such
+  // as the L2's reset sweep, and external memory, so its cycles count toward
+  // the longer drain bound. The service bound counts the cycles in which the
+  // shield alone defers interrupts.
   localparam int unsigned DeviceShieldWatchdogCycles = 4096;
   localparam int unsigned DeviceShieldDrainWatchdogCycles = 65536;
   int unsigned device_shield_stuck_cnt;
   int unsigned device_shield_drain_cnt;
   always @(posedge i_clk) begin
-    // A parked Device read waits for older committed writes, including cache
-    // initialization and external memory. Its service bound starts after drain.
     if (!reset_seen_q || i_rst || !device_read_shield_q) begin
       device_shield_stuck_cnt <= 0;
-    end else if (!(lq_device_request_pending && !sq_committed_empty)) begin
+    end else if (sq_committed_empty_for_trap) begin
       device_shield_stuck_cnt <= device_shield_stuck_cnt + 1;
       if (device_shield_stuck_cnt == DeviceShieldWatchdogCycles)
 `ifdef FROST_SIM_ASSERTIONS
@@ -3568,19 +3576,20 @@ module cpu_ooo #(
   always @(posedge i_clk) begin
     if (!reset_seen_q || i_rst || !device_read_shield_q) begin
       device_shield_drain_cnt <= 0;
-    end else if (lq_device_request_pending && !sq_committed_empty) begin
+    end else if (!sq_committed_empty_for_trap) begin
       device_shield_drain_cnt <= device_shield_drain_cnt + 1;
       if (device_shield_drain_cnt == DeviceShieldDrainWatchdogCycles)
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0)
         else
           $error(
-              "cpu_ooo: device-read interrupt shield waited for older writes for %0d cycles",
+              "cpu_ooo: device-read interrupt shield waited %0d cycles for older memory operations",
               DeviceShieldDrainWatchdogCycles
           );
 `else
-        $error("cpu_ooo: device-read interrupt shield waited for older writes for %0d cycles",
-               DeviceShieldDrainWatchdogCycles);
+        $error(
+            "cpu_ooo: device-read interrupt shield waited %0d cycles for older memory operations",
+            DeviceShieldDrainWatchdogCycles);
 `endif
     end
   end

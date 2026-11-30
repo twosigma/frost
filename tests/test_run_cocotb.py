@@ -2728,6 +2728,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         "loops and during an LR/SC increment loop, and every increment lands once",
         extra_env=(("COCOTB_MAX_CYCLES", "400000"),),
     ),
+    # The hardware's L2 reset sweep (SIM_FAST_MAINT=0) runs while the program
+    # starts from low BRAM, so a device store waits thousands of cycles for
+    # cached stores ahead of it. In the ddr tier the program cannot start
+    # before the sweep ends, so it runs in the bram tier only.
+    "device_shield_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="device_shield_test",
+        nic_mac_clocks=False,
+        description=(
+            "A device store waits under the interrupt shield for cached stores held by the "
+            "L2 reset sweep and a device read for later cache misses; a timer interrupt due "
+            "during the store's wait is taken once"
+        ),
+        verilator_extra_args=("-GSIM_FAST_MAINT=0",),
+        extra_env=(("COCOTB_MAX_CYCLES", "200000"),),
+    ),
     "ns16550_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -6765,6 +6782,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Negative probe: trip nic_engine assertion control under selective visibility",
         include_in_pytest=False,
     ),
+    # Negative probe invoked by tests/test_frost_signal_visibility.py: the
+    # bench never answers the external AXI4-Lite window, so a device store
+    # there holds the interrupt shield after the cached stores ahead of it
+    # drain, and the shield check must fire.
+    "device_shield_stall_probe": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="device_shield_test",
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=("-GSIM_FAST_MAINT=0", "-GEXT_AXIL_WINDOW=1"),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DSTALL_EXTERNAL_WINDOW"),
+            ("COCOTB_MAX_CYCLES", "200000"),
+        ),
+        description=(
+            "Negative probe: a device store the external window never answers trips "
+            "the interrupt shield check once older stores drain"
+        ),
+        include_in_pytest=False,
+    ),
 }
 
 TEST_REGISTRY["memerr_test_seeded"] = replace(
@@ -7297,6 +7335,7 @@ DDR_TIER_EXCLUDE = {
     in {
         "ecc_scrub_test",
         "cache_counters_openocd",
+        "device_shield_test",
         "fencei_jit_bench",
         "hw_debug_check_openocd",
     }
