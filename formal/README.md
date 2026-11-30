@@ -356,10 +356,10 @@ address-update port, 77: about 2.2 times their 30 minutes on a development
 host, plus setup), Frontend and predictor (branch prediction hand-off, release,
 walk-past and fetch shadow capture, backing BTB, predictor fetch contract and
 predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
-and both `tomasulo_wrapper_commit_bus` tasks, 180), Block proofs (the flash-valid
+and both `tomasulo_wrapper_commit_bus` tasks, 234), Block proofs (the flash-valid
 cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
-180), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
+184), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
 shim, engine-op and mutation proofs alongside the store-queue vector hold
 proofs, 90), Vector head MMU (all `vec_head_mmu` tasks, 140), and Other tasks (170). Other tasks takes every task that no
 other job selects, so new small equivalence proofs and block proofs go there
@@ -410,29 +410,58 @@ inside the image to repeat the measurements.
 | `home_seat_next_equiv` | 4 | 251.93 | 255.67 |
 | `rs_payload_twin` (operand task) | 1 | 1,185.02 | 1,185.02 |
 
+Local runs on 2026-11-30 of the back-to-back issue RTL shared the machine with
+other work (load average about 55 on 64 hardware threads, two formal batches at
+once), which roughly doubles their times: there, main's payload twin `bmc_cdb`
+took 806 seconds, against 378.71 seconds on a hosted runner. Back-to-back issue
+into MEM_RS and MUL_RS also lengthens the payload twin's packet tasks, because
+an ALU result can now reach those stations' stage-2 operands, so the two
+copies' idle payloads differ along more paths: the same `bmc_cdb` took
+1,718.09 seconds. Each budget below adds to the earlier one any excess of a
+task's 2026-11-30 result over its largest hosted time. The payload twin's other
+six tasks, now in their own job, take their 2026-11-30 results.
+
+| Target | Tasks | Local seconds (2026-11-30) | Budget seconds |
+| --- | ---: | ---: | ---: |
+| `tomasulo_wrapper` | 10 | 4,808.88 | 5,582.28 |
+| `tomasulo_wrapper_commit_bus` | 2 | 198.14 | 198.14 |
+| `reservation_station` | 4 | 615.53 | 670.80 |
+| `rs_mem_broadcast` | 3 | 152.37 | 153.95 |
+| `rs_payload_twin` (operand task) | 1 | 1,607.18 | 1,631.33 |
+| `rs_payload_twin` (other tasks) | 6 | 7,687.57 | 7,687.57 |
+
 The resulting job budgets include the conservative setup allowance:
 
 | Job | Per-task maxima plus 600-second setup | CI limit | Margin |
 | --- | ---: | ---: | ---: |
-| Tomasulo wrapper | 4,546.24 seconds (75.77 minutes) | 180 minutes | 2.38 times |
-| Block proofs | 4,239.86 seconds (70.66 minutes) | 180 minutes | 2.55 times |
+| Tomasulo wrapper | 6,380.42 seconds (106.34 minutes) | 234 minutes | 2.20 times |
+| Block proofs | 4,997.92 seconds (83.30 minutes) | 184 minutes | 2.21 times |
+| Payload twin | 8,287.57 seconds (138.13 minutes) | 304 minutes | 2.20 times |
 
-Fast tests require exactly these 12 and 29 tasks, exclusive placement of every
-formal case, matching SBY and runner limits for `bmc_amo_same` and
-`bmc_operands`, and at least 2.2 times the recorded measurements plus setup
-within the hosted 360-minute ceiling.
+Fast tests require exactly these 12, 29 and 6 tasks, exclusive placement of
+every formal case, matching SBY and runner limits for `bmc_amo_same` and for
+the tasks below, each at least 2.2 times its recorded result, and at least 2.2
+times each job's recorded measurements plus setup within the hosted 360-minute
+ceiling.
 The existing define-input declarations continue to cover these tasks; the
 runner unit tests check their membership and read scopes.
 
-The payload twin's operand task has matching 2,700-second SBY and runner
-allowances, 2.28 times its 1,185.02-second local result. The former generic
-2,400-second runner backstop gave only 2.03 times that result. Its proof
-script, depth, engine, property guards and define inputs keep the same values.
+The slowest payload twin tasks and the wrapper's `bmc_depth6` have matching
+SBY and runner allowances of at least 2.2 times their 2026-11-30 results:
+3,800 seconds for `bmc_cdb` (1,718.09 seconds) and `bmc_cdb_2` (1,653.83),
+5,400 for `bmc_commit_2` (2,426.30), 3,600 for `bmc_operands` (1,607.18) and
+2,500 for `bmc_depth6` (1,104.66). Their former limits, the generic
+2,400-second runner backstop and 2,700 seconds for `bmc_operands`, gave less
+than 2.2 times these results. The payload twin's other
+tasks took at most 1,077.66 seconds and keep the generic backstop. Proof
+scripts, depths, engines, property guards and define inputs keep the same
+values.
 
 In Block proofs, the `rs_mem_broadcast` portable proof (`prove`) took 53
 seconds and the Xilinx LUT proof (`prove_prims`) took 52. Both use depth-2
 induction and allow 300 seconds each. The eight-frame `cover` reached all
 five witnesses in 21 seconds and allows 90. The SBY and runner limits match.
+On 2026-11-30 the three tasks took 49, 77 and 26 seconds.
 
 The four-record `coherence_store_boundary` partitions (`bmc_four_control`,
 `bmc_four_value_0_w0` through `bmc_four_value_0_w3`, and `bmc_four_value_1`
@@ -592,11 +621,12 @@ contain state. The per-form state checks and compiled interface check apply
 independently of where the RTL declares the state.
 
 CI runs these comparisons in a formal shard of their own, `Primitive forms`,
-which takes the `*_twin` targets and the read select's `xilinx` tasks, and also
-the INT_RS issue-tag copy proofs `rs_issue_tag_banks` and `rs_issue_tag_copies`
-and the tagged predictor's table-copy proof `tage_copy_convergence`. The
-payload twin's operand group runs in `Block proofs`; the wrapper and its
-registered commit bus run in `Tomasulo wrapper`.
+which takes the `*_twin` targets other than `rs_payload_twin` and the read
+select's `xilinx` tasks, and also the INT_RS issue-tag copy proofs
+`rs_issue_tag_banks` and `rs_issue_tag_copies` and the tagged predictor's
+table-copy proof `tage_copy_convergence`. The payload twin's operand group runs
+in `Block proofs` and its other six tasks in `Payload twin`; the wrapper and
+its registered commit bus run in `Tomasulo wrapper`.
 
 ## Targets
 
@@ -686,7 +716,7 @@ cycle; simulation asserts the last three. The split shadow select that
 | `rob_link_dispatch` | Dispatch never allocates slot 2 behind a slot-1 branch, the rule the shared link bank needs, in all four bundle-valid and register-value configurations |
 | `sq_live_result_select` | The early store address and MMIO flag equal the reference priority with the live CDB sums selected last |
 | `sq_early_sq_copy` | Both per-half address copies and the MMIO copy equal the untranslated packet or zero; the instantiated wrapper's final packets, upper-half address copies, and capture enables equal the translation select for arbitrary state, reset, flush and translation inputs; depth-6 covers reach both translation transitions, fresh and repaired addresses, MMIO and reset |
-| `rs_payload_twin` | Two `tomasulo_wrapper` copies receive the same inputs, including PMM. Both start with the RTL's explicit initial values and zero in otherwise undefined initial bits. Each station's stage2/stage2b payload is arbitrary and independent while the stage holds no packet. Every wrapper output (including head-retirement and vector-configuration status) is equal, and payload outputs (issue packets, CDB, commit, memory and walk requests, trap value) are equal while their valid is set. The twin enables the coherent CMO requester, shares its ready and done inputs, and compares valid on every cycle and kind and address while valid. The other wrapper parameters have their defaults, which differ from the core's: `SPLIT_RS_DISPATCH`, `ENABLE_DISPATCH_DONE_REPAIR`, `ROB_SHARED_LINK_BANK`, `REGISTERED_SECTOR_MATCH`, `MEM_RESPONSE_ERRORS` and `CACHE_NORMAL_MEMORY` are 0, `L0_CACHE_DEPTH` is 128 and `PERF_COUNTERS` is 1; `VECTOR` is 0. Address translation is off (the wrapper's formal assumption). Independent undefined operands in the two wrappers make the wide packet comparisons expensive. Four tasks check the two CDB and two combinational commit packets, one checks the bypass and register-read operands in the Block proofs job, and one checks the remaining outputs. Five tasks use depth 5 to cover dispatch, issue and an ALU result. The second commit task also checks the three CMO outputs at depth 6. A committed store-queue entry first raises CMO valid in frame 5, counting the initial frame as 0. The registered `cover_cmo_request` task runs in Primitive forms and requires both copies to raise valid within the same six frames on the second commit model. `rs_stage2_payload_equiv` is the unbounded proof that a held payload is unchanged. After a deliberate change to the script, harness or other proof inputs outside the design RTL, run `python3 tests/rs_payload_twin_partition.py` in the formal image. The command also runs the registered request cover. Review the guarded comparisons and their compiled enables and operands for each task, then update the expected comparisons and SHA-256 hashes in `test_rs_payload_twin_assertion_groups` |
+| `rs_payload_twin` | Two `tomasulo_wrapper` copies receive the same inputs, including PMM. Both start with the RTL's explicit initial values and zero in otherwise undefined initial bits. Each station's stage2/stage2b payload is arbitrary and independent while the stage holds no packet. Every wrapper output (including head-retirement and vector-configuration status) is equal, and payload outputs (issue packets, CDB, commit, memory and walk requests, trap value) are equal while their valid is set. The twin enables the coherent CMO requester, shares its ready and done inputs, and compares valid on every cycle and kind and address while valid. The other wrapper parameters have their defaults, which differ from the core's: `SPLIT_RS_DISPATCH`, `ENABLE_DISPATCH_DONE_REPAIR`, `ROB_SHARED_LINK_BANK`, `REGISTERED_SECTOR_MATCH`, `MEM_RESPONSE_ERRORS` and `CACHE_NORMAL_MEMORY` are 0, `L0_CACHE_DEPTH` is 128 and `PERF_COUNTERS` is 1; `VECTOR` is 0. Address translation is off (the wrapper's formal assumption). Independent undefined operands in the two wrappers make the wide packet comparisons expensive. Four tasks check the two CDB and two combinational commit packets, one checks the bypass and register-read operands in the Block proofs job, and one checks the remaining outputs. Five tasks use depth 5 to cover dispatch, issue and an ALU result. The second commit task also checks the three CMO outputs at depth 6. A committed store-queue entry first raises CMO valid in frame 5, counting the initial frame as 0. The registered `cover_cmo_request` task runs in the Payload twin job and requires both copies to raise valid within the same six frames on the second commit model. `rs_stage2_payload_equiv` is the unbounded proof that a held payload is unchanged. After a deliberate change to the script, harness or other proof inputs outside the design RTL, run `python3 tests/rs_payload_twin_partition.py` in the formal image. The command also runs the registered request cover. Review the guarded comparisons and their compiled enables and operands for each task, then update the expected comparisons and SHA-256 hashes in `test_rs_payload_twin_assertion_groups` |
 | `rs_stage2_payload_equiv` | Unbounded induction across the INT, MUL and MEM (each with back-to-back wakeup, INT with dual issue) and FP station configurations: whenever `stage2_valid` or `stage2b_valid` holds, the FU-ready-loaded payload registers equal an `issue_fire`/`issue_fire_2`-gated reference across stalls, partial and full flushes, back-to-back issues, and mid-run resets, with `o_issue_is_jalr` and `MUL_RS` `o_issue.op` hold checks and reachability covers. The six-entry FP configuration checks each forward select, each operand's next-cycle value on a forward without a matching CDB lane, operand stability while held, and each resident source's deferred capture |
 | `store_completion_cofactor` | Unbounded proof of the direct ROB store-completion assertion from `tomasulo_wrapper` and the live `coherent_store_pm_select` equations. The runner extracts the named cone from the staged production wrapper. Translation mode, issue qualifiers, CMO flags, DMMU address, RS base and immediate, PMM mode, the shared PMA verdict, both memory flags and the 64-bit cached base and size are free. The effective address uses the wrapper's pointer mask and sum. The proof selects the split or full completion body using the production width rule and checks the assertion with zero assumptions. A depth-9 cover uses the DMMU and DTLB with a held MEM_RS stage and matching walk responses. It reaches completion, deferral, faults, stalls, kills, and overlapping RS issue and DMMU return. Both tasks run in the Other tasks job. |
 | `rs_primary_payload` | INT_RS's grouped port-0 payload read, address, and entry clear equal indexed selection at depths 4, 8, and 16; an unbounded proof compares grouped payload RAMs and opcode registers with a single RAM |
