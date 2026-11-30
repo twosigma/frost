@@ -468,11 +468,16 @@ drained. An access already under the shield completes before the take.
 
 While the shield defers an interrupt, the trap unit holds commit only while
 that interrupt arms. A parked Device read waits for older committed stores
-to complete before arming. Progress requires those stores and the read's
-memory response to complete. The simulation watchdog in `cpu_ooo` allows
-65,536 cycles for the older-store drain, including cache initialization,
-and 4,096 cycles for read service and commit after drain. Each counter
-accumulates its phase's cycles until reset or shield release.
+to complete before arming, and a precise uncached store waits for them
+under the same shield before it launches. Progress requires those stores and
+the access's own response to complete. An interrupt take waits for committed
+stores and retired vector memory operations to drain whether or not the
+shield is up. The simulation watchdog in `cpu_ooo` counts each shielded cycle
+once: toward 65,536 cycles while that drain is incomplete
+(`sq_committed_empty_for_trap` low), which covers cache initialization such
+as the L2's reset sweep, and otherwise toward 4,096 cycles, the time the
+shield alone defers interrupts. Each counter accumulates its phase's cycles
+until reset or shield release.
 
 ## L0 cache
 
