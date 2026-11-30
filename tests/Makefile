@@ -738,6 +738,7 @@ COMPILE_ARGS := \
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),axi_behavioral_memory)
 COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/cache/cache_tag_merge.sv \
         $(ROOT)/hw/sim/axi_behavioral_memory.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),x3_ddr_init)
@@ -1189,10 +1190,19 @@ endif
 # The coherent cache modules take RVY as a parameter from the level that
 # instantiates them (cpu_top passes riscv_pkg::RVY). A bench whose top module
 # is one of them has no such level, so an RVY build sets the parameter here.
-RVY_PARAMETER_TOPLEVELS := coherence_array coherence_home_array coherence_store_buffer
+# The memory-boundary modules (the external tag setup) take it the same way,
+# and the AXI master and the fabric then need a user bit per 16 bytes.
+RVY_PARAMETER_TOPLEVELS := coherence_array coherence_home_array coherence_store_buffer \
+	cpu_axi_master cpu_memory_fabric line_port_axi_bridge axi_behavioral_memory
 ifneq ($(filter $(TOPLEVEL),$(RVY_PARAMETER_TOPLEVELS)),)
 ifneq ($(filter +define+FROST_RVY=1 -DFROST_RVY=1,$(FROST_VERILATOR_EXTRA_ARGS)),)
 	EXTRA_ARGS += -GRVY=1
+ifeq ($(TOPLEVEL),cpu_axi_master)
+	EXTRA_ARGS += -GUSER_BITS=4 -GCTAG_IDS=32
+endif
+ifeq ($(TOPLEVEL),cpu_memory_fabric)
+	EXTRA_ARGS += -GUSER_BITS=4
+endif
 endif
 endif
 

@@ -20,6 +20,7 @@ import cocotb
 from cocotb.triggers import Timer
 
 from cocotb_tests.axi.axi_models import bus_rng
+from config import RVY
 
 
 ADDRESS_FIELDS = (
@@ -219,6 +220,8 @@ class Bench:
             "axi_bready",
             "axi_rready",
         ]
+        if RVY:
+            names.append("resp_ctag")
         for channel, fields in CHANNEL_FIELDS.items():
             names += ["axi_" + channel + field for field in ("valid", *fields)]
         result = {name: int(getattr(self.dut, "o_" + name).value) for name in names}
@@ -681,3 +684,81 @@ async def read_capture_waits_while_b_publication_blocks_r(dut: Any) -> None:
     assert s["resp_valid"] and s["resp_id"] == 36
     assert s["read_resp_rdata"] == 0x3456
     assert (await b.step())["idle"]
+
+
+if RVY:
+
+    @cocotb.test()
+    async def tags_ride_wuser_and_reach_only_an_okay_cache_read(dut: Any) -> None:
+        """Carry line tags out on WUSER and back from RUSER, gated by owner and status.
+
+        IDs below 32 are the cache's and carry tags. A write of another ID
+        drives WUSER zero whatever its tag input holds. RUSER reaches the
+        response only with an OKAY read of a cache ID: an error read, a read
+        of another ID and every write response show zero tags.
+        """
+        b = Bench(dut)
+        await b.reset()
+        full = (1 << 64) - 1
+        rng = bus_rng(0x7A65)
+        for turn in range(24):
+            ident = rng.choice((0, 5, 17, 31, 32, 34, 47, 63))
+            tags = rng.randrange(1, 16)
+            dut.i_req_wctag.value = tags
+            await b.request(
+                ident, 0x8000_0000 + 64 * turn, 6, write=True, cache=15, strb=full
+            )
+            # The tag input changes once the request is taken; WUSER holds.
+            dut.i_req_wctag.value = tags ^ 15
+            for _ in range(2):
+                s = await b.step()
+                assert s["axi_wvalid"] and s["axi_awuser"] == 0
+                assert s["axi_wuser"] == (tags if ident < 32 else 0), (ident, tags)
+            await b.step(axi_awready=1, axi_wready=1)
+            await b.step(axi_awready=0, axi_wready=0)
+            await b.write_response(ident, rng.choice((0, 0, 2)))
+            s = await b.step()
+            assert s["resp_valid"] and s["resp_write"] and s["resp_id"] == ident
+            assert s["resp_ctag"] == 0
+            status = rng.choice((0, 0, 2, 3))
+            await b.request(ident, 0x8000_0000 + 64 * turn, 6, cache=15)
+            await b.step(axi_arready=1)
+            await b.step(axi_arready=0)
+            dut.i_axi_ruser.value = tags
+            await b.read_response(ident, rng.getrandbits(512), status)
+            dut.i_axi_ruser.value = tags ^ 15
+            s = await b.step()
+            assert s["resp_valid"] and not s["resp_write"] and s["resp_id"] == ident
+            assert s["resp_status"] == status
+            expected = tags if ident < 32 and status == 0 else 0
+            assert s["resp_ctag"] == expected, (ident, status, tags)
+        dut.i_axi_ruser.value = 0
+        assert (await b.step())["idle"]
+
+    @cocotb.test()
+    async def a_stalled_tagged_read_keeps_its_tags(dut: Any) -> None:
+        """Hold a tagged read response against backpressure and a later R beat."""
+        b = Bench(dut)
+        await b.reset()
+        await b.step(axi_arready=1, resp_ready=0)
+        for ident in (3, 4):
+            await b.request(ident, 0x8000_0000 + 64 * ident, 6, cache=15)
+        await b.step()
+        dut.i_axi_ruser.value = 0b1001
+        await b.read_response(3, 0x1111)
+        dut.i_axi_ruser.value = 0b0110
+        for _ in range(4):
+            s = await b.step(axi_rvalid=1, axi_rid=4, axi_rdata=0x2222, axi_rresp=0)
+            assert s["resp_valid"] and s["resp_id"] == 3
+            assert s["resp_ctag"] == 0b1001
+            assert not s["axi_rready"]
+        s = await b.step(resp_ready=1)
+        assert s["resp_id"] == 3 and s["resp_ctag"] == 0b1001
+        # The second R beat replaced the first in the buffer on that edge.
+        assert s["axi_rready"]
+        dut.i_axi_rvalid.value = 0
+        s = await b.step()
+        assert s["resp_valid"] and s["resp_id"] == 4 and s["resp_rdata"] == 0x2222
+        assert s["resp_ctag"] == 0b0110
+        await b.step(axi_rvalid=0, axi_ruser=0)
+        assert (await b.step())["idle"]

@@ -51,6 +51,11 @@ module frost_cluster_memory #(
     // the hart's uncached traffic and stays beside the hart (cpu_top
     // MEMORY_LINK_STAGES). 0 connects them directly.
     parameter int unsigned MEMORY_LINK_STAGES = 0,
+    // RVY tag setup (cpu_top EXTERNAL_TAGS): 0 places the tag controller at
+    // the home's memory port and the links below it carry data only; 1
+    // builds no controller and carries the home's tags through the links and
+    // the fabric to the AXI user bits. Without RVY it has no effect.
+    parameter bit EXTERNAL_TAGS = 1'b0,
     // DMA ingress uses 32-byte lines and 4-bit ids.
     localparam int unsigned L1LineBytes = 32,
     localparam int unsigned LineIdBits = 4
@@ -270,6 +275,22 @@ module frost_cluster_memory #(
   logic down_resp_valid, down_resp_error;
   logic [DdrAxiIdBits-1:0] down_resp_id;
   logic [L2_LINE_BYTES*8-1:0] down_resp_rdata;
+  // The same port below the RVY tag controller, where an RVY build has one.
+  logic link_req_valid, link_req_ready, link_req_write;
+  logic [riscv_pkg::PhysAddrBits-1:0] link_req_addr;
+  logic [L2_LINE_BYTES*8-1:0] link_req_wdata;
+  logic [L2_LINE_BYTES-1:0] link_req_wstrb;
+  logic [DdrAxiIdBits-1:0] link_req_id;
+  logic link_resp_valid, link_resp_error;
+  logic [DdrAxiIdBits-1:0] link_resp_id;
+  logic [L2_LINE_BYTES*8-1:0] link_resp_rdata;
+  logic home_fatal;
+  logic [riscv_pkg::PhysAddrBits-1:0] home_fatal_addr;
+  // RVY: a line's tags at the home's port (down_*), below the tag
+  // controller (link_*) and at the fabric (f_*), bit g for the granule at
+  // byte 16g. Unused without RVY.
+  logic [L2_LINE_BYTES/16-1:0] down_req_ctag, down_resp_ctag, link_req_ctag, link_resp_ctag;
+  logic [L2_LINE_BYTES/16-1:0] f_req_ctag, f_resp_ctag;
 
   if (ENABLE_CACHED_TIER != 0) begin : gen_coherent_tier
     `FROST_COHERENCE_TYPES(riscv_pkg::PhysAddrBits)
@@ -575,15 +596,16 @@ module frost_cluster_memory #(
         .o_mem_req_data(down_req_wdata),
         .o_mem_req_mask(down_req_wstrb),
         .o_mem_req_id(down_req_id),
-        .o_mem_req_ctag(),
+        .o_mem_req_ctag(down_req_ctag),
+        .i_mem_resp_ctag(down_resp_ctag),
         .i_mem_resp_valid(down_resp_valid),
         .i_mem_resp_id(down_resp_id),
         .i_mem_resp_data(down_resp_rdata),
         .i_mem_resp_error(down_resp_error),
         .o_perf_events(o_l2_perf_events),
         .o_write_perf_events(home_write_perf_events),
-        .o_fatal(o_cache_fatal),
-        .o_fatal_addr(o_cache_fatal_addr)
+        .o_fatal(home_fatal),
+        .o_fatal_addr(home_fatal_addr)
     );
 `ifndef SYNTHESIS
     // A request presented on the home's D port finds a free completion of
@@ -596,8 +618,8 @@ module frost_cluster_memory #(
     end
 `endif
   end else begin : gen_no_cached_tier
-    assign o_cache_fatal = 1'b0;
-    assign o_cache_fatal_addr = '0;
+    assign home_fatal = 1'b0;
+    assign home_fatal_addr = '0;
     assign o_l2_perf_events = '0;
     assign o_l2_write_perf_events = '0;
     assign dma_req_ready = 1'b0;
@@ -606,6 +628,7 @@ module frost_cluster_memory #(
     assign dma_resp_rdata = '0;
     assign dma_resp_error = 1'b0;
     assign down_req_valid = 1'b0;
+    assign down_req_ctag = '0;
     assign down_req_write = 1'b0;
     assign down_req_addr = '0;
     assign down_req_wdata = '0;
@@ -634,6 +657,81 @@ module frost_cluster_memory #(
     assign o_line_u = '0;
   end
 
+  // RVY keeps the capability tags of main memory in a tag controller at the
+  // home's memory port. Without RVY the port is wired straight through.
+  // In the external setup (EXTERNAL_TAGS) there is no controller and the
+  // tags pass with the data.
+  if (riscv_pkg::RVY && !EXTERNAL_TAGS && ENABLE_CACHED_TIER != 0) begin : gen_tag_controller
+    // Below the controller the links carry data only.
+    assign link_req_ctag = '0;
+    logic tag_fatal;
+    logic [riscv_pkg::PhysAddrBits-1:0] tag_fatal_addr;
+    frost_tag_controller #(
+        .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
+        .DDR_BASE(64'(riscv_pkg::DdrBase)),
+        .DDR_LOG2_BYTES(riscv_pkg::DdrCapacityLog2Bytes),
+        .LINE_BYTES(L2_LINE_BYTES),
+        .ID_BITS(DdrAxiIdBits),
+        .HOME_READ_IDS(L2_NUM_MSHR),
+        .HOME_WRITE_IDS(L2_NUM_WB)
+    ) tag_controller (
+        .i_clk,
+        .i_rst,
+        .i_fatal_stop(i_fatal_error),
+        .i_home_req_valid(down_req_valid),
+        .o_home_req_ready(down_req_ready),
+        .i_home_req_write(down_req_write),
+        .i_home_req_addr(down_req_addr),
+        .i_home_req_data(down_req_wdata),
+        .i_home_req_mask(down_req_wstrb),
+        .i_home_req_id(down_req_id),
+        .i_home_req_ctag(down_req_ctag),
+        .o_home_resp_valid(down_resp_valid),
+        .o_home_resp_id(down_resp_id),
+        .o_home_resp_data(down_resp_rdata),
+        .o_home_resp_error(down_resp_error),
+        .o_home_resp_ctag(down_resp_ctag),
+        .o_mem_req_valid(link_req_valid),
+        .i_mem_req_ready(link_req_ready),
+        .o_mem_req_write(link_req_write),
+        .o_mem_req_addr(link_req_addr),
+        .o_mem_req_data(link_req_wdata),
+        .o_mem_req_mask(link_req_wstrb),
+        .o_mem_req_id(link_req_id),
+        .i_mem_resp_valid(link_resp_valid),
+        .i_mem_resp_id(link_resp_id),
+        .i_mem_resp_data(link_resp_rdata),
+        .i_mem_resp_error(link_resp_error),
+        .o_ready(),
+        .o_fatal(tag_fatal),
+        .o_fatal_addr(tag_fatal_addr),
+        .o_perf_events()
+    );
+    assign o_cache_fatal = home_fatal || tag_fatal;
+    assign o_cache_fatal_addr = home_fatal ? home_fatal_addr : tag_fatal_addr;
+  end else begin : gen_no_tag_controller
+    assign link_req_valid = down_req_valid;
+    assign down_req_ready = link_req_ready;
+    assign link_req_write = down_req_write;
+    assign link_req_addr = down_req_addr;
+    assign link_req_wdata = down_req_wdata;
+    assign link_req_wstrb = down_req_wstrb;
+    assign link_req_id = down_req_id;
+    assign down_resp_valid = link_resp_valid;
+    assign down_resp_id = link_resp_id;
+    assign down_resp_rdata = link_resp_rdata;
+    assign down_resp_error = link_resp_error;
+    assign link_req_ctag = down_req_ctag;
+    assign down_resp_ctag = link_resp_ctag;
+    assign o_cache_fatal = home_fatal;
+    assign o_cache_fatal_addr = home_fatal_addr;
+  end
+  // Without RVY no link carries tags.
+  if (!coherence_pkg::Rvy) begin : gen_no_link_ctag
+    assign f_req_ctag = '0;
+    assign link_resp_ctag = '0;
+  end
+
   // The home's memory requests take credits and its memory responses are
   // always taken; f_* name the fabric's side.
   logic f_req_valid, f_req_ready, f_req_write;
@@ -643,22 +741,31 @@ module frost_cluster_memory #(
   logic [DdrAxiIdBits-1:0] f_req_id, f_resp_id;
   logic f_resp_valid, f_resp_error;
   coherence_link #(
-      .WIDTH (1 + riscv_pkg::PhysAddrBits + L2_LINE_BYTES * 9 + DdrAxiIdBits),
+      .WIDTH (1 + riscv_pkg::PhysAddrBits + L2_LINE_BYTES * 9 + DdrAxiIdBits +
+          (coherence_pkg::Rvy ? L2_LINE_BYTES / 16 : 0)),
       .STAGES(MEMORY_LINK_STAGES),
       .KIND  (1)
   ) link_down_req (
       .i_clk,
       .i_rst(rst_leaf[RstLeafLinkDownReq]),
       .i_stopped(1'b0),
-      .i_valid(down_req_valid),
-      .o_ready(down_req_ready),
-      .i_payload({down_req_write, down_req_addr, down_req_wdata, down_req_wstrb, down_req_id}),
+      .i_valid(link_req_valid),
+      .o_ready(link_req_ready),
+      .i_payload({link_req_write, link_req_addr, link_req_wdata, link_req_wstrb, link_req_id
+`ifdef FROST_RVY
+          , link_req_ctag
+`endif
+          }),
       .o_valid(f_req_valid),
       .i_ready(f_req_ready),
-      .o_payload({f_req_write, f_req_addr, f_req_wdata, f_req_wstrb, f_req_id})
+      .o_payload({f_req_write, f_req_addr, f_req_wdata, f_req_wstrb, f_req_id
+`ifdef FROST_RVY
+          , f_req_ctag
+`endif
+          })
   );
   coherence_link #(
-      .WIDTH (DdrAxiIdBits + L2_LINE_BYTES * 8 + 1),
+      .WIDTH (DdrAxiIdBits + L2_LINE_BYTES * 8 + 1 + (coherence_pkg::Rvy ? L2_LINE_BYTES / 16 : 0)),
       .STAGES(MEMORY_LINK_STAGES),
       .KIND  (0)
   ) link_down_resp (
@@ -667,10 +774,18 @@ module frost_cluster_memory #(
       .i_stopped(1'b0),
       .i_valid(f_resp_valid),
       .o_ready(),
-      .i_payload({f_resp_id, f_resp_rdata, f_resp_error}),
-      .o_valid(down_resp_valid),
+      .i_payload({f_resp_id, f_resp_rdata, f_resp_error
+`ifdef FROST_RVY
+          , f_resp_ctag
+`endif
+          }),
+      .o_valid(link_resp_valid),
       .i_ready(1'b1),
-      .o_payload({down_resp_id, down_resp_rdata, down_resp_error})
+      .o_payload({link_resp_id, link_resp_rdata, link_resp_error
+`ifdef FROST_RVY
+          , link_resp_ctag
+`endif
+          })
   );
 
   cpu_memory_fabric #(
@@ -679,7 +794,8 @@ module frost_cluster_memory #(
       .DATA_BYTES(L2_LINE_BYTES),
       .ID_BITS(AXI_ID_BITS),
       .USER_BITS(AXI_USER_BITS),
-      .MEMORY_PROT(AXI_MEMORY_PROT)
+      .MEMORY_PROT(AXI_MEMORY_PROT),
+      .RVY(riscv_pkg::RVY && EXTERNAL_TAGS)
   ) memory_fabric (
       .i_clk,
       .i_rst(rst_leaf[RstLeafFabric]),
@@ -692,10 +808,12 @@ module frost_cluster_memory #(
       .i_cache_wdata(f_req_wdata),
       .i_cache_wstrb(f_req_wstrb),
       .i_cache_id(f_req_id),
+      .i_cache_wctag(f_req_ctag),
       .o_cache_resp_valid(f_resp_valid),
       .o_cache_resp_id(f_resp_id),
       .o_cache_resp_data(f_resp_rdata),
       .o_cache_resp_error(f_resp_error),
+      .o_cache_resp_ctag(f_resp_ctag),
       .i_data_valid(i_data_req_valid),
       .o_data_ready(o_data_req_ready),
       .i_data_write(i_data_req_write),

@@ -27,7 +27,13 @@ module soc_axi_slave #(
     parameter longint unsigned DDR_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned DDR_BYTES = riscv_pkg::DdrCapacityBytes,
     parameter bit LOCAL_USER_ENABLE = 1'b0,
-    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
+    // RVY: the low DATA_BYTES/16 bits of WUSER and RUSER are the capability
+    // tags of a DDR line (bit g for the granule at byte 16g) and pass between
+    // the CPU port and the DDR port. Local transactions carry none. 0 builds
+    // none of this; USER_BITS must cover the tag bits when it is set.
+    parameter bit RVY = 1'b0,
+    localparam int unsigned Granules = DATA_BYTES >= 16 ? DATA_BYTES / 16 : 1
 ) (
     input  logic                                 i_clk,
     input  logic                                 i_axi_rst,
@@ -118,7 +124,10 @@ module soc_axi_slave #(
     input  logic [             DATA_BYTES*8-1:0] i_ddr_axi_rdata,
     input  logic [                          1:0] i_ddr_axi_rresp,
     input  logic                                 i_ddr_axi_rlast,
-    output logic [                USER_BITS-1:0] o_local_user
+    output logic [                USER_BITS-1:0] o_local_user,
+    // RVY: a DDR write's tags and a DDR read's tags.
+    output logic [                 Granules-1:0] o_ddr_axi_wuser,
+    input  logic [                 Granules-1:0] i_ddr_axi_ruser = '0
 );
   localparam int unsigned OffsetBits = $clog2(DATA_BYTES);
   // CPU and local peers cancel on the shared reset edge and resume after
@@ -148,6 +157,35 @@ module soc_axi_slave #(
       .i_ready(w_ready),
       .o_payload({w_data, w_strb, w_last})
   );
+  // RVY: WUSER, a beat's capability tags, is held with the beat, in a skid
+  // that takes and gives up beats on the same handshakes. Every use of a
+  // beat reads the skids' outputs: the raw W channel may show a later beat.
+  logic [USER_BITS-1:0] w_user;
+  if (RVY) begin : gen_w_user
+    logic w_user_ready, w_user_valid;
+    axi_channel_skid #(
+        .WIDTH(USER_BITS)
+    ) w_user_skid (
+        .i_clk,
+        .i_rst(i_axi_rst),
+        .i_valid(i_axi_wvalid),
+        .o_ready(w_user_ready),
+        .i_payload(i_axi_wuser),
+        .o_valid(w_user_valid),
+        .i_ready(w_ready),
+        .o_payload(w_user)
+    );
+`ifndef SYNTHESIS
+    logic w_reset_seen_q = 1'b0;
+    always @(posedge i_clk) begin
+      if (i_axi_rst) w_reset_seen_q <= 1'b1;
+      if (w_reset_seen_q && !i_axi_rst)
+        p_w_user_with_beat : assert (w_user_valid == w_valid && w_user_ready == o_axi_wready);
+    end
+`endif
+  end else begin : gen_no_w_user
+    assign w_user = '0;
+  end
 
   // Decode the head offer. Keep the local read queue behind this skid so
   // a DDR read can still pass a waiting local read. Unused attributes are
@@ -291,7 +329,16 @@ module soc_axi_slave #(
   assign o_axi_rresp =
       r_local ? (local_r_valid_q ? local_r_status_q : i_local_resp_status) : i_ddr_axi_rresp;
   assign o_axi_rlast = r_local ? 1'b1 : i_ddr_axi_rlast;
-  assign o_axi_ruser = '0;
+  if (RVY) begin : gen_ctag
+    // The W beat's tags come from the skid with its data (w_user). The R
+    // beat passes through combinationally with its data, so its tags do
+    // too. A local read returns no tag.
+    assign o_ddr_axi_wuser = w_user[Granules-1:0];
+    assign o_axi_ruser = r_local ? '0 : USER_BITS'(i_ddr_axi_ruser);
+  end else begin : gen_no_ctag
+    assign o_ddr_axi_wuser = '0;
+    assign o_axi_ruser = '0;
+  end
   assign o_ddr_axi_rready = !i_axi_rst && active_q && !r_local && i_axi_rready;
   assign o_axi_bvalid = active_q && (b_local ? local_b_available : i_ddr_axi_bvalid);
   assign o_axi_bid =

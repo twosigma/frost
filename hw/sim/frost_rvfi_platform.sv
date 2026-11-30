@@ -2449,6 +2449,11 @@ module frost_rvfi_platform #(
     logic [riscv_pkg::PhysAddrBits-1:0] down_req_addr;
     logic [L2_LINE_BYTES*8-1:0] down_req_wdata;
     logic [L2_LINE_BYTES-1:0] down_req_wstrb;
+    // RVY: the capability tags of a line written to and read from DDR, bit g
+    // for the granule at byte 16g. The home drives and takes them through its
+    // o_mem_req_ctag and i_mem_resp_ctag ports; this platform has no tag
+    // controller, so the behavioral DDR stores them (the external setup).
+    logic [L2_LINE_BYTES/16-1:0] down_req_wctag, down_resp_ctag;
     logic [DdrAxiIdBits-1:0] down_req_id;
     logic down_resp_valid, down_resp_error;
     logic [DdrAxiIdBits-1:0] down_resp_id;
@@ -2822,7 +2827,8 @@ module frost_rvfi_platform #(
         .o_mem_req_data(down_req_wdata),
         .o_mem_req_mask(down_req_wstrb),
         .o_mem_req_id(down_req_id),
-        .o_mem_req_ctag(),
+        .o_mem_req_ctag(down_req_wctag),
+        .i_mem_resp_ctag(down_resp_ctag),
         .i_mem_resp_valid(down_resp_valid),
         .i_mem_resp_id(down_resp_id),
         .i_mem_resp_data(down_resp_rdata),
@@ -3300,6 +3306,8 @@ module frost_rvfi_platform #(
     logic [L2_LINE_BYTES*8-1:0] axi_wdata, axi_rdata;
     logic [L2_LINE_BYTES-1:0] axi_wstrb;
     logic [DdrAxiIdBits-1:0] axi_awid, axi_arid, axi_bid, axi_rid;
+    // RVY: the capability tags of a DDR line beside its data (zero when off).
+    logic [L2_LINE_BYTES/16-1:0] axi_wuser, axi_ruser;
 
     // The AXI slave's reset: the behavioral memory resets with the CPU, the
     // board's interconnect with its own reset.
@@ -3312,7 +3320,8 @@ module frost_rvfi_platform #(
         .LINE_BYTES(L2_LINE_BYTES),
         .ID_BITS(DdrAxiIdBits),
         .AXI_ID_BITS(DdrAxiIdBits),
-        .BASE_ADDR(riscv_pkg::PhysAddrBits'(CACHED_BASE))
+        .BASE_ADDR(riscv_pkg::PhysAddrBits'(CACHED_BASE)),
+        .RVY(riscv_pkg::RVY)
     ) ddr_bridge (
         .i_clk(i_clk),
         .i_rst(cpu_cache_rst),
@@ -3364,7 +3373,11 @@ module frost_rvfi_platform #(
         .o_rd_err_id(ddr_rd_err_id),
         .o_wr_err_valid(ddr_wr_err_valid),
         .o_wr_err_resp(ddr_wr_err_resp),
-        .o_wr_err_id(ddr_wr_err_id)
+        .o_wr_err_id(ddr_wr_err_id),
+        .i_req_wctag(down_req_wctag),
+        .o_resp_ctag(down_resp_ctag),
+        .o_axi_wuser(axi_wuser),
+        .i_axi_ruser(axi_ruser)
     );
 
     if (USE_BEHAVIORAL_DDR != 0) begin : gen_behavioral_ddr
@@ -3380,7 +3393,8 @@ module frost_rvfi_platform #(
           .LATENCY_JITTER(DDR_MODEL_LATENCY_JITTER),
           .REORDER(DDR_MODEL_REORDER),
           .USE_INIT_FILE(1'b1),
-          .INIT_FILE("sw_ddr.mem")
+          .INIT_FILE("sw_ddr.mem"),
+          .RVY(riscv_pkg::RVY)
       ) ddr_model (
           .i_clk(i_clk),
           .i_rst(rst_core),
@@ -3407,7 +3421,9 @@ module frost_rvfi_platform #(
           .o_axi_rid(axi_rid),
           .o_axi_rdata(axi_rdata),
           .o_axi_rresp(axi_rresp),
-          .o_axi_rlast(axi_rlast)
+          .o_axi_rlast(axi_rlast),
+          .i_axi_wuser(axi_wuser),
+          .o_axi_ruser(axi_ruser)
       );
       assign o_ddr_axi_awvalid = 1'b0;
       assign o_ddr_axi_awid    = '0;
@@ -3442,6 +3458,8 @@ module frost_rvfi_platform #(
       assign o_ddr_axi_wdata = axi_wdata;
       assign o_ddr_axi_wstrb = axi_wstrb;
       assign o_ddr_axi_wlast = axi_wlast;
+      // The board's DDR port has no tag sideband: tags are not stored there.
+      assign axi_ruser = '0;
       assign axi_bvalid = i_ddr_axi_bvalid;
       assign o_ddr_axi_bready = axi_bready;
       assign axi_bid = i_ddr_axi_bid;

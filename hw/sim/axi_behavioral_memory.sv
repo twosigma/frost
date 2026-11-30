@@ -53,6 +53,17 @@
  * enormous simulation array. Wide tests retain the normal image loading
  * and reset persistence unless FROST_RVFI_DII is also defined. Neither
  * sparse mode represents production DDR hardware.
+ *
+ * With RVY the model also keeps one capability tag for each 16-byte granule,
+ * carried on WUSER and RUSER, bit g for the granule at byte 16g of the line
+ * that holds the transaction's address. A write gives each granule it writes
+ * any byte of the WUSER bit of that granule's place in its line, and leaves
+ * the tags of the other granules (the cache_tag_merge rule), so a master
+ * that drives WUSER zero clears the tags of what it writes. A read returns
+ * the tags of its line, also with an error response: the master, not this
+ * model, withholds them then. Tags read zero where nothing was written and
+ * are all cleared by i_rst, unlike the data, because a tag that outlived a
+ * reset of the caches could describe data it was never stored with.
  */
 module axi_behavioral_memory #(
     parameter int unsigned LINE_BYTES = 32,
@@ -68,7 +79,10 @@ module axi_behavioral_memory #(
     parameter int unsigned NUM_SLOTS = 8,
     parameter bit [15:0] JITTER_SEED = 16'hACE1,
     parameter bit USE_INIT_FILE = 1'b0,
-    parameter bit [8*64-1:0] INIT_FILE = "sw_ddr.mem"
+    parameter bit [8*64-1:0] INIT_FILE = "sw_ddr.mem",
+    // RVY: keep capability tags (see the header). 0 builds no tag store.
+    parameter bit RVY = 1'b0,
+    localparam int unsigned Granules = LINE_BYTES >= 16 ? LINE_BYTES / 16 : 1
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -97,7 +111,10 @@ module axi_behavioral_memory #(
     output logic [       ID_BITS-1:0] o_axi_rid,
     output logic [  LINE_BYTES*8-1:0] o_axi_rdata,
     output logic [               1:0] o_axi_rresp,
-    output logic                      o_axi_rlast
+    output logic                      o_axi_rlast,
+    // RVY: the tags of a written line and of a read line.
+    input  logic [      Granules-1:0] i_axi_wuser = '0,
+    output logic [      Granules-1:0] o_axi_ruser
 );
 
 `ifndef SYNTHESIS
@@ -724,6 +741,99 @@ module axi_behavioral_memory #(
       end
     end
   end
+`endif
+
+`ifndef YOSYS
+  if (RVY) begin : gen_ctag
+    // One entry of Granules bits for each line that was written, keyed by
+    // the line's number. The WUSER bits follow their W beat through the W
+    // queue and the write slots, mirroring the data's moves. A completing
+    // write is staged on the rising edge and applied on the falling edge, as
+    // the sparse data array's is, so a read completing on the same rising
+    // edge sees the old tags.
+    bit [Granules-1:0] tag_memory[longint unsigned];
+    logic [Granules-1:0] w_q_user[NUM_SLOTS];
+    logic [Granules-1:0] wr_user_q[NUM_SLOTS];
+    logic [Granules-1:0] ruser_q;
+    logic tag_write_valid_q;
+    longint unsigned tag_write_line_q;
+    // The staged write in a frame of two lines: its bytes start at the
+    // address's offset in its line and can run into the next line, as the
+    // data's do. Each line's WUSER lanes are its own.
+    logic [2*LINE_BYTES-1:0] tag_write_strb_q;
+    logic [2*Granules-1:0] tag_write_old_q, tag_write_user_q;
+    logic [2*Granules-1:0] tag_touched, tag_merged;
+
+    function automatic longint unsigned tag_line(input logic [AXI_ADDR_WIDTH-1:0] addr);
+`ifdef FROST_WIDE_DDR_TEST
+      return 64'(addr) / 64'(LINE_BYTES);
+`else
+      return (64'(addr) & 64'(AXI_ADDR_WIDTH'(MEM_BYTES - 1))) / 64'(LINE_BYTES);
+`endif
+    endfunction
+    function automatic logic [Granules-1:0] tag_read(input longint unsigned line);
+      return tag_memory.exists(line) ? tag_memory[line] : '0;
+    endfunction
+
+    cache_tag_merge #(
+        .LINE_BYTES(2 * LINE_BYTES)
+    ) tag_merge (
+        .i_old(tag_write_old_q),
+        .i_wtag(tag_write_user_q),
+        .i_wstrb(tag_write_strb_q),
+        .o_touched(tag_touched),
+        .o_merged(tag_merged)
+    );
+
+    wire [Granules-1:0] w_head_user = w_q_valid[0] ? w_q_user[0] : i_axi_wuser;
+    // The write's tags, beside write_addr and write_strb (a bypassing write
+    // takes the W head's).
+    wire [Granules-1:0] write_user = wr_bypass ? w_head_user : wr_user_q[wr_pick];
+    // A read beyond the dense array returns zero data, and zero tags with it.
+`ifdef FROST_SPARSE_DDR_MEMORY
+    wire read_in_range = 1'b1;
+`else
+    wire read_in_range = in_range(read_addr);
+`endif
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        tag_write_valid_q <= 1'b0;
+        ruser_q <= '0;
+      end else begin
+        tag_write_valid_q <= 1'b0;
+        if (w_pop) begin
+          for (int k = 0; k < int'(NUM_SLOTS) - 1; k++) w_q_user[k] <= w_q_user[k+1];
+        end
+        if (w_push) w_q_user[w_push_idx] <= i_axi_wuser;
+        if (pair_ready) wr_user_q[wr_free_idx] <= w_head_user;
+        // With the data: a write slot is applied and a read captured on the
+        // edge that picks it (wr_pick_valid, rd_pick_valid).
+        if (wr_pick_valid) begin
+          tag_write_valid_q <= 1'b1;
+          tag_write_line_q <= tag_line(write_addr);
+          tag_write_strb_q <= (2 * LINE_BYTES)'(write_strb) <<
+              (write_addr & AXI_ADDR_WIDTH'(LINE_BYTES - 1));
+          tag_write_user_q <= {2{write_user}};
+          tag_write_old_q <= {tag_read(tag_line(write_addr) + 1), tag_read(tag_line(write_addr))};
+        end
+        if (rd_pick_valid) ruser_q <= read_in_range ? tag_read(tag_line(read_addr)) : '0;
+      end
+    end
+    always @(negedge i_clk) begin
+      if (i_rst) begin
+        tag_memory.delete();
+      end else if (tag_write_valid_q) begin
+        if (|tag_touched[Granules-1:0]) tag_memory[tag_write_line_q] = tag_merged[Granules-1:0];
+        if (|tag_touched[2*Granules-1:Granules])
+          tag_memory[tag_write_line_q+1] = tag_merged[2*Granules-1:Granules];
+      end
+    end
+    assign o_axi_ruser = ruser_q;
+  end else begin : gen_no_ctag
+    assign o_axi_ruser = '0;
+  end
+`else
+  assign o_axi_ruser = '0;
 `endif
 
 `undef FROST_AXI_LATENCY

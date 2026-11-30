@@ -1,0 +1,49 @@
+# Copyright (c) 2026 John Goodacre.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# RVY external tag boundary: what leaves the AXI master is exactly the
+# home's data and tags of one request, together, and a response shows tags
+# only for an OKAY read of a tag-carrying ID, with that read's data.
+[tasks]
+prove
+bmc
+cover
+mutant_cover
+
+[options]
+prove: mode prove
+prove: depth 4
+bmc: mode bmc
+bmc: depth 24
+cover: mode cover
+cover: depth 12
+mutant_cover: mode cover
+mutant_cover: depth 12
+
+[engines]
+smtbmc boolector
+
+[script]
+mutant_cover: verilog_defines -D F_CTAG_MUTANT
+read -sv riscv_pkg.sv
+read -formal -D SYNTHESIS -D FROST_RANDOM_START -sv cpu_axi_master.sv
+chparam -set DATA_BYTES 64 -set ID_BITS 6 -set USER_BITS 4 -set RVY 1 -set CTAG_IDS 32 cpu_axi_master
+hierarchy -top cpu_axi_master
+script free_undefined.ys
+prep -top cpu_axi_master -flatten
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_top/cpu_axi_master.sv
+free_undefined.ys

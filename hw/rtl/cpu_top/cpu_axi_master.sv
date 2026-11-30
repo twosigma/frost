@@ -33,10 +33,22 @@ module cpu_axi_master #(
     parameter int unsigned ID_BITS = 6,
     // USER has no CPU semantics. All outgoing USER bits are zero; incoming
     // USER bits are ignored. A wrapper may omit these sidebands entirely.
+    // With RVY the low DATA_BYTES/16 bits of WUSER and RUSER carry capability
+    // tags instead (see RVY below); AWUSER, ARUSER and BUSER are as above.
     parameter int unsigned USER_BITS = 1,
     // o_resp_valid_id and o_resp_ok_id report a visible response carrying
     // this ID, and one with an OKAY status.
-    parameter int unsigned FLAG_RESP_ID = 0
+    parameter int unsigned FLAG_RESP_ID = 0,
+    // RVY: memory holds one capability tag for each 16-byte granule, and a
+    // line's tags travel beside its data, bit g for the granule at byte 16g
+    // of the data bus. A write request with an ID below CTAG_IDS drives its
+    // tags on WUSER; every other write drives zero, so it clears the tags of
+    // the granules it writes. RUSER reaches the response only for an OKAY
+    // read with an ID below CTAG_IDS. 0 builds none of this: WUSER is zero
+    // and RUSER is ignored.
+    parameter bit RVY = 1'b0,
+    parameter int unsigned CTAG_IDS = 0,
+    localparam int unsigned Granules = DATA_BYTES >= 16 ? DATA_BYTES / 16 : 1
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -54,6 +66,9 @@ module cpu_axi_master #(
     input logic [DATA_BYTES*8-1:0] i_req_wdata,
     input logic [DATA_BYTES-1:0] i_req_wstrb,
     input logic [ID_BITS-1:0] i_req_id,
+    // RVY: the tags of a write request's line (ignored unless its ID is
+    // below CTAG_IDS).
+    input logic [Granules-1:0] i_req_wctag = '0,
 
     output logic o_resp_valid,
     input logic i_resp_ready,
@@ -61,6 +76,9 @@ module cpu_axi_master #(
     output logic [ID_BITS-1:0] o_resp_id,
     output logic [DATA_BYTES*8-1:0] o_resp_rdata,
     output logic [1:0] o_resp_status,
+    // RVY, with o_resp_rdata: the tags of an OKAY read of a tag-carrying ID,
+    // and zero for every other response.
+    output logic [Granules-1:0] o_resp_ctag,
     output logic o_resp_valid_id,
     output logic o_resp_ok_id,
     // Read payload taps are consumed only when the selected response is a read.
@@ -136,6 +154,8 @@ module cpu_axi_master #(
       $fatal(1, "cpu_axi_master: data bus must be a power of two, 8..128 bytes");
     if (ID_BITS < 1 || ID_BITS > 8 || USER_BITS < 1)
       $fatal(1, "cpu_axi_master: ID_BITS must be 1..8 and USER_BITS positive");
+    if (RVY && (DATA_BYTES < 16 || USER_BITS < Granules || CTAG_IDS > (1 << ID_BITS)))
+      $fatal(1, "cpu_axi_master: RVY needs a tag bit per 16 bytes in USER_BITS");
   end
 
 `ifdef FROST_RANDOM_START
@@ -191,7 +211,6 @@ module cpu_axi_master #(
   assign o_axi_wdata = w_data_q;
   assign o_axi_wstrb = w_strb_q;
   assign o_axi_wlast = 1'b1;
-  assign o_axi_wuser = '0;
   assign o_axi_arvalid = ar_valid_q && !i_axi_rst;
   assign o_axi_arid = ar_id_q;
   assign o_axi_araddr = ar_addr_q;
@@ -344,8 +363,88 @@ module cpu_axi_master #(
 
   // USER inputs are deliberately not interpreted. Transaction status is
   // RRESP/BRESP; incoming USER bits cannot change the CPU's memory semantics.
+  // (With RVY the tag bits of RUSER are data, gated below by that status.)
   logic unused_user;
   assign unused_user = ^{i_axi_ruser, i_axi_buser};
+
+  if (RVY) begin : gen_ctag
+    // The write tags register with the W payload and the read tags with the
+    // R payload, on the same enables. A request of an ID that carries no
+    // tags writes zero tags; a response shows tags only for the read of a
+    // tag-carrying ID that the slave completed with OKAY, so an error, a
+    // write response or another owner's read can never present a tag.
+    logic [Granules-1:0] w_ctag_q, r_ctag_q;
+    logic write_tagged, read_tagged;
+`ifdef F_CTAG_MUTANT
+    // Mutation for the proof's mutant task only: neither gate is applied.
+    assign write_tagged = 1'b1;
+    assign read_tagged  = !select_b;
+`else
+    assign write_tagged = int'(i_req_id) < CTAG_IDS;
+    assign read_tagged  = !select_b && r_status_q == 2'b00 && int'(r_id_q) < CTAG_IDS;
+`endif
+    always_ff @(posedge i_clk) begin
+      if (req_fire && i_req_write) w_ctag_q <= write_tagged ? i_req_wctag : '0;
+      if (r_payload_write) r_ctag_q <= i_axi_ruser[Granules-1:0];
+    end
+    assign o_axi_wuser = USER_BITS'(w_ctag_q);
+    assign o_resp_ctag = read_tagged ? r_ctag_q : '0;
+`ifdef FORMAL
+    // The external tag boundary. A W beat carries exactly the data, strobes
+    // and tags of the write request that loaded it (zero tags for an ID
+    // without tags), and a read response exactly the data and RUSER tags of
+    // the R beat that loaded it, shown only for an OKAY read of a
+    // tag-carrying ID. Each shadow pair loads on the enable of the register
+    // pair it describes, so every invariant is inductive at depth one; the
+    // load flags have no reset, as the registers have none. F_CTAG_MUTANT
+    // removes both gates above and turns the gate checks into covers of
+    // their violation.
+`ifdef F_CTAG_MUTANT
+    `define F_CTAG_CHECK(label, condition) label : cover (!(condition))
+`else
+    `define F_CTAG_CHECK(label, condition) label : assert (condition)
+`endif
+    logic f_w_loaded_q = 1'b0, f_r_loaded_q = 1'b0;
+    logic [DATA_BYTES*8-1:0] f_w_data_q, f_r_data_q;
+    logic [DATA_BYTES-1:0] f_w_strb_q;
+    logic [Granules-1:0] f_w_ctag_q, f_r_ctag_q;
+    always_ff @(posedge i_clk) begin
+      if (req_fire && i_req_write) begin
+        f_w_loaded_q <= 1'b1;
+        f_w_data_q <= i_req_wdata;
+        f_w_strb_q <= i_req_wstrb;
+        f_w_ctag_q <= int'(i_req_id) < CTAG_IDS ? i_req_wctag : '0;
+      end
+      if (r_payload_write) begin
+        f_r_loaded_q <= 1'b1;
+        f_r_data_q <= i_axi_rdata;
+        f_r_ctag_q <= i_axi_ruser[Granules-1:0];
+      end
+      if (f_w_loaded_q) begin
+        p_w_data_with_request : assert (o_axi_wdata == f_w_data_q && o_axi_wstrb == f_w_strb_q);
+        `F_CTAG_CHECK(p_w_tags_with_request, o_axi_wuser == USER_BITS'(f_w_ctag_q));
+      end
+      if (f_r_loaded_q)
+        p_r_tags_with_data : assert (r_data_q == f_r_data_q && r_ctag_q == f_r_ctag_q);
+      if (o_resp_valid) begin
+        if (o_resp_write || o_resp_status != 2'b00 || int'(o_resp_id) >= CTAG_IDS) begin
+          `F_CTAG_CHECK(p_resp_ctag_gated, o_resp_ctag == '0);
+        end else begin
+          p_resp_ctag_with_data : assert (o_resp_ctag == r_ctag_q && o_resp_rdata == r_data_q);
+        end
+      end
+      c_wuser_tagged : cover (o_axi_wvalid && |o_axi_wuser);
+      c_wuser_cleared : cover (o_axi_wvalid && f_w_loaded_q && f_w_ctag_q == '0 && |i_req_wctag);
+      c_resp_tagged : cover (o_resp_valid && |o_resp_ctag);
+      c_error_read_untagged :
+      cover (o_resp_valid && !o_resp_write && o_resp_status != 2'b00 && |r_ctag_q);
+    end
+    `undef F_CTAG_CHECK
+`endif
+  end else begin : gen_no_ctag
+    assign o_axi_wuser = '0;
+    assign o_resp_ctag = '0;
+  end
 
 `ifdef CPU_AXI_PAYLOAD_PROOF
   logic f_payload_reset_seen_q = 1'b0;

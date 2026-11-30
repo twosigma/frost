@@ -440,18 +440,28 @@ module platform_top #(
   logic [2:0] axi_awprot;
   logic [3:0] axi_awqos;
   logic [3:0] axi_awregion;
-  logic [1-1:0] axi_awuser;
+  // RVY tag setup of FROST's own SoC (cpu_top EXTERNAL_TAGS): the define
+  // FROST_RVY_EXTERNAL_TAGS=1 selects the external setup, in which the
+  // behavioral DDR stores the tags that leave cpu_top on WUSER. The AXI
+  // user width then holds one tag per 16 bytes of a line.
+`ifdef FROST_RVY_EXTERNAL_TAGS
+  localparam bit ExternalTags = riscv_pkg::RVY && (`FROST_RVY_EXTERNAL_TAGS != 0);
+`else
+  localparam bit ExternalTags = 1'b0;
+`endif
+  localparam int unsigned AxiUserBits = ExternalTags ? L2_LINE_BYTES / 16 : 1;
+  logic [AxiUserBits-1:0] axi_awuser;
   logic axi_wvalid;
   logic axi_wready;
   logic [L2_LINE_BYTES*8-1:0] axi_wdata;
   logic [L2_LINE_BYTES-1:0] axi_wstrb;
   logic axi_wlast;
-  logic [1-1:0] axi_wuser;
+  logic [AxiUserBits-1:0] axi_wuser;
   logic axi_bvalid;
   logic axi_bready;
   logic [6-1:0] axi_bid;
   logic [1:0] axi_bresp;
-  logic [1-1:0] axi_buser;
+  logic [AxiUserBits-1:0] axi_buser;
   logic axi_arvalid;
   logic axi_arready;
   logic [6-1:0] axi_arid;
@@ -464,14 +474,14 @@ module platform_top #(
   logic [2:0] axi_arprot;
   logic [3:0] axi_arqos;
   logic [3:0] axi_arregion;
-  logic [1-1:0] axi_aruser;
+  logic [AxiUserBits-1:0] axi_aruser;
   logic axi_rvalid;
   logic axi_rready;
   logic [6-1:0] axi_rid;
   logic [L2_LINE_BYTES*8-1:0] axi_rdata;
   logic [1:0] axi_rresp;
   logic axi_rlast;
-  logic [1-1:0] axi_ruser;
+  logic [AxiUserBits-1:0] axi_ruser;
 
   initial begin
     if (!riscv_pkg::PmaUsesFrostMap || 64'(CACHED_BASE) != riscv_pkg::DdrBase ||
@@ -518,7 +528,9 @@ module platform_top #(
       .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
       .ENABLE_COHERENCE(ENABLE_CACHED_TIER != 0),
       .RESET_NEXT(1'b1),
-      .RESET_ASYNC(1'b0)
+      .RESET_ASYNC(1'b0),
+      .AXI_USER_BITS(AxiUserBits),
+      .EXTERNAL_TAGS(ExternalTags)
   ) cpu (
       .i_clk(cpu_clk),
       .i_rst(cpu_rst),
@@ -612,6 +624,8 @@ module platform_top #(
 
   soc_top #(
       .ASYNC_CPU_CLOCK(ASYNC_CPU_CLOCK),
+      .AXI_USER_BITS(AxiUserBits),
+      .EXTERNAL_TAGS(ExternalTags),
       .MEM_SIZE_BYTES(MEM_SIZE_BYTES),
       .SIM_TIMER_SPEEDUP(SIM_TIMER_SPEEDUP),
       .CACHED_BASE(64'(CACHED_BASE)),

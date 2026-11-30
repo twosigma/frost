@@ -295,6 +295,15 @@ class ClusterMemoryBench:
             if int(self.tier.home.array_init_done.value):
                 break
         assert int(self.tier.home.array_init_done.value)
+        # RVY: the tag controller below the home sweeps its tag state after a
+        # reset and accepts no home request until the sweep ends.
+        if hasattr(self.dut, "gen_tag_controller"):
+            controller = self.dut.gen_tag_controller.tag_controller
+            for _ in range(4096):
+                if int(controller.ready_q.value):
+                    break
+                await self.tick()
+            assert int(controller.ready_q.value)
 
     def queue_read(self, arid: int, araddr: int) -> None:
         """Schedule the reply to an accepted read in flat memory."""
@@ -523,7 +532,10 @@ class ClusterMemoryBench:
         else:
             raise AssertionError("DMA read timed out waiting for ready")
         await self.set(i_coherent_req_valid=0)
-        for _ in range(400):
+        # RVY: a read issued straight after a reset also waits for the tag
+        # controller's sweep.
+        limit = 400 + (4096 if hasattr(self.dut, "gen_tag_controller") else 0)
+        for _ in range(limit):
             if self.dma_responses:
                 rid, rdata, err = self.dma_responses.popleft()
                 assert rid == req_id and err == 0

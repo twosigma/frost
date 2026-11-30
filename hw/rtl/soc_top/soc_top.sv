@@ -24,6 +24,11 @@ module soc_top #(
     parameter int unsigned NUM_HARTS = 1,
     parameter int unsigned AXI_ID_BITS = 6,
     parameter int unsigned AXI_USER_BITS = 1,
+    // RVY: the CPU keeps main memory's capability tags outside cpu_top
+    // (cpu_top EXTERNAL_TAGS=1). The DDR path then carries a line's tags on
+    // the low L2_LINE_BYTES/16 user bits and the behavioral DDR stores them;
+    // the board's DDR port has no tag sideband and stores none.
+    parameter bit EXTERNAL_TAGS = 1'b0,
     parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
     parameter int unsigned SIM_TIMER_SPEEDUP = 1,
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
@@ -3244,6 +3249,8 @@ AxilPorts
   logic [1:0] axi_awburst, axi_arburst, axi_bresp, axi_rresp;
   logic [L2_LINE_BYTES*8-1:0] axi_wdata, axi_rdata;
   logic [L2_LINE_BYTES-1:0] axi_wstrb;
+  // RVY: the capability tags of a DDR line beside its data (zero when off).
+  logic [L2_LINE_BYTES/16-1:0] axi_wuser, axi_ruser;
   logic [DdrAxiIdBits-1:0] axi_awid, axi_arid, axi_bid, axi_rid;
 
 
@@ -3509,7 +3516,8 @@ AxilPorts
       .DDR_BASE(64'(CACHED_BASE)),
       .DDR_BYTES(CACHED_SIZE_BYTES),
       .LOCAL_USER_ENABLE(1'b1),
-      .MEM_SIZE_BYTES(MEM_SIZE_BYTES)
+      .MEM_SIZE_BYTES(MEM_SIZE_BYTES),
+      .RVY(riscv_pkg::RVY && EXTERNAL_TAGS)
   ) bus_slave (
       .i_clk,
       .i_axi_rst(soc_axi_rst),
@@ -3600,7 +3608,9 @@ AxilPorts
       .i_ddr_axi_rid(axi_rid),
       .i_ddr_axi_rdata(axi_rdata),
       .i_ddr_axi_rresp(axi_rresp),
-      .i_ddr_axi_rlast(axi_rlast)
+      .i_ddr_axi_rlast(axi_rlast),
+      .o_ddr_axi_wuser(axi_wuser),
+      .i_ddr_axi_ruser(axi_ruser)
   );
 
   assign ddr_rd_err_valid = axi_rvalid && axi_rready && axi_rresp[1];
@@ -3627,7 +3637,8 @@ AxilPorts
         .LATENCY_JITTER(DDR_MODEL_LATENCY_JITTER),
         .REORDER(DDR_MODEL_REORDER),
         .USE_INIT_FILE(1'b1),
-        .INIT_FILE("sw_ddr.mem")
+        .INIT_FILE("sw_ddr.mem"),
+        .RVY(riscv_pkg::RVY && EXTERNAL_TAGS)
     ) ddr_model (
         .i_clk(i_clk),
         .i_rst(soc_axi_rst),
@@ -3654,7 +3665,9 @@ AxilPorts
         .o_axi_rid(axi_rid),
         .o_axi_rdata(axi_rdata),
         .o_axi_rresp(axi_rresp),
-        .o_axi_rlast(axi_rlast)
+        .o_axi_rlast(axi_rlast),
+        .i_axi_wuser(axi_wuser),
+        .o_axi_ruser(axi_ruser)
     );
     assign o_ddr_axi_awvalid = 1'b0;
     assign o_ddr_axi_awid    = '0;
@@ -3689,6 +3702,8 @@ AxilPorts
     assign o_ddr_axi_wdata = axi_wdata;
     assign o_ddr_axi_wstrb = axi_wstrb;
     assign o_ddr_axi_wlast = axi_wlast;
+    // The board's DDR port has no tag sideband: tags are not stored there.
+    assign axi_ruser = '0;
     assign axi_bvalid = i_ddr_axi_bvalid;
     assign o_ddr_axi_bready = axi_bready;
     assign axi_bid = i_ddr_axi_bid;

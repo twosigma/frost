@@ -503,6 +503,38 @@ module coherence_home_engine #(
     always_ff @(posedge i_clk) if (!i_rst && run) image_ctag_q <= ctag_next;
     assign o_update_ctag = image_ctag_q;
     assign o_image_ctag  = image_ctag_q[(upper ? 2 : 0)+:2];
+`ifndef SYNTHESIS
+    // M4: a DMAWrite leaves no tag set on a granule it does not wholly write
+    // in that access, and a wholly written granule takes the write's tag.
+    wire f_dma_merge = sim_reset_seen_q && !i_rst && run && service_complete &&
+        request_q.opcode == coherence_pkg::DMAWrite && !service_error;
+    // The two granules of the sector are written out by hand: Yosys names a
+    // labelled assertion by its label alone, so a label inside a generate loop
+    // would repeat in every iteration.
+    wire [1:0] f_partial, f_whole;
+    assign f_partial[0] = |request_q.mask[0+:16] && !(&request_q.mask[0+:16]);
+    assign f_partial[1] = |request_q.mask[16+:16] && !(&request_q.mask[16+:16]);
+    assign f_whole[0]   = &request_q.mask[0+:16];
+    assign f_whole[1]   = &request_q.mask[16+:16];
+    wire [1:0] f_sector_ctag = ctag_next[(upper ? 2 : 0)+:2];
+    always_ff @(posedge i_clk) begin
+`ifdef F_CTAG_MUTANT
+      // The mutant task swaps in a merge that honours only a granule's
+      // first strobe; this covers the violation it allows.
+      if (f_dma_merge && f_partial[0]) c_dma_partial_tagged_g0 : cover (f_sector_ctag[0]);
+      if (f_dma_merge && f_partial[1]) c_dma_partial_tagged_g1 : cover (f_sector_ctag[1]);
+`else
+      if (f_dma_merge && f_partial[0]) p_dma_partial_untagged_g0 : assert (!f_sector_ctag[0]);
+      if (f_dma_merge && f_partial[1]) p_dma_partial_untagged_g1 : assert (!f_sector_ctag[1]);
+      if (f_dma_merge && f_whole[0])
+        p_dma_whole_takes_tag_g0 : assert (f_sector_ctag[0] == request_wtag[0]);
+      if (f_dma_merge && f_whole[1])
+        p_dma_whole_takes_tag_g1 : assert (f_sector_ctag[1] == request_wtag[1]);
+      if (f_dma_merge && f_whole[0]) c_dma_whole_tagged_g0 : cover (f_sector_ctag[0]);
+      if (f_dma_merge && f_whole[1]) c_dma_whole_tagged_g1 : cover (f_sector_ctag[1]);
+`endif
+    end
+`endif
   end else begin : gen_no_ctag
     assign o_update_ctag = '0;
     assign o_image_ctag  = '0;

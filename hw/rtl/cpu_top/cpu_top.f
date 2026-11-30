@@ -12,5 +12,9 @@ $(ROOT)/hw/rtl/cpu_top/cpu_uncached_adapter.sv
 $(ROOT)/hw/rtl/cpu_top/cpu_memory_fabric.sv
 $(ROOT)/hw/rtl/cpu_top/frost_fetch_owner.sv
 $(ROOT)/hw/rtl/cpu_top/frost_hart.sv
+# The RVY tag controller, which frost_cluster_memory instantiates with RVY and
+# internal tags; listed here as in cpu_and_mem.f.
+$(ROOT)/hw/rtl/lib/cache/frost_tag_decide.sv
+$(ROOT)/hw/rtl/lib/cache/frost_tag_controller.sv
 $(ROOT)/hw/rtl/cpu_top/frost_cluster_memory.sv
 $(ROOT)/hw/rtl/cpu_top/cpu_top.sv

@@ -6825,6 +6825,14 @@ async def test_real_program(dut: Any) -> None:
         cmo_watch = CmoDdrWatch(dut, app_name)
         cocotb.start_soon(cmo_watch.run_cpu(cpu_clock(dut)))
         cocotb.start_soon(cmo_watch.run())
+    # FROST_TAG_CONTROLLER_WATCH=1: count what main memory's capability tags
+    # do in each run (cache/tag_controller_watch).
+    tag_watch = None
+    if os.environ.get("FROST_TAG_CONTROLLER_WATCH") == "1":
+        from cocotb_tests.cache.tag_controller_watch import TagControllerWatch
+
+        tag_watch = TagControllerWatch(dut)
+        cocotb.start_soon(tag_watch.run())
     nic_peer = NicEchoPeer(dut, uart_monitor) if app_name == "nic_echo" else None
     ecc_driver = EccReportDriver(dut) if app_name == "memerr_test" else None
     if app_name in ("memerr_readback", "ddr_walk"):
@@ -6897,6 +6905,8 @@ async def test_real_program(dut: Any) -> None:
             if isinstance(profile_watch, rva23_order.OrderedMonitor):
                 profile_watch.start(run_number)
             profile_task = cocotb.start_soon(profile_watch.run())
+        if tag_watch is not None:
+            tag_watch.clear()
         if run_number > 1:
             cocotb.log.info(f"=== Asserting reset for {RESET_CYCLES} cycles ===")
             uart_monitor.clear()
@@ -7130,6 +7140,8 @@ async def test_real_program(dut: Any) -> None:
             result_watch.verify()
         if cmo_watch is not None:
             cmo_watch.verify()
+        if tag_watch is not None:
+            tag_watch.verify(cocotb.log, run_number)
         # Serial TX can keep the monitor running beyond the marker drain.
         assert not uart_monitor.contains(FAIL_MARKER), (
             f"Run {run_number} failed: program printed <<FAIL>> marker"

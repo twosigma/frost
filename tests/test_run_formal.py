@@ -2989,6 +2989,10 @@ FORMAL_TARGETS = [
             "coh_home_engine_prove",
             "coh_home_engine64_prove",
             "coh_home_engine_cover",
+            "coh_home_engine_rvy_prove",
+            "coh_home_engine64_rvy_prove",
+            "coh_home_engine_rvy_cover",
+            "coh_home_engine_rvy_mutant_cover",
         ),
     ),
     FormalTarget(
@@ -3474,6 +3478,12 @@ FORMAL_TARGETS = [
         "cache_tag_merge.sby",
         "Per-16-byte capability-tag merging matches the byte-strobe reference",
         tasks=("bmc", "bmc64", "bmc16", "mutant_cover"),
+    ),
+    FormalTarget(
+        "cpu_axi_master_tags.sby",
+        "RVY external tag boundary: a W beat carries its request's data and tags, a "
+        "response its R beat's, and tags only for an OKAY read of a tag-carrying ID",
+        tasks=("prove", "bmc", "cover", "mutant_cover"),
     ),
     FormalTarget(
         "frost_tag_controller.sby",
@@ -8600,6 +8610,16 @@ SBY_TASKS = [
     ("coh_home_engine_prove", "Resident image values and held service payloads."),
     ("coh_home_engine64_prove", "Sector image values in a two-sector resident line."),
     ("coh_home_engine_cover", "Coincident dirty reply/data and failed SC completion."),
+    (
+        "coh_home_engine_rvy_prove",
+        "RVY: a DMA write tags only granules it wholly writes.",
+    ),
+    ("coh_home_engine64_rvy_prove", "RVY: the same in a two-sector resident line."),
+    ("coh_home_engine_rvy_cover", "RVY: a whole-granule DMA write sets its tag."),
+    (
+        "coh_home_engine_rvy_mutant_cover",
+        "RVY: a first-strobe merge tags a partial granule.",
+    ),
     ("coh_dma_ingress_prove", "DMA credits, payloads, and identity conservation."),
     ("coh_dma_ingress_cover", "Full DMA admission and delayed error completion."),
     (

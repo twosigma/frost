@@ -2,6 +2,10 @@
 coh_home_engine_prove proof
 coh_home_engine64_prove proof wide
 coh_home_engine_cover covers
+coh_home_engine_rvy_prove proof rvy
+coh_home_engine64_rvy_prove proof wide rvy
+coh_home_engine_rvy_cover covers rvy
+coh_home_engine_rvy_mutant_cover covers mutant rvy
 
 [options]
 proof: mode prove
@@ -16,9 +20,14 @@ proof: smtbmc boolector
 covers: smtbmc boolector
 
 [script]
+rvy: verilog_defines -D FROST_RVY=1
+mutant: verilog_defines -D F_CTAG_MUTANT
 read -sv coherence_pkg.sv
+~mutant: read -formal -sv -noautowire cache_tag_merge.sv
+mutant: read -formal -sv -noautowire cache_tag_merge_mutant.sv
 read -formal -sv -noautowire coherence_home_engine.sv
 chparam -set LINE_BYTES 32 -set WAYS 1 coherence_home_engine
+rvy: chparam -set RVY 1 coherence_home_engine
 wide: chparam -set LINE_BYTES 64 coherence_home_engine
 hierarchy -top coherence_home_engine
 script free_undefined.ys
@@ -32,4 +41,6 @@ select -assert-count 9 t:$check r:FLAVOR=cover %i
 ../hw/rtl/lib/cache/coherence_pkg.sv
 ../hw/rtl/lib/cache/coherence_types.svh
 ../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/cache_tag_merge.sv
+cache_tag_merge_mutant.sv
 free_undefined.ys

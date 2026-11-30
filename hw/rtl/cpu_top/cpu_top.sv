@@ -80,7 +80,19 @@ module cpu_top #(
     // memory (see cpu_top/README.md). 0 connects them directly.
     parameter int unsigned MEMORY_LINK_STAGES = 0,
     // A second port can update Normal RAM while the hart is running.
-    parameter bit NORMAL_MEMORY_WRITER = 1'b0
+    parameter bit NORMAL_MEMORY_WRITER = 1'b0,
+    // RVY: where the capability tags of main memory are kept. 0 (internal,
+    // the default): a tag controller at the home's memory port keeps
+    // them in a table at the top of main memory, and the AXI port carries
+    // data only. 1 (external): no tag controller; a line's tags leave on the
+    // AXI port as the low L2_LINE_BYTES/16 bits of WUSER, with the write's
+    // data, and return on RUSER with an OKAY read's data, for the SoC's
+    // memory side to store (bit g for the granule at byte 16g of the beat).
+    // AXI_USER_BITS must then hold them. Nothing in this design clears those
+    // stored tags at a reset, so the memory side must clear them before the
+    // CPU leaves reset: a tag it keeps is a valid capability to the software
+    // that runs next. Without RVY it has no effect.
+    parameter bit EXTERNAL_TAGS = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -295,6 +307,8 @@ module cpu_top #(
     // RVY is on when FROST_RVY is defined, so a defined 0 would build RVY.
     if (riscv_pkg::RvyDefine != 1)
       $fatal(1, "cpu_top: define FROST_RVY as 1 for RVY, or leave it undefined");
+    if (riscv_pkg::RVY && EXTERNAL_TAGS && AXI_USER_BITS < L2_LINE_BYTES / 16)
+      $fatal(1, "cpu_top: external RVY tags need AXI_USER_BITS >= L2_LINE_BYTES/16");
     // Each borrowed lookahead store can have a reader seated in its home fill
     // until the head store completes, so the home needs one fill per borrowed
     // store plus one for the head store.
@@ -973,7 +987,8 @@ module cpu_top #(
       .AXI_ID_BITS(AXI_ID_BITS),
       .AXI_USER_BITS(AXI_USER_BITS),
       .AXI_MEMORY_PROT(AXI_MEMORY_PROT),
-      .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES)
+      .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
+      .EXTERNAL_TAGS(EXTERNAL_TAGS)
   ) cluster_memory (
       .i_coherent_d_valid(cm_d_valid),
       .o_coherent_d_ready(cm_d_ready),

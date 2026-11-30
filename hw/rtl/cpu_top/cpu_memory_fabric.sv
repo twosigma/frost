@@ -23,7 +23,13 @@ module cpu_memory_fabric #(
     parameter int unsigned FETCH_BYTES = 8,
     parameter int unsigned ID_BITS = 6,
     parameter int unsigned USER_BITS = 1,
-    parameter logic [2:0] MEMORY_PROT = 3'b011
+    parameter logic [2:0] MEMORY_PROT = 3'b011,
+    // RVY: the cache client's lines carry one capability tag for each 16
+    // bytes, on the low DATA_BYTES/16 bits of WUSER and RUSER. The uncached
+    // data and fetch clients carry none: their writes clear the tags of the
+    // granules they write and their reads return none. 0 builds none of this.
+    parameter bit RVY = 1'b0,
+    localparam int unsigned Granules = DATA_BYTES >= 16 ? DATA_BYTES / 16 : 1
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -36,10 +42,15 @@ module cpu_memory_fabric #(
     input logic [DATA_BYTES*8-1:0] i_cache_wdata,
     input logic [DATA_BYTES-1:0] i_cache_wstrb,
     input logic [4:0] i_cache_id,
+    // RVY: the tags of a written line, bit g for the granule at byte 16g.
+    input logic [Granules-1:0] i_cache_wctag = '0,
     output logic o_cache_resp_valid,
     output logic [4:0] o_cache_resp_id,
     output logic [DATA_BYTES*8-1:0] o_cache_resp_data,
     output logic o_cache_resp_error,
+    // RVY: the tags of a read line; zero with an error and with a write's
+    // response.
+    output logic [Granules-1:0] o_cache_resp_ctag,
     input logic i_data_valid,
     output logic o_data_ready,
     input logic i_data_write,
@@ -152,6 +163,8 @@ module cpu_memory_fabric #(
   // fills and writebacks, but not for local fetches queued behind the alias.
   wire drain_home = o_alias_drain && !(|stale_ids[31:0]) && queued_id < ID_BITS'(32);
   logic resp_valid;
+  // RVY: the queued request's tags and the response's (zero when off).
+  logic [Granules-1:0] queued_wctag, resp_ctag;
   logic [DATA_BYTES*8-1:0] resp_data;
   logic [1:0] resp_status;
   logic [$clog2(DATA_BYTES)-4:0] fetch_dword_q[2];
@@ -271,6 +284,18 @@ module cpu_memory_fabric #(
   assign o_cache_resp_id = resp_id[4:0];
   assign o_cache_resp_data = resp_data;
   assign o_cache_resp_error = resp_status[1];
+  if (RVY) begin : gen_ctag
+    // Only the cache client's request carries tags into the queue register;
+    // the master applies the same rule by ID and gates the response's tags
+    // to an OKAY read of a cache ID.
+    always_ff @(posedge i_clk) begin
+      if (req_valid && req_ready) queued_wctag <= selected == 0 ? i_cache_wctag : '0;
+    end
+    assign o_cache_resp_ctag = resp_ctag;
+  end else begin : gen_no_ctag
+    assign queued_wctag = '0;
+    assign o_cache_resp_ctag = '0;
+  end
   // The master decodes the data client's ID before its response select.
   logic data_resp_valid;
   assign o_data_resp_valid  = data_resp_valid;
@@ -319,7 +344,9 @@ module cpu_memory_fabric #(
       .DATA_BYTES(DATA_BYTES),
       .ID_BITS(ID_BITS),
       .USER_BITS(USER_BITS),
-      .FLAG_RESP_ID(32)
+      .FLAG_RESP_ID(32),
+      .RVY(RVY),
+      .CTAG_IDS(32)
   ) master (
       .i_clk,
       .i_rst,
@@ -336,12 +363,14 @@ module cpu_memory_fabric #(
       .i_req_wdata(queued_data),
       .i_req_wstrb(queued_strb),
       .i_req_id(queued_id),
+      .i_req_wctag(queued_wctag),
       .o_resp_valid(resp_valid),
       .i_resp_ready(1'b1),
       .o_resp_write(resp_write),
       .o_resp_id(resp_id),
       .o_resp_rdata(resp_data),
       .o_resp_status(resp_status),
+      .o_resp_ctag(resp_ctag),
       .o_resp_valid_id(data_resp_valid),
       .o_resp_ok_id(data_resp_ok),
       .o_read_resp_valid(read_resp_valid),

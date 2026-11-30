@@ -298,6 +298,7 @@ module cluster_alias_read_tb (
       .o_ddr_axi_wvalid(),
       .i_ddr_axi_wready('0),
       .o_ddr_axi_wdata(),
+      .o_ddr_axi_wuser(),
       .o_ddr_axi_wstrb(),
       .o_ddr_axi_wlast(),
       .i_ddr_axi_bvalid('0),
