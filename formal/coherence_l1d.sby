@@ -153,7 +153,7 @@ localschedule: depth 80
 ~covermode: timeout 1200
 # Measured locally at 1,105 s at depth 80; allow 3,600 s for slower CI runners.
 coh_l1d_local_control_bmc: timeout 3600
-streamsnap: timeout 600
+streamsnap: timeout 720
 covermode: mode cover
 covermode: depth 80
 covermode: timeout 600
@@ -224,16 +224,17 @@ streamscript: depth 42
 nostore: depth 24
 bulk: depth 32
 pdr: mode prove
-# Measured locally at 2,631 s (control), 320 s (ep), 4,666 s (store) and
-# 3,923 s (data); each allowance is at least 2.2 times measured time.
+# Before the main merge, control/store/data measured 2631/4666/3923 s.
+# On a4323572d, endpoints measured 515.71 s (529 s process); the 1200 s
+# allowance covers both measurements by at least 2.2 times.
 coh_l1d_stream_free_bmc: timeout 15000
-coh_l1d_stream_free_ep_bmc: timeout 720
+coh_l1d_stream_free_ep_bmc: timeout 1200
 coh_l1d_stream_free_store_bmc: timeout 10320
 coh_l1d_stream_free_data_bmc: timeout 8700
-# Measured locally at 378 s (control), 151 s (store) and 1,028 s (data);
-# each allowance is at least 2.2 times measured time.
+# Before the main merge, control/data measured 378/1028 s. On a4323572d,
+# stores measured 169.11 s (183 s process); 420 s gives at least 2.2 times both.
 coh_l1d_stream_prove: timeout 2400
-coh_l1d_stream_store_prove: timeout 360
+coh_l1d_stream_store_prove: timeout 420
 coh_l1d_stream_data_prove: timeout 2340
 outlier: timeout 2400
 nostore: timeout 3600
@@ -282,7 +283,7 @@ coh_l1d_data_bmc: timeout 3900
 coh_l1d_data1_bmc: timeout 3900
 coh_l1d_data2_bmc: timeout 3900
 coh_l1d_data3_bmc: timeout 3900
-coh_l1d_store_payload_bmc: timeout 1080
+coh_l1d_store_payload_bmc: timeout 1800
 # The zero and full payload BMCs build the L1D with both twin kinds; they
 # took about 40 minutes in earlier runs on a loaded host. The full-line one
 # took 41 minutes and gets about 2.2 times that for slower CI runners.
@@ -315,15 +316,15 @@ zstreamline: depth 31
 # The zero stream line BMC assumes the independently proved buffer lemmas.
 zstreamline: timeout 5400
 zstreamupper: depth 31
-# Endpoint 0 completed in 3382 seconds, and endpoint 2 in 1022
-# seconds. Endpoint 1's read, store, look-ahead, prefetch and remaining-operation
-# parts completed in 1615, 312, 27, 370 and 24 seconds. Each allowance is at
-# least 2.2 times its measurement for slower CI runners.
+# Before the main merge, endpoints 0/2 and endpoint 1 reads measured
+# 3382/1022/1615 s. On a4323572d, endpoint 1 store/look-ahead/prefetch/rest
+# measured 229.43/45.44/413.29/34.69 s. Each allowance is at least 2.2 times
+# its measurement; the long cases still need measurements on the merged tree.
 coh_l1d_zero_stream_upper_ep0_bmc: timeout 9000
 coh_l1d_zero_stream_upper_ep1_read_bmc: timeout 4200
 coh_l1d_zero_stream_upper_ep1_store_bmc: timeout 900
 coh_l1d_zero_stream_upper_ep1_lookahead_bmc: timeout 300
-coh_l1d_zero_stream_upper_ep1_prefetch_bmc: timeout 900
+coh_l1d_zero_stream_upper_ep1_prefetch_bmc: timeout 960
 coh_l1d_zero_stream_upper_ep1_rest_bmc: timeout 300
 coh_l1d_zero_stream_upper_ep2_bmc: timeout 2700
 zprogress: depth 230

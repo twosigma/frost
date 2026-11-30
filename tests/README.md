@@ -399,8 +399,10 @@ release. The profiles also require combined stores, held younger grants
 and store installs from borrowed endpoints. The direct-mapped and wide
 profiles require two simultaneously live write-backs. The wide profile
 also requires AMOs and non-allocating DMA reads.
-With eight store records and grant launch, the direct-mapped profile uses
-4000 writes to reach its seven required same-sector DMA windows.
+DMA reads sample up to eight queued scalar writes near the install frontier,
+so their acceptance-to-grant windows overlap stores draining from an eight-record
+buffer. Cold and random-sector reads remain in the mix. The direct-mapped
+profile retains 4000 writes and its floor of seven same-sector DMA windows.
 
 | Registry entry | Seed | Scalar writes | Configuration |
 | --- | ---: | ---: | --- |

@@ -85,7 +85,7 @@ buffer lemmas, which `coh_l1d_buffer_lemma_stream_prove` proves in under a
 minute, 10 minutes allowed; without them it did not finish its 31 frames in 60
 minutes on a shared host, and with them it took 28 minutes there), the upper-sector endpoint 0 and 2
 cases 150 and 45 minutes, and endpoint 1's read, store, look-ahead, prefetch and
-remaining-operation parts 70, 15, 5, 15 and 5 minutes, all at depth 31;
+remaining-operation parts 70, 15, 5, 16 and 5 minutes, all at depth 31;
 `coh_l1d_zero_stream_bmc` has 20 minutes at depth 250; and
 `coh_l1d_zero_progress_cover` and `coh_l1d_zero_request_cover` have 20 and 40
 minutes at depths 230 and 250. The full-line hold cover
@@ -94,13 +94,13 @@ contract task (`coh_l1d_buffer_contract_bmc`) 15 minutes at depth 30.
 `coh_l1d_answer_bmc` and `coh_l1d_stream_answer_bmc` have 60 minutes each at
 depths 20 and 16.
 `coh_l1d_stream_free_bmc` (control, 250 minutes),
-`coh_l1d_stream_free_ep_bmc` (pairwise endpoint distinctness, 12 minutes),
+`coh_l1d_stream_free_ep_bmc` (pairwise endpoint distinctness, 20 minutes),
 `coh_l1d_stream_free_store_bmc` (store records and acquisitions, 172 minutes)
 and `coh_l1d_stream_free_data_bmc` (read, grant, probe and hit-path checks,
 145 minutes) partition the depth-32 free-input stream BMC;
 `coh_l1d_stream_bmc` has 120 minutes;
 `coh_l1d_stream_prove` (control, 40 minutes), `coh_l1d_stream_store_prove`
-(store limits and exclusion, 6 minutes) and `coh_l1d_stream_data_prove`
+(store limits and exclusion, 7 minutes) and `coh_l1d_stream_data_prove`
 (grant, read, probe, snapshot and atomic checks, 39 minutes) partition
 the unbounded stream PDR assertions;
 `coh_l1d_local_cover` has 15 minutes and `coh_l1d_turn_cover` 20 minutes;
@@ -123,21 +123,24 @@ each, and `coh_array4_port_bmc` has 125 minutes at depth 24. The L1D, store and
 hit-port allowances match in the SBY configurations and the runner.
 Individual SBY tasks can set shorter limits.
 
-`coh_l1d_zero_stream_upper_ep1_prefetch_bmc` passed in 369.3 seconds;
-its 900-second allowance gives 2.44 times that measurement. The hinted
-endpoint 1 CI job allows 155 minutes: its 110 minutes of task allowances plus
-10 minutes for setup use 77.4% of that limit. Its store case passed in 311.1
-seconds; the 900-second allowance gives 2.89 times that measurement.
-Its read case passed in 1,614.5 seconds; the 4,200-second allowance gives
+On `a4323572d`, `coh_l1d_zero_stream_upper_ep1_prefetch_bmc` passed in
+413.29 seconds; its 960-second allowance gives 2.32 times that measurement.
+The hinted endpoint 1 CI job allows 155 minutes: its 111 minutes of task
+allowances plus 10 minutes for setup use 78.06% of that limit. Its store
+case passed in 229.43 seconds; the 900-second allowance gives 3.92 times
+that measurement. The read and endpoint 0/2 measurements below predate
+that merge and still need repeating on the merged tree.
+The read case passed in 1,614.5 seconds; the 4,200-second allowance gives
 2.60 times that measurement. Endpoint 2's case passed in 1,021.1 seconds;
 its 2,700-second allowance gives 2.64 times that measurement. Endpoint 0's
 case passed in 3,381.7 seconds; its 9,000-second allowance gives 2.66 times
 that measurement. The endpoint 0 and 2 CI job allows 260 minutes: 195 minutes
 of task allowances plus ten minutes for setup use 78.8% of that limit.
-`coh_l1d_turn_cover` passed in 475.8 seconds and has a 1,200-second allowance,
-giving 2.52 times that measurement. Its dedicated 40-minute job uses 75% of
+On `a4323572d`, `coh_l1d_turn_cover` passed in 457.44 seconds and has a
+1,200-second allowance, giving 2.62 times that measurement. Its dedicated 40-minute job uses 75% of
 the limit for the task allowance and ten minutes of setup.
-`coh_l1d_zero_stream_line_bmc` passed in 1,876.7 seconds; its 5,400-second
+The following long-task measurements predate `a4323572d` and await the
+merged-tree batch: `coh_l1d_zero_stream_line_bmc` passed in 1,876.7 seconds; its 5,400-second
 allowance gives 2.88 times that measurement. The CI job for the zero schedules allows
 230 minutes: 170 minutes of task allowances plus ten minutes for setup use
 78.3% of that limit.
@@ -150,11 +153,59 @@ payload tasks share a 320-minute job: 240 minutes of task allowances plus
 ten minutes for setup use 78.1% of that limit.
 `coh_l1d_withdraw_zero_bmc` retains the larger 18,000-second allowance
 needed by the store-buffer model. Its 300 minutes plus ten minutes for
-setup fit in the 360-minute job.
+setup use 86.11% of the 360-minute job; this remains margin debt below.
 `coh_l1d_zero_payload_bmc` passed in 2,629.6 seconds; its 7,200-second
 allowance gives 2.74 times that measurement. Its job with the look-ahead
 cover and scheduled stream check allows 240 minutes: 180 minutes of task
 allowances plus ten minutes for setup use 79.2% of that limit.
+
+The following task margins use measurements on `a4323572d`. The larger
+of wrapper, SBY elapsed clock and process time determines the minimum limit.
+The snapshot and store PDR tasks remain in the measured-plan L1D and bridges
+job (350 minutes); increasing their hang backstops does not add proof work.
+
+| Task | Wrapper seconds | Largest measured seconds | Allowance seconds | Allowance / largest |
+| --- | ---: | ---: | ---: | ---: |
+| `coh_l1d_store_payload_bmc` | 774.92 | 781 | 1800 | 2.30 |
+| `coh_l1d_stream_free_ep_bmc` | 515.71 | 529 | 1200 | 2.27 |
+| `coh_l1d_stream_snapshot_prove` | 291.00 | 327 | 720 | 2.20 |
+| `coh_l1d_stream_store_prove` | 169.11 | 183 | 420 | 2.30 |
+| `coh_l1d_zero_stream_upper_ep1_prefetch_bmc` | 413.29 | 421 | 960 | 2.28 |
+
+These allowance-sized jobs include 600 seconds for setup. The store-home
+wide job contains `bmc_wide`, `bmc_wide_second` and `cover_wide`; the other
+12 direct store-home tasks stay together. Fast tests enforce the 80% margin
+for the resized and split jobs.
+
+| CI job | Task allowances seconds | With setup seconds | Job minutes | Used |
+| --- | ---: | ---: | ---: | ---: |
+| Coherence L1D data store payload | 1800 | 2400 | 55 | 72.73% |
+| Coherence L1D data stores | 15000 | 15600 | 330 | 78.79% |
+| Coherence L1D free stream | 15000 | 15600 | 330 | 78.79% |
+| Coherence L1D free stream endpoints | 1200 | 1800 | 40 | 75.00% |
+| Coherence L1D free stream stores | 10320 | 10920 | 230 | 79.13% |
+| Coherence L1D free stream data | 8700 | 9300 | 195 | 79.49% |
+| Coherence L1D multi-endpoint store | 10800 | 11400 | 240 | 79.17% |
+| Coherence L1D zero stream, hinted endpoint 1 | 6660 | 7260 | 155 | 78.06% |
+| Coherence store home | 13800 | 14400 | 310 | 77.42% |
+| Coherence store home wide | 3120 | 3720 | 80 | 77.50% |
+| Hart maintenance | 14400 | 15000 | 345 | 72.46% |
+
+**Store control margin follow-up:** retain all four 18,000-second allowances,
+assertions, assumptions and depth 40. Both full-line jobs now allow 360 minutes.
+None of these four proofs has been partitioned further. The following local
+measurements are from `67f167b7c`, before the main merge; they are evidence for
+the follow-up, not measurements of `a4323572d` or CI estimates. The merged-tree
+long batch must measure them before an exhaustive state partition can be sized.
+The setup-inclusive plans exceed the 17,280-second 80% threshold of a
+360-minute job. The zero job includes its two 60-second component tasks.
+
+| Task | Earlier measurements seconds | Allowance seconds | With setup seconds | Job minutes | Used |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `coh_l1d_zero_bmc` | 8355, 8359 | 18000 | 18720 | 360 | 86.67% |
+| `coh_l1d_full_bmc` | 6460 | 18000 | 18600 | 360 | 86.11% |
+| `coh_l1d_withdraw_zero_bmc` | 8542, 6671 | 18000 | 18600 | 360 | 86.11% |
+| `coh_l1d_withdraw_full_bmc` | 6020 | 18000 | 18600 | 360 | 86.11% |
 
 `coh_l1d_perf_prove` uses depth 4 and a 120-second limit to prove that the
 L1D performance event stream equals the direct serializer delayed by one
@@ -273,8 +324,8 @@ to separate jobs with 160-, 120-, and 160-minute limits. These jobs also run sel
 local-atomic tasks, and the CSR profiling-on job runs the L1D local ownership
 proofs. The hart maintenance proof, its ownership induction, the store-free
 eight-endpoint L1D stream control BMC and its independent unbounded payload
-proof share a job with a 335-minute limit. Their 240 minutes of allowances
-plus ten minutes for setup use 74.6% of that limit. The scripted L1D stream
+proof share a job with a 345-minute limit. Their 240 minutes of allowances
+plus ten minutes for setup use 72.46% of that limit. The scripted L1D stream
 control BMC has its own 165-minute job.
 Hart snapshot ownership runs two additional PDR tasks on the same
 free-state model. The first proves all 286 ownership facts without
@@ -284,7 +335,8 @@ address and phases across G and C. The second task uses the ownership
 facts to prove the other 89 assertions.
 Their two 120-minute task limits and ten minutes for setup fit the
 250-minute job.
-The free-input stream BMC with stores passed in 5,908.8 seconds; its
+Before `a4323572d`, the free-input stream BMC with stores passed in
+5,908.8 seconds; its
 15,000-second allowance gives 2.54 times that measurement. It runs alone
 in a 330-minute job. The four-way hit-port array BMC has its own
 170-minute job. Their 250- and 125-minute allowances, each with ten
@@ -305,7 +357,7 @@ allowance plus setup), and the three-endpoint control assertions run across seve
 dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
 minutes, 71 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 38
 assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
-`coh_l1d_multi_store_bmc` (205 minutes, 19 assertions), `coh_l1d_multi_grant_bmc`
+`coh_l1d_multi_store_bmc` (240 minutes, 19 assertions), `coh_l1d_multi_grant_bmc`
 (360 minutes, 14 assertions), `coh_l1d_multi_atomic_bmc` (200 minutes, 9
 assertions) and `coh_l1d_multi_path_bmc` (275 minutes, 52 assertions).
 The grant allowance uses a CI estimate from paired runs on the same host.
@@ -322,7 +374,7 @@ all 14 assertions and its registered model parameters.
 The zero-line control job runs `coh_l1d_zero_bmc`, its independent
 `coh_l1d_zero_buffer_prove` dependency and the matching component cover
 with a 360-minute limit. The full-line control job runs `coh_l1d_full_bmc`
-alone with a 320-minute limit; the zero-line and full-line
+alone with a 360-minute limit; the zero-line and full-line
 multi-endpoint jobs run `coh_l1d_zero_multi_bmc` and `coh_l1d_full_multi_bmc`
 alone with 330-minute limits, and the zero cover job runs `coh_l1d_zero_cover`
 alone with a 260-minute limit. `coh_l1d_zero_payload_bmc`,
@@ -332,19 +384,19 @@ alone with a 260-minute limit. `coh_l1d_zero_payload_bmc`,
 `coh_l1d_zero_request_cover` share a 230-minute job (170 minutes of
 allowances); the endpoint 0 and 2 upper-sector cases share a 260-minute job
 (195 minutes of allowances), and endpoint 1's five parts share a 155-minute
-job (110 minutes of allowances);
+job (111 minutes of allowances);
 `coh_l1d_full_hold_cover` and `coh_l1d_buffer_contract_bmc` share a 50-minute
 job (35 minutes of allowances); `coh_l1d_full_payload_bmc` runs in
 a 120-minute job; `coh_l1d_full_cover`, `coh_l1d_full_lookahead_cover` and
 `coh_l1d_withdraw_full_cover` share a 340-minute job (326 minutes of
 allowances); and three withdrawn-put jobs
-(`WITHDRAW_ABSORBED_W=1`) run `coh_l1d_withdraw_full_bmc` (320 minutes),
+(`WITHDRAW_ABSORBED_W=1`) run `coh_l1d_withdraw_full_bmc` (360 minutes),
 `coh_l1d_withdraw_zero_bmc` (360 minutes), and both withdrawn-put payload BMCs
-(320 minutes). Five Coherence L1D data jobs run the four single-endpoint word tasks
+(320 minutes). Six Coherence L1D data jobs run the four single-endpoint word tasks
 (330 minutes), the multi-endpoint word tasks two to a job (330 minutes each),
-the payload and grant tasks (350 minutes), and the four-way data task
-(270 minutes). Their task allowances sum to 260, 310, 310, 268 and 250
-minutes, respectively.
+the single-endpoint store payload task (55 minutes), the other store payload
+and grant tasks (330 minutes), and the four-way data task (270 minutes).
+Their task allowances sum to 260, 310, 310, 30, 250 and 250 minutes, respectively.
 The L1D and bridges job runs the remaining L1D tasks and AXI bridge targets
 with a 350-minute limit. The scheduled local real-array checks run in
 three parallel jobs: `coh_l1d_local_data_bmc` checks arbitrary-byte

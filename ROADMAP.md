@@ -359,6 +359,13 @@ checks the ROB, commit pipeline and RAT together. It covers the stored
 mapping clears and rename priority, and distinguishes the native fence flush
 from a delayed translation CSR flush.
 
+Open: partition the four 18,000-second L1D zero/full-line control proofs
+into exhaustive state cases without reducing depth or adding assumptions.
+Their 360-minute CI jobs retain 86.11% allowance plans (86.67% for zero with
+its buffer-state dependencies). The [formal guide](formal/README.md) records
+the earlier measurements and margin debt; the merged-tree long batch must
+provide current measurements before the partitions can be sized.
+
 Open: shipped parameter values for the full-block proofs:
 `data_mem_request_router` with `VARIABLE_UNCACHED=1`, and `tomasulo_wrapper`
 with the core's `SPLIT_RS_DISPATCH`, `ROB_SHARED_LINK_BANK`,

@@ -734,9 +734,11 @@ class ClusterStress:
                 if self.rng.random() < 0.3:
                     sector = BASE + 0x10000 + 32 * self.rng.randrange(256)
                 elif self.stores and self.rng.random() < 0.7:
-                    sector = self.stores[
-                        -1 - self.rng.randrange(min(8, len(self.stores)))
-                    ][0]
+                    # Aim near the install frontier so a DMA read can overlap
+                    # a same-sector pop even with eight queued store records.
+                    first = min(self.installed, len(self.stores) - 1)
+                    index = first + self.rng.randrange(min(8, len(self.stores) - first))
+                    sector = self.stores[index][0]
                 else:
                     sector = BASE + 32 * self.rng.randrange(self.traffic.cpu_sectors)
                 dma = DmaRequest(sector)

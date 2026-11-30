@@ -138,11 +138,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_nostore_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_free_bmc"): 15000,
-    ("coherence_l1d", "coh_l1d_stream_free_ep_bmc"): 720,
+    ("coherence_l1d", "coh_l1d_stream_free_ep_bmc"): 1200,
     ("coherence_l1d", "coh_l1d_stream_free_store_bmc"): 10320,
     ("coherence_l1d", "coh_l1d_stream_free_data_bmc"): 8700,
     ("coherence_l1d", "coh_l1d_stream_prove"): 2400,
-    ("coherence_l1d", "coh_l1d_stream_store_prove"): 360,
+    ("coherence_l1d", "coh_l1d_stream_store_prove"): 420,
+    ("coherence_l1d", "coh_l1d_stream_snapshot_prove"): 720,
     ("coherence_l1d", "coh_l1d_stream_data_prove"): 2340,
     ("coherence_array", "coh_array4_uram_bmc"): 3300,
     ("coherence_array", "coh_array_port_bmc"): 3300,
@@ -164,7 +165,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_data1_bmc"): 3900,
     ("coherence_l1d", "coh_l1d_data2_bmc"): 3900,
     ("coherence_l1d", "coh_l1d_data3_bmc"): 3900,
-    ("coherence_l1d", "coh_l1d_store_payload_bmc"): 1080,
+    ("coherence_l1d", "coh_l1d_store_payload_bmc"): 1800,
     ("coherence_l1d", "coh_l1d_store_grant_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_store_multi_payload_bmc"): 1800,
     ("coherence_l1d", "coh_l1d_store_multi_grant_bmc"): 9600,
@@ -196,7 +197,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_read_bmc"): 4200,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_store_bmc"): 900,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_lookahead_bmc"): 300,
-    ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_prefetch_bmc"): 900,
+    ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_prefetch_bmc"): 960,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_rest_bmc"): 300,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep2_bmc"): 2700,
     ("coherence_l1d", "coh_l1d_answer_bmc"): 3600,
@@ -5326,6 +5327,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence L1D data multi-endpoint, words 0 and 1",
         "Coherence L1D data multi-endpoint, words 2 and 3",
         "Coherence L1D data stores",
+        "Coherence L1D data store payload",
+        "Coherence store home",
+        "Coherence store home wide",
         "Coherence L1D zero payload and stream",
         "Coherence L1D zero schedules",
         "Coherence L1D full-line covers",
@@ -5517,6 +5521,35 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         name for name, items in selected_by_shard.items() if not items
     }
     check_formal_shard_budgets(shard_timeouts_s, selected_limits_s, allowance_shards)
+    # These jobs have allowance-sized plans below 80%, including setup.
+    # The four 18000-second controls retain the explicit debt in formal/README.md.
+    margin_shards = {
+        "Coherence L1D data stores",
+        "Coherence L1D data store payload",
+        "Coherence store home",
+        "Coherence store home wide",
+        "Coherence L1D free stream",
+        "Coherence L1D free stream endpoints",
+        "Coherence L1D free stream stores",
+        "Coherence L1D free stream data",
+        "Coherence L1D multi-endpoint store",
+        "Coherence L1D zero stream, hinted endpoint 1",
+    }
+    for shard_name in margin_shards:
+        planned_s = sum(selected_limits_s[shard_name]) + FORMAL_SHARD_SETUP_S
+        assert planned_s < 0.8 * shard_timeouts_s[shard_name], (shard_name, planned_s)
+    # a4323572d: maximum of wrapper, SBY elapsed clock and process seconds.
+    l1d_measured_s = {
+        "coh_l1d_store_payload_bmc": 781,
+        "coh_l1d_stream_free_ep_bmc": 529,
+        "coh_l1d_stream_snapshot_prove": 327,
+        "coh_l1d_stream_store_prove": 183,
+        "coh_l1d_zero_stream_upper_ep1_prefetch_bmc": 421,
+    }
+    for task, measured in l1d_measured_s.items():
+        limit_s = sby_timeouts["coherence_l1d"][task]
+        assert limit_s == formal_task_timeout_s("coherence_l1d", task)
+        assert limit_s >= 2.2 * measured, (task, limit_s, measured)
 
 
 def test_runner_limits_cover_sby_limits() -> None:
@@ -13573,7 +13606,7 @@ def test_stream_prove_partitions_complete() -> None:
 
     expected_timeouts = {
         "coh_l1d_stream_prove": "2400",
-        "coh_l1d_stream_store_prove": "360",
+        "coh_l1d_stream_store_prove": "420",
         "coh_l1d_stream_data_prove": "2340",
     }
     models = [
@@ -13713,7 +13746,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
     )
     bulk_tasks = {
         "coh_l1d_stream_free_bmc": "15000",
-        "coh_l1d_stream_free_ep_bmc": "720",
+        "coh_l1d_stream_free_ep_bmc": "1200",
         "coh_l1d_stream_free_store_bmc": "10320",
         "coh_l1d_stream_free_data_bmc": "8700",
     }
@@ -15802,7 +15835,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_stream_bmc", 7200),
         ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_prove", 2400),
-        ("coherence_l1d", "coh_l1d_stream_store_prove", 360),
+        ("coherence_l1d", "coh_l1d_stream_store_prove", 420),
         ("coherence_l1d", "coh_l1d_stream_data_prove", 2340),
         ("coherence_l1d", "coh_l1d_stream_outlier_prove", 2400),
         ("coherence_l1d", "coh_l1d_stream_hold_bmc", 3600),
@@ -15860,7 +15893,7 @@ def test_fatal_frame_validation(
         ("coherence_home", "coh_home_control4_ultra_fast_bmc", 1500),
         ("coherence_sc_wa", "sc_wa_s3_cover", 1500),
         ("coherence_l1d", "coh_l1d_stream_free_bmc", 15000),
-        ("coherence_l1d", "coh_l1d_stream_free_ep_bmc", 720),
+        ("coherence_l1d", "coh_l1d_stream_free_ep_bmc", 1200),
         ("coherence_l1d", "coh_l1d_stream_free_store_bmc", 10320),
         ("coherence_l1d", "coh_l1d_stream_free_data_bmc", 8700),
         ("coherence_l1d", "coh_l1d_multi_bmc", 7740),
@@ -15881,7 +15914,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_multi_data1_bmc", 9300),
         ("coherence_l1d", "coh_l1d_multi_data2_bmc", 9300),
         ("coherence_l1d", "coh_l1d_multi_data3_bmc", 9300),
-        ("coherence_l1d", "coh_l1d_store_payload_bmc", 1080),
+        ("coherence_l1d", "coh_l1d_store_payload_bmc", 1800),
         ("coherence_l1d", "coh_l1d_store_grant_bmc", 3600),
         ("coherence_l1d", "coh_l1d_store_multi_payload_bmc", 1800),
         ("coherence_l1d", "coh_l1d_store_multi_grant_bmc", 9600),
