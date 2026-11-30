@@ -2784,11 +2784,9 @@ module coherence_l1d #(
       if (active && phase_q == LookupWait && array_valid && operation_q == LookaheadOp)
         store_read_turn_q <= 1'b1;
       if (store_pop && operation_q == GrantOp) store_read_turn_q <= 1'b1;
-      // A speculative endpoint serving an attached demand consumes the read
-      // turn, matching the demand classification in grant_store_turn_next.
       if (active && ((phase_q == Lookup && operation_q == ReadOp) ||
           ((phase_q == Lookup || phase_q == LookupWait) && operation_q == GrantOp &&
-           !selected_grant_store && (!grant_prefetch_q || ld_pf_attached_q[grant_ep_q]))))
+           !selected_grant_store && !grant_prefetch_q)))
         store_read_turn_q <= 1'b0;
       grant_store_turn_q <= grant_store_turn_next;
       demand_load_grant_hold_q <= demand_load_grant_eligible && !grant_store_turn_next;
