@@ -23,6 +23,14 @@ misaligned engine still wait for retired vector memory. The queue hold is
 not a memory-ordering barrier. Traps flush speculative work while retired
 VIQ entries survive. No instruction bypasses an older unretired ROB entry.
 
+Translation-changing CSRs retain the serializer's separate retired-memory
+drain: [rob_serializer.sv:100](../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv#L100)
+receives the scalar store drain combined with VMT quiet at
+[tomasulo_wrapper.sv:2656](../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv#L2656).
+Retired VMU commands already carry the physical page numbers, latched at
+[vec_vmu.sv:376](../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv#L376);
+element-by-element translation finishes before that instruction retires.
+
 ## CSR writer audit
 
 There are two effects that retired vector arithmetic can still produce:
