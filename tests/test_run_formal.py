@@ -1676,11 +1676,16 @@ FORMAL_TARGETS = [
         "FP forward offers, ROB tag ownership and both station wakeup lanes in the wrapper",
         tasks=(
             "bmc",
+            "bmc_cover",
             "delivery_bmc",
+            "delivery_cover",
             "cover",
             "fifo_prove",
+            "fifo_cover",
             "route_prove",
             "route_cover",
+            "credit_prove",
+            "credit_cover",
         ),
     ),
     FormalTarget(
@@ -2309,6 +2314,14 @@ SBY_TASKS = [
         "Check delivery or recovery of a pipelined result through the registered CDB.",
     ),
     (
+        "bmc_cover",
+        "Reach FP forward wake, engine issue, and recovery covers at the unconstrained BMC depth.",
+    ),
+    (
+        "delivery_cover",
+        "Reach FP forward wake, engine issue, and tag reuse covers at the delivery BMC depth.",
+    ),
+    (
         "route_cover",
         "Reach a stalled FP result and its grant on each registered CDB lane.",
     ),
@@ -2319,6 +2332,18 @@ SBY_TASKS = [
     (
         "fifo_prove",
         "A selected forward word stays in its physical FIFO slot until delivery or recovery.",
+    ),
+    (
+        "fifo_cover",
+        "Reach full FP pipeline FIFO occupancy, service pop, and head delivery.",
+    ),
+    (
+        "credit_prove",
+        "Unbounded proof that fp_pipe_busy blocks FP_RS issue.",
+    ),
+    (
+        "credit_cover",
+        "Reach a staged FP_RS packet blocked by fp_pipe_busy.",
     ),
     ("fp_gate_prove", "FP station engine issue, opcode and busy interlock."),
     ("fp_gate_cover", "FP pipeline bypass, engine release and squashed launch."),
@@ -4455,6 +4480,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "dbq_twin": "bmc",
     "imem_predecode_live": "bmc",
     "dmmu_twin": "bmc",
+    "bmc_cover": "cover",
     "endpoint32": "prove",
     "endpoint56": "prove",
     "fp_engine_twin": "bmc",
