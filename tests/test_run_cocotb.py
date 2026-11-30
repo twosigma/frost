@@ -6699,6 +6699,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=("Early load wakeup across dispatch, CDB contention, and recovery"),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
+    "tomasulo_b2b_wakeup": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_b2b_wakeup",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description=(
+            "Back-to-back issue of ALU operations, loads, stores and multiplies "
+            "on INT_RS's two ALU stage-2 lanes, with held producers and partial flushes"
+        ),
+        verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
+    ),
     "tomasulo_coherence": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_coherence",
         hdl_toplevel_module="tomasulo_wrapper",
