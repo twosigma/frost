@@ -26,10 +26,14 @@
 // adder per slot, and latches the repaired address into the hold register,
 // sending it to the SQ on the next free-port cycle.
 //
-// A newer unready store replaces the slot's candidate; the old store gets
-// its address at MEM_RS issue. Issue cancels a matching candidate before
-// its ROB tag can be reused: the store cannot commit until issue supplies
-// its data. Any flush clears the candidate.
+// A newer unready store replaces the slot's candidate, even on a cycle when
+// the candidate matches; the old store gets its address at MEM_RS issue,
+// unless it was the candidate for one cycle only. Such a displaced store's own
+// done-repair answer has not arrived yet, and when its base was done at
+// dispatch, that answer gives its address through the slot's displaced hold
+// register. Issue cancels a matching candidate or hold before its ROB tag can
+// be reused: the store cannot commit until issue supplies its data. Any flush
+// clears them all.
 // =============================================================================
 module sq_early_addr_pipeline (
     input logic i_clk,
@@ -303,6 +307,31 @@ module sq_early_addr_pipeline (
   logic sq_early_addr_repair_ready_2_q;
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_addr_hold_2_q;
 
+  // Displaced repair. A store that is the candidate for one cycle and is then
+  // replaced has not seen its own done-repair answer: the answer to the
+  // query dispatch registers for its base arrives one cycle later on the
+  // slot's first channel (1 for slot 1, 4 for slot 2). The displaced register
+  // keeps the store for that cycle. When the answer reports the base done
+  // and carries the store's source tag, one adder per slot adds the
+  // immediate, and the address, device flag and ROB tag latch into the
+  // displaced hold register. It sends them on a cycle when neither a fresh
+  // update nor the repair hold takes the slot's SQ port. Like the hold
+  // registers above, it loads on every edge on which it is free and is read
+  // only while displaced_ready is set.
+  logic sq_early_addr_repair_new_q, sq_early_addr_repair_new_2_q;
+  logic sq_early_addr_displaced_valid_q, sq_early_addr_displaced_valid_2_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_displaced_rob_tag_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_displaced_rob_tag_2_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_displaced_src1_tag_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_displaced_src1_tag_2_q;
+  logic [riscv_pkg::XLEN-1:0] sq_early_addr_displaced_imm_q, sq_early_addr_displaced_imm_2_q;
+  logic sq_early_addr_displaced_ready_q, sq_early_addr_displaced_ready_2_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_displaced_hold_tag_q;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_early_addr_displaced_hold_tag_2_q;
+  logic [riscv_pkg::XLEN-1:0] sq_early_addr_displaced_addr_hold_q;
+  logic [riscv_pkg::XLEN-1:0] sq_early_addr_displaced_addr_hold_2_q;
+  logic sq_early_addr_displaced_mmio_hold_q, sq_early_addr_displaced_mmio_hold_2_q;
+
   logic slot1_new_ready_store, slot1_new_unready_store;
   logic slot2_new_ready_store, slot2_new_unready_store;
   assign slot1_new_ready_store   = sq_alloc_req.valid && !o_sq_full && mem_rs_dispatch.src1_ready;
@@ -321,15 +350,74 @@ module sq_early_addr_pipeline (
   assign slot2_mem_rs_issue_kill = i_mem_rs_issue_valid &&
                                    (i_mem_rs_issue_rob_tag == sq_early_addr_repair_rob_tag_2_q);
 
+  // A candidate loaded on the previous edge is displaced when a newer unready
+  // store replaces it, unless MEM_RS issues it on this edge.
+  logic slot1_displace, slot2_displace;
+  assign slot1_displace = slot1_new_unready_store && sq_early_addr_repair_valid_q &&
+                          sq_early_addr_repair_new_q && !slot1_mem_rs_issue_kill;
+  assign slot2_displace = slot2_new_unready_store && sq_early_addr_repair_valid_2_q &&
+                          sq_early_addr_repair_new_2_q && !slot2_mem_rs_issue_kill;
+
+  // The displaced store's answer matches when the base is done and the
+  // channel carries the store's source tag. MEM_RS issue of the store on the
+  // same edge wins, as it does for a candidate.
+  logic slot1_displaced_issue_kill, slot2_displaced_issue_kill;
+  logic slot1_displaced_match, slot2_displaced_match;
+  assign slot1_displaced_issue_kill = i_mem_rs_issue_valid &&
+      (i_mem_rs_issue_rob_tag == sq_early_addr_displaced_rob_tag_q);
+  assign slot2_displaced_issue_kill = i_mem_rs_issue_valid &&
+      (i_mem_rs_issue_rob_tag == sq_early_addr_displaced_rob_tag_2_q);
+  assign slot1_displaced_match = sq_early_addr_displaced_valid_q && done_repair_valid_1_q &&
+      (done_repair_tag_1_q == sq_early_addr_displaced_src1_tag_q) &&
+      !slot1_displaced_issue_kill && !i_flush_all && !i_flush_en;
+  assign slot2_displaced_match = sq_early_addr_displaced_valid_2_q && done_repair_valid_4_q &&
+      (done_repair_tag_4_q == sq_early_addr_displaced_src1_tag_2_q) &&
+      !slot2_displaced_issue_kill && !i_flush_all && !i_flush_en;
+
+  // The displaced hold emits when the port carries neither a fresh update nor
+  // the repair hold, and is free when it is empty or emits this cycle. MEM_RS
+  // issue of its store cancels it.
+  logic slot1_displaced_emit, slot2_displaced_emit;
+  logic slot1_displaced_free, slot2_displaced_free;
+  logic slot1_displaced_accept, slot2_displaced_accept;
+  logic slot1_displaced_hold_kill, slot2_displaced_hold_kill;
+  assign slot1_displaced_emit = sq_early_addr_displaced_ready_q && !slot1_port_taken_by_fresh &&
+                                !sq_early_addr_repair_ready_q;
+  assign slot2_displaced_emit = sq_early_addr_displaced_ready_2_q &&
+                                !slot2_port_taken_by_fresh && !sq_early_addr_repair_ready_2_q;
+  assign slot1_displaced_free = !sq_early_addr_displaced_ready_q || slot1_displaced_emit;
+  assign slot2_displaced_free = !sq_early_addr_displaced_ready_2_q || slot2_displaced_emit;
+  assign slot1_displaced_accept = slot1_displaced_match && slot1_displaced_free;
+  assign slot2_displaced_accept = slot2_displaced_match && slot2_displaced_free;
+  assign slot1_displaced_hold_kill = i_mem_rs_issue_valid &&
+      (i_mem_rs_issue_rob_tag == sq_early_addr_displaced_hold_tag_q);
+  assign slot2_displaced_hold_kill = i_mem_rs_issue_valid &&
+      (i_mem_rs_issue_rob_tag == sq_early_addr_displaced_hold_tag_2_q);
+
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all || i_flush_en) begin
       sq_early_addr_valid_q <= 1'b0;
       sq_early_addr_repair_valid_q <= 1'b0;
       sq_early_addr_repair_ready_q <= 1'b0;
+      sq_early_addr_repair_new_q <= 1'b0;
+      sq_early_addr_displaced_valid_q <= 1'b0;
+      sq_early_addr_displaced_ready_q <= 1'b0;
       sq_early_addr_valid_2_q <= 1'b0;
       sq_early_addr_repair_valid_2_q <= 1'b0;
       sq_early_addr_repair_ready_2_q <= 1'b0;
+      sq_early_addr_repair_new_2_q <= 1'b0;
+      sq_early_addr_displaced_valid_2_q <= 1'b0;
+      sq_early_addr_displaced_ready_2_q <= 1'b0;
     end else begin
+      sq_early_addr_repair_new_q <= slot1_new_unready_store;
+      sq_early_addr_displaced_valid_q <= slot1_displace;
+      sq_early_addr_displaced_ready_q <= slot1_displaced_accept ||
+          (!slot1_displaced_free && !slot1_displaced_hold_kill);
+      sq_early_addr_repair_new_2_q <= slot2_new_unready_store;
+      sq_early_addr_displaced_valid_2_q <= slot2_displace;
+      sq_early_addr_displaced_ready_2_q <= slot2_displaced_accept ||
+          (!slot2_displaced_free && !slot2_displaced_hold_kill);
+
       sq_early_addr_valid_q <= slot1_new_ready_store;
       sq_early_addr_rob_tag_q <= mem_rs_dispatch.rob_tag;
       sq_early_addr_base_q <= mem_rs_dispatch.src1_value[riscv_pkg::XLEN-1:0];
@@ -462,6 +550,40 @@ module sq_early_addr_pipeline (
   assign sq_early_hold_effective_addr   = sq_early_addr_repair_addr_hold_q;
   assign sq_early_hold_effective_addr_2 = sq_early_addr_repair_addr_hold_2_q;
 
+  // Displaced repair registers (see the displaced repair note above). The
+  // displaced register copies the candidate on every edge; its valid bit
+  // names the edges that displace it.
+  wire [32:0] sq_early_displaced_low =
+      {1'b0, done_repair_base_1_q[31:0]} + {1'b0, sq_early_addr_displaced_imm_q[31:0]};
+  wire [32:0] sq_early_displaced_low_2 =
+      {1'b0, done_repair_base_4_q[31:0]} + {1'b0, sq_early_addr_displaced_imm_2_q[31:0]};
+  always_ff @(posedge i_clk) begin
+    sq_early_addr_displaced_rob_tag_q <= sq_early_addr_repair_rob_tag_q;
+    sq_early_addr_displaced_src1_tag_q <= sq_early_addr_repair_src1_tag_q;
+    sq_early_addr_displaced_imm_q <= sq_early_addr_repair_imm_q;
+    sq_early_addr_displaced_rob_tag_2_q <= sq_early_addr_repair_rob_tag_2_q;
+    sq_early_addr_displaced_src1_tag_2_q <= sq_early_addr_repair_src1_tag_2_q;
+    sq_early_addr_displaced_imm_2_q <= sq_early_addr_repair_imm_2_q;
+    if (slot1_displaced_free) begin
+      sq_early_addr_displaced_hold_tag_q <= sq_early_addr_displaced_rob_tag_q;
+      sq_early_addr_displaced_addr_hold_q <= sum_from_low(
+          done_repair_base_1_q, sq_early_addr_displaced_imm_q, sq_early_displaced_low
+      );
+      sq_early_addr_displaced_mmio_hold_q <= sum_device_quadrant(
+          done_repair_base_1_q, sq_early_addr_displaced_imm_q, sq_early_displaced_low
+      );
+    end
+    if (slot2_displaced_free) begin
+      sq_early_addr_displaced_hold_tag_2_q <= sq_early_addr_displaced_rob_tag_2_q;
+      sq_early_addr_displaced_addr_hold_2_q <= sum_from_low(
+          done_repair_base_4_q, sq_early_addr_displaced_imm_2_q, sq_early_displaced_low_2
+      );
+      sq_early_addr_displaced_mmio_hold_2_q <= sum_device_quadrant(
+          done_repair_base_4_q, sq_early_addr_displaced_imm_2_q, sq_early_displaced_low_2
+      );
+    end
+  end
+
   // Select the matching repair base first, then add the immediate once per
   // slot and latch into the hold register. With no match, use zero as the
   // base, giving the immediate.
@@ -539,6 +661,11 @@ module sq_early_addr_pipeline (
       sq_early_addr_update.rob_tag = sq_early_addr_repair_rob_tag_q;
       sq_early_addr_update.address = sq_early_hold_effective_addr;
       sq_early_addr_update.is_mmio = riscv_pkg::pma_device_quadrant(sq_early_hold_effective_addr);
+    end else if (sq_early_addr_displaced_ready_q) begin
+      sq_early_addr_update.valid   = 1'b1;
+      sq_early_addr_update.rob_tag = sq_early_addr_displaced_hold_tag_q;
+      sq_early_addr_update.address = sq_early_addr_displaced_addr_hold_q;
+      sq_early_addr_update.is_mmio = sq_early_addr_displaced_mmio_hold_q;
     end
   end
 
@@ -557,14 +684,22 @@ module sq_early_addr_pipeline (
       sq_early_addr_update_2.address = sq_early_hold_effective_addr_2;
       sq_early_addr_update_2.is_mmio =
           riscv_pkg::pma_device_quadrant(sq_early_hold_effective_addr_2);
+    end else if (sq_early_addr_displaced_ready_2_q) begin
+      sq_early_addr_update_2.valid   = 1'b1;
+      sq_early_addr_update_2.rob_tag = sq_early_addr_displaced_hold_tag_2_q;
+      sq_early_addr_update_2.address = sq_early_addr_displaced_addr_hold_2_q;
+      sq_early_addr_update_2.is_mmio = sq_early_addr_displaced_mmio_hold_2_q;
     end
   end
 
   // Output selection between the fresh ready-base sum and the registered
-  // repair hold flop. Two explicit address copies per slot serve the lower
-  // and upper halves of the store queue.
+  // repair and displaced hold flops. Two explicit address copies per slot
+  // serve the lower and upper halves of the store queue.
   wire [1:0] address_fresh = {sq_early_addr_valid_2_q, sq_early_addr_valid_q};
   wire [1:0] address_held = {sq_early_addr_repair_ready_2_q, sq_early_addr_repair_ready_q};
+  wire [1:0] address_displaced = {
+    sq_early_addr_displaced_ready_2_q, sq_early_addr_displaced_ready_q
+  };
   wire [1:0] address_waiting = {sq_early_addr_repair_valid_2_q, sq_early_addr_repair_valid_q};
   wire [1:0][riscv_pkg::XLEN-1:0] address_fresh_data = {
     sq_early_effective_addr_2, sq_early_effective_addr
@@ -572,28 +707,43 @@ module sq_early_addr_pipeline (
   wire [1:0][riscv_pkg::XLEN-1:0] address_held_data = {
     sq_early_hold_effective_addr_2, sq_early_hold_effective_addr
   };
+  wire [1:0][riscv_pkg::XLEN-1:0] address_displaced_data = {
+    sq_early_addr_displaced_addr_hold_2_q, sq_early_addr_displaced_addr_hold_q
+  };
+  wire [1:0] address_displaced_mmio = {
+    sq_early_addr_displaced_mmio_hold_2_q, sq_early_addr_displaced_mmio_hold_q
+  };
   logic [1:0][riscv_pkg::XLEN-1:0] address_final;
   logic [1:0] mmio_final;
   for (genvar slot = 0; slot < 2; slot++) begin : gen_live_address_final
     wire held_mmio = riscv_pkg::pma_device_quadrant(address_held_data[slot]);
     assign address_final[slot] = address_fresh[slot] ? address_fresh_data[slot] :
-        address_held[slot] ? address_held_data[slot] : '0;
+        address_held[slot] ? address_held_data[slot] :
+        address_displaced[slot] ? address_displaced_data[slot] : '0;
     assign mmio_final[slot] = address_fresh[slot] ? sq_early_effective_mmio[slot] :
-        address_held[slot] ? held_mmio : 1'b0;
-    (* keep = "true", dont_touch = "true" *)logic [1:0] sq_take_lo;
-    (* keep = "true", dont_touch = "true" *)logic [1:0] sq_take_hi;
+        address_held[slot] ? held_mmio :
+        address_displaced[slot] ? address_displaced_mmio[slot] : 1'b0;
+    (* keep = "true", dont_touch = "true" *)logic [2:0] sq_take_lo;
+    (* keep = "true", dont_touch = "true" *)logic [2:0] sq_take_hi;
     assign sq_take_lo[0] = address_fresh[slot] && !i_translation_active;
     assign sq_take_lo[1] = !address_fresh[slot] && address_held[slot] && !i_translation_active;
+    assign sq_take_lo[2] = !address_fresh[slot] && !address_held[slot] &&
+        address_displaced[slot] && !i_translation_active;
     assign sq_take_hi[0] = address_fresh[slot] && !i_translation_active;
     assign sq_take_hi[1] = !address_fresh[slot] && address_held[slot] && !i_translation_active;
+    assign sq_take_hi[2] = !address_fresh[slot] && !address_held[slot] &&
+        address_displaced[slot] && !i_translation_active;
     assign o_sq_early_sq_is_mmio[slot] =
-        (sq_early_effective_mmio[slot] && sq_take_lo[0]) || (held_mmio && sq_take_lo[1]);
+        (sq_early_effective_mmio[slot] && sq_take_lo[0]) || (held_mmio && sq_take_lo[1]) ||
+        (address_displaced_mmio[slot] && sq_take_lo[2]);
     assign o_sq_early_sq_address[slot] =
         (address_fresh_data[slot] & {riscv_pkg::XLEN{sq_take_lo[0]}}) |
-        (address_held_data[slot] & {riscv_pkg::XLEN{sq_take_lo[1]}});
+        (address_held_data[slot] & {riscv_pkg::XLEN{sq_take_lo[1]}}) |
+        (address_displaced_data[slot] & {riscv_pkg::XLEN{sq_take_lo[2]}});
     assign o_sq_early_sq_address_hi[slot] =
         (address_fresh_data[slot] & {riscv_pkg::XLEN{sq_take_hi[0]}}) |
-        (address_held_data[slot] & {riscv_pkg::XLEN{sq_take_hi[1]}});
+        (address_held_data[slot] & {riscv_pkg::XLEN{sq_take_hi[1]}}) |
+        (address_displaced_data[slot] & {riscv_pkg::XLEN{sq_take_hi[2]}});
 `ifndef SYNTHESIS
     always_comb begin
       if (reset_seen_q && !$isunknown(
@@ -648,6 +798,7 @@ module sq_early_addr_pipeline (
         cover (i_rst_n && address_waiting[slot] && (|repair_conditions[slot]) && i_flush_all);
         cover (i_rst_n && address_waiting[slot] && (|repair_conditions[slot]) && i_flush_en);
         cover (i_rst_n && address_held[slot] && (f_translation_q != i_translation_active));
+        cover (i_rst_n && address_displaced[slot] && (f_translation_q != i_translation_active));
         cover (i_rst_n && mmio_final[slot] && !i_translation_active);
         cover (!i_rst_n && (f_translation_q != i_translation_active));
       end
@@ -670,9 +821,10 @@ module sq_early_addr_pipeline (
     p_slot2_address_exact : assert (address_final[1] == sq_early_addr_update_2.address);
   end
 `endif
-  assign o_sq_early_addr_capture_valid = sq_early_addr_valid_q || sq_early_addr_repair_ready_q;
+  assign o_sq_early_addr_capture_valid = sq_early_addr_valid_q || sq_early_addr_repair_ready_q ||
+      sq_early_addr_displaced_ready_q;
   assign o_sq_early_addr_capture_valid_2 = sq_early_addr_valid_2_q ||
-      sq_early_addr_repair_ready_2_q;
+      sq_early_addr_repair_ready_2_q || sq_early_addr_displaced_ready_2_q;
 
 `ifndef SYNTHESIS
   // Check tree selection against a serial priority reference for known inputs.
@@ -758,6 +910,36 @@ module sq_early_addr_pipeline (
       p_repair_hold_2_exact :
       assert (sq_early_addr_repair_addr_hold_2_q ==
               riscv_pkg::XLEN'(f_hold_base_2 + sq_early_addr_repair_imm_2_q));
+    end
+  end
+
+  // A displaced hold carries the store's tag and the channel's base plus its
+  // immediate, captured on the accepting edge, with that sum's device flag.
+  logic [riscv_pkg::XLEN-1:0] f_displaced_addr, f_displaced_addr_2;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] f_displaced_tag, f_displaced_tag_2;
+  wire f_displaced_mmio = riscv_pkg::pma_device_quadrant(f_displaced_addr);
+  wire f_displaced_mmio_2 = riscv_pkg::pma_device_quadrant(f_displaced_addr_2);
+  always @(posedge i_clk) begin
+    if (i_rst_n && slot1_displaced_accept) begin
+      f_displaced_addr <= riscv_pkg::XLEN'(done_repair_base_1_q + sq_early_addr_displaced_imm_q);
+      f_displaced_tag  <= sq_early_addr_displaced_rob_tag_q;
+    end
+    if (i_rst_n && slot2_displaced_accept) begin
+      f_displaced_addr_2 <=
+          riscv_pkg::XLEN'(done_repair_base_4_q + sq_early_addr_displaced_imm_2_q);
+      f_displaced_tag_2 <= sq_early_addr_displaced_rob_tag_2_q;
+    end
+    if (reset_seen_q && i_rst_n && sq_early_addr_displaced_ready_q) begin
+      p_displaced_hold_exact :
+      assert ({sq_early_addr_displaced_hold_tag_q, sq_early_addr_displaced_addr_hold_q,
+               sq_early_addr_displaced_mmio_hold_q} ==
+              {f_displaced_tag, f_displaced_addr, f_displaced_mmio});
+    end
+    if (reset_seen_q && i_rst_n && sq_early_addr_displaced_ready_2_q) begin
+      p_displaced_hold_2_exact :
+      assert ({sq_early_addr_displaced_hold_tag_2_q, sq_early_addr_displaced_addr_hold_2_q,
+               sq_early_addr_displaced_mmio_hold_2_q} ==
+              {f_displaced_tag_2, f_displaced_addr_2, f_displaced_mmio_2});
     end
   end
 `endif

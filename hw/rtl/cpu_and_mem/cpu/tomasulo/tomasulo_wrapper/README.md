@@ -326,12 +326,32 @@ for its base tag on the done-repair channels (1 through 6) or either CDB lane
 adder per slot, and latches the repaired address into the slot's hold register.
 The held address emits on the next cycle that a fresh ready-base store does not
 take the slot's SQ port. A candidate is
-replaced by a newer unready store on the same slot (the old store then gets
-its address at MEM_RS issue), cancelled when MEM_RS issues the store (the
-issue delivers the address anyway), and cleared by any flush. Cancelling at
-issue also keeps a stale candidate from writing into a later store that
+replaced by a newer unready store on the same slot, even on a cycle when it
+matches (the old store then gets its address at MEM_RS issue unless the
+displaced repair below gives it one), cancelled when MEM_RS issues the store
+(the issue delivers the address anyway), and cleared by any flush. Cancelling
+at issue also keeps a stale candidate from writing into a later store that
 reuses the ROB tag: a store cannot complete, and so its tag cannot be reused,
 before MEM_RS issues it.
+
+A store replaced one cycle after it became the candidate stays in the slot's
+displaced register for one more cycle, when the done-repair answer to its own
+base query arrives on the slot's first channel (1 for slot 1, 4 for slot 2).
+When that answer reports the base done and carries the store's source tag, the
+slot adds the immediate with a second adder and latches the address, device
+flag and ROB tag into a displaced hold register, which emits on a cycle when
+neither a fresh update nor the repair hold takes the slot's SQ port. MEM_RS
+issue cancels it, and any flush clears it.
+
+A copy loop dispatches a store per slot on consecutive cycles after its pointer
+increment has completed but before it commits, so an iteration's stores share
+one base tag. The first store on each slot is replaced before any done-repair
+answer for that tag has arrived. Each later store except the last matches the
+answer to the previous store's query on the cycle it is replaced, and loses
+that match to the replacement. Without the displaced register only the last
+store on each slot got an early address, and when dispatch ran ahead of the
+store queue the next iteration's loads waited for the others' addresses; with
+it, every store gets one.
 
 Under data translation the early address goes through the
 data MMU's opportunistic lookup and is dropped unless that lookup hits and
