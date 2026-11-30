@@ -16,8 +16,9 @@ take a forwarded value, hit the L0, or read memory, move into `cdb_stage`,
 and free.
 
 The queue is [`load_queue.sv`](load_queue.sv). Issue selection is in
-[`lq_issue_selector.sv`](lq_issue_selector.sv), the L0 in
-[`lq_l0_cache.sv`](lq_l0_cache.sv), and [`load_unit.sv`](load_unit.sv)
+[`coherent_lq_issue_selector.sv`](coherent_lq_issue_selector.sv) (checked in
+simulation and formal against [`lq_issue_selector.sv`](lq_issue_selector.sv)),
+the L0 in [`lq_l0_cache.sv`](lq_l0_cache.sv), and [`load_unit.sv`](load_unit.sv)
 extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 
 ## Parameters
@@ -38,6 +39,7 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 | `REGISTERED_SECTOR_MATCH` | 0; 1 in the core | Register each entry's same-sector matches against coherent L1D holders and store pushes (described below) |
 | `STORE_STRB_PMA_CHECKED` | 0; 1 in `tomasulo_wrapper` | Producer qualifies `i_cache_store_strb` with the store address's PMA |
 | `PROBE_LAUNCH` | 0; 1 in the core when `CACHED_TIER_EN` is set | An ordinary cached load reads memory in its probe cycle ([Launch during the probe](#launch-during-the-probe)) |
+| `VECTOR` | 0; passed from `tomasulo_wrapper` | Accept head-serialized vector low-BRAM store invalidations (`i_vec_inval_*`) on L0 port 2 and the LR reservation register |
 
 FROST passes a 512-entry L0 when Normal read caching is enabled; the raw LQ
 and strict CPU profile retain the 128-entry default. Cache depth does not
@@ -400,7 +402,7 @@ never speculatively: it leaves the LQ only at the ROB head.
 It may probe the SQ and hand off to the
 [data-memory router](../../cpu_ooo/memory_if/data_mem_request_router.sv)
 while older committed stores still drain, since neither step touches the
-device. A device-quadrant load outside the MMIO and APLIC windows reads
+device. A device-quadrant load outside the MMIO, APLIC, and IMSIC windows reads
 nothing: it faults instead (see [Completion](#completion)).
 
 The router parks every device request in its one-entry request register and
@@ -445,7 +447,7 @@ signal from cpu_ooo back into the router:
 | N | The LQ hands off the load at the ROB head; the router's pending bit sets at the edge |
 | N+1 | `o_device_request_pending` is high; cpu_ooo's `device_read_shield_q` and the router's `device_request_pending_q` set at the edge |
 | N+2 | The trap unit sees the shield; `device_accept_armed_q` sets at the edge |
-| N+3 | Accept, with interrupts already held; the response arrives at N+4 |
+| N+3 | Accept, with interrupts already held; the response arrives after variable AXI R latency (or at N+4 with `VARIABLE_UNCACHED=0`) |
 
 An interrupt taken at N+1 or earlier flushes by N+2, which blocks arming and
 cancels the request with no response owed. From N+2 until the load commits,
@@ -454,8 +456,8 @@ flush, write-port and drain conditions are checked again at accept.
 
 A take that is already armed goes first. While the trap unit reports an armed
 interrupt or halt take (`o_int_take_armed`), the device shield is down and no
-AMO, LR, SC, coherent atomic or misaligned-access engine holds the head,
-cpu_ooo holds back the next device access: the router keeps the parked request
+AMO, LR, SC, coherent atomic, misaligned-access engine, or head-executed vector
+memory operation holds the head, `cpu_ooo` holds back the next device access: the router keeps the parked request
 but does not report it pending, so the shield does not rise and the request
 does not arm, and a precise uncached store does not raise the shield either.
 The take follows once committed stores drain, and its flush cancels the parked
@@ -466,11 +468,16 @@ drained. An access already under the shield completes before the take.
 
 While the shield defers an interrupt, the trap unit holds commit only while
 that interrupt arms. A parked Device read waits for older committed stores
-to complete before arming. Progress requires those stores and the read's
-memory response to complete. The simulation watchdog in `cpu_ooo` allows
-65,536 cycles for the older-store drain, including cache initialization,
-and 4,096 cycles for read service and commit after drain. Each counter
-accumulates its phase's cycles until reset or shield release.
+to complete before arming, and a precise uncached store waits for them
+under the same shield before it launches. Progress requires those stores and
+the access's own response to complete. An interrupt take waits for committed
+stores and retired vector memory operations to drain whether or not the
+shield is up. The simulation watchdog in `cpu_ooo` counts each shielded cycle
+once: toward 65,536 cycles while that drain is incomplete
+(`sq_committed_empty_for_trap` low), which covers cache initialization such
+as the L2's reset sweep, and otherwise toward 4,096 cycles, the time the
+shield alone defers interrupts. Each counter accumulates its phase's cycles
+until reset or shield release.
 
 ## L0 cache
 
@@ -504,7 +511,7 @@ replace newer L0 store data. Each invalidation source has its own port:
 | SQ store write | Dword | At launch, suppress same-cycle hits; update selected bytes for eligible Normal memory, otherwise invalidate |
 | SQ cached cbo.zero | 64-byte block (eight entries, tag-blind) | At launch, suppress same-cycle hits in the block and invalidate it; an in-flight load of the block fills no L0 entry |
 | SQ cbo.flush / cbo.inval | 64-byte block (eight entries, tag-blind) | The cycle the entry frees, without a write; as for cached cbo.zero, including an in-flight load of the block |
-| AMO write | Dword | When the write completes |
+| AMO write / vector low-BRAM store (`VECTOR=1`) | Dword | When the AMO write completes, or on `i_vec_inval_valid` (both head-serialized on L0 port 2) |
 | DMA write | 32-byte line (four entries, tag-blind) | On the coherence port's invalidation edge; a same-cycle hit is suppressed |
 
 A Normal write-through store updates a matching dword using its byte enables.
@@ -533,7 +540,9 @@ on the data-memory read-address path.
 
 `L0_CACHE_DEPTH` comes down from `frost` and must be a power of two from 8 to
 2^28: the index must reach above the four-dword DMA line, and the tag
-(physical address bits 31 and below) needs at least one bit. Nothing else is
+(`riscv_pkg::PhysAddrBits - 3 - $clog2(L0_CACHE_DEPTH)` bits, covering all
+configured physical address bits above the index) retains at least one bit at
+the 32-bit minimum `PhysAddrBits`. Nothing else is
 sized from it. Regressions cover 128, 256 and 512 entries; larger sizes have not
 been evaluated for resources or timing.
 

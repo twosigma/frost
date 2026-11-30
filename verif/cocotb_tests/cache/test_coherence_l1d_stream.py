@@ -49,15 +49,15 @@ class StreamPrivate(Private):
                     and self.get("update_ready")
                 ):
                     self.install_touches.append(self.get("grant_touch_q"))
+                # The hit port finds a hint resident (PREFETCH_PORT), so the
+                # hint is dropped without a controller lookup.
                 if (
-                    self.get("phase_q") == 2
-                    and self.get("array_valid")
-                    and self.get("operation_q") == 7
-                    and self.get("array_hit")
+                    self.get("hint_known_q")
+                    and not self.get("hint_absent_q")
                     and self.get("o_read_valid")
                     and not self.get("i_read_ready")
                 ):
-                    self.resident_hints_while_held.append(self.get("lookup_addr_q"))
+                    self.resident_hints_while_held.append(self.get("hint_addr_q"))
                 for ep in range(self.endpoints):
                     if (self.get("o_d_valid") & self.get("i_d_ready")) >> ep & 1:
                         bits = (self.get("o_d") >> (ep * (self.p + 312))) & (
@@ -840,6 +840,54 @@ async def stream_page_end_and_atomic_cancellation(dut: Any) -> None:
 
 
 @cocotb.test()
+async def resident_hint_keeps_next_absent_hint(dut: Any) -> None:
+    """Check and acquire the hint immediately after a resident hint is dropped."""
+    b = StreamPrivate(dut)
+    if b.endpoints < 4:
+        return
+    await b.reset()
+    base = 0x80000020
+    resident, absent = base + 64, base + 96
+    await b.issue(7, resident)
+    await b.drain(1)
+    await b.seed_before(base)
+    await b.issue(0, base)
+    await b.requests_at_least(1)
+    await b.grant(0)
+    await b.release(0)
+    await b.issue(1, base + 32)
+    dropped = consumed = checked = False
+    for _ in range(250):
+        if (
+            b.get("hint_valid_q")
+            and b.get("hint_addr_q") == resident
+            and b.get("hint_known_q")
+            and not b.get("hint_absent_q")
+        ):
+            assert not dropped
+            dropped = True
+        if dropped and b.get("stream_consume") and not consumed:
+            assert b.get("stream_addr") == absent
+            consumed = True
+            await b.tick()
+            assert b.get("hint_valid_q"), "resident result discarded the next hint"
+            assert b.get("hint_addr_q") == absent and not b.get("hint_known_q")
+            continue
+        if consumed and b.get("hint_port_take") and b.get("hint_addr_q") == absent:
+            checked = True
+        if any(request[2] == absent for _, request in b.requests):
+            break
+        await b.tick()
+    assert dropped and consumed and checked
+    matches = [(ep, r) for ep, r in b.requests if r[2] == absent]
+    assert len(matches) == 1, "the next absent hint was not acquired exactly once"
+    ep, request = matches[0]
+    assert request[0] == 0 and b.get("ld_prefetch_q") >> ep & 1
+    assert not any(r[2] == resident for _, r in b.requests)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
 async def resident_hint_preserves_waiting_data(dut: Any) -> None:
     """Discard a resident hint without overwriting a held demand word."""
     b = StreamPrivate(dut)
@@ -901,11 +949,15 @@ async def cancellation_at_each_unaccepted_stage(dut: Any) -> None:
                 hint = b.get("hint_valid_q") and not b.get("hint_checked_q")
                 checked = b.get("hint_valid_q") and b.get("hint_checked_q")
                 selected = b.get("operation_q") == 7
+                # The hit port's absent verdict waits in Idle; the selected
+                # hint then decides its acquisition in one cycle, without a
+                # lookup.
+                absent = b.get("hint_known_q") and b.get("hint_absent_q")
                 reached = (
                     hint,
                     checked and phase == 0,
-                    selected and phase == 1,
-                    selected and phase == 2 and b.get("array_valid"),
+                    checked and absent and phase == 0,
+                    selected and phase == 2,
                     selected and phase == 3,
                 )[stage]
                 if reached:
@@ -1715,12 +1767,22 @@ async def attached_answers_bound_a_ready_hit(dut: Any) -> None:
             await b.issue(slot, missing + 8 * (slot % 4))
         await b.tick(25)
         assert b.get("rd_wait_q") & 0x7E == 0x7E
-        await b.send_grant(0)
+        # Finish installation before offering the hit, so its port read cannot
+        # collide with the grant's same-set write. All seven answers remain held.
+        await b.grant(0)
         await b.issue(7, resident + 8)
-        take = hit = None
+        take = hit = refused = None
         for _ in range(80):
             if b.get("path_take") and b.get("path_id_q") == 7:
                 take = b.cycles
+            # The launched grant lookup (GRANT_LAUNCH) can hold the hit port
+            # in the hit's stage-1 cycle; read selection then serves it.
+            if (
+                b.get("path_offer")
+                and b.get("path_id_q") == 7
+                and not b.get("path_ready")
+            ):
+                refused = b.cycles
             if b.get("s4_valid_q") and b.get("s4_slot_q") == 7:
                 hit = b.cycles
             if b.get("rd_ready_q") & 128:
@@ -1728,7 +1790,10 @@ async def attached_answers_bound_a_ready_hit(dut: Any) -> None:
             await b.tick()
         else:
             raise AssertionError("Unrelated hit did not become ready")
-        assert take is not None and hit == take + 3
+        if take is None:
+            assert refused is not None and hit is None, (refused, hit)
+        else:
+            assert hit == take + 3
         await b.tick(17 if stalled else 0)
         ahead = []
         reuse = None

@@ -129,6 +129,16 @@ Svpbmt: a platform with devices that have read side effects outside the physical
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
 
+Vector memory path: the vector unit's cached loads and stores bypass the L1D
+and reach the L2 through the coherent DMA port. Every such request probes the
+L1D, with no filter for lines the L1D cannot hold. The L2's stream prefetcher
+does not train on these requests, and vector stores reach the L2 as 32-byte
+halves, so a miss fetches the 64-byte line before merging. Planned work adds a
+filter so coherent DMA requests skip the probe when the L1D cannot hold the
+line, prefetch training on vector reads, full-line writes from vector stores,
+and faster sector issue in `vec_vmu` beyond the concurrent-context and
+request-queue work in John Goodacre's vector performance study.
+
 ## SMP
 
 Two harts on the X3 first, sharing one L2, with RVWMO litmus tests and Debian
@@ -305,6 +315,17 @@ path, `L1D_NUM_MSHR` sets the L1D's request endpoints, eight on X3, so up to
 seven load misses go to the home. `L2_NUM_MSHR` sets the home's fills, eight
 on X3, and the home's stream prefetcher adds up to four requests of its own.
 
+Alongside the hit-path and streaming-load work in Linux performance, items 8
+and 9, one controller handles the L1D's misses, fills, and store updates in
+turn, and fills 32-byte sectors against the L2's 64-byte lines. Planned work
+would fill or install both sectors of a line at once, and let fills and store
+updates go ahead without holding up lookups.
+
+In `ddr_bench`'s `streams_aliased_read`, four streams that map to the same L2
+sets lose most of their prefetches with 4-way sets. Planned work evaluates a
+hashed L2 set index or more ways, measured against the `streams_aliased_read`
+kernel in `ddr_bench`.
+
 ## Verification
 
 Each started main CI run checks one generated vector program per form
@@ -347,13 +368,13 @@ four early-load-wakeup checks. The store queue's precise uncached rule is
 checked in simulation only, not proved of the ROB and cpu_ooo.
 
 Open: restore the four-record store-boundary partitions
-(`coherence_store_boundary:bmc_four_control` and `bmc_four_value_0` through
-`bmc_four_value_3`, currently at depth 114 with the L1D hit path) to depth
-120, and further shorten `bmc_four_value_0` and
-`bmc_intervening_other_value`. Splitting by assertion partition and
-watched-store / sector case brought every partition under 15,840 s;
-restoring depth 120 needs additional lemmas, smaller check cones, or model
-refinement.
+(`coherence_store_boundary:bmc_four_control`, `bmc_four_value_0_w0` through
+`bmc_four_value_0_w3`, and `bmc_four_value_1` through `bmc_four_value_3`,
+currently at depth 114 with the L1D hit path) to depth 120, and further
+shorten `bmc_intervening_other_value`. Splitting by assertion partition,
+load-issue window, and watched-store / sector case brought every partition
+under 15,840 s; restoring depth 120 needs additional lemmas, smaller check
+cones, or model refinement.
 
 Open: `coherence_store_boundary:cover_edges_same_combined` reaches its three
 covers on the back-to-back schedule without itself requiring that the two
@@ -390,7 +411,7 @@ induction from the state after reset with every other register free.
 Two PDR tasks check maintenance with unspecified initial values left
 free. One proves all 286 ownership facts. The other assumes those
 facts and proves the remaining 89 assertions.
-Forty-five other `.sby` files run such an optimization after their own
+Thirty-nine other `.sby` files run such an optimization after their own
 `setundef` or without one, and nineteen files in `DONT_CARE_OPEN` (one of
 them without `opt`: `coherence_read_capture.sby`) run a plain `memory_map`.
 Planned: `-keepdc` in those files, re-measured. In every command of every script, the fast check
@@ -401,11 +422,12 @@ lists as open it pins every other command, in order. It also pins commands
 that read undefined bits as defined, in the scripts above and in the
 17 in-script comparisons (which run `equiv_simple` after opening both
 forms with `free_undefined.ys` and prove every point).
-`rs_payload_twin.sby` starts both copies from a zero state; the
-store-home BMCs run `peepopt`, and its compact covers `abc` and
-`opt -fine`, which merges equal multiplexer output bits; the load-queue
-capture checks run `abc` after cutting every flip-flop; and the AXI
-bridge's partitions map their assertions with a file of their own. In
+`rs_payload_twin.sby` starts both copies from a zero state; `immu_bare.sby`
+runs `opt -purge`; the store-home BMCs run `peepopt`, and both its compact
+covers and `coherence_sc_wa.sby`'s covers run `abc` and
+`opt -keepdc -mux_bool -fine`, which merges equal multiplexer output bits;
+the load-queue capture checks run `abc` after cutting every flip-flop; and
+the AXI bridge's partitions map their assertions with a file of their own. In
 files named above, the L1D conflict proofs run `opt -full` and `sat` after
 cutting every flip-flop. The hart reset-state task starts from `sim`'s
 state after the reset cycle. The original two hart maintenance covers
@@ -589,6 +611,10 @@ Priorities, guided by the performance counters and timing reports:
    ROB, and load-queue sizes currently show little gain, and a second memory
    port would add little. A third lane is worth considering only if front-end
    and memory work leave issue width as the limit.
+8. Dispatch at a nearly full reorder buffer. When a two-instruction bundle is
+   present and only one reorder-buffer entry is free, neither dispatch slot
+   fires, because the bundle needs two entries. Letting the older instruction
+   dispatch alone would use that last entry instead of stalling both slots.
 
 Performance changes must improve general workloads, never by recognizing
 benchmark code, PCs, or data patterns. They must pass the full regression in
@@ -621,6 +647,12 @@ and targeted microbenchmarks give these items:
    streaming scale, add and triad loops spend less than 0.3%. Taking
    ownership of a single 32-byte sector without fetching its 64-byte home
    line would still need per-sector L2 validity tracking.
+   Hiding store-miss latency is still open. A first version checked the
+   next store record's sector on the hit port while the head record
+   installed, and gave a record that would miss the look-ahead turn first.
+   It gained much less than estimated and made the target clock harder to
+   meet, so it was not merged; a lighter version may still be worth
+   building.
 2. Data translation. Under Sv39, a clean hit in any of the 16 DTLB entries
    sends a load or store directly to DMMU stage S2. Faults, concurrent
    refills and mixed-attribute superpages go through S1.
@@ -754,18 +786,17 @@ and targeted microbenchmarks give these items:
     the start of a fetch word that does not pair with the next one, and
     alignment flags (`-falign-loops`, `-falign-jumps`) for self-built
     software.
-11. Cached load launch. When the store queue is not empty, a staged load to
-    cached DDR waits for its store-queue probe verdict before launching its
-    read; an option on `main`, switched off by default (`LQ_PROBE_LAUNCH`),
-    lets an ordinary cached DDR load that misses the L0 launch during the
-    probe instead. If the verdict finds no overlapping older store and the
-    load misses the L0, the read is kept; if an older store forwards, blocks
-    or has an unknown address, or if the L0 hits or a flush occurs, the
-    speculative read is discarded. Device loads, LRs, AMOs, misaligned or
-    faulting loads, and low-BRAM loads keep waiting for the verdict. Enabling
-    the option for cached memory is in progress, with an optional filter to
-    skip early launch on matching older store addresses if forwarding
-    discards too many reads. A combinational store-queue probe at load
+11. Cached load launch. By default in the CPU and SoC tops
+    (`LQ_PROBE_LAUNCH=1`, gated by `CACHED_TIER_EN`), an ordinary cached DDR
+    load that misses the L0 launches its read during the store-queue probe
+    when the store queue is not empty. If the verdict finds no overlapping
+    older store and the load misses the L0, the read is kept; if an older
+    store forwards, blocks or has an unknown address, or if the L0 hits or a
+    flush occurs, the speculative read is discarded. Device loads, LRs, AMOs,
+    misaligned or faulting loads, and low-BRAM loads still wait for the
+    verdict. An optional filter to skip early launch on matching older store
+    addresses if forwarding discards too many reads remains open. A
+    combinational store-queue probe at load
     staging is an alternative that would also cover low-BRAM loads, but
     places the store-queue compare, L0 lookup and capture in one cycle and
     carries higher risk at the target clock.

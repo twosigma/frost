@@ -30,15 +30,18 @@
  * Counter indices must match the RTL; see "Numbering contract" in
  * hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/README.md.
  *
- * A snapshot captures counters 0-105. The capture loop runs before a
- * benchmark's timed region, so it and the snapshot layout stay fixed: changing
- * either changes the code and stores that precede the timer. The 28 cache
- * counters (106-133) are read after the region instead, into caller-bound
- * arrays. Hardware keeps the preceding cache snapshot, so both ends of the
- * region are still available then. A snapshot holds its array's address in
- * cache_counters_addr, a 32-bit field in what would otherwise be alignment
- * padding at offset 20. A build without the counters (PERF_COUNTERS=0) reads
- * mperfcount as 0: snapshots then hold no counters and every delta is 0.
+ * A snapshot captures counters 0-105, records cycle/instret timestamps, then
+ * zeroes and reads the counter array. Its timestamps therefore precede that
+ * loop; callers that need kernel-only cycles must read their own timer after
+ * the starting snapshot and before the ending snapshot. Keep the capture code
+ * and snapshot layout fixed: existing callers depend on their code and stores
+ * before the timer. The 28 cache counters (106-133) are read after the region
+ * instead, into caller-bound arrays. Hardware keeps the preceding cache
+ * snapshot, so both ends of the region are available then. A snapshot holds
+ * its array's address in cache_counters_addr, a 32-bit field in what would
+ * otherwise be alignment padding at offset 20. A build without the counters
+ * (PERF_COUNTERS=0) reads mperfcount as 0: snapshots then hold no counters and
+ * every delta is 0.
  */
 
 enum tomasulo_profile_counter_idx {

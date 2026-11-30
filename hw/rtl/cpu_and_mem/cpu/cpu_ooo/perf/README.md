@@ -46,9 +46,8 @@ ignore writes, and writes to the read-only ones still trap. The C library then
 sees no counters, every delta is 0, and reports print
 `Profiling counters: absent`.
 
-Taking a snapshot runs code before the timed region, which can change
-predictor state, so compare scores only between runs built with the same
-setting.
+Snapshot capture and counter reads can change predictor state, so compare
+scores only between runs built with the same setting and snapshot placement.
 
 ## CSR interface
 
@@ -216,11 +215,8 @@ same-cycle alignment with other counters shifts.
 | 40 | `MEM_RS_TWO_READY_ONE_ISSUED` | cycle | MEM_RS issued while two or more entries had all operands ready, so its single issue port was the limit (registered in the RS, one cycle late) |
 | 41 | `CDB_OVERSUBSCRIBED` | cycle | Three or more FU completions requested the two-lane CDB, so at least one had to wait (registered in the wrapper, one cycle late) |
 
-The IF 2-wide rate is 24 / 23. Counters 25–30 are mutually exclusive. Their
-sum equals the 1-wide handoffs (23 − 24), except for handoffs held 1-wide by a
-pending slot-1 prediction (such as a released predecessor whose slot-2 branch,
-compressed or 32-bit at an odd halfword, waits for its own slot-1 handoff),
-which go uncounted.
+The IF 2-wide rate is 24 / 23. Counters 25–30 are mutually exclusive and
+partition the 1-wide handoffs, so their sum equals `23 − 24`.
 
 The dispatch 2-wide rate is 32 / 0, and the number of instructions
 dispatched is 0 + 32.
@@ -511,7 +507,10 @@ garbage value that later gets used as the cache-counter array address.
 
 `tomasulo_profile_take_snapshot()` writes 1 to `mperfctl`, records
 `rdcycle64()` and `rdinstret64()`, then reads indices 0–105 through `mperfsel`,
-`mperfdata`, and `mperfdatah`.
+`mperfdata`, and `mperfdatah`. These timestamps precede the counter-array
+zeroing and read loop. For kernel-only cycles, take separate cycle readings
+after the starting snapshot and before the ending snapshot, as `ddr_bench`
+does. Its instruction and profiling-counter deltas still span the snapshots.
 
 `tomasulo_profile_read_cache_pair()` reads the current (end) and preceding
 (start) cache snapshots into the two bound 28-entry arrays. It reads only the

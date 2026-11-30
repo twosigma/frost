@@ -1143,6 +1143,7 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
     grant_cycle = None
     direct_d_seen = False
     direct_tag_seen = False
+    launched = False
 
     await b.set(
         i_address=target,
@@ -1160,6 +1161,8 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
             direct_d_seen = True
         if int(dut.home.direct_tag_valid.value):
             direct_tag_seen = True
+        if int(dut.hart.grant_launch.value):
+            launched = True
         if (
             d_accept_cycle is None
             and int(dut.home.i_d_valid.value)
@@ -1198,7 +1201,7 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
     dut._log.info(
         f"cluster L1D-miss/L2-hit fast={int(fast)} links={links} misses={misses} "
         f"round_trip={round_trip} home_d_to_tag={home_d_to_tag} "
-        f"home_d_to_grant={home_d_to_grant}"
+        f"home_d_to_grant={home_d_to_grant} launched={int(launched)}"
     )
     assert direct_d_seen == fast
     assert direct_tag_seen == fast
@@ -1206,8 +1209,226 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
     assert home_d_to_grant == (10 if fast else 12)
     if links == 0 and misses == 1:
         # Endpoint 0 answers after L1D installation: 27 cycles off, 25 on (-2).
-        assert round_trip == (25 if fast else 27)
+        # A grant the L1D launches from Idle (GRANT_LAUNCH) installs one cycle
+        # sooner, so the load answers in 26 and 24.
+        assert round_trip == (25 if fast else 27) - int(launched)
     elif links == 0 and misses >= 2:
         # Nonzero load endpoints answer on the grant's first lookup cycle:
-        # 22 cycles off, 20 on (-2).
+        # 22 cycles off, 20 on (-2), with or without the launch.
         assert round_trip == (20 if fast else 22)
+
+
+class LaunchWatch(Cluster):
+    """Count the L1D's grant launches and grant answers on every cycle."""
+
+    def __init__(self, dut: Any) -> None:
+        """Start every count at zero."""
+        super().__init__(dut)
+        self.counts = dict.fromkeys(
+            (
+                "launch",
+                "answer",
+                "bypass",
+                "blocked",
+                "answer_beside_ready",
+                "launch_in_set",
+                "launch_beside_atomic",
+            ),
+            0,
+        )
+        self.watch_set: int | None = None
+
+    def hart(self, name: str) -> int:
+        """Read an L1D signal."""
+        return int(getattr(self.dut.hart, name).value)
+
+    async def tick(self, count: int = 1) -> None:
+        """Count the cycle's events, then advance the clock."""
+        for _ in range(count):
+            if not self.get("i_rst"):
+                launch = self.hart("grant_launch")
+                answer = self.hart("grant_answer")
+                # A grant answer bypasses when it takes the free response
+                # register (the fill bypass) in its answer cycle.
+                bypass = int(bool(answer and self.hart("bypass_fill")))
+                c = self.counts
+                c["launch"] += launch
+                c["answer"] += answer
+                c["bypass"] += bypass
+                c["blocked"] += int(bool(answer and not bypass))
+                c["answer_beside_ready"] += int(
+                    bool(answer and self.hart("rd_response"))
+                )
+                if launch and self.watch_set is not None:
+                    sets = 1 << len(self.dut.hart.insert_lookup_set_q)
+                    grant_addr = self.hart("lookup_prepared_addr")
+                    c["launch_in_set"] += int(
+                        (grant_addr >> 5) % sets == self.watch_set
+                    )
+                c["launch_beside_atomic"] += int(
+                    bool(
+                        launch
+                        and self.hart("atomic_q")
+                        and self.hart("atomic_granted_q")
+                        and self.hart("grant_atomic_set")
+                    )
+                )
+            await super().tick()
+
+
+def dword(b: Cluster, address: int) -> int:
+    """Return the backing memory's dword at an address."""
+    line = b.memory.get(address & ~63, 0)
+    return (line >> (8 * (address & 63))) & ((1 << 64) - 1)
+
+
+def seed(b: Cluster, address: int, value: int) -> None:
+    """Place a dword in the backing memory."""
+    line = address & ~63
+    shift = 8 * (address & 63)
+    old = b.memory.get(line, 0) & ~(((1 << 64) - 1) << shift)
+    b.memory[line] = old | (value << shift)
+
+
+@cocotb.test()
+async def grant_answers_under_response_back_pressure(dut: Any) -> None:
+    """Answer each load once while the response register is held and others wait."""
+    b = LaunchWatch(dut)
+    await b.reset()
+    b.read_delay = 15
+    hit = 0x80002800
+    seed(b, hit, 0x5100)
+    assert await b.read(hit, slot=7) == 0x5100
+    for rounds in range(3):
+        base = 0x80004000 + 0x4000 * rounds
+        misses = [base + 0x40 * n + 8 * (n & 3) for n in range(5)]
+        for n, address in enumerate(misses):
+            seed(b, address, 0x5200 + 16 * rounds + n)
+        # The first miss's answer holds the response register; the hit and
+        # the later misses' answers wait behind it, so no answer bypasses.
+        await b.set(i_read_ready=0)
+        expected = {}
+        for slot, address in enumerate(misses):
+            await b.set(
+                i_read_valid=1,
+                i_read_id=slot,
+                i_read_kind=0,
+                i_read_size=3,
+                i_address=address,
+            )
+            expected[slot] = dword(b, address)
+            await b.tick()
+            if slot == 1:
+                await b.set(i_address=hit, i_read_id=7)
+                expected[7] = 0x5100
+                await b.tick()
+        await b.set(i_read_valid=0)
+        await b.tick(60 + 20 * rounds)
+        assert b.get("o_read_valid")
+        seen: dict[int, int] = {}
+        for _ in range(len(expected)):
+            await b.wait("o_read_valid")
+            slot = b.get("o_read_id")
+            assert slot not in seen, f"slot {slot} answered twice"
+            assert not b.get("o_read_error")
+            seen[slot] = b.get("o_read_data")
+            await b.set(i_read_ready=1)
+            await b.tick()
+            await b.set(i_read_ready=0)
+            await b.tick(rounds)
+        assert seen == expected, (seen, expected)
+        for _ in range(40):
+            assert not b.get("o_read_valid"), "an extra answer"
+            await b.tick()
+        # Then one at a time with the response register free.
+        for slot, address in enumerate(misses):
+            other = address + 0x1000
+            seed(b, other, 0x5300 + 16 * rounds + slot)
+            assert await b.read(other, slot=slot) == dword(b, other)
+    dut._log.info("launch and answer counts %s", b.counts)
+    if len(dut.hart_d_valid) > 1:
+        assert b.counts["blocked"] > 0, b.counts
+        assert b.counts["answer_beside_ready"] > 0, b.counts
+
+
+@cocotb.test()
+async def reservation_way_beside_launched_grants(dut: Any) -> None:
+    """Keep the atomic's way while same-set grants wait for and follow it."""
+    for kind in ("amo", "sc"):
+        b = LaunchWatch(dut)
+        await b.reset()
+        address = 0x80000000
+        sets = 1 << len(dut.hart.insert_lookup_set_q)
+        b.watch_set = (address >> 5) % sets
+        same_set = [address + 32 * sets * n for n in range(1, 7)]
+        for n, other in enumerate(same_set):
+            seed(b, other, 0x7700 + n)
+        await b.store(address, 17)
+        await b.wait("o_pending_store", 0)
+        # Three other lines of the set fill the remaining ways.
+        for n, other in enumerate(same_set[:3]):
+            assert await b.read(other, slot=n + 1) == 0x7700 + n
+        await b.set(i_read_tag=11)
+        if kind == "sc":
+            await b.set(
+                i_reservation_valid=1,
+                i_reservation_addr=address,
+                i_reservation_size=3,
+                i_sc_valid=1,
+                i_sc_address=address,
+                i_sc_size=3,
+                i_sc_tag=11,
+            )
+            await b.wait("o_sc_ready")
+            await b.tick()
+            await b.set(i_sc_valid=0)
+            await b.wait("o_sc_result_valid")
+            assert b.get("o_sc_success") and not b.get("o_sc_error")
+            await b.set(i_sc_result_ready=1)
+            await b.tick()
+            await b.set(i_sc_result_ready=0)
+        else:
+            assert await b.read(address, kind=2) == 17
+        assert b.get("o_atomic_live")
+        # Loads of three more lines of the set miss while the atomic holds
+        # its way; their grants launch once the controller is free.
+        for n, other in enumerate(same_set[3:]):
+            await b.set(
+                i_read_valid=1,
+                i_read_id=n + 1,
+                i_read_kind=0,
+                i_read_size=3,
+                i_address=other,
+            )
+            await b.tick()
+        await b.set(i_read_valid=0)
+        await b.tick(40)
+        if kind == "sc":
+            await b.set(i_sc_commit=1)
+            await b.tick()
+            await b.set(i_sc_commit=0)
+        await b.set(
+            i_write_atomic=1,
+            i_write_sc=int(kind == "sc"),
+            i_write_tag=11,
+            i_address=address,
+            i_write_mask=255,
+            i_write_data=18,
+        )
+        await b.tick()
+        await b.set(i_write_mask=0, i_write_atomic=0, i_write_sc=0)
+        await b.wait("o_write_done")
+        seen = {}
+        for _ in range(3):
+            await b.wait("o_read_valid")
+            seen[b.get("o_read_id")] = b.get("o_read_data")
+            await b.set(i_read_ready=1)
+            await b.tick()
+            await b.set(i_read_ready=0)
+        assert seen == {n + 1: 0x7703 + n for n in range(3)}, seen
+        await b.wait("o_atomic_live", 0)
+        assert await b.read(address, slot=4) == 18
+        assert await b.dma(address) & ((1 << 64) - 1) == 18
+        dut._log.info("%s: launch counts %s", kind, b.counts)
+        if b.counts["launch"]:
+            assert b.counts["launch_in_set"] > 0, b.counts
