@@ -1513,9 +1513,11 @@ module tomasulo_wrapper #(
   // What a broadcast may carry with RVY. Only the units
   // fu_produces_capability names produce a capability; every other value is
   // a scalar, zero above XLEN. Every value is well formed: its derived fields
-  // are those of its metadata, and a set capability tag implies integrity.
-  // The store-queue copies above are XLEN wide because they carry an address
-  // base only.
+  // are those of its metadata (riscv_pkg::val_is_wellformed). A set tag does
+  // not imply integrity: a capability load keeps the tag of a
+  // malformed capability it reads, and the value's derived fields carry the
+  // malformed flag. The store-queue copies above are XLEN wide because they
+  // carry an address base only.
   if (riscv_pkg::RVY) begin : gen_rvy_cdb_value_checks
     always_comb begin
       if (i_rst_n && sc_check_armed && cdb_bus.valid) begin

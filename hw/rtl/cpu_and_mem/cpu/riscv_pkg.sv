@@ -4243,15 +4243,30 @@ package riscv_pkg;
   endfunction
 
   // Whether a carried value is well formed: its derived fields are those of
-  // its metadata, and a set capability tag implies integrity (no operation
-  // grants a tag to a capability failing it). Every scalar is well formed.
-  // Always true without RVY.
+  // its metadata. This is the invariant of every register value. A
+  // tagged capability may fail integrity: a capability load keeps
+  // the tag of one it reads from memory ("This instruction can propagate
+  // valid capabilities which fail integrity checks", insns/load_32bit_cap),
+  // and its derived fields then carry the malformed flag, so every use of it
+  // as an authority, a bound or a PCC faults or clears the tag. Every scalar
+  // is well formed. Always true without RVY.
   function automatic logic val_is_wellformed(input logic [ValW-1:0] v);
+    yval_t y;
+    y = yval_t'(YValW'(v));
+    val_is_wellformed = !RVY || (ydrv(y) == yderive(y.meta));
+  endfunction
+
+  // Whether a carried value's capability tag, if set, implies integrity: the
+  // stronger invariant of the holders that drop the tag of a malformed value
+  // on every write (the capability CSRs, cap_full_write in rvy_csr_caps, and
+  // the PCC). It is not an invariant of register values. Always true
+  // without RVY.
+  function automatic logic val_tag_has_integrity(input logic [ValW-1:0] v);
     yval_t y;
     ydrv_t d;
     y = yval_t'(YValW'(v));
     d = yderive(y.meta);
-    val_is_wellformed = !RVY || ((ydrv(y) == d) && !(y.ctag && d.malformed));
+    val_tag_has_integrity = !RVY || !(y.ctag && d.malformed);
   endfunction
 
   // The program counter capability without its address, which is the PC:

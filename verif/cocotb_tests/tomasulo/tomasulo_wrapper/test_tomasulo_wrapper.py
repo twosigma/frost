@@ -10031,3 +10031,108 @@ if RVY:
         assert int(dut.mem_iss_y_cap.value) == 1
         assert int(dut.mem_iss_y_store_tag.value) == 1
         assert int(dut.mem_iss_y_load_c.value) == 1
+
+    # ------------------------------------------------------------------------
+    # A capability load keeps the tag of a tagged capability
+    # with malformed metadata; the register value carries the malformed flag
+    # in its derived fields, and every access it authorises faults.
+    # ------------------------------------------------------------------------
+    @cocotb.test()
+    async def test_rvy_malformed_capability_load_keeps_tag(dut: Any) -> None:
+        """LY and LR.Y keep a malformed capability's tag; using it faults.
+
+        The test bench is memory: it answers each load with a tagged
+        capability whose metadata fails integrity (a reserved bit set), which
+        no store of this hart can create. The register value must equal the
+        model's packing of it, tag set and malformed flag set, and the CDB
+        well-formedness check (derived fields equal those of the metadata)
+        must hold. A load and a store through it take the CHERI faults.
+        """
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        low = 0x0000_0000_8020_0040
+        malformed_meta = rvy_cap_model.ROOT_META | (1 << 53)
+        assert rvy_cap_model.decode(low, malformed_meta).malformed
+        expected = rvy_cap_model.pack(low, malformed_meta, True)
+        assert rvy_cap_model.tag_of(expected)
+        assert (expected >> 129) & 1 != (rvy_cap_model.pack(0, 0, False) >> 129) & 1
+        values = []
+        # LY.
+        launched, _cdb, tag = await _capability_load(dut, dut_if, base, _Y_ROOT, 0)
+        assert launched
+        await dut_if.step()
+        dut.i_lq_mem_read_hi.value = malformed_meta
+        dut.i_lq_mem_read_ctag.value = 1
+        dut_if.drive_lq_mem_response(low, dword=True)
+        await dut_if.step()
+        dut_if.clear_lq_mem_response()
+        dut.i_lq_mem_read_hi.value = 0
+        dut.i_lq_mem_read_ctag.value = 0
+        cdb = dut_if.read_cdb_output()
+        if not (cdb.valid and cdb.tag == tag):
+            cdb = await wait_for_cdb(dut_if)
+        assert cdb.tag == tag and not cdb.exception
+        values.append(("ly", cdb.value))
+        # LR.Y.
+        launched, _cdb, tag = await _capability_lq_atomic(
+            dut, dut_if, OP_LR_W, base, _Y_ROOT
+        )
+        assert launched
+        await _respond_granule(dut, dut_if, low, malformed_meta, 1, 1)
+        cdb = dut_if.read_cdb_output()
+        if not (cdb.valid and cdb.tag == tag):
+            cdb = await wait_for_cdb(dut_if)
+        assert cdb.tag == tag and not cdb.exception
+        values.append(("lr.y", cdb.value))
+        for name, value in values:
+            assert value == expected, f"{name}: got {value:#x}, expected {expected:#x}"
+        # Every access through it faults: a load, and a store.
+        value = values[0][1]
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        dut.i_trap_misaligned_accesses.value = 0
+        tag = await dut_if.dispatch(make_int_req(pc=0xB004, rd=9))
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=tag,
+            op=OP_LW,
+            src1_ready=True,
+            src1_value=value,
+            src2_ready=True,
+            src3_ready=True,
+            imm=0,
+            use_imm=True,
+            mem_size=2,
+            mem_signed=False,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        hit: CdbBroadcast | None = None
+        for _ in range(12):
+            await Timer(1, unit="ps")
+            assert not dut_if.read_lq_mem_request()["en"], "load through it launched"
+            seen = dut_if.read_cdb_output()
+            if seen.valid and seen.tag == tag:
+                hit = seen
+                break
+            await dut_if.step()
+        assert hit is not None and hit.exception and hit.exc_cause == _CHERI_LOAD
+        assert hit.value == low
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        issue = await present_store_via_mem_rs(
+            dut_if,
+            tag=3,
+            base_addr=value,
+            store_data=0x1234,
+            imm=0,
+            op=OP_SD,
+            mem_size=3,
+        )
+        assert issue["src1_value"] == value
+        assert bool(dut.mem_iss_cheri_fault.value)
+        await dut_if.step()
+        cdb = dut_if.read_cdb_output()
+        if not cdb.valid:
+            cdb = await wait_for_cdb(dut_if)
+        assert cdb.tag == 3 and cdb.exception and cdb.exc_cause == _CHERI_STORE

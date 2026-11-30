@@ -392,9 +392,13 @@ module rvy_csr_caps #(
   always_ff @(posedge i_clk) f_past_valid <= 1'b1;
   always_ff @(posedge i_clk) if (!f_past_valid) assume (i_rst);
 
-  // What the environment guarantees: the written register value and the PCC
-  // are well formed (cpu_ooo asserts it of every register write, and the PCC
-  // is only ever such a value), and csr_file raises one strobe at a time.
+  // What the environment guarantees: the written register value is well
+  // formed, its derived fields those of its metadata (cpu_ooo asserts it of
+  // every register write); its tag may be set on malformed metadata
+  // (a capability load keeps that tag), so the CSRs' own
+  // invariant below, a tag implies integrity, rests on cap_full_write. The
+  // PCC is well formed with that stronger invariant (rvy_pcc proves it), and
+  // csr_file raises one strobe at a time.
   always_comb begin
     assume (riscv_pkg::val_is_wellformed(i_csr_write_yval));
     assume (pcc.drv == riscv_pkg::yderive(pcc.meta));
@@ -443,8 +447,11 @@ module rvy_csr_caps #(
       p_mtidc_wellformed : assert (f_wellformed(mtidc_cap_q));
       p_stidc_wellformed : assert (f_wellformed(stidc_cap_q));
       p_utidc_wellformed : assert (f_wellformed(utidc_cap_q));
-      // A read value is well formed too, so it may be written to a register.
-      p_read_wellformed : assert (riscv_pkg::val_is_wellformed(o_csr_read_value));
+      // A read value is well formed too, so it may be written to a register,
+      // and it keeps the CSRs' invariant: its tag implies integrity.
+      p_read_wellformed :
+      assert (riscv_pkg::val_is_wellformed(o_csr_read_value) &&
+              riscv_pkg::val_tag_has_integrity(o_csr_read_value));
     end
     if (f_past_valid && !i_rst && $past(i_rst)) begin
       // Reset values: null capabilities with the bounds of zero metadata,

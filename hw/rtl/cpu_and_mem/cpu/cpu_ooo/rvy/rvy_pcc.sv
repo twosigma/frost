@@ -248,6 +248,9 @@ module rvy_pcc #(
     if (!f_past_valid) assume (i_rst);
     assume (f_wellformed(i_mtvec_cap) && f_wellformed(i_stvec_cap) && f_wellformed(i_mepc_cap) &&
             f_wellformed(i_sepc_cap) && f_wellformed(i_dpc_cap));
+    // The JALR target is a register value: well formed, its tag possibly set
+    // on malformed metadata. Installing it clears that tag
+    // (yjalr_tag, as setCapAddrChecked), so p_wellformed still holds.
     assume (riscv_pkg::val_is_wellformed(riscv_pkg::ValW'(i_jalr_wr_cap)));
     assume ($onehot0({i_mret, i_sret, i_dret}));
     assume (!((i_trap_install || i_debug_install) && (i_mret || i_sret || i_dret)));

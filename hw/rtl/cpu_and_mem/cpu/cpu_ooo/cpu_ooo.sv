@@ -4437,9 +4437,12 @@ module cpu_ooo #(
   // The bypass qualifiers must track the architectural write enables
   // cycle-for-cycle outside reset/full-flush cycles.
   // What an integer register write may hold with RVY: a well-formed value,
-  // whose derived fields are those of its metadata and whose capability tag,
-  // if set, implies integrity. A scalar, zero above XLEN, is one. Capability
-  // producers are checked where they broadcast (tomasulo_wrapper).
+  // whose derived fields are those of its metadata. A scalar, zero above
+  // XLEN, is one. A set tag does not imply integrity: a
+  // capability load keeps the tag of a malformed capability it reads, and
+  // the value's derived fields carry the malformed flag, so every use of it
+  // faults. Capability producers are checked where they broadcast
+  // (tomasulo_wrapper).
   if (riscv_pkg::RVY) begin : gen_rvy_int_write_checks
     always_ff @(posedge i_clk) begin
       if (reset_seen_q && !i_rst) begin
