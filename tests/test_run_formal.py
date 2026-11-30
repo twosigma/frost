@@ -1661,6 +1661,13 @@ FORMAL_TARGETS = [
         tasks=("prove", "prove_integrated", "cover"),
     ),
     FormalTarget(
+        "sq_displaced_repair.sby",
+        "The displaced store-address repair holds its store's tag, base-plus-immediate "
+        "address and device flag, clears on reset and flush, and holds no store MEM_RS "
+        "has issued",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "rs_payload_twin.sby",
         "Two tomasulo_wrapper copies whose reservation stations hold arbitrary stage2 payloads while "
         "empty have equal outputs",

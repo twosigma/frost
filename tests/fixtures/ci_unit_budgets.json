@@ -323,6 +323,7 @@
     "soc_ext_axil_bram": 26,
     "soc_ext_plugins": 61,
     "soc_vcu118": 64,
+    "sq_early_addr_displaced": 15,
     "sram_macros_btb_payload": 17,
     "sram_macros_data_memory": 18,
     "sram_macros_imem_cold": 17,

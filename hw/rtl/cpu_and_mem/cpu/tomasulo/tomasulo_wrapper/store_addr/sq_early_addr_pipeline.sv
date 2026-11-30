@@ -912,36 +912,197 @@ module sq_early_addr_pipeline (
               riscv_pkg::XLEN'(f_hold_base_2 + sq_early_addr_repair_imm_2_q));
     end
   end
+`endif
+
+  // Displaced repair checks. They run in simulation, and the
+  // sq_displaced_repair formal target (SQ_DISPLACED_REPAIR_PROOF) proves them
+  // together with the proof-only checks below.
+`ifdef SQ_DISPLACED_REPAIR_PROOF
+  `define SQ_EARLY_DISPLACED_CHECKS
+`elsif SYNTHESIS
+`else
+  `define SQ_EARLY_DISPLACED_CHECKS
+`endif
+`ifdef SQ_EARLY_DISPLACED_CHECKS
+  logic f_displaced_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (!i_rst_n) f_displaced_reset_seen_q <= 1'b1;
 
   // A displaced hold carries the store's tag and the channel's base plus its
-  // immediate, captured on the accepting edge, with that sum's device flag.
+  // immediate, captured on the accepting edge, with that sum's device flag;
+  // the base came from a done answer for the store's source tag.
   logic [riscv_pkg::XLEN-1:0] f_displaced_addr, f_displaced_addr_2;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] f_displaced_tag, f_displaced_tag_2;
+  logic f_displaced_source, f_displaced_source_2;
   wire f_displaced_mmio = riscv_pkg::pma_device_quadrant(f_displaced_addr);
   wire f_displaced_mmio_2 = riscv_pkg::pma_device_quadrant(f_displaced_addr_2);
   always @(posedge i_clk) begin
     if (i_rst_n && slot1_displaced_accept) begin
       f_displaced_addr <= riscv_pkg::XLEN'(done_repair_base_1_q + sq_early_addr_displaced_imm_q);
-      f_displaced_tag  <= sq_early_addr_displaced_rob_tag_q;
+      f_displaced_tag <= sq_early_addr_displaced_rob_tag_q;
+      f_displaced_source <= done_repair_valid_1_q &&
+          done_repair_tag_1_q == sq_early_addr_displaced_src1_tag_q;
     end
     if (i_rst_n && slot2_displaced_accept) begin
       f_displaced_addr_2 <=
           riscv_pkg::XLEN'(done_repair_base_4_q + sq_early_addr_displaced_imm_2_q);
       f_displaced_tag_2 <= sq_early_addr_displaced_rob_tag_2_q;
+      f_displaced_source_2 <= done_repair_valid_4_q &&
+          done_repair_tag_4_q == sq_early_addr_displaced_src1_tag_2_q;
     end
-    if (reset_seen_q && i_rst_n && sq_early_addr_displaced_ready_q) begin
+    if (f_displaced_reset_seen_q && i_rst_n && sq_early_addr_displaced_ready_q) begin
       p_displaced_hold_exact :
-      assert ({sq_early_addr_displaced_hold_tag_q, sq_early_addr_displaced_addr_hold_q,
+      assert (f_displaced_source &&
+              {sq_early_addr_displaced_hold_tag_q, sq_early_addr_displaced_addr_hold_q,
                sq_early_addr_displaced_mmio_hold_q} ==
               {f_displaced_tag, f_displaced_addr, f_displaced_mmio});
     end
-    if (reset_seen_q && i_rst_n && sq_early_addr_displaced_ready_2_q) begin
+    if (f_displaced_reset_seen_q && i_rst_n && sq_early_addr_displaced_ready_2_q) begin
       p_displaced_hold_2_exact :
-      assert ({sq_early_addr_displaced_hold_tag_2_q, sq_early_addr_displaced_addr_hold_2_q,
+      assert (f_displaced_source_2 &&
+              {sq_early_addr_displaced_hold_tag_2_q, sq_early_addr_displaced_addr_hold_2_q,
                sq_early_addr_displaced_mmio_hold_2_q} ==
               {f_displaced_tag_2, f_displaced_addr_2, f_displaced_mmio_2});
     end
   end
+
+`ifdef SQ_DISPLACED_REPAIR_PROOF
+  // Proof-only checks, from any initial state and with no assumption on the
+  // inputs. Index 0 is slot 1. A watched ROB tag is live from the edge that
+  // allocates its store until the edge on which MEM_RS issues it, a flush or
+  // a reset; no stage may hold it once it is not live, which covers the three
+  // MEM_RS cancellations (of a displacement, of an accept, and of a hold).
+  localparam int unsigned FTagBits = riscv_pkg::ReorderBufferTagWidth;
+  (* anyconst *) logic [FTagBits-1:0] f_tag;
+  wire f_flush = i_flush_all || i_flush_en;
+  wire f_allocated =
+      ((slot1_new_ready_store || slot1_new_unready_store) && mem_rs_dispatch.rob_tag == f_tag) ||
+      ((slot2_new_ready_store || slot2_new_unready_store) && mem_rs_dispatch_2.rob_tag == f_tag);
+  logic f_live_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || f_flush) f_live_q <= 1'b0;
+    else if (f_allocated) f_live_q <= 1'b1;
+    else if (i_mem_rs_issue_valid && i_mem_rs_issue_rob_tag == f_tag) f_live_q <= 1'b0;
+  end
+
+  wire [1:0] f_new_unready = {slot2_new_unready_store, slot1_new_unready_store};
+  wire [1:0] f_fresh = {sq_early_addr_valid_2_q, sq_early_addr_valid_q};
+  wire [1:0] f_candidate = {sq_early_addr_repair_valid_2_q, sq_early_addr_repair_valid_q};
+  wire [1:0] f_candidate_new = {sq_early_addr_repair_new_2_q, sq_early_addr_repair_new_q};
+  wire [1:0] f_repair_held = {sq_early_addr_repair_ready_2_q, sq_early_addr_repair_ready_q};
+  wire [1:0] f_displaced = {sq_early_addr_displaced_valid_2_q, sq_early_addr_displaced_valid_q};
+  wire [1:0] f_held = {sq_early_addr_displaced_ready_2_q, sq_early_addr_displaced_ready_q};
+  wire [1:0] f_accept = {slot2_displaced_accept, slot1_displaced_accept};
+  wire [1:0] f_emit = {slot2_displaced_emit, slot1_displaced_emit};
+  wire [1:0] f_free = {slot2_displaced_free, slot1_displaced_free};
+  wire [1:0] f_candidate_kill = {slot2_mem_rs_issue_kill, slot1_mem_rs_issue_kill};
+  wire [1:0] f_displaced_kill = {slot2_displaced_issue_kill, slot1_displaced_issue_kill};
+  wire [1:0] f_hold_kill = {slot2_displaced_hold_kill, slot1_displaced_hold_kill};
+  wire [1:0] f_answer = {
+    done_repair_valid_4_q && done_repair_tag_4_q == sq_early_addr_displaced_src1_tag_2_q,
+    done_repair_valid_1_q && done_repair_tag_1_q == sq_early_addr_displaced_src1_tag_q
+  };
+  wire [1:0][FTagBits-1:0] f_candidate_tag = {
+    sq_early_addr_repair_rob_tag_2_q, sq_early_addr_repair_rob_tag_q
+  };
+  wire [1:0][FTagBits-1:0] f_displaced_rob_tag = {
+    sq_early_addr_displaced_rob_tag_2_q, sq_early_addr_displaced_rob_tag_q
+  };
+  wire [1:0][FTagBits-1:0] f_hold_tag = {
+    sq_early_addr_displaced_hold_tag_2_q, sq_early_addr_displaced_hold_tag_q
+  };
+  wire [1:0][riscv_pkg::XLEN-1:0] f_hold_addr = {
+    sq_early_addr_displaced_addr_hold_2_q, sq_early_addr_displaced_addr_hold_q
+  };
+  wire [1:0] f_hold_mmio = {
+    sq_early_addr_displaced_mmio_hold_2_q, sq_early_addr_displaced_mmio_hold_q
+  };
+  wire [1:0][riscv_pkg::XLEN-1:0] f_base = {done_repair_base_4_q, done_repair_base_1_q};
+  wire [1:0][riscv_pkg::XLEN-1:0] f_imm = {
+    sq_early_addr_displaced_imm_2_q, sq_early_addr_displaced_imm_q
+  };
+  wire [1:0][32:0] f_low = {sq_early_displaced_low_2, sq_early_displaced_low};
+
+  // The previous edge's view.
+  logic f_prev_valid_q = 1'b0;
+  logic f_prev_reset_q, f_prev_flush_q;
+  logic [1:0] f_prev_keep_q, f_prev_accept_q;
+  logic [1:0][FTagBits-1:0] f_prev_hold_tag_q;
+  logic [1:0][riscv_pkg::XLEN-1:0] f_prev_hold_addr_q;
+  logic [1:0] f_prev_hold_mmio_q;
+  always_ff @(posedge i_clk) begin
+    f_prev_valid_q <= 1'b1;
+    f_prev_reset_q <= !i_rst_n;
+    f_prev_flush_q <= i_rst_n && f_flush;
+    f_prev_keep_q <= f_held & (f_fresh | f_repair_held) & ~f_hold_kill & {2{i_rst_n && !f_flush}};
+    f_prev_accept_q <= f_accept & {2{i_rst_n}};
+    f_prev_hold_tag_q <= f_hold_tag;
+    f_prev_hold_addr_q <= f_hold_addr;
+    f_prev_hold_mmio_q <= f_hold_mmio;
+  end
+
+  for (genvar slot = 0; slot < 2; slot++) begin : gen_displaced_proof
+    wire riscv_pkg::sq_addr_update_t f_packet =
+        slot == 0 ? o_sq_early_addr_update : o_sq_early_addr_update_2;
+    wire f_capture = slot == 0 ? o_sq_early_addr_capture_valid : o_sq_early_addr_capture_valid_2;
+    wire [riscv_pkg::XLEN-1:0] f_sum = riscv_pkg::XLEN'(f_base[slot] + f_imm[slot]);
+    wire f_sum_mmio = riscv_pkg::pma_device_quadrant(f_sum);
+    always_comb begin
+      // The displaced adder and its device flag equal the full-width sum and
+      // its classification.
+      assert (sum_from_low(f_base[slot], f_imm[slot], f_low[slot]) == f_sum);
+      assert (sum_device_quadrant(f_base[slot], f_imm[slot], f_low[slot]) == f_sum_mmio);
+      // A hold that neither a fresh update nor the repair hold displaces from
+      // the port drives the slot's packet and capture enable.
+      if (f_held[slot] && !f_fresh[slot] && !f_repair_held[slot])
+        assert (f_packet.valid && f_packet.rob_tag == f_hold_tag[slot] &&
+                f_packet.address == f_hold_addr[slot] &&
+                f_packet.is_mmio == f_hold_mmio[slot] && f_capture);
+    end
+    always @(posedge i_clk) begin
+      if (f_prev_valid_q) begin
+        // A reset or a flush clears the displaced state, including on the
+        // cycle the hold emits.
+        if (f_prev_reset_q || f_prev_flush_q)
+          assert (!f_candidate_new[slot] && !f_displaced[slot] && !f_held[slot]);
+        // A hold whose port a fresh update or the repair hold takes, and that
+        // MEM_RS does not cancel, keeps its store.
+        if (f_prev_keep_q[slot])
+          assert (f_held[slot] && f_hold_tag[slot] == f_prev_hold_tag_q[slot] &&
+                  f_hold_addr[slot] == f_prev_hold_addr_q[slot] &&
+                  f_hold_mmio[slot] == f_prev_hold_mmio_q[slot]);
+      end
+      // The edge that displaces a store sets neither the fresh update nor the
+      // repair hold, so a displaced store finds the displaced hold free.
+      if (f_displaced_reset_seen_q && f_displaced[slot])
+        assert (!f_fresh[slot] && !f_repair_held[slot] && f_free[slot]);
+      if (f_displaced_reset_seen_q && i_rst_n) begin
+        if (f_candidate[slot] && f_candidate_tag[slot] == f_tag) assert (f_live_q);
+        if (f_repair_held[slot] && f_candidate_tag[slot] == f_tag) assert (f_live_q);
+        if (f_displaced[slot] && f_displaced_rob_tag[slot] == f_tag) assert (f_live_q);
+        if (f_held[slot] && f_hold_tag[slot] == f_tag) assert (f_live_q);
+      end
+      if (f_displaced_reset_seen_q) begin
+        cover (i_rst_n && f_accept[slot]);
+        cover (i_rst_n && f_emit[slot] && f_accept[slot]);
+        cover (i_rst_n && f_accept[slot] && f_prev_accept_q[slot]);
+        cover (i_rst_n && f_held[slot] && f_fresh[slot]);
+        cover (i_rst_n && f_held[slot] && f_repair_held[slot] && !f_fresh[slot]);
+        cover (i_rst_n && f_new_unready[slot] && f_candidate[slot] && f_candidate_new[slot] &&
+               f_candidate_kill[slot]);
+        cover (i_rst_n && f_displaced[slot] && f_answer[slot] && f_displaced_kill[slot]);
+        cover (i_rst_n && f_held[slot] && !f_free[slot] && f_hold_kill[slot]);
+        cover (i_rst_n && f_displaced[slot] && i_flush_en);
+        cover (i_rst_n && f_displaced[slot] && i_flush_all);
+        cover (i_rst_n && f_held[slot] && !f_free[slot] && i_flush_en);
+        cover (i_rst_n && f_held[slot] && !f_free[slot] && i_flush_all);
+        cover (i_rst_n && f_emit[slot] && i_flush_en);
+        cover (i_rst_n && f_emit[slot] && i_flush_all);
+        cover (!i_rst_n && f_held[slot]);
+      end
+    end
+  end
+`endif
+  `undef SQ_EARLY_DISPLACED_CHECKS
 `endif
 
 endmodule

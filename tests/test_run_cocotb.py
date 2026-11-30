@@ -3603,6 +3603,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Head-only uncached stores, shield arming, AXI faults, SC, and ordering",
         verilator_extra_args=("-GPRECISE_UNCACHED=1",),
     ),
+    "sq_early_addr_displaced": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.store_queue.test_sq_early_addr_displaced",
+        hdl_toplevel_module="sq_early_addr_pipeline",
+        description="Both store-address slots repair stores displaced from the candidate "
+        "register: back-to-back displacements, port order behind fresh updates and the "
+        "repair hold, MEM_RS issue cancellation, flush and reset",
+        verilator_extra_args=("--assert",),
+    ),
     "int_alu_shim": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.fu_shims.test_int_alu_shim",
         hdl_toplevel_module="int_alu_shim",

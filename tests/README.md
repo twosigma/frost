@@ -577,6 +577,19 @@ runs CoreMark with the profiling counters. The `rob_link_value_ram` and
 `rob_link_value_ram_onehot` benches compare shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 
+`sq_early_addr_displaced` drives `sq_early_addr_pipeline` cycle by cycle in
+both dispatch slots, with each done-repair answer one cycle after the dispatch
+that queries it. Of back-to-back stores that share a base tag, each but the
+last is replaced in the candidate register a cycle after entering it and is
+sent from the slot's displaced hold, which waits behind a fresh update and
+the repair hold; the last is sent from the repair hold. A displaced store
+needs a done answer for its own source tag on its
+slot's first channel, and a store that was the candidate for two cycles is
+not displaced. MEM_RS issue of the store cancels its displacement, its match
+and a waiting hold, and a flush or reset clears each stage. The
+`sq_displaced_repair` formal target proves the same path with every input
+free.
+
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
 flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s

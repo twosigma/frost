@@ -343,7 +343,11 @@ When that answer reports the base done and carries the store's source tag, the
 slot adds the immediate with a second adder and latches the address, device
 flag and ROB tag into a displaced hold register, which emits on a cycle when
 neither a fresh update nor the repair hold takes the slot's SQ port. MEM_RS
-issue cancels it, and any flush clears it.
+issue cancels it, and any flush clears it. The `sq_displaced_repair` formal
+target proves the displaced repair with every input free (see the
+[formal guide](../../../../../../formal/README.md)), and the
+`sq_early_addr_displaced` unit test drives it through consecutive
+displacements, port contention, cancellation, flush and reset.
 
 A copy loop dispatches a store per slot on consecutive cycles after its pointer
 increment has completed but before it commits, so an iteration's stores share
