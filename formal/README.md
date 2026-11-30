@@ -42,7 +42,7 @@ Run through the pinned Docker image:
 Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
 run. The runner's default timeout is 40 minutes;
-`rs_payload_twin:bmc_operands` has 45 minutes. `csr_file:bmc` has 115 minutes,
+`rs_payload_twin:bmc_operands` has 45 minutes. `csr_file:bmc` has 190 minutes,
 `csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 130 minutes,
 and `reorder_buffer:bmc` has 110 minutes.
 The 75-minute ROB retirement successor job allows 10 minutes for setup,
@@ -205,9 +205,13 @@ both eight-bit byte constants remain and that the bounded models have
 no assumptions. No case assumes a result from another case.
 
 CI assigns the CSR profiling-on, CSR profiling-off, and reorder-buffer tasks
-to separate jobs with 160-, 120-, and 160-minute limits. These jobs also run selected
-local-atomic tasks, and the CSR profiling-on job runs the L1D local ownership
-proofs. The hart maintenance proof, its ownership induction, the scripted
+to separate jobs with 210-, 120-, and 160-minute limits. The profiling-on
+task runs alone; Local cache and SC covers keeps the L1D local ownership
+proofs and the local-atomic SC cover in a separate 160-minute job. The
+profiling-off and reorder-buffer jobs also run selected local-atomic tasks.
+The scalar and vector CSR BMC allowances exceed 2.2 times their measured
+5,044- and 3,470-second runs; their job limits also cover that margin with
+setup included. The hart maintenance proof, its ownership induction, the scripted
 and store-free eight-endpoint L1D stream control BMCs, and their independent
 unbounded payload proof share a job with a 335-minute limit.
 Hart snapshot ownership runs two additional PDR tasks on the same
