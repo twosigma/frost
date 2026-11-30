@@ -1671,8 +1671,8 @@ jobs:
           - shard: Coherence L1D control
             pytest_filter: coh_l1d_bmc
             timeout_minutes: 260
-          # The three-endpoint control BMC is partitioned into seven tasks with
-          # 71- to 277-minute allowances inside 90- to 360-minute jobs.
+          # The three-endpoint control assertions have six non-grant groups
+          # and the grant family below, all at the original depth.
           - shard: Coherence L1D multi-endpoint
             pytest_filter: coh_l1d_multi_bmc
             timeout_minutes: 150
@@ -1685,11 +1685,14 @@ jobs:
           - shard: Coherence L1D multi-endpoint store
             pytest_filter: coh_l1d_multi_store_bmc
             timeout_minutes: 170
-          # The calibrated grant allowance is 277 minutes; with ten minutes
-          # for setup, it uses 79.72% of its dedicated 360-minute job.
+          # Including ten minutes of setup, grant task allowances use 78.00%
+          # of the 200-minute job and 77.58% of the 330-minute job.
           - shard: Coherence L1D multi-endpoint grant
-            pytest_filter: coh_l1d_multi_grant_bmc
-            timeout_minutes: 360
+            pytest_filter: coh_l1d_multi_grant_ and not coh_l1d_multi_grant_ep1_bmc
+            timeout_minutes: 200
+          - shard: Coherence L1D grant endpoint 1
+            pytest_filter: coh_l1d_multi_grant_ep1_bmc
+            timeout_minutes: 330
           - shard: Coherence L1D multi-endpoint acquire
             pytest_filter: coh_l1d_multi_acquire_bmc
             timeout_minutes: 155
@@ -1833,7 +1836,7 @@ jobs:
               coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or
               coh_l1d_bmc or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
               coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or
-              coh_l1d_multi_grant_bmc or coh_l1d_multi_acquire_bmc or
+              coh_l1d_multi_grant_ or coh_l1d_multi_acquire_bmc or
               coh_l1d_multi_path_bmc or coh_l1d_zero or coh_l1d_full or coh_l1d_data or
               coh_l1d_withdraw or coh_l1d_buffer_contract or
               coh_l1d_multi_data or coh_l1d_store_ or coh_l1d_ways_data or
