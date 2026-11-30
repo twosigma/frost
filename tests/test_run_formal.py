@@ -4587,6 +4587,8 @@ FATAL_START_FRAME_TASKS: frozenset[tuple[str, str]] = frozenset(
         ("coherence_store_boundary", "bmc_intervening_fatal"),
     }
 )
+# Share the engine/frame contract with the runner's result validation.
+FATAL_START_FRAME_ENGINE = ("abc", "bmc3", "-c", "-S", "139")
 
 ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
     "axi_coherent_bridge": frozenset(
@@ -4665,8 +4667,272 @@ ABC_CHECKING_PREP = {
 }
 
 
+def _isolated_assertion(
+    path: Path, cfg: sby_config.TaskConfig
+) -> tuple[str, list[tuple[str, ...]]]:
+    """Read the assertion partition and guards without building a model."""
+    commands = [
+        command.args
+        for command in replace(cfg, options={}, engines=[]).parsed(
+            path.parent, expand_opening=False
+        )
+    ]
+    named = [
+        command[3][2:]
+        for command in commands
+        if command[:3] == ("select", "-assert-count", "1")
+        and len(command) == 4
+        and command[3].startswith("c:")
+    ]
+    if len(named) != 1 or not sby_config.IDENT.fullmatch(named[0]):
+        raise sby_config.ConfigError("requires exactly one named assertion")
+    label = named[0]
+    partition = (
+        "chformal",
+        "-assert",
+        "-remove",
+        "t:$check",
+        "r:FLAVOR=assert",
+        "%i",
+        f"c:{label}",
+        "%d",
+    )
+    guards = {
+        ("select", "-assert-count", "1", "t:$check", "r:FLAVOR=assert", "%i"),
+        ("select", "-assert-count", "1", f"c:{label}"),
+        ("select", "-assert-none", "t:$assume"),
+        ("select", "-assert-none", "t:$check", "r:FLAVOR=assume", "%i"),
+    }
+    if partition not in commands or not guards <= set(commands):
+        raise sby_config.ConfigError(
+            "requires exactly one assertion and guards enforcing no assumptions"
+        )
+    position = commands.index(partition)
+    tail = commands[position + 1 :]
+    lowering = {
+        ("memory_map",),
+        ("opt",),
+        ("techmap",),
+        ("opt", "-fast"),
+        ("setundef", "-anyseq"),
+        ("opt_clean",),
+        ("check", "-assert"),
+    }
+    if not guards <= set(tail) or any(
+        command not in guards | lowering for command in tail
+    ):
+        raise sby_config.ConfigError(
+            "assertion isolation and no assumptions must hold through the script's end"
+        )
+    prep = [i for i, command in enumerate(commands) if command[0] == "prep"]
+    if len(prep) != 1 or prep[0] >= position:
+        raise sby_config.ConfigError("requires one shared prepared design")
+    model = [
+        command
+        for command in commands[:position]
+        if not (
+            command[0] == "select"
+            and len(command) > 1
+            and command[1].startswith("-assert-")
+        )
+    ]
+    return label, model
+
+
+def _sticky_flag_definition(
+    tokens: list[str], assertion: str, sticky: str
+) -> str | None:
+    """Recognize the same flag, clock and one-time reset in both assertions."""
+    sites = [i for i, token in enumerate(tokens) if token == assertion]
+    sticky_sites = [i for i, token in enumerate(tokens) if token == sticky]
+    if len(sites) != 1 or len(sticky_sites) != 1:
+        return None
+    index, sticky_index = sites[0], sticky_sites[0]
+    flag = tokens[index + 5] if index + 8 <= len(tokens) else ""
+    if not sby_config.IDENT.fullmatch(flag) or tokens[index : index + 8] != (
+        f"{assertion} : assert ( ! {flag} ) ;".split()
+    ):
+        return None
+    prefix = tokens[sticky_index - 19 : sticky_index]
+    if len(prefix) != 19:
+        return None
+    define, clock, reset = prefix[1], prefix[6], prefix[11]
+    if (
+        prefix
+        != (
+            f"`ifdef {define} always_ff @ ( posedge {clock} ) "
+            f"if ( ! {reset} && ! $past ( {reset} ) )"
+        ).split()
+        or tokens[sticky_index : sticky_index + 14]
+        != f"{sticky} : assert ( ! $past ( {flag} ) || {flag} ) ; `endif".split()
+        or tokens.count(define) != 1
+    ):
+        return None
+
+    # The bounded assertion must run on that clock on every post-reset sample.
+    always = [i for i in range(index) if tokens[i] == "always_ff"]
+    if not always:
+        return None
+    begin = always[-1]
+    if tokens[begin : begin + 12] != (
+        f"always_ff @ ( posedge {clock} ) begin if ( {reset} ) begin".split()
+    ):
+        return None
+    blocks: list[int] = []
+    for i in range(begin, index):
+        if tokens[i] == "begin":
+            blocks.append(i)
+        elif tokens[i] == "end":
+            if not blocks:
+                return None
+            blocks.pop()
+    if (
+        len(blocks) != 2
+        or tokens[blocks[-1] - 2 : blocks[-1] + 1] != ["end", "else", "begin"]
+        or tokens[index - 1] not in (";", "end", "begin")
+    ):
+        return None
+
+    # A reset that can recur would break persistence across the checked horizon.
+    for i in range(5, len(tokens) - 16):
+        if tokens[i : i + 4] != ["wire", reset, "=", "!"]:
+            continue
+        past = tokens[i + 4]
+        reset_once = (
+            f"logic {past} = 0 ; wire {reset} = ! {past} ; "
+            f"always_ff @ ( posedge {clock} ) {past} <= 1 ;"
+        ).split()
+        if tokens[i - 5 : i + 16] == reset_once and all(
+            sum(
+                token == name and tokens[j + 1] in ("=", "<=")
+                for j, token in enumerate(tokens[:-1])
+            )
+            == count
+            for name, count in ((past, 2), (reset, 1))
+        ):
+            return define
+    return None
+
+
+def _formal_ci_task_pairs(root: Path) -> set[tuple[str, str]]:
+    """Derive registered cases selected by the workflow's actual proof command."""
+    import yaml  # type: ignore[import-untyped]
+    from _pytest.mark.expression import Expression
+
+    workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
+    job = workflow["jobs"]["test-formal"]
+    runs = [str(step.get("run", "")).replace("\\\n", " ") for step in job["steps"]]
+    if not any(
+        "pytest tests/test_run_formal.py" in run
+        and "--collect-only" not in run
+        and '-m formal -k "$PYTEST_FILTER"' in run
+        for run in runs
+    ):
+        return set()
+    filters = [
+        Expression.compile(shard["pytest_filter"])
+        for shard in job["strategy"]["matrix"]["include"]
+    ]
+    registered = {name for name, _ in SBY_TASKS}
+    pairs: set[tuple[str, str]] = set()
+    for target in FORMAL_TARGETS:
+        for task in target.tasks:
+            if task not in registered:
+                continue
+            node = f"tests/test_run_formal.py::TestFormalVerification::test_formal[{target.name}_{task}]"
+
+            def matches_keyword(
+                word: str, /, **kwargs: str | int | bool | None
+            ) -> bool:
+                return not kwargs and word.casefold() in node.casefold()
+
+            if any(expression.evaluate(matches_keyword) for expression in filters):
+                pairs.add((target.name, task))
+    return pairs
+
+
+def selected_final_frame_gaps(
+    path: Path | None,
+    task: str,
+    cfg: sby_config.TaskConfig,
+    tasks: dict[str, sby_config.TaskConfig] | None,
+) -> list[str]:
+    """Derive the sole final-frame exception from the scripts, RTL and CI."""
+    engine = cfg.engines[0] if len(cfg.engines) == 1 else []
+    try:
+        start = int(engine[engine.index("-S") + 1])
+        depth = int(cfg.options["depth"])
+    except (ValueError, IndexError, KeyError):
+        return ["requires one BMC engine with a numeric start frame and depth"]
+    if cfg.options.get("mode") != "bmc" or start != depth - 1:
+        return ["start frame must be the last frame of the BMC depth"]
+    if path is None or tasks is None:
+        return ["missing same-file assertion and companion evidence"]
+    if (path.stem, task) not in FATAL_START_FRAME_TASKS or tuple(
+        engine
+    ) != FATAL_START_FRAME_ENGINE:
+        return ["selected-frame result validation does not cover this task and engine"]
+    try:
+        cfg.validate()
+        assertion, model = _isolated_assertion(path, cfg)
+        prep = next(command for command in model if command[0] == "prep")
+        top = prep[prep.index("-top") + 1]
+        harness = path.parent / cfg.files[f"{top}.sv"]
+        tokens = harness_tokens(harness)
+        ci_pairs = _formal_ci_task_pairs(path.parent.parent)
+        for name, companion in tasks.items():
+            if (
+                companion.options.get("mode") != "prove"
+                or (path.stem, name) not in ci_pairs
+            ):
+                continue
+            if companion.files != cfg.files or companion.options.get(
+                "multiclock"
+            ) != cfg.options.get("multiclock"):
+                continue
+            if (
+                int(companion.options.get("depth", "0")) < 2
+                or not companion.engines
+                or companion.engines[0][0] != "smtbmc"
+            ):
+                continue
+            if engine_checking_gaps(path.name, name, companion):
+                continue
+            try:
+                companion.validate()
+                sticky, companion_model = _isolated_assertion(path, companion)
+            except sby_config.ConfigError:
+                continue
+            define = _sticky_flag_definition(tokens, assertion, sticky)
+            if define is None:
+                continue
+            normalized = []
+            changed = 0
+            for command in companion_model:
+                words = list(command)
+                if ("-D", define) in tuple(zip(words, words[1:])):
+                    if command[0] != "read" or f"{top}.sv" not in command:
+                        break
+                    position = words.index(define)
+                    del words[position - 1 : position + 1]
+                    changed += 1
+                normalized.append(tuple(words))
+            if changed == 1 and normalized == model:
+                return []
+    except (sby_config.ConfigError, OSError, KeyError, ValueError) as error:
+        return [f"cannot establish the final-frame pattern: {error}"]
+    return [
+        "requires a registered CI companion proving the same flag sticky by induction on the same design"
+    ]
+
+
 def engine_checking_gaps(
-    filename: str, task: str, cfg: sby_config.TaskConfig
+    filename: str,
+    task: str,
+    cfg: sby_config.TaskConfig,
+    *,
+    source_path: Path | None = None,
+    task_configs: dict[str, sby_config.TaskConfig] | None = None,
 ) -> list[str]:
     """Reject engine arguments that can bypass the task's mode or frame range.
 
@@ -4756,27 +5022,47 @@ def engine_checking_gaps(
             expected_mode = "bmc" if command[0] == "bmc3" else "prove"
             if cfg.options.get("mode") != expected_mode:
                 reject(command[0], f"requires mode {expected_mode!r}")
+            if command[0] == "bmc3" and "-S" in command:
+                reasons = selected_final_frame_gaps(
+                    source_path, task, cfg, task_configs
+                )
+                if reasons:
+                    reject("-S", "; ".join(reasons))
+                position = command.index("-S")
+                del command[position : position + 2]
             flags(command[1:], ABC_CHECKING_FLAGS[command[0]])
         else:
             reject(kind, "unreviewed engine")
     return gaps
 
 
-def sby_engine_checking_gaps(texts: dict[str, str]) -> list[str]:
+def sby_engine_checking_gaps(
+    texts: dict[str, str], *, root: Path | None = None
+) -> list[str]:
     """Check in-memory configurations after SBY resolves all task selectors.
 
     Only parse configurations: do not prepare a model or start a solver. Use
     SBY directly so the separate exact engine forms cannot mask this guard.
     """
     gaps: list[str] = []
+    if root is None:
+        root = Path(__file__).resolve().parents[1]
     for filename, outcome in sby_config.sby_outcomes(texts).items():
         if "error" in outcome:
             gaps.append(f"{filename}: configuration error: {outcome['error']}")
             continue
-        for task, fields in outcome["tasks"].items():
+        task_configs = {
+            task: sby_config.TaskConfig.from_raw(**fields)
+            for task, fields in outcome["tasks"].items()
+        }
+        for task, cfg in task_configs.items():
             gaps.extend(
                 engine_checking_gaps(
-                    filename, task, sby_config.TaskConfig.from_raw(**fields)
+                    filename,
+                    task,
+                    cfg,
+                    source_path=root / filename,
+                    task_configs=task_configs,
                 )
             )
     return gaps
@@ -4952,6 +5238,190 @@ def test_engine_guard_allows_complete_checking_options() -> None:
     assert not sby_engine_checking_gaps(texts)
 
 
+@pytest.mark.parametrize("target,task", sorted(FATAL_START_FRAME_TASKS))
+def test_engine_guard_allows_sticky_final_frame(target: str, task: str) -> None:
+    """Each existing final-frame check has the required file-derived evidence."""
+    root = Path(__file__).resolve().parents[1]
+    path = root / FORMAL_DIR / f"{target}.sby"
+    source = sby_config.source(path)
+    tasks = {name: source.task(name) for name in source.tasks}
+    assert not selected_final_frame_gaps(path, task, tasks[task], tasks)
+    assert not sby_engine_checking_gaps(
+        {path.relative_to(root).as_posix(): sby_config.read_checked_text(path)}
+    )
+
+
+def _engine_guard_resolved_text(tasks: dict[str, sby_config.TaskConfig]) -> str:
+    """Serialize isolated task edits as an in-memory SBY configuration."""
+    lines = ["[tasks]", *tasks, "[options]"]
+    for name, cfg in tasks.items():
+        lines.extend(f"{name}: {key} {value}" for key, value in cfg.options.items())
+    lines.append("[engines]")
+    for name, cfg in tasks.items():
+        lines.extend(f"{name}: {' '.join(engine)}" for engine in cfg.engines)
+    lines.append("[script]")
+    for name, cfg in tasks.items():
+        lines.extend(
+            f"{name}: {' '.join(command.args)}"
+            for command in sby_config.parse_script_lines(cfg._script)
+        )
+    lines.extend(["[files]", *next(iter(tasks.values())).files.values()])
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize(
+    "missing,reason",
+    [
+        ("no_companion", "registered CI companion"),
+        ("extra_assertion", "exactly one assertion"),
+        ("assumption", "no assumptions"),
+        ("earlier_start", "last frame"),
+        ("unvalidated_task", "selected-frame result validation"),
+        ("unregistered_companion", "registered CI companion"),
+        ("companion_not_in_ci", "registered CI companion"),
+        ("basecase_only", "registered CI companion"),
+        ("wrong_flag", "registered CI companion"),
+        ("different_design", "registered CI companion"),
+        ("post_prep_design_change", "registered CI companion"),
+        ("recurring_reset", "registered CI companion"),
+        ("conditional_assertion", "registered CI companion"),
+        ("late_assumption", "no assumptions"),
+    ],
+)
+def test_engine_guard_requires_sticky_final_frame_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str, reason: str
+) -> None:
+    """Removing any part of the exception rejects -S with its task and reason."""
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    original = root / FORMAL_DIR / "coherence_store_boundary.sby"
+    fixture = tmp_path / "repo"
+    path = sby_config.stage_proof(original, root, fixture)
+    workflow_path = fixture / ".github/workflows/ci.yml"
+    workflow_path.parent.mkdir(parents=True)
+    workflow_path.write_bytes((root / ".github/workflows/ci.yml").read_bytes())
+    source = sby_config.source(path)
+    all_tasks = {name: source.task(name) for name in source.tasks}
+    task = next(
+        name
+        for name, cfg in all_tasks.items()
+        if any("-S" in engine for engine in cfg.engines)
+    )
+    tasks = {
+        name: cfg
+        for name, cfg in all_tasks.items()
+        if name == task or cfg.options["mode"] == "prove"
+    }
+    companions = set(tasks) - {task}
+    cfg = tasks[task]
+    if missing == "no_companion":
+        tasks = {task: cfg}
+    elif missing == "extra_assertion":
+        tasks[task] = replace(
+            cfg,
+            _script=tuple(
+                line.replace(
+                    "c:p_no_fatal %d", "c:p_no_fatal c:p_load_value %u %d"
+                ).replace(
+                    "select -assert-count 1 t:$check r:FLAVOR=assert %i",
+                    "select -assert-count 2 t:$check r:FLAVOR=assert %i",
+                )
+                for line in cfg._script
+            ),
+        )
+    elif missing == "assumption":
+        script = []
+        for line in cfg._script:
+            if line.startswith("chformal -assert -remove t:$check"):
+                script.append("chformal -assert2assume c:p_load_value")
+            script.append(
+                line.replace(
+                    "select -assert-none t:$check r:FLAVOR=assume %i",
+                    "select -assert-count 1 t:$check r:FLAVOR=assume %i",
+                )
+            )
+        tasks[task] = replace(cfg, _script=tuple(script))
+    elif missing == "earlier_start":
+        tasks[task] = replace(cfg, engines=[[*cfg.engines[0][:-1], "138"]])
+    elif missing == "unvalidated_task":
+        tasks.pop(task)
+        task += "_unvalidated"
+        tasks[task] = cfg
+    elif missing == "unregistered_companion":
+        monkeypatch.setattr(
+            sys.modules[__name__],
+            "FORMAL_TARGETS",
+            [
+                replace(
+                    target,
+                    tasks=tuple(
+                        name for name in target.tasks if name not in companions
+                    ),
+                )
+                if target.sby_file == path.name
+                else target
+                for target in FORMAL_TARGETS
+            ],
+        )
+    elif missing == "companion_not_in_ci":
+        workflow = yaml.safe_load(workflow_path.read_text())
+        for shard in workflow["jobs"]["test-formal"]["strategy"]["matrix"]["include"]:
+            shard["pytest_filter"] = f"({shard['pytest_filter']}) and not fatal_sticky"
+        workflow_path.write_text(yaml.safe_dump(workflow))
+    elif missing in ("basecase_only", "different_design", "post_prep_design_change"):
+        for name in companions:
+            companion = tasks[name]
+            if missing == "basecase_only":
+                tasks[name] = replace(
+                    companion, engines=[["smtbmc", "--basecase", "boolector"]]
+                )
+            elif missing == "different_design":
+                tasks[name] = replace(
+                    companion,
+                    _script=tuple(
+                        "chparam -set PROBE_LAUNCH 1 coherence_store_boundary_formal"
+                        if line == "hierarchy -top coherence_store_boundary_formal"
+                        else line
+                        for line in companion._script
+                    ),
+                )
+            else:
+                script = list(companion._script)
+                script.insert(script.index("check -assert") + 1, "cutpoint w:l1_fatal")
+                tasks[name] = replace(companion, _script=tuple(script))
+                assert (
+                    _isolated_assertion(path, tasks[name])[0]
+                    == (_isolated_assertion(path, companion)[0])
+                )
+    elif missing == "late_assumption":
+        tasks[task] = replace(
+            cfg, _script=(*cfg._script, "chformal -assert2assume c:p_no_fatal")
+        )
+    else:
+        harness = path.parent / cfg.files["coherence_store_boundary_formal.sv"]
+        old, new = {
+            "wrong_flag": (
+                "$past(l1_fatal) || l1_fatal",
+                "$past(l1_atomic_live) || l1_atomic_live",
+            ),
+            "recurring_reset": ("past_q <= 1;", "past_q <= !past_q;"),
+            "conditional_assertion": (
+                "p_no_fatal : assert",
+                "if (offer_normal_load) p_no_fatal : assert",
+            ),
+        }[missing]
+        text = harness.read_text()
+        assert text.count(old) == 1
+        harness.write_text(text.replace(old, new))
+    gaps = sby_engine_checking_gaps(
+        {"formal/coherence_store_boundary.sby": _engine_guard_resolved_text(tasks)},
+        root=fixture,
+    )
+    prefix = f"formal/coherence_store_boundary.sby:{task}: option '-S':"
+    assert any(gap.startswith(prefix) and reason in gap for gap in gaps), gaps
+
+
 def registered_task_config_gaps(
     target_name: str,
     task_name: str,
@@ -4990,7 +5460,17 @@ def registered_task_config_gaps(
             f"SKIP_PINNED entry {SKIP_PINNED[key]} missing from {target_name}:{task_name}"
         )
 
-    gaps.extend(engine_checking_gaps(f"{target_name}.sby", task_name, cfg))
+    path = formal_dir / f"{target_name}.sby"
+    tasks = None
+    if any("-S" in engine for engine in cfg.engines):
+        source = sby_config.source(path)
+        tasks = {name: source.task(name) for name in source.tasks}
+        tasks[task_name] = cfg
+    gaps.extend(
+        engine_checking_gaps(
+            path.name, task_name, cfg, source_path=path, task_configs=tasks
+        )
+    )
 
     if cfg.inline_files:
         gaps.append(
@@ -5363,7 +5843,7 @@ def check_formal_shard_budgets(
 
 def test_atomic_proof_pairs_and_formal_shards() -> None:
     """Require proof dependencies and one CI shard for every formal case."""
-    import yaml  # type: ignore[import-untyped]
+    import yaml
     from _pytest.mark.expression import Expression
 
     root = Path(__file__).resolve().parents[1]
@@ -14019,11 +14499,12 @@ def fatal_frame_completed(output: str) -> bool:
     """Require a complete frame-139 evaluation of fatal status."""
     # ABC's nonzero start-frame summary can report zero completed frames.
     # The per-frame result distinguishes a checked horizon from an empty range.
+    frame = int(FATAL_START_FRAME_ENGINE[-1])
     return all(
         re.search(pattern, output)
         for pattern in (
-            r"Params: FramesMax = 140\. Start = 139\. ConfLimit = 0\. TimeOut = 0\.",
-            r"engine_0: 139 \+ :",
+            rf"Params: FramesMax = {frame + 1}\. Start = {frame}\. ConfLimit = 0\. TimeOut = 0\.",
+            rf"engine_0: {frame} \+ :",
             r"engine_0: finished \(returncode=0\)",
             r"engine_0: Status returned by engine: PASS",
             r"DONE \(PASS, rc=0\)",
@@ -14673,13 +15154,7 @@ class FormalRunner:
                     fail(f"unpinned skip option on {target_name}:{task}")
             elif pair in SKIP_PINNED:
                 fail(f"missing pinned skip option on {target_name}:{task}")
-            uses_start = tuple(checkout_cfg.engines[0]) == (
-                "abc",
-                "bmc3",
-                "-c",
-                "-S",
-                "139",
-            )
+            uses_start = tuple(checkout_cfg.engines[0]) == FATAL_START_FRAME_ENGINE
             if uses_start != (pair in FATAL_START_FRAME_TASKS):
                 fail(f"start-frame engine pin mismatch on {target_name}:{task}")
             if require_engine_pass:

@@ -1421,7 +1421,7 @@ cycles, which clears arbitrary memory history.
 
    Engine and downstream solver arguments must preserve the mode and all
    checked frames. Unreviewed arguments fail, including arguments after
-   smtbmc's `--`. Rejected shortcuts include `-S`, `--start`, `--skip`, engine
+   smtbmc's `--`. Rejected shortcuts include unvalidated `-S`, `--start`, `--skip`, engine
    depth overrides (`-t`, `--depth`, ABC `-F`, BTORMC `-kmin`/`--bound-min`
    and `-kmax`/`--bound-max`), ABC frame jumps (`-J`) and resource/abstraction
    limits (`-T`, `-H`, `-G`, `-C`, `-D`, `-I`). Attached and `=` values cannot
@@ -1464,12 +1464,16 @@ cycles, which clears arbitrary memory history.
    | ABC `bmc3 -r` | Disables periodic restarts without removing checks |
    | ABC `pdr -r` | Increases generalization effort without removing checks |
    | ABC `bmc3 -v`, `pdr -v` | Enables diagnostic output |
+   | ABC `bmc3 -c -S 139` with the final-frame evidence below | A sticky flag cannot have been set earlier if it is clear at the final checked frame |
 
-   `coherence_store_boundary.sby` currently selects `-S 139` for
-   `bmc_amo_same_fatal`, `bmc_amo_other_fatal` and `bmc_intervening_fatal`.
-   The coverage guard reports all three even though the runner has pins for
-   their selected-frame results. Those configurations require separate review;
-   the guard does not rewrite them or exempt them.
+   A start at `depth - 1` is allowed only for a single post-reset assertion with
+   no assumptions, a registered companion selected by CI that proves the same
+   flag sticky by induction on the same design, and the runner's selected-frame
+   result validation covering the task and engine. The guard derives the
+   assertion partition, reset, flag relationship, shared design and CI coverage
+   from the resolved scripts, RTL and workflow, so the three existing
+   `coherence_store_boundary.sby` fatal checks pass without a new task-name
+   allowlist; negative controls remove each required condition.
 
    Designs saved (`design -save`), stashed (`design -stash`), loaded
    (`design -load`), copied from (`design -copy-from`) or used as mapping
