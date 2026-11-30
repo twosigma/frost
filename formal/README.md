@@ -62,8 +62,7 @@ below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40; the seven
 depth 40 on the Glucose backend. Earlier runs took 55 to 72 minutes (the
 default engine did not finish the full-line task's last frame in 180 minutes).
 `coh_l1d_zero_bmc` and `coh_l1d_multi_grant_bmc` optimize the combinational
-AIG with `dc2` before BMC3, using Glucose for zero control and CaDiCaL
-with seed 139 for the grant partition. This
+AIG with `dc2` before BMC3, using Glucose and CaDiCaL respectively. This
 preserves the transition relation, inputs, assumptions, assertions and depth.
 The grant allowance plus ten minutes of setup uses 79.17% of its dedicated
 360-minute job. The zero job also runs `coh_l1d_zero_buffer_prove` and

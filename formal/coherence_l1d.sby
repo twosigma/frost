@@ -318,7 +318,7 @@ pdr: abc pdr
 ~multigrant:
 control_multi: abc bmc3 -c
 --
-multigrant: abc dc2; bmc3 -c -S 139
+multigrant: abc dc2; bmc3 -c
 control_stream: abc bmc3
 data: abc bmc3 -c
 cadical: abc bmc3 -c

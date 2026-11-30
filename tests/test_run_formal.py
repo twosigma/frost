@@ -11267,6 +11267,18 @@ ZERO_BUFFER_STATE_COMMANDS = (
 )
 
 
+def test_l1d_bmcs_keep_initial_frames() -> None:
+    """Require bounded L1D checks from the initial modeled state."""
+    path = Path(__file__).resolve().parents[1] / FORMAL_DIR / "coherence_l1d.sby"
+    for task, config in sby_config.resolved(path).items():
+        if config.options["mode"] == "bmc":
+            assert all(
+                not argument.startswith("-S")
+                for engine in config.engines
+                for argument in engine
+            ), task
+
+
 def without_zero_buffer_state_lemmas(
     config: dict[str, list[str]],
 ) -> dict[str, list[str]]:
@@ -12646,7 +12658,7 @@ def test_l1d_multi_partitions_complete() -> None:
             for line in parts[name]
         )
         grant = name == "coh_l1d_multi_grant_bmc"
-        engine = "abc dc2; bmc3 -c -S 139" if grant else "abc bmc3 -c"
+        engine = "abc dc2; bmc3 -c" if grant else "abc bmc3 -c"
         assert configs[name]["[engines]"] == [engine]
         opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
         assert opts["mode"] == "bmc"
