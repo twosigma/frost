@@ -117,6 +117,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 6300,
     ("vec_vmu", "bmc"): 3000,
+    ("ptw", "bmc"): 3600,
+    ("ptw", "bmc_wide"): 3600,
+    ("ptw", "bmc_2g"): 3600,
+    ("ptw", "bmc_external"): 3600,
     ("reorder_buffer", "bmc"): 6600,
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
@@ -1304,7 +1308,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_vmu.sby",
         "Vector sector order, identity conservation and stalled preparation registers",
-        tasks=("bmc", "cover"),
+        tasks=("bmc", "cover", "cover_bmc"),
     ),
     FormalTarget(
         "vec_head_mmu.sby",
@@ -1347,8 +1351,11 @@ FORMAL_TARGETS = [
             "vhold_sq_bmc",
             "vhold_sq_cursor_bmc",
             "vhold_lq_cover",
+            "vhold_lq_bmc_cover",
             "cover",
+            "vhold_sq_bmc_cover",
             "vhold_sq_cursor_cover",
+            "vhold_sq_cursor_bmc_cover",
         ),
     ),
     FormalTarget(
@@ -1710,6 +1717,8 @@ FORMAL_TARGETS = [
             "route_cover",
             "credit_prove",
             "credit_cover",
+            "service_prove",
+            "service_cover",
         ),
     ),
     FormalTarget(
@@ -1857,12 +1866,19 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_queue.sby",
         "Store-queue capacity, forwarding, and committed-write preservation",
-        tasks=("bmc", "cover", "bmc_trusted", "cover_trusted"),
+        tasks=(
+            "bmc",
+            "cover",
+            "bmc_cover",
+            "bmc_trusted",
+            "cover_trusted",
+            "bmc_trusted_cover",
+        ),
     ),
     FormalTarget(
         "lq_l0_cache.sby",
         "L0 load-cache data and DMA invalidation at 128 and 256 entries",
-        tasks=("bmc", "cover", "bmc_256", "cover_256"),
+        tasks=("bmc", "prove", "cover", "bmc_256", "prove_256", "cover_256"),
     ),
     FormalTarget(
         "backing_btb.sby",
@@ -2371,6 +2387,14 @@ SBY_TASKS = [
     (
         "credit_cover",
         "Reach a staged FP_RS packet blocked by fp_pipe_busy.",
+    ),
+    (
+        "service_prove",
+        "Unbounded proof of the slot-6 forward-service bound across fp_shim, fu_cdb_adapter, cdb_arbiter, and registered CDB.",
+    ),
+    (
+        "service_cover",
+        "Reach the tight slot-6 forward-service maximum (17 service opportunities) across the full FP pipeline FIFO.",
     ),
     ("fp_gate_prove", "FP station engine issue, opcode and busy interlock."),
     ("fp_gate_cover", "FP pipeline bypass, engine release and squashed launch."),
@@ -3939,19 +3963,31 @@ SBY_TASKS = [
     ),
     (
         "vhold_sq_bmc",
-        "Vector range holds with the store queue's per-entry addresses, 8 frames.",
+        "Vector range holds with the store queue's per-entry addresses, 9 frames.",
     ),
     (
         "vhold_sq_cursor_bmc",
-        "Vector range holds with cursor-only overlap checks for the store queue, 8 frames.",
+        "Vector range holds with cursor-only overlap checks for the store queue, 9 frames.",
     ),
     (
         "vhold_lq_cover",
         "Vector range-hold reachability with the load queue's address-update port, 16 frames.",
     ),
     (
+        "vhold_lq_bmc_cover",
+        "Vector range-hold reachability matching the load-queue BMC depth of 8 frames.",
+    ),
+    (
+        "vhold_sq_bmc_cover",
+        "Vector range-hold reachability matching the store-queue BMC depth of 9 frames.",
+    ),
+    (
         "vhold_sq_cursor_cover",
         "Vector range-hold reachability with cursor-only overlap checks for the store queue, 16 frames.",
+    ),
+    (
+        "vhold_sq_cursor_bmc_cover",
+        "Vector range-hold reachability matching the store-queue cursor-only BMC depth of 9 frames.",
     ),
     (
         "vmt_bmc",
@@ -4282,6 +4318,7 @@ SBY_TASKS = [
     ("cover_width8", "Cover checking at 8 bits"),
     ("prove_width64", "Unbounded invariant proof at 64 bits"),
     ("bmc_256", "Bounded checking with a 256-entry L0 cache"),
+    ("prove_256", "Unbounded k-induction proof with a 256-entry L0 cache"),
     ("cover_256", "Cover checking with a 256-entry L0 cache"),
     (
         "bmc_trusted",
@@ -4290,6 +4327,14 @@ SBY_TASKS = [
     (
         "cover_trusted",
         "Cover checking with allocation trusted to dispatch, as the core builds it",
+    ),
+    (
+        "bmc_trusted_cover",
+        "Cover checking at the trusted BMC depth of 14 frames",
+    ),
+    (
+        "cover_bmc",
+        "Cover checking matching the bounded BMC depth and defines",
     ),
     (
         "bmc_registered",
@@ -4563,6 +4608,11 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "imem_predecode_live": "bmc",
     "dmmu_twin": "bmc",
     "bmc_cover": "cover",
+    "bmc_trusted_cover": "cover",
+    "cover_bmc": "cover",
+    "vhold_lq_bmc_cover": "cover",
+    "vhold_sq_bmc_cover": "cover",
+    "vhold_sq_cursor_bmc_cover": "cover",
     "endpoint32": "prove",
     "endpoint56": "prove",
     "fp_engine_twin": "bmc",
@@ -4627,6 +4677,9 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_l1d", "coh_l1d_zero_progress_cover"): 128,
     ("coherence_l1d", "coh_l1d_zero_request_cover"): 159,
     ("coherence_l1d", "coh_l1d_withdraw_full_cover"): 48,
+    # One reset clock, 10 pipeline cycles, 16 FIFO fills, and 16 service steps
+    # precede the tight 17-service bound on registered CDB broadcast.
+    ("fp_forward_wake", "service_cover"): 43,
     # One reset clock and 512 backing set clears precede the first hit.
     ("predictor_fetch_contract", "cover_backing"): 513,
 }
@@ -5391,9 +5444,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Frontend and predictor": 150,
         "Tomasulo wrapper": 180,
         "Block proofs": 180,
-        "Floating-point and vector memory": 120,
+        "Floating-point and vector memory": 130,
         "Vector head MMU": 140,
-        "Other tasks": 195,
+        "Other tasks": 215,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():
         assert shard_timeouts_s[shard_name] == minutes * 60, (

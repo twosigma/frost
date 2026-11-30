@@ -1953,7 +1953,7 @@ jobs:
           - shard: Vector
             pytest_filter: >-
               csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
-            timeout_minutes: 151
+            timeout_minutes: 156
           # The line client link proofs, in two jobs: the zero-stage BMC, the
           # two-identity one-stage BMC and the cover take about an hour; the
           # four- and eight-identity BMCs about forty minutes.
@@ -1969,7 +1969,7 @@ jobs:
             pytest_filter: >-
               (ptw or tlb or imsic or aplic or immu or dmmu) and not
               (coherence_ or coherent_ or _twin)
-            timeout_minutes: 120
+            timeout_minutes: 180
           # The load queue's own proofs and port-1 AMO mutation checks: their
           # SBY allowances (formal/load_queue.sby) plus setup and mutation
           # headroom.
@@ -2015,7 +2015,7 @@ jobs:
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
-            timeout_minutes: 120
+            timeout_minutes: 130
           # Vector memory head MMU tasks (strided, indexed, uncached and hold).
           - shard: Vector head MMU
             pytest_filter: vec_head_mmu
@@ -2041,7 +2041,7 @@ jobs:
               fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or
               tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or
               test_lq_port1_amo_mutations)
-            timeout_minutes: 195
+            timeout_minutes: 215
     # A task whose key has a pass marker is skipped; one in twenty of those
     # is proved again as a canary. The markers are cached per job: a main run
     # reads only main's cache, a pull request also its own.
