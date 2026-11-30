@@ -80,6 +80,7 @@
     "coherence_cluster_fast_tag": 19,
     "coherence_cluster_fill_cycle_2": 87,
     "coherence_cluster_fill_cycle_4": 5,
+    "coherence_cluster_fill_cycle_8": 120,
     "coherence_cluster_misses": 19,
     "coherence_cluster_misses_link1": 19,
     "coherence_cluster_stream": 136,

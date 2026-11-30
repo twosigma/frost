@@ -240,8 +240,8 @@ address and phases across G and C. The second task uses the ownership
 facts to prove the other 89 assertions.
 Their two 120-minute task limits and ten minutes for setup fit the
 250-minute job.
-The free-input stream BMC with stores shares a 330-minute job with the
-four-way hit-port array BMC. The four-record boundary checks run in six jobs:
+The free-input stream BMC's control partition shares a 245-minute job with
+the four-way hit-port array BMC. The four-record boundary checks run in six jobs:
 `bmc_four_control` (22 assertions) and `bmc_four_value_3` share a 140-minute
 job, `bmc_four_value_0_w0` and `bmc_four_value_0_w1` share a 225-minute job,
 and `bmc_four_value_0_w2`, `bmc_four_value_0_w3`, `bmc_four_value_1` and

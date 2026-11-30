@@ -1922,10 +1922,10 @@ jobs:
           # stores runs to depth 32 across four disjoint assumption-free
           # partitions, each sized to at least 2.2 times its measured time
           # plus 20 minutes of setup, with the four-way hit-port array BMC
-          # (100 minutes) sharing the control partition's job.
+          # (125 minutes) sharing the control partition's job.
           - shard: Coherence L1D free stream
             pytest_filter: coh_l1d_stream_free_bmc or coh_array4_port_bmc
-            timeout_minutes: 220
+            timeout_minutes: 245
           - shard: Coherence L1D free stream endpoints
             pytest_filter: coh_l1d_stream_free_ep_bmc
             timeout_minutes: 35
