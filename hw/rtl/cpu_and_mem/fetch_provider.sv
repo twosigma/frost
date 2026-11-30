@@ -533,6 +533,8 @@ module fetch_provider #(
       if (!i_rst && fetch_pa_valid && !$isunknown({fetch_pa0, fetch_pa1})) begin
         p_window_short_is_straddle :
         assert (window_short == (win_line1 != win_line0));
+        p_window_word1_follows_word0 :
+        assert (window_short || (present1 == present0 && error_present1 == error_present0));
       end
     end
   end
