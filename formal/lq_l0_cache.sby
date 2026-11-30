@@ -8,11 +8,11 @@ cover_256
 bmc: mode bmc
 bmc: depth 8
 cover: mode cover
-cover: depth 12
+cover: depth 8
 bmc_256: mode bmc
 bmc_256: depth 8
 cover_256: mode cover
-cover_256: depth 12
+cover_256: depth 8
 
 [engines]
 smtbmc boolector
@@ -30,7 +30,7 @@ hierarchy -top lq_l0_cache
 script free_undefined.ys
 prep -top lq_l0_cache
 select -assert-count 22 t:$check r:FLAVOR=assert %i
-select -assert-count 7 t:$check r:FLAVOR=cover %i
+select -assert-count 12 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

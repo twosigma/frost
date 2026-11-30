@@ -1,21 +1,18 @@
 [tasks]
-bmc
-cover
-bmc_trusted
-cover_trusted
+bmc bmc_mode
+cover cover_mode
+bmc_trusted bmc_mode trusted
+cover_trusted cover_mode trusted
 
 [options]
-bmc: mode bmc
-bmc: depth 10
-cover: mode cover
-cover: depth 20
-bmc_trusted: mode bmc
-bmc_trusted: depth 10
-cover_trusted: mode cover
-cover_trusted: depth 20
+bmc_mode: mode bmc
+bmc_mode: aigsmt boolector
+cover_mode: mode cover
+depth 14
 
 [engines]
-smtbmc boolector
+bmc_mode: abc bmc3
+cover_mode: smtbmc boolector
 
 [script]
 read -formal -sv riscv_pkg.sv vec_hold_rows.sv
@@ -24,13 +21,18 @@ read -formal -sv sq_forwarding_unit.sv
 read -formal -sv store_queue.sv
 # The core's settings: allocation trusted to dispatch, cached Normal
 # memory, precise uncached stores and Zicbom handed to the hierarchy.
-bmc_trusted: chparam -set TRUST_DISPATCH_VALID 1 -set CACHE_NORMAL_MEMORY 1 -set PRECISE_UNCACHED 1 -set CMO_HOME 1 store_queue
-cover_trusted: chparam -set TRUST_DISPATCH_VALID 1 -set CACHE_NORMAL_MEMORY 1 -set PRECISE_UNCACHED 1 -set CMO_HOME 1 store_queue
+trusted: chparam -set TRUST_DISPATCH_VALID 1 -set CACHE_NORMAL_MEMORY 1 -set PRECISE_UNCACHED 1 -set CMO_HOME 1 store_queue
 hierarchy -top store_queue
 script free_undefined.ys
 prep -top store_queue
 select -assert-count 141 t:$check r:FLAVOR=assert %i
-select -assert-count 30 t:$check r:FLAVOR=cover %i
+select -assert-count 31 t:$check r:FLAVOR=cover %i
+bmc_mode: memory_map -keepdc
+bmc_mode: opt -keepdc
+bmc_mode: techmap
+bmc_mode: opt -fast -keepdc
+bmc_mode: setundef -anyseq
+bmc_mode: opt_clean
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

@@ -1718,7 +1718,9 @@ FORMAL_TARGETS = [
             "bmc_no_refill",
             "cover_no_refill",
             "bmc_precomputed",
+            "cover_precomputed",
             "bmc_always_granted",
+            "cover_always_granted",
         ),
     ),
     FormalTarget(
@@ -4259,8 +4261,16 @@ SBY_TASKS = [
         "Bounded checking with a precomputed age compare, as the second ALU's adapter",
     ),
     (
+        "cover_precomputed",
+        "Cover checking with a precomputed age compare, as the second ALU's adapter",
+    ),
+    (
         "bmc_always_granted",
         "Bounded checking of an always-granted adapter, as the memory adapter",
+    ),
+    (
+        "cover_always_granted",
+        "Cover checking of an always-granted adapter, as the memory adapter",
     ),
     (
         "cover_registered",
