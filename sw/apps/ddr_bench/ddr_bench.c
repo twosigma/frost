@@ -107,7 +107,12 @@ static void begin_region(void)
     tomasulo_profile_take_snapshot(&snap_start);
 }
 
-static void end_region(const char *name)
+/* The cycle reads in main bracket only the kernel call. The instruction and
+ * profiling-counter windows run between snapshots and also include the first
+ * snapshot's zero/read loop and the surrounding timer/result bookkeeping.
+ * Both snapshots and the deferred cache-counter reads stay outside the cycle
+ * interval; no other region or UART output falls between the snapshots. */
+static void end_region(const char *name, uint64_t kernel_cycles)
 {
     tomasulo_profile_take_snapshot(&snap_end);
     tomasulo_profile_read_cache_pair(&snap_start, &snap_end);
@@ -116,7 +121,7 @@ static void end_region(const char *name)
                 "l2_conflict_stall=%lu l2_write_fill=%lu l2_write_fill_cycles=%lu "
                 "l2_write_read_wait=%lu l2_write_read_wait_cycles=%lu\n",
                 name,
-                (unsigned long) (snap_end.cycles - snap_start.cycles),
+                (unsigned long) kernel_cycles,
                 (unsigned long) (snap_end.instret - snap_start.instret),
                 (unsigned long) cache_delta(L1D_MISS),
                 (unsigned long) cache_delta(L2_ACCESS),
@@ -255,56 +260,82 @@ int main(void)
     volatile uint64_t *const copy_dst = (volatile uint64_t *) COPY_DST_BASE;
     volatile uint64_t *const write_dst = (volatile uint64_t *) WRITE_BASE;
     uint32_t failures = 0;
+    uint64_t start_cycles, kernel_cycles, result;
 
     uart_printf("DDR bench, sizes divided by %u\n", 1u << DDR_BENCH_SHIFT);
     tomasulo_profile_print_presence();
 
     begin_region();
-    sink = seq_read((volatile uint64_t *) SEQ_READ_BASE, SEQ_READ_BYTES / 8u);
-    end_region("seq_read");
+    start_cycles = rdcycle64();
+    result = seq_read((volatile uint64_t *) SEQ_READ_BASE, SEQ_READ_BYTES / 8u);
+    kernel_cycles = rdcycle64() - start_cycles;
+    sink = result;
+    end_region("seq_read", kernel_cycles);
 
     begin_region();
-    sink = stride_read((volatile uint64_t *) STRIDE_BASE, SEQ_READ_BYTES / 32u);
-    end_region("stride_read");
+    start_cycles = rdcycle64();
+    result = stride_read((volatile uint64_t *) STRIDE_BASE, SEQ_READ_BYTES / 32u);
+    kernel_cycles = rdcycle64() - start_cycles;
+    sink = result;
+    end_region("stride_read", kernel_cycles);
 
     begin_region();
     /* The streams sit in the four quarters of one 128 KiB-aligned window: one
      * set of the 4-way L1D (32 KiB ways) holds a line of each, and they use
      * different L2 sets. */
-    sink = streams_read((volatile uint64_t *) STREAMS_BASE,
-                        (volatile uint64_t *) (STREAMS_BASE + 0x8000u),
-                        (volatile uint64_t *) (STREAMS_BASE + 0x10000u),
-                        (volatile uint64_t *) (STREAMS_BASE + 0x18000u),
-                        STREAM_BYTES / 8u);
-    end_region("streams_read");
+    start_cycles = rdcycle64();
+    result = streams_read((volatile uint64_t *) STREAMS_BASE,
+                          (volatile uint64_t *) (STREAMS_BASE + 0x8000u),
+                          (volatile uint64_t *) (STREAMS_BASE + 0x10000u),
+                          (volatile uint64_t *) (STREAMS_BASE + 0x18000u),
+                          STREAM_BYTES / 8u);
+    kernel_cycles = rdcycle64() - start_cycles;
+    sink = result;
+    end_region("streams_read", kernel_cycles);
 
     begin_region();
-    sink = streams_read((volatile uint64_t *) ALIASED_BASE,
-                        (volatile uint64_t *) (ALIASED_BASE + ALIASED_STRIDE),
-                        (volatile uint64_t *) (ALIASED_BASE + 2u * ALIASED_STRIDE),
-                        (volatile uint64_t *) (ALIASED_BASE + 3u * ALIASED_STRIDE),
-                        STREAM_BYTES / 8u);
-    end_region("streams_aliased_read");
+    start_cycles = rdcycle64();
+    result = streams_read((volatile uint64_t *) ALIASED_BASE,
+                          (volatile uint64_t *) (ALIASED_BASE + ALIASED_STRIDE),
+                          (volatile uint64_t *) (ALIASED_BASE + 2u * ALIASED_STRIDE),
+                          (volatile uint64_t *) (ALIASED_BASE + 3u * ALIASED_STRIDE),
+                          STREAM_BYTES / 8u);
+    kernel_cycles = rdcycle64() - start_cycles;
+    sink = result;
+    end_region("streams_aliased_read", kernel_cycles);
 
     begin_region();
-    sink = random_read((volatile uint64_t *) RANDOM_BASE, RANDOM_READS);
-    end_region("random_read");
+    start_cycles = rdcycle64();
+    result = random_read((volatile uint64_t *) RANDOM_BASE, RANDOM_READS);
+    kernel_cycles = rdcycle64() - start_cycles;
+    sink = result;
+    end_region("random_read", kernel_cycles);
 
     begin_region();
-    sink = record_read((volatile uint64_t *) RECORD_BASE, RECORD_READS);
-    end_region("record_read");
+    start_cycles = rdcycle64();
+    result = record_read((volatile uint64_t *) RECORD_BASE, RECORD_READS);
+    kernel_cycles = rdcycle64() - start_cycles;
+    sink = result;
+    end_region("record_read", kernel_cycles);
 
     begin_region();
-    sink = chase((volatile uint64_t *) CHASE_BASE, CHASE_HOPS);
-    end_region("chase");
+    start_cycles = rdcycle64();
+    result = chase((volatile uint64_t *) CHASE_BASE, CHASE_HOPS);
+    kernel_cycles = rdcycle64() - start_cycles;
+    sink = result;
+    end_region("chase", kernel_cycles);
 
     begin_region();
+    start_cycles = rdcycle64();
     copy(copy_dst, copy_src, COPY_BYTES / 8u);
-    end_region("copy");
+    kernel_cycles = rdcycle64() - start_cycles;
+    end_region("copy", kernel_cycles);
 
     begin_region();
+    start_cycles = rdcycle64();
     write(write_dst, WRITE_BYTES / 8u);
-    end_region("write");
+    kernel_cycles = rdcycle64() - start_cycles;
+    end_region("write", kernel_cycles);
 
     for (uint32_t i = 0; i < COPY_BYTES / 8u; i++) {
         if (copy_dst[i] != copy_src[i]) {
