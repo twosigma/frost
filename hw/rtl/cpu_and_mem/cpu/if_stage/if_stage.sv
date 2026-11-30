@@ -37,7 +37,10 @@
  */
 module if_stage #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
-    parameter bit USE_EXTERNAL_TAGE_FOLD = 1'b0
+    parameter bit USE_EXTERNAL_TAGE_FOLD = 1'b0,
+    // Fetch line size at which sequential windows realign; matches the
+    // providers' FETCH_LINE_BYTES.
+    parameter int unsigned FETCH_LINE_BYTES = 32
 ) (
     input logic i_clk,
     input logic [riscv_pkg::XLEN-1:0] i_boot_addr = '0,
@@ -214,6 +217,8 @@ module if_stage #(
   typedef struct packed {
     logic [XLEN-1:0] pc;
     logic [riscv_pkg::BpDirIdxBits-3:0] even_dir_idx;
+    // Short window: the request is the last word of a fetch line (word 0 only).
+    logic short_win;
     logic span_veto;
     logic span_tail;
     logic btb_taken;
@@ -593,7 +598,8 @@ module if_stage #(
       .XLEN(XLEN),
       .BTB_INDEX_BITS(BtbIndexBits),
       .BIM_BITS(riscv_pkg::BpDirIdxBits),
-      .PRECOMPUTED_RESTEER_DIR(1'b1)
+      .PRECOMPUTED_RESTEER_DIR(1'b1),
+      .FETCH_LINE_BYTES(FETCH_LINE_BYTES)
   ) pc_controller_inst (
       .i_clk,
       .i_boot_addr,
@@ -1330,10 +1336,15 @@ module if_stage #(
   assign f1_resteer_raw = f1_req_valid_q && i_instr_valid &&
       (!f1_tag_match || f1_false_btb_resteer_cond);
   assign f1_resteer = !any_redirect && f1_resteer_raw;
-  assign f1_resteer_target = f1_tag_resteer_raw ?
-      f1_req_q.pc : {f1_req_q.pc[XLEN-1:2] + (XLEN - 2)'(2), 2'b00};
+  // The sequential resteer follows F0's realign rule: +4 after a short window
+  // (the last word of a fetch line), else +8. A short window's even index
+  // already names the next line's word 0.
+  assign f1_resteer_target = f1_tag_resteer_raw ? f1_req_q.pc : {
+    f1_req_q.pc[XLEN-1:3] + (XLEN - 3)'(1), f1_req_q.pc[2] & !f1_req_q.short_win, 2'b00
+  };
   logic [riscv_pkg::BpDirIdxBits-3:0] f1_resteer_even_dir_p1;
-  assign f1_resteer_even_dir_p1 = f1_req_q.even_dir_idx + (riscv_pkg::BpDirIdxBits - 2)'(1);
+  assign f1_resteer_even_dir_p1 =
+      f1_req_q.even_dir_idx + (riscv_pkg::BpDirIdxBits - 2)'(!f1_req_q.short_win);
   assign f1_resteer_even_dir_idx = f1_tag_resteer_raw ?
       f1_req_q.even_dir_idx : f1_resteer_even_dir_p1;
 
@@ -1348,7 +1359,10 @@ module if_stage #(
 
   // Next f1_carry_hi_q after an accepted window: set when a non-taken (or
   // spanning-taken, in case W+2 faults and drops span_tail) non-faulting
-  // 32-bit instruction starts at hw[3] and extends into W+2:0.
+  // 32-bit instruction starts at hw[3] and extends into W+2:0. A short window
+  // (word 0 only) carries from hw[1] into the next line's hw[0] instead; the
+  // registered short bit selects the boundary beside f1_btb_taken_raw.
+  logic valid_start_hw1_native;
   logic valid_start_hw3;
   always_comb begin
     logic c0_f, c1_f, vs1_f, vs2_f;
@@ -1356,12 +1370,16 @@ module if_stage #(
     c1_f = hw_comp[1] || f1_fault0_eff;
     vs1_f = f1_start_at_1 || c0_f;
     vs2_f = vs1_f ? c1_f : 1'b1;
+    valid_start_hw1_native = vs1_f && !c1_f;
     valid_start_hw3 = (vs1_f && !c1_f) || (vs2_f && hw_comp[2]);
   end
 
+  logic f1_carry_boundary;
+  assign f1_carry_boundary = f1_req_q.short_win ? valid_start_hw1_native :
+      (valid_start_hw3 && !hw_comp[3] && !i_instr_fault1);
   logic f1_next_carry_hi;
   assign f1_next_carry_hi = !f1_is_span_tail && (!f1_btb_taken_raw || f1_src_btb_is_span) &&
-      valid_start_hw3 && !hw_comp[3] && !i_instr_fault1;
+      f1_carry_boundary;
 
   // Build the four candidate parcels and pack them left-aligned for the queue.
   // Use scalar packed structs rather than an unpacked array of structs so
@@ -1494,7 +1512,9 @@ module if_stage #(
   // so both candidate push counts depend only on registered F1 state.
   assign btb_end_hw = f1_src_btb_pos + (f1_src_btb_comp ? 2'd0 : 2'd1);
   assign f1_push_count_taken = {1'b0, btb_end_hw} - {2'b00, f1_start_off} + 3'd1;
-  assign f1_push_count_notaken = f1_is_span_tail ? 3'd1 : (f1_start_off ? 3'd3 : 3'd4);
+  // A short window supplies word 0 only: two halfwords, or one from hw[1].
+  assign f1_push_count_notaken = f1_is_span_tail ? 3'd1 :
+      f1_req_q.short_win ? (f1_start_off ? 3'd1 : 3'd2) : (f1_start_off ? 3'd3 : 3'd4);
   assign f1_push_count = (f1_btb_taken_raw && !f1_src_btb_is_span) ?
       f1_push_count_taken : f1_push_count_notaken;
 
@@ -1653,6 +1673,7 @@ module if_stage #(
   always_ff @(posedge i_clk) begin
     if (f1_req_data_we) begin
       f1_req_q.pc               <= pc;
+      f1_req_q.short_win        <= &pc[$clog2(FETCH_LINE_BYTES)-1:2];
       f1_req_q.even_dir_idx     <= pc_even_dir_idx;
       f1_req_q.btb_pos          <= btb_taken_pos;
       f1_req_q.btb_comp         <= btb_compressed;
@@ -1751,13 +1772,25 @@ module if_stage #(
   // halfwords through the end of that control instruction (stopping slot 2 via
   // allows_slot2_after), so push truncation never shortens a valid slot-1 or
   // pairable slot-2 instruction.
+  //
+  // The push class ("supplies at least n halfwords") comes from registered
+  // state only: a span tail supplies 1, a short window 1 (from hw[1]) or 2,
+  // any other window 3 or 4. Each drain_more[k] is a register-only select
+  // formed beside f1_push_valid, so the late push-valid gate stays the last
+  // term, as before.
+  logic f1_class_one;
+  logic f1_class_two;
+  logic [3:1] f1_drain_more;
+  assign f1_class_one = f1_is_span_tail || (f1_req_q.short_win && f1_start_off);
+  assign f1_class_two = !f1_is_span_tail && f1_req_q.short_win && !f1_start_off;
+  assign f1_drain_more[1] = f1_class_one ? q_count_ge[0] : 1'b1;
+  assign f1_drain_more[2] = f1_class_one ? q_count_ge[1] : (f1_class_two ? q_count_ge[0] : 1'b1);
+  assign f1_drain_more[3] = f1_class_one ? q_count_ge[2] :
+      (f1_class_two ? q_count_ge[1] : (q_count_ge[0] || !f1_start_off));
   assign q_avail_ge_drain[0] = q_count_ge[0] || f1_push_valid;
-  assign q_avail_ge_drain[1] = q_count_ge[1] ||
-      (f1_push_valid && (f1_is_span_tail ? q_count_ge[0] : 1'b1));
-  assign q_avail_ge_drain[2] = q_count_ge[2] ||
-      (f1_push_valid && (f1_is_span_tail ? q_count_ge[1] : 1'b1));
-  assign q_avail_ge_drain[3] = q_count_ge[3] ||
-      (f1_push_valid && (f1_is_span_tail ? q_count_ge[2] : (q_count_ge[0] || !f1_start_off)));
+  assign q_avail_ge_drain[1] = q_count_ge[1] || (f1_push_valid && f1_drain_more[1]);
+  assign q_avail_ge_drain[2] = q_count_ge[2] || (f1_push_valid && f1_drain_more[2]);
+  assign q_avail_ge_drain[3] = q_count_ge[3] || (f1_push_valid && f1_drain_more[3]);
 
   parcel_t view0, view1, view2, view3;
   meta_t meta0;
