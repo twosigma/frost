@@ -181,7 +181,10 @@ The [CPU boundary tests](../../hw/rtl/cpu_top/README.md#verification) cover
 the production AXI interface separately.
 
 Cacheable data requests and page-table walks use the coherent hart cache and
-shared home. FENCE.I drains committed stores, waits for instruction-copy
+shared home. Uncached data accesses pass through `cpu_uncached_adapter`: low
+BRAM and device-quadrant accesses resolve locally, and Svpbmt NC/IO DDR alias
+accesses enter the shared home through the DMA interconnect as single-beat
+coherent AXI transfers at the real DDR address, matching `soc_top`. FENCE.I drains committed stores, waits for instruction-copy
 writes, and invalidates L1I. Refills obtain dirty L1D data through home probes.
 Cached LR/SC and AMO operations use
 the CPU's protected atomic interface. The home serves the DMA ingress and
@@ -231,9 +234,9 @@ record capacity. Completion waits for the requested stores and CSR read
 values. The hang bound counts cycles without a requested retirement or a
 store or CSR completion, including cycles that retire filler. The
 `rvfi_recorder` unit bench checks delayed data, two-store retirement at the
-capacity boundary, missing store completion, excessive capacity requests, and
-misaligned-access engine retirements, cross-page store reporting, and
-second-part faults.
+capacity boundary, missing store completion, excessive capacity requests,
+misaligned-access engine retirements, cross-page store reporting, second-part
+faults, and pre-commit uncached stores with Svpbmt alias-bit stripping.
 
 The build differs from the production core in these ways, all for
 simulation only:
@@ -768,6 +771,7 @@ CI's TestRIG jobs replays all of them before its random run.
 | Trace | Checks |
 |-------|--------|
 | [`access_fault_tval.S`](traces/access_fault_tval.S) | Access faults on loads, stores, AMOs and LR write the faulting address to `mtval`, including Bare and Sv39 stores into a device-quadrant gap |
+| [`cbo_pending_stores.S`](traces/cbo_pending_stores.S) | `cbo.clean`, `cbo.flush`, `cbo.inval` (including S/U `CBIE=01` flush-on-inval and deterministic `CBIE=11` post-states), and Sail-comparable faulting `cbo.zero` paths issued immediately on lines with pending stores |
 | [`clint_window_load.S`](traces/clint_window_load.S) | A load just below 2^35 faults at the 1 GiB default and reaches DDR with a 64 GiB configuration; Sail disables its CLINT in both configurations |
 | [`envcfg_fiom.S`](traces/envcfg_fiom.S) | `menvcfg.FIOM`, `senvcfg.FIOM` and both CBZE bits are writable |
 | [`fence_r0.S`](traces/fence_r0.S) | `fence r,0` retires |
@@ -780,14 +784,17 @@ CI's TestRIG jobs replays all of them before its random run.
 | [`lrsc_jump.S`](traces/lrsc_jump.S) | A JAL, JALR, or taken branch between LR and SC keeps the reservation |
 | [`lrsc_older_store.S`](traces/lrsc_older_store.S) | An older store to the other word of the reserved doubleword drains before LR and permits the following SC |
 | [`pte_nonleaf_dau.S`](traces/pte_nonleaf_dau.S) | A non-leaf PTE with D, A, or U set raises a page fault |
+| [`pte_store_load.S`](traces/pte_store_load.S) | PTE stores followed by translated loads across ordered remaps (all four `sfence.vma` forms, full Svinval across both shared-root ASIDs, delayed-data stores, non-leaf and 2 MiB superpage updates, Svvptc invalid-to-valid via `mret`, and valid-to-invalid / read-only faults) and unordered valid-to-valid remaps (no fence, partial Svinval, single-ASID invalidation, and global-leaf ASID-only fence) |
 | [`svinval_sstc.S`](traces/svinval_sstc.S) | Svinval encodings, `mstatus.TVM`/U-mode legality, reserved `SYSTEM` `funct3=000` fields, and Sstc `stimecmp` gating across `menvcfg.STCE` and `mcounteren.TM` |
 | [`svinval_shared_root.S`](traces/svinval_shared_root.S) | Shared leaf remaps invalidate both ASIDs before switching back; preserves the original seed-1885204601 test with the missing invalidations added |
 | [`svinval_ordered_faults.S`](traces/svinval_ordered_faults.S) | Warm a valid translation, clear its PTE, and require a load page fault after a full Svinval sequence or selective `sfence.vma` |
-| [`svpbmt_pbmte.S`](traces/svpbmt_pbmte.S) | PBMTE readback and PBMT page faults; Sail does not check the uncached alias transport or cache coherence |
+| [`svpbmt_nc_io_order.S`](traces/svpbmt_nc_io_order.S) | Spec-ordered scalar Svpbmt NC and IO loads and stores after cached PMA stores to the same physical 4 KiB page, 2 MiB megapage, 1 GiB gigapage, and low-BRAM page across M (`MPRV=S`), S, and U modes |
+| [`svpbmt_pbmte.S`](traces/svpbmt_pbmte.S) | PBMTE readback and PBMT page faults (`svpbmt_nc_io_order.S` checks the spec-ordered NC and IO data path) |
 | [`svnapot_leaf.S`](traces/svnapot_leaf.S) | A 64 KiB NAPOT leaf (N, PPN[3:0] = 1000) translates two of its pages with PPN[3:0] = VA[15:12]; N with another PPN[3:0], in a 2 MiB leaf or in a pointer is a page fault |
 | [`ssu64xl_uxl.S`](traces/ssu64xl_uxl.S) | `mstatus.UXL`/`SXL` and `sstatus.UXL` read 2 and keep 2 when written with 3, 0 and 1 (UXLEN is 64) |
 | [`ssnpm_pmm.S`](traces/ssnpm_pmm.S) | `senvcfg.PMM` WARL (01 keeps the old value); with MPRV and MPP = U, tagged loads, stores and AMOs under Bare (PMLEN 16 and 7) and Sv39, masked faults with the transformed `mtval`, and no masking with MXR set or PMM = 00 |
 | [`sstvala_illegal.S`](traces/sstvala_illegal.S) | Illegal 32-bit and 16-bit instructions write their instruction bits to `mtval` and `stval` |
+| [`va_alias_store_load.S`](traces/va_alias_store_load.S) | Stores through one VA and loads through another mapping the same physical page across distinct page colors, delayed-data and delayed-address stores, mixed widths, cross-line and cross-page misaligned accesses, negative canonical VAs, 4 KiB/2 MiB aliases, cross-ASID switches, low BRAM, and S/U transitions |
 | [`zawrs_ops.S`](traces/zawrs_ops.S) | `wrs.sto` and `wrs.nto` retire in M, S, and U modes and preserve an active `LR.D` reservation |
 | [`zcb_zimop_zcmop_ntl.S`](traces/zcb_zimop_zcmop_ntl.S) | Zcb, Zcmop, Zimop, and Zihintntl encodings in M-mode compared with Sail, plus reserved neighboring encodings that stay illegal |
 | [`zicbom_ops.S`](traces/zicbom_ops.S) | `cbo.clean`, `cbo.flush`, and `cbo.inval` across cached DDR, low BRAM, device windows, and unmapped addresses, with `CBIE`/`CBCFE` WARL checks |
