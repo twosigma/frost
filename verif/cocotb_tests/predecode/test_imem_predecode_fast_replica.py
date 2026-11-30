@@ -125,13 +125,24 @@ def _expected_compressed_control(parcel: int) -> bool:
 
 
 def _expected_native_serialize(parcel: int) -> bool:
-    """SYSTEM funct3=100 is pairable; other SYSTEM, MISC-MEM and AMO are not."""
+    """SYSTEM funct3=100 is pairable; other SYSTEM, MISC-MEM and AMO are not.
+
+    In an RVY build the capability atomics (OPC_RVY_A, funct3 011) are AMOs.
+    """
     opcode = parcel & 0x7F
     funct3 = (parcel >> 12) & 0x7
-    return (opcode == _GENERATOR.OPC_CSR and funct3 != 0b100) or opcode in {
-        _GENERATOR.OPC_MISC_MEM,
-        _GENERATOR.OPC_AMO,
-    }
+    rvy_atomic = (
+        _GENERATOR.CAP_MODE and opcode == _GENERATOR.OPC_RVY_A and funct3 == 0b011
+    )
+    return (
+        (opcode == _GENERATOR.OPC_CSR and funct3 != 0b100)
+        or opcode
+        in {
+            _GENERATOR.OPC_MISC_MEM,
+            _GENERATOR.OPC_AMO,
+        }
+        or rvy_atomic
+    )
 
 
 def _expected_allows_slot2_after_hi(word: int) -> int:

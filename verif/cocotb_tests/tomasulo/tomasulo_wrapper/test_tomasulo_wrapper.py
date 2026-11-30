@@ -9756,3 +9756,278 @@ if RVY:
                 assert cdb.tag == tag and cdb.exception, name
                 assert cdb.exc_cause == cause, f"{name}: {cdb.exc_cause}"
                 assert cdb.value == eff, name
+
+    # ------------------------------------------------------------------------
+    # LR.Y, SC.Y and AMOSWAP.Y: the LR, SC and AMOSWAP operations at capability
+    # width, with the same mark. They may use cached main memory only
+    # (riscv_pkg::pma_cap_atomic_ok).
+    # ------------------------------------------------------------------------
+    _Y_NO_R_W = _Y_ROOT & ~(
+        (1 << _Y_W) | (1 << _Y_SL) | (1 << _Y_R) | (1 << _Y_LM) | (1 << _Y_LG)
+    )
+
+    async def _capability_lq_atomic(
+        dut: Any,
+        dut_if: TomasuloInterface,
+        op: int,
+        base: int,
+        meta: int,
+        src2: int = 0,
+    ) -> tuple[bool, Any, int]:
+        """Dispatch an LR.Y or AMOSWAP.Y; return launched, its fault and its tag."""
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        dut.i_trap_misaligned_accesses.value = 0
+        dut.i_lq_mem_read_hi.value = 0
+        dut.i_lq_mem_read_ctag.value = 0
+        is_lr = op == OP_LR_W
+        req = AllocationRequest(
+            pc=0xB100, dest_reg=9, dest_valid=True, is_lr=is_lr, is_amo=not is_lr
+        )
+        tag = await dut_if.dispatch(req)
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=tag,
+            op=op,
+            src1_ready=True,
+            src1_value=rvy_cap_model.pack(base, meta, True),
+            src2_ready=True,
+            src2_value=src2,
+            src3_ready=True,
+            imm=0,
+            use_imm=True,
+            mem_size=3,
+            mem_signed=False,
+            rm=1,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        for _ in range(30):
+            await Timer(1, unit="ps")
+            request = dut_if.read_lq_mem_request()
+            if request["en"]:
+                assert request["addr"] == base
+                assert int(dut.o_lq_mem_read_cap.value) == 1
+                return True, None, tag
+            seen = dut_if.read_cdb_output()
+            if seen.valid and seen.tag == tag:
+                return False, seen, tag
+            await dut_if.step()
+        raise TimeoutError("the capability atomic neither launched nor completed")
+
+    async def _respond_granule(
+        dut: Any, dut_if: TomasuloInterface, low: int, high: int, tag: int, cycles: int
+    ) -> None:
+        """Answer the launched read with one granule, {tag, high, low}."""
+        await dut_if.step()
+        dut.i_lq_mem_read_hi.value = high
+        dut.i_lq_mem_read_ctag.value = tag
+        dut_if.drive_lq_mem_response(low, dword=True)
+        for _ in range(cycles):
+            await dut_if.step()
+        dut_if.clear_lq_mem_response()
+        dut.i_lq_mem_read_hi.value = 0
+        dut.i_lq_mem_read_ctag.value = 0
+
+    @cocotb.test()
+    async def test_rvy_lr_y(dut: Any) -> None:
+        """LR.Y returns the granule and tag under its authority's load rules."""
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        low, high = 0x0000_0000_8020_0040, rvy_cap_model.ROOT_META
+        # (authority, tag in memory, tag expected in the register)
+        for meta, mem_tag, expected_tag in [
+            (_Y_ROOT, 1, True),
+            (_Y_ROOT, 0, False),
+            (_Y_NO_C, 1, False),
+        ]:
+            launched, _cdb, tag = await _capability_lq_atomic(
+                dut, dut_if, OP_LR_W, base, meta
+            )
+            assert launched
+            await _respond_granule(dut, dut_if, low, high, mem_tag, 1)
+            cdb = dut_if.read_cdb_output()
+            if not (cdb.valid and cdb.tag == tag):
+                cdb = await wait_for_cdb(dut_if)
+            assert cdb.tag == tag and not cdb.exception
+            got = cdb.value
+            assert rvy_cap_model.addr_of(got) == low
+            assert rvy_cap_model.tag_of(got) == expected_tag, (
+                f"authority {meta:#x} tag {mem_tag}: got {got:#x}"
+            )
+            if meta == _Y_ROOT:
+                assert got == rvy_cap_model.pack(low, high, expected_tag)
+            # The reservation is the granule's address at doubleword size.
+            assert int(dut.u_lq.reservation_valid.value) == 1
+            assert int(dut.u_lq.reservation_addr.value) == base
+            assert int(dut.u_lq.reservation_size.value) == 3
+
+    @cocotb.test()
+    async def test_rvy_amoswap_y(dut: Any) -> None:
+        """AMOSWAP.Y writes cs2's granule and tag and returns the old granule."""
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        old_low, old_high = 0x0000_0000_8020_0040, rvy_cap_model.ROOT_META
+        global_meta = rvy_cap_model.ROOT_META
+        local_meta = rvy_cap_model.ROOT_META & ~(1 << _Y_G)
+        cases = [
+            # name, authority, cs2 metadata, cs2 tag, stored tag, loaded tag
+            ("tagged", _Y_ROOT, global_meta, True, 1, True),
+            ("untagged cs2", _Y_ROOT, global_meta, False, 0, True),
+            ("no C", _Y_NO_C, global_meta, True, 0, False),
+            ("no SL, local", _Y_NO_SL, local_meta, True, 0, True),
+            ("no SL, global", _Y_NO_SL, global_meta, True, 1, True),
+        ]
+        for name, auth, meta, ctag, stored, loaded in cases:
+            cs2 = rvy_cap_model.pack(0x8030_0000, meta, ctag)
+            launched, _cdb, tag = await _capability_lq_atomic(
+                dut, dut_if, OP_AMOSWAP_W, base, auth, src2=cs2
+            )
+            assert launched, name
+            await _respond_granule(dut, dut_if, old_low, old_high, 1, 2)
+            write = None
+            for _ in range(6):
+                write = dut_if.read_amo_mem_write()
+                if write["en"]:
+                    break
+                await dut_if.step()
+            assert write is not None and write["en"], name
+            assert write["addr"] == base, name
+            assert write["data"] == 0x8030_0000, name
+            assert int(dut.o_amo_mem_write_cap.value) == 1, name
+            assert int(dut.o_amo_mem_write_hi.value) == meta, name
+            assert int(dut.o_amo_mem_write_ctag.value) == stored, name
+            dut_if.drive_amo_mem_write_done()
+            cdb = await wait_for_cdb(dut_if)
+            dut_if.clear_amo_mem_write_done()
+            assert cdb.tag == tag and not cdb.exception, name
+            assert rvy_cap_model.addr_of(cdb.value) == old_low, name
+            assert rvy_cap_model.tag_of(cdb.value) == loaded, name
+            if loaded:
+                assert cdb.value == rvy_cap_model.pack(old_low, old_high, True), name
+
+    @cocotb.test()
+    async def test_rvy_capability_atomic_faults(dut: Any) -> None:
+        """Capability atomics check 16 bytes, alignment and cached memory."""
+        dut_if, _model = await setup_test(dut)
+        ddr, low_ram = 0x8000_1000, 0x0002_0000
+        cases = [
+            # name, operation, base, authority, cause
+            ("lr.y in low RAM", OP_LR_W, low_ram, _Y_ROOT, _LOAD_ACCESS),
+            ("lr.y misaligned", OP_LR_W, ddr + 8, _Y_ROOT, _LOAD_ACCESS),
+            ("lr.y in a device window", OP_LR_W, 0x4000_0000, _Y_ROOT, _LOAD_ACCESS),
+            ("lr.y without R", OP_LR_W, ddr, _Y_NO_R, _CHERI_LOAD),
+            ("lr.y without R, misaligned", OP_LR_W, ddr + 8, _Y_NO_R, _CHERI_LOAD),
+            ("amoswap.y in low RAM", OP_AMOSWAP_W, low_ram, _Y_ROOT, _STORE_ACCESS),
+            ("amoswap.y misaligned", OP_AMOSWAP_W, ddr + 8, _Y_ROOT, _STORE_ACCESS),
+            ("amoswap.y without W", OP_AMOSWAP_W, ddr, _Y_NO_W, _CHERI_STORE),
+            ("amoswap.y without R", OP_AMOSWAP_W, ddr, _Y_NO_R, _CHERI_STORE),
+        ]
+        for name, op, base, meta, cause in cases:
+            launched, cdb, _tag = await _capability_lq_atomic(
+                dut, dut_if, op, base, meta
+            )
+            assert not launched, name
+            assert cdb.exception and cdb.exc_cause == cause, f"{name}: {cdb.exc_cause}"
+            assert cdb.value == base, name
+
+    @cocotb.test()
+    async def test_rvy_sc_y(dut: Any) -> None:
+        """SC.Y takes the granule and stored tag into its queue entry, or faults."""
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        global_meta = rvy_cap_model.ROOT_META
+        cases = [
+            # name, base, authority, stored tag out, cause
+            ("tagged", base, _Y_ROOT, 1, None),
+            ("no C", base, _Y_NO_C, 0, None),
+            ("in low RAM", 0x2_0000, _Y_ROOT, 1, _STORE_ACCESS),
+            ("misaligned", base + 8, _Y_ROOT, 1, _STORE_ACCESS),
+            ("without W", base, _Y_NO_W, 0, 18),
+        ]
+        for tag, (name, addr, auth, tag_out, cause) in enumerate(cases):
+            await dut_if.reset_dut()
+            dut_if.set_fu_ready(RS_MEM, True)
+            dut.i_trap_misaligned_accesses.value = 0
+            dut_if.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_SC_W,
+                src1_ready=True,
+                src1_value=rvy_cap_model.pack(addr, auth, True),
+                src2_ready=True,
+                src2_value=rvy_cap_model.pack(0x8030_0000, global_meta, True),
+                src3_ready=True,
+                imm=0,
+                use_imm=True,
+                mem_needs_sq=True,
+                mem_size=3,
+                mem_signed=False,
+                rm=1,
+            )
+            await dut_if.step()
+            dut_if.clear_rs_dispatch()
+            for _ in range(6):
+                await Timer(1, unit="ps")
+                issue = dut_if.read_rs_issue_for(RS_MEM)
+                if issue["valid"] and issue["rob_tag"] == tag:
+                    break
+                await dut_if.step()
+            else:
+                raise TimeoutError(name)
+            assert int(dut.mem_iss_is_cap.value) == 1, name
+            assert bool(dut.store_misalign_issue.value) == (cause is not None), name
+            if cause is None:
+                update = int(dut.sq_data_update.value)
+                granule = update & ((1 << 129) - 1)
+                assert (
+                    granule == (tag_out << 128) | (global_meta << 64) | 0x8030_0000
+                ), name
+                # The page rules see the tag the SC.Y would store.
+                assert int(dut.mem_iss_y_store_tag.value) == tag_out, name
+            else:
+                await dut_if.step()
+                cdb = dut_if.read_cdb_output()
+                if not cdb.valid:
+                    cdb = await wait_for_cdb(dut_if)
+                assert cdb.tag == tag and cdb.exception, name
+                assert cdb.exc_cause == cause, f"{name}: {cdb.exc_cause}"
+                assert cdb.value == addr, name
+
+    @cocotb.test()
+    async def test_rvy_amoswap_y_page_bits(dut: Any) -> None:
+        """AMOSWAP.Y gives the page rules both its stored tag and its load C."""
+        dut_if, _model = await setup_test(dut)
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        tag = await dut_if.dispatch(
+            AllocationRequest(pc=0xB200, dest_reg=9, dest_valid=True, is_amo=True)
+        )
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=tag,
+            op=OP_AMOSWAP_W,
+            src1_ready=True,
+            src1_value=rvy_cap_model.pack(0x8000_1000, _Y_ROOT, True),
+            src2_ready=True,
+            src2_value=rvy_cap_model.pack(0x8030_0000, rvy_cap_model.ROOT_META, True),
+            src3_ready=True,
+            imm=0,
+            use_imm=True,
+            mem_size=3,
+            mem_signed=False,
+            rm=1,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        for _ in range(6):
+            await Timer(1, unit="ps")
+            issue = dut_if.read_rs_issue_for(RS_MEM)
+            if issue["valid"] and issue["rob_tag"] == tag:
+                break
+            await dut_if.step()
+        else:
+            raise TimeoutError("AMOSWAP.Y did not issue")
+        assert int(dut.mem_iss_y_cap.value) == 1
+        assert int(dut.mem_iss_y_store_tag.value) == 1
+        assert int(dut.mem_iss_y_load_c.value) == 1

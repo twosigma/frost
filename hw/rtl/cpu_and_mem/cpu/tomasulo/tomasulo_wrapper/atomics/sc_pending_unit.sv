@@ -562,7 +562,10 @@ module sc_pending_unit #(
     for (int i = 0; i < ScTableDepth; i++) begin
       if (sct_payload_alloc && sct_free_oh[i]) begin
         sct_tag[i] <= o_mem_rs_issue.rob_tag;
-        sct_size[i] <= (o_mem_rs_issue.mem_size == riscv_pkg::MEM_SIZE_DOUBLE) ? 3'd3 : 3'd2;
+        // RVY adds Zabhlrsc's byte and halfword SCs: the size is the
+        // access size, as the LR's reservation records it.
+        sct_size[i] <= riscv_pkg::RVY ? 3'(o_mem_rs_issue.mem_size) :
+            (o_mem_rs_issue.mem_size == riscv_pkg::MEM_SIZE_DOUBLE) ? 3'd3 : 3'd2;
       end
     end
   end

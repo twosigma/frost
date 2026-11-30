@@ -295,6 +295,16 @@ module instr_operand_classifier #(
           raw_class.rs_type = riscv_pkg::RS_MEM;
           raw_class.needs_sq = 1'b1;
         end
+        // LR.Y, SC.Y and AMOSWAP.Y: classed as OPC_AMO's LR, SC and AMOs are.
+        // SC.Y takes a store-queue entry and LR.Y and AMOSWAP.Y a load-queue
+        // one; LR.Y has no cs2.
+        3'b011: begin
+          raw_class.uses_int_rs1 = 1'b1;
+          raw_class.uses_int_rs2 = i_instr.funct7[6:2] != 5'b00010;
+          raw_class.rs_type = riscv_pkg::RS_MEM;
+          raw_class.needs_lq = i_instr.funct7[6:2] != 5'b00011;
+          raw_class.needs_sq = i_instr.funct7[6:2] == 5'b00011;
+        end
         // YADDI: cs1 and an immediate.
         3'b100: raw_class.uses_int_rs1 = 1'b1;
         // YBNDSWI: cs1 and an immediate.

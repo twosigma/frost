@@ -2021,6 +2021,23 @@ async def test_zbkx_encodings_do_not_alias(dut: Any) -> None:
 
 
 # ============================================================================
+# Without RVY the byte and halfword LR/SC (Zabhlrsc) are not decoded.
+# ============================================================================
+if not RVY:
+
+    @cocotb.test()
+    async def test_zabhlrsc_illegal_without_rvy(dut: Any) -> None:
+        """LR.B, LR.H, SC.B and SC.H are illegal in the build without RVY."""
+        await _setup_test(dut)
+        for word in (0x1005852F, 0x1005952F, 0x18C5852F, 0x18C5952F):
+            _clear_inputs(dut)
+            _drive_pd_packet(dut, {"program_counter": BASE_PC, "instruction": word})
+            await _advance_cycle(dut)
+            packet = _read_id_packet(dut)
+            assert packet["is_illegal_instruction"] is True, f"{word:#010x}"
+
+
+# ============================================================================
 # RVY: capability operation decode
 # ============================================================================
 if RVY:
@@ -2093,13 +2110,17 @@ if RVY:
         ("ybndswi without 111 in bits 31:29", 0xC255D57B),
         ("funct3 110", 0x0005E57B),
         ("funct3 111", 0x0005F57B),
-        # The capability atomics have no memory path yet.
-        ("lr.y a0, (a1)", 0x1005B57B),
-        ("sc.y a0, a2, (a1)", 0x18C5B57B),
-        ("amoswap.y a0, a2, (a1)", 0x08C5B57B),
-        # A capability load or store with base x0 is reserved.
+        # funct3 011 holds LR.Y, SC.Y and AMOSWAP.Y only: no other AMO has a
+        # capability form, and LR.Y's rs2 field is 0.
+        ("funct3 011, funct5 00000 (no amoadd.y)", 0x00C5B57B),
+        ("funct3 011, funct5 11100 (no amomaxu.y)", 0xE0C5B57B),
+        ("lr.y with rs2 != 0", 0x10C5B57B),
+        # A capability load, store or atomic with base x0 is reserved.
         ("ly a0, 0(x0)", 0x0000157B),
         ("sy a0, 0(x0)", 0x00A0207B),
+        ("lr.y a0, (x0)", 0x1000357B),
+        ("sc.y a0, a2, (x0)", 0x18C0357B),
+        ("amoswap.y a0, a2, (x0)", 0x08C0357B),
     )
 
     async def _decode(dut: Any, word: int, *, slot2: bool) -> dict[str, int | bool]:
@@ -2168,6 +2189,79 @@ if RVY:
             assert store["needs_lq"] is False and store["needs_sq"] is True
             assert store["is_int_store"] is True
             assert store["immediate_s_type"] == 20
+
+    # (assembly, encoding, operation, reads rs2, LR, SC, load queue). The
+    # encodings are the RVY assembler's (llvm-mc, riscv64, +y), with aq and rl
+    # set in the last two.
+    _RVY_ATOMICS = (
+        ("lr.y a0, (a1)", 0x1005B57B, "LR", False, True, False, True),
+        ("sc.y a0, a2, (a1)", 0x18C5B57B, "SC", True, False, True, False),
+        ("amoswap.y a0, a2, (a1)", 0x08C5B57B, "AMOSWAP", True, False, False, True),
+        ("lr.y.aqrl a0, (a1)", 0x1605B57B, "LR", False, True, False, True),
+        (
+            "amoswap.y.aqrl a0, a2, (a1)",
+            0x0EC5B57B,
+            "AMOSWAP",
+            True,
+            False,
+            False,
+            True,
+        ),
+    )
+
+    @cocotb.test()
+    async def test_rvy_capability_atomics_decode(dut: Any) -> None:
+        """LR.Y, SC.Y and AMOSWAP.Y are LR, SC and AMOSWAP with AMO classes."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            for asm, word, op, rs2, is_lr, is_sc, lq in _RVY_ATOMICS:
+                packet = await _decode(dut, word, slot2=slot2)
+                assert packet["is_illegal_instruction"] is False, asm
+                assert packet["instruction_operation"] == _INSTR_OPS[op], asm
+                assert packet["rs_type"] == RS_MEM, asm
+                assert packet["has_int_dest"] is True, asm
+                assert packet["has_fp_dest"] is False, asm
+                assert packet["uses_int_rs1"] is True, asm
+                assert packet["uses_int_rs2"] is rs2, asm
+                assert packet["needs_lq"] is lq and packet["needs_sq"] is (not lq), asm
+                assert packet["is_int_store"] is False, asm
+                assert packet["is_amo_instruction"] is True, asm
+                assert packet["is_lr"] is is_lr and packet["is_sc"] is is_sc, asm
+
+    # Zabhlrsc (required with RVY and Zalrsc): LR.B, LR.H, SC.B and SC.H are
+    # the LR and SC operations at byte and halfword size; the Zabha byte and
+    # halfword AMOs stay illegal.
+    _ZABHLRSC = (
+        ("lr.b a0, (a1)", 0x1005852F, "LR", False, True, False, True),
+        ("lr.h a0, (a1)", 0x1005952F, "LR", False, True, False, True),
+        ("sc.b a0, a2, (a1)", 0x18C5852F, "SC", True, False, True, False),
+        ("sc.h a0, a2, (a1)", 0x18C5952F, "SC", True, False, True, False),
+    )
+    _ZABHA_ILLEGAL = (
+        ("amoswap.b a0, a2, (a1)", 0x08C5852F),
+        ("amoadd.h a0, a2, (a1)", 0x00C5952F),
+        ("lr.b with rs2 != 0", 0x1015852F),
+        ("lr.h a0, (x0)", 0x1000152F),
+    )
+
+    @cocotb.test()
+    async def test_rvy_zabhlrsc_decode(dut: Any) -> None:
+        """LR.B, LR.H, SC.B and SC.H decode; byte and halfword AMOs do not."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            for asm, word, op, rs2, is_lr, is_sc, lq in _ZABHLRSC:
+                packet = await _decode(dut, word, slot2=slot2)
+                assert packet["is_illegal_instruction"] is False, asm
+                assert packet["instruction_operation"] == _INSTR_OPS[op], asm
+                assert packet["rs_type"] == RS_MEM, asm
+                assert packet["uses_int_rs1"] is True, asm
+                assert packet["uses_int_rs2"] is rs2, asm
+                assert packet["needs_lq"] is lq and packet["needs_sq"] is (not lq), asm
+                assert packet["is_amo_instruction"] is True, asm
+                assert packet["is_lr"] is is_lr and packet["is_sc"] is is_sc, asm
+            for name, word in _ZABHA_ILLEGAL:
+                packet = await _decode(dut, word, slot2=slot2)
+                assert packet["is_illegal_instruction"] is True, name
 
     # Memory accesses with their base register x0 and with a1 (word, with x0).
     _RVY_MEM_BASE = (

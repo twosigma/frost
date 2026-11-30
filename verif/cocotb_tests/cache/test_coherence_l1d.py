@@ -2438,6 +2438,54 @@ async def capability_read_returns_other_dword_and_tag(dut: Any) -> None:
 
 
 @cocotb.test(skip=not RVY)
+async def capability_atomic_writes_granule_and_tag(dut: Any) -> None:
+    """Check that a capability atomic writes both dwords and the tag in one local merge.
+
+    AMOSWAP.Y and SC.Y present their write with i_write_cap: the granule's
+    low dword, its high dword and the tag. Any other atomic's write clears
+    the tag of the granule it writes and leaves the rest of it.
+    """
+    b = Private(dut)
+    await b.reset()
+    for name in ("i_write_cap", "i_write_hi", "i_write_ctag"):
+        getattr(dut, name).value = 0
+    base = 0x80000000
+    pattern = int.from_bytes(bytes(range(32)), "little")
+    low0, high0 = 0x1111222233334444, 0x5555666677778888
+    low1, high1 = 0x9999AAAABBBBCCCC, 0xDDDDEEEEFFFF0001
+    low2, high2 = 0x0123456789ABCDEF, 0x0F1E2D3C4B5A6978
+    await store_capability(b, base, low0, high0, 1)
+    await getm(b, base, pattern)
+    await store_capability(b, base + 16, low1, high1, 0)
+    await drain_stores(b)
+    # AMOSWAP.Y on the untagged upper granule writes a tagged capability.
+    await b.set(i_write_cap=1, i_write_hi=high2, i_write_ctag=1)
+    await local_atomic(b, base + 16, low1, low2, probe_stage=None)
+    await b.set(i_write_cap=0, i_write_hi=0, i_write_ctag=0)
+    assert await load_granule(b, base + 16) == (low2, high2, 1)
+    assert await load_granule(b, base + 24) == (high2, low2, 1)
+    assert await load_granule(b, base) == (low0, high0, 1)
+    # SC.Y with its reservation writes an untagged capability over the
+    # tagged lower granule; the upper granule keeps its tag.
+    await b.set(i_write_cap=1, i_write_hi=high1, i_write_ctag=0)
+    await local_atomic(b, base, low0, low1, sc=True, probe_stage=None)
+    await b.set(i_write_cap=0, i_write_hi=0, i_write_ctag=0)
+    assert await load_granule(b, base) == (low1, high1, 0)
+    assert await load_granule(b, base + 16) == (low2, high2, 1)
+    # A tagged SC.Y over it tags it again.
+    await b.set(i_write_cap=1, i_write_hi=high0, i_write_ctag=1)
+    await local_atomic(b, base, low1, low0, sc=True, probe_stage=None)
+    await b.set(i_write_cap=0, i_write_hi=0, i_write_ctag=0)
+    assert await load_granule(b, base) == (low0, high0, 1)
+    # An integer AMO on the upper granule's low dword clears its tag and
+    # leaves its high dword.
+    await local_atomic(b, base + 16, low2, 0x77, probe_stage=None)
+    assert await load_granule(b, base + 16) == (0x77, high2, 0)
+    assert await load_granule(b, base) == (low0, high0, 1)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test(skip=not RVY)
 async def read_grant_delivers_the_line_tags(dut: Any) -> None:
     """Check that a load that misses returns the tag its grant carries for its granule."""
     b = Private(dut)

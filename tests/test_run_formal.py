@@ -2788,6 +2788,9 @@ FORMAL_TARGETS = [
             "coh_l1d_local_hold_bmc",
             "coh_l1d_local_control_bmc",
             "coh_l1d_local_ways_prove",
+            "coh_l1d_ycap_wtag_prove",
+            "coh_l1d_ycap_local_bmc",
+            "coh_l1d_ycap_local_cover",
             "coh_l1d_cover",
             "coh_l1d_path_cover",
             "coh_l1d_conf1_cover",
@@ -7987,6 +7990,18 @@ SBY_TASKS = [
         "Local ownership beside unrelated endpoints by induction.",
     ),
     ("coh_l1d_local_ways_prove", "Local ownership with multiple ways by induction."),
+    (
+        "coh_l1d_ycap_wtag_prove",
+        "RVY: an atomic tags only a granule it writes whole and keeps its row's other tag.",
+    ),
+    (
+        "coh_l1d_ycap_local_bmc",
+        "RVY: a capability atomic's tags in the local image and a later probe.",
+    ),
+    (
+        "coh_l1d_ycap_local_cover",
+        "RVY: a capability atomic merges a tag and a probe returns it.",
+    ),
     (
         "coh_l1d_local_owned_prove",
         "A failed read stays owned until its ready flag sets, by induction.",
@@ -15495,7 +15510,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d": (
         "converted in its own commit; its conflict tasks cut every flop, then run opt -full and sat",
         {
-            "coh_l1d_perf_prove coh_l1d_control_ownership_bmc coh_l1d_control_grants_bmc coh_l1d_control_probes_bmc coh_l1d_control_stores_bmc coh_l1d_control_paths_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_atomic_phase_bmc coh_l1d_multi_store_bmc coh_l1d_multi_store_acq_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_grant_ep0_bmc coh_l1d_multi_grant_ep1_bmc coh_l1d_multi_grant_ep1_store_bmc coh_l1d_multi_grant_ep2_bmc coh_l1d_multi_grant_ep3_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_prefetch_bmc coh_l1d_multi_prefetch_cover coh_l1d_multi_path_bmc coh_l1d_multi_path_prove coh_l1d_multi_shadow_bmc coh_l1d_multi_insert_bmc coh_l1d_multi_read_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_free_ep_bmc coh_l1d_stream_free_store_bmc coh_l1d_stream_free_store_acq_bmc coh_l1d_stream_free_grant_bmc coh_l1d_stream_free_data_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_store_prove coh_l1d_stream_data_prove coh_l1d_stream_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_window_q_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_stream_answer_cover coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_buffer_lemma_prove coh_l1d_buffer_lemma_withdraw_prove coh_l1d_buffer_lemma_stream_prove coh_l1d_zero_bmc coh_l1d_zero_stores_bmc coh_l1d_zero_grants_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_stores_bmc coh_l1d_full_grants_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_full_stores_bmc coh_l1d_withdraw_full_grants_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_zero_stores_bmc coh_l1d_withdraw_zero_grants_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc coh_l1d_stream_owned_cover coh_l1d_stream_prefetch_cover coh_l1d_hint_cover coh_l1d_conf1_stores_bmc coh_l1d_conf1_paths_bmc coh_l1d_conf1_multi_store_bmc coh_l1d_stream_store_limit_prove coh_l1d_stream_borrow_cover coh_l1d_conf1_cover": [
+            "coh_l1d_perf_prove coh_l1d_control_ownership_bmc coh_l1d_control_grants_bmc coh_l1d_control_probes_bmc coh_l1d_control_stores_bmc coh_l1d_control_paths_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_atomic_phase_bmc coh_l1d_multi_store_bmc coh_l1d_multi_store_acq_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_grant_ep0_bmc coh_l1d_multi_grant_ep1_bmc coh_l1d_multi_grant_ep1_store_bmc coh_l1d_multi_grant_ep2_bmc coh_l1d_multi_grant_ep3_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_prefetch_bmc coh_l1d_multi_prefetch_cover coh_l1d_multi_path_bmc coh_l1d_multi_path_prove coh_l1d_multi_shadow_bmc coh_l1d_multi_insert_bmc coh_l1d_multi_read_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_free_ep_bmc coh_l1d_stream_free_store_bmc coh_l1d_stream_free_store_acq_bmc coh_l1d_stream_free_grant_bmc coh_l1d_stream_free_data_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_store_prove coh_l1d_stream_data_prove coh_l1d_stream_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_window_q_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_stream_answer_cover coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_ycap_wtag_prove coh_l1d_ycap_local_bmc coh_l1d_ycap_local_cover coh_l1d_buffer_lemma_prove coh_l1d_buffer_lemma_withdraw_prove coh_l1d_buffer_lemma_stream_prove coh_l1d_zero_bmc coh_l1d_zero_stores_bmc coh_l1d_zero_grants_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_stores_bmc coh_l1d_full_grants_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_full_stores_bmc coh_l1d_withdraw_full_grants_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_zero_stores_bmc coh_l1d_withdraw_zero_grants_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc coh_l1d_stream_owned_cover coh_l1d_stream_prefetch_cover coh_l1d_hint_cover coh_l1d_conf1_stores_bmc coh_l1d_conf1_paths_bmc coh_l1d_conf1_multi_store_bmc coh_l1d_stream_store_limit_prove coh_l1d_stream_borrow_cover coh_l1d_conf1_cover": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -23117,6 +23132,7 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
                 "coherence_read_payload.sv",
                 "cache_perf_pkg.sv",
                 "coherence_store_buffer.sv",
+                "cache_tag_merge.sv",
             )
         ]
         + ["free_undefined.ys"]
@@ -23466,6 +23482,7 @@ def zero_stream_checks(config: dict[str, list[str]]) -> set[tuple[str | int, ...
                 "coherence_read_payload.sv",
                 "cache_perf_pkg.sv",
                 "coherence_store_buffer.sv",
+                "cache_tag_merge.sv",
             )
         ]
         + ["free_undefined.ys"]
@@ -23677,6 +23694,7 @@ def test_full_line_safety_models_pinned() -> None:
                 "coherence_read_payload.sv",
                 "cache_perf_pkg.sv",
                 "coherence_store_buffer.sv",
+                "cache_tag_merge.sv",
             )
         ]
         + ["free_undefined.ys"]
@@ -24541,12 +24559,12 @@ def test_l1d_multi_partitions_complete() -> None:
     assert kept_total == 172
     assert (
         "a:src=*coherence_read_payload.sv:* "
-        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:8[6789]* %u "
-        "c:$assert$coherence_l1d.sv:10[01]* c:$assert$coherence_l1d.sv:102[134]* %u c:$assert$coherence_l1d.sv:10[34]* c:$assert$coherence_l1d.sv:1026* %u "
-        "c:$assert$coherence_l1d.sv:2[12345678]* c:$assert$coherence_l1d.sv:208* %u"
+        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:8[789]* %u "
+        "c:$assert$coherence_l1d.sv:10[012]* c:$assert$coherence_l1d.sv:1030* %u c:$assert$coherence_l1d.sv:10[45]* c:$assert$coherence_l1d.sv:103[267]* %u "
+        "c:$assert$coherence_l1d.sv:2[12345678]* c:$assert$coherence_l1d.sv:209* %u"
     ) in parts["coh_l1d_multi_hold_bmc"][2]
     assert (
-        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:6[01]* %u c:$assert$coherence_l1d.sv:62[0123]* %u"
+        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:6[012]* %u"
         in parts["coh_l1d_multi_read_bmc"][2]
     )
 
@@ -24557,9 +24575,9 @@ def test_l1d_multi_partitions_complete() -> None:
     assert sorted(named_checks(other[1])) == sorted(kept_named + proved_path_checks)
     assert other[2] == (
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d "
-        "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:8[6789]* %u "
-        "c:$assert$coherence_l1d.sv:10[01]* c:$assert$coherence_l1d.sv:102[134]* %u c:$assert$coherence_l1d.sv:10[34]* c:$assert$coherence_l1d.sv:1026* %u c:$assert$coherence_l1d.sv:2[12345678]* c:$assert$coherence_l1d.sv:208* %u "
-        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:6[01]* %u c:$assert$coherence_l1d.sv:62[0123]* %u %u %u %u %u %u %i"
+        "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:8[789]* %u "
+        "c:$assert$coherence_l1d.sv:10[012]* c:$assert$coherence_l1d.sv:1030* %u c:$assert$coherence_l1d.sv:10[45]* c:$assert$coherence_l1d.sv:103[267]* %u c:$assert$coherence_l1d.sv:2[12345678]* c:$assert$coherence_l1d.sv:209* %u "
+        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:6[012]* %u %u %u %u %u %u %i"
     )
     assert other[3] == "select -assert-count 38 t:$check r:FLAVOR=assert %i"
     assert kept_total + len(proved_path_checks) + 38 == 212
@@ -28071,6 +28089,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         "../hw/rtl/lib/cache/coherence_read_payload.sv",
         "../hw/rtl/lib/cache/cache_perf_pkg.sv",
         "../hw/rtl/lib/cache/coherence_store_buffer.sv",
+        "../hw/rtl/lib/cache/cache_tag_merge.sv",
         "free_undefined.ys",
     ]
 

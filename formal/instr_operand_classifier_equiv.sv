@@ -41,8 +41,14 @@ module instr_operand_classifier_equiv #(
   // Fixed bits from the Zimop MOP.R and MOP.RR encoding diagrams.
   assign spec_mop = ((instruction & 32'hb3c0_707f) == 32'h81c0_4073) ||
                    ((instruction & 32'hb200_707f) == 32'h8200_4073);
-  assign spec_lr = (instruction.opcode == riscv_pkg::OPC_AMO) &&
-                   ((instruction.funct3 == 3'b010) || (instruction.funct3 == 3'b011)) &&
+  // RVY: LR.Y is OPC_RVY_A with funct3 011 and the same funct5 and rs2, and
+  // Zabhlrsc adds LR.B and LR.H (OPC_AMO funct3 000 and 001).
+  assign spec_lr = ((instruction.opcode == riscv_pkg::OPC_AMO) ||
+                    (riscv_pkg::RVY && (instruction.opcode == riscv_pkg::OPC_RVY_A))) &&
+                   ((instruction.funct3 == 3'b011) ||
+                    ((instruction.opcode == riscv_pkg::OPC_AMO) &&
+                     ((instruction.funct3 == 3'b010) ||
+                      (riscv_pkg::RVY && (instruction.funct3[2:1] == 2'b00))))) &&
                    (instruction.funct7[6:2] == 5'b00010) &&
                    (instruction.source_reg_2 == 5'b0) &&
       // RVY: a memory access with base x0 is reserved.

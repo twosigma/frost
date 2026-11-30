@@ -2966,6 +2966,9 @@ module cpu_ooo #(
   logic [riscv_pkg::MemDataBits-1:0] amo_mem_write_data;
   logic amo_mem_write_is_dword;
   logic amo_mem_write_is_cached;
+  // RVY: an AMOSWAP.Y's write is capability-width (load_queue).
+  logic amo_mem_write_cap, amo_mem_write_ctag;
+  logic [riscv_pkg::XLEN-1:0] amo_mem_write_hi;
   logic amo_mem_write_done;
   logic amo_mem_write_error;
   // Router-derived |o_data_mem_bram_byte_wr_en for the debug store mirror.
@@ -3638,6 +3641,9 @@ module cpu_ooo #(
       .o_amo_mem_write_data(amo_mem_write_data),
       .o_amo_mem_write_is_dword(amo_mem_write_is_dword),
       .o_amo_mem_write_is_cached(amo_mem_write_is_cached),
+      .o_amo_mem_write_cap(amo_mem_write_cap),
+      .o_amo_mem_write_hi(amo_mem_write_hi),
+      .o_amo_mem_write_ctag(amo_mem_write_ctag),
       .i_amo_mem_write_done(amo_mem_write_done),
       .i_amo_mem_write_error(amo_mem_write_error),
 
@@ -5028,6 +5034,9 @@ module cpu_ooo #(
       .i_amo_mem_write_data(amo_mem_write_data),
       .i_amo_mem_write_is_dword(amo_mem_write_is_dword),
       .i_amo_mem_write_is_cached(amo_mem_write_is_cached),
+      .i_amo_mem_write_cap(amo_mem_write_cap),
+      .i_amo_mem_write_hi(amo_mem_write_hi),
+      .i_amo_mem_write_ctag(amo_mem_write_ctag),
       .i_lq_mem_read_en(lq_mem_read_en),
       .i_lq_mem_read_addr(lq_mem_read_addr),
       .i_lq_mem_addr_valid(lq_mem_addr_valid),

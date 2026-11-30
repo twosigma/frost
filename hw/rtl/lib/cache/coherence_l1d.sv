@@ -483,6 +483,12 @@ module coherence_l1d #(
   // the array row's, the head store record's, and the merged installs.
   logic [1:0] image_ctag_q, freeze_ctag_q, array_ctag, pending_ctag_q;
   logic [1:0] grant_store_ctag, atomic_ctag_merged;
+  // RVY: the tags an atomic's write gives the granules it writes, held with
+  // atomic_data_q: a capability atomic's (SC.Y, AMOSWAP.Y) tag on the one
+  // granule it writes whole, 0 for every other atomic. The granule such a
+  // write presents, {high dword, low dword}.
+  logic [1:0] atomic_wtag_q;
+  logic [127:0] atomic_cap_granule;
   logic [STORE_RECORDS-1:0][1:0] store_ctag;
   logic [1:0] state_q;
   logic [WayBits-1:0] way_q;
@@ -3649,9 +3655,10 @@ module coherence_l1d #(
 `endif
   // RVY: a grant installing the head store record takes the record's tag
   // for each granule the record writes and the grant's tag for the rest; a
-  // grant with an error carries none. An atomic's write is data (capability
-  // atomics are not carried yet), so it clears the tag of each granule it
-  // writes. The write merges into the row its own lookup returns
+  // grant with an error carries none. An atomic's write gives each granule
+  // it writes the tag held with it (atomic_wtag_q): a capability atomic's
+  // tag on the whole granule it writes, 0 for any other atomic, whose write
+  // is data. The write merges into the row its own lookup returns
   // (AtomicWriteOp, LookupWait) or into the held image (LocalMerge), as its
   // data does. A Modified-hit store and a twin present the record's tags and
   // the array applies them under the record's mask.
@@ -3676,14 +3683,54 @@ module coherence_l1d #(
         .LINE_BYTES(32)
     ) atomic_merge (
         .i_old(phase_q == LookupWait ? array_ctag : image_ctag_q),
-        .i_wtag(2'b00),
+        .i_wtag(atomic_wtag_q),
         .i_wstrb(atomic_mask_q),
         .o_touched(),
         .o_merged(atomic_ctag_merged)
     );
+    assign atomic_cap_granule = {i_write_hi, i_write_data};
+    // An atomic whose line the home granted writes into the row its lookup
+    // returns. The image it installs keeps that row's tag on a granule the
+    // atomic does not write, and takes the atomic's tag on one it does. (An
+    // SC that has lost its reservation stops the cache instead.) The local
+    // path's image is checked in gen_ycap_local_proof.
+`ifdef LOCAL_ATOMIC_PROOF
+`define L1D_ATOMIC_ROW_TAGS
+`else
+`ifndef SYNTHESIS
+`ifndef FORMAL
+`define L1D_ATOMIC_ROW_TAGS
+`endif
+`endif
+`endif
+`ifdef L1D_ATOMIC_ROW_TAGS
+    logic row_merge_q = 1'b0;
+    logic [1:0] row_tags_q;
+    always_ff @(posedge i_clk) begin
+      row_merge_q <= !i_rst && active && phase_q == LookupWait && array_valid &&
+          operation_q == AtomicWriteOp && array_hit && array_state == coherence_pkg::Modified &&
+          !(atomic_sc_q && !local_sc_match);
+      row_tags_q[0] <= (|atomic_mask_q[15:0]) ? atomic_wtag_q[0] : array_ctag[0];
+      row_tags_q[1] <= (|atomic_mask_q[31:16]) ? atomic_wtag_q[1] : array_ctag[1];
+      if (sim_reset_seen_q && !i_rst && row_merge_q)
+        p_atomic_row_tags : assert (image_ctag_q == row_tags_q);
+    end
+`ifndef FORMAL
+    // Between its grant and its write a granted atomic shares the array with
+    // probes and reads only. Stores, twins, SCs, prefetches and maintenance
+    // wait for it, and no other endpoint is live to be granted.
+    always_ff @(posedge i_clk)
+      if (sim_reset_seen_q && !i_rst && active && phase_q == LookupWait && array_valid &&
+          atomic_granted_q && !atomic_written_q && !atomic_local_q)
+        p_atomic_window_operations :
+        assert (operation_q == ProbeOp || operation_q == ReadOp || operation_q == AtomicWriteOp);
+`endif
+    `undef L1D_ATOMIC_ROW_TAGS
+`endif
   end else begin : gen_no_ctag
     assign grant_store_ctag = '0;
     assign atomic_ctag_merged = '0;
+    assign atomic_cap_granule = '0;
   end
   // RVY: the hit path's other dword and capability tag, from the array.
   logic [63:0] path_hi;
@@ -5122,6 +5169,7 @@ module coherence_l1d #(
       atomic_write_q <= 1'b0;
       atomic_data_q <= '0;
       atomic_mask_q <= '0;
+      `FROST_COH_RVY_ONLY(atomic_wtag_q <= '0;)
       atomic_way_q <= '0;
       sc_checked_q <= 1'b0;
       sc_tid_q <= '0;
@@ -5243,6 +5291,14 @@ module coherence_l1d #(
           atomic_write_q <= 1'b1;
           atomic_data_q  <= {4{i_write_data}};
           atomic_mask_q  <= 32'(i_write_mask) << {i_address[4:3], 3'b000};
+          // RVY: a capability atomic's write (SC.Y, AMOSWAP.Y) is the whole
+          // aligned granule at i_address, both dwords and its tag, in the one
+          // atomic step that installs any atomic's write. Every other
+          // atomic's write clears the tag of each granule it writes.
+          `FROST_COH_RVY_ONLY(atomic_wtag_q <= 2'(i_write_cap && i_write_ctag) << i_address[4];)
+          `FROST_COH_RVY_ONLY(if (i_write_cap) atomic_data_q <= {2{atomic_cap_granule}};)
+          `FROST_COH_RVY_ONLY(if (i_write_cap)
+                                atomic_mask_q <= 32'hffff << (5'(i_address[4]) << 4);)
         end
       end
       if (overlap_store) store_selected_q <= store_head_index;
@@ -7262,6 +7318,40 @@ module coherence_l1d #(
       p_local_fail_cover: cover (atomic_local_q && phase_q == LocalFail && i_sc_result_ready);
       p_local_live_cover: cover (atomic_local_q && any_live && atomic_done_q);
       p_local_release_cover: cover (atomic_local_q && phase_q == LocalRelease && i_p_valid);
+    end
+  end
+  // RVY: the capability tags of the local atomic's image, beside its bytes
+  // above. A capability atomic (SC.Y, AMOSWAP.Y) writes one whole granule
+  // and its tag in the merge; any other atomic clears the tag of each
+  // granule it writes; a granule it does not write keeps its tag until the
+  // image is installed, and a probe answered after the atomic sees the
+  // merged tags. The interface's capability write is the whole aligned
+  // granule (i_write_cap's port comment).
+  if (RVY) begin : gen_ycap_local_proof
+    logic [1:0] f_ycap_saved_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        f_ycap_saved_q <= '0;
+      end else begin
+        if (i_write_cap && (|i_write_mask))
+          assume (i_write_mask == 8'hff && i_address[3:0] == '0);
+        if (local_decision && local_hit_q) f_ycap_saved_q <= image_ctag_q;
+        if (atomic_local_q && phase_q == LocalMerge && active) begin
+          for (int g = 0; g < 2; g++)
+          if (|atomic_mask_q[16*g+:16]) f_ycap_saved_q[g] <= atomic_wtag_q[g];
+        end
+        // An atomic's write sets a tag only on a granule it writes whole.
+        if (atomic_wtag_q[0]) p_ycap_whole_granule0 : assert (&atomic_mask_q[15:0]);
+        if (atomic_wtag_q[1]) p_ycap_whole_granule1 : assert (&atomic_mask_q[31:16]);
+        if (atomic_local_q) p_ycap_local_image_ctag : assert (image_ctag_q == f_ycap_saved_q);
+        if (f_local_seen_q && o_r_valid && reply_q.addr[ADDR_WIDTH-1:5] == f_local_sector_q &&
+            reply_q.data_valid && f_local_written_q)
+          p_ycap_local_probe_ctag : assert (`FROST_COH_FIELD_OF(reply_q, ctag) == f_ycap_saved_q);
+        c_ycap_local_cap_merge : cover (atomic_local_q && phase_q == LocalMerge && active &&
+                                        (|atomic_wtag_q));
+        c_ycap_local_cap_probe : cover (f_local_seen_q && f_local_written_q && o_r_valid &&
+                                        (|f_ycap_saved_q));
+      end
     end
   end
 `endif

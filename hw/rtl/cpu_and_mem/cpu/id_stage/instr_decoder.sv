@@ -456,6 +456,18 @@ module instr_decoder #(
           5'b11100: o_instr_op = riscv_pkg::AMOMAXU;
           default: o_illegal = 1'b1;
         endcase
+      // RVY: Zabhlrsc. funct3=000 (.B) and 001 (.H) define LR and SC only
+      // (riscv-cheri a-st-ext.adoc: required with RVY and Zalrsc); the Zabha
+      // byte and halfword AMOs stay illegal. Without RVY the arm does not
+      // exist.
+      else if (riscv_pkg::RVY && (i_instr.funct3 == 3'b000 || i_instr.funct3 == 3'b001))
+        unique case (i_instr.funct7[6:2])  // funct5
+          5'b00010:
+          if (i_instr.source_reg_2 == 5'b0) o_instr_op = riscv_pkg::LR;
+          else o_illegal = 1'b1;
+          5'b00011: o_instr_op = riscv_pkg::SC;
+          default: o_illegal = 1'b1;
+        endcase
       else o_illegal = 1'b1;
 
       // =========================================================================
@@ -776,9 +788,7 @@ module instr_decoder #(
     // purecap with Zylg. Every encoding of this opcode that is not listed is
     // illegal: the Zyhybrid forms (YMODEW and
     // YMODESW at funct7 0101011, YMODER at funct5 00110), Zyseal's YUNSEALT
-    // and Zybndsrdw's YBNDSRDW, which are not implemented; and the capability
-    // atomics LR.Y, SC.Y and AMOSWAP.Y (funct3 011) until their memory path
-    // exists.
+    // and Zybndsrdw's YBNDSRDW, which are not implemented.
     // Without RVY the opcode has no arm above, so it stays illegal and this
     // decode does not exist.
     if (riscv_pkg::RVY && (i_instr.opcode == riscv_pkg::OPC_RVY_A)) begin
@@ -833,6 +843,18 @@ module instr_decoder #(
         // marks from this opcode and funct3 (riscv_pkg::rvy_is_cap_mem).
         3'b001: o_instr_op = riscv_pkg::LOAD;
         3'b010: o_instr_op = riscv_pkg::STORE;
+        // LR.Y, SC.Y and AMOSWAP.Y (R-type, funct5 in bits 31:27, aq and rl
+        // in bits 26:25): the LR, SC and AMOSWAP operations at capability
+        // width, marked as LY and SY are. LR.Y's rs2 field is 0.
+        3'b011:
+        unique case (i_instr.funct7[6:2])
+          5'b00010:
+          if (i_instr.source_reg_2 == 5'd0) o_instr_op = riscv_pkg::LR;
+          else o_illegal = 1'b1;
+          5'b00011: o_instr_op = riscv_pkg::SC;
+          5'b00001: o_instr_op = riscv_pkg::AMOSWAP;
+          default: o_illegal = 1'b1;
+        endcase
         // YADDI and YBNDSWI are YADD and YBNDSW with an immediate, which
         // dispatch selects by funct3.
         3'b100: o_instr_op = riscv_pkg::YADD;
@@ -848,17 +870,20 @@ module instr_decoder #(
     // RVY: a memory access is authorised by the capability in its base
     // register, and x0 holds the NULL capability, so every load, store and
     // atomic encoding with rs1 = x0 is reserved (riscv-cheri, "Capability
-    // Checks"; the Sail's valid_mem_base_reg) and decoded as illegal, LY and
-    // SY included. The vector loads and stores share the FP opcodes.
+    // Checks"; the Sail's valid_mem_base_reg) and decoded as illegal, LY, SY
+    // and the capability atomics included. The vector loads and stores share
+    // the FP opcodes.
     if (riscv_pkg::RVY && (i_instr.source_reg_1 == 5'd0) &&
         ((i_instr.opcode == riscv_pkg::OPC_LOAD) || (i_instr.opcode == riscv_pkg::OPC_STORE) ||
          (i_instr.opcode == riscv_pkg::OPC_LOAD_FP) ||
          (i_instr.opcode == riscv_pkg::OPC_STORE_FP) ||
          (i_instr.opcode == riscv_pkg::OPC_AMO) ||
-        // LY and SY (the test of riscv_pkg::rvy_is_cap_mem, written out: a
-        // function call here would exist without RVY).
+        // LY, SY, LR.Y, SC.Y and AMOSWAP.Y (the test of
+        // riscv_pkg::rvy_is_cap_mem, written out: a function call here would
+        // exist without RVY).
         ((i_instr.opcode == riscv_pkg::OPC_RVY_A) &&
-          ((i_instr.funct3 == 3'b001) || (i_instr.funct3 == 3'b010))))) begin
+          ((i_instr.funct3 == 3'b001) || (i_instr.funct3 == 3'b010) ||
+           (i_instr.funct3 == 3'b011))))) begin
       o_illegal = 1'b1;
     end
 

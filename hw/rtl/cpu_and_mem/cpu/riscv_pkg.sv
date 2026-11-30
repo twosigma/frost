@@ -201,12 +201,16 @@ package riscv_pkg;
   // Native serializing class, which never pairs in a fetch bundle: SYSTEM
   // except funct3=100 (Zimop), MISC-MEM, and AMO. The first parcel contains
   // both the opcode and funct3, including instructions spanning words.
+  // RVY: the capability atomics LR.Y, SC.Y and AMOSWAP.Y (OPC_RVY_A, funct3
+  // 011) are AMOs and take the same class.
   function automatic logic imem_native_serialize(input logic [15:0] parcel);
     begin
       imem_native_serialize = ((parcel[6:0] == 7'b1110011) &&
                                (parcel[14:12] != 3'b100)) ||
       (parcel[6:0] == 7'b0001111) ||  // OPC_MISC_MEM
-      (parcel[6:0] == 7'b0101111);  // OPC_AMO
+      (parcel[6:0] == 7'b0101111) ||  // OPC_AMO
+      (ImemRvcCapMode && (parcel[6:0] == 7'b1111011) &&  // OPC_RVY_A
+      (parcel[14:12] == 3'b011));
     end
   endfunction
 
@@ -2285,6 +2289,17 @@ package riscv_pkg;
     pma_atomic_ok = pma_memory_ok(addr);
   endfunction
 
+  // RVY: the physical addresses a capability atomic (LR.Y, SC.Y, AMOSWAP.Y)
+  // may use: cached main memory only, whatever pma_cap_ok admits for LY and
+  // SY. The coherent L1D serves every atomic and keeps a tag
+  // for each granule it holds. Anywhere else the access is an access fault,
+  // cause 5 for LR.Y and 7 for SC.Y and AMOSWAP.Y, the causes this core
+  // gives an integer atomic outside pma_atomic_ok. Its two callers are
+  // beside pma_cap_ok's in tomasulo_wrapper.
+  function automatic logic pma_cap_atomic_ok(input logic [XLEN-1:0] addr);
+    pma_cap_atomic_ok = pma_cached_ok(addr);
+  endfunction
+
   // The MMIO window base: the default MMIO_ADDR of cpu_ooo and
   // data_mem_request_router.
   localparam int unsigned MmioWindowAddr = {MmioFirstPage, 12'h000};
@@ -3564,17 +3579,19 @@ package riscv_pkg;
   localparam int unsigned DbgDataW = RVY ? (XLEN + YMetaW + 1) : 64;
 
   // LY and SY, the capability load and store: OPC_RVY_A with funct3 001 and
-  // 010. They decode to the LOAD and STORE operations (the operation enum is
-  // not widened); what tells them from a scalar access is this test of the
-  // instruction, made at dispatch, and from there one bit beside the access
-  // size: bit YMemCapRmBit of the reservation station's rounding-mode field,
-  // which no memory operation uses (dispatch writes the field for every
-  // MEM_RS entry with RVY). Always 0 without RVY.
+  // 010; and the capability atomics LR.Y, SC.Y and AMOSWAP.Y, funct3 011.
+  // They decode to the LOAD, STORE, LR, SC and AMOSWAP operations (the
+  // operation enum is not widened); what tells them from a scalar access is
+  // this test of the instruction, made at dispatch, and from there one bit
+  // beside the access size: bit YMemCapRmBit of the reservation station's
+  // rounding-mode field, which no memory operation uses (dispatch writes the
+  // field for every MEM_RS entry with RVY). Always 0 without RVY.
   localparam int unsigned YMemCapRmBit = 0;
   function automatic logic rvy_is_cap_mem(input logic [6:0] opcode, input logic [2:0] funct3);
     // 7'b1111011 is OPC_RVY_A (a literal: Yosys does not size an enumeration
     // member inside a package function).
-    rvy_is_cap_mem = RVY && (opcode == 7'b1111011) && ((funct3 == 3'b001) || (funct3 == 3'b010));
+    rvy_is_cap_mem = RVY && (opcode == 7'b1111011) &&
+        ((funct3 == 3'b001) || (funct3 == 3'b010) || (funct3 == 3'b011));
   endfunction
 
   // medeleg with RVY: the CHERI causes 32 to 36 are also delegable

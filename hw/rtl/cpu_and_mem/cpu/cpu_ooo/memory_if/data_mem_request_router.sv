@@ -117,6 +117,14 @@ module data_mem_request_router #(
     // The LQ registers this tier flag with the AMO write address. It must
     // match whenever write enable is high. PMA checks reject device AMOs.
     input logic                              i_amo_mem_write_is_cached,
+    // RVY: the atomic write is an AMOSWAP.Y's, one write of the aligned
+    // 16-byte granule at its address: i_amo_mem_write_data's dword is the
+    // low dword, this the high dword and the tag to store (load_queue). Only
+    // the cached tier takes one: a capability atomic faults before the queues
+    // anywhere else (riscv_pkg::pma_cap_atomic_ok).
+    input logic i_amo_mem_write_cap = 1'b0,
+    input logic [riscv_pkg::XLEN-1:0] i_amo_mem_write_hi = '0,
+    input logic i_amo_mem_write_ctag = 1'b0,
 
     // Load-queue read request. The slot id tags a cached read for the
     // adapter (don't-care for the fast tier).
@@ -735,15 +743,21 @@ module data_mem_request_router #(
   logic [riscv_pkg::XLEN-1:0] lq_mem_read_hi;
   logic lq_mem_read_ctag;
   if (riscv_pkg::RVY) begin : gen_rvy_cap
-    logic cached_sq_cap;
+    // An SY's or SC.Y's write from the store queue, or an AMOSWAP.Y's from
+    // the load queue's atomic machine, each with the write it belongs to.
+    logic cached_sq_cap, cached_amo_cap;
     assign cached_sq_cap = sq_mem_write_en && sq_mem_write_is_cached && i_sq_mem_write_cap;
-    assign o_data_mem_cached_wr_cap = cached_sq_cap;
-    assign o_data_mem_cached_wr_hi = cached_sq_cap ? i_sq_mem_write_hi : '0;
-    assign o_data_mem_cached_wr_ctag = cached_sq_cap && i_sq_mem_write_ctag;
+    assign cached_amo_cap = amo_cached_write_launch && i_amo_mem_write_cap;
+    assign o_data_mem_cached_wr_cap = cached_sq_cap || cached_amo_cap;
+    assign o_data_mem_cached_wr_hi = cached_amo_cap ? i_amo_mem_write_hi :
+        cached_sq_cap ? i_sq_mem_write_hi : '0;
+    assign o_data_mem_cached_wr_ctag = (cached_sq_cap && i_sq_mem_write_ctag) ||
+        (cached_amo_cap && i_amo_mem_write_ctag);
     // The uncached tier (the low-RAM window through the uncached adapter):
     // the held request keeps the load's width as it keeps its size, the
     // store's upper dword and tag leave with its handoff, and the response
-    // brings the adapter's upper dword and tag. An atomic's write is data.
+    // brings the adapter's upper dword and tag. An atomic's write is data
+    // (a capability atomic never reaches this tier).
     // The one-cycle local port (VARIABLE_UNCACHED = 0) has no 16-byte path.
     logic lq_mem_request_cap_q, uncached_sq_cap;
     always_ff @(posedge i_clk) begin
@@ -760,6 +774,18 @@ module data_mem_request_router #(
         uncached_response ? i_uncached_read_hi : '0;
     assign lq_mem_read_ctag = o_lq_mem_read_is_cached ? i_cached_read_ctag :
         uncached_response && i_uncached_read_ctag;
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // A capability atomic's write is a doubleword-sized write of a cached
+    // granule.
+    always @(posedge i_clk) begin
+      if (reset_seen_q && !i_rst && i_amo_mem_write_en && i_amo_mem_write_cap)
+        p_rvy_cap_amo_cached :
+        assert (i_amo_mem_write_is_cached && i_amo_mem_write_is_dword &&
+                (i_amo_mem_write_addr[3:0] == '0));
+    end
+`endif
+`endif
   end else begin : gen_no_rvy_cap
     assign o_data_mem_cached_wr_cap = 1'b0;
     assign o_data_mem_cached_wr_hi = '0;

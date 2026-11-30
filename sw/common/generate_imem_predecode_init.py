@@ -186,11 +186,21 @@ def indirect_parcel(parcel: int) -> bool:
     )
 
 
-def native_serialize(parcel: int) -> bool:
-    """Return whether a native instruction's first parcel prevents pairing."""
+def native_serialize(parcel: int, cap_mode: bool | None = None) -> bool:
+    """Return whether a native instruction's first parcel prevents pairing.
+
+    In an RVY build (the default is ``CAP_MODE``) the capability atomics
+    LR.Y, SC.Y and AMOSWAP.Y (OPC_RVY_A, funct3 011) are AMOs too.
+    """
     opcode = parcel & 0x7F
-    return opcode in {OPC_MISC_MEM, OPC_AMO} or (
-        opcode == OPC_CSR and ((parcel >> 12) & 7) != 4
+    funct3 = (parcel >> 12) & 7
+    rvy_atomic = (CAP_MODE if cap_mode is None else cap_mode) and (
+        opcode == OPC_RVY_A and funct3 == 0b011
+    )
+    return (
+        opcode in {OPC_MISC_MEM, OPC_AMO}
+        or (opcode == OPC_CSR and funct3 != 4)
+        or rvy_atomic
     )
 
 

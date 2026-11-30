@@ -27,8 +27,11 @@ from cocotb_tests.cache.coherence_oracle import Demand, StoreQueue, unpack
 from cocotb_tests.cache.test_coherence_l1d import (
     Private,
     collect_modified,
+    drain_stores,
+    load_granule,
     put_ack,
     store,
+    store_capability,
 )
 from cocotb_tests.cache.test_coherence_l1d_store_stream import (
     Stream,
@@ -3929,6 +3932,200 @@ async def acceptance_answer_takes_the_granule_from_its_grant(
         await b.tick(40)
         await b.release(0)
     assert len(b.responses) == 16 + beside_miss
+    assert not b.get("o_fatal")
+
+
+class AtomicWindow(StreamPrivate):
+    """Record the lookups that end between a granted atomic's grant and its write."""
+
+    # operation_t of coherence_l1d, and the phase in which a lookup ends.
+    READ, PROBE, ATOMIC_WRITE = 0, 3, 5
+    LOOKUP_WAIT = 2
+
+    def __init__(self, dut: Any) -> None:
+        """Start with no lookup recorded."""
+        super().__init__(dut)
+        self.window: list[int] = []
+
+    async def tick(self, count: int = 1) -> None:
+        """Record the operation of each lookup response inside the window."""
+        for _ in range(count):
+            if (
+                self.get("atomic_granted_q")
+                and not self.get("atomic_written_q")
+                and not self.get("atomic_local_q")
+                and self.get("active")
+                and self.get("phase_q") == self.LOOKUP_WAIT
+                and self.get("array_valid")
+            ):
+                self.window.append(self.get("operation_q"))
+            await super().tick()
+
+    async def snoop(self, address: int, opcode: int) -> tuple[int, ...]:
+        """Probe a sector and return the accepted reply."""
+        await self.probe(address, opcode=opcode)
+        reply = unpack(
+            self.get("o_r"),
+            (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
+        )
+        await self.set(i_r_ready=1)
+        await self.tick()
+        await self.set(i_r_ready=0)
+        return reply
+
+    async def prepare(self, other: int, tags: int) -> None:
+        """Make one sector Modified, with the same tag on both granules."""
+        await self.reset()
+        for name in ("i_write_cap", "i_write_hi", "i_write_ctag"):
+            getattr(self.dut, name).value = 0
+        await self.set(
+            i_read_ready=1,
+            i_cut_admit_ready=1,
+            i_cut_admit_clean=1,
+            i_cut_inval_done=1,
+        )
+        for address in (other, other + 16):
+            await store_capability(
+                self, address, self.word(address), self.word(address + 8), tags & 1
+            )
+        await self.requests_at_least(1)
+        await self.grant(0)
+        await self.release(0)
+        await drain_stores(self)
+        await self.tick(20)
+
+    async def grant_atomic(self, address: int, tags: int) -> None:
+        """Miss with an atomic, grant its line with these tags and take its result."""
+        index = len(self.requests)
+        await self.issue(2, address, kind=2)
+        await self.requests_at_least(index + 1)
+        self.grant_tags = tags
+        await self.send_grant(index)
+        await self.wait("atomic_granted_q")
+        await self.tick(20)
+        assert self.responses == [(2, self.word(address), 0)]
+        assert not self.window
+
+    async def write_atomic(self, address: int, low: int, high: int, cap: int) -> None:
+        """Present the atomic's write."""
+        await self.set(
+            i_address=address,
+            i_write_mask=255,
+            i_write_data=low,
+            i_write_atomic=1,
+            i_write_cap=cap,
+            i_write_hi=high,
+            i_write_ctag=cap,
+        )
+        await self.tick()
+        await self.set(
+            i_write_mask=0,
+            i_write_atomic=0,
+            i_write_cap=0,
+            i_write_hi=0,
+            i_write_ctag=0,
+        )
+        await self.wait("o_c_valid")
+
+
+# What may look up the array between a granted atomic's grant and its write.
+# Probes: downgrade, invalidate, snapshot. Reads: a load and an LR that hit,
+# a load that misses.
+WINDOW_PROBES = {"probe_read": 0, "probe_invalidate": 1, "probe_snapshot": 3}
+WINDOW_READS = {"load_hit": 0, "lr_hit": 1, "load_miss": 0}
+
+
+@cocotb.test(skip=not RVY)
+@cocotb.parametrize(
+    between=["nothing", *WINDOW_PROBES, *WINDOW_READS],
+    granule=[0, 1],
+    row_tag=[0, 1],
+    capability=[False, True],
+)
+async def granted_atomic_keeps_the_other_granules_tag(
+    dut: Any, between: str, granule: int, row_tag: int, capability: bool
+) -> None:
+    """Write a granted atomic after a lookup of a sector with opposite tags.
+
+    The atomic misses, so the home grants its line, and its write is merged
+    into the row by a lookup of its own. A lookup between the grant and the
+    write leaves other tags in the controller. The granule the atomic does
+    not write must keep its own tag: with the other tags it would lose it
+    (row_tag 1) or gain one (row_tag 0).
+    """
+    b = AtomicWindow(dut)
+    other, absent, target = 0x80006000, 0x80005040, 0x80007020
+    stale = 0 if row_tag else 3
+    await b.prepare(other, stale)
+    # A read's lookup reads tags only and leaves the last row read in the
+    # array's response, so read the other sector's row first.
+    if between in WINDOW_READS:
+        await b.snoop(other, 3)
+
+    written = target + 16 * granule
+    kept = target + 16 * (1 - granule)
+    await b.grant_atomic(written, row_tag << (1 - granule) | (1 - row_tag) << granule)
+    if between in WINDOW_PROBES:
+        await b.snoop(other, WINDOW_PROBES[between])
+        assert set(b.window) == {b.PROBE}
+    elif between in WINDOW_READS:
+        await b.issue(
+            3, absent if between == "load_miss" else other, WINDOW_READS[between]
+        )
+        await b.tick(20)
+        assert set(b.window) == {b.READ}
+        assert len(b.responses) == (1 if between == "load_miss" else 2)
+    if between != "nothing":
+        assert b.get("image_ctag_q") == stale, "the lookup left no other tags"
+
+    low, high = 0xFEDCBA9876543210, 0x0123456789ABCDEF
+    await b.write_atomic(written, low, high, int(capability))
+    assert b.window[-1] == b.ATOMIC_WRITE
+    await b.release(1)
+    if between == "load_miss":
+        index = await b.request_for(absent)
+        await b.grant(index)
+        await b.release(index)
+    await b.tick(4)
+
+    row = {
+        written: (low, high if capability else b.word(written + 8), int(capability)),
+        kept: (b.word(kept), b.word(kept + 8), row_tag),
+    }
+    for address, expected in row.items():
+        answer = await load_granule(b, address)
+        assert answer == expected, (hex(address), answer, expected)
+    # The home sees the same tags when it takes the line.
+    reply = await b.snoop(target, 0)
+    assert reply[14] == row_tag << (1 - granule) | int(capability) << granule
+    assert not b.get("o_fatal")
+
+
+@cocotb.test(skip=not RVY)
+async def other_requests_wait_for_a_granted_atomic(dut: Any) -> None:
+    """Hold maintenance, stores and SCs until a granted atomic has finished.
+
+    With the reads and probes above, and no other endpoint live, these are
+    all the requests there are: none of these looks up the array between the
+    atomic's grant and its write.
+    """
+    b = AtomicWindow(dut)
+    target = 0x80007020
+    await b.prepare(0x80006000, 3)
+    await b.grant_atomic(target, 2)
+    await b.set(i_maint_valid=1, i_sc_valid=1, i_sc_address=target, i_sc_size=3)
+    for _ in range(60):
+        assert not b.get("o_store_ready") and not b.get("o_sc_ready")
+        assert not b.get("o_maint_done") and b.get("prefetch_cancel")
+        assert b.get("live") == 1 and not b.get("pending_q")
+        await b.tick()
+    assert not b.window
+    await b.set(i_sc_valid=0)
+    await b.write_atomic(target, 1, 0, 0)
+    assert b.window == [b.ATOMIC_WRITE]
+    await b.release(1)
+    # The maintenance request was live all along: it writes back both sectors.
+    await b.wait("o_w_valid")
     assert not b.get("o_fatal")
 
 

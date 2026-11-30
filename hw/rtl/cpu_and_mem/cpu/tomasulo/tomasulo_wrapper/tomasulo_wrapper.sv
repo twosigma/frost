@@ -727,6 +727,12 @@ module tomasulo_wrapper #(
     output logic                              o_amo_mem_write_is_dword,
     // Registered cached-tier flag of o_amo_mem_write_addr (load_queue).
     output logic                              o_amo_mem_write_is_cached,
+    // RVY: the AMO write is an AMOSWAP.Y's: the granule's high dword and the
+    // tag to store, beside the low dword in o_amo_mem_write_data
+    // (load_queue). Zero without RVY.
+    output logic                              o_amo_mem_write_cap,
+    output logic [       riscv_pkg::XLEN-1:0] o_amo_mem_write_hi,
+    output logic                              o_amo_mem_write_ctag,
     input  logic                              i_amo_mem_write_done,
     input  logic                              i_amo_mem_write_error = 1'b0,
 
@@ -2144,8 +2150,10 @@ module tomasulo_wrapper #(
   riscv_pkg::yauth_t dmmu_out_yauth;
   logic rvy_alloc_cap, rvy_alloc_cap_2;
   logic lq_sq_check_cap;
-  // The load rules handed to the LQ with its address update.
+  // The load rules handed to the LQ with its address update, and an
+  // AMOSWAP.Y's {stored tag, high dword} of cs2 with it.
   riscv_pkg::yauth_t lq_addr_update_yauth;
+  logic [riscv_pkg::XLEN:0] lq_addr_update_store_hi_tag;
 
   // Store immediates are sign-extended S-immediates or zero (SC, cbo.zero), so
   // they can move the base by at most one 4 KiB page. The low 13-bit sum
@@ -5265,6 +5273,7 @@ module tomasulo_wrapper #(
       .i_alloc_cap(rvy_alloc_cap),
       .i_alloc_cap_2(rvy_alloc_cap_2),
       .i_addr_update_yauth(lq_addr_update_yauth),
+      .i_addr_update_store_hi_tag(lq_addr_update_store_hi_tag),
       .o_sq_check_cap(lq_sq_check_cap),
       .i_alloc_2(lq_alloc_req_2),
       .o_full(lq_full_exact),
@@ -5390,6 +5399,9 @@ module tomasulo_wrapper #(
       .o_amo_mem_write_data(o_amo_mem_write_data),
       .o_amo_mem_write_is_dword(o_amo_mem_write_is_dword),
       .o_amo_mem_write_is_cached(o_amo_mem_write_is_cached),
+      .o_amo_mem_write_cap(o_amo_mem_write_cap),
+      .o_amo_mem_write_hi(o_amo_mem_write_hi),
+      .o_amo_mem_write_ctag(o_amo_mem_write_ctag),
       .i_amo_mem_write_done(i_amo_mem_write_done),
       .i_amo_mem_write_error(i_amo_mem_write_error),
 
@@ -5767,11 +5779,17 @@ module tomasulo_wrapper #(
     assign mem_access_needs_write = o_mem_rs_issue.mem_needs_sq || dmmu_iss_is_amo;
     assign mem_rs_issue_is_cbo = mem_rs_issue_is_cmo ||
         (o_mem_rs_issue.op == riscv_pkg::CBO_ZERO);
-    // Capability width (LY, SY): the mark dispatch left beside the access
-    // size, on the LOAD and STORE operations only. The access is the 16
-    // bytes at its address; the queues hold it as the doubleword there.
-    assign mem_iss_is_cap = o_mem_rs_issue.rm[riscv_pkg::YMemCapRmBit] &&
-        ((o_mem_rs_issue.op == riscv_pkg::LOAD) || (o_mem_rs_issue.op == riscv_pkg::STORE));
+    // Capability width (LY, SY, LR.Y, SC.Y, AMOSWAP.Y): the mark dispatch
+    // left beside the access size, on the LOAD, STORE, LR, SC and AMOSWAP
+    // operations only. The access is the 16 bytes at its address; the queues
+    // hold it as the doubleword there. A capability atomic is one of the
+    // last three.
+    logic mem_iss_is_cap_atomic;
+    assign mem_iss_is_cap_atomic = o_mem_rs_issue.rm[riscv_pkg::YMemCapRmBit] &&
+        ((o_mem_rs_issue.op == riscv_pkg::LR) || (o_mem_rs_issue.op == riscv_pkg::SC) ||
+         (o_mem_rs_issue.op == riscv_pkg::AMOSWAP));
+    assign mem_iss_is_cap = mem_iss_is_cap_atomic || (o_mem_rs_issue.rm[riscv_pkg::YMemCapRmBit] &&
+        ((o_mem_rs_issue.op == riscv_pkg::LOAD) || (o_mem_rs_issue.op == riscv_pkg::STORE)));
     assign mem_iss_cheri_fault = !mem_rs_issue_is_cbo && !riscv_pkg::yaccess_ok(
         mem_authority_cap, lq_effective_addr,
         mem_iss_is_cap ? riscv_pkg::YAccLenW'(16) :
@@ -5784,16 +5802,21 @@ module tomasulo_wrapper #(
     // and Store Capability Data"; the Sail's cap_mem_standard_errors), after
     // the authority check. Under translation the alignment is tested here
     // and the physical address where it leaves the MMU
-    // (dmmu_out_cap_pma_fault).
+    // (dmmu_out_cap_pma_fault). A capability atomic may use cached main
+    // memory only (pma_cap_atomic_ok): LR.Y faults with cause 5,
+    // SC.Y and AMOSWAP.Y with 7, before an SC.Y looks at its reservation.
     assign mem_iss_cap_fault = mem_iss_is_cap && !mem_iss_cheri_fault &&
         ((|lq_effective_addr[3:0]) ||
-         (!i_translation_active && !riscv_pkg::pma_cap_ok(lq_effective_addr, LOW_RAM_CAPS)));
+         (!i_translation_active &&
+          (mem_iss_is_cap_atomic ? !riscv_pkg::pma_cap_atomic_ok(lq_effective_addr) :
+                                   !riscv_pkg::pma_cap_ok(lq_effective_addr, LOW_RAM_CAPS))));
     assign mem_iss_refused = mem_iss_cheri_fault || mem_iss_cap_fault;
 
     // What the authorising capability does to the capability the access
-    // moves (riscv-cheri, C, LM, LG and SL permissions): the rules an LY
-    // applies to what it loads, and the tag an SY stores, cleared without C
-    // and, for a capability that is not global, without SL.
+    // moves (riscv-cheri, C, LM, LG and SL permissions): the rules an LY,
+    // LR.Y or AMOSWAP.Y applies to what it loads, and the tag an SY, SC.Y or
+    // AMOSWAP.Y stores, cleared without C and, for a capability that is not
+    // global, without SL.
     // (The derived fields go through a signal: Yosys's Verilog frontend, which
     // the ASIC elaboration uses, takes no member of a function's result.)
     riscv_pkg::ydrv_t mem_authority_drv;
@@ -5806,22 +5829,29 @@ module tomasulo_wrapper #(
       mem_store_cap.meta
     };
 
-    // Each slot's MEM_RS entry at dispatch, for the queues' allocations.
+    // Each slot's MEM_RS entry at dispatch, for the queues' allocations: an
+    // LY, LR.Y or AMOSWAP.Y load-queue entry, an SY or SC.Y store-queue one.
     assign rvy_alloc_cap = mem_rs_dispatch.rm[riscv_pkg::YMemCapRmBit] &&
-        ((mem_rs_dispatch.op == riscv_pkg::LOAD) || (mem_rs_dispatch.op == riscv_pkg::STORE));
+        ((mem_rs_dispatch.op == riscv_pkg::LOAD) || (mem_rs_dispatch.op == riscv_pkg::STORE) ||
+         (mem_rs_dispatch.op == riscv_pkg::LR) || (mem_rs_dispatch.op == riscv_pkg::SC) ||
+         (mem_rs_dispatch.op == riscv_pkg::AMOSWAP));
     assign rvy_alloc_cap_2 = mem_rs_dispatch_2.rm[riscv_pkg::YMemCapRmBit] &&
-        ((mem_rs_dispatch_2.op == riscv_pkg::LOAD) || (mem_rs_dispatch_2.op == riscv_pkg::STORE));
+        ((mem_rs_dispatch_2.op == riscv_pkg::LOAD) || (mem_rs_dispatch_2.op == riscv_pkg::STORE) ||
+         (mem_rs_dispatch_2.op == riscv_pkg::LR) || (mem_rs_dispatch_2.op == riscv_pkg::SC) ||
+         (mem_rs_dispatch_2.op == riscv_pkg::AMOSWAP));
 
     // What an op's issue decided, by ROB tag, for the op as it leaves the
-    // data MMU a cycle or more later: capability width; that its refusal was
-    // the capability alignment fault and not the authority's; the load
-    // rules; an SY's high dword and stored tag (the MMU's store-data
-    // sideband is XLEN wide); and the virtual address, for a capability
-    // access that resolves to a physical address outside pma_cap_ok. Every
-    // op issues from MEM_RS before it leaves the MMU, and a ROB tag is
-    // reused only after its instruction has left the ROB.
+    // data MMU a cycle or more later: capability width, and whether it is a
+    // capability atomic; that its refusal was the capability alignment fault
+    // and not the authority's; the load rules; an SY's, SC.Y's or
+    // AMOSWAP.Y's high dword and stored tag (the MMU's store-data sideband is
+    // XLEN wide); and the virtual address, for a capability access that
+    // resolves to a physical address it may not use. Every op issues from
+    // MEM_RS before it leaves the MMU, and a ROB tag is reused only after its
+    // instruction has left the ROB.
     typedef struct packed {
       logic                       is_cap;
+      logic                       is_cap_atomic;
       logic                       cap_fault;
       riscv_pkg::yauth_t          yauth;
       logic [riscv_pkg::XLEN:0]   store_hi_tag;
@@ -5829,7 +5859,8 @@ module tomasulo_wrapper #(
     } mem_iss_y_t;
     mem_iss_y_t mem_iss_y, dmmu_out_y;
     assign mem_iss_y = {
-      mem_iss_is_cap, mem_iss_cap_fault, mem_iss_yauth, mem_iss_store_hi_tag, lq_effective_addr
+      mem_iss_is_cap, mem_iss_is_cap_atomic, mem_iss_cap_fault, mem_iss_yauth,
+      mem_iss_store_hi_tag, lq_effective_addr
     };
     logic mem_iss_fire;
     assign mem_iss_fire = lq_addr_update.valid ||
@@ -5849,33 +5880,40 @@ module tomasulo_wrapper #(
     assign dmmu_out_cap_fault = dmmu_out_y.cap_fault;
     assign dmmu_out_store_hi_tag = dmmu_out_y.store_hi_tag;
     assign dmmu_out_va = dmmu_out_y.va;
-    // The page may clear the tag an LY loads (the MMU part's
-    // o_iss_out_y_load_clear): the load then behaves as without C.
+    // The page may clear the tag an LY, LR.Y or AMOSWAP.Y loads (the MMU
+    // part's o_iss_out_y_load_clear): the load then behaves as without C.
+    // Only the load rules change: the tag an AMOSWAP.Y stores was fixed at
+    // issue (mem_iss_store_hi_tag, from mem_iss_yauth) and rides apart, in
+    // lq_addr_update_store_hi_tag.
     always_comb begin
       dmmu_out_yauth = dmmu_out_y.yauth;
       if (dmmu_out_y_load_clear) dmmu_out_yauth.c = 1'b0;
     end
     assign lq_addr_update_yauth = i_translation_active ? dmmu_out_yauth : mem_iss_yauth;
+    assign lq_addr_update_store_hi_tag =
+        i_translation_active ? dmmu_out_store_hi_tag : mem_iss_store_hi_tag;
     // A capability-width op that the MMU resolved clean to a physical
-    // address outside pma_cap_ok. The MMU's atomic PMA class, which every
+    // address it may not use: outside pma_cap_ok, or for a capability atomic
+    // outside pma_cap_atomic_ok. The MMU's atomic PMA class, which every
     // capability-width op takes, already refuses device pages and NC and IO
-    // mappings; this adds the memory the class admits and pma_cap_ok does
-    // not. When the two sets are equal this term is constant zero.
+    // mappings; this adds the memory the class admits and those sets do not.
     assign dmmu_out_cap_pma_fault = dmmu_out_is_cap &&
         (dmmu_out_fault == riscv_pkg::DFAULT_NONE) &&
-        !riscv_pkg::pma_cap_ok(dmmu_out_addr, LOW_RAM_CAPS);
+        (dmmu_out_y.is_cap_atomic ? !riscv_pkg::pma_cap_atomic_ok(dmmu_out_addr) :
+                                    !riscv_pkg::pma_cap_ok(dmmu_out_addr, LOW_RAM_CAPS));
 
     // The MMU's capability interface. The data
     // MMU takes three bits with the issue (u_dmmu above) and returns the
     // CHERI cause of a page fault (dmmu_out_y_fault) and the request to clear
-    // a loaded tag (dmmu_out_y_load_clear). The stored tag is the one memory
-    // would receive (ystore_tag: C on the authority, SL or G). When the
-    // capability atomics come, AMOSWAP.Y and SC.Y must set the store bit too
-    // and AMOSWAP.Y the load bit, and the tag clear must leave the stored tag
-    // of an AMOSWAP.Y alone.
+    // a loaded tag (dmmu_out_y_load_clear). The store bit is the tag memory
+    // would receive (ystore_tag: C on the authority, SL or G) of an op that
+    // writes: an SY or SC.Y (store-queue residents) or an AMOSWAP.Y. The load
+    // bit is C of an op that loads: an LY, LR.Y or AMOSWAP.Y (load-queue
+    // residents). An AMOSWAP.Y sets both. The tag clear leaves the stored tag
+    // of an AMOSWAP.Y alone (above).
     assign mem_iss_y_cap = mem_iss_is_cap;
-    assign mem_iss_y_store_tag = mem_iss_is_cap && o_mem_rs_issue.mem_needs_sq &&
-        mem_iss_store_hi_tag[riscv_pkg::XLEN];
+    assign mem_iss_y_store_tag = mem_iss_is_cap &&
+        (o_mem_rs_issue.mem_needs_sq || dmmu_iss_is_amo) && mem_iss_store_hi_tag[riscv_pkg::XLEN];
     assign mem_iss_y_load_c = mem_iss_is_cap && !o_mem_rs_issue.mem_needs_sq && mem_iss_yauth.c;
 
     // Whether a memory op's authority refused it, by ROB tag. Every op that
@@ -5941,6 +5979,7 @@ module tomasulo_wrapper #(
     assign rvy_alloc_cap = 1'b0;
     assign rvy_alloc_cap_2 = 1'b0;
     assign lq_addr_update_yauth = '0;
+    assign lq_addr_update_store_hi_tag = '0;
     assign rvy_mem_cheri_hit = 1'b0;
     assign rvy_mem_ypte_hit = 2'd0;
   end
