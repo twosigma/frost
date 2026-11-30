@@ -12,8 +12,8 @@ timeout 180
 cover: timeout 300
 # Registers that load the constant descriptor, and the unused store datapath,
 # keep arbitrary initial values, which the BMC carries in every frame. It
-# takes twelve to fifteen minutes on the build host and has 40 minutes.
-bmc: timeout 2400
+# takes twelve to twenty minutes on the build host and has 50 minutes.
+bmc: timeout 3000
 
 [engines]
 bmc: abc bmc3

@@ -116,6 +116,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 6300,
+    ("vec_vmu", "bmc"): 3000,
     ("reorder_buffer", "bmc"): 6600,
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
