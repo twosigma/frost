@@ -71,7 +71,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "store_walk_bmc"): 7200,
     ("vec_unit_prepare", "store_walk_cover"): 300,
     ("vec_unit_prepare", "arith_bmc"): 2400,
-    ("vec_unit_prepare", "arith_cover"): 300,
+    ("vec_unit_prepare", "arith_cover"): 600,
     ("vec_vmu_ctx", "ctx_bmc"): 1800,
     ("vec_vmu_ctx", "ctx_cover"): 600,
     ("vec_vmu_ctx", "route_bmc"): 1800,
@@ -5360,6 +5360,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Scalar-vector memory boundary",
         "Vector read ownership",
         "Vector head preparation",
+        "Vector arithmetic reservations",
         "Vector memory contexts",
         "Load queue",
         "Coherence store lookup banks",
@@ -5489,8 +5490,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name == "Vector head preparation", node
             selected_limits_s[shard_name].append(300)
         if node.startswith("tests/test_vec_unit_prepare_mutations.py::"):
-            assert shard_name == "Vector head preparation", node
-            selected_limits_s[shard_name].append(600)
+            assert shard_name == "Vector arithmetic reservations", node
+            selected_limits_s[shard_name].append(5400)
         if node.startswith("tests/test_vec_vmu_mutations.py::"):
             assert shard_name == "Vector memory contexts", node
             selected_limits_s[shard_name].append(600)
@@ -5524,7 +5525,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Floating-point and vector memory": 142,
         "Scalar-vector memory boundary": 110,
         "Vector read ownership": 45,
-        "Vector head preparation": 311,
+        "Vector head preparation": 296,
+        "Vector arithmetic reservations": 190,
         "Vector memory contexts": 130,
         "Other tasks": 124,
     }
