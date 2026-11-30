@@ -2440,3 +2440,22 @@ def test_deliberate_assertion_violation_fires_in_selective_flow(
     )
     assert returncode != 0, output
     assert "nic_rst_q is not the registered reset OR the RESET pulse" in output
+
+
+@pytest.mark.cocotb
+@pytest.mark.slow
+def test_device_shield_stall_trips_the_shield_check(tmp_path: Path) -> None:
+    """A device store never answered trips cpu_ooo's shield check after drain.
+
+    The store first waits for cached stores held by the L2 reset sweep, which
+    counts toward the longer drain bound, then holds the shield with nothing
+    left to drain until the 4096-cycle service bound fires.
+    """
+    returncode, output = _run_negative_probe(tmp_path, "device_shield_stall_probe")
+    assert returncode != 0, output
+    assert (
+        "cpu_ooo: device-read interrupt shield held for 4096 cycles "
+        "(forward progress lost)" in output
+    ), output
+    assert "interrupt shield waited" not in output, output
+    assert "the external window store completed" not in output, output

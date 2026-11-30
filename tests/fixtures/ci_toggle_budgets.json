@@ -272,7 +272,8 @@
             "fplat_probe": 348,
             "raytrace": 900,
             "walk_past_test": 243,
-            "svpbmt_cmo_test_inval_flush": 3327
+            "svpbmt_cmo_test_inval_flush": 3327,
+            "ldlat_probe": 750
           }
         },
         {
@@ -341,12 +342,31 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 8951,
-      "old_timeout_minutes": 360
+      "observed_seconds": 9843,
+      "old_timeout_minutes": 360,
+      "source_runs": [
+        46098319719,
+        46152220109,
+        46209746620
+      ]
     },
     "Unit Tests B": {
-      "observed_seconds": 10715,
-      "old_timeout_minutes": 360
+      "observed_seconds": 10146,
+      "old_timeout_minutes": 360,
+      "source_runs": [
+        46098319719,
+        46152220109,
+        46209746620
+      ]
+    },
+    "Unit Tests C": {
+      "observed_seconds": 10343,
+      "old_timeout_minutes": 360,
+      "source_runs": [
+        46098319719,
+        46152220109,
+        46209746620
+      ]
     }
   },
   "ddr": {

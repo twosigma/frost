@@ -82,14 +82,15 @@ The directed suites drive instruction words into `cpu_tb`, the core with a
 fetch driver and a data memory model, and check results by waiting on commit
 events and reading the architectural register files through `DUTInterface`.
 They follow the out-of-order core's own timing rather than fixed pipeline
-offsets. (`cpu_tb` fills the upper half of every fetch window with an ECALL,
-which cannot pair as slot 2, so each 32-bit instruction is fetched alone.)
+offsets. (`cpu_tb` packs sequential 32-bit instruction words into 64-bit fetch
+windows with `riscv_pkg::imem_make_sideband` metadata and holds an unclaimed
+window until `o_fetch_live_claim` or a redirect.)
 Random instruction streams run as compiled programs instead: the
 riscv-torture suite checks them against Spike.
 
 | CPU harness target | Status |
 |--------------------|--------|
-| `directed_traps` | Runs in CI |
+| `directed_traps`, `mops` | Run in CI |
 | `directed_atomics`, `compressed` | Run from the command line only |
 
 | Component | Role |
@@ -133,8 +134,9 @@ no combinational logic reads the simulation time or a sampled value, and no
 timer callback reads a clock or changes an input at an edge time.
 
 The TestRIG bench also holds the MAC clocks and clock-OK inputs low by
-default. Its device reads use the harness RAM, and its access guard watches
-both NIC write enables, which the platform holds low. Loads and stores to
+default. Its device accesses use the harness RAM, and `frost_rvfi_platform`
+ties the NIC's AXI4-Lite register port low, so the bench passes no access
+signals to `hold_nic_without_mac_clocks`. Loads and stores to
 the RAM at addresses in the NIC's window are valid TestRIG stimuli. The same
 environment override starts the MAC clocks in this bench.
 

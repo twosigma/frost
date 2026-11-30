@@ -136,7 +136,7 @@ module vec_mask_unit #(
     s1_any <= any;
     s1_pop <= pop;
     s1_first_idx <= first_idx;
-    s1_prefix <= prefix;
+    for (int e = 0; e < 8; e++) s1_prefix[e] <= prefix[e];
     s1_word_pop <= word_pop;
   end
 

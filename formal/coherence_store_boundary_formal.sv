@@ -27,6 +27,7 @@ module coherence_store_boundary_formal #(
     parameter bit DELAY_SECOND_STORE = 1'b0,
     parameter bit FOUR_STORES = 1'b0,
     parameter int unsigned WATCHED_STORE = 4,
+    parameter int unsigned ISSUE_WINDOW = 0,
     parameter bit PROBE_LAUNCH = 1'b0,
     parameter bit PROBE_READ_FIRST = 1'b0,
     parameter bit COVER_PROBE_KEPT = 1'b0,
@@ -67,8 +68,26 @@ module coherence_store_boundary_formal #(
   localparam bit LocalLR = LOCAL_PROGRESS && MODE == 2;
   localparam logic [ReorderBufferTagWidth-1:0] AtomicTag = LocalLR ? 3 : 2;
   localparam logic [ReorderBufferTagWidth-1:0] YoungerTag = AtomicTag + 1'b1;
+  // Partition the single normal-load issue cycle into disjoint, exhaustive
+  // post-reset windows when ISSUE_WINDOW is nonzero; keep frame 0 (rst)
+  // identical across all windows and leave ISSUE_WINDOW == 0 unpartitioned.
+  wire offer_window;
+  if (ISSUE_WINDOW == 0) begin : gen_issue_window_all
+    assign offer_window = 1'b1;
+  end else begin : gen_issue_window_part
+    logic [6:0] issue_cycle_q = 7'd0;
+    always_ff @(posedge i_clk) begin
+      if (rst) issue_cycle_q <= 7'd0;
+      else if (issue_cycle_q != 7'd127) issue_cycle_q <= issue_cycle_q + 7'd1;
+    end
+    assign offer_window = rst || (
+        ISSUE_WINDOW == 1 ? (issue_cycle_q < 7'd48) :
+        ISSUE_WINDOW == 2 ? (issue_cycle_q >= 7'd48 && issue_cycle_q < 7'd73) :
+        ISSUE_WINDOW == 3 ? (issue_cycle_q >= 7'd73 && issue_cycle_q < 7'd92) :
+                            (issue_cycle_q >= 7'd92));
+  end
   // Atomic and old-response programs issue at the first dispatch opportunity.
-  wire offer_load = (Mode == 0 || Mode == 4) ? offer_normal_load : 1'b1;
+  wire offer_load = (Mode == 0 || Mode == 4) ? (offer_normal_load && offer_window) : 1'b1;
   (* anyconst *) logic [7:0] first_byte, second_byte;
   // The second older store may share the first store's sector, leaving a
   // different-sector AMO target absent from the cache.

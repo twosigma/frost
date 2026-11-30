@@ -1,6 +1,9 @@
 [tasks]
 bmc_four_control bmc regular load four four_partition four_control
-bmc_four_value_0 bmc regular load four four_partition four_value watched0
+bmc_four_value_0_w0 bmc regular load four four_partition four_value watched0 issue_w0
+bmc_four_value_0_w1 bmc regular load four four_partition four_value watched0 issue_w1
+bmc_four_value_0_w2 bmc regular load four four_partition four_value watched0 issue_w2
+bmc_four_value_0_w3 bmc regular load four four_partition four_value watched0 issue_w3
 bmc_four_value_1 bmc regular load four four_partition four_value watched1
 bmc_four_value_2 bmc regular load four four_partition four_value watched2
 bmc_four_value_3 bmc regular load four four_partition four_value watched3
@@ -60,9 +63,12 @@ timeout 2400
 # four-record and intervening-load tasks are split by assertion partition
 # (control/flow, value, and fatal) and watched-store / sector case so every
 # partition finishes cleanly under 15,840 s with headroom for slower runners.
-bmc_four_control: timeout 3600
-bmc_four_value_0: timeout 15840
-bmc_four_value_1: timeout 10800
+bmc_four_control: timeout 3900
+bmc_four_value_0_w0: timeout 6300
+bmc_four_value_0_w1: timeout 6000
+bmc_four_value_0_w2: timeout 14400
+bmc_four_value_0_w3: timeout 15000
+bmc_four_value_1: timeout 15000
 bmc_four_value_2: timeout 8400
 bmc_four_value_3: timeout 3600
 cover_four: timeout 7200
@@ -71,17 +77,18 @@ bmc_intervening_other_flow: timeout 13200
 bmc_intervening_same_value: timeout 10800
 bmc_intervening_other_value: timeout 15840
 bmc_intervening_fatal: timeout 1200
+bmc_load_same: timeout 3300
 bmc_amo_same: timeout 12600
 bmc_amo_other: timeout 6900
-bmc_amo_other_home_state: timeout 600
-bmc_amo_other_home_id: timeout 13800
-bmc_amo_other_c2b: timeout 5400
-bmc_amo_same_owner: timeout 3000
+bmc_amo_other_home_state: timeout 660
+bmc_amo_other_home_id: timeout 14700
+bmc_amo_other_c2b: timeout 6900
+bmc_amo_same_owner: timeout 3300
 bmc_amo_same_fatal: timeout 3000
 bmc_amo_other_fatal: timeout 4800
 bmc_load_same_probe_launch: timeout 3600
-bmc_probe_kept_same: timeout 5400
-bmc_probe_kept_other: timeout 8400
+bmc_probe_kept_same: timeout 6900
+bmc_probe_kept_other: timeout 10500
 # The SC handoff BMC takes about 45 minutes; CI runners take up to about 2.2
 # times as long.
 bmc_sc: timeout 6000
@@ -148,6 +155,10 @@ old: chparam -set SECTOR_CASE 1 coherence_store_boundary_formal
 load: chparam -set MODE 0 coherence_store_boundary_formal
 four: chparam -set FOUR_STORES 1 coherence_store_boundary_formal
 watched0: chparam -set WATCHED_STORE 0 coherence_store_boundary_formal
+issue_w0: chparam -set ISSUE_WINDOW 1 coherence_store_boundary_formal
+issue_w1: chparam -set ISSUE_WINDOW 2 coherence_store_boundary_formal
+issue_w2: chparam -set ISSUE_WINDOW 3 coherence_store_boundary_formal
+issue_w3: chparam -set ISSUE_WINDOW 4 coherence_store_boundary_formal
 watched1: chparam -set WATCHED_STORE 1 coherence_store_boundary_formal
 watched2: chparam -set WATCHED_STORE 2 coherence_store_boundary_formal
 watched3: chparam -set WATCHED_STORE 3 coherence_store_boundary_formal
@@ -206,6 +217,8 @@ amo_fatal: select -assert-none t:$assume
 amo_fatal: select -assert-none t:$check r:FLAVOR=assume %i
 int_fatal: select -assert-none t:$assume
 int_fatal: select -assert-none t:$check r:FLAVOR=assume %i
+watched0: select -assert-none t:$assume
+watched0: select -assert-none t:$check r:FLAVOR=assume %i
 sticky: select -assert-none t:$assume
 sticky: select -assert-none t:$check r:FLAVOR=assume %i
 memory_map

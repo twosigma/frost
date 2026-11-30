@@ -126,12 +126,15 @@ module frost_rvfi_dii #(
     // (a successful SC included, a failed one excluded).
     input logic                                         i_sq_commit_valid,
     input logic                                         i_sq_commit_valid_2,
-    // Store-queue memory writes: one per committed store, in order, as an
-    // aligned 64-bit beat with replicated data and a byte strobe.
+    // Store-queue memory writes: one per store, in order, as an aligned 64-bit
+    // beat with replicated data and a byte strobe. Precise uncached stores
+    // launch at the ROB head before commit (i_sq_write_precommit); cached
+    // stores drain after commit.
     input logic                                         i_sq_write_en,
     input logic                              [XLEN-1:0] i_sq_write_addr,
     input logic                              [    63:0] i_sq_write_data,
     input logic                              [     7:0] i_sq_write_strb,
+    input logic                                         i_sq_write_precommit = 1'b0,
     // The atomic unit's write for an AMO at the ROB head.
     input logic                                         i_amo_write_en,
     input logic                              [XLEN-1:0] i_amo_write_addr,
@@ -447,10 +450,18 @@ module frost_rvfi_dii #(
 
   // Indices of the previous cycle's commits, for the SQ's commit acceptance.
   int unsigned prev_commit_index, prev_commit_2_index;
+  // The previous cycle's slot-1 commit already consumed a pre-commit uncached
+  // store write, so its SQ commit acceptance does not queue a pending drain.
+  logic prev_commit_precommit;
   // Records waiting for their store's memory write, oldest first.
   int unsigned store_queue[$];
   int unsigned csr_pending_index;
   logic csr_pending;
+  // The last pre-commit uncached store write, consumed by its retirement.
+  logic precommit_write_seen;
+  logic [XLEN-1:0] precommit_write_addr;
+  logic [7:0] precommit_write_mask;
+  logic [63:0] precommit_write_data;
   // The last AMO write, consumed by the AMO's retirement.
   logic amo_write_seen;
   logic [XLEN-1:0] amo_write_addr;
@@ -471,10 +482,15 @@ module frost_rvfi_dii #(
       error_flags <= '0;
       store_queue.delete();
       csr_pending <= 1'b0;
+      precommit_write_seen <= 1'b0;
+      precommit_write_addr <= '0;
+      precommit_write_mask <= '0;
+      precommit_write_data <= '0;
       amo_write_seen <= 1'b0;
       idle_cycles <= 0;
       prev_commit_index <= 0;
       prev_commit_2_index <= 0;
+      prev_commit_precommit <= 1'b0;
       ma_active_q <= 1'b0;
       ma_assist_redirect_q <= 1'b0;
       ma_pc_q <= '0;
@@ -482,12 +498,16 @@ module frost_rvfi_dii #(
       for (int unsigned i = 0; i < MaxEvents; i++) rvfi_record[i] <= '0;
     end else begin
       int unsigned n;
+      logic consume_precommit;
       n = event_count;
+      consume_precommit = event_commit && precommit_write_seen &&
+          (i_commit.is_store || i_commit.is_fp_store || i_commit.is_sc);
 
       // Queue the scalar stores accepted at last cycle's commit, slot 1 first.
       // A Zicbom write-back goes through the coherent home. The instruction's
-      // RVFI record carries a zero scalar store mask.
-      if (i_sq_commit_valid && !insn_is_cbo_mgmt(prev_commit_index)) begin
+      // RVFI record carries a zero scalar store mask. A pre-commit uncached
+      // store already attached its write data at retirement.
+      if (i_sq_commit_valid && !insn_is_cbo_mgmt(prev_commit_index) && !prev_commit_precommit) begin
         store_queue.push_back(prev_commit_index);
         if (prev_commit_index < MaxEvents) rvfi_record[prev_commit_index].store_pending <= 1'b1;
       end
@@ -495,12 +515,17 @@ module frost_rvfi_dii #(
         store_queue.push_back(prev_commit_2_index);
         if (prev_commit_2_index < MaxEvents) rvfi_record[prev_commit_2_index].store_pending <= 1'b1;
       end
+      prev_commit_precommit <= consume_precommit;
 
       if (event_commit) begin
         if (n < event_target && n < MaxEvents) begin
           rvfi_record_t r;
           r = commit_record(i_commit, n, i_priv);
-          if (i_commit.is_amo && !i_commit.is_lr && !i_commit.is_sc) begin
+          if (consume_precommit) begin
+            r.mem_addr  = precommit_write_addr;
+            r.mem_wmask = precommit_write_mask;
+            r.mem_wdata = precommit_write_data;
+          end else if (i_commit.is_amo && !i_commit.is_lr && !i_commit.is_sc) begin
             if (amo_write_seen) begin
               r.mem_addr = amo_write_is_dword ? {amo_write_addr[XLEN-1:3], 3'b000} :
                                                 {amo_write_addr[XLEN-1:2], 2'b00};
@@ -592,26 +617,40 @@ module frost_rvfi_dii #(
         end
       end
 
-      // Store data, matched in order.
+      if (consume_precommit || event_exception) begin
+        precommit_write_seen <= 1'b0;
+      end
+      // Store data, matched in order (cached post-commit) or captured before
+      // retirement (uncached pre-commit). Strip the internal Svpbmt alias bit
+      // so RVFI reports the architectural DDR physical address.
       if (i_sq_write_en) begin
-        if (store_queue.size() == 0) error_flags[2] <= 1'b1;
-        else begin
+        int unsigned lane;
+        logic [7:0] mask;
+        logic [63:0] value;
+        logic [XLEN-1:0] real_addr;
+        lane = 0;
+        while (lane < 8 && !i_sq_write_strb[lane]) lane++;
+        // The strobe as written, from its lowest byte, so a strobe with a
+        // gap or the wrong width shows up in mem_wmask.
+        mask  = i_sq_write_strb >> lane;
+        value = i_sq_write_data >> (8 * lane);
+        for (int b = 0; b < 8; b++) begin
+          if (!mask[b]) value[b*8+:8] = 8'h00;
+        end
+        real_addr = riscv_pkg::pma_pbmt_alias_ok(i_sq_write_addr) ?
+            riscv_pkg::pbmt_alias_real(i_sq_write_addr) : i_sq_write_addr;
+        if (i_sq_write_precommit) begin
+          precommit_write_seen <= 1'b1;
+          precommit_write_addr <= {real_addr[XLEN-1:3], 3'(lane)};
+          precommit_write_mask <= mask;
+          precommit_write_data <= value;
+        end else if (store_queue.size() == 0) begin
+          error_flags[2] <= 1'b1;
+        end else begin
           int unsigned s;
-          int unsigned lane;
-          logic [7:0] mask;
-          logic [63:0] value;
           s = store_queue.pop_front();
-          lane = 0;
-          while (lane < 8 && !i_sq_write_strb[lane]) lane++;
-          // The strobe as written, from its lowest byte, so a strobe with a
-          // gap or the wrong width shows up in mem_wmask.
-          mask  = i_sq_write_strb >> lane;
-          value = i_sq_write_data >> (8 * lane);
-          for (int b = 0; b < 8; b++) begin
-            if (!mask[b]) value[b*8+:8] = 8'h00;
-          end
           if (s < MaxEvents) begin
-            rvfi_record[s].mem_addr <= {i_sq_write_addr[XLEN-1:3], 3'(lane)};
+            rvfi_record[s].mem_addr <= {real_addr[XLEN-1:3], 3'(lane)};
             rvfi_record[s].mem_wmask <= mask;
             rvfi_record[s].mem_wdata <= value;
             rvfi_record[s].store_pending <= 1'b0;

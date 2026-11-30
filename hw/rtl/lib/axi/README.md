@@ -18,6 +18,7 @@ copies.
 | `axi_checker.sv` | Simulation-only protocol monitor for one AXI4 interface |
 | `axil_checker.sv` | Simulation-only protocol monitor for one AXI4-Lite interface |
 | `axi_mux_test_harness.sv` | cocotb top: `axi_mux` with three ports, each named separately |
+| `coherent_axi_test_harness.sv` | cocotb top: `axi_coherent_bridge` connected to `coherence_dma_ingress` |
 
 In `soc_top` and the TestRIG platform:
 
@@ -44,7 +45,9 @@ alias port (plus the secondary 1G NIC when `ENABLE_1G_ETH != 0`), so default
 builds (`BaseDmaPorts` = 3 or 4, `EXT_DMA_PORTS = 0`) present 5-bit ids to
 the bridge, widening to `max(3, EXT_DMA_ID_BITS) + clog2(BaseDmaPorts +
 EXT_DMA_PORTS)` when external DMA ports are enabled. An `axi_checker`
-watches each port and the bridge's slave port in simulation.
+watches each upstream port and `axi_mux`'s downstream output (which connects
+directly to the bridge's slave port when `ASYNC_CPU_CLOCK = 0`, or to `dma_cdc`
+when `ASYNC_CPU_CLOCK = 1`) in simulation.
 
 ## axi_cdc
 
@@ -194,6 +197,8 @@ Its body is empty in synthesis and formal builds.
 | `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random upstream/downstream stalls, full-skid backpressure and synchronous reset cancellation across all five channels |
 | `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR/reset cancellation |
 | `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and mid-read core reset cancellation |
+| `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, response stalls and reset abandonment on each channel |
+| `axi_checker` | Cold-start wait-history suppression before reset and legal held-VALID stalls across all five channels |
 
 Unbounded formal safety tasks check the bridge (`axi_coherent_bridge`: AXI4 slave
 rules, B and R order and codes, each line write carrying exactly the bytes
@@ -264,8 +269,8 @@ accelerator, to `dma_interconnect`.
   vector packed across ports `0 .. N-1`, where port `p` occupies
   `[p*WIDTH +: WIDTH]`. Data is 256 bits (`wstrb` 32 bits), addresses are
   64-bit full physical addresses, and IDs are `EXT_DMA_ID_BITS` bits wide.
-  Internally `axi_mux` extends every upstream ID to
-  `max(3, EXT_DMA_ID_BITS)` and prefixes `clog2(BaseDmaPorts + N)` port bits.
+  `soc_top` zero-extends every upstream ID to `max(3, EXT_DMA_ID_BITS)`, and
+  `axi_mux` prefixes `clog2(BaseDmaPorts + N)` port bits.
 - Register-slice isolation: `soc_top` places an `axi_register_slice` on every
   external port between the top-level pins and `axi_mux`, so external logic
   never creates a combinational loop through `axi_mux`. Simulation also
@@ -303,7 +308,8 @@ APLIC source 4 interrupt unchanged.
   carries the per-frame checksum request (`{offset_div2[6:0], start_div2[6:0],
   enable}`) valid on the first beat of each TX frame.
 - Reset and status sideband: `o_ext_mac_rst` is the core reset,
-  `o_ext_mac_soft_rst` mirrors `CTRL.RESET` drain/reset, and
+  `o_ext_mac_soft_rst` is the four-cycle core-domain reset pulse emitted after
+  DMA drain completes on `CTRL.RESET` or core reset, and
   `o_ext_mac_restart` is a one-cycle pulse requesting a MAC-domain reset
   generation. The external MAC returns `i_ext_mac_ready[1:0]` (`{rx_ready,
   tx_ready}`: bit 0 is TX ready, bit 1 is RX ready), `i_ext_mac_link[7:0]`
@@ -314,8 +320,10 @@ APLIC source 4 interrupt unchanged.
   `o_ext_mac_pause_high_water[13:0]`, `o_ext_mac_pause_low_water[13:0]`,
   `o_ext_mac_pause_interval[15:0]`, `o_ext_mac_rx_fifo_limit[13:0]`,
   `o_ext_mac_rx_fifo_limit_wr`, `i_ext_mac_rx_fifo_limit_busy`,
-  `o_ext_mac_rx_desc_starved` and `i_ext_mac_totals[21*64-1:0]` (21 packed
-  64-bit counters in `nic_pkg` order; unused counters may be tied to zero).
+  `o_ext_mac_rx_desc_starved` and `i_ext_mac_totals[21*64-1:0]` (the 21
+  MAC-domain 64-bit counters, `nic_pkg` indices 10 through 30,
+  `CntRxMacOverflow` through `CntPcsRxnotintable`, packed in order; unused
+  counters may be tied to zero).
 - Reference implementations: `hw/rtl/peripherals/nic/nic_mac_10g.sv`,
   `nic_mac_1g.sv` and `nic_mac_cdc.sv` implement this boundary.
 
@@ -334,7 +342,10 @@ Set `EXT_AXIL_WINDOW = 1` (works with both `ENABLE_CACHED_TIER = 1` and
 - Data lanes and helper bridge: the port is 64 bits wide (`wdata`/`rdata`
   64 bits, `wstrb` 8 bits) matching the NIC and DMA register ports. For a
   32-bit or mixed 32/64-bit register bank, instantiate `axil_reg_bridge` with
-  `ADDR_BITS = 14`. Responses (`bresp`/`rresp`) propagate back to the CPU AXI
+  `ADDR_BITS = 14` and override `WIDE_COUNT` and `WIDE_OFFSETS` (by default
+  `WIDE_COUNT = 2` reserves dwords `0x070` and `0x078` for full 64-bit writes
+  and drops 32-bit writes to them; for a 32-bit-only bank, set `WIDE_COUNT = 1`
+  and `WIDE_OFFSETS` to an unused dword-aligned offset). Responses (`bresp`/`rresp`) propagate back to the CPU AXI
   response, so returning `SLVERR` (`2'b10`) raises a load or store access
   fault.
 - Interrupts and reset: wire a peripheral's level-high interrupt to

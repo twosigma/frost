@@ -35,6 +35,8 @@ timeout 180
 control: timeout 1800
 ultra_ctl: timeout 900
 bmc4: timeout 1200
+coh_home_control4_bmc: timeout 1500
+coh_home_control4_ultra_fast_bmc: timeout 1500
 pfcover: timeout 1200
 fill_covers: mode cover
 fill_covers: depth 30

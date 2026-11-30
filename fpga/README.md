@@ -29,7 +29,7 @@ the board; restart at synthesis after changing the DDR map.
 
 The cache hierarchy uses one coherent hart and an S/M home.
 `netlist_config.json` uses schema `x3_netlist_config_v5`. Checkpoint reuse
-requires this schema and matching memory, reset and clock-domain settings.
+requires this schema and matching CPU clock divider and DDR capacity settings.
 
 ## Programming the FPGA
 
@@ -384,9 +384,10 @@ runner adds the vector-unit stages, uses the vector build's CPU clock, and
 forwards `--vector` to `load_software.py` and the CoreMark-PRO sweep. Pass
 `--vlen` (and `--vec-advertise` or `--no-vec-advertise` for `vec_state_test`)
 on `hw_regression.py` to match an FPGA image built with different vector
-settings; the runner forwards `--vlen` only to vector-width stages and
-`--vec-advertise` / `--no-vec-advertise` only to `vec_state_test`, and rejects
-`--vlen 0` alongside vector-unit-only stages.
+settings; the runner forwards `--vlen` to vector-width stages and to
+`linux_boot` on VCU118 `--vector` images, forwards `--vec-advertise` /
+`--no-vec-advertise` only to `vec_state_test`, and rejects `--vlen 0`
+alongside vector-unit-only stages or VCU118 `--vector` `linux_boot`.
 
 The interactive `debug_target` and external-link `nic_echo` and `nic_bench`
 applications are excluded from the default sequence.
@@ -417,7 +418,8 @@ image repeatedly.
 
 ## Building
 
-`build/build.py` compiles `hello_world` into the initial BRAM contents, then
+`build/build.py` compiles `hello_world` on X3 or `bootrom` on VCU118 into the
+initial BRAM contents, then
 runs Vivado: `synth`, `opt`, `place`, `post_place_physopt`, `route`,
 `post_route_physopt`, `second_route`, and `post_second_route_physopt`, then
 the bitstream. Each step saves a checkpoint, so `--start-at` and
@@ -498,13 +500,19 @@ against an unfenced placement of the current netlist.
 
 ### Phys-opt and routing
 
-Every phys-opt step runs a directive sweep that ends with a retime-only pass
-and repeats while WNS (or TNS at equal WNS) improves. Both route steps try
-four router directives and keep the best result (`--route-directives`
-narrows the list); `--jobs N` (default 12) limits simultaneous Vivado
-processes. Phys-opt and routing first drop the incremental history inherited
-from `RuntimeOptimized` placement, which would otherwise make Vivado stop at
-that placement's WNS.
+Each phys-opt step runs a directive sweep that ends with a retime-only pass and
+repeats while setup timing improves, except the phys-opt step after the first
+route on VCU118 `--vector`, which defaults to up to three improving
+`AggressiveExplore` passes without retiming. On full-rate X3, both route steps
+try four router directives (`Explore`, `AggressiveExplore`,
+`NoTimingRelaxation`, `AlternateCLBRouting`) and keep the best result, and
+`--route-directives` selects any supported router directive list; divided-clock
+X3 defaults to `RuntimeOptimized`, and VCU118 runs one directive per route step
+(`--route-directive` and `--second-route-directive`). `--jobs N` (default 12)
+limits simultaneous Vivado processes. Before optimization or routing,
+downstream steps release any temporary locks and one-site pblocks from guided
+placement and strip any incremental reuse history present in an input
+checkpoint.
 
 When the final X3 phys-opt sweep stalls, the build also optimizes the failing
 CPU endpoints in groups, with a temporary 30 ps setup margin. Once at most 24

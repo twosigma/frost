@@ -120,10 +120,16 @@ module vec_mul_lane (
     sa_op  <= s0_op;
     sa_sew <= s0_sew;
     sa_z   <= s0_z;
-    sa_ax  <= ax_d;
-    sa_ay  <= ay_d;
-    sa_a8x <= a8x_d;
-    sa_a8y <= a8y_d;
+    // Use element copies throughout, including the two-dimensional product
+    // pipeline below, for native read_verilog.
+    for (int k = 0; k < 4; k++) begin
+      sa_ax[k] <= ax_d[k];
+      sa_ay[k] <= ay_d[k];
+    end
+    for (int e = 0; e < 8; e++) begin
+      sa_a8x[e] <= a8x_d[e];
+      sa_a8y[e] <= a8y_d[e];
+    end
   end
 
   // Four shared 33x33 signed products and eight 9x9 signed products.
@@ -157,14 +163,14 @@ module vec_mul_lane (
     pop[0]  <= sa_op;
     psew[0] <= sa_sew;
     pz[0]   <= sa_z;
-    pm[0]   <= m_comb;
-    pp8[0]  <= p8_comb;
+    for (int q = 0; q < 4; q++) pm[0][q] <= m_comb[q];
+    pp8[0] <= p8_comb;
     for (int k = 1; k < MulStages; k++) begin
       pop[k]  <= pop[k-1];
       psew[k] <= psew[k-1];
       pz[k]   <= pz[k-1];
-      pm[k]   <= pm[k-1];
-      pp8[k]  <= pp8[k-1];
+      for (int q = 0; q < 4; q++) pm[k][q] <= pm[k-1][q];
+      pp8[k] <= pp8[k-1];
     end
   end
 

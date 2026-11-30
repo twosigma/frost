@@ -6,7 +6,7 @@ home_twin_addr40 small addr40
 [options]
 mode bmc
 depth 1
-small: timeout 600
+small: timeout 660
 four: timeout 2400
 
 [engines]

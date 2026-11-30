@@ -14,10 +14,11 @@
 
 """Random Sv39 MMU, ASID, SFENCE.VMA, and Sstvala tests for TestRIG.
 
-Sail walks memory on every translated access and treats SFENCE.VMA as a
-privilege check, whereas FROST caches translations across its L1 ITLB, L1 DTLB,
-256-entry S1 4 KiB data cache, 2,048-entry L2 TLB, 32-entry superpage side
-array, and upper-level walk cache.
+Sail 0.16 caches translations in a 64-entry direct-mapped, ASID-tagged TLB
+that only SFENCE.VMA and SINVAL.VMA flush, whereas FROST caches translations
+across its L1 ITLB, L1 DTLB, 256-entry S1 4 KiB data cache, 2,048-entry L2 TLB,
+32-entry superpage side array, and upper-level walk cache; without a covering
+invalidation, either side may legally keep an old mapping.
 The two agree whenever each non-zero ASID names one page-table hierarchy and
 every modification of an already-valid PTE is paired with a matching
 SFENCE.VMA, while invalid-to-valid upgrades need no fence under Svvptc.

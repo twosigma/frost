@@ -217,15 +217,21 @@ module vec_int_lane (
     s1_carry <= carry_out;
     s1_byte_eq <= byte_eq;
     s1_shift <= shift_sel;
-    s1_lz8 <= lz8;
-    s1_tz8 <= tz8;
-    s1_pop8 <= pop8;
-    s1_lz16 <= lz16;
-    s1_tz16 <= tz16;
-    s1_pop16 <= pop16;
-    s1_lz32 <= lz32;
-    s1_tz32 <= tz32;
-    s1_pop32 <= pop32;
+    for (int e = 0; e < 8; e++) begin
+      s1_lz8[e]  <= lz8[e];
+      s1_tz8[e]  <= tz8[e];
+      s1_pop8[e] <= pop8[e];
+    end
+    for (int e = 0; e < 4; e++) begin
+      s1_lz16[e]  <= lz16[e];
+      s1_tz16[e]  <= tz16[e];
+      s1_pop16[e] <= pop16[e];
+    end
+    for (int e = 0; e < 2; e++) begin
+      s1_lz32[e]  <= lz32[e];
+      s1_tz32[e]  <= tz32[e];
+      s1_pop32[e] <= pop32[e];
+    end
   end
 
   // --------------------------------------------------------------------------

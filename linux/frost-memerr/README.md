@@ -138,8 +138,9 @@ boot script that loads it and prints `FROST_MEMERR_MODULE_PASS <release>`. See
 `/usr/local/bin`, loads it after login with `patrol_seconds=10`, and runs the
 debugfs self-test. It requires its pass line, the expected scrub counters,
 advancing patrol reads, and a full patrol pass within 150 one-second waits.
-The reader must be active and polling, with all four hardware error counts
-zero. The stage reloads the module at the default daily rate before continuing.
+On X3 the ECC reader must be active with advancing polls; on VCU118 it must
+report no CPU-visible ECC reader activity, and all four hardware error counts
+must be zero on both boards. The stage reloads the module at the default daily rate before continuing.
 
 ## As a DKMS module on Debian
 

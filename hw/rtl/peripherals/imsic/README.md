@@ -29,7 +29,8 @@ CSRs, which the hart's CSR file connects to. An inter-processor interrupt is a
 store to the target hart's page. `frost_hart` holds the two files beside
 `csr_file` in `cpu_ooo`, with 63 identities and APLIC delivery. The CSR file
 implements the Smaia and Ssaia register interface. `imsic_decode.sv` converts
-word stores into registered valid, level and identity signals per hart.
+word stores into registered per-hart valid and level signals and a shared
+11-bit identity signal.
 `imsic.sv` composes that decoder and the files for standalone verification.
 The SoC supplies the direct APLIC lines and arbitrates CPU stores and APLIC
 MSI offers into the store decoder. Its PMA window covers both file regions.
@@ -177,9 +178,12 @@ csrrc whose rs1 or immediate field is nonzero, whatever the operand's value.
 A pure read, csrrs or csrrc with x0, must not claim; `csr_file.sv`'s generic
 write enable is also set for those, so the claim takes its decoded write
 intent. The CSR file raises neither strobe for an access that traps, and it
-decides privilege: when `mvien` bit 9 is set, an S-mode access to `stopei`,
-or to `sireg` with any select from `0x70` to `0xFF`, reserved selects
-included, raises an illegal-instruction exception.
+decides privilege: in a CSR file with writable `mvien`, setting `mvien` bit 9
+makes S-mode accesses to `stopei`, or to `sireg` with any select from `0x70` to
+`0xFF` (reserved selects included), raise an illegal-instruction exception;
+FROST's `csr_file.sv` hardwires `mvien` to read-only zero, so `mvien` never
+blocks S-mode file accesses (`o_stopei_illegal` is tied low, while
+`o_sireg_illegal` still traps illegal selects).
 
 ## Registers of an interrupt file
 
@@ -197,8 +201,8 @@ well as through MSIs. The odd selects `0x81` to `0xBF` and `0xC1` to `0xFF`
 name `eip1`, `eip3`, ... and `eie1`, `eie3`, ..., which exist only at XLEN 32;
 `o_*_ireg_illegal` reports them, and they read zero and ignore writes. The
 reserved selects `0x71` and `0x73` to `0x7F` read zero and ignore writes; the
-spec gives them no exception of their own, though the `mvien` rule above can
-still forbid the access. Selects below `0x70` are not the IMSIC's: the CSR
+spec gives them no exception of their own (a CSR file with writable `mvien` can
+still forbid S-mode access via `mvien` bit 9). Selects below `0x70` are not the IMSIC's: the CSR
 file decodes them, with the major interrupt priorities at `0x30` to `0x3F`.
 The CSR file also decides the values above `0xFF` before an access reaches
 this port, which takes only the low 8 bits.

@@ -25,6 +25,7 @@ covers: depth 160
 covers: vcd_sim on
 proof: timeout 7200
 covers: timeout 1200
+coh_hart_maint_cover: timeout 1500
 snapshot_cover: mode cover
 snapshot_cover: vcd_sim on
 snapshot_cover: timeout 1200

@@ -56,8 +56,10 @@ the word at `i_rd_offset`, so the SoC passes the load's full offset, with bit
 2 selecting the word of the pair. The byte offset within a word, bits 1:0, is
 ignored.
 
-The source identities are 1 for the ns16550 UART, 2 for the external pin,
-3 for the DMA test engine, 4 for the NIC, and 5 for the memory error unit.
+The source identities are 1 for the ns16550 UART, 2 for the external pin
+(wired-OR with the optional secondary 1G SGMII NIC when `ENABLE_1G_ETH != 0`),
+3 for the DMA test engine, 4 for the primary NIC, and 5 for the memory error
+unit.
 OpenSBI delegates them to the supervisor domain, which Linux configures for
 level-high delivery. Bare-metal programs use `sw/lib/include/aplic.h`.
 

@@ -1,0 +1,115 @@
+Svinval failure analysis: CI 46250641013, job 141386064357
+
+Conclusion: the original and shrunk mismatches are both permitted by the ISA.
+The generator omitted invalidation of an ASID sharing a modified page table.
+Shrinking then removed ordering and changed the nature of the counterexample.
+No RTL or comparison-field change is needed.
+
+Reproduction
+------------
+Base: edc377a4f (origin/main at investigation start); failing CI: 35fe2522b.
+FROST_RANDOM_START_SEED=46250641013-test-testrig-0 gives Verilator seed 1452486791.
+The job log identifies Svinval seed 1885204601. Before editing the generator,
+write_tests(count=50, seed=1885204601, length=200) regenerated svinval_033.S
+byte for byte (24,158 bytes; 1,129 instructions).
+
+The supplied artifact's engine.log and rvfi_records.jsonl were overwritten
+by the later CMO run. The job log records svinval_033.S failing after 56
+shrinks, then prints only the shrunk traces. It does not contain the first
+unshrunk mismatch. Therefore that mismatch was recovered by replaying the
+intact generated file with --no-shrink --verbosity 2. Both original and shrunk
+inputs were replayed through tests/test_testrig.py --trace, using the same
+engine path as CI's --trace-dir replay. Each run used the supplied fr16.sh
+image wrapper, the startup seed above, and make clean in tests beforehand.
+
+Local evidence, relative to the investigation worktree:
+  evidence/input/original.S              original generated input
+  evidence/input/shrunk.S                byte-exact saved counterexample
+  evidence/original/engine.log           unshrunk A/B and comparison traces
+  evidence/shrunk/engine.log             shrunk A/B and comparison traces
+  evidence/original-run.log              FAIL: 3 traces, 3,390 instructions
+  evidence/shrunk-run.log                FAIL: 3 traces, 2,802 instructions
+The engine appends its terminating instruction and replays failures; counts
+include those instructions and replays. These are expected reproduction
+failures, not passing regressions.
+
+First original divergence
+-------------------------
+The first mismatch is original line 1127, instruction 1124 (one-based),
+ld x22, 8(x10), encoding 0x00853b03, PC 0x208, next PC 0x20c, S-mode,
+satp=0x8000200000080010 (ASID 2), VA 0x80003008. Neither side traps:
+  Sail A:  x22=0x0000000067b08073, from PA 0x80003008
+  FROST B: x22=0xc2507d1a8ddee2e0, the old PA 0x80004008 contents
+The local engine log's first mismatch is at line 3401. Earlier, both sides
+loaded 0xc2507d1a8ddee2e0 through ASID 2 at original line 1006, and the trace
+also accesses that mapping again before the final remap.
+
+Original lines 1075-1079, with ASID 1 active:
+  sd x27, 24(x11)          PA 0x80012018 <- 0x0000000020000cc7
+  sfence.w.inval           0x18000073
+  sinval.vma x0, x14       0x16e00073; x14=1
+  sfence.inval.ir          0x18100073
+  ld x21, 0(x10)           both sides return 0x43c7ae6df52374af
+The new PTE maps VA 0x80003000 back to PA 0x80003000. The old PTE maps it to
+PA 0x80004000. Both are valid non-global leaves. Only ASID 1 is invalidated.
+
+Remaining invalidation instructions before line 1127:
+  1086: sfence.inval.ir, no additional ASID coverage
+  1087: sinval.vma x0,x14, again ASID 1
+  1088: malformed sinval.vma (rd!=0), illegal-instruction trap
+  1102: sinval.vma x30,x0, x30=4, covers low BRAM rather than the remapped VA
+  1103: sinval.vma x0,x21, x21=0x43c7ae6df52374af, ASID[8:0]=0xaf, not 2
+  1114: sinval.vma in U-mode, illegal-instruction trap
+  1117: unsupported hfence.vvma, illegal-instruction trap
+  1120,1124: sinval.vma in S-mode with TVM=1, illegal-instruction traps
+There is no SFENCE.VMA in this interval. The switch to Bare at line 1092
+and back to ASID 2 at line 1106 does not order ASID 2's page-table reads.
+The final sfence.w.inval at line 1132 is after the divergence.
+
+Specification
+-------------
+https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html
+Sections 11.1.1.11, 11.1.2.1 and 11.1.9:
+  - Writing satp does not order PTE updates or require cache invalidation.
+  - Without a subsuming fence, a translation valid since the last subsuming
+    fence may still be used. ASID-selective invalidation covers that ASID.
+  - SFENCE.W.INVAL orders prior stores before subsequent SINVAL.VMA;
+    SFENCE.INVAL.IR orders those invalidations before later implicit reads.
+    Together they have SFENCE.VMA's effect with the SINVAL.VMA operands.
+Thus the original sequence orders the ASID-1 access, which agrees, while
+ASID 2 may retain its old mapping. Sail's fresh walk is also permitted.
+
+RTL explanation
+---------------
+instr_decoder.sv decodes SINVAL.VMA to SFENCE_VMA with VA/ASID operands;
+SFENCE.W.INVAL and SFENCE.INVAL.IR decode to FENCE. rob_serializer.sv drains
+committed stores and runs the SFENCE synchronization window. dtlb.sv's
+flush_kill requires matching ASID for a selective flush; l2tlb.sv applies
+the same predicate. csr_file.sv retains tagged entries on ASID changes and
+flushes all for a same-ASID root change or relevant MPRV changes. The Bare
+and ASID-2 writes in this trace change ASID, so neither clears the ASID-2
+entry. Its old physical page explains the exact returned value.
+
+Shrunk divergence
+-----------------
+The reduced input sets satp and executes SFENCE.VMA in M-mode, then enters
+S-mode, stores x27=0xf99c1b6fc1242ff4 to 0x80012018, and loads VA 0x80003000.
+The stored PTE has V=0. There is no intervening SFENCE.VMA or Svinval sequence.
+Sail raises load page fault (mcause=13, mtval=0x80003000); FROST returns
+0x43c7ae6df52374af. The old translation is allowed, including a translation
+obtained speculatively. This reduced example is not evidence of a broken
+Svinval sequence.
+
+Fix and regression coverage
+---------------------------
+When the generator chooses a selective ASID remap, emit a second SINVAL.VMA
+for the other shared-root ASID using the same VA filter, inside the existing
+SFENCE.W.INVAL / SFENCE.INVAL.IR pair. Preserve the whole stateful trace as
+one .noshrink strand. No filtering, relaxed equality, or Sail setting change.
+Both generator invariants fail before the fix and pass afterward.
+The replay directory contains the original trace with explicit ASID-2
+invalidations in both remap blocks, and a directed valid-to-invalid PTE trace requiring
+page faults after both full Svinval and SFENCE.VMA ordering. Eight QCVEngine socket
+controls feed synthetic RVFI-DII replies for both ordering forms and verify
+that matching replies pass while QCVEngine's comparison flags stale data and a
+missing trap.

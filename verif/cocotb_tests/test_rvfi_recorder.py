@@ -53,6 +53,7 @@ class Recorder:
             "sq_commit_valid",
             "sq_commit_valid_2",
             "sq_write_en",
+            "sq_write_precommit",
             "amo_write_en",
             "csr_wb_pending",
             "ma_assist_start",
@@ -566,3 +567,36 @@ async def misaligned_assist_sequence_violation(dut: Any) -> None:
     await r.reset(1)
     await r.step(ma_done=1)
     assert int(dut.error_flags.value) & (1 << 10)
+
+
+@cocotb.test()
+async def precommit_uncached_and_pbmt_alias_store(dut: Any) -> None:
+    """Pre-commit uncached stores attach at commit and strip the Svpbmt alias bit."""
+    r = Recorder(dut)
+    await r.reset(2)
+    # Svpbmt NC/IO alias of 0x8000_4004 at default 1 GiB DDR (alias bit 30).
+    await r.step(
+        sq_write_en=1,
+        sq_write_precommit=1,
+        sq_write_addr=0xC000_4000,
+        sq_write_data=0xAABB_CCDD_0000_0000,
+        sq_write_strb=0xF0,
+    )
+    assert not int(dut.error_flags.value)
+    await r.step(commit_valid=1, commit=commit(pc=0x80, is_store=1), priv=1)
+    # Next cycle: SQ reports commit acceptance; must not queue a pending drain.
+    await r.step(sq_commit_valid=1, commit_valid=1, commit=commit(pc=0x84), priv=1)
+    await r.step()
+    await r.step()
+    assert int(dut.done.value)
+    assert not int(dut.hung.value)
+    assert not int(dut.error_flags.value)
+    rec0, next0, comp0 = r.record(0)
+    assert comp0
+    assert (rec0.pc_rdata, next0, rec0.mem_addr, rec0.mem_wmask, rec0.mem_wdata) == (
+        0x80,
+        0x84,
+        0x8000_4004,
+        0x0F,
+        0xAABB_CCDD,
+    )

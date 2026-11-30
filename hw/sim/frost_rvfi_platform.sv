@@ -735,10 +735,67 @@ module frost_rvfi_platform #(
   // Delayed for read-data alignment.
   logic [riscv_pkg::PhysAddrBits-1:0] data_memory_address_registered;
   logic [riscv_pkg::MemStrbBits-1:0] data_memory_byte_write_enable;
-  // BRAM strobes exclude MMIO and cached writes using registered SQ and
-  // AMO tier flags. They drive the BRAM WEA pins directly.
-  logic [riscv_pkg::MemStrbBits-1:0] data_memory_bram_byte_write_enable;
   logic data_memory_read_enable;
+  // Uncached data port: cpu_uncached_adapter routes low BRAM, TestRIG device
+  // RAM, and the Svpbmt uncached DDR alias (into the coherent DMA ingress).
+  localparam int unsigned UncDataBytes = L1LineBytes;
+  localparam int unsigned UncLaneLsb   = 3;
+  localparam int unsigned UncLaneMsb   = $clog2(UncDataBytes) - 1;
+  logic uncached_read_request_ready;
+  logic [riscv_pkg::XLEN-1:0] cpu_uncached_addr_xlen;
+  logic [riscv_pkg::PhysAddrBits-1:0] uncached_memory_address;
+  assign uncached_memory_address = cpu_uncached_addr_xlen[riscv_pkg::PhysAddrBits-1:0];
+  logic uncached_read_enable, uncached_read_valid, uncached_read_ready;
+  riscv_pkg::mem_size_e uncached_read_size, uncached_write_size;
+  logic [riscv_pkg::MemDataBits-1:0] uncached_read_data;
+  logic [1:0] uncached_read_status, uncached_write_status;
+  logic [riscv_pkg::MemStrbBits-1:0] uncached_write_strb;
+  logic uncached_write_buffered, uncached_write_done, uncached_write_inflight;
+  logic uncached_fatal;
+  logic unc_req_valid, unc_req_ready, unc_req_write;
+  logic [riscv_pkg::PhysAddrBits-1:0] unc_req_addr;
+  logic [2:0] unc_req_size, unc_req_prot;
+  logic [UncDataBytes*8-1:0] unc_req_wdata, unc_resp_rdata;
+  logic [UncDataBytes-1:0] unc_req_wstrb;
+  logic unc_resp_valid, unc_resp_ok;
+  logic [1:0] unc_resp_status;
+  logic unc_alias_done;
+  logic [1:0] unc_alias_status;
+  logic [UncDataBytes*8-1:0] unc_alias_rdata;
+  logic [riscv_pkg::MemDataBits-1:0] rvfi_dii_device_read_data;
+  assign mmio_load_size = uncached_read_size;
+  typedef enum logic [1:0] {
+    UncIdle     = 2'd0,
+    UncBramResp = 2'd1,
+    UncDevResp  = 2'd2,
+    UncAlias    = 2'd3
+  } unc_state_e;
+  unc_state_e unc_state_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] unc_addr_q;
+  logic [2:0] unc_size_q, unc_prot_q;
+  logic unc_write_q;
+  logic [UncDataBytes*8-1:0] unc_wdata_q;
+  logic [UncDataBytes-1:0] unc_wstrb_q;
+  logic [63:0] unc_dev_rdata_q;
+  wire unc_is_alias = (ENABLE_CACHED_TIER != 0) && riscv_pkg::pma_pbmt_alias_ok(
+      riscv_pkg::XLEN'(unc_req_addr)
+  );
+  wire unc_is_dev = !unc_is_alias && riscv_pkg::pma_device_quadrant(riscv_pkg::XLEN'(unc_req_addr));
+  wire unc_is_bram = !unc_is_alias && !unc_is_dev;
+  assign unc_req_ready = !cpu_cache_rst && (unc_state_q == UncIdle);
+  wire unc_req_fire = unc_req_valid && unc_req_ready;
+  wire unc_alias_start = unc_req_fire && unc_is_alias;
+  wire unc_alias_wait = (unc_state_q == UncAlias);
+  wire [63:0] unc_req_wdata_lane =
+      64'(unc_req_wdata >> {unc_req_addr[UncLaneMsb:UncLaneLsb], 6'b000000});
+  wire [7:0] unc_req_wstrb_lane =
+      8'(unc_req_wstrb >> {unc_req_addr[UncLaneMsb:UncLaneLsb], 3'b000});
+  wire unc_bram_write_fire = unc_req_fire && unc_req_write && unc_is_bram;
+  wire unc_dev_write_fire = unc_req_fire && unc_req_write && unc_is_dev;
+  wire unc_dev_read_fire = unc_req_fire && !unc_req_write && unc_is_dev;
+  wire [riscv_pkg::PhysAddrBits-1:0] bram_port_b_addr = unc_req_addr;
+  wire [63:0] bram_port_b_wdata = unc_req_wdata_lane;
+  wire [7:0] bram_port_b_we = unc_bram_write_fire ? unc_req_wstrb_lane : 8'h00;
   // Cached tier (high-address region). The router drives these tier-routed
   // requests, qualified by is_cached, to coherent_hart_cache. Completion
   // arrives on its response and write acknowledgement signals.
@@ -948,6 +1005,7 @@ module frost_rvfi_platform #(
   cpu_ooo #(
       .CMO_HOME(ENABLE_CACHED_TIER != 0),
       .MEM_BYTE_ADDR_WIDTH(MemByteAddrWidth),
+      .VARIABLE_UNCACHED(1'b1),
       .MMIO_ADDR(MmioAddr),
       .CACHED_BASE(64'(CACHED_BASE)),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
@@ -1003,14 +1061,21 @@ module frost_rvfi_platform #(
       .o_coherent_write_tag(coherent_write_tag),
       .o_coherent_atomic_protected(coherent_atomic_protected),
       .o_coherent_sc_commit(coherent_sc_commit),
-      .i_fatal_stop(cache_fatal),
-      .o_uncached_addr(),
-      .o_uncached_read_enable(),
-      .o_uncached_read_size(mmio_load_size),
-      .o_uncached_read_ready(),
-      .o_uncached_write_byte_en(),
-      .o_uncached_write_size(),
-      .o_uncached_write_buffered(),
+      .i_fatal_stop(cache_fatal || uncached_fatal),
+      .i_uncached_read_request_ready(uncached_read_request_ready),
+      .o_uncached_addr(cpu_uncached_addr_xlen),
+      .o_uncached_read_enable(uncached_read_enable),
+      .o_uncached_read_size(uncached_read_size),
+      .i_uncached_read_valid(uncached_read_valid),
+      .o_uncached_read_ready(uncached_read_ready),
+      .i_uncached_read_data(uncached_read_data),
+      .i_uncached_read_status(uncached_read_status),
+      .o_uncached_write_byte_en(uncached_write_strb),
+      .o_uncached_write_size(uncached_write_size),
+      .o_uncached_write_buffered(uncached_write_buffered),
+      .i_uncached_write_done(uncached_write_done),
+      .i_uncached_write_status(uncached_write_status),
+      .i_uncached_write_inflight(uncached_write_inflight),
       // The misaligned-access engine and vector unit share the hart line-client port.
       .o_ma_line_req_valid(line_req_valid),
       .i_ma_line_req_ready(line_req_ready),
@@ -1082,7 +1147,7 @@ module frost_rvfi_platform #(
       .o_data_mem_addr(cpu_data_mem_addr_xlen),
       .o_data_mem_wr_data(data_memory_write_data),
       .o_data_mem_per_byte_wr_en(data_memory_byte_write_enable),
-      .o_data_mem_bram_byte_wr_en(data_memory_bram_byte_write_enable),
+      .o_data_mem_bram_byte_wr_en(),
       .o_data_mem_read_enable(data_memory_read_enable),
       // Cached tier ports (high-address region).
       .o_data_mem_cached_byte_wr_en(data_memory_cached_byte_write_enable),
@@ -1093,7 +1158,7 @@ module frost_rvfi_platform #(
       .o_data_mem_cached_read_if_clear(data_memory_cached_read_if_clear),
       .o_data_mem_cached_read_id(data_memory_cached_read_id),
       .o_data_mem_cached_read_no_merge(data_memory_cached_read_no_merge),
-      .i_cached_read_data(data_memory_response_data),
+      .i_cached_read_data(data_memory_cached_read_data),
       .i_cached_read_id(data_memory_cached_resp_id),
       .i_cached_read_valid(data_memory_cached_read_valid),
       .i_cached_read_error(data_memory_cached_read_error),
@@ -1898,14 +1963,13 @@ module frost_rvfi_platform #(
   // instruction memory, records each retired or trapped instruction, and
   // stands in for the devices. It reads the core's retirement, redirect, and
   // memory-write signals hierarchically.
-  logic                 [riscv_pkg::MemDataBits-1:0] rvfi_dii_device_read_data;
-  logic                                              rvfi_ma_store;
-  logic                 [       riscv_pkg::XLEN-1:0] rvfi_ma_va;
-  riscv_pkg::mem_size_e                              rvfi_ma_size;
-  logic                                              rvfi_ma_translate;
-  logic                 [       riscv_pkg::XLEN-1:0] rvfi_ma_lower_pa;
-  logic                 [       riscv_pkg::XLEN-1:0] rvfi_ma_upper_pa;
-  logic                 [       riscv_pkg::XLEN-1:0] rvfi_ma_store_data;
+  logic                                       rvfi_ma_store;
+  logic                 [riscv_pkg::XLEN-1:0] rvfi_ma_va;
+  riscv_pkg::mem_size_e                       rvfi_ma_size;
+  logic                                       rvfi_ma_translate;
+  logic                 [riscv_pkg::XLEN-1:0] rvfi_ma_lower_pa;
+  logic                 [riscv_pkg::XLEN-1:0] rvfi_ma_upper_pa;
+  logic                 [riscv_pkg::XLEN-1:0] rvfi_ma_store_data;
   if (MISALIGNED_HW) begin : gen_rvfi_ma_tap
     assign rvfi_ma_store = cpu_inst.gen_misaligned.engine.store_q;
     assign rvfi_ma_va = cpu_inst.gen_misaligned.engine.va_q;
@@ -1970,6 +2034,7 @@ module frost_rvfi_platform #(
       .i_sq_write_addr(cpu_inst.sq_mem_write_addr),
       .i_sq_write_data(cpu_inst.sq_mem_write_data),
       .i_sq_write_strb(cpu_inst.sq_mem_write_byte_en),
+      .i_sq_write_precommit(!cpu_inst.sq_mem_write_is_cached),
       .i_amo_write_en(cpu_inst.amo_mem_write_en),
       .i_amo_write_addr(cpu_inst.amo_mem_write_addr),
       .i_amo_write_data(cpu_inst.amo_mem_write_data),
@@ -1987,15 +2052,13 @@ module frost_rvfi_platform #(
       .i_ma_lower_pa(rvfi_ma_lower_pa),
       .i_ma_upper_pa(rvfi_ma_upper_pa),
       .i_ma_store_data(rvfi_ma_store_data),
-      .i_dev_read_addr(mmio_load_addr),
-      .i_dev_read_capture(mmio_read_capture),
+      .i_dev_read_addr(32'(unc_req_addr)),
+      .i_dev_read_capture(unc_dev_read_fire),
       .o_dev_read_data(rvfi_dii_device_read_data),
-      .i_dev_write_en(|data_memory_byte_write_enable && riscv_pkg::pma_device_quadrant(
-          riscv_pkg::XLEN'(data_memory_address)
-      )),
-      .i_dev_write_addr(32'(data_memory_address)),
-      .i_dev_write_data(data_memory_write_data),
-      .i_dev_write_strb(data_memory_byte_write_enable)
+      .i_dev_write_en(unc_dev_write_fire),
+      .i_dev_write_addr(32'(unc_req_addr)),
+      .i_dev_write_data(unc_req_wdata_lane),
+      .i_dev_write_strb(unc_req_wstrb_lane)
   );
   // Every injected window is ready in one cycle.
   assign bram_fetch_window_overlay_hit = 1'b1;
@@ -2008,6 +2071,7 @@ module frost_rvfi_platform #(
     end
   end
 `else
+  assign rvfi_dii_device_read_data = '0;
   // Instruction memory: code-region words with write-time predecode bits.
   // Fetches above this region carry an access fault, so aliased data cannot
   // execute. Port A programs on div4; port B fetches on the main clock.
@@ -2120,24 +2184,137 @@ module frost_rvfi_platform #(
       // Read side: the debug slice writer's mirror reads the row it copies
       // into the instruction copy.
       .o_port_a_read_data(dmem_port_a_rd_data),
-      // Port B: Data memory for loads and stores
-      .i_port_b_byte_address(riscv_pkg::MemDataBits'(data_memory_address)),
-      .i_port_b_write_data(data_memory_write_data),
-      .i_port_b_byte_write_enable(data_memory_bram_byte_write_enable),
+      // Port B: Data memory for uncached low-BRAM loads and stores
+      .i_port_b_byte_address(riscv_pkg::MemDataBits'(bram_port_b_addr)),
+      .i_port_b_write_data(bram_port_b_wdata),
+      .i_port_b_byte_write_enable(bram_port_b_we),
       .o_port_b_read_data(data_memory_read_data)
   );
+
+  cpu_uncached_adapter #(
+      .CACHE_NORMAL_MEMORY(1'b0),
+      .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
+      .DATA_BYTES(UncDataBytes),
+      .DATA_PROT(3'b011)
+  ) u_uncached_adapter (
+      .i_clk(i_clk),
+      .i_rst(cpu_cache_rst),
+      .i_read_enable(uncached_read_enable && !cache_fatal),
+      .o_read_ready(uncached_read_request_ready),
+      .i_read_addr(uncached_memory_address),
+      .i_read_size(uncached_read_size),
+      .i_read_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen)),
+      .o_read_valid(uncached_read_valid),
+      .i_read_resp_ready(uncached_read_ready),
+      .o_read_data(uncached_read_data),
+      .o_read_status(uncached_read_status),
+      .i_write_enable((|uncached_write_strb) && !cache_fatal && !uncached_fatal),
+      .o_write_ready(),
+      .i_write_addr(uncached_memory_address),
+      .i_write_size(uncached_write_size),
+      .i_write_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen)),
+      .i_write_buffered(uncached_write_buffered),
+      .i_write_data(data_memory_write_data),
+      .i_write_strb(uncached_write_strb),
+      .o_write_done(uncached_write_done),
+      .o_write_status(uncached_write_status),
+      .o_write_inflight(uncached_write_inflight),
+      .o_idle(),
+      .o_fatal_error(uncached_fatal),
+      .o_fatal_addr(),
+      .o_req_valid(unc_req_valid),
+      .i_req_ready(unc_req_ready),
+      .o_req_write(unc_req_write),
+      .o_req_addr(unc_req_addr),
+      .o_req_size(unc_req_size),
+      .o_req_cache(),
+      .o_req_prot(unc_req_prot),
+      .o_req_wdata(unc_req_wdata),
+      .o_req_wstrb(unc_req_wstrb),
+      .i_resp_valid(unc_resp_valid),
+      .i_resp_rdata(unc_resp_rdata),
+      .i_resp_status(unc_resp_status),
+      .i_resp_ok(unc_resp_ok)
+  );
+
+  always_ff @(posedge i_clk) begin
+    if (rst_core) begin
+      unc_state_q     <= UncIdle;
+      unc_addr_q      <= '0;
+      unc_size_q      <= '0;
+      unc_prot_q      <= '0;
+      unc_write_q     <= 1'b0;
+      unc_wdata_q     <= '0;
+      unc_wstrb_q     <= '0;
+      unc_dev_rdata_q <= '0;
+    end else begin
+      unique case (unc_state_q)
+        UncIdle: begin
+          if (unc_req_fire) begin
+            unc_addr_q  <= unc_req_addr;
+            unc_size_q  <= unc_req_size;
+            unc_prot_q  <= unc_req_prot;
+            unc_write_q <= unc_req_write;
+            unc_wdata_q <= unc_req_wdata;
+            unc_wstrb_q <= unc_req_wstrb;
+            if (unc_is_alias) begin
+              unc_state_q <= UncAlias;
+            end else if (unc_is_dev) begin
+              unc_state_q <= UncDevResp;
+              if (!unc_req_write) unc_dev_rdata_q <= rvfi_dii_device_read_data;
+            end else begin
+              unc_state_q <= UncBramResp;
+            end
+          end
+        end
+        UncBramResp, UncDevResp: begin
+          unc_state_q <= UncIdle;
+        end
+        UncAlias: begin
+          if (unc_alias_done) unc_state_q <= UncIdle;
+        end
+      endcase
+    end
+  end
+
+  always_comb begin
+    unc_resp_valid  = 1'b0;
+    unc_resp_status = 2'b00;
+    unc_resp_rdata  = '0;
+    if (!cpu_cache_rst) begin
+      unique case (unc_state_q)
+        UncBramResp: begin
+          unc_resp_valid = 1'b1;
+          unc_resp_rdata = {4{data_memory_read_data}};
+        end
+        UncDevResp: begin
+          unc_resp_valid = 1'b1;
+          unc_resp_rdata = {4{unc_dev_rdata_q}};
+        end
+        UncAlias: begin
+          unc_resp_valid  = unc_alias_done;
+          unc_resp_status = unc_alias_status;
+          unc_resp_rdata  = unc_alias_rdata;
+        end
+        default: ;
+      endcase
+    end
+  end
+  assign unc_resp_ok = unc_resp_valid && (unc_resp_status == 2'b00);
 
   // Cached requests pass through the hierarchy and AXI bridge. The
   // behavioral DDR model initializes from sw_ddr.mem and retains data across
   // CPU resets. Hardware exports AXI to the board's DDR controller.
   if (ENABLE_CACHED_TIER != 0) begin : gen_cached_tier
-    // NIC and DMA engine AXI4 requests enter the shared home through
-    // dma_bridge. The ingress bridge zero-extends its line transaction IDs.
-    localparam int unsigned DmaPorts = 2;
+    // NIC, DMA engine, and Svpbmt uncached-alias AXI4 requests enter the
+    // shared home through dma_bridge. The ingress bridge zero-extends its
+    // line transaction IDs.
+    localparam int unsigned AliasPort = 2;
+    localparam int unsigned DmaPorts = 3;
     localparam int unsigned DmaAxiAddrBits = 64;
     localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
     localparam int unsigned DmaUpIdBits = 3;
-    localparam int unsigned DmaDownIdBits = DmaUpIdBits + 1;
+    localparam int unsigned DmaDownIdBits = DmaUpIdBits + $clog2(DmaPorts);
     localparam int unsigned DmaLineIdBits = 3;
     logic dma_req_valid, dma_req_ready, dma_req_write;
     logic dma_req_non_alloc;
@@ -2680,6 +2857,60 @@ module frost_rvfi_platform #(
         .i_dma_axi_rlast(up_rlast[1])
     );
 
+    // Svpbmt NC and IO accesses to DDR (unc_state_q == UncAlias): single-beat
+    // coherent AXI transfer at the real DDR address into the DMA interconnect,
+    // matching soc_top's AliasPort.
+    logic alias_aw_q, alias_w_q, alias_ar_q;
+    wire [riscv_pkg::XLEN-1:0] alias_real_addr = riscv_pkg::pbmt_alias_real(
+        riscv_pkg::XLEN'(unc_addr_q)
+    );
+    always_ff @(posedge i_clk) begin
+      if (rst_core) begin
+        alias_aw_q <= 1'b0;
+        alias_w_q  <= 1'b0;
+        alias_ar_q <= 1'b0;
+      end else if (unc_alias_start) begin
+        alias_aw_q <= unc_req_write;
+        alias_w_q  <= unc_req_write;
+        alias_ar_q <= !unc_req_write;
+      end else begin
+        if (up_awready[AliasPort]) alias_aw_q <= 1'b0;
+        if (up_wready[AliasPort]) alias_w_q <= 1'b0;
+        if (up_arready[AliasPort]) alias_ar_q <= 1'b0;
+      end
+    end
+    assign up_awvalid[AliasPort] = alias_aw_q;
+    assign up_awid[AliasPort]    = '0;
+    assign up_awaddr[AliasPort]  = DmaAxiAddrBits'(alias_real_addr);
+    assign up_awlen[AliasPort]   = 8'd0;
+    assign up_awsize[AliasPort]  = unc_size_q;
+    assign up_awburst[AliasPort] = 2'b01;
+    assign up_awlock[AliasPort]  = 1'b0;
+    assign up_awcache[AliasPort] = 4'b0000;
+    assign up_awprot[AliasPort]  = unc_prot_q;
+    assign up_awqos[AliasPort]   = 4'd0;
+    assign up_wvalid[AliasPort]  = alias_w_q;
+    assign up_wdata[AliasPort]   = unc_wdata_q;
+    assign up_wstrb[AliasPort]   = unc_wstrb_q;
+    assign up_wlast[AliasPort]   = 1'b1;
+    assign up_bready[AliasPort]  = unc_alias_wait && unc_write_q && !alias_aw_q && !alias_w_q;
+    assign up_arvalid[AliasPort] = alias_ar_q;
+    assign up_arid[AliasPort]    = '0;
+    assign up_araddr[AliasPort]  = DmaAxiAddrBits'(alias_real_addr);
+    assign up_arlen[AliasPort]   = 8'd0;
+    assign up_arsize[AliasPort]  = unc_size_q;
+    assign up_arburst[AliasPort] = 2'b01;
+    assign up_arlock[AliasPort]  = 1'b0;
+    assign up_arcache[AliasPort] = 4'b0000;
+    assign up_arprot[AliasPort]  = unc_prot_q;
+    assign up_arqos[AliasPort]   = 4'd0;
+    assign up_rready[AliasPort]  = unc_alias_wait && !unc_write_q && !alias_ar_q;
+    wire alias_b_fire = up_bvalid[AliasPort] && up_bready[AliasPort];
+    wire alias_r_fire = up_rvalid[AliasPort] && up_rready[AliasPort];
+    assign unc_alias_done   = unc_alias_wait && (alias_b_fire || alias_r_fire);
+    assign unc_alias_status = alias_b_fire ? up_bresp[AliasPort] : up_rresp[AliasPort];
+    assign unc_alias_rdata  = up_rdata[AliasPort];
+
     axi_mux #(
         .NUM_PORTS(DmaPorts),
         .ADDR_WIDTH(DmaAxiAddrBits),
@@ -3083,6 +3314,9 @@ module frost_rvfi_platform #(
       assign axi_rlast = i_ddr_axi_rlast;
     end
   end else begin : gen_no_cached_tier
+    assign unc_alias_done = 1'b0;
+    assign unc_alias_status = 2'b00;
+    assign unc_alias_rdata = '0;
     assign cmo_ready = 1'b0;
     assign cmo_done = 1'b0;
     assign coherent_store_pending = '0;

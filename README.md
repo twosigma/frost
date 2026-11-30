@@ -267,8 +267,8 @@ every supported extension and privilege mode.
 - Four reservation stations, two integer ALUs, and an integer multiply/divide
   unit with carry-less multiplication. Full-width multiplies take eight
   cycles to a dependent use. The radix-4 divider takes up to 35 cycles,
-  or 19 for W forms. A load result can wake dependent integer and memory
-  operations a cycle before the common data bus broadcasts it.
+  or 19 for W forms. A load result can wake dependent integer, memory, and
+  floating-point operations a cycle before the common data bus broadcasts it.
 - Single- and double-precision floating point on three units. A seven-stage
   pipeline runs add, subtract, multiply, and fused multiply-add and accepts
   one operation per cycle. It wakes dependents a cycle before the result
@@ -279,8 +279,9 @@ every supported extension and privilege mode.
   sign injection. Integer-to-FP conversion takes four cycles, or two for zero.
 - Branch prediction with a 256-entry BTB, a 1024-entry two-way backing BTB
   whose jump, call and return predictions redirect fetch from predecode, a
-  bimodal and a tagged path-history direction predictor, and an 8-entry
-  return stack. A mispredicted conditional branch or JALR redirects fetch and
+  bimodal and a tagged global direction-history predictor, a tagged
+  path-history indirect target predictor, and an 8-entry return stack. A
+  mispredicted conditional branch or JALR redirects fetch and
   restores the rename tables the cycle after it resolves, and a mispredicted
   JAL launches early recovery once older branches and JALRs resolve.
 - Sv39 virtual memory with hardware page-table walks, separate 16-entry

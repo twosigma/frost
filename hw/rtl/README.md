@@ -109,7 +109,7 @@ entry.
 | DDR | `0x8000_0000` | Configured 1–128 GiB (1 GiB default aperture) | Cached region: `.ddr_text` code, large data, and the heap; software must use the populated size |
 | DDR uncached alias | DDR address with bit 30 set (`0xC000_0000`, 1 GiB of DDR) or bit c set (a 2^c-byte DDR window, c >= 32: `[2^c + 2^31, 2^(c+1))`) | The aliased DDR | Not in the PMA map. Svpbmt: the walker gives NC and IO leaves over DDR this alias; the MMUs make such an access MMIO (at the ROB head, no AMOs, no fetch) and the SoC turns it into a single-beat coherent DMA transfer of the real DDR address. An untranslated access, or a PMA leaf, there is an access fault |
 
-With less than 1 GiB of DDR, the uncached alias is disabled and NC or IO leaves based in DDR raise an access fault.
+With less than 1 GiB of DDR, with 2 GiB of DDR (`c = 31`), or with a custom PMA map, the uncached alias is disabled and NC or IO leaves based in DDR raise an access fault; for `c >= 32`, the top 2 GiB of the DDR window (`[2^c, 2^c + 2^31)`) has no alias and NC or IO leaves there also raise an access fault.
 
 Addresses outside the defined regions, including the rest of the device
 quadrant `[0x4000_0000, 0x8000_0000)` and addresses at or beyond the
