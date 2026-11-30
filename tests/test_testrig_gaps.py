@@ -51,13 +51,27 @@ class _TraceInsn:
     section: str
 
 
+def _read_trace_text(name: str) -> str:
+    """Read a trace file preserving raw line endings without CR->LF translation."""
+    return (TRACES_DIR / name).read_bytes().decode("utf-8")
+
+
 def _parse_trace_text(text: str, *, require_noshrink: bool = True) -> list[_TraceInsn]:
-    """Parse a directed .S trace strictly, rejecting any unsupported directive."""
+    """Parse a directed .S trace strictly, rejecting unsupported directives and control chars."""
     insns: list[_TraceInsn] = []
     protected = False
     section = "setup"
     seen_sections: set[str] = set()
-    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+    # Split strictly on LF so CR/VT/FF cannot hide instructions from the guard
+    # while QCVEngine ends # comments only at LF (Test.hs:280-303).
+    for line_no, raw_line in enumerate(text.split("\n"), start=1):
+        if any(
+            ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in ("\u2028", "\u2029")
+            for ch in raw_line
+        ):
+            raise AssertionError(
+                f"control character in trace line {line_no}: {raw_line!r}"
+            )
         code = raw_line.split("#", 1)[0].strip()
         if not code:
             sec_match = _SECTION_RE.match(raw_line.lstrip())
@@ -95,8 +109,7 @@ def _parse_trace_text(text: str, *, require_noshrink: bool = True) -> list[_Trac
 
 
 def _trace_words(name: str) -> list[int]:
-    text = (TRACES_DIR / name).read_text(encoding="utf-8")
-    return [insn.word for insn in _parse_trace_text(text)]
+    return [insn.word for insn in _parse_trace_text(_read_trace_text(name))]
 
 
 @pytest.mark.parametrize("name", GAP_TRACES)
@@ -104,7 +117,7 @@ def test_gap_traces_registered_and_noshrink(name: str) -> None:
     """Every directed gap trace is registered in README.md and protected by .noshrink."""
     path = TRACES_DIR / name
     assert path.is_file(), f"missing trace {path}"
-    text = path.read_text(encoding="utf-8")
+    text = _read_trace_text(name)
     assert f"traces/{name}" in README_PATH.read_text(encoding="utf-8")
     insns = _parse_trace_text(text, require_noshrink=True)
     assert len(insns) > 100
@@ -323,55 +336,80 @@ class _ExpectedCboInval:
     priv: int
     m_cbie: int
     s_cbie: int
+    require_cached_ddr: bool
+    require_pending_store: bool
     require_delayed_store: bool
 
 
+# Minimum chained radix-4 divider recurrence steps (divider.sv) required to
+# keep a cached-DDR store's data pending when a younger cbo.inval arrives.
+_MIN_DELAY_RECURRENCE_STEPS = 120
+
 _EXPECTED_CBO_INVAL_CASES = (
-    _ExpectedCboInval("3a", 0, priv=3, m_cbie=3, s_cbie=0, require_delayed_store=True),
-    _ExpectedCboInval("3b", 0, priv=3, m_cbie=3, s_cbie=0, require_delayed_store=True),
-    _ExpectedCboInval("3c", 0, priv=3, m_cbie=3, s_cbie=0, require_delayed_store=False),
-    _ExpectedCboInval("4a", 0, priv=1, m_cbie=1, s_cbie=0, require_delayed_store=True),
-    _ExpectedCboInval("4c", 0, priv=1, m_cbie=3, s_cbie=0, require_delayed_store=True),
-    _ExpectedCboInval("4c", 1, priv=1, m_cbie=3, s_cbie=0, require_delayed_store=True),
-    _ExpectedCboInval("5d", 0, priv=1, m_cbie=0, s_cbie=0, require_delayed_store=False),
-    _ExpectedCboInval("5e", 0, priv=0, m_cbie=3, s_cbie=1, require_delayed_store=False),
-    _ExpectedCboInval("5f", 0, priv=0, m_cbie=3, s_cbie=3, require_delayed_store=True),
-    _ExpectedCboInval("5f", 1, priv=0, m_cbie=3, s_cbie=3, require_delayed_store=True),
+    _ExpectedCboInval("3a", 0, 3, 3, 0, True, True, True),
+    _ExpectedCboInval("3b", 0, 3, 3, 0, True, True, True),
+    # 3c targets uncached low BRAM: in the TestRIG build (CACHE_NORMAL_MEMORY=0,
+    # VARIABLE_UNCACHED=1), BRAM stores are precise and cbo.inval is an ordered no-op.
+    _ExpectedCboInval("3c", 0, 3, 3, 0, False, False, False),
+    _ExpectedCboInval("4a", 0, 1, 1, 0, True, True, True),
+    _ExpectedCboInval("4c", 0, 1, 3, 0, True, True, True),
+    _ExpectedCboInval("4c", 1, 1, 3, 0, True, True, True),
+    _ExpectedCboInval("5d", 0, 1, 0, 0, True, True, False),
+    _ExpectedCboInval("5e", 0, 0, 3, 1, True, True, False),
+    _ExpectedCboInval("5f", 0, 0, 3, 3, True, True, True),
+    _ExpectedCboInval("5f", 1, 0, 3, 3, True, True, True),
 )
 
 
-def _is_device_pa(pa: int) -> bool:
-    """Return True if pa lies in the MMIO, APLIC, or IMSIC device windows."""
-    return (
-        0x4000_0000 <= pa < 0x4003_1000
-        or 0x4400_0000 <= pa < 0x4440_0000
-        or 0x4800_0000 <= pa < 0x4820_0000
-    )
+def _is_cached_ddr_pa(pa: int) -> bool:
+    """Return True if pa lies in the cached DDR aperture."""
+    return 0x8000_0000 <= pa < 0xC000_0000
+
+
+def _is_low_bram_pa(pa: int) -> bool:
+    """Return True if pa lies in uncached low BRAM."""
+    return 0x0000_0000 <= pa < 0x0004_0000
+
+
+def _divu_recurrence_steps(dividend: int | None, divisor: int | None) -> int:
+    """Return FROST's radix-4 divider recurrence steps (divider.sv:119-123, 162-165).
+
+    Unknown operands, division by zero, and dividend < divisor take the fast
+    exit (0 recurrence steps); otherwise leading zero digit pairs are skipped.
+    """
+    if dividend is None or divisor is None or divisor == 0 or dividend < divisor:
+        return 0
+    lz = 64 - dividend.bit_length()
+    return 32 - (lz >> 1)
 
 
 def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]:
     """Decode every cbo.inval's privilege, CBIE, and pending-store line state.
 
-    Soundness: trace parsing accepts only .noshrink/.shrink and single .4byte
-    words, and execution accepts only a closed set of non-branching RV64
-    instructions and modeled CSRs; any other directive, instruction, CSR,
-    unmodeled CSR bit, or unknown operand fails immediately. Every CSR read or
-    write is checked against its architectural privilege and read-only bits,
-    and every fetch, load, store, and CBO is checked against Sv39 translation,
-    envcfg enables, alignment, and PMA bounds starting at preamble.TEST_START_PC.
-    Only the trace's modeled M-mode traps (ecall, CBIE=00 cbo.inval, and
-    faulting cbo.zero) transition to M-mode while serializing ops clear
-    pending-store state, so each individually checked cbo.inval row matches
-    execution's privilege, CBIE, and same-line undrained store state.
+    Soundness: trace parsing splits strictly on LF, rejects other control
+    characters, accepts only .noshrink/.shrink and single .4byte words, and
+    execution accepts only a closed set of non-branching RV64 instructions and
+    modeled CSRs; any other directive, instruction, CSR, unmodeled CSR bit, or
+    unknown operand fails immediately. Every CSR read or write is checked
+    against its architectural privilege and read-only bits, and every fetch,
+    load, store, and CBO is checked against Sv39 translation, envcfg enables,
+    alignment, and PMA bounds starting at preamble.TEST_START_PC. Only the
+    trace's modeled M-mode traps transition to M-mode, only cached-DDR PBMT=0
+    stores are recorded as pending while precise uncached stores and
+    serializing ops drain them, and divider delay chains are checked against
+    divider.sv's fast-exit and leading-zero-skip step counts. Limitation:
+    cache-miss stalls on loads in the window can also delay retirement
+    depending on cache residency and are not modeled.
     """
     # The TestRIG preamble starts in M-mode at preamble.TEST_START_PC (0x8000_0000)
     # with zeroed registers, Sail-reset CSRs, and zeroed memory.
     regs: list[int | None] = [0] * 32
-    reg_delayed_idx: list[int | None] = [None] * 32
+    # Maps register -> (last_divu_idx, accumulated_recurrence_steps) or None.
+    reg_div_delay: list[tuple[int, int] | None] = [None] * 32
     mem: dict[int, int | None] = {}
     pt_pages: set[int] = set()
     pt_dirty = False
-    # Maps physical 64-byte cache line -> (last_store_idx, last_delayed_store_idx).
+    # Maps cached-DDR 64-byte line -> (last_store_idx, last_delayed_store_idx).
     pending_stores: dict[int, tuple[int, int | None]] = {}
     pc: int = preamble.TEST_START_PC
     priv = 3
@@ -386,9 +424,9 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
     section_inval_counts: dict[str, int] = {}
 
     def _drain_pending_stores() -> None:
-        nonlocal reg_delayed_idx
+        nonlocal reg_div_delay
         pending_stores.clear()
-        reg_delayed_idx = [None] * 32
+        reg_div_delay = [None] * 32
 
     def _trap_to_m() -> None:
         nonlocal pc, priv, mstatus, mepc
@@ -465,7 +503,7 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                 regs[rd] = (
                     (word & 0xFFFFF000) | (-1 << 32 if word & 0x80000000 else 0)
                 ) & _MASK64
-                reg_delayed_idx[rd] = None
+                reg_div_delay[rd] = None
         elif opcode == 0x13:  # OP-IMM (explicit whitelist)
             src = regs[rs1]
             if funct3 == 0:  # addi
@@ -486,7 +524,7 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                 )
             if rd:
                 regs[rd] = result
-                reg_delayed_idx[rd] = reg_delayed_idx[rs1]
+                reg_div_delay[rd] = reg_div_delay[rs1]
         elif opcode == 0x1B and funct3 == 0:  # addiw
             src = regs[rs1]
             if rd:
@@ -497,7 +535,7 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                     regs[rd] = (
                         val32 | (-1 << 32 if val32 & 0x80000000 else 0)
                     ) & _MASK64
-                reg_delayed_idx[rd] = reg_delayed_idx[rs1]
+                reg_div_delay[rd] = reg_div_delay[rs1]
         elif opcode == 0x33:  # OP (explicit whitelist)
             src1, src2 = regs[rs1], regs[rs2]
             is_divu = False
@@ -532,16 +570,26 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                 pending_stores.clear()
             if rd:
                 regs[rd] = result
+                d1, d2 = reg_div_delay[rs1], reg_div_delay[rs2]
                 if is_divu:
-                    reg_delayed_idx[rd] = (
-                        index if src2 is not None and src2 != 0 else None
+                    steps = _divu_recurrence_steps(src1, src2)
+                    prior_steps = max(
+                        (
+                            d[1]
+                            for d in (d1, d2)
+                            if d is not None and (index - d[0]) <= 4
+                        ),
+                        default=0,
                     )
-                else:
-                    d1, d2 = reg_delayed_idx[rs1], reg_delayed_idx[rs2]
-                    if d1 is not None and d2 is not None:
-                        reg_delayed_idx[rd] = max(d1, d2)
+                    if steps > 0:
+                        reg_div_delay[rd] = (index, prior_steps + steps)
                     else:
-                        reg_delayed_idx[rd] = d1 if d1 is not None else d2
+                        reg_div_delay[rd] = None
+                else:
+                    if d1 is not None and d2 is not None:
+                        reg_div_delay[rd] = d1 if d1[1] >= d2[1] else d2
+                    else:
+                        reg_div_delay[rd] = d1 if d1 is not None else d2
         elif opcode == 0x03 and funct3 in (0, 1, 2, 3, 4, 5, 6):  # aligned integer load
             base = regs[rs1]
             if base is None:
@@ -559,11 +607,11 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                 raise AssertionError(
                     f"load access fault at pa={pa:#x} at word {index}: {word:#010x}"
                 )
-            if pbmt != 0 or _is_device_pa(pa):
+            if pbmt != 0 or not _is_cached_ddr_pa(pa):
                 _drain_pending_stores()
             if rd:
                 regs[rd] = None
-                reg_delayed_idx[rd] = None
+                reg_div_delay[rd] = None
         elif opcode == 0x23 and funct3 in (0, 1, 2, 3):  # aligned integer store
             base = regs[rs1]
             if base is None:
@@ -581,14 +629,25 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                 raise AssertionError(
                     f"store access fault at pa={pa:#x} at word {index}: {word:#010x}"
                 )
-            data_delay = reg_delayed_idx[rs2]
-            is_delayed = data_delay is not None and (index - data_delay) <= 8
-            if pbmt != 0 or _is_device_pa(pa):
+            # Under FROST's TestRIG build (CACHE_NORMAL_MEMORY=0, VARIABLE_UNCACHED=1),
+            # every store outside cached DDR or with PBMT!=0 is precise: it drains
+            # all older stores, completes before retiring, and is never pending.
+            if pbmt != 0 or not _is_cached_ddr_pa(pa):
                 _drain_pending_stores()
-            phys_line = pa & ~63
-            prev = pending_stores.get(phys_line)
-            prev_delayed = prev[1] if prev is not None else None
-            pending_stores[phys_line] = (index, index if is_delayed else prev_delayed)
+            else:
+                data_delay = reg_div_delay[rs2]
+                is_delayed = (
+                    data_delay is not None
+                    and (index - data_delay[0]) <= 8
+                    and data_delay[1] >= _MIN_DELAY_RECURRENCE_STEPS
+                )
+                phys_line = pa & ~63
+                prev = pending_stores.get(phys_line)
+                prev_delayed = prev[1] if prev is not None else None
+                pending_stores[phys_line] = (
+                    index,
+                    index if is_delayed else prev_delayed,
+                )
             val = regs[rs2]
             if funct3 == 3 and val is not None:
                 mem[pa] = val
@@ -624,7 +683,7 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                     raise AssertionError(
                         f"unknown cbo.inval base x{rs1} at word {index}: {word:#010x}"
                     )
-                if reg_delayed_idx[rs1] is not None:
+                if reg_div_delay[rs1] is not None:
                     raise AssertionError(
                         f"cbo.inval address x{rs1} depends on divu at word {index}: {word:#010x}"
                     )
@@ -665,7 +724,7 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                 if env_trap:
                     _trap_to_m()
                     regs[0] = 0
-                    reg_delayed_idx[0] = None
+                    reg_div_delay[0] = None
                     continue
                 if (pa >> 12) in pt_pages:
                     raise AssertionError(
@@ -707,7 +766,7 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                 if cbze_trap:
                     _trap_to_m()
                     regs[0] = 0
-                    reg_delayed_idx[0] = None
+                    reg_div_delay[0] = None
                     continue
                 base = regs[rs1]
                 if base is None:
@@ -732,14 +791,14 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                 if isinstance(cbo_res, str):
                     _trap_to_m()
                     regs[0] = 0
-                    reg_delayed_idx[0] = None
+                    reg_div_delay[0] = None
                     continue
                 pa, _ = cbo_res
                 pma = _pma_region(pa)
                 if pma is None or not pma[1]:
                     _trap_to_m()
                     regs[0] = 0
-                    reg_delayed_idx[0] = None
+                    reg_div_delay[0] = None
                     continue
                 raise AssertionError(
                     f"retiring cbo.zero at pa={pa:#x} is unmodeled at word {index}: {word:#010x}"
@@ -899,15 +958,15 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
 
         pc = next_pc
         regs[0] = 0
-        reg_delayed_idx[0] = None
+        reg_div_delay[0] = None
 
     return inval_events
 
 
 def _cbo_trace_lines() -> list[str]:
-    return (
-        (TRACES_DIR / "cbo_pending_stores.S").read_text(encoding="utf-8").splitlines()
-    )
+    text = _read_trace_text("cbo_pending_stores.S")
+    assert text.endswith("\n")
+    return text.split("\n")[:-1]
 
 
 def _find_section_line(lines: list[str], header_prefix: str, hex_word: str) -> int:
@@ -946,10 +1005,22 @@ def _assert_cbo_pending_stores_coverage(text: str) -> None:
             f"case {row.section}#{row.occurrence} (line {ev.line_no}, pc={ev.pc:#x}): "
             f"got (priv, m_cbie, s_cbie)={got_mode}, expected {want_mode}"
         )
-        assert ev.has_pending_store, (
-            f"case {row.section}#{row.occurrence} (line {ev.line_no}): "
-            f"cbo.inval targets physical line {ev.phys_line:#x} without an undrained same-line store"
-        )
+        if row.require_cached_ddr:
+            assert _is_cached_ddr_pa(ev.phys_line), (
+                f"case {row.section}#{row.occurrence} (line {ev.line_no}): "
+                f"cbo.inval targets {ev.phys_line:#x}, must target cached DDR"
+            )
+        else:
+            assert _is_low_bram_pa(ev.phys_line), (
+                f"case {row.section}#{row.occurrence} (line {ev.line_no}): "
+                f"expected low-BRAM cbo.inval, got {ev.phys_line:#x}"
+            )
+        if row.require_pending_store:
+            assert ev.has_pending_store, (
+                f"case {row.section}#{row.occurrence} (line {ev.line_no}): "
+                f"cbo.inval targets physical line {ev.phys_line:#x} "
+                f"without an undrained cached-DDR same-line store"
+            )
         if row.require_delayed_store:
             assert ev.has_delayed_store, (
                 f"case {row.section}#{row.occurrence} (line {ev.line_no}): "
@@ -959,7 +1030,7 @@ def _assert_cbo_pending_stores_coverage(text: str) -> None:
 
 def test_cbo_pending_stores_covers_all_four_cbo_ops() -> None:
     """cbo_pending_stores.S covers all four CBO ops and every expected cbo.inval row."""
-    _assert_cbo_pending_stores_coverage("\n".join(_cbo_trace_lines()) + "\n")
+    _assert_cbo_pending_stores_coverage(_read_trace_text("cbo_pending_stores.S"))
 
 
 def test_cbo_pending_stores_accepts_harmless_m_mode_edits() -> None:
@@ -1082,6 +1153,25 @@ def test_cbo_pending_stores_guard_rejects_unsupported_directives(
 
 
 @pytest.mark.parametrize(
+    "bad_line",
+    (
+        ".4byte 0x30200073 # mret\r.4byte 0x00000073",
+        ".4byte 0x30200073 # mret\x0b",
+        ".4byte 0x30200073 # mret\x0c",
+    ),
+    ids=("bare_cr_hiding_ecall", "vertical_tab", "form_feed"),
+)
+def test_cbo_pending_stores_guard_rejects_control_chars(bad_line: str) -> None:
+    """Control characters (CR/VT/FF) must fail rather than split differently from QCVEngine."""
+    lines = _cbo_trace_lines()
+    mret_line = _find_section_line(lines, "# 5f. U-mode ", "0x30200073")
+    mutated = list(lines)
+    mutated[mret_line] = bad_line
+    with pytest.raises(AssertionError, match="control character in trace line"):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
+
+
+@pytest.mark.parametrize(
     ("inserted_lines", "expected_match"),
     (
         (
@@ -1120,7 +1210,7 @@ def test_cbo_pending_stores_guard_rejects_retargeted_inval_line() -> None:
     mutated[inval2_line] = ".4byte 0x0009200f # cbo.inval (x18)"
     with pytest.raises(
         AssertionError,
-        match=r"case 5f#0.*0x80006400 without an undrained same-line store",
+        match=r"case 5f#0.*0x80006400 without an undrained cached-DDR same-line store",
     ):
         _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
 
@@ -1136,7 +1226,108 @@ def test_cbo_pending_stores_guard_rejects_drain_before_inval() -> None:
     )
     with pytest.raises(
         AssertionError,
-        match=r"case 5f#0.*0x80006040 without an undrained same-line store",
+        match=r"case 5f#0.*0x80006040 without an undrained cached-DDR same-line store",
+    ):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
+
+
+@pytest.mark.parametrize(
+    ("orig_word", "replacement", "case_id"),
+    (
+        ("0x01483423", ".4byte 0x0544b423 # sd x20, 72(x9) (VA_NC)", "4c#0"),
+        ("0x01483423", ".4byte 0x05453423 # sd x20, 72(x10) (VA_IO)", "4c#0"),
+        ("0x01683823", ".4byte 0x0564b823 # sd x22, 80(x9) (VA_NC)", "4c#1"),
+    ),
+    ids=("edit_a_4c0_va_nc", "edit_a_4c0_va_io", "edit_a_4c1_va_nc"),
+)
+def test_cbo_pending_stores_guard_rejects_uncached_pbmt_store(
+    orig_word: str, replacement: str, case_id: str
+) -> None:
+    """Replacing a cached-DDR store with a precise Svpbmt NC/IO store must fail."""
+    lines = _cbo_trace_lines()
+    # In section 4c, 0x01683823 appears twice (setup write X before cbo.clean, and
+    # delayed store X before cbo.inval); mutate the store right before cbo.inval.
+    start = next(i for i, line in enumerate(lines) if line.startswith("# 4c. S-mode "))
+    matches = [
+        i
+        for i in range(start + 1, len(lines))
+        if lines[i].lstrip().startswith(f".4byte {orig_word}")
+        and not any(
+            _SECTION_RE.match(lines[j].lstrip()) for j in range(start + 1, i + 1)
+        )
+    ]
+    assert matches
+    mutated = list(lines)
+    mutated[matches[-1]] = replacement
+    with pytest.raises(
+        AssertionError,
+        match=rf"case {case_id}.*without an undrained cached-DDR same-line store",
+    ):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
+
+
+@pytest.mark.parametrize(
+    ("section_prefix", "inval_word", "case_id"),
+    (
+        ("# 4c. S-mode ", "0x0009200f", "4c#0"),
+        ("# 4c. S-mode ", "0x0008200f", "4c#1"),
+        ("# 3a. M-mode:", "0x0007a00f", "3a#0"),
+    ),
+    ids=("bram_store_before_4c0", "bram_store_before_4c1", "bram_store_before_3a0"),
+)
+def test_cbo_pending_stores_guard_rejects_intervening_bram_store(
+    section_prefix: str, inval_word: str, case_id: str
+) -> None:
+    """Inserting a precise low-BRAM store before cbo.inval drains older cached stores and must fail."""
+    lines = _cbo_trace_lines()
+    inval_line = _find_section_line(lines, section_prefix, inval_word)
+    mutated = (
+        lines[:inval_line]
+        + [".4byte 0x0186b023 # sd x24, 0(x13) (precise low-BRAM store)"]
+        + lines[inval_line:]
+    )
+    with pytest.raises(
+        AssertionError,
+        match=rf"case {case_id}.*without an undrained cached-DDR same-line store",
+    ):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
+
+
+def test_cbo_pending_stores_guard_rejects_move_to_low_bram() -> None:
+    """Moving both 4c#0's store and cbo.inval to low BRAM must fail."""
+    lines = _cbo_trace_lines()
+    sd_line = _find_section_line(lines, "# 4c. S-mode ", "0x01483423")
+    inval_line = _find_section_line(lines, "# 4c. S-mode ", "0x0009200f")
+    mutated = list(lines)
+    mutated[sd_line] = ".4byte 0x0146b423 # sd x20, 8(x13) (low BRAM)"
+    mutated[inval_line] = ".4byte 0x0006a00f # cbo.inval (x13) (low BRAM)"
+    with pytest.raises(AssertionError, match=r"case 4c#0.*must target cached DDR"):
+        _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ("nops", "smaller_dividend_fast_exit", "leading_zero_skip"),
+)
+def test_cbo_pending_stores_guard_rejects_short_divu_delay(mode: str) -> None:
+    """Removing or shortening 5f#0's divu chain (nops, fast exit, or LZ skip) must fail."""
+    lines = _cbo_trace_lines()
+    first_divu = _find_section_line(lines, "# 5f. U-mode ", "0x022a5a33")
+    for k in range(5):
+        assert lines[first_divu + k].lstrip().startswith(".4byte 0x022a5a33")
+    mutated = list(lines)
+    if mode == "nops":
+        for k in range(5):
+            mutated[first_divu + k] = ".4byte 0x00000013 # nop"
+    elif mode == "smaller_dividend_fast_exit":
+        for k in range(5):
+            mutated[first_divu + k] = ".4byte 0x02205a33 # divu x20, x0, x2 (0 < 1)"
+    else:
+        mutated.insert(
+            first_divu, ".4byte 0x00100a13 # addi x20, x0, 1 (lz=63, 1 step/divu)"
+        )
+    with pytest.raises(
+        AssertionError, match=r"case 5f#0.*without a delayed same-line store"
     ):
         _assert_cbo_pending_stores_coverage("\n".join(mutated) + "\n")
 

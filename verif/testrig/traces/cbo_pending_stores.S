@@ -4,14 +4,14 @@
 # bursts, back-to-back CMOs, delayed-data stores, younger stores/loads behind
 # the CBO, Sv39 R-only / D=0 / NC / IO aliases, S-mode & U-mode CBIE=01
 # (flush-on-inval) vs CBIE=11 (deterministic post-state), CBIE=00 trap
-# preservation, and low-BRAM / device-window pending stores.
+# preservation, low-BRAM cbo.inval, and device-window / unmapped cbo.zero faults.
 # Note on cbo.zero: Sail 0.16's RVFI-DII recorder enforces a 16-byte write
 # limit (core/rvfi_dii.sail:214) and aborts on any retiring 64-byte cbo.zero.
-# This trace covers cbo.zero on lines with pending stores across all
+# This trace covers cbo.zero on lines with pending cached-DDR stores across
 # Sail-comparable faulting paths (RO alias, D=0 alias, M-mode MPRV=S, S/U
-# CBZE=0, device window, and unmapped PA) and verifies every pending store
-# survives intact after each trap; retiring 64-byte cbo.zero with pending
-# stores is checked by the cbo_zero_test cocotb benches.
+# CBZE=0, and unmapped PA) plus a precise device-window store, and verifies
+# every prior store survives intact after each trap; retiring 64-byte cbo.zero
+# with pending stores is checked by the cbo_zero_test cocotb benches.
 .noshrink
 # Setup constants, Sv39 page tables, and neighbor sentinels
 .4byte 0x10000093 # addi x1, x0, 256
@@ -297,7 +297,7 @@
 .4byte 0x0167b823 # sd x22, 16(x15) (pending store X)
 .4byte 0x0007a00f # cbo.inval (x15) (immediate cbo.inval)
 .4byte 0x0107bc83 # ld x25, 16(x15) (reload X (matches Sail))
-# 3c. Low BRAM (uncached): pending stores -> immediate cbo.inval -> readback intact
+# 3c. Low BRAM (uncached): precise BRAM stores -> cbo.inval (ordered no-op) -> readback intact
 .4byte 0x7788aa37 # lui x20, 0x7788a
 .4byte 0x9aaa0a1b # addiw x20, x20, -1622
 .4byte 0x020a1a13 # slli x20, x20, 32
@@ -306,8 +306,8 @@
 .4byte 0x020f9f93 # slli x31, x31, 32
 .4byte 0x020fdf93 # srli x31, x31, 32
 .4byte 0x01fa6a33 # or x20, x20, x31
-.4byte 0x0146b023 # sd x20, 0(x13) (pending BRAM sd +0)
-.4byte 0x0146a423 # sw x20, 8(x13) (pending BRAM sw +8)
+.4byte 0x0146b023 # sd x20, 0(x13) (precise BRAM sd +0)
+.4byte 0x0146a423 # sw x20, 8(x13) (precise BRAM sw +8)
 .4byte 0x01368813 # addi x16, x13, 19
 .4byte 0x0008200f # cbo.inval (x16) (cbo.inval on low BRAM (no discard))
 .4byte 0x0006bc03 # ld x24, 0(x13) (BRAM +0 intact)
@@ -622,14 +622,14 @@
 .4byte 0x0209bc83 # ld x25, 32(x19) (U-mode reload X (matches Sail))
 .4byte 0x00000073 # ecall
 .4byte 0x34202b73 # csrr x22, mcause
-# 5g. M-mode device window & unmapped PA: pending stores -> cbo.zero -> store access fault (7), stores intact
+# 5g. M-mode device window & unmapped PA: precise device / pending DDR store -> cbo.zero -> store access fault (7), stores intact
 .4byte 0xcafe1a37 # lui x20, 0xcafe1
 .4byte 0x122a0a1b # addiw x20, x20, 290
 .4byte 0x020a1a13 # slli x20, x20, 32
 .4byte 0x33445fb7 # lui x31, 0x33445
 .4byte 0x566f8f9b # addiw x31, x31, 1382
 .4byte 0x01fa6a33 # or x20, x20, x31
-.4byte 0x01473023 # sd x20, 0(x14) (pending device store at 0x4000_0040)
+.4byte 0x01473023 # sd x20, 0(x14) (precise device store at 0x4000_0040)
 .4byte 0x00570813 # addi x16, x14, 5
 .4byte 0x0048200f # cbo.zero (x16) (cbo.zero on device window -> store access fault (7))
 .4byte 0x34202b73 # csrr x22, mcause
