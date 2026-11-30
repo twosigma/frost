@@ -1151,7 +1151,7 @@
   "vec_vmt:cover": [],
   "vec_vmt:vmt_bmc": [],
   "vec_vmu:bmc": ["design 0 read 2: read -formal -DVEC_VMU_PROOF -sv vec_vmu.sv"],
-  "vec_vmu:cover": ["design 0 read 2: read -formal -DVEC_VMU_PROOF -DVEC_VMU_COVER_PROOF -sv vec_vmu.sv"],
+  "vec_vmu:cover": ["design 0 read 2: read -formal -DVEC_VMU_PROOF -sv vec_vmu.sv"],
   "vec_vtype_tracker:bmc": [],
   "vec_vtype_tracker:cover": [],
   "vec_vtype_tracker:prove": [],

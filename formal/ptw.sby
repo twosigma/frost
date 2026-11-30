@@ -1,39 +1,33 @@
 [tasks]
-bmc base
-cover base
-bmc_nopwc base
-bmc_replace base
-bmc_wide wide
-cover_wide wide
-bmc_2g noalias
-cover_2g noalias
-bmc_external external
-cover_external external
+bmc bmc_mode base
+cover cover_mode base
+bmc_nopwc bmc_mode base
+bmc_replace bmc_mode base
+bmc_wide bmc_mode wide
+cover_wide cover_mode wide
+bmc_2g bmc_mode noalias
+cover_2g cover_mode noalias
+bmc_external bmc_mode external
+cover_external cover_mode external
 
 [options]
-bmc: mode bmc
-bmc: depth 24
-cover: mode cover
-cover: depth 64
-bmc_nopwc: mode bmc
+bmc_mode: mode bmc
+bmc_mode: aigsmt boolector
+cover_mode: mode cover
+bmc: depth 40
+cover: depth 40
 bmc_nopwc: depth 16
-bmc_replace: mode bmc
 bmc_replace: depth 40
-bmc_wide: mode bmc
-bmc_wide: depth 24
-cover_wide: mode cover
-cover_wide: depth 64
-bmc_2g: mode bmc
-bmc_2g: depth 24
-cover_2g: mode cover
-cover_2g: depth 64
-bmc_external: mode bmc
-bmc_external: depth 24
-cover_external: mode cover
-cover_external: depth 64
+bmc_wide: depth 40
+cover_wide: depth 40
+bmc_2g: depth 40
+cover_2g: depth 40
+bmc_external: depth 40
+cover_external: depth 40
 
 [engines]
-smtbmc boolector
+bmc_mode: abc bmc3
+cover_mode: smtbmc boolector
 
 [script]
 # The wide tasks use a 64 GiB DDR window, whose top 2 GiB has no Svpbmt alias.
@@ -66,10 +60,16 @@ bmc_2g: select -assert-count 41 t:$check r:FLAVOR=assert %i
 cover_2g: select -assert-count 41 t:$check r:FLAVOR=assert %i
 bmc_external: select -assert-count 41 t:$check r:FLAVOR=assert %i
 cover_external: select -assert-count 41 t:$check r:FLAVOR=assert %i
-~wide: select -assert-count 18 t:$check r:FLAVOR=cover %i
+~wide: select -assert-count 19 t:$check r:FLAVOR=cover %i
 bmc_nopwc: select -assert-count 39 t:$check r:FLAVOR=assert %i
 bmc_replace: select -assert-count 39 t:$check r:FLAVOR=assert %i
-wide: select -assert-count 20 t:$check r:FLAVOR=cover %i
+wide: select -assert-count 21 t:$check r:FLAVOR=cover %i
+bmc_mode: memory_map -keepdc
+bmc_mode: opt -keepdc
+bmc_mode: techmap
+bmc_mode: opt -fast -keepdc
+bmc_mode: setundef -anyseq
+bmc_mode: opt_clean
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

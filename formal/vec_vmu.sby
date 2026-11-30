@@ -7,7 +7,8 @@ bmc: aigsmt boolector
 bmc: mode bmc
 bmc: depth 40
 cover: mode cover
-cover: depth 90
+cover: depth 40
+cover: timeout 300
 timeout 180
 # Registers that load the constant descriptor, and the unused store datapath,
 # keep arbitrary initial values, which the BMC carries in every frame. It
@@ -20,8 +21,7 @@ cover: smtbmc boolector
 
 [script]
 read -formal -sv riscv_pkg.sv
-bmc: read -formal -D VEC_VMU_PROOF -sv vec_vmu.sv
-cover: read -formal -D VEC_VMU_PROOF -D VEC_VMU_COVER_PROOF -sv vec_vmu.sv
+read -formal -D VEC_VMU_PROOF -sv vec_vmu.sv
 read -formal -sv vec_vmu_formal.sv
 hierarchy -top vec_vmu_formal
 script free_undefined.ys
@@ -32,7 +32,7 @@ bmc: techmap
 bmc: opt -keepdc
 bmc: setundef -undriven -anyseq
 select -assert-count 9 t:$check r:FLAVOR=assert %i
-select -assert-count 2 t:$check r:FLAVOR=cover %i
+select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
