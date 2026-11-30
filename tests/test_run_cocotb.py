@@ -7109,11 +7109,12 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in "Unit Tests A" and "Unit Tests B". The benches
-# below carry cocotb_unit_b; every other bench carries cocotb_unit_a. The fast
-# shard check charges each bench against fixtures/ci_unit_budgets.json and
-# requires both jobs to stay below 288 minutes, including setup and uploads.
-# New benches join A; add their budget and move benches to B when needed.
+# CI runs the unit benches in "Unit Tests A", "Unit Tests B", and "Unit Tests C".
+# The benches below carry cocotb_unit_b or cocotb_unit_c; every other bench
+# carries cocotb_unit_a. The fast shard check charges each bench against
+# fixtures/ci_unit_budgets.json and requires every job to stay below 288
+# minutes, including setup and uploads. New benches join A; add their budget
+# and move benches to B or C when needed.
 UNIT_TESTS_IN_JOB_B = frozenset(
     {
         "aplic_default",
@@ -7161,9 +7162,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "coherence_line_client_link1",
         "coherence_prefetch",
         "coherence_prefetch_contention_off",
-        "coherence_stale_line",
-        "coherence_stale_line_prefetch_l2",
-        "coherence_stale_line_pressure",
         "coherence_store_pressure_link1",
         "coherence_stream_dirty",
         "coherent_axi_ingress",
@@ -7175,7 +7173,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "commit_actions",
         "cpu_axi_master",
         "cpu_memory_fabric_line",
-        "cpu_top_writethrough_custom_map",
         "data_mem_request_router_axi",
         "data_mem_response_mux",
         "data_mem_response_mux_xilinx",
@@ -7187,7 +7184,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "decoded_bundle_queue",
         "decoded_bundle_queue_depth2",
         "decoded_bundle_queue_split_stall",
-        "directed_traps",
         "divider",
         "dma_errors",
         "dmmu",
@@ -7303,6 +7299,24 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "x3_ddr_init_shallow",
     }
 )
+UNIT_TESTS_IN_JOB_C = frozenset(
+    {
+        "coherence_stale_line",
+        "coherence_stale_line_prefetch_l2",
+        "coherence_stale_line_pressure",
+        "cpu_top_boundary",
+        "cpu_top_custom_map",
+        "cpu_top_early_jal_ras_flush",
+        "cpu_top_strict_map",
+        "cpu_top_writethrough",
+        "cpu_top_writethrough_custom_map",
+        "directed_traps",
+        "platform_dma_reset",
+        "platform_dma_reset_async",
+        "platform_ext_ddr_reset",
+        "platform_ext_ddr_reset_link",
+    }
+)
 UNIT_TEST_PARAMS = [
     pytest.param(
         name,
@@ -7311,6 +7325,8 @@ UNIT_TEST_PARAMS = [
             pytest.mark.cocotb_unit,
             pytest.mark.cocotb_unit_b
             if name in UNIT_TESTS_IN_JOB_B
+            else pytest.mark.cocotb_unit_c
+            if name in UNIT_TESTS_IN_JOB_C
             else pytest.mark.cocotb_unit_a,
         ],
     )

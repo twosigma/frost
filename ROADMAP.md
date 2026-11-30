@@ -129,6 +129,16 @@ Svpbmt: a platform with devices that have read side effects outside the physical
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
 
+Vector memory path: the vector unit's cached loads and stores bypass the L1D
+and reach the L2 through the coherent DMA port. Every such request probes the
+L1D, with no filter for lines the L1D cannot hold. The L2's stream prefetcher
+does not train on these requests, and vector stores reach the L2 as 32-byte
+halves, so a miss fetches the 64-byte line before merging. Planned work adds a
+filter so coherent DMA requests skip the probe when the L1D cannot hold the
+line, prefetch training on vector reads, full-line writes from vector stores,
+and faster sector issue in `vec_vmu` beyond the concurrent-context and
+request-queue work in John Goodacre's vector performance study.
+
 ## SMP
 
 Two harts on the X3 first, sharing one L2, with RVWMO litmus tests and Debian
@@ -305,6 +315,17 @@ path, `L1D_NUM_MSHR` sets the L1D's request endpoints, eight on X3, so up to
 seven load misses go to the home. `L2_NUM_MSHR` sets the home's fills, eight
 on X3, and the home's stream prefetcher adds up to four requests of its own.
 
+Alongside the hit-path and streaming-load work in Linux performance, items 8
+and 9, one controller handles the L1D's misses, fills, and store updates in
+turn, and fills 32-byte sectors against the L2's 64-byte lines. Planned work
+would fill or install both sectors of a line at once, and let fills and store
+updates go ahead without holding up lookups.
+
+In `ddr_bench`'s `streams_aliased_read`, four streams that map to the same L2
+sets lose most of their prefetches with 4-way sets. Planned work evaluates a
+hashed L2 set index or more ways, measured against the `streams_aliased_read`
+kernel in `ddr_bench`.
+
 ## Verification
 
 Each started main CI run checks one generated vector program per form
@@ -347,13 +368,13 @@ four early-load-wakeup checks. The store queue's precise uncached rule is
 checked in simulation only, not proved of the ROB and cpu_ooo.
 
 Open: restore the four-record store-boundary partitions
-(`coherence_store_boundary:bmc_four_control` and `bmc_four_value_0` through
-`bmc_four_value_3`, currently at depth 114 with the L1D hit path) to depth
-120, and further shorten `bmc_four_value_0` and
-`bmc_intervening_other_value`. Splitting by assertion partition and
-watched-store / sector case brought every partition under 15,840 s;
-restoring depth 120 needs additional lemmas, smaller check cones, or model
-refinement.
+(`coherence_store_boundary:bmc_four_control`, `bmc_four_value_0_w0` through
+`bmc_four_value_0_w3`, and `bmc_four_value_1` through `bmc_four_value_3`,
+currently at depth 114 with the L1D hit path) to depth 120, and further
+shorten `bmc_intervening_other_value`. Splitting by assertion partition,
+load-issue window, and watched-store / sector case brought every partition
+under 15,840 s; restoring depth 120 needs additional lemmas, smaller check
+cones, or model refinement.
 
 Open: `coherence_store_boundary:cover_edges_same_combined` reaches its three
 covers on the back-to-back schedule without itself requiring that the two
@@ -590,6 +611,10 @@ Priorities, guided by the performance counters and timing reports:
    ROB, and load-queue sizes currently show little gain, and a second memory
    port would add little. A third lane is worth considering only if front-end
    and memory work leave issue width as the limit.
+8. Dispatch at a nearly full reorder buffer. When a two-instruction bundle is
+   present and only one reorder-buffer entry is free, neither dispatch slot
+   fires, because the bundle needs two entries. Letting the older instruction
+   dispatch alone would use that last entry instead of stalling both slots.
 
 Performance changes must improve general workloads, never by recognizing
 benchmark code, PCs, or data patterns. They must pass the full regression in
