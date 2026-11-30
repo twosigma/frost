@@ -926,7 +926,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Memory-bound kernels on cold DDR regions, at a sixteenth of their "
-            "hardware sizes, timed with profiling counters"
+            "hardware sizes, with kernel-only cycles and surrounding profiling snapshots"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
         # Room for runs with a slow DDR model.
@@ -2091,11 +2091,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="store_fill_bench",
         nic_mac_clocks=False,
         description=(
-            "Cycles to write 64 KiB of cached DDR, cold and L2-resident, with memset, "
-            "copy_from_user, partial-line, interleaved-load and cbo.zero store streams"
+            "Cycles to write 64 KiB of cached DDR, cold and checked for L1D misses/L2 hits, "
+            "with memset, copy_from_user, partial-line, interleaved-load and cbo.zero streams"
         ),
-        extra_env=(("COCOTB_MAX_CYCLES", "40000000"),),
-        verilator_extra_args=("--assert",),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "40000000"),
+            ("EXTRA_CFLAGS", "-DSTORE_BENCH_CHECK_RESIDENCY"),
+        ),
+        verilator_extra_args=("-GPERF_COUNTERS=1", "--assert"),
     ),
     "store_fill_bench_board": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",

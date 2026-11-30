@@ -1961,7 +1961,9 @@ decision stage, and all L2 traffic behind it, until the fill completes.
 [`ddr_bench`](../../../../sw/apps/ddr_bench/) times memory-bound kernels on
 cold DDR regions, among them four streams whose lines share one set of
 each cache, with the L2's slot-full and conflict stall counts and its write
-costs per kernel.
+costs per kernel. Separate cycle reads bracket the kernel body; both profiling
+snapshots stay outside this interval. The instruction and profiling-counter
+windows span the snapshots, including the starting snapshot's read loop.
 
 ## The page-table walker port
 
