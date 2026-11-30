@@ -379,19 +379,22 @@ async def floating_point_families(dut: Any) -> None:
     dut.i_rst.value = 0
     rng = random.Random(9027 + vlen)
     cases = [
-        (spec, w, rm)
+        (spec, w, rm, lm, boundary)
         for spec in SPECS
         for w in (8, 16, 32, 64)
         for rm in range(5)
+        for lm in (0.125, 0.25, 0.5, 1, 2, 4, 8)
+        for boundary in (False, True)
         if allowed(spec[0], w)
+        and w <= 64 * lm
+        and max(geometry(spec[0], w)[:2]) * lm <= 8 * w
     ]
     rng.shuffle(cases)
-    for n, ((name, f6, f3, code), sew, rm) in enumerate(cases):
+    for n, ((name, f6, f3, code), sew, rm, lm, boundary) in enumerate(cases):
         aw, dw, _, red = geometry(name, sew)
-        lm = rng.choice((1, 2, 4) if max(aw, dw) > sew else (1, 2, 4, 8))
-        vlmax = vlen // sew * lm
-        vl = rng.choice((0, 1, vlmax, rng.randrange(vlmax + 1)))
-        vm = rng.randrange(2)
+        vlmax = int(vlen // sew * lm)
+        vl = rng.choice((0, 1, vlmax, rng.randrange(vlmax + 1))) if boundary else vlmax
+        vm = rng.randrange(2) if boundary else 1
         vd, vs2, vs1 = (5, 8, 3) if red else (16, 8, 24)
         if name in {"mv_s_f", "mv_v_f"}:
             vs2 = 0
@@ -400,10 +403,12 @@ async def floating_point_families(dut: Any) -> None:
             vm = 0
         if name in {"add", "macc", "slide1down"} and rng.randrange(2):
             vd = vs2
-        if not red and dw > sew and rng.randrange(2):
+        if not red and dw > aw and lm >= 1 and rng.randrange(2):
             # A widening destination may overlap the highest registers of a
             # source group whose EMUL is at least one.
-            vs2 = vd + lm
+            vs2 = vd + int(lm)
+        if not red and dw > sew and aw == dw and rng.randrange(2):
+            vs2 = vd
         if name.startswith("cvt") and aw > dw and rng.randrange(2):
             # A narrowing result may overlap the lowest part of its source.
             vs2 = vd
@@ -414,7 +419,7 @@ async def floating_point_families(dut: Any) -> None:
         scalar = fp_value(rng, max(16, sew))
         if sew < 64 and rng.randrange(3):
             scalar |= ((1 << (64 - sew)) - 1) << sew
-        start = rng.choice((0, 1, vl, vl + 1)) if name == "mv_s_f" else 0
+        start = rng.choice((0, 0, 1, vl, vl + 1)) if boundary and not red else 0
         expected_flags = execute(
             model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
         )
@@ -444,15 +449,19 @@ async def floating_point_families(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(f"timeout {name}")
-        context = f"{name} f3={f3} sew={sew} vl={vl} vm={vm} rm={rm}"
+        context = (
+            f"{name} f3={f3} sew={sew} lmul={lm} vl={vl} start={start} vm={vm} rm={rm}"
+        )
         assert activity["inflight"] == 0, f"{context}: idle before lane drained"
         if red:
             assert activity["peak"] <= 1, f"{context}: overlapping ordered additions"
         if name == "mv_v_f":
             assert activity["launches"] == 0, f"{context}: broadcast used FP arithmetic"
-            assert activity["writes"] == (vl * sew + vlen - 1) // vlen
-        if name in {"mul", "macc", "wmacc"} and vm and vl >= vlen // max(aw, dw):
-            group = vlen // max(aw, dw)
+            registers = (vl * sew + vlen - 1) // vlen - start * sew // vlen
+            assert activity["writes"] == (registers if start < vl else 0)
+        group = vlen // max(aw, dw)
+        first_group = (start + group - 1) // group * group
+        if name in {"mul", "macc", "wmacc"} and vm and vl >= first_group + group:
             assert activity["longest"] >= group, f"{context}: element launch bubbles"
             assert activity["peak"] >= min(group, 4), f"{context}: serialized elements"
             throughput_checks += 1
@@ -469,7 +478,7 @@ async def floating_point_families(dut: Any) -> None:
             assert memory[r] == model.regs[r], (
                 f"{context}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
             )
-    dut._log.info("%d FP instruction/width/rounding cases matched", len(cases))
+    dut._log.info("%d FP instruction/width/LMUL/rounding cases matched", len(cases))
     assert throughput_checks > 0
     dut._log.info(
         "%d independent-element initiation interval checks", throughput_checks

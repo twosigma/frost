@@ -109,7 +109,7 @@ module fp_engine (
     CL_MINMAX,
     CL_CLASS,
     CL_SGNJ,
-    CL_MVXF,    // FMV.X.W, FMV.X.D, FMV.X.H
+    CL_MVXF,    // FMV.X.W/D/H and OPFVF scalar transport
     CL_MVFX,    // FMV.W.X, FMV.D.X, FMV.H.X, and Zfa FLI.S, FLI.D, FLI.H
     CL_RND      // Zfa FROUND, FROUNDNX
   } op_class_e;

@@ -1636,10 +1636,22 @@ check that scalar FP CSR reads preserve Initial and Clean and that writes
 set Dirty even when the value is unchanged. `test_vector_reference.py` checks
 their expected images, flags and FS states on Spike at the same lengths, with
 a deliberately wrong expected bit.
+Delayed FP producers and younger writes to the same scalar register check
+operand versioning; a trained branch discards an FP scalar consumer and checks
+that neither its data nor its flags become visible. Softmax cases sweep the
+max-subtracted range [-1, 0], checking the degree-six polynomial against scalar
+FP32 within `1e-5 * (1 + abs(reference))` and normalized exponential output
+within `1e-4`. Layer normalization sweeps [-0.5, 0.5], including equal and
+nearly equal inputs, with epsilon `1e-5`, scale `0.75` and bias `0.125`; its
+output must agree with a double-precision reference within
+`1e-5 * (1 + abs(reference))`.
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
-and none for one that raises none.
+and none for one that raises none. They also check consecutive element
+launches, register-wide broadcasts without lane transactions, legal widening
+and narrowing aliases, sequential reductions, and reset with live elements
+followed by a new instruction, with both VRF read configurations.
 `vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every
 reciprocal-estimate table index, normal and subnormal exponent boundaries,
 special values, flags and the fixed latency.

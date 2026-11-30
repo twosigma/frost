@@ -18,7 +18,7 @@
 // extraction, arithmetic and writes are registered. Setting VRF_REG_DATA=1
 // accommodates an extra VRF output register stage in vec_engine. Unordered sum
 // reductions use the permitted ordered evaluation; inactive elements
-// contribute no exception flags. The flags of an instruction's active elements
+// contribute no exception flags.
 // Independent elements stream from register snapshots into one lane. A FIFO
 // carries their destination indices until writeback; the instruction remains
 // busy until every result and write has drained. Reductions retain sequential

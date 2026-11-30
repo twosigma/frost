@@ -1436,7 +1436,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             nic_mac_clocks=False,
             description=(
                 f"FP arithmetic, reductions, masks and conversions at VLEN {vlen}, "
-                "including FP scalar operands, ordered flag readback and FS on FP CSR accesses"
+                "including scalar dependencies and discards, bounded inference numerics, "
+                "ordered flag readback and FS on FP CSR accesses"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
@@ -3650,8 +3651,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                f"FP instruction sequencing, mixed widths, masks, reductions and one "
-                f"flags pulse per flag-raising instruction at VLEN {vlen}"
+                f"FP element streaming, register broadcasts, aliases, restart, mixed "
+                f"widths and precise reduction/flag completion at VLEN {vlen}"
             ),
             verilator_extra_args=(f"-GVLEN={vlen}",),
         )
@@ -3662,7 +3663,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                f"FP instruction sequencing with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"FP element streaming and restart with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=(f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
