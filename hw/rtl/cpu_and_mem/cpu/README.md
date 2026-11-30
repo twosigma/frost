@@ -1330,8 +1330,11 @@ independently of `vl` and LMUL.
 through one `vec_fp_lane`, with one launch per cycle for arithmetic and
 conversions. A 32-entry destination FIFO associates results with their element
 indices while reads and writes proceed independently. The instruction retains
-the shared VRF port until every accepted result and write has drained.
-Broadcasts write one register per transfer; masks, tails and `vstart` bound
+the shared VRF port until every accepted result and write has drained. Decode
+and scalar NaN-box preparation use the initial register-read stages. The lane
+registers each accepted operand set before enabling an arithmetic unit; returned
+tags and results pass through another register before write formatting.
+Broadcasts copy a prepared register pattern per transfer; masks, tails and `vstart` bound
 the byte enables. Slides, mask comparisons and reductions retain sequential
 service. Reductions reuse each source snapshot and wait for each rounded
 accumulator before launching the next element. `vec_fp_lane` holds `vec_fma`,
@@ -1340,7 +1343,7 @@ FP64 and a conversion block for each same-width, widening and narrowing pair
 of widths; a widening operation converts its narrow operands exactly before
 the wider operation; the two narrow operands convert in parallel, with
 their flags carried alongside the arithmetic result. Divide and estimates
-retain their iterative initiation intervals.
+reserve the input register while an accepted element enters the iterative unit.
 Both sum reductions use the ordered evaluation, which the unordered form
 permits; the widening reductions accumulate at twice SEW. Compares merge their
 result bit into the destination mask. `vec_fp_estimate` computes `vfrec7` and
