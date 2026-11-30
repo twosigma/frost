@@ -87,7 +87,8 @@
             "vec_crypto_exec_test_v256": 246,
             "vec_crypto_irq_test_v256": 4500,
             "vec_device_shield_test_v256": 400,
-            "vec_arith_test_v256": 141
+            "vec_arith_test_v256": 141,
+            "vec_csr_order_test_v256": 2400
           }
         },
         {

@@ -357,7 +357,7 @@ module csr_file #(
     input logic i_varith_commit = 1'b0,
     input logic i_vtox_commit = 1'b0,
     input logic i_vec_vxsat_set = 1'b0,
-    // Flags from active committed vector elements. CSR access drains the engine.
+    // Flags from active committed vector elements. Dependent CSR accesses wait.
     input logic i_vec_fp_flags_valid = 1'b0,
     input logic [4:0] i_vec_fp_flags = 5'b0,
     output logic [1:0] o_vec_vxrm,
@@ -1469,7 +1469,11 @@ module csr_file #(
       if (i_csr_write_enable && i_csr_read_enable) begin
         unique case (i_csr_address)
           riscv_pkg::CsrFflags: fflags <= fflags_new_value[4:0];
-          riscv_pkg::CsrFrm:    frm <= frm_new_value[2:0];
+          riscv_pkg::CsrFrm: begin
+            frm <= frm_new_value[2:0];
+            // frm is independent of flags and can meet vector completion.
+            if (fp_flags_valid_eff || vec_fp_flags_active) fflags <= accumulated_flags;
+          end
           riscv_pkg::CsrFcsr: begin
             fflags <= fcsr_new_value[4:0];
             frm    <= fcsr_new_value[7:5];
@@ -1823,17 +1827,21 @@ module csr_file #(
         end
       end
     end
+    logic status_writes_vs;
+    assign status_writes_vs = (i_csr_op[1:0] == 2'b01) ||
+        ((i_csr_op[1:0] != 2'b00) && |i_csr_write_data[riscv_pkg::MstatusVsLo+:2]);
     // VS is WARL with all four values storable. An mstatus or sstatus write
-    // sets it; a vector CSR write sets Dirty. Both cannot happen together,
+    // that touches VS sets it; an unrelated set/clear preserves a concurrent
+    // vector dirty event; a vector CSR write sets Dirty. Both cannot happen together,
     // because CSR instructions commit one at a time. A retiring vector store
     // dirties VS only when it clears a non-zero vstart. A vector load that
     // writes registers at the ROB head dirties VS when it does, so a later
     // fault leaves VS Dirty also when it does not trap (Debug Mode).
     always_ff @(posedge i_clk) begin
       if (i_rst) mstatus_vs <= FsOff;
-      else if (status_csr_write && (i_csr_address == riscv_pkg::CsrMstatus))
+      else if (status_csr_write && status_writes_vs && (i_csr_address == riscv_pkg::CsrMstatus))
         mstatus_vs <= mstatus_new_value[riscv_pkg::MstatusVsLo+:2];
-      else if (status_csr_write && (i_csr_address == riscv_pkg::CsrSstatus))
+      else if (status_csr_write && status_writes_vs && (i_csr_address == riscv_pkg::CsrSstatus))
         mstatus_vs <= sstatus_new_value[riscv_pkg::MstatusVsLo+:2];
       else if (vec_csr_write || i_vcfg_commit.valid || i_varith_commit ||
                i_vec_vxsat_set || ((i_vtox_commit || i_vstore_commit) && vstart_q != '0) ||
@@ -2777,8 +2785,10 @@ module csr_file #(
     // commits in the same cycle (the FS Dirty-setting logic relies on this).
     assume (!(i_fp_dest_write && i_csr_write_enable));
     assume (!(i_fp_flags_valid && i_csr_write_enable));
-    // Vector CSR serialization waits for every committed element flag.
-    assume (!(vec_fp_flags_active && i_csr_write_enable));
+    // Flag accesses wait for vector completion. Other accesses are free here,
+    // including status writes, to check their concurrent-update priorities.
+    assume (!(vec_fp_flags_active && i_csr_write_enable &&
+              (i_csr_address == riscv_pkg::CsrFflags || i_csr_address == riscv_pkg::CsrFcsr)));
     // PCs are at least 2-byte aligned (compressed extension minimum)
     assume (i_trap_pc[0] == 1'b0);
   end
@@ -2969,7 +2979,11 @@ module csr_file #(
         ));
       end
 
-      if ($past(vec_fp_flags_active && !i_csr_write_enable)) begin
+      if ($past(
+              vec_fp_flags_active &&
+                !(i_csr_write_enable && i_csr_read_enable &&
+                  (i_csr_address == riscv_pkg::CsrFflags || i_csr_address == riscv_pkg::CsrFcsr))
+          )) begin
         p_vec_fflags_accumulate :
         assert (fflags == ($past(
             fflags
@@ -3054,8 +3068,10 @@ module csr_file #(
       // A vector state change sets VS Dirty; a status CSR write installs VS.
       // Scalar-result and store retirement dirty VS only when clearing vstart.
       if ($past(
-              status_csr_write && (i_csr_address == riscv_pkg::CsrMstatus ||
-                                   i_csr_address == riscv_pkg::CsrSstatus)
+              status_csr_write &&
+              ((i_csr_op[1:0] == 2'b01) ||
+               ((i_csr_op[1:0] != 2'b00) && |i_csr_write_data[riscv_pkg::MstatusVsLo+:2])) &&
+              (i_csr_address == riscv_pkg::CsrMstatus || i_csr_address == riscv_pkg::CsrSstatus)
           )) begin
         p_vs_status_write :
         assert (!VECTOR || mstatus_vs == $past(csr_new_value[riscv_pkg::MstatusVsLo+:2]));
@@ -3332,6 +3348,17 @@ module csr_file #(
   if (VECTOR) begin : gen_formal_vector_covers
     always @(posedge i_clk) begin
       if (!i_rst) begin
+        cover_flags_with_frm :
+        cover (f_past_valid && $past(
+            vec_fp_flags_active && i_csr_write_enable &&
+            i_csr_read_enable && i_csr_address == riscv_pkg::CsrFrm && i_vec_fp_flags == 5'd8
+        ) && fflags[3] && mstatus_fs == FsDirty);
+        cover_sat_with_status_bit :
+        cover (f_past_valid && $past(
+            i_vec_vxsat_set && status_csr_write &&
+            i_csr_address == riscv_pkg::CsrMstatus && i_csr_op[1:0] == 2'b10 &&
+            i_csr_write_data == 64'd8 && mstatus_vs == 2'b10
+        ) && vs_dirty && vec_vxsat);
         cover_vs_dirty_from_write :
         cover (f_past_valid && $past(!i_rst && vec_csr_write) && vs_dirty);
         cover_vstart_set : cover (vec_vstart != '0);

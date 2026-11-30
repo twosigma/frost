@@ -12,7 +12,6 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Directed test: a timer interrupt ahead of a device store and a device read
-# that the vector commit hold keeps from launching.
+# Directed test: device access and scalar interrupt retirement with a full VIQ.
 SRC_C := ../../lib/src/uart.c main.c
 include ../../common/common.mk

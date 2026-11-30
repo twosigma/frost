@@ -1676,15 +1676,21 @@ uninterrupted run's. The cases are `vaesz.vs`, `vaesz.vs` directly after
 `csrw vstart` and `vclmul.vv`.
 
 The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
-engine while six more wait in the vector issue queue, which raises the vector
-commit hold until the long divide finishes, and put a device access at the
-ROB head behind them: a FIFO0 push, then, in a second phase, a FIFO0 pop. The
-access holds the device interrupt shield, so it must retire without waiting
-for the hold; otherwise the shield check in `cpu_ooo` stops the run. A
-machine-timer interrupt that comes due later must be taken once, with `mepc`
-at the instruction after the access. FIFO0's contents show that each access
-happened once, and every element of the quotient is checked. CI runs the
-VLEN 256 program.
+engine while six short divides fill the vector issue queue, then issue a
+FIFO0 push or pop. Queue pressure must permit the scalar access and the
+interrupt handler to retire. A four-byte branch after the access supplies a
+stable interrupt resume PC; the handler advances past it. FIFO0 and every
+quotient element are checked. The latency monitor requires two timer traps
+in the arming cycle and first handler instruction and CSR retirement within
+256 cycles. `EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7` makes every queued divide long.
+CI runs VLEN 256; VLEN 128 and 512 are also registered.
+
+`vec_csr_order_test_v*` checks 14 expected results after queued saturation,
+FP divide by zero, restart-capable scalar insertion and configuration.
+It covers `vxsat`, `vcsr`, `fflags`, `fcsr`, `mstatus` and `sstatus` FS/VS/SD,
+`vstart`, `vl`, `vtype`, `vxrm` and `frm`, including independent CSR accesses
+across vector completion. CI runs VLEN 256. The [ordering and writer
+audit](../docs/vector-retirement.md) explains which effects require a wait.
 
 ### `test_riscv_torture.py`
 

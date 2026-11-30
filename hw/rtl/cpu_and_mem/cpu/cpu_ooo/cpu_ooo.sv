@@ -1236,6 +1236,7 @@ module cpu_ooo #(
   // hold made from it (see vec_commit_hold's assignment).
   logic vec_queue_commit_hold, vec_commit_hold;
   logic vec_idle;
+  logic [1:0] vec_csr_pending;
   logic vec_vstart_nonzero, vec_vxsat_set, vec_vtox_commit;
   // FP exception flags of a committed vector instruction's active elements,
   // one registered pulse when the engine finishes it, sent only if one is set
@@ -2414,17 +2415,10 @@ module cpu_ooo #(
   // router uses device_request_pending_q to check staging; only trap_unit
   // consumes this shield.
   logic device_read_shield_q;
-  // The vector unit raises vec_queue_commit_hold to keep vector arithmetic out
-  // of its nearly full issue queue, and the ROB's commit hold applies it to
-  // every commit. It does not apply to the access under the device shield,
-  // which is the ROB head: a scalar access enters no vector queue, and
-  // nothing that retires beside it in slot 2 is vector arithmetic or
-  // configuration. The access launches and commits, and an interrupt its
-  // shield defers follows it, without waiting for a long vector instruction.
-  // When the registered commit shows the access's own commit, the shield
-  // stays up for one more cycle while the next instruction is at the head,
-  // and the hold applies to that instruction again.
-  assign vec_commit_hold = vec_queue_commit_hold && !(device_read_shield_q && !rob_commit_valid);
+  // The vector unit qualifies queue pressure with its head consumer flag.
+  // Scalar retirement and device service retain the ordinary ROB permission
+  // checks; only arithmetic that enters the VIQ waits for queue capacity.
+  assign vec_commit_hold = vec_queue_commit_hold;
   // An armed interrupt take holds the next device access while the shield is
   // down. Without it, a device access a few instructions behind a store (two
   // device stores, or a cached store and then a device read) re-raises the
@@ -4603,8 +4597,8 @@ module cpu_ooo #(
   // CSR File
   // ===========================================================================
   // CSR instructions execute at commit, one at a time: the ROB serializer
-  // holds the CSR at the head and raises csr_start, csr_done_ack answers a
-  // cycle later (below), and the ROB retires the CSR. csr_file then reads and
+  // holds the CSR at the head and raises csr_start. csr_done_ack answers a
+  // cycle later unless a vector CSR effect is pending, then the ROB retires it. csr_file then reads and
   // writes the CSR from the registered commit bus (csr_commit_fire).
 
   // CSR write data: for register ops (CSRRW/CSRRS/CSRRC), the ALU shim
@@ -5175,15 +5169,34 @@ module cpu_ooo #(
       .i_line_resp_rdata(i_walk_line_resp_rdata)
   );
 
-  // CSR acknowledgment waits for committed vector effects. With the unit
-  // idle it arrives one cycle after csr_start: csr_start fires in
-  // cycle N (the ROB serializer enters SERIAL_CSR_EXEC at its end) and
-  // csr_done_ack in cycle N+1 lets the ROB commit an ordinary CSR. A CSR that
-  // may change translation moves to SERIAL_CSR_TRANSLATION_DRAIN instead and
-  // retires only after committed stores drain.
+  // Only accesses that observe or overwrite pending vector effects wait.
+  // vstart, vl and vtype change on registered retirement or trap entry,
+  // before this CSR's execution window. vxrm and frm are captured at vector
+  // retirement. Completion can still set vxsat/VS or fflags/FS (and SD).
+  // A status read returns the whole CSR. A no-result set/clear of unrelated
+  // fields, such as MIE, need not wait for FS or VS.
   logic csr_done_q, csr_vec_wait_q;
   logic vec_csr_quiet;
-  assign vec_csr_quiet = !VECTOR || (vec_idle && !vec_varith_commit);
+  logic [1:0] csr_vec_effects;
+  logic [XLEN-1:0] csr_head_write_mask;
+  assign csr_head_write_mask = rob_trap_insn[14] ? XLEN'(rob_trap_insn[19:15]) : rob_trap_value;
+  always_comb begin
+    csr_vec_effects = 2'b00;
+    case (rob_trap_insn[31:20])
+      riscv_pkg::CsrVxsat, riscv_pkg::CsrVcsr: csr_vec_effects = 2'b01;
+      riscv_pkg::CsrFflags, riscv_pkg::CsrFcsr: csr_vec_effects = 2'b10;
+      riscv_pkg::CsrMstatus, riscv_pkg::CsrSstatus: begin
+        if ((rob_trap_insn[11:7] != 5'd0) || (rob_trap_insn[13:12] == 2'b01))
+          csr_vec_effects = 2'b11;
+        else begin
+          csr_vec_effects[0] = |csr_head_write_mask[riscv_pkg::MstatusVsLo+:2];
+          csr_vec_effects[1] = |csr_head_write_mask[13+:2];
+        end
+      end
+      default: ;
+    endcase
+  end
+  assign vec_csr_quiet = !VECTOR || !(|(csr_vec_effects & vec_csr_pending));
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       csr_done_q <= 1'b0;
@@ -6725,6 +6738,7 @@ module cpu_ooo #(
         .o_vmu_fatal(vec_vmu_fatal),
         .o_vmu_fatal_addr(vec_vmu_fatal_addr),
         .o_commit_hold(vec_queue_commit_hold),
+        .o_csr_pending(vec_csr_pending),
         .o_idle(vec_idle)
     );
     // A vector load or store takes a VMT entry when it dispatches (slot 1
@@ -6790,9 +6804,28 @@ module cpu_ooo #(
         assert (!(vec_vmem_fault_vstart_valid &&
                   (csr_commit_fire || vcfg_commit.valid || vec_varith_commit ||
                    vec_vstore_commit)));
-        // The flags of committed vector FP elements never meet a CSR
-        // write: every CSR access waits for the unit to drain
-        p_vec_fp_flags_not_with_csr_write : assert (!(vec_fp_flags_valid && csr_commit_fire));
+        // A dependent CSR must wait for every older writer, not merely avoid
+        // its final pulse. Independent collisions are checked by csr_file's
+        // flag accumulation and dirty-state properties.
+        if (csr_commit_fire) begin
+          case (rob_commit.csr_addr)
+            riscv_pkg::CsrFflags, riscv_pkg::CsrFcsr:
+            p_vec_fp_csr_order : assert (!vec_csr_pending[1]);
+            riscv_pkg::CsrVxsat, riscv_pkg::CsrVcsr:
+            p_vec_sat_csr_order : assert (!vec_csr_pending[0]);
+            riscv_pkg::CsrMstatus, riscv_pkg::CsrSstatus: begin
+              if (rob_commit.dest_reg != 0 || rob_commit.csr_op[1:0] == 2'b01) begin
+                p_vec_status_read_order : assert (vec_csr_pending == 0);
+              end else begin
+                if (|csr_write_data_from_commit[13+:2])
+                  p_vec_fs_write_order : assert (!vec_csr_pending[1]);
+                if (|csr_write_data_from_commit[riscv_pkg::MstatusVsLo+:2])
+                  p_vec_vs_write_order : assert (!vec_csr_pending[0]);
+              end
+            end
+            default: ;
+          endcase
+        end
         p_vtox_commit_exclusive :
         assert (!(vec_vtox_commit &&
                   (csr_commit_fire || vcfg_commit.valid || vec_varith_commit ||
@@ -6893,6 +6926,7 @@ module cpu_ooo #(
     assign vec_vmu_fatal_addr = '0;
     assign vec_queue_commit_hold = 1'b0;
     assign vec_idle = 1'b1;
+    assign vec_csr_pending = '0;
     assign vec_vstart_nonzero = 1'b0;
     assign vec_vxsat_set = 1'b0;
     assign vec_fp_flags_valid = 1'b0;

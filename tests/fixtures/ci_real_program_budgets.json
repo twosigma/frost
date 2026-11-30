@@ -262,7 +262,8 @@
       "writecount_probe": 26,
       "zawrs_test": 209,
       "zicbop_test": 252,
-      "zihpm_test": 108
+      "zihpm_test": 108,
+      "vec_csr_order_test_v256": 1200
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -482,7 +483,8 @@
       "writecount_probe": 16,
       "zawrs_test": 74,
       "zicbop_test": 90,
-      "zihpm_test": 36
+      "zihpm_test": 36,
+      "vec_csr_order_test_v256": 1200
     }
   },
   "job_overhead_seconds": {

@@ -158,7 +158,10 @@ module vec_unit #(
     output logic                                                 o_vmem_head_fault,
     output logic                                                 o_vmu_fatal,
     output logic                    [          PhysAddrBits-1:0] o_vmu_fatal_addr,
+    // Queue pressure holds only a head instruction that will enter the VIQ.
     output logic                                                 o_commit_hold,
+    // Retired arithmetic may still update {fflags/FS, vxsat/VS}.
+    output logic                    [                       1:0] o_csr_pending,
     output logic                                                 o_idle
 );
 
@@ -392,6 +395,17 @@ module vec_unit #(
     if (vhead_cdb_done) vhead_cdb_done_tag_q <= vhead_cdb_done_tag;
   end
 
+  // The queue consumer flag must be visible before raw retirement, one cycle
+  // earlier than is_varith_q, which serves the registered commit bus.
+  logic [RobDepth-1:0] head_uses_viq_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) head_uses_viq_q <= '0;
+    else begin
+      if (i_alloc) head_uses_viq_q[i_alloc_tag] <= i_alloc_is_varith;
+      if (i_alloc_2) head_uses_viq_q[i_alloc_tag_2] <= 1'b0;
+    end
+  end
+
   // Direct head-visible per-ROB-tag tables (unchanged from allocation cycle).
   always_ff @(posedge i_clk) begin
     if (i_alloc) begin
@@ -574,6 +588,32 @@ module vec_unit #(
   logic [$clog2(Depth)-1:0] head_q, tail_q;
   logic [$clog2(Depth):0] count_q;
   logic push, pop, issued_non_grp_q;
+  logic queue_pressure_q;
+  assign o_commit_hold = queue_pressure_q && !i_rob_empty && head_uses_viq_q[i_head_tag];
+
+  // Only the fixed-point saturating operations write vxsat. FP arithmetic
+  // can write fflags. Configuration and rounding modes travel with each VIQ
+  // entry, so later CSR writes cannot change an older instruction's inputs.
+  function automatic logic [1:0] csr_effects(input logic [31:0] insn);
+    logic integer_class;
+    integer_class = (insn[14:12] == 3'b000) || (insn[14:12] == 3'b011) || (insn[14:12] == 3'b100);
+    csr_effects[0] = (insn[6:0] == riscv_pkg::OPC_OP_V) && integer_class &&
+        ((insn[31:28] == 4'h8) ||
+         ((insn[31:26] == 6'h27) && (insn[14:12] != 3'b011)) ||
+         (insn[31:27] == 5'b10111));
+    csr_effects[1] = (insn[6:0] == riscv_pkg::OPC_OP_V) &&
+        ((insn[14:12] == 3'b001) || (insn[14:12] == 3'b101));
+  endfunction
+  logic [1:0] viq_csr_q[Depth];
+  logic [1:0] active_csr_q;
+  always_comb begin
+    o_csr_pending = (varith_commit_only ? csr_effects(insn_q[i_commit_tag]) : 2'b00) |
+        (cpush_valid_q ? csr_effects(cpush_entry_q[EntryW-1-:32]) : 2'b00) |
+        (non_grp_busy_q ? active_csr_q : 2'b00);
+    for (int q = 0; q < Depth; q++) begin
+      if (viq_valid_q[q]) o_csr_pending |= viq_csr_q[q];
+    end
+  end
   logic non_grp_busy_q;
   logic [31:0] non_grp_wr_mask_q;
   logic eng_idle, eng_grp_ready;
@@ -660,10 +700,14 @@ module vec_unit #(
     if (push) begin
       viq_q[tail_q]         <= cpush_entry_q;
       viq_class_q[tail_q]   <= push_class;
+      viq_csr_q[tail_q]     <= csr_effects(cpush_entry_q[EntryW-1-:32]);
       viq_rw_mask_q[tail_q] <= push_rd_mask | push_wr_mask;
       viq_wr_mask_q[tail_q] <= push_wr_mask;
     end
-    if (pop_non_grp) non_grp_wr_mask_q <= e_wr_mask;
+    if (pop_non_grp) begin
+      non_grp_wr_mask_q <= e_wr_mask;
+      active_csr_q <= viq_csr_q[head_q];
+    end
     if (i_rst) begin
       viq_valid_q      <= '0;
       head_q           <= '0;
@@ -671,7 +715,7 @@ module vec_unit #(
       count_q          <= '0;
       issued_non_grp_q <= 1'b0;
       non_grp_busy_q   <= 1'b0;
-      o_commit_hold    <= 1'b0;
+      queue_pressure_q <= 1'b0;
     end else begin
       if (pop) viq_valid_q[head_q] <= 1'b0;
       if (push) viq_valid_q[tail_q] <= 1'b1;
@@ -682,7 +726,7 @@ module vec_unit #(
       if (pop_non_grp) non_grp_busy_q <= 1'b1;
       else if (!issued_non_grp_q && eng_idle) non_grp_busy_q <= 1'b0;
       // Cover the registered commit bus plus the cpush_q staging register.
-      o_commit_hold <= (count_q + ($clog2(
+      queue_pressure_q <= (count_q + ($clog2(
           Depth
       ) + 1)'(push) + ($clog2(
           Depth
@@ -1322,6 +1366,12 @@ module vec_unit #(
   always @(posedge i_clk) begin
     if (i_rst) x_reset_seen_q <= 1'b1;
     if (x_reset_seen_q && !i_rst) begin
+      assert (!(push && count_q == ($clog2(Depth) + 1)'(Depth) && !pop))
+      else $fatal(1, "vec_unit: retired arithmetic overflows the issue queue");
+      assert (!o_vxsat_set || o_csr_pending[0])
+      else $fatal(1, "vec_unit: saturation without a pending CSR effect");
+      assert (!o_fp_flags_valid || o_csr_pending[1])
+      else $fatal(1, "vec_unit: FP flags without a pending CSR effect");
       if (varith_commit_only && insn_q[i_commit_tag][6:0] == riscv_pkg::OPC_OP_VE) begin
         assert (i_vl[1:0] == 2'b00 && i_vstart[1:0] == 2'b00)
         else

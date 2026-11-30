@@ -71,8 +71,8 @@ in `frost_hart.sv`.
   freeing the checkpoints of flushed branches;
 - the registered write enables and addresses for the register-file bypass;
 - commit and trap glue: the commit hold while a trap or xRET waits, the
-  vector unit's commit hold, which does not hold the device access under the
-  interrupt shield, the interrupt shields that stop an interrupt from
+  vector unit's queue-pressure hold, which applies only to arithmetic that
+  enters its issue queue, the interrupt shields that stop an interrupt from
   re-executing an AMO or device read that has already started, the hold that
   keeps a new device access from starting while an interrupt take is armed,
   the quiet window around
@@ -1016,11 +1016,14 @@ extra cycles to mask, count or scan and combine the 64-bit blocks.
 Scalar integer programs, including CoreMark, do not enter these states.
 Retiring these scalar-result instructions clears
 `vstart`, dirtying VS only if that changes it. Saturation from active,
-committed elements sets sticky `vxsat`. Every CSR access waits for the vector
-engine and its retirement queue to drain, so reads and writes observe
-completed vector effects in program order. An interrupt can enter while the
-engine runs, but its handler's first CSR access may wait for all queued work;
-a large vector division can therefore make that wait long.
+committed elements sets sticky `vxsat`. Queue pressure holds only arithmetic
+that enters the VIQ; scalar retirement continues. CSR accesses wait only for
+pending effects they observe or overwrite: saturation for `vxsat`/`vcsr`,
+FP flags for `fflags`/`fcsr`, and the corresponding FS/VS/SD effects for
+status accesses. Independent accesses such as `mcause`, `mepc` and `mtval`
+proceed while the engine runs. Queued instructions capture their configuration
+and rounding modes at retirement. See the [writer and ordering
+audit](../../../../docs/vector-retirement.md) for status masks and every writer.
 
 Floating-point arithmetic uses the same queue. A vector FP instruction is an FP
 instruction for `mstatus.FS` (Off makes it illegal, at ID and again at
@@ -1038,11 +1041,12 @@ in one pulse if any is set; the CSR file ORs them into `fflags`. FS is set
 Dirty by `vfmv.f.s`'s register write and by a flag pulse, also when `fflags`
 already held those flags; a vector FP instruction that raises no flag and
 writes no f register leaves FS as it was, Initial or Clean included. Because
-every CSR access waits for the engine and its queue to drain, a read of
+`fflags` accesses wait for pending FP effects, a read of
 `fflags` sees the flags of every older vector instruction and none of a
 younger one, in program order with the scalar FP instructions, whose flags
-accrue as they retire. A simulation check in `cpu_ooo` confirms that a flag
-pulse never meets a CSR write. Two choices the specification leaves to the
+accrue as they retire. Simulation checks require dependent CSR commits to
+have no pending writer. The CSR properties check flag accumulation beside
+independent CSR accesses, including `frm`. Two choices the specification leaves to the
 implementation differ from Spike: `vfmv.f.s` and `vfmv.s.f` execute with a
 nonzero `vstart`, where Spike traps them, and with every element masked off,
 `vfredusum` returns its seed unchanged and raises no flag even for a signaling
