@@ -2416,7 +2416,7 @@ async def demand_load_grant_precedes_store_grant_without_starvation(dut: Any) ->
     await b.set(i_r_ready=1)
     grant_order: list[int] = []
     for _ in range(120):
-        if b.get("grant_accept"):
+        if b.get("grant_valid") and b.get("grant_accept"):
             grant_order.append(b.get("grant_pick"))
             if len(grant_order) == 3:
                 break
@@ -2488,7 +2488,7 @@ async def _drive_sustained_grant_contention(
 
     await b.set(i_read_ready=1, i_w_ready=1)
     for _ in range(max_cycles):
-        # 1. Sample grant acceptance and simultaneous waiting contenders before edge.
+        # 1. Sample a valid grant handshake and waiting contenders before the edge.
         ep_grant_valid = b.get("ep_grant_valid")
         ep_store = b.get("ep_store")
         store_head = b.get("store_grant_head_q")
@@ -2498,7 +2498,7 @@ async def _drive_sustained_grant_contention(
         store_waiting = bool(store_head_waiting)
         ep01_store_waiting = bool(store_head_waiting & 0x3)
         load_waiting = bool(ep_grant_valid & ~ep_store & (~ld_pf | ld_pf_att))
-        if b.get("grant_accept"):
+        if b.get("grant_valid") and b.get("grant_accept"):
             ep = b.get("grant_pick")
             is_store = bool((ep_store >> ep) & 1)
             grant_log.append((ep, is_store, store_waiting, load_waiting))
@@ -2747,7 +2747,9 @@ async def sustained_contention_load_and_store_grants_never_starve(dut: Any) -> N
     await b.reset()
     # Stride +0xA0 (5 sectors) spreads across all sets without triggering +32B prefetch.
     store_addrs = [0x80020000 + 0xA0 * i for i in range(10)]
-    load_addrs = [0x80040000 + 0xA0 * i for i in range(18)]
+    # Keep demand traffic pending across at least four store-grant turns even
+    # when grants launch directly from Idle and eight endpoints drain loads.
+    load_addrs = [0x80040000 + 0xA0 * i for i in range(36)]
     probe_addr = 0x80060000
 
     # Seed simultaneous contention with store_read_turn_q == 0.
@@ -2772,6 +2774,7 @@ async def sustained_contention_load_and_store_grants_never_starve(dut: Any) -> N
         probe_addr=probe_addr,
         max_inflight_stores=1 if b.endpoints == 3 else None,
     )
+    cocotb.log.info("Sustained grant contention: %s", stats)
     grant_log = stats["grant_log"]
     # Initial turn gives demand load priority ahead of the waiting endpoint-0 store,
     # then immediately yields to the store on the next grant turn.
@@ -2991,7 +2994,7 @@ async def stage1_attach_and_speculative_grant_priority_without_starvation(
     grant_order: list[int] = []
     other_granted = False
     for _ in range(160):
-        if b.get("grant_accept"):
+        if b.get("grant_valid") and b.get("grant_accept"):
             picked = b.get("grant_pick")
             grant_order.append(picked)
             if len(grant_order) == 3:
