@@ -42,8 +42,8 @@ Run through the pinned Docker image:
 Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
 run. The runner's default timeout is 40 minutes;
-`rs_payload_twin:bmc_operands` has 45 minutes. `csr_file:bmc` has 190 minutes,
-`csr_file:bmc_perf_off` has 110 minutes, `csr_file:vector_bmc` has 130 minutes,
+`rs_payload_twin:bmc_operands` has 45 minutes. `csr_file:bmc` has 115 minutes,
+`csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 130 minutes,
 and `reorder_buffer:bmc` has 110 minutes.
 The 75-minute ROB retirement successor job allows 10 minutes for setup,
 60 minutes for `rob_retire_successor:bmc` and 5 minutes for its cover.
@@ -205,14 +205,16 @@ both eight-bit byte constants remain and that the bounded models have
 no assumptions. No case assumes a result from another case.
 
 CI assigns the CSR profiling-on, CSR profiling-off, and reorder-buffer tasks
-to separate jobs with 210-, 140-, and 160-minute limits. Each CSR task runs
+to separate jobs with 160-, 135-, and 160-minute limits. Each CSR task runs
 alone. Local cache and SC covers keeps the L1D local ownership proofs and
 the local-atomic SC cover in a separate 160-minute job. Local atomic proofs
 runs the AMO BMC and reservation proof in a 120-minute job. The reorder-buffer
 job also runs the local-atomic SC BMC.
-The profiling-on, profiling-off and vector CSR BMC allowances exceed 2.2
-times their measured 5,044-, 2,942- and 3,470-second runs; their job limits also cover that margin with
-setup included. The hart maintenance proof, its ownership induction, the scripted
+The three CSR jobs reserve strictly more than 20% beyond their task allowance
+and 600 seconds of setup. Their allowance/job pairs are 6,900 seconds/160
+minutes, 5,700 seconds/135 minutes, and 7,800 seconds/180 minutes, for 78.125%,
+77.778%, and 77.778% utilization. The budget tests also check each task's
+measured runtime margin. The hart maintenance proof, its ownership induction, the scripted
 and store-free eight-endpoint L1D stream control BMCs, and their independent
 unbounded payload proof share a job with a 335-minute limit.
 Hart snapshot ownership runs two additional PDR tasks on the same
@@ -349,7 +351,7 @@ tasks with a 240-minute limit. The home
 tasks run in two jobs: the default home tasks in a 359-minute job and
 the `FAST_TAG_LAUNCH=1` home tasks in a 170-minute job.
 Thirteen jobs split the rest: Vector CSR state (the 130-minute vector CSR
-BMC in a 150-minute job), Vector (the vector CSR covers, `vec_vtype_tracker`,
+BMC in a 180-minute job), Vector (the vector CSR covers, `vec_vtype_tracker`,
 `vec_lmul_legality_equiv` and `vec_vmu`, 141 minutes), two Line client links jobs (98 and 80 minutes), Memory
 management (the page table
 walker, TLBs, instruction and data MMUs and interrupt controllers, 120), Load

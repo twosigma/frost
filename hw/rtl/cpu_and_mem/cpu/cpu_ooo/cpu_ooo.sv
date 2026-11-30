@@ -6580,7 +6580,7 @@ module cpu_ooo #(
     // Vector arithmetic, including FP and cryptographic groups, runs in the engine after it retires;
     // vector-to-scalar moves (vmv.x.s, vcpop.m, vfirst.m, vfmv.f.s) execute
     // off the ROB head once older vector writes and vl updates clear
-    assign vec_alloc_is_varith = vec_eff_valid &&
+    assign vec_alloc_is_varith = vec_eff_valid && !vec_alloc_fault &&
         ((from_id_to_ex.instruction_operation == riscv_pkg::VARITH) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||

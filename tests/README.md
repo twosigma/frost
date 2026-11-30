@@ -1685,11 +1685,14 @@ in the arming cycle and first handler instruction and CSR retirement within
 256 cycles. `EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7` makes every queued divide long.
 CI runs VLEN 256; VLEN 128 and 512 are also registered.
 
-`vec_csr_order_test_v*` checks 14 expected results after queued saturation,
+`vec_csr_order_test_v*` checks 29 expected results after queued saturation,
 FP divide by zero, restart-capable scalar insertion and configuration.
 It covers `vxsat`, `vcsr`, `fflags`, `fcsr`, `mstatus` and `sstatus` FS/VS/SD,
 `vstart`, `vl`, `vtype`, `vxrm` and `frm`, including independent CSR accesses
-across vector completion. CI runs VLEN 256. The [ordering and writer
+across vector completion, write-after-write clears, fractional multiply and
+narrowing saturation, and snapshots of both rounding modes. The status
+transition check begins Clean and uses only unrelated status-bit writes.
+CI runs VLEN 256. The [ordering and writer
 audit](../docs/vector-retirement.md) explains which effects require a wait.
 
 ### `test_riscv_torture.py`

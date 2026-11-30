@@ -113,8 +113,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_victim_cover"): 180,
     ("coherence_home", "coh_home_error_cover"): 180,
     ("coherence_l1d", "coh_l1d_perf_prove"): 120,
-    ("csr_file", "bmc"): 11400,
-    ("csr_file", "bmc_perf_off"): 6600,
+    ("csr_file", "bmc"): 6900,
+    ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 7800,
     ("reorder_buffer", "bmc"): 6600,
     ("rob_retire_successor", "bmc"): 3600,
@@ -5357,6 +5357,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("vector_bmc", "Vector CSR state"),
     ):
         assert formal_task_timeout_s("csr_file", task) >= 2.2 * measured_s[shard_name]
+        limit = formal_task_timeout_s("csr_file", task)
+        assert 5 * (limit + FORMAL_SHARD_SETUP_S) < 4 * shard_timeouts_s[shard_name]
     amo_same_limit_s = sby_timeouts["coherence_store_boundary"]["bmc_amo_same"]
     assert amo_same_limit_s == formal_task_timeout_s(
         "coherence_store_boundary", "bmc_amo_same"

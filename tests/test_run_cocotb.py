@@ -1517,7 +1517,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="vec_csr_order_test",
             nic_mac_clocks=False,
             description=(
-                f"CSR ordering after queued vector saturation, FP exceptions and restart at VLEN {vlen}"
+                f"CSR reads, WAW clears and rounding snapshots after queued vector work at VLEN {vlen}"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(("COCOTB_MAX_CYCLES", "5000000"),),

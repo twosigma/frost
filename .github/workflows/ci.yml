@@ -1586,7 +1586,7 @@ jobs:
         include:
           - shard: CSR profiling on
             pytest_filter: csr_file_bmc and not csr_file_bmc_perf_off
-            timeout_minutes: 210
+            timeout_minutes: 160
           - shard: Local cache and SC covers
             pytest_filter: >-
               (coherence_l1d and coh_l1d_local and prove) or
@@ -1594,7 +1594,7 @@ jobs:
             timeout_minutes: 160
           - shard: CSR profiling off
             pytest_filter: csr_file_bmc_perf_off
-            timeout_minutes: 140
+            timeout_minutes: 135
           - shard: Local atomic proofs
             pytest_filter: >-
               (coherent_local_atomic and (amo_bmc or reservation_prove))
@@ -1953,7 +1953,7 @@ jobs:
           # The vector CSR BMC has a 130-minute allowance and its own job.
           - shard: Vector CSR state
             pytest_filter: csr_file_vector_bmc
-            timeout_minutes: 150
+            timeout_minutes: 180
           # Vector CSR covers, the memory unit, legality and the vtype tracker.
           - shard: Vector
             pytest_filter: >-

@@ -1472,7 +1472,8 @@ module csr_file #(
           riscv_pkg::CsrFrm: begin
             frm <= frm_new_value[2:0];
             // frm is independent of flags and can meet vector completion.
-            if (fp_flags_valid_eff || vec_fp_flags_active) fflags <= accumulated_flags;
+            // Scalar FP flag completion is serialized before a CSR write.
+            if (vec_fp_flags_active) fflags <= accumulated_flags;
           end
           riscv_pkg::CsrFcsr: begin
             fflags <= fcsr_new_value[4:0];
@@ -3069,7 +3070,7 @@ module csr_file #(
       // Scalar-result and store retirement dirty VS only when clearing vstart.
       if ($past(
               status_csr_write &&
-              ((i_csr_op[1:0] == 2'b01) ||
+              (!VECTOR || (i_csr_op[1:0] == 2'b01) ||
                ((i_csr_op[1:0] != 2'b00) && |i_csr_write_data[riscv_pkg::MstatusVsLo+:2])) &&
               (i_csr_address == riscv_pkg::CsrMstatus || i_csr_address == riscv_pkg::CsrSstatus)
           )) begin
@@ -3357,8 +3358,17 @@ module csr_file #(
         cover (f_past_valid && $past(
             i_vec_vxsat_set && status_csr_write &&
             i_csr_address == riscv_pkg::CsrMstatus && i_csr_op[1:0] == 2'b10 &&
-            i_csr_write_data == 64'd8 && mstatus_vs == 2'b10
+            i_csr_write_data == 64'd8 && mstatus_vs == 2'b10 && !vec_vxsat &&
+            !vec_csr_write && !i_vcfg_commit.valid && !i_varith_commit &&
+            !i_vtox_commit && !i_vstore_commit && !i_vmem_vs_dirty && !f_vmem_fault_write_q
         ) && vs_dirty && vec_vxsat);
+        cover_flags_with_status_bit :
+        cover (f_past_valid && $past(
+            vec_fp_flags_active && status_csr_write &&
+            i_csr_address == riscv_pkg::CsrMstatus && i_csr_op[1:0] == 2'b10 &&
+            i_csr_write_data == 64'd8 && mstatus_fs == 2'b10 &&
+            !i_fp_dest_write && !i_fp_flags_valid && i_vec_fp_flags == 5'd8 && fflags == 0
+        ) && mstatus_fs == FsDirty && fflags == 5'd8);
         cover_vs_dirty_from_write :
         cover (f_past_valid && $past(!i_rst && vec_csr_write) && vs_dirty);
         cover_vstart_set : cover (vec_vstart != '0);
