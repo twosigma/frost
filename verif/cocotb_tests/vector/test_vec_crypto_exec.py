@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Group execution, register crossing, restart, masks and data-independent latency."""
+"""Group transfers, register crossing, restart, masks and data-independent latency."""
 
 import os
 import random
@@ -101,6 +101,7 @@ async def crypto_families(dut: Any) -> None:
     reg_data = int(dut.VRF_REG_DATA.value) == 1
     model = Model(vlen)
     memory = [0] * 32
+    writes: list[tuple[int, int]] = []
 
     async def memory_port() -> None:
         stage1 = 0
@@ -117,6 +118,7 @@ async def crypto_families(dut: Any) -> None:
             await RisingEdge(dut.i_clk)
             await Timer(1, unit="ns")
             if we:
+                writes.append((addr, enable))
                 for byte in range(vlen // 8):
                     if enable >> byte & 1:
                         mask = 255 << (8 * byte)
@@ -156,7 +158,8 @@ async def crypto_families(dut: Any) -> None:
                 carry = name.startswith("clmul")
                 if vlmax < (1 if carry else 4) or lm < sew / 64:
                     continue
-                for trial in range(4):
+                boundaries = [] if carry else list(range(0, vlmax + 1, 4))
+                for trial in range(4 + 2 * len(boundaries)):
                     vl = rng.choice(
                         (
                             0,
@@ -170,21 +173,56 @@ async def crypto_families(dut: Any) -> None:
                         if trial == 0
                         else 0
                     )
+                    if trial >= 4:
+                        boundary = boundaries[(trial - 4) // 2]
+                        # Exercise every group boundary as a restart and as
+                        # a tail, including groups within one register.
+                        vl, start = (
+                            (vlmax, boundary) if trial % 2 == 0 else (boundary, 0)
+                        )
                     vm = rng.randrange(2) if carry else 1
                     vd, vs2, vs1 = 16, 8, 24
                     if f6 == 0x29:
                         vs2 = 7
-                    if name not in ("MS", "CL", "CH") and f6 != 0x29 and trial == 2:
+                    if (
+                        name not in ("MS", "CL", "CH")
+                        and f6 != 0x29
+                        and (trial == 2 or (trial >= 4 and trial % 3 == 1))
+                    ):
                         vd = vs2
+                    if name == "GHSH" and trial >= 4:
+                        vd = (vs2, vs1, vd)[trial % 3]
+                    if name in ("MS", "CL", "CH") and trial >= 4 and trial % 3 == 0:
+                        vs1 = vs2
                     cycles = []
                     for sample in range(2):
                         scalar = rng.getrandbits(64)
                         for r in range(32):
                             memory[r] = model.regs[r] = rng.getrandbits(vlen)
+                        if name in ("GHSH", "GMUL") and trial == 4:
+                            # In the architectural byte order, 0x80 is the
+                            # multiplicative identity; also check zero.
+                            key = sum(0x80 << (128 * k) for k in range(vlen // 128))
+                            for r in range(vs2, vs2 + max(1, int(lm))):
+                                memory[r] = model.regs[r] = key if sample else 0
                         if carry and not vm:
                             memory[0] = model.regs[0] = (
                                 ((1 << vlen) - 1) if sample else 0
                             )
+                        expected_writes = []
+                        beat_elements = 1 if carry else min(4, vlen // sew)
+                        for element in range(start, vl, beat_elements):
+                            if carry and not vm and not (memory[0] >> element & 1):
+                                continue
+                            byte = element * sew // 8
+                            expected_writes.append(
+                                (
+                                    vd + byte // (vlen // 8),
+                                    ((1 << (beat_elements * sew // 8)) - 1)
+                                    << (byte % (vlen // 8)),
+                                )
+                            )
+                        writes.clear()
                         execute(
                             model,
                             name,
@@ -230,6 +268,9 @@ async def crypto_families(dut: Any) -> None:
                             raise AssertionError("timeout")
                         cycles.append(step)
                         context = f"{name} sew={sew} lm={lm} vl={vl} start={start} vm={vm} sample={sample}"
+                        assert writes == expected_writes, (
+                            f"{context}: writes {writes} != {expected_writes}"
+                        )
                         for r in range(32):
                             assert memory[r] == model.regs[r], (
                                 f"{context}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
