@@ -109,8 +109,9 @@ def test_platform_interface_matches_testrig_fixture(
             interface[name] = re.sub(r"\s+", "", datatype)
         interfaces.append(interface)
     production, fixture = interfaces
-    # TestRIG injects instructions at reset and uses a single CPU clock with
-    # fixed-latency Normal memory. These controls belong to platform_top.
+    # TestRIG injects instructions at reset, uses a single CPU clock, and fixes
+    # CACHE_NORMAL_MEMORY=0 on its cpu_uncached_adapter path. These controls
+    # belong to platform_top.
     for name in production_only:
         production.pop(name)
     assert fixture == production

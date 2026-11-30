@@ -91,12 +91,79 @@ def test_pte_store_load_covers_ordered_and_unordered_cases() -> None:
 
 
 def test_cbo_pending_stores_covers_all_four_cbo_ops() -> None:
-    """cbo_pending_stores.S exercises cbo.clean, cbo.flush, cbo.inval, and cbo.zero."""
+    """cbo_pending_stores.S covers all four CBO ops and S/U CBIE=01, 11, 00."""
     words = _trace_words("cbo_pending_stores.S")
     cbo_funct12 = {
         (word >> 20) & 0xFFF for word in words if (word & 0x00007FFF) == 0x0000200F
     }
     assert {0x000, 0x001, 0x002, 0x004}.issubset(cbo_funct12)
+
+    # Track menvcfg/senvcfg CBIE fields and privilege transitions from the
+    # encoded words so S-mode and U-mode CBIE=01/11 coverage cannot drift.
+    regs = [0] * 32
+    priv = 3
+    mpp = 3
+    menvcfg = 0
+    senvcfg = 0
+    inval_modes: set[tuple[int, int, int]] = set()
+    for word in words:
+        opcode = word & 0x7F
+        rd = (word >> 7) & 31
+        funct3 = (word >> 12) & 7
+        rs1 = (word >> 15) & 31
+        rs2 = (word >> 20) & 31
+        imm_i = (word >> 20) - (4096 if word & 0x80000000 else 0)
+        if opcode == 0x37 and rd:
+            regs[rd] = (word & 0xFFFFF000) | (-1 << 32 if word & 0x80000000 else 0)
+            regs[rd] &= (1 << 64) - 1
+        elif opcode == 0x13 and rd:
+            if funct3 == 0:
+                regs[rd] = (regs[rs1] + imm_i) & ((1 << 64) - 1)
+            elif funct3 == 1:
+                regs[rd] = (regs[rs1] << (imm_i & 63)) & ((1 << 64) - 1)
+            elif funct3 == 5:
+                regs[rd] = regs[rs1] >> (imm_i & 63)
+        elif opcode == 0x1B and funct3 == 0 and rd:  # addiw
+            val32 = (regs[rs1] + imm_i) & 0xFFFFFFFF
+            regs[rd] = (val32 | (-1 << 32 if val32 & 0x80000000 else 0)) & (
+                (1 << 64) - 1
+            )
+        elif opcode == 0x33 and funct3 == 6 and (word >> 25) == 0 and rd:
+            regs[rd] = regs[rs1] | regs[rs2]
+        elif word == 0x30200073:  # mret
+            priv = mpp
+        elif word == 0x00000073:  # ecall -> M
+            priv = 3
+        elif opcode == 0x73 and funct3 in (1, 2, 3):
+            csr = (word >> 20) & 0xFFF
+            if csr == 0x30A and funct3 == 1:
+                menvcfg = regs[rs1]
+            elif csr == 0x10A and funct3 == 1:
+                senvcfg = regs[rs1]
+            elif csr == 0x300 and funct3 == 3 and (regs[rs1] & 0x1800) == 0x1800:
+                mpp = 0
+            elif csr == 0x300 and funct3 == 2 and (regs[rs1] & 0x1800) == 0x0800:
+                mpp = 1
+        elif (word & 0x00007FFF) == 0x0000200F:
+            funct12 = (word >> 20) & 0xFFF
+            if funct12 == 0x000:  # cbo.inval
+                m_cbie = (menvcfg >> 4) & 3
+                s_cbie = (senvcfg >> 4) & 3
+                inval_modes.add((priv, m_cbie, s_cbie))
+                if (priv == 1 and m_cbie == 0) or (
+                    priv == 0 and (m_cbie == 0 or s_cbie == 0)
+                ):
+                    priv = 3
+            elif funct12 == 0x004:  # cbo.zero faults back to M in this trace
+                priv = 3
+
+    # M-mode invalidate, S-mode CBIE=01 / CBIE=11 / CBIE=00, and U-mode CBIE=01 / CBIE=11.
+    assert any(p == 3 for p, _, _ in inval_modes)
+    assert any(p == 1 and m == 1 for p, m, _ in inval_modes)
+    assert any(p == 1 and m == 3 for p, m, _ in inval_modes)
+    assert any(p == 1 and m == 0 for p, m, _ in inval_modes)
+    assert any(p == 0 and m == 3 and s == 1 for p, m, s in inval_modes)
+    assert any(p == 0 and m == 3 and s == 3 for p, m, s in inval_modes)
 
 
 def test_svpbmt_and_va_alias_traces_exercise_target_ops() -> None:

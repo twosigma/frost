@@ -393,6 +393,55 @@
 .4byte 0x0ff0000f # fence iorw, iorw
 .4byte 0x0704bd03 # ld x26, 112(x9) (readback +48 via NC VA)
 .4byte 0x07053d83 # ld x27, 112(x10) (readback +48 via IO VA)
+# 4c. S-mode menvcfg.CBIE=11 (real invalidate): delayed store A -> cbo.inval -> store B, and clean-backing reload
+.4byte 0x00000073 # ecall
+.4byte 0x34202b73 # csrr x22, mcause
+.4byte 0x400007b7 # lui x15, 0x40000
+.4byte 0x02079793 # slli x15, x15, 32
+.4byte 0x0f000f93 # addi x31, x0, 240
+.4byte 0x01f7e7b3 # or x15, x15, x31
+.4byte 0x30a79073 # csrw menvcfg, x15
+.4byte 0x3001b073 # csrc mstatus, x3
+.4byte 0x30022073 # csrs mstatus, x4
+.4byte 0x34109073 # csrw mepc, x1
+.4byte 0x30200073 # mret (-> S)
+.4byte 0x05530913 # addi x18, x6, 85
+.4byte 0x1a2b4a37 # lui x20, 0x1a2b4
+.4byte 0xc4da0a1b # addiw x20, x20, -947
+.4byte 0x020a1a13 # slli x20, x20, 32
+.4byte 0x5e6f7fb7 # lui x31, 0x5e6f7
+.4byte 0x081f8f9b # addiw x31, x31, 129
+.4byte 0x01fa6a33 # or x20, x20, x31
+.4byte 0x81707ab7 # lui x21, 0x81707
+.4byte 0xf5ea8a9b # addiw x21, x21, -162
+.4byte 0x020a9a93 # slli x21, x21, 32
+.4byte 0x4d3c3fb7 # lui x31, 0x4d3c3
+.4byte 0xb1af8f9b # addiw x31, x31, -1254
+.4byte 0x01faeab3 # or x21, x21, x31
+.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x01483423 # sd x20, 8(x16) (S-mode delayed pending sd A (+8))
+.4byte 0x0009200f # cbo.inval (x18) (S-mode cbo.inval with menvcfg.CBIE=11 (invalidate))
+.4byte 0x01583423 # sd x21, 8(x16) (S-mode younger overwrite sd B (+8))
+.4byte 0x00883c03 # ld x24, 8(x16) (must return B (older store A must not drain after inval/B))
+.4byte 0x2468bb37 # lui x22, 0x2468b
+.4byte 0xce0b0b1b # addiw x22, x22, -800
+.4byte 0x020b1b13 # slli x22, x22, 32
+.4byte 0x1357afb7 # lui x31, 0x1357a
+.4byte 0xbdff8f9b # addiw x31, x31, -1057
+.4byte 0x01fb6b33 # or x22, x22, x31
+.4byte 0x01683823 # sd x22, 16(x16) (S-mode write X (+16))
+.4byte 0x0018200f # cbo.clean (x16) (S-mode clean X to DDR backing)
+.4byte 0x022b5b33 # divu x22, x22, x2
+.4byte 0x022b5b33 # divu x22, x22, x2
+.4byte 0x022b5b33 # divu x22, x22, x2
+.4byte 0x022b5b33 # divu x22, x22, x2
+.4byte 0x01683823 # sd x22, 16(x16) (S-mode delayed pending store X (+16))
+.4byte 0x0008200f # cbo.inval (x16) (S-mode cbo.inval with menvcfg.CBIE=11 (invalidate))
+.4byte 0x01083c83 # ld x25, 16(x16) (S-mode reload X (matches Sail))
 # 5a. S-mode: pending stores via VA_RW -> immediate cbo.zero via VA_RO (W=0) -> page fault 15, stores intact
 .4byte 0x10102a37 # lui x20, 0x10102
 .4byte 0x020a0a1b # addiw x20, x20, 32
@@ -528,7 +577,52 @@
 .4byte 0x34202b73 # csrr x22, mcause
 .4byte 0x34302bf3 # csrr x23, mtval
 .4byte 0x0782bc83 # ld x25, 120(x5) (M-mode readback +56: U-mode pending store survived CBZE=0 trap)
-# 5f. M-mode device window & unmapped PA: pending stores -> cbo.zero -> store access fault (7), stores intact
+# 5f. U-mode menvcfg.CBIE=11, senvcfg.CBIE=11 (real invalidate): delayed store A -> cbo.inval -> store B, and clean-backing reload
+.4byte 0x07000793 # addi x15, x0, 112
+.4byte 0x10a79073 # csrw senvcfg, x15
+.4byte 0x3001b073 # csrc mstatus, x3
+.4byte 0x34161073 # csrw mepc, x12
+.4byte 0x30200073 # mret (-> U)
+.4byte 0x05758913 # addi x18, x11, 87
+.4byte 0x33445a37 # lui x20, 0x33445
+.4byte 0x566a0a1b # addiw x20, x20, 1382
+.4byte 0x020a1a13 # slli x20, x20, 32
+.4byte 0x7788afb7 # lui x31, 0x7788a
+.4byte 0x9aaf8f9b # addiw x31, x31, -1622
+.4byte 0x01fa6a33 # or x20, x20, x31
+.4byte 0xaa999ab7 # lui x21, 0xaa999
+.4byte 0x877a8a9b # addiw x21, x21, -1929
+.4byte 0x020a9a93 # slli x21, x21, 32
+.4byte 0x66554fb7 # lui x31, 0x66554
+.4byte 0x433f8f9b # addiw x31, x31, 1075
+.4byte 0x01faeab3 # or x21, x21, x31
+.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x0149bc23 # sd x20, 24(x19) (U-mode delayed pending sd A (+24))
+.4byte 0x0009200f # cbo.inval (x18) (U-mode cbo.inval with menvcfg/senvcfg.CBIE=11 (invalidate))
+.4byte 0x0159bc23 # sd x21, 24(x19) (U-mode younger overwrite sd B (+24))
+.4byte 0x0189bc03 # ld x24, 24(x19) (U-mode must return B (older store A must not drain after inval/B))
+.4byte 0x0f1e3b37 # lui x22, 0xf1e3
+.4byte 0xd3cb0b1b # addiw x22, x22, -708
+.4byte 0x020b1b13 # slli x22, x22, 32
+.4byte 0x4b5a7fb7 # lui x31, 0x4b5a7
+.4byte 0x978f8f9b # addiw x31, x31, -1672
+.4byte 0x01fb6b33 # or x22, x22, x31
+.4byte 0x0369b023 # sd x22, 32(x19) (U-mode write X (+32))
+.4byte 0x0019a00f # cbo.clean (x19) (U-mode clean X to DDR backing)
+.4byte 0x022b5b33 # divu x22, x22, x2
+.4byte 0x022b5b33 # divu x22, x22, x2
+.4byte 0x022b5b33 # divu x22, x22, x2
+.4byte 0x022b5b33 # divu x22, x22, x2
+.4byte 0x0369b023 # sd x22, 32(x19) (U-mode delayed pending store X (+32))
+.4byte 0x0009a00f # cbo.inval (x19) (U-mode cbo.inval with menvcfg/senvcfg.CBIE=11 (invalidate))
+.4byte 0x0209bc83 # ld x25, 32(x19) (U-mode reload X (matches Sail))
+.4byte 0x00000073 # ecall
+.4byte 0x34202b73 # csrr x22, mcause
+# 5g. M-mode device window & unmapped PA: pending stores -> cbo.zero -> store access fault (7), stores intact
 .4byte 0xcafe1a37 # lui x20, 0xcafe1
 .4byte 0x122a0a1b # addiw x20, x20, 290
 .4byte 0x020a1a13 # slli x20, x20, 32

@@ -173,10 +173,12 @@ puts the branch and the add at the same address, one after the other.
 The `rvfi_dii` build (`FROST_RVFI_DII`, defined only by its entry in
 [`tests/test_run_cocotb.py`](../../tests/test_run_cocotb.py)) leaves the CPU
 unchanged except where noted below. It selects `frost_rvfi_platform` in place
-of the production `platform_top`. This fixture uses the fixed-latency
-Normal memory interface; the production AXI `CACHE_NORMAL_MEMORY` policy is
-not passed to it. The CPU's read-size output qualifies 32-bit APLIC reads on
-the fixture's MMIO path; unused request outputs are left open.
+of the production `platform_top`. This fixture enables `VARIABLE_UNCACHED=1`
+on `cpu_ooo` and connects the CPU's uncached request/response interface to
+`cpu_uncached_adapter` with `CACHE_NORMAL_MEMORY=0`, so the production
+`CACHE_NORMAL_MEMORY` parameter is not passed to it and uncached stores launch
+precisely at the ROB head. The CPU's uncached read-size output qualifies 32-bit
+APLIC reads on the fixture's MMIO path.
 The [CPU boundary tests](../../hw/rtl/cpu_top/README.md#verification) cover
 the production AXI interface separately.
 
