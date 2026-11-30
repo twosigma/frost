@@ -14,12 +14,16 @@
  *    limitations under the License.
  */
 
-// Serial committed floating-point execution. Read addresses, element
+// Committed floating-point execution. Read addresses, element
 // extraction, arithmetic and writes are registered. Setting VRF_REG_DATA=1
 // accommodates an extra VRF output register stage in vec_engine. Unordered sum
 // reductions use the permitted ordered evaluation; inactive elements
 // contribute no exception flags. The flags of an instruction's active elements
-// leave in one registered pulse after its last element, sent only if one is
+// Independent elements stream from register snapshots into one lane. A FIFO
+// carries their destination indices until writeback; the instruction remains
+// busy until every result and write has drained. Reductions retain sequential
+// evaluation. Broadcasts write one register at a time. The accumulated flags
+// leave in one registered pulse after the last element, sent only if one is
 // set, and o_idle stays low until that pulse has left.
 module vec_fp_exec #(
     parameter int unsigned VLEN = 256,
@@ -47,7 +51,7 @@ module vec_fp_exec #(
     output logic [VLEN-1:0] o_wdata,
     output logic [Bytes-1:0] o_wbe
 );
-  typedef enum logic [3:0] {
+  typedef enum logic [4:0] {
     IDLE,
     PRE,
     PRE2,
@@ -62,7 +66,11 @@ module vec_fp_exec #(
     WAIT_RESULT,
     FORMAT,
     WRITE,
-    ADVANCE
+    ADVANCE,
+    STREAM,
+    DRAIN,
+    BCAST_FORMAT,
+    BCAST_WRITE
   } state_e;
   state_e state;
   logic [31:0] insn_q;
@@ -74,6 +82,34 @@ module vec_fp_exec #(
   logic [2:0][VLEN-1:0] regs_q;
   logic [3:0][4:0] raddr_q;
   logic active_q, write_q;
+  logic stream_q, broadcast_q, lane_ready, stream_launch, stream_step;
+  logic [1:0] group_width;
+  logic [15:0] following_idx, following_abyte, following_bbyte, following_dbyte;
+  logic group_end;
+  localparam int TagDepth = 32;
+  logic [15:0] tags_q[TagDepth];
+  logic [4:0] tag_head_q, tag_tail_q;
+  logic [5:0] tag_count_q;
+  logic stream_we_q;
+  logic [4:0] stream_waddr_q;
+  logic [VLEN-1:0] stream_wdata_q;
+  logic [Bytes-1:0] stream_wbe_q;
+  logic [4:0] serial_waddr_q;
+  logic [VLEN-1:0] serial_wdata_q;
+  logic [Bytes-1:0] serial_wbe_q;
+  logic [15:0] result_byte;
+  assign group_width = aw > dw ? aw : dw;
+  assign following_idx = idx_q + 16'd1;
+  assign following_abyte = following_idx << aw;
+  assign following_bbyte = following_idx << bw;
+  assign following_dbyte = following_idx << dw;
+  assign group_end = ((following_idx << group_width) & 16'(Bytes - 1)) == 0;
+  assign stream_launch = state == STREAM && active_q && lane_ready && tag_count_q < 6'(TagDepth);
+  assign stream_step = state == STREAM && (!active_q || stream_launch);
+  assign result_byte = tags_q[tag_head_q] << dw;
+  assign o_waddr = stream_q ? stream_waddr_q : serial_waddr_q;
+  assign o_wdata = stream_q ? stream_wdata_q : serial_wdata_q;
+  assign o_wbe = stream_q ? stream_wbe_q : serial_wbe_q;
   logic [4:0] flags_q, acc_flags_q;
   logic [5:0] f6;
   logic [4:0] vd, vs1, vs2;
@@ -199,7 +235,7 @@ module vec_fp_exec #(
   vec_fp_lane u_lane (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid(state == LAUNCH && !scalar_move && !merge_op && !slide_op),
+      .i_valid(stream_launch || (state == LAUNCH && !scalar_move && !merge_op && !slide_op)),
       .i_kind(lane_kind),
       .i_op(lane_op),
       .i_aw(lane_aw),
@@ -212,13 +248,13 @@ module vec_fp_exec #(
       .i_a(lane_a),
       .i_b(lane_b),
       .i_c(lane_c),
-      .o_ready(),
+      .o_ready(lane_ready),
       .o_valid(lane_valid),
       .o_result(lane_result),
       .o_flags(lane_flags)
   );
   assign o_idle = (state == IDLE) && !o_flags_valid;
-  assign o_we   = state == WRITE && write_q;
+  assign o_we   = stream_q ? stream_we_q : ((state == WRITE && write_q) || state == BCAST_WRITE);
 
   // Control state machine (reset-bearing flops only).
   always_ff @(posedge i_clk) begin
@@ -231,30 +267,71 @@ module vec_fp_exec #(
         IDLE: if (i_valid) state <= PRE;
         PRE: state <= VRF_REG_DATA ? PRE2 : SNAP;
         PRE2: state <= SNAP;
-        SNAP: state <= ADDRESS;
+        SNAP: state <= broadcast_q ? BCAST_FORMAT : ADDRESS;
         ADDRESS: begin
           if (idx_q >= limit_q) begin
-            o_flags_valid <= |acc_flags_q;
-            state <= IDLE;
+            if (stream_q) state <= DRAIN;
+            else begin
+              o_flags_valid <= |acc_flags_q;
+              state <= IDLE;
+            end
           end else state <= READ;
         end
         READ: state <= VRF_REG_DATA ? READ2 : CAPTURE;
         READ2: state <= CAPTURE;
         CAPTURE: state <= EXTRACT;
         EXTRACT: state <= OPERANDS;
-        OPERANDS: state <= LAUNCH;
+        OPERANDS: state <= stream_q ? STREAM : LAUNCH;
         LAUNCH: state <= (scalar_move || merge_op || slide_op) ? FORMAT : WAIT_RESULT;
-        WAIT_RESULT: if (lane_valid) state <= FORMAT;
+        WAIT_RESULT:
+        if (lane_valid) state <= reduce_op && following_idx < limit_q ? ADVANCE : FORMAT;
         FORMAT: state <= WRITE;
         WRITE: state <= ADVANCE;
-        ADVANCE: state <= ADDRESS;
+        ADVANCE: state <= reduce_op && !group_end && following_idx < limit_q ? EXTRACT : ADDRESS;
+        STREAM: if (stream_step && (group_end || following_idx >= limit_q)) state <= ADDRESS;
+        DRAIN:
+        if (tag_count_q == 0 && !stream_we_q) begin
+          o_flags_valid <= |acc_flags_q;
+          state <= IDLE;
+        end
+        BCAST_FORMAT: state <= idx_q < limit_q ? BCAST_WRITE : IDLE;
+        BCAST_WRITE: state <= BCAST_FORMAT;
         default: state <= IDLE;
       endcase
     end
   end
 
+  // Each accepted element owns one destination until its lane result returns.
+  // An instruction cannot release the shared VRF port with any tag or write live.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      tag_head_q  <= '0;
+      tag_tail_q  <= '0;
+      tag_count_q <= '0;
+      stream_we_q <= 1'b0;
+    end else begin
+      stream_we_q <= stream_q && lane_valid;
+      case ({
+        stream_launch, stream_q && lane_valid
+      })
+        2'b10:   tag_count_q <= tag_count_q + 1'b1;
+        2'b01:   tag_count_q <= tag_count_q - 1'b1;
+        default: ;
+      endcase
+      if (stream_launch) tag_tail_q <= tag_tail_q + 1'b1;
+      if (stream_q && lane_valid) tag_head_q <= tag_head_q + 1'b1;
+    end
+    if (stream_launch) tags_q[tag_tail_q] <= idx_q;
+    if (stream_q && lane_valid) begin
+      stream_waddr_q <= vd + 5'(result_byte >> ByteBits);
+      stream_wdata_q <= VLEN'(lane_result) << (8 * int'(result_byte[ByteBits-1:0]));
+      stream_wbe_q <= ((Bytes'(1) << (4'd1 << dw)) - Bytes'(1)) << int'(result_byte[ByteBits-1:0]);
+    end
+  end
+
   // Reset-free datapath registers (no i_rst fanout on wide datapath flops).
   always_ff @(posedge i_clk) begin
+    if (stream_q && lane_valid) acc_flags_q <= acc_flags_q | lane_flags;
     case (state)
       IDLE:
       if (i_valid) begin
@@ -265,6 +342,13 @@ module vec_fp_exec #(
         idx_q <= i_vstart;
         limit_q <= i_vl;
         scalar_q <= i_scalar;
+        stream_q <= !(i_insn[14:12] != 5 &&
+            (i_insn[31:26] == 1 || i_insn[31:26] == 3 || i_insn[31:26] == 5 ||
+             i_insn[31:26] == 7 || i_insn[31:26] == 6'h31 || i_insn[31:26] == 6'h33)) &&
+            !(i_insn[31:26] >= 6'h18 && i_insn[31:26] <= 6'h1f) &&
+            i_insn[31:26] != 6'h10 && i_insn[31:26] != 6'h17 &&
+            i_insn[31:26] != 6'h0e && i_insn[31:26] != 6'h0f;
+        broadcast_q <= i_insn[31:26] == 6'h17 && i_insn[25];
         acc_flags_q <= '0;
         raddr_q[0] <= i_insn[24:20];
         raddr_q[1] <= i_insn[19:15];
@@ -284,9 +368,9 @@ module vec_fp_exec #(
         raddr_q[1]   <= vs1 + 5'(bbyte >> ByteBits);
         raddr_q[2]   <= mask_dest ? vd : (vd + 5'(dbyte >> ByteBits));
         raddr_q[3]   <= 5'd0;
-        if (idx_q >= limit_q) o_flags <= acc_flags_q;
+        if (idx_q >= limit_q && !stream_q) o_flags <= acc_flags_q;
       end
-      CAPTURE:  regs_q <= i_rdata[2:0];
+      CAPTURE: regs_q <= i_rdata[2:0];
       EXTRACT: begin
         a_q <= cut(64'(regs_q[0] >> (8 * int'(abyte[ByteBits-1:0]))), aw);
         b_q <= scalar_form ? unbox(
@@ -314,20 +398,62 @@ module vec_fp_exec #(
         if (mask_dest && f6 == 6'h1c) result_q <= lane_result ^ 64'd1;
         if (reduce_op && active_q) acc_q <= lane_result;
         flags_q <= active_q ? lane_flags : 5'b0;
+        if (reduce_op && following_idx < limit_q && active_q)
+          acc_flags_q <= acc_flags_q | lane_flags;
       end
       FORMAT: begin
-        o_waddr <= vd + 5'(dbyte >> ByteBits);
-        o_wdata <= VLEN'(result_q) << (8 * int'(dbyte[ByteBits-1:0]));
-        o_wbe   <= ((Bytes'(1) << (4'd1 << dw)) - Bytes'(1)) << int'(dbyte[ByteBits-1:0]);
+        serial_waddr_q <= vd + 5'(dbyte >> ByteBits);
+        serial_wdata_q <= VLEN'(result_q) << (8 * int'(dbyte[ByteBits-1:0]));
+        serial_wbe_q   <= ((Bytes'(1) << (4'd1 << dw)) - Bytes'(1)) << int'(dbyte[ByteBits-1:0]);
         if (mask_dest) begin
-          o_waddr <= vd;
-          o_wdata <= (regs_q[2] & ~(VLEN'(1) << idx_q)) | (VLEN'(result_q[0]) << idx_q);
-          o_wbe   <= Bytes'(1) << (idx_q >> 3);
+          serial_waddr_q <= vd;
+          serial_wdata_q <= (regs_q[2] & ~(VLEN'(1) << idx_q)) | (VLEN'(result_q[0]) << idx_q);
+          serial_wbe_q   <= Bytes'(1) << (idx_q >> 3);
         end
         acc_flags_q <= acc_flags_q | flags_q;
       end
-      ADVANCE:  idx_q <= idx_q + 1;
-      default:  ;
+      STREAM:
+      if (stream_step) begin
+        idx_q <= following_idx;
+        a_q <= cut(64'(regs_q[0] >> (8 * int'(following_abyte[ByteBits-1:0]))), aw);
+        b_q <= scalar_form ? unbox(
+            scalar_q, sew_q
+        ) : cut(
+            64'(regs_q[1] >> (8 * int'(following_bbyte[ByteBits-1:0]))), bw
+        );
+        c_q <= cut(64'(regs_q[2] >> (8 * int'(following_dbyte[ByteBits-1:0]))), dw);
+        active_q <= insn_q[25] || mask_q[MaskBits'(following_idx)];
+      end
+      DRAIN: o_flags <= acc_flags_q;
+      BCAST_FORMAT: begin
+        serial_waddr_q <= vd + 5'((idx_q << dw) >> ByteBits);
+        for (int b = 0; b < Bytes; b++) begin
+          serial_wdata_q[b*8+:8] <= 8'(unbox(scalar_q, sew_q) >> (8 * (b & ((1 << dw) - 1))));
+          serial_wbe_q[b] <= (((idx_q << dw) & ~16'(Bytes-1)) + 16'(b) >= (idx_q << dw)) &&
+              (((idx_q << dw) & ~16'(Bytes-1)) + 16'(b) < (limit_q << dw));
+        end
+      end
+      BCAST_WRITE: idx_q <= ((idx_q >> (ByteBits - int'(dw))) + 1) << (ByteBits - int'(dw));
+      ADVANCE: begin
+        idx_q <= following_idx;
+        source_idx_q <= following_idx;
+      end
+      default: ;
     endcase
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge i_clk) begin
+    if (!i_rst) begin
+      assert (!(i_valid && !o_idle));
+      assert (tag_count_q <= 6'(TagDepth));
+      if (stream_q && lane_valid) begin
+        assert (tag_count_q != 0 && state != IDLE);
+        assert (tags_q[tag_head_q] < limit_q);
+      end
+      if (o_idle || o_flags_valid) assert (tag_count_q == 0 && !stream_we_q);
+      if (stream_launch) assert (idx_q < limit_q && active_q);
+    end
+  end
+`endif
 endmodule

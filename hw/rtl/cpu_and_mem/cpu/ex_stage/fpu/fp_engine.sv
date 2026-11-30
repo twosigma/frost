@@ -361,7 +361,9 @@ module fp_engine (
         d.cls   = CL_F2F;
         d.dst_d = 1'b1;
       end
-      riscv_pkg::FMV_X_D: d.cls = CL_MVXF;
+      // OPFVF transports raw scalar bits to the ROB and committed vector queue.
+      // NaN boxing and arithmetic flags belong to each active vector element.
+      riscv_pkg::FMV_X_D, riscv_pkg::VARITH_F: d.cls = CL_MVXF;
       riscv_pkg::FMV_D_X: begin
         d.cls   = CL_MVFX;
         d.dst_d = 1'b1;

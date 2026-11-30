@@ -155,7 +155,7 @@ MUL  >  MEM  >  ALU  >  ALU2  >  DIV  >  FP_DIV  >  FP_MUL  >  FP_ADD
 The FP engine and divider complete on the `FP_ADD` slot; the vector-config unit
 (`vsetvli`, `vsetivli`, `vsetvl`, with the vector unit present) on the `FP_MUL`
 slot; and, with the vector unit, off-head vector-to-scalar completions
-(`vmv.x.s`, `vfmv.f.s`, `vcpop.m`, `vfirst.m`) and head-executed `VARITH_F`,
+(`vmv.x.s`, `vfmv.f.s`, `vcpop.m`, `vfirst.m`) and head-executed
 `VARITH_C`, `VLOAD`, and `VSTORE` completions on the `FP_DIV` slot, through its
 test input, which `cpu_ooo` drives from the vector unit. The FP pipeline also
 completes on `FP_DIV`, whenever that input presents nothing. A completion that loses waits in its
@@ -212,8 +212,8 @@ faults and SC results.
 | `INT_RS`   | 16 (`INT_RS_DEPTH`) | ALU ops including LUI and AUIPC, shifts, Zba/Zbb/Zbs/Zbkb, Zicond, conditional branches, JALR, CSR\*, ECALL, EBREAK, PAUSE (a NOP with no operands), Zimop, Zcmop, Zihintntl, Zawrs (`wrs.nto`/`wrs.sto`), Zicbop (`prefetch.*`), with `VECTOR=1` OP-V integer/mask/slide/OPFVV vector arithmetic (`VARITH` and `VARITH_X`), and the illegal-instruction and fetch-fault markers |
 | `MUL_RS`   | 4     | MUL/MULW/MULH\*/CLMUL/CLMULH/CLMULR/DIV\*/REM\*, and with `VECTOR=1` `vsetvli`, `vsetivli`, and `vsetvl` |
 | `MEM_RS`   | 8     | All loads and stores (INT and FP), AMO\*, LR.W, LR.D, SC.W, SC.D, FENCE, FENCE.I, SFENCE.VMA, `cbo.zero`, `cbo.clean`, `cbo.flush`, `cbo.inval`, `sinval.vma`, `sfence.w.inval`, and `sfence.inval.ir` |
-| `FP_RS`    | 6     | Every F, D, Zfhmin, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\* |
-| (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_F`, `VARITH_C`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
+| `FP_RS`    | 6     | Every F, D, Zfhmin, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\*, and the scalar operand of `VARITH_F` |
+| (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_C`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
 
 `INT_RS_DEPTH` must be a power of two from 2 to 32. The INT RS's second issue
 port considers only the lowest eight entries (`riscv_pkg::IntRsIssue2Window`).

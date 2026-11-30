@@ -14,7 +14,10 @@
  *    limitations under the License.
  */
 
-// One committed FP element. Width codes are log2(bytes), as in vsew.
+// Committed FP elements of one instruction. Width codes are log2(bytes).
+// Arithmetic and conversions accept one element per cycle. The
+// caller keeps the operation class and widths fixed until all results drain.
+// Divide and reciprocal estimates retain their iterative acceptance interval.
 // kind: 0 FMA, 1 miscellaneous, 2 divide/sqrt, 3 FP-to-integer,
 // 4 integer-to-FP, 5 FP-to-FP, 6 reciprocal estimate. Widening arithmetic
 // converts each narrow operand exactly before launching the wider FMA.
@@ -42,33 +45,102 @@ module vec_fp_lane (
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  typedef enum logic [3:0] {
-    IDLE,
-    CHECK_A,
-    CONVERT_A,
-    WAIT_A,
-    CHECK_B,
-    CONVERT_B,
-    WAIT_B,
-    EXECUTE,
-    WAIT_RESULT
-  } state_e;
-  state_e state;
-  logic [2:0] kind_q, rm_q;
-  logic [3:0] op_q;
-  logic [1:0] aw_q, bw_q, dw_q;
-  logic signed_q, neg_prod_q, neg_add_q;
-  logic [63:0] a_q, b_q, c_q;
-  logic [4:0] flags_q;
+  logic [2:0] kind_q;
+  logic [1:0] aw_q, dw_q;
+  logic accept, widening;
+  logic [8:0] wide_valid_q;
+  logic [63:0] wide_a_q[9], wide_b_q[9], wide_c_q[9];
+  logic [1:0] wide_aw_q[9], wide_bw_q[9], wide_dw_q[9];
+  logic [3:0] wide_op_q[9];
+  logic [2:0] wide_rm_q[9];
+  logic [1:0] wide_neg_q[9];
+  logic fma_start;
+  logic [1:0] fma_dw;
+  logic [3:0] fma_op;
+  logic [2:0] fma_rm;
+  logic fma_neg_prod, fma_neg_add;
+  logic [63:0] fma_a, fma_b, fma_c;
+  logic [4:0] fma_input_flags;
+  logic [4:0] fma_extra_flags_q[15];
+  logic [3:0] div_ready, estimate_ready;
+  logic [3:0][63:0] widen_b_result;
+  logic [3:0][ 4:0] widen_b_flags;
+  assign accept = i_valid && o_ready;
+  assign widening = i_kind == 0 && (i_aw != i_dw || i_bw != i_dw);
+  assign o_ready = i_kind == 2 ? div_ready[i_dw] : i_kind == 6 ? estimate_ready[i_dw] : 1'b1;
+  assign div_ready[0] = 1'b0;
+  assign estimate_ready[0] = 1'b0;
+  assign widen_b_result[0] = '0;
+  assign widen_b_result[1] = '0;
+  assign widen_b_flags[0] = '0;
+  assign widen_b_flags[1] = '0;
+
+  // Both narrow operands widen in parallel. The addend and any already-wide
+  // operand follow the same nine-register path as vec_f2f, including stage 0.
+  for (genvar d = 2; d <= 3; d++) begin : g_widen_b
+    localparam int SW = 8 << (d - 1);
+    localparam int DW = 8 << d;
+    localparam int SE = d == 2 ? 5 : 8;
+    localparam int DE = d == 2 ? 8 : 11;
+    logic [DW-1:0] result;
+    vec_f2f #(
+        .SEXP (SE),
+        .SFRAC(SW - SE - 1),
+        .DEXP (DE),
+        .DFRAC(DW - DE - 1)
+    ) u_convert (
+        .i_clk(i_clk),
+        .i_rst(i_rst),
+        .i_valid(accept && widening && i_bw != i_dw && i_dw == 2'(d)),
+        .i_rm(3'd0),
+        .i_a(i_b[SW-1:0]),
+        .o_valid(),
+        .o_result(result),
+        .o_flags(widen_b_flags[d])
+    );
+    assign widen_b_result[d] = 64'(result);
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) wide_valid_q <= '0;
+    else wide_valid_q <= {wide_valid_q[7:0], accept && widening};
+    if (accept) begin
+      kind_q <= i_kind;
+      aw_q   <= i_aw;
+      dw_q   <= i_dw;
+    end
+    wide_a_q[0]   <= i_a;
+    wide_b_q[0]   <= i_b;
+    wide_c_q[0]   <= i_c;
+    wide_aw_q[0]  <= i_aw;
+    wide_bw_q[0]  <= i_bw;
+    wide_dw_q[0]  <= i_dw;
+    wide_op_q[0]  <= i_op;
+    wide_rm_q[0]  <= i_rm;
+    wide_neg_q[0] <= {i_neg_prod, i_neg_add};
+    for (int k = 1; k < 9; k++) begin
+      wide_a_q[k]   <= wide_a_q[k-1];
+      wide_b_q[k]   <= wide_b_q[k-1];
+      wide_c_q[k]   <= wide_c_q[k-1];
+      wide_aw_q[k]  <= wide_aw_q[k-1];
+      wide_bw_q[k]  <= wide_bw_q[k-1];
+      wide_dw_q[k]  <= wide_dw_q[k-1];
+      wide_op_q[k]  <= wide_op_q[k-1];
+      wide_rm_q[k]  <= wide_rm_q[k-1];
+      wide_neg_q[k] <= wide_neg_q[k-1];
+    end
+    fma_extra_flags_q[0] <= fma_input_flags;
+    for (int k = 1; k < 15; k++) fma_extra_flags_q[k] <= fma_extra_flags_q[k-1];
+  end
+
   logic [1:0] cv_sw, cv_dw;
   logic [63:0] cv_a;
   logic [2:0] cv_rm;
   logic cv_start;
-  assign cv_sw = (state == CONVERT_B || state == WAIT_B) ? bw_q : aw_q;
-  assign cv_dw = dw_q;
-  assign cv_a = (state == CONVERT_B || state == WAIT_B) ? b_q : a_q;
-  assign cv_rm = kind_q == 5 ? rm_q : 3'd0;
-  assign cv_start = state == CONVERT_A || state == CONVERT_B || (state == EXECUTE && kind_q == 5);
+  assign cv_sw = i_aw;
+  assign cv_dw = i_dw;
+  assign cv_a = i_a;
+  assign cv_rm = i_kind == 5 ? i_rm : 3'd0;
+  assign cv_start = accept && (i_kind == 5 || (widening && i_aw != i_dw));
 
   logic [3:0] fma_v, misc_v, div_v, estimate_v;
   logic [3:0][63:0] fma_r, misc_r, div_r, estimate_r;
@@ -97,14 +169,14 @@ module vec_fp_lane (
       ) u_fma (
           .i_clk(i_clk),
           .i_rst(i_rst),
-          .i_valid(state == EXECUTE && kind_q == 0 && dw_q == 2'(w)),
-          .i_op(op_q[1:0]),
-          .i_neg_prod(neg_prod_q),
-          .i_neg_add(neg_add_q),
-          .i_rm(rm_q),
-          .i_a(a_q[W-1:0]),
-          .i_b(b_q[W-1:0]),
-          .i_c(op_q[1:0] == 2 ? b_q[W-1:0] : c_q[W-1:0]),
+          .i_valid(fma_start && fma_dw == 2'(w)),
+          .i_op(fma_op[1:0]),
+          .i_neg_prod(fma_neg_prod),
+          .i_neg_add(fma_neg_add),
+          .i_rm(fma_rm),
+          .i_a(fma_a[W-1:0]),
+          .i_b(fma_b[W-1:0]),
+          .i_c(fma_op[1:0] == 2 ? fma_b[W-1:0] : fma_c[W-1:0]),
           .o_valid(fma_v[w]),
           .o_result(fr),
           .o_flags(fma_f[w])
@@ -115,10 +187,10 @@ module vec_fp_lane (
       ) u_misc (
           .i_clk(i_clk),
           .i_rst(i_rst),
-          .i_valid(state == EXECUTE && kind_q == 1 && dw_q == 2'(w)),
-          .i_op(op_q),
-          .i_a(a_q[W-1:0]),
-          .i_b(b_q[W-1:0]),
+          .i_valid(accept && i_kind == 1 && i_dw == 2'(w)),
+          .i_op(i_op),
+          .i_a(i_a[W-1:0]),
+          .i_b(i_b[W-1:0]),
           .o_valid(misc_v[w]),
           .o_result(mr),
           .o_flags(misc_f[w])
@@ -129,12 +201,12 @@ module vec_fp_lane (
       ) u_div (
           .i_clk(i_clk),
           .i_rst(i_rst),
-          .i_valid(state == EXECUTE && kind_q == 2 && dw_q == 2'(w)),
-          .o_ready(),
-          .i_sqrt(op_q[0]),
-          .i_rm(rm_q),
-          .i_a(a_q[W-1:0]),
-          .i_b(b_q[W-1:0]),
+          .i_valid(accept && i_kind == 2 && i_dw == 2'(w)),
+          .o_ready(div_ready[w]),
+          .i_sqrt(i_op[0]),
+          .i_rm(i_rm),
+          .i_a(i_a[W-1:0]),
+          .i_b(i_b[W-1:0]),
           .o_valid(div_v[w]),
           .o_result(dr),
           .o_flags(div_f[w])
@@ -145,11 +217,11 @@ module vec_fp_lane (
       ) u_estimate (
           .i_clk(i_clk),
           .i_rst(i_rst),
-          .i_valid(state == EXECUTE && kind_q == 6 && dw_q == 2'(w)),
-          .o_ready(),
-          .i_rsqrt(op_q[0]),
-          .i_rm(rm_q),
-          .i_a(a_q[W-1:0]),
+          .i_valid(accept && i_kind == 6 && i_dw == 2'(w)),
+          .o_ready(estimate_ready[w]),
+          .i_rsqrt(i_op[0]),
+          .i_rm(i_rm),
+          .i_a(i_a[W-1:0]),
           .o_valid(estimate_v[w]),
           .o_result(er),
           .o_flags(estimate_f[w])
@@ -159,6 +231,8 @@ module vec_fp_lane (
       assign div_r[w] = 64'(dr);
       assign estimate_r[w] = 64'(er);
     end else begin : g_no_units
+      assign div_ready[w] = 1'b0;
+      assign estimate_ready[w] = 1'b0;
       assign fma_v[w] = 1'b0;
       assign misc_v[w] = 1'b0;
       assign div_v[w] = 1'b0;
@@ -192,10 +266,10 @@ module vec_fp_lane (
         ) u_convert (
             .i_clk(i_clk),
             .i_rst(i_rst),
-            .i_valid(state == EXECUTE && kind_q == 3 && aw_q == 2'(s) && dw_q == 2'(d)),
-            .i_signed(signed_q),
-            .i_rm(rm_q),
-            .i_a(a_q[SW-1:0]),
+            .i_valid(accept && i_kind == 3 && i_aw == 2'(s) && i_dw == 2'(d)),
+            .i_signed(i_signed),
+            .i_rm(i_rm),
+            .i_a(i_a[SW-1:0]),
             .o_valid(f2i_v[s][d]),
             .o_result(result),
             .o_flags(f2i_f[s][d])
@@ -215,10 +289,10 @@ module vec_fp_lane (
         ) u_convert (
             .i_clk(i_clk),
             .i_rst(i_rst),
-            .i_valid(state == EXECUTE && kind_q == 4 && aw_q == 2'(s) && dw_q == 2'(d)),
-            .i_signed(signed_q),
-            .i_rm(rm_q),
-            .i_a(a_q[SW-1:0]),
+            .i_valid(accept && i_kind == 4 && i_aw == 2'(s) && i_dw == 2'(d)),
+            .i_signed(i_signed),
+            .i_rm(i_rm),
+            .i_a(i_a[SW-1:0]),
             .o_valid(i2f_v[s][d]),
             .o_result(result),
             .o_flags(i2f_f[s][d])
@@ -254,6 +328,20 @@ module vec_fp_lane (
       end
     end
   end
+  assign fma_start = wide_valid_q[8] || (accept && i_kind == 0 && !widening);
+  assign fma_dw = wide_valid_q[8] ? wide_dw_q[8] : i_dw;
+  assign fma_op = wide_valid_q[8] ? wide_op_q[8] : i_op;
+  assign fma_rm = wide_valid_q[8] ? wide_rm_q[8] : i_rm;
+  assign {fma_neg_prod, fma_neg_add} = wide_valid_q[8] ? wide_neg_q[8] : {i_neg_prod, i_neg_add};
+  assign fma_a = !wide_valid_q[8] ? i_a : wide_aw_q[8] == wide_dw_q[8] ?
+      wide_a_q[8] : f2f_r[wide_aw_q[8]][wide_dw_q[8]];
+  assign fma_b = !wide_valid_q[8] ? i_b : wide_bw_q[8] == wide_dw_q[8] ?
+      wide_b_q[8] : widen_b_result[wide_dw_q[8]];
+  assign fma_c = wide_valid_q[8] ? wide_c_q[8] : i_c;
+  assign fma_input_flags = !wide_valid_q[8] ? 5'b0 :
+      (wide_aw_q[8] == wide_dw_q[8] ? 5'b0 : f2f_f[wide_aw_q[8]][wide_dw_q[8]]) |
+      (wide_bw_q[8] == wide_dw_q[8] ? 5'b0 : widen_b_flags[wide_dw_q[8]]);
+
   logic result_valid;
   logic [63:0] result;
   logic [4:0] flags;
@@ -265,7 +353,7 @@ module vec_fp_lane (
       0: begin
         result_valid = fma_v[dw_q];
         result = fma_r[dw_q];
-        flags = fma_f[dw_q];
+        flags = fma_f[dw_q] | fma_extra_flags_q[14];
       end
       1: begin
         result_valid = misc_v[dw_q];
@@ -300,57 +388,10 @@ module vec_fp_lane (
       default: ;
     endcase
   end
-  assign o_ready = state == IDLE;
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      state   <= IDLE;
-      o_valid <= 1'b0;
-    end else begin
-      o_valid <= 1'b0;
-      case (state)
-        IDLE:
-        if (i_valid) begin
-          kind_q <= i_kind;
-          op_q <= i_op;
-          aw_q <= i_aw;
-          bw_q <= i_bw;
-          dw_q <= i_dw;
-          rm_q <= i_rm;
-          signed_q <= i_signed;
-          neg_prod_q <= i_neg_prod;
-          neg_add_q <= i_neg_add;
-          a_q <= i_a;
-          b_q <= i_b;
-          c_q <= i_c;
-          flags_q <= '0;
-          state <= CHECK_A;
-        end
-        CHECK_A:   state <= kind_q == 0 && aw_q != dw_q ? CONVERT_A : CHECK_B;
-        CONVERT_A: state <= WAIT_A;
-        WAIT_A:
-        if (f2f_v[aw_q][dw_q]) begin
-          a_q <= f2f_r[aw_q][dw_q];
-          flags_q <= flags_q | f2f_f[aw_q][dw_q];
-          state <= CHECK_B;
-        end
-        CHECK_B:   state <= kind_q == 0 && bw_q != dw_q ? CONVERT_B : EXECUTE;
-        CONVERT_B: state <= WAIT_B;
-        WAIT_B:
-        if (f2f_v[bw_q][dw_q]) begin
-          b_q <= f2f_r[bw_q][dw_q];
-          flags_q <= flags_q | f2f_f[bw_q][dw_q];
-          state <= EXECUTE;
-        end
-        EXECUTE:   state <= WAIT_RESULT;
-        WAIT_RESULT:
-        if (result_valid) begin
-          o_result <= result;
-          o_flags <= flags_q | flags;
-          o_valid <= 1'b1;
-          state <= IDLE;
-        end
-        default:   state <= IDLE;
-      endcase
-    end
+    if (i_rst) o_valid <= 1'b0;
+    else o_valid <= result_valid;
+    o_result <= result;
+    o_flags  <= flags;
   end
 endmodule

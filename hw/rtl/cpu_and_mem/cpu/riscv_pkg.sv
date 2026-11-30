@@ -3802,15 +3802,13 @@ package riscv_pkg;
       FCVTMOD_W_D, FLEQ_S, FLTQ_S, FLEQ_D, FLTQ_D,
       FCLASS_S, FCLASS_D,
       FSGNJ_S, FSGNJN_S, FSGNJX_S,
-      FSGNJ_D, FSGNJN_D, FSGNJX_D:
+      FSGNJ_D, FSGNJN_D, FSGNJX_D, VARITH_F:
       get_rs_type = RS_FP;
 
       // Instructions that don't need RS (dispatch directly to Reorder Buffer).
       // SRET and DRET ride the MRET machinery.
-      // VTOX, VTOF, VARITH_F, VARITH_C, VLOAD and VSTORE complete from the vector unit at
-      // the ROB head.
-      JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_F, VARITH_C, VLOAD, VSTORE:
-      get_rs_type = RS_NONE;
+      // VTOX/VTOF complete off-head; OP-VE bounds and memory use head service.
+      JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_C, VLOAD, VSTORE: get_rs_type = RS_NONE;
 
       default: get_rs_type = RS_INT;  // Default fallback
     endcase
@@ -3914,7 +3912,7 @@ package riscv_pkg;
       FCVT_S_D, FCVT_D_S, FCVT_S_H, FCVT_H_S, FCVT_D_H, FCVT_H_D,
       // Zfa (FLI reads no register)
       FMINM_S, FMAXM_S, FMINM_D, FMAXM_D, FROUND_S, FROUNDNX_S, FROUND_D, FROUNDNX_D,
-      FCVTMOD_W_D, FLEQ_S, FLTQ_S, FLEQ_D, FLTQ_D:
+      FCVTMOD_W_D, FLEQ_S, FLTQ_S, FLEQ_D, FLTQ_D, VARITH_F:
       uses_fp_rs1 = 1'b1;
 
       default: uses_fp_rs1 = 1'b0;
