@@ -14,7 +14,7 @@ ctx_cover: timeout 600
 route_bmc: mode bmc
 route_bmc: depth 20
 route_bmc: aigsmt boolector
-route_bmc: timeout 1800
+route_bmc: timeout 2400
 
 [engines]
 ctx_bmc: abc bmc3

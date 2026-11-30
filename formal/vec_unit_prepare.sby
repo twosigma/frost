@@ -19,7 +19,9 @@ cover: mode cover
 write_port_cover: depth 90
 store_walk_cover: depth 90
 arith_cover: depth 50
-cover: timeout 300
+write_port_cover: timeout 300
+store_walk_cover: timeout 300
+arith_cover: timeout 600
 
 [engines]
 write_port_bmc: abc bmc3
