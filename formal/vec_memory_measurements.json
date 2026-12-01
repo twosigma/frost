@@ -1,0 +1,394 @@
+{
+  "reference_revision": "3f0dfa615012f6707b0ed498f272ed275b003af0",
+  "measurement_kind": "Maximum original or rerun SBY elapsed wall seconds; pytest call seconds for mutations",
+  "tasks": [
+    {
+      "target": "vec_head_mmu",
+      "task": "bmc",
+      "seconds": 47
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "cover",
+      "seconds": 72
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "stride_bmc",
+      "seconds": 266
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "stride_fault_e0_bmc",
+      "seconds": 178
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "stride_fault_e2_bmc",
+      "seconds": 215
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "stride_cover",
+      "seconds": 153
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_bmc",
+      "seconds": 204
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_fault_e0_bmc",
+      "seconds": 137
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_fault_e2_bmc",
+      "seconds": 207
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_irq_bmc",
+      "seconds": 119
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_irq_resume_bmc",
+      "seconds": 220
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_cover",
+      "seconds": 336
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_bmc",
+      "seconds": 358
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_fault_bmc",
+      "seconds": 384
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_irq_bmc",
+      "seconds": 374
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_seg_bmc",
+      "seconds": 243
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_seg_fault_bmc",
+      "seconds": 271
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_seg_irq_bmc",
+      "seconds": 232
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "uncached_cover",
+      "seconds": 383
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "run_hold_prove",
+      "seconds": 12
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "run_hold_cover",
+      "seconds": 637
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "span_lemma_prove",
+      "seconds": 12
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "stride_lemma_prove",
+      "seconds": 14
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "index_lemma_prove",
+      "seconds": 17
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "page_reuse_prove",
+      "seconds": 4
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "page_reuse_cover",
+      "seconds": 4
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "reuse_evict_bmc",
+      "seconds": 367
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "reuse_evict_cover",
+      "seconds": 35
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "reuse_inval_bmc",
+      "seconds": 202
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "reuse_inval_cover",
+      "seconds": 127
+    },
+    {
+      "target": "vec_head_mmu",
+      "task": "reuse_rules_prove",
+      "seconds": 9
+    },
+    {
+      "target": "vec_head_prepare",
+      "task": "prepare_bmc",
+      "seconds": 733
+    },
+    {
+      "target": "vec_head_prepare",
+      "task": "prepare_cover",
+      "seconds": 147
+    },
+    {
+      "target": "vec_sector",
+      "task": "prove_lemmas_ff",
+      "seconds": 35
+    },
+    {
+      "target": "vec_sector",
+      "task": "prove_lemmas_stride",
+      "seconds": 29
+    },
+    {
+      "target": "vec_sector",
+      "task": "prove_masks_ff",
+      "seconds": 42
+    },
+    {
+      "target": "vec_sector",
+      "task": "prove_masks_stride",
+      "seconds": 24
+    },
+    {
+      "target": "vec_sector",
+      "task": "prove_control_ff",
+      "seconds": 584
+    },
+    {
+      "target": "vec_sector",
+      "task": "prove_control_stride",
+      "seconds": 639
+    },
+    {
+      "target": "vec_sector",
+      "task": "bmc_value_ff",
+      "seconds": 58
+    },
+    {
+      "target": "vec_sector",
+      "task": "bmc_value_stride",
+      "seconds": 54
+    },
+    {
+      "target": "vec_sector",
+      "task": "cover_ff",
+      "seconds": 304
+    },
+    {
+      "target": "vec_sector",
+      "task": "cover_stride",
+      "seconds": 286
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "write_port_bmc",
+      "seconds": 2358,
+      "reference_seconds": 2302,
+      "rerun_seconds": 2358
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "write_port_cover",
+      "seconds": 67
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_bmc",
+      "seconds": 3861
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "store_walk_cover",
+      "seconds": 95
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "arith_bmc",
+      "seconds": 631
+    },
+    {
+      "target": "vec_unit_prepare",
+      "task": "arith_cover",
+      "seconds": 240
+    },
+    {
+      "target": "vec_vmu",
+      "task": "bmc",
+      "seconds": 1351
+    },
+    {
+      "target": "vec_vmu",
+      "task": "cover",
+      "seconds": 24
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "ctx_bmc",
+      "seconds": 468
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "ctx_cover",
+      "seconds": 40
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "route_bmc",
+      "seconds": 995
+    },
+    {
+      "target": "wfi_commit_guard",
+      "task": "prove",
+      "seconds": 16
+    },
+    {
+      "target": "wfi_commit_guard",
+      "task": "cover",
+      "seconds": 22
+    },
+    {
+      "target": "wfi_commit_guard",
+      "task": "retirement_prove",
+      "seconds": 12
+    },
+    {
+      "target": "wfi_commit_guard",
+      "task": "retirement_cover",
+      "seconds": 18
+    }
+  ],
+  "mutations": [
+    {
+      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[prepare_park]",
+      "seconds": 8.71
+    },
+    {
+      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[launch_advance]",
+      "seconds": 8.61
+    },
+    {
+      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[prepare_cancel]",
+      "seconds": 8.18
+    },
+    {
+      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[index_recapture]",
+      "seconds": 7.96
+    },
+    {
+      "case": "tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[store_read]",
+      "seconds": 6.76
+    },
+    {
+      "case": "tests/test_vec_head_mmu_lemma_mutations.py::test_span_bmc_rejects_partial_boundary",
+      "seconds": 16.9
+    },
+    {
+      "case": "tests/test_vec_head_mmu_lemma_mutations.py::test_stride_bmc_rejects_fault_vstart",
+      "seconds": 11.85
+    },
+    {
+      "case": "tests/test_vec_head_mmu_lemma_mutations.py::test_stride_lemmas_reject_walk_before_drain",
+      "seconds": 9.92
+    },
+    {
+      "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[page1_slot_reference]",
+      "seconds": 151.43
+    },
+    {
+      "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[invalidation_ignored]",
+      "seconds": 7.97
+    },
+    {
+      "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[noncanonical_page1_hit]",
+      "seconds": 7.65
+    },
+    {
+      "case": "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[admission]",
+      "seconds": 32.37
+    },
+    {
+      "case": "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[prepared_fault]",
+      "seconds": 30.36
+    },
+    {
+      "case": "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[epoch]",
+      "seconds": 27.3
+    },
+    {
+      "case": "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[store_walk]",
+      "seconds": 15.69
+    },
+    {
+      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[completion]",
+      "seconds": 71.74
+    },
+    {
+      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[memory_war]",
+      "seconds": 38.27
+    },
+    {
+      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[memory_raw]",
+      "seconds": 35.45
+    },
+    {
+      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[early_completion]",
+      "seconds": 29.54
+    },
+    {
+      "case": "tests/test_vec_vmu_mutations.py::test_vec_vmu_context_rejects_planted_bug[register_order]",
+      "seconds": 29.25
+    },
+    {
+      "case": "tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[group_sources]",
+      "seconds": 1913.58
+    },
+    {
+      "case": "tests/test_vec_unit_prepare_mutations.py::test_vec_unit_arith_rejects_planted_bug[aux_release]",
+      "seconds": 637.28
+    },
+    {
+      "case": "tests/test_vec_sector_mutations.py::test_vec_sector_rejects_response_class_mutation",
+      "rerun_seconds": 31.29,
+      "seconds": 31.29,
+      "source_sha256": "04d975d46f7926b7e752ebc7a5638d798943c685aef6a23d3b95c5df985de1f4"
+    }
+  ]
+}

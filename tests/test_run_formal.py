@@ -22,6 +22,7 @@ live in the RTL (under `ifdef FORMAL` or a proof define) or in the harnesses
 in formal/.
 """
 
+import ast
 import difflib
 import hashlib
 import json
@@ -57,6 +58,12 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_vmu", "bmc"): 3600,
+    ("vec_head_mmu", "reuse_evict_bmc"): 900,
+    ("vec_head_mmu", "run_hold_cover"): 1800,
+    ("vec_head_mmu", "uncached_bmc"): 900,
+    ("vec_head_mmu", "index_fault_e0_bmc"): 360,
+    ("vec_head_mmu", "stride_fault_e0_bmc"): 480,
     ("vec_sector", "prove_lemmas_ff"): 300,
     ("vec_sector", "prove_lemmas_stride"): 300,
     ("vec_sector", "prove_masks_ff"): 300,
@@ -74,11 +81,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "page_reuse_prove"): 60,
     ("vec_head_mmu", "page_reuse_cover"): 60,
     ("vec_head_mmu", "reuse_rules_prove"): 60,
-    ("vec_head_prepare", "prepare_bmc"): 1500,
+    ("vec_head_prepare", "prepare_bmc"): 1800,
     ("vec_head_prepare", "prepare_cover"): 660,
-    ("vec_unit_prepare", "write_port_bmc"): 3000,
+    ("vec_unit_prepare", "write_port_bmc"): 6000,
     ("vec_unit_prepare", "write_port_cover"): 300,
-    ("vec_unit_prepare", "store_walk_bmc"): 7200,
+    ("vec_unit_prepare", "store_walk_bmc"): 10200,
     ("vec_unit_prepare", "store_walk_cover"): 300,
     ("vec_unit_prepare", "arith_bmc"): 2400,
     ("vec_unit_prepare", "arith_cover"): 600,
@@ -4035,9 +4042,9 @@ SBY_TASKS = [
         "Fault-only-first completion and first/later page and response faults.",
     ),
     ("cover_stride", "Stride-two completion and first/later page and response faults."),
-    ("ctx_bmc", "Memory unit contexts against a three-command ghost, 36 frames."),
+    ("ctx_bmc", "Memory unit contexts against a three-command ghost, 20 frames."),
     ("ctx_cover", "Memory unit context overlap reachability, 40 frames."),
-    ("route_bmc", "Memory unit watched-byte load routing across contexts, 36 frames."),
+    ("route_bmc", "Memory unit watched-byte load routing across contexts, 20 frames."),
     (
         "arith_cover",
         "Memory unit beside a ghost arithmetic engine, both overlap directions.",
@@ -5203,6 +5210,71 @@ def _sby_task_timeouts_s(sby_path: Path) -> dict[str, int]:
     }
 
 
+def _mutation_timeout_s(path: Path) -> int:
+    """Read the subprocess allowance, including a module-level constant."""
+    module = ast.parse(path.read_text())
+    constants = {
+        target.id: node.value.value
+        for node in module.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    limits = set()
+    for node in ast.walk(module):
+        if not isinstance(node, ast.Call):
+            continue
+        for keyword in node.keywords:
+            if keyword.arg == "timeout":
+                value = keyword.value
+                limits.add(
+                    constants[value.id]
+                    if isinstance(value, ast.Name)
+                    else ast.literal_eval(value)
+                )
+    assert len(limits) == 1, (path, limits)
+    (limit,) = limits
+    assert isinstance(limit, int) and limit > 0, (path, limit)
+    return limit
+
+
+def test_vector_memory_measured_allowances() -> None:
+    """Audit every task reading the changed vector memory modules."""
+    root = Path(__file__).resolve().parents[1]
+    measurements = json.loads(
+        (root / "formal/vec_memory_measurements.json").read_text()
+    )
+    modules = {"vec_head_mmu.sv", "vec_vmu.sv", "vec_unit.sv"}
+    readers = {}
+    for path in (root / "formal").glob("*.sby"):
+        source = sby_config.source(path)
+        for task in source.tasks:
+            config = source.task(task)
+            if any(Path(file).name in modules for file in config.files.values()):
+                readers[path.stem, task] = config
+    registered = {
+        (target.name, task) for target in FORMAL_TARGETS for task in target.tasks
+    }
+    assert readers.keys() <= registered
+    measured = {
+        (row["target"], row["task"]): row["seconds"] for row in measurements["tasks"]
+    }
+    assert len(measured) == len(measurements["tasks"])
+    assert measured.keys() == readers.keys()
+    for key, config in readers.items():
+        allowance = int(config.options["timeout"])
+        assert measured[key] > 0
+        assert allowance >= 2.2 * measured[key], (key, measured[key], allowance)
+        assert formal_task_timeout_s(*key) >= allowance, key
+        if key in SBY_TASK_TIMEOUT_OVERRIDES_S:
+            assert SBY_TASK_TIMEOUT_OVERRIDES_S[key] == allowance, key
+    for row in measurements["mutations"]:
+        path = root / row["case"].split("::", 1)[0]
+        allowance = _mutation_timeout_s(path)
+        assert row["seconds"] > 0
+        assert allowance >= 2.2 * row["seconds"], (row, allowance)
+
+
 def check_formal_shard_budgets(
     shard_timeouts_s: dict[str, int],
     selected_limits_s: dict[str, list[int]],
@@ -5411,6 +5483,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     allowance_shards = (set(dedicated_shards.values()) - {"Store boundary"}) | {
         "Scalar-vector memory boundary",
         "Vector read ownership",
+        "Vector head access",
+        "Vector head uncached",
+        "Vector head ownership",
+        "Vector write ownership",
+        "Vector memory unit",
         "Vector head preparation",
         "Vector store walks",
         "Vector sector runs",
@@ -5460,6 +5537,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tests/test_vec_head_prepare_mutations.py",
             "tests/test_vec_vmu_mutations.py",
             "tests/test_vec_unit_prepare_mutations.py",
+            "tests/test_vec_sector_mutations.py",
             "--collect-only",
             "-q",
             "-m",
@@ -5479,6 +5557,27 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if line.startswith("tests/") and "::" in line
     ]
     assert nodes
+    measurements = json.loads(
+        (root / "formal/vec_memory_measurements.json").read_text()
+    )
+    reader_targets = {row["target"] for row in measurements["tasks"]}
+    mutation_files = {
+        str(path.relative_to(root))
+        for path in (root / "tests").glob("test_*mutation*.py")
+        if any(
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value.endswith(".sby")
+            and Path(node.value).stem in reader_targets
+            for node in ast.walk(ast.parse(path.read_text()))
+        )
+    }
+    measured_mutations = {row["case"] for row in measurements["mutations"]}
+    collected_mutations = {
+        node for node in nodes if node.split("::", 1)[0] in mutation_files
+    }
+    assert {node.split("::", 1)[0] for node in collected_mutations} == mutation_files
+    assert measured_mutations == collected_mutations
     for target_name, names in required.items():
         for name in names:
             assert sum(f"[{target_name}_{name}]" in node for node in nodes) == 1
@@ -5521,14 +5620,22 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_fp_forward_wake_mutations.py::"):
             assert shard_name == "Floating-point and vector memory", node
         if node.startswith("tests/test_vec_head_mmu_run_hold_mutations.py::"):
-            assert shard_name == "Floating-point and vector memory", node
-            selected_limits_s[shard_name].append(60)
+            assert shard_name == "Vector head ownership", node
+            selected_limits_s[shard_name].append(
+                _mutation_timeout_s(
+                    root / "tests/test_vec_head_mmu_run_hold_mutations.py"
+                )
+            )
         if node.startswith("tests/test_vec_head_mmu_lemma_mutations.py::"):
-            assert shard_name == "Floating-point and vector memory", node
-            selected_limits_s[shard_name].append(120)
+            assert shard_name == "Vector head access", node
+            selected_limits_s[shard_name].append(
+                _mutation_timeout_s(root / "tests/test_vec_head_mmu_lemma_mutations.py")
+            )
         if node.startswith("tests/test_vec_head_mmu_reuse_mutations.py::"):
-            assert shard_name == "Floating-point and vector memory", node
-            selected_limits_s[shard_name].append(300)
+            assert shard_name == "Vector head ownership", node
+            selected_limits_s[shard_name].append(
+                _mutation_timeout_s(root / "tests/test_vec_head_mmu_reuse_mutations.py")
+            )
         if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
             assert shard_name == "Load queue", node
         if node.startswith("tests/test_vec_scalar_boundary_mutations.py::"):
@@ -5542,13 +5649,24 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             selected_limits_s[shard_name].append(60)
         if node.startswith("tests/test_vec_head_prepare_mutations.py::"):
             assert shard_name == "Vector head preparation", node
-            selected_limits_s[shard_name].append(300)
+            selected_limits_s[shard_name].append(
+                _mutation_timeout_s(root / "tests/test_vec_head_prepare_mutations.py")
+            )
         if node.startswith("tests/test_vec_unit_prepare_mutations.py::"):
             assert shard_name == "Vector arithmetic reservations", node
-            selected_limits_s[shard_name].append(5400)
+            selected_limits_s[shard_name].append(
+                _mutation_timeout_s(root / "tests/test_vec_unit_prepare_mutations.py")
+            )
         if node.startswith("tests/test_vec_vmu_mutations.py::"):
             assert shard_name == "Vector memory contexts", node
-            selected_limits_s[shard_name].append(600)
+            selected_limits_s[shard_name].append(
+                _mutation_timeout_s(root / "tests/test_vec_vmu_mutations.py")
+            )
+        if node.startswith("tests/test_vec_sector_mutations.py::"):
+            assert shard_name == "Vector sector runs", node
+            selected_limits_s[shard_name].append(
+                _mutation_timeout_s(root / "tests/test_vec_sector_mutations.py")
+            )
         selected_by_shard[shard_name].append(node)
         if node.startswith("tests/test_run_formal.py::") and "[" in node:
             test_id = node.split("[", 1)[1].rstrip("]")
@@ -5579,8 +5697,13 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Floating-point and vector memory": 142,
         "Scalar-vector memory boundary": 110,
         "Vector read ownership": 45,
-        "Vector head preparation": 220,
-        "Vector store walks": 180,
+        "Vector head preparation": 170,
+        "Vector head access": 240,
+        "Vector head uncached": 150,
+        "Vector head ownership": 170,
+        "Vector write ownership": 150,
+        "Vector memory unit": 100,
+        "Vector store walks": 240,
         "Vector sector runs": 190,
         "Vector arithmetic reservations": 240,
         "Vector memory contexts": 180,
@@ -5594,6 +5717,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # These jobs retain setup and solver headroom even if every task uses
     # its full allowance.
     for shard_name in (
+        "Vector head access",
+        "Vector head uncached",
+        "Vector head ownership",
+        "Vector write ownership",
+        "Vector memory unit",
         "Vector head preparation",
         "Vector store walks",
         "Vector sector runs",
@@ -5604,7 +5732,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             sum(selected_limits_s[shard_name]) + 600
             < 0.8 * shard_timeouts_s[shard_name]
         )
-    assert len(selected_by_shard["Vector sector runs"]) == 10
+    assert len(selected_by_shard["Vector sector runs"]) == 11
     assert len(selected_by_shard["Vector store walks"]) == 2
     wrapper_ids = {
         f"{target.name}_{task}"

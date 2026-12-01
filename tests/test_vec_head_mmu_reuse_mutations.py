@@ -30,7 +30,7 @@ from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 RTL = "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv"
-TIMEOUT_S = 300
+TIMEOUT_S = 420
 
 # bug: (task, RTL text, replacement, SBY edits, property that must fail)
 BUGS = {

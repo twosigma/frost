@@ -15,8 +15,11 @@
  */
 
 // Composed head and memory unit, with a single checked page crossing.
-// The walker and line client answer only accepted requests. Stalls, masks,
-// restart, first/later faults and cancellation are independent symbolic inputs.
+// The walker and line client answer only accepted requests. Service stalls,
+// faults, restart zero/one and masks (except elements 0, 1, 2 and 16) are symbolic.
+// Cancellation is permitted only before completion while a walker or accepted
+// line-client response is pending. Queued, handoff and writeback cancellation
+// are checked by the directed memory-unit and composed-unit benches.
 module vec_sector_formal #(
     parameter bit Stride2 = 1'b0
 ) (
