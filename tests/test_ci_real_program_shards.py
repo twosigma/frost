@@ -42,7 +42,13 @@ from test_run_cocotb import (
 )
 
 
-VECTOR_SHARDS = frozenset({"Vector programs", "Vector programs, memory and strides"})
+VECTOR_SHARDS = frozenset(
+    {
+        "Vector programs",
+        "Vector programs, memory and strides",
+        "Vector programs, scalar comparisons",
+    }
+)
 SPLIT_DEFAULT_SHARDS = frozenset(
     {
         "Fetch and branch prediction",
@@ -50,6 +56,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "Runtime and other",
         "Vector programs, memory and strides",
         "Vector programs",
+        "Vector programs, scalar comparisons",
         "NIC stress",
         "Memory stress",
     }
@@ -186,6 +193,18 @@ def real_program_shards(program_nodes: dict[str, str]) -> list[ProgramShard]:
         (tier, f"{SHARD_TITLE_PREFIX}{COMPLEMENT})") for tier in ("bram", "ddr")
     ], complements
     return _program_shards(rows, program_nodes)
+
+
+def test_vector_comparisons_use_one_normal_build_shard(
+    real_program_shards: list[ProgramShard],
+) -> None:
+    """Keep all widths together without duplicate tiers or coverage overhead."""
+    comparisons = {f"vec_perf_bench_v{width}" for width in (128, 256, 512)}
+    selected = [shard for shard in real_program_shards if shard.cases & comparisons]
+    assert len(selected) == 1
+    shard = selected[0]
+    assert shard.tier == "bram" and not shard.coverage
+    assert shard.cases == comparisons
 
 
 def test_toggle_shards_partition_covered_real_programs(
@@ -327,8 +346,10 @@ def test_registered_programs_have_one_ci_shard(
                 "debug_fatal_stop_with_engine",
             ) and matches != ["Debug and UART"]:
                 errors.append((name, tier, matches, ["Debug and UART"]))
-            if name.startswith("vec_") and (
-                len(matches) != 1 or matches[0] not in VECTOR_SHARDS
+            if (
+                name.startswith("vec_")
+                and expected
+                and (len(matches) != 1 or matches[0] not in VECTOR_SHARDS)
             ):
                 errors.append((name, tier, matches, sorted(VECTOR_SHARDS)))
             if not name.startswith("vec_") and any(
