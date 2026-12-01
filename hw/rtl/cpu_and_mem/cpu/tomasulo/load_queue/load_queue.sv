@@ -7029,7 +7029,7 @@ module load_queue #(
       cover_nonhead_load_evicts_staged_load :
       cover (f_past_valid && f_rst_n_q && sq_check_replace &&
              !(head_mem_stored_found || (i_addr_update.valid && head_mem_update_found)));
-      // Cached-slot exhaustion hold (not via external i_cached_resp_held) and
+      // Cached-slot exhaustion hold, independent of external i_cached_resp_held, and
       // full normal-AMO write-to-CDB completion inside the BMC bound.
       cover_cached_slots_full_hold :
       cover (&cs_valid && cached_launch_hold_q && !i_cached_resp_held && !mem_read_en);
