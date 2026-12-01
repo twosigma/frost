@@ -489,16 +489,16 @@ module vec_vmu #(
           buf_ready_q[resp_slot] <= 1'b0;
         end
       end else begin
-        // 1. Line-client responses, by the identity's own request kind
-        for (int s = 0; s < NumSlots; s++) begin
-          if (i_lc_resp_valid && (resp_slot == SlotBits'(s))) begin
-            if (buf_store_q[s]) begin
-              buf_valid_q[s] <= 1'b0;
-              buf_ready_q[s] <= 1'b0;
-            end else begin
-              buf_data_q[s]  <= i_lc_resp_data;
-              buf_ready_q[s] <= 1'b1;
-            end
+        // 1. Line-client responses, by the identity's own request kind. The
+        // data array takes one write at the response's slot, so it maps to
+        // distributed RAM instead of a register per bit with a decoded enable.
+        if (i_lc_resp_valid) begin
+          if (buf_store_q[resp_slot]) begin
+            buf_valid_q[resp_slot] <= 1'b0;
+            buf_ready_q[resp_slot] <= 1'b0;
+          end else begin
+            buf_data_q[resp_slot]  <= i_lc_resp_data;
+            buf_ready_q[resp_slot] <= 1'b1;
           end
         end
 
