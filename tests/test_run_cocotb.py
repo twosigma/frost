@@ -1478,7 +1478,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Timer interrupts in each cycle of a crypto instruction's ROB-head service "
                 f"and engine execution at VLEN {vlen}, with a handler that saves, changes "
-                "and restores vector state"
+                "and restores vector state; SHA-512 beat gaps, younger ECALLs and a "
+                "dependent scalar read of the second destination register"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
@@ -4046,7 +4047,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_engine_split",
             hdl_toplevel_module="vec_engine",
             description=(
-                f"Vector engine split-issue back-to-back hazards and o_grp_ready at VLEN {vlen}"
+                f"Vector engine split-issue hazards, crypto port handoff and o_grp_ready at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSPLIT_ISSUE=1"),
         )

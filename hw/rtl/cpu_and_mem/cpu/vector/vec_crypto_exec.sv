@@ -90,7 +90,7 @@ module vec_crypto_exec #(
   assign element = clmul ? idx_q[AddrBits-3:0] : {idx_q[AddrBits-3:2], word_q};
   assign byte_index = (sew_q == 3) ? {element[AddrBits-4:0], 3'b0} : {element, 2'b0};
   assign key_word = scalar_key ? (ByteBits - 2)'(word_q) : byte_index[ByteBits-1:2];
-  assign write_word = (sew_q == 3) ? result_q[64*word_q+:64] : 64'(result_q[32*word_q+:32]);
+  assign write_word = result_q[63:0];
   assign active = !clmul || insn_q[25] || mask_q[MaskBits'(idx_q)];
   assign split_group = !clmul && VLEN == 128 && sew_q == 3;
   assign last_beat = !split_group || word_q[1];
@@ -177,7 +177,7 @@ module vec_crypto_exec #(
         READ2: state <= CAPTURE;
         CAPTURE: state <= EXTRACT;
         EXTRACT: state <= clmul ? NEXT_WORD : last_beat ? LAUNCH : ADDRESS;
-        NEXT_WORD: state <= (clmul || word_q == 3) ? LAUNCH : ADDRESS;
+        NEXT_WORD: state <= LAUNCH;
         LAUNCH: state <= WAIT_RESULT;
         WAIT_RESULT: if (av || sv || gv || cv) state <= FORMAT;
         FORMAT: state <= WRITE;
@@ -229,7 +229,7 @@ module vec_crypto_exec #(
         end
         if (!clmul) word_q <= last_beat ? 2'd0 : 2'd2;
       end
-      NEXT_WORD: word_q <= (clmul || word_q == 3) ? 2'd0 : (word_q + 2'd1);
+      NEXT_WORD: word_q <= 2'd0;
       WAIT_RESULT:
       if (av || sv || gv || cv) begin
         result_q <= cv ? 256'(cr) : gv ? 256'(gr) : av ? 256'(ar) : sr;
@@ -254,7 +254,7 @@ module vec_crypto_exec #(
           end
         end
       end
-      WRITE: word_q <= clmul ? word_q + 2'd1 : last_beat ? 2'd0 : 2'd2;
+      WRITE: word_q <= last_beat ? 2'd0 : 2'd2;
       ADVANCE: begin
         word_q <= 0;
         idx_q  <= idx_q + (clmul ? 16'd1 : 16'd4);

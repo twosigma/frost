@@ -1662,10 +1662,14 @@ benches compare carry-less multiply, AES, SHA-2 and GHASH with independent
 element and group models. Each pair of runs uses different data at the same
 configuration and checks both the register image and completion time.
 Every legal group boundary is exercised as both a restart and a tail across
-the supported LMUL register groups. The benches check each write address and
+the supported LMUL register groups. Interior boundaries also combine a nonzero
+restart with an active body and a tail, including SHA-512 and both carry-less
+multiply forms. GHASH and GMUL use distinct registers for zero and field-identity
+keys, with nonzero multiplicands and explicit expected products. The benches check each write address and
 byte enable: a contained crypto group writes once, while SHA-512 at VLEN 128
-writes two 128-bit beats after both source halves have been captured. Unused
-words, prestart elements and tails must receive no write enables. The
+writes two 128-bit beats. Final register images check the operand capture
+indirectly; the bench does not inspect the read sequence. Unused words,
+prestart elements and tails must receive no write enables. The
 `vec_crypto_exec_reg_v*` variants repeat these checks with the engine's extra
 VRF output register. AES, SHA-2 and GHASH retain their arithmetic pipelines;
 only operand and result transfers operate on whole groups.
@@ -1681,7 +1685,15 @@ everything. The registers it saves must be the instruction's sources when
 `mepc` is at or before the instruction and its complete result when `mepc` is
 after it. The result, vl, vtype and vstart after the handler must equal an
 uninterrupted run's. The cases are `vaesz.vs`, `vaesz.vs` directly after
-`csrw vstart` and `vclmul.vv`.
+`csrw vstart`, `vclmul.vv`, and SHA-512 `vsha2ms/ch/cl` at e64/m2.
+For each SHA form the simulation monitor requires an accepted timer interrupt
+between the two operand beats and between the two result beats at VLEN 128.
+At every VLEN it also requires an ECALL and a flush while SHA is active. The
+program varies the younger ECALL distance, compares the handler snapshot and
+final result with the uninterrupted run, and reads v17 immediately after SHA
+without an intervening vector CSR read. The split-engine bench drives
+`i_crypto_valid` between ALU producers and dependent ALU/integer consumers,
+checking all registers after each burst.
 
 ### `test_riscv_torture.py`
 
@@ -2611,7 +2623,8 @@ ceiling in every job.
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
 seconds. The expanded crypto transfer benches also record local clean-build
-measurements, with a 2.2-times allowance in their planned seconds. Each job also receives ten minutes for setup and coverage uploads,
+measurements, with a 2.2-times allowance in their planned seconds. Each job also receives ten
+minutes for setup and coverage uploads,
 more than the observed overhead in any of the six jobs. This conservative
 plan changes as follows:
 

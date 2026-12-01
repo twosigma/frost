@@ -35,7 +35,10 @@
  * Cases: vaesz.vs on two element groups (the result is checked against the
  * round-key XOR as well), the same after csrw vstart, 4 (the interrupt may
  * arrive between the two), and vclmul.vv on four elements, which runs one
- * element at a time.
+ * element at a time. The three SHA-512 forms use e64/m2 and vl=4, crossing
+ * two registers at VLEN 128. They also run with a younger ECALL and with an
+ * immediate scalar read of v17. The simulation monitor requires interrupts
+ * between both read and write beats and an exception during SHA execution.
  */
 #include "../vec_common/vec_test.h"
 #include "mmio.h"
@@ -54,7 +57,7 @@
 #define S(x) S_(x)
 #define IMG(addr) ((volatile uint64_t *) (addr))
 
-__attribute__((used)) volatile uint64_t g_irq, g_unexpected, g_mcause, g_mepc, g_vl, g_vtype,
+__attribute__((used)) volatile uint64_t g_irq, g_exceptions, g_mcause, g_mepc, g_vl, g_vtype,
     g_vstart;
 __attribute__((used)) static uint64_t irq_save[5];
 
@@ -64,73 +67,68 @@ __asm__(
     ".pushsection .text.vec_irq,\"ax\"\n"
     ".balign 4\n"
     "irq_entry:\n"
-    "  csrrw  t6, mscratch, t6\n"
-    "  sd     t0, 0(t6)\n"
-    "  sd     t1, 8(t6)\n"
-    "  sd     t2, 16(t6)\n"
-    "  sd     t3, 24(t6)\n"
-    "  csrr   t0, mcause\n"
-    "  la     t1, g_mcause\n"
-    "  sd     t0, 0(t1)\n"
-    "  bgez   t0, 3f\n"
-    "  li     t0, 0x4000001c\n" /* mtimecmp[63:32] = ~0: disarm */
-    "  li     t1, -1\n"
-    "  sw     t1, 0(t0)\n"
-    "  la     t1, g_irq\n"
-    "  ld     t0, 0(t1)\n"
-    "  addi   t0, t0, 1\n"
-    "  sd     t0, 0(t1)\n"
-    "  csrr   t0, mepc\n"
-    "  la     t1, g_mepc\n"
-    "  sd     t0, 0(t1)\n"
-    "  csrr   t2, vl\n"
-    "  csrr   t3, vtype\n"
-    "  la     t1, g_vl\n"
-    "  sd     t2, 0(t1)\n"
-    "  la     t1, g_vtype\n"
-    "  sd     t3, 0(t1)\n"
-    "  csrr   t0, vstart\n"
-    "  la     t1, g_vstart\n"
-    "  sd     t0, 0(t1)\n"
-    "  sd     t0, 32(t6)\n"
-    "  csrw   vstart, zero\n"
-    "  li     t1, " S(
+    "  csrrw t6, mscratch, t6\n"
+    "  sd t0, 0(t6)\n"
+    "  sd t1, 8(t6)\n"
+    "  sd t2, 16(t6)\n"
+    "  sd t3, 24(t6)\n"
+    "  csrr t0, mcause\n"
+    "  la t1, g_mcause\n"
+    "  sd t0, 0(t1)\n"
+    "  csrr t2, mepc\n"
+    "  la t1, g_mepc\n"
+    "  sd t2, 0(t1)\n"
+    "  bgez t0, 3f\n"
+    "  li t0, 0x4000001c\n" /* mtimecmp[63:32] = ~0: disarm */
+    "  li t1, -1\n"
+    "  sw t1, 0(t0)\n"
+    "  la t1, g_irq\n"
+    "  j 5f\n"
+    "3:\n"
+    "  addi t2, t2, 4\n" /* Skip the faulting instruction. */
+    "  csrw mepc, t2\n"
+    "  la t1, g_exceptions\n"
+    "5:\n"
+    "  ld t0, 0(t1)\n"
+    "  addi t0, t0, 1\n"
+    "  sd t0, 0(t1)\n"
+    "  csrr t2, vl\n"
+    "  csrr t3, vtype\n"
+    "  la t1, g_vl\n"
+    "  sd t2, 0(t1)\n"
+    "  la t1, g_vtype\n"
+    "  sd t3, 0(t1)\n"
+    "  csrr t0, vstart\n"
+    "  la t1, g_vstart\n"
+    "  sd t0, 0(t1)\n"
+    "  sd t0, 32(t6)\n"
+    "  csrw vstart, zero\n"
+    "  li t1, " S(
         IMG_SNAP) "\n"
                   "  .insn r 0x27, 0, 0x11, x16, t1, x8\n" /* vs2r.v v16 */
-                  "  li     t1, " S(
+                  "  li t1, " S(
                       IMG_SAVE8) "\n"
                                  "  .insn r 0x27, 0, 0x11, x8, t1, x8\n" /* vs2r.v v8 */
                                  "  .insn i 0x57, 7, t0, x0, 1\n" /* vsetvli t0, x0, e8, m2 */
                                  "  .word 0x5e0fb857\n"           /* vmv.v.i v16, -1 */
                                  "  .word 0x5e003457\n"           /* vmv.v.i v8, 0 */
-                                 "  li     t1, " S(
+                                 "  li t1, " S(
                                      IMG_SNAP) "\n"
                                                "  .insn r 0x07, 0, 0x11, x16, t1, x8\n" /* vl2re8.v
                                                                                            v16 */
-                                               "  li     t1, " S(
+                                               "  li t1, " S(
                                                    IMG_SAVE8) "\n"
                                                               "  .insn r 0x07, 0, 0x11, x8, t1, "
                                                               "x8\n" /* vl2re8.v v8 */
                                                               "  .insn r 0x57, 7, 0x40, x0, t2, "
                                                               "t3\n" /* vsetvl x0, t2, t3 */
-                                                              "  ld     t0, 32(t6)\n"
-                                                              "  csrw   vstart, t0\n"
-                                                              "  j      4f\n"
-                                                              "3:\n" /* an exception: count it and
-                                                                        skip the instruction */
-                                                              "  la     t1, g_unexpected\n"
-                                                              "  ld     t0, 0(t1)\n"
-                                                              "  addi   t0, t0, 1\n"
-                                                              "  sd     t0, 0(t1)\n"
-                                                              "  csrr   t0, mepc\n"
-                                                              "  addi   t0, t0, 4\n"
-                                                              "  csrw   mepc, t0\n"
-                                                              "4:\n"
-                                                              "  ld     t0, 0(t6)\n"
-                                                              "  ld     t1, 8(t6)\n"
-                                                              "  ld     t2, 16(t6)\n"
-                                                              "  ld     t3, 24(t6)\n"
-                                                              "  csrrw  t6, mscratch, t6\n"
+                                                              "  ld t0, 32(t6)\n"
+                                                              "  csrw vstart, t0\n"
+                                                              "  ld t0, 0(t6)\n"
+                                                              "  ld t1, 8(t6)\n"
+                                                              "  ld t2, 16(t6)\n"
+                                                              "  ld t3, 24(t6)\n"
+                                                              "  csrrw t6, mscratch, t6\n"
                                                               "  mret\n"
                                                               ".popsection\n");
 extern char irq_entry[];
@@ -140,6 +138,7 @@ extern char irq_entry[];
      0x57)
 #define VAESZ_VS (OPV(0x29, 1, 8, 7, 2, 16) | 0x20u) /* vaesz.vs v16, v8 */
 #define VCLMUL_VV OPV(0x0c, 1, 8, 24, 2, 16)         /* vclmul.vv v16, v8, v24 */
+#define VSHA2(f) (OPV(f, 1, 8, 24, 2, 16) | 0x20u)
 
 static unsigned long setvl(unsigned long avl, unsigned long vt)
 {
@@ -193,12 +192,87 @@ static void operation(unsigned c, unsigned long mie, unsigned long spins, struct
         case 1:
             WINDOW("csrw vstart, %7", VAESZ_VS);
             break;
-        default:
+        case 2:
             WINDOW("nop", VCLMUL_VV);
+            break;
+        case 3:
+            WINDOW("nop", VSHA2(0x2d));
+            break;
+        case 4:
+            WINDOW("nop", VSHA2(0x2e));
+            break;
+        default:
+            WINDOW("nop", VSHA2(0x2f));
             break;
     }
     m->csrw = c == 1 ? a : 0;
     m->crypto = b;
+}
+
+static unsigned g_words;
+
+/* The dependent scalar read has no intervening vector CSR drain. */
+#define READ_AFTER(word)                                                                           \
+    __asm__ volatile(".word %1\n.insn r 0x57, 2, 0x21, %0, x0, x17"                                \
+                     : "=r"(value)                                                                 \
+                     : "i"(word)                                                                   \
+                     : "memory")
+
+/* Vary the younger exception's distance from the committed crypto op. */
+#define FAULT_AFTER(word)                                                                          \
+    __asm__ volatile("lla %0, 2f\n.word %2\n"                                                      \
+                     "1: addi %1, %1, -1\nbnez %1, 1b\n2: ecall"                                   \
+                     : "=&r"(pc), "+r"(delay)                                                      \
+                     : "i"(word)                                                                   \
+                     : "memory")
+
+static void probe_younger(unsigned c, unsigned long vt)
+{
+    unsigned long value;
+    load_registers();
+    setvl(4, vt);
+    switch (c) {
+        case 3:
+            READ_AFTER(VSHA2(0x2d));
+            break;
+        case 4:
+            READ_AFTER(VSHA2(0x2e));
+            break;
+        default:
+            READ_AFTER(VSHA2(0x2f));
+            break;
+    }
+    VT_EQ(value, IMG(IMG_REFERENCE)[g_words / 2], "immediate scalar read of v17");
+    for (unsigned distance = 1; distance <= 24; distance++) {
+        load_registers();
+        setvl(4, vt);
+        (void) VT_CSR_READ(vl);
+        unsigned long pc, delay = distance;
+        uint64_t before = g_exceptions;
+        switch (c) {
+            case 3:
+                FAULT_AFTER(VSHA2(0x2d));
+                break;
+            case 4:
+                FAULT_AFTER(VSHA2(0x2e));
+                break;
+            default:
+                FAULT_AFTER(VSHA2(0x2f));
+                break;
+        }
+        store_registers(IMG_RESULT);
+        VT_EQ(g_exceptions, before + 1, "one younger exception");
+        VT_EQ(g_mcause, 11, "machine ECALL");
+        VT_EQ(g_mepc, pc, "younger exception PC");
+        VT_EQ(g_vstart, 0, "exception handler vstart");
+        VT_EQ(g_vl, 4, "exception handler vl");
+        VT_EQ(g_vtype, vt, "exception handler vtype");
+        for (unsigned w = 0; w < g_words; w++) {
+            VT_EQ(IMG(IMG_SNAP)[w], IMG(IMG_REFERENCE)[w], "exception snapshot");
+            VT_EQ(IMG(IMG_RESULT)[w], IMG(IMG_REFERENCE)[w], "exception result");
+            VT_EQ(IMG(IMG_KEY_AFTER)[w], IMG(IMG_KEY)[w], "exception source");
+        }
+    }
 }
 
 static uint64_t rdmtime(void)
@@ -218,7 +292,6 @@ static void arm(uint64_t when)
     MTIMECMP_HI = (uint32_t) (when >> 32);
 }
 
-static unsigned g_words;
 static unsigned g_before, g_at, g_after;
 
 static uint32_t element32(volatile uint64_t *regs, unsigned e)
@@ -299,8 +372,8 @@ static int probe_irq(unsigned c,
  * vector length, so the sweep has the same length at each. */
 static void run_case(unsigned c)
 {
-    const unsigned long vt = c == 2 ? VT_VTYPE(VT_E64, VT_M2, 0) : VT_VTYPE(VT_E32, VT_M2, 0);
-    const unsigned long avl = c == 2 ? 4 : 8;
+    const unsigned long vt = c >= 2 ? VT_VTYPE(VT_E64, VT_M2, 0) : VT_VTYPE(VT_E32, VT_M2, 0);
+    const unsigned long avl = c >= 2 ? 4 : 8;
     const unsigned start = c == 1 ? 4 : 0;
     struct marks m;
 
@@ -432,6 +505,8 @@ static void run_case(unsigned c)
     g_before += counts.before;
     g_at += counts.at;
     g_after += counts.after;
+    if (c >= 3)
+        probe_younger(c, vt);
 }
 
 int main(void)
@@ -445,10 +520,10 @@ int main(void)
         IMG(IMAGES_BASE)[w + (w / g_words) * (16 - g_words)] = vt_rand(&seed);
     MTIMECMP_HI = ~0u;
     __asm__ volatile("csrs mie, %0" ::"r"(1ul << 7));
-    for (unsigned c = 0; c < 3; c++)
+    for (unsigned c = 0; c < 6; c++)
         run_case(c);
     __asm__ volatile("csrc mie, %0" ::"r"(1ul << 7));
-    VT_EQ(g_unexpected, 0, "no exceptions");
+    VT_EQ(g_exceptions, 72, "only the expected younger exceptions");
     vt_puts("interrupts before ");
     vt_dec(g_before);
     vt_puts(", at ");
