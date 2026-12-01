@@ -57,7 +57,7 @@ module vec_ordered_add #(
   // Sorting the unsigned encodings also sorts their finite magnitudes.
   logic [EXP-1:0] ae, be, ax, bx;
   logic [P-1:0] asig, bsig;
-  logic a_big, a_nan, b_nan, a_inf, b_inf;
+  logic a_big, exp_a_big, a_nan, b_nan, a_inf, b_inf;
   logic [EXP-1:0] delta;
   meta_t input_meta;
   assign ae = i_a[W-2-:EXP];
@@ -67,11 +67,13 @@ module vec_ordered_add #(
   assign asig = {ae != 0, i_a[FRAC-1:0]};
   assign bsig = {be != 0, i_b[FRAC-1:0]};
   assign a_big = i_a[W-2:0] >= i_b[W-2:0];
+  assign exp_a_big = ax >= bx;
   assign a_nan = (&ae) && (|i_a[FRAC-1:0]);
   assign b_nan = (&be) && (|i_b[FRAC-1:0]);
   assign a_inf = (&ae) && !(|i_a[FRAC-1:0]);
   assign b_inf = (&be) && !(|i_b[FRAC-1:0]);
-  assign delta = a_big ? ax - bx : bx - ax;
+  // Equal effective exponents give zero distance regardless of significands.
+  assign delta = exp_a_big ? ax - bx : bx - ax;
   always_comb begin
     input_meta.rm = i_rm;
     input_meta.sign = a_big ? i_a[W-1] : i_b[W-1];
@@ -92,7 +94,7 @@ module vec_ordered_add #(
     big_q <= a_big ? asig : bsig;
     small_q <= a_big ? bsig : asig;
     shift_q <= delta >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta);
-    exp_q <= {1'b0, a_big ? ax : bx};
+    exp_q <= {1'b0, exp_a_big ? ax : bx};
     subtract_q <= i_a[W-1] ^ i_b[W-1];
     meta_q <= input_meta;
   end
