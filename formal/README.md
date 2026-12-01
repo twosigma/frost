@@ -512,6 +512,12 @@ inside the image to repeat the measurements.
 | `home_seat_next_equiv` | 4 | 251.93 | 255.67 |
 | `rs_payload_twin` (operand task) | 1 | 1,185.02 | 1,185.02 |
 
+The ordered-add comparison measured 242 s for FP32 and 1,201 s for FP64.
+FP64 has a 2,700 s task and runner allowance, above 2.2 times its measured
+run; the other three tasks retain 2,400 s allowances. Their dedicated CI job
+allows 240 minutes: 9,900 s of task allowances plus 600 s overhead is below
+80% of 14,400 s. The comparison depth and symbolic inputs are unchanged.
+
 The resulting job budgets include the conservative setup allowance:
 
 | Job | Per-task maxima plus 600-second setup | CI limit | Margin |

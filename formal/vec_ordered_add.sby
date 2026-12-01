@@ -8,7 +8,8 @@ add64_cover add64 witness
 safety: mode bmc
 witness: mode cover
 depth 20
-timeout 2400
+~add64_bmc: timeout 2400
+add64_bmc: timeout 2700
 
 [engines]
 smtbmc boolector

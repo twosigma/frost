@@ -2058,8 +2058,9 @@ jobs:
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
             timeout_minutes: 140
-          # Four arithmetic comparisons/witnesses, each capped at 2400 s.
-          # 9600 s of task allowances plus 600 s setup fits below 80% of 240 min.
+          # Ordered FP64 comparison measured 1201 s; its 2700 s allowance
+          # exceeds 2.2 times that run. The other three tasks allow 2400 s each.
+          # 9900 s of task allowances plus 600 s setup fits below 80% of 240 min.
           - shard: Ordered FP add
             pytest_filter: vec_ordered_add
             timeout_minutes: 240
