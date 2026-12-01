@@ -1988,7 +1988,7 @@ jobs:
             timeout_minutes: 304
           - shard: Payload commit
             pytest_filter: rs_payload_twin_bmc_commit_2
-            timeout_minutes: 160
+            timeout_minutes: 220
           # The vector CSR state, the vector memory unit and the vtype tracker:
           # sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
@@ -2064,7 +2064,7 @@ jobs:
               reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               rs_payload_twin_bmc_operands
-            timeout_minutes: 250
+            timeout_minutes: 300
           # Scalar floating-point forward-wake, shim, engine-op and mutation
           # proofs alongside the store-queue vector hold proofs.
           - shard: Floating-point and vector memory

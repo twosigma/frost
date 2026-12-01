@@ -14,9 +14,9 @@ cover_cmo_request: mode cover
 cmo: depth 6
 bmc: timeout 3600
 bmc_cdb: timeout 3800
-bmc_cdb_2: timeout 3800
-bmc_commit_2: timeout 8400
-bmc_operands: timeout 5700
+bmc_cdb_2: timeout 4200
+bmc_commit_2: timeout 11400
+bmc_operands: timeout 7200
 packet: vcd_sim on
 
 [engines]

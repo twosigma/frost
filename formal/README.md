@@ -42,8 +42,8 @@ Run through the pinned Docker image:
 Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
 run. The runner's default timeout is 40 minutes;
-`rs_payload_twin:bmc` has 60 minutes, `bmc_operands` has 95 minutes, and
-`bmc_commit_2` has 140 minutes. `csr_file:bmc` has 115 minutes,
+`rs_payload_twin:bmc` has 60 minutes, `bmc_operands` has 120 minutes, and
+`bmc_commit_2` has 190 minutes. `csr_file:bmc` has 115 minutes,
 `csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 105 minutes,
 and `reorder_buffer:bmc` has 110 minutes.
 The 75-minute ROB retirement successor job allows 10 minutes for setup,
@@ -591,14 +591,18 @@ collection and setup, rounded up to a hundredth of a second.
 
 The second-commit task now runs alone in `Payload commit`. For the five
 remaining tasks in `Payload twin`, a 7,000-second task budget exceeds their
-6,829.10-second conservative bound: use the larger CDB results above, the new
+6,927.52-second conservative bound: use the larger CDB results above, the new
 model result, and the previous 1,077.66-second upper bound for each of the
 first-commit and request-cover tasks. `Block proofs` has a rounded
-6,200-second task budget. It covers the previous 4,397.92-second budget with
-the operand budget replaced by 2,200.90 seconds, plus all 724.64 seconds
+7,300-second task budget. It covers the previous 4,397.92-second budget with
+the operand budget replaced by 3,126.27 seconds, plus all 724.64 seconds
 of the new reservation-station runs and a separate 313.64-second reserve for
 broadcast proofs. The reserve is the sum of their limits divided by 2.2;
 adding these complete groups is conservative where measurements overlap.
+With the sixteen-cycle FP idle guard, complete local process durations were
+3,126.27 seconds for operands, 4,938.63 seconds for the second commit and
+1,752.25 seconds for the second CDB packet.
+Their process and job allowances include these larger measurements.
 
 The wrapper job reserves 9,000 seconds for its twelve tasks. Its ALU-issue
 cover has a separate 9,000-second process limit after the memory issue-order
@@ -612,9 +616,9 @@ The resulting job budgets include the conservative setup allowance:
 | Job | Task budget plus 600-second setup | CI limit | Margin |
 | --- | ---: | ---: | ---: |
 | Tomasulo wrapper | 9,600.00 seconds (160.00 minutes) | 360 minutes | 2.25 times |
-| Block proofs | 6,800.00 seconds (113.33 minutes) | 250 minutes | 2.20 times |
+| Block proofs | 7,900.00 seconds (131.67 minutes) | 300 minutes | 2.27 times |
 | Payload twin | 7,600.00 seconds (126.67 minutes) | 304 minutes | 2.40 times |
-| Payload commit | 3,883.48 seconds (64.72 minutes) | 160 minutes | 2.47 times |
+| Payload commit | 5,538.63 seconds (92.31 minutes) | 220 minutes | 2.38 times |
 
 Fast tests require exactly these 12, 29, 5 and 1 tasks, exclusive placement of
 every formal case, matching SBY and runner limits for `bmc_amo_same` and for
@@ -626,9 +630,9 @@ runner unit tests check their membership and read scopes.
 
 The slowest payload twin tasks and the wrapper's `bmc_depth6` have matching
 SBY and runner allowances of at least 2.2 times their largest recorded results:
-3,600 seconds for `bmc` (1,301.86 seconds), 3,800 for `bmc_cdb` (1,718.09)
-and `bmc_cdb_2` (1,653.83), 8,400 for `bmc_commit_2` (3,283.48), 5,700 for
-`bmc_operands` (2,200.90), and 2,500 for `bmc_depth6` (1,104.66). The
+3,600 seconds for `bmc` (1,301.86 seconds), 3,800 for `bmc_cdb` (1,718.09),
+4,200 for `bmc_cdb_2` (1,752.25), 11,400 for `bmc_commit_2` (4,938.63), 7,200 for
+`bmc_operands` (3,126.27), and 2,500 for `bmc_depth6` (1,104.66). The
 first-commit and request-cover tasks keep the generic 2,400-second backstop.
 The two payload jobs also fit the sum of their task allowances plus setup.
 Proof depths, engines, property guards, assumptions and define inputs keep

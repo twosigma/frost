@@ -152,9 +152,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_mem_age", "wake_cover"): 1800,
     ("rs_payload_twin", "bmc"): 3600,
     ("rs_payload_twin", "bmc_cdb"): 3800,
-    ("rs_payload_twin", "bmc_cdb_2"): 3800,
-    ("rs_payload_twin", "bmc_commit_2"): 8400,
-    ("rs_payload_twin", "bmc_operands"): 5700,
+    ("rs_payload_twin", "bmc_cdb_2"): 4200,
+    ("rs_payload_twin", "bmc_commit_2"): 11400,
+    ("rs_payload_twin", "bmc_operands"): 7200,
     ("coherence_home", "coh_home_cmo_cover"): 6000,
     ("coherence_home", "coh_home_cmo_fast_cover"): 600,
     ("coherent_hart_cache", "coh_hart_maint_prove"): 7200,
@@ -6792,9 +6792,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Memory management": 120,
         "Frontend and predictor": 150,
         "Tomasulo wrapper": 360,
-        "Block proofs": 250,
+        "Block proofs": 300,
         "Payload twin": 304,
-        "Payload commit": 160,
+        "Payload commit": 220,
         "Floating-point and vector memory": 140,
         "Vector head MMU": 140,
         "Other tasks": 215,
@@ -6852,9 +6852,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # current-source local runs; sources and measurements are in formal/README.md.
     measured_s = {
         "Tomasulo wrapper": 9000.00,
-        "Block proofs": 6200.00,
+        "Block proofs": 7300.00,
         "Payload twin": 7000.00,
-        "Payload commit": 3283.48,
+        "Payload commit": 4938.63,
         "Store boundary AMO same": 5477.64,
         "Coherence L1D grant endpoint 1": 6692,
         "Coherence L1D multi-endpoint grant": 3900,
@@ -6874,9 +6874,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for target_name, task, result_s in (
         ("rs_payload_twin", "bmc", 1301.86),
         ("rs_payload_twin", "bmc_cdb", 1718.09),
-        ("rs_payload_twin", "bmc_cdb_2", 1653.83),
-        ("rs_payload_twin", "bmc_commit_2", 3283.48),
-        ("rs_payload_twin", "bmc_operands", 2200.90),
+        ("rs_payload_twin", "bmc_cdb_2", 1752.25),
+        ("rs_payload_twin", "bmc_commit_2", 4938.63),
+        ("rs_payload_twin", "bmc_operands", 3126.27),
         ("tomasulo_wrapper", "bmc_depth6", 1104.66),
     ):
         limit_s = sby_timeouts[target_name][task]
@@ -12636,7 +12636,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "4c1245daf49ce975596a1af04e3005e12776f25f41e37c92750ebbd2967c0e65",
+            "rs_payload_twin.sby": "30afe3ad680e6d3ae124c9e57d74e5311a0ef9f6a3340c2fa0cd3ede7780ee45",
             "rs_payload_twin_formal.sv": "bf55b92f3eb8eda22aef16b2268c2a1c1f458f946711b536cdc397fbb008ae61",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
@@ -16830,9 +16830,9 @@ def test_fatal_frame_validation(
     (
         ("rs_payload_twin", "bmc", 3600),
         ("rs_payload_twin", "bmc_cdb", 3800),
-        ("rs_payload_twin", "bmc_cdb_2", 3800),
-        ("rs_payload_twin", "bmc_commit_2", 8400),
-        ("rs_payload_twin", "bmc_operands", 5700),
+        ("rs_payload_twin", "bmc_cdb_2", 4200),
+        ("rs_payload_twin", "bmc_commit_2", 11400),
+        ("rs_payload_twin", "bmc_operands", 7200),
         ("tomasulo_wrapper", "bmc_depth6", 2500),
         ("csr_file", "bmc", 6900),
         ("csr_file", "bmc_perf_off", 5700),
