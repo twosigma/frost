@@ -6742,6 +6742,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=("Early load wakeup across dispatch, CDB contention, and recovery"),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
+    "tomasulo_b2b_wakeup": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_b2b_wakeup",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description=(
+            "Back-to-back issue of ALU operations, loads, stores and multiplies "
+            "on INT_RS's two ALU stage-2 lanes, with held producers and partial flushes"
+        ),
+        verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
+    ),
     "tomasulo_coherence": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_coherence",
         hdl_toplevel_module="tomasulo_wrapper",
@@ -6997,15 +7006,25 @@ for _vlen in (128, 256, 512):
         app_name="vec_perf_bench",
         nic_mac_clocks=False,
         description=(
-            f"Vector engine performance microbenchmark at VLEN {_vlen} in cached DDR; CLI-only"
+            f"Paired vector/scalar performance ratchet at VLEN {_vlen} in cached DDR"
         ),
-        include_in_pytest=False,
         rerun_after_reset=False,
-        verilator_extra_args=("-GVECTOR=1", f"-GVLEN={_vlen}"),
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            f"-GVLEN={_vlen}",
+            "-GDDR_MODEL_LATENCY=80",
+            "-GDDR_MODEL_LATENCY_JITTER=0",
+            "-GDDR_MODEL_REORDER=0",
+        ),
         extra_env=(
             ("VLEN", str(_vlen)),
             ("COCOTB_MAX_CYCLES", "2000000"),
             ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("COCOTB_RANDOM_SEED", "1"),
+            # Match the recorded performance samples across simulator builds.
+            ("FROST_RANDOM_START_SEED", ""),
+            ("FROST_RANDOM_START", "0"),
+            ("FROST_STARTUP_SWEEP", "0"),
         ),
     )
 
@@ -7385,11 +7404,13 @@ UNIT_TEST_PARAMS = [
 #     in cached DDR; moving the driver does not add an invalidation case.
 #   - cache_counters_openocd, hw_debug_check_openocd: their program runs from
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
+#   - vec_perf_bench: all widths already force cached DDR; select them once.
 DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
     if name.endswith("_fetch_fuzz")
     or name.startswith("ddr_")
+    or name.startswith("vec_perf_bench_v")
     or name
     in {
         "ecc_scrub_test",

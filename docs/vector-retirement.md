@@ -11,6 +11,12 @@ The ROB's `is_varith` allocation flag is broader: it also excludes vector
 memory and scalar-result operations from two-wide commit, so it is not a
 VIQ-consumer classification.
 
+A shielded device access is scalar, so its head consumer flag is clear and
+queue pressure does not stop its retirement. When its registered commit
+keeps the shield up for one more cycle, the next ROB head's own consumer
+flag still determines whether queue space is required. The core passes the
+vector unit's qualified hold directly to the ordinary ROB commit gate.
+
 Only `VARITH`, `VARITH_X`, `VARITH_F` and `VARITH_C` enter this queue.
 Vector configuration updates architectural state on registered retirement.
 Each queued instruction captures `vl`, `vtype`, `vstart`, `vxrm` and `frm`
@@ -26,7 +32,7 @@ VIQ entries survive. No instruction bypasses an older unretired ROB entry.
 Translation-changing CSRs retain the serializer's separate retired-memory
 drain: [rob_serializer.sv:100](../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv#L100)
 receives the scalar store drain combined with VMT quiet at
-[tomasulo_wrapper.sv:2656](../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv#L2656).
+[tomasulo_wrapper.sv:2664](../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv#L2664).
 Retired VMU commands already carry the physical page numbers, latched at
 [vec_vmu.sv:376](../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv#L376);
 element-by-element translation finishes before that instruction retires.

@@ -339,6 +339,7 @@
     "store_queue_axi": 23,
     "tage_history": 19,
     "tage_predictor": 19,
+    "tomasulo_b2b_wakeup": 28,
     "tomasulo_coherence": 154,
     "tomasulo_coherence_l0_256": 153,
     "tomasulo_load_wakeup": 28,

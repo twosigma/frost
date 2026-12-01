@@ -139,8 +139,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("reorder_buffer", "bmc"): 6600,
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
+    ("tomasulo_wrapper", "bmc_depth6"): 2500,
     ("tomasulo_wrapper_commit_bus", "cover"): 360,
-    ("rs_payload_twin", "bmc_operands"): 2700,
+    ("rs_payload_twin", "bmc_cdb"): 3800,
+    ("rs_payload_twin", "bmc_cdb_2"): 3800,
+    ("rs_payload_twin", "bmc_commit_2"): 5400,
+    ("rs_payload_twin", "bmc_operands"): 3600,
     ("coherence_home", "coh_home_cmo_cover"): 6000,
     ("coherence_home", "coh_home_cmo_fast_cover"): 600,
     ("coherent_hart_cache", "coh_hart_maint_prove"): 7200,
@@ -518,6 +522,8 @@ FORMAL_TARGETS = [
             "coh_rs_issue2_5_prove",
             "coh_rs_issue2_2_prove",
             "coh_rs_issue2_3_prove",
+            "coh_rs_issue2_8_lower_prove",
+            "coh_rs_issue2_16_lower_prove",
         ),
     ),
     FormalTarget(
@@ -1725,6 +1731,13 @@ FORMAL_TARGETS = [
         "Each INT_RS issue-tag copy in tomasulo_wrapper equals its tag after one clock edge, "
         "from any initial state, by induction",
         tasks=("prove",),
+    ),
+    FormalTarget(
+        "rs_b2b_wakeup.sby",
+        "Back-to-back wakeup: INT_RS with both ALU shims (lane copies, one wakeup per woken source, "
+        "the forwarded word taken by every consumer and by the unit), and MEM_RS and MUL_RS "
+        "on INT_RS's lanes (one wakeup per woken source, the captured word)",
+        tasks=("bmc", "cover", "mem_bmc", "mem_cover", "mul_bmc", "mul_cover"),
     ),
     FormalTarget(
         "rs_primary_payload.sby",
@@ -3215,6 +3228,14 @@ SBY_TASKS = [
     ),
     ("coh_rs_issue2_8_prove", "Coherent second-issue equality at eight entries."),
     ("coh_rs_issue2_16_prove", "Coherent second-issue equality at sixteen entries."),
+    (
+        "coh_rs_issue2_8_lower_prove",
+        "Coherent second-issue equality at eight entries with a separate exclusion vector.",
+    ),
+    (
+        "coh_rs_issue2_16_lower_prove",
+        "Coherent second-issue equality at sixteen entries with a separate exclusion vector.",
+    ),
     ("coh_rs_issue2_5_prove", "Coherent second-issue equality at five entries."),
     ("coh_rs_issue2_2_prove", "Coherent second-issue equality at two entries."),
     ("coh_rs_issue2_3_prove", "Coherent second-issue equality at three entries."),
@@ -4224,6 +4245,22 @@ SBY_TASKS = [
     ),
     ("bmc_32x32", "Line alignment with 32-byte lines and 32 data bytes."),
     ("cover", "Search for reachable cover scenarios"),
+    (
+        "mem_bmc",
+        "Check assertions up to the configured depth in the MEM station configuration",
+    ),
+    (
+        "mem_cover",
+        "Search for reachable cover scenarios in the MEM station configuration",
+    ),
+    (
+        "mul_bmc",
+        "Check assertions up to the configured depth in the MUL station configuration",
+    ),
+    (
+        "mul_cover",
+        "Search for reachable cover scenarios in the MUL station configuration",
+    ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
@@ -6724,8 +6761,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Page table walker": 360,
         "Memory management": 120,
         "Frontend and predictor": 150,
-        "Tomasulo wrapper": 180,
-        "Block proofs": 180,
+        "Tomasulo wrapper": 234,
+        "Block proofs": 184,
+        "Payload twin": 304,
         "Floating-point and vector memory": 140,
         "Vector head MMU": 140,
         "Other tasks": 215,
@@ -6767,12 +6805,24 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     } == wrapper_ids
     assert len(wrapper_ids) == 12
     assert len(selected_by_shard["Block proofs"]) == 29
+    twin_ids = {
+        f"rs_payload_twin_{task}"
+        for target in FORMAL_TARGETS
+        if target.name == "rs_payload_twin"
+        for task in target.tasks
+        if task != "bmc_operands"
+    }
+    assert {
+        node.split("[", 1)[1].rstrip("]") for node in selected_by_shard["Payload twin"]
+    } == twin_ids
+    assert len(twin_ids) == 6
     # Per-task maxima across the four newest completed main proof runs and
     # current-source local runs; sources and measurements are in formal/README.md.
     measured_s = {
         "Vector CSR state": 5028,
-        "Tomasulo wrapper": 3946.24,
-        "Block proofs": 3639.86,
+        "Tomasulo wrapper": 5780.42,
+        "Block proofs": 4397.92,
+        "Payload twin": 7687.57,
         "Store boundary AMO same": 5477.64,
         "Coherence L1D grant endpoint 1": 6692,
         "Coherence L1D multi-endpoint grant": 3900,
@@ -6801,15 +6851,25 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_store_boundary", "bmc_amo_same"
     )
     assert amo_same_limit_s >= 2.2 * measured_s["Store boundary AMO same"]
-    operand_limit_s = sby_timeouts["rs_payload_twin"]["bmc_operands"]
-    assert operand_limit_s == formal_task_timeout_s("rs_payload_twin", "bmc_operands")
-    assert operand_limit_s >= 2.2 * 1185.02
+    # Local results of the slowest payload twin and wrapper tasks (formal/README.md).
+    for target_name, task, result_s in (
+        ("rs_payload_twin", "bmc_cdb", 1718.09),
+        ("rs_payload_twin", "bmc_cdb_2", 1653.83),
+        ("rs_payload_twin", "bmc_commit_2", 2426.30),
+        ("rs_payload_twin", "bmc_operands", 1607.18),
+        ("tomasulo_wrapper", "bmc_depth6", 1104.66),
+    ):
+        limit_s = sby_timeouts[target_name][task]
+        assert limit_s == formal_task_timeout_s(target_name, task), (target_name, task)
+        assert limit_s >= 2.2 * result_s, (target_name, task)
     for test_id, expected_shard in (
         ("backing_btb_bmc_four_way", "Frontend and predictor"),
         ("fetch_parcel_queue_bmc", "Frontend and predictor"),
         ("predictor_fetch_contract_cover_backing", "Frontend and predictor"),
         ("cache_flash_valid_bmc_fast", "Block proofs"),
         ("rs_payload_twin_bmc_operands", "Block proofs"),
+        ("rs_payload_twin_bmc_commit_2", "Payload twin"),
+        ("rs_payload_twin_cover_cmo_request", "Payload twin"),
         ("vec_vmt_vmt_bmc", "Block proofs"),
         ("vec_vmt_cover", "Block proofs"),
         ("fp_forward_wake_bmc", "Floating-point and vector memory"),
@@ -8392,8 +8452,8 @@ TWIN_COMPARISONS = {
         ),
         registers=288,
         clock="i_clk",
-        gold_only_free=155,
-        gate_only_free=155,
+        gold_only_free=156,
+        gate_only_free=156,
         equiv_free=12,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
@@ -8444,8 +8504,8 @@ TWIN_COMPARISONS = {
         gate_inputs=(f"read -sv -D SYNTHESIS {RS_TWIN_SOURCES}", RS_BANKS_GATE_PARAMS),
         registers=388,
         clock="i_clk",
-        gold_only_free=271,
-        gate_only_free=271,
+        gold_only_free=272,
+        gate_only_free=272,
         equiv_free=15,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
@@ -8483,8 +8543,8 @@ TWIN_COMPARISONS = {
         ),
         registers=388,
         clock="i_clk",
-        gold_only_free=271,
-        gate_only_free=271,
+        gold_only_free=272,
+        gate_only_free=272,
         equiv_free=15,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
         clean_hidden=True,
@@ -12550,7 +12610,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "b2e21c757df2e40fbd75c60f6722948f0dd3bbcc5fdb528126469e17d19fc659",
+            "rs_payload_twin.sby": "0b7442504a8e540bc4b2ed7c582875158ac2c12a9fcaaa4324c7e3c66096424f",
             "rs_payload_twin_formal.sv": "bf55b92f3eb8eda22aef16b2268c2a1c1f458f946711b536cdc397fbb008ae61",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
@@ -12601,8 +12661,9 @@ def test_rs_payload_twin_assertion_groups(
                 raise AssertionError(str(error)) from error
             depth = 6 if task == "bmc_commit_2" else 5
             options = ["mode bmc", f"depth {depth}"]
-            if task == "bmc_operands":
-                options.append("timeout 2700")
+            limit_s = SBY_TASK_TIMEOUT_OVERRIDES_S.get(("rs_payload_twin", task))
+            if limit_s is not None:
+                options.append(f"timeout {limit_s}")
             engine = "smtbmc boolector"
             cover_check = []
             if task == "bmc_commit_2":
@@ -16741,7 +16802,11 @@ def test_fatal_frame_validation(
 @pytest.mark.parametrize(
     "target_name,task,expected_timeout",
     (
-        ("rs_payload_twin", "bmc_operands", 2700),
+        ("rs_payload_twin", "bmc_cdb", 3800),
+        ("rs_payload_twin", "bmc_cdb_2", 3800),
+        ("rs_payload_twin", "bmc_commit_2", 5400),
+        ("rs_payload_twin", "bmc_operands", 3600),
+        ("tomasulo_wrapper", "bmc_depth6", 2500),
         ("csr_file", "bmc", 6900),
         ("csr_file", "bmc_perf_off", 5700),
         ("csr_file", "vector_bmc", 11400),

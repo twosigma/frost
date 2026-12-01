@@ -5784,6 +5784,10 @@ async def test_real_program(dut: Any) -> None:
         from cocotb_tests.mmu.reach_trace import capture_coherence
 
         cocotb.start_soon(capture_coherence(dut, cpu_clock(dut), trace_path))
+    if trace_path := os.environ.get("FROST_VEC_PERF_TRACE"):
+        from cocotb_tests.vector.perf_trace import capture as capture_vector_perf
+
+        cocotb.start_soon(capture_vector_perf(dut, cpu_clock(dut), trace_path))
     # i_clk_div4 exists only in frost.sv, not in the cpu_tb.sv testbench. It is
     # derived from i_clk rather than started as an independent Clock because the
     # dc_fifo clock domain crossing needs a fixed phase relationship.
@@ -6030,6 +6034,11 @@ async def test_real_program(dut: Any) -> None:
                 words = read_low_bram_words(dut, address, length // 4)
                 with open(os.environ["FROST_ARCH_SIGNATURE_FILE"], "a") as signature:
                     signature.write(" ".join(f"{word:08x}" for word in words) + "\n")
+        if app_name == "vec_perf_bench":
+            from vector_perf import check_output
+
+            rows = check_output(uart_monitor.get_output(), int(os.environ["VLEN"]))
+            cocotb.log.info("Vector/scalar ratchet checked %d pairs", len(rows))
         if line_monitor is not None:
             await check_uart_line(dut, uart_monitor, line_monitor)
         if coverage is not None:

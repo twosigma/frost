@@ -248,8 +248,7 @@ This rule does not change the existing limitation: after code is rewritten
 without FENCE.I or a valid executable mapping is replaced without
 SFENCE.VMA, a stale taken BTB hit on a different control-flow instruction at
 the same address and size costs a misprediction recovery, while a stale hit on
-a non-control instruction is caught and resteered in F1 (see the
-[roadmap](../../../../ROADMAP.md#possible-future-work)).
+a non-control instruction is caught and resteered in F1.
 
 PD can change the direction fetch followed for a conditional branch in either
 slot, and redirects a JAL or JALR that the BTB did not predict taken when the

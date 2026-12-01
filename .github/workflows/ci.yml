@@ -1971,21 +1971,32 @@ jobs:
           - shard: Hart snapshot ownership
             pytest_filter: coh_hart_maint_free_
             timeout_minutes: 250
-          # Compare hand-instantiated primitives with their portable forms. The
-          # payload twin's operand group runs with the wrapper proofs. This job
-          # runs the other twin tasks, the read select's primitive tasks, the
-          # INT_RS copy proofs (rs_issue_tag_banks and rs_issue_tag_copies)
-          # and the tagged predictor's table-copy proof (tage_copy_convergence).
+          # Compare hand-instantiated primitives with their portable forms. This
+          # job runs the twin targets other than the payload twin, the read
+          # select's primitive tasks, the INT_RS copy proofs (rs_issue_tag_banks
+          # and rs_issue_tag_copies) and the tagged predictor's table-copy proof
+          # (tage_copy_convergence).
           - shard: Primitive forms
             pytest_filter: >-
-              (_twin and not rs_payload_twin_bmc_operands) or
+              (_twin and not rs_payload_twin) or
               (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence
             timeout_minutes: 180
+          # The payload twin's packet, model and request-cover tasks; its
+          # operand group runs in Block proofs. The limit allows at least 2.2
+          # times their measured time plus ten minutes of setup, as
+          # formal/README.md lists.
+          - shard: Payload twin
+            pytest_filter: rs_payload_twin and not rs_payload_twin_bmc_operands
+            timeout_minutes: 304
           # The vector CSR BMC has a 190-minute allowance and its own job.
           - shard: Vector CSR state
             pytest_filter: csr_file_vector_bmc
             timeout_minutes: 255
           # Vector CSR covers, the memory unit, legality and the vtype tracker.
+          # Sized by measured plan (convention b): measured tasks plus ten
+          # minutes of setup stay below 80% of the 158-minute limit, with each
+          # task's limit at least 2.2 times its measured time (vec_vmu:bmc has
+          # a 50-minute limit); new vector proofs join them.
           - shard: Vector
             pytest_filter: >-
               (csr_file_vector and not csr_file_vector_bmc) or
@@ -2048,7 +2059,7 @@ jobs:
           # tasks plus ten minutes of setup, as formal/README.md lists.
           - shard: Tomasulo wrapper
             pytest_filter: tomasulo_wrapper
-            timeout_minutes: 180
+            timeout_minutes: 234
           # Flash-valid cache bits, the vector memory tracker, issue and rename
           # blocks, payload-twin operands and the home's seat logic.
           - shard: Block proofs
@@ -2057,7 +2068,7 @@ jobs:
               reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               rs_payload_twin_bmc_operands
-            timeout_minutes: 180
+            timeout_minutes: 184
           # Scalar floating-point forward-wake, shim, engine-op and mutation
           # proofs alongside the store-queue vector hold proofs.
           - shard: Floating-point and vector memory
@@ -2230,6 +2241,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Download Docker image
         uses: actions/download-artifact@v8.0.2
@@ -2243,12 +2256,15 @@ jobs:
           rm -f /tmp/frost-dev.tar
 
       - name: Run fast Python tests as the host user
+        env:
+          FROST_VEC_PERF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           # Keep the entrypoint to catch non-root path-permission regressions.
           docker run --rm --init --pull=never \
             --user "$(id -u):$(id -g)" \
             --env HOME=/tmp \
             --env FROST_SKIP_SUBMODULE_INIT=1 \
+            --env FROST_VEC_PERF_BASE \
             --volume "${{ github.workspace }}:/workspace" \
             --workdir /workspace \
             frost-dev:latest \

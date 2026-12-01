@@ -2418,6 +2418,9 @@ module cpu_ooo #(
   // The vector unit qualifies queue pressure with its head consumer flag.
   // Scalar retirement and device service retain the ordinary ROB permission
   // checks; only arithmetic that enters the VIQ waits for queue capacity.
+  // A shielded scalar access therefore needs no separate queue exemption.
+  // The next head's consumer flag applies even while the preceding access's
+  // registered commit keeps the device shield up for its final cycle.
   assign vec_commit_hold = vec_queue_commit_hold;
   // An armed interrupt take holds the next device access while the shield is
   // down. Without it, a device access a few instructions behind a store (two

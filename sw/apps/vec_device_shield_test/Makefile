@@ -12,6 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Directed test: device access and scalar interrupt retirement with a full VIQ.
+# Directed test: a shielded device store and read, with scalar interrupt
+# retirement while the vector issue queue is full.
 SRC_C := ../../lib/src/uart.c main.c
 include ../../common/common.mk
