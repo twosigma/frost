@@ -926,7 +926,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Memory-bound kernels on cold DDR regions, at a sixteenth of their "
-            "hardware sizes, timed with profiling counters"
+            "hardware sizes, with kernel-only cycles and surrounding profiling snapshots"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
         # Room for runs with a slow DDR model.
@@ -1482,6 +1482,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
+            rerun_after_reset=False,
+            include_in_pytest=(vlen == 256),
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_device_shield_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_device_shield_test",
+            nic_mac_clocks=False,
+            description=(
+                "A device store and a device read at the ROB head behind a full vector "
+                f"issue queue retire without waiting for the vector commit hold at VLEN "
+                f"{vlen}, once each, and a timer interrupt due meanwhile is taken at the "
+                "next instruction"
+            ),
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
             rerun_after_reset=False,
             include_in_pytest=(vlen == 256),
         )
@@ -2091,11 +2110,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="store_fill_bench",
         nic_mac_clocks=False,
         description=(
-            "Cycles to write 64 KiB of cached DDR, cold and L2-resident, with memset, "
-            "copy_from_user, partial-line, interleaved-load and cbo.zero store streams"
+            "Cycles to write 64 KiB of cached DDR, cold and checked for L1D misses/L2 hits, "
+            "with memset, copy_from_user, partial-line, interleaved-load and cbo.zero streams"
         ),
-        extra_env=(("COCOTB_MAX_CYCLES", "40000000"),),
-        verilator_extra_args=("--assert",),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "40000000"),
+            ("EXTRA_CFLAGS", "-DSTORE_BENCH_CHECK_RESIDENCY"),
+        ),
+        verilator_extra_args=("-GPERF_COUNTERS=1", "--assert"),
     ),
     "store_fill_bench_board": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -2740,7 +2762,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "A device store waits under the interrupt shield for cached stores held by the "
             "L2 reset sweep and a device read for later cache misses; a timer interrupt due "
-            "during the store's wait is taken once"
+            "during the store's wait is taken once; device stores back to back stay within "
+            "the shield check's per-access bound"
         ),
         verilator_extra_args=("-GSIM_FAST_MAINT=0",),
         extra_env=(("COCOTB_MAX_CYCLES", "200000"),),
@@ -6964,15 +6987,25 @@ for _vlen in (128, 256, 512):
         app_name="vec_perf_bench",
         nic_mac_clocks=False,
         description=(
-            f"Vector engine performance microbenchmark at VLEN {_vlen} in cached DDR; CLI-only"
+            f"Paired vector/scalar performance ratchet at VLEN {_vlen} in cached DDR"
         ),
-        include_in_pytest=False,
         rerun_after_reset=False,
-        verilator_extra_args=("-GVECTOR=1", f"-GVLEN={_vlen}"),
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            f"-GVLEN={_vlen}",
+            "-GDDR_MODEL_LATENCY=80",
+            "-GDDR_MODEL_LATENCY_JITTER=0",
+            "-GDDR_MODEL_REORDER=0",
+        ),
         extra_env=(
             ("VLEN", str(_vlen)),
             ("COCOTB_MAX_CYCLES", "2000000"),
             ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("COCOTB_RANDOM_SEED", "1"),
+            # Match the recorded performance samples across simulator builds.
+            ("FROST_RANDOM_START_SEED", ""),
+            ("FROST_RANDOM_START", "0"),
+            ("FROST_STARTUP_SWEEP", "0"),
         ),
     )
 
@@ -7352,11 +7385,13 @@ UNIT_TEST_PARAMS = [
 #     in cached DDR; moving the driver does not add an invalidation case.
 #   - cache_counters_openocd, hw_debug_check_openocd: their program runs from
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
+#   - vec_perf_bench: all widths already force cached DDR; select them once.
 DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
     if name.endswith("_fetch_fuzz")
     or name.startswith("ddr_")
+    or name.startswith("vec_perf_bench_v")
     or name
     in {
         "ecc_scrub_test",

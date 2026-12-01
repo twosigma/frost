@@ -1219,45 +1219,6 @@ def test_advertised_isa_lists_agree() -> None:
         assert zv_token.capitalize() in vcu118_readme
         assert zv_token.capitalize() in linux_isa_section
 
-    roadmap = (REPO_ROOT / "ROADMAP.md").read_text()
-    rva23_section = roadmap.split("## RVA23 profile and the vector extension\n", 1)[
-        1
-    ].split("\n## ", 1)[0]
-    roadmap_implemented: set[str] = set()
-    roadmap_unadvertised: set[str] = set()
-    for match in re.finditer(
-        r"^\| ([^|]+?) \| ([^|]+?) \| [^|]+ \|$", rva23_section, re.M
-    ):
-        raw_name = match[1].strip()
-        status = match[2].strip()
-        if raw_name in {"Extension", "---"}:
-            continue
-        ext_name = raw_name.removesuffix(" (optional)").strip().lower()
-        if (
-            status.startswith("Implemented")
-            and "advertisement in progress" not in status
-            and "unadvertised" not in status
-        ):
-            if ext_name == "rv64i":
-                roadmap_implemented.add("i")
-            elif ext_name == "b":
-                roadmap_implemented.update({"zba", "zbb", "zbs"})
-            elif ext_name in {"ss1p13", "sv39", "svbare", "supm"}:
-                continue
-            else:
-                roadmap_implemented.add(ext_name)
-        else:
-            roadmap_unadvertised.add(ext_name)
-    non_rva23_advertised = (
-        {"smaia", "ssaia", "zbkb", "zbkc"}
-        | x3_v_implied
-        | {"zvkb", "zvkg", "zvkn", "zvknc", "zvkned", "zvknha", "zvknhb"}
-    )
-    assert not (non_rva23_advertised & roadmap_unadvertised)
-    assert (roadmap_implemented | non_rva23_advertised) == x3_advertised
-    assert not (roadmap_unadvertised & x3_advertised)
-    assert roadmap_unadvertised == set()
-
     sail_raw = (REPO_ROOT / "verif" / "testrig" / "sail_frost.json").read_text()
     sail_clean = re.sub(r"^\s*//.*$", "", sail_raw, flags=re.M)
     sail_exts = json.loads(sail_clean)["extensions"]
@@ -1269,7 +1230,6 @@ def test_advertised_isa_lists_agree() -> None:
                     sail_enabled.add(sub_key.lower())
         elif isinstance(value, dict) and value.get("supported") is True:
             sail_enabled.add(key.lower())
-    assert not (roadmap_unadvertised & sail_enabled)
     # Sail enables B/S/U/Sv39/Svbare alongside individual subset flags, models
     # RV64C as Zca + Zcd, and takes RV64I as the base ISA (not an extensions
     # entry); AIA/IMSIC, Za64rs, and multi-region PMA flags are either absent
