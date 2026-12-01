@@ -5939,11 +5939,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_direct"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Direct instruction-cache hits, conflicts, errors and coincident response/reset/invalidation",
+        description="Direct instruction-cache hits, conflicts, fault ownership and coincident response/reset/invalidation",
         verilator_extra_args=(
             "--assert",
             "-GDIRECT_LOOKUP=1",
             "-GVICTIM_LINES=64",
+            "-GENABLE_RESPONSE_ERRORS=1",
+        ),
+    ),
+    "fetch_provider_direct128": CocotbRunConfig(
+        python_test_module=(
+            "cocotb_tests.predecode.test_fetch_provider_errors,"
+            "cocotb_tests.predecode.test_fetch_provider_direct"
+        ),
+        hdl_toplevel_module="fetch_provider",
+        description="128-line direct fetch storage, conflicts, fault ownership and predecode",
+        verilator_extra_args=(
+            "--assert",
+            "-GDIRECT_LOOKUP=1",
+            "-GVICTIM_LINES=128",
             "-GENABLE_RESPONSE_ERRORS=1",
         ),
     ),
@@ -7190,6 +7204,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "early_misprediction_recovery",
         "ex_comb_synthesizer",
         "fetch_provider_direct",
+        "fetch_provider_direct128",
         "frost_cache_concurrency",
         "frost_cache_concurrency_16x4",
         "frost_cache_concurrency_reorder",
