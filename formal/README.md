@@ -273,7 +273,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_multi_grant_ep0_bmc` | 1,920 / 32 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep1_bmc` | 14,760 / 246 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep2_bmc` | 6,060 / 101 |
-| `coherence_l1d` | `coh_l1d_multi_grant_ep3_bmc` | 120 / 2 |
+| `coherence_l1d` | `coh_l1d_multi_grant_ep3_bmc` | 180 / 3 |
 | `coherence_l1d` | `coh_l1d_multi_atomic_bmc` | 10,740 / 179 |
 | `coherence_l1d` | `coh_l1d_multi_store_bmc` | 10,800 / 180 |
 | `coherence_l1d` | `coh_l1d_multi_path_bmc` | 15,120 / 252 |
@@ -403,14 +403,17 @@ checks allow a failed grant to launch, suppress dirty-victim data validity,
 or report a Modified state during a grant hit. Both the original and split
 models fail the same assertions at steps 12, 27 and 30, respectively.
 
-On the same source and image, the original grant task passed in 10,437
-seconds. The five replacement tasks passed in 286 seconds (control),
+Before this merge, on the same source and image, the original grant task
+passed in 10,437 seconds. The five replacement tasks passed in 286 seconds (control),
 845 (endpoint 0), 6,692 (endpoint 1), 2,731 (endpoint 2) and 38 (padded
 endpoint 3). The largest query is 36% shorter; the sum is 10,592 seconds,
 about 1.5% greater. Splitting permits parallel CI execution. Each task
 allowance exceeds 2.2 times its measured duration; the numbers above use
 the slower completed repeat where
 available. The original and endpoint 1 ran concurrently on the shared host.
+On the merged tree, the padded endpoint 3 case passed in 80.41 seconds
+including the runner (77 seconds SBY clock, 71 seconds process). Its
+180-second allowance gives 2.24 times the largest of those measurements.
 
 The shard guard counts every task selected by each grant job and requires
 the sum of its effective allowances plus 600 seconds of setup to stay
@@ -419,7 +422,7 @@ strictly below 80% of the job timeout. All three jobs remain at or below 360 min
 | Grant job | Tasks | Allowance sum + setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
 | Control | 1 | 16,620 + 600 = 17,220 | 17,280 | 360 |
-| Endpoints 0/2/3 | 3 | 8,100 + 600 = 8,700 | 17,280 | 360 |
+| Endpoints 0/2/3 | 3 | 8,160 + 600 = 8,760 | 17,280 | 360 |
 | Endpoint 1 | 1 | 14,760 + 600 = 15,360 | 15,840 | 330 |
 
 Before this split, the combined grant task had a 16,620-second allowance

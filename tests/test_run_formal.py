@@ -185,7 +185,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_multi_grant_ep0_bmc"): 1920,
     ("coherence_l1d", "coh_l1d_multi_grant_ep1_bmc"): 14760,
     ("coherence_l1d", "coh_l1d_multi_grant_ep2_bmc"): 6060,
-    ("coherence_l1d", "coh_l1d_multi_grant_ep3_bmc"): 120,
+    ("coherence_l1d", "coh_l1d_multi_grant_ep3_bmc"): 180,
     ("coherence_l1d", "coh_l1d_multi_acquire_bmc"): 7980,
     ("coherence_l1d", "coh_l1d_multi_path_bmc"): 15120,
     ("coherence_l1d", "coh_l1d_local_control_bmc"): 3600,
@@ -14800,7 +14800,7 @@ def test_l1d_grant_cases_complete() -> None:
         "coh_l1d_multi_grant_ep0_bmc": 845,
         "coh_l1d_multi_grant_ep1_bmc": 6692,
         "coh_l1d_multi_grant_ep2_bmc": 2731,
-        "coh_l1d_multi_grant_ep3_bmc": 38,
+        "coh_l1d_multi_grant_ep3_bmc": 80.41,
     }
     expected_options = dict(line.split(maxsplit=1) for line in control["[options]"])
     expected_options.pop("timeout")
@@ -17645,7 +17645,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_multi_grant_ep0_bmc", 1920),
         ("coherence_l1d", "coh_l1d_multi_grant_ep1_bmc", 14760),
         ("coherence_l1d", "coh_l1d_multi_grant_ep2_bmc", 6060),
-        ("coherence_l1d", "coh_l1d_multi_grant_ep3_bmc", 120),
+        ("coherence_l1d", "coh_l1d_multi_grant_ep3_bmc", 180),
         ("coherence_l1d", "coh_l1d_multi_acquire_bmc", 7980),
         ("coherence_l1d", "coh_l1d_multi_path_bmc", 15120),
         ("coherence_l1d", "coh_l1d_local_control_bmc", 3600),
