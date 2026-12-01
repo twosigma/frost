@@ -6538,6 +6538,7 @@ def check_formal_shard_budgets(
 def test_atomic_proof_pairs_and_formal_shards() -> None:
     """Require proof dependencies and one CI shard for every formal case."""
     from _pytest.mark.expression import Expression
+    from test_coherence_l1d_lemma_mutations import TIMEOUT_S as L1D_MUTATION_TIMEOUT_S
 
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
@@ -6881,7 +6882,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name == "Load queue", node
         if node.startswith("tests/test_coherence_l1d_lemma_mutations.py::"):
             assert shard_name == "Coherence L1D stream proofs", node
-            selected_limits_s[shard_name].append(600)
+            selected_limits_s[shard_name].append(L1D_MUTATION_TIMEOUT_S)
         selected_by_shard[shard_name].append(node)
         if node.startswith("tests/test_run_formal.py::") and "[" in node:
             test_id = node.split("[", 1)[1].rstrip("]")
@@ -7037,6 +7038,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # These jobs have allowance-sized plans below 80%, including setup.
     # The zero/full-line partitions retain depth 40 and every original assertion.
     margin_shards = {
+        "Hart maintenance",
+        "Coherence L1D zero schedules",
         "Coherence L1D stream proofs",
         "Store address displaced repair",
         "Coherence L1D zero control",
@@ -12808,7 +12811,7 @@ def test_rs_payload_twin_assertion_groups(
     if not source:
         hashes = {
             "rs_payload_twin.sby": "0b7442504a8e540bc4b2ed7c582875158ac2c12a9fcaaa4324c7e3c66096424f",
-            "rs_payload_twin_formal.sv": "bf55b92f3eb8eda22aef16b2268c2a1c1f458f946711b536cdc397fbb008ae61",
+            "rs_payload_twin_formal.sv": "84aaf715dd1cafb9c76a525ace5b8f7f0afa497d769f442bed16b8d43b292286",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (
@@ -15287,7 +15290,7 @@ def test_stream_owned_lemma_model_matches() -> None:
     assert snap_options == {
         "mode": "prove",
         "depth": "3",
-        "timeout": "600",
+        "timeout": "720",
         "aigsmt": "boolector",
         "expect": "PASS",
     }

@@ -2707,7 +2707,8 @@ Splitting the 407 benches across three jobs moves the six `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
 `directed_traps` into C (213 in A, 180 in B, 14 in C), retaining all 407 tests
 exactly once and leaving over 115 minutes of headroom below the 288-minute
-ceiling in every job.
+ceiling in every job. Later additions bring the current selection to 410
+benches: 215 in A, 181 in B and 14 in C.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
