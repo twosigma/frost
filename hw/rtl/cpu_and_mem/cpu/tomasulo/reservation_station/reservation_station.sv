@@ -880,6 +880,12 @@ module reservation_station #(
       ((repair_slot1_target_q & {DEPTH{i_repair_valid_3}}) |
        (repair_slot2_target_q & {DEPTH{i_repair_valid_6}})) : '0;
 
+  // Dispatch condition
+  (* max_fanout = 32 *) logic dispatch_fire;
+  // Slot-2 dispatch fire condition. Slot-2 needs room for itself, considering
+  // whether slot-1 is also consuming a slot this cycle.
+  (* max_fanout = 32 *) logic dispatch_fire_2;
+
   // Issue selection
   logic [DEPTH-1:0] entry_ready;
   logic [DEPTH-1:0] entry_ready_unranked;
@@ -938,12 +944,6 @@ module reservation_station #(
   logic stage2b_flush_any;
   logic stage2b_head_query_match;
   logic [(2**$clog2(DEPTH))-1:0] issue_sel_2_ohread;
-
-  // Dispatch condition
-  (* max_fanout = 32 *) logic dispatch_fire;
-  // Slot-2 dispatch fire condition. Slot-2 needs room for itself, considering
-  // whether slot-1 is also consuming a slot this cycle.
-  (* max_fanout = 32 *) logic dispatch_fire_2;
 
   // ===========================================================================
   // Payload storage: dispatch-only fields, read at issue
