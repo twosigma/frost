@@ -1326,10 +1326,18 @@ The `vec_vstart_irq_test_v128`, `vec_vstart_irq_test_v256`, and
 `vec_vstart_irq_test_v512` programs take machine and delegated supervisor timer
 interrupts mid-run during long strided, indexed, segment, and fault-only-first
 loads and stores. The handlers verify `mepc`/`sepc`, `0 < vstart < vl`,
-`mstatus.VS` Dirty, single-element latency bounds, completion of elements below
+`mstatus.VS` Dirty, latency below half the uninterrupted run, completion of elements below
 `vstart`, poisoning of prestart locations so resumption cannot rewrite them,
 fault-only-first trimming after resumption, and agreement with synchronous page
-faults on the same instruction. `vec_debug_partial` also asserts JTAG `haltreq`
+faults on the same instruction.
+
+The interrupt program measures an empty FF instruction to separate trampoline
+and timer-arming work from the shorter cached run, recording completion before
+the return from S-mode. Its interrupt must still
+observe a nonzero intermediate `vstart`, Dirty vector state, and the original
+latency, fault and data-preservation checks.
+
+`vec_debug_partial` also asserts JTAG `haltreq`
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
 and completion after `dret`, and single-steps over multi-element strided loads
