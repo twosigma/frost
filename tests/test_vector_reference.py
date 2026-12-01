@@ -28,6 +28,7 @@ that length, then the 128-bit build is run at 256 and 512 to check that the
 programs do not depend on the length they were built for.
 """
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -58,7 +59,7 @@ SPIKE_EXTENSIONS = (
 # Zvfh left out: vec_dot_fp then builds with -DVT_NO_ZVFH and checks half
 # precision through conversions only (Zvfhmin).
 ZVFHMIN_EXTENSIONS = (
-    "zicsr_zifencei_zfa_zfh_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvksed_zvksh"
+    "zicsr_zifencei_zfa_zfhmin_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvksed_zvksh"
 )
 
 SPIKE_TIMEOUT_SECONDS = 300
@@ -78,6 +79,9 @@ def build_and_run(
     extra_cflags: str = "",
 ) -> str:
     """Build a program for Spike, run it, and return its console output."""
+    if program == "vec_dot_fp" and extensions == SPIKE_EXTENSIONS:
+        # Match the scalar half subset used by FROST while retaining vector Zvfh.
+        extensions = extensions.replace("_zfh_", "_zfhmin_")
     build = subprocess.run(
         [
             "make",
@@ -269,3 +273,61 @@ def test_crypto_program_negative_control(tmp_path: Path) -> None:
             tmp_path,
             extra_cflags="-DVEC_VLEN=128 -DVEC_NEGATIVE_CONTROL",
         )
+
+
+@pytest.mark.parametrize("keep_shared_timer", (True, False))
+def test_perf_timer_has_symmetric_compiled_intervals(
+    keep_shared_timer: bool, tmp_path: Path
+) -> None:
+    """Both calls share one compiled interval; removing noinline is detected."""
+    bench = APPS_DIR / "vec_perf_bench"
+    source = (bench / "bench.c").read_text()
+    if not keep_shared_timer:
+        source = source.replace("__attribute__((noinline)) ", "")
+    candidate = tmp_path / "bench.c"
+    candidate.write_text(source)
+    assembly = tmp_path / "bench.s"
+    subprocess.run(
+        [
+            "riscv64-linux-gcc",
+            "-O2",
+            "-march=rv64imafdcv_zicsr_zicntr",
+            "-mabi=lp64d",
+            "-ffreestanding",
+            "-fno-pie",
+            "-fno-stack-protector",
+            "-fno-tree-vectorize",
+            "-fno-tree-loop-distribute-patterns",
+            "-ffp-contract=off",
+            "-S",
+            str(candidate),
+            "-o",
+            str(assembly),
+            "-I",
+            str(bench),
+            "-I",
+            str(APPS_DIR / "vec_common"),
+            "-I",
+            str(REPO_ROOT / "sw/lib/include"),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    text = assembly.read_text()
+    timer = re.search(r"(?ms)^measure:\n(.*?)^\s*\.size\s+measure,", text)
+    if not keep_shared_timer:
+        assert timer is None, "negative control no longer exposes timer inlining"
+        return
+    assert timer is not None, "the measurement function was inlined or cloned"
+    assert len(re.findall(r"(?m)^\s*call\s+measure\s*$", text)) == 2
+    reads = list(re.finditer(r"(?m)^\s*csrr\s+[^,]+,\s*cycle\s*$", timer[1]))
+    assert len(reads) == 2
+    interval = timer[1][reads[0].end() : reads[1].start()]
+    instructions = [
+        line.strip().split()[0]
+        for line in interval.splitlines()
+        if line.strip() and not line.lstrip().startswith(("#", "."))
+    ]
+    assert instructions == ["jalr", "fence"], interval
+    assert "rw,rw" in interval.replace(" ", "")

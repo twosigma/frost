@@ -20,12 +20,14 @@
  * for every length 0..300 at several source and destination alignments,
  * with guard bytes around each destination. The string routines also run
  * on strings whose NUL is the last byte of the last mapped page, which
- * only passes if their over-reads use fault-only-first loads.
+ * only passes if their over-reads use fault-only-first loads. Prefix checks
+ * cover every offset through 80, including misaligned and page-crossing starts.
  */
 
 #include "vec_test.h"
 
 void *memcpy_rvv(void *dst, const void *src, size_t n);
+void *memcpy_m8_rvv(void *dst, const void *src, size_t n);
 void *memmove_rvv(void *dst, const void *src, size_t n);
 void *memset_rvv(void *dst, int c, size_t n);
 int memcmp_rvv(const void *a, const void *b, size_t n);
@@ -33,8 +35,8 @@ size_t strlen_rvv(const char *s);
 char *strchr_rvv(const char *s, int c);
 char *strcpy_rvv(char *dst, const char *src);
 
-/* Build with -DVT_QUICK for RTL simulation: lengths step by 7 instead of 1
- * (about 60 million instructions become about 18 million). */
+/* Build with -DVT_QUICK to step through long lengths by 7. Every early
+ * prefix and page-boundary case still runs at each byte position. */
 #ifdef VT_QUICK
 #define LSTEP 7
 #else
@@ -65,7 +67,29 @@ static void test_memcpy(void)
             void *r = memcpy_rvv(b_ + 16 + da, a_ + 16 + sa, n);
             VT_EQ(r, b_ + 16 + da, "memcpy return");
             VT_EQ(memcmp(b_, ref, 700), 0, "memcpy contents and guards");
+            memset(b_, 0x55, sizeof b_);
+            r = memcpy_m8_rvv(b_ + 16 + da, a_ + 16 + sa, n);
+            VT_EQ(r, b_ + 16 + da, "explicit m8 memcpy return");
+            VT_EQ(memcmp(b_, ref, 700), 0, "explicit m8 memcpy contents and guards");
         }
+    }
+}
+
+/* Check aligned copies at each width, including a multi-strip tail. */
+static void test_aligned_word_copies(void)
+{
+    static const unsigned sizes[] = {0, 8, 16, 24, 64, 72, 128, 136, 256, 264, 512, 520, 1024};
+    for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        unsigned n = sizes[i];
+        fill_random(a_, sizeof a_);
+        memset(b_, 0x55, sizeof b_);
+        memcpy(ref, b_, sizeof b_);
+        memcpy(ref + 16, a_ + 16, n);
+        VT_EQ(memcpy_rvv(b_ + 16, a_ + 16, n), b_ + 16, "aligned memcpy return");
+        VT_EQ(memcmp(b_, ref, sizeof b_), 0, "aligned memcpy bytes and guards");
+        memset(b_, 0x55, sizeof b_);
+        VT_EQ(memcpy_m8_rvv(b_ + 16, a_ + 16, n), b_ + 16, "aligned m8 memcpy return");
+        VT_EQ(memcmp(b_, ref, sizeof b_), 0, "aligned m8 memcpy bytes and guards");
     }
 }
 
@@ -195,17 +219,127 @@ static void test_page_end(void)
     VT_EQ(vt_trap_count, 0, "no trap from string over-reads");
 }
 
+/* Check every transition through the 65 scalar bytes and the bounded
+ * first vector chunk. The source straddles a mapped 4-KiB boundary, then
+ * ends at the last mapped byte in a separate pass. No zero-length memory
+ * operation may access the unmapped address itself. */
+static void test_prefix_boundaries(void)
+{
+    uint8_t *end = (uint8_t *) VT_FF_END;
+    vt_trap_clear();
+    VT_EQ(memcmp_rvv(end, end, 0), 0, "memcmp zero at unmapped address");
+    VT_EQ(memcpy_rvv(b_, end, 0), b_, "memcpy zero at unmapped source");
+    VT_EQ(memcpy_m8_rvv(b_, end, 0), b_, "explicit m8 memcpy zero at unmapped source");
+    VT_EQ(memmove_rvv(end, end, 0), end, "memmove zero at unmapped address");
+    VT_EQ(memset_rvv(end, 1, 0), end, "memset zero at unmapped address");
+    for (unsigned off = 0; off < 8; off++) {
+        for (unsigned len = 0; len <= 80; len++) {
+            uint8_t *starts[] = {a_ + 8 + off, end - 4096 - off - 1, end - len - 1};
+            for (unsigned k = 0; k < 3; k++) {
+                uint8_t *src = starts[k];
+                memset(src, 0xa5, len);
+                src[len] = 0;
+                VT_EQ(strlen_rvv((char *) src), len, "prefix strlen");
+                VT_EQ(strchr_rvv((char *) src, 0x100), src + len, "prefix strchr NUL conversion");
+                VT_EQ(strchr_rvv((char *) src, -91), len ? src : 0, "prefix strchr unsigned byte");
+                VT_EQ(strchr_rvv((char *) src, 1), 0, "prefix strchr miss");
+                memset(b_, 0x37, sizeof b_);
+                VT_EQ(strcpy_rvv((char *) b_ + 8 + off, (char *) src),
+                      b_ + 8 + off,
+                      "prefix strcpy return");
+                VT_EQ(memcmp(b_ + 8 + off, src, len + 1), 0, "prefix strcpy bytes");
+                VT_EQ(b_[7 + off], 0x37, "prefix strcpy head guard");
+                VT_EQ(b_[9 + off + len], 0x37, "prefix strcpy tail guard");
+                memset(b_, 0x37, sizeof b_);
+                VT_EQ(memcpy_rvv(b_ + 8 + off, src, len), b_ + 8 + off, "prefix memcpy return");
+                VT_EQ(memcmp(b_ + 8 + off, src, len), 0, "prefix memcpy bytes");
+                VT_EQ(b_[7 + off], 0x37, "prefix memcpy head guard");
+                VT_EQ(b_[8 + off + len], 0x37, "prefix memcpy tail guard");
+                VT_EQ(memset_rvv(b_ + 8 + off, 0x1a5, len), b_ + 8 + off, "prefix memset return");
+                for (unsigned j = 0; j < len; j++)
+                    VT_EQ(b_[8 + off + j], 0xa5, "prefix memset byte");
+                VT_EQ(b_[7 + off], 0x37, "prefix memset head guard");
+                VT_EQ(b_[8 + off + len], 0x37, "prefix memset tail guard");
+                for (unsigned pos = 0; pos < len; pos++) {
+                    src[pos] = 0x80;
+                    VT_EQ(strchr_rvv((char *) src, 0x180), src + pos, "every early strchr hit");
+                    src[pos] = 0xa5;
+                }
+                memcpy(b_ + 64 + off, src, len + 1);
+                VT_EQ(memcmp_rvv(src, b_ + 64 + off, len + 1), 0, "prefix memcmp equal");
+                for (unsigned pos = 0; pos <= len; pos++) {
+                    b_[64 + off + pos] ^= 0xff;
+                    int want = ref_memcmp(src, b_ + 64 + off, len + 1);
+                    VT_EQ((long) memcmp_rvv(src, b_ + 64 + off, len + 1),
+                          (long) want,
+                          "every early memcmp mismatch");
+                    VT_EQ((long) memcmp_rvv(b_ + 64 + off, src, len + 1),
+                          -(long) want,
+                          "every early reverse memcmp mismatch");
+                    b_[64 + off + pos] ^= 0xff;
+                }
+            }
+        }
+    }
+    VT_EQ(vt_trap_count, 0, "no prefix or page-crossing traps");
+}
+
+/* Keep both sides near separate mapped page boundaries. The reference
+ * simulator reserves the top 64 KiB for these accesses, away from its stack. */
+static void test_page_crossing_destinations(void)
+{
+    uint8_t *end = (uint8_t *) VT_FF_END;
+    vt_trap_clear();
+    for (unsigned off = 0; off < 8; off++) {
+        for (unsigned len = 0; len <= 80; len++) {
+            uint8_t *src = end - 4096 - off - 1;
+            uint8_t *dst = end - 8192 - ((3 * off) & 7) - 1;
+            memset(src, 0xa5, len);
+            src[len] = 0;
+            memset(dst - 1, 0x37, len + 3);
+            VT_EQ(strcpy_rvv((char *) dst, (char *) src), dst, "page-crossing strcpy return");
+            VT_EQ(memcmp(dst, src, len + 1), 0, "page-crossing strcpy bytes");
+            VT_EQ(dst[-1], 0x37, "page-crossing strcpy head guard");
+            VT_EQ(dst[len + 1], 0x37, "page-crossing strcpy tail guard");
+            memset(dst - 1, 0x37, len + 3);
+            VT_EQ(memcpy_rvv(dst, src, len), dst, "page-crossing memcpy return");
+            VT_EQ(memcmp(dst, src, len), 0, "page-crossing memcpy bytes");
+            VT_EQ(dst[-1], 0x37, "page-crossing memcpy head guard");
+            VT_EQ(dst[len], 0x37, "page-crossing memcpy tail guard");
+            memset(dst - 1, 0x37, len + 3);
+            VT_EQ(memset_rvv(dst, 0x1a5, len), dst, "page-crossing memset return");
+            VT_EQ(memcmp(dst, src, len), 0, "page-crossing memset bytes");
+            VT_EQ(dst[-1], 0x37, "page-crossing memset head guard");
+            VT_EQ(dst[len], 0x37, "page-crossing memset tail guard");
+            for (unsigned direction = 0; direction < 2; direction++) {
+                for (unsigned j = 0; j < len + 2; j++)
+                    dst[j] = (uint8_t) j;
+                memcpy(ref, dst, len + 2);
+                unsigned d = direction, s = 1 - direction;
+                memcpy(b_, ref + s, len);
+                memcpy(ref + d, b_, len);
+                VT_EQ(memmove_rvv(dst + d, dst + s, len), dst + d, "page-crossing memmove return");
+                VT_EQ(memcmp(dst, ref, len + 2), 0, "page-crossing memmove overlap and guards");
+            }
+        }
+    }
+    VT_EQ(vt_trap_count, 0, "no page-crossing destination traps");
+}
+
 int main(void)
 {
     vt_enable_vector();
     vt_trap_install();
 
     test_memcpy();
+    test_aligned_word_copies();
     test_memmove();
     test_memset();
     test_memcmp();
     test_strings();
     test_page_end();
+    test_prefix_boundaries();
+    test_page_crossing_destinations();
 
     return vt_finish("vec_string");
 }

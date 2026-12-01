@@ -17,7 +17,7 @@ CFLAGS := -march=$(MARCH) -mabi=lp64d -mcmodel=medany -O2 -Wall -Wextra \
           -I$(COMMON) $(EXTRA_CFLAGS)
 OUT := $(BUILD)/sw_vlen$(VLEN).elf
 all: $(OUT)
-$(OUT): main.c $(EXTRA_SRC) $(COMMON)/vec_test.h $(COMMON)/spike/crt0_spike.S $(COMMON)/spike/link_spike.ld
+$(OUT): main.c $(EXTRA_SRC) $(COMMON)/vec_test.h $(COMMON)/dot_variants.h $(COMMON)/spike/crt0_spike.S $(COMMON)/spike/link_spike.ld
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -Wl,--no-warn-rwx-segments -T $(COMMON)/spike/link_spike.ld $(COMMON)/spike/crt0_spike.S main.c $(EXTRA_SRC) -o $@ -lgcc
 	$(RISCV_PREFIX)objdump -d $@ > $(BUILD)/sw_vlen$(VLEN).S

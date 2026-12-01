@@ -6877,9 +6877,11 @@ TEST_REGISTRY["debug_fatal_stop_with_engine"] = replace(
 # registered but left out of pytest and CI: they need the vector unit, which the
 # default build does not have; run one with
 # `./scripts/frost.py cocotb vec_smoke_v128`, and to include them, drop
-# include_in_pytest=False below. COCOTB_MAX_CYCLES is a ceiling of about ten
-# times each program's Spike instruction count at VLEN 128 (vec_string counted
-# with -DVT_QUICK; vec_dot_fp estimated); tighten it from the first simulation.
+# include_in_pytest=False below. COCOTB_MAX_CYCLES bounds each correctness
+# sweep; vec_string uses -DVT_QUICK for its long lengths while retaining every
+# early prefix and page-boundary case. The expanded CLI sweep watchdogs reserve
+# ten cycles per reference instruction at the largest of the three widths,
+# rounded up to ten million cycles. These are planning ceilings.
 VECTOR_BRING_UP_PROGRAMS = {
     "vec_smoke": (
         "vsetvl and CSR configuration, VS states and advertised misa.V",
@@ -6891,9 +6893,17 @@ VECTOR_BRING_UP_PROGRAMS = {
         50_000_000,
         "",
     ),
-    "vec_string": ("vector string routines", 180_000_000, "-DVT_QUICK"),
-    "vec_dot_int": ("integer dot products and multiply-accumulate", 16_000_000, ""),
-    "vec_dot_fp": ("floating-point dot products, Zvfh and Zvfhmin", 30_000_000, ""),
+    "vec_string": (
+        "scalar-prefix and vector string routines",
+        820_000_000,
+        "-DVT_QUICK",
+    ),
+    "vec_dot_int": (
+        "integer dots, grouped strips and independent accumulators",
+        90_000_000,
+        "",
+    ),
+    "vec_dot_fp": ("ordered and grouped FP dots, Zvfh and Zvfhmin", 60_000_000, ""),
     "vec_crypto": (
         "AES, AES-GCM and SHA-256 with the vector crypto extensions",
         90_000_000,
@@ -6969,7 +6979,7 @@ for _vlen in (128, 256, 512):
         ),
         extra_env=(
             ("VLEN", str(_vlen)),
-            ("COCOTB_MAX_CYCLES", "2000000"),
+            ("COCOTB_MAX_CYCLES", "6000000"),
             ("FROST_COCOTB_MEM_CONFIG", "ddr"),
             ("COCOTB_RANDOM_SEED", "1"),
             # Match the recorded performance samples across simulator builds.

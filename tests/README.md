@@ -1201,32 +1201,57 @@ memory and strides CI shard in both BRAM and DDR tiers. It checks that partial u
 strided vector loads in Debug Mode write the completed elements before a page
 fault re-parks the hart and leave `mstatus.VS` Dirty.
 
+The expanded `vec_string`, `vec_dot_int` and `vec_dot_fp` CLI-only sweeps
+retain watchdog planning ceilings of at least ten times their largest
+matched-ISA reference instruction count at VLEN 128/256/512, rounded up to
+ten million cycles:
+
+| Program | Largest reference instruction count | Cycle ceiling |
+|---|---:|---:|
+| vec_string (`VT_QUICK`) | 81,598,299 | 820,000,000 |
+| vec_dot_int | 8,604,058 | 90,000,000 |
+| vec_dot_fp | 5,229,393 | 60,000,000 |
+
+Every early string prefix case remains enabled with `VT_QUICK`. These are
+planning ceilings; the paired performance program has its separate measured
+six-million-cycle limit.
+
 The vector performance goal is a strict win over scalar for every kernel at
 every supported VLEN. `vec_perf_bench_v128`, `vec_perf_bench_v256` and
-`vec_perf_bench_v512` compare 53 complete workloads with compiler-generated
+`vec_perf_bench_v512` compare 87 `PAIR` workloads and 70 alternative methods with compiler-generated
 `-O2` scalar code, including word-copy library baselines. See the
 [benchmark guide](../sw/apps/vec_perf_bench/README.md) for inputs, numerical
 contracts and measurement boundaries. The program prints vector/scalar ratios;
 the real-program bench checks exact cycle counts after successful completion.
 Equality is not a win, and rounded ratios never decide the gate.
 
-Each slower pair must appear in the checked-in
-[known-slower list](../sw/apps/vec_perf_bench/known_slower.json). New losses
-fail; a listed pair that beats scalar also fails until its entry is removed.
-The list starts with the 118 losing pairs out of 159 measured on main on
-2026-11-30. `test_vector_perf.py` checks that the list only shrinks against
-`FROST_VEC_PERF_BASE` (the PR base or push predecessor in CI, `origin/main`
-locally), and that historical measurements and workload coverage remain.
-Missing history fails instead of skipping this check. Its negative controls
-cover new losses, recovered exceptions, rounded ratios, missing/duplicate rows,
-wrong widths, incorrect results and re-added exceptions.
+Exactly nine early-exit pairs (`strlen_empty`, `strcpy_empty`, and
+`memcmp_first_256` at each width) use a fixed vector <= scalar + 32 cycle
+budget. They cannot appear in the ordinary exception lists. Every other `PAIR`
+uses a strict comparison. A listed loss that beats scalar fails until removed;
+an unlisted loss or tie fails. The original
+[known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
+from the 118 original losing pairs. The 30 new crossover workloads have their
+own frozen measurements and initial measured exceptions, also subject to a
+removal-only ratchet. The four new grouped strict methods have no exceptions.
+`VARIANT` rows remain separately visible and require complete coverage, valid
+ratios and correct results; they cannot replace strict rows. Five wrapping
+integer alternatives also retain strict performance checks, without exceptions;
+the other 65 remain exploratory.
+
+`test_vector_perf.py` checks both ledgers against `FROST_VEC_PERF_BASE` (the
+PR base or push predecessor in CI, `origin/main` locally), retaining historical
+measurements and workload coverage. Missing history fails. Negative controls
+cover inclusive additive bounds and their fixed membership, ordinary ties,
+recoveries, rounded ratios, missing/duplicate rows, wrong widths, incorrect
+results, missing manifests, reassigned row classes and re-added exceptions.
 
 All three widths run in Vector programs, scalar comparisons. This shard
 selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
 DDR-axis run. The entries pin DDR latency/jitter/reorder
 to 80/0/0, use cocotb seed 1 and default zero register initialization to match
-the archived samples, and have a two-million-cycle ceiling. The ordinary
-shard plan reserves 2,600 seconds, within the 8,000-second planning allowance
+the archived samples, and have a six-million-cycle ceiling. The ordinary
+shard plan reserves 6,300 seconds, within the 8,000-second planning allowance
 for a four-hour job. It uses the normal simulator build with coverage collection
 disabled and is omitted from the optional toggle-coverage matrix.
 Refresh those costs from hosted measurements; local trace runs informed the

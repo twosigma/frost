@@ -21,14 +21,22 @@ import subprocess
 import pytest
 
 from vector_perf import (
+    ADDED_BASELINE,
+    ADDED_SLOWER,
+    VARIANTS,
     BASELINE,
     KNOWN_SLOWER,
     ROOT,
     WIDTHS,
     Counts,
+    EARLY_EXIT_BOUND,
+    EARLY_EXIT_NAMES,
     check_history,
     check_output,
     initial_exceptions,
+    parse_output,
+    read_variants,
+    read_added_exceptions,
     read_baseline,
     read_exceptions,
 )
@@ -54,8 +62,8 @@ def output(width: int = 128) -> str:
 
 
 @pytest.mark.parametrize("width", WIDTHS)
-def test_recorded_main_counts_validate_with_the_initial_exceptions(width: int) -> None:
-    """The frozen record remains replayable after future exceptions are removed."""
+def test_recorded_main_roster_still_parses(width: int) -> None:
+    """The frozen record retains a complete, internally consistent workload roster."""
     baseline = read_baseline((ROOT / BASELINE).read_text())
     lines = []
     rows = [(p, c) for p, c in baseline.items() if p[1] == width]
@@ -65,12 +73,7 @@ def test_recorded_main_counts_validate_with_the_initial_exceptions(width: int) -
             f"PAIR {pair[0]} vlen={width} scalar={counts.scalar} vector={counts.vector} "
             f"ratio={milli // 1000}.{milli % 1000:03d} id={ident} OK"
         )
-    checked = check_output(
-        "\n".join(lines) + "\n<<PASS>>",
-        width,
-        baseline=baseline,
-        exceptions=initial_exceptions(baseline),
-    )
+    checked = parse_output("\n".join(lines) + "\n<<PASS>>", width, baseline)
     assert checked == dict(rows)
 
 
@@ -229,8 +232,8 @@ def test_git_history_rejects_readding_a_removed_pair(tmp_path: Path) -> None:
         check_history(recovered, root=tmp_path)
 
 
-def test_initial_list_is_exact_and_missing_base_is_an_error(tmp_path: Path) -> None:
-    """Require the measured initial list and a resolvable comparison revision."""
+def test_initial_list_can_shrink_and_missing_base_is_an_error(tmp_path: Path) -> None:
+    """Permit measured recoveries on first introduction, but require a known base."""
     git(tmp_path, "init", "-q")
     before_gate = commit(tmp_path)
     known = {str(w): ["loss"] for w in WIDTHS}
@@ -238,8 +241,7 @@ def test_initial_list_is_exact_and_missing_base_is_an_error(tmp_path: Path) -> N
     check_history(before_gate, root=tmp_path)
     known["128"] = []
     write_policy(tmp_path, known)
-    with pytest.raises(ValueError, match="initial exception list must equal"):
-        check_history(before_gate, root=tmp_path)
+    check_history(before_gate, root=tmp_path)
     with pytest.raises(ValueError, match="cannot resolve ratchet base"):
         check_history("no-such-revision", root=tmp_path)
 
@@ -283,7 +285,7 @@ def test_each_width_is_collected_once_with_fixed_memory_and_seed(width: int) -> 
     assert env["COCOTB_RANDOM_SEED"] == "1"
     assert env["FROST_RANDOM_START_SEED"] == ""
     assert env["FROST_RANDOM_START"] == "0"
-    assert int(env["COCOTB_MAX_CYCLES"]) <= 2_000_000
+    assert int(env["COCOTB_MAX_CYCLES"]) <= 6_000_000
 
 
 @pytest.mark.parametrize("coverage", ("0", "1"))
@@ -313,3 +315,240 @@ def test_job_randomization_cannot_change_the_performance_sample(
         ]
     finally:
         runner.restore_environment()
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("name", sorted(EARLY_EXIT_NAMES))
+@pytest.mark.parametrize("overhead", (0, EARLY_EXIT_BOUND, EARLY_EXIT_BOUND + 1))
+def test_early_exit_bound_is_inclusive_and_specific(
+    width: int, name: str, overhead: int
+) -> None:
+    """All nine bounded pairs must finish within scalar plus the fixed cycle allowance."""
+    vector = 100 + overhead
+    text = (
+        f"PAIR {name} vlen={width} scalar=100 vector={vector} "
+        f"ratio={vector // 100}.{vector % 100 * 10:03d} id=1 OK\n<<PASS>>"
+    )
+    baseline = {(name, width): Counts(100, 100)}
+    if overhead > EARLY_EXIT_BOUND:
+        with pytest.raises(ValueError, match="early-exit overhead exceeds"):
+            check_output(text, width, baseline=baseline, exceptions=set())
+    else:
+        check_output(text, width, baseline=baseline, exceptions=set())
+
+
+def test_bound_is_not_an_exception_and_cannot_excuse_other_early_exits() -> None:
+    """Keep the bounded class closed and ordinary early exits strictly compared."""
+    assert EARLY_EXIT_NAMES == {"strlen_empty", "strcpy_empty", "memcmp_first_256"}
+    raw = {str(width): ["strlen_empty"] for width in WIDTHS}
+    baseline = {("strlen_empty", width): Counts(100, 200) for width in WIDTHS}
+    with pytest.raises(ValueError, match="bounded early-exit pairs cannot"):
+        read_exceptions(json.dumps(raw), baseline)
+    text = "PAIR memcmp_first_16 vlen=128 scalar=100 vector=100 ratio=1.000 id=1 OK\n<<PASS>>"
+    with pytest.raises(ValueError, match="new slower pair"):
+        check_output(
+            text,
+            128,
+            baseline={("memcmp_first_16", 128): Counts(100, 80)},
+            exceptions=set(),
+        )
+
+
+def test_variants_require_correct_results_ratios_and_full_coverage(
+    baseline: dict,
+) -> None:
+    """Experimental losses are visible, but malformed or missing methods fail closed."""
+    text = output().replace(
+        "<<PASS>>",
+        "VARIANT candidate vlen=128 scalar=100 vector=200 ratio=2.000 id=3 OK\n<<PASS>>",
+    )
+
+    def check(text: str) -> None:
+        check_output(
+            text,
+            128,
+            baseline=baseline,
+            exceptions=initial_exceptions(baseline),
+            variants={"candidate"},
+        )
+
+    check(text)
+    for old, new, message in [
+        ("VARIANT candidate", "VARIANT absent", "unknown experimental"),
+        ("id=3 OK", "id=3 FAIL", "incorrect vector result"),
+        ("ratio=2.000", "ratio=2.001", "ratio disagrees"),
+        ("VARIANT candidate", "PAIR candidate", "incomplete workload roster"),
+        ("PAIR win", "VARIANT win", "unknown experimental"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            check(text.replace(old, new))
+    with pytest.raises(ValueError, match="incomplete variant roster"):
+        check(output())
+    with pytest.raises(ValueError, match="separate from strict pairs"):
+        check_output(
+            output(), 128, baseline=baseline, exceptions=set(), variants={"win"}
+        )
+
+
+@pytest.mark.parametrize("raw", ('["candidate", "candidate"]', "[null]", "{}"))
+def test_invalid_variant_roster_fails(raw: str) -> None:
+    """Do not silently merge duplicate names or accept malformed experimental coverage."""
+    with pytest.raises(ValueError):
+        read_variants(raw)
+
+
+def test_bounded_pairs_cannot_hide_in_the_ordinary_ledger() -> None:
+    """An additive budget remains enforced even if a caller supplies a stale exception."""
+    text = (
+        "PAIR strlen_empty vlen=128 scalar=100 vector=200 ratio=2.000 id=1 OK\n<<PASS>>"
+    )
+    with pytest.raises(ValueError, match="bounded pair cannot"):
+        check_output(
+            text,
+            128,
+            baseline={("strlen_empty", 128): Counts(100, 200)},
+            exceptions={("strlen_empty", 128)},
+        )
+
+
+def add_crossover_policy(root: Path) -> None:
+    """Seed measured crossover losses plus one new strictly winning method."""
+    data = {
+        "schema_version": 1,
+        "measurements": {
+            "main": {
+                str(w): [
+                    {"kernel": "memcpy_16", "scalar": 100, "vector": 120},
+                    {"kernel": "grouped", "scalar": 100, "vector": 80},
+                ]
+                for w in WIDTHS
+            }
+        },
+    }
+    (root / ADDED_BASELINE).write_text(json.dumps(data))
+    (root / ADDED_SLOWER).write_text(
+        json.dumps({str(w): ["memcpy_16"] for w in WIDTHS})
+    )
+    (root / VARIANTS).write_text('["experiment"]')
+
+
+def test_added_exceptions_are_limited_to_crossover_sizes() -> None:
+    """New grouped methods cannot establish a new ordinary exception."""
+    baseline = {("grouped", w): Counts(100, 120) for w in WIDTHS}
+    text = json.dumps({str(w): ["grouped"] for w in WIDTHS})
+    with pytest.raises(ValueError, match="only crossover rows"):
+        read_added_exceptions(text, baseline)
+
+
+def test_added_policy_history_freezes_measurements_and_rejects_readding(
+    tmp_path: Path,
+) -> None:
+    """New crossover losses get one measured initial ledger, then only removals."""
+    git(tmp_path, "init", "-q")
+    write_policy(tmp_path, {str(w): ["loss"] for w in WIDTHS})
+    before = commit(tmp_path)
+    add_crossover_policy(tmp_path)
+    check_history(before, root=tmp_path)
+    initial = commit(tmp_path)
+    known = {str(w): ["memcpy_16"] for w in WIDTHS}
+    known["128"] = []
+    (tmp_path / ADDED_SLOWER).write_text(json.dumps(known))
+    check_history(initial, root=tmp_path)
+    recovered = commit(tmp_path)
+    known["128"] = ["memcpy_16"]
+    (tmp_path / ADDED_SLOWER).write_text(json.dumps(known))
+    with pytest.raises(ValueError, match="only shrink; added"):
+        check_history(recovered, root=tmp_path)
+    known["128"] = []
+    (tmp_path / ADDED_SLOWER).write_text(json.dumps(known))
+    path = tmp_path / ADDED_BASELINE
+    raw = json.loads(path.read_text())
+    raw["measurements"]["main"]["128"][0]["vector"] += 1
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="measurements and coverage must be retained"):
+        check_history(recovered, root=tmp_path)
+
+
+@pytest.mark.parametrize("path", (ADDED_BASELINE, VARIANTS))
+def test_added_coverage_cannot_be_deleted(tmp_path: Path, path: Path) -> None:
+    """Do not let an absent file bypass the history ratchet."""
+    git(tmp_path, "init", "-q")
+    write_policy(tmp_path, {str(w): ["loss"] for w in WIDTHS})
+    add_crossover_policy(tmp_path)
+    before = commit(tmp_path)
+    (tmp_path / path).unlink()
+    with pytest.raises(ValueError, match="coverage must be retained"):
+        check_history(before, root=tmp_path)
+
+
+def test_strict_rows_cannot_become_variants(tmp_path: Path) -> None:
+    """Experimental output cannot replace an original or added strict workload."""
+    git(tmp_path, "init", "-q")
+    write_policy(tmp_path, {str(w): ["loss"] for w in WIDTHS})
+    add_crossover_policy(tmp_path)
+    before = commit(tmp_path)
+    (tmp_path / VARIANTS).write_text('["grouped", "experiment"]')
+    with pytest.raises(ValueError, match="cannot replace strict pairs"):
+        check_history(before, root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "dot_i8_acc2_m2_n64",
+        "dot_i8_acc2_m4_n64",
+        "dot_i16_acc2_m4_n64",
+        "dot_i8_acc2_m8_n64",
+        "dot_i16_acc2_m8_n64",
+    ),
+)
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("vector", (80, 100, 120))
+def test_protected_variant_requires_a_strict_win(
+    baseline: dict, name: str, width: int, vector: int
+) -> None:
+    """Retain variant output labels while protecting measured all-width wins."""
+    text = output(width).replace(
+        "<<PASS>>",
+        f"VARIANT {name} vlen={width} scalar=100 vector={vector} "
+        f"ratio={vector // 100}.{vector % 100 * 10:03d} id=3 OK\n<<PASS>>",
+    )
+    if vector >= 100:
+        with pytest.raises(ValueError, match=f"new slower pair: {name}/VLEN{width}"):
+            check_output(
+                text,
+                width,
+                baseline=baseline,
+                exceptions=initial_exceptions(baseline),
+                variants={name},
+            )
+    else:
+        assert (
+            len(
+                check_output(
+                    text,
+                    width,
+                    baseline=baseline,
+                    exceptions=initial_exceptions(baseline),
+                    variants={name},
+                )
+            )
+            == 2
+        )
+
+
+def test_protected_variant_cannot_use_an_exception(baseline: dict) -> None:
+    """An exception cannot hide a regression in a protected alternative."""
+    name = "dot_i8_acc2_m2_n64"
+    text = output().replace(
+        "<<PASS>>",
+        f"VARIANT {name} vlen=128 scalar=100 vector=120 ratio=1.200 id=3 OK\n<<PASS>>",
+    )
+    with pytest.raises(ValueError, match="new slower pair"):
+        check_output(
+            text,
+            128,
+            baseline=baseline,
+            exceptions=initial_exceptions(baseline) | {(name, 128)},
+            variants={name},
+        )

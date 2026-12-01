@@ -113,10 +113,10 @@ dot_f64_fma:
     .globl  dot_f16_fma
     .type   dot_f16_fma, @function
 dot_f16_fma:
+    beqz a2, 3f
     vsetvli t0, zero, e16, m1, ta, ma
     vmv.v.i v4, 0
-1:  beqz    a2, 2f
-    vsetvli t0, a2, e16, m1, tu, ma
+1:  vsetvli t0, a2, e16, m1, tu, ma
     vle16.v v0, (a0)
     vle16.v v1, (a1)
     vfmacc.vv v4, v0, v1
@@ -124,11 +124,13 @@ dot_f16_fma:
     add     a0, a0, t1
     add     a1, a1, t1
     sub     a2, a2, t0
-    j       1b
+    bnez    a2, 1b
 2:  vsetvli t0, zero, e16, m1, ta, ma
     vmv.s.x v31, zero
     vfredosum.vs v31, v4, v31
     vmv.x.s a0, v31
+    ret
+3:  li a0, 0
     ret
     .size   dot_f16_fma, . - dot_f16_fma
 
@@ -193,3 +195,213 @@ f32_to_f16_sum:
     vmv.x.s a0, v9
     ret
     .size   f32_to_f16_sum, . - f32_to_f16_sum
+
+// Larger groups with exactly the original ordered multiply/reduce contract.
+// No independent FP accumulator or unordered reduction is used here.
+    .macro FP_ORDERED name, sew, shift, group, move
+    .globl \name
+    .type \name, @function
+\name:
+    \move fa0, zero
+    beqz a2, 4f
+    vsetvli t0, a2, e\sew, m\group, ta, ma
+    vmv.s.x v24, zero
+1:  vle\sew\().v v0, (a0)
+    vle\sew\().v v8, (a1)
+    vfmul.vv v16, v0, v8
+    vfredosum.vs v24, v16, v24
+    slli t1, t0, \shift
+    add a0, a0, t1
+    add a1, a1, t1
+    sub a2, a2, t0
+    beqz a2, 3f
+    bgeu a2, t0, 1b
+    vsetvli t0, a2, e\sew, m\group, ta, ma
+    j 1b
+3:  vfmv.f.s fa0, v24
+4:  ret
+    .size \name, . - \name
+    .endm
+    FP_ORDERED dot_f32_ord_m2, 32, 2, 2, fmv.w.x
+    FP_ORDERED dot_f32_ord_m4, 32, 2, 4, fmv.w.x
+    FP_ORDERED dot_f32_ord_m8, 32, 2, 8, fmv.w.x
+    FP_ORDERED dot_f64_ord_m2, 64, 3, 2, fmv.d.x
+    FP_ORDERED dot_f64_ord_m4, 64, 3, 4, fmv.d.x
+    FP_ORDERED dot_f64_ord_m8, 64, 3, 8, fmv.d.x
+
+// Explicitly reassociated variants: alternate two FMA lane sums, add the
+// two lane vectors, then reduce the active lanes in order from +0. This is
+// a separate numerical method from both dot_*_ord and the m1 FMA methods.
+    .macro FP_ACC2 name, sew, shift, group, move, extract
+    .globl \name
+    .type \name, @function
+\name:
+    beqz a2, 5f
+    vsetvli t0, a2, e\sew, m\group, tu, ma
+    mv a3, t0
+    vmv.v.i v16, 0
+    vmv.v.i v24, 0
+1:  vle\sew\().v v0, (a0)
+    vle\sew\().v v8, (a1)
+    vfmacc.vv v16, v0, v8
+    slli t1, t0, \shift
+    add a0, a0, t1
+    add a1, a1, t1
+    sub a2, a2, t0
+    beqz a2, 4f
+    bgeu a2, t0, 2f
+    vsetvli t0, a2, e\sew, m\group, tu, ma
+2:  vle\sew\().v v0, (a0)
+    vle\sew\().v v8, (a1)
+    vfmacc.vv v24, v0, v8
+    slli t1, t0, \shift
+    add a0, a0, t1
+    add a1, a1, t1
+    sub a2, a2, t0
+    beqz a2, 4f
+    bgeu a2, t0, 1b
+    vsetvli t0, a2, e\sew, m\group, tu, ma
+    j 1b
+4:  vsetvli zero, a3, e\sew, m\group, ta, ma
+    vfadd.vv v16, v16, v24
+    vmv.s.x v0, zero
+    vfredosum.vs v0, v16, v0
+    \extract fa0, v0
+    ret
+5:  \move fa0, zero
+    ret
+    .size \name, . - \name
+    .endm
+    FP_ACC2 dot_f32_acc2_m2, 32, 2, 2, fmv.w.x, vfmv.f.s
+    FP_ACC2 dot_f32_acc2_m4, 32, 2, 4, fmv.w.x, vfmv.f.s
+    FP_ACC2 dot_f32_acc2_m8, 32, 2, 8, fmv.w.x, vfmv.f.s
+    FP_ACC2 dot_f64_acc2_m2, 64, 3, 2, fmv.d.x, vfmv.f.s
+    FP_ACC2 dot_f64_acc2_m4, 64, 3, 4, fmv.d.x, vfmv.f.s
+    FP_ACC2 dot_f64_acc2_m8, 64, 3, 8, fmv.d.x, vfmv.f.s
+
+#ifndef VT_NO_ZVFH
+// Half variants return binary16 bits in a0. The arithmetic method is the
+// same two-accumulator schedule as above, with half rounding at each step.
+    .macro HALF_ACC2 group
+    .globl dot_f16_acc2_m\group
+    .type dot_f16_acc2_m\group, @function
+dot_f16_acc2_m\group:
+    beqz a2, 5f
+    vsetvli t0, a2, e16, m\group, tu, ma
+    mv a3, t0
+    vmv.v.i v16, 0
+    vmv.v.i v24, 0
+1:  vle16.v v0, (a0)
+    vle16.v v8, (a1)
+    vfmacc.vv v16, v0, v8
+    slli t1, t0, 1
+    add a0, a0, t1
+    add a1, a1, t1
+    sub a2, a2, t0
+    beqz a2, 4f
+    bgeu a2, t0, 2f
+    vsetvli t0, a2, e16, m\group, tu, ma
+2:  vle16.v v0, (a0)
+    vle16.v v8, (a1)
+    vfmacc.vv v24, v0, v8
+    slli t1, t0, 1
+    add a0, a0, t1
+    add a1, a1, t1
+    sub a2, a2, t0
+    beqz a2, 4f
+    bgeu a2, t0, 1b
+    vsetvli t0, a2, e16, m\group, tu, ma
+    j 1b
+4:  vsetvli zero, a3, e16, m\group, ta, ma
+    vfadd.vv v16, v16, v24
+    vmv.s.x v0, zero
+    vfredosum.vs v0, v16, v0
+    vmv.x.s a0, v0
+    ret
+5:  li a0, 0
+    ret
+    .size dot_f16_acc2_m\group, . - dot_f16_acc2_m\group
+    .endm
+    HALF_ACC2 2
+    HALF_ACC2 4
+    HALF_ACC2 8
+
+// Widening fused half MAC: m4 inputs have two independent m8 FP32 sums.
+    .macro HALF_WACC2 group, widegroup
+    .globl dot_f16_wacc2_m\group
+    .type dot_f16_wacc2_m\group, @function
+dot_f16_wacc2_m\group:
+    beqz a2, 5f
+    vsetvli a3, a2, e16, m\group, tu, ma
+    vsetvli zero, a3, e32, m\widegroup, ta, ma
+    vmv.v.i v16, 0
+    vmv.v.i v24, 0
+    vsetvli t0, a3, e16, m\group, tu, ma
+1:  vle16.v v0, (a0)
+    vle16.v v8, (a1)
+    vfwmacc.vv v16, v0, v8
+    slli t1, t0, 1
+    add a0, a0, t1
+    add a1, a1, t1
+    sub a2, a2, t0
+    beqz a2, 4f
+    bgeu a2, t0, 2f
+    vsetvli t0, a2, e16, m\group, tu, ma
+2:  vle16.v v0, (a0)
+    vle16.v v8, (a1)
+    vfwmacc.vv v24, v0, v8
+    slli t1, t0, 1
+    add a0, a0, t1
+    add a1, a1, t1
+    sub a2, a2, t0
+    beqz a2, 4f
+    bgeu a2, t0, 1b
+    vsetvli t0, a2, e16, m\group, tu, ma
+    j 1b
+4:  vsetvli zero, a3, e32, m\widegroup, ta, ma
+    vfadd.vv v16, v16, v24
+    vmv.s.x v0, zero
+    vfredosum.vs v0, v16, v0
+    vfmv.f.s fa0, v0
+    ret
+5:  fmv.w.x fa0, zero
+    ret
+    .size dot_f16_wacc2_m\group, . - dot_f16_wacc2_m\group
+    .endm
+    HALF_WACC2 2, 4
+    HALF_WACC2 4, 8
+#endif
+
+// Zvfhmin conversion variant. Four m8 groups at m4 exhaust the register file,
+// so this method keeps one FP32 accumulator rather than spilling a second.
+    .macro HALF_CONVERT group, widegroup
+    .globl dot_f16_convert_m\group
+    .type dot_f16_convert_m\group, @function
+dot_f16_convert_m\group:
+    beqz a2, 3f
+    vsetvli a3, a2, e16, m\group, ta, ma
+    vsetvli zero, a3, e32, m\widegroup, ta, ma
+    vmv.v.i v24, 0
+1:  vsetvli t0, a2, e16, m\group, ta, ma
+    vle16.v v0, (a0)
+    vle16.v v4, (a1)
+    vfwcvt.f.f.v v8, v0
+    vfwcvt.f.f.v v16, v4
+    vsetvli zero, t0, e32, m\widegroup, tu, ma
+    vfmacc.vv v24, v8, v16
+    slli t1, t0, 1
+    add a0, a0, t1
+    add a1, a1, t1
+    sub a2, a2, t0
+    bnez a2, 1b
+    vsetvli zero, a3, e32, m\widegroup, ta, ma
+    vmv.s.x v0, zero
+    vfredosum.vs v0, v24, v0
+    vfmv.f.s fa0, v0
+    ret
+3:  fmv.w.x fa0, zero
+    ret
+    .size dot_f16_convert_m\group, . - dot_f16_convert_m\group
+    .endm
+    HALF_CONVERT 2, 4
+    HALF_CONVERT 4, 8

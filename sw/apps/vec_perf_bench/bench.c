@@ -40,9 +40,10 @@ static inline void drain(void)
     __asm__ volatile("fence rw,rw" ::: "memory");
 }
 
-static uint64_t measure(bench_fn fn, unsigned id)
+static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id)
 {
-    /* Both sides warm once, then measure completed work including the drain.
+    /* Keep both sides in this one function so register saves precede the timer.
+     * Both sides warm once, then measure completed work including the drain.
      * No console, reference copying or correctness check is inside the interval. */
     fn();
     drain();
@@ -55,8 +56,13 @@ static uint64_t measure(bench_fn fn, unsigned id)
     return end - begin;
 }
 
-void bench_pair(
-    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
+static void record_pair(const char *kind,
+                        const char *name,
+                        bench_fn scalar,
+                        bench_fn vector,
+                        void *output,
+                        size_t bytes,
+                        float tolerance)
 {
     unsigned id = ++pair_id;
     if (!bytes || bytes > sizeof reference) {
@@ -80,7 +86,8 @@ void bench_pair(
         }
     }
     failures += !correct;
-    vt_puts("PAIR ");
+    vt_puts(kind);
+    vt_putc(' ');
     vt_puts(name);
     vt_puts(" vlen=");
     vt_dec(vt_vlenb() * 8);
@@ -98,6 +105,18 @@ void bench_pair(
     vt_puts(" id=");
     vt_dec(id);
     vt_puts(correct ? " OK\r\n" : " FAIL\r\n");
+}
+
+void bench_pair(
+    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
+{
+    record_pair("PAIR", name, scalar, vector, output, bytes, tolerance);
+}
+
+void bench_variant(
+    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
+{
+    record_pair("VARIANT", name, scalar, vector, output, bytes, tolerance);
 }
 
 unsigned bench_failures(void)

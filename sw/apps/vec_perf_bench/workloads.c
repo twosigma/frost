@@ -18,6 +18,7 @@
 
 /* Paired application kernels. Scalar loops use -O2 without vectorization. */
 #include "bench.h"
+#include "dot_variants.h"
 #include "vec_test.h"
 #include <riscv_vector.h>
 
@@ -42,6 +43,7 @@ static union {
 static size_t length;
 
 void *memcpy_rvv(void *, const void *, size_t);
+void *memcpy_m8_rvv(void *, const void *, size_t);
 void *memmove_rvv(void *, const void *, size_t);
 void *memset_rvv(void *, int, size_t);
 int memcmp_rvv(const void *, const void *, size_t);
@@ -437,7 +439,7 @@ static NOINLINE void softmax_s(void)
 }
 static NOINLINE void softmax_v(void)
 {
-    vfloat32m1_t max = __riscv_vfmv_v_f_f32m1(-1.0f, 1);
+    vfloat32m1_t max = __riscv_vfmv_v_f_f32m1(af[0], 1);
     for (size_t i = 0, vl; i < N; i += vl) {
         vl = __riscv_vsetvl_e32m1(N - i);
         max = __riscv_vfredmax_vs_f32m1_f32m1(__riscv_vle32_v_f32m1(af + i, vl), max, vl);
@@ -527,6 +529,10 @@ static NOINLINE void copy_word_s(void)
     for (size_t i = 0; i < B / 8; i++)
         output.u64[i] = src[i];
 }
+static NOINLINE void copy_m8_v(void)
+{
+    memcpy_m8_rvv(output.bytes, text, B);
+}
 static NOINLINE void copy_m1_v(void)
 {
     memcpy_m1_rvv(output.bytes, text, B);
@@ -580,6 +586,584 @@ static NOINLINE void popcount_v(void)
         __riscv_vse64_v_u64m1(output.u64 + i, x, vl);
     }
 }
+
+/* Grouped alternatives retain the original m1 rows. Fixed-size strips divide
+ * N, so vtype setup can stay outside the loop. */
+static NOINLINE void add_v_m2(void)
+{
+    size_t vl = __riscv_vsetvl_e32m2(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vint32m2_t a = __riscv_vle32_v_i32m2(a32 + i, vl), b = __riscv_vle32_v_i32m2(b32 + i, vl);
+        __riscv_vse32_v_i32m2((int32_t *) output.u32 + i, __riscv_vadd_vv_i32m2(a, b, vl), vl);
+    }
+}
+static NOINLINE void stride_v_m2(void)
+{
+    size_t vl = __riscv_vsetvl_e32m2(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vint32m2_t a = __riscv_vlse32_v_i32m2(a32 + 2 * i, 8, vl);
+        __riscv_vse32_v_i32m2((int32_t *) output.u32 + i, a, vl);
+    }
+}
+static NOINLINE void saxpy_v_m2(void)
+{
+    size_t vl = __riscv_vsetvl_e32m2(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vfloat32m2_t a = __riscv_vle32_v_f32m2(af + i, vl), b = __riscv_vle32_v_f32m2(bf + i, vl);
+        __riscv_vse32_v_f32m2(output.f32 + i, __riscv_vfmacc_vf_f32m2(b, 0.75f, a, vl), vl);
+    }
+}
+static NOINLINE void daxpy_v_m2(void)
+{
+    size_t vl = __riscv_vsetvl_e64m2(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vfloat64m2_t a = __riscv_vle64_v_f64m2(ad + i, vl), b = __riscv_vle64_v_f64m2(bd + i, vl);
+        __riscv_vse64_v_f64m2(output.f64 + i, __riscv_vfmacc_vf_f64m2(b, 0.75, a, vl), vl);
+    }
+}
+static NOINLINE void popcount_v_m2(void)
+{
+    size_t vl = __riscv_vsetvl_e64m2(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vuint64m2_t x = __riscv_vle64_v_u64m2((const uint64_t *) a64 + i, vl);
+        __asm__("vcpop.v %0,%1" : "=vr"(x) : "vr"(x));
+        __riscv_vse64_v_u64m2(output.u64 + i, x, vl);
+    }
+}
+static NOINLINE void sum_v_m2(void)
+{
+    size_t vl = __riscv_vsetvl_e32m2(N);
+    vint32m1_t p = __riscv_vmv_v_x_i32m1(0, 1);
+    vint32m1_t q = __riscv_vmv_v_x_i32m1(0, 1);
+    for (size_t i = 0; i < N; i += 2 * vl) {
+        p = __riscv_vredsum_vs_i32m2_i32m1(__riscv_vle32_v_i32m2(a32 + i, vl), p, vl);
+        if (i + vl < N)
+            q = __riscv_vredsum_vs_i32m2_i32m1(__riscv_vle32_v_i32m2(a32 + i + vl, vl), q, vl);
+    }
+    uint32_t x = __riscv_vmv_x_s_i32m1_i32(p), y = __riscv_vmv_x_s_i32m1_i32(q);
+    output.u32[0] = (uint32_t) (x + y);
+}
+static NOINLINE void max_v_m2(void)
+{
+    size_t vl = __riscv_vsetvl_e32m2(N);
+    vint32m1_t p = __riscv_vmv_v_x_i32m1(INT32_MIN, 1);
+    vint32m1_t q = __riscv_vmv_v_x_i32m1(INT32_MIN, 1);
+    for (size_t i = 0; i < N; i += 2 * vl) {
+        p = __riscv_vredmax_vs_i32m2_i32m1(__riscv_vle32_v_i32m2(a32 + i, vl), p, vl);
+        if (i + vl < N)
+            q = __riscv_vredmax_vs_i32m2_i32m1(__riscv_vle32_v_i32m2(a32 + i + vl, vl), q, vl);
+    }
+    int32_t x = __riscv_vmv_x_s_i32m1_i32(p), y = __riscv_vmv_x_s_i32m1_i32(q);
+    output.u32[0] = (uint32_t) (x > y ? x : y);
+}
+static NOINLINE void gemv_v_m2(void)
+{
+    for (size_t row = 0; row < 8; row++)
+        output.f32[row] = dot_f32_acc2_m2(af + row * N, bf, N);
+}
+static NOINLINE void gemm_v_tile4_m2(void)
+{
+    size_t vl = __riscv_vsetvl_e32m2(8);
+    for (size_t row = 0; row < 8; row += 4) {
+        vfloat32m2_t s0 = __riscv_vfmv_v_f_f32m2(0, vl);
+        vfloat32m2_t s1 = __riscv_vfmv_v_f_f32m2(0, vl);
+        vfloat32m2_t s2 = __riscv_vfmv_v_f_f32m2(0, vl);
+        vfloat32m2_t s3 = __riscv_vfmv_v_f_f32m2(0, vl);
+        for (size_t k = 0; k < 8; k++) {
+            vfloat32m2_t b = __riscv_vle32_v_f32m2(bf + k * 8, vl);
+            s0 = __riscv_vfmacc_vf_f32m2(s0, af[(row + 0) * 8 + k], b, vl);
+            s1 = __riscv_vfmacc_vf_f32m2(s1, af[(row + 1) * 8 + k], b, vl);
+            s2 = __riscv_vfmacc_vf_f32m2(s2, af[(row + 2) * 8 + k], b, vl);
+            s3 = __riscv_vfmacc_vf_f32m2(s3, af[(row + 3) * 8 + k], b, vl);
+        }
+        __riscv_vse32_v_f32m2(output.f32 + (row + 0) * 8, s0, vl);
+        __riscv_vse32_v_f32m2(output.f32 + (row + 1) * 8, s1, vl);
+        __riscv_vse32_v_f32m2(output.f32 + (row + 2) * 8, s2, vl);
+        __riscv_vse32_v_f32m2(output.f32 + (row + 3) * 8, s3, vl);
+    }
+}
+static NOINLINE void add_v_m4(void)
+{
+    size_t vl = __riscv_vsetvl_e32m4(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vint32m4_t a = __riscv_vle32_v_i32m4(a32 + i, vl), b = __riscv_vle32_v_i32m4(b32 + i, vl);
+        __riscv_vse32_v_i32m4((int32_t *) output.u32 + i, __riscv_vadd_vv_i32m4(a, b, vl), vl);
+    }
+}
+static NOINLINE void stride_v_m4(void)
+{
+    size_t vl = __riscv_vsetvl_e32m4(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vint32m4_t a = __riscv_vlse32_v_i32m4(a32 + 2 * i, 8, vl);
+        __riscv_vse32_v_i32m4((int32_t *) output.u32 + i, a, vl);
+    }
+}
+static NOINLINE void saxpy_v_m4(void)
+{
+    size_t vl = __riscv_vsetvl_e32m4(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vfloat32m4_t a = __riscv_vle32_v_f32m4(af + i, vl), b = __riscv_vle32_v_f32m4(bf + i, vl);
+        __riscv_vse32_v_f32m4(output.f32 + i, __riscv_vfmacc_vf_f32m4(b, 0.75f, a, vl), vl);
+    }
+}
+static NOINLINE void daxpy_v_m4(void)
+{
+    size_t vl = __riscv_vsetvl_e64m4(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vfloat64m4_t a = __riscv_vle64_v_f64m4(ad + i, vl), b = __riscv_vle64_v_f64m4(bd + i, vl);
+        __riscv_vse64_v_f64m4(output.f64 + i, __riscv_vfmacc_vf_f64m4(b, 0.75, a, vl), vl);
+    }
+}
+static NOINLINE void popcount_v_m4(void)
+{
+    size_t vl = __riscv_vsetvl_e64m4(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vuint64m4_t x = __riscv_vle64_v_u64m4((const uint64_t *) a64 + i, vl);
+        __asm__("vcpop.v %0,%1" : "=vr"(x) : "vr"(x));
+        __riscv_vse64_v_u64m4(output.u64 + i, x, vl);
+    }
+}
+static NOINLINE void sum_v_m4(void)
+{
+    size_t vl = __riscv_vsetvl_e32m4(N);
+    vint32m1_t p = __riscv_vmv_v_x_i32m1(0, 1);
+    vint32m1_t q = __riscv_vmv_v_x_i32m1(0, 1);
+    for (size_t i = 0; i < N; i += 2 * vl) {
+        p = __riscv_vredsum_vs_i32m4_i32m1(__riscv_vle32_v_i32m4(a32 + i, vl), p, vl);
+        if (i + vl < N)
+            q = __riscv_vredsum_vs_i32m4_i32m1(__riscv_vle32_v_i32m4(a32 + i + vl, vl), q, vl);
+    }
+    uint32_t x = __riscv_vmv_x_s_i32m1_i32(p), y = __riscv_vmv_x_s_i32m1_i32(q);
+    output.u32[0] = (uint32_t) (x + y);
+}
+static NOINLINE void max_v_m4(void)
+{
+    size_t vl = __riscv_vsetvl_e32m4(N);
+    vint32m1_t p = __riscv_vmv_v_x_i32m1(INT32_MIN, 1);
+    vint32m1_t q = __riscv_vmv_v_x_i32m1(INT32_MIN, 1);
+    for (size_t i = 0; i < N; i += 2 * vl) {
+        p = __riscv_vredmax_vs_i32m4_i32m1(__riscv_vle32_v_i32m4(a32 + i, vl), p, vl);
+        if (i + vl < N)
+            q = __riscv_vredmax_vs_i32m4_i32m1(__riscv_vle32_v_i32m4(a32 + i + vl, vl), q, vl);
+    }
+    int32_t x = __riscv_vmv_x_s_i32m1_i32(p), y = __riscv_vmv_x_s_i32m1_i32(q);
+    output.u32[0] = (uint32_t) (x > y ? x : y);
+}
+static NOINLINE void gemv_v_m4(void)
+{
+    for (size_t row = 0; row < 8; row++)
+        output.f32[row] = dot_f32_acc2_m4(af + row * N, bf, N);
+}
+static NOINLINE void gemm_v_tile4_m4(void)
+{
+    size_t vl = __riscv_vsetvl_e32m4(8);
+    for (size_t row = 0; row < 8; row += 4) {
+        vfloat32m4_t s0 = __riscv_vfmv_v_f_f32m4(0, vl);
+        vfloat32m4_t s1 = __riscv_vfmv_v_f_f32m4(0, vl);
+        vfloat32m4_t s2 = __riscv_vfmv_v_f_f32m4(0, vl);
+        vfloat32m4_t s3 = __riscv_vfmv_v_f_f32m4(0, vl);
+        for (size_t k = 0; k < 8; k++) {
+            vfloat32m4_t b = __riscv_vle32_v_f32m4(bf + k * 8, vl);
+            s0 = __riscv_vfmacc_vf_f32m4(s0, af[(row + 0) * 8 + k], b, vl);
+            s1 = __riscv_vfmacc_vf_f32m4(s1, af[(row + 1) * 8 + k], b, vl);
+            s2 = __riscv_vfmacc_vf_f32m4(s2, af[(row + 2) * 8 + k], b, vl);
+            s3 = __riscv_vfmacc_vf_f32m4(s3, af[(row + 3) * 8 + k], b, vl);
+        }
+        __riscv_vse32_v_f32m4(output.f32 + (row + 0) * 8, s0, vl);
+        __riscv_vse32_v_f32m4(output.f32 + (row + 1) * 8, s1, vl);
+        __riscv_vse32_v_f32m4(output.f32 + (row + 2) * 8, s2, vl);
+        __riscv_vse32_v_f32m4(output.f32 + (row + 3) * 8, s3, vl);
+    }
+}
+static NOINLINE void add_v_m8(void)
+{
+    size_t vl = __riscv_vsetvl_e32m8(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vint32m8_t a = __riscv_vle32_v_i32m8(a32 + i, vl), b = __riscv_vle32_v_i32m8(b32 + i, vl);
+        __riscv_vse32_v_i32m8((int32_t *) output.u32 + i, __riscv_vadd_vv_i32m8(a, b, vl), vl);
+    }
+}
+static NOINLINE void stride_v_m8(void)
+{
+    size_t vl = __riscv_vsetvl_e32m8(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vint32m8_t a = __riscv_vlse32_v_i32m8(a32 + 2 * i, 8, vl);
+        __riscv_vse32_v_i32m8((int32_t *) output.u32 + i, a, vl);
+    }
+}
+static NOINLINE void saxpy_v_m8(void)
+{
+    size_t vl = __riscv_vsetvl_e32m8(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vfloat32m8_t a = __riscv_vle32_v_f32m8(af + i, vl), b = __riscv_vle32_v_f32m8(bf + i, vl);
+        __riscv_vse32_v_f32m8(output.f32 + i, __riscv_vfmacc_vf_f32m8(b, 0.75f, a, vl), vl);
+    }
+}
+static NOINLINE void daxpy_v_m8(void)
+{
+    size_t vl = __riscv_vsetvl_e64m8(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vfloat64m8_t a = __riscv_vle64_v_f64m8(ad + i, vl), b = __riscv_vle64_v_f64m8(bd + i, vl);
+        __riscv_vse64_v_f64m8(output.f64 + i, __riscv_vfmacc_vf_f64m8(b, 0.75, a, vl), vl);
+    }
+}
+static NOINLINE void popcount_v_m8(void)
+{
+    size_t vl = __riscv_vsetvl_e64m8(N);
+    for (size_t i = 0; i < N; i += vl) {
+        vuint64m8_t x = __riscv_vle64_v_u64m8((const uint64_t *) a64 + i, vl);
+        __asm__("vcpop.v %0,%1" : "=vr"(x) : "vr"(x));
+        __riscv_vse64_v_u64m8(output.u64 + i, x, vl);
+    }
+}
+static NOINLINE void sum_v_m8(void)
+{
+    size_t vl = __riscv_vsetvl_e32m8(N);
+    vint32m1_t p = __riscv_vmv_v_x_i32m1(0, 1);
+    vint32m1_t q = __riscv_vmv_v_x_i32m1(0, 1);
+    for (size_t i = 0; i < N; i += 2 * vl) {
+        p = __riscv_vredsum_vs_i32m8_i32m1(__riscv_vle32_v_i32m8(a32 + i, vl), p, vl);
+        if (i + vl < N)
+            q = __riscv_vredsum_vs_i32m8_i32m1(__riscv_vle32_v_i32m8(a32 + i + vl, vl), q, vl);
+    }
+    uint32_t x = __riscv_vmv_x_s_i32m1_i32(p), y = __riscv_vmv_x_s_i32m1_i32(q);
+    output.u32[0] = (uint32_t) (x + y);
+}
+static NOINLINE void max_v_m8(void)
+{
+    size_t vl = __riscv_vsetvl_e32m8(N);
+    vint32m1_t p = __riscv_vmv_v_x_i32m1(INT32_MIN, 1);
+    vint32m1_t q = __riscv_vmv_v_x_i32m1(INT32_MIN, 1);
+    for (size_t i = 0; i < N; i += 2 * vl) {
+        p = __riscv_vredmax_vs_i32m8_i32m1(__riscv_vle32_v_i32m8(a32 + i, vl), p, vl);
+        if (i + vl < N)
+            q = __riscv_vredmax_vs_i32m8_i32m1(__riscv_vle32_v_i32m8(a32 + i + vl, vl), q, vl);
+    }
+    int32_t x = __riscv_vmv_x_s_i32m1_i32(p), y = __riscv_vmv_x_s_i32m1_i32(q);
+    output.u32[0] = (uint32_t) (x > y ? x : y);
+}
+static NOINLINE void gemv_v_m8(void)
+{
+    for (size_t row = 0; row < 8; row++)
+        output.f32[row] = dot_f32_acc2_m8(af + row * N, bf, N);
+}
+static NOINLINE void gemm_v_tile2_m8(void)
+{
+    size_t vl = __riscv_vsetvl_e32m8(8);
+    for (size_t row = 0; row < 8; row += 2) {
+        vfloat32m8_t s0 = __riscv_vfmv_v_f_f32m8(0, vl);
+        vfloat32m8_t s1 = __riscv_vfmv_v_f_f32m8(0, vl);
+        for (size_t k = 0; k < 8; k++) {
+            vfloat32m8_t b = __riscv_vle32_v_f32m8(bf + k * 8, vl);
+            s0 = __riscv_vfmacc_vf_f32m8(s0, af[(row + 0) * 8 + k], b, vl);
+            s1 = __riscv_vfmacc_vf_f32m8(s1, af[(row + 1) * 8 + k], b, vl);
+        }
+        __riscv_vse32_v_f32m8(output.f32 + (row + 0) * 8, s0, vl);
+        __riscv_vse32_v_f32m8(output.f32 + (row + 1) * 8, s1, vl);
+    }
+}
+static NOINLINE void softmax_v_m2(void)
+{
+    vfloat32m1_t max = __riscv_vfmv_v_f_f32m1(af[0], 1);
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m2(N - i);
+        max = __riscv_vfredmax_vs_f32m2_f32m1(__riscv_vle32_v_f32m2(af + i, vl), max, vl);
+    }
+    float m = __riscv_vfmv_f_s_f32m1_f32(max);
+    vfloat32m1_t sum = __riscv_vfmv_v_f_f32m1(0, 1);
+    size_t full = __riscv_vsetvl_e32m2(N);
+    vfloat32m2_t c0 = __riscv_vfmv_v_f_f32m2(1.0f / 720.0f, full);
+    vfloat32m2_t c1 = __riscv_vfmv_v_f_f32m2(1.0f / 120.0f, full);
+    vfloat32m2_t c2 = __riscv_vfmv_v_f_f32m2(1.0f / 24.0f, full);
+    vfloat32m2_t c3 = __riscv_vfmv_v_f_f32m2(1.0f / 6.0f, full);
+    vfloat32m2_t c4 = __riscv_vfmv_v_f_f32m2(0.5f, full);
+    vfloat32m2_t c5 = __riscv_vfmv_v_f_f32m2(1.0f, full);
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m2(N - i);
+        vfloat32m2_t x = __riscv_vfsub_vf_f32m2(__riscv_vle32_v_f32m2(af + i, vl), m, vl);
+        vfloat32m2_t y = c0;
+        y = __riscv_vfmadd_vv_f32m2(y, x, c1, vl);
+        y = __riscv_vfmadd_vv_f32m2(y, x, c2, vl);
+        y = __riscv_vfmadd_vv_f32m2(y, x, c3, vl);
+        y = __riscv_vfmadd_vv_f32m2(y, x, c4, vl);
+        y = __riscv_vfmadd_vv_f32m2(y, x, c5, vl);
+        y = __riscv_vfmadd_vv_f32m2(y, x, c5, vl);
+        __riscv_vse32_v_f32m2(output.f32 + i, y, vl);
+        sum = __riscv_vfredusum_vs_f32m2_f32m1(y, sum, vl);
+    }
+    float inverse = 1.0f / __riscv_vfmv_f_s_f32m1_f32(sum);
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m2(N - i);
+        __riscv_vse32_v_f32m2(
+            output.f32 + i,
+            __riscv_vfmul_vf_f32m2(__riscv_vle32_v_f32m2(output.f32 + i, vl), inverse, vl),
+            vl);
+    }
+}
+static NOINLINE void layernorm_v_m2(void)
+{
+    vfloat32m1_t sum = __riscv_vfmv_v_f_f32m1(0, 1);
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m2(N - i);
+        sum = __riscv_vfredusum_vs_f32m2_f32m1(__riscv_vle32_v_f32m2(af + i, vl), sum, vl);
+    }
+    float mean = __riscv_vfmv_f_s_f32m1_f32(sum) / N;
+    sum = __riscv_vfmv_v_f_f32m1(0, 1);
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m2(N - i);
+        vfloat32m2_t x = __riscv_vfsub_vf_f32m2(__riscv_vle32_v_f32m2(af + i, vl), mean, vl);
+        sum = __riscv_vfredusum_vs_f32m2_f32m1(__riscv_vfmul_vv_f32m2(x, x, vl), sum, vl);
+    }
+    float inverse = 1.0f / __builtin_sqrtf(__riscv_vfmv_f_s_f32m1_f32(sum) / N + 0.00001f);
+    vfloat32m2_t bias = __riscv_vfmv_v_f_f32m2(0.125f, __riscv_vsetvl_e32m2(N));
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m2(N - i);
+        vfloat32m2_t x = __riscv_vfsub_vf_f32m2(__riscv_vle32_v_f32m2(af + i, vl), mean, vl);
+        x = __riscv_vfmul_vf_f32m2(x, inverse, vl);
+        x = __riscv_vfmacc_vf_f32m2(bias, 0.75f, x, vl);
+        __riscv_vse32_v_f32m2(output.f32 + i, x, vl);
+    }
+}
+static NOINLINE void softmax_v_m4(void)
+{
+    vfloat32m1_t max = __riscv_vfmv_v_f_f32m1(af[0], 1);
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m4(N - i);
+        max = __riscv_vfredmax_vs_f32m4_f32m1(__riscv_vle32_v_f32m4(af + i, vl), max, vl);
+    }
+    float m = __riscv_vfmv_f_s_f32m1_f32(max);
+    vfloat32m1_t sum = __riscv_vfmv_v_f_f32m1(0, 1);
+    size_t full = __riscv_vsetvl_e32m4(N);
+    vfloat32m4_t c1 = __riscv_vfmv_v_f_f32m4(1.0f / 120.0f, full);
+    vfloat32m4_t c2 = __riscv_vfmv_v_f_f32m4(1.0f / 24.0f, full);
+    vfloat32m4_t c3 = __riscv_vfmv_v_f_f32m4(1.0f / 6.0f, full);
+    vfloat32m4_t c4 = __riscv_vfmv_v_f_f32m4(0.5f, full);
+    vfloat32m4_t c5 = __riscv_vfmv_v_f_f32m4(1.0f, full);
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m4(N - i);
+        vfloat32m4_t x = __riscv_vfsub_vf_f32m4(__riscv_vle32_v_f32m4(af + i, vl), m, vl);
+        /* Rematerialize one seed per strip so the five invariant coefficient
+         * groups, x, y and the reduction seed fit without vector spills. */
+        vfloat32m4_t y;
+        __asm__ volatile("vfmv.v.f %0, %1" : "=vr"(y) : "f"(1.0f / 720.0f), "vr"(x));
+        y = __riscv_vfmadd_vv_f32m4(y, x, c1, vl);
+        y = __riscv_vfmadd_vv_f32m4(y, x, c2, vl);
+        y = __riscv_vfmadd_vv_f32m4(y, x, c3, vl);
+        y = __riscv_vfmadd_vv_f32m4(y, x, c4, vl);
+        y = __riscv_vfmadd_vv_f32m4(y, x, c5, vl);
+        y = __riscv_vfmadd_vv_f32m4(y, x, c5, vl);
+        __riscv_vse32_v_f32m4(output.f32 + i, y, vl);
+        sum = __riscv_vfredusum_vs_f32m4_f32m1(y, sum, vl);
+    }
+    float inverse = 1.0f / __riscv_vfmv_f_s_f32m1_f32(sum);
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m4(N - i);
+        __riscv_vse32_v_f32m4(
+            output.f32 + i,
+            __riscv_vfmul_vf_f32m4(__riscv_vle32_v_f32m4(output.f32 + i, vl), inverse, vl),
+            vl);
+    }
+}
+static NOINLINE void layernorm_v_m4(void)
+{
+    vfloat32m1_t sum = __riscv_vfmv_v_f_f32m1(0, 1);
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m4(N - i);
+        sum = __riscv_vfredusum_vs_f32m4_f32m1(__riscv_vle32_v_f32m4(af + i, vl), sum, vl);
+    }
+    float mean = __riscv_vfmv_f_s_f32m1_f32(sum) / N;
+    sum = __riscv_vfmv_v_f_f32m1(0, 1);
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m4(N - i);
+        vfloat32m4_t x = __riscv_vfsub_vf_f32m4(__riscv_vle32_v_f32m4(af + i, vl), mean, vl);
+        sum = __riscv_vfredusum_vs_f32m4_f32m1(__riscv_vfmul_vv_f32m4(x, x, vl), sum, vl);
+    }
+    float inverse = 1.0f / __builtin_sqrtf(__riscv_vfmv_f_s_f32m1_f32(sum) / N + 0.00001f);
+    vfloat32m4_t bias = __riscv_vfmv_v_f_f32m4(0.125f, __riscv_vsetvl_e32m4(N));
+    for (size_t i = 0, vl; i < N; i += vl) {
+        vl = __riscv_vsetvl_e32m4(N - i);
+        vfloat32m4_t x = __riscv_vfsub_vf_f32m4(__riscv_vle32_v_f32m4(af + i, vl), mean, vl);
+        x = __riscv_vfmul_vf_f32m4(x, inverse, vl);
+        x = __riscv_vfmacc_vf_f32m4(bias, 0.75f, x, vl);
+        __riscv_vse32_v_f32m4(output.f32 + i, x, vl);
+    }
+}
+static NOINLINE void dot_i8_m2_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i8_m2(a8, b8, N);
+}
+static NOINLINE void dot_u8_m2_v(void)
+{
+    output.u64[0] = (uint64_t) dot_u8_m2((const uint8_t *) a8, (const uint8_t *) b8, N);
+}
+static NOINLINE void dot_su8_m2_v(void)
+{
+    output.u64[0] = (uint64_t) dot_su8_m2(a8, (const uint8_t *) b8, N);
+}
+static NOINLINE void dot_i16_m2_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i16_m2(a16, b16, N);
+}
+static NOINLINE void dot_i32_m2_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i32_m2(a32, b32, N);
+}
+static NOINLINE void dot_i32_wacc2_m2_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i32_wacc2_m2(a32, b32, N);
+}
+static NOINLINE void dot_i8_m4_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i8_m4(a8, b8, N);
+}
+static NOINLINE void dot_u8_m4_v(void)
+{
+    output.u64[0] = (uint64_t) dot_u8_m4((const uint8_t *) a8, (const uint8_t *) b8, N);
+}
+static NOINLINE void dot_su8_m4_v(void)
+{
+    output.u64[0] = (uint64_t) dot_su8_m4(a8, (const uint8_t *) b8, N);
+}
+static NOINLINE void dot_i16_m4_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i16_m4(a16, b16, N);
+}
+static NOINLINE void dot_i32_m4_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i32_m4(a32, b32, N);
+}
+static NOINLINE void dot_i32_wacc2_m4_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i32_wacc2_m4(a32, b32, N);
+}
+static NOINLINE void dot_i8_acc2_m2_v(void)
+{
+    output.u64[0] = (uint8_t) dot_i8_acc2_m2(a8, b8, N);
+}
+static NOINLINE void dot_i16_acc2_m2_v(void)
+{
+    output.u64[0] = (uint16_t) dot_i16_acc2_m2(a16, b16, N);
+}
+static NOINLINE void dot_i32_acc2_m2_v(void)
+{
+    output.u64[0] = (uint32_t) dot_i32_acc2_m2(a32, b32, N);
+}
+static NOINLINE void dot_i64_acc2_m2_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i64_acc2_m2(a64, b64, N);
+}
+static NOINLINE void dot_f32_ord_m2_v(void)
+{
+    output.f32[0] = dot_f32_ord_m2(af, bf, N);
+}
+static NOINLINE void dot_f32_acc2_m2_v(void)
+{
+    output.f32[0] = dot_f32_acc2_m2(af, bf, N);
+}
+static NOINLINE void dot_f64_ord_m2_v(void)
+{
+    output.f64[0] = dot_f64_ord_m2(ad, bd, N);
+}
+static NOINLINE void dot_f64_acc2_m2_v(void)
+{
+    output.f64[0] = dot_f64_acc2_m2(ad, bd, N);
+}
+static NOINLINE void dot_f16_acc2_m2_v(void)
+{
+    uint16_t h = (uint16_t) dot_f16_acc2_m2((const uint16_t *) ah, (const uint16_t *) bh, N);
+    memcpy(output.bytes, &h, 2);
+}
+static NOINLINE void dot_i8_acc2_m4_v(void)
+{
+    output.u64[0] = (uint8_t) dot_i8_acc2_m4(a8, b8, N);
+}
+static NOINLINE void dot_i16_acc2_m4_v(void)
+{
+    output.u64[0] = (uint16_t) dot_i16_acc2_m4(a16, b16, N);
+}
+static NOINLINE void dot_i32_acc2_m4_v(void)
+{
+    output.u64[0] = (uint32_t) dot_i32_acc2_m4(a32, b32, N);
+}
+static NOINLINE void dot_i64_acc2_m4_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i64_acc2_m4(a64, b64, N);
+}
+static NOINLINE void dot_f32_ord_m4_v(void)
+{
+    output.f32[0] = dot_f32_ord_m4(af, bf, N);
+}
+static NOINLINE void dot_f32_acc2_m4_v(void)
+{
+    output.f32[0] = dot_f32_acc2_m4(af, bf, N);
+}
+static NOINLINE void dot_f64_ord_m4_v(void)
+{
+    output.f64[0] = dot_f64_ord_m4(ad, bd, N);
+}
+static NOINLINE void dot_f64_acc2_m4_v(void)
+{
+    output.f64[0] = dot_f64_acc2_m4(ad, bd, N);
+}
+static NOINLINE void dot_f16_acc2_m4_v(void)
+{
+    uint16_t h = (uint16_t) dot_f16_acc2_m4((const uint16_t *) ah, (const uint16_t *) bh, N);
+    memcpy(output.bytes, &h, 2);
+}
+static NOINLINE void dot_i8_acc2_m8_v(void)
+{
+    output.u64[0] = (uint8_t) dot_i8_acc2_m8(a8, b8, N);
+}
+static NOINLINE void dot_i16_acc2_m8_v(void)
+{
+    output.u64[0] = (uint16_t) dot_i16_acc2_m8(a16, b16, N);
+}
+static NOINLINE void dot_i32_acc2_m8_v(void)
+{
+    output.u64[0] = (uint32_t) dot_i32_acc2_m8(a32, b32, N);
+}
+static NOINLINE void dot_i64_acc2_m8_v(void)
+{
+    output.u64[0] = (uint64_t) dot_i64_acc2_m8(a64, b64, N);
+}
+static NOINLINE void dot_f32_ord_m8_v(void)
+{
+    output.f32[0] = dot_f32_ord_m8(af, bf, N);
+}
+static NOINLINE void dot_f32_acc2_m8_v(void)
+{
+    output.f32[0] = dot_f32_acc2_m8(af, bf, N);
+}
+static NOINLINE void dot_f64_ord_m8_v(void)
+{
+    output.f64[0] = dot_f64_ord_m8(ad, bd, N);
+}
+static NOINLINE void dot_f64_acc2_m8_v(void)
+{
+    output.f64[0] = dot_f64_acc2_m8(ad, bd, N);
+}
+static NOINLINE void dot_f16_acc2_m8_v(void)
+{
+    uint16_t h = (uint16_t) dot_f16_acc2_m8((const uint16_t *) ah, (const uint16_t *) bh, N);
+    memcpy(output.bytes, &h, 2);
+}
+static NOINLINE void dot_f16_wacc2_m2_v(void)
+{
+    output.f32[0] = dot_f16_wacc2_m2((const uint16_t *) ah, (const uint16_t *) bh, N);
+}
+static NOINLINE void dot_f16_convert_m2_v(void)
+{
+    output.f32[0] = dot_f16_convert_m2((const uint16_t *) ah, (const uint16_t *) bh, N);
+}
+static NOINLINE void dot_f16_wacc2_m4_v(void)
+{
+    output.f32[0] = dot_f16_wacc2_m4((const uint16_t *) ah, (const uint16_t *) bh, N);
+}
+static NOINLINE void dot_f16_convert_m4_v(void)
+{
+    output.f32[0] = dot_f16_convert_m4((const uint16_t *) ah, (const uint16_t *) bh, N);
+}
+
 unsigned bench_workloads(void)
 {
     for (size_t i = 0; i < N; i++) {
@@ -649,11 +1233,140 @@ unsigned bench_workloads(void)
     bench_pair("dot_i32_vwmul_n64", dot_i32_s, dot_wmul_v, &output, 8, 0);
     bench_pair("dot_i32_vmacc_n64", mac_i32_s, dot_mac_v, &output, 8, 0);
     length = B;
-    bench_pair("memcpy_m8_word_256", copy_word_s, copy_v, &output, B, 0);
+    bench_pair("memcpy_m8_word_256", copy_word_s, copy_m8_v, &output, B, 0);
     bench_pair("memcpy_m1_word_256", copy_word_s, copy_m1_v, &output, B, 0);
     bench_pair("dot_f16_fma_n64", dot_half_s, dot_half_v, &output, 2, 0);
     bench_pair("dot_f16_fwma_n64", dot_halfwide_s, dot_halfwide_v, &output, 4, 0);
     bench_pair("dot_f16_widen_n64", dot_halfwide_s, dot_halfconvert_v, &output, 4, 0);
     bench_pair("popcount_u64_n64", popcount_s, popcount_v, &output, N * 8, 0);
+
+    bench_variant("add_i32_m2_n64", add_s, add_v_m2, &output, 256, 0);
+    bench_variant("stride2_i32_m2_n64", stride_s, stride_v_m2, &output, 256, 0);
+    bench_variant("sum_i32_m2_n64", sum_s, sum_v_m2, &output, 4, 0);
+    bench_variant("max_i32_m2_n64", max_s, max_v_m2, &output, 4, 0);
+    bench_variant("saxpy_f32_m2_n64", saxpy_s, saxpy_v_m2, &output, 256, 0);
+    bench_variant("axpy_f64_m2_n64", daxpy_s, daxpy_v_m2, &output, 512, 0);
+    bench_variant("popcount_u64_m2_n64", popcount_s, popcount_v_m2, &output, 512, 0);
+    bench_variant("gemv_f32_m2_8x64", gemv_s, gemv_v_m2, &output, 32, 0);
+    bench_variant("gemm_f32_tile4_m2_8x8x8", gemm_s, gemm_v_tile4_m2, &output, 256, 0);
+    bench_variant("add_i32_m4_n64", add_s, add_v_m4, &output, 256, 0);
+    bench_variant("stride2_i32_m4_n64", stride_s, stride_v_m4, &output, 256, 0);
+    bench_variant("sum_i32_m4_n64", sum_s, sum_v_m4, &output, 4, 0);
+    bench_variant("max_i32_m4_n64", max_s, max_v_m4, &output, 4, 0);
+    bench_variant("saxpy_f32_m4_n64", saxpy_s, saxpy_v_m4, &output, 256, 0);
+    bench_variant("axpy_f64_m4_n64", daxpy_s, daxpy_v_m4, &output, 512, 0);
+    bench_variant("popcount_u64_m4_n64", popcount_s, popcount_v_m4, &output, 512, 0);
+    bench_variant("gemv_f32_m4_8x64", gemv_s, gemv_v_m4, &output, 32, 0);
+    bench_variant("gemm_f32_tile4_m4_8x8x8", gemm_s, gemm_v_tile4_m4, &output, 256, 0);
+    bench_pair("add_i32_m8_n64", add_s, add_v_m8, &output, 256, 0);
+    bench_variant("stride2_i32_m8_n64", stride_s, stride_v_m8, &output, 256, 0);
+    bench_variant("sum_i32_m8_n64", sum_s, sum_v_m8, &output, 4, 0);
+    bench_variant("max_i32_m8_n64", max_s, max_v_m8, &output, 4, 0);
+    bench_variant("saxpy_f32_m8_n64", saxpy_s, saxpy_v_m8, &output, 256, 0);
+    bench_variant("axpy_f64_m8_n64", daxpy_s, daxpy_v_m8, &output, 512, 0);
+    bench_variant("popcount_u64_m8_n64", popcount_s, popcount_v_m8, &output, 512, 0);
+    bench_variant("gemv_f32_m8_8x64", gemv_s, gemv_v_m8, &output, 32, 0);
+    bench_variant("gemm_f32_tile2_m8_8x8x8", gemm_s, gemm_v_tile2_m8, &output, 256, 0);
+    bench_variant("softmax_poly6_f32_m2_n64", softmax_s, softmax_v_m2, &output, 256, 0.00001f);
+    bench_variant("layernorm_f32_m2_n64", layernorm_s, layernorm_v_m2, &output, 256, 0.00001f);
+    bench_variant("softmax_poly6_f32_m4_n64", softmax_s, softmax_v_m4, &output, 256, 0.00001f);
+    bench_variant("layernorm_f32_m4_n64", layernorm_s, layernorm_v_m4, &output, 256, 0.00001f);
+    bench_variant("dot_i8_m2_n64", dot_i8_s, dot_i8_m2_v, &output, 8, 0);
+    bench_variant("dot_u8_m2_n64", dot_u8_s, dot_u8_m2_v, &output, 8, 0);
+    bench_variant("dot_su8_m2_n64", dot_su8_s, dot_su8_m2_v, &output, 8, 0);
+    bench_variant("dot_i16_m2_n64", dot_i16_s, dot_i16_m2_v, &output, 8, 0);
+    bench_variant("dot_i32_m2_n64", dot_i32_s, dot_i32_m2_v, &output, 8, 0);
+    bench_variant("dot_i32_wacc2_m2_n64", dot_i32_s, dot_i32_wacc2_m2_v, &output, 8, 0);
+    bench_pair("dot_i8_m4_n64", dot_i8_s, dot_i8_m4_v, &output, 8, 0);
+    bench_pair("dot_u8_m4_n64", dot_u8_s, dot_u8_m4_v, &output, 8, 0);
+    bench_pair("dot_su8_m4_n64", dot_su8_s, dot_su8_m4_v, &output, 8, 0);
+    bench_variant("dot_i16_m4_n64", dot_i16_s, dot_i16_m4_v, &output, 8, 0);
+    bench_variant("dot_i32_m4_n64", dot_i32_s, dot_i32_m4_v, &output, 8, 0);
+    bench_variant("dot_i32_wacc2_m4_n64", dot_i32_s, dot_i32_wacc2_m4_v, &output, 8, 0);
+    bench_variant("dot_i8_acc2_m2_n64", mac_i8_s, dot_i8_acc2_m2_v, &output, 8, 0);
+    bench_variant("dot_i16_acc2_m2_n64", mac_i16_s, dot_i16_acc2_m2_v, &output, 8, 0);
+    bench_variant("dot_i32_acc2_m2_n64", mac_i32_s, dot_i32_acc2_m2_v, &output, 8, 0);
+    bench_variant("dot_i64_acc2_m2_n64", mac_i64_s, dot_i64_acc2_m2_v, &output, 8, 0);
+    bench_variant("dot_f32_ord_m2_n64", dot_f32_ord_s, dot_f32_ord_m2_v, &output, 4, 0);
+    bench_variant("dot_f32_acc2_m2_n64", dot_f32_fma_s, dot_f32_acc2_m2_v, &output, 4, 0);
+    bench_variant("dot_f64_ord_m2_n64", dot_f64_ord_s, dot_f64_ord_m2_v, &output, 8, 0);
+    bench_variant("dot_f64_acc2_m2_n64", dot_f64_fma_s, dot_f64_acc2_m2_v, &output, 8, 0);
+    bench_variant("dot_f16_acc2_m2_n64", dot_half_s, dot_f16_acc2_m2_v, &output, 2, 0);
+    bench_variant("dot_i8_acc2_m4_n64", mac_i8_s, dot_i8_acc2_m4_v, &output, 8, 0);
+    bench_variant("dot_i16_acc2_m4_n64", mac_i16_s, dot_i16_acc2_m4_v, &output, 8, 0);
+    bench_variant("dot_i32_acc2_m4_n64", mac_i32_s, dot_i32_acc2_m4_v, &output, 8, 0);
+    bench_variant("dot_i64_acc2_m4_n64", mac_i64_s, dot_i64_acc2_m4_v, &output, 8, 0);
+    bench_variant("dot_f32_ord_m4_n64", dot_f32_ord_s, dot_f32_ord_m4_v, &output, 4, 0);
+    bench_variant("dot_f32_acc2_m4_n64", dot_f32_fma_s, dot_f32_acc2_m4_v, &output, 4, 0);
+    bench_variant("dot_f64_ord_m4_n64", dot_f64_ord_s, dot_f64_ord_m4_v, &output, 8, 0);
+    bench_variant("dot_f64_acc2_m4_n64", dot_f64_fma_s, dot_f64_acc2_m4_v, &output, 8, 0);
+    bench_variant("dot_f16_acc2_m4_n64", dot_half_s, dot_f16_acc2_m4_v, &output, 2, 0);
+    bench_variant("dot_i8_acc2_m8_n64", mac_i8_s, dot_i8_acc2_m8_v, &output, 8, 0);
+    bench_variant("dot_i16_acc2_m8_n64", mac_i16_s, dot_i16_acc2_m8_v, &output, 8, 0);
+    bench_variant("dot_i32_acc2_m8_n64", mac_i32_s, dot_i32_acc2_m8_v, &output, 8, 0);
+    bench_variant("dot_i64_acc2_m8_n64", mac_i64_s, dot_i64_acc2_m8_v, &output, 8, 0);
+    bench_variant("dot_f32_ord_m8_n64", dot_f32_ord_s, dot_f32_ord_m8_v, &output, 4, 0);
+    bench_variant("dot_f32_acc2_m8_n64", dot_f32_fma_s, dot_f32_acc2_m8_v, &output, 4, 0);
+    bench_variant("dot_f64_ord_m8_n64", dot_f64_ord_s, dot_f64_ord_m8_v, &output, 8, 0);
+    bench_variant("dot_f64_acc2_m8_n64", dot_f64_fma_s, dot_f64_acc2_m8_v, &output, 8, 0);
+    bench_variant("dot_f16_acc2_m8_n64", dot_half_s, dot_f16_acc2_m8_v, &output, 2, 0);
+    bench_variant("dot_f16_wacc2_m2_n64", dot_halfwide_s, dot_f16_wacc2_m2_v, &output, 4, 0);
+    bench_variant("dot_f16_convert_m2_n64", dot_halfwide_s, dot_f16_convert_m2_v, &output, 4, 0);
+    bench_variant("dot_f16_wacc2_m4_n64", dot_halfwide_s, dot_f16_wacc2_m4_v, &output, 4, 0);
+    bench_variant("dot_f16_convert_m4_n64", dot_halfwide_s, dot_f16_convert_m4_v, &output, 4, 0);
+    length = 16;
+    memset(text, 'a', sizeof text);
+    text[16] = 0;
+    memcpy(equal_text, text, sizeof text);
+    bench_pair("memcpy_16", copy_s, copy_v, &output, 16, 0);
+    bench_pair("memset_16", set_s, set_v, &output, 16, 0);
+    bench_pair("memmove_16", move_s, move_v, &output, 16, 0);
+    bench_pair("memcmp_equal_16", compare_s, compare_v, &output, 8, 0);
+    bench_pair("strlen_16", strlen_s, strlen_v, &output, 8, 0);
+    bench_pair("strchr_miss_16", strchr_s, strchr_v, &output, 8, 0);
+    bench_pair("strcpy_16", strcpy_s, strcpy_v, &output, 17, 0);
+    equal_text[0] = 'b';
+    bench_pair("memcmp_first_16", compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'a';
+    equal_text[15] = 'b';
+    bench_pair("memcmp_last_16", compare_s, compare_v, &output, 8, 0);
+    text[15] = 'z';
+    bench_pair("strchr_last_16", strchr_s, strchr_v, &output, 8, 0);
+    length = 32;
+    memset(text, 'a', sizeof text);
+    text[32] = 0;
+    memcpy(equal_text, text, sizeof text);
+    bench_pair("memcpy_32", copy_s, copy_v, &output, 32, 0);
+    bench_pair("memset_32", set_s, set_v, &output, 32, 0);
+    bench_pair("memmove_32", move_s, move_v, &output, 32, 0);
+    bench_pair("memcmp_equal_32", compare_s, compare_v, &output, 8, 0);
+    bench_pair("strlen_32", strlen_s, strlen_v, &output, 8, 0);
+    bench_pair("strchr_miss_32", strchr_s, strchr_v, &output, 8, 0);
+    bench_pair("strcpy_32", strcpy_s, strcpy_v, &output, 33, 0);
+    equal_text[0] = 'b';
+    bench_pair("memcmp_first_32", compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'a';
+    equal_text[31] = 'b';
+    bench_pair("memcmp_last_32", compare_s, compare_v, &output, 8, 0);
+    text[31] = 'z';
+    bench_pair("strchr_last_32", strchr_s, strchr_v, &output, 8, 0);
+    length = 64;
+    memset(text, 'a', sizeof text);
+    text[64] = 0;
+    memcpy(equal_text, text, sizeof text);
+    bench_pair("memcpy_64", copy_s, copy_v, &output, 64, 0);
+    bench_pair("memset_64", set_s, set_v, &output, 64, 0);
+    bench_pair("memmove_64", move_s, move_v, &output, 64, 0);
+    bench_pair("memcmp_equal_64", compare_s, compare_v, &output, 8, 0);
+    bench_pair("strlen_64", strlen_s, strlen_v, &output, 8, 0);
+    bench_pair("strchr_miss_64", strchr_s, strchr_v, &output, 8, 0);
+    bench_pair("strcpy_64", strcpy_s, strcpy_v, &output, 65, 0);
+    equal_text[0] = 'b';
+    bench_pair("memcmp_first_64", compare_s, compare_v, &output, 8, 0);
+    equal_text[0] = 'a';
+    equal_text[63] = 'b';
+    bench_pair("memcmp_last_64", compare_s, compare_v, &output, 8, 0);
+    text[63] = 'z';
+    bench_pair("strchr_last_64", strchr_s, strchr_v, &output, 8, 0);
     return bench_failures();
 }

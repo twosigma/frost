@@ -1,0 +1,40 @@
+{
+  "128": [
+    "memcmp_equal_16",
+    "memcmp_equal_32",
+    "memcmp_first_16",
+    "memcmp_first_32",
+    "memcmp_first_64",
+    "memcmp_last_16",
+    "memcpy_16",
+    "memset_16",
+    "memset_32",
+    "strchr_miss_16",
+    "strlen_16"
+  ],
+  "256": [
+    "memcmp_equal_16",
+    "memcmp_equal_32",
+    "memcmp_first_16",
+    "memcmp_first_32",
+    "memcmp_first_64",
+    "memcmp_last_16",
+    "memcpy_16",
+    "memset_16",
+    "memset_32",
+    "strchr_miss_16",
+    "strlen_16"
+  ],
+  "512": [
+    "memcmp_equal_16",
+    "memcmp_equal_32",
+    "memcmp_first_16",
+    "memcmp_first_32",
+    "memcmp_first_64",
+    "memcmp_last_16",
+    "memcmp_last_32",
+    "memset_16",
+    "memset_32",
+    "strlen_16"
+  ]
+}
