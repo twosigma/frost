@@ -195,7 +195,6 @@ module rs_b2b_wakeup_formal #(
         .PREISSUE_VALID_COFACTOR(Mem),
         .PREISSUE_RAW_WAKEUP(Mem),
         .PREISSUE_READY_EXPORT(Mem),
-        .ROTATING_ISSUE(Mem),
         .HAS_SRC3(1'b0),
         .DISPATCH_REPAIR_BYPASS(1'b0),
         .ISSUE_REPAIR_BYPASS(1'b0),

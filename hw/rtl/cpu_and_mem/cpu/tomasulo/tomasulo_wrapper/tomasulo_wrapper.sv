@@ -3512,7 +3512,6 @@ module tomasulo_wrapper #(
       .TRUST_DISPATCH_VALID(1'b1),
       // Wake from INT_RS's stage-2 registers and capture the ALU results.
       .B2B_WAKEUP(MemB2b),
-      .ROTATING_ISSUE(MemB2b),
       .B2B_EXTERNAL_LANES(1'b1)
   ) u_mem_rs (
       .i_clk(i_clk),

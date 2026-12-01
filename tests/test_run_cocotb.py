@@ -6705,7 +6705,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
             "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
-            "CDB fallback during FP activity, and rotating memory issue priority"
+            "and CDB fallback during FP activity"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),

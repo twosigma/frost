@@ -538,10 +538,8 @@ The integer stage-2 lanes remain exported while FP work is active, but the
 INT, MEM, and MUL stations defer consuming them until FP work drains. A
 registered admission bit covers the FP station and its dispatch buffer, the
 issued packet, the engine, the pipeline and result FIFO, and both result
-adapters. MEM_RS rotates its ready scan after each selection while admission
-is enabled, preventing reused low rows from repeatedly passing ready higher
-rows. FP activity restores index priority as well as normal CDB wakeup. Waiting for pipeline and
-adapter activity as well as station occupancy avoids reopening early wakeup
+adapters. Waiting for pipeline and adapter activity as well as station
+occupancy avoids reopening early wakeup
 between FP issue and completion. The `tomasulo_b2b_wakeup` regression checks
 CDB delivery during this interval and consecutive dependent issue afterward.
 
@@ -578,8 +576,6 @@ top-level and cache counter blocks. See the
   result of a producer port 0 holds, and partial flushes in the cycle a
   consumer would issue. It also checks CDB wakeup while FP work is pending,
   the pipeline remains active after FP_RS empties, and early issue resumes.
-  Ready memory rows exercise scan wrap and the return to index priority during
-  FP activity.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
 - The `tomasulo_wrapper` formal target checks the combinational commit
   ports, flush composition, INT_RS's side-RAM tag rule against the real ROB,

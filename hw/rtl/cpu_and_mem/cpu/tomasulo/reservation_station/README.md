@@ -112,16 +112,8 @@ live CDB, repair, and dispatch writes.
 
 ## Issue
 
-A station's issue port (port 0 on INT_RS) normally takes the lowest-index
-ready entry. MEM_RS uses `ROTATING_ISSUE=1` with back-to-back wakeup: while
-`i_b2b_allow` is set, its scan starts after the preceding stage-2 selection
-and wraps when no ready entry remains at or above that start. A newly reused
-low row therefore waits behind ready higher rows. Reset and a full flush
-reset the scan to zero. The pointer advances only when an entry enters
-stage 2.
-During FP activity, the admission input restores ordinary index priority.
-The pre-issue ready vectors exported to the LQ apply the same scan mask.
-The issue-contention counter continues to count all ready entries.
+A station's issue port (port 0 on INT_RS) takes the lowest-index ready entry.
+The pre-issue ready vectors exported to the LQ use the same index order.
 
 Index is not age: allocation reuses the lowest free entry, so a younger
 instruction can sit below an older one. INT_RS finds that entry in two
@@ -438,7 +430,6 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `PREISSUE_VALID_COFACTOR` | 0 | `EARLY_LOAD_WAKEUP` on MEM | One look-ahead winner per combination of CDB lane valids |
 | `PREISSUE_RAW_WAKEUP` | 0 | 1 on MEM | Eight look-ahead candidates (lane valids and the early-load token) instead of four |
 | `PREISSUE_READY_EXPORT` | 0 | `EARLY_LOAD_WAKEUP` on MEM | Export the candidate ready vectors and entry tags to the LQ |
-| `ROTATING_ISSUE` | 0 | `INT_B2B_WAKEUP && MEM_B2B_WAKEUP` on MEM | Rotate the ready scan while `i_b2b_allow` is set; other stations retain index priority |
 | `DISPATCH_STATUS_RESERVE` | 0 | Default everywhere | Nonzero: register the full flags from the current count with this many entries held back, instead of exactly |
 | `FORMAL_STANDALONE_ENV` | 1 | 0 everywhere | Formal only. 1 (standalone target): assume the dispatch rules and the side-RAM tag rule, and enable covers. 0 (wrapper target): assert the tag rule against the real ROB instead |
 
@@ -483,7 +474,7 @@ station does:
   on each lane, a capture from a held producer, and three dependent operations
   issued in consecutive cycles. Its `mem_*` and `mul_*` tasks build MEM_RS and
   MUL_RS with the lanes, words, and early-wakeup admission on free inputs,
-  enable the rotating scan on MEM_RS, and check the same
+  and check the same
   one-wakeup rule and that an entry issued on a lane presents that lane's
   word.
   The `tomasulo_b2b_wakeup` bench checks the issue cycles in the wrapper (see
