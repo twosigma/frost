@@ -47,6 +47,7 @@ VECTOR_SHARDS = frozenset(
         "Vector programs",
         "Vector programs, memory and strides",
         "Vector crypto interrupts",
+        "Vector programs, scalar comparisons",
     }
 )
 SPLIT_DEFAULT_SHARDS = frozenset(
@@ -56,6 +57,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "Runtime and other",
         "Vector programs, memory and strides",
         "Vector programs",
+        "Vector programs, scalar comparisons",
         "NIC stress",
         "Memory stress",
     }
@@ -194,6 +196,18 @@ def real_program_shards(program_nodes: dict[str, str]) -> list[ProgramShard]:
     return _program_shards(rows, program_nodes)
 
 
+def test_vector_comparisons_use_one_normal_build_shard(
+    real_program_shards: list[ProgramShard],
+) -> None:
+    """Keep all widths together without duplicate tiers or coverage overhead."""
+    comparisons = {f"vec_perf_bench_v{width}" for width in (128, 256, 512)}
+    selected = [shard for shard in real_program_shards if shard.cases & comparisons]
+    assert len(selected) == 1
+    shard = selected[0]
+    assert shard.tier == "bram" and not shard.coverage
+    assert shard.cases == comparisons
+
+
 def test_toggle_shards_partition_covered_real_programs(
     program_nodes: dict[str, str], real_program_shards: list[ProgramShard]
 ) -> None:
@@ -274,6 +288,7 @@ def test_toggle_job_timeouts_fit_budgeted_work() -> None:
             timeout = emitted[tier, child_name]["timeout_minutes"]
             assert timeout == min(360, ceil(1.8 * wall / 60))
             assert timeout > 40, (tier, name, part)
+            assert sum(part["case_seconds"].values()) + 600 < timeout * 60 * 80 // 100
             planned += wall
         assert planned >= observed, (tier, name)
 
@@ -345,8 +360,21 @@ def test_registered_programs_have_one_ci_shard(
                 errors.append(
                     (name, tier, matches, "outside the crypto interrupt shard")
                 )
-            if name.startswith("vec_") and (
-                len(matches) != 1 or matches[0] not in VECTOR_SHARDS
+            if name.startswith("vec_perf_bench_v") and matches != (
+                ["Vector programs, scalar comparisons"] if expected else []
+            ):
+                errors.append((name, tier, matches, "scalar comparison shard"))
+            if (
+                not name.startswith("vec_perf_bench_v")
+                and "Vector programs, scalar comparisons" in matches
+            ):
+                errors.append(
+                    (name, tier, matches, "outside the scalar comparison shard")
+                )
+            if (
+                name.startswith("vec_")
+                and expected
+                and (len(matches) != 1 or matches[0] not in VECTOR_SHARDS)
             ):
                 errors.append((name, tier, matches, sorted(VECTOR_SHARDS)))
             if not name.startswith("vec_") and any(
@@ -491,6 +519,10 @@ def test_program_shards_fit_wall_time_budgets(
                 plan_limit = capped[shard.name]
             planned = overhead[shard.name] + sum(
                 case_seconds[name] for name in shard.cases
+            )
+            assert (
+                sum(case_seconds[name] for name in shard.cases) + 600
+                < timeout * 80 // 100
             )
             if planned > plan_limit:
                 failures.append(

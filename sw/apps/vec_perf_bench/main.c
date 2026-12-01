@@ -15,7 +15,8 @@
  */
 
 /**
- * Vector engine microbenchmark suite.
+ * Vector engine probes followed by the paired application suite.
+ * See README.md for inputs, scalar baselines, and the measurement contract.
  *
  * Measures and self-checks:
  *  - vadd.vv at e32 vl=4 with LMUL m1, m4, m8
@@ -27,6 +28,7 @@
  *  - 256-byte memcpy at m1 (RVV vs scalar) for reference
  */
 
+#include "bench.h"
 #include "vec_test.h"
 
 uint64_t bench_vadd_m1_vl4(unsigned iters, uint64_t *out_elem0);
@@ -266,5 +268,9 @@ int main(void)
     VT_EQ(memcmp(copy_dst, copy_ref, COPY_N), 0, "memcpy_m1_rvv");
     report_kernel("memcpy_m1_rvv", c1 - c0, COPY_N / 16, "16B");
 
+    VT_EQ(bench_workloads(), 0, "paired workload results");
+    VT_EQ(bench_crypto(), 0, "crypto known answers");
+    VT_EQ(bench_failures(), 0, "paired results");
+    VT_EQ(vt_trap_count, 0, "no traps in performance suite");
     return vt_finish("vec_perf_bench");
 }

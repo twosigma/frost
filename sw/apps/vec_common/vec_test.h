@@ -254,12 +254,19 @@ static inline uint64_t vt_rand(uint64_t *state)
 /* vstart, and resumes after the trapping instruction.                        */
 /* ------------------------------------------------------------------------ */
 
+/* Additional translation units define VT_TRAP_EXTERN and share the primary
+ * translation unit's trap handler and save area. */
+#ifdef VT_TRAP_EXTERN
+extern volatile unsigned long vt_trap_count, vt_trap_cause, vt_trap_tval;
+extern volatile unsigned long vt_trap_epc, vt_trap_vstart;
+extern uint64_t vt_trap_save[3];
+#else
 __attribute__((used)) volatile unsigned long vt_trap_count;
 __attribute__((used)) volatile unsigned long vt_trap_cause;
 __attribute__((used)) volatile unsigned long vt_trap_tval;
 __attribute__((used)) volatile unsigned long vt_trap_epc;
 __attribute__((used)) volatile unsigned long vt_trap_vstart;
-__attribute__((used)) static uint64_t vt_trap_save[3];
+__attribute__((used)) uint64_t vt_trap_save[3];
 
 /* mscratch holds the address of vt_trap_save; t6 and mscratch swap on entry. */
 __asm__(".pushsection .text.vt_trap,\"ax\"\n"
@@ -308,6 +315,8 @@ __asm__(".pushsection .text.vt_trap,\"ax\"\n"
         "  csrrw  t6, mscratch, t6\n"
         "  mret\n"
         ".popsection\n");
+
+#endif
 
 extern char vt_trap_entry[];
 

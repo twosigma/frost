@@ -85,6 +85,7 @@
             "vec_integer_test_v256": 1344,
             "vec_fp_test_v256": 776,
             "vec_crypto_exec_test_v256": 246,
+            "vec_device_shield_test_v256": 400,
             "vec_arith_test_v256": 141
           }
         },
@@ -341,7 +342,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 10562,
+      "observed_seconds": 10590,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
