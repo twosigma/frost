@@ -548,8 +548,13 @@ module coherence_home_completions #(
     assign clear_if_release[slot] = (predecessors_q[slot] & ~handed_q & ~release_candidate) == 0;
   end
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q) begin
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q) begin
+`endif
       assert (release_fire == (release_valid & release_ready));
     end
 `endif
@@ -591,6 +596,11 @@ module coherence_home_completions #(
       .LAST_CODED(PREFETCH_SLOTS != 0),
       .CODE_BITS(SlotBits)
   ) work_selector (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
       .i_eligible(work_position_eligible),
       .i_ready(work_position_ready),
       .i_later(work_later_q),
@@ -1130,7 +1140,11 @@ module coherence_home_completions #(
   end
 `ifndef SYNTHESIS
   logic [Buffers-1:0] reference_buffer_live;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     reference_buffer_live = buffer_live_q;
     if (accept_work) reference_buffer_live[BufferBits'(work_buffer_q)] = 1'b1;
     if (accept_forward) reference_buffer_live[ForwardBuffer] = 1'b1;

@@ -92,7 +92,7 @@ def test_zero_control_with_lemmas_rejects_cross_block_upper(tmp_path: Path) -> N
     """With the lemmas assumed, an upper flag set across blocks still fails a property."""
     output = _run_mutant(
         tmp_path,
-        "coh_l1d_zero_bmc",
+        "coh_l1d_zero_stores_bmc",
         "wire alloc_upper = o_count != 0 && !zero_in && i_addr[5] && !youngest_addr_q[0] &&\n"
         "      youngest_addr_q[SectorBits-1:1] == i_addr[ADDR_WIDTH-1:6];",
         "wire alloc_upper = o_count != 0 && !zero_in && i_addr[5] && !youngest_addr_q[0];",

@@ -127,6 +127,8 @@ def plan_startup_sweeps(test_names: list[str]) -> None:
             if runner.hdl_toplevel_module != "frost":
                 continue
             environment = runner.setup_environment()
+            if environment.get("FROST_STARTUP_SWEEP") == "0":
+                continue
             key = (
                 environment["FROST_VERILATOR_EXTRA_ARGS"],
                 bool(environment.get("FROST_CPU_PERIOD_PS")),

@@ -119,6 +119,11 @@ module int_alu_shim #(
       .XLEN(riscv_pkg::XLEN),
       .USE_SHIFT_AMOUNT_HINT(USE_SHIFT_AMOUNT_HINT)
   ) u_alu (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
       .i_instruction(alu_instruction),
       .i_instruction_operation(i_rs_issue.op),
       .i_operand_a(i_rs_issue.src1_value[riscv_pkg::XLEN-1:0]),
@@ -160,7 +165,11 @@ module int_alu_shim #(
 `ifndef SYNTHESIS
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (!i_rst_n) reset_seen_q <= 1'b1;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (reset_seen_q && i_rst_n && i_rs_issue.valid) begin
 `ifndef FORMAL
       // The wrapper's formal harness leaves op/RS pairing symbolic, so this

@@ -18,7 +18,7 @@
 // issue select, while the raw early-load and registered-lane valids and tags
 // drive the pre-issue look-ahead, as in the MEM station. RS_PRETAG_LOCAL_PROOF
 // asserts that both pick the same ROB tag, for arbitrary station state, tags,
-// occupancy, and eligibility. With PREISSUE_READY_EXPORT it also asserts that
+// back-to-back lanes, occupancy, and eligibility. With PREISSUE_READY_EXPORT it also asserts that
 // every exported ready vector's lowest entry carries that candidate's tag and
 // that the selected vector's lowest entry is the issue select's entry.
 module rs_raw_pretag_equiv #(
@@ -29,6 +29,8 @@ module rs_raw_pretag_equiv #(
   (* anyseq *) riscv_pkg::fu_complete_t early_load;
   (* anyseq *) riscv_pkg::cdb_broadcast_t registered_0, registered_1;
   (* anyseq *) logic enable;
+  (* anyseq *) logic [1:0] b2b_lane_valid;
+  (* anyseq *) logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] b2b_lane_tag;
   riscv_pkg::cdb_broadcast_t merged_0, merged_1;
   mem_wakeup_merge #(
       .FORMAL_STANDALONE_ENV(1'b0)
@@ -48,11 +50,15 @@ module rs_raw_pretag_equiv #(
       .HAS_SRC3(1'b0),
       .ISSUE_REPAIR_BYPASS(1'b0),
       .ALLOC_INDEXED_REPAIR(1'b1),
-      .DISPATCH_REPAIR_BYPASS(1'b0)
+      .DISPATCH_REPAIR_BYPASS(1'b0),
+      .B2B_WAKEUP(1'b1),
+      .B2B_EXTERNAL_LANES(1'b1)
   ) station (
       .i_clk(i_clk),
       .i_cdb(merged_0),
       .i_cdb_2(merged_1),
+      .i_b2b_lane_valid(b2b_lane_valid),
+      .i_b2b_lane_tag(b2b_lane_tag),
       .i_pre_issue_raw_valid({
         enable && early_load.valid && !early_load.exception, registered_1.valid, registered_0.valid
       }),

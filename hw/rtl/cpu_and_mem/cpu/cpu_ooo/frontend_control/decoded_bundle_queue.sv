@@ -151,7 +151,11 @@ module decoded_bundle_queue #(
 `endif
     end
 `ifndef SYNTHESIS
+`ifdef FORMAL
     always_comb begin
+`else
+    always @(posedge i_clk) begin
+`endif
 `ifndef FORMAL
       if (!$isunknown({o_shadow_next, nonempty_next, head_shadow_next, i_shadow_next}))
 `endif

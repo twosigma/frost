@@ -22,6 +22,12 @@
 module coherence_seat_select #(
     parameter int unsigned SLOTS = 20
 ) (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // Sample consistency checks at the consuming edge; formal checks every valuation.
+    input logic i_clk,
+`endif
+`endif
     input logic [SLOTS-1:0] i_eligible,
     input logic [1:0] i_occupied_count,
     input logic i_join,
@@ -123,7 +129,11 @@ module coherence_seat_select #(
 `ifndef SYNTHESIS
   logic [SLOTS-1:0] reference_selected;
   integer seats;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     seats = int'(i_occupied_count) + int'(i_join);
     reference_selected = '0;
     for (int slot = 0; slot < SLOTS; slot++) begin

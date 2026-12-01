@@ -422,7 +422,11 @@ module id_stage #(
     is_sfence_vma_nokill, is_csr_imm_nokill, has_fp_flags_nokill, needs_lq_nokill, needs_sq_nokill
   } & {19{!id_kill}};
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(
             {
               i_from_pd_to_id,
@@ -991,7 +995,11 @@ module id_stage #(
     needs_sq_nokill_2
   } & {19{!id_kill_2}};
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(
             {
               i_from_pd_to_id_2,

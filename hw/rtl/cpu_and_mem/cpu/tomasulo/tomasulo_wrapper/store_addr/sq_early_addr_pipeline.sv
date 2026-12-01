@@ -745,7 +745,11 @@ module sq_early_addr_pipeline (
         (address_held_data[slot] & {riscv_pkg::XLEN{sq_take_hi[1]}}) |
         (address_displaced_data[slot] & {riscv_pkg::XLEN{sq_take_hi[2]}});
 `ifndef SYNTHESIS
+`ifdef FORMAL
     always_comb begin
+`else
+    always @(posedge i_clk) begin
+`endif
       if (reset_seen_q && !$isunknown(
               {i_translation_active, address_final[slot], mmio_final[slot]}
           )) begin
@@ -877,6 +881,11 @@ module sq_early_addr_pipeline (
       sq_early_addr_repair_base_2_reference  = '0;
     end
 
+`ifndef FORMAL
+  end
+  // The hold checks capture these shared references on the same edge.
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(sq_early_addr_repair_cond)) begin
       p_repair_priority_exact :
       assert (sq_early_addr_repair_match == sq_early_addr_repair_match_reference &&

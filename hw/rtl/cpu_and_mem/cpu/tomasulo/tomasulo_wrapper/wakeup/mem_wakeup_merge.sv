@@ -30,6 +30,12 @@ module mem_wakeup_merge #(
     parameter bit FORMAL_STANDALONE_ENV = 1'b1
 ) (
 `ifndef SYNTHESIS
+`ifndef FORMAL
+    // Sample consistency checks at the consuming edge; formal checks every valuation.
+    input logic i_clk,
+`endif
+`endif
+`ifndef SYNTHESIS
     // The caller enables consistency checks after its reset.
     input logic i_check_enable = 1'b1,
 `endif
@@ -81,7 +87,7 @@ module mem_wakeup_merge #(
     end
   end
 `else
-  always_comb begin
+  always @(posedge i_clk) begin
     if (i_check_enable && !$isunknown(duplicates_registered_lane)) begin
       p_early_load_tag_not_registered : assert (!duplicates_registered_lane);
     end

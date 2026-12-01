@@ -1674,8 +1674,8 @@ jobs:
           - shard: Coherence L1D control
             pytest_filter: coh_l1d_bmc
             timeout_minutes: 260
-          # The three-endpoint control BMC is partitioned into seven tasks with
-          # 71- to 277-minute allowances inside 90- to 360-minute jobs.
+          # The three-endpoint control assertions have six non-grant groups
+          # and the grant family below, all at the original depth.
           - shard: Coherence L1D multi-endpoint
             pytest_filter: coh_l1d_multi_bmc
             timeout_minutes: 150
@@ -1688,11 +1688,16 @@ jobs:
           - shard: Coherence L1D multi-endpoint store
             pytest_filter: coh_l1d_multi_store_bmc
             timeout_minutes: 240
-          # The calibrated grant allowance is 277 minutes; with ten minutes
-          # for setup, it uses 79.72% of its dedicated 360-minute job.
-          - shard: Coherence L1D multi-endpoint grant
+          # Keep the grant control and endpoint cases in separate jobs.
+          - shard: Coherence L1D multi-endpoint grant control
             pytest_filter: coh_l1d_multi_grant_bmc
             timeout_minutes: 360
+          - shard: Coherence L1D multi-endpoint grant
+            pytest_filter: coh_l1d_multi_grant_ep0_bmc or coh_l1d_multi_grant_ep2_bmc or coh_l1d_multi_grant_ep3_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D grant endpoint 1
+            pytest_filter: coh_l1d_multi_grant_ep1_bmc
+            timeout_minutes: 330
           - shard: Coherence L1D multi-endpoint acquire
             pytest_filter: coh_l1d_multi_acquire_bmc
             timeout_minutes: 155
@@ -1724,10 +1729,34 @@ jobs:
             timeout_minutes: 270
           # The L1D control BMCs and single-endpoint cover with cbo.zero writes,
           # and the matching full-line and withdrawn-put control BMCs, each run
-          # in dedicated 360-minute jobs; the four 300-minute control
-          # allowances retain the margin debt recorded in formal/README.md.
+          # in exhaustive assertion partitions at depth 40. Each allows 275
+          # minutes in a 360-minute job, with ten minutes for setup.
           - shard: Coherence L1D zero control
             pytest_filter: coh_l1d_zero_bmc or coh_l1d_zero_buffer
+            timeout_minutes: 360
+          - shard: Coherence L1D zero stores
+            pytest_filter: coh_l1d_zero_stores_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D zero grants
+            pytest_filter: coh_l1d_zero_grants_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D full stores
+            pytest_filter: coh_l1d_full_stores_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D full grants
+            pytest_filter: coh_l1d_full_grants_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D withdrawn zero stores
+            pytest_filter: coh_l1d_withdraw_zero_stores_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D withdrawn zero grants
+            pytest_filter: coh_l1d_withdraw_zero_grants_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D withdrawn full stores
+            pytest_filter: coh_l1d_withdraw_full_stores_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D withdrawn full grants
+            pytest_filter: coh_l1d_withdraw_full_grants_bmc
             timeout_minutes: 360
           - shard: Coherence L1D zero multi-endpoint
             pytest_filter: coh_l1d_zero_multi_bmc
@@ -1789,8 +1818,8 @@ jobs:
           - shard: Coherence L1D withdrawn puts, full-line control
             pytest_filter: coh_l1d_withdraw_full_bmc
             timeout_minutes: 360
-          # Both control cases retain 300-minute allowances and margin debt
-          # in 360-minute jobs; keep their proof depth and assumptions intact.
+          # Each control partition allows 275 minutes in a 360-minute job;
+          # all original assertions, assumptions and depth are preserved.
           - shard: Coherence L1D withdrawn puts, zero-line control
             pytest_filter: coh_l1d_withdraw_zero_bmc
             timeout_minutes: 360
@@ -1831,17 +1860,29 @@ jobs:
           - shard: Coherence L1D turn cover
             pytest_filter: coh_l1d_turn_cover
             timeout_minutes: 40
-          # The remaining L1D covers, local and stream tasks, buffer lemma proofs,
-          # their planted bugs, and AXI bridges.
+          # Store-streaming component proofs, covers and planted-bug checks.
+          # Task limits total 160 minutes, including three ten-minute mutation
+          # checks. Ten minutes of setup uses 77.27% of the 220-minute job.
+          - shard: Coherence L1D stream proofs
+            pytest_filter: >-
+              coh_l1d_buffer_lemma or coh_l1d_rd_match or coh_l1d_wide_cover or
+              coh_l1d_stream_snapshot_prove or coh_l1d_stream_store_prove or
+              coh_l1d_stream_data_prove or coh_l1d_local_cover or
+              test_coherence_l1d_lemma_mutations
+            timeout_minutes: 220
+          # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
             pytest_filter: >-
               axi_coherent_bridge or
-              (coherence_l1d and not (_twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
+              (coherence_l1d and not (coh_l1d_buffer_lemma or coh_l1d_rd_match or coh_l1d_wide_cover or
+              coh_l1d_stream_snapshot_prove or coh_l1d_stream_store_prove or
+              coh_l1d_stream_data_prove or coh_l1d_local_cover or test_coherence_l1d_lemma_mutations or
+              _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
               coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or
               coh_l1d_bmc or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
               coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or
-              coh_l1d_multi_grant_bmc or coh_l1d_multi_acquire_bmc or
+              coh_l1d_multi_grant_ or coh_l1d_multi_acquire_bmc or
               coh_l1d_multi_path_bmc or coh_l1d_zero or coh_l1d_full or coh_l1d_data or
               coh_l1d_withdraw or coh_l1d_buffer_contract or
               coh_l1d_multi_data or coh_l1d_store_ or coh_l1d_ways_data or
@@ -1981,16 +2022,23 @@ jobs:
           - shard: Hart snapshot ownership
             pytest_filter: coh_hart_maint_free_
             timeout_minutes: 250
-          # Compare hand-instantiated primitives with their portable forms. The
-          # payload twin's operand group runs with the wrapper proofs. This job
-          # runs the other twin tasks, the read select's primitive tasks, the
-          # INT_RS copy proofs (rs_issue_tag_banks and rs_issue_tag_copies)
-          # and the tagged predictor's table-copy proof (tage_copy_convergence).
+          # Compare hand-instantiated primitives with their portable forms. This
+          # job runs the twin targets other than the payload twin, the read
+          # select's primitive tasks, the INT_RS copy proofs (rs_issue_tag_banks
+          # and rs_issue_tag_copies) and the tagged predictor's table-copy proof
+          # (tage_copy_convergence).
           - shard: Primitive forms
             pytest_filter: >-
-              (_twin and not rs_payload_twin_bmc_operands) or
+              (_twin and not rs_payload_twin) or
               (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence
             timeout_minutes: 180
+          # The payload twin's packet, model and request-cover tasks; its
+          # operand group runs in Block proofs. The limit allows at least 2.2
+          # times their measured time plus ten minutes of setup, as
+          # formal/README.md lists.
+          - shard: Payload twin
+            pytest_filter: rs_payload_twin and not rs_payload_twin_bmc_operands
+            timeout_minutes: 304
           # The vector CSR state, the vector memory unit and the vtype tracker:
           # sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
@@ -2057,7 +2105,7 @@ jobs:
           # tasks plus ten minutes of setup, as formal/README.md lists.
           - shard: Tomasulo wrapper
             pytest_filter: tomasulo_wrapper
-            timeout_minutes: 180
+            timeout_minutes: 234
           # Flash-valid cache bits, the vector memory tracker, issue and rename
           # blocks, payload-twin operands and the home's seat logic.
           - shard: Block proofs
@@ -2066,7 +2114,7 @@ jobs:
               reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               rs_payload_twin_bmc_operands
-            timeout_minutes: 180
+            timeout_minutes: 184
           # Scalar floating-point forward-wake, shim, engine-op and mutation
           # proofs alongside the store-queue vector hold proofs.
           - shard: Floating-point and vector memory
@@ -2083,6 +2131,9 @@ jobs:
           - shard: ROB retirement successor
             pytest_filter: rob_retire_successor
             timeout_minutes: 75
+          - shard: Store address displaced repair
+            pytest_filter: sq_displaced_repair
+            timeout_minutes: 120
           # Small equivalence proofs and block proofs without a dedicated
           # shard use this job, including wfi_commit_guard prove and cover:
           # sized by measured plan (convention b): measured tasks plus ten
@@ -2090,7 +2141,7 @@ jobs:
           # task's limit at least 2.2 times its measured time.
           - shard: Other tasks
             pytest_filter: >-
-              not (csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
+              not (sq_displaced_repair or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
               vec_lmul_legality or vec_vmu or vec_vtype_tracker or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
@@ -2241,6 +2292,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Download Docker image
         uses: actions/download-artifact@v8.0.2
@@ -2254,12 +2307,15 @@ jobs:
           rm -f /tmp/frost-dev.tar
 
       - name: Run fast Python tests as the host user
+        env:
+          FROST_VEC_PERF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           # Keep the entrypoint to catch non-root path-permission regressions.
           docker run --rm --init --pull=never \
             --user "$(id -u):$(id -g)" \
             --env HOME=/tmp \
             --env FROST_SKIP_SUBMODULE_INIT=1 \
+            --env FROST_VEC_PERF_BASE \
             --volume "${{ github.workspace }}:/workspace" \
             --workdir /workspace \
             frost-dev:latest \

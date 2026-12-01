@@ -459,3 +459,20 @@ memcpy_scalar_asm:
     bnez    a2, 1b
 2:  ret
     .size   memcpy_scalar_asm, . - memcpy_scalar_asm
+
+// void popcount_u64_rvv(uint64_t *dst, const uint64_t *src, size_t n)
+    .globl  popcount_u64_rvv
+    .type   popcount_u64_rvv, @function
+popcount_u64_rvv:
+    beqz    a2, 2f
+1:  vsetvli t0, a2, e64, m1, ta, ma
+    vle64.v v8, (a1)
+    vcpop.v v8, v8
+    vse64.v v8, (a0)
+    sub     a2, a2, t0
+    slli    t1, t0, 3
+    add     a1, a1, t1
+    add     a0, a0, t1
+    bnez    a2, 1b
+2:  ret
+    .size   popcount_u64_rvv, . - popcount_u64_rvv

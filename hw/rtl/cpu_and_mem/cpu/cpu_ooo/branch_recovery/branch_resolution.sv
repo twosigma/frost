@@ -32,6 +32,12 @@ module branch_resolution #(
     parameter int unsigned XLEN = riscv_pkg::XLEN
 ) (
 `ifndef SYNTHESIS
+`ifndef FORMAL
+    // Sample consistency checks at the consuming edge; formal checks every valuation.
+    input logic i_clk,
+`endif
+`endif
+`ifndef SYNTHESIS
     // The caller enables consistency checks after its reset.
     input logic i_check_enable = 1'b1,
 `endif
@@ -259,7 +265,11 @@ module branch_resolution #(
 
   // For a qualified direct branch predicted taken, the precomputed target
   // check must match the full comparison against the tag-indexed prediction.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (i_check_enable && !$isunknown(
             {
               is_branch_update_issue,
@@ -282,7 +292,11 @@ module branch_resolution #(
   // against the packet imm and its pc plus instruction length. These checks
   // apply regardless of predicted_taken. The reservation station separately
   // checks all three side-RAM words against the dispatched packet.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (i_check_enable && !$isunknown(
             {
               is_branch_update_issue,
@@ -305,7 +319,11 @@ module branch_resolution #(
     end
   end
 
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(
             {
               is_branch_issue,

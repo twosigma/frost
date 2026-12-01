@@ -369,7 +369,11 @@ module lq_l0_cache #(
     assign inv2_tag_groups[g] = &inv2_tag_chunks[6*g+:Chunks];
   end
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (reset_seen_q && i_rst_n) begin
       p_fill_write_matches_fill_valid : assert ((i_fill_write && !i_fill_kill) == i_fill_valid);
     end

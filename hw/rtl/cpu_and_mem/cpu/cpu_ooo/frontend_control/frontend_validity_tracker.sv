@@ -138,7 +138,11 @@ module frontend_validity_tracker (
 
 `ifndef SYNTHESIS
   logic reset_seen_q = 1'b0;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(
             {id_valid_preflush, id_valid_2_preflush, dispatch_flush, id_valid, id_valid_2}
         )) begin

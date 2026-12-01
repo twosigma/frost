@@ -103,8 +103,11 @@ def _pack_checkpoint_owner_tags(owner_tags: Mapping[int, int]) -> int:
     return packed
 
 
-async def _settle() -> None:
-    """Let combinational outputs settle."""
+async def _settle(dut: Any) -> None:
+    """Settle outputs, then sample the RTL consistency checks."""
+    dut.i_clk.value = 0
+    await Timer(1, unit="ns")
+    dut.i_clk.value = 1
     await Timer(1, unit="ns")
 
 
@@ -128,9 +131,9 @@ async def _setup_test(dut: Any) -> None:
     """Initialize combinational inputs."""
     dut.i_check_enable.value = Immediate(0)
     _clear_inputs(dut)
-    await _settle()
+    await _settle(dut)
     dut.i_check_enable.value = 1
-    await _settle()
+    await _settle(dut)
 
 
 def _drive_issue(dut: Any, fields: Mapping[str, int | bool]) -> None:
@@ -197,7 +200,7 @@ async def test_correct_beq_branch_updates_rob_and_reports_correct(dut: Any) -> N
             "predicted_target_ok": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     assert update["valid"]
@@ -244,7 +247,7 @@ async def test_direction_and_target_mispredictions_are_flagged(dut: Any) -> None
     for index, case in enumerate(cases):
         _clear_inputs(dut)
         _drive_issue(dut, {"rob_tag": index + 1, **case})
-        await _settle()
+        await _settle(dut)
 
         update = _read_branch_update(dut)
         assert update["valid"]
@@ -274,7 +277,7 @@ async def test_jalr_resolves_computed_target_and_reports_issue(dut: Any) -> None
             "predicted_target_ok": False,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     assert dut.o_is_jalr_issue.value
@@ -304,7 +307,7 @@ async def test_jal_resolves_target_without_branch_update(dut: Any) -> None:
             "predicted_target_ok": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     _assert_no_branch_update(dut)
@@ -320,18 +323,18 @@ async def test_checkpoint_owner_validation_filters_stale_branches(dut: Any) -> N
     await _setup_test(dut)
 
     _drive_issue(dut, {"rob_tag": 11, "has_checkpoint": True, "checkpoint_id": 3})
-    await _settle()
+    await _settle(dut)
 
     _assert_no_branch_update(dut)
 
     dut.i_checkpoint_in_use.value = 1 << 3
     dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags({3: 10})
-    await _settle()
+    await _settle(dut)
 
     _assert_no_branch_update(dut)
 
     dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags({3: 11})
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     assert update["valid"]
@@ -360,7 +363,7 @@ async def test_checkpoint_qualification_is_late_to_raw_resolution(dut: Any) -> N
     )
     dut.i_checkpoint_in_use.value = 1 << 4
     dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags({4: 12})
-    await _settle()
+    await _settle(dut)
 
     # The raw JALR bit selects the target. A stale checkpoint ROB tag
     # suppresses only the qualified outputs.
@@ -370,7 +373,7 @@ async def test_checkpoint_qualification_is_late_to_raw_resolution(dut: Any) -> N
     assert int(dut.o_branch_target_resolved.value) == 0x80000036
 
     dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags({4: 13})
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     assert update["valid"]
@@ -400,7 +403,7 @@ async def test_prediction_wrong_is_masked_only_at_branch_update(dut: Any) -> Non
     )
     dut.i_checkpoint_in_use.value = 1 << 2
     dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags({2: 9})
-    await _settle()
+    await _settle(dut)
 
     assert dut.o_branch_taken_resolved.value
     _assert_no_branch_update(dut)
@@ -408,7 +411,7 @@ async def test_prediction_wrong_is_masked_only_at_branch_update(dut: Any) -> Non
     # Once the checkpoint tag matches, the computed mismatch becomes visible.
     # Neither the condition result nor the target changes.
     dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags({2: 14})
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     assert update["valid"]
@@ -428,14 +431,14 @@ async def test_predicate_anchor_is_local_to_qualification(dut: Any) -> None:
     dut.i_branch_predicate_tag.value = 11
     dut.i_checkpoint_in_use.value = 1 << 3
     dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags({3: 11})
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     assert update["valid"]
     assert update["tag"] == 7
 
     dut.i_checkpoint_owner_tag.value = _pack_checkpoint_owner_tags({3: 7})
-    await _settle()
+    await _settle(dut)
     _assert_no_branch_update(dut)
 
 
@@ -448,7 +451,7 @@ async def test_full_flush_sources_suppress_resolution(dut: Any) -> None:
         _clear_inputs(dut)
         _drive_issue(dut, {"rob_tag": 12})
         getattr(dut, signal_name).value = 1
-        await _settle()
+        await _settle(dut)
 
         _assert_no_branch_update(dut)
 
@@ -468,17 +471,17 @@ async def test_partial_recovery_suppresses_only_flushed_entries(dut: Any) -> Non
         dut.i_early_mispredict_tag.value = 14
         getattr(dut, signal_name).value = 1
         _drive_issue(dut, {"rob_tag": 13})
-        await _settle()
+        await _settle(dut)
 
         assert _read_branch_update(dut)["valid"]
 
         _drive_issue(dut, {"rob_tag": 14})
-        await _settle()
+        await _settle(dut)
 
         _assert_no_branch_update(dut)
 
         _drive_issue(dut, {"rob_tag": 15})
-        await _settle()
+        await _settle(dut)
 
         _assert_no_branch_update(dut)
 
@@ -506,7 +509,7 @@ async def test_older_jalr_resolves_during_either_recovery_phase(dut: Any) -> Non
                 "predicted_target": 0x800,
             },
         )
-        await _settle()
+        await _settle(dut)
         update = _read_branch_update(dut)
         assert update["valid"] and update["mispredicted"] and update["taken"]
         assert update["tag"] == 31 and update["target"] == 0x804
@@ -519,7 +522,7 @@ async def test_commit_recovery_suppresses_all_branch_resolution(dut: Any) -> Non
 
     _drive_issue(dut, {"rob_tag": 3})
     dut.i_mispredict_recovery_pending.value = 1
-    await _settle()
+    await _settle(dut)
 
     _assert_no_branch_update(dut)
 
@@ -544,7 +547,7 @@ async def test_jalr_target_check_ignores_direct_branch_bit(dut: Any) -> None:
             "predicted_target_ok": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     assert dut.o_is_jalr_issue.value
@@ -577,7 +580,7 @@ async def test_direct_branch_target_check_is_the_forwarded_bit(dut: Any) -> None
                 "predicted_target_ok": ok,
             },
         )
-        await _settle()
+        await _settle(dut)
 
         update = _read_branch_update(dut)
         assert update["valid"]
@@ -604,7 +607,7 @@ async def test_jalr_negative_offset_resolves_through_jalr_imm(dut: Any) -> None:
             "predicted_target": 0x80000014,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     assert dut.o_is_jalr_issue.value
@@ -637,7 +640,7 @@ async def test_jalr_side_ram_row_agrees_with_the_packet(dut: Any) -> None:
             "predicted_target": 0x80000900,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     assert dut.o_is_jalr_issue.value
@@ -662,7 +665,7 @@ async def test_jalr_side_ram_row_agrees_with_the_packet(dut: Any) -> None:
             "predicted_target": 0x80000300,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     update = _read_branch_update(dut)
     assert dut.o_is_jalr_issue.value

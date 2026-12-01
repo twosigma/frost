@@ -370,8 +370,13 @@ module cpu_axi_master #(
 `else
   wire sim_reset_seen_q = reset_seen_q && axi_reset_seen_q;
 `endif
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q) begin
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q) begin
+`endif
       p_resp_valid_id_exact :
       assert (o_resp_valid_id == (o_resp_valid && (o_resp_id == ID_BITS'(FLAG_RESP_ID))));
       p_resp_ok_id_exact :

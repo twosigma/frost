@@ -566,6 +566,11 @@ module coherence_l1d #(
        array_data[64*rd_addr_q[selected_read_q][4:3]+:64]);
 
   coherence_read_flags read_flags (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
       .i_valid(rd_valid_q),
       .i_miss(rd_miss_q),
       .i_ready(rd_ready_q),
@@ -1789,6 +1794,11 @@ module coherence_l1d #(
   coherence_grant_select #(
       .SLOTS(EpSlots)
   ) grant_select (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
       .i_offer(grant_offer),
       .i_failure(ep_read_fail),
       .i_owner_store(ep_store),
@@ -1821,6 +1831,9 @@ module coherence_l1d #(
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst && active && phase_q == LookupWait && array_valid &&
         operation_q == GrantOp && !selected_grant_store && array_hit)
+`ifdef GRANT_CHECK_EP
+      if (grant_ep_q == EpBits'(`GRANT_CHECK_EP))
+`endif
       p_grant_keeps_modified : assert (array_state != coherence_pkg::Modified);
 `ifndef FORMAL
   // A prefetch acquires only a sector that is absent, and its endpoint holds
@@ -2246,8 +2259,13 @@ module coherence_l1d #(
     end
 `endif
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q && !i_rst && grant_valid) begin
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst && grant_valid) begin
+`endif
       assert (pick_onehot == EpSlots'(1) << grant_pick);
       assert (failure_read_slot == (grant_pick == '0 ? acquisition_read_q : ld_read_q[grant_pick]));
     end
@@ -4380,7 +4398,11 @@ module coherence_l1d #(
     p_grant_live : assert (!grant_valid || live[grant_pick]);
     p_grant_sc_exclusive : assert (!(grant_valid && o_sc_ready));
   end
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     reference_valid_next = rd_valid_q;
     reference_miss_next  = rd_miss_q;
     reference_ready_next = rd_ready_q;

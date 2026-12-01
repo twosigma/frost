@@ -1256,8 +1256,16 @@ module coherence_home #(
   always_ff @(posedge i_clk) if (i_rst) decision_reset_seen <= 1'b1;
 `endif
 `ifdef HOME_DECISION_CHECKS
+`ifdef FORMAL
   always_comb
     if (decision_reset_seen) begin
+`elsif SYNTHESIS
+  always_comb
+    if (decision_reset_seen) begin
+`else
+  always @(posedge i_clk)
+    if (decision_reset_seen) begin
+`endif
       assert (fill_pre == (decision_engine && (!array_hit || lookup_cmo_q) && array_available &&
           fill_free && ((array_state == coherence_pkg::Invalid && !lookup_cmo_q) || wb_free) &&
           (!lookup_prefetch_q ||
@@ -1374,6 +1382,11 @@ module coherence_home #(
     coherence_seat_select #(
         .SLOTS(COMPLETIONS)
     ) selector (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+        .i_clk(i_clk),
+`endif
+`endif
         .i_eligible(eligible),
         .i_occupied_count(fill_seat_count_q[fill]),
         .i_join(join_ready[fill]),
@@ -1383,6 +1396,11 @@ module coherence_home #(
     coherence_seat_select #(
         .SLOTS(COMPLETIONS)
     ) idle_selector (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+        .i_clk(i_clk),
+`endif
+`endif
         .i_eligible(eligible),
         .i_occupied_count(fill_seat_count_q[fill]),
         .i_join(1'b0),
@@ -1511,10 +1529,17 @@ module coherence_home #(
   assign w_ready_final = w_ready_early && put_key_match && !(put_victim_match && decision_fill);
   assign o_w_ready = w_ready_final;
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q && !i_rst)
       assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
           !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst)
+      assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
+          !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
+`endif
 `endif
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -1778,6 +1803,11 @@ module coherence_home #(
     coherence_seat_select #(
         .SLOTS(COMPLETIONS)
     ) f_selector (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+        .i_clk(i_clk),
+`endif
+`endif
         .i_eligible(fill_eligible[fill]),
         .i_occupied_count(fill_seat_count_q[fill]),
         .i_join(f_joining),

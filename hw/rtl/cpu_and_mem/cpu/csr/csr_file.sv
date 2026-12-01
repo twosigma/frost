@@ -1144,7 +1144,11 @@ module csr_file #(
   // The local mtvec RMW must equal the generic result when mtvec is
   // addressed, even without a commit. Simulation excludes unknown inputs;
   // the two-state formal check needs only the address condition.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
 `ifdef FORMAL
     if (i_csr_address == riscv_pkg::CsrMtvec) begin
       p_mtvec_local_rmw_matches_generic : assert (mtvec_new_value == csr_new_value);
@@ -1161,7 +1165,11 @@ module csr_file #(
   // The same check for every other local copy: under each CSR's address its
   // copy equals csr_new_value.
   logic [XLEN-1:0] csr_local_new_value;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     case (i_csr_address)
       riscv_pkg::CsrFflags: csr_local_new_value = fflags_new_value;
       riscv_pkg::CsrFrm: csr_local_new_value = frm_new_value;

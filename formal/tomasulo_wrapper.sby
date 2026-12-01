@@ -24,6 +24,7 @@ fp_repair_bmc: depth 4
 depth6_bmc: mode bmc
 depth6_bmc: depth 6
 depth6_bmc: aigsmt boolector
+bmc_depth6: timeout 2500
 depth6_cover: mode cover
 depth6_cover: vcd off
 cover_depth6: depth 6

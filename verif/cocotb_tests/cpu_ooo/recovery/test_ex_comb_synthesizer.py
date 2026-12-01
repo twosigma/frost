@@ -51,8 +51,11 @@ def _read_from_ex(dut: Any) -> dict[str, Any]:
     return _unpack_struct(FROM_EX_FIELDS, int(dut.o_from_ex_comb.value))
 
 
-async def _settle() -> None:
-    """Let combinational outputs settle."""
+async def _settle(dut: Any) -> None:
+    """Settle outputs, then sample the RTL consistency checks."""
+    dut.i_clk.value = 0
+    await Timer(1, unit="ns")
+    dut.i_clk.value = 1
     await Timer(1, unit="ns")
 
 
@@ -82,7 +85,7 @@ def _clear_inputs(dut: Any) -> None:
 async def _setup_test(dut: Any) -> None:
     """Initialize the combinational DUT inputs."""
     _clear_inputs(dut)
-    await _settle()
+    await _settle(dut)
 
 
 def _drive_mispredict_commit(dut: Any, fields: Mapping[str, int | bool]) -> None:
@@ -168,7 +171,7 @@ async def test_early_jalr_trains_btb_and_replays_stack_operation(dut: Any) -> No
         for call, ret in ((False, False), (True, False), (False, True), (True, True)):
             dut.i_early_mispredict_is_call.value = call
             dut.i_early_mispredict_is_return.value = ret
-            await _settle()
+            await _settle(dut)
             output = _read_from_ex(dut)
             assert output["branch_taken"] and output["branch_target_address"] == target
             _assert_btb_update(
@@ -192,7 +195,7 @@ async def test_early_jalr_trains_btb_and_replays_stack_operation(dut: Any) -> No
 
     _clear_inputs(dut)
     dut.i_early_mispredict_active.value = 1
-    await _settle()
+    await _settle(dut)
     output = _read_from_ex(dut)
     _assert_btb_update(output, pc=0, target=0, taken=False, compressed=False)
     assert not output["ras_pop_after_restore"]
@@ -231,7 +234,7 @@ async def test_early_jal_trains_btb_and_replays_call_push(dut: Any) -> None:
         for call, ret in ((False, False), (True, False), (False, True), (True, True)):
             dut.i_early_mispredict_is_call.value = call
             dut.i_early_mispredict_is_return.value = ret
-            await _settle()
+            await _settle(dut)
             output = _read_from_ex(dut)
             assert output["branch_taken"] and output["branch_target_address"] == target
             _assert_btb_update(
@@ -288,7 +291,7 @@ async def test_early_mispredict_has_priority_and_restores_ras(dut: Any) -> None:
             "is_branch": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     output = _read_from_ex(dut)
 
@@ -331,7 +334,7 @@ async def test_early_selected_bus_keeps_raw_slot2_as_late_candidate(dut: Any) ->
             "is_branch": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     output = _read_from_ex(dut)
     assert output["branch_taken"]
@@ -362,7 +365,7 @@ async def test_commit_mispredict_branch_redirects_and_updates_btb(dut: Any) -> N
             "is_compressed": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     output = _read_from_ex(dut)
 
@@ -391,7 +394,7 @@ async def test_commit_mispredict_jal_updates_btb(dut: Any) -> None:
                 "is_call": call,
             },
         )
-        await _settle()
+        await _settle(dut)
 
         output = _read_from_ex(dut)
 
@@ -430,7 +433,7 @@ async def test_commit_mispredict_jalr_updates_btb(dut: Any) -> None:
                 "is_call": call,
             },
         )
-        await _settle()
+        await _settle(dut)
 
         output = _read_from_ex(dut)
 
@@ -470,7 +473,7 @@ async def test_commit_mispredict_return_restores_and_pops_ras(dut: Any) -> None:
             "is_jalr": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     output = _read_from_ex(dut)
 
@@ -513,7 +516,7 @@ async def test_commit_mispredict_call_restores_and_pushes_link(dut: Any) -> None
             "is_compressed": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     output = _read_from_ex(dut)
 
@@ -548,7 +551,7 @@ async def test_commit_mispredict_coroutine_replays_pop_then_push(dut: Any) -> No
             "is_compressed": False,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     output = _read_from_ex(dut)
 
@@ -590,7 +593,7 @@ async def test_correct_branch_commit_updates_btb_without_redirect(dut: Any) -> N
             "is_compressed": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     output = _read_from_ex(dut)
 
@@ -624,7 +627,7 @@ async def test_late_candidate_preserves_correct_commit_slot_priority(dut: Any) -
             "is_branch": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     output = _read_from_ex(dut)
     _assert_btb_update(
@@ -647,7 +650,7 @@ async def test_late_candidate_preserves_correct_commit_slot_priority(dut: Any) -
             "is_compressed": True,
         },
     )
-    await _settle()
+    await _settle(dut)
 
     output = _read_from_ex(dut)
     _assert_btb_update(
@@ -678,7 +681,7 @@ async def test_correct_jal_and_jalr_commits_do_not_update_btb(dut: Any) -> None:
                 "is_jalr": is_jalr,
             },
         )
-        await _settle()
+        await _settle(dut)
 
         output = _read_from_ex(dut)
 

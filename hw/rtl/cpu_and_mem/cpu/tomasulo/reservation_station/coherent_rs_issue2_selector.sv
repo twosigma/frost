@@ -15,21 +15,27 @@
  */
 
 module coherent_rs_issue2_selector #(
-    parameter int unsigned DEPTH = 16
+    parameter int unsigned DEPTH = 16,
+    // Exclude the lowest entry of i_lower_ready, a superset of i_ready,
+    // instead of the lowest entry of i_ready.
+    parameter bit LOWER_READY = 1'b0
 ) (
     input logic [DEPTH-1:0] i_ready,
+    input logic [DEPTH-1:0] i_lower_ready = '0,
     input logic [DEPTH-1:0] i_branch_class,
     output logic o_issue_2_valid,
     output logic [$clog2(DEPTH)-1:0] o_issue_2_idx,
     output logic [DEPTH-1:0] o_issue_2_onehot
 );
   localparam int unsigned IdxWidth = $clog2(DEPTH);
+  logic [DEPTH-1:0] lower;
+  assign lower = LOWER_READY ? i_lower_ready : i_ready;
   (* keep = "true" *) logic [DEPTH-1:0] eligible;
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_eligibility
     if (entry == 0) begin : gen_first
       assign eligible[entry] = 1'b0;
     end else begin : gen_later
-      assign eligible[entry] = i_ready[entry] && !i_branch_class[entry] && (|i_ready[entry-1:0]);
+      assign eligible[entry] = i_ready[entry] && !i_branch_class[entry] && (|lower[entry-1:0]);
     end
   end
   assign o_issue_2_onehot = eligible & (~eligible + DEPTH'(1));
@@ -41,13 +47,13 @@ module coherent_rs_issue2_selector #(
     localparam int unsigned First  = 2 * leaf;
     localparam int unsigned Second = First + 1;
     if (Second < DEPTH) begin : gen_pair
-      assign ready_present[Node] = i_ready[First] || i_ready[Second];
+      assign ready_present[Node] = lower[First] || lower[Second];
       assign nonbranch_present[Node] =
           (i_ready[First] && !i_branch_class[First]) ||
           (i_ready[Second] && !i_branch_class[Second]);
-      assign pair_present[Node] = i_ready[First] && i_ready[Second] && !i_branch_class[Second];
+      assign pair_present[Node] = lower[First] && i_ready[Second] && !i_branch_class[Second];
     end else if (First < DEPTH) begin : gen_single
-      assign ready_present[Node] = i_ready[First];
+      assign ready_present[Node] = lower[First];
       assign nonbranch_present[Node] = i_ready[First] && !i_branch_class[First];
       assign pair_present[Node] = 1'b0;
     end else begin : gen_padding
@@ -76,9 +82,11 @@ module coherent_rs_issue2_selector #(
   logic [IdxWidth-1:0] reference_index;
   logic [DEPTH-1:0] reference_onehot;
   rs_issue2_selector #(
-      .DEPTH(DEPTH)
+      .DEPTH(DEPTH),
+      .LOWER_READY(LOWER_READY)
   ) reference_selector (
       .i_ready,
+      .i_lower_ready,
       .i_branch_class,
       .o_issue_2_valid(reference_valid),
       .o_issue_2_idx(reference_index),

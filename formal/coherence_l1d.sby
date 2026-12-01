@@ -11,7 +11,11 @@ coh_l1d_multi_bmc multi narrow control control_multi multiparts multiother padde
 coh_l1d_multi_hold_bmc multi narrow control control_multi multiparts multihold padded
 coh_l1d_multi_atomic_bmc multi narrow control control_multi multiparts multiatomic padded
 coh_l1d_multi_store_bmc multi narrow control control_multi multiparts multistore padded
-coh_l1d_multi_grant_bmc multi narrow control control_multi multiparts multigrant padded
+coh_l1d_multi_grant_bmc multi narrow control control_multi multiparts multigrant grantcontrol padded
+coh_l1d_multi_grant_ep0_bmc multi narrow control_multi multiparts multigrant grantmodified grant0 padded
+coh_l1d_multi_grant_ep1_bmc multi narrow control_multi multiparts multigrant grantmodified grant1 padded
+coh_l1d_multi_grant_ep2_bmc multi narrow control_multi multiparts multigrant grantmodified grant2 padded
+coh_l1d_multi_grant_ep3_bmc multi narrow control_multi multiparts multigrant grantmodified grant3 padded
 coh_l1d_multi_acquire_bmc multi narrow control control_multi multiparts multiacquire padded
 coh_l1d_multi_path_bmc multi narrow control control_multi multiparts multipath padded
 # The scripted and the free stream control BMCs use the cadical engine. On the
@@ -79,7 +83,9 @@ coh_l1d_local_ways_prove ways narrow local owner padded
 # zero stream line task below assumes them too.
 coh_l1d_buffer_lemma_prove single narrow zcontrol zero bufdefines sblemmaprove
 coh_l1d_buffer_lemma_withdraw_prove single narrow zcontrol zero withdraw bufdefines sblemmaprove
-coh_l1d_zero_bmc single narrow zcontrol control_single zero bufdefines sblemmas bufstate
+coh_l1d_zero_bmc single narrow zcontrol control_single zero bufdefines sblemmas bufstate controlparts controlrest
+coh_l1d_zero_stores_bmc single narrow zcontrol control_single zero bufdefines sblemmas bufstate controlparts controlstores
+coh_l1d_zero_grants_bmc single narrow zcontrol control_single zero bufdefines sblemmas bufstate controlparts controlgrants
 coh_l1d_zero_multi_bmc multi narrow zcontrol control_multi padded zero zmulti
 coh_l1d_zero_payload_bmc single narrow data zpayload zero
 coh_l1d_zero_cover single narrow zcovers zsingle covermode zero
@@ -115,7 +121,9 @@ coh_l1d_zero_request_cover turnstream multi stream1 zrequest zrequestcover cover
 
 # Full-line stores: the zero-line and full-pair checks with every write a
 # scalar store, so the depth goes to filling and pairing records.
-coh_l1d_full_bmc single narrow fcontrol control_single zero fullonly bufdefines sblemmas sbread
+coh_l1d_full_bmc single narrow fcontrol control_single zero fullonly bufdefines sblemmas sbread controlparts controlrest
+coh_l1d_full_stores_bmc single narrow fcontrol control_single zero fullonly bufdefines sblemmas sbread controlparts controlstores
+coh_l1d_full_grants_bmc single narrow fcontrol control_single zero fullonly bufdefines sblemmas sbread controlparts controlgrants
 coh_l1d_full_multi_bmc multi narrow fcontrol control_multi padded zero zmulti fullonly
 coh_l1d_full_payload_bmc single narrow data fpayload zero fullonly
 coh_l1d_full_cover single narrow fcovers fsingle covermode zero fullonly
@@ -123,8 +131,12 @@ coh_l1d_full_lookahead_cover multi narrow fcovers flook covermode zero padded fu
 
 # Full-line and zero-line stores with the absorbed-put withdrawal that
 # cpu_top sets with MEMORY_LINK_STAGES above 0 (WITHDRAW_ABSORBED_W).
-coh_l1d_withdraw_full_bmc single narrow fcontrol control_single zero fullonly withdraw bufdefines sblemmas sbread
-coh_l1d_withdraw_zero_bmc single narrow zcontrol control_single zero withdraw bufdefines sblemmas sbread
+coh_l1d_withdraw_full_bmc single narrow fcontrol control_single zero fullonly withdraw bufdefines sblemmas sbread controlparts controlrest
+coh_l1d_withdraw_full_stores_bmc single narrow fcontrol control_single zero fullonly withdraw bufdefines sblemmas sbread controlparts controlstores
+coh_l1d_withdraw_full_grants_bmc single narrow fcontrol control_single zero fullonly withdraw bufdefines sblemmas sbread controlparts controlgrants
+coh_l1d_withdraw_zero_bmc single narrow zcontrol control_single zero withdraw bufdefines sblemmas sbread controlparts controlrest
+coh_l1d_withdraw_zero_stores_bmc single narrow zcontrol control_single zero withdraw bufdefines sblemmas sbread controlparts controlstores
+coh_l1d_withdraw_zero_grants_bmc single narrow zcontrol control_single zero withdraw bufdefines sblemmas sbread controlparts controlgrants
 coh_l1d_withdraw_full_payload_bmc single narrow data fpayload zero fullonly withdraw
 coh_l1d_withdraw_zero_payload_bmc single narrow data zpayload zero withdraw
 coh_l1d_withdraw_full_cover single narrow fwcover covermode zero fullonly withdraw
@@ -245,36 +257,33 @@ control_single: timeout 10800
 # With free_undefined.ys on Glucose, coh_l1d_bmc measured 5,005 s against its
 # 14,400 s allowance (2.88x headroom) inside its dedicated CI job.
 coh_l1d_bmc: timeout 14400
-# The one-endpoint zero-line, full-line and withdrawn-put control BMCs assume
-# the store buffer lemmas. On one shared host coh_l1d_zero_bmc took 8,355 s,
-# coh_l1d_full_bmc 6,460 s, coh_l1d_withdraw_full_bmc 6,020 s and
-# coh_l1d_withdraw_zero_bmc 8,542 s, and coh_l1d_zero_bmc ran up to 1.35 times
-# as long at any frame as before the store buffer moved its record data into
-# distributed RAM, when it took up to 91 minutes in CI. Scaled the same way,
-# the slowest would take about 125 minutes in CI; 300 minutes is 2.4 times
-# that. Each task has its own job.
-coh_l1d_zero_bmc: timeout 18000
-coh_l1d_full_bmc: timeout 18000
-coh_l1d_withdraw_full_bmc: timeout 18000
-coh_l1d_withdraw_zero_bmc: timeout 18000
+# Each one-endpoint zero/full-line control model is checked in three exhaustive
+# assertion groups at depth 40: store and twin checks (42), grants (16), and
+# all remaining checks (162). Inputs, assumptions and cover statements match.
+# Each group has its own CI job and a 16500-second allowance.
+coh_l1d_zero_bmc: timeout 16500
+coh_l1d_full_bmc: timeout 16500
+coh_l1d_withdraw_full_bmc: timeout 16500
+coh_l1d_withdraw_zero_bmc: timeout 16500
 # The store buffer lemmas close by 2-step induction; each of the three lemma
 # tasks took under a minute on a shared host.
 sblemmaprove: mode prove
 sblemmaprove: depth 2
 sblemmaprove: timeout 600
 control_multi: timeout 18000
-# Split coh_l1d_multi_bmc into seven disjoint parts with no cross-partition
-# assumptions. The original split measured hold 1,935 s, atomic 4,367 s,
-# store 3,146 s, grant 3,468 s, acquire 3,314 s, path 6,106 s and complement
-# 3,000 s, with allowances rounded up to whole minutes for >= 2.2x margin.
+# The seven assertion groups have no cross-partition assumptions. The grant
+# group is subdivided below without restricting histories. Other measured
+# times: hold 1,935 s, atomic 4,367 s, store 3,146 s, acquire 3,314 s,
+# path 6,106 s, complement 3,000 s; allowances include execution margin.
 coh_l1d_multi_bmc: timeout 7740
 coh_l1d_multi_hold_bmc: timeout 4260
 coh_l1d_multi_atomic_bmc: timeout 10740
 coh_l1d_multi_store_bmc: timeout 10800
-# Paired main/current runs took 4,572.09/10,568.13 s. Against the main CI
-# maximum of 2,813.92 s, the ratio estimates 6,504.22 s in CI; 16,620 s
-# leaves 2.555x margin and, with 600 s of setup, 79.72% of the 360-minute job.
 coh_l1d_multi_grant_bmc: timeout 16620
+coh_l1d_multi_grant_ep0_bmc: timeout 1920
+coh_l1d_multi_grant_ep1_bmc: timeout 14760
+coh_l1d_multi_grant_ep2_bmc: timeout 6060
+coh_l1d_multi_grant_ep3_bmc: timeout 120
 coh_l1d_multi_acquire_bmc: timeout 7980
 coh_l1d_multi_path_bmc: timeout 15120
 # Data tasks get about twice their measured duration, rounded up to five
@@ -355,6 +364,8 @@ bufcover: mode cover
 bufcover: depth 12
 buflemmas: timeout 60
 
+controlparts: timeout 16500
+
 [engines]
 bufprove: abc pdr
 bufcover: smtbmc boolector
@@ -365,9 +376,17 @@ coh_l1d_bmc: abc bmc3 -g
 # Optimize the combinational AIG before the zero and grant BMCs. The
 # transition relation, inputs, assertions and depth remain unchanged.
 coh_l1d_zero_bmc: abc dc2; bmc3 -g
+coh_l1d_zero_stores_bmc: abc dc2; bmc3 -g
+coh_l1d_zero_grants_bmc: abc dc2; bmc3 -g
 coh_l1d_full_bmc: abc bmc3 -g
+coh_l1d_full_stores_bmc: abc bmc3 -g
+coh_l1d_full_grants_bmc: abc bmc3 -g
 coh_l1d_withdraw_full_bmc: abc bmc3 -g
+coh_l1d_withdraw_full_stores_bmc: abc bmc3 -g
+coh_l1d_withdraw_full_grants_bmc: abc bmc3 -g
 coh_l1d_withdraw_zero_bmc: abc bmc3 -g
+coh_l1d_withdraw_zero_stores_bmc: abc bmc3 -g
+coh_l1d_withdraw_zero_grants_bmc: abc bmc3 -g
 sblemmaprove: smtbmc boolector
 pdr: abc pdr
 ~multigrant:
@@ -422,6 +441,10 @@ epphase: read -formal -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
 perfretime: read -formal -sv -D PERF_EVENT_PROOF coherence_read_payload.sv coherence_l1d.sv
 control: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
+grant0: read -formal -sv -D GRANT_CHECK_EP=0 coherence_read_payload.sv coherence_l1d.sv
+grant1: read -formal -sv -D GRANT_CHECK_EP=1 coherence_read_payload.sv coherence_l1d.sv
+grant2: read -formal -sv -D GRANT_CHECK_EP=2 coherence_read_payload.sv coherence_l1d.sv
+grant3: read -formal -sv -D GRANT_CHECK_EP=3 coherence_read_payload.sv coherence_l1d.sv
 # The stream ownership tasks also read the local atomic facts, which the endpoint-0
 # install and done lemmas need; they add checks and formal helper registers only.
 streamrtl: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
@@ -505,6 +528,10 @@ conflict: opt_expr -keepdc -noclkinv
 # identities with no assumptions from any BMC.
 control: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
 control: chformal -assert2assume c:p_prefetch_conflict_split
+grantmodified: select -assert-count 1 c:p_prefetch_conflict_split t:$check %i r:FLAVOR=assert %i
+grantmodified: chformal -assert2assume c:p_prefetch_conflict_split
+grantmodified: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
+grantmodified: chformal -assert2assume c:p_bounded_rd_store_match
 control: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
 control: chformal -assert2assume c:p_bounded_rd_store_match
 coh_l1d_bmc: select -assert-count 197 t:$check r:FLAVOR=assert %i
@@ -526,6 +553,16 @@ multistore: select -assert-count 19 t:$check r:FLAVOR=assert %i
 multigrant: select -assert-count 14 t:$check r:FLAVOR=assert %i c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_bounded_grant_pick_live c:p_bounded_grant_launched c:p_bounded_grant_launch_idle c:p_bounded_grant_launch_next c:p_bounded_grant_victim_spares_atomic %u %u %u %u %u %u %u %u %u %u %u %u %u %i
 multigrant: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_grant_answer_fresh c:p_grant_error_exact c:p_grant_failure_exact c:p_grant_keeps_modified c:p_grant_live c:p_grant_owner_exact c:p_grant_prefetch_flag c:p_grant_sc_exclusive c:p_grant_victim_data c:p_bounded_grant_pick_live c:p_bounded_grant_launched c:p_bounded_grant_launch_idle c:p_bounded_grant_launch_next c:p_bounded_grant_victim_spares_atomic %u %u %u %u %u %u %u %u %u %u %u %u %u %i %d
 multigrant: select -assert-count 14 t:$check r:FLAVOR=assert %i
+# Modified-line preservation needs much longer ownership histories than the
+# other grant checks. Its four cases guard only this assertion by grant_ep_q:
+# MISSES=3 gives EpBits=2, so 0..3 exhaust its values, including the padded
+# index. No case constrains an input or assumes another case's result.
+# All five BMCs retain depth 40 and all twelve original covers.
+multigrant: select -assert-count 12 t:$check r:FLAVOR=cover %i
+grantcontrol: chformal -assert -remove c:p_grant_keeps_modified
+grantcontrol: select -assert-count 13 t:$check r:FLAVOR=assert %i
+grantmodified: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_keeps_modified %d
+grantmodified: select -assert-count 1 t:$check r:FLAVOR=assert %i
 multiacquire: select -assert-count 8 t:$check r:FLAVOR=assert %i c:p_acquire_index c:p_acquire_read_payload c:p_acquire_read_role c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_payload c:p_request_ready_payload %u %u %u %u %u %u %u %i
 multiacquire: chformal -assert -remove t:$check r:FLAVOR=assert %i t:$check r:FLAVOR=assert %i c:p_acquire_index c:p_acquire_read_payload c:p_acquire_read_role c:p_acquire_ready_exact c:p_acquire_request_valid c:p_request_admission c:p_request_payload c:p_request_ready_payload %u %u %u %u %u %u %u %i %d
 multiacquire: select -assert-count 8 t:$check r:FLAVOR=assert %i
@@ -545,13 +582,20 @@ fcontrol: chformal -assert2assume c:p_prefetch_conflict_split
 fcontrol: select -assert-count 1 c:p_bounded_rd_store_match t:$check %i r:FLAVOR=assert %i
 fcontrol: chformal -assert2assume c:p_bounded_rd_store_match
 fcontrol: select -assert-min 1 c:p_full_* t:$check %i r:FLAVOR=assert %i
-# The lemma-assuming BMCs assume the five store buffer lemmas, and the four
-# control BMCs keep every assertion.
+# The lemma-assuming BMCs assume the five store buffer lemmas. The four
+# control models retain every assertion across their partitions below.
 sblemmas: select -assert-count 5 c:*p_sb_lemma_* t:$check %i r:FLAVOR=assume %i
-coh_l1d_zero_bmc: select -assert-count 220 t:$check r:FLAVOR=assert %i
-coh_l1d_full_bmc: select -assert-count 220 t:$check r:FLAVOR=assert %i
-coh_l1d_withdraw_zero_bmc: select -assert-count 220 t:$check r:FLAVOR=assert %i
-coh_l1d_withdraw_full_bmc: select -assert-count 220 t:$check r:FLAVOR=assert %i
+# These three disjoint selections retain all 220 assertions at depth 40.
+# No partition supplies assumptions to another; every input history is retained.
+controlparts: select -assert-count 220 t:$check r:FLAVOR=assert %i
+controlstores: select -assert-count 42 t:$check r:FLAVOR=assert %i c:p_store_* c:p_bounded_store_* c:p_borrowed_store_* c:p_block_zero_* c:p_zero_* c:p_full_* %u %u %u %u %u %i
+controlstores: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_* c:p_bounded_store_* c:p_borrowed_store_* c:p_block_zero_* c:p_zero_* c:p_full_* %u %u %u %u %u %d
+controlstores: select -assert-count 42 t:$check r:FLAVOR=assert %i
+controlgrants: select -assert-count 16 t:$check r:FLAVOR=assert %i c:p_grant_* c:p_bounded_grant_* %u %i
+controlgrants: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_* c:p_bounded_grant_* %u %d
+controlgrants: select -assert-count 16 t:$check r:FLAVOR=assert %i
+controlrest: chformal -assert -remove c:p_grant_* c:p_bounded_grant_* c:p_store_* c:p_bounded_store_* c:p_borrowed_store_* c:p_block_zero_* c:p_zero_* c:p_full_*
+controlrest: select -assert-count 162 t:$check r:FLAVOR=assert %i
 # The lemma tasks keep only the five lemmas, with no assumption.
 sblemmaprove: select -assert-count 5 c:*p_sb_lemma_* t:$check %i r:FLAVOR=assert %i
 sblemmaprove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_sb_lemma_* %d
@@ -684,7 +728,7 @@ snapcover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_sc_wb_* c:c_sn
 snapcover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 snapcover: chformal -assert -remove
 # Control assertions run in the control tasks; this task checks the datapath.
-# The zero-control tasks keep every zero-line assertion. The payload task
+# Together the zero-control partitions keep every zero-line assertion. The payload task
 # checks the five store payload assertions at the same depth, without
 # assuming any of the zero-control assertions or repeating them.
 zpayload: select -assert-count 5 c:p_store_data_1 c:p_store_data_2 c:p_store_data_3 c:p_store_data_4 c:p_store_data_5
