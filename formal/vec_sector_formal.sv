@@ -326,8 +326,11 @@ module vec_sector_formal #(
       p_single_pending :
       assert (!(req && mem_ready && pending) && !(wr_valid && walk_ready && walk_pending));
       p_cancel_requests : assert (!(cancelled || flush) || !(desc || req || xw));
+      // Every write must lie in the register group covered by the watched byte.
+      p_write_bounds :
+      assert ((!xw || (xw_addr >= 5'd8 && xw_addr < 5'd16)) &&
+              (!watched_write || (byte_wanted && !wrote && responded)));
       if (watched_write) begin
-        p_write_bounds : assert (byte_wanted && !wrote && responded);
         p_write_value : assert (xw_data[8*watched_byte[3:0]+:8] == expected_data);
       end
       if (complete.valid && !cdb_seen) begin
