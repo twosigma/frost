@@ -11,6 +11,47 @@ The runners in [`tests/`](../tests/README.md) build the RTL with Verilator and
 launch these benches; that README covers commands, memory tiers, the ISA
 suites, and CI.
 
+## Non-H RVA23 target
+
+[`targets/rva23_non_h.json`](targets/rva23_non_h.json) records the default X3
+configuration: RV64, one hart, VLEN 256, ELEN 64, hardware misalignment in
+1 GiB of coherent cached DDR, and the complete DDR NC/IO alias. It lists every
+RVA23U64 and RVA23S64 extension and option, its implementation status,
+enabling configuration, software advertisement, test sources and acceptance
+route. H and its dependent state are excluded. Ssstateen is pending a scope
+decision. An implemented status records source evidence, not certification.
+
+The fast suite checks this manifest against the build defaults, generated
+device tree, Sail settings and architecture-test selection. Run it directly:
+
+```bash
+./scripts/frost.py run python3 verif/rva23.py
+./scripts/frost.py run pytest tests/test_rva23_target.py -q
+```
+
+The check prints every known qualification gap and fails on configuration
+drift. `--strict` also fails on the outstanding gaps. The production Sail
+PMA overlay describes private low BRAM and device regions separately from
+coherent cached DDR; the development TestRIG map retains its RAM-backed
+devices and injected fetch. `--write-sail <path>` writes the composed
+production model configuration. Neither that projection nor instruction
+comparison establishes physical coherence, interrupt delivery or latency.
+
+[`targets/rva23_non_h_tests.json`](targets/rva23_non_h_tests.json) selects
+matching simulator parameters for the existing development runners:
+
+```bash
+./scripts/frost.py run python3 verif/rva23.py --run testrig --vector-ext
+./scripts/frost.py run python3 verif/rva23.py --run arch
+```
+
+These commands clean `tests/` first and select sparse DDR backing with full
+address keys for the declared aperture. They run coverage subsets and report
+their limitations, including the harness PMAs and the legacy vector
+signatures at VLEN 128. The ten acceptance routes retain the production
+tests needed beyond those subsets. Full RVA23S64 includes H, so this target
+does not claim complete RVA23S64 conformance.
+
 ## Architecture
 
 ```mermaid

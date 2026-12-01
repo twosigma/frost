@@ -1,0 +1,231 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+# Copyright 2026 Two Sigma Open Source, LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Guard the declared architecture and distinguish coverage from configuration."""
+
+import importlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verif"))
+target = importlib.import_module("rva23")
+
+
+def test_target_agrees_with_build_and_verification() -> None:
+    """The inventory, build, DT, PMAs and both runners describe one architecture."""
+    assert target.check() == []
+
+
+@pytest.mark.parametrize(
+    ("file", "path", "value", "diagnostic"),
+    [
+        ("manifest", "extensions.0.name", "MissingM", "profile inventory"),
+        ("manifest", "build.parameters.VLEN", 128, "default X3 VLEN"),
+        (
+            "manifest",
+            "build.defines.FROST_DDR_CAPACITY_LOG2_BYTES",
+            31,
+            "default FROST_DDR",
+        ),
+        ("manifest", "device_tree.isa", "rv64i", "DT ISA string"),
+        ("manifest", "limitations", [], "tracked qualification gaps"),
+        ("tests", "commands.testrig.3", "128", "TestRIG command"),
+        (
+            "tests",
+            "arch_test.vector_target_usable",
+            True,
+            "ACT vector reference target",
+        ),
+        ("tests", "sail.harness_disabled_profile_flags", [], "harness PMA exceptions"),
+        (
+            "base",
+            "memory.regions.4.attributes.misaligned_exceptions.vector",
+            {"Some": "AlignmentException"},
+            "harness DDR vector",
+        ),
+        (
+            "production",
+            "extensions.Ziccamoa.supported",
+            False,
+            "production PMA Ziccamoa",
+        ),
+        ("production", "extensions.Ssccptr.supported", False, "production PMA Ssccptr"),
+        (
+            "production",
+            "memory.regions.0.attributes.coherent",
+            True,
+            "qualifying PMA 0x0",
+        ),
+        (
+            "production",
+            "memory.regions.2.attributes.cacheable",
+            True,
+            "PMA 0x40000000 cacheable",
+        ),
+        (
+            "production",
+            "memory.regions.7.attributes.reservability",
+            "RsrvNone",
+            "PMA 0x80000000 reservability",
+        ),
+        (
+            "production",
+            "memory.regions.7.size.value",
+            "0x80000000",
+            "production DDR size",
+        ),
+        ("vector", "extensions.V.vlen_exp", 7, "Sail VLEN"),
+    ],
+)
+def test_drift_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+    file: str,
+    path: str,
+    value: Any,
+    diagnostic: str,
+) -> None:
+    """Realistic independent edits cannot silently change the claimed target."""
+    filenames = {
+        "manifest": target.MANIFEST,
+        "tests": target.TEST_CONFIG,
+        "base": Path("verif/testrig/sail_frost.json"),
+        "vector": Path("verif/testrig/sail_frost_vlen256.json"),
+        "production": Path("verif/targets/sail_x3_pma.json"),
+    }
+    original = target.load_json
+
+    def changed(filename: Path) -> dict[str, Any]:
+        result = original(filename)
+        if filename == target.ROOT / filenames[file]:
+            current: Any = result
+            parts = path.split(".")
+            for part in parts[:-1]:
+                current = (
+                    current[int(part)] if isinstance(current, list) else current[part]
+                )
+            key: Any = int(parts[-1]) if isinstance(current, list) else parts[-1]
+            current[key] = value
+        return result
+
+    monkeypatch.setattr(target, "load_json", changed)
+    assert any(diagnostic in error for error in target.check())
+
+
+def test_pending_state_is_not_advertised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scope decision cannot silently become an implementation claim."""
+    original = target.load_json
+
+    def changed(filename: Path) -> dict[str, Any]:
+        result = original(filename)
+        if filename == target.ROOT / target.MANIFEST:
+            entry = next(e for e in result["extensions"] if e["name"] == "Ssstateen")
+            entry["advertisement"]["isa_tokens"] = ["ssstateen"]
+        return result
+
+    monkeypatch.setattr(target, "load_json", changed)
+    assert any("Ssstateen unclaimed advertisement" in error for error in target.check())
+
+
+def test_production_sail_configuration_is_accepted(tmp_path: Path) -> None:
+    """The pinned model validates the composed production PMAs and vector settings."""
+    path = tmp_path / "sail.json"
+    path.write_text(json.dumps(target.sail_config()))
+    result = subprocess.run(
+        ["sail_riscv_sim", "--config-override", str(path), "--validate-config"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_runner_uses_production_pmas(tmp_path: Path) -> None:
+    """The selected runner consumes the same projection that the checker validates."""
+    runner = importlib.import_module("test_testrig")
+    config = target.load_json(target.ROOT / target.TEST_CONFIG)
+    args = runner.parse_arguments(config["commands"]["testrig"][2:])
+    assert args.production_pma
+    path = runner.write_sail_config(
+        args.ddr_capacity_log2_bytes,
+        tmp_path,
+        vlen=args.vlen,
+        production_pma=args.production_pma,
+    )
+    assert target.load_json(path) == target.sail_config()
+    for options in (
+        ["--production-pma", "--vlen", "128"],
+        ["--production-pma", "--ddr-capacity-log2-bytes", "31"],
+    ):
+        with pytest.raises(SystemExit):
+            runner.parse_arguments(options)
+
+
+def test_consistency_does_not_claim_conformance(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Strict qualification reports the unresolved harness and acceptance gaps."""
+    assert target.main(["--strict"]) == 1
+    output = capsys.readouterr().out
+    assert "GAP harness-pma:" in output
+    assert "GAP act-coverage:" in output
+    assert "ERROR:" not in output
+
+
+def test_target_launches_with_matching_parameters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The command wrapper cleans first and selects the full target in the simulator."""
+    calls = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(target, "check", lambda: [])
+    monkeypatch.setattr(target.subprocess, "run", run)
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
+    assert target.main(["--run", "testrig", "--vector-ext"]) == 0
+    assert calls[0][0] == ["make", "-C", "tests", "clean"]
+    command, options = calls[1]
+    assert command[-1] == "--vector-ext"
+    assert command[command.index("--vlen") + 1] == "256"
+    arguments = options["env"]["FROST_VERILATOR_EXTRA_ARGS"].split()
+    assert "-GVECTOR=1" in arguments
+    assert "-GVLEN=256" in arguments
+    assert "-GVECTOR_ADVERTISE=1" in arguments
+    assert "-GMISALIGNED_HW=1" in arguments
+    assert "-GENABLE_CACHED_TIER=1" in arguments
+    assert "-DFROST_DDR_CAPACITY_LOG2_BYTES=30" in arguments
+    assert "-GDDR_MODEL_BYTES=1073741824" in arguments
+    assert "-DFROST_WIDE_DDR_TEST" in arguments
