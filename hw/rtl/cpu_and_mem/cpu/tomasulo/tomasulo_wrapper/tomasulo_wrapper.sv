@@ -2981,12 +2981,19 @@ module tomasulo_wrapper #(
   // Use CDB wakeup while FP work waits or executes, including results still
   // in an adapter. Early lane exports stay live; only their admission changes.
   (* max_fanout = 32 *) logic int_b2b_allow_q;
+  logic [3:0] fp_idle_count_q;
+  wire fp_all_idle = o_fp_rs_empty && !fp_rs_issue_raw.valid &&
+      !fp_busy && !fp_pipe_active &&
+      !fp_adapter_result_pending && !fp_pipe_adapter_result_pending;
   always_ff @(posedge i_clk) begin
-    if (!i_rst_n) int_b2b_allow_q <= 1'b1;
-    else
-      int_b2b_allow_q <= o_fp_rs_empty && !fp_rs_issue_raw.valid &&
-          !fp_busy && !fp_pipe_active &&
-          !fp_adapter_result_pending && !fp_pipe_adapter_result_pending;
+    if (!i_rst_n) begin
+      fp_idle_count_q <= '1;
+      int_b2b_allow_q <= 1'b1;
+    end else begin
+      if (!fp_all_idle) fp_idle_count_q <= '0;
+      else if (!(&fp_idle_count_q)) fp_idle_count_q <= fp_idle_count_q + 1'b1;
+      int_b2b_allow_q <= fp_all_idle && (&fp_idle_count_q);
+    end
   end
   // INT_RS's register copies of its back-to-back lanes: copy MemB2bCopy for
   // MEM_RS and MulB2bCopy for MUL_RS.

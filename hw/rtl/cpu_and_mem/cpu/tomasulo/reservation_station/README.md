@@ -286,8 +286,9 @@ clears `i_b2b_allow` while FP work waits, executes, or holds a result. Those
 stations then use normal CDB wakeup, avoiding early integer-derived addresses
 that reorder memory issues around FP stores. The admission input defaults to
 one and changes neither resident source capture nor the exported producer
-lanes. Early wakeup resumes after the FP station, pipeline, engine, and result
-adapters drain.
+lanes. After FP activity, early wakeup resumes once the FP station, pipeline,
+engine, and result adapters have all been idle for 16 consecutive cycles.
+Reset starts with admission enabled.
 
 A CDB broadcast reaches the stations in the cycle after its unit produces
 the result, so a consumer woken by the CDB issues two cycles after its

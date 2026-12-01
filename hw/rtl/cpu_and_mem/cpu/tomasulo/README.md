@@ -21,7 +21,8 @@ lane before its registered CDB broadcast. INT_RS, MEM_RS and MUL_RS also
 wake entries from the ALU operations in INT_RS's two stage-2 registers and
 take the ALU results, so an operation that depends on a single-cycle integer
 result can issue in the cycle after its producer. This early wakeup is deferred
-while FP work or results remain active.
+while FP work or results remain active, and resumes after 16 consecutive idle
+cycles. Reset starts with early wakeup enabled.
 
 ![FROST Tomasulo back-end showing parallel allocation, independent arithmetic and translated-memory execution, two-lane completion, and precise retirement](../../../../../docs/diagrams/tomasulo-backend.svg)
 

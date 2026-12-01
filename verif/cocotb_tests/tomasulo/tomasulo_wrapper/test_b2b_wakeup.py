@@ -491,8 +491,13 @@ async def test_fp_activity_keeps_cdb_wakeup_and_restores_early_issue(dut: Any) -
     iface.clear_all_fu_completes()
     saw_pipeline = False
     saw_empty_station_with_active_pipeline = False
-    for _ in range(24):
+    quiet_cycles = 0
+    for _ in range(40):
+        await Timer(1, unit="ps")
+        idle_before_edge = bool(dut.fp_all_idle.value)
         await iface.step()
+        quiet_cycles = quiet_cycles + 1 if idle_before_edge else 0
+        assert bool(dut.int_b2b_allow_q.value) == (quiet_cycles >= 16), quiet_cycles
         active = bool(dut.fp_pipe_active.value)
         saw_pipeline |= active
         if active and bool(dut.o_fp_rs_empty.value):
@@ -500,6 +505,7 @@ async def test_fp_activity_keeps_cdb_wakeup_and_restores_early_issue(dut: Any) -
             assert not int(dut.int_b2b_allow_q.value)
     assert saw_pipeline and saw_empty_station_with_active_pipeline
     assert int(dut.int_b2b_allow_q.value)
+    cocotb.log.info("Verified 16 idle cycles before early wakeup resumes")
 
     resumed = {
         "a": Op("ADD", -1, 0x11),
