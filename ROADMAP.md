@@ -528,15 +528,13 @@ an ASIC, the RTL also needs:
 
 ## Single-core performance
 
-FROST runs CoreMark at 5.24 CoreMark/MHz, past the goals of 4 and 5
-CoreMark/MHz. Further single-core work is paused while memory performance
+Further single-core work is paused while memory performance
 on the coherent hierarchy and timing margin at the target clock are
 restored. A score counts only from a run of at least ten seconds that
 passes the CRC checks for both official seed sets, with the compiler flags,
 the `sw.bin` hash, and memory and cache settings recorded; see the
 [CoreMark README](sw/apps/coremark/README.md).
 
-5 CoreMark/MHz is 200,000 cycles per iteration; FROST now takes about 190,800.
 A model driven by the CoreMark instruction trace gives these estimates for
 each change on its own, for the design before load results woke integer
 consumers early and before Zbc. It treats the BRAM as attached directly to
