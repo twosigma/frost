@@ -57,8 +57,8 @@ module vec_ordered_add #(
   // Sorting the unsigned encodings also sorts their finite magnitudes.
   logic [EXP-1:0] ae, be, ax, bx;
   logic [P-1:0] asig, bsig;
-  logic a_big, exp_a_big, a_nan, b_nan, a_inf, b_inf;
-  logic [EXP-1:0] delta;
+  logic a_big, a_nan, b_nan, a_inf, b_inf;
+  logic [EXP-1:0] delta_ab, delta_ba;
   meta_t input_meta;
   assign ae = i_a[W-2-:EXP];
   assign be = i_b[W-2-:EXP];
@@ -67,13 +67,12 @@ module vec_ordered_add #(
   assign asig = {ae != 0, i_a[FRAC-1:0]};
   assign bsig = {be != 0, i_b[FRAC-1:0]};
   assign a_big = i_a[W-2:0] >= i_b[W-2:0];
-  assign exp_a_big = ax >= bx;
   assign a_nan = (&ae) && (|i_a[FRAC-1:0]);
   assign b_nan = (&be) && (|i_b[FRAC-1:0]);
   assign a_inf = (&ae) && !(|i_a[FRAC-1:0]);
   assign b_inf = (&be) && !(|i_b[FRAC-1:0]);
-  // Equal effective exponents give zero distance regardless of significands.
-  assign delta = exp_a_big ? ax - bx : bx - ax;
+  assign delta_ab = ax - bx;
+  assign delta_ba = bx - ax;
   always_comb begin
     input_meta.rm = i_rm;
     input_meta.sign = a_big ? i_a[W-1] : i_b[W-1];
@@ -90,11 +89,28 @@ module vec_ordered_add #(
   logic [EXP:0] exp_q;
   logic subtract_q;
   meta_t meta_q;
+  if (Stages == 5) begin : g_parallel_distance
+    logic [ShiftW-1:0] ab_q, ba_q;
+    logic a_big_q;
+    // Each subtraction and saturation completes before magnitude selection.
+    // The direction with a nonnegative distance is chosen for alignment.
+    always_ff @(posedge i_clk) begin
+      ab_q <= delta_ab >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ab);
+      ba_q <= delta_ba >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ba);
+      a_big_q <= a_big;
+    end
+    assign shift_q = a_big_q ? ab_q : ba_q;
+  end else begin : g_selected_distance
+    logic [EXP-1:0] delta;
+    assign delta = a_big ? delta_ab : delta_ba;
+    always_ff @(posedge i_clk) begin
+      shift_q <= delta >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta);
+    end
+  end
   always_ff @(posedge i_clk) begin
     big_q <= a_big ? asig : bsig;
     small_q <= a_big ? bsig : asig;
-    shift_q <= delta >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta);
-    exp_q <= {1'b0, exp_a_big ? ax : bx};
+    exp_q <= {1'b0, a_big ? ax : bx};
     subtract_q <= i_a[W-1] ^ i_b[W-1];
     meta_q <= input_meta;
   end

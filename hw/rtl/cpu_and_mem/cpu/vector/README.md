@@ -6,8 +6,11 @@ normalization, and rounding/packing. FP64 separates alignment from addition
 for five registers. A dependent operation may consume the output on the next
 edge, giving four/five clocks per step. Independent pairs can arrive each
 clock. Reset clears the valid pipeline; consumers ignore invalid data.
-Magnitude ordering selects the significands and sign. An independent exponent
-comparison selects the maximum exponent and alignment distance.
+Magnitude ordering selects the significands, sign and maximum exponent.
+FP64 registers both directional exponent distances, each saturated to the
+alignment width, alongside the magnitude ordering. Its alignment stage chooses
+the registered distance, so subtraction precedes that choice. FP32 selects its
+distance before the first register.
 
 The arithmetic keeps a precision-wide significand plus guard, round and
 sticky bits. Opposite-sign cancellation with exponent distance zero or one
