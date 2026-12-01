@@ -116,7 +116,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_perf_prove"): 120,
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
-    ("csr_file", "vector_bmc"): 7800,
+    ("csr_file", "vector_bmc"): 11400,
     ("vec_vmu", "bmc"): 3000,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
@@ -6770,7 +6770,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # Per-task maxima across the four newest completed main proof runs and
     # current-source local runs; sources and measurements are in formal/README.md.
     measured_s = {
-        "Vector CSR state": 3470,
+        "Vector CSR state": 5028,
         "Tomasulo wrapper": 3946.24,
         "Block proofs": 3639.86,
         "Store boundary AMO same": 5477.64,
@@ -6791,7 +6791,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         # The scalar models retain their established CI-calibrated allowances.
         # Only the changed vector model uses the new local measurement.
         if task == "vector_bmc":
-            assert formal_task_timeout_s("csr_file", task) >= 2.2 * measured_s[shard_name]
+            assert (
+                formal_task_timeout_s("csr_file", task) >= 2.2 * measured_s[shard_name]
+            )
         limit = formal_task_timeout_s("csr_file", task)
         assert 5 * (limit + FORMAL_SHARD_SETUP_S) < 4 * shard_timeouts_s[shard_name]
     amo_same_limit_s = sby_timeouts["coherence_store_boundary"]["bmc_amo_same"]
@@ -16742,7 +16744,7 @@ def test_fatal_frame_validation(
         ("rs_payload_twin", "bmc_operands", 2700),
         ("csr_file", "bmc", 6900),
         ("csr_file", "bmc_perf_off", 5700),
-        ("csr_file", "vector_bmc", 7800),
+        ("csr_file", "vector_bmc", 11400),
         ("reorder_buffer", "bmc", 6600),
         ("coherent_hart_cache", "coh_hart_maint_prove", 7200),
         ("coherent_hart_cache", "coh_hart_maint_owned_prove", 1200),

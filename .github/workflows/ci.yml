@@ -1981,10 +1981,10 @@ jobs:
               (_twin and not rs_payload_twin_bmc_operands) or
               (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence
             timeout_minutes: 180
-          # The vector CSR BMC has a 130-minute allowance and its own job.
+          # The vector CSR BMC has a 190-minute allowance and its own job.
           - shard: Vector CSR state
             pytest_filter: csr_file_vector_bmc
-            timeout_minutes: 180
+            timeout_minutes: 255
           # Vector CSR covers, the memory unit, legality and the vtype tracker.
           - shard: Vector
             pytest_filter: >-

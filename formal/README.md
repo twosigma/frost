@@ -43,7 +43,7 @@ Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
 run. The runner's default timeout is 40 minutes;
 `rs_payload_twin:bmc_operands` has 45 minutes. `csr_file:bmc` has 115 minutes,
-`csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 130 minutes,
+`csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 190 minutes,
 and `reorder_buffer:bmc` has 110 minutes.
 The 75-minute ROB retirement successor job allows 10 minutes for setup,
 60 minutes for `rob_retire_successor:bmc` and 5 minutes for its cover.
@@ -266,13 +266,15 @@ the local-atomic SC cover in a separate 160-minute job. Local atomic proofs
 runs the AMO BMC and reservation proof in a 120-minute job. The reorder-buffer
 job also runs the local-atomic SC BMC.
 For each of the three CSR jobs, the task allowance plus 600 seconds of setup
-must be strictly below 80% of the job timeout. Their allowance/job pairs are 6,900 seconds/160
-minutes, 5,700 seconds/135 minutes, and 7,800 seconds/180 minutes, for 78.125%,
-77.778%, and 77.778% utilization. The scalar models retain their established
-CI-calibrated allowances. The changed vector model's allowance and job
-timeout also retain at least 2.2 times its measured runtime, including setup
-for the job. The hart maintenance proof, its ownership induction, the store-free
-eight-endpoint L1D stream control BMC and its independent unbounded payload
+must be strictly below 80% of the job timeout. Their allowance/job pairs are
+6,900 seconds/160 minutes, 5,700 seconds/135 minutes, and
+11,400 seconds/255 minutes, for 78.125%, 77.778%, and 78.431% utilization. The scalar models retain their established
+CI-calibrated allowances. The changed vector model passed locally in 5,028
+seconds including runner startup (5,025 seconds in SBY), compared with the
+previous 3,470-second measurement. Its 11,400-second allowance is 2.27 times
+that measurement. The 255-minute job also exceeds 2.2 times the sum of the
+measured runtime and 600 seconds of setup. The hart maintenance proof, its
+ownership induction, the store-free eight-endpoint L1D stream control BMC and its independent unbounded payload
 proof share a job with a 335-minute limit. Their 240 minutes of allowances
 plus ten minutes for setup use 74.6% of that limit. The scripted L1D stream
 control BMC has its own 165-minute job.
@@ -499,8 +501,8 @@ the hart maintenance covers and the reset-state lemma induction) and the
 tasks with a 240-minute limit. The home
 tasks run in two jobs: the default home tasks in a 359-minute job and
 the `FAST_TAG_LAUNCH=1` home tasks in a 170-minute job.
-Fourteen jobs split the rest: Vector CSR state (the 130-minute vector CSR
-BMC in a 180-minute job), Vector (the vector CSR covers, `vec_vtype_tracker`,
+Fourteen jobs split the rest: Vector CSR state (the 190-minute vector CSR
+BMC in a 255-minute job), Vector (the vector CSR covers, `vec_vtype_tracker`,
 `vec_lmul_legality_equiv` and `vec_vmu`, 158 minutes, sized by its measured
 plan plus setup under 80%), two Line client links jobs (98 and 80 minutes), Page table walker
 (all 18 `ptw` and `ptw_pbmt_alias` tasks, 360: matching SBY and runner allowances
