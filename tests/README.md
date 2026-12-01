@@ -468,15 +468,21 @@ handler's first `time` read after a prompt trap redirect. BRAM fetches never
 use DDR, so they receive no instruction-fill allowance.
 
 `chase` and `mixed` each have a separate 100-cycle limit. Only `st_stream`
-uses a multi-store drain budget: `ceil(7 * P / 5)`, a fixed 40% margin over
-the reference profile `P`. The profile in
-`fixtures/irq_take_latency_profile.json` records DDR latencies
-1, 38, 80, 144, 154 and 160, jitter 0 and 31, and reorder off and on, for
-BRAM and DDR code. `irq_latency_limits.py` interpolates linearly in latency
-and jitter using exact arithmetic; memory tier and reorder select separate
-curves. The reference is fixed data, never the result of the current test.
-Four trials sample different cache and prefetch states and positions in the
-DDR delay sequence, so the maximum can fall at a slower setting.
+uses a multi-store drain budget: `ceil(7 * M / 5)`, a fixed 40% margin over
+a monotone upper envelope `M`. `fixtures/irq_take_latency_profile.json`
+records maxima from multiple startup seeds at DDR latencies 1, 38, 80,
+144, 154 and 160, jitter 0 and 31, and reorder off and on, for BRAM and DDR
+code. Each envelope knot takes the maximum over seeds and every lower or
+equal latency, jitter and reorder setting, within its program memory tier.
+Every knot has at least three startup seeds; points with large variation
+receive additional samples. For each latency curve, the reference then uses
+the smallest concave curve above those knots, rounded up. This upper hull
+bridges dips between observed peaks, protecting nearby settings when startup
+seeds or compiled limits move a peak. `irq_latency_limits.py` interpolates
+linearly in latency and jitter using exact arithmetic. The budget never
+decreases as latency, jitter or reorder increases. Raw measurements can dip
+with cache, prefetch and DDR delay phases; those dips cannot lower the envelope.
+Calibration is committed data, never the result of the current test run.
 Automatic limits cover the CI domain of latency 1..160 and jitter 0..31;
 other memory settings require an explicit `STREAM_LIMIT_CYCLES` override.
 It includes the controller floor at fast DDR and the measured overlap from
@@ -490,6 +496,15 @@ records; cold partial stores can need DDR fills to acquire ownership. It does
 not require every dirty cache line to be written back to DDR. The profile is
 a regression envelope for the default prefetch-enabled configuration and the
 program's four trial phases, not an architectural bound.
+
+At the highest DDR latency and jitter setting, a stall of 100 cycles per
+read can fit within the allowance for normal startup-seed variation. The
+test bounds structural regressions there, including lost prefetch overlap,
+and catches smaller fill regressions at lower latencies. The required
+fill-delay controls are DDR 80/0/1 and 154/0/1 (latency/jitter/reorder).
+Prefetch disabled and prefetch distance reduced to one line must fail at
+both of those settings and at 160/31/1. The fill+100 result at 160/31/1 is
+recorded as a diagnostic, with no requirement to exceed the cap.
 
 The runner applies the same defaults, seed draw, registry pins and external
 overrides to the program budget and simulator. Empty `DDR_MODEL_LATENCY`

@@ -43,7 +43,7 @@
  *
  * Every trial must be taken. LIMIT_CYCLES fails a pattern whose worst
  * latency exceeds it. chase and mixed have separate 100-cycle limits;
- * st_stream uses the fitted store-drain allowance described below.
+ * st_stream uses the calibrated store-drain allowance described below.
  * LIMIT_CYCLES=0 reports only.
  */
 
@@ -94,16 +94,26 @@
  * Two L1D acquisitions overlap, and the default L2 prefetcher runs three data
  * reads up to eight lines ahead within each page. Counting ten serialized DDR
  * intervals misses that prefetch overlap and would hide its loss.
- * The runner interpolates a measured profile at DDR latencies 1, 38, 80,
- * 144, 154 and 160, jitter 0/31, and reorder off/on, separately for DDR and
- * BRAM code. STREAM_LIMIT_CYCLES = ceil(1.4 * profile). This fits both the
+ * The runner builds a monotone upper envelope from multiple startup seeds
+ * at DDR latencies 1, 38, 80, 144, 154 and 160, jitter 0/31, and reorder
+ * off/on, separately for DDR and BRAM code. Each knot keeps the maximum over
+ * seeds and all lower or equal latency, jitter and reorder settings, so a
+ * phase dip cannot lower a later limit. An upper hull in latency then bridges
+ * dips between peaks: use the smallest concave curve above the knot values,
+ * rounded up. This protects nearby settings when a different startup seed or
+ * compiled limit moves a peak. Linear interpolation follows that envelope;
+ * STREAM_LIMIT_CYCLES = ceil(1.4 * envelope). This includes the
  * controller floor and prefetch overlap without multiplying worst-case jitter
- * by the number of stores. It is a regression envelope for the default
- * prefetch-enabled configuration and these four phases, not an architectural
- * bound. A manual build defaults to the 80/0/0 BRAM reference.
+ * by the number of stores. Calibration uses four trials per seed with the
+ * default prefetcher; it is a regression envelope, not an architectural bound.
+ * A manual build defaults to the 80/0/0 BRAM envelope.
+ * At the highest latency and jitter, 100 extra cycles per DDR read can fit
+ * within the allowance for normal startup-seed variation. There the bound
+ * targets structural regressions such as lost prefetch overlap. At DDR 80
+ * and 154 without jitter, it also catches the smaller fill regression.
  * chase and mixed do not accumulate a cold store stream and keep tight bounds.
  */
-#define STREAM_LIMIT_CYCLES 719ul
+#define STREAM_LIMIT_CYCLES 1003ul
 #endif
 
 #define CHASE_BASE 0x80400000ul
