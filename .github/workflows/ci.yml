@@ -2041,10 +2041,10 @@ jobs:
           - shard: Vector arithmetic reservations
             pytest_filter: test_vec_unit_prepare_mutations
             timeout_minutes: 240
-          # Six tasks (4440 seconds) plus ten minutes for setup.
+          # Ten tasks (8040 seconds) plus ten minutes for setup.
           - shard: Vector sector runs
             pytest_filter: vec_sector
-            timeout_minutes: 110
+            timeout_minutes: 190
           # Small equivalence proofs and block proofs without a dedicated
           # shard use this job, including wfi_commit_guard prove and cover.
           - shard: Other tasks

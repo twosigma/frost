@@ -1031,6 +1031,7 @@ module vec_vmu #(
 
 `ifdef VEC_SECTOR_PROOF
   `include "vec_sector_memory.svh"
+  `include "vec_sector_mask.svh"
 `endif
 
 endmodule : vec_vmu

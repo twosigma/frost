@@ -59,8 +59,12 @@ SBY_TASK_TIMEOUT_S = 2400
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_sector", "prove_lemmas_ff"): 300,
     ("vec_sector", "prove_lemmas_stride"): 300,
-    ("vec_sector", "bmc_ff"): 1200,
-    ("vec_sector", "bmc_stride"): 1200,
+    ("vec_sector", "prove_masks_ff"): 300,
+    ("vec_sector", "prove_masks_stride"): 300,
+    ("vec_sector", "prove_control_ff"): 2400,
+    ("vec_sector", "prove_control_stride"): 2400,
+    ("vec_sector", "bmc_value_ff"): 300,
+    ("vec_sector", "bmc_value_stride"): 300,
     ("vec_sector", "cover_ff"): 720,
     ("vec_sector", "cover_stride"): 720,
     ("vec_head_mmu", "run_hold_prove"): 60,
@@ -1323,8 +1327,12 @@ FORMAL_TARGETS = [
         tasks=(
             "prove_lemmas_ff",
             "prove_lemmas_stride",
-            "bmc_ff",
-            "bmc_stride",
+            "prove_masks_ff",
+            "prove_masks_stride",
+            "prove_control_ff",
+            "prove_control_stride",
+            "bmc_value_ff",
+            "bmc_value_stride",
             "cover_ff",
             "cover_stride",
         ),
@@ -4002,8 +4010,18 @@ SBY_TASKS = [
         "arith_bmc",
         "Memory unit beside a ghost arithmetic engine, register reservations, 45 frames.",
     ),
-    ("bmc_ff", "Checked fault-only-first sectors and precise faults, 80 frames."),
-    ("bmc_stride", "Checked stride-two sectors and precise faults, 80 frames."),
+    (
+        "prove_control_ff",
+        "FF sector control and byte enables, 17 assertions, unbounded.",
+    ),
+    (
+        "prove_control_stride",
+        "Stride-two sector control and byte enables, 17 assertions, unbounded.",
+    ),
+    ("bmc_value_ff", "FF sector byte values, 1 assertion, 80 frames."),
+    ("bmc_value_stride", "Stride-two sector byte values, 1 assertion, 80 frames."),
+    ("prove_masks_ff", "FF byte-mask and write-conservation invariants."),
+    ("prove_masks_stride", "Stride-two byte-mask and write-conservation invariants."),
     (
         "prove_lemmas_ff",
         "Joint induction of FF sector control, ownership and byte facts.",
@@ -5563,7 +5581,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Vector read ownership": 45,
         "Vector head preparation": 220,
         "Vector store walks": 180,
-        "Vector sector runs": 110,
+        "Vector sector runs": 190,
         "Vector arithmetic reservations": 240,
         "Vector memory contexts": 180,
         "Other tasks": 124,
@@ -5586,7 +5604,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             sum(selected_limits_s[shard_name]) + 600
             < 0.8 * shard_timeouts_s[shard_name]
         )
-    assert len(selected_by_shard["Vector sector runs"]) == 6
+    assert len(selected_by_shard["Vector sector runs"]) == 10
     assert len(selected_by_shard["Vector store walks"]) == 2
     wrapper_ids = {
         f"{target.name}_{task}"
@@ -12968,12 +12986,32 @@ def test_stream_partition_models_match(prefix: str, depth: int, scripted: bool) 
 
 
 def test_vec_sector_lemma_models_match() -> None:
-    """Keep the sector assumptions tied to the same model's unbounded proof."""
+    """Require a common model and an exact, acyclic partition of all 18 checks."""
     root = Path(__file__).resolve().parents[1]
     harness = (root / "formal/vec_sector_formal.sv").read_text()
     properties = re.findall(r"\b(p_\w+)\s*:", harness)
     assert len(properties) == len(set(properties)) == 18
-    supporting = " ".join(
+    assert set(properties) == {
+        "p_no_uncached_widening",
+        "p_isolated_sector",
+        "p_sector_bound",
+        "p_page_verdict",
+        "p_address",
+        "p_element_range",
+        "p_before_fault",
+        "p_request_checked",
+        "p_single_pending",
+        "p_cancel_requests",
+        "p_write_bounds",
+        "p_write_value",
+        "p_oldest_fault",
+        "p_fault_restart",
+        "p_complete_bytes",
+        "p_trim",
+        "p_release_once",
+        "p_release_after_commit",
+    }
+    base = " ".join(
         f"c:{name}"
         for name in (
             "head.p_config_*",
@@ -12983,44 +13021,80 @@ def test_vec_sector_lemma_models_match() -> None:
             "mem.p_flow_*",
         )
     )
+    supporting = base + " c:mem.p_mask_*"
+    data = " ".join(
+        f"c:mem.p_flow_{name}_data" for name in ("buffer", "write", "output")
+    )
     headers = [
         (root / "formal" / name).read_text()
-        for name in ("vec_sector_head.svh", "vec_sector_memory.svh")
+        for name in (
+            "vec_sector_head.svh",
+            "vec_sector_memory.svh",
+            "vec_sector_mask.svh",
+        )
     ]
-    assert sum(len(re.findall(r"\bassert\s*\(", text)) for text in headers) == 57
+    assert sum(len(re.findall(r"\bassert\s*\(", text)) for text in headers[:2]) == 57
+    assert len(re.findall(r"\bassert\s*\(", headers[2])) == 10
     assert not any(re.search(r"\bassume\b", text) for text in headers)
+    control = [p for p in properties if p != "p_write_value"]
+    value = ["p_write_value"]
+    assert len(control) == 17 and set(control).isdisjoint(value)
+    assert set(control) | set(value) == set(properties)
+    original = " ".join(f"c:{p}" for p in properties)
     common = [
-        "select -assert-count 75 t:$check r:FLAVOR=assert %i",
-        f"select -assert-count 57 {supporting}",
+        "select -assert-count 85 t:$check r:FLAVOR=assert %i",
+        f"select -assert-count 57 {base}",
+        "select -assert-count 10 c:mem.p_mask_*",
     ]
-    commands = (
-        common
-        + [
-            "chformal -assert -remove " + " ".join(f"c:{p}" for p in properties),
+    commands = [
+        [
+            f"chformal -assert -remove {original} c:mem.p_mask_*",
             "select -assert-count 57 t:$check r:FLAVOR=assert %i",
-            "select -assert-count 5 t:$check r:FLAVOR=cover %i",
         ],
-        common
-        + [
+        [
+            f"chformal -assert2assume {base}",
+            f"chformal -assert -remove {original}",
+            "select -assert-count 10 t:$check r:FLAVOR=assert %i",
+        ],
+        [
+            f"chformal -assert -remove {data}",
             f"chformal -assert2assume {supporting}",
-            "select -assert-count 18 t:$check r:FLAVOR=assert %i",
-            "select -assert-count 5 t:$check r:FLAVOR=cover %i",
+            "chformal -assert -remove c:p_write_value",
+            "select -assert-count 17 t:$check r:FLAVOR=assert %i",
         ],
-    )
-    mapping = ["memory_map -keepdc", "opt -keepdc", "techmap", "opt -keepdc"]
+        [
+            "chformal -assert2assume c:mem.p_flow_output_data",
+            f"chformal -assert -remove {supporting}",
+            "chformal -assert -remove " + " ".join(f"c:{p}" for p in control),
+            "select -assert-count 1 t:$check r:FLAVOR=assert %i",
+        ],
+    ]
+    mapping = [
+        "opt_clean -purge",
+        "memory_map -keepdc",
+        "opt -keepdc",
+        "techmap",
+        "opt -keepdc",
+    ]
 
-    def validate(lemma: dict[str, list[str]], safety: dict[str, list[str]]) -> None:
-        assert lemma.keys() == safety.keys()
-        for section in lemma.keys() - {"[options]", "[engines]", "[script]"}:
-            assert lemma[section] == safety[section]
+    def validate(tasks: list[dict[str, list[str]]]) -> None:
+        assert len(tasks) == 4
         model_scripts = []
-        for index, task in enumerate((lemma, safety)):
+        for index, task in enumerate(tasks):
+            assert task.keys() == tasks[0].keys()
+            for section in task.keys() - {"[options]", "[engines]", "[script]"}:
+                assert task[section] == tasks[0][section]
             script = task["[script]"]
-            assert [line for line in script if assertion_command(line)] == commands[
-                index
-            ]
+            expected_commands = (
+                common
+                + commands[index]
+                + ["select -assert-count 5 t:$check r:FLAVOR=cover %i"]
+            )
+            assert [
+                line for line in script if assertion_command(line)
+            ] == expected_commands
             model = [line for line in script if not assertion_command(line)]
-            if index:
+            if index >= 2:
                 start = model.index(mapping[0])
                 assert model[start : start + len(mapping)] == mapping
                 del model[start : start + len(mapping)]
@@ -13028,36 +13102,40 @@ def test_vec_sector_lemma_models_match() -> None:
             options = dict(line.split(maxsplit=1) for line in task["[options]"])
             options.setdefault("expect", "PASS")
             expected = {
-                "mode": "bmc" if index else "prove",
-                "depth": "80" if index else "4",
-                "timeout": "1200" if index else "300",
+                "mode": "bmc" if index == 3 else "prove",
+                "depth": "80" if index >= 2 else "4",
+                "timeout": "2400" if index == 2 else "300",
                 "expect": "PASS",
             }
-            if index:
+            if index >= 2:
                 expected["aigsmt"] = "boolector"
             assert options == expected
-            assert task["[engines]"] == ["abc bmc3" if index else "smtbmc boolector"]
-        assert model_scripts[0] == model_scripts[1]
+            assert task["[engines]"] == [
+                ["smtbmc boolector", "smtbmc boolector", "abc pdr", "abc bmc3"][index]
+            ]
+        assert all(model == model_scripts[0] for model in model_scripts)
 
     for mode in ("ff", "stride"):
-        pair = [
+        tasks = [
             formal_task_config("vec_sector", f"{prefix}_{mode}")
-            for prefix in ("prove_lemmas", "bmc")
+            for prefix in ("prove_lemmas", "prove_masks", "prove_control", "bmc_value")
         ]
-        validate(*pair)
+        validate(tasks)
         for side, section, line in (
             (0, "[script]", "chformal -assert2assume c:mem.p_flow_output_data"),
-            (1, "[script]", "chformal -assert -remove c:p_write_value"),
-            (1, "[script]", "chparam -set Stride2 0 vec_sector_formal"),
-            (1, "[options]", "expect PASS,UNKNOWN,TIMEOUT"),
+            (1, "[script]", "chformal -assert2assume c:p_write_value"),
+            (2, "[script]", "chformal -assert -remove c:p_complete_bytes"),
+            (2, "[script]", "chparam -set Stride2 0 vec_sector_formal"),
+            (3, "[script]", "chformal -assert2assume c:p_write_bounds"),
+            (2, "[options]", "expect PASS,UNKNOWN,TIMEOUT"),
             (1, "[file narrowed.smtc]", "assume (= mask 0)"),
         ):
             altered = [
-                {key: list(value) for key, value in task.items()} for task in pair
+                {key: list(value) for key, value in task.items()} for task in tasks
             ]
             altered[side].setdefault(section, []).append(line)
             with pytest.raises(AssertionError):
-                validate(*altered)
+                validate(altered)
 
 
 def test_local_sector_lemma_models_match() -> None:
