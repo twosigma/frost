@@ -219,9 +219,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[pause_test] or [ras_slot_bench] or [ras_repair_bench]",
         },
-        # Vector programs share a model at each VLEN. Memory programs, crypto
-        # interrupts and scalar comparisons have dedicated shards. The
-        # remaining vec_ names share the arithmetic shard.
+        # Vector memory programs, crypto interrupts and scalar comparisons have
+        # dedicated shards. The remaining vec_ names share the arithmetic shard.
         {
             "name": "Real Programs (Vector programs, memory and strides)",
             "coverage": ["bram"],
