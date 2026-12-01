@@ -22,6 +22,7 @@ module coherence_store_home_formal #(
     parameter int unsigned SECTOR_CASE = 0,
     parameter bit PRESSURE = 1'b0,
     parameter bit COVER_MODE = 1'b0,
+    parameter bit FREE_SCHEDULE = 1'b0,
     // Register stages between the L1D and the home; each stage adds a few
     // cycles to every round trip, so the progress bound grows with it.
     parameter int unsigned LINK_STAGES = 0
@@ -59,6 +60,46 @@ module coherence_store_home_formal #(
   wire bootstrap = !PRESSURE && SECTOR_CASE == 2 && !primed_q;
   wire hold_wa = PRESSURE && pressure_armed_q && !finished_q;
   wire hold_release = PRESSURE && pressure_armed_q && !load_grant_q;
+
+  logic [1:0] store_wait_q, mem_wait_q;
+  logic mem_req_stall_q, agent_g_stall_q, agent_u_stall_q;
+  logic read_stall_q, cut_admit_stall_q, cut_inval_stall_q;
+  logic mem_reordered_seen_q, mem_reordered_overlap_seen_q, backpressure_seen_q;
+  logic store_go, mem_go, mem_order_low;
+  logic [6:0] extra_write_mask;
+  logic mem_req_ready, agent_g_ready, agent_u_ready;
+  logic read_ready, cut_admit_ready, cut_inval_done;
+  if (FREE_SCHEDULE) begin : gen_free_schedule
+    (* anyconst *) logic any_mem_order_low;
+    (* anyconst *) logic [6:0] any_extra_mask;
+    wire stall_pulse = (cycle_q[2:0] == 3'd2);
+    assign store_go = (cycle_q >= 9'd8) && (cycle_q[1:0] == 2'd1);
+    assign mem_go = (cycle_q >= 9'd48) && (cycle_q[1:0] == 2'd2);
+    assign mem_order_low = any_mem_order_low;
+    assign extra_write_mask = any_extra_mask;
+    assign mem_req_ready = !stall_pulse;
+    assign agent_g_ready = !stall_pulse;
+    assign agent_u_ready = !stall_pulse;
+    assign read_ready = !stall_pulse;
+    assign cut_admit_ready = !stall_pulse;
+    assign cut_inval_done = !stall_pulse;
+  end else begin : gen_fixed_schedule
+    assign store_go = (cycle_q >= 8) && (cycle_q[1:0] == 0);
+    assign mem_go = (cycle_q >= 48) && (cycle_q[1:0] == 3);
+    assign mem_order_low = 1'b0;
+    assign extra_write_mask = 7'd0;
+    assign mem_req_ready = 1'b1;
+    assign agent_g_ready = 1'b1;
+    assign agent_u_ready = 1'b1;
+    assign read_ready = 1'b1;
+    assign cut_admit_ready = 1'b1;
+    assign cut_inval_done = 1'b1;
+  end
+
+  wire store_eligible = ready && sent_q < (PRESSURE ? 4 : 2) && (cycle_q >= 8) && !bootstrap &&
+      (!PRESSURE || (sent_q < 2 ? (!pending && !(|live_stores) && sent_q == acknowledged_q) :
+       pressure_armed_q));
+
   always_ff @(posedge i_clk) begin
     if (rst) begin
       write_mask <= 0;
@@ -73,21 +114,40 @@ module coherence_store_home_formal #(
       read_started_q <= 0;
       read_valid_q <= 0;
       read_done_q <= 0;
+      store_wait_q <= 0;
+      mem_req_stall_q <= 0;
+      agent_g_stall_q <= 0;
+      agent_u_stall_q <= 0;
+      read_stall_q <= 0;
+      cut_admit_stall_q <= 0;
+      cut_inval_stall_q <= 0;
+      backpressure_seen_q <= 0;
     end else begin
       write_mask   <= 0;
       read_valid_q <= 0;
+      mem_req_stall_q <= !mem_req_ready;
+      agent_g_stall_q <= !agent_g_ready;
+      agent_u_stall_q <= !agent_u_ready;
+      read_stall_q <= !read_ready;
+      cut_admit_stall_q <= !cut_admit_ready;
+      cut_inval_stall_q <= !cut_inval_done;
+      if ((mem_valid && !mem_req_ready) || (agent_g_valid && !agent_g_ready) ||
+          (agent_u_valid && !agent_u_ready) || (read_response && !read_ready))
+        backpressure_seen_q <= 1'b1;
       if (PRESSURE && sent_q == 2 && !pending && !(|live_stores) && acknowledged_q == 2)
         pressure_armed_q <= 1;
-      if (ready && sent_q < (PRESSURE ? 4 : 2) && cycle_q >= 8 &&
-          cycle_q[1:0] == 0 && !bootstrap &&
-          (!PRESSURE || (sent_q < 2 ? (!pending && !(|live_stores) && sent_q == acknowledged_q) :
-           pressure_armed_q))) begin
-        write_mask <= 1;
+      if (store_eligible && store_go) begin
+        write_mask <= {extra_write_mask, 1'b1};
         address <= PRESSURE ? First + (32'(sent_q) << 6) : sent_q == 0 ? First : Second;
         write_data <= {
           56'b0, (sent_q[0] ? second_byte : first_byte) ^ (PRESSURE && sent_q < 2 ? 8'hff : 8'h00)
         };
         sent_q <= sent_q + 1'b1;
+        store_wait_q <= 0;
+      end else if (store_eligible) begin
+        if (store_wait_q < 2'd3) store_wait_q <= store_wait_q + 2'd1;
+      end else begin
+        store_wait_q <= 0;
       end
       if (PRESSURE && &held_puts && !pending && acknowledged_q == 4 && !read_started_q) begin
         read_started_q <= 1;
@@ -95,7 +155,7 @@ module coherence_store_home_formal #(
         pressure_seen_q <= 1;
       end
       if (load_grant) load_grant_q <= 1;
-      if (read_response) begin
+      if (read_response && read_ready) begin
         assert (read_started_q && !read_done_q);
         assert (!read_error && read_data == 0 && !hold_wa);
         read_done_q <= 1;
@@ -107,7 +167,8 @@ module coherence_store_home_formal #(
       assert (acknowledged_q <= sent_q);
       if (!PRESSURE && SECTOR_CASE == 2) assert ($countones(live_stores) <= 1);
       p_home_store_bounded_progress :
-      assert (cycle_q < (PRESSURE || SECTOR_CASE == 2 ? 340 : 220) + 60 * LINK_STAGES ||
+      assert (cycle_q < ((FREE_SCHEDULE ? (PRESSURE ? 360 : 240) :
+              (PRESSURE || SECTOR_CASE == 2 ? 340 : 220)) + 60 * LINK_STAGES) ||
           (finished_q && (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q))));
     end
   end
@@ -123,8 +184,12 @@ module coherence_store_home_formal #(
   logic [511:0] response_data;
   always_comb begin
     response_id = 0;
-    for (int id = 0; id < 32; id++) if (memory_pending_q[id]) response_id = 5'(id);
-    response_valid = |memory_pending_q && cycle_q >= 48 && cycle_q[1:0] == 3;
+    if (mem_order_low) begin
+      for (int id = 31; id >= 0; id--) if (memory_pending_q[id]) response_id = 5'(id);
+    end else begin
+      for (int id = 0; id < 32; id++) if (memory_pending_q[id]) response_id = 5'(id);
+    end
+    response_valid = |memory_pending_q && mem_go;
     response_data  = '0;
     if (memory_watched_q[response_id]) response_data[8*watched[5:0]+:8] = memory_byte_q;
   end
@@ -133,9 +198,23 @@ module coherence_store_home_formal #(
       memory_pending_q <= 0;
       memory_watched_q <= 0;
       memory_byte_q <= 0;
+      mem_wait_q <= 0;
+      mem_reordered_seen_q <= 0;
+      mem_reordered_overlap_seen_q <= 0;
     end else begin
-      if (response_valid) memory_pending_q[response_id] <= 0;
-      if (mem_valid) begin
+      if (response_valid) begin
+        memory_pending_q[response_id] <= 0;
+        mem_wait_q <= 0;
+        if ($countones(memory_pending_q) >= 2) begin
+          mem_reordered_seen_q <= 1'b1;
+          if (overlap_q) mem_reordered_overlap_seen_q <= 1'b1;
+        end
+      end else if (|memory_pending_q) begin
+        if (mem_wait_q < 2'd3) mem_wait_q <= mem_wait_q + 2'd1;
+      end else begin
+        mem_wait_q <= 0;
+      end
+      if (mem_valid && mem_req_ready) begin
         assert (!memory_pending_q[mem_id]);
         memory_pending_q[mem_id] <= 1;
         memory_watched_q[mem_id] <= mem_addr[31:6] == watched[31:6];
@@ -178,7 +257,7 @@ module coherence_store_home_formal #(
         requested_q <= 1;
         accepted_request_q <= agent_request;
       end
-      if (agent_g_valid) begin
+      if (agent_g_valid && agent_g_ready) begin
         assert (requested_q && !granted_q && !completion_sent_q && !finished_q);
         assert (agent_grant.q == accepted_request_q.q &&
             agent_grant.addr == accepted_request_q.addr);
@@ -204,7 +283,7 @@ module coherence_store_home_formal #(
         completed_q <= 0;
         completion_sent_q <= 1;
       end
-      if (agent_u_valid) begin
+      if (agent_u_valid && agent_u_ready) begin
         assert (requested_q && granted_q && completion_sent_q && !completed_q && !finished_q);
         assert (agent_release == {accepted_request_q.q, agent_tid_q, accepted_request_q.addr});
         if (accepted_request_q.opcode == coherence_pkg::DMAWrite) begin
@@ -219,6 +298,16 @@ module coherence_store_home_formal #(
         p_home_store_progress :
         cover (finished_q && (SECTOR_CASE == 2 || overlap_q) &&
             (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q)));
+      end else if (FREE_SCHEDULE) begin : gen_free_covers
+        if (PRESSURE) begin : gen_pressure_free_covers
+          c_reordered_mem_overlap : cover (!rst && mem_reordered_overlap_seen_q);
+          c_free_store_home_done :
+          cover (!rst && finished_q && overlap_q && mem_reordered_seen_q && backpressure_seen_q &&
+              (|extra_write_mask) && read_done_q && pressure_seen_q && load_grant_q);
+        end else begin : gen_siblings_free_covers
+          c_free_store_home_done :
+          cover (!rst && finished_q && overlap_q && backpressure_seen_q && (|extra_write_mask));
+        end
       end
     end
   end
@@ -249,7 +338,7 @@ module coherence_store_home_formal #(
       .i_read_tag('0),
       .i_address(read_valid_q ? First + 256 : address),
       .o_read_valid(read_response),
-      .i_read_ready(1'b1),
+      .i_read_ready(read_ready),
       .o_read_id(),
       .o_read_data(read_data),
       .o_read_error(read_error),
@@ -289,10 +378,10 @@ module coherence_store_home_formal #(
       .o_maint_done(),
       .o_cut_hold(),
       .o_cut_admit_valid(),
-      .i_cut_admit_ready(1'b1),
+      .i_cut_admit_ready(cut_admit_ready),
       .o_cut_address(),
       .o_cut_inval_valid(),
-      .i_cut_inval_done(1'b1),
+      .i_cut_inval_done(cut_inval_done),
       .o_cut_release(),
       .i_hold_grant('0),
       .i_hold_wa(hold_wa),
@@ -301,16 +390,16 @@ module coherence_store_home_formal #(
       .o_agent_ready(agent_ready),
       .i_agent_d(agent_request),
       .o_agent_g_valid(agent_g_valid),
-      .i_agent_g_ready(1'b1),
+      .i_agent_g_ready(agent_g_ready),
       .o_agent_g(agent_grant),
       .i_agent_c_valid(agent_c_valid),
       .o_agent_c_ready(agent_c_ready),
       .i_agent_c(agent_completion),
       .o_agent_u_valid(agent_u_valid),
-      .i_agent_u_ready(1'b1),
+      .i_agent_u_ready(agent_u_ready),
       .o_agent_u(agent_release),
       .o_mem_req_valid(mem_valid),
-      .i_mem_req_ready(1'b1),
+      .i_mem_req_ready(mem_req_ready),
       .o_mem_req_write(mem_write),
       .o_mem_req_addr(mem_addr),
       .o_mem_req_data(mem_data),

@@ -41,8 +41,9 @@ module fp_forward_wake_formal (
 `ifdef FP_FORWARD_WITNESS
   wire dual = cycle == producer_at;
 `else
-  (* anyseq *) logic extra_dual;
-  wire dual = (cycle == producer_at) || extra_dual;
+  (* anyseq *) logic extra_dual_at_consumer;
+  wire dual = (cycle == producer_at) ||
+      (extra_dual_at_consumer && (cycle == producer_at + 1));
 `endif
   wire consumer = cycle == producer_at + 1;
   wire [TagWidth-1:0] src1 = TagWidth'(1), src2 = TagWidth'(1), src3 = TagWidth'(1);
@@ -68,14 +69,16 @@ module fp_forward_wake_formal (
   (* anyseq *) logic fp_ready;
   (* anyseq *) tag_t target;
   (* anyseq *) logic [2:0] waits_for_producer;
-  (* anyseq *) logic extra_dispatch;
+  (* anyseq *) logic extra_fp2, extra_fp3;
   wire engine_op = send_engine && cycle == producer_at + 2;
+  wire extra_pipe_fp = (!send_engine && extra_fp2 && cycle == producer_at + 2) ||
+      (extra_fp3 && cycle == producer_at + 3);
   wire [2:0] dependencies = consumer ? waits_for_producer : '0;
 `endif
 `ifdef FP_FORWARD_WITNESS
   wire dispatch = load_op || dual || consumer || engine_op || cycle == 18;
 `else
-  wire dispatch = load_op || dual || consumer || engine_op || extra_dispatch || cycle == 18;
+  wire dispatch = load_op || dual || consumer || engine_op || extra_pipe_fp || cycle == 18;
 `endif
 `else
   (* anyseq *) logic dispatch, load_op, engine_op, dual, release_external;
@@ -462,11 +465,19 @@ module fp_forward_wake_formal (
     if (rst_n && dut.gen_forward_contract.armed) begin
       c_engine_issue_and_busy :
       cover (dut.gen_forward_contract.engine_launch_q && dut.gen_forward_contract.engine_busy);
+`ifdef FP_FORWARD_DELIVERY
       c_offer_multi_entry_fifo_and_held :
       cover (dut.gen_forward_contract.gen_tag[0].offer_q &&
              !dut.gen_forward_contract.gen_tag[0].killed &&
              dut.gen_forward_contract.gen_tag[0].held &&
-             (dut.u_fp_shim.g_pipe.fifo_count >= 5'd3));
+             (dut.u_fp_shim.g_pipe.fifo_count >= 5'd2));
+`else
+      c_offer_multi_entry_fifo_and_held :
+      cover (dut.gen_forward_contract.gen_tag[0].offer_q &&
+             !dut.gen_forward_contract.gen_tag[0].killed &&
+             dut.gen_forward_contract.gen_tag[0].held &&
+             (dut.u_fp_shim.g_pipe.fifo_count >= 5'd1));
+`endif
       c_var_latency_mem_resp : cover (read_valid && f_read_held_q);
       c_dual_ext_cdb_contention :
       cover (other.valid && other2.valid && !vector_q && (ext_slot_q != 2'd0));

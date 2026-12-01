@@ -142,7 +142,11 @@ module coherence_l1d #(
 `elsif COH_MAINT_FOUR
   logic four_records_q = 0;
   wire  install = four_records_q;
+`ifdef COH_MAINT_FREE_COVER
+  wire  evict = four_records_q && !put_q;
+`else
   wire  evict = 1'b0;
+`endif
   always_ff @(posedge i_clk) begin
     if (i_rst) four_records_q <= 0;
     else if (record_count == 4) four_records_q <= 1;

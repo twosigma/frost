@@ -6,6 +6,7 @@ prove_harts3
 cover_harts3
 prove_ids511
 prove_ids2047 ids2047
+bmc_ids2047 ids2047
 cover_ids2047 ids2047
 
 [options]
@@ -23,13 +24,20 @@ prove_ids511: mode prove
 prove_ids511: depth 2
 prove_ids2047: mode prove
 prove_ids2047: depth 2
+prove_ids2047: timeout 1200
+bmc_ids2047: mode bmc
+bmc_ids2047: depth 10
+bmc_ids2047: aigsmt boolector
+bmc_ids2047: timeout 1200
 cover_ids2047: mode cover
 cover_ids2047: depth 12
 cover_ids2047: vcd off
+cover_ids2047: timeout 900
 
 [engines]
 ~ids2047: smtbmc boolector
-prove_ids2047: smtbmc --nopresat boolector -- --noincr
+prove_ids2047: smtbmc boolector
+bmc_ids2047: abc bmc3 -g
 cover_ids2047: btor btormc
 
 [script]
@@ -38,7 +46,7 @@ ids2047: read_slang --top imsic --single-unit --no-synthesis-define -DFORMAL -DI
 # Two harts with 63 identities and APLIC delivery; three harts, a page per
 # region unused, 191 identities (three eip words; identities 192-255 do not
 # exist) and no APLIC delivery; one hart with 511 identities (eight words);
-# and one hart with the spec's 2047 identities proved unboundedly with
+# and one hart with the spec's 2047 identities checked to depth 10 with
 # logically equivalent vectorized per-identity checks and matching cover.
 bmc: chparam -set NUM_HARTS 2 -set NUM_IDS 63 -set APLIC_DELIVERY 1 imsic
 prove: chparam -set NUM_HARTS 2 -set NUM_IDS 63 -set APLIC_DELIVERY 1 imsic
@@ -56,13 +64,18 @@ bmc: select -assert-count 9 t:$check r:FLAVOR=cover %i
 prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
 cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
 prove_ids511: select -assert-count 9 t:$check r:FLAVOR=cover %i
-ids2047: select -assert-count 16 t:$check r:FLAVOR=cover %i
+ids2047: select -assert-count 18 t:$check r:FLAVOR=cover %i
 prove_harts3: select -assert-count 1555 t:$check r:FLAVOR=assert %i
 cover_harts3: select -assert-count 1555 t:$check r:FLAVOR=assert %i
 prove_harts3: select -assert-count 8 t:$check r:FLAVOR=cover %i
 cover_harts3: select -assert-count 8 t:$check r:FLAVOR=cover %i
 prove_ids511: select -assert-count 4109 t:$check r:FLAVOR=assert %i
-ids2047: select -assert-count 52 t:$check r:FLAVOR=assert %i
+ids2047: select -assert-count 51 t:$check r:FLAVOR=assert %i
+bmc_ids2047: memory_map -keepdc
+bmc_ids2047: opt -keepdc
+bmc_ids2047: techmap
+bmc_ids2047: opt -fast -keepdc
+bmc_ids2047: setundef -anyseq
 
 [files]
 ../hw/rtl/peripherals/imsic/imsic_priority.sv

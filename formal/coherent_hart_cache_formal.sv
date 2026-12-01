@@ -70,6 +70,8 @@ module coherent_hart_cache_formal #(
   logic dirty_snapshot_q, persisted_snapshot_q, installed_before_update_q;
   logic [255:0] snapshot_image_q;
   wire  [  1:0] stored_bits = arbitrary_stored_bits;
+`elsif COH_MAINT_FREE_COVER
+  wire [1:0] stored_bits = arbitrary_stored_bits;
 `else
   wire [1:0] stored_bits = COVER_MODE ? 2'd1 : arbitrary_stored_bits;
 `endif
@@ -114,6 +116,25 @@ module coherent_hart_cache_formal #(
       read_error = 0;
       discard = 0;
 `elsif COH_MAINT_FOUR
+`ifdef COH_MAINT_FREE_COVER
+      assume (cover_scenario <= 1);
+      imem_done = 1;
+      accept_put = 1;
+      finish_put = cover_cycle_q[0];
+      permit_lookup = 1;
+      permit_data = 1;
+      permit_update = cover_cycle_q[0];
+      permit_c = (cover_cycle_q[1:0] != 2'b11);
+      permit_g = (cover_cycle_q[1:0] != 2'b10);
+      permit_u = (cover_cycle_q[1:0] != 2'b01);
+      start_store = cover_cycle_q >= 3;
+      request_fence = !fence_seen_q;
+      fetch_sector = fetch_count_q[0];
+      fetch = fence_seen_q && fetch_count_q < 2;
+      walk = fence_seen_q && !walked_q;
+      read_error = (cover_scenario == 1);
+      discard = (cover_scenario == 1 && line_resp && line_error);
+`else
       assume (cover_scenario == 0);
       imem_done = 1;
       accept_put = 0;
@@ -131,6 +152,7 @@ module coherent_hart_cache_formal #(
       walk = fence_seen_q && !walked_q;
       read_error = 0;
       discard = 0;
+`endif
 `else
       imem_done = (cover_cycle_q > 60);
       accept_put = (cover_scenario == 4 || cover_scenario == 10);
@@ -979,6 +1001,12 @@ module coherent_hart_cache_formal #(
       p_four_records_walk :
       cover (four_records_seen_q && fence_seen_q &&
           walk_resp && translation.fault_kind == riscv_pkg::DFAULT_NONE);
+`ifdef COH_MAINT_FREE_COVER
+      c_four_records_with_error_or_put :
+      cover (!rst && four_records_seen_q && (put_pending_q || (line_resp && line_error)));
+      c_four_free_upper_if : cover (!rst && if_resp && if_response_id[0] && !if_error);
+      c_four_free_discard_drain : cover (!rst && drain_pending_q && walk_ready);
+`endif
 `endif
       if (fetch && if_ready) if_after_q[fetch_sector] <= fence_seen_q;
       if (if_resp) assert (if_response_id < 2);
@@ -1507,9 +1535,22 @@ module coherent_hart_cache_formal #(
     end
 `endif
 `ifdef COH_MAINT_OWNED
-  always_ff @(posedge i_clk)
+  always_ff @(posedge i_clk) begin
     if (!rst && f_sampled_read && !f_dirty)
       p_maint_seq_clean_owner : assert (!f_cache_flags[5] && f_home_version == f_sample_version);
+`ifdef COH_MAINT_OWNED_COVER
+    if (!rst) begin
+      c_maint_owned_retained_clean_read : cover (f_sampled_read && !f_dirty && f_cache_current);
+      c_maint_owned_dirty_snapshot : cover (f_sampled_read && f_dirty);
+      c_maint_owned_if_after_fence : cover (fence_seen_q && if_resp && if_after_q[0] && !if_error);
+      c_maint_owned_walk_after_fence :
+      cover (fence_seen_q && walk_resp && (translation.fault_kind == riscv_pkg::DFAULT_NONE));
+      c_maint_owned_if_upper : cover (if_resp && if_response_id[0] && !if_error);
+      c_maint_owned_error_discard : cover (line_resp && line_error && !poisoned_q && !discard);
+      c_maint_owned_put_pending : cover (put_pending_q && !f_dirty);
+    end
+`endif
+  end
 `endif
 `ifdef COH_MAINT_OWNED
   logic f_if_no_install, f_if_latest_grants;

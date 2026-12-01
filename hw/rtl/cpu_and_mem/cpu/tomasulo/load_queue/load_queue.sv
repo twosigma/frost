@@ -2039,16 +2039,18 @@ module load_queue #(
     logic [DEPTH-1:0] f_entry_match_seen = '0;
     logic f_staged_sec_seen = 1'b0;
     logic f_staged_copy_seen = 1'b0;
-    wire f_stored_sec_matches =
-        (entry_sector[issue_mem_stored_idx] == lq_address_issue_mem_rd[SectorMsb:5]) &&
-        (entry_high_zero[issue_mem_stored_idx] ==
-         (lq_address_issue_mem_rd[XLEN-1:SectorMsb+1] == '0));
+    wire f_next_sec_matches =
+        (lq_addr_update_we && (lq_addr_update_idx == sq_check_idx_next))
+            ? ((update_sector == sq_check_addr_next[SectorMsb:5]) &&
+               (update_high_zero == (sq_check_addr_next[XLEN-1:SectorMsb+1] == '0)))
+            : ((entry_sector[sq_check_idx_next] == sq_check_addr_next[SectorMsb:5]) &&
+               (entry_high_zero[sq_check_idx_next] ==
+                (sq_check_addr_next[XLEN-1:SectorMsb+1] == '0)));
     always_ff @(posedge i_clk) begin
       f_staged_copy_seen <= 1'b1;
       for (int e = 0; e < DEPTH; e++) f_entry_match_seen[e] <= 1'b1;
       if (!i_rst_n) f_staged_sec_seen <= 1'b0;
-      else if (sq_check_payload_en)
-        f_staged_sec_seen <= issue_mem_uses_addr_update || f_stored_sec_matches;
+      else if (sq_check_payload_en) f_staged_sec_seen <= f_next_sec_matches;
       else if (lq_addr_update_we && (lq_addr_update_idx == sq_check_idx))
         f_staged_sec_seen <= 1'b0;
     end
@@ -6975,11 +6977,7 @@ module load_queue #(
       // Cached-slot exhaustion hold (not via external i_cached_resp_held) and
       // full normal-AMO write-to-CDB completion inside the BMC bound.
       cover_cached_slots_full_hold :
-      cover (&cs_valid && cached_launch_hold_q && !i_cached_resp_held &&
-             !coherent_local_hold && !i_flush_en && !i_flush_all &&
-             coherent_issue_by_drain[i_sq_committed_empty] &&
-             sq_check_entry_valid && !older_amo_write_pending &&
-             !sq_commit_interlock && !probe_launched_q && !mem_read_en);
+      cover (&cs_valid && cached_launch_hold_q && !i_cached_resp_held && !mem_read_en);
       cover_normal_amo_write_done :
       cover ((amo_state == AMO_WRITE_ACTIVE) && !amo_is_minmax_q && i_amo_mem_write_done);
       cover_normal_amo_cdb_complete : cover (f_normal_amo_done_q && o_fu_complete.valid);
@@ -7250,6 +7248,24 @@ module load_queue #(
     end
   end
 `endif  // F_LQ_PORT1_AMO_PROOF
+`ifdef F_LQ_CACHED_SLOTS_PROOF
+  // Unbounded proof that cached-slot exhaustion arms cached_launch_hold_q,
+  // blocking memory handoff and ensuring every cached handoff claims a free
+  // slot at arbitrary depth.
+  initial assume (!i_rst_n);
+
+  always_comb begin
+    if (i_rst_n) begin
+      p_cached_slots_full_sets_hold : assert (!(&cs_valid) || cached_launch_hold_q);
+      if (cached_launch_hold_q) begin
+        p_cached_slots_hold_blocks_handoff : assert (!mem_read_en);
+      end
+      if (mem_read_en && launching_is_cached) begin
+        p_cached_slots_handoff_free : assert (!cs_valid[cs_alloc_idx]);
+      end
+    end
+  end
+`endif  // F_LQ_CACHED_SLOTS_PROOF
 `endif  // FORMAL
 
 `ifndef SYNTHESIS

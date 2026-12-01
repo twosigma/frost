@@ -4,9 +4,12 @@ coh_hart_maint_owned_prove owned facts unbounded plain
 coh_hart_maint_owned_reset_prove owned facts unbounded resetstate
 coh_hart_maint_free_owned_prove freeowned facts unbounded freepdr
 coh_hart_maint_free_prove proof unbounded freepdr
+coh_hart_maint_owned_cover owned_cover
 coh_hart_maint_cover covers base
 coh_hart_maint_four_bmc four bounded fourbmc base
 coh_hart_maint_four_cover four covers base
+coh_hart_maint_four_free_bmc four_free four_free_bmc base
+coh_hart_maint_four_free_cover four_free four_free_cover base
 coh_hart_snapshot_bmc retained bounded base
 coh_hart_snapshot_cover retained snapshot_cover base
 
@@ -20,6 +23,11 @@ owned: timeout 1200
 freeowned: mode prove
 freeowned: depth 8
 freeowned: timeout 7200
+owned_cover: mode cover
+owned_cover: depth 46
+owned_cover: skip 34
+owned_cover: vcd_sim on
+owned_cover: timeout 1800
 covers: mode cover
 covers: depth 160
 covers: vcd_sim on
@@ -30,6 +38,13 @@ snapshot_cover: mode cover
 snapshot_cover: vcd_sim on
 snapshot_cover: timeout 1200
 four: depth 240
+four_free: depth 280
+four_free_bmc: mode bmc
+four_free_bmc: aigsmt boolector
+four_free_bmc: timeout 1800
+four_free_cover: mode cover
+four_free_cover: vcd_sim on
+four_free_cover: timeout 900
 bounded: mode bmc
 bounded: timeout 2400
 # With every register starting free, the four-record bounded task takes
@@ -42,8 +57,11 @@ bounded: aigsmt boolector
 proof: abc pdr -r
 owned: smtbmc boolector
 freeowned: abc pdr -r
+owned_cover: btor btormc
 covers: btor btormc
 snapshot_cover: btor btormc
+four_free_cover: btor btormc
+four_free_bmc: abc bmc3 -g
 bounded: abc bmc3 -g
 
 [script]
@@ -53,18 +71,24 @@ base: read -sv coherence_home_engine.sv ptw.sv
 base: read -sv coherence_store_buffer.sv coherence_request_endpoint.sv coherence_d_arbiter.sv
 unbounded: read -sv -D COH_MAINT_OWNED ptw.sv
 unbounded: read -sv -D COH_MAINT_OWNED coherence_home_engine.sv coherence_store_buffer.sv coherence_request_endpoint.sv coherence_d_arbiter.sv
+owned_cover: read -sv -D COH_MAINT_OWNED ptw.sv
+owned_cover: read -sv -D COH_MAINT_OWNED coherence_home_engine.sv coherence_store_buffer.sv coherence_request_endpoint.sv coherence_d_arbiter.sv
 # Reader assertions apply here without the standalone environment assumptions.
 base: read -sv -nosynthesis coherence_line_bridge.sv
 unbounded: read -sv -nosynthesis -D COH_MAINT_OWNED coherence_line_bridge.sv
+owned_cover: read -sv -nosynthesis -D COH_MAINT_OWNED coherence_line_bridge.sv
 # The Zicbom requester's checks are simulation-only; its synthesis view joins the composition.
 read -sv coherence_cmo_agent.sv
 unbounded: read -formal -D COH_MAINT_OWNED -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
+owned_cover: read -formal -D COH_MAINT_OWNED -D COH_MAINT_OWNED_COVER -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
 coh_hart_maint_cover: read -formal -D COH_MAINT_COVER -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
 retained: read -formal -D COH_MAINT_COVER -D COH_MAINT_RETAINED -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
 four: read -formal -D COH_MAINT_COVER -D COH_MAINT_FOUR -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
+four_free: read -formal -D COH_MAINT_COVER -D COH_MAINT_FOUR -D COH_MAINT_FREE_COVER -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
 covers: chparam -set COVER_MODE 1 coherent_hart_cache_formal
 snapshot_cover: chparam -set COVER_MODE 1 coherent_hart_cache_formal
 bounded: chparam -set COVER_MODE 1 coherent_hart_cache_formal
+four_free: chparam -set COVER_MODE 1 coherent_hart_cache_formal
 hierarchy -top coherent_hart_cache_formal
 script free_undefined.ys
 prep -flatten -top coherent_hart_cache_formal
@@ -72,6 +96,8 @@ check -assert
 # Each ownership task proves the same facts with no source assumptions.
 unbounded: select -assert-none t:$check r:FLAVOR=assume %i
 unbounded: select -assert-count 375 t:$check r:FLAVOR=assert %i
+owned_cover: select -assert-none t:$check r:FLAVOR=assume %i
+owned_cover: select -assert-count 375 t:$check r:FLAVOR=assert %i
 facts: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_maint_owned_* c:p_maint_data_* c:*p_maint_ledger_* c:*p_maint_seq_* c:*p_maint_if_* c:*p_maint_ppn_* c:*p_maint_fact_* c:*p_maint_ptw_* %u %u %u %u %u %u %u %d
 facts: select -assert-count 286 t:$check r:FLAVOR=assert %i
 proof: select -assert-count 286 t:$check r:FLAVOR=assert %i c:*p_maint_owned_* c:p_maint_data_* c:*p_maint_ledger_* c:*p_maint_seq_* c:*p_maint_if_* c:*p_maint_ppn_* c:*p_maint_fact_* c:*p_maint_ptw_* %u %u %u %u %u %u %u %i
@@ -79,10 +105,12 @@ proof: chformal -assert2assume c:*p_maint_owned_* c:p_maint_data_* c:*p_maint_le
 proof: select -assert-count 286 t:$check r:FLAVOR=assume %i
 proof: select -assert-count 89 t:$check r:FLAVOR=assert %i
 unbounded: chformal -cover -remove
+owned_cover: chformal -cover -remove c:* c:*c_maint_owned_* %d
 base: chformal -cover -remove c:*flatten_home* c:*flatten_walker* c:walker.* c:*bridge* c:*endpoint* c:*arbiter*
 coh_hart_snapshot_cover: chformal -cover -remove c:* c:*c_retained_publication_* %d
 coh_hart_snapshot_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 four: chformal -cover -remove c:* c:*p_four_records* %d
+four_free: chformal -cover -remove c:* c:*p_four_records* c:*c_four_* %u %d
 # The original pair uses plain optimization passes. The two free-state
 # PDR tasks share the same reset, driver and unknown-preserving passes.
 plain: memory_map
@@ -110,16 +138,24 @@ plain: opt -fast
 freepdr: opt -fast -keepdc
 resetstate: opt -fast -keepdc
 unbounded: setundef -anyseq
+owned_cover: setundef -anyseq
 bounded: techmap
 bounded: opt -fast -keepdc
 bounded: setundef -anyseq
+four_free_bmc: techmap
+four_free_bmc: opt -fast -keepdc
+four_free: setundef -anyseq
 retained: setundef -anyseq
 covers: setundef -zero
 opt_clean
+owned_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
 coh_hart_maint_cover: select -assert-count 110 t:$check r:FLAVOR=assert %i
 coh_hart_maint_cover: select -assert-count 40 t:$check r:FLAVOR=cover %i
 four: select -assert-count 111 t:$check r:FLAVOR=assert %i
 four: select -assert-count 4 t:$check r:FLAVOR=cover %i
+four_free: select -assert-none t:$check r:FLAVOR=assume %i
+four_free: select -assert-count 111 t:$check r:FLAVOR=assert %i
+four_free: select -assert-count 3 t:$check r:FLAVOR=cover %i
 coh_hart_snapshot_bmc: select -assert-count 123 t:$check r:FLAVOR=assert %i
 coh_hart_snapshot_bmc: select -assert-count 42 t:$check r:FLAVOR=cover %i
 

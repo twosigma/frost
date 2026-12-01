@@ -10,8 +10,8 @@ coh_array_equiv4_bimodal_promote_bmc bmc bimodal_bmc bram four bimodal promote l
 coh_array_equiv4_bimodal_promote_cover cover bram four bimodal promote lane0 haslane
 coh_array_equiv_uram_bmc bmc plain uram nolane
 coh_array_equiv_uram_data5_bmc bmc plain uram lane5 haslane
-coh_array_equiv4_uram_bmc bmc plain uram four foururam nolane
-coh_array_equiv4_uram_data0_bmc bmc plain uram four foururam lane0 haslane
+coh_array_equiv4_uram_bmc bmc foururam_bmc uram four foururam nolane
+coh_array_equiv4_uram_data0_bmc bmc foururam_bmc uram four foururam lane0 haslane
 coh_array_equiv4_uram_cover cover uram four foururam lane0 haslane
 coh_array_equiv_port_bmc bmc plain bram port nolane
 coh_array_equiv_port_data0_bmc bmc plain bram port lane0 haslane
@@ -31,8 +31,8 @@ coh_array_equiv4_bmc: timeout 2400
 coh_array_equiv4_data0_bmc: timeout 3000
 coh_array_equiv4_data17_bmc: timeout 2700
 coh_array_equiv4_bimodal_promote_bmc: timeout 2400
-coh_array_equiv4_uram_bmc: timeout 2400
-coh_array_equiv4_uram_data0_bmc: timeout 2400
+coh_array_equiv4_uram_bmc: timeout 3000
+coh_array_equiv4_uram_data0_bmc: timeout 3000
 coh_array_equiv_port_bmc: timeout 2700
 coh_array_equiv_port_data0_bmc: timeout 3000
 bmc: aigsmt boolector
@@ -40,6 +40,7 @@ bmc: aigsmt boolector
 [engines]
 plain: abc bmc3
 bimodal_bmc: abc bmc3 -c
+foururam_bmc: abc bmc3 -g
 cover: smtbmc boolector
 
 [script]

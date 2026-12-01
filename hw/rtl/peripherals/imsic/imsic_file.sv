@@ -281,6 +281,31 @@ module imsic_file #(
   // eithreshold, below it.
   logic [NumBits-1:0] f_cand;
   logic f_top_is_cand;
+`ifdef IMSIC_VECTOR_ASSERTS
+  logic [NumBits-1:0] f_top_onehot_exp;
+  always_comb begin
+    f_top_onehot_exp = '0;
+    f_cand[0] = 1'b0;
+    for (int i = 1; i <= int'(NUM_IDS); i++) begin
+      f_top_onehot_exp[i] = (top_q == IdBits'(i));
+      f_cand[i] = eip_q[i] && eie_q[i] && ((eithreshold_q == '0) || (IdBits'(i) < eithreshold_q));
+    end
+    f_top_is_cand = |(f_cand & f_top_onehot_exp);
+  end
+
+  // The value of the register a select names, from the spec's map.
+  function automatic logic [63:0] f_ireg(input logic [7:0] sel);
+    f_ireg = '0;
+    if (sel == 8'h70) f_ireg = aplic_q ? 64'h4000_0000 : 64'(deliver_q);
+    if (sel == 8'h72) f_ireg = 64'(eithreshold_q);
+    for (int w = 0; w < int'(NumWords); w++) begin
+      if (sel == 8'(8'h80 + 2 * w))
+        f_ireg = (w == 0) ? {eip_q[63:1], 1'b0} : eip_q[64*w+:64];
+      if (sel == 8'(8'hC0 + 2 * w))
+        f_ireg = (w == 0) ? {eie_q[63:1], 1'b0} : eie_q[64*w+:64];
+    end
+  endfunction
+`else
   always_comb begin
     f_top_is_cand = 1'b0;
     for (int i = 0; i < int'(NumBits); i++) begin
@@ -300,6 +325,7 @@ module imsic_file #(
       if (sel == 8'(8'hC0 + 2 * (i / 64))) f_ireg[i%64] = eie_q[i];
     end
   endfunction
+`endif
 
   // Last cycle's state, inputs and the events they make.
   logic f_rst_p, f_deliver_p, f_aplic_p, f_aplic_eip_p;
@@ -320,6 +346,23 @@ module imsic_file #(
   // Per identity, last cycle: the claim reported and cleared it, a write
   // reached its eip or eie word, an MSI named it.
   logic [NumBits-1:0] f_claimed_p, f_eip_wr_p, f_eie_wr_p, f_msi_hit_p, f_after_claim_p;
+`ifdef IMSIC_VECTOR_ASSERTS
+  always_comb begin
+    f_claimed_p = '0;
+    f_eip_wr_p = '0;
+    f_eie_wr_p = '0;
+    f_msi_hit_p = '0;
+    for (int w = 0; w < int'(NumWords); w++) begin
+      f_eip_wr_p[64*w+:64] = {64{f_we_p && (f_sel_p == 8'(8'h80 + 2 * w))}};
+      f_eie_wr_p[64*w+:64] = {64{f_we_p && (f_sel_p == 8'(8'hC0 + 2 * w))}};
+    end
+    for (int i = 1; i <= int'(NUM_IDS); i++) begin
+      f_claimed_p[i] = f_claim_p && (f_top_p == IdBits'(i));
+      f_msi_hit_p[i] = f_msi_p && (f_msi_id_p == 11'(i));
+    end
+    f_after_claim_p = f_eip_p & ~f_claimed_p;
+  end
+`else
   always_comb begin
     for (int i = 0; i < int'(NumBits); i++) begin
       f_claimed_p[i] = f_claim_p && (int'(f_top_p) == i) && (i != 0);
@@ -329,6 +372,7 @@ module imsic_file #(
       f_after_claim_p[i] = f_eip_p[i] && !f_claimed_p[i];
     end
   end
+`endif
   logic [63:0] f_eidelivery_new_p, f_thr_new_p;
   assign f_eidelivery_new_p = ((f_aplic_p ? 64'h4000_0000 : 64'(f_deliver_p)) & f_keep_p) | f_set_p;
   assign f_thr_new_p = (64'(f_thr_p) & f_keep_p) | f_set_p;
@@ -347,7 +391,7 @@ module imsic_file #(
     if (f_past_valid) begin
       assert (!eip_q[0] && !eie_q[0]);
 `ifdef IMSIC_VECTOR_ASSERTS
-      assert (top_onehot_q == ((top_q == '0) ? '0 : (NumBits'(1) << top_q)));
+      assert (top_onehot_q == f_top_onehot_exp);
 `else
       for (int i = 0; i < int'(NumBits); i++)
       assert (top_onehot_q[i] == ((i != 0) && (top_q == IdBits'(i))));
@@ -359,28 +403,65 @@ module imsic_file #(
 
   // Last cycle's candidates, which *topei and the line report.
   logic [NumBits-1:0] f_cand_p;
+`ifdef IMSIC_VECTOR_ASSERTS
+  always_comb begin
+    f_cand_p[0] = 1'b0;
+    for (int i = 1; i <= int'(NUM_IDS); i++) begin
+      f_cand_p[i] = f_eip_p[i] && f_eie_p[i] && ((f_thr_p == '0) || (IdBits'(i) < f_thr_p));
+    end
+  end
+`else
   always_comb begin
     for (int i = 0; i < int'(NumBits); i++) begin
       f_cand_p[i] = (i != 0) && (i <= int'(NUM_IDS)) && f_eip_p[i] && f_eie_p[i] &&
           ((f_thr_p == '0) || (i < int'(f_thr_p)));
     end
   end
+`endif
 `ifdef IMSIC_VECTOR_ASSERTS
+  localparam int unsigned FNumGroups = NumBits / 8;
+  logic [FNumGroups-1:0] f_top_group_any;
+  logic [NumWords-1:0] f_top_word_any;
+  logic [NumBits-1:0] f_top_gt;
+  logic [NumBits-1:0] f_cand_below_top;
   logic f_cand_p_min_ok;
   logic [NumBits-1:0] f_eip_next_exp, f_eie_next_exp;
   always_comb begin
-    f_cand_p_min_ok = 1'b1;
-    f_eip_next_exp  = '0;
-    f_eie_next_exp  = '0;
-    for (int i = 1; i < int'(NumBits); i++) begin
-      if (f_cand_p[i] && !((top_q != '0) && (int'(top_q) <= i))) f_cand_p_min_ok = 1'b0;
+    // Exact algebraic identity: since f_top_onehot_exp[j] = (top_q == j) for
+    // j >= 1, (IdBits'(i) < top_q) holds iff some bit j > i is set in
+    // f_top_onehot_exp. Computing that suffix-OR in the 8-bit/64-bit hierarchy
+    // avoids 2047 separate 11-bit magnitude comparators.
+    for (int g = 0; g < int'(FNumGroups); g++) begin
+      f_top_group_any[g] = |f_top_onehot_exp[8*g+:8];
     end
+    for (int w = 0; w < int'(NumWords); w++) begin
+      f_top_word_any[w] = |f_top_group_any[8*w+:8];
+    end
+    f_top_gt = '0;
+    for (int g = 0; g < int'(FNumGroups); g++) begin
+      automatic int word_idx = g / 8;
+      automatic int grp_idx = g % 8;
+      automatic logic higher_word = 1'b0;
+      automatic logic higher_group = 1'b0;
+      for (int w = word_idx + 1; w < int'(NumWords); w++) higher_word |= f_top_word_any[w];
+      for (int gg = grp_idx + 1; gg < 8; gg++) higher_group |= f_top_group_any[8*word_idx+gg];
+      for (int b = 0; b < 8; b++) begin
+        automatic logic higher_bit = 1'b0;
+        for (int bb = b + 1; bb < 8; bb++) higher_bit |= f_top_onehot_exp[8*g+bb];
+        f_top_gt[8*g+b] = higher_word || higher_group || higher_bit;
+      end
+    end
+    f_cand_below_top = '0;
+    f_eip_next_exp   = '0;
+    f_eie_next_exp   = '0;
     for (int i = 1; i <= int'(NUM_IDS); i++) begin
+      f_cand_below_top[i] = f_cand_p[i] && f_top_gt[i];
       f_eip_next_exp[i] = f_msi_hit_p[i] || (f_eip_wr_p[i] ?
           ((f_after_claim_p[i] && f_keep_p[i%64]) || f_set_p[i%64]) : f_after_claim_p[i]);
       f_eie_next_exp[i] = f_eie_wr_p[i] ?
           ((f_eie_p[i] && f_keep_p[i%64]) || f_set_p[i%64]) : f_eie_p[i];
     end
+    f_cand_p_min_ok = (top_q == '0) ? (f_cand_p == '0) : (f_cand_below_top == '0);
   end
 `endif
 
@@ -390,10 +471,11 @@ module imsic_file #(
   // priority.
   always_comb begin
     if (f_past_valid && !f_rst_p) begin
-      assert ((top_q == '0) || f_cand_p[top_q]);
 `ifdef IMSIC_VECTOR_ASSERTS
+      assert ((top_q == '0) || (|(f_cand_p & top_onehot_q)));
       assert (f_cand_p_min_ok);
 `else
+      assert ((top_q == '0) || f_cand_p[top_q]);
       for (int i = 1; i < int'(NumBits); i++) begin
         if (f_cand_p[i]) assert ((top_q != '0) && (int'(top_q) <= i));
       end
@@ -475,6 +557,13 @@ module imsic_file #(
       cover (i_msi_valid && (i_msi_id == 11'd1) && wr_eip[0]);
       // A threshold that hides a pending and enabled identity.
       cover ((eithreshold_q != '0) && (top_q == '0) && (|(eip_q & eie_q)));
+`ifdef IMSIC_VECTOR_ASSERTS
+      // Full pipeline through the highest identity: candidate, claim, MSI race,
+      // delivery enabled, and external interrupt asserted.
+      cover_full_pipeline_top_id :
+      cover (!f_rst_p && f_cand_p[NUM_IDS] && f_claimed_p[NUM_IDS] &&
+             f_msi_hit_p[NUM_IDS] && f_deliver_p && o_eip);
+`endif
     end
   end
   if (APLIC_DELIVERY) begin : gen_aplic_cover
