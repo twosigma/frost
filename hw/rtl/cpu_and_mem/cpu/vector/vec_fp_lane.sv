@@ -25,7 +25,8 @@
 // converts each narrow operand exactly before launching the wider FMA.
 // The FP16 arithmetic, estimate and FP16/integer conversion instances exist
 // only with riscv_pkg::VectorZvfh; the FP16/FP32 conversions (Zvfhmin)
-// always do.
+// always do. FP32 and FP64 arithmetic share the scalar F/D pipeline;
+// FP16 retains its separate arithmetic pipeline.
 module vec_fp_lane (
     input logic i_clk,
     i_rst,
@@ -187,30 +188,58 @@ module vec_fp_lane (
   assign misc_f[0] = '0;
   assign div_f[0] = '0;
   assign estimate_f[0] = '0;
+  logic fd_valid, fd_double;
+  logic [63:0] fd_result;
+  logic [ 4:0] fd_flags;
+  vec_fd_fma u_fd_fma (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_valid(fma_start && fma_dw >= 2),
+      .i_double(fma_dw == 3),
+      .i_op(fma_op[1:0]),
+      .i_neg_prod(fma_neg_prod),
+      .i_neg_add(fma_neg_add),
+      .i_rm(fma_rm),
+      .i_a(fma_a),
+      .i_b(fma_b),
+      .i_c(fma_op[1:0] == 2 ? fma_b : fma_c),
+      .o_valid(fd_valid),
+      .o_double(fd_double),
+      .o_result(fd_result),
+      .o_flags(fd_flags)
+  );
   for (genvar w = 1; w <= 3; w++) begin : g_format
     if (w > 1 || riscv_pkg::VectorZvfh) begin : g_units
       localparam int W = 8 << w;
       localparam int E = w == 1 ? 5 : w == 2 ? 8 : 11;
       localparam int F = W - E - 1;
-      logic [W-1:0] fr, mr, dr, er;
-      vec_fma #(
-          .EXP (E),
-          .FRAC(F)
-      ) u_fma (
-          .i_clk(i_clk),
-          .i_rst(i_rst),
-          .i_valid(fma_start && fma_dw == 2'(w)),
-          .i_op(fma_op[1:0]),
-          .i_neg_prod(fma_neg_prod),
-          .i_neg_add(fma_neg_add),
-          .i_rm(fma_rm),
-          .i_a(fma_a[W-1:0]),
-          .i_b(fma_b[W-1:0]),
-          .i_c(fma_op[1:0] == 2 ? fma_b[W-1:0] : fma_c[W-1:0]),
-          .o_valid(fma_v[w]),
-          .o_result(fr),
-          .o_flags(fma_f[w])
-      );
+      logic [W-1:0] mr, dr, er;
+      if (w == 1) begin : g_half_fma
+        logic [W-1:0] fr;
+        vec_fma #(
+            .EXP (E),
+            .FRAC(F)
+        ) u_fma (
+            .i_clk(i_clk),
+            .i_rst(i_rst),
+            .i_valid(fma_start && fma_dw == 2'(w)),
+            .i_op(fma_op[1:0]),
+            .i_neg_prod(fma_neg_prod),
+            .i_neg_add(fma_neg_add),
+            .i_rm(fma_rm),
+            .i_a(fma_a[W-1:0]),
+            .i_b(fma_b[W-1:0]),
+            .i_c(fma_op[1:0] == 2 ? fma_b[W-1:0] : fma_c[W-1:0]),
+            .o_valid(fma_v[w]),
+            .o_result(fr),
+            .o_flags(fma_f[w])
+        );
+        assign fma_r[w] = 64'(fr);
+      end else begin : g_shared_fd
+        assign fma_v[w] = fd_valid && (fd_double == (w == 3));
+        assign fma_r[w] = fd_result;
+        assign fma_f[w] = fd_flags;
+      end
       vec_fp_misc #(
           .EXP (E),
           .FRAC(F)
@@ -256,7 +285,6 @@ module vec_fp_lane (
           .o_result(er),
           .o_flags(estimate_f[w])
       );
-      assign fma_r[w] = 64'(fr);
       assign misc_r[w] = 64'(mr);
       assign div_r[w] = 64'(dr);
       assign estimate_r[w] = 64'(er);
@@ -384,7 +412,8 @@ module vec_fp_lane (
       0: begin
         result_valid = fma_v[dw_q];
         result = fma_r[dw_q];
-        flags = fma_f[dw_q] | fma_extra_flags_q[14];
+        flags = fma_f[dw_q] |
+            (dw_q == 1 ? fma_extra_flags_q[14] : fma_extra_flags_q[riscv_pkg::FpPipeDepth-1]);
       end
       1: begin
         result_valid = misc_v[dw_q];

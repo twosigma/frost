@@ -3780,6 +3780,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for width, exp, frac in ((16, 5, 10), (32, 8, 23), (64, 11, 52))
     },
+    "vec_fd_fma": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_fd_fma",
+        hdl_toplevel_module="vec_fd_fma",
+        description=(
+            "Shared F/D vector arithmetic against SoftFloat, mixed formats, raw element "
+            "boxing, sign mappings, bubbles and reset"
+        ),
+    ),
     "vec_fma16": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",
@@ -7285,6 +7293,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "vec_f2f_f64_f32",
         "vec_f2i_f16_i8",
         "vec_f2i_f64_i32",
+        "vec_fd_fma",
         "vec_fdivsqrt32",
         "vec_fdivsqrt64",
         "vec_fma16",

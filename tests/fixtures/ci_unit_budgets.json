@@ -375,6 +375,7 @@
     "vec_f2i_f32_i64": 19,
     "vec_f2i_f64_i32": 20,
     "vec_f2i_f64_i64": 20,
+    "vec_fd_fma": 90,
     "vec_fdivsqrt16": 19,
     "vec_fdivsqrt32": 21,
     "vec_fdivsqrt64": 26,
