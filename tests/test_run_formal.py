@@ -6808,7 +6808,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Page table walker": 360,
         "Memory management": 120,
         "Frontend and predictor": 150,
-        "Fetch queue and walk-past": 180,
+        "Fetch queue and walk-past": 220,
         "Fetch provider and backing BTB": 150,
         "Tomasulo wrapper": 234,
         "Block proofs": 184,
