@@ -151,6 +151,8 @@ depth6_cover: select -assert-none t:$check r:FLAVOR=assert %i
 depth6: setattr -unset keep */w:* */c:*
 depth6: opt_clean -purge
 prep -top tomasulo_wrapper
+cover_alu_issue: memory_map -keepdc
+cover_alu_issue: opt -fast -keepdc
 depth6_bmc: memory_map -keepdc
 depth6_bmc: opt -fast -keepdc
 depth6_bmc: techmap
@@ -158,8 +160,8 @@ depth6_bmc: opt -fast -keepdc
 depth6_bmc: setundef -anyseq
 depth6_bmc: opt_clean
 # cover_alu_issue keeps only the three ALU-issue covers and cover the others.
-# With 12 checkpoints the three took 50 to 60 minutes to reach at step 5 of a
-# single task; the others are reached by step 3.
+# Map memory state for this search while preserving undefined values. The
+# three covers need step 5; the others are reached by step 3.
 cover: select -assert-count 3 t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_* c:cover_head_done_result_held %u %i
 cover: chformal -cover -remove c:cover_port0_through_alu2_* c:cover_head_done_result_held %u
 cover: select -assert-count 15 t:$check r:FLAVOR=cover %i

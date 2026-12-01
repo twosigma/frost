@@ -991,10 +991,11 @@ as the CPU does, and assume the repair channels carry the pending FP
 instruction's source readiness and tags.
 `cover_alu_issue` holds the three ALU-issue covers (port 0's result passing
 through the ALU2 adapter, granted or held, and a done head waiting for the
-link the ALU adapter holds), and `cover` the others. With 12 checkpoints the
-three took 50 to 60 minutes at step 5 of a single cover task. The separate
-ALU-issue search retains the same free inputs and depth 6, with a
-9,000-second process allowance for the larger memory issue-order model.
+link the ALU adapter holds), and `cover` the others. The ALU-issue search
+maps memory state to registers before the solver runs, preserving undefined
+values with `-keepdc`. All three covers remain, with the same free inputs,
+assumptions and depth 6. Its 9,000-second process allowance covers the larger
+memory issue-order model; the mapped search reaches all three at step 5.
 
 `tomasulo_wrapper_commit_bus` checks the registered commit path at depth 10.
 It reads the wrapper's connections from the 32-entry ROB to the commit
