@@ -390,10 +390,13 @@ module vec_vmu #(
   logic [LineIdBits-1:0] resp_id_rel;
   logic [SlotBits-1:0] resp_slot;
   logic resp_error_now;
+  // Checked sectors run alone. Every outstanding identity therefore has
+  // the last accepted command's class, even while a different command waits.
+  logic response_sector_q;
 
   assign resp_id_rel    = i_lc_resp_id - LineIdBits'(LineIdBase);
   assign resp_slot      = resp_id_rel[SlotBits-1:0];
-  assign resp_error_now = i_lc_resp_valid && i_lc_resp_error && !buf_sector_q[resp_slot];
+  assign resp_error_now = i_lc_resp_valid && i_lc_resp_error && !response_sector_q;
 
   // Four fixed word selectors compact the response's stride-8 sector.
   // Both forms use the same single write port and contiguous byte mapping.
@@ -507,6 +510,7 @@ module vec_vmu #(
       ctx_sector_q     <= '0;
       ctx_error_q      <= '0;
       ctx_cancel_q     <= '0;
+      response_sector_q <= 1'b0;
       pay_valid_q      <= '0;
       pay_wr_q         <= 1'b0;
       pay_rd_q         <= 1'b0;
@@ -611,6 +615,7 @@ module vec_vmu #(
           unique case (issue_state_q)
             VMU_IDLE: begin
               if (cmd_accept) begin
+                response_sector_q <= i_run_sector;
                 ppn0_q <= i_ppn0;
                 ppn1_q <= i_ppn1;
                 page_offset_q               <= i_stride2 ?
@@ -900,7 +905,8 @@ module vec_vmu #(
       // completions are one at a time.
       for (int s = 0; s < NumSlots; s++) begin
         assert (!buf_valid_q[s] ||
-                (ctx_live_q[buf_ctx_q[s]] && (buf_store_q[s] == ctx_store_q[buf_ctx_q[s]])));
+                (ctx_live_q[buf_ctx_q[s]] && (buf_store_q[s] == ctx_store_q[buf_ctx_q[s]]) &&
+                 (buf_sector_q[s] == response_sector_q)));
       end
       assert ($onehot0(ctx_done_q));
       assert ((ctx_live_q & ctx_done_q) == '0);
