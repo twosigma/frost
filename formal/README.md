@@ -505,7 +505,7 @@ sum to 155 minutes, plus setup and mutation headroom), Load queue
 blocks (its helper blocks, its AMO datapath and the range holds at its
 address-update port, 95: sized by its measured plan, about 2.2 times their 36
 minutes on a development host, plus setup), Fetch queue and walk-past (parcel
-queue and fetch continuity checks, 225), Fetch provider and backing BTB (shadow
+queue and fetch continuity checks, 220), Fetch provider and backing BTB (shadow
 and direct captures, plus backing lookup checks, 150), Frontend and predictor
 (predictor fetch contract and predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
 and both `tomasulo_wrapper_commit_bus` tasks, 234), Block proofs (the flash-valid
@@ -537,8 +537,8 @@ Proof depths, engines, properties and assumptions are unchanged.
 | `backing_btb` | `prove_four_way` | 62.31 | 180 |
 | `backing_btb` | `size_select` | 2.88 | 60 |
 | `backing_btb` | `size_select_four_way` | 4.50 | 60 |
-| `fetch_parcel_queue` | `bmc` | 1654.98 | 6,000 |
-| `fetch_parcel_queue` | `cover` | 12.31 | 120 |
+| `fetch_parcel_queue` | `bmc` | 2557.68 | 5,700 |
+| `fetch_parcel_queue` | `cover` | 14.68 | 60 |
 | `fetch_shadow_capture` | `cover` | 15.82 | 60 |
 | `fetch_shadow_capture` | `cover_direct` | 13.42 | 60 |
 | `fetch_shadow_capture` | `prove` | 141.34 | 360 |
@@ -565,7 +565,7 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Fetch queue and walk-past | 5 | 10,080 + 600 = 10,680 | 10,800 | 225 |
+| Fetch queue and walk-past | 5 | 9,720 + 600 = 10,320 | 10,560 | 220 |
 | Fetch provider and backing BTB | 14 | 5,460 + 600 = 6,060 | 7,200 | 150 |
 | Frontend and predictor | 15 | 3,720 + 600 = 4,320 | 7,200 | 150 |
 

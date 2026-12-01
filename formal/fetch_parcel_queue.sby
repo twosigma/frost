@@ -3,8 +3,8 @@ bmc
 cover
 
 [options]
-bmc: timeout 6000
-cover: timeout 120
+bmc: timeout 5700
+cover: timeout 60
 bmc: mode bmc
 bmc: depth 8
 cover: mode cover
