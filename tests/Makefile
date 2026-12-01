@@ -293,6 +293,11 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/c_extension/rvc_decompressor.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),fetch_parcel_queue)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),if_stage)
 # IF-stage top-level integration test (the ITLB's generic TLB module comes
 # from the mmu directory; the full-core lists get it via tomasulo_wrapper.f)
