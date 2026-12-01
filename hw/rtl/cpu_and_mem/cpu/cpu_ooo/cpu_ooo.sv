@@ -1733,7 +1733,11 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
       // The queue's split shadow select rebuilds the stall from its terms and
       // takes ID's two outcomes; both must match what ID itself uses.
+`ifdef FORMAL
       always_comb begin
+`else
+      always @(posedge i_clk) begin
+`endif
         if (reset_seen_q && !i_rst && !$isunknown(
                 {
                   frontend_stall_without_pa_hold,
@@ -3424,6 +3428,11 @@ module cpu_ooo #(
       .XLEN(XLEN)
   ) branch_resolution_inst (
 `ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
+`ifndef SYNTHESIS
       .i_check_enable(reset_seen_q && !i_rst),
 `endif
       .i_rs_issue_int(rs_issue_int),
@@ -4205,6 +4214,11 @@ module cpu_ooo #(
   ex_comb_synthesizer #(
       .XLEN(XLEN)
   ) ex_comb_synthesizer_inst (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
       .i_early_mispredict_active(early_mispredict_active),
       .i_early_mispredict_redirect_pc(early_mispredict_redirect_pc),
       .i_early_mispredict_pc(early_mispredict_pc),
@@ -4269,7 +4283,11 @@ module cpu_ooo #(
   // partial flush in place of flush_en. This checks what that relies on:
   // outside a full flush and a commit-time recovery (which the LQ treats as a
   // full flush), the only back-end partial flush is the early-recovery pulse.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (reset_seen_q && !i_rst && !$isunknown(
             {flush_all, commit_recovery_flush_after_head, flush_en, early_backend_recovery_pending}
         )) begin

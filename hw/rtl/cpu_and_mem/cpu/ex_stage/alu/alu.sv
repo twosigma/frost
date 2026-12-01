@@ -40,6 +40,12 @@ module alu #(
     // selects the amount locally.
     parameter bit USE_SHIFT_AMOUNT_HINT = 1'b0
 ) (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // Sample consistency checks at the consuming edge; formal checks every valuation.
+    input logic i_clk,
+`endif
+`endif
     input riscv_pkg::instr_t i_instruction,
     input riscv_pkg::instr_op_e i_instruction_operation,
     input logic [XLEN-1:0] i_operand_a,  // First operand (typically rs1 value)
@@ -622,7 +628,11 @@ module alu #(
     assert ({ControlsRORIW[2:1], ControlsRORIW[0]} == 3'b101);
 `endif
   end
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     case (i_instruction_operation)
       riscv_pkg::SLL, riscv_pkg::SRL, riscv_pkg::SRA,
       riscv_pkg::SLLI, riscv_pkg::SRLI, riscv_pkg::SRAI,

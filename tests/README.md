@@ -74,10 +74,11 @@ check yet goes in its `NOT_COVERED` table with a reason; the table shrinks as
 checks land and an entry for a block that gained one fails as stale.
 
 `test_asic_macro_placement.py` elaborates `platform_top` with the ASIC flow's
-sources, defines and parameters in Yosys, in about 90 seconds, without running
-the flow. It fails when a RAM wrapper's memory of more than 4,096 bits becomes
-an array where an SRAM macro is expected, naming the memory (the BTB's two 512-row payload
-images and its update memory, which have no macro, are listed in the test), when a macro's instance
+sources, defines and parameters in Yosys without running the flow. Allow a
+few minutes for this check. It fails when a RAM wrapper's memory of more
+than 4,096 bits becomes an array where an SRAM macro is expected, naming the
+memory (the BTB's two 512-row payload images and its update memory, which
+have no macro, are listed in the test), when a macro's instance
 count differs from the table in [`asic/README.md`](../asic/README.md#sram-macros),
 and when [`macro_placement.tcl`](../asic/macro_placement.tcl) cannot select,
 place or fit the macros that elaboration found; a selector group that matches
@@ -898,6 +899,27 @@ in ordinary and random-start simulations. Full-board simulation with power-on
 reset tied inactive uses configuration initializers and does not arm the DTM ownership
 assertions. Transport verification requires a power-on reset pulse.
 
+Combinational consistency checks that compare independently evaluated logic
+sample the settled inputs and outputs on each consuming clock's rising edge
+in simulation. Their `FORMAL` branches retain the original `always_comb`
+checks, including checks made while idle; no predicate, reset gate, or input
+assumption is added. Helpers without a functional clock have a simulation-only
+`i_clk` port connected to their caller's clock. That port and its connections
+are absent under `SYNTHESIS` and `FORMAL`. The standalone branch-resolution and
+EX-combination benches pulse it after each input update has settled.
+Reference calculations shared with another clocked process remain
+combinational. The frontend validity and fabric startup benches carry each
+checked input state through a rising edge, including states before reset.
+
+Immediate checks in `always_comb` can observe intermediate values from other
+combinational processes. Coverage instrumentation exposed this in the grant
+selector when nonzero-endpoint credit became available. In Verilator 5.054,
+`assert final` still evaluated this case before settling, so it is not used
+as a substitute for edge sampling. Formal continues to prove all five grant
+identities for every input valuation at 2, 4, and 8 endpoints. See the
+[combinational assertion audit](../docs/combinational_assertions.md) for the
+reviewed locations and the checks that remain combinational.
+
 The whole-SoC program bench holds clocks low through the initial HDL
 evaluation. Production registers keep their seeded state until the driven
 reset reaches them. Runtime assertions stay enabled across warm resets;
@@ -1339,11 +1361,9 @@ conversions each include the raw operands from both V and Zvfhmin.
 
 The generator starts a separate process for each instruction form. Each
 form starts its own TestFloat operand sequence, so selecting a form alone
-produces the same data as selecting it in a full run. The earlier generator
-shared TestFloat state across forms, and its operand data varied from run
-to run. One VLEN 128 comparison found changed data in 1,258 of the 3,017 RTL
-assembly files across 97 FP forms. Another found 1,239 across 96 forms. All
-non-FP files matched byte for byte in both comparisons.
+produces the same data as selecting it in a full run. Two complete VLEN 128
+generations with the pinned suite produced identical assembly for all 3,017
+files across 665 instruction forms.
 
 Each test compares whole registers against Spike. A legal choice such as the
 tail bits of a mask result or the granted `vl` for an AVL between VLMAX and
@@ -2298,15 +2318,10 @@ The report lists all missing source paths together and exits before annotation.
 
 Coverage builds expose every signal (`--public-flat-rw`) and run
 single-threaded, whereas plain `frost` builds expose only
-`hw/sim/frost_cocotb_visibility.vlt`. Coverage slows the build and the
-simulation. For `hello_world` on the whole
-SoC, compiled with four jobs:
-
-| Build | Build time | Simulation time | Coverage file |
-| --- | --- | --- | --- |
-| Without coverage | 55 s | 5.2 s | |
-| `FROST_COVERAGE=1` | 100 s | 6.6 s | 3.8 MB |
-| `FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=1` | 115 s | 29.7 s | 160 MB |
+`hw/sim/frost_cocotb_visibility.vlt`. Coverage builds can take several times
+longer than plain builds, depending on the workload and host load. The full
+toggle set adds substantially more simulation overhead and can produce
+coverage files of hundreds of megabytes.
 
 With `FROST_COVERAGE_TOGGLE=control`, CoreMark simulates about a quarter
 slower than with `FROST_COVERAGE=1` alone.
@@ -2508,10 +2523,10 @@ Memory link stage (other programs) and Privilege and MMU in DDR; four Physical a
 (1 GiB / Bare access, 1 GiB / Unit boundaries, 128 GiB / DMA, 128 GiB / NIC);
 riscv-tests (all suites / bram / p); riscv-torture (ddr / paged); TestRIG
 shards 1, 2 and 4; and all three unit-bench jobs. Debug and UART collects
-`irq_take_hold_test` in BRAM. Interrupts collects it in DDR. A model build
-with coverage takes about 2.3 times as long and a simulation about a quarter
-longer, so the other jobs build without it. The `coverage` field of a matrix
-entry sets `FROST_COVERAGE` and enables the merge and upload steps.
+`irq_take_hold_test` in BRAM. Interrupts collects it in DDR. Coverage can
+substantially increase build and simulation time, so the other jobs build
+without it. The `coverage` field of a matrix entry sets `FROST_COVERAGE` and
+enables the merge and upload steps.
 When a change adds a job or moves tests between jobs, check the points
 the report reaches and move the field if a job it relied on no longer
 contributes. In regular CI the unit-bench jobs also set

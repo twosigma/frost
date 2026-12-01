@@ -247,13 +247,14 @@ async def test_id_valid_dispatch_stall_and_replay_gates(dut: Any) -> None:
     """A dispatch flush clears only the qualified ID valids; id_stall_q clears all four.
 
     A dispatch-stall replay (i_replay_after_dispatch_stall_q) overrides id_stall_q.
+    Each input combination reaches the edge sampled by the RTL checks.
     """
     await _setup_test(dut)
     await _prime_pd_valid(dut)
 
     _drive_id_slot(dut, {"is_real": True})
     _drive_id_slot(dut, {"is_real": True}, slot2=True)
-    await _settle()
+    await _advance_cycle(dut)
 
     assert dut.o_id_valid_preflush.value
     assert dut.o_id_valid_2_preflush.value
@@ -261,7 +262,7 @@ async def test_id_valid_dispatch_stall_and_replay_gates(dut: Any) -> None:
     assert dut.o_id_valid_2.value
 
     dut.i_dispatch_flush.value = 1
-    await _settle()
+    await _advance_cycle(dut)
     assert dut.o_id_valid_preflush.value
     assert dut.o_id_valid_2_preflush.value
     assert not dut.o_id_valid.value
@@ -269,14 +270,14 @@ async def test_id_valid_dispatch_stall_and_replay_gates(dut: Any) -> None:
     dut.i_dispatch_flush.value = 0
 
     dut.i_id_stall_q.value = 1
-    await _settle()
+    await _advance_cycle(dut)
     assert not dut.o_id_valid_preflush.value
     assert not dut.o_id_valid_2_preflush.value
     assert not dut.o_id_valid.value
     assert not dut.o_id_valid_2.value
 
     dut.i_replay_after_dispatch_stall_q.value = 1
-    await _settle()
+    await _advance_cycle(dut)
     assert dut.o_id_valid_preflush.value
     assert dut.o_id_valid_2_preflush.value
     assert dut.o_id_valid.value
