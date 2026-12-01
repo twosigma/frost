@@ -16,8 +16,17 @@ registered copies and retain their immediate checks. The other 246 processes
 are proof-only combinational branches, including helpers that already sampled
 on a clock edge in simulation. They are unchanged.
 
-The simulation reference calculations used only by these checks are sampled
-with their assertions. Under `FORMAL`, the original combinational reference
+Simulation reference calculations private to one assertion process are sampled
+with its assertions. Shared references remain combinational so every clocked
+reader samples the same settled value. In `sq_early_addr_pipeline`, the repair
+priority assertions and the separate hold-reference registers both read the
+repair reference bases; only the priority assertions move to the clock edge.
+The cross-process audit covers all 61 converted processes in the 32 changed
+RTL files. Fourteen originally contained blocking assignments, including
+local loop counters. Only the two repair reference bases were read by another
+clocked process; no such shared blocking assignment remains in the converted
+clocked checks.
+Under `FORMAL`, the original combinational reference
 and assertions remain, with the original define guards. Three wrapper checks
 that were already simulation-only remain excluded from formal. The wakeup
 helper retains its separate formal environment contract. Simulation-only clock ports are excluded from both
@@ -253,7 +262,7 @@ decision.
 | `hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv:598` | `[603]` | Simulation: rising edge; formal: combinational |
 | `hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv:621` | `[622, 624, 625, 628, 631]` | Formal/proof-only combinational branch; unchanged |
 | `hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv:666` | `[667, 668, 669, 670]` | Formal/proof-only combinational branch; unchanged |
-| `hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv:684` | `[730, 736]` | Simulation: rising edge; formal: combinational |
+| `hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv:684` | `[730, 736]` | Simulation assertions: rising edge; shared reference: combinational; formal: unchanged |
 | `hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv:852` | `[857]` | Simulation: rising edge; formal: excluded as before |
 | `hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv:1328` | `[1331, 1337, 1344, 1346, 1348, 1350, 1351, 1352, 1353, 1354, 1355, 1356, 1360, 1362, 1366, 1368]` | Simulation: rising edge; formal: combinational |
 | `hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv:1952` | `[1964, 1968, 1971, 1973, 1975, 1981]` | Simulation: rising edge; formal: excluded as before |

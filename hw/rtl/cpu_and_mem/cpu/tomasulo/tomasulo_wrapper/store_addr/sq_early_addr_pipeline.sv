@@ -685,11 +685,7 @@ module sq_early_addr_pipeline (
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_base_reference;
   logic sq_early_addr_repair_match_2_reference;
   logic [riscv_pkg::XLEN-1:0] sq_early_addr_repair_base_2_reference;
-`ifdef FORMAL
   always_comb begin
-`else
-  always @(posedge i_clk) begin
-`endif
     sq_early_addr_repair_match_reference = 1'b1;
     if (sq_early_addr_repair_cond[0]) sq_early_addr_repair_base_reference = done_repair_base_1_q;
     else if (sq_early_addr_repair_cond[1])
@@ -733,6 +729,11 @@ module sq_early_addr_pipeline (
       sq_early_addr_repair_base_2_reference  = '0;
     end
 
+`ifndef FORMAL
+  end
+  // The hold checks capture these shared references on the same edge.
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(sq_early_addr_repair_cond)) begin
       p_repair_priority_exact :
       assert (sq_early_addr_repair_match == sq_early_addr_repair_match_reference &&

@@ -893,6 +893,9 @@ assumption is added. Helpers without a functional clock have a simulation-only
 `i_clk` port connected to their caller's clock. That port and its connections
 are absent under `SYNTHESIS` and `FORMAL`. The standalone branch-resolution and
 EX-combination benches pulse it after each input update has settled.
+Reference calculations shared with another clocked process remain
+combinational. The frontend validity and fabric startup benches carry each
+checked input state through a rising edge, including states before reset.
 
 Immediate checks in `always_comb` can observe intermediate values from other
 combinational processes. Coverage instrumentation exposed this in the grant
