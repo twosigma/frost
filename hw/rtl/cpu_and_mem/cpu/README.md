@@ -1182,7 +1182,11 @@ never uses another command's state; contexts complete one per cycle. One
 datapath forms the sectors of one command at a time, in instruction order,
 into a two-entry request queue; a store sector's 32 bytes are copied into
 its entry when the last VRF beat is read, and the entry is free again when
-the line client takes the request. A retired span may start in the free
+the line client takes the request. Idle command registers, free context
+payloads and the empty queue entry may sample their inputs before admission;
+ownership and valid flags expose them on the accepting edge. A live context's
+register group stays fixed, with separate flags reporting it through load
+completion or store capture. A retired span may start in the free
 context while the other command drains, once a registered check made a cycle
 after the descriptor appears finds no conflict: its registers must not meet
 a live load's destination group, and its VMT sectors must not meet a live

@@ -198,9 +198,10 @@ module vec_vmu #(
   logic [NumCtx-1:0][VmtIdxW-1:0] ctx_vmt_idx_q;
   logic [NumCtx-1:0][4:0] ctx_vd_q;
   logic [NumCtx-1:0][31:0] ctx_mask_q;
-  // Each context's register group while it is reported: a load's until
-  // completion, a store's until every byte is captured. Kept in registers
-  // beside the flags they follow, so the outputs are one OR of the two.
+  // The group payload is stable while its context is occupied. Separate
+  // report flags expose a load's group until completion and a store's until
+  // every byte is captured; free contexts may sample a new payload.
+  logic [NumCtx-1:0] ctx_load_report_q, ctx_store_report_q;
   logic [NumCtx-1:0][31:0] ctx_load_mask_q, ctx_store_mask_q;
   logic [NumCtx-1:0][SegW-1:0] ctx_seg0_q, ctx_seg1_q;
 
@@ -276,8 +277,8 @@ module vec_vmu #(
   assign cmd_last_reg = i_vd_vs3 + 5'(cmd_last_vrf_byte >> Log2VlenBytes);
   always_comb begin
     cmd_reg_mask = 32'd0;
-    for (int i = 0; i < 8; i++) begin
-      if (3'(i) <= 3'(cmd_last_reg - cmd_first_reg)) cmd_reg_mask[5'(cmd_first_reg+5'(i))] = 1'b1;
+    for (int r = 0; r < 32; r++) begin
+      cmd_reg_mask[r] = (5'(r) - cmd_first_reg) <= {2'b00, 3'(cmd_last_reg - cmd_first_reg)};
     end
   end
 
@@ -449,29 +450,76 @@ module vec_vmu #(
   assign o_ready = (issue_state_q == VMU_IDLE) && (unit_empty || overlap_ok);
   assign cmd_accept = i_cmd_valid && o_ready;
 
+  // Payloads have no effect until the corresponding state becomes live.
+  // Sample the command while idle and the context fields while free, so
+  // acceptance controls only ownership. The accepting edge captures the
+  // same descriptor as the ownership flags, including an immediate launch.
+  always_ff @(posedge i_clk) begin
+    if (issue_state_q == VMU_IDLE) begin
+      ppn0_q           <= i_ppn0;
+      ppn1_q           <= i_ppn1;
+      page_offset_q    <= i_page_offset;
+      first_vrf_byte_q <= cmd_first_vrf_byte;
+      last_vrf_byte_q  <= cmd_last_vrf_byte;
+      eew_log2_q       <= i_eew_log2;
+      active_mask_q    <= i_active_mask;
+      is_store_q       <= i_is_store;
+      vd_vs3_q         <= i_vd_vs3;
+    end
+    for (int c = 0; c < NumCtx; c++) begin
+      if (ctx_free[c]) begin
+        ctx_store_q[c]    <= i_is_store;
+        ctx_free_vmt_q[c] <= i_free_vmt_on_done;
+        ctx_vmt_idx_q[c]  <= i_vmt_idx;
+        ctx_vd_q[c]       <= i_vd_vs3;
+        ctx_mask_q[c]     <= cmd_reg_mask;
+        ctx_seg0_q[c]     <= i_seg0;
+        ctx_seg1_q[c]     <= i_seg1;
+      end
+    end
+  end
+  for (genvar c = 0; c < NumCtx; c++) begin : gen_context_report
+    assign ctx_load_mask_q[c]  = ctx_mask_q[c] & {32{ctx_load_report_q[c]}};
+    assign ctx_store_mask_q[c] = ctx_mask_q[c] & {32{ctx_store_report_q[c]}};
+  end
+
+  // Clear the gather payload throughout allocation, including a stalled
+  // allocation. Only the issue FSM exposes a completed sector. Likewise,
+  // an empty queue entry can sample its payload before it becomes valid;
+  // a valid entry stays untouched until the client takes the request.
+  always_ff @(posedge i_clk) begin
+    if (issue_state_q == VMU_SEC_ALLOC) st_sec_data_q <= '0;
+    else if (issue_state_q == VMU_ST_CAP) st_sec_data_q <= st_sec_data_next;
+    if (!pay_valid_q[pay_wr_q]) begin
+      pay_addr_q[pay_wr_q] <= is_store_q ? st_sec_pa_q : prep_pa_q;
+      pay_mask_q[pay_wr_q] <= is_store_q ? st_sec_mask_q : '0;
+      pay_data_q[pay_wr_q] <= is_store_q ? st_sec_data_next : '0;
+    end
+  end
+
   // --------------------------------------------------------------------------
   // Unified sequential state machine
   // --------------------------------------------------------------------------
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      issue_state_q    <= VMU_IDLE;
-      wb_state_q       <= WB_IDLE;
-      alloc_ptr_q      <= '0;
-      buf_valid_q      <= '0;
-      buf_ready_q      <= '0;
-      xw_en_q          <= 1'b0;
-      fatal_q          <= 1'b0;
-      fatal_addr_q     <= '0;
-      ctx_live_q       <= '0;
-      ctx_load_mask_q  <= '0;
-      ctx_store_mask_q <= '0;
-      ctx_done_q       <= '0;
-      ctx_issuing_q    <= '0;
-      pay_valid_q      <= '0;
-      pay_wr_q         <= 1'b0;
-      pay_rd_q         <= 1'b0;
-      cmd_seen_q       <= 1'b0;
-      cmd_clear_q      <= 1'b0;
+      issue_state_q      <= VMU_IDLE;
+      wb_state_q         <= WB_IDLE;
+      alloc_ptr_q        <= '0;
+      buf_valid_q        <= '0;
+      buf_ready_q        <= '0;
+      xw_en_q            <= 1'b0;
+      fatal_q            <= 1'b0;
+      fatal_addr_q       <= '0;
+      ctx_live_q         <= '0;
+      ctx_load_report_q  <= '0;
+      ctx_store_report_q <= '0;
+      ctx_done_q         <= '0;
+      ctx_issuing_q      <= '0;
+      pay_valid_q        <= '0;
+      pay_wr_q           <= 1'b0;
+      pay_rd_q           <= 1'b0;
+      cmd_seen_q         <= 1'b0;
+      cmd_clear_q        <= 1'b0;
     end else begin
       cmd_seen_q <= i_cmd_valid && !cmd_accept;
       cmd_clear_q <= !cmd_conflict;
@@ -546,8 +594,8 @@ module vec_vmu #(
             ctx_done_q[c] <= 1'b0;
           end else if (ctx_enter_done[c]) begin
             ctx_live_q[c] <= 1'b0;
-            ctx_load_mask_q[c] <= '0;
-            ctx_store_mask_q[c] <= '0;
+            ctx_load_report_q[c] <= 1'b0;
+            ctx_store_report_q[c] <= 1'b0;
             ctx_done_q[c] <= 1'b1;
           end
         end
@@ -556,31 +604,15 @@ module vec_vmu #(
         unique case (issue_state_q)
           VMU_IDLE: begin
             if (cmd_accept) begin
-              ppn0_q                      <= i_ppn0;
-              ppn1_q                      <= i_ppn1;
-              page_offset_q               <= i_page_offset;
-              first_vrf_byte_q            <= cmd_first_vrf_byte;
-              last_vrf_byte_q             <= cmd_last_vrf_byte;
-              eew_log2_q                  <= i_eew_log2;
-              active_mask_q               <= i_active_mask;
-              is_store_q                  <= i_is_store;
-              vd_vs3_q                    <= i_vd_vs3;
-              iss_ctx_q                   <= alloc_ctx;
-              ctx_live_q[alloc_ctx]       <= 1'b1;
-              ctx_issuing_q[alloc_ctx]    <= 1'b1;
-              ctx_captured_q[alloc_ctx]   <= 1'b0;
-              ctx_store_q[alloc_ctx]      <= i_is_store;
-              ctx_free_vmt_q[alloc_ctx]   <= i_free_vmt_on_done;
-              ctx_vmt_idx_q[alloc_ctx]    <= i_vmt_idx;
-              ctx_vd_q[alloc_ctx]         <= i_vd_vs3;
-              ctx_mask_q[alloc_ctx]       <= cmd_reg_mask;
-              ctx_load_mask_q[alloc_ctx]  <= i_is_store ? 32'd0 : cmd_reg_mask;
-              ctx_store_mask_q[alloc_ctx] <= i_is_store ? cmd_reg_mask : 32'd0;
-              ctx_seg0_q[alloc_ctx]       <= i_seg0;
-              ctx_seg1_q[alloc_ctx]       <= i_seg1;
-              cur_sec_q                   <= cmd_p0_start[13:5];
-              end_sec_q                   <= cmd_p0_end[13:5];
-              issue_state_q               <= VMU_SEC_BASE;
+              iss_ctx_q                     <= alloc_ctx;
+              ctx_live_q[alloc_ctx]         <= 1'b1;
+              ctx_issuing_q[alloc_ctx]      <= 1'b1;
+              ctx_captured_q[alloc_ctx]     <= 1'b0;
+              ctx_load_report_q[alloc_ctx]  <= !i_is_store;
+              ctx_store_report_q[alloc_ctx] <= i_is_store;
+              cur_sec_q                     <= cmd_p0_start[13:5];
+              end_sec_q                     <= cmd_p0_end[13:5];
+              issue_state_q                 <= VMU_SEC_BASE;
             end
           end
 
@@ -607,10 +639,10 @@ module vec_vmu #(
             if (prep_byte_any_grp_q == 4'b0000) begin
               // Skip sectors whose elements are all masked off.
               if (cur_sec_q == end_sec_q) begin
-                ctx_issuing_q[iss_ctx_q]    <= 1'b0;
-                ctx_captured_q[iss_ctx_q]   <= 1'b1;
-                ctx_store_mask_q[iss_ctx_q] <= '0;
-                issue_state_q               <= VMU_IDLE;
+                ctx_issuing_q[iss_ctx_q]      <= 1'b0;
+                ctx_captured_q[iss_ctx_q]     <= 1'b1;
+                ctx_store_report_q[iss_ctx_q] <= 1'b0;
+                issue_state_q                 <= VMU_IDLE;
               end else begin
                 cur_sec_q     <= cur_sec_q + 9'd1;
                 issue_state_q <= VMU_SEC_BASE;
@@ -631,9 +663,6 @@ module vec_vmu #(
                 pay_write_q[pay_wr_q]       <= 1'b0;
                 pay_ctx_q[pay_wr_q]         <= iss_ctx_q;
                 pay_slot_q[pay_wr_q]        <= alloc_ptr_q;
-                pay_addr_q[pay_wr_q]        <= prep_pa_q;
-                pay_mask_q[pay_wr_q]        <= '0;
-                pay_data_q[pay_wr_q]        <= '0;
                 pay_wr_q                    <= !pay_wr_q;
                 alloc_ptr_q                 <= alloc_ptr_next;
                 if (cur_sec_q == end_sec_q) begin
@@ -649,7 +678,6 @@ module vec_vmu #(
                 st_vrf_base_q <= prep_vrf_base_q;
                 st_sec_mask_q <= prep_byte_mask_q;
                 st_sec_pa_q   <= prep_pa_q;
-                st_sec_data_q <= '0;
                 issue_state_q <= VMU_ST_ADDR;
               end
             end
@@ -661,7 +689,6 @@ module vec_vmu #(
           end
 
           VMU_ST_CAP: begin
-            st_sec_data_q <= st_sec_data_next;
             if (st_reg_cur_q == st_reg_hi_q) begin
               // Slot alloc_ptr_q and queue entry pay_wr_q remained free
               // because only VMU_SEC_ALLOC/VMU_ST_CAP fill them.
@@ -674,18 +701,15 @@ module vec_vmu #(
               pay_write_q[pay_wr_q]    <= 1'b1;
               pay_ctx_q[pay_wr_q]      <= iss_ctx_q;
               pay_slot_q[pay_wr_q]     <= alloc_ptr_q;
-              pay_addr_q[pay_wr_q]     <= st_sec_pa_q;
-              pay_mask_q[pay_wr_q]     <= st_sec_mask_q;
-              pay_data_q[pay_wr_q]     <= st_sec_data_next;
               pay_wr_q                 <= !pay_wr_q;
               alloc_ptr_q              <= alloc_ptr_next;
               if (cur_sec_q == end_sec_q) begin
                 // The queue entry holds the last sector's bytes until the
                 // line client takes a copy: every source byte is captured.
-                ctx_issuing_q[iss_ctx_q]    <= 1'b0;
-                ctx_captured_q[iss_ctx_q]   <= 1'b1;
-                ctx_store_mask_q[iss_ctx_q] <= '0;
-                issue_state_q               <= VMU_IDLE;
+                ctx_issuing_q[iss_ctx_q]      <= 1'b0;
+                ctx_captured_q[iss_ctx_q]     <= 1'b1;
+                ctx_store_report_q[iss_ctx_q] <= 1'b0;
+                issue_state_q                 <= VMU_IDLE;
               end else begin
                 cur_sec_q     <= cur_sec_q + 9'd1;
                 issue_state_q <= VMU_SEC_BASE;
