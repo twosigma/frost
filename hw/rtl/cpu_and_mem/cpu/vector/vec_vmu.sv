@@ -395,6 +395,20 @@ module vec_vmu #(
   assign resp_slot      = resp_id_rel[SlotBits-1:0];
   assign resp_error_now = i_lc_resp_valid && i_lc_resp_error && !buf_sector_q[resp_slot];
 
+  // Four fixed word selectors compact the response's stride-8 sector.
+  // Both forms use the same single write port and contiguous byte mapping.
+  logic [SectorBits-1:0] response_load_data;
+  always_comb begin
+    response_load_data = i_lc_resp_data;
+    if (buf_stride2_q[resp_slot]) begin
+      response_load_data = '0;
+      for (int w = 0; w < 4; w++) begin
+        response_load_data[32*w+:32] = buf_odd_word_q[resp_slot] ?
+            i_lc_resp_data[64*w+32+:32] : i_lc_resp_data[64*w+:32];
+      end
+    end
+  end
+
   logic [SlotBits-1:0] alloc_ptr_next;
   assign alloc_ptr_next = (alloc_ptr_q == SlotBits'(NumSlots - 1)) ? '0 : (alloc_ptr_q + 3'd1);
 
@@ -516,29 +530,19 @@ module vec_vmu #(
         end
       end else begin
         ctx_cancel_q <= ctx_cancel_now;
-        // 1. Line-client responses, by the identity's own request kind
-        for (int s = 0; s < NumSlots; s++) begin
-          if (i_lc_resp_valid && (resp_slot == SlotBits'(s))) begin
-            if (buf_sector_q[s] && i_lc_resp_error) ctx_error_q[buf_ctx_q[s]] <= 1'b1;
-            if (buf_store_q[s] || ctx_cancel_now[buf_ctx_q[s]] ||
-                (buf_sector_q[s] && i_lc_resp_error)) begin
-              buf_valid_q[s] <= 1'b0;
-              buf_ready_q[s] <= 1'b0;
-            end else begin
-              if (buf_stride2_q[s]) begin
-                // Four fixed word selectors compact a stride-8 sector.
-                // Writeback then uses the ordinary contiguous byte mapping.
-                for (int w = 0; w < 4; w++) begin
-                  buf_data_q[s][32*w+:32] <= buf_odd_word_q[s] ?
-                      i_lc_resp_data[64*w+32+:32] : i_lc_resp_data[64*w+:32];
-                end
-                buf_data_q[s][255:128] <= '0;
-              end else begin
-                buf_data_q[s] <= i_lc_resp_data;
-              end
-              buf_ready_q[s] <= 1'b1;
-            end
+        // 1. The response data takes one indexed write, preserving RAM inference.
+        if (i_lc_resp_valid) begin
+          if (buf_sector_q[resp_slot] && i_lc_resp_error) ctx_error_q[buf_ctx_q[resp_slot]] <= 1'b1;
+          if (buf_store_q[resp_slot] || ctx_cancel_now[buf_ctx_q[resp_slot]] ||
+              (buf_sector_q[resp_slot] && i_lc_resp_error)) begin
+            buf_valid_q[resp_slot] <= 1'b0;
+            buf_ready_q[resp_slot] <= 1'b0;
+          end else begin
+            buf_data_q[resp_slot]  <= response_load_data;
+            buf_ready_q[resp_slot] <= 1'b1;
           end
+        end
+        for (int s = 0; s < NumSlots; s++) begin
           if (buf_valid_q[s] && buf_ready_q[s] && ctx_cancel_now[buf_ctx_q[s]]) begin
             buf_valid_q[s] <= 1'b0;
             buf_ready_q[s] <= 1'b0;

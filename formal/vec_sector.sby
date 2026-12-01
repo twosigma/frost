@@ -24,7 +24,7 @@ stride: chparam -set Stride2 1 vec_sector_formal
 hierarchy -top vec_sector_formal
 script free_undefined.ys
 prep -top vec_sector_formal -flatten
-select -assert-count 16 t:$check r:FLAVOR=assert %i
+select -assert-count 17 t:$check r:FLAVOR=assert %i
 select -assert-count 5 t:$check r:FLAVOR=cover %i
 
 [files]

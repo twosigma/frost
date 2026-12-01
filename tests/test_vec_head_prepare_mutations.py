@@ -47,9 +47,18 @@ def test_preparation_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
             "else walk_safe_q <= i_sq_committed_empty;",
             "p_walk_after_stores",
         ),
+        # Parking a fault arm must leave its fault flag low.
         "prepared_fault": (
-            "state_q         <= HM_PREPARED;\n        shield_q        <= 1'b0;\n        fault_pending_q <= 1'b0;",
-            "state_q         <= HM_PREPARED;\n        shield_q        <= 1'b0;\n        fault_pending_q <= service_state == HM_FAULT_ARM;",
+            "HM_FAULT_ARM: begin\n            if (prepare_hold) begin\n"
+            "              if (state_q != HM_PREPARED) prepared_resume_q <= state_q;\n"
+            "              state_q         <= HM_PREPARED;\n"
+            "              shield_q        <= 1'b0;\n"
+            "              fault_pending_q <= 1'b0;",
+            "HM_FAULT_ARM: begin\n            if (prepare_hold) begin\n"
+            "              if (state_q != HM_PREPARED) prepared_resume_q <= state_q;\n"
+            "              state_q         <= HM_PREPARED;\n"
+            "              shield_q        <= 1'b0;\n"
+            "              fault_pending_q <= 1'b1;",
             "p_prepared_fault_private",
         ),
         # Draining before reuse also prevents stale replies. Corrupt equality

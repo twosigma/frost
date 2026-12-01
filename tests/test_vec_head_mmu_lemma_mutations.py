@@ -105,8 +105,8 @@ def test_span_bmc_rejects_partial_boundary(tmp_path: Path) -> None:
     output = _run_mutant(
         tmp_path,
         "bmc",
-        "partial_launch ? last_p0_only_elem_q : last_active_elem_q;",
-        "partial_launch ? last_p0_only_elem_q + 16'd1 : last_active_elem_q;",
+        "(state_q == HM_PARTIAL_SETTLE) ? last_p0_only_elem_q :",
+        "(state_q == HM_PARTIAL_SETTLE) ? last_p0_only_elem_q + 16'd1 :",
         {},
     )
     assert "p_fault_boundary" in output, output

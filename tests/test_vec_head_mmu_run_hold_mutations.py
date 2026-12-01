@@ -65,8 +65,8 @@ MUTATIONS = {
     # Parking in HM_PREPARED would move a started run out of its hold state
     # and out of the run-path states the inductive invariant allows.
     "prepare_park": (
-        "end else if (preparing_q && !run_started_q && !i_vec_idle &&",
-        "end else if (preparing_q && !i_vec_idle &&",
+        "assign prepare_hold = preparing_q && !run_started_q && !(i_vec_idle || span_go) &&",
+        "assign prepare_hold = preparing_q && !(i_vec_idle || span_go) &&",
         ("p_midrun_mismatch_holds_state", "p_run_inv_inductive"),
     ),
     # A held HM_RUN_IDX_CAP must keep the index word it captured on entry.

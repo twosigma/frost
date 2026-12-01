@@ -321,6 +321,7 @@ module vec_sector_formal #(
       if (zero_done) begin
         p_release_once : assert (retired && !freed && done_idx == IW'(2));
       end
+      p_release_after_commit : assert (!retired || freed || zero_done);
       cover (zero_done && !failing);
       cover ((stride2 ? complete.valid && complete.exception && fault_start == split_elem :
                trim_valid) && bad_page == 1 && bad_sector == 3);

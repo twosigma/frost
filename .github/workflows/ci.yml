@@ -2026,10 +2026,20 @@ jobs:
           - shard: Vector read ownership
             pytest_filter: vec_vrf_read_arbiter
             timeout_minutes: 45
-          # Eight tasks (15660 seconds), six mutations (2400), ten minutes setup.
+          # Six tasks (8460 seconds), four mutations (1200), ten minutes setup.
           - shard: Vector head preparation
-            pytest_filter: vec_head_prepare or vec_unit_prepare
-            timeout_minutes: 311
+            pytest_filter: >-
+              vec_head_prepare or (vec_unit_prepare and not
+              test_vec_unit_prepare_mutations and not store_walk)
+            timeout_minutes: 220
+          # Two tasks (7500 seconds) and ten minutes setup.
+          - shard: Vector store walks
+            pytest_filter: vec_unit_prepare and store_walk
+            timeout_minutes: 180
+          # Two 5400-second mutations and ten minutes setup.
+          - shard: Vector arithmetic reservations
+            pytest_filter: test_vec_unit_prepare_mutations
+            timeout_minutes: 240
           # Four tasks (3600 seconds) plus ten minutes for setup.
           - shard: Vector sector runs
             pytest_filter: vec_sector
