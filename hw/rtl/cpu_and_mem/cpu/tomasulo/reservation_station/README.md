@@ -361,6 +361,13 @@ address-valid in the cycle MEM_RS presents the load (see the
 [load queue](../load_queue/README.md)). Under data translation the wrapper
 substitutes the data MMU's look-ahead tag.
 
+With `PREISSUE_VALID_COFACTOR`, a one-bit register per entry keeps the load
+class alongside the payload RAM. A one-hot mask of the first ready entry
+reads those bits directly for `o_pre_issue_needs_lq`, in parallel with the
+payload address encoder. Both dispatch ports update the copies on the same
+edge and with the same priority as the payload RAM; issue and address-update
+cycles are unchanged.
+
 With early load wakeup, MEM_RS's winner depends on which registered CDB lanes
 and early-load token are valid, and those arrive late. MEM_RS
 (`PREISSUE_VALID_COFACTOR`, `PREISSUE_RAW_WAKEUP`, `PREISSUE_READY_EXPORT`)
@@ -368,7 +375,7 @@ therefore exports a ready vector for each of the eight combinations on
 `o_pre_issue_ready`, plus its entry tags on `o_pre_issue_entry_tags`, and
 `o_pre_issue_sel` names the actual combination. The LQ compares its own tags
 against the entry tags, finds each candidate's match from its ready vector,
-and selects with `o_pre_issue_sel` after registering. With both lanes valid
+and registers the match chosen by `o_pre_issue_sel`. With both lanes valid
 the token changes nothing, so candidates 3 and 7 share a vector.
 
 ## Flushes
