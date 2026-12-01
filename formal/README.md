@@ -549,15 +549,15 @@ Use the two jobs' `pytest_filter` values in [the workflow](../.github/workflows/
 with `pytest tests/test_run_formal.py -m formal -k FILTER -v --durations=0`
 inside the image to repeat the measurements.
 
-| Target | Tasks | Local seconds | Budget seconds |
+| Target | Tasks | Local runtime (numeric values in seconds) | Budget seconds |
 | --- | ---: | ---: | ---: |
 | `tomasulo_wrapper` | 10 | 2,784.04 | 3,832.37 |
 | `tomasulo_wrapper_commit_bus` | 2 | 107.76 | 113.87 |
-| `cache_flash_valid` | 6 | 709.19 | 722.78 |
+| `cache_flash_valid` | 6 | Several minutes | 722.78 |
 | `vec_vmt` | 2 | 87.59 | 90.05 |
 | `reservation_station` | 4 | 435.24 | 435.91 |
 | `rs_mem_broadcast` | 3 | 76.03 | 77.09 |
-| `rat_checkpoint_restore` | 9 | 818.48 | 873.34 |
+| `rat_checkpoint_restore` | 9 | Several minutes | 873.34 |
 | `home_seat_next_equiv` | 4 | 251.93 | 255.67 |
 | `rs_payload_twin` (operand task) | 1 | 1,185.02 | 1,185.02 |
 
