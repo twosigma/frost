@@ -585,7 +585,7 @@ module fetch_parcel_queue #(
   end
   // Preserve only the completed choices used by fetch: drains 0..4 and
   // arrivals 1..4. Other encodings keep their full behavior without barriers.
-  // Arrival-selected candidates keep acceptance out of the drain selectors.
+  // Preserve both the constant-count and arrival-selected update boundaries.
   for (genvar k = 0; k < 5; k++) begin : gen_keep_drain
     (* keep = "true" *) logic [CountBits-1:0] count_np_cand_value;
     assign count_np_cand_value = count_np_cand[k];
@@ -622,6 +622,22 @@ module fetch_parcel_queue #(
     assign tail_p_cand_value = tail_p_cand[k];
     (* keep = "true" *) logic [4*RowBits-1:0] wr_row_p_cand_value;
     assign wr_row_p_cand_value = wr_row_p_cand[k];
+    for (genvar p = 0; p < 5; p++) begin : gen_keep_drain
+      (* keep = "true" *) logic [CountBits-1:0] count_p_cand_value;
+      assign count_p_cand_value = count_p_cand[k][p];
+      (* keep = "true" *) logic [PtrBits-1:0] head_p_cand_value;
+      assign head_p_cand_value = head_p_cand[k][p];
+      (* keep = "true" *) logic [3:0] count_ge_p_cand_value;
+      assign count_ge_p_cand_value = count_ge_p_cand[k][p];
+      (* keep = "true" *) logic count_eq1_p_cand_value;
+      assign count_eq1_p_cand_value = count_eq1_p_cand[k][p];
+      (* keep = "true" *) logic stop_parcel_p_cand_value;
+      assign stop_parcel_p_cand_value = stop_parcel_p_cand[k][p];
+      (* keep = "true" *) logic [4*RowBits-1:0] rd_row_p_cand_value;
+      assign rd_row_p_cand_value = rd_row_p_cand[k][p];
+      (* keep = "true" *) logic [3:0] bank_free_p_cand_value;
+      assign bank_free_p_cand_value = bank_free_p_cand[k][p];
+    end
   end
 
   assign bank_free_np = bank_free_np_cand[pop_without_push];

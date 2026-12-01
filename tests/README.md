@@ -606,7 +606,7 @@ The fetch instance enables `PRECOMPUTED_POP_COUNT`: `i_pop_without_push` and
 the completed state update. The default interface still uses `i_pop_count`.
 Metadata candidates resolve arrival count before drain count, preserving the
 same empty/partial bypass, flush behavior, and cycle-by-cycle queue state.
-`keep` aliases cover used drain encodings and arrival-selected candidates;
+`keep` aliases cover used arrival/drain pairs and arrival-selected candidates;
 the other count encodings retain their complete expressions.
 
 Run the source-to-source transition check with:
