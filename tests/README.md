@@ -1694,6 +1694,16 @@ operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
 LMUL and rounding modes.
 
+Mask-register logical instructions process 64 packed bits per cycle. The
+engine benches check all eight operations and the `vmmv`, `vmclr`, `vmset`
+and `vmnot` aliases against a bitwise truth-table model at every VLEN. They
+cover source/destination overlap (including `v0`), every bit as a restart
+and end boundary, empty bodies, partial bytes, and random intervals and
+operands. Completion cycles must equal the number of body beats plus a
+fixed overhead. Bits before `vstart` and tail bits are retained; retaining
+tails is the implementation's permitted choice under the mask destination's
+always-tail-agnostic policy, regardless of `vta`.
+
 The `vec_fp_test_v128`, `vec_fp_test_v256` and `vec_fp_test_v512` entries
 execute every floating-point instruction form through the core at SEW 16, 32
 and 64, reading register images through scalar moves and `fflags` after each

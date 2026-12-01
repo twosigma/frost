@@ -669,3 +669,123 @@ async def zvkt_arithmetic_latency(dut: Any) -> None:
             cycles.append(cycle)
         assert cycles[0] == cycles[1], f"{name} {insn:#x} latency {cycles}"
     dut._log.info("%d base-vector and Zvbb forms matched paired latencies", len(forms))
+
+
+@cocotb.test()
+async def packed_mask_logic(dut: Any) -> None:
+    """Packed mask results, overlap, restart boundaries and one beat per cycle."""
+    rng = random.Random(0xB17)
+    vlen = len(dut.i_xw_data)
+    full = (1 << vlen) - 1
+    # A Boolean truth table indexed by (vs2 << 1) | vs1 is independent
+    # of the word-level datapath. The final four entries are assembler aliases.
+    operations = [
+        ("vmandn", 0x18, 0b0100),
+        ("vmand", 0x19, 0b1000),
+        ("vmor", 0x1A, 0b1110),
+        ("vmxor", 0x1B, 0b0110),
+        ("vmorn", 0x1C, 0b1101),
+        ("vmnand", 0x1D, 0b0111),
+        ("vmnor", 0x1E, 0b0001),
+        ("vmxnor", 0x1F, 0b1001),
+        ("vmmv", 0x19, 0b1000),
+        ("vmclr", 0x1B, 0b0110),
+        ("vmset", 0x1F, 0b1001),
+        ("vmnot", 0x1D, 0b0111),
+    ]
+    edges = sorted({0, 1, 7, 8, 9, 63, 64, 65, vlen - 1, vlen})
+    cases = [
+        (op, vl, start)
+        for op in operations
+        for vl in edges
+        for start in sorted({0, 1, 7, 8, 63, 64, 65, max(0, vl - 1), vl, vl + 1})
+    ]
+    # Sweep every bit as both the first and the last body bit, including
+    # all byte and beat boundaries, then add arbitrary body intervals.
+    for op in operations:
+        cases.extend((op, bit + 1, bit) for bit in range(vlen))
+        cases.extend(
+            (op, rng.randrange(vlen + 1), rng.randrange(vlen + 1))
+            for _ in range(64)
+        )
+    rng.shuffle(cases)
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for sig in (
+        "i_valid", "i_insn", "i_vsew", "i_vlmul", "i_vl", "i_vstart",
+        "i_rs1", "i_vxrm", "i_xr_addr", "i_xw_en", "i_xw_addr",
+        "i_xw_data", "i_xw_be",
+    ):
+        getattr(dut, sig).value = 0
+    dut.i_rst.value = 1
+    for _ in range(3):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    # Retain all register images between instructions; changing only the
+    # operands also exercises immediate dependencies on earlier mask writes.
+    regs = [rng.getrandbits(vlen) for _ in range(32)]
+    for reg, value in enumerate(regs):
+        dut.i_xw_en.value = 1
+        dut.i_xw_addr.value = reg
+        dut.i_xw_data.value = value
+        dut.i_xw_be.value = (1 << (vlen // 8)) - 1
+        await FallingEdge(dut.i_clk)
+    dut.i_xw_en.value = 0
+    overheads: set[int] = set()
+    counts = dict.fromkeys((op[0] for op in operations), 0)
+    overlaps = [(16, 8, 24), (8, 8, 24), (24, 8, 24), (8, 8, 8),
+                (0, 8, 24), (0, 0, 0), (31, 1, 2)]
+    for case, ((name, f6, truth), vl, start) in enumerate(cases):
+        vd, vs1, vs2 = overlaps[case % len(overlaps)]
+        if name in {"vmmv", "vmnot"}:
+            vs1 = vs2
+        elif name in {"vmclr", "vmset"}:
+            vs1 = vs2 = vd
+        # Ensure asymmetric source bits and both old tail values occur.
+        for reg in sorted({vd, vs1, vs2}):
+            regs[reg] = rng.choice([0, full, full // 3, full ^ (full // 3),
+                                    rng.getrandbits(vlen)])
+            dut.i_xw_en.value = 1
+            dut.i_xw_addr.value = reg
+            dut.i_xw_data.value = regs[reg]
+            await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+        a, b, expected = regs[vs2], regs[vs1], regs[vd]
+        for bit in range(start, vl):
+            index = (((a >> bit) & 1) << 1) | ((b >> bit) & 1)
+            expected = (expected & ~(1 << bit)) | (((truth >> index) & 1) << bit)
+        regs[vd] = expected
+        # Select a legal SEW/LMUL with enough elements for vl. Mask operands
+        # still occupy exactly one register, including an unaligned vd.
+        geometries = [(sew, lm) for sew in range(4) for lm in (0, 1, 2, 3, 5, 6, 7)
+                      if (vlen >> (3 + sew)) * 2 ** (lm if lm < 4 else lm - 8)
+                      >= max(1, vl)]
+        sew, lm = rng.choice(geometries)
+        dut.i_vsew.value = sew
+        dut.i_vlmul.value = lm
+        dut.i_vl.value = vl
+        dut.i_vstart.value = start
+        dut.i_insn.value = f6 << 26 | 1 << 25 | vs2 << 20 | vs1 << 15 | 2 << 12 | vd << 7 | 0x57
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        beats = 0 if start >= vl else (vl - 1) // 64 - start // 64 + 1
+        context = f"{name} vl={vl} start={start} vd={vd} vs1={vs1} vs2={vs2}"
+        for cycles in range(beats + 16):
+            assert not int(dut.o_unsupported.value), context
+            assert not int(dut.o_sat.value), context
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"packed mask latency exceeded: {context}")
+        if beats:
+            overheads.add(cycles - beats)
+            assert len(overheads) == 1, f"non-streaming mask beats: {overheads} {context}"
+        # Every register, including bytes straddling vstart/vl, must match.
+        for reg, expected_reg in enumerate(regs):
+            dut.i_xr_addr.value = reg
+            await FallingEdge(dut.i_clk)
+            assert int(dut.o_xr_data.value) == expected_reg, f"{context} v{reg}"
+        counts[name] += 1
+    assert all(count > 0 for count in counts.values())
+    dut._log.info("Packed mask cases VLEN=%d: %s; cycle overhead=%s", vlen, counts, overheads)
