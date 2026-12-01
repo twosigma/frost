@@ -1648,8 +1648,9 @@ output must agree with a double-precision reference within
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
-and none for one that raises none. They also check consecutive element
-launches, register-wide broadcasts without lane transactions, legal widening
+and none for one that raises none. They also check simultaneous two-lane
+launches, consecutive beats, one packed write per active beat, register-wide
+broadcasts without lane transactions, legal widening
 and narrowing aliases, sequential reductions, and reset with live elements
 followed by a new instruction, with both VRF read configurations.
 `vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every

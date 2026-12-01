@@ -19,9 +19,9 @@
 // accommodates an extra VRF output register stage in vec_engine. Unordered sum
 // reductions use the permitted ordered evaluation; inactive elements
 // contribute no exception flags.
-// Independent elements stream from register snapshots into one lane. A FIFO
-// carries their destination indices until writeback; the instruction remains
-// busy until every result and write has drained. Reductions retain sequential
+// Independent elements stream from register snapshots into parallel lanes. A
+// FIFO carries each beat's destination and active slots until packed writeback.
+// The instruction stays busy until every write drains. Reductions retain sequential
 // evaluation. Decode and scalar preparation precede element launch. A returned
 // tag and result enter a register before write formatting. Broadcasts copy a
 // prepared register pattern one register at a time. The accumulated flags
@@ -30,6 +30,7 @@
 module vec_fp_exec #(
     parameter int unsigned VLEN = 256,
     parameter bit VRF_REG_DATA = 1'b0,
+    parameter int unsigned LANES = 2,
     localparam int unsigned Bytes = VLEN / 8,
     localparam int unsigned ByteBits = $clog2(Bytes),
     localparam int unsigned MaskBits = $clog2(VLEN)
@@ -86,15 +87,27 @@ module vec_fp_exec #(
   logic active_q, write_q;
   logic stream_q, broadcast_q, lane_ready, stream_launch, stream_step;
   logic [1:0] group_width;
-  logic [15:0] following_idx, following_abyte, following_bbyte, following_dbyte;
+  logic [15:0] following_idx;
   logic group_end;
   localparam int TagDepth = 32;
   logic [15:0] tags_q[TagDepth];
+  logic [LANES-1:0] tag_active_q[TagDepth];
+  logic [LANES-1:0] stream_active_q, lane_launch, lane_returns, lane_readies;
+  logic [LANES-1:0][63:0] stream_a_q, stream_b_q, stream_c_q;
+  logic [LANES-1:0][63:0] lane_results;
+  logic [LANES-1:0][4:0] lane_exceptions;
+  logic stream_result;
+  logic [15:0] beat_idx;
+  logic [4:0] beat_flags;
+  logic [127:0] packed_result;
+  logic [15:0] packed_enable;
   logic [4:0] tag_head_q, tag_tail_q;
   logic [5:0] tag_count_q;
   logic return_valid_q;
   logic [15:0] return_byte_q;
-  logic [63:0] return_data_q;
+  logic [LANES-1:0][63:0] return_data_q;
+  logic [LANES-1:0] return_active_q;
+  logic [4:0] return_flags_q;
   logic stream_we_q;
   logic [4:0] stream_waddr_q;
   logic [VLEN-1:0] stream_wdata_q;
@@ -106,14 +119,16 @@ module vec_fp_exec #(
   logic [1:0] aw_d, bw_d, dw_d;
   logic [63:0] scalar_element_q, broadcast_pattern_q;
   logic [15:0] broadcast_byte_q, broadcast_limit_q;
-  logic [Bytes-1:0] element_be_q;
-  assign following_idx = idx_q + 16'd1;
-  assign following_abyte = following_idx << aw;
-  assign following_bbyte = following_idx << bw;
-  assign following_dbyte = following_idx << dw;
+  // Two physical lanes share one register snapshot and one packed write port.
+  // The aligned first beat masks off slots before vstart.
+  assign beat_idx = idx_q & ~16'(LANES - 1);
+  assign following_idx = stream_q ? beat_idx + 16'(LANES) : idx_q + 16'd1;
   assign group_end = ((following_idx << group_width) & 16'(Bytes - 1)) == 0;
-  assign stream_launch = state == STREAM && active_q && lane_ready && tag_count_q < 6'(TagDepth);
-  assign stream_step = state == STREAM && (!active_q || stream_launch);
+  assign lane_ready = &(lane_readies | ~stream_active_q);
+  assign stream_launch = state == STREAM && (|stream_active_q) && lane_ready &&
+      tag_count_q < 6'(TagDepth);
+  assign stream_step = state == STREAM && (!(|stream_active_q) || stream_launch);
+  assign stream_result = stream_q && (|lane_returns);
   assign o_waddr = stream_q ? stream_waddr_q : serial_waddr_q;
   assign o_wdata = stream_q ? stream_wdata_q : serial_wdata_q;
   assign o_wbe = stream_q ? stream_wbe_q : serial_wbe_q;
@@ -237,10 +252,15 @@ module vec_fp_exec #(
       end
     end
   end
+  assign lane_valid = lane_returns[0];
+  assign lane_result = lane_results[0];
+  assign lane_flags = lane_exceptions[0];
+  assign lane_launch[0] = stream_q ? stream_launch && stream_active_q[0] :
+      (state == LAUNCH && !scalar_move && !merge_op && !slide_op);
   vec_fp_lane u_lane (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid(stream_launch || (state == LAUNCH && !scalar_move && !merge_op && !slide_op)),
+      .i_valid(lane_launch[0]),
       .i_kind(lane_kind_q),
       .i_op(lane_op_q),
       .i_aw(aw),
@@ -250,14 +270,66 @@ module vec_fp_exec #(
       .i_signed(lane_signed_q),
       .i_neg_prod(lane_neg_prod_q),
       .i_neg_add(lane_neg_add_q),
-      .i_a(lane_a),
-      .i_b(lane_b),
-      .i_c(lane_c),
-      .o_ready(lane_ready),
-      .o_valid(lane_valid),
-      .o_result(lane_result),
-      .o_flags(lane_flags)
+      .i_a(stream_q ? stream_a_q[0] : lane_a),
+      .i_b(stream_q ? stream_b_q[0] : lane_b),
+      .i_c(stream_q ? stream_c_q[0] : lane_c),
+      .o_ready(lane_readies[0]),
+      .o_valid(lane_returns[0]),
+      .o_result(lane_results[0]),
+      .o_flags(lane_exceptions[0])
   );
+  for (genvar l = 1; l < LANES; l++) begin : g_lane
+    assign lane_launch[l] = stream_launch && stream_active_q[l];
+    vec_fp_lane u_lane (
+        .i_clk(i_clk),
+        .i_rst(i_rst),
+        .i_valid(lane_launch[l]),
+        .i_kind(lane_kind_q),
+        .i_op(lane_op_q),
+        .i_aw(aw),
+        .i_bw(bw),
+        .i_dw(dw),
+        .i_rm(lane_rm_q),
+        .i_signed(lane_signed_q),
+        .i_neg_prod(lane_neg_prod_q),
+        .i_neg_add(lane_neg_add_q),
+        .i_a(stream_a_q[l]),
+        .i_b(stream_b_q[l]),
+        .i_c(stream_c_q[l]),
+        .o_ready(lane_readies[l]),
+        .o_valid(lane_returns[l]),
+        .o_result(lane_results[l]),
+        .o_flags(lane_exceptions[l])
+    );
+  end
+
+  always_comb begin
+    beat_flags = '0;
+    packed_result = '0;
+    packed_enable = '0;
+    for (int l = 0; l < LANES; l++) begin
+      if (lane_returns[l]) beat_flags |= lane_exceptions[l];
+      case (dw)
+        0: begin
+          packed_result |= 128'(return_data_q[l][7:0]) << (8 * l);
+          if (return_active_q[l]) packed_enable |= 16'h1 << l;
+        end
+        1: begin
+          packed_result |= 128'(return_data_q[l][15:0]) << (16 * l);
+          if (return_active_q[l]) packed_enable |= 16'h3 << (2 * l);
+        end
+        2: begin
+          packed_result |= 128'(return_data_q[l][31:0]) << (32 * l);
+          if (return_active_q[l]) packed_enable |= 16'hf << (4 * l);
+        end
+        default: begin
+          packed_result |= 128'(return_data_q[l]) << (64 * l);
+          if (return_active_q[l]) packed_enable |= 16'hff << (8 * l);
+        end
+      endcase
+    end
+  end
+
   assign o_idle = (state == IDLE) && !o_flags_valid;
   assign o_we   = stream_q ? stream_we_q : ((state == WRITE && write_q) || state == BCAST_WRITE);
 
@@ -306,7 +378,7 @@ module vec_fp_exec #(
     end
   end
 
-  // Each accepted element owns one destination until its lane result returns.
+  // Each accepted beat owns one destination and a mask until its results return.
   // An instruction cannot release the shared VRF port with any tag, selected
   // result or write live.
   always_ff @(posedge i_clk) begin
@@ -317,33 +389,38 @@ module vec_fp_exec #(
       return_valid_q <= 1'b0;
       stream_we_q <= 1'b0;
     end else begin
-      return_valid_q <= stream_q && lane_valid;
+      return_valid_q <= stream_result;
       stream_we_q <= return_valid_q;
       case ({
-        stream_launch, stream_q && lane_valid
+        stream_launch, stream_result
       })
         2'b10:   tag_count_q <= tag_count_q + 1'b1;
         2'b01:   tag_count_q <= tag_count_q - 1'b1;
         default: ;
       endcase
       if (stream_launch) tag_tail_q <= tag_tail_q + 1'b1;
-      if (stream_q && lane_valid) tag_head_q <= tag_head_q + 1'b1;
+      if (stream_result) tag_head_q <= tag_head_q + 1'b1;
     end
-    if (stream_launch) tags_q[tag_tail_q] <= idx_q;
-    if (stream_q && lane_valid) begin
+    if (stream_launch) begin
+      tags_q[tag_tail_q] <= beat_idx;
+      tag_active_q[tag_tail_q] <= stream_active_q;
+    end
+    if (stream_result) begin
       return_byte_q <= tags_q[tag_head_q] << dw;
-      return_data_q <= lane_result;
+      return_data_q <= lane_results;
+      return_active_q <= tag_active_q[tag_head_q];
+      return_flags_q <= beat_flags;
     end
     if (return_valid_q) begin
       stream_waddr_q <= vd + 5'(return_byte_q >> ByteBits);
-      stream_wdata_q <= VLEN'(return_data_q) << (8 * int'(return_byte_q[ByteBits-1:0]));
-      stream_wbe_q   <= element_be_q << int'(return_byte_q[ByteBits-1:0]);
+      stream_wdata_q <= VLEN'(packed_result) << (8 * int'(return_byte_q[ByteBits-1:0]));
+      stream_wbe_q   <= Bytes'(packed_enable) << int'(return_byte_q[ByteBits-1:0]);
     end
   end
 
   // Reset-free datapath registers (no i_rst fanout on wide datapath flops).
   always_ff @(posedge i_clk) begin
-    if (stream_q && lane_valid) acc_flags_q <= acc_flags_q | lane_flags;
+    if (return_valid_q) acc_flags_q <= acc_flags_q | return_flags_q;
     case (state)
       IDLE:
       if (i_valid) begin
@@ -380,12 +457,6 @@ module vec_fp_exec #(
         dw <= dw_d;
         group_width <= aw_d > dw_d ? aw_d : dw_d;
         scalar_element_q <= unbox(scalar_q, sew_q);
-        case (dw_d)
-          0: element_be_q <= Bytes'(1);
-          1: element_be_q <= Bytes'(3);
-          2: element_be_q <= Bytes'(15);
-          default: element_be_q <= Bytes'(255);
-        endcase
       end
       SNAP: begin
         lane_kind_q <= lane_kind;
@@ -427,6 +498,18 @@ module vec_fp_exec #(
         if (reduce_op && idx_q == 0) acc_q <= cut(64'(regs_q[1]), dw);
         active_q <= scalar_move || merge_op || insn_q[25] || mask_q[MaskBits'(idx_q)];
         flags_q  <= '0;
+        for (int l = 0; l < LANES; l++) begin
+          automatic logic [15:0] ei = beat_idx + 16'(l);
+          automatic logic [63:0] a = cut(64'(regs_q[0] >> (8 * int'(ByteBits'(ei << aw)))), aw);
+          automatic logic [63:0] b = scalar_form ? scalar_element_q :
+              cut(64'(regs_q[1] >> (8 * int'(ByteBits'(ei << bw)))), bw);
+          automatic logic [63:0] c = cut(64'(regs_q[2] >> (8 * int'(ByteBits'(ei << dw)))), dw);
+          stream_a_q[l] <= dest_a_q ? c : swap_ab_q ? b : a;
+          stream_b_q[l] <= swap_ab_q ? a : b;
+          stream_c_q[l] <= dest_a_q ? a : c;
+          stream_active_q[l] <= ei >= idx_q && ei < limit_q &&
+              (insn_q[25] || mask_q[MaskBits'(ei)]);
+        end
       end
       OPERANDS: write_q <= reduce_op ? idx_q + 1 == limit_q : active_q;
       LAUNCH: begin
@@ -460,12 +543,17 @@ module vec_fp_exec #(
       STREAM:
       if (stream_step) begin
         idx_q <= following_idx;
-        a_q <= cut(64'(regs_q[0] >> (8 * int'(following_abyte[ByteBits-1:0]))), aw);
-        b_q <= scalar_form ? scalar_element_q : cut(
-            64'(regs_q[1] >> (8 * int'(following_bbyte[ByteBits-1:0]))), bw
-        );
-        c_q <= cut(64'(regs_q[2] >> (8 * int'(following_dbyte[ByteBits-1:0]))), dw);
-        active_q <= insn_q[25] || mask_q[MaskBits'(following_idx)];
+        for (int l = 0; l < LANES; l++) begin
+          automatic logic [15:0] ei = following_idx + 16'(l);
+          automatic logic [63:0] a = cut(64'(regs_q[0] >> (8 * int'(ByteBits'(ei << aw)))), aw);
+          automatic logic [63:0] b = scalar_form ? scalar_element_q :
+              cut(64'(regs_q[1] >> (8 * int'(ByteBits'(ei << bw)))), bw);
+          automatic logic [63:0] c = cut(64'(regs_q[2] >> (8 * int'(ByteBits'(ei << dw)))), dw);
+          stream_a_q[l] <= dest_a_q ? c : swap_ab_q ? b : a;
+          stream_b_q[l] <= swap_ab_q ? a : b;
+          stream_c_q[l] <= dest_a_q ? a : c;
+          stream_active_q[l] <= ei < limit_q && (insn_q[25] || mask_q[MaskBits'(ei)]);
+        end
       end
       DRAIN: o_flags <= acc_flags_q;
       BCAST_FORMAT: begin
@@ -487,16 +575,18 @@ module vec_fp_exec #(
   end
 
 `ifndef SYNTHESIS
+  initial assert (LANES == 1 || LANES == 2);
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
       assert (!(i_valid && !o_idle));
       assert (tag_count_q <= 6'(TagDepth));
-      if (stream_q && lane_valid) begin
+      if (stream_result) begin
+        assert (lane_returns == tag_active_q[tag_head_q]);
         assert (tag_count_q != 0 && state != IDLE);
         assert (tags_q[tag_head_q] < limit_q);
       end
       if (o_idle || o_flags_valid) assert (tag_count_q == 0 && !return_valid_q && !stream_we_q);
-      if (stream_launch) assert (idx_q < limit_q && active_q);
+      if (stream_launch) assert (idx_q < limit_q && (|stream_active_q));
     end
   end
 `endif
