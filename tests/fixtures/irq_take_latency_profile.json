@@ -1,0 +1,173 @@
+{
+  "provenance": {
+    "hardware_revision": "d6d685858dee34b5b4259dab0ce158bdb9b71580",
+    "firmware_revision": "8e7ad16c2f759ba1655c5aaf8f83165a1759c075",
+    "startup_seed": "46543522440-test-verilator-63",
+    "timer_trials": 4,
+    "sim_fast_maint": 1,
+    "l2_prefetch": 1,
+    "l2_prefetch_distance": 8,
+    "l2_prefetch_inflight": 3,
+    "refinements": [
+      {
+        "mode": "bram",
+        "latency": 160,
+        "jitter": 31,
+        "reorder": 1,
+        "maximum": 914,
+        "firmware_source_sha256": "666cb4f2f9864b238f8d1e1b817ae735762382156dd13d0ad6aac8c672290063",
+        "firmware_sha256": "dfb5588762ac5378a63646ed72dc9b8ab6fb0a8059a4726a8db958eb5ee79242"
+      },
+      {
+        "mode": "ddr",
+        "latency": 38,
+        "jitter": 31,
+        "reorder": 0,
+        "maximum": 450,
+        "firmware_source_sha256": "666cb4f2f9864b238f8d1e1b817ae735762382156dd13d0ad6aac8c672290063",
+        "firmware_sha256": "2140d257782d5bb215ed35838ddb230db4393151c19a5ee9b89d115771eb5c6d"
+      },
+      {
+        "mode": "ddr",
+        "latency": 80,
+        "jitter": 31,
+        "reorder": 1,
+        "maximum": 639,
+        "firmware_source_sha256": "991663018a761e9cf3a98ca641ff00ca9911f85cb5e632507a8f387ee83e57ef",
+        "firmware_sha256": "4e9fff45d51fae2d633ad94ceb6e082f26cd8b2ac6499f1cf2e4174a74ba5bc2"
+      },
+      {
+        "mode": "ddr",
+        "latency": 154,
+        "jitter": 31,
+        "reorder": 1,
+        "maximum": 1061,
+        "firmware_source_sha256": "991663018a761e9cf3a98ca641ff00ca9911f85cb5e632507a8f387ee83e57ef",
+        "firmware_sha256": "1d26a7c166d332914e731cb8c84eda8c061c14bf324c3ed0c1d3b8e482685117"
+      },
+      {
+        "mode": "bram",
+        "latency": 38,
+        "jitter": 31,
+        "reorder": 1,
+        "maximum": 550,
+        "firmware_source_sha256": "991663018a761e9cf3a98ca641ff00ca9911f85cb5e632507a8f387ee83e57ef",
+        "firmware_sha256": "85a69a76433e1cbd1ba8392f0380f5ed30f136c457c0eac99a9f4e8a9bb263e1"
+      },
+      {
+        "mode": "bram",
+        "latency": 144,
+        "jitter": 0,
+        "reorder": 1,
+        "maximum": 711,
+        "firmware_source_sha256": "991663018a761e9cf3a98ca641ff00ca9911f85cb5e632507a8f387ee83e57ef",
+        "firmware_sha256": "4c798818510180a1b6522711c064009c5a414f20c3999786ae00d7a533c8d10a"
+      },
+      {
+        "mode": "bram",
+        "latency": 144,
+        "jitter": 31,
+        "reorder": 0,
+        "maximum": 971,
+        "firmware_source_sha256": "991663018a761e9cf3a98ca641ff00ca9911f85cb5e632507a8f387ee83e57ef",
+        "firmware_sha256": "6e21af70cf3ea9fb75e6e7088fa7c99b05f9d2b1ba6096d3364c6e9f39f0b44d"
+      },
+      {
+        "mode": "bram",
+        "latency": 154,
+        "jitter": 31,
+        "reorder": 0,
+        "maximum": 1247,
+        "firmware_source_sha256": "991663018a761e9cf3a98ca641ff00ca9911f85cb5e632507a8f387ee83e57ef",
+        "firmware_sha256": "14d3960cb8455eee40d971a903354d3a4e29d87dc97e3387e7cb52befacb729b"
+      },
+      {
+        "mode": "bram",
+        "latency": 154,
+        "jitter": 31,
+        "reorder": 1,
+        "maximum": 1074,
+        "firmware_source_sha256": "991663018a761e9cf3a98ca641ff00ca9911f85cb5e632507a8f387ee83e57ef",
+        "firmware_sha256": "1b16633da907cc33796dedf18c6ca1b890b28266b4b7177f0b119d4b9b699df3"
+      }
+    ]
+  },
+  "latencies": [
+    1,
+    38,
+    80,
+    144,
+    154,
+    160
+  ],
+  "profiles": {
+    "bram": {
+      "jitter0_reorder0": [
+        392,
+        441,
+        513,
+        697,
+        862,
+        977
+      ],
+      "jitter0_reorder1": [
+        395,
+        498,
+        521,
+        711,
+        961,
+        989
+      ],
+      "jitter31_reorder0": [
+        395,
+        483,
+        650,
+        971,
+        1247,
+        915
+      ],
+      "jitter31_reorder1": [
+        392,
+        550,
+        668,
+        984,
+        1074,
+        914
+      ]
+    },
+    "ddr": {
+      "jitter0_reorder0": [
+        386,
+        436,
+        679,
+        953,
+        990,
+        1020
+      ],
+      "jitter0_reorder1": [
+        386,
+        436,
+        701,
+        974,
+        1005,
+        1036
+      ],
+      "jitter31_reorder0": [
+        380,
+        450,
+        745,
+        1001,
+        1059,
+        1078
+      ],
+      "jitter31_reorder1": [
+        387,
+        543,
+        639,
+        1048,
+        1061,
+        1111
+      ]
+    }
+  }
+}

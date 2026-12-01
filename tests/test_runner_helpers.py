@@ -17,6 +17,7 @@
 import importlib.util
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -652,8 +653,10 @@ def test_ddr_model_timing_needs_a_seed_and_the_soc(
 @pytest.mark.parametrize(
     ("seed", "latency", "arguments", "external", "response_cycles"),
     [
+        ("", None, (), "", 80),
         ("", "", (), "", 80),
-        ("46543522440-test-verilator-63", "", (), "", 161),
+        ("46543522440-test-verilator-63", None, (), "", 161),
+        ("46543522440-test-verilator-63", "  ", (), "", 87),
         ("46543522440-test-verilator-63", "38", (), "", 45),
         ("46543522440-test-verilator-63", "38", ("-GDDR_MODEL_LATENCY=144",), "", 151),
         (
@@ -664,15 +667,25 @@ def test_ddr_model_timing_needs_a_seed_and_the_soc(
             198,
         ),
         ("", "80", (), "-GDDR_MODEL_LATENCY=154 -GDDR_MODEL_REORDER=0", 154),
+        (
+            "",
+            None,
+            (),
+            "-GDDR_MODEL_LATENCY=32'h10 -GDDR_MODEL_LATENCY_JITTER=8'd31 -GDDR_MODEL_REORDER=1'b1",
+            54,
+        ),
+        ("", "32'h50", (), "", 80),
     ],
 )
+@pytest.mark.parametrize("mem_config", ("bram", "ddr"))
 def test_irq_latency_build_uses_configured_memory_budget(
     monkeypatch: pytest.MonkeyPatch,
     seed: str,
-    latency: str,
+    latency: str | None,
     arguments: tuple[str, ...],
     external: str,
     response_cycles: int,
+    mem_config: str,
 ) -> None:
     """The program budget follows the effective DDR draw and explicit overrides."""
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
@@ -680,8 +693,9 @@ def test_irq_latency_build_uses_configured_memory_budget(
 
     monkeypatch.setenv("FROST_DDR_MODEL_SEED", seed)
     monkeypatch.delenv("DDR_MODEL_LATENCY", raising=False)
-    if latency:
+    if latency is not None:
         monkeypatch.setenv("DDR_MODEL_LATENCY", latency)
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", mem_config)
     monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", external)
     monkeypatch.setenv("EXTRA_CFLAGS", "-DTRIALS=8")
     observed = []
@@ -696,8 +710,119 @@ def test_irq_latency_build_uses_configured_memory_budget(
     )
     try:
         assert runner._compile_app()
-        assert observed == [f"-DTRIALS=8 -DIRQ_DDR_RESPONSE_CYCLES={response_cycles}"]
+        ifill = response_cycles if mem_config == "ddr" else 80
+        from irq_latency_limits import stream_limit
+
+        timing = runner._irq_ddr_parameters()
+        stream = stream_limit(
+            timing["DDR_MODEL_LATENCY"],
+            timing["DDR_MODEL_LATENCY_JITTER"],
+            timing["DDR_MODEL_REORDER"],
+            mem_config,
+        )
+        assert observed == [
+            f"-DTRIALS=8 -DIRQ_DDR_RESPONSE_CYCLES={response_cycles} -DIRQ_IFILL_RESPONSE_CYCLES={ifill} -DSTREAM_LIMIT_CYCLES={stream}"
+        ]
+        environment = runner.setup_environment()
+        if latency is not None:
+            assert environment["DDR_MODEL_LATENCY"].isdigit()
+        assert "'" not in environment["FROST_DDR_TIMING_ARGS"]
         assert os.environ["EXTRA_CFLAGS"] == "-DTRIALS=8"
+    finally:
+        runner.restore_environment()
+
+
+@pytest.mark.parametrize(
+    "value", ("-1", "32'hx", "8'shff", "0'h0", "8'h100", "4294967296", "80+1")
+)
+def test_irq_latency_rejects_unknown_or_overflowing_parameters(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """An unreadable memory configuration cannot silently enlarge the budget."""
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", f"-GDDR_MODEL_LATENCY={value}")
+    runner = test_run_cocotb.CocotbRunner.for_test("irq_take_latency")
+    try:
+        with pytest.raises(ValueError):
+            runner._irq_ddr_response_cycles()
+    finally:
+        runner.restore_environment()
+
+
+def test_irq_latency_replaces_owned_macros_without_losing_quoted_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated runner macros produce one definition and other flags survive."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
+    import compile_app
+
+    original = "-DTRIALS=8 -DNOTE='hello world' -DIRQ_DDR_RESPONSE_CYCLES=999 -D IRQ_DDR_RESPONSE_CYCLES=777 -DIRQ_IFILL_RESPONSE_CYCLES=666"
+    monkeypatch.setenv("EXTRA_CFLAGS", original)
+    monkeypatch.delenv("FROST_DDR_MODEL_SEED", raising=False)
+    monkeypatch.delenv("DDR_MODEL_LATENCY", raising=False)
+    monkeypatch.setenv(
+        "FROST_VERILATOR_EXTRA_ARGS",
+        "-GDDR_MODEL_LATENCY=32'hA0 -GDDR_MODEL_LATENCY_JITTER=31 -GDDR_MODEL_REORDER=1",
+    )
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "bram")
+    seen = []
+
+    def compile_fixture(*args: object, **kwargs: object) -> bool:
+        seen.extend(shlex.split(os.environ["EXTRA_CFLAGS"]))
+        return True
+
+    monkeypatch.setattr(compile_app, "compile_app", compile_fixture)
+    runner = test_run_cocotb.CocotbRunner.for_test("irq_take_latency")
+    try:
+        assert runner._compile_app()
+        from irq_latency_limits import stream_limit
+
+        assert seen == [
+            "-DTRIALS=8",
+            "-DNOTE=hello world",
+            "-DIRQ_DDR_RESPONSE_CYCLES=198",
+            "-DIRQ_IFILL_RESPONSE_CYCLES=80",
+            f"-DSTREAM_LIMIT_CYCLES={stream_limit(160, 31, 1, 'bram')}",
+        ]
+        assert os.environ["EXTRA_CFLAGS"] == original
+        assert (
+            runner.setup_environment()["FROST_DDR_TIMING_ARGS"]
+            == "-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=31 -GDDR_MODEL_REORDER=1"
+        )
+    finally:
+        runner.restore_environment()
+
+
+@pytest.mark.parametrize(
+    "stream_flag", ("-DSTREAM_LIMIT_CYCLES=123", "-D STREAM_LIMIT_CYCLES=123")
+)
+def test_irq_latency_explicit_limits_allow_manual_memory_settings(
+    monkeypatch: pytest.MonkeyPatch, stream_flag: str
+) -> None:
+    """Explicit caps bypass calibration while keeping other limit overrides."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
+    import compile_app
+
+    flags = f"{stream_flag} -DLIMIT_CYCLES=0 -DCHASE_LIMIT_CYCLES=77 -DMIXED_LIMIT_CYCLES=88"
+    monkeypatch.setenv("EXTRA_CFLAGS", flags)
+    monkeypatch.delenv("FROST_DDR_MODEL_SEED", raising=False)
+    monkeypatch.setenv("DDR_MODEL_LATENCY", "161")
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "")
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "ddr")
+    seen = []
+
+    def compile_fixture(*args: object, **kwargs: object) -> bool:
+        seen.extend(shlex.split(os.environ["EXTRA_CFLAGS"]))
+        return True
+
+    monkeypatch.setattr(compile_app, "compile_app", compile_fixture)
+    runner = test_run_cocotb.CocotbRunner.for_test("irq_take_latency")
+    try:
+        assert runner._compile_app()
+        assert seen == shlex.split(flags) + [
+            "-DIRQ_DDR_RESPONSE_CYCLES=161",
+            "-DIRQ_IFILL_RESPONSE_CYCLES=161",
+        ]
+        assert os.environ["EXTRA_CFLAGS"] == flags
     finally:
         runner.restore_environment()
 

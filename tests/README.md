@@ -460,26 +460,46 @@ that trap entry waits for the stores to drain.
 
 `irq_take_latency` measures delegated STI, LCOFI, SEI and nested STI from
 23 supervisor instruction mixes. Every trial must take its interrupt.
-With `R = DDR_MODEL_LATENCY + DDR_MODEL_LATENCY_JITTER + (DDR_MODEL_REORDER ? 7 : 0)`,
-ordinary patterns allow `200 + max(0, R - 80)` cycles. This preserves the
-200-cycle default and accounts for one already accepted instruction fill
-delaying the handler's first `time` read after a prompt trap redirect.
-The DDR-bound `chase`, `st_stream` and `mixed` patterns allow
-`max(1000, 200 + 10 * R)` cycles.
-The runner passes the effective settings to the program build, including the
-seed draw and registry or external overrides. This preserves the original
-1,000-cycle allowance at the unseeded 80-cycle DDR default and retains it as
-a floor for cache/control overhead at faster DDR settings. It is a regression
-envelope for the program's trial phases, not a general architectural bound.
-The stream can leave 16 SQ stores and four L1D records; the head and one
-lookahead acquisition can overlap, budgeting ten intervals for 20 records.
+Ordinary patterns keep a 200-cycle limit in BRAM mode. In DDR mode their
+limit is `200 + max(0, R - 80)`, with
+`R = DDR_MODEL_LATENCY + DDR_MODEL_LATENCY_JITTER + (DDR_MODEL_REORDER ? 7 : 0)`.
+That extra allowance covers one already accepted instruction fill delaying the
+handler's first `time` read after a prompt trap redirect. BRAM fetches never
+use DDR, so they receive no instruction-fill allowance.
+
+`chase` and `mixed` each have a separate 100-cycle limit. Only `st_stream`
+uses a multi-store drain budget: `ceil(7 * P / 5)`, a fixed 40% margin over
+the reference profile `P`. The profile in
+`fixtures/irq_take_latency_profile.json` records DDR latencies
+1, 38, 80, 144, 154 and 160, jitter 0 and 31, and reorder off and on, for
+BRAM and DDR code. `irq_latency_limits.py` interpolates linearly in latency
+and jitter using exact arithmetic; memory tier and reorder select separate
+curves. The reference is fixed data, never the result of the current test.
+Four trials sample different cache and prefetch states and positions in the
+DDR delay sequence, so the maximum can fall at a slower setting.
+Automatic limits cover the CI domain of latency 1..160 and jitter 0..31;
+other memory settings require an explicit `STREAM_LIMIT_CYCLES` override.
+It includes the controller floor at fast DDR and the measured overlap from
+the default L2 prefetcher (eight lines ahead, three data requests in flight)
+in addition to the head and lookahead L1D acquisitions. Counting ten
+serialized DDR responses for 16 SQ stores and four L1D records would miss
+that prefetch overlap and hide its loss.
+
 Trap entry stops retirement and waits for committed SQ entries and L1D store
 records; cold partial stores can need DDR fills to acquire ownership. It does
-not require every dirty cache line to be written back to DDR. A fixed limit
-therefore misclassifies a slower configured memory as an interrupt regression.
-`LIMIT_CYCLES` and `CHASE_LIMIT_CYCLES` can explicitly replace the ordinary
-and memory-bound limits in a manual program build. `LIMIT_CYCLES=0` still
-reports without enforcing limits.
+not require every dirty cache line to be written back to DDR. The profile is
+a regression envelope for the default prefetch-enabled configuration and the
+program's four trial phases, not an architectural bound.
+
+The runner applies the same defaults, seed draw, registry pins and external
+overrides to the program budget and simulator. Empty `DDR_MODEL_LATENCY`
+selects the 80-cycle default; numeric sized Verilog literals are normalized
+to decimal. Prior runner-owned response-budget definitions in `EXTRA_CFLAGS`
+are replaced, while other flags and explicit `LIMIT_CYCLES`,
+`CHASE_LIMIT_CYCLES`, `MIXED_LIMIT_CYCLES` and `STREAM_LIMIT_CYCLES` overrides
+remain available. `LIMIT_CYCLES=0` reports without enforcing limits.
+A manual build defaults to the 80/0/0 BRAM reference; configured simulation
+runs receive their store-stream budget from the runner.
 
 `l2_capacity_chase_smoke` checks the dependent-load measurement program
 with 8, 16 and 32 KiB working sets and a 4 MiB L2 in the real-program shards.
