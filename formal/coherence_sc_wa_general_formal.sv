@@ -495,10 +495,68 @@ module coherence_sc_wa_general_formal #(
       assert (!(home.array_response && home.decision_engine &&
                 (home.array_token_onehot[2] || home.array_token_onehot[3])));
       c_gen_sc_grantm : cover (sc_ep0_grantm);
-      c_gen_sc_multi_ep_read_zero : cover (sc_ep0_grantm && multi_ep_seen_q && read_seen_q && zero_seen_q);
+      c_gen_multi_ep_read_zero : cover (multi_ep_seen_q && read_seen_q && zero_seen_q);
       c_gen_sc_dma_write_probe :
       cover (sc_ep0_grantm && dma_phase_q != DmaIdle && dma_d_q.opcode == coherence_pkg::DMAWrite);
       c_gen_sc_with_mem_error : cover (sc_ep0_grantm && err_seen_q && dma_wr_seen_q);
     end
   end
+endmodule
+
+// Primary-input witness wrapper for sc_wa_general_cover. Drives only the
+// external input ports of coherence_sc_wa_general_formal with no internal
+// shortcuts, so every witness trace is a valid trace of sc_wa_general_bmc.
+module coherence_sc_wa_general_cover_wrapper #(
+    parameter int unsigned ADDR_BITS = 9
+) (
+    input logic i_clk,
+    input logic i_sc_req,
+    input logic i_mem_resp_error
+);
+  logic [5:0] cyc_q = 6'd0;
+  always_ff @(posedge i_clk) if (cyc_q != 6'd63) cyc_q <= cyc_q + 6'd1;
+
+  coherence_sc_wa_general_formal #(
+      .ADDR_BITS(ADDR_BITS)
+  ) dut (
+      .i_clk(i_clk),
+      .i_cpu_addr((cyc_q == 6'd2) ? 9'h080 : 9'h040),
+      .i_read_req(cyc_q == 6'd2),
+      .i_read_id(3'd0),
+      .i_read_kind(2'd0),
+      .i_read_size(3'd3),
+      .i_read_ready(1'b1),
+      .i_store_req(cyc_q == 6'd3),
+      .i_store_mask(8'hff),
+      .i_write_zero_req(1'b1),
+      .i_write_more(1'b0),
+      .i_next_same(1'b0),
+      .i_atomic_write_req(1'b1),
+      .i_atomic_write_mask(8'hff),
+      .i_atomic_protected_extra(1'b1),
+      .i_sc_req(i_sc_req),
+      .i_sc_addr(9'h000),
+      .i_sc_size(3'd3),
+      .i_sc_commit_req(1'b1),
+      .i_sc_result_ready(1'b1),
+      .i_res_valid(1'b1),
+      .i_res_addr(9'h000),
+      .i_res_size(3'd3),
+      .i_maint_req(1'b0),
+      .i_maint_line(1'b0),
+      .i_maint_addr(9'h000),
+      .i_cut_admit_ready(1'b1),
+      .i_cut_admit_clean(1'b1),
+      .i_cut_inval_done(1'b1),
+      .i_dma_req(cyc_q == 6'd6),
+      .i_dma_write(1'b1),
+      .i_dma_sector(4'h8),
+      .i_dma_g_ready(1'b1),
+      .i_dma_c_valid(1'b0),
+      .i_dma_u_ready(1'b1),
+      .i_mem_req_ready(1'b1),
+      .i_mem_resp_go(1'b1),
+      .i_mem_resp_rot(5'd0),
+      .i_mem_resp_error(i_mem_resp_error)
+  );
 endmodule

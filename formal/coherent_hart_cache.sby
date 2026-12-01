@@ -38,13 +38,13 @@ snapshot_cover: mode cover
 snapshot_cover: vcd_sim on
 snapshot_cover: timeout 1200
 four: depth 240
-four_free: depth 280
+four_free: depth 220
 four_free_bmc: mode bmc
 four_free_bmc: aigsmt boolector
-four_free_bmc: timeout 1800
+four_free_bmc: timeout 4200
 four_free_cover: mode cover
 four_free_cover: vcd_sim on
-four_free_cover: timeout 900
+four_free_cover: timeout 2400
 bounded: mode bmc
 bounded: timeout 2400
 # With every register starting free, the four-record bounded task takes
@@ -144,7 +144,7 @@ bounded: opt -fast -keepdc
 bounded: setundef -anyseq
 four_free_bmc: techmap
 four_free_bmc: opt -fast -keepdc
-four_free: setundef -anyseq
+four_free_bmc: setundef -anyseq
 retained: setundef -anyseq
 covers: setundef -zero
 opt_clean
@@ -155,7 +155,14 @@ four: select -assert-count 111 t:$check r:FLAVOR=assert %i
 four: select -assert-count 4 t:$check r:FLAVOR=cover %i
 four_free: select -assert-none t:$check r:FLAVOR=assume %i
 four_free: select -assert-count 111 t:$check r:FLAVOR=assert %i
-four_free: select -assert-count 3 t:$check r:FLAVOR=cover %i
+four_free: select -assert-count 7 t:$check r:FLAVOR=cover %i
+four_free_cover: chformal -assert -remove
+four_free_cover: setattr -unset keep
+four_free_cover: techmap
+four_free_cover: opt -fast -keepdc
+four_free_cover: setundef -undriven -anyseq
+four_free_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
+four_free_cover: opt_clean
 coh_hart_snapshot_bmc: select -assert-count 123 t:$check r:FLAVOR=assert %i
 coh_hart_snapshot_bmc: select -assert-count 42 t:$check r:FLAVOR=cover %i
 

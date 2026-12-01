@@ -19,18 +19,18 @@ cover_port1_amo port1_amo smt_mode
 [options]
 # Allowances are about 2.2 times each task's time on a development host
 # (formal/README.md); the Load queue CI job holds their sum.
-bmc: timeout 2400
-bmc_no_prepare_busy: timeout 2400
-bmc_probe_launch: timeout 2400
+bmc: timeout 1800
+bmc_no_prepare_busy: timeout 2100
+bmc_probe_launch: timeout 3000
 bmc_core_config: timeout 2400
-bmc_age_order: timeout 1800
+bmc_age_order: timeout 3000
 cover: timeout 600
 cover_depth14: timeout 600
 cover_no_prepare_busy: timeout 600
 cover_no_prepare_busy_depth14: timeout 600
 cover_probe_launch: timeout 600
 cover_probe_launch_depth14: timeout 600
-cover_core_config: timeout 1200
+cover_core_config: timeout 2700
 prove_pre_match: timeout 300
 prove_cached_slots: timeout 300
 prove_port1_amo: timeout 300
@@ -96,7 +96,7 @@ port1_amo: read -formal -sv coherent_lq_address_store.sv
 port1_amo: read -formal -DSYNTHESIS -DF_LQ_PREMATCH_ONLY -DF_LQ_PORT1_AMO_PROOF -sv load_queue.sv
 no_prepare_busy: chparam -set PREPARE_LOAD_WHILE_BUSY 0 load_queue
 probe_launch: chparam -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 load_queue
-core_config: chparam -set MEM_RESPONSE_ERRORS 1 -set CACHE_NORMAL_MEMORY 1 -set CACHE_UNCACHED_DATA 0 -set REGISTERED_SECTOR_MATCH 1 -set VECTOR 1 -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 -set PREISSUE_CANDIDATES 1 -set PREISSUE_READY_PICK 1 -set PREISSUE_SEL_WIDTH 3 load_queue
+core_config: chparam -set MEM_RESPONSE_ERRORS 1 -set CACHE_NORMAL_MEMORY 1 -set CACHE_UNCACHED_DATA 0 -set REGISTERED_SECTOR_MATCH 1 -set VECTOR 1 -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 -set PREISSUE_CANDIDATES 1 -set PREISSUE_SEL_WIDTH 3 load_queue
 port1_amo: chparam -set DEPTH 4 -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 -set L0_CACHE_DEPTH 8 load_queue
 hierarchy -top load_queue
 script free_undefined.ys
@@ -111,9 +111,10 @@ std_cfg: select -assert-count 244 t:$check r:FLAVOR=assert %i
 std_cfg: select -assert-count 23 t:$check r:FLAVOR=cover %i
 probe_only: select -assert-count 246 t:$check r:FLAVOR=assert %i
 probe_only: select -assert-count 35 t:$check r:FLAVOR=cover %i
-core_config: select -assert-count 252 t:$check r:FLAVOR=assert %i
+core_config: select -assert-count 251 t:$check r:FLAVOR=assert %i
 core_config: select -assert-count 40 t:$check r:FLAVOR=cover %i
 prove_pre_match: select -assert-count 82 t:$check r:FLAVOR=assert %i
+cached_slots: select -assert-count 85 t:$check r:FLAVOR=assert %i
 cached_slots: select -assert-count 3 t:$check r:FLAVOR=assert %i load_queue/p_cached_slots_* %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc

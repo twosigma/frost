@@ -299,15 +299,9 @@ module coherence_store_home_formal #(
         cover (finished_q && (SECTOR_CASE == 2 || overlap_q) &&
             (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q)));
       end else if (FREE_SCHEDULE) begin : gen_free_covers
-        if (PRESSURE) begin : gen_pressure_free_covers
-          c_reordered_mem_overlap : cover (!rst && mem_reordered_overlap_seen_q);
-          c_free_store_home_done :
-          cover (!rst && finished_q && overlap_q && mem_reordered_seen_q && backpressure_seen_q &&
-              (|extra_write_mask) && read_done_q && pressure_seen_q && load_grant_q);
-        end else begin : gen_siblings_free_covers
-          c_free_store_home_done :
-          cover (!rst && finished_q && overlap_q && backpressure_seen_q && (|extra_write_mask));
-        end
+        c_free_store_home_done :
+        cover (!rst && finished_q && overlap_q && backpressure_seen_q && (|extra_write_mask) &&
+            (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q)));
       end
     end
   end

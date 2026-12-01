@@ -16,10 +16,10 @@ link_bmc_siblings_second bmc siblings linked ordinary_link second_watch linked_b
 link_bmc_pressure bmc pressure deep_link linked first_watch
 link_bmc_pressure_second bmc pressure deep_link linked second_watch
 link_cover_pressure covers pressure deep_link linked compact_covers
-bmc_free_siblings free_bmc free_sched siblings free_ordinary
-cover_free_siblings free_covers free_sched siblings free_ordinary
-bmc_free_pressure free_bmc free_sched pressure free_deep
-cover_free_pressure free_covers free_sched pressure free_deep
+bmc_free_siblings free_bmc free_sched siblings free_ordinary free_siblings
+cover_free_siblings free_covers free_sched siblings free_ordinary free_siblings
+bmc_free_pressure free_bmc free_sched pressure free_deep free_pressure
+cover_free_pressure free_covers free_sched pressure free_deep free_pressure
 
 [options]
 bmc: mode bmc
@@ -41,9 +41,11 @@ cover_pressure: depth 235
 link_cover_pressure: depth 250
 timeout 2400
 compact_covers: timeout 900
-free_covers: timeout 900
+cover_free_siblings: timeout 1200
+cover_free_pressure: timeout 1200
 bmc: timeout 900
-free_bmc: timeout 1800
+bmc_free_siblings: timeout 3600
+bmc_free_pressure: timeout 5400
 bmc: aigsmt boolector
 free_bmc: aigsmt boolector
 
@@ -100,12 +102,12 @@ free_bmc: opt -fast -keepdc
 free_bmc: select -assert-none t:$check r:FLAVOR=assume %i
 free_bmc: select -assert-none t:$assume
 free_bmc: select -assert-count 16 t:$check r:FLAVOR=assert %i
-free_bmc: select -assert-count 2 t:$check r:FLAVOR=cover %i
+free_sched: select -assert-count 1 t:$check r:FLAVOR=cover %i
 free_bmc: select -clear
 free_covers: select -assert-none t:$check r:FLAVOR=assume %i
 free_covers: select -assert-none t:$assume
 free_covers: select -assert-count 16 t:$check r:FLAVOR=assert %i
-free_covers: select -assert-count 2 t:$check r:FLAVOR=cover %i
+free_covers: chformal -assert -remove
 free_covers: select -clear
 bmc_siblings: select -assert-count 16 t:$check r:FLAVOR=assert %i
 bmc_siblings_second: select -assert-count 16 t:$check r:FLAVOR=assert %i

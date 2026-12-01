@@ -90,6 +90,12 @@ module coherent_hart_cache_formal #(
   (* anyconst *)logic [3:0] cover_scenario;
   logic [6:0] cover_cycle_q = 0;
   always_ff @(posedge i_clk) if (cover_cycle_q != 127) cover_cycle_q <= cover_cycle_q + 1;
+`ifdef COH_MAINT_FREE_COVER
+  // Free-running phase counter so periodic channel stalls keep cycling past
+  // cycle 127 when cover_cycle_q saturates.
+  logic [1:0] free_phase_q = 0;
+  always_ff @(posedge i_clk) free_phase_q <= free_phase_q + 2'd1;
+`endif
   if (COVER_MODE) begin : gen_cover_schedule
     logic before_fetch_q = 0, after_fetch_q = 0, walked_q = 0;
     logic [2:0] fetch_count_q = 0, walk_count_q = 0;
@@ -117,23 +123,22 @@ module coherent_hart_cache_formal #(
       discard = 0;
 `elsif COH_MAINT_FOUR
 `ifdef COH_MAINT_FREE_COVER
-      assume (cover_scenario <= 1);
       imem_done = 1;
       accept_put = 1;
-      finish_put = cover_cycle_q[0];
+      finish_put = free_phase_q[0];
       permit_lookup = 1;
       permit_data = 1;
-      permit_update = cover_cycle_q[0];
-      permit_c = (cover_cycle_q[1:0] != 2'b11);
-      permit_g = (cover_cycle_q[1:0] != 2'b10);
-      permit_u = (cover_cycle_q[1:0] != 2'b01);
+      permit_update = free_phase_q[0];
+      permit_c = (free_phase_q != 2'b11);
+      permit_g = (free_phase_q != 2'b10);
+      permit_u = (free_phase_q != 2'b01);
       start_store = cover_cycle_q >= 3;
       request_fence = !fence_seen_q;
       fetch_sector = fetch_count_q[0];
       fetch = fence_seen_q && fetch_count_q < 2;
       walk = fence_seen_q && !walked_q;
-      read_error = (cover_scenario == 1);
-      discard = (cover_scenario == 1 && line_resp && line_error);
+      read_error = cover_scenario[0];
+      discard = (cover_scenario[0] && line_resp && line_error);
 `else
       assume (cover_scenario == 0);
       imem_done = 1;

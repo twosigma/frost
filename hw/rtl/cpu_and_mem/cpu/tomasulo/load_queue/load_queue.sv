@@ -5949,6 +5949,36 @@ module load_queue #(
     if (f_past_valid) assume (i_rst_n);
   end
 
+  if (PREISSUE_CANDIDATES) begin : gen_formal_preissue_contract
+    always_comb begin
+      if (i_rst_n && i_pre_issue_needs_lq) begin
+        assume (i_pre_issue_rob_tag ==
+            i_pre_issue_rob_tags[i_pre_issue_sel*ReorderBufferTagWidth +: ReorderBufferTagWidth]);
+        // MEM_RS and DMMU S1->S2 advance a tag out of pre-issue when it
+        // delivers i_addr_update, so the same ROB tag never pre-issues on the
+        // cycle its address update arrives.
+        if (i_addr_update.valid) assume (i_pre_issue_rob_tag != i_addr_update.rob_tag);
+      end
+    end
+    if (PREISSUE_READY_PICK) begin : gen_formal_ready_pick_contract
+      wire [PREISSUE_RS_DEPTH-1:0] f_sel_ready =
+          i_pre_issue_ready[i_pre_issue_sel*PREISSUE_RS_DEPTH +: PREISSUE_RS_DEPTH];
+      logic [ReorderBufferTagWidth-1:0] f_sel_pick_tag;
+      always_comb begin
+        f_sel_pick_tag = i_pre_issue_entry_tags[0 +: ReorderBufferTagWidth];
+        for (int rs_entry = PREISSUE_RS_DEPTH - 1; rs_entry >= 0; rs_entry--) begin
+          if (f_sel_ready[rs_entry])
+            f_sel_pick_tag = i_pre_issue_entry_tags[rs_entry*ReorderBufferTagWidth +:
+                                                    ReorderBufferTagWidth];
+        end
+        if (i_rst_n && i_pre_issue_needs_lq) begin
+          assume (i_pre_issue_rob_tag ==
+              (i_pre_issue_direct ? i_pre_issue_direct_tag : f_sel_pick_tag));
+        end
+      end
+    end
+  end
+
   // Every SQ quarter must see the same address for a live staged probe.
   always_comb begin
     if (i_rst_n && sq_check_pending) begin

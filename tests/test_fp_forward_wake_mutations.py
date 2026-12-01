@@ -454,7 +454,7 @@ def _prepare_sby(proof: Path, mutation: Mutation) -> None:
             script = _replace_once(
                 script,
                 "\ncover: select -assert-count 10 t:$check r:FLAVOR=cover %i\n",
-                "\ncover: select -assert-count 11 t:$check r:FLAVOR=cover %i\n",
+                "\ncover: select -assert-count 14 t:$check r:FLAVOR=cover %i\n",
             )
     else:
         script = _replace_once(script, f"\n{tag}: mode prove\n", f"\n{tag}: mode bmc\n")
