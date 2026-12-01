@@ -54,13 +54,15 @@ retain the exact accumulator dependency, rounding sequence and seed behavior;
 their adder is outside this change.
 
 Before the full-width checkpoint, extend unordered reductions to the lane bank.
-Use a deterministic tree of adjacent active operands within each beat, followed
-by accumulation into the instruction seed. An absent operand is bypassed,
+Use a fixed tree of adjacent element positions within each beat, followed by
+accumulation into the instruction seed. Do not compact active operands: the
+tree layout is independent of the mask. An absent operand is bypassed,
 never replaced by an arithmetic zero. Widen operands exactly before summing,
 retain each node's flags, and return the seed unchanged when no element is
 active. The reference must model this tree explicitly and retain the sequential
 reference for ordered sums. Tree reassociation is permitted only for unordered
-sums; min/max retain the architectural signed-zero and NaN rules.
+sums; min/max retain the architectural signed-zero and NaN rules. These rules
+follow the [RVV 1.0 reduction specification](https://github.com/riscvarchive/riscv-v-spec/blob/v1.0/v-spec.adoc#vector-single-width-floating-point-reduction-instructions).
 
 Each launched element uses the captured rounding mode. Masked, prestart and
 tail slots launch no arithmetic and contribute no flags. OR the returned active

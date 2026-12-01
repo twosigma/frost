@@ -406,10 +406,10 @@ module vec_fp_exec #(
       tag_active_q[tag_tail_q] <= stream_active_q;
     end
     if (stream_result) begin
-      return_byte_q <= tags_q[tag_head_q] << dw;
-      return_data_q <= lane_results;
+      return_byte_q   <= tags_q[tag_head_q] << dw;
+      return_data_q   <= lane_results;
       return_active_q <= tag_active_q[tag_head_q];
-      return_flags_q <= beat_flags;
+      return_flags_q  <= beat_flags;
     end
     if (return_valid_q) begin
       stream_waddr_q <= vd + 5'(return_byte_q >> ByteBits);
@@ -501,8 +501,11 @@ module vec_fp_exec #(
         for (int l = 0; l < LANES; l++) begin
           automatic logic [15:0] ei = beat_idx + 16'(l);
           automatic logic [63:0] a = cut(64'(regs_q[0] >> (8 * int'(ByteBits'(ei << aw)))), aw);
-          automatic logic [63:0] b = scalar_form ? scalar_element_q :
-              cut(64'(regs_q[1] >> (8 * int'(ByteBits'(ei << bw)))), bw);
+          automatic
+          logic [63:0]
+          b = scalar_form ? scalar_element_q : cut(
+              64'(regs_q[1] >> (8 * int'(ByteBits'(ei << bw)))), bw
+          );
           automatic logic [63:0] c = cut(64'(regs_q[2] >> (8 * int'(ByteBits'(ei << dw)))), dw);
           stream_a_q[l] <= dest_a_q ? c : swap_ab_q ? b : a;
           stream_b_q[l] <= swap_ab_q ? a : b;
@@ -546,8 +549,11 @@ module vec_fp_exec #(
         for (int l = 0; l < LANES; l++) begin
           automatic logic [15:0] ei = following_idx + 16'(l);
           automatic logic [63:0] a = cut(64'(regs_q[0] >> (8 * int'(ByteBits'(ei << aw)))), aw);
-          automatic logic [63:0] b = scalar_form ? scalar_element_q :
-              cut(64'(regs_q[1] >> (8 * int'(ByteBits'(ei << bw)))), bw);
+          automatic
+          logic [63:0]
+          b = scalar_form ? scalar_element_q : cut(
+              64'(regs_q[1] >> (8 * int'(ByteBits'(ei << bw)))), bw
+          );
           automatic logic [63:0] c = cut(64'(regs_q[2] >> (8 * int'(ByteBits'(ei << dw)))), dw);
           stream_a_q[l] <= dest_a_q ? c : swap_ab_q ? b : a;
           stream_b_q[l] <= swap_ab_q ? a : b;

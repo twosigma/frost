@@ -324,7 +324,9 @@ async def floating_point_families(dut: Any) -> None:
     lanes = int(dut.LANES.value)
     model = Model(vlen)
     memory = [0] * 32
-    activity = dict(inflight=0, peak=0, streak=0, longest=0, writes=0, launches=0, parallel=0)
+    activity = dict(
+        inflight=0, peak=0, streak=0, longest=0, writes=0, launches=0, parallel=0
+    )
     throughput_checks = 0
 
     async def memory_port() -> None:
@@ -464,18 +466,31 @@ async def floating_point_families(dut: Any) -> None:
         group = vlen // max(aw, dw)
         first_group = (start + group - 1) // group * group
         if name in {"mul", "macc", "wmacc"} and vm and vl >= first_group + group:
-            assert activity["longest"] >= (group + lanes - 1) // lanes, f"{context}: element launch bubbles"
+            assert activity["longest"] >= (group + lanes - 1) // lanes, (
+                f"{context}: element launch bubbles"
+            )
             assert activity["peak"] >= min(group, 4), f"{context}: serialized elements"
             assert activity["parallel"] == min(lanes, group), (
                 f"{context}: did not launch a complete parallel beat"
             )
             throughput_checks += 1
         if not red and name not in {
-            "eq", "ne", "lt", "le", "gt", "ge", "slide1up", "slide1down",
-            "merge", "mv_v_f", "mv_s_f",
+            "eq",
+            "ne",
+            "lt",
+            "le",
+            "gt",
+            "ge",
+            "slide1up",
+            "slide1down",
+            "merge",
+            "mv_v_f",
+            "mv_s_f",
         }:
             active = [i for i in range(start, vl) if vm or (memory[0] >> i) & 1]
-            assert activity["launches"] == len(active), f"{context}: inactive lane launch"
+            assert activity["launches"] == len(active), (
+                f"{context}: inactive lane launch"
+            )
             beats = {i // lanes for i in active}
             assert activity["writes"] == len(beats), f"{context}: unpacked or lost beat"
         assert got_flags == expected_flags, (
