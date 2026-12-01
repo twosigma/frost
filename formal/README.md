@@ -1000,6 +1000,11 @@ maps memory state to registers before the solver runs, preserving undefined
 values with `-keepdc`. All three covers remain, with the same free inputs,
 assumptions and depth 6. Its 9,000-second process allowance covers the larger
 memory issue-order model; the mapped search reaches all three at step 5.
+The abstract functional unit completion search (`cover_fu_depth6`) also maps
+memory state while preserving undefined values. Its three covers, 57
+assumptions and depth 8 stay unchanged; the multiplier covers reach step 6
+and the FP-engine result reaches the CDB at step 7. Its 2,400-second process
+allowance exceeds eleven times the measured 207-second mapped search.
 
 `tomasulo_wrapper_commit_bus` checks the registered commit path at depth 10.
 It reads the wrapper's connections from the 32-entry ROB to the commit

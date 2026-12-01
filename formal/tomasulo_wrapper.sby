@@ -153,6 +153,8 @@ depth6: opt_clean -purge
 prep -top tomasulo_wrapper
 cover_alu_issue: memory_map -keepdc
 cover_alu_issue: opt -fast -keepdc
+cover_fu_depth6: memory_map -keepdc
+cover_fu_depth6: opt -fast -keepdc
 depth6_bmc: memory_map -keepdc
 depth6_bmc: opt -fast -keepdc
 depth6_bmc: techmap
