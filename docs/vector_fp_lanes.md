@@ -1,8 +1,10 @@
 # Vector floating-point lane expansion
 
 Design checkpoint based on `60f01300b22d0d765a7c31e78ba6da857feb6cdb`.
-This note describes the implementation sequence; it does not claim that the
-later steps have passed validation.
+The original design below records the planned expansion. The two-lane stage is
+complete. Wider execution and an unordered reduction tree are deferred after
+the measured gains from two lanes; they have not been implemented. The results
+and follow-up priorities are recorded after the design.
 
 ## Data movement
 
@@ -12,7 +14,8 @@ several elements from each snapshot into separate operand registers. No extra
 VRF read or write ports are needed. A beat uses at most 128 source or destination
 bits: two FP64, four FP32, or eight FP16 elements with Zvfh. Widening and
 narrowing use the greater source/destination width to choose the element count.
-The first implementation caps this count at two; the second raises it to eight.
+The implemented stage caps this count at two. The proposed wider stage would
+raise it to eight.
 
 Align beats to their element count. An unaligned `vstart` suppresses the earlier
 slots in the first beat; `vl` and the saved mask suppress the remaining inactive
@@ -53,7 +56,7 @@ that update packed mask bytes, scalar moves, merges and slides. Ordered sums
 retain the exact accumulator dependency, rounding sequence and seed behavior;
 their adder is outside this change.
 
-Before the full-width checkpoint, extend unordered reductions to the lane bank.
+A future full-width checkpoint would extend unordered reductions to the lane bank.
 Use a fixed tree of adjacent element positions within each beat, followed by
 accumulation into the instruction seed. Do not compact active operands: the
 tree layout is independent of the mask. An absent operand is bypassed,
@@ -80,8 +83,9 @@ clears valid bits and ownership; wide operand registers need no reset.
 3. Run vector FP programs and paired measurements at every VLEN. CoreMark and
    `csr_test` must match the base exactly; every non-FP pair must keep its count
    and no FP pair may regress. Preserve raw results and executable hashes.
-4. Only after the two-lane checks pass, extend unordered reductions and the
-   full beat width, repeating the same checks. Audit all affected descriptions.
+4. The proposed wider stage would repeat these checks after expanding unordered
+   reductions and beat width. That stage is deferred; measure the remaining
+   instruction and memory costs before adding more arithmetic lanes.
 5. Compare physical results with same-day main using the supplied touched-block
    limit and weighted endpoint growth policy. Stop at the widest passing version
    if the larger implementation cannot satisfy those limits. The exception
@@ -92,3 +96,11 @@ arithmetic resources, operation/mask fanout, and packed write formatting. The
 unchanged VRF port count, bounded beat width, specialized lane formats and
 registered boundaries bound those risks; they are not substitutes for measured
 results.
+
+## Measured two-lane result and follow-up plan
+
+The [cycle profile and ranked follow-up plan](vector_fp_profile.md) records
+all 39 FP comparisons, the exact counter partitions, scalar controls and
+conditional ratio projections. Memory admission/service and sequential
+reduction chains account for much more time than element launch width. Full
+beat expansion remains deferred; the committed RTL retains two lanes.
