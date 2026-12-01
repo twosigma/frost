@@ -732,7 +732,22 @@
       "visibility_checks_passed": 65,
       "probe_bindings_preserved": 131,
       "physical_gate": "passed",
-      "full_fast_suites": "pending",
+      "full_fast_suites": {
+        "with_submodules": {
+          "source": "8a54b7049c75949d14b84f06380ff623f0466d6b",
+          "passed": 4790,
+          "skipped": 2,
+          "deselected": 2021,
+          "seconds": 1923.7059268951416
+        },
+        "without_submodules": {
+          "source": "8a54b7049c75949d14b84f06380ff623f0466d6b",
+          "passed": 4787,
+          "skipped": 5,
+          "deselected": 2021,
+          "seconds": 1888.6585137844086
+        }
+      },
       "full_pre_commit": "passed"
     }
   }

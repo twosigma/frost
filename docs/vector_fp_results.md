@@ -90,5 +90,10 @@ paths that the static checker could not resolve. The corrected declarations
 preserve all 131 probe bindings and the exact visibility-rule set; all 65
 visibility checks now pass. No arithmetic RTL changed in this repair.
 
-The full repository hooks pass. Both complete fast suites remain pending on
-this corrected source. Instruction-overlap implementation has not started.
+The full repository hooks pass. On `8a54b7049c75949d14b84f06380ff623f0466d6b`,
+the complete fast suites pass with submodules (4,790 passed, two skipped) and
+without submodules (4,787 passed, five skipped); both deselect 2,021 long or
+separately run cases. Public text is clean. The arithmetic RTL is identical
+to the numerical and physical revision above. This completes E7's checks,
+with the inherited benchmark failure explicitly retained as reported above.
+Instruction overlap is the following checkpoint.
