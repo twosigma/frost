@@ -181,7 +181,11 @@ module vec_hold_rows #(
 `ifndef SYNTHESIS
       logic [IdxW-1:0] ref_idx_lo, ref_idx_hi;
       logic ref_found_lo;
+`ifdef FORMAL
       always_comb begin
+`else
+      always @(posedge i_clk) begin
+`endif
         ref_idx_lo   = '0;
         ref_idx_hi   = '0;
         ref_found_lo = 1'b0;

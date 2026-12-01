@@ -599,7 +599,11 @@ module data_mem_request_router #(
   end
 
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (sim_reset_seen_q
 `ifndef FORMAL
         && !$isunknown(
@@ -955,8 +959,13 @@ module data_mem_request_router #(
 `endif  // FORMAL
 
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q) begin
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q) begin
+`endif
       p_uncached_read_enable_exact :
       assert (o_uncached_read_enable ==
             (VARIABLE_UNCACHED && lq_mem_read_accepted && !lq_mem_request_is_cached));

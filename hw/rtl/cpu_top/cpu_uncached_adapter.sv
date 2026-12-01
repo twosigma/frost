@@ -252,8 +252,13 @@ module cpu_uncached_adapter #(
 `else
   wire sim_reset_seen_q = reset_seen_q;
 `endif
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q) begin
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q) begin
+`endif
       p_resp_ok_exact : assert (i_resp_ok == (i_resp_valid && (i_resp_status == 2'b00)));
       p_req_valid_exact :
       assert (o_req_valid == (!o_fatal_error && (!active_q || response_turnover) &&

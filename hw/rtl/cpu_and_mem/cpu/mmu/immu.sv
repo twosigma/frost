@@ -483,7 +483,11 @@ module immu #(
 
 `ifndef SYNTHESIS
   // Per-entry checks must equal checks of the selected hit's fields.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     for (int p = 0; p < 2; p++) begin
       if (tlb_hit[p] && !$isunknown(
               {tlb_x[p], tlb_u[p], tlb_hi_nonzero[p], tlb_ppn[p], i_priv_u,
@@ -571,7 +575,13 @@ module immu #(
       end
     endcase
   end
+`ifdef FORMAL
   always_comb begin
+`elsif SYNTHESIS
+  always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     // Proofs have no unknown bits, so they check these in every state.
 `ifndef FORMAL
     if (!$isunknown({super_next_ok, res0.clean_hit, ref_super_end}))
@@ -1002,7 +1012,11 @@ module immu #(
 
 `ifndef SYNTHESIS
   // Check result visibility, timing, and tag matching.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(
             {
               i_active,
