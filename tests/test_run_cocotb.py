@@ -3966,7 +3966,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "Integer, fixed-point, mask and permutation results, packed mask logic "
                 "with overlap and vstart boundaries, and Zvkt operand-independent latency"
             ),
-            verilator_extra_args=(f"-GVLEN={vlen}",),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
         for vlen in (128, 256, 512)
     },
