@@ -9,6 +9,14 @@ size_select
 size_select_four_way size_select four
 
 [options]
+bmc: timeout 1500
+bmc_four_way: timeout 2100
+cover: timeout 60
+cover_four_way: timeout 60
+prove: timeout 120
+prove_four_way: timeout 180
+size_select: timeout 60
+size_select_four_way: timeout 60
 bmc: mode bmc
 bmc: depth 24
 prove: mode prove
