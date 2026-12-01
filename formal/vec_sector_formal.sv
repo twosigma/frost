@@ -192,6 +192,8 @@ module vec_sector_formal #(
       .o_unc_req_addr(unc_addr)
   );
 
+  // The descriptor assertion checks these fixed command fields at every
+  // handoff. Constant VMU inputs remove unreachable store logic from the check.
   vec_vmu #(
       .VLEN(VLEN)
   ) mem (
@@ -204,17 +206,17 @@ module vec_sector_formal #(
       .i_page_offset(offset),
       .i_first_elem(first_elem),
       .i_last_elem(last_elem),
-      .i_eew_log2(desc_eew),
-      .i_run_sector(sector),
-      .i_stride2(gather),
+      .i_eew_log2(eew),
+      .i_run_sector(1'b1),
+      .i_stride2(Stride2),
       .i_cancel_run(flush),
       .i_row_stride(64'd0),
       .i_row_count(16'd1),
       .i_active_mask(active),
-      .i_is_store(store),
-      .i_vd_vs3(vd),
-      .i_vmt_idx(vmt),
-      .i_free_vmt_on_done(release_vmt),
+      .i_is_store(1'b0),
+      .i_vd_vs3(5'd8),
+      .i_vmt_idx(IW'(2)),
+      .i_free_vmt_on_done(1'b0),
       .i_seg0(seg0),
       .i_seg1(seg1),
       .o_ready(ready),
@@ -283,7 +285,9 @@ module vec_sector_formal #(
       p_no_uncached_widening :
       assert (!unc_req && !(desc && store) && !(req && req_write) && !fatal && !vmt_done);
       if (desc) begin
-        p_isolated_sector : assert (ready && sector && !release_vmt && gather == stride2);
+        p_isolated_sector :
+        assert (ready && sector && !release_vmt && gather == stride2 &&
+                                      !store && desc_eew == eew && vd == 5'd8 && vmt == IW'(2));
         p_sector_bound : assert (desc_last_offset[12:5] == {1'b0, offset[11:5]});
         p_page_verdict : assert (checked[ppn0==PW'(20'h83100)]);
         p_address :
