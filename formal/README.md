@@ -42,7 +42,8 @@ Run through the pinned Docker image:
 Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
 run. The runner's default timeout is 40 minutes;
-`rs_payload_twin:bmc_operands` has 60 minutes. `csr_file:bmc` has 115 minutes,
+`rs_payload_twin:bmc` has 60 minutes, `bmc_operands` has 95 minutes, and
+`bmc_commit_2` has 140 minutes. `csr_file:bmc` has 115 minutes,
 `csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 105 minutes,
 and `reorder_buffer:bmc` has 110 minutes.
 The 75-minute ROB retirement successor job allows 10 minutes for setup,
@@ -510,7 +511,7 @@ predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
 and both `tomasulo_wrapper_commit_bus` tasks, 234), Block proofs (the flash-valid
 cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
-184), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
+250), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
 shim, engine-op and mutation proofs alongside the store-queue vector hold
 proofs, 140), Vector head MMU (all `vec_head_mmu` tasks, 140), and Other tasks (215, sized by its measured plan plus setup under 80%). Other tasks takes every task that no
 other job selects, so new small equivalence proofs and block proofs go there
@@ -581,15 +582,34 @@ six tasks, now in their own job, take their 2026-11-30 results.
 | `rs_payload_twin` (operand task) | 1 | 1,607.18 | 1,631.33 |
 | `rs_payload_twin` (other tasks) | 6 | 7,687.57 | 7,687.57 |
 
+Local runs on 2026-12-01 with FP activity admission and fence routing changes
+passed all seven payload tasks. The model task took 1,301.86 seconds, the
+second commit 3,283.48, and the operands 2,200.90. The other tasks took
+1,320.76 (`bmc_cdb`), 985.27 (`bmc_cdb_2`), 604.57 (`bmc_commit`) and
+416.54 (`cover_cmo_request`). These are complete process durations, including
+collection and setup, rounded up to a hundredth of a second.
+
+The second-commit task now runs alone in `Payload commit`. For the five
+remaining tasks in `Payload twin`, a 7,000-second task budget exceeds their
+6,829.10-second conservative bound: use the larger CDB results above, the new
+model result, and the previous 1,077.66-second upper bound for each of the
+first-commit and request-cover tasks. `Block proofs` has a rounded
+6,200-second task budget. It covers the previous 4,397.92-second budget with
+the operand budget replaced by 2,200.90 seconds, plus all 724.64 seconds
+of the new reservation-station runs and a separate 313.64-second reserve for
+broadcast proofs. The reserve is the sum of their limits divided by 2.2;
+adding these complete groups is conservative where measurements overlap.
+
 The resulting job budgets include the conservative setup allowance:
 
-| Job | Per-task maxima plus 600-second setup | CI limit | Margin |
+| Job | Task budget plus 600-second setup | CI limit | Margin |
 | --- | ---: | ---: | ---: |
 | Tomasulo wrapper | 6,380.42 seconds (106.34 minutes) | 234 minutes | 2.20 times |
-| Block proofs | 4,997.92 seconds (83.30 minutes) | 184 minutes | 2.21 times |
-| Payload twin | 8,287.57 seconds (138.13 minutes) | 304 minutes | 2.20 times |
+| Block proofs | 6,800.00 seconds (113.33 minutes) | 250 minutes | 2.20 times |
+| Payload twin | 7,600.00 seconds (126.67 minutes) | 304 minutes | 2.40 times |
+| Payload commit | 3,883.48 seconds (64.72 minutes) | 160 minutes | 2.47 times |
 
-Fast tests require exactly these 12, 29 and 6 tasks, exclusive placement of
+Fast tests require exactly these 12, 29, 5 and 1 tasks, exclusive placement of
 every formal case, matching SBY and runner limits for `bmc_amo_same` and for
 the tasks below, each at least 2.2 times its recorded result, and at least 2.2
 times each job's recorded measurements plus setup within the hosted 360-minute
@@ -598,15 +618,14 @@ The existing define-input declarations continue to cover these tasks; the
 runner unit tests check their membership and read scopes.
 
 The slowest payload twin tasks and the wrapper's `bmc_depth6` have matching
-SBY and runner allowances of at least 2.2 times their 2026-11-30 results:
-3,800 seconds for `bmc_cdb` (1,718.09 seconds) and `bmc_cdb_2` (1,653.83),
-5,400 for `bmc_commit_2` (2,426.30), 3,600 for `bmc_operands` (1,607.18) and
-2,500 for `bmc_depth6` (1,104.66). Their former limits, the generic
-2,400-second runner backstop and 2,700 seconds for `bmc_operands`, gave less
-than 2.2 times these results. The payload twin's other
-tasks took at most 1,077.66 seconds and keep the generic backstop. Proof
-scripts, depths, engines, property guards and define inputs keep the same
-values.
+SBY and runner allowances of at least 2.2 times their largest recorded results:
+3,600 seconds for `bmc` (1,301.86 seconds), 3,800 for `bmc_cdb` (1,718.09)
+and `bmc_cdb_2` (1,653.83), 8,400 for `bmc_commit_2` (3,283.48), 5,700 for
+`bmc_operands` (2,200.90), and 2,500 for `bmc_depth6` (1,104.66). The
+first-commit and request-cover tasks keep the generic 2,400-second backstop.
+The two payload jobs also fit the sum of their task allowances plus setup.
+Proof depths, engines, property guards, assumptions and define inputs keep
+the same values; the payload partition audit checks the compiled groups.
 
 In Block proofs, the `rs_mem_broadcast` portable proof (`prove`) took 53
 seconds and the Xilinx LUT proof (`prove_prims`) took 52. Both use depth-2
@@ -776,8 +795,9 @@ which takes the `*_twin` targets other than `rs_payload_twin` and the read
 select's `xilinx` tasks, and also the INT_RS issue-tag copy proofs
 `rs_issue_tag_banks` and `rs_issue_tag_copies` and the tagged predictor's
 table-copy proof `tage_copy_convergence`. The payload twin's operand group runs
-in `Block proofs` and its other six tasks in `Payload twin`; the wrapper and
-its registered commit bus run in `Tomasulo wrapper`.
+in `Block proofs`, its second-commit task in `Payload commit`, and its other
+five tasks in `Payload twin`; the wrapper and its registered commit bus run
+in `Tomasulo wrapper`.
 
 ## Targets
 

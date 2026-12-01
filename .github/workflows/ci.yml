@@ -1977,13 +1977,18 @@ jobs:
               (_twin and not rs_payload_twin) or
               (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence
             timeout_minutes: 180
-          # The payload twin's packet, model and request-cover tasks; its
-          # operand group runs in Block proofs. The limit allows at least 2.2
-          # times their measured time plus ten minutes of setup, as
-          # formal/README.md lists.
+          # The payload twin's model, CDB, first-commit and request-cover tasks.
+          # Its operands run in Block proofs and its second commit has its own
+          # job. These limits include setup and at least 2.2 times the recorded
+          # task budgets in formal/README.md.
           - shard: Payload twin
-            pytest_filter: rs_payload_twin and not rs_payload_twin_bmc_operands
+            pytest_filter: >-
+              rs_payload_twin and not
+              (rs_payload_twin_bmc_operands or rs_payload_twin_bmc_commit_2)
             timeout_minutes: 304
+          - shard: Payload commit
+            pytest_filter: rs_payload_twin_bmc_commit_2
+            timeout_minutes: 160
           # The vector CSR state, the vector memory unit and the vtype tracker:
           # sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
@@ -2059,7 +2064,7 @@ jobs:
               reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               rs_payload_twin_bmc_operands
-            timeout_minutes: 184
+            timeout_minutes: 250
           # Scalar floating-point forward-wake, shim, engine-op and mutation
           # proofs alongside the store-queue vector hold proofs.
           - shard: Floating-point and vector memory

@@ -141,10 +141,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
     ("tomasulo_wrapper", "bmc_depth6"): 2500,
     ("tomasulo_wrapper_commit_bus", "cover"): 360,
+    ("rs_payload_twin", "bmc"): 3600,
     ("rs_payload_twin", "bmc_cdb"): 3800,
     ("rs_payload_twin", "bmc_cdb_2"): 3800,
-    ("rs_payload_twin", "bmc_commit_2"): 5400,
-    ("rs_payload_twin", "bmc_operands"): 3600,
+    ("rs_payload_twin", "bmc_commit_2"): 8400,
+    ("rs_payload_twin", "bmc_operands"): 5700,
     ("coherence_home", "coh_home_cmo_cover"): 6000,
     ("coherence_home", "coh_home_cmo_fast_cover"): 600,
     ("coherent_hart_cache", "coh_hart_maint_prove"): 7200,
@@ -6610,12 +6611,14 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "Store boundary AMO other home"
         ),
         "coherence_store_boundary_bmc_sc": "Store boundary",
+        "rs_payload_twin_bmc_commit_2": "Payload commit",
     }
     # Shards sized directly from their tasks' allowances plus CI setup; the
     # remaining catch-all shards group short partitions under hang backstops
     # and may not hold any multi-hour (> 120 minute) task.
     allowance_shards = (set(dedicated_shards.values()) - {"Store boundary"}) | {
         "Load queue",
+        "Payload twin",
         "Coherence store lookup banks",
         "Coherence home fast",
         "Coherence links pressure",
@@ -6756,8 +6759,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Memory management": 120,
         "Frontend and predictor": 150,
         "Tomasulo wrapper": 234,
-        "Block proofs": 184,
+        "Block proofs": 250,
         "Payload twin": 304,
+        "Payload commit": 160,
         "Floating-point and vector memory": 140,
         "Vector head MMU": 140,
         "Other tasks": 215,
@@ -6804,18 +6808,20 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         for target in FORMAL_TARGETS
         if target.name == "rs_payload_twin"
         for task in target.tasks
-        if task != "bmc_operands"
+        if task not in {"bmc_operands", "bmc_commit_2"}
     }
     assert {
         node.split("[", 1)[1].rstrip("]") for node in selected_by_shard["Payload twin"]
     } == twin_ids
-    assert len(twin_ids) == 6
-    # Per-task maxima across the four newest completed main proof runs and
+    assert len(twin_ids) == 5
+    assert len(selected_by_shard["Payload commit"]) == 1
+    # Conservative task budgets cover the completed main proof runs and
     # current-source local runs; sources and measurements are in formal/README.md.
     measured_s = {
         "Tomasulo wrapper": 5780.42,
-        "Block proofs": 4397.92,
-        "Payload twin": 7687.57,
+        "Block proofs": 6200.00,
+        "Payload twin": 7000.00,
+        "Payload commit": 3283.48,
         "Store boundary AMO same": 5477.64,
         "Coherence L1D grant endpoint 1": 6692,
         "Coherence L1D multi-endpoint grant": 3900,
@@ -6833,10 +6839,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert amo_same_limit_s >= 2.2 * measured_s["Store boundary AMO same"]
     # Local results of the slowest payload twin and wrapper tasks (formal/README.md).
     for target_name, task, result_s in (
+        ("rs_payload_twin", "bmc", 1301.86),
         ("rs_payload_twin", "bmc_cdb", 1718.09),
         ("rs_payload_twin", "bmc_cdb_2", 1653.83),
-        ("rs_payload_twin", "bmc_commit_2", 2426.30),
-        ("rs_payload_twin", "bmc_operands", 1607.18),
+        ("rs_payload_twin", "bmc_commit_2", 3283.48),
+        ("rs_payload_twin", "bmc_operands", 2200.90),
         ("tomasulo_wrapper", "bmc_depth6", 1104.66),
     ):
         limit_s = sby_timeouts[target_name][task]
@@ -6848,7 +6855,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("predictor_fetch_contract_cover_backing", "Frontend and predictor"),
         ("cache_flash_valid_bmc_fast", "Block proofs"),
         ("rs_payload_twin_bmc_operands", "Block proofs"),
-        ("rs_payload_twin_bmc_commit_2", "Payload twin"),
+        ("rs_payload_twin_bmc_commit_2", "Payload commit"),
         ("rs_payload_twin_cover_cmo_request", "Payload twin"),
         ("vec_vmt_vmt_bmc", "Block proofs"),
         ("vec_vmt_cover", "Block proofs"),
@@ -12590,7 +12597,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "0b7442504a8e540bc4b2ed7c582875158ac2c12a9fcaaa4324c7e3c66096424f",
+            "rs_payload_twin.sby": "4c1245daf49ce975596a1af04e3005e12776f25f41e37c92750ebbd2967c0e65",
             "rs_payload_twin_formal.sv": "bf55b92f3eb8eda22aef16b2268c2a1c1f458f946711b536cdc397fbb008ae61",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
@@ -16782,10 +16789,11 @@ def test_fatal_frame_validation(
 @pytest.mark.parametrize(
     "target_name,task,expected_timeout",
     (
+        ("rs_payload_twin", "bmc", 3600),
         ("rs_payload_twin", "bmc_cdb", 3800),
         ("rs_payload_twin", "bmc_cdb_2", 3800),
-        ("rs_payload_twin", "bmc_commit_2", 5400),
-        ("rs_payload_twin", "bmc_operands", 3600),
+        ("rs_payload_twin", "bmc_commit_2", 8400),
+        ("rs_payload_twin", "bmc_operands", 5700),
         ("tomasulo_wrapper", "bmc_depth6", 2500),
         ("csr_file", "bmc", 6900),
         ("csr_file", "bmc_perf_off", 5700),
