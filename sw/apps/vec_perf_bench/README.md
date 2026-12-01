@@ -20,28 +20,31 @@ and cannot use exceptions. The other 65 methods remain exploratory, reporting
 losses without creating exceptions or replacing a strict workload. A method
 can graduate to `PAIR` only with strict wins at all widths.
 
-CI applies the strict comparison to `PAIR` rows, with exactly nine bounded
-early-exit cases: `strlen_empty`, `strcpy_empty`, and `memcmp_first_256` at
-VLEN 128, 256, and 512. Those require vector cycles <= scalar cycles + 32.
-They cannot appear in either known-slower list. All other pairs require vector
-cycles < scalar cycles, unless individually recorded as a known loss. Equality
-fails; integer counts decide even when a printed ratio rounds to 1.000.
-See [the measurements](s1_measurements.md) for the observed startup costs and
-why the fixed allowance is 32 cycles.
+CI applies a strict comparison to every ordinary `PAIR`: an unlisted loss or
+tie fails, and a listed pair that now wins fails until its exception is removed.
+A new ordinary workload must win without adding an exception.
 
-The historical [baseline](baseline.json) retains all 53 original workloads,
-measured on 2026-11-30. Main initially lost 43, 38 and 37 pairs: 118 of 159.
-The original [known-slower list](known_slower.json) remains a subset of those
-118 entries and may only shrink, including against the immediate predecessor.
-The nine early-exit cases leave that ledger when they enter the bounded class.
-A recovery must leave the ledger in the same change; re-adding it is forbidden.
+The bounded short-input class contains exactly 33 workloads at all three
+widths: `strlen_empty`, `strcpy_empty`, `memcmp_first_256`, and the 30
+16/32/64-byte crossover rows. All 99 comparisons require vector cycles <=
+scalar cycles + 32. The fixed allowance is unchanged from the early-exit
+measurements; a crossover that exceeds it fails. These names cannot appear in
+an ordinary exception list. Membership is explicit, so other lengths and future
+workloads remain strict. See [the previous measurements](s1_measurements.md)
+for the original 25-cycle maximum overhead and the seven-cycle margin.
 
-[added_pairs.json](added_pairs.json) freezes the new main measurements and
-roster. Only the requested 16/32/64 crossover cases may establish measured
-initial losses in [added_known_slower.json](added_known_slower.json). That
-ledger also only shrinks. The four grouped `PAIR` methods have no exceptions.
-All later new strict workloads must win without adding exceptions. Historical counts
-and coverage cannot be removed or rewritten, and strict rows cannot become
+The corrected [baseline](baseline.json) is retained exactly from the reviewed
+gate: 53 workloads at each width, measured with one shared compiled boundary.
+It records 118 initial losses (43/38/37). The original
+[known-slower list](known_slower.json) only shrinks from those entries, including
+against the immediate predecessor. Recoveries leave in the same change.
+The earlier measurements with an asymmetric counter spill are superseded.
+
+[added_pairs.json](added_pairs.json) retains the additional workload coverage
+and historical measurements. It authorizes no exceptions. The separate added
+exception file has been removed, and the checker rejects its reintroduction.
+The four grouped `PAIR` methods must win strictly. Historical counts and
+coverage cannot be removed or rewritten, and strict rows cannot become
 experimental rows. [variants.json](variants.json) retains the experimental
 roster and allows promotion into strict coverage.
 
@@ -58,8 +61,8 @@ coverage collection disabled to bound its runtime.
 Each run has a six-million-cycle limit for the expanded roster. The comparisons pin DDR latency to
 80 cycles, jitter and response reordering to zero, and the cocotb seed to 1.
 For comparable cycle counts the performance entries use default zero register
-initialization, matching the archived measurements. They override the job's
-randomized startup setting: even a fixed random seed changes scalar costs
+initialization, matching the archived measurements. They disable startup sweeps
+and override the job's randomized startup setting: even a fixed random seed changes scalar costs
 enough to reverse narrow wins. Optional CSV capture is off in CI.
 
 The original instruction probes remain: four-element `vadd` at m1/m4/m8,
@@ -83,15 +86,17 @@ references. The explicit fused FP kernels use fused operations on both sides;
 ordered dots preserve their ordered accumulation. The original hand-written
 scalar loops are retained only in the historical instruction benchmark section.
 The ordinary memcpy and memset baselines call the repository C library,
-including its word-copy paths. Both m1 and m8 copies also have a paired
-64-bit scalar loop, so byte-at-a-time references cannot hide their overhead.
+including its word-copy paths. Memmove uses the library's byte-wise scalar
+version, and memcmp an inline byte-wise loop with the same algorithm as the
+library's; the memmove sample uses non-overlapping buffers.
+Both m1 and m8 copies also have a paired 64-bit scalar loop, so byte-at-a-time references cannot hide their overhead.
 The scalar half-precision baseline uses Zfhmin conversions and single-precision
 arithmetic with explicit half rounding; the scalar unit does not implement full
 Zfh arithmetic. Any unexpected trap fails the whole program.
 
-Both sides call the same non-inlined measurement function; compiled-assembly
-checks verify the shared interval and reject a control with that attribute removed.
-Each side warms once, then one complete call is measured with `cycle`. A
+Each side warms once, then one complete call is measured with `cycle`. Both
+sides call the same non-inlined measurement function, so their counter reads,
+call sequence and register saves are instruction-identical. A
 `fence rw,rw` before the final counter read charges both sides for completion,
 including outstanding stores. UART output, poisoning, reference copying and
 correctness comparisons are outside the interval. The ratio is vector cycles
@@ -111,8 +116,9 @@ warm and fit in cache. These cases do not establish streaming DDR, multi-hart,
 page-boundary or all-input performance.
 
 `softmax_poly6_f32_n64` uses max subtraction, a degree-six exponential
-polynomial on [-1, 0], sum and normalization. It measures a specified small-model
-approximation, not a general-purpose `expf`. Layer normalization computes mean,
+polynomial on [-1, 0], sum and normalization. Both maximum reductions start
+from the first input; the sample has a maximum below -1 to exercise that rule.
+It measures a specified small-model approximation, not a general-purpose `expf`. Layer normalization computes mean,
 population variance, epsilon 1e-5, reciprocal square root, scale 0.75 and bias
 0.125. Their scalar/vector outputs must agree within 1e-5 times (1 + absolute
 reference value). Other cases use exact comparisons; dyadic FP inputs make
@@ -151,8 +157,8 @@ inspection of the executable found no whole-register vector spills.
 The general string library uses scalar copy/set paths through 64 bytes;
 naturally aligned copies use bounded word accesses and other alignments use
 bytes. Larger spans use e8/m8 unit-stride transfers without over-reading.
-`memcmp` checks up to eight bytes before vector configuration, testing
-n before each next read. String routines check bytes 0..64 with scalar loads
+`memcmp` stays scalar through 32 bytes and checks an eight-byte prefix for
+longer inputs, testing n before each next read. String routines check bytes 0..64 with scalar loads
 that stop at the first NUL or match, without word over-reads. This bounded
 prefix covers the crossover sizes. The first fault-only-first vector strip is
 capped at 16 bytes and subsequent strips at 64, independent of VLEN, so larger
@@ -172,6 +178,6 @@ For service analysis set `FROST_VEC_PERF_TRACE` to a CSV output path. The
 recorder binds named signals in the vector unit, engine, integer/FP executors,
 head MMU, VMU, ROB and scalar queues. `sscratch` contains twice the row ID for
 scalar samples, twice the ID plus one for vector samples, and zero otherwise.
-The markers enclose the counter reads and contribute a small fixed number of
-extra trace cycles, excluded from printed kernel cycles. Stage occupancy can
-overlap; do not sum raw occupancies as if they were disjoint latency.
+The markers enclose the counter reads and contribute a small number of extra
+trace cycles, excluded from printed kernel cycles and counted per window.
+Stage occupancy can overlap; do not sum raw occupancies as if they were disjoint latency.

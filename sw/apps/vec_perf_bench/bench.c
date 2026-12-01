@@ -42,8 +42,8 @@ static inline void drain(void)
 
 static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id)
 {
-    /* Keep both sides in this one function so register saves precede the timer.
-     * Both sides warm once, then measure completed work including the drain.
+    /* Both sides warm once, then measure completed work including the drain.
+     * Keep one compiled boundary so caller register pressure cannot bias a side.
      * No console, reference copying or correctness check is inside the interval. */
     fn();
     drain();

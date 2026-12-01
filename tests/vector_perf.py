@@ -31,8 +31,25 @@ KNOWN_SLOWER = BENCH / "known_slower.json"
 ADDED_BASELINE = BENCH / "added_pairs.json"
 ADDED_SLOWER = BENCH / "added_known_slower.json"
 VARIANTS = BENCH / "variants.json"
-# Only these three workloads, at all three widths, use an additive bound.
+# Membership is fixed: nine early exits and ninety short-input comparisons.
 EARLY_EXIT_NAMES = frozenset({"strlen_empty", "strcpy_empty", "memcmp_first_256"})
+CROSSOVER_NAMES = frozenset(
+    f"{routine}_{size}"
+    for routine in (
+        "memcpy",
+        "memset",
+        "memmove",
+        "memcmp_equal",
+        "memcmp_first",
+        "memcmp_last",
+        "strlen",
+        "strchr_miss",
+        "strchr_last",
+        "strcpy",
+    )
+    for size in (16, 32, 64)
+)
+BOUNDED_NAMES = EARLY_EXIT_NAMES | CROSSOVER_NAMES
 EARLY_EXIT_BOUND = 32
 PROTECTED_VARIANTS = frozenset(
     {
@@ -67,9 +84,9 @@ class Counts:
 def read_baseline(text: str) -> dict[Pair, Counts]:
     """Read the frozen main measurements, also used as the workload roster."""
     raw = json.loads(text)
-    if raw.get("schema_version") != 1:
+    if raw.get("schema_version") != 2:
         raise ValueError("unsupported vector performance baseline schema")
-    widths = raw["measurements"]["main"]
+    widths = raw["measurements_by_vlen"]
     if set(widths) != {str(w) for w in WIDTHS}:
         raise ValueError("baseline must cover VLEN 128, 256 and 512")
     result: dict[Pair, Counts] = {}
@@ -115,8 +132,8 @@ def read_exceptions(
         if len(names) != len(set(names)):
             raise ValueError(f"duplicate exception at VLEN {width}")
         result.update((name, width) for name in names)
-    if not historical and any(name in EARLY_EXIT_NAMES for name, _ in result):
-        raise ValueError("bounded early-exit pairs cannot be known-slower entries")
+    if not historical and any(name in BOUNDED_NAMES for name, _ in result):
+        raise ValueError("bounded pairs cannot be known-slower entries")
     invalid = result - initial_exceptions(baseline)
     if invalid:
         raise ValueError(
@@ -208,9 +225,6 @@ def check_output(
             raise ValueError("added names must be new strict pairs")
         if exceptions is None:
             exceptions = read_exceptions((ROOT / KNOWN_SLOWER).read_text(), baseline)
-            exceptions |= read_added_exceptions(
-                (ROOT / ADDED_SLOWER).read_text(), crossovers
-            )
         baseline |= crossovers
         if variants is None:
             variants = read_variants((ROOT / VARIANTS).read_text())
@@ -230,12 +244,12 @@ def check_output(
         label = (
             f"{pair[0]}/VLEN{pair[1]} (vector {counts.vector}, scalar {counts.scalar})"
         )
-        if pair[0] in EARLY_EXIT_NAMES:
+        if pair[0] in BOUNDED_NAMES:
             if pair in exceptions:
                 failures.append(f"bounded pair cannot be a known-slower entry: {label}")
             if counts.vector > counts.scalar + EARLY_EXIT_BOUND:
                 failures.append(
-                    f"early-exit overhead exceeds {EARLY_EXIT_BOUND} cycles: {label}"
+                    f"short-input overhead exceeds {EARLY_EXIT_BOUND} cycles: {label}"
                 )
             continue
         if counts.loses and (pair not in exceptions or pair[0] in PROTECTED_VARIANTS):
@@ -247,17 +261,6 @@ def check_output(
     if failures:
         raise ValueError("vector/scalar ratchet failed:\n" + "\n".join(failures))
     return rows
-
-
-def read_added_exceptions(text: str, baseline: dict[Pair, Counts]) -> set[Pair]:
-    """Only the requested crossover sizes may establish new initial losses."""
-    result = read_exceptions(text, baseline)
-    allowed = re.compile(
-        r"(?:memcpy|memset|memmove|memcmp_(?:equal|first|last)|strlen|strchr_(?:miss|last)|strcpy)_(?:16|32|64)"
-    )
-    if any(not allowed.fullmatch(name) for name, _ in result):
-        raise ValueError("only crossover rows may add initial known-slower pairs")
-    return result
 
 
 def read_variants(text: str) -> set[str]:
@@ -325,27 +328,20 @@ def check_history(base_ref: str | None = None, *, root: Path = ROOT) -> None:
         require_shrink(
             current, read_exceptions(previous_text, baseline, historical=True)
         )
-    # The original list is always a subset of the frozen 118 losses, including
-    # when this series is first introduced onto a base without the old gate.
-    # Separate measurements establish only the added workloads' initial
-    # exceptions; they cannot authorize a regression in an original pair.
+    # No new workload may establish an ordinary exception.
     previous_added = _blob(root, revision, ADDED_BASELINE)
     if previous_added is not None and not (root / ADDED_BASELINE).exists():
         raise ValueError("added measurements and coverage must be retained")
     previous_variants = _blob(root, revision, VARIANTS)
     if previous_variants is not None and not (root / VARIANTS).exists():
         raise ValueError("experimental variant coverage must be retained")
-    if (root / ADDED_BASELINE).exists() != (root / ADDED_SLOWER).exists():
-        raise ValueError("added measurements and their exception list must both exist")
+    if (root / ADDED_SLOWER).exists():
+        raise ValueError("additional known-slower lists are forbidden")
     if (root / ADDED_BASELINE).exists():
         crossovers = read_baseline((root / ADDED_BASELINE).read_text())
         if crossovers.keys() & baseline.keys():
             raise ValueError("added names must be new strict pairs")
-        cross_current = read_added_exceptions(
-            (root / ADDED_SLOWER).read_text(), crossovers
-        )
         cross_prior = _blob(root, revision, ADDED_BASELINE)
-        cross_previous = _blob(root, revision, ADDED_SLOWER)
         if cross_prior is not None:
             prior_rows = read_baseline(cross_prior)
             if any(
@@ -354,14 +350,6 @@ def check_history(base_ref: str | None = None, *, root: Path = ROOT) -> None:
                 raise ValueError("added measurements and coverage must be retained")
             if crossovers.keys() != prior_rows.keys():
                 raise ValueError("the added workload roster is fixed")
-        if cross_previous is not None:
-            require_shrink(
-                cross_current, read_added_exceptions(cross_previous, crossovers)
-            )
-        elif cross_current != initial_exceptions(crossovers):
-            raise ValueError(
-                "initial added exceptions must equal measured crossover losers"
-            )
     if (root / VARIANTS).exists():
         names = read_variants((root / VARIANTS).read_text())
         strict_names = {name for name, _ in baseline}

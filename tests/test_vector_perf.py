@@ -31,12 +31,13 @@ from vector_perf import (
     Counts,
     EARLY_EXIT_BOUND,
     EARLY_EXIT_NAMES,
+    CROSSOVER_NAMES,
+    BOUNDED_NAMES,
     check_history,
     check_output,
     initial_exceptions,
     parse_output,
     read_variants,
-    read_added_exceptions,
     read_baseline,
     read_exceptions,
 )
@@ -194,15 +195,13 @@ def write_policy(root: Path, known: dict[str, list[str]]) -> None:
     directory = root / BASELINE.parent
     directory.mkdir(parents=True, exist_ok=True)
     raw = {
-        "schema_version": 1,
-        "measurements": {
-            "main": {
-                str(w): [
-                    {"kernel": "loss", "scalar": 100, "vector": 120},
-                    {"kernel": "win", "scalar": 100, "vector": 80},
-                ]
-                for w in WIDTHS
-            }
+        "schema_version": 2,
+        "measurements_by_vlen": {
+            str(w): [
+                {"kernel": "loss", "scalar": 100, "vector": 120},
+                {"kernel": "win", "scalar": 100, "vector": 80},
+            ]
+            for w in WIDTHS
         },
     }
     (root / BASELINE).write_text(json.dumps(raw))
@@ -233,7 +232,7 @@ def test_git_history_rejects_readding_a_removed_pair(tmp_path: Path) -> None:
 
 
 def test_initial_list_can_shrink_and_missing_base_is_an_error(tmp_path: Path) -> None:
-    """Permit measured recoveries on first introduction, but require a known base."""
+    """Allow recovery before landing while requiring a resolvable base."""
     git(tmp_path, "init", "-q")
     before_gate = commit(tmp_path)
     known = {str(w): ["loss"] for w in WIDTHS}
@@ -242,6 +241,12 @@ def test_initial_list_can_shrink_and_missing_base_is_an_error(tmp_path: Path) ->
     known["128"] = []
     write_policy(tmp_path, known)
     check_history(before_gate, root=tmp_path)
+    known["128"] = ["win"]
+    write_policy(tmp_path, known)
+    with pytest.raises(ValueError, match="outside the initial slower pairs"):
+        check_history(before_gate, root=tmp_path)
+    known["128"] = []
+    write_policy(tmp_path, known)
     with pytest.raises(ValueError, match="cannot resolve ratchet base"):
         check_history("no-such-revision", root=tmp_path)
 
@@ -254,10 +259,23 @@ def test_removing_benchmark_coverage_cannot_bypass_the_gate(tmp_path: Path) -> N
     before = commit(tmp_path)
     path = tmp_path / BASELINE
     raw = json.loads(path.read_text())
-    for rows in raw["measurements"]["main"].values():
+    for rows in raw["measurements_by_vlen"].values():
         rows.pop()
     path.write_text(json.dumps(raw))
     with pytest.raises(ValueError, match="workload coverage must be retained"):
+        check_history(before, root=tmp_path)
+
+
+def test_rewriting_initial_counts_cannot_bypass_the_gate(tmp_path: Path) -> None:
+    """Keep the measured reference immutable after its first commit."""
+    git(tmp_path, "init", "-q")
+    write_policy(tmp_path, {str(w): ["loss"] for w in WIDTHS})
+    before = commit(tmp_path)
+    path = tmp_path / BASELINE
+    raw = json.loads(path.read_text())
+    raw["measurements_by_vlen"]["128"][0]["vector"] += 1
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="initial measurements"):
         check_history(before, root=tmp_path)
 
 
@@ -285,45 +303,56 @@ def test_each_width_is_collected_once_with_fixed_memory_and_seed(width: int) -> 
     assert env["COCOTB_RANDOM_SEED"] == "1"
     assert env["FROST_RANDOM_START_SEED"] == ""
     assert env["FROST_RANDOM_START"] == "0"
+    assert env["FROST_STARTUP_SWEEP"] == "0"
     assert int(env["COCOTB_MAX_CYCLES"]) <= 6_000_000
 
 
 @pytest.mark.parametrize("coverage", ("0", "1"))
 @pytest.mark.parametrize("width", WIDTHS)
 def test_job_randomization_cannot_change_the_performance_sample(
-    monkeypatch: pytest.MonkeyPatch, coverage: str, width: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coverage: str, width: int
 ) -> None:
     """Keep archived startup conditions when a CI job requests random startup."""
     from ci_sim_models import settings
+    import random_start_sweep
     from test_run_cocotb import CocotbRunner
 
     monkeypatch.setenv("FROST_RANDOM_START_SEED", "changing-job-seed")
     monkeypatch.setenv("FROST_RANDOM_START", "1")
+    monkeypatch.setenv("FROST_STARTUP_SWEEP", "1")
     monkeypatch.setenv("FROST_DDR_MODEL_SEED", "changing-memory-seed")
     monkeypatch.setenv("FROST_COVERAGE", coverage)
     monkeypatch.delenv("FROST_SIM_MODELS", raising=False)
+    checked: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        random_start_sweep, "check_built_model", lambda *args: checked.append(args)
+    )
     runner = CocotbRunner.for_test(f"vec_perf_bench_v{width}")
     try:
         env = runner.setup_environment()
         assert env["FROST_RANDOM_START_SEED"] == ""
         assert env["FROST_RANDOM_START"] == "0"
+        assert env["FROST_STARTUP_SWEEP"] == "0"
         assert "FROST_RANDOM_START" not in settings("frost", env)
         assert env["FROST_DDR_TIMING_ARGS"].split() == [
             "-GDDR_MODEL_LATENCY=80",
             "-GDDR_MODEL_LATENCY_JITTER=0",
             "-GDDR_MODEL_REORDER=0",
         ]
+        runner._update_verilator_toplevel_marker(tmp_path)
+        assert (tmp_path / ".last_toplevel").read_text() == "frost"
+        assert not checked
     finally:
         runner.restore_environment()
 
 
 @pytest.mark.parametrize("width", WIDTHS)
-@pytest.mark.parametrize("name", sorted(EARLY_EXIT_NAMES))
+@pytest.mark.parametrize("name", sorted(BOUNDED_NAMES))
 @pytest.mark.parametrize("overhead", (0, EARLY_EXIT_BOUND, EARLY_EXIT_BOUND + 1))
 def test_early_exit_bound_is_inclusive_and_specific(
     width: int, name: str, overhead: int
 ) -> None:
-    """All nine bounded pairs must finish within scalar plus the fixed cycle allowance."""
+    """All 99 bounded pairs must finish within scalar plus the fixed cycle allowance."""
     vector = 100 + overhead
     text = (
         f"PAIR {name} vlen={width} scalar=100 vector={vector} "
@@ -331,7 +360,7 @@ def test_early_exit_bound_is_inclusive_and_specific(
     )
     baseline = {(name, width): Counts(100, 100)}
     if overhead > EARLY_EXIT_BOUND:
-        with pytest.raises(ValueError, match="early-exit overhead exceeds"):
+        with pytest.raises(ValueError, match="short-input overhead exceeds"):
             check_output(text, width, baseline=baseline, exceptions=set())
     else:
         check_output(text, width, baseline=baseline, exceptions=set())
@@ -342,14 +371,14 @@ def test_bound_is_not_an_exception_and_cannot_excuse_other_early_exits() -> None
     assert EARLY_EXIT_NAMES == {"strlen_empty", "strcpy_empty", "memcmp_first_256"}
     raw = {str(width): ["strlen_empty"] for width in WIDTHS}
     baseline = {("strlen_empty", width): Counts(100, 200) for width in WIDTHS}
-    with pytest.raises(ValueError, match="bounded early-exit pairs cannot"):
+    with pytest.raises(ValueError, match="bounded pairs cannot"):
         read_exceptions(json.dumps(raw), baseline)
-    text = "PAIR memcmp_first_16 vlen=128 scalar=100 vector=100 ratio=1.000 id=1 OK\n<<PASS>>"
+    text = "PAIR memcmp_first_128 vlen=128 scalar=100 vector=100 ratio=1.000 id=1 OK\n<<PASS>>"
     with pytest.raises(ValueError, match="new slower pair"):
         check_output(
             text,
             128,
-            baseline={("memcmp_first_16", 128): Counts(100, 80)},
+            baseline={("memcmp_first_128", 128): Counts(100, 80)},
             exceptions=set(),
         )
 
@@ -412,61 +441,56 @@ def test_bounded_pairs_cannot_hide_in_the_ordinary_ledger() -> None:
 
 
 def add_crossover_policy(root: Path) -> None:
-    """Seed measured crossover losses plus one new strictly winning method."""
+    """Seed bounded crossover coverage plus one new strictly winning method."""
     data = {
-        "schema_version": 1,
-        "measurements": {
-            "main": {
-                str(w): [
-                    {"kernel": "memcpy_16", "scalar": 100, "vector": 120},
-                    {"kernel": "grouped", "scalar": 100, "vector": 80},
-                ]
-                for w in WIDTHS
-            }
+        "schema_version": 2,
+        "measurements_by_vlen": {
+            str(w): [
+                {"kernel": "memcpy_16", "scalar": 100, "vector": 120},
+                {"kernel": "grouped", "scalar": 100, "vector": 80},
+            ]
+            for w in WIDTHS
         },
     }
     (root / ADDED_BASELINE).write_text(json.dumps(data))
-    (root / ADDED_SLOWER).write_text(
-        json.dumps({str(w): ["memcpy_16"] for w in WIDTHS})
-    )
     (root / VARIANTS).write_text('["experiment"]')
 
 
-def test_added_exceptions_are_limited_to_crossover_sizes() -> None:
-    """New grouped methods cannot establish a new ordinary exception."""
-    baseline = {("grouped", w): Counts(100, 120) for w in WIDTHS}
-    text = json.dumps({str(w): ["grouped"] for w in WIDTHS})
-    with pytest.raises(ValueError, match="only crossover rows"):
-        read_added_exceptions(text, baseline)
-
-
-def test_added_policy_history_freezes_measurements_and_rejects_readding(
-    tmp_path: Path,
-) -> None:
-    """New crossover losses get one measured initial ledger, then only removals."""
+def test_added_policy_cannot_create_exceptions(tmp_path: Path) -> None:
+    """Even an empty additional exception file violates the baseline-only rule."""
     git(tmp_path, "init", "-q")
     write_policy(tmp_path, {str(w): ["loss"] for w in WIDTHS})
     before = commit(tmp_path)
     add_crossover_policy(tmp_path)
     check_history(before, root=tmp_path)
-    initial = commit(tmp_path)
-    known = {str(w): ["memcpy_16"] for w in WIDTHS}
-    known["128"] = []
-    (tmp_path / ADDED_SLOWER).write_text(json.dumps(known))
-    check_history(initial, root=tmp_path)
-    recovered = commit(tmp_path)
-    known["128"] = ["memcpy_16"]
-    (tmp_path / ADDED_SLOWER).write_text(json.dumps(known))
-    with pytest.raises(ValueError, match="only shrink; added"):
-        check_history(recovered, root=tmp_path)
-    known["128"] = []
-    (tmp_path / ADDED_SLOWER).write_text(json.dumps(known))
+    (tmp_path / ADDED_SLOWER).write_text(json.dumps({str(w): [] for w in WIDTHS}))
+    with pytest.raises(ValueError, match="additional known-slower lists are forbidden"):
+        check_history(before, root=tmp_path)
+
+
+def test_added_policy_history_freezes_measurements(tmp_path: Path) -> None:
+    """Preserve new workload counts and coverage without creating exceptions."""
+    git(tmp_path, "init", "-q")
+    write_policy(tmp_path, {str(w): ["loss"] for w in WIDTHS})
+    add_crossover_policy(tmp_path)
+    before = commit(tmp_path)
     path = tmp_path / ADDED_BASELINE
     raw = json.loads(path.read_text())
-    raw["measurements"]["main"]["128"][0]["vector"] += 1
+    raw["measurements_by_vlen"]["128"][0]["vector"] += 1
     path.write_text(json.dumps(raw))
     with pytest.raises(ValueError, match="measurements and coverage must be retained"):
-        check_history(recovered, root=tmp_path)
+        check_history(before, root=tmp_path)
+
+
+@pytest.mark.parametrize("name", sorted(BOUNDED_NAMES))
+def test_no_bounded_pair_can_be_an_ordinary_exception(name: str) -> None:
+    """Both short inputs and empty inputs must obey the additive bound directly."""
+    assert len(CROSSOVER_NAMES) == 30
+    assert len(BOUNDED_NAMES) == 33
+    text = json.dumps({str(w): [name] for w in WIDTHS})
+    baseline = {(name, w): Counts(100, 120) for w in WIDTHS}
+    with pytest.raises(ValueError, match="bounded pairs cannot"):
+        read_exceptions(text, baseline)
 
 
 @pytest.mark.parametrize("path", (ADDED_BASELINE, VARIANTS))
@@ -552,3 +576,21 @@ def test_protected_variant_cannot_use_an_exception(baseline: dict) -> None:
             exceptions=initial_exceptions(baseline) | {(name, 128)},
             variants={name},
         )
+
+
+def test_startup_planner_skips_fixed_start_comparisons(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Do not allocate a sweep for entries that explicitly opt out of the job."""
+    import random_start_sweep
+
+    monkeypatch.setenv("FROST_STARTUP_SWEEP", "1")
+    monkeypatch.setenv("FROST_RANDOM_START", "1")
+    monkeypatch.setenv("FROST_STARTUP_SEEDS", "1")
+    monkeypatch.setattr(random_start_sweep, "__file__", str(tmp_path / "sweep.py"))
+    names = [f"vec_perf_bench_v{width}" for width in WIDTHS]
+    random_start_sweep.plan_startup_sweeps(names)
+    plan = tmp_path / "startup_sweep" / "plan.json"
+    assert not plan.exists()
+    random_start_sweep.plan_startup_sweeps([*names, "hello_world"])
+    assert json.loads(plan.read_text())["builds"] == 1

@@ -50,6 +50,7 @@ int memcmp_rvv(const void *, const void *, size_t);
 size_t strlen_rvv(const char *);
 char *strchr_rvv(const char *, int);
 char *strcpy_rvv(char *, const char *);
+void popcount_u64_rvv(uint64_t *, const uint64_t *, size_t);
 
 static NOINLINE void copy_s(void)
 {
@@ -440,7 +441,7 @@ static NOINLINE void softmax_s(void)
 static NOINLINE void softmax_v(void)
 {
     vfloat32m1_t max = __riscv_vfmv_v_f_f32m1(af[0], 1);
-    for (size_t i = 0, vl; i < N; i += vl) {
+    for (size_t i = 1, vl; i < N; i += vl) {
         vl = __riscv_vsetvl_e32m1(N - i);
         max = __riscv_vfredmax_vs_f32m1_f32m1(__riscv_vle32_v_f32m1(af + i, vl), max, vl);
     }
@@ -579,12 +580,7 @@ static NOINLINE void popcount_s(void)
 }
 static NOINLINE void popcount_v(void)
 {
-    for (size_t i = 0, vl; i < N; i += vl) {
-        vl = __riscv_vsetvl_e64m1(N - i);
-        vuint64m1_t x = __riscv_vle64_v_u64m1((const uint64_t *) a64 + i, vl);
-        __asm__("vcpop.v %0,%1" : "=vr"(x) : "vr"(x));
-        __riscv_vse64_v_u64m1(output.u64 + i, x, vl);
-    }
+    popcount_u64_rvv(output.u64, (const uint64_t *) a64, N);
 }
 
 /* Grouped alternatives retain the original m1 rows. Fixed-size strips divide
@@ -1227,7 +1223,12 @@ unsigned bench_workloads(void)
     bench_pair("axpy_f64_n64", daxpy_s, daxpy_v, &output, N * 8, 0);
     bench_pair("gemv_f32_8x64", gemv_s, gemv_v, &output, 8 * 4, 0);
     bench_pair("gemm_f32_8x8x8", gemm_s, gemm_v, &output, 64 * 4, 0);
+    /* A maximum below -1 exercises initialization from the actual input. */
+    for (size_t i = 0; i < N; i++)
+        af[i] -= 2.0f;
     bench_pair("softmax_poly6_f32_n64", softmax_s, softmax_v, &output, N * 4, 0.00001f);
+    for (size_t i = 0; i < N; i++)
+        af[i] += 2.0f;
     bench_pair("layernorm_f32_n64", layernorm_s, layernorm_v, &output, N * 4, 0.00001f);
     bench_pair("dot_i32_vwmacc_n64", dot_i32_s, dot_wmac_v, &output, 8, 0);
     bench_pair("dot_i32_vwmul_n64", dot_i32_s, dot_wmul_v, &output, 8, 0);

@@ -1,8 +1,13 @@
 # S1 software measurements
 
+This is the archived VECS1B snapshot. Its separate crossover exception policy
+is superseded: all 30 crossover workloads now use the fixed 32-cycle additive
+bound, with no added ordinary exceptions. The reviewed gate supplies the
+corrected immutable baseline. The counts below describe the earlier executable.
+
 The original known-slower ledger shrank from **118 to 104**: nine pairs moved into the bounded early-exit class, and 5 original pairs recovered strict wins. The 30 new crossover workloads add 32 measured initial losses in a separate shrinking ledger, for **136 ordinary known-slower pairs total**. Four new grouped workloads are strict at every width. Five of the 70 additional methods also have strict performance checks; the other 65 remain exploratory. The universal strict-win goal remains open.
 
-All ratios below are vector/scalar; the displayed counts are vector/scalar cycles. Equality fails a strict comparison. Every row produced the correct result. Complete counts are in [s1_measurements.json](s1_measurements.json); the historical [baseline](baseline.json) is unchanged.
+All ratios below are vector/scalar; the displayed counts are vector/scalar cycles. Equality fails a strict comparison. Every row produced the correct result. Complete counts are in [s1_measurements.json](s1_measurements.json); the historical counts are retained in [s1_measurements.json](s1_measurements.json).
 
 One executable, built for minimum VLEN 128, ran unchanged on fixed main `5274a8a45125dccbf01cfb4256ce013cc378e8bc` and this software branch at VLEN 128, 256 and 512. The RTL trees match; the branch retains its existing additional simulator visibility declarations. Each of the six runs has a fresh passing UART correctness report; the saved full UART is also checked by the current strict gate after establishing the crossover snapshot. The collector uses the unchanged UART harness from that main revision; the final branch width also passes the normal in-simulation performance gate. CI retains that gate.
 

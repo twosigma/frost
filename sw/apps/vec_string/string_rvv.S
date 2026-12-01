@@ -13,8 +13,9 @@
 //    limitations under the License.
 
 // Vector memory routines use e8/m8.
-// General copies up to 64 bytes use scalar code; comparisons check eight
-// bytes; strings check bytes 0..64 before vector code. Vector string loads
+// General copies up to 64 bytes use scalar code; comparisons through 32 bytes
+// stay scalar, with an eight-byte prefix for longer inputs. Strings check
+// bytes 0..64 before vector code. Vector string loads
 // remain fault-only-first; each later scalar load follows a checked nonzero byte. The first vector chunk is at most 16 bytes, later chunks
 // at most 64; this bounds speculative fault-only-first work at every VLEN.
 
@@ -193,6 +194,19 @@ memcmp_rvv:
     addi a0, a0, 1
     addi a1, a1, 1
     .endr
+    li t0, 24
+    bgtu a2, t0, .Lcmp_vector
+.Lcmp_short:
+    .rept 8
+    lbu t2, 0(a0)
+    lbu t3, 0(a1)
+    bne t2, t3, .Lcmp_diff
+    addi a2, a2, -1
+    beqz a2, .Lcmp_equal
+    addi a0, a0, 1
+    addi a1, a1, 1
+    .endr
+    j .Lcmp_short
 .Lcmp_vector:
     vsetvli t0, a2, e8, m8, ta, ma
     vle8.v v0, (a0)

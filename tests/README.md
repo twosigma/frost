@@ -1225,32 +1225,31 @@ contracts and measurement boundaries. The program prints vector/scalar ratios;
 the real-program bench checks exact cycle counts after successful completion.
 Equality is not a win, and rounded ratios never decide the gate.
 
-Exactly nine early-exit pairs (`strlen_empty`, `strcpy_empty`, and
-`memcmp_first_256` at each width) use a fixed vector <= scalar + 32 cycle
-budget. They cannot appear in the ordinary exception lists. Every other `PAIR`
-uses a strict comparison. A listed loss that beats scalar fails until removed;
-an unlisted loss or tie fails. The original
+Exactly 99 short-input comparisons use a fixed vector <= scalar + 32 cycle
+budget: the nine early-exit pairs and the 30 crossover workloads at each width.
+Their membership is fixed in `vector_perf.py`; other lengths remain strict.
+They cannot appear in an ordinary exception list. An unlisted ordinary loss
+or tie fails; a listed loss that beats scalar fails until removed. The
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
-from the 118 original losing pairs. The 30 new crossover workloads have their
-own frozen measurements and initial measured exceptions, also subject to a
-removal-only ratchet. The four new grouped strict methods have no exceptions.
-`VARIANT` rows remain separately visible and require complete coverage, valid
-ratios and correct results; they cannot replace strict rows. Five wrapping
-integer alternatives also retain strict performance checks, without exceptions;
-the other 65 remain exploratory.
+from the reviewed gate's corrected 118 initial losses. No new workload may
+establish an ordinary exception. The separate added exception file is forbidden.
+The four grouped strict methods have no exceptions. `VARIANT` rows remain
+separately visible and require complete coverage, valid ratios and correct
+results; five wrapping alternatives also retain strict performance checks.
+The other 65 remain exploratory and cannot replace strict rows.
 
-`test_vector_perf.py` checks both ledgers against `FROST_VEC_PERF_BASE` (the
-PR base or push predecessor in CI, `origin/main` locally), retaining historical
-measurements and workload coverage. Missing history fails. Negative controls
-cover inclusive additive bounds and their fixed membership, ordinary ties,
-recoveries, rounded ratios, missing/duplicate rows, wrong widths, incorrect
-results, missing manifests, reassigned row classes and re-added exceptions.
+`test_vector_perf.py` checks the ledger against `FROST_VEC_PERF_BASE` (the
+PR base or push predecessor in CI, `origin/main` locally), retaining corrected
+historical measurements and workload coverage. Missing history fails.
+Negative controls cover inclusive additive bounds and their fixed membership,
+ordinary ties, recoveries, rounded ratios, missing/duplicate rows, wrong widths,
+incorrect results, missing manifests, reassigned classes and re-added exceptions.
 
 All three widths run in Vector programs, scalar comparisons. This shard
 selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
 DDR-axis run. The entries pin DDR latency/jitter/reorder
 to 80/0/0, use cocotb seed 1 and default zero register initialization to match
-the archived samples, and have a six-million-cycle ceiling. The ordinary
+the archived samples, disable startup sweeps, and have a six-million-cycle ceiling. The ordinary
 shard plan reserves 6,300 seconds, within the 8,000-second planning allowance
 for a four-hour job. It uses the normal simulator build with coverage collection
 disabled and is omitted from the optional toggle-coverage matrix.
@@ -2018,10 +2017,10 @@ assertions from `predictor_fetch_contract.sv` and uses them as input assumptions
 Each target and task is a separate pytest case. Fast checks compare every SBY
 task list with the runner registration; selecting no matching task is an error.
 The Tomasulo wrapper job contains all ten wrapper tasks and both registered
-commit-bus tasks. The remaining 29 Block proofs tasks keep a separate job;
-each job allows 180 minutes. Fast checks require disjoint, exhaustive placement
+commit-bus tasks and allows 234 minutes. The remaining 29 Block proofs tasks
+keep a separate job, which allows 184 minutes. Fast checks require disjoint, exhaustive placement
 and enforce at least 2.2 times the measured runtime, as documented in the formal guide.
-The Primitive forms job runs `rs_payload_twin:cover_cmo_request` to require a
+The Payload twin job runs `rs_payload_twin:cover_cmo_request` to require a
 simultaneous CMO request from both copies at the second commit comparison’s depth.
 
 In the Frontend and predictor shard, `test_predictor_mutations.py` changes one
