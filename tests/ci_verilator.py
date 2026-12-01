@@ -19,6 +19,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from vector_string_shards import STRING_CI_GROUPS, STRING_CI_NAMES
+
 
 TOGGLE_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_toggle_budgets.json"
 TOGGLE_JOB_CEILING_MINUTES = 360
@@ -242,7 +244,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
                 "[vec_mem_test_v256] or [vec_index_test_v256] or [vec_ff_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_debug_partial] or [vec_perf_bench_v)"
+                "[vec_debug_partial] or [vec_perf_bench_v or [vec_string_)"
             ),
         },
         {
@@ -425,6 +427,21 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
     ],
     "include": [
+        *[
+            {
+                "mem_config": "bram",
+                "shard": {
+                    "name": f"Real Programs ({name})",
+                    "timeout_minutes": 300,
+                    "coverage": [],
+                    "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                    "pytest_filter": " or ".join(
+                        f"[vec_string_{part.name}_v" for part in group
+                    ),
+                },
+            }
+            for name, group in zip(STRING_CI_NAMES, STRING_CI_GROUPS, strict=True)
+        ],
         {
             "mem_config": "bram",
             "shard": {

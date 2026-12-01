@@ -31,9 +31,12 @@ programs do not depend on the length they were built for.
 import re
 import shutil
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
+
+from vector_string_shards import STRING_SHARDS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 APPS_DIR = REPO_ROOT / "sw" / "apps"
@@ -127,6 +130,83 @@ def test_program_passes_on_spike(
     """The program passes all its checks on Spike."""
     output = build_and_run(program, build_vlen, run_vlen, tmp_path)
     assert " 0 failures" in output
+
+
+def test_string_shards_preserve_every_case(tmp_path: Path) -> None:
+    """The independently built CI pieces cover the complete quick sweep once."""
+
+    def cases(name: str, flags: str) -> tuple[Counter[int], Counter[str]]:
+        output = build_and_run(
+            "vec_string",
+            128,
+            128,
+            tmp_path / name,
+            extra_cflags=f"{flags} -DVEC_STRING_TRACE",
+        )
+        assert " 0 failures" in output
+        result = Counter(
+            int(key, 16)
+            for key in re.findall(r"^CASE (0x[0-9a-f]+)$", output, re.MULTILINE)
+        )
+        assert result and set(result.values()) == {1}, name
+        checks = Counter(
+            {
+                section: int(count)
+                for section, count in re.findall(
+                    r"^SECTION (\w+) cycles=\d+ checks=(\d+)", output, re.MULTILINE
+                )
+            }
+        )
+        assert checks
+        return result, checks
+
+    complete, complete_checks = cases("complete", "-DVT_QUICK")
+    assert sum(complete_checks.values()) == 360_950
+    selected: Counter[int] = Counter()
+    selected_checks: Counter[str] = Counter()
+    section_pieces: Counter[str] = Counter()
+    for part in STRING_SHARDS:
+        keys, checks = cases(part.name, part.cflags)
+        selected.update(keys)
+        selected_checks.update(checks)
+        section_pieces.update(checks.keys())
+        if part.section == 8:
+            per_input = sum(
+                (length + 8 if part.prefix_ops & 1 else 0)
+                + (length + 7 if part.prefix_ops & 2 else 0)
+                + (length + 2 if part.prefix_ops & 4 and part.direction & 1 else 0)
+                + (length + 1 if part.prefix_ops & 4 and part.direction & 2 else 0)
+                for length in range(part.first, part.last + 1)
+            )
+            expected = (
+                per_input
+                * part.sources.bit_count()
+                * (part.align_last - part.align_first + 1)
+            )
+            if part.first == 0 and part.sources & 1 and part.align_first == 0:
+                expected += 4 if part.prefix_ops & 2 else 0
+                expected += 1 if part.prefix_ops & 4 and part.direction & 1 else 0
+            assert checks == {"prefix": expected + 1}, part.name
+    assert selected == complete
+    # Each independent page-sensitive piece repeats the zero-trap assertion.
+    for section in ("page_end", "prefix", "page_cross"):
+        selected_checks[section] -= section_pieces[section] - 1
+    assert selected_checks == complete_checks
+
+    # Keep the value and boundary grids explicit, independently of
+    # the shard definitions and the combined program's range selectors.
+    for length in range(0, 301, 7):
+        for value_index in range(7):
+            assert (4 << 48 | length << 16 | value_index) in complete
+    for length in (63, 64, 65):
+        for displacement_index in range(21):
+            assert (3 << 48 | length << 16 | displacement_index) in complete
+    for length in range(81):
+        for alignment in range(8):
+            for source in range(3):
+                for operation in (0, 32, 64, 96):
+                    key = 8 << 48 | length << 16 | operation + alignment * 3 + source
+                    assert key in complete
 
 
 def test_dot_fp_without_zvfh_on_spike(tmp_path: Path) -> None:
