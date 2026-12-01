@@ -591,11 +591,16 @@ Priorities, guided by the performance counters and timing reports:
    misses to BRAM cross the AXI boundary. The L0 has one write port, and a
    committed store update takes it ahead of a load-response fill, which is
    then dropped, so the next load of that line misses the L0 again.
-4. Back-to-back integer issue. Dependent integer operations issue two cycles
-   apart because the stations wake from the registered CDB, so serial chains,
-   such as the table-driven CRC code GCC generates for CoreMark, run at half
-   rate. Issuing them back to back needs wakeup at selection, with the ALU
-   result forwarded to the dependent operation.
+4. Back-to-back integer issue. INT_RS, MEM_RS and MUL_RS wake their
+   entries from the ALU operations in INT_RS's two stage-2 registers and
+   forward the ALU results, so an ALU operation, a load or store address or
+   store data, or a multiply that depends on a single-cycle integer result
+   issues in the cycle after its producer, and a serial chain of ALU
+   operations runs at one per cycle. Only INT_RS's port 0 issues an ALU
+   operation woken this way; port 1 skips such an entry, which then waits a
+   cycle for the CDB broadcast when port 0 is taken. Letting port 1 issue them
+   too would need its selection and operand capture to fit the target clock.
+   FP_RS wakes from the registered CDB.
 5. Fewer front-end bubbles. Beyond the four-bundle decoded queue and the
    instruction read cache in front of BRAM, compare a tagged predecode cache
    with a stream buffer. A taken slot-2 prediction costs one bubble and a PD
@@ -809,11 +814,10 @@ and targeted microbenchmarks give these items:
     decode or rename would shorten the chain, subject to front-end paths at
     the target clock and preserving precise exceptions, retirement counts,
     and debug single-step behavior. Back-to-back integer
-    issue (see Single-core performance, item 4) would shorten dependent
-    integer steps in the same chain. Waking the memory reservation station
-    early from ALU results, rather than from the registered CDB, would also
-    take a cycle off address generation, at the cost of wider look-ahead
-    comparison in that station. L0 associativity (see Single-core
+    issue (see Single-core performance, item 4) shortens dependent integer
+    steps in the same chain, and the memory reservation station wakes from
+    ALU results as well, so a load whose address an ALU operation computes
+    issues in the next cycle. L0 associativity (see Single-core
     performance, item 3) helps working sets that fit in the 512-entry L0,
     not larger working sets that overflow it.
 

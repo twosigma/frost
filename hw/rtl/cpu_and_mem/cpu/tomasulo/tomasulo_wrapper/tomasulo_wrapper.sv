@@ -44,6 +44,14 @@ module tomasulo_wrapper #(
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
+    // INT_RS issues a dependent operation in the cycle after its ALU producer
+    // (reservation station B2B_WAKEUP).
+    parameter bit INT_B2B_WAKEUP = 1'b1,
+    // With INT_B2B_WAKEUP, MEM_RS and MUL_RS also wake from INT_RS's stage-2
+    // registers and issue a dependent operation in the cycle after its ALU
+    // producer.
+    parameter bit MEM_B2B_WAKEUP = 1'b1,
+    parameter bit MUL_B2B_WAKEUP = 1'b1,
     parameter bit PREPARE_LOAD_WHILE_BUSY = riscv_pkg::PrepareLoadWhileBusy,
     // Cached loads read memory during the store-queue probe (load_queue
     // PROBE_LAUNCH).
@@ -2968,6 +2976,16 @@ module tomasulo_wrapper #(
   // max_fanout may replicate each further. The single tags keep their other
   // readers (the registered issue packets and checks).
   localparam int unsigned IntRsTagBanks = (INT_RS_DEPTH >= 4) ? 4 : INT_RS_DEPTH;
+  // INT_RS's register copies of its back-to-back lanes: copy MemB2bCopy for
+  // MEM_RS and MulB2bCopy for MUL_RS.
+  localparam bit MemB2b = INT_B2B_WAKEUP && MEM_B2B_WAKEUP;
+  localparam bit MulB2b = INT_B2B_WAKEUP && MUL_B2B_WAKEUP;
+  localparam int unsigned IntB2bExports = (MemB2b ? 1 : 0) + (MulB2b ? 1 : 0);
+  localparam int unsigned IntB2bExportsWidth = (IntB2bExports > 0) ? IntB2bExports : 1;
+  localparam int unsigned MemB2bCopy = 0;
+  localparam int unsigned MulB2bCopy = (MemB2b && MulB2b) ? 1 : 0;
+  logic [IntB2bExportsWidth-1:0][1:0] int_b2b_lane_valid;
+  logic [IntB2bExportsWidth-1:0][1:0][riscv_pkg::ReorderBufferTagWidth-1:0] int_b2b_lane_tag;
   (* keep = "true", equivalent_register_removal = "no", max_fanout = 24 *)
   logic [IntRsTagBanks-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] int_rs_issue_cdb_tag_bank;
   (* keep = "true", equivalent_register_removal = "no", max_fanout = 24 *)
@@ -3061,6 +3079,11 @@ module tomasulo_wrapper #(
       // INT_RS. Trust those checks when accepting per-RS valid bits.
       .TRUST_DISPATCH_VALID(1'b1),
       .DUAL_ISSUE(1'b1),
+      // Wake consumers from both ALU stage-2 packets and capture the ALU
+      // results, so a dependent operation issues in the next cycle. Export
+      // the lanes to MEM_RS and MUL_RS.
+      .B2B_WAKEUP(INT_B2B_WAKEUP),
+      .B2B_LANE_EXPORTS(IntB2bExports),
       // Keep the branch PC, link address, and predicted target in a ROB-tag-indexed
       // side RAM, read with port 0's stage2 tag, to reduce resident payload width.
       .TAG_INDEXED_BRANCH_PAYLOAD(1'b1),
@@ -3112,6 +3135,11 @@ module tomasulo_wrapper #(
       .o_issue(int_rs_issue_raw),
       .i_fu_ready(int_rs_fu_ready),
       .i_divider_busy(1'b0),
+      // Each ALU's result for the packet its port presents.
+      .i_b2b_value(alu_shim_out.value),
+      .i_b2b_value_2(alu2_shim_out.value),
+      .o_b2b_lane_valid(int_b2b_lane_valid),
+      .o_b2b_lane_tag(int_b2b_lane_tag),
       .o_issue_writes_cdb_hint(int_rs_issue_writes_cdb_hint),
       .o_branch_predicate_tag(int_rs_branch_predicate_tag),
       .o_issue_is_jalr(int_rs_issue_is_jalr),
@@ -3185,7 +3213,10 @@ module tomasulo_wrapper #(
       .SPECULATIVE_DATA_WRITES(1'b1),
       // The divider takes one divide at a time: divides wait in the station
       // while it is busy, and multiplies issue past them.
-      .DIVIDE_ISSUE_GATE(1'b1)
+      .DIVIDE_ISSUE_GATE(1'b1),
+      // Wake from INT_RS's stage-2 registers and capture the ALU results.
+      .B2B_WAKEUP(MulB2b),
+      .B2B_EXTERNAL_LANES(1'b1)
   ) u_mul_rs (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
@@ -3221,6 +3252,12 @@ module tomasulo_wrapper #(
       .o_issue(mul_rs_issue_raw),
       .i_fu_ready(mul_rs_fu_ready),
       .i_divider_busy(div_busy),
+      .i_b2b_value(alu_shim_out.value),
+      .i_b2b_value_2(alu2_shim_out.value),
+      .i_b2b_lane_valid(MulB2b ? int_b2b_lane_valid[MulB2bCopy] : 2'b00),
+      .i_b2b_lane_tag(int_b2b_lane_tag[MulB2bCopy]),
+      .o_b2b_lane_valid(),
+      .o_b2b_lane_tag(),
       .o_issue_writes_cdb_hint(),
       .o_branch_predicate_tag(),
       .o_issue_is_jalr(),
@@ -3452,7 +3489,10 @@ module tomasulo_wrapper #(
       // Dispatch checks MEM_RS full and full_for_2 before asserting valid.
       // Use the integrated formal environment, as in u_int_rs.
       .FORMAL_STANDALONE_ENV(1'b0),
-      .TRUST_DISPATCH_VALID(1'b1)
+      .TRUST_DISPATCH_VALID(1'b1),
+      // Wake from INT_RS's stage-2 registers and capture the ALU results.
+      .B2B_WAKEUP(MemB2b),
+      .B2B_EXTERNAL_LANES(1'b1)
   ) u_mem_rs (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
@@ -3488,6 +3528,12 @@ module tomasulo_wrapper #(
       .o_issue(mem_rs_issue_raw),
       .i_fu_ready(mem_rs_fu_ready),
       .i_divider_busy(1'b0),
+      .i_b2b_value(alu_shim_out.value),
+      .i_b2b_value_2(alu2_shim_out.value),
+      .i_b2b_lane_valid(MemB2b ? int_b2b_lane_valid[MemB2bCopy] : 2'b00),
+      .i_b2b_lane_tag(int_b2b_lane_tag[MemB2bCopy]),
+      .o_b2b_lane_valid(),
+      .o_b2b_lane_tag(),
       .o_issue_writes_cdb_hint(),
       .o_branch_predicate_tag(),
       .o_issue_is_jalr(),
@@ -3781,6 +3827,8 @@ module tomasulo_wrapper #(
       .i_fwd_wake_valid           (fp_fwd_wake_valid),
       .i_fwd_wake_tag             (fp_fwd_wake_tag),
       .i_fwd_value                (fp_fwd_value),
+      .o_b2b_lane_valid           (),
+      .o_b2b_lane_tag             (),
       .o_issue_writes_cdb_hint    (),
       .o_branch_predicate_tag     (),
       .o_issue_is_jalr            (),
@@ -3983,6 +4031,96 @@ module tomasulo_wrapper #(
 `endif
     end
   end
+`endif
+
+  // Back-to-back wakeup: an entry of INT_RS, MEM_RS or MUL_RS issued on one
+  // of INT_RS's stage-2 lanes takes the ALU result of the packet in that
+  // stage-2 register. Every consumer of a producer must take the same word,
+  // the producer's ROB entry must stay live, and the producer's CDB broadcast
+  // must carry that word. Each producer tag keeps the word from its first
+  // capture until its broadcast or a flush that removes it. The rules
+  // rs_b2b_wakeup assumes of the stations' environment are checked here too:
+  // no CDB lane the three stations see carries the tag of either stage-2
+  // packet, and no INT_RS dispatch reuses the tag in port 1's stage 2.
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  if (INT_B2B_WAKEUP) begin : gen_b2b_contract
+    localparam int TagWidth = riscv_pkg::ReorderBufferTagWidth;
+    // Issues that take each lane's result, on any station.
+    wire lane_take_0 = (u_int_rs.issue_fire &&
+                        (u_int_rs.issue_src1_b2b_0 || u_int_rs.issue_src2_b2b_0)) ||
+                       (u_int_rs.issue_fire_2 &&
+                        (u_int_rs.issue2_b2b_sel[0] || u_int_rs.issue2_b2b_sel[2])) ||
+                       (u_mem_rs.issue_fire &&
+                        (u_mem_rs.issue_src1_b2b_0 || u_mem_rs.issue_src2_b2b_0)) ||
+                       (u_mul_rs.issue_fire &&
+                        (u_mul_rs.issue_src1_b2b_0 || u_mul_rs.issue_src2_b2b_0));
+    wire lane_take_1 = (u_int_rs.issue_fire &&
+                        (u_int_rs.issue_src1_b2b_1 || u_int_rs.issue_src2_b2b_1)) ||
+                       (u_int_rs.issue_fire_2 &&
+                        (u_int_rs.issue2_b2b_sel[1] || u_int_rs.issue2_b2b_sel[3])) ||
+                       (u_mem_rs.issue_fire &&
+                        (u_mem_rs.issue_src1_b2b_1 || u_mem_rs.issue_src2_b2b_1)) ||
+                       (u_mul_rs.issue_fire &&
+                        (u_mul_rs.issue_src1_b2b_1 || u_mul_rs.issue_src2_b2b_1));
+    function automatic logic staged_tag(input riscv_pkg::cdb_broadcast_t lane);
+      staged_tag = lane.valid &&
+          ((int_rs_issue_staged && lane.tag == int_rs_issue_raw.rob_tag) ||
+           (int_rs_issue_2_staged && lane.tag == int_rs_issue_2_raw.rob_tag));
+    endfunction
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && sc_check_armed) begin
+        if (staged_tag(int_rs_cdb_0) || staged_tag(int_rs_cdb_1) ||
+            (MemB2b && (staged_tag(mem_rs_cdb_0) || staged_tag(mem_rs_cdb_1))) ||
+            (MulB2b && (staged_tag(cdb_bus_mul_qualified) ||
+                        staged_tag(cdb_bus_2_mul_qualified))))
+          $error("%m: a CDB lane carries the tag of an INT_RS stage-2 packet");
+        if (!speculative_flush_all && !speculative_flush_en && int_rs_issue_2_staged &&
+            ((int_rs_dispatch_valid && int_rs_dispatch.rob_tag == int_rs_issue_2_raw.rob_tag) ||
+             (int_rs_dispatch_valid_2 && int_rs_dispatch_2.rob_tag == int_rs_issue_2_raw.rob_tag)))
+          $error("%m: INT_RS dispatch reuses the tag in port 1's stage 2");
+      end
+    end
+    for (genvar k = 0; k < riscv_pkg::ReorderBufferDepth; k++) begin : gen_tag
+      wire [TagWidth-1:0] tag = TagWidth'(k);
+      wire killed = speculative_flush_all ||
+          (speculative_flush_en && is_younger(tag, i_flush_tag, head_tag));
+      wire take_0 = lane_take_0 && int_rs_issue_raw.rob_tag == tag;
+      wire take_1 = lane_take_1 && int_rs_issue_2_raw.rob_tag == tag;
+      wire [riscv_pkg::FLEN-1:0] word = take_0 ? alu_shim_out.value : alu2_shim_out.value;
+      wire bus0 = cdb_bus_valid && cdb_bus.tag == tag;
+      wire bus1 = cdb_bus_2_valid && cdb_bus_2.tag == tag;
+      logic offer_q;
+      logic [riscv_pkg::FLEN-1:0] word_q;
+      always_ff @(posedge i_clk) begin
+        if (!i_rst_n) begin
+          offer_q <= 1'b0;
+        end else begin
+          if (sc_check_armed) begin
+            if (take_0 && take_1) $error("%m: tag %0d takes both back-to-back lanes", tag);
+            if (offer_q && (take_0 || take_1) && word != word_q)
+              $error("%m: tag %0d forwarded %h after %h", tag, word, word_q);
+            if (offer_q && !killed) begin
+              if (!rob_entry_valid[tag])
+                $error("%m: forwarded tag %0d left the ROB before its broadcast", tag);
+              if (bus0 && cdb_bus.value != word_q)
+                $error("%m: tag %0d broadcast %h after forwarding %h", tag, cdb_bus.value, word_q);
+              if (bus1 && cdb_bus_2.value != word_q)
+                $error("%m: tag %0d broadcast %h after forwarding %h", tag, cdb_bus_2.value,
+                       word_q);
+            end
+          end
+          if (killed || bus0 || bus1) begin
+            offer_q <= 1'b0;
+          end else if (take_0 || take_1) begin
+            offer_q <= 1'b1;
+            if (!offer_q) word_q <= word;
+          end
+        end
+      end
+    end
+  end
+`endif
 `endif
 
   // ===========================================================================
