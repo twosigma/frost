@@ -6,6 +6,7 @@ cover_stride cover stride
 
 [options]
 bmc: mode bmc
+bmc: aigsmt boolector
 bmc: depth 80
 bmc: timeout 1200
 cover: mode cover
@@ -13,7 +14,8 @@ cover: depth 90
 cover: timeout 720
 
 [engines]
-smtbmc boolector
+bmc: abc bmc3
+cover: smtbmc boolector
 
 [script]
 read -formal -sv riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv vec_vmu.sv
@@ -24,6 +26,11 @@ stride: chparam -set Stride2 1 vec_sector_formal
 hierarchy -top vec_sector_formal
 script free_undefined.ys
 prep -top vec_sector_formal -flatten
+bmc: memory_map -keepdc
+bmc: opt -keepdc
+bmc: techmap
+bmc: opt -keepdc
+bmc: setundef -undriven -anyseq
 select -assert-count 17 t:$check r:FLAVOR=assert %i
 select -assert-count 5 t:$check r:FLAVOR=cover %i
 

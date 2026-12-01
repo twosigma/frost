@@ -37,6 +37,7 @@ module vec_sector_formal #(
   logic cancelled = 1'b0;
   logic cdb_seen = 1'b0, cdb_d1 = 1'b0, cdb_d2 = 1'b0, cdb_fault = 1'b0;
   logic retired = 1'b0, freed = 1'b0;
+  logic pending = 1'b0, walk_pending = 1'b0;
   wire flush = abort && !cancelled && !cdb_seen && (pending || walk_pending);
   wire commit = cdb_d2 && !retired && !cdb_fault && !cancelled;
   wire [15:0] vl = stride2 ? 16'd4 : 16'd32;
@@ -53,7 +54,6 @@ module vec_sector_formal #(
   wire [7:0] expected_data = (8'hf0 + (stride2 ?
       (8'(watched_elem) << 3) + {6'd0, watched_byte[1:0]} : 8'(watched_byte))) ^ 8'h73;
   logic wrote = 1'b0;
-  logic walk_pending = 1'b0;
   logic [26:0] pending_vpn;
   logic [1:0] checked = '0;
   logic wr_valid;
@@ -86,7 +86,6 @@ module vec_sector_formal #(
   logic [riscv_pkg::PhysAddrBits-1:0] req_addr;
   logic [3:0] req_id;
   logic [31:0] req_mask;
-  logic pending = 1'b0;
   logic [3:0] response_id;
   logic [riscv_pkg::PhysAddrBits-1:0] response_addr;
   logic responded = 1'b0;

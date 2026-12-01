@@ -57,6 +57,10 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_sector", "bmc_ff"): 1200,
+    ("vec_sector", "bmc_stride"): 1200,
+    ("vec_sector", "cover_ff"): 720,
+    ("vec_sector", "cover_stride"): 720,
     ("vec_head_mmu", "run_hold_prove"): 60,
     ("vec_head_mmu", "span_lemma_prove"): 60,
     ("vec_head_mmu", "stride_lemma_prove"): 60,
@@ -5373,6 +5377,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Scalar-vector memory boundary",
         "Vector read ownership",
         "Vector head preparation",
+        "Vector store walks",
+        "Vector sector runs",
         "Vector arithmetic reservations",
         "Vector memory contexts",
         "Load queue",
@@ -5538,8 +5544,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Floating-point and vector memory": 142,
         "Scalar-vector memory boundary": 110,
         "Vector read ownership": 45,
-        "Vector head preparation": 296,
-        "Vector arithmetic reservations": 190,
+        "Vector head preparation": 220,
+        "Vector store walks": 180,
+        "Vector sector runs": 95,
+        "Vector arithmetic reservations": 240,
         "Vector memory contexts": 130,
         "Other tasks": 124,
     }
@@ -5548,6 +5556,20 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             shard_name,
             shard_timeouts_s.get(shard_name),
         )
+    # These jobs retain setup and solver headroom even if every task uses
+    # its full allowance.
+    for shard_name in (
+        "Vector head preparation",
+        "Vector store walks",
+        "Vector sector runs",
+        "Vector arithmetic reservations",
+    ):
+        assert (
+            sum(selected_limits_s[shard_name]) + 600
+            < 0.8 * shard_timeouts_s[shard_name]
+        )
+    assert len(selected_by_shard["Vector sector runs"]) == 4
+    assert len(selected_by_shard["Vector store walks"]) == 2
     wrapper_ids = {
         f"{target.name}_{task}"
         for target in FORMAL_TARGETS
