@@ -38,7 +38,12 @@ module fp_forward_wake_formal (
   always @(posedge clk) if (cycle == 0) delay_producer <= delay_choice;
   wire [4:0] producer_at = 5'd2 + 5'(delay_producer);
   wire load_op = cycle == 1;
+`ifdef FP_FORWARD_WITNESS
   wire dual = cycle == producer_at;
+`else
+  (* anyseq *) logic extra_dual;
+  wire dual = (cycle == producer_at) || extra_dual;
+`endif
   wire consumer = cycle == producer_at + 1;
   wire [TagWidth-1:0] src1 = TagWidth'(1), src2 = TagWidth'(1), src3 = TagWidth'(1);
 `ifdef FP_FORWARD_WITNESS
@@ -63,17 +68,38 @@ module fp_forward_wake_formal (
   (* anyseq *) logic fp_ready;
   (* anyseq *) tag_t target;
   (* anyseq *) logic [2:0] waits_for_producer;
+  (* anyseq *) logic extra_dispatch;
   wire engine_op = send_engine && cycle == producer_at + 2;
   wire [2:0] dependencies = consumer ? waits_for_producer : '0;
 `endif
+`ifdef FP_FORWARD_WITNESS
   wire dispatch = load_op || dual || consumer || engine_op || cycle == 18;
+`else
+  wire dispatch = load_op || dual || consumer || engine_op || extra_dispatch || cycle == 18;
+`endif
 `else
   (* anyseq *) logic dispatch, load_op, engine_op, dual, release_external;
   (* anyseq *) logic partial, full, hold_commit, fp_ready;
   (* anyseq *) tag_t target, src1, src2, src3;
   (* anyseq *) logic [2:0] dependencies;
+  (* anyseq *) logic return_memory_bmc;
 `endif
   (* anyseq *) logic [riscv_pkg::FLEN-1:0] external_value;
+`ifdef FP_FORWARD_WITNESS
+  wire [1:0] fp_op_choice = 2'd0;
+  wire [1:0] ext_hi_slot = 2'd0;
+  wire mem_cached_addr = 1'b0;
+  wire [riscv_pkg::FLEN-1:0] lq_read_data = '0;
+  wire release_external2 = 1'b0;
+  wire [riscv_pkg::FLEN-1:0] external_value2 = '0;
+`else
+  (* anyseq *) logic [1:0] fp_op_choice;
+  (* anyseq *) logic [1:0] ext_hi_slot;
+  (* anyseq *) logic mem_cached_addr;
+  (* anyseq *) logic [riscv_pkg::FLEN-1:0] lq_read_data;
+  (* anyseq *) logic release_external2;
+  (* anyseq *) logic [riscv_pkg::FLEN-1:0] external_value2;
+`endif
   logic rst_n = 1'b0;
   always @(posedge clk) rst_n <= 1'b1;
 
@@ -103,7 +129,21 @@ module fp_forward_wake_formal (
     fp.valid = fire && !load_op;
     fp.rob_tag = resp.alloc_tag;
     fp.rs_type = riscv_pkg::RS_FP;
-    fp.op = engine_op ? riscv_pkg::FDIV_D : riscv_pkg::FMADD_D;
+    if (engine_op) begin
+      case (fp_op_choice)
+        2'd0: fp.op = riscv_pkg::FDIV_D;
+        2'd1: fp.op = riscv_pkg::FSQRT_D;
+        2'd2: fp.op = riscv_pkg::FDIV_S;
+        default: fp.op = riscv_pkg::FCVT_D_S;
+      endcase
+    end else begin
+      case (fp_op_choice)
+        2'd0: fp.op = riscv_pkg::FMADD_D;
+        2'd1: fp.op = riscv_pkg::FADD_D;
+        2'd2: fp.op = riscv_pkg::FMUL_D;
+        default: fp.op = riscv_pkg::FADD_S;
+      endcase
+    end
     fp.src1_ready = !(dependencies[0] && resident(src1) && !done[src1]);
     fp.src2_ready = !(dependencies[1] && resident(src2) && !done[src2]);
     fp.src3_ready = !(dependencies[2] && resident(src3) && !done[src3]);
@@ -119,51 +159,115 @@ module fp_forward_wake_formal (
     mem.src1_ready = 1'b1;
     mem.src2_ready = 1'b1;
     mem.src3_ready = 1'b1;
-    mem.src1_value = riscv_pkg::FLEN'(32'h1000);
+    mem.src1_value = mem_cached_addr ?
+        riscv_pkg::FLEN'(riscv_pkg::DdrBase) : riscv_pkg::FLEN'(32'h1000);
     mem.use_imm = 1'b1;
     mem.mem_needs_lq = 1'b1;
     mem.is_fp_mem = 1'b1;
     mem.mem_size = riscv_pkg::MEM_SIZE_DOUBLE;
   end
 
-  // A second allocation can drive a competing completion on slot 1 or slot
-  // 6. Hold its tag until grant or recovery. No FP producer tag is assumed
-  // fresh and no restriction is placed on either station wakeup lane.
+  // A second allocation can drive competing completions across CDB slots
+  // (slot 6 vector or higher-priority slots 0/1/2/7). Hold each tag until
+  // grant or recovery. No FP producer tag is assumed fresh and no restriction
+  // is placed on either station wakeup lane.
   (* anyseq *) logic pick_vector;
   logic pending, vector_q;
+  logic [1:0] ext_slot_q;
   tag_t other_tag;
+  logic pending2;
+  tag_t other2_tag;
   logic [riscv_pkg::NumFus-1:0] grant;
-  riscv_pkg::fu_complete_t other, high_priority, vector_result;
+  riscv_pkg::fu_complete_t other, other2, ext_slot0, ext_slot1, ext_slot2, ext_slot7, vector_result;
   wire killed = full || (flush && tag_t'(other_tag - head) > tag_t'(target - head));
+  wire killed2 = full || (flush && tag_t'(other2_tag - head) > tag_t'(target - head));
+  wire can_alloc_other1 = !pending;
+  wire can_alloc_other2 =
+`ifdef FP_FORWARD_WITNESS
+      1'b0;
+`else
+      pending && !pending2;
+`endif
+  logic other_granted;
   always_comb begin
     second = '0;
     second.pc = 4;
     second.link_addr = 8;
-    second.alloc_valid = fire && dual && resp2.alloc_ready && !pending;
+    second.alloc_valid = fire && dual && resp2.alloc_ready && (can_alloc_other1 || can_alloc_other2);
     other = '0;
     other.valid = pending && release_external && !killed;
     other.tag = other_tag;
     other.value = external_value;
-    high_priority = vector_q ? '0 : other;
-    vector_result = vector_q ? other : '0;
+    other2 = '0;
+    other2.valid = pending2 && release_external2 && !killed2;
+    other2.tag = other2_tag;
+    other2.value = external_value2;
+    ext_slot0 = '0;
+    ext_slot1 = '0;
+    ext_slot2 = '0;
+    ext_slot7 = '0;
+    vector_result = '0;
+    other_granted = 1'b0;
+    if (vector_q) begin
+      vector_result = other;
+      other_granted = grant[6];
+    end else begin
+      case (ext_slot_q)
+        2'd0: begin
+          ext_slot1 = other;
+          other_granted = grant[1];
+        end
+        2'd1: begin
+          ext_slot0 = other;
+          other_granted = grant[0];
+        end
+        2'd2: begin
+          ext_slot2 = other;
+          other_granted = grant[2];
+        end
+        default: begin
+          ext_slot7 = other;
+          other_granted = grant[7];
+        end
+      endcase
+    end
+    // Second concurrent external completion drives slot 7 (or slot 0 if slot 7 is assigned to other).
+    if (other2.valid) begin
+      if (!vector_q && (ext_slot_q == 2'd3)) ext_slot0 = other2;
+      else ext_slot7 = other2;
+    end
   end
+  wire other2_granted = other2.valid &&
+      ((!vector_q && (ext_slot_q == 2'd3)) ? grant[0] : grant[7]);
   always @(posedge clk) begin
     if (!rst_n || killed) pending <= 1'b0;
-    else if (second.alloc_valid) begin
-      pending   <= 1'b1;
-      other_tag <= resp2.alloc_tag;
-      vector_q  <= pick_vector;
-    end else if (other.valid && (vector_q ? grant[6] : grant[1])) pending <= 1'b0;
+    else if (second.alloc_valid && can_alloc_other1) begin
+      pending    <= 1'b1;
+      other_tag  <= resp2.alloc_tag;
+      vector_q   <= pick_vector;
+      ext_slot_q <= ext_hi_slot;
+    end else if (other.valid && other_granted) pending <= 1'b0;
+
+    if (!rst_n || killed2) pending2 <= 1'b0;
+    else if (second.alloc_valid && can_alloc_other2) begin
+      pending2   <= 1'b1;
+      other2_tag <= resp2.alloc_tag;
+    end else if (other2_granted) pending2 <= 1'b0;
   end
 
   logic read_en, read_valid, read_cached_q;
   logic [riscv_pkg::XLEN-1:0] read_addr;
   logic [riscv_pkg::CachedLoadSlotBits-1:0] read_id, read_id_q;
-`ifdef FP_FORWARD_PROGRAM_PROOF
-  // Hold the real request identity and memory type until the chosen return.
+  // Hold the real request identity and memory type until the chosen return
+  // (variable latency across both bmc and program-proof tasks).
   logic read_pending, pending_cached;
   logic [riscv_pkg::CachedLoadSlotBits-1:0] pending_id;
+`ifdef FP_FORWARD_PROGRAM_PROOF
   wire respond = read_pending && return_memory;
+  `undef FP_FORWARD_PROGRAM_PROOF
+`else
+  wire respond = read_pending && return_memory_bmc;
+`endif
   always @(posedge clk) begin
     if (!rst_n) begin
       read_pending <= 1'b0;
@@ -182,16 +286,6 @@ module fp_forward_wake_formal (
       end
     end
   end
-  `undef FP_FORWARD_PROGRAM_PROOF
-`else
-  always @(posedge clk) begin
-    read_valid <= rst_n && read_en;
-    if (read_en) begin
-      read_id_q <= read_id;
-      read_cached_q <= riscv_pkg::pma_cached_ok(read_addr);
-    end
-  end
-`endif
 
   tomasulo_wrapper #(
       .SPLIT_RS_DISPATCH(1'b1),
@@ -216,8 +310,11 @@ module fp_forward_wake_formal (
       .i_early_recovery_en(flush),
       .i_early_recovery_tag(target),
       .i_commit_hold(hold_commit),
-      .i_fu_complete_1(high_priority),
+      .i_fu_complete_0(ext_slot0),
+      .i_fu_complete_1(ext_slot1),
+      .i_fu_complete_2(ext_slot2),
       .i_fu_complete_6(vector_result),
+      .i_fu_complete_7(ext_slot7),
       .i_lq_mem_read_valid(read_valid),
       .i_lq_mem_read_id(read_id_q),
       .i_lq_mem_read_is_cached(read_cached_q),
@@ -236,12 +333,9 @@ module fp_forward_wake_formal (
       .o_lq_mem_read_id(read_id),
       // Other inputs without declaration defaults are inactive.
       .i_frm_csr('0),
-      .i_fu_complete_0('0),
-      .i_fu_complete_2('0),
       .i_fu_complete_3('0),
       .i_fu_complete_4('0),
       .i_fu_complete_5('0),
-      .i_fu_complete_7('0),
       .i_branch_update('0),
       .i_rob_checkpoint_valid('0),
       .i_rob_checkpoint_id('0),
@@ -353,17 +447,29 @@ module fp_forward_wake_formal (
       .i_mem_rs_dispatch_2('0),
       .i_fp_rs_dispatch_2('0),
       .i_sq_mem_write_done('0),
-      .i_lq_mem_read_data('0),
+      .i_lq_mem_read_data(lq_read_data),
       .i_amo_mem_write_done('0),
       .i_perf_snapshot_capture('0),
       .i_perf_counter_select('0)
   );
 `ifdef FP_FORWARD_WAKE_PROOF
 `ifndef FP_FORWARD_WITNESS
+  logic f_read_held_q;
   always @(posedge clk) begin
+    if (!rst_n) f_read_held_q <= 1'b0;
+    else if (read_pending && !respond) f_read_held_q <= 1'b1;
+    else if (read_valid) f_read_held_q <= 1'b0;
     if (rst_n && dut.gen_forward_contract.armed) begin
       c_engine_issue_and_busy :
       cover (dut.gen_forward_contract.engine_launch_q && dut.gen_forward_contract.engine_busy);
+      c_offer_multi_entry_fifo_and_held :
+      cover (dut.gen_forward_contract.gen_tag[0].offer_q &&
+             !dut.gen_forward_contract.gen_tag[0].killed &&
+             dut.gen_forward_contract.gen_tag[0].held &&
+             (dut.u_fp_shim.g_pipe.fifo_count >= 5'd3));
+      c_var_latency_mem_resp : cover (read_valid && f_read_held_q);
+      c_dual_ext_cdb_contention :
+      cover (other.valid && other2.valid && !vector_q && (ext_slot_q != 2'd0));
     end
   end
 `endif

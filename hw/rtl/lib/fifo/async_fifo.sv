@@ -240,26 +240,53 @@ module async_fifo #(
 `endif
 `ifdef FORMAL
   // Bounded proof under free-running unrelated clocks (sby: multiclock on).
-  // Both resets are held for the first steps and then released for good;
-  // the checks are on the true pointers and a watched word. The registers
-  // start at their reset values: a synchronous reset needs an edge of its
-  // clock, and formal may schedule none during the reset window.
-  initial begin
-    wptr_bin_q   = '0;
-    wptr_gray_q  = '0;
-    rptr_bin_q   = '0;
-    rptr_gray_q  = '0;
-    rptr_bin_w   = '0;
-    rd_issued_q  = 1'b0;
-    skid_valid_q = '0;
+  // Models the documented overlapping-reset contract: initial and runtime
+  // resets assert both sides until both clocks have observed at least one
+  // reset edge, after which i_rst and o_rst may release independently.
+  logic f_init_done = 1'b0;
+  logic f_prev_i_clk = 1'b0;
+  logic f_prev_o_clk = 1'b0;
+  logic f_prev_i_rst = 1'b1;
+  logic f_prev_o_rst = 1'b1;
+  logic f_w_rst_ticked = 1'b0;
+  logic f_r_rst_ticked = 1'b0;
+  logic f_saw_delivered = 1'b0;
+  logic f_saw_runtime_rst = 1'b0;
+  wire  f_i_clk_rose = f_init_done && !f_prev_i_clk && i_clk;
+  wire  f_o_clk_rose = f_init_done && !f_prev_o_clk && o_clk;
+  wire  f_new_rst = f_init_done && ((i_rst && !f_prev_i_rst) || (o_rst && !f_prev_o_rst));
+  wire  f_rst_ready = f_init_done && f_w_rst_ticked && f_r_rst_ticked && !f_new_rst;
+
+  always @($global_clock) begin
+    f_init_done  <= 1'b1;
+    f_prev_i_clk <= i_clk;
+    f_prev_o_clk <= o_clk;
+    f_prev_i_rst <= i_rst;
+    f_prev_o_rst <= o_rst;
+    if (!f_init_done) begin
+      f_w_rst_ticked <= 1'b0;
+      f_r_rst_ticked <= 1'b0;
+    end else if (f_new_rst) begin
+      // Require both domains to observe a reset edge after the overlapping
+      // runtime reset asserts (rising edges entering this step sampled the
+      // pre-reset level f_prev_*_rst).
+      f_w_rst_ticked <= 1'b0;
+      f_r_rst_ticked <= 1'b0;
+    end else begin
+      if (f_i_clk_rose && f_prev_i_rst) f_w_rst_ticked <= 1'b1;
+      if (f_o_clk_rose && f_prev_o_rst) f_r_rst_ticked <= 1'b1;
+    end
+    if (f_rst_ready && f_delivered) f_saw_delivered <= 1'b1;
+    if (f_saw_delivered && f_new_rst) f_saw_runtime_rst <= 1'b1;
   end
-  logic [3:0] f_step;
-  initial f_step = '0;
-  always @($global_clock) if (f_step != 4'hF) f_step <= f_step + 1'b1;
+
   always_comb begin
-    if (f_step < 4'd6)
+    if (!f_init_done) begin
       assume (i_rst && o_rst);
-      else assume (!i_rst && !o_rst);
+    end else begin
+      if (f_new_rst) assume (i_rst && o_rst);
+      if (!(f_w_rst_ticked && f_r_rst_ticked)) assume (i_rst && o_rst);
+    end
   end
 
   logic [PtrBits-1:0] f_occupancy;
@@ -274,13 +301,13 @@ module async_fifo #(
     end
   end
   always_comb begin
-    if (DYNAMIC_LIMIT && f_step >= 4'd6) begin
+    if (DYNAMIC_LIMIT && f_rst_ready) begin
       // The writer never takes occupancy past the limit less the margin.
       f_limit_respected : assert (occupancy_w <= f_limit - PtrBits'(READY_MARGIN));
     end
   end
   always_comb begin
-    if (f_step >= 4'd6) begin
+    if (f_rst_ready) begin
       // Never more words in the RAM than it holds, never a read of an
       // empty RAM (the synchronized write pointer only lags the true one).
       f_occupancy_bound : assert (f_occupancy <= PtrBits'(DEPTH));
@@ -335,22 +362,31 @@ module async_fifo #(
     end
   end
   always_comb begin
-    if (f_step >= 4'd6) begin
+    if (f_rst_ready) begin
       f_pops_never_lead :
       assert (f_pops - f_pushes == '0 || f_pushes - f_pops <= PtrBits'(DEPTH + 2));
     end
   end
+  always @(posedge i_clk) begin
+    if (f_rst_ready) begin
+      cover_staggered_reset_push : cover (!i_rst && o_rst && push);
+    end
+  end
   always @(posedge o_clk) begin
-    if (!o_rst) begin
+    if (f_rst_ready && !o_rst) begin
       cover_watched_delivered : cover (f_delivered);
       // The writer stops READY_MARGIN below the RAM's capacity.
       cover_full_and_stalled : cover ((f_occupancy == PtrBits'(DEPTH - READY_MARGIN)) && !i_ready);
+      cover_staggered_reset_read_first : cover (i_rst && !o_rst);
+      cover_wrap_watched_delivered : cover (f_delivered && (f_watch >= PtrBits'(DEPTH)));
+      cover_skid_full : cover (&skid_valid_q);
+      cover_runtime_reset_recovery : cover (f_saw_runtime_rst && f_delivered);
     end
   end
   // With a lowered limit the writer stalls at the limit, below the RAM's capacity.
   if (DYNAMIC_LIMIT) begin : g_limit_cover
     always @(posedge o_clk) begin
-      if (!o_rst) begin
+      if (f_rst_ready && !o_rst) begin
         cover_limit_and_stalled :
         cover ((f_limit < PtrBits'(DEPTH)) &&
             (f_occupancy == f_limit - PtrBits'(READY_MARGIN)) && !i_ready);

@@ -5,7 +5,8 @@ cover
 prove_harts3
 cover_harts3
 prove_ids511
-bmc_ids2047
+prove_ids2047 ids2047
+cover_ids2047 ids2047
 
 [options]
 bmc: mode bmc
@@ -20,28 +21,31 @@ cover_harts3: mode cover
 cover_harts3: depth 12
 prove_ids511: mode prove
 prove_ids511: depth 2
-bmc_ids2047: mode bmc
-bmc_ids2047: depth 3
+prove_ids2047: mode prove
+prove_ids2047: depth 2
+cover_ids2047: mode cover
+cover_ids2047: depth 12
+cover_ids2047: vcd off
 
 [engines]
-smtbmc boolector
+~ids2047: smtbmc boolector
+prove_ids2047: smtbmc --nopresat boolector -- --noincr
+cover_ids2047: btor btormc
 
 [script]
-read -formal -sv imsic_priority.sv imsic_file.sv imsic_decode.sv imsic.sv
+~ids2047: read -formal -sv imsic_priority.sv imsic_file.sv imsic_decode.sv imsic.sv
+ids2047: read_slang --top imsic --single-unit --no-synthesis-define -DFORMAL -DIMSIC_VECTOR_ASSERTS -GNUM_HARTS=1 -GNUM_IDS=2047 -GAPLIC_DELIVERY=1 imsic_priority.sv imsic_file.sv imsic_decode.sv imsic.sv
 # Two harts with 63 identities and APLIC delivery; three harts, a page per
 # region unused, 191 identities (three eip words; identities 192-255 do not
 # exist) and no APLIC delivery; one hart with 511 identities (eight words);
-# and one hart with the spec's 2047, to depth 3: the decode of 11-bit
-# identities, every register read, and single writes. No identity is both
-# pending and enabled within that depth; deeper or unbounded runs at 2047 take
-# from a quarter of an hour to several hours.
+# and one hart with the spec's 2047 identities proved unboundedly with
+# logically equivalent vectorized per-identity checks and matching cover.
 bmc: chparam -set NUM_HARTS 2 -set NUM_IDS 63 -set APLIC_DELIVERY 1 imsic
 prove: chparam -set NUM_HARTS 2 -set NUM_IDS 63 -set APLIC_DELIVERY 1 imsic
 cover: chparam -set NUM_HARTS 2 -set NUM_IDS 63 -set APLIC_DELIVERY 1 imsic
 prove_harts3: chparam -set NUM_HARTS 3 -set NUM_IDS 191 -set APLIC_DELIVERY 0 imsic
 cover_harts3: chparam -set NUM_HARTS 3 -set NUM_IDS 191 -set APLIC_DELIVERY 0 imsic
 prove_ids511: chparam -set NUM_HARTS 1 -set NUM_IDS 511 -set APLIC_DELIVERY 1 imsic
-bmc_ids2047: chparam -set NUM_HARTS 1 -set NUM_IDS 2047 -set APLIC_DELIVERY 1 imsic
 hierarchy -top imsic
 script free_undefined.ys
 prep -top imsic
@@ -52,13 +56,13 @@ bmc: select -assert-count 9 t:$check r:FLAVOR=cover %i
 prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
 cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
 prove_ids511: select -assert-count 9 t:$check r:FLAVOR=cover %i
-bmc_ids2047: select -assert-count 9 t:$check r:FLAVOR=cover %i
+ids2047: select -assert-count 16 t:$check r:FLAVOR=cover %i
 prove_harts3: select -assert-count 1555 t:$check r:FLAVOR=assert %i
 cover_harts3: select -assert-count 1555 t:$check r:FLAVOR=assert %i
 prove_harts3: select -assert-count 8 t:$check r:FLAVOR=cover %i
 cover_harts3: select -assert-count 8 t:$check r:FLAVOR=cover %i
 prove_ids511: select -assert-count 4109 t:$check r:FLAVOR=assert %i
-bmc_ids2047: select -assert-count 16397 t:$check r:FLAVOR=assert %i
+ids2047: select -assert-count 52 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/peripherals/imsic/imsic_priority.sv

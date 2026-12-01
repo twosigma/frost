@@ -1,25 +1,38 @@
 [tasks]
-line_link0_bmc
-line_link1_bmc
-line_link1_four_bmc
-line_link1_eight_bmc
-line_link1_cover
+line_link0_bmc bmc_mode s0 ids2
+line_link0_cover cover_mode s0 ids2
+line_link1_bmc bmc_mode s1 ids2
+line_link1_two_cover cover_mode s1 ids2
+line_link1_four_bmc bmc_mode s1 ids4
+line_link1_four_cover cover_mode s1 ids4
+line_link1_eight_bmc bmc_mode s1 ids8
+line_link1_eight_cover cover_mode s1 ids8
+line_link1_cover cover_mode s1 ids8
 
 [options]
-~line_link1_cover: mode bmc
+bmc_mode: mode bmc
+bmc_mode: aigsmt boolector
+cover_mode: mode cover
 line_link0_bmc: depth 16
-line_link1_bmc: depth 14
-line_link1_four_bmc: depth 12
-line_link1_eight_bmc: depth 10
+line_link0_cover: depth 16
+line_link1_bmc: depth 15
+line_link1_two_cover: depth 15
+line_link1_four_bmc: depth 15
+line_link1_four_cover: depth 15
+line_link1_eight_bmc: depth 15
+line_link1_eight_cover: depth 15
+line_link1_cover: depth 24
 line_link0_bmc: timeout 5280
 line_link1_bmc: timeout 4200
 line_link1_four_bmc: timeout 4200
 line_link1_eight_bmc: timeout 4200
-line_link1_cover: mode cover
-line_link1_cover: depth 24
+cover_mode: timeout 600
+line_link1_eight_cover: timeout 900
+line_link1_cover: timeout 2400
 
 [engines]
-smtbmc boolector
+bmc_mode: abc bmc3 -g
+cover_mode: smtbmc boolector
 
 [script]
 read -sv coherence_pkg.sv
@@ -27,23 +40,29 @@ read -formal -sv -D COHERENCE_ARBITER_COMPOSED coherence_d_arbiter.sv
 read -formal -sv coherence_dma_ingress.sv
 read -formal -sv coherence_link.sv
 read -formal -sv line_client_link.sv
-line_link0_bmc: chparam -set STAGES 0 line_client_link
-line_link1_bmc: chparam -set STAGES 1 line_client_link
-line_link1_four_bmc: chparam -set STAGES 1 -set IDS 4 line_client_link
-line_link1_eight_bmc: chparam -set STAGES 1 -set IDS 8 line_client_link
-# The client's own simultaneous-handshake cover needs three live slots.
-line_link1_cover: chparam -set STAGES 1 -set IDS 8 line_client_link
+s0: chparam -set STAGES 0 line_client_link
+s1: chparam -set STAGES 1 line_client_link
+ids4: chparam -set IDS 4 line_client_link
+ids8: chparam -set IDS 8 line_client_link
 hierarchy -top line_client_link
 script free_undefined.ys
 prep -top line_client_link
-memory_map
-opt
-line_link0_bmc: select -assert-count 131 t:$check r:FLAVOR=assert %i
-select -assert-count 7 t:$check r:FLAVOR=cover %i
+s0: select -assert-count 131 t:$check r:FLAVOR=assert %i
 line_link1_bmc: select -assert-count 137 t:$check r:FLAVOR=assert %i
-line_link1_four_bmc: select -assert-count 201 t:$check r:FLAVOR=assert %i
-line_link1_eight_bmc: select -assert-count 353 t:$check r:FLAVOR=assert %i
-line_link1_cover: select -assert-count 353 t:$check r:FLAVOR=assert %i
+line_link1_two_cover: select -assert-count 137 t:$check r:FLAVOR=assert %i
+ids4: select -assert-count 201 t:$check r:FLAVOR=assert %i
+ids8: select -assert-count 353 t:$check r:FLAVOR=assert %i
+ids2: select -assert-count 11 t:$check r:FLAVOR=cover %i
+ids4: select -assert-count 12 t:$check r:FLAVOR=cover %i
+ids8: select -assert-count 12 t:$check r:FLAVOR=cover %i
+bmc_mode: memory_map -keepdc
+bmc_mode: opt -keepdc
+bmc_mode: techmap
+bmc_mode: opt -fast -keepdc
+bmc_mode: setundef -anyseq
+bmc_mode: opt_clean
+cover_mode: memory_map
+cover_mode: opt
 
 [files]
 ../hw/rtl/lib/cache/coherence_pkg.sv

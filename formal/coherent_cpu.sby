@@ -2,40 +2,53 @@
 coh_address_class_prove address_class d4
 coh_candidate_select_prove candidate d4
 coh_sc_selected_prove sc sc_nonempty d4
-coh_sc_selected_cover sc sc_nonempty sc_cover
+coh_sc_selected_cover sc sc_nonempty sc_cover is_cover
 coh_sc_class_small_prove sc sc_small sc_nonempty d4
-coh_sc_class_small_cover sc sc_small sc_nonempty sc_cover
+coh_sc_class_small_cover sc sc_small sc_nonempty sc_cover is_cover
 coh_sc_class_offset_prove sc sc_offset sc_nonempty d4
-coh_sc_class_offset_cover sc sc_offset sc_nonempty sc_cover
+coh_sc_class_offset_cover sc sc_offset sc_nonempty sc_cover is_cover
 coh_sc_class_size_prove sc sc_size sc_nonempty d4
-coh_sc_class_size_cover sc sc_size sc_nonempty sc_cover
+coh_sc_class_size_cover sc sc_size sc_nonempty sc_cover is_cover
 coh_sc_class_zero_prove sc sc_zero sc_empty d4
-coh_sc_class_zero_cover sc sc_zero sc_empty sc_cover
+coh_sc_class_zero_cover sc sc_zero sc_empty sc_cover is_cover
 coh_sc_class_wrap_prove sc sc_wrap sc_empty d4
-coh_sc_class_wrap_cover sc sc_wrap sc_empty sc_cover
-coh_lq_cut_prove lq d4
-coh_lq_forward_prove lq forward d4
-coh_lq_forward_normal_prove lq forward normal d4
-coh_lq_busy_prove lq forward normal busy d4
-coh_lq_normal_fill_prove lq normal d4
-coh_lq_cut_probe_launch_prove lq probe_launch d4
-coh_lq_forward_probe_launch_prove lq forward probe_launch d4
-coh_lq_forward_normal_probe_launch_prove lq forward normal probe_launch d4
-coh_lq_busy_probe_launch_prove lq forward normal busy probe_launch d4
-coh_lq_normal_fill_probe_launch_prove lq normal probe_launch d4
+coh_sc_class_wrap_cover sc sc_wrap sc_empty sc_cover is_cover
+coh_lq_cut_prove lq lq_prove lq_plain d4
+coh_lq_cut_cover lq lq_cover is_cover lq_plain
+coh_lq_forward_prove lq lq_prove lq_plain forward d4
+coh_lq_forward_cover lq lq_cover is_cover lq_plain forward
+coh_lq_forward_normal_prove lq lq_prove lq_plain forward normal d4
+coh_lq_forward_normal_cover lq lq_cover is_cover lq_plain forward normal
+coh_lq_busy_prove lq lq_prove lq_plain forward normal busy d4
+coh_lq_busy_cover lq lq_cover is_cover lq_plain forward normal busy
+coh_lq_normal_fill_prove lq lq_prove lq_plain normal d4
+coh_lq_normal_fill_cover lq lq_cover is_cover lq_plain normal
+coh_lq_cut_probe_launch_prove lq lq_prove lq_probe probe_launch d4
+coh_lq_cut_probe_launch_cover lq lq_cover is_cover lq_probe probe_launch
+coh_lq_forward_probe_launch_prove lq lq_prove lq_probe forward probe_launch d4
+coh_lq_forward_probe_launch_cover lq lq_cover is_cover lq_probe forward probe_launch
+coh_lq_forward_normal_probe_launch_prove lq lq_prove lq_probe forward normal probe_launch d4
+coh_lq_forward_normal_probe_launch_cover lq lq_cover is_cover lq_probe forward normal probe_launch
+coh_lq_busy_probe_launch_prove lq lq_prove lq_probe forward normal busy probe_launch d4
+coh_lq_busy_probe_launch_cover lq lq_cover is_cover lq_probe forward normal busy probe_launch
+coh_lq_normal_fill_probe_launch_prove lq lq_prove lq_probe normal probe_launch d4
+coh_lq_normal_fill_probe_launch_cover lq lq_cover is_cover lq_probe normal probe_launch
+coh_lq_reg_sector_prove lq lq_prove lq_reg forward normal probe_launch reg_sector d4
+coh_lq_reg_sector_cover lq lq_cover is_cover lq_reg forward normal probe_launch reg_sector
 coh_lq_selector_prove selector
 coh_lq_selector4_prove selector selector4
 coh_lq_selector16_prove selector selector16
 
 [options]
-~sc_cover: mode prove
-sc_cover: mode cover
+~is_cover: mode prove
+is_cover: mode cover
 d4: depth 4
-sc_cover: depth 10
+is_cover: depth 10
 selector: depth 1
 ~lq: timeout 180
 coh_lq_selector16_prove: timeout 300
-lq: timeout 360
+lq_prove: timeout 360
+lq_cover: timeout 180
 coh_lq_forward_normal_prove: timeout 420
 coh_lq_forward_probe_launch_prove: timeout 420
 
@@ -55,11 +68,13 @@ sc: script free_undefined.ys
 sc: prep -flatten -top sc_pending_unit
 lq: read -sv load_unit.sv lq_l0_cache.sv coherent_l0_flags.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv
 lq: read -formal -sv coherent_lq_address_store.sv
-lq: read -formal -sv -D F_LQ_PREMATCH_ONLY -D COHERENT_LQ_LOCAL_PROOF -D F_LQ_RESPONSE_FINAL_PROOF load_queue.sv
+lq_plain: read -formal -sv -D F_LQ_PREMATCH_ONLY -D COHERENT_LQ_LOCAL_PROOF -D F_LQ_RESPONSE_FINAL_PROOF load_queue.sv
+probe_launch: read -formal -sv -D F_LQ_PREMATCH_ONLY -D COHERENT_LQ_LOCAL_PROOF -D COHERENT_LQ_PROBE_PROOF -D F_LQ_RESPONSE_FINAL_PROOF load_queue.sv
 forward: chparam -set ENABLE_SQ_FORWARD_FAST_PATH 1 load_queue
 normal: chparam -set CACHE_NORMAL_MEMORY 1 -set CACHE_UNCACHED_DATA 0 -set MEM_RESPONSE_ERRORS 1 load_queue
 busy: chparam -set PREPARE_LOAD_WHILE_BUSY 0 load_queue
 probe_launch: chparam -set PROBE_LAUNCH 1 load_queue
+reg_sector: chparam -set REGISTERED_SECTOR_MATCH 1 load_queue
 lq: hierarchy -top load_queue
 lq: script free_undefined.ys
 lq: prep -flatten -top load_queue
@@ -87,7 +102,12 @@ sc_nonempty: select -assert-count 3 t:$check r:FLAVOR=cover %i
 sc_empty: select -assert-count 12 t:$check r:FLAVOR=assert %i
 sc_empty: select -assert-count 1 t:$check r:FLAVOR=cover %i
 candidate: select -assert-count 1 t:$check r:FLAVOR=assert %i
-lq: select -assert-count 97 t:$check r:FLAVOR=assert %i
+lq_plain: select -assert-count 97 t:$check r:FLAVOR=assert %i
+lq_plain: select -assert-count 8 t:$check r:FLAVOR=cover %i
+lq_probe: select -assert-count 101 t:$check r:FLAVOR=assert %i
+lq_probe: select -assert-count 10 t:$check r:FLAVOR=cover %i
+lq_reg: select -assert-count 106 t:$check r:FLAVOR=assert %i
+lq_reg: select -assert-count 12 t:$check r:FLAVOR=cover %i
 selector: select -assert-count 4 t:$check r:FLAVOR=assert %i
 
 [files]

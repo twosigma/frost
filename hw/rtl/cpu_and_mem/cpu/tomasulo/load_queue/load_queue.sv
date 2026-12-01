@@ -1991,6 +1991,36 @@ module load_queue #(
              ((push_prev_q && !holder_valid_prev_q[holder]) ?
               staged_push_match_q : staged_holder_match_q[holder]));
     end
+`ifdef FORMAL
+`ifndef SYNTHESIS
+    // Mirror the L1D holder-update protocol for standalone REGISTERED_SECTOR_MATCH
+    // proofs: physical addresses stay within PhysAddrBits, an active holder keeps
+    // its sector, and a newly active non-atomic holder takes the previous cycle's
+    // pushed sector.
+    logic [4*XLEN-1:0] f_holder_addr_prev_q;
+    logic [XLEN-1:0] f_push_addr_prev_q;
+    always_ff @(posedge i_clk) begin
+      f_holder_addr_prev_q <= i_coherent_block_addr;
+      f_push_addr_prev_q   <= i_coherent_store_push_addr;
+    end
+    always_comb begin
+      if (i_rst_n) begin
+        assume (i_coherent_store_push_addr[XLEN-1:SectorMsb+1] == '0);
+        for (int h = 0; h < 4; h++) begin
+          assume (i_coherent_block_addr[h][XLEN-1:SectorMsb+1] == '0);
+          if (i_coherent_block_valid[h] && !((h == 0) && atomic_edge)) begin
+            if (holder_valid_prev_q[h])
+              assume (i_coherent_block_addr[h][SectorMsb:5] ==
+                      f_holder_addr_prev_q[h*XLEN+5+:SectorBits]);
+            else
+              assume (push_prev_q &&
+                      (i_coherent_block_addr[h][SectorMsb:5] == f_push_addr_prev_q[SectorMsb:5]));
+          end
+        end
+      end
+    end
+`endif
+`endif
     // The registered match is exact for a staged load under the L1D's
     // holders, apart from the cycle an atomic starts or ends, where it holds
     // instead. Simulation and formal reads check it; a composed proof that
@@ -2005,7 +2035,47 @@ module load_queue #(
 `endif
 `ifdef LQ_SECTOR_MATCH_CHECKS
 `ifdef FORMAL
+`ifdef COHERENT_LQ_LOCAL_PROOF
+    logic [DEPTH-1:0] f_entry_match_seen = '0;
+    logic f_staged_sec_seen = 1'b0;
+    logic f_staged_copy_seen = 1'b0;
+    wire f_stored_sec_matches =
+        (entry_sector[issue_mem_stored_idx] == lq_address_issue_mem_rd[SectorMsb:5]) &&
+        (entry_high_zero[issue_mem_stored_idx] ==
+         (lq_address_issue_mem_rd[XLEN-1:SectorMsb+1] == '0));
+    always_ff @(posedge i_clk) begin
+      f_staged_copy_seen <= 1'b1;
+      for (int e = 0; e < DEPTH; e++) f_entry_match_seen[e] <= 1'b1;
+      if (!i_rst_n) f_staged_sec_seen <= 1'b0;
+      else if (sq_check_payload_en)
+        f_staged_sec_seen <= issue_mem_uses_addr_update || f_stored_sec_matches;
+      else if (lq_addr_update_we && (lq_addr_update_idx == sq_check_idx))
+        f_staged_sec_seen <= 1'b0;
+    end
+    logic f_reg_sec_entries_ok;
+    always_comb begin
+      f_reg_sec_entries_ok = 1'b1;
+      for (int e = 0; e < DEPTH; e++) begin
+        if (f_entry_match_seen[e]) begin
+          for (int h = 0; h < 4; h++) begin
+            f_reg_sec_entries_ok &= (entry_holder_match_q[e][h] ==
+                (entry_high_zero[e] &&
+                 (f_holder_addr_prev_q[h*XLEN+SectorMsb+1+:XLEN-SectorMsb-1] == '0) &&
+                 (entry_sector[e] == f_holder_addr_prev_q[h*XLEN+5+:SectorBits])));
+          end
+          f_reg_sec_entries_ok &= (entry_push_match_q[e] ==
+              (entry_high_zero[e] && (entry_sector[e] == f_push_addr_prev_q[SectorMsb:5])));
+        end
+      end
+    end
+    always_comb begin
+      p_reg_sec_entries_exact : assert (f_reg_sec_entries_ok);
+    end
+    wire sector_reset_seen_q = f_staged_sec_seen && f_staged_copy_seen &&
+        f_entry_match_seen[sq_check_idx];
+`else
     wire sector_reset_seen_q = 1'b1;
+`endif
     always_comb
 `else
     logic sector_reset_seen_q = 1'b0;
@@ -2023,6 +2093,16 @@ module load_queue #(
         p_sector_hold_covers : assert (coherent_sector_hold || !reference_sector_hold);
       else p_sector_hold_exact : assert (coherent_sector_hold == reference_sector_hold);
     end
+`ifdef FORMAL
+`ifdef COHERENT_LQ_LOCAL_PROOF
+    always_ff @(posedge i_clk) begin
+      if (reset_seen_q && sector_reset_seen_q && i_rst_n && sq_check_entry_valid) begin
+        c_lq_reg_sector_hold : cover (coherent_sector_hold && !atomic_edge);
+        c_lq_reg_sector_atomic_edge : cover (atomic_edge);
+      end
+    end
+`endif
+`endif
 `undef LQ_SECTOR_MATCH_CHECKS
 `endif
   end else begin : gen_combinational_sector_match
@@ -2988,6 +3068,15 @@ module load_queue #(
           !sq_check_is_amo_q && is_cached_addr(launch_mem_issue_addr));
       p_probe_launch_kept_exact : assert (coherent_stage_take[0] == coherent_stage_replace);
     end
+`elsif COHERENT_LQ_PROBE_PROOF
+    // Locally inductive PROBE_LAUNCH checks for COHERENT_LQ_LOCAL_PROOF.
+    if (i_rst_n && probe_launch_fire) begin
+      p_probe_launch_class_local : assert (!sq_check_phase2 && !launch_mem_issue &&
+          sq_check_is_cached_region && launch_hit_blocks && !coherent_address_fault &&
+          !sq_check_is_mmio_q && !sq_check_is_lr_q && !sq_check_is_amo_q &&
+          (!staged_payload_seen_q || is_cached_addr(launch_mem_issue_addr)));
+      p_probe_launch_kept_exact : assert (coherent_stage_take[0] == coherent_stage_replace);
+    end
 `endif
   end
 `endif
@@ -3045,6 +3134,13 @@ module load_queue #(
       p_probe_keep_exact : assert (probe_keep ==
           (probe_settle && !cache_hit_fast_path && !probe_resp_now));
     end else p_probe_spec_only_in_verdict : assert (cs_spec == '0);
+  end
+`elsif COHERENT_LQ_PROBE_PROOF
+  always_comb if (sim_reset_seen_q && i_rst_n && probe_launched_q && sq_check_pending &&
+                  sq_check_phase2 && sq_check_entry_valid && probe_launch_ok) begin
+    p_probe_verdict_settle_local : assert (probe_verdict_settle == probe_settle);
+    p_probe_keep_local : assert (probe_keep ==
+        (probe_settle && !cache_hit_fast_path && !probe_resp_now));
   end
 `endif
 `endif
@@ -6814,6 +6910,14 @@ module load_queue #(
     end
   end
 
+  logic f_normal_amo_done_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || i_flush_all) f_normal_amo_done_q <= 1'b0;
+    else if ((amo_state == AMO_WRITE_ACTIVE) && !amo_is_minmax_q && i_amo_mem_write_done)
+      f_normal_amo_done_q <= 1'b1;
+    else if (o_fu_complete.valid) f_normal_amo_done_q <= 1'b0;
+  end
+
   always @(posedge i_clk) begin
     if (i_rst_n) begin
       cover_alloc : cover (i_alloc.valid && !full);
@@ -6868,6 +6972,31 @@ module load_queue #(
       cover_nonhead_load_evicts_staged_load :
       cover (f_past_valid && f_rst_n_q && sq_check_replace &&
              !(head_mem_stored_found || (i_addr_update.valid && head_mem_update_found)));
+      // Cached-slot exhaustion hold (not via external i_cached_resp_held) and
+      // full normal-AMO write-to-CDB completion inside the BMC bound.
+      cover_cached_slots_full_hold :
+      cover (&cs_valid && cached_launch_hold_q && !i_cached_resp_held &&
+             !coherent_local_hold && !i_flush_en && !i_flush_all &&
+             coherent_issue_by_drain[i_sq_committed_empty] &&
+             sq_check_entry_valid && !older_amo_write_pending &&
+             !sq_commit_interlock && !probe_launched_q && !mem_read_en);
+      cover_normal_amo_write_done :
+      cover ((amo_state == AMO_WRITE_ACTIVE) && !amo_is_minmax_q && i_amo_mem_write_done);
+      cover_normal_amo_cdb_complete : cover (f_normal_amo_done_q && o_fu_complete.valid);
+      if (MEM_RESPONSE_ERRORS && CACHE_NORMAL_MEMORY && !CACHE_UNCACHED_DATA) begin
+        cover_core_config_bus_err_and_normal_l0 :
+        cover ((accept_mem_response && mem_response_error) ||
+               (cache_fill_valid && !issued_is_cached));
+        cover_core_config_bus_err : cover (accept_mem_response && mem_response_error);
+        cover_core_config_normal_l0_fill : cover (cache_fill_valid && !issued_is_cached);
+      end
+      if (VECTOR) begin
+        cover_core_config_vec_inval :
+        cover (i_vec_inval_valid && !amo_cache_inv && reservation_valid && amo_reservation_inval);
+      end
+      if (REGISTERED_SECTOR_MATCH) begin
+        cover_core_config_reg_sector_hold : cover (sq_check_entry_valid && coherent_sector_hold);
+      end
     end
   end
 
@@ -7254,6 +7383,31 @@ module load_queue #(
             accept_mem_response && !mem_response_error && issued_is_lr &&
             !issued_is_amo && !issued_lr_suppressed
         ));
+    end
+    // Reachability witnesses for COHERENT_LQ_LOCAL_PROOF after reset.
+    if (reset_seen_q && f_coherent_past[1] && i_rst_n) begin
+      c_lq_coherent_local_hold : cover (coherent_local_hold);
+      c_lq_coherent_cut_slot_match :
+      cover (i_coherent_cut_hold && resp_from_slot && cs_valid[resp_slot] &&
+             i_coherent_cut_addr[XLEN-1:CohLineLsb] == cs_addr[resp_slot][XLEN-1:CohLineLsb]);
+      c_lq_coherent_amo_and_arm :
+      cover ($past(i_rst_n) && (o_coherent_arm_valid ||
+                                (mem_read_en && sq_check_is_amo_q && sq_check_is_cached_region)));
+      c_lq_coherent_arm_valid : cover (o_coherent_arm_valid);
+      c_lq_coherent_amo_launch :
+      cover (mem_read_en && sq_check_is_amo_q && sq_check_is_cached_region);
+      c_lq_address_fault_progress :
+      cover (sq_check_fault_eligible && coherent_address_fault && cdb_stage_slot_available &&
+             !issue_cdb_fire && !resp_bypass_fire && !i_flush_en);
+      c_lq_reservation_set : cover ($past(i_rst_n) && !$past(reservation_valid) &&
+                                    reservation_valid);
+      c_lq_reservation_recovery_keeps :
+      cover ($past(i_rst_n && i_flush_all && !i_full_flush && !reservation_clear &&
+                   reservation_valid));
+      if (PROBE_LAUNCH) begin
+        c_lq_probe_launch_fire : cover (probe_launch_fire);
+        c_lq_probe_verdict_keep : cover (probe_launched_q && probe_keep);
+      end
     end
   end
 `endif

@@ -346,8 +346,12 @@ module imsic_file #(
   always_comb begin
     if (f_past_valid) begin
       assert (!eip_q[0] && !eie_q[0]);
+`ifdef IMSIC_VECTOR_ASSERTS
+      assert (top_onehot_q == ((top_q == '0) ? '0 : (NumBits'(1) << top_q)));
+`else
       for (int i = 0; i < int'(NumBits); i++)
       assert (top_onehot_q[i] == ((i != 0) && (top_q == IdBits'(i))));
+`endif
       assert (!(deliver_q && aplic_q));
       assert (APLIC_DELIVERY || !aplic_q);
     end
@@ -361,6 +365,24 @@ module imsic_file #(
           ((f_thr_p == '0) || (i < int'(f_thr_p)));
     end
   end
+`ifdef IMSIC_VECTOR_ASSERTS
+  logic f_cand_p_min_ok;
+  logic [NumBits-1:0] f_eip_next_exp, f_eie_next_exp;
+  always_comb begin
+    f_cand_p_min_ok = 1'b1;
+    f_eip_next_exp  = '0;
+    f_eie_next_exp  = '0;
+    for (int i = 1; i < int'(NumBits); i++) begin
+      if (f_cand_p[i] && !((top_q != '0) && (int'(top_q) <= i))) f_cand_p_min_ok = 1'b0;
+    end
+    for (int i = 1; i <= int'(NUM_IDS); i++) begin
+      f_eip_next_exp[i] = f_msi_hit_p[i] || (f_eip_wr_p[i] ?
+          ((f_after_claim_p[i] && f_keep_p[i%64]) || f_set_p[i%64]) : f_after_claim_p[i]);
+      f_eie_next_exp[i] = f_eie_wr_p[i] ?
+          ((f_eie_p[i] && f_keep_p[i%64]) || f_set_p[i%64]) : f_eie_p[i];
+    end
+  end
+`endif
 
   // *topei: the lowest of last cycle's candidates, or zero when there were
   // none. Without a claim or write last cycle it is still a candidate, since
@@ -369,9 +391,13 @@ module imsic_file #(
   always_comb begin
     if (f_past_valid && !f_rst_p) begin
       assert ((top_q == '0) || f_cand_p[top_q]);
+`ifdef IMSIC_VECTOR_ASSERTS
+      assert (f_cand_p_min_ok);
+`else
       for (int i = 1; i < int'(NumBits); i++) begin
         if (f_cand_p[i]) assert ((top_q != '0) && (int'(top_q) <= i));
       end
+`endif
       if (!f_we_p && !f_claim_p) assert ((top_q == '0) || f_top_is_cand);
     end
     if (f_past_valid) begin
@@ -396,6 +422,16 @@ module imsic_file #(
   // One-cycle updates.
   always_comb begin
     if (f_past_valid && !f_rst_p) begin
+`ifdef IMSIC_VECTOR_ASSERTS
+      assert (eip_q[NUM_IDS:1] == f_eip_next_exp[NUM_IDS:1]);
+      assert (eie_q[NUM_IDS:1] == f_eie_next_exp[NUM_IDS:1]);
+      assert ((f_msi_hit_p[NUM_IDS:1] & ~eip_q[NUM_IDS:1]) == '0);
+      assert (((f_claimed_p[NUM_IDS:1] & ~f_msi_hit_p[NUM_IDS:1] & ~f_eip_wr_p[NUM_IDS:1]) &
+               eip_q[NUM_IDS:1]) == '0);
+      assert (((~f_msi_hit_p[NUM_IDS:1] & ~f_claimed_p[NUM_IDS:1] & ~f_eip_wr_p[NUM_IDS:1]) &
+               (eip_q[NUM_IDS:1] ^ f_eip_p[NUM_IDS:1])) == '0);
+      assert ((~f_eie_wr_p[NUM_IDS:1] & (eie_q[NUM_IDS:1] ^ f_eie_p[NUM_IDS:1])) == '0);
+`else
       for (int i = 1; i <= int'(NUM_IDS); i++) begin
         // eip: the claim, then a write to its word, then an MSI.
         assert (eip_q[i] == (f_msi_hit_p[i] || (f_eip_wr_p[i] ?
@@ -409,6 +445,7 @@ module imsic_file #(
         if (!f_msi_hit_p[i] && !f_claimed_p[i] && !f_eip_wr_p[i]) assert (eip_q[i] == f_eip_p[i]);
         if (!f_eie_wr_p[i]) assert (eie_q[i] == f_eie_p[i]);
       end
+`endif
       // eithreshold keeps IdBits bits of a write to select 0x72.
       if (f_we_p && (f_sel_p == 8'h72)) begin
         assert (eithreshold_q == f_thr_new_p[IdBits-1:0]);

@@ -629,7 +629,16 @@ module coherence_dma_ingress #(
       cover (pulse_free && |release_free);
       cover (count_q == CountBits'(SLOTS) && queued_q == 0);
       cover (o_resp_valid && o_resp_error && count_q != 0);
-      cover (o_resp_valid && accept_request && accept_demand && release_request);
+      if (SLOTS >= 3) begin
+        cover (o_resp_valid && accept_request && accept_demand && release_request);
+      end
+`ifdef COHERENCE_DMA_INGRESS_CONTRACT
+      c_c_stall_and_early_read_error :
+      cover ($past(o_c_valid && !i_c_ready) && o_c_valid && o_resp_valid && o_resp_error &&
+             phase_q[response_slot_q] != Respond);
+      c_d_stall_hold : cover ($past(o_d_valid && !i_d_ready) && !i_fatal_stop && o_d_valid);
+      c_fatal_stop_active : cover (i_fatal_stop && count_q != 0);
+`endif
 `endif
     end
   end
