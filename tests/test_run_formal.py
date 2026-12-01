@@ -57,6 +57,8 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_sector", "prove_lemmas_ff"): 300,
+    ("vec_sector", "prove_lemmas_stride"): 300,
     ("vec_sector", "bmc_ff"): 1200,
     ("vec_sector", "bmc_stride"): 1200,
     ("vec_sector", "cover_ff"): 720,
@@ -1318,7 +1320,14 @@ FORMAL_TARGETS = [
         "vec_sector.sby",
         "Composed cached FF and stride-8 sector loads: checked pages, oldest faults, "
         "masked byte routing, cancellation, trim and exactly-once retirement release",
-        tasks=("bmc_ff", "bmc_stride", "cover_ff", "cover_stride"),
+        tasks=(
+            "prove_lemmas_ff",
+            "prove_lemmas_stride",
+            "bmc_ff",
+            "bmc_stride",
+            "cover_ff",
+            "cover_stride",
+        ),
     ),
     FormalTarget(
         "vec_vmu.sby",
@@ -3996,6 +4005,14 @@ SBY_TASKS = [
     ("bmc_ff", "Checked fault-only-first sectors and precise faults, 80 frames."),
     ("bmc_stride", "Checked stride-two sectors and precise faults, 80 frames."),
     (
+        "prove_lemmas_ff",
+        "Joint induction of FF sector control, ownership and byte facts.",
+    ),
+    (
+        "prove_lemmas_stride",
+        "Joint induction of stride-two sector control, ownership and byte facts.",
+    ),
+    (
         "cover_ff",
         "Fault-only-first completion and first/later page and response faults.",
     ),
@@ -5546,7 +5563,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Vector read ownership": 45,
         "Vector head preparation": 220,
         "Vector store walks": 180,
-        "Vector sector runs": 95,
+        "Vector sector runs": 110,
         "Vector arithmetic reservations": 240,
         "Vector memory contexts": 180,
         "Other tasks": 124,
@@ -5569,7 +5586,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             sum(selected_limits_s[shard_name]) + 600
             < 0.8 * shard_timeouts_s[shard_name]
         )
-    assert len(selected_by_shard["Vector sector runs"]) == 4
+    assert len(selected_by_shard["Vector sector runs"]) == 6
     assert len(selected_by_shard["Vector store walks"]) == 2
     wrapper_ids = {
         f"{target.name}_{task}"
@@ -12948,6 +12965,99 @@ def test_stream_partition_models_match(prefix: str, depth: int, scripted: bool) 
             validate(
                 altered if role == "hold" else hold, altered if role == "bmc" else bmc
             )
+
+
+def test_vec_sector_lemma_models_match() -> None:
+    """Keep the sector assumptions tied to the same model's unbounded proof."""
+    root = Path(__file__).resolve().parents[1]
+    harness = (root / "formal/vec_sector_formal.sv").read_text()
+    properties = re.findall(r"\b(p_\w+)\s*:", harness)
+    assert len(properties) == len(set(properties)) == 18
+    supporting = " ".join(
+        f"c:{name}"
+        for name in (
+            "head.p_config_*",
+            "head.p_run_*",
+            "head.p_control_*",
+            "mem.p_memory_*",
+            "mem.p_flow_*",
+        )
+    )
+    headers = [
+        (root / "formal" / name).read_text()
+        for name in ("vec_sector_head.svh", "vec_sector_memory.svh")
+    ]
+    assert sum(len(re.findall(r"\bassert\s*\(", text)) for text in headers) == 57
+    assert not any(re.search(r"\bassume\b", text) for text in headers)
+    common = [
+        "select -assert-count 75 t:$check r:FLAVOR=assert %i",
+        f"select -assert-count 57 {supporting}",
+    ]
+    commands = (
+        common
+        + [
+            "chformal -assert -remove " + " ".join(f"c:{p}" for p in properties),
+            "select -assert-count 57 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 5 t:$check r:FLAVOR=cover %i",
+        ],
+        common
+        + [
+            f"chformal -assert2assume {supporting}",
+            "select -assert-count 18 t:$check r:FLAVOR=assert %i",
+            "select -assert-count 5 t:$check r:FLAVOR=cover %i",
+        ],
+    )
+    mapping = ["memory_map -keepdc", "opt -keepdc", "techmap", "opt -keepdc"]
+
+    def validate(lemma: dict[str, list[str]], safety: dict[str, list[str]]) -> None:
+        assert lemma.keys() == safety.keys()
+        for section in lemma.keys() - {"[options]", "[engines]", "[script]"}:
+            assert lemma[section] == safety[section]
+        model_scripts = []
+        for index, task in enumerate((lemma, safety)):
+            script = task["[script]"]
+            assert [line for line in script if assertion_command(line)] == commands[
+                index
+            ]
+            model = [line for line in script if not assertion_command(line)]
+            if index:
+                start = model.index(mapping[0])
+                assert model[start : start + len(mapping)] == mapping
+                del model[start : start + len(mapping)]
+            model_scripts.append(model)
+            options = dict(line.split(maxsplit=1) for line in task["[options]"])
+            options.setdefault("expect", "PASS")
+            expected = {
+                "mode": "bmc" if index else "prove",
+                "depth": "80" if index else "4",
+                "timeout": "1200" if index else "300",
+                "expect": "PASS",
+            }
+            if index:
+                expected["aigsmt"] = "boolector"
+            assert options == expected
+            assert task["[engines]"] == ["abc bmc3" if index else "smtbmc boolector"]
+        assert model_scripts[0] == model_scripts[1]
+
+    for mode in ("ff", "stride"):
+        pair = [
+            formal_task_config("vec_sector", f"{prefix}_{mode}")
+            for prefix in ("prove_lemmas", "bmc")
+        ]
+        validate(*pair)
+        for side, section, line in (
+            (0, "[script]", "chformal -assert2assume c:mem.p_flow_output_data"),
+            (1, "[script]", "chformal -assert -remove c:p_write_value"),
+            (1, "[script]", "chparam -set Stride2 0 vec_sector_formal"),
+            (1, "[options]", "expect PASS,UNKNOWN,TIMEOUT"),
+            (1, "[file narrowed.smtc]", "assume (= mask 0)"),
+        ):
+            altered = [
+                {key: list(value) for key, value in task.items()} for task in pair
+            ]
+            altered[side].setdefault(section, []).append(line)
+            with pytest.raises(AssertionError):
+                validate(*altered)
 
 
 def test_local_sector_lemma_models_match() -> None:

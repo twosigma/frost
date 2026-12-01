@@ -1,10 +1,15 @@
 [tasks]
+prove_lemmas_ff lemmas ff
+prove_lemmas_stride lemmas stride
 bmc_ff bmc ff
 bmc_stride bmc stride
 cover_ff cover ff
 cover_stride cover stride
 
 [options]
+lemmas: mode prove
+lemmas: depth 4
+lemmas: timeout 300
 bmc: mode bmc
 bmc: aigsmt boolector
 bmc: depth 80
@@ -14,11 +19,15 @@ cover: depth 90
 cover: timeout 720
 
 [engines]
+lemmas: smtbmc boolector
 bmc: abc bmc3
 cover: smtbmc boolector
 
 [script]
-read -formal -sv riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv vec_vmu.sv
+read -formal -sv riscv_pkg.sv ma_pkg.sv
+ff: read -formal -D VEC_SECTOR_PROOF -sv vec_head_mmu.sv vec_vmu.sv
+stride: read -formal -D VEC_SECTOR_PROOF -D VEC_SECTOR_STRIDE -sv vec_head_mmu.sv vec_vmu.sv
+lemmas: read -formal -sv vec_sector_formal.sv
 bmc: read -formal -sv vec_sector_formal.sv
 cover: read -formal -D VEC_SECTOR_COVER -sv vec_sector_formal.sv
 ff: chparam -set Stride2 0 vec_sector_formal
@@ -26,12 +35,18 @@ stride: chparam -set Stride2 1 vec_sector_formal
 hierarchy -top vec_sector_formal
 script free_undefined.ys
 prep -top vec_sector_formal -flatten
+select -assert-count 75 t:$check r:FLAVOR=assert %i
+select -assert-count 57 c:head.p_config_* c:head.p_run_* c:head.p_control_* c:mem.p_memory_* c:mem.p_flow_*
+lemmas: chformal -assert -remove c:p_no_uncached_widening c:p_isolated_sector c:p_sector_bound c:p_page_verdict c:p_address c:p_element_range c:p_before_fault c:p_request_checked c:p_single_pending c:p_cancel_requests c:p_write_bounds c:p_write_value c:p_oldest_fault c:p_fault_restart c:p_complete_bytes c:p_trim c:p_release_once c:p_release_after_commit
+lemmas: setundef -undriven -anyseq
+lemmas: select -assert-count 57 t:$check r:FLAVOR=assert %i
+bmc: chformal -assert2assume c:head.p_config_* c:head.p_run_* c:head.p_control_* c:mem.p_memory_* c:mem.p_flow_*
 bmc: memory_map -keepdc
 bmc: opt -keepdc
 bmc: techmap
 bmc: opt -keepdc
 bmc: setundef -undriven -anyseq
-select -assert-count 18 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 18 t:$check r:FLAVOR=assert %i
 select -assert-count 5 t:$check r:FLAVOR=cover %i
 
 [files]
@@ -40,4 +55,6 @@ select -assert-count 5 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
 vec_sector_formal.sv
+vec_sector_head.svh
+vec_sector_memory.svh
 free_undefined.ys

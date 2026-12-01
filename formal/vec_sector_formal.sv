@@ -31,8 +31,10 @@ module vec_sector_formal #(
   wire  stride2 = Stride2;
   (* anyconst *)logic restart;
   (* anyconst *) logic [1:0] bad_page, bad_sector;
-  (* anyconst *)logic [31:0] mask;
-  (* anyconst *)logic [ 6:0] watched_byte;
+  (* anyconst *) logic [31:0] mask;
+  localparam int WatchBits = Stride2 ? 4 : 5;
+  (* anyconst *) logic [WatchBits-1:0] watch_in_group;
+  wire [6:0] watched_byte = 7'(watch_in_group);
   (* anyseq *) logic walk_ready, walk_reply, mem_ready, mem_reply, abort;
   logic cancelled = 1'b0;
   logic cdb_seen = 1'b0, cdb_d1 = 1'b0, cdb_d2 = 1'b0, cdb_fault = 1'b0;
@@ -130,6 +132,7 @@ module vec_sector_formal #(
   vec_head_mmu #(
       .VLEN(VLEN)
   ) head (
+      .f_sec_environment_walk_pending(walk_pending),
       .i_clk(i_clk),
       .i_rst(rst),
       .i_head_tag(5'd3),
@@ -212,6 +215,8 @@ module vec_sector_formal #(
   vec_vmu #(
       .VLEN(VLEN)
   ) mem (
+      .f_mem_environment_pending(pending),
+      .f_flow_response_addr(response_addr),
       .i_clk(i_clk),
       .i_rst(rst),
       .i_fatal_stop(1'b0),
@@ -328,7 +333,7 @@ module vec_sector_formal #(
       p_cancel_requests : assert (!(cancelled || flush) || !(desc || req || xw));
       // Every write must lie in the register group covered by the watched byte.
       p_write_bounds :
-      assert ((!xw || (xw_addr >= 5'd8 && xw_addr < 5'd16)) &&
+      assert ((!xw || (xw_addr >= 5'd8 && xw_addr < (Stride2 ? 5'd9 : 5'd10))) &&
               (!watched_write || (byte_wanted && !wrote && responded)));
       if (watched_write) begin
         p_write_value : assert (xw_data[8*watched_byte[3:0]+:8] == expected_data);

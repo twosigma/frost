@@ -116,6 +116,9 @@ module vec_head_mmu #(
     localparam int unsigned VmtIdxW = $clog2(riscv_pkg::VmtDepth),
     localparam int unsigned SegW = 1 + riscv_pkg::VmtPpnBits + 14
 ) (
+`ifdef VEC_SECTOR_PROOF
+    input wire  f_sec_environment_walk_pending,
+`endif
     input logic i_clk,
     input logic i_rst,
 
@@ -4517,6 +4520,10 @@ module vec_head_mmu #(
       c_uncached_fallback : cover (f_uncached && state_q == HM_RUN_ADDR && !preparing_q);
     end
   end
+`endif
+
+`ifdef VEC_SECTOR_PROOF
+  `include "vec_sector_head.svh"
 `endif
 
 endmodule : vec_head_mmu

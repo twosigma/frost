@@ -96,6 +96,10 @@ module vec_vmu #(
     localparam int unsigned VmtIdxW = $clog2(riscv_pkg::VmtDepth),
     localparam int unsigned SegW = 1 + VmtPpnBits + 14
 ) (
+`ifdef VEC_SECTOR_PROOF
+    input wire f_mem_environment_pending,
+    input wire [riscv_pkg::PhysAddrBits-1:0] f_flow_response_addr,
+`endif
     input logic i_clk,
     input logic i_rst,
     input logic i_fatal_stop,
@@ -1023,6 +1027,10 @@ module vec_vmu #(
       c_complete : cover (o_done);
     end
   end
+`endif
+
+`ifdef VEC_SECTOR_PROOF
+  `include "vec_sector_memory.svh"
 `endif
 
 endmodule : vec_vmu
