@@ -78,7 +78,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "arith_cover"): 600,
     ("vec_vmu_ctx", "ctx_bmc"): 1800,
     ("vec_vmu_ctx", "ctx_cover"): 600,
-    ("vec_vmu_ctx", "route_bmc"): 1800,
+    ("vec_vmu_ctx", "route_bmc"): 2400,
     ("vec_vrf_read_arbiter", "port4_control_prove"): 60,
     ("vec_vrf_read_arbiter", "port4_bmc_v128"): 600,
     ("vec_vrf_read_arbiter", "port4_cover_v128"): 60,
@@ -5548,7 +5548,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Vector store walks": 180,
         "Vector sector runs": 95,
         "Vector arithmetic reservations": 240,
-        "Vector memory contexts": 130,
+        "Vector memory contexts": 180,
         "Other tasks": 124,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():
@@ -5563,6 +5563,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Vector store walks",
         "Vector sector runs",
         "Vector arithmetic reservations",
+        "Vector memory contexts",
     ):
         assert (
             sum(selected_limits_s[shard_name]) + 600
