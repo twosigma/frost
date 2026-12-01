@@ -114,6 +114,11 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   slot 2 from the predecode sideband, computes PD's split target candidates, and
   advances the queue by 1 to 4 halfwords when PD accepts the bundle.
 
+The parcel banks register their pointers, occupancy flags and write permissions.
+Each possible drain amount has precomputed pointer, row and flag values,
+selected by the final pop count. This preserves empty and partial bypass without
+adding a fetch cycle.
+
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2
 from the RV64C expansion, PD does the same for slot 1 and extracts source
