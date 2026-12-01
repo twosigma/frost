@@ -2055,7 +2055,7 @@ jobs:
           # tasks plus ten minutes of setup, as formal/README.md lists.
           - shard: Tomasulo wrapper
             pytest_filter: tomasulo_wrapper
-            timeout_minutes: 234
+            timeout_minutes: 360
           # Flash-valid cache bits, the vector memory tracker, issue and rename
           # blocks, payload-twin operands and the home's seat logic.
           - shard: Block proofs

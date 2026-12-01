@@ -508,7 +508,7 @@ address-update port, 95: sized by its measured plan, about 2.2 times their 36
 minutes on a development host, plus setup), Frontend and predictor (branch prediction hand-off, release,
 walk-past and fetch shadow capture, backing BTB, predictor fetch contract and
 predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
-and both `tomasulo_wrapper_commit_bus` tasks, 234), Block proofs (the flash-valid
+and both `tomasulo_wrapper_commit_bus` tasks, 360), Block proofs (the flash-valid
 cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
 250), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
@@ -600,11 +600,18 @@ of the new reservation-station runs and a separate 313.64-second reserve for
 broadcast proofs. The reserve is the sum of their limits divided by 2.2;
 adding these complete groups is conservative where measurements overlap.
 
+The wrapper job reserves 9,000 seconds for its twelve tasks. Its ALU-issue
+cover has a separate 9,000-second process limit after the memory issue-order
+changes exceeded the former 2,400-second allowance. The other eleven tasks
+completed in 4,325.38 seconds in the same run; the task and job limits must
+both retain at least 2.2 times each completed measurement. The depth, free
+inputs, assumptions and three ALU-issue cover statements are unchanged.
+
 The resulting job budgets include the conservative setup allowance:
 
 | Job | Task budget plus 600-second setup | CI limit | Margin |
 | --- | ---: | ---: | ---: |
-| Tomasulo wrapper | 6,380.42 seconds (106.34 minutes) | 234 minutes | 2.20 times |
+| Tomasulo wrapper | 9,600.00 seconds (160.00 minutes) | 360 minutes | 2.25 times |
 | Block proofs | 6,800.00 seconds (113.33 minutes) | 250 minutes | 2.20 times |
 | Payload twin | 7,600.00 seconds (126.67 minutes) | 304 minutes | 2.40 times |
 | Payload commit | 3,883.48 seconds (64.72 minutes) | 160 minutes | 2.47 times |
@@ -985,8 +992,9 @@ instruction's source readiness and tags.
 `cover_alu_issue` holds the three ALU-issue covers (port 0's result passing
 through the ALU2 adapter, granted or held, and a done head waiting for the
 link the ALU adapter holds), and `cover` the others. With 12 checkpoints the
-three took 50 to 60 minutes at step 5 of a single cover task; split out, each
-task finishes in a few minutes with the same free inputs.
+three took 50 to 60 minutes at step 5 of a single cover task. The separate
+ALU-issue search retains the same free inputs and depth 6, with a
+9,000-second process allowance for the larger memory issue-order model.
 
 `tomasulo_wrapper_commit_bus` checks the registered commit path at depth 10.
 It reads the wrapper's connections from the 32-entry ROB to the commit

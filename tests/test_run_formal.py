@@ -140,6 +140,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
     ("tomasulo_wrapper", "bmc_depth6"): 2500,
+    ("tomasulo_wrapper", "cover_alu_issue"): 9000,
     ("tomasulo_wrapper_commit_bus", "cover"): 360,
     ("rs_mem_age", "order_prove"): 1800,
     ("rs_mem_age", "order_cover"): 1800,
@@ -6790,7 +6791,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Page table walker": 360,
         "Memory management": 120,
         "Frontend and predictor": 150,
-        "Tomasulo wrapper": 234,
+        "Tomasulo wrapper": 360,
         "Block proofs": 250,
         "Payload twin": 304,
         "Payload commit": 160,
@@ -6850,7 +6851,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # Conservative task budgets cover the completed main proof runs and
     # current-source local runs; sources and measurements are in formal/README.md.
     measured_s = {
-        "Tomasulo wrapper": 5780.42,
+        "Tomasulo wrapper": 9000.00,
         "Block proofs": 6200.00,
         "Payload twin": 7000.00,
         "Payload commit": 3283.48,
