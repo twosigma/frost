@@ -300,6 +300,10 @@ module fu_cdb_adapter #(
   always_comb begin
     if (!REGISTER_OUTPUT && !result_pending && i_fu_result.valid && !partial_flush_input) begin
       p_passthrough_valid : assert (o_fu_complete.valid);
+      p_passthrough_exc :
+      assert (o_fu_complete.exception == i_fu_result.exception &&
+              o_fu_complete.exc_cause == i_fu_result.exc_cause &&
+              o_fu_complete.fp_flags == i_fu_result.fp_flags);
     end
     if (REGISTER_OUTPUT && !result_pending) begin
       p_registered_idle_output_invalid : assert (!o_fu_complete.valid);
@@ -562,6 +566,30 @@ module fu_cdb_adapter #(
       cover_multi_cycle_pending : cover (f_pending_count >= 2'd2 && result_pending);
     end
   end
+
+  generate
+    if (ALWAYS_GRANTED) begin : gen_always_granted_formal
+      // Even without pending state, every valid input updates o_held_value.
+      always @(posedge i_clk) begin
+        if (f_past_valid && i_rst_n && $past(i_rst_n && i_fu_result.valid)) begin
+          p_always_granted_held_value : assert (o_held_value == $past(i_fu_result.value));
+        end
+      end
+
+      always @(posedge i_clk) begin
+        if (i_rst_n) begin
+          cover_always_granted_passthrough_non_younger :
+          cover (i_fu_result.valid && i_flush_en && !i_fu_result_younger && !i_flush &&
+                 o_fu_complete.valid && i_grant);
+          cover_always_granted_full_flush :
+          cover (i_fu_result.valid && i_flush && o_fu_complete.valid);
+          cover_always_granted_held_value :
+          cover (f_past_valid && $past(i_rst_n && i_fu_result.valid) &&
+                 (o_held_value == $past(i_fu_result.value)) && (o_held_value != '0));
+        end
+      end
+    end
+  endgenerate
 
 `endif  // FORMAL
 
