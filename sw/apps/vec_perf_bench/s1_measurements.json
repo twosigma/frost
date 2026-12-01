@@ -8193,5 +8193,6 @@
       "old_cycle_ceiling": 30000000,
       "new_cycle_ceiling": 60000000
     }
-  }
+  },
+  "archive_note": "VECS1B snapshot. The separate crossover exception policy is superseded by the fixed 32-cycle additive bound; see s1c_measurements.json for merged-tree results. Historical measured counts below are unchanged."
 }

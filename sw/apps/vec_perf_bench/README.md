@@ -32,12 +32,15 @@ measurements; a crossover that exceeds it fails. These names cannot appear in
 an ordinary exception list. Membership is explicit, so other lengths and future
 workloads remain strict. See [the previous measurements](s1_measurements.md)
 for the original 25-cycle maximum overhead and the seven-cycle margin.
+The [merged-run report](s1c_measurements.md) records the current counts and
+identifies every short input that exceeds the unchanged allowance.
 
 The corrected [baseline](baseline.json) is retained exactly from the reviewed
 gate: 53 workloads at each width, measured with one shared compiled boundary.
 It records 118 initial losses (43/38/37). The original
 [known-slower list](known_slower.json) only shrinks from those entries, including
-against the immediate predecessor. Recoveries leave in the same change.
+against the immediate predecessor. The current list has 104 entries
+(39/33/32 by VLEN). Recoveries leave in the same change.
 The earlier measurements with an asymmetric counter spill are superseded.
 
 [added_pairs.json](added_pairs.json) retains the additional workload coverage
