@@ -525,23 +525,24 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
     shared_source = await iface.dispatch(make_int_req(rd=2))
     fp_source = await iface.dispatch(make_int_req(rd=3))
     fp_tag = await iface.dispatch(make_fp_req(fd=4))
-    stores = [
-        await iface.dispatch(make_store_req(pc=0x2000 + 4 * i)) for i in range(16)
+    older_stores = [
+        await iface.dispatch(make_store_req(pc=0x2000 + 4 * i)) for i in range(8)
     ]
-    for _ in range(3):
-        await iface.step()
-    assert bool(iface.sq_full)
-    assert int(dut.mem_oldest_ready_q.value)
-
-    async def insert_store(index: int, source_tag: int) -> None:
+    loads = [await iface.dispatch(make_int_req(rd=4 + i)) for i in range(4)]
+    younger_stores = [
+        await iface.dispatch(make_store_req(pc=0x3000 + 4 * i)) for i in range(8)
+    ]
+    # SQ allocation occurs at MEM dispatch, separately from ROB allocation.
+    # Ready stores leave the station but remain in the SQ while commit is held.
+    for index, tag in enumerate(older_stores + younger_stores):
         iface.drive_rs_dispatch(
             RS_MEM,
-            rob_tag=stores[index],
+            rob_tag=tag,
             op=OPS["STORE"],
             src1_ready=True,
-            src1_value=0x2000 + 8 * index,
-            src2_ready=False,
-            src2_tag=source_tag,
+            src1_value=0x4000 + 8 * index,
+            src2_ready=True,
+            src2_value=index,
             src3_ready=True,
             use_imm=True,
             imm=0,
@@ -550,11 +551,36 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
         )
         await iface.step()
         iface.clear_rs_dispatch()
+    for _ in range(3):
+        await iface.step()
+    assert bool(iface.sq_full)
+    assert iface.rs_count_for(RS_MEM) == 0
+    assert int(dut.mem_oldest_ready_q.value)
+    # Keep loads in the LQ while checking station issue order. Fast-memory
+    # requests otherwise require a response on the cycle after their launch.
+    dut.i_slow_write_inflight.value = 1
 
-    await insert_store(0, first_source)
-    await insert_store(1, shared_source)
-    await insert_store(2, shared_source)
-    iface.drive_fu_complete(FU_DIV, first_source, value=0x1234)
+    async def insert_load(index: int, source_tag: int) -> None:
+        iface.drive_rs_dispatch(
+            RS_MEM,
+            rob_tag=loads[index],
+            op=OPS["LOAD"],
+            src1_ready=False,
+            src1_tag=source_tag,
+            src2_ready=True,
+            src3_ready=True,
+            use_imm=True,
+            imm=8 * index,
+            mem_size=3,
+            mem_signed=False,
+        )
+        await iface.step()
+        iface.clear_rs_dispatch()
+
+    await insert_load(0, first_source)
+    await insert_load(1, shared_source)
+    await insert_load(2, shared_source)
+    iface.drive_fu_complete(FU_DIV, first_source, value=0x2000)
     await iface.step()
     iface.clear_all_fu_completes()
     first = []
@@ -563,13 +589,14 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
         issue = iface.read_rs_issue_for(RS_MEM)
         if issue["valid"]:
             first.append(issue)
+        assert not iface.read_lq_mem_request()["en"]
         await iface.step()
-    assert [issue["rob_tag"] for issue in first] == [stores[0]], first
-    assert first[0]["src2_value"] == 0x1234
+    assert [issue["rob_tag"] for issue in first] == [loads[0]], first
+    assert first[0]["src1_value"] == 0x2000
     assert iface.rs_count_for(RS_MEM) == 2
 
-    # Entry zero is free again, while entries one and two retain older stores.
-    await insert_store(3, shared_source)
+    # Entry zero is free again, while entries one and two retain older loads.
+    await insert_load(3, shared_source)
     if fp_waiting:
         iface.drive_rs_dispatch(
             RS_FP,
@@ -591,7 +618,7 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
     else:
         # Remove later SQ allocations, retaining these three ready candidates.
         # The episode persists even after capacity becomes available again.
-        iface.drive_flush_en(stores[3])
+        iface.drive_flush_en(loads[3])
         await iface.step()
         iface.clear_flush_en()
         for _ in range(3):
@@ -601,7 +628,7 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
         assert int(dut.mem_oldest_ready_q.value)
         expected = [1, 2, 3]
 
-    iface.drive_fu_complete(FU_DIV, shared_source, value=0xCAFE_BABE)
+    iface.drive_fu_complete(FU_DIV, shared_source, value=0x2400)
     await iface.step()
     iface.clear_all_fu_completes()
     observed = []
@@ -610,18 +637,20 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
         issue = iface.read_rs_issue_for(RS_MEM)
         if issue["valid"]:
             observed.append(issue)
+        assert not iface.read_lq_mem_request()["en"]
         await iface.step()
-    assert [issue["rob_tag"] for issue in observed] == [stores[i] for i in expected], (
+    assert [issue["rob_tag"] for issue in observed] == [loads[i] for i in expected], (
         observed
     )
     for issue, index in zip(observed, expected, strict=True):
-        assert issue["src1_value"] == 0x2000 + 8 * index
-        assert issue["src2_value"] == 0xCAFE_BABE
+        assert issue["src1_value"] == 0x2400
+        assert issue["imm"] == 8 * index
     assert iface.rs_count_for(RS_MEM) == 0
 
     iface.drive_flush_all()
     await iface.step()
     iface.clear_flush_all()
+    dut.i_slow_write_inflight.value = 0
     for _ in range(3):
         await iface.step()
     assert bool(iface.sq_empty)
@@ -632,7 +661,7 @@ async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
 async def test_memory_pressure_keeps_allocation_order_after_partial_flush(
     dut: Any,
 ) -> None:
-    """An SQ pressure episode orders ready stores across low-row reuse and a flush."""
+    """An SQ pressure episode orders ready loads across low-row reuse and a flush."""
     await check_memory_allocation_order(dut, fp_waiting=False)
 
 
