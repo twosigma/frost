@@ -21,7 +21,7 @@
 // contribute no exception flags.
 // Independent elements stream from register snapshots into parallel lanes. A
 // FIFO carries each beat's destination and active slots until packed writeback.
-// The instruction stays busy until every write drains. Reductions retain sequential
+// Two tagged contexts retain masks and flags until their writes drain. Reductions retain sequential
 // evaluation. Decode and scalar preparation precede element launch. A returned
 // tag and result enter a register before write formatting. Broadcasts copy a
 // prepared register pattern one register at a time. The accumulated flags
@@ -44,6 +44,10 @@ module vec_fp_exec #(
     i_vstart,
     input logic [63:0] i_scalar,
     input logic [2:0] i_frm,
+    input logic [31:0] i_rw_mask,
+    i_wr_mask,
+    output logic o_ready,
+    output logic [31:0] o_wr_mask,
     output logic o_idle,
     output logic o_flags_valid,
     output logic [4:0] o_flags,
@@ -92,6 +96,20 @@ module vec_fp_exec #(
   localparam int TagDepth = 32;
   logic [15:0] tags_q[TagDepth];
   logic [LANES-1:0] tag_active_q[TagDepth];
+  logic tag_context_q[TagDepth];
+  logic [4:0] tag_vd_q[TagDepth];
+  logic [1:0] tag_dw_q[TagDepth];
+  logic context_q, context_ready, context_id, context_busy, context_done, context_done_id;
+  logic incoming_stream, incoming_broadcast, incoming_overlap, accept_instruction;
+  logic producer_finish, serial_finish, reserve_write, context_flags_valid;
+  logic [4:0] context_flags;
+  logic [4:0] lane_latency, return_remaining_q;
+  logic return_context_q, stream_context_q;
+  logic [4:0] return_vd_q;
+  logic [1:0] return_dw_q;
+  logic broadcast_pending_q, broadcast_context_q, broadcast_enqueue, broadcast_grant;
+  logic broadcast_last, producer_available;
+  logic [15:0] broadcast_next;
   logic [LANES-1:0] stream_active_q, lane_launch, lane_returns, lane_readies;
   logic [LANES-1:0][63:0] stream_a_q, stream_b_q, stream_c_q;
   logic [LANES-1:0][63:0] lane_results;
@@ -126,12 +144,13 @@ module vec_fp_exec #(
   assign group_end = ((following_idx << group_width) & 16'(Bytes - 1)) == 0;
   assign lane_ready = &(lane_readies | ~stream_active_q);
   assign stream_launch = state == STREAM && (|stream_active_q) && lane_ready &&
-      tag_count_q < 6'(TagDepth);
+      tag_count_q < 6'(TagDepth) &&
+      (lane_latency == 0 || lane_latency >= return_remaining_q);
   assign stream_step = state == STREAM && (!(|stream_active_q) || stream_launch);
-  assign stream_result = stream_q && (|lane_returns);
-  assign o_waddr = stream_q ? stream_waddr_q : serial_waddr_q;
-  assign o_wdata = stream_q ? stream_wdata_q : serial_wdata_q;
-  assign o_wbe = stream_q ? stream_wbe_q : serial_wbe_q;
+  assign stream_result = tag_count_q != 0 && (|lane_returns);
+  assign o_waddr = stream_we_q ? stream_waddr_q : serial_waddr_q;
+  assign o_wdata = stream_we_q ? stream_wdata_q : serial_wdata_q;
+  assign o_wbe = stream_we_q ? stream_wbe_q : serial_wbe_q;
   logic [4:0] flags_q, acc_flags_q;
   logic [5:0] f6;
   logic [4:0] vd, vs1, vs2;
@@ -189,6 +208,58 @@ module vec_fp_exec #(
   logic lane_valid;
   logic [63:0] lane_result;
   logic [4:0] lane_flags;
+  assign incoming_stream = !(i_insn[14:12] != 5 &&
+      (i_insn[31:26] == 1 || i_insn[31:26] == 3 || i_insn[31:26] == 5 ||
+       i_insn[31:26] == 7 || i_insn[31:26] == 6'h31 || i_insn[31:26] == 6'h33)) &&
+      !(i_insn[31:26] >= 6'h18 && i_insn[31:26] <= 6'h1f) &&
+      i_insn[31:26] != 6'h10 && i_insn[31:26] != 6'h17 &&
+      i_insn[31:26] != 6'h0e && i_insn[31:26] != 6'h0f;
+  assign incoming_broadcast = i_insn[31:26] == 6'h17 && i_insn[25];
+  assign incoming_overlap = incoming_broadcast || (incoming_stream &&
+      i_insn[31:26] != 6'h20 && i_insn[31:26] != 6'h21 &&
+      !(i_insn[31:26] == 6'h13 && i_insn[19:15] != 16));
+  assign broadcast_next = (broadcast_byte_q & ~16'(Bytes - 1)) + 16'(Bytes);
+  assign broadcast_last = broadcast_next >= broadcast_limit_q;
+  assign broadcast_grant = broadcast_pending_q && !stream_we_q;
+  assign broadcast_enqueue = state == BCAST_FORMAT && broadcast_byte_q < broadcast_limit_q &&
+      (!broadcast_pending_q || broadcast_grant);
+  assign producer_available = state == IDLE || (broadcast_enqueue && broadcast_last);
+  assign o_ready = producer_available && context_ready;
+  assign accept_instruction = i_valid && o_ready;
+  assign producer_finish = (state == ADDRESS && idx_q >= limit_q) ||
+      (state == BCAST_FORMAT && (broadcast_byte_q >= broadcast_limit_q ||
+                                (broadcast_enqueue && broadcast_last)));
+  assign serial_finish = state == ADDRESS && idx_q >= limit_q && !stream_q;
+  assign reserve_write = stream_launch || broadcast_enqueue || (state == FORMAT && write_q);
+  assign context_flags_valid = return_valid_q || serial_finish;
+  assign context_flags = return_valid_q ? return_flags_q : acc_flags_q;
+  vec_fp_contexts u_contexts (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_allocate(accept_instruction),
+      .i_overlap(incoming_overlap),
+      .i_rw_mask(i_rw_mask),
+      .i_wr_mask(i_wr_mask),
+      .o_ready(context_ready),
+      .o_allocate_id(context_id),
+      .o_busy(context_busy),
+      .o_wr_mask(o_wr_mask),
+      .i_reserve(reserve_write),
+      .i_reserve_id(context_q),
+      .i_write(o_we),
+      .i_write_id(stream_we_q ? stream_context_q :
+          broadcast_grant ? broadcast_context_q : context_q),
+      .i_finish(producer_finish),
+      .i_finish_id(context_q),
+      .i_flags_valid(context_flags_valid),
+      .i_flags_id(return_valid_q ? return_context_q : context_q),
+      .i_flags(context_flags),
+      .o_done(context_done),
+      .o_done_id(context_done_id),
+      .o_flags_valid(o_flags_valid),
+      .o_flags(o_flags)
+  );
+
   assign lane_a = dest_a_q ? c_q : swap_ab_q ? b_q : a_q;
   assign lane_b = swap_ab_q ? a_q : reduce_op ? acc_q : b_q;
   assign lane_c = dest_a_q ? a_q : c_q;
@@ -274,6 +345,7 @@ module vec_fp_exec #(
       .i_b(stream_q ? stream_b_q[0] : lane_b),
       .i_c(stream_q ? stream_c_q[0] : lane_c),
       .o_ready(lane_readies[0]),
+      .o_latency(lane_latency),
       .o_valid(lane_returns[0]),
       .o_result(lane_results[0]),
       .o_flags(lane_exceptions[0])
@@ -297,6 +369,7 @@ module vec_fp_exec #(
         .i_b(stream_b_q[l]),
         .i_c(stream_c_q[l]),
         .o_ready(lane_readies[l]),
+        .o_latency(),
         .o_valid(lane_returns[l]),
         .o_result(lane_results[l]),
         .o_flags(lane_exceptions[l])
@@ -309,7 +382,7 @@ module vec_fp_exec #(
     packed_enable = '0;
     for (int l = 0; l < LANES; l++) begin
       if (lane_returns[l]) beat_flags |= lane_exceptions[l];
-      case (dw)
+      case (return_dw_q)
         0: begin
           packed_result |= 128'(return_data_q[l][7:0]) << (8 * l);
           if (return_active_q[l]) packed_enable |= 16'h1 << l;
@@ -330,28 +403,22 @@ module vec_fp_exec #(
     end
   end
 
-  assign o_idle = (state == IDLE) && !o_flags_valid;
-  assign o_we   = stream_q ? stream_we_q : ((state == WRITE && write_q) || state == BCAST_WRITE);
+  assign o_idle = state == IDLE && !context_busy && !o_flags_valid;
+  assign o_we   = stream_we_q || broadcast_grant || (state == WRITE && write_q);
 
   // Control state machine (reset-bearing flops only).
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       state <= IDLE;
-      o_flags_valid <= 1'b0;
     end else begin
-      o_flags_valid <= 1'b0;
       case (state)
-        IDLE: if (i_valid) state <= PRE;
+        IDLE: if (accept_instruction) state <= PRE;
         PRE: state <= VRF_REG_DATA ? PRE2 : SNAP;
         PRE2: state <= SNAP;
         SNAP: state <= broadcast_q ? BCAST_FORMAT : ADDRESS;
         ADDRESS: begin
           if (idx_q >= limit_q) begin
-            if (stream_q) state <= DRAIN;
-            else begin
-              o_flags_valid <= |acc_flags_q;
-              state <= IDLE;
-            end
+            state <= IDLE;
           end else state <= READ;
         end
         READ: state <= VRF_REG_DATA ? READ2 : CAPTURE;
@@ -366,21 +433,16 @@ module vec_fp_exec #(
         WRITE: state <= ADVANCE;
         ADVANCE: state <= reduce_op && !group_end && following_idx < limit_q ? EXTRACT : ADDRESS;
         STREAM: if (stream_step && (group_end || following_idx >= limit_q)) state <= ADDRESS;
-        DRAIN:
-        if (tag_count_q == 0 && !return_valid_q && !stream_we_q) begin
-          o_flags_valid <= |acc_flags_q;
-          state <= IDLE;
+        BCAST_FORMAT: begin
+          if (producer_finish) state <= accept_instruction ? PRE : IDLE;
         end
-        BCAST_FORMAT: state <= broadcast_byte_q < broadcast_limit_q ? BCAST_WRITE : IDLE;
-        BCAST_WRITE: state <= BCAST_FORMAT;
         default: state <= IDLE;
       endcase
     end
   end
 
   // Each accepted beat owns one destination and a mask until its results return.
-  // An instruction cannot release the shared VRF port with any tag, selected
-  // result or write live.
+  // The producer may release its snapshots while older tagged writes remain live.
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       tag_head_q <= '0;
@@ -388,9 +450,15 @@ module vec_fp_exec #(
       tag_count_q <= '0;
       return_valid_q <= 1'b0;
       stream_we_q <= 1'b0;
+      broadcast_pending_q <= 1'b0;
+      return_remaining_q <= '0;
     end else begin
       return_valid_q <= stream_result;
       stream_we_q <= return_valid_q;
+      if (broadcast_grant) broadcast_pending_q <= 1'b0;
+      if (broadcast_enqueue) broadcast_pending_q <= 1'b1;
+      if (stream_launch) return_remaining_q <= lane_latency;
+      else if (return_remaining_q != 0) return_remaining_q <= return_remaining_q - 1'b1;
       case ({
         stream_launch, stream_result
       })
@@ -404,46 +472,30 @@ module vec_fp_exec #(
     if (stream_launch) begin
       tags_q[tag_tail_q] <= beat_idx;
       tag_active_q[tag_tail_q] <= stream_active_q;
+      tag_context_q[tag_tail_q] <= context_q;
+      tag_vd_q[tag_tail_q] <= vd;
+      tag_dw_q[tag_tail_q] <= dw;
     end
     if (stream_result) begin
-      return_byte_q   <= tags_q[tag_head_q] << dw;
-      return_data_q   <= lane_results;
+      return_byte_q <= tags_q[tag_head_q] << tag_dw_q[tag_head_q];
+      return_context_q <= tag_context_q[tag_head_q];
+      return_vd_q <= tag_vd_q[tag_head_q];
+      return_dw_q <= tag_dw_q[tag_head_q];
+      return_data_q <= lane_results;
       return_active_q <= tag_active_q[tag_head_q];
-      return_flags_q  <= beat_flags;
+      return_flags_q <= beat_flags;
     end
     if (return_valid_q) begin
-      stream_waddr_q <= vd + 5'(return_byte_q >> ByteBits);
+      stream_context_q <= return_context_q;
+      stream_waddr_q <= return_vd_q + 5'(return_byte_q >> ByteBits);
       stream_wdata_q <= VLEN'(packed_result) << (8 * int'(return_byte_q[ByteBits-1:0]));
-      stream_wbe_q   <= Bytes'(packed_enable) << int'(return_byte_q[ByteBits-1:0]);
+      stream_wbe_q <= Bytes'(packed_enable) << int'(return_byte_q[ByteBits-1:0]);
     end
   end
 
   // Reset-free datapath registers (no i_rst fanout on wide datapath flops).
   always_ff @(posedge i_clk) begin
-    if (return_valid_q) acc_flags_q <= acc_flags_q | return_flags_q;
     case (state)
-      IDLE:
-      if (i_valid) begin
-        insn_q <= i_insn;
-        sew_q <= i_sew;
-        rm_q <= i_frm;
-        vl_q <= i_vl;
-        idx_q <= i_vstart;
-        limit_q <= i_vl;
-        scalar_q <= i_scalar;
-        stream_q <= !(i_insn[14:12] != 5 &&
-            (i_insn[31:26] == 1 || i_insn[31:26] == 3 || i_insn[31:26] == 5 ||
-             i_insn[31:26] == 7 || i_insn[31:26] == 6'h31 || i_insn[31:26] == 6'h33)) &&
-            !(i_insn[31:26] >= 6'h18 && i_insn[31:26] <= 6'h1f) &&
-            i_insn[31:26] != 6'h10 && i_insn[31:26] != 6'h17 &&
-            i_insn[31:26] != 6'h0e && i_insn[31:26] != 6'h0f;
-        broadcast_q <= i_insn[31:26] == 6'h17 && i_insn[25];
-        acc_flags_q <= '0;
-        raddr_q[0] <= i_insn[24:20];
-        raddr_q[1] <= i_insn[19:15];
-        raddr_q[2] <= i_insn[11:7];
-        raddr_q[3] <= 5'd0;
-      end
       PRE: begin
         scalar_form <= scalar_form_d;
         reduce_op <= reduce_op_d;
@@ -486,9 +538,8 @@ module vec_fp_exec #(
         raddr_q[1]   <= vs1 + 5'(bbyte >> ByteBits);
         raddr_q[2]   <= mask_dest ? vd : (vd + 5'(dbyte >> ByteBits));
         raddr_q[3]   <= 5'd0;
-        if (idx_q >= limit_q && !stream_q) o_flags <= acc_flags_q;
       end
-      CAPTURE: regs_q <= i_rdata[2:0];
+      CAPTURE:  regs_q <= i_rdata[2:0];
       EXTRACT: begin
         a_q <= cut(64'(regs_q[0] >> (8 * int'(abyte[ByteBits-1:0]))), aw);
         b_q <= scalar_form ? scalar_element_q : cut(
@@ -561,8 +612,10 @@ module vec_fp_exec #(
           stream_active_q[l] <= ei < limit_q && (insn_q[25] || mask_q[MaskBits'(ei)]);
         end
       end
-      DRAIN: o_flags <= acc_flags_q;
-      BCAST_FORMAT: begin
+      BCAST_FORMAT:
+      if (broadcast_enqueue) begin
+        broadcast_context_q <= context_q;
+        broadcast_byte_q <= broadcast_next;
         serial_waddr_q <= vd + 5'(broadcast_byte_q >> ByteBits);
         serial_wdata_q <= {(VLEN / 64) {broadcast_pattern_q}};
         for (int b = 0; b < Bytes; b++) begin
@@ -571,27 +624,45 @@ module vec_fp_exec #(
                b < int'(broadcast_limit_q[ByteBits-1:0]));
         end
       end
-      BCAST_WRITE: broadcast_byte_q <= (broadcast_byte_q & ~16'(Bytes - 1)) + 16'(Bytes);
       ADVANCE: begin
         idx_q <= following_idx;
         source_idx_q <= following_idx;
       end
-      default: ;
+      default:  ;
     endcase
+    if (accept_instruction) begin
+      insn_q <= i_insn;
+      sew_q <= i_sew;
+      rm_q <= i_frm;
+      vl_q <= i_vl;
+      idx_q <= i_vstart;
+      limit_q <= i_vl;
+      scalar_q <= i_scalar;
+      stream_q <= incoming_stream;
+      broadcast_q <= incoming_broadcast;
+      context_q <= context_id;
+      acc_flags_q <= '0;
+      raddr_q[0] <= i_insn[24:20];
+      raddr_q[1] <= i_insn[19:15];
+      raddr_q[2] <= i_insn[11:7];
+      raddr_q[3] <= 5'd0;
+    end
   end
 
 `ifndef SYNTHESIS
   initial assert (LANES == 1 || LANES == 2);
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
-      assert (!(i_valid && !o_idle));
+      assert (!(i_valid && !o_ready));
+      assert (!(serial_finish && return_valid_q));
+      assert (!(state == WRITE && (stream_we_q || broadcast_pending_q)));
       assert (tag_count_q <= 6'(TagDepth));
       if (stream_result) begin
         assert (lane_returns == tag_active_q[tag_head_q]);
-        assert (tag_count_q != 0 && state != IDLE);
-        assert (tags_q[tag_head_q] < limit_q);
+        assert (tag_count_q != 0);
       end
-      if (o_idle || o_flags_valid) assert (tag_count_q == 0 && !return_valid_q && !stream_we_q);
+      if (o_idle)
+        assert (tag_count_q == 0 && !return_valid_q && !stream_we_q && !broadcast_pending_q);
       if (stream_launch) assert (idx_q < limit_q && (|stream_active_q));
     end
   end

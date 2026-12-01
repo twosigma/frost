@@ -14,9 +14,10 @@
  *    limitations under the License.
  */
 
-// Committed FP elements of one instruction. Width codes are log2(bytes).
-// Arithmetic and conversions accept one element per cycle. The
-// caller keeps the operation class and widths fixed until all results drain.
+// Committed FP elements with registered result ownership. Width codes are
+// log2(bytes). Arithmetic and conversions accept one element per cycle. The
+// caller orders fixed-latency returns using o_latency; iterative operations
+// remain exclusive. Latency counts from input sampling to return consumption.
 // An input register separates operand selection from the arithmetic units.
 // Divide and reciprocal estimates reserve it while an accepted element enters
 // the iterative unit.
@@ -45,6 +46,7 @@ module vec_fp_lane (
     i_c,
     output logic o_ready,
     o_valid,
+    output logic [4:0] o_latency,
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
@@ -75,9 +77,54 @@ module vec_fp_lane (
     end
   end
 
+  logic accept, widening;
   logic [2:0] kind_q;
   logic [1:0] aw_q, dw_q;
-  logic accept, widening;
+  localparam int MetaDepth = riscv_pkg::FpPipeDepth + 9 > 15 ? riscv_pkg::FpPipeDepth + 9 : 15;
+  typedef struct packed {
+    logic [2:0] kind;
+    logic [1:0] aw,   dw;
+  } result_meta_t;
+  result_meta_t select_q[MetaDepth];
+  logic [MetaDepth-1:0] select_valid_q;
+  logic [4:0] accept_depth;
+  logic [2:0] result_kind;
+  logic [1:0] result_aw, result_dw;
+
+  function automatic logic [4:0] unit_depth(input logic [2:0] kind, input logic [1:0] aw,
+                                            input logic [1:0] bw, input logic [1:0] dw);
+    case (kind)
+      0:
+      unit_depth = aw != dw || bw != dw ? 5'(riscv_pkg::FpPipeDepth + 9) :
+          dw == 1 ? 5'd15 : 5'(riscv_pkg::FpPipeDepth);
+      1: unit_depth = 5'd2;
+      3: unit_depth = 5'd6;
+      4: unit_depth = 5'd8;
+      5: unit_depth = 5'd9;
+      default: unit_depth = '0;
+    endcase
+  endfunction
+  assign accept_depth = unit_depth(entry_kind_q, entry_aw_q, entry_bw_q, entry_dw_q);
+  assign o_latency = i_kind == 2 || i_kind == 6 ? 5'd0 : unit_depth(
+      i_kind, i_aw, i_bw, i_dw
+  ) + 5'd2;
+  assign result_kind = select_valid_q[0] ? select_q[0].kind : kind_q;
+  assign result_aw = select_valid_q[0] ? select_q[0].aw : aw_q;
+  assign result_dw = select_valid_q[0] ? select_q[0].dw : dw_q;
+
+  // Reserve only selector bits. Returned operands retain the existing unit mux
+  // and output register; internal widening conversions have no external slot.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) select_valid_q <= '0;
+    else begin
+      select_valid_q <= {1'b0, select_valid_q[MetaDepth-1:1]};
+      if (accept && accept_depth != 0)
+        select_valid_q[$clog2(MetaDepth)'(accept_depth-1'b1)] <= 1'b1;
+    end
+    for (int k = 0; k < MetaDepth - 1; k++) select_q[k] <= select_q[k+1];
+    if (accept && accept_depth != 0)
+      select_q[$clog2(MetaDepth)'(accept_depth-1'b1)] <= {entry_kind_q, entry_aw_q, entry_dw_q};
+  end
   logic [8:0] wide_valid_q;
   logic [63:0] wide_a_q[9], wide_b_q[9], wide_c_q[9];
   logic [1:0] wide_aw_q[9], wide_bw_q[9], wide_dw_q[9];
@@ -98,7 +145,8 @@ module vec_fp_lane (
   assign accept = entry_valid_q;
   assign widening = entry_kind_q == 0 && (entry_aw_q != entry_dw_q || entry_bw_q != entry_dw_q);
   assign o_ready = i_kind == 2 ? div_ready[i_dw] && !entry_valid_q :
-      i_kind == 6 ? estimate_ready[i_dw] && !entry_valid_q : 1'b1;
+      i_kind == 6 ? estimate_ready[i_dw] && !entry_valid_q :
+      !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[7]);
   assign div_ready[0] = 1'b0;
   assign estimate_ready[0] = 1'b0;
   assign widen_b_result[0] = '0;
@@ -408,45 +456,46 @@ module vec_fp_lane (
     result_valid = 1'b0;
     result = '0;
     flags = '0;
-    case (kind_q)
+    case (result_kind)
       0: begin
-        result_valid = fma_v[dw_q];
-        result = fma_r[dw_q];
-        flags = fma_f[dw_q] |
-            (dw_q == 1 ? fma_extra_flags_q[14] : fma_extra_flags_q[riscv_pkg::FpPipeDepth-1]);
+        result_valid = fma_v[result_dw];
+        result = fma_r[result_dw];
+        flags = fma_f[result_dw] |
+            (result_dw == 1 ? fma_extra_flags_q[14] : fma_extra_flags_q[riscv_pkg::FpPipeDepth-1]);
       end
       1: begin
-        result_valid = misc_v[dw_q];
-        result = misc_r[dw_q];
-        flags = misc_f[dw_q];
+        result_valid = misc_v[result_dw];
+        result = misc_r[result_dw];
+        flags = misc_f[result_dw];
       end
       2: begin
-        result_valid = div_v[dw_q];
-        result = div_r[dw_q];
-        flags = div_f[dw_q];
+        result_valid = div_v[result_dw];
+        result = div_r[result_dw];
+        flags = div_f[result_dw];
       end
       3: begin
-        result_valid = f2i_v[aw_q][dw_q];
-        result = f2i_r[aw_q][dw_q];
-        flags = f2i_f[aw_q][dw_q];
+        result_valid = f2i_v[result_aw][result_dw];
+        result = f2i_r[result_aw][result_dw];
+        flags = f2i_f[result_aw][result_dw];
       end
       4: begin
-        result_valid = i2f_v[aw_q][dw_q];
-        result = i2f_r[aw_q][dw_q];
-        flags = i2f_f[aw_q][dw_q];
+        result_valid = i2f_v[result_aw][result_dw];
+        result = i2f_r[result_aw][result_dw];
+        flags = i2f_f[result_aw][result_dw];
       end
       5: begin
-        result_valid = f2f_v[aw_q][dw_q];
-        result = f2f_r[aw_q][dw_q];
-        flags = f2f_f[aw_q][dw_q];
+        result_valid = f2f_v[result_aw][result_dw];
+        result = f2f_r[result_aw][result_dw];
+        flags = f2f_f[result_aw][result_dw];
       end
       6: begin
-        result_valid = estimate_v[dw_q];
-        result = estimate_r[dw_q];
-        flags = estimate_f[dw_q];
+        result_valid = estimate_v[result_dw];
+        result = estimate_r[result_dw];
+        flags = estimate_f[result_dw];
       end
       default: ;
     endcase
+    if (!select_valid_q[0] && result_kind != 2 && result_kind != 6) result_valid = 1'b0;
   end
   always_ff @(posedge i_clk) begin
     if (i_rst) o_valid <= 1'b0;
@@ -454,4 +503,14 @@ module vec_fp_lane (
     o_result <= result;
     o_flags  <= flags;
   end
+`ifndef SYNTHESIS
+  always_ff @(posedge i_clk) begin
+    if (!i_rst) begin
+      if (accept && accept_depth != 0 && accept_depth < 5'(MetaDepth))
+        assert (!select_valid_q[$clog2(MetaDepth)'(accept_depth)]);
+      if (select_valid_q[0]) assert (result_valid);
+      assert (!(wide_valid_q[8] && accept && entry_kind_q == 0 && !widening));
+    end
+  end
+`endif
 endmodule

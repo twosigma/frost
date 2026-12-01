@@ -3669,6 +3669,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
+    **{
+        f"vec_fp_overlap_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_fp_overlap",
+            hdl_toplevel_module="vec_fp_exec",
+            description=f"Independent FP instructions, register hazards, mixed returns, flags and reset at VLEN {vlen}",
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_fp_vmu_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
+            hdl_toplevel_module="vec_unit",
+            description=f"FP admission beside disjoint VMU loads/stores and register hazard stalls at VLEN {vlen}",
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
+        )
+        for vlen in (128, 256, 512)
+    },
     "vec_operand_widths": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_operand_widths",
         hdl_toplevel_module="vec_arith_legality",
@@ -3780,6 +3798,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for width, exp, frac in ((16, 5, 10), (32, 8, 23), (64, 11, 52))
     },
+    "vec_fp_contexts": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_fp_contexts",
+        hdl_toplevel_module="vec_fp_contexts",
+        verilator_extra_args=("--assert",),
+        description="Two FP instruction owners, register hazards, writes, flags and ordered completion",
+    ),
+    "vec_fp_lane": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_fp_lane",
+        hdl_toplevel_module="vec_fp_lane",
+        verilator_extra_args=("--assert",),
+        description="Mixed FP lane units, formats, return latencies, widening reentry and reset",
+    ),
     "vec_fd_fma": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fd_fma",
         hdl_toplevel_module="vec_fd_fma",
@@ -7294,6 +7324,14 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "vec_f2i_f16_i8",
         "vec_f2i_f64_i32",
         "vec_fd_fma",
+        "vec_fp_lane",
+        "vec_fp_overlap_v128",
+        "vec_fp_overlap_v256",
+        "vec_fp_overlap_v512",
+        "vec_fp_vmu_v128",
+        "vec_fp_vmu_v256",
+        "vec_fp_vmu_v512",
+        "vec_fp_contexts",
         "vec_fdivsqrt32",
         "vec_fdivsqrt64",
         "vec_fma16",

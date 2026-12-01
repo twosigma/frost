@@ -12,7 +12,11 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Analyze bounded FP benchmark traces against the frozen image disassembly."""
+"""Analyze one-context FP traces against the frozen image disassembly.
+
+Use analyze_vector_fp_overlap.py for the two-context executor. This historical
+partition treats one instruction as the sole FP owner until global idle.
+"""
 
 import argparse
 from collections import Counter, defaultdict, deque
@@ -62,6 +66,9 @@ def summarize(
     rows: list[dict[str, int]], instructions: dict[int, dict[str, Any]], expected: int
 ) -> dict[str, Any]:
     """Partition one exact counter interval and correlate hardware handshakes."""
+    assert not any(r.get("fp_context_valid_q", 0) == 3 for r in rows), (
+        "overlapping instruction trace: use analyze_vector_fp_overlap.py"
+    )
     reads = [
         r
         for r in rows

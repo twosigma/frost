@@ -1329,15 +1329,23 @@ independently of `vl` and LMUL.
 `vec_fp_exec` snapshots operand registers and streams independent elements
 through two `vec_fp_lane` instances. Pipelined arithmetic and conversions accept one
 beat per cycle, with up to two active elements per beat. A 32-entry destination
-FIFO associates each beat with its aligned element index and active slots;
-returned elements pack into one write through the existing VRF port. Reads
-and writes proceed independently. The instruction retains
-the shared VRF port until every accepted result and write has drained. Decode
+FIFO associates each beat with its instruction context, destination format,
+aligned element index and active slots. Returned elements pack into one write
+through the existing VRF port. Two instruction contexts retain register masks,
+pending writes and accumulated flags through ordered completion. A single
+operand producer releases its snapshots after its final launch, so a register-
+independent FP instruction can enter while older results drain. Admission checks
+RAW, WAW and WAR against both contexts. Decode
 and scalar NaN-box preparation use the initial register-read stages. The lane
 registers each accepted operand set before enabling an arithmetic unit; returned
 tags and results pass through another register before write formatting.
-Broadcasts copy a prepared register pattern per transfer; masks, tails and `vstart` bound
-the byte enables. Slides, mask comparisons and reductions retain sequential
+A per-lane metadata calendar selects each fixed-latency result. The executor
+reserves strictly increasing return positions, preserving FIFO order across
+mixed units and formats while equal-latency streams keep one beat per cycle.
+Broadcasts copy a prepared register pattern per transfer; masks, tails and
+`vstart` bound the byte enables. A tagged pending broadcast write waits behind
+packed arithmetic writes. The final formatting edge can admit an independent
+instruction while the old payload drains. Slides, mask comparisons and reductions retain sequential
 service. Reductions reuse each source snapshot and wait for each rounded
 accumulator before launching the next element. Each `vec_fp_lane` shares one
 seven-stage scalar `fp_fma_pipe` between FP32 and FP64 through `vec_fd_fma`,
@@ -1361,8 +1369,11 @@ Single-width group-ALU instructions stream through the `vec_engine` pipeline
 back to back (stalling on RAW hazards or in-flight mask-destination compares),
 and register-independent group-ALU instructions pop from the VIQ and run in
 `vec_engine` concurrently with an active `vec_vmu` transfer; multi-cycle
-`vec_int_exec`, `vec_fp_exec` and `vec_crypto_exec` instructions wait for
-`vmu_busy_q` and execute in order without overlapping other engine operations.
+`vec_int_exec` and `vec_crypto_exec` instructions wait for `vmu_busy_q` and
+execute in order without overlapping other engine operations. FP instructions
+may enter alongside an active VMU transfer when the existing load/store hazard
+mask is disjoint. New VMU commands still wait for engine idle. Ordered and
+iterative FP instructions remain exclusive among FP contexts.
 Only active body bytes are written, preserving tails and inactive elements.
 Mask results merge one bit into the previous destination byte. Widening and
 narrowing operations permit the overlaps specified by their source and destination EEWs; reductions read

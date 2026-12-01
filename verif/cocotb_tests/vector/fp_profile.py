@@ -38,6 +38,7 @@ async def capture(dut: Any, clock: Any, path: str) -> None:
     hm = cpu.gen_vector_unit.u_vec_unit.u_head_mmu
     vmu = cpu.gen_vector_unit.u_vec_unit.u_vmu
     fp = cpu.gen_vector_unit.u_vec_unit.u_engine.u_fp_exec
+    contexts = cpu.gen_vector_unit.u_vec_unit.u_engine.u_fp_exec.u_contexts
     lane = cpu.gen_vector_unit.u_vec_unit.u_engine.u_fp_exec.u_lane
     integer = cpu.gen_vector_unit.u_vec_unit.u_engine.u_int_exec
     shim = cpu.u_tomasulo.u_fp_shim
@@ -127,6 +128,13 @@ async def capture(dut: Any, clock: Any, path: str) -> None:
         "vmu_o_xw_en": vmu.o_xw_en,
         "vmu_buf_valid_q": vmu.buf_valid_q,
         "vmu_buf_ready_q": vmu.buf_ready_q,
+        "fp_context_valid_q": contexts.valid_q,
+        "fp_allocate_id": contexts.o_allocate_id,
+        "fp_context_done": fp.context_done,
+        "fp_context_done_id": fp.context_done_id,
+        "fp_o_ready": fp.o_ready,
+        "fp_broadcast_pending_q": fp.broadcast_pending_q,
+        "fp_o_flags": fp.o_flags,
         "fp_state": fp.state,
         "fp_insn_q": fp.insn_q,
         "fp_idx_q": fp.idx_q,
