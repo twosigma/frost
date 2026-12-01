@@ -209,6 +209,8 @@ module fetch_parcel_queue #(
   // Clamping the pop amount to available parcels when avail < 4 keeps parcel
   // occupancy non-negative under unbounded formal induction without feeding
   // i_push_count back to drain or into metadata retirement.
+  // pop_nopush, avail_ge4_push and pop_push feed only pop_cnt_eff for the
+  // formal view. Synthesized updates select the completed candidates below.
   logic [2:0] pop_nopush;
   logic [CountBits-1:0] count_next_nopush;
   logic [PtrBits-1:0] head_next_nopush;
@@ -220,19 +222,38 @@ module fetch_parcel_queue #(
 
   // Prepare every arrival and drain combination from registered queue state.
   // Both counts select completed pointer, occupancy and row updates.
+  // s indexes i_push_count and p indexes i_pop_count, including all encodings
+  // 0..7 and the existing pop clamp. Suffixes _np and _p mean no push and
+  // valid push, respectively. Packed bank indices select physical banks 0..3.
+  // Keep completed candidates so synthesis retains arithmetic before the
+  // count selectors. These are combinational values, with no added state.
+  // [p]: parcel occupancy after the no-push drain.
   (* keep = "true" *) logic [CountBits-1:0] count_np_cand[8];
+  // [s][p]: parcel occupancy after arrival and drain.
   (* keep = "true" *) logic [CountBits-1:0] count_p_cand[8][8];
+  // [p]: parcel head pointer after the no-push drain.
   (* keep = "true" *) logic [PtrBits-1:0] head_np_cand[8];
+  // [s][p]: parcel head pointer after the arrival-adjusted drain.
   (* keep = "true" *) logic [PtrBits-1:0] head_p_cand[8][8];
+  // [s]: parcel tail pointer after arrival, independent of drain.
   (* keep = "true" *) logic [PtrBits-1:0] tail_p_cand[8];
+  // [s][bank]: write row from the updated tail; no push leaves the tail fixed.
   (* keep = "true" *) logic [3:0][RowBits-1:0] wr_row_p_cand[8];
+  // [p][k]: no-push occupancy >= k+1, with threshold index k in 0..3.
   (* keep = "true" *) logic [3:0] count_ge_np_cand[8];
+  // [s][p][k]: push occupancy >= k+1, with threshold index k in 0..3.
   (* keep = "true" *) logic [3:0] count_ge_p_cand[8][8];
+  // Packed [p]: no-push occupancy equals one.
   (* keep = "true" *) logic [7:0] count_eq1_np_cand;
+  // [s], packed [p]: push occupancy equals one.
   (* keep = "true" *) logic [7:0] count_eq1_p_cand[8];
+  // Packed [p]: no-push occupancy >= STOP_PARCEL_THRESH; metadata is separate.
   (* keep = "true" *) logic [7:0] stop_parcel_np_cand;
+  // [s], packed [p]: push occupancy >= STOP_PARCEL_THRESH; metadata is separate.
   (* keep = "true" *) logic [7:0] stop_parcel_p_cand[8];
+  // [p][bank]: read row from the head after the no-push drain.
   (* keep = "true" *) logic [3:0][RowBits-1:0] rd_row_np_cand[8];
+  // [s][p][bank]: read row from the head after the arrival-adjusted drain.
   (* keep = "true" *) logic [3:0][RowBits-1:0] rd_row_p_cand[8][8];
 
   assign pop_nopush = (!count_ge_q[3] && (i_pop_count > {1'b0, count_q[1:0]})) ?
@@ -247,6 +268,7 @@ module fetch_parcel_queue #(
   assign head_next_push = head_p_cand[i_push_count][i_pop_count];
   assign tail_next_push = tail_p_cand[i_push_count];
 
+  // Effective drain amount used only by the formal view and its checks.
   logic [          2:0] pop_cnt_eff;
   logic [  PtrBits-1:0] head_next;
   logic [  PtrBits-1:0] tail_next;
@@ -430,7 +452,9 @@ module fetch_parcel_queue #(
 
   // Include all eight encodings to retain the original clamping behavior.
   // Derive each flag and bank index before either count selects an update.
+  // [p][bank]: whether the next tail slot in each bank is free without a push.
   (* keep = "true" *) logic [3:0] bank_free_np_cand[8];
+  // [s][p][bank]: whether the next tail slot in each bank is free with a push.
   (* keep = "true" *) logic [3:0] bank_free_p_cand[8][8];
   for (genvar p = 0; p < 8; p++) begin : gen_parcel_nopush
     logic [2:0] pop_np;
