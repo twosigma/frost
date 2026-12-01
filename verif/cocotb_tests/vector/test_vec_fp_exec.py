@@ -325,11 +325,15 @@ async def floating_point_families(dut: Any) -> None:
     memory = [0] * 32
     activity = dict(inflight=0, peak=0, streak=0, longest=0, writes=0, launches=0)
     throughput_checks = 0
+    ordered_checks = 0
+    ordered_launch_cycles: list[int] = []
 
     async def memory_port() -> None:
         stage1 = 0
+        clock_count = 0
         while True:
             await FallingEdge(dut.i_clk)
+            clock_count += 1
             addresses = int(dut.o_raddr.value)
             reads = sum(
                 memory[(addresses >> (5 * k)) & 31] << (vlen * k) for k in range(4)
@@ -339,7 +343,11 @@ async def floating_point_families(dut: Any) -> None:
             data = int(dut.o_wdata.value)
             enable = int(dut.o_wbe.value)
             launch = int(dut.u_lane.i_valid.value) and int(dut.lane_ready.value)
-            result = int(dut.u_lane.o_valid.value)
+            ordered_launch = int(dut.ordered_launch.value)
+            launch += ordered_launch
+            result = int(dut.u_lane.o_valid.value) + int(dut.ordered_valid.value)
+            if ordered_launch and not int(dut.i_rst.value):
+                ordered_launch_cycles.append(clock_count)
             if int(dut.i_rst.value):
                 activity.update({key: 0 for key in activity})
             else:
@@ -435,6 +443,7 @@ async def floating_point_families(dut: Any) -> None:
         dut.i_scalar.value = scalar
         dut.i_frm.value = rm
         activity.update({key: 0 for key in activity})
+        ordered_launch_cycles.clear()
         dut.i_valid.value = 1
         await FallingEdge(dut.i_clk)
         dut.i_valid.value = 0
@@ -455,6 +464,18 @@ async def floating_point_families(dut: Any) -> None:
         assert activity["inflight"] == 0, f"{context}: idle before lane drained"
         if red:
             assert activity["peak"] <= 1, f"{context}: overlapping ordered additions"
+        if name == "redosum" and sew in (32, 64) and vm and vl > 1:
+            assert len(ordered_launch_cycles) == vl, (
+                f"{context}: missing ordered additions"
+            )
+            interval = 4 if sew == 32 else 5
+            for k in range(1, vl):
+                if k % (vlen // sew):
+                    assert (
+                        ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
+                        == interval
+                    ), context
+                    ordered_checks += 1
         if name == "mv_v_f":
             assert activity["launches"] == 0, f"{context}: broadcast used FP arithmetic"
             registers = (vl * sew + vlen - 1) // vlen - start * sew // vlen
@@ -479,6 +500,8 @@ async def floating_point_families(dut: Any) -> None:
                 f"{context}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
             )
     dut._log.info("%d FP instruction/width/LMUL/rounding cases matched", len(cases))
+    assert ordered_checks > 0
+    dut._log.info("%d ordered-add recurrence checks", ordered_checks)
     assert throughput_checks > 0
     dut._log.info(
         "%d independent-element initiation interval checks", throughput_checks

@@ -504,6 +504,7 @@ inside the image to repeat the measurements.
 | `tomasulo_wrapper` | 10 | 2,784.04 | 3,832.37 |
 | `tomasulo_wrapper_commit_bus` | 2 | 107.76 | 113.87 |
 | `cache_flash_valid` | 6 | 709.19 | 722.78 |
+| `vec_ordered_add` | FP32/FP64 results, all five flags and the delayed valid schedule equal the existing `vec_fma` add path at depth 20 (`add32_bmc`, `add64_bmc`). Every operand bit, all five legal rounding modes, input-valid gaps and reset are symbolic; neither arithmetic datapath is abstracted. Only the first reset is forced. `add32_cover` and `add64_cover` reach a result, NV, OF and negative zero under the same environment. The four/five-register result is delayed to match the existing fifteen-register path. This checks a bounded pipeline history, not an unbounded induction result. |
 | `vec_vmt` | 2 | 87.59 | 90.05 |
 | `reservation_station` | 4 | 435.24 | 435.91 |
 | `rs_mem_broadcast` | 3 | 76.03 | 77.09 |

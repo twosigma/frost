@@ -2058,6 +2058,11 @@ jobs:
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
             timeout_minutes: 140
+          # Four arithmetic comparisons/witnesses, each capped at 2400 s.
+          # 9600 s of task allowances plus 600 s setup fits below 80% of 240 min.
+          - shard: Ordered FP add
+            pytest_filter: vec_ordered_add
+            timeout_minutes: 240
           # Vector memory head MMU tasks (strided, indexed, uncached and hold).
           - shard: Vector head MMU
             pytest_filter: vec_head_mmu
@@ -2083,7 +2088,7 @@ jobs:
               reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
-              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or
+              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_ordered_add or
               tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or
               test_lq_port1_amo_mutations)
             timeout_minutes: 215

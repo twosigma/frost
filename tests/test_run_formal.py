@@ -1367,6 +1367,12 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "vec_ordered_add.sby",
+        "FP32 and FP64 ordered add results, flags and valid schedule against the existing "
+        "vector FMA add path, with arbitrary operands, legal rounding modes and reset",
+        tasks=("add32_bmc", "add64_bmc", "add32_cover", "add64_cover"),
+    ),
+    FormalTarget(
         "vec_hold_rows.sby",
         "Vector range holds: an older live vector memory table entry holds an "
         "atomic scalar entry or one with an unknown address, unknown vector range, "
@@ -2350,6 +2356,16 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    (
+        "add32_bmc",
+        "Compare every FP32 operand pair and rounding mode with the FMA add path",
+    ),
+    (
+        "add64_bmc",
+        "Compare every FP64 operand pair and rounding mode with the FMA add path",
+    ),
+    ("add32_cover", "Reach FP32 ordered results, invalid, overflow and negative zero"),
+    ("add64_cover", "Reach FP64 ordered results, invalid, overflow and negative zero"),
     ("retirement_prove", "Check head WFI retirement against a reference flush window"),
     ("retirement_cover", "Reach a ready head WFI in each recovery or flush window"),
     (
