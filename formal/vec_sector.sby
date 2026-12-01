@@ -31,7 +31,7 @@ bmc: opt -keepdc
 bmc: techmap
 bmc: opt -keepdc
 bmc: setundef -undriven -anyseq
-select -assert-count 17 t:$check r:FLAVOR=assert %i
+select -assert-count 18 t:$check r:FLAVOR=assert %i
 select -assert-count 5 t:$check r:FLAVOR=cover %i
 
 [files]

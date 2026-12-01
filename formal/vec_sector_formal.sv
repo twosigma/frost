@@ -73,8 +73,23 @@ module vec_sector_formal #(
   logic [PW-1:0] ppn0, ppn1;
   logic [11:0] offset;
   logic [15:0] first_elem, last_elem;
-  // Compare the page offset after explicitly discarding the page carry.
-  wire [63:0] expected_address = 64'h400ff0 + (64'(first_elem) << (stride2 ? 3 : 0));
+  // Every field substituted below is checked against the published descriptor.
+  // The two sectors start at the restart element and the next page, respectively.
+  logic [  1:0] descriptor_count = '0;
+  logic [ 15:0] active_last;
+  logic [127:0] expected_active;
+  always_comb begin
+    active_last = '0;
+    expected_active = '0;
+    for (int b = 0; b < 32; b++) begin
+      if (b < vl && mask[b]) active_last = 16'(b);
+      if (b >= 32'(restart) && b < vl) expected_active[b] = mask[b];
+    end
+  end
+  wire [15:0] expected_first = descriptor_count == 0 ? 16'(restart) : split_elem;
+  wire [15:0] expected_last = descriptor_count == 0 ? split_elem - 16'd1 : active_last;
+  wire [PW-1:0] expected_ppn = descriptor_count == 0 ? PW'(20'h83000) : PW'(20'h83100);
+  wire [63:0] expected_address = 64'h400ff0 + (64'(expected_first) << (stride2 ? 3 : 0));
   logic [1:0] desc_eew;
   logic [127:0] active;
   logic [4:0] vd;
@@ -201,18 +216,18 @@ module vec_sector_formal #(
       .i_rst(rst),
       .i_fatal_stop(1'b0),
       .i_cmd_valid(desc),
-      .i_ppn0(ppn0),
+      .i_ppn0(expected_ppn),
       .i_ppn1(ppn1),
-      .i_page_offset(offset),
-      .i_first_elem(first_elem),
-      .i_last_elem(last_elem),
+      .i_page_offset(expected_address[11:0]),
+      .i_first_elem(expected_first),
+      .i_last_elem(expected_last),
       .i_eew_log2(eew),
       .i_run_sector(1'b1),
       .i_stride2(Stride2),
       .i_cancel_run(flush),
       .i_row_stride(64'd0),
       .i_row_count(16'd1),
-      .i_active_mask(active),
+      .i_active_mask(expected_active),
       .i_is_store(1'b0),
       .i_vd_vs3(5'd8),
       .i_vmt_idx(IW'(2)),
@@ -256,6 +271,7 @@ module vec_sector_formal #(
 `endif
     if (!rst) begin
       if (flush) cancelled <= 1'b1;
+      if (desc) descriptor_count <= descriptor_count + 2'd1;
       cdb_d1 <= complete.valid;
       cdb_d2 <= cdb_d1;
       if (complete.valid) begin
@@ -286,15 +302,15 @@ module vec_sector_formal #(
       assert (!unc_req && !(desc && store) && !(req && req_write) && !fatal && !vmt_done);
       if (desc) begin
         p_isolated_sector :
-        assert (ready && sector && !release_vmt && gather == stride2 &&
+        assert (descriptor_count < 2 && ready && sector && !release_vmt && gather == stride2 &&
                                       !store && desc_eew == eew && vd == 5'd8 && vmt == IW'(2));
         p_sector_bound : assert (desc_last_offset[12:5] == {1'b0, offset[11:5]});
         p_page_verdict : assert (checked[ppn0==PW'(20'h83100)]);
-        p_address :
-        assert (ppn0 == (first_elem < split_elem ? PW'(20'h83000) : PW'(20'h83100)) &&
-                           offset == expected_address[11:0]);
+        p_address : assert (ppn0 == expected_ppn && offset == expected_address[11:0]);
         p_element_range :
-        assert (first_elem >= 16'(restart) && first_elem <= last_elem &&
+        assert (first_elem == expected_first && last_elem == expected_last &&
+                active == expected_active &&
+                first_elem >= 16'(restart) && first_elem <= last_elem &&
                                  last_elem < vl && mask[first_elem[4:0]]);
         p_before_fault :
         assert (first_elem < stop_elem ||
@@ -307,6 +323,8 @@ module vec_sector_formal #(
                                    req_addr[12+:PW] == PW'(20'h83100)) &&
                                    checked[req_addr[12+:PW] == PW'(20'h83100)]);
       end
+      p_single_pending :
+      assert (!(req && mem_ready && pending) && !(wr_valid && walk_ready && walk_pending));
       p_cancel_requests : assert (!(cancelled || flush) || !(desc || req || xw));
       if (watched_write) begin
         p_write_bounds : assert (byte_wanted && !wrote && responded);
