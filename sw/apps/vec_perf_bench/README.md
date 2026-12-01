@@ -65,8 +65,9 @@ references. The explicit fused FP kernels use fused operations on both sides;
 ordered dots preserve their ordered accumulation. The original hand-written
 scalar loops are retained only in the historical instruction benchmark section.
 The ordinary memcpy and memset baselines call the repository C library,
-including its word-copy paths. Memmove and memcmp use the library's
-byte-wise scalar versions; the memmove sample uses non-overlapping buffers.
+including its word-copy paths. Memmove uses the library's byte-wise scalar
+version, and memcmp an inline byte-wise loop with the same algorithm as the
+library's; the memmove sample uses non-overlapping buffers.
 Both m1 and m8 copies also have a paired 64-bit scalar loop, so byte-at-a-time references cannot hide their overhead.
 The scalar half-precision baseline uses Zfhmin conversions and single-precision
 arithmetic with explicit half rounding; the scalar unit does not implement full
