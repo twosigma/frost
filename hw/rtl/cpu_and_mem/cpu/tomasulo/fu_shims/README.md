@@ -123,6 +123,9 @@ one of three units:
   the pipeline carries each operation's valid bit, ROB tag and flushed bit;
   unflushed results enter a 16-entry FIFO whose head goes to its own CDB adapter
   on slot 6 (`FU_FP_DIV`), which outranks slot 5 and the engine's slot 4.
+  `o_pipe_active` reports any operation in the tracker or FIFO, including a
+  squashed operation still draining through the tracker. The wrapper uses it
+  to keep early integer wakeup deferred until FP activity drains.
   `o_pipe_busy` limits the tracker and FIFO to 16 entries combined, so the
   tail always finds room. The adapter can hold one more completed result.
 - [`fp_div_unit`](../../ex_stage/fpu/fp_div_unit.sv): FDIV.S and FDIV.D, radix 16

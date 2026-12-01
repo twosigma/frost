@@ -6704,7 +6704,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
-            "on INT_RS's two ALU stage-2 lanes, with held producers and partial flushes"
+            "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
+            "CDB fallback during FP activity, and rotating memory issue priority"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
@@ -6728,8 +6729,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper_split_rs",
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
-            "Tomasulo integration with split-RS dispatch and dispatch done repair "
-            "enabled"
+            "Tomasulo integration with split-RS dispatch, done repair, and "
+            "fence/store dispatch with serialized retirement"
         ),
         verilator_extra_args=(
             "-GSPLIT_RS_DISPATCH=1",

@@ -36,6 +36,7 @@ from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     unpack_cdb_broadcast,
 )
 from .tomasulo_model import TomasuloModel
+from .fence_dispatch import check_fence_retirement
 
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import (
     CdbBroadcast,
@@ -60,6 +61,7 @@ from cocotb_tests.tomasulo.register_alias_table.rat_model import (
 )
 
 NUM_CHECKPOINTS = 12
+
 DDR_CAPACITY_LOG2_BYTES = int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
 if not 30 <= DDR_CAPACITY_LOG2_BYTES <= 37:
     raise ValueError("FROST_DDR_CAPACITY_LOG2_BYTES must select 1–128 GiB")
@@ -8485,3 +8487,10 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
     assert cdb_old.tag == tag_l_old
     assert cdb_old.value == 0xCAFE_6666
     cocotb.log.info("=== Test Passed ===")
+
+
+@cocotb.test()
+async def test_fences_retain_retirement_ordering(dut: Any) -> None:
+    """Fences bypass shared MEM_RS dispatch but still drain stores and sync."""
+    dut_if, _ = await setup_test(dut)
+    await check_fence_retirement(dut_if, split=False)

@@ -2436,6 +2436,7 @@ module tomasulo_wrapper #(
   logic fp_pipe_adapter_result_pending;
   logic fp_busy;
   logic fp_pipe_busy;
+  logic fp_pipe_active;
   logic fp_engine_gate_busy;
   logic fp_rs_fu_ready;
   logic fp_fwd_wake_valid;
@@ -2976,6 +2977,17 @@ module tomasulo_wrapper #(
   // max_fanout may replicate each further. The single tags keep their other
   // readers (the registered issue packets and checks).
   localparam int unsigned IntRsTagBanks = (INT_RS_DEPTH >= 4) ? 4 : INT_RS_DEPTH;
+  // Earlier integer operands can reorder memory issues around FP stores.
+  // Use CDB wakeup while FP work waits or executes, including results still
+  // in an adapter. Early lane exports stay live; only their admission changes.
+  (* max_fanout = 32 *) logic int_b2b_allow_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) int_b2b_allow_q <= 1'b1;
+    else
+      int_b2b_allow_q <= o_fp_rs_empty && !fp_rs_issue_raw.valid &&
+          !fp_busy && !fp_pipe_active &&
+          !fp_adapter_result_pending && !fp_pipe_adapter_result_pending;
+  end
   // INT_RS's register copies of its back-to-back lanes: copy MemB2bCopy for
   // MEM_RS and MulB2bCopy for MUL_RS.
   localparam bit MemB2b = INT_B2B_WAKEUP && MEM_B2B_WAKEUP;
@@ -3095,6 +3107,7 @@ module tomasulo_wrapper #(
   ) u_int_rs (
       .i_clk  (i_clk),
       .i_rst_n(i_rst_n),
+      .i_b2b_allow(int_b2b_allow_q),
 
       // Dispatch
       .i_dispatch  (int_rs_dispatch),
@@ -3220,6 +3233,7 @@ module tomasulo_wrapper #(
   ) u_mul_rs (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
+      .i_b2b_allow(int_b2b_allow_q),
       .i_dispatch(mul_rs_dispatch),
       .i_dispatch_2(mul_rs_dispatch_2),
       .i_intent_1(mul_rs_intent_1),
@@ -3467,12 +3481,18 @@ module tomasulo_wrapper #(
   end
 `endif
 
+  // FENCE and FENCE.I complete at ROB allocation. The serializer handles
+  // their store drain and instruction synchronization, so they need no
+  // memory issue slot. SFENCE.VMA still delivers its address and ASID
+  // operands through this station.
   always_comb begin
     mem_rs_dispatch         = SPLIT_RS_DISPATCH ? i_mem_rs_dispatch : i_rs_dispatch;
-    mem_rs_dispatch.valid   = mem_rs_dispatch_valid;
+    mem_rs_dispatch.valid   = mem_rs_dispatch_valid &&
+        mem_rs_dispatch.op != riscv_pkg::FENCE && mem_rs_dispatch.op != riscv_pkg::FENCE_I;
 
     mem_rs_dispatch_2       = SPLIT_RS_DISPATCH ? i_mem_rs_dispatch_2 : '0;
-    mem_rs_dispatch_2.valid = mem_rs_dispatch_valid_2;
+    mem_rs_dispatch_2.valid = mem_rs_dispatch_valid_2 &&
+        mem_rs_dispatch_2.op != riscv_pkg::FENCE && mem_rs_dispatch_2.op != riscv_pkg::FENCE_I;
   end
 
   reservation_station #(
@@ -3492,13 +3512,17 @@ module tomasulo_wrapper #(
       .TRUST_DISPATCH_VALID(1'b1),
       // Wake from INT_RS's stage-2 registers and capture the ALU results.
       .B2B_WAKEUP(MemB2b),
+      .ROTATING_ISSUE(MemB2b),
       .B2B_EXTERNAL_LANES(1'b1)
   ) u_mem_rs (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
+      .i_b2b_allow(int_b2b_allow_q),
       .i_dispatch(mem_rs_dispatch),
       .i_dispatch_2(mem_rs_dispatch_2),
-      .i_intent_1(mem_rs_intent_1),
+      .i_intent_1(mem_rs_intent_1 &&
+                  mem_rs_dispatch.op != riscv_pkg::FENCE &&
+                  mem_rs_dispatch.op != riscv_pkg::FENCE_I),
       .o_full(mem_rs_full_w),
       .o_full_for_2(mem_rs_full_for_2_w),
       .i_cdb(mem_rs_cdb_0),
@@ -3789,6 +3813,7 @@ module tomasulo_wrapper #(
   ) u_fp_rs (
       .i_clk                      (i_clk),
       .i_rst_n                    (i_rst_n),
+      .i_b2b_allow(int_b2b_allow_q),
       .i_dispatch                 (fp_rs_dispatch_to_rs),
       .i_dispatch_2               (fp_rs_dispatch_to_rs_2),
       // FP dispatch is single-slot, so alloc_idx_2 never selects a real allocation.
@@ -5238,6 +5263,7 @@ module tomasulo_wrapper #(
       // The adapter takes the FIFO head whenever it holds nothing.
       .i_pipe_accepted (!fp_pipe_adapter_result_pending),
       .o_pipe_busy     (fp_pipe_busy),
+      .o_pipe_active   (fp_pipe_active),
       .o_fwd_wake_valid(fp_fwd_wake_valid),
       .o_fwd_wake_tag  (fp_fwd_wake_tag),
       .o_fwd_value     (fp_fwd_value),

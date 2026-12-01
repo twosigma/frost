@@ -20,15 +20,16 @@
 // copies, and the two ALU shims that compute its forwarded results. STATION 1
 // is the memory station and STATION 2 the multiply station; each reads the
 // integer station's lanes and their words from free inputs. Every other
-// station input is free; the station's standalone assumptions and
-// RS_B2B_WAKEUP_PROOF's environment constrain them, and that block in
-// reservation_station.sv holds the checks.
+// station input, including early-wakeup admission, is free. The standalone
+// assumptions and RS_B2B_WAKEUP_PROOF environment constrain these inputs.
+// That block in reservation_station.sv holds the checks.
 module rs_b2b_wakeup_formal #(
     parameter int unsigned DEPTH   = 8,
     parameter int unsigned STATION = 0
 ) (
     input logic i_clk,
     input logic i_rst_n,
+    input logic i_b2b_allow,
     input riscv_pkg::rs_dispatch_t i_dispatch,
     input riscv_pkg::rs_dispatch_t i_dispatch_2,
     input logic i_intent_1,
@@ -88,6 +89,7 @@ module rs_b2b_wakeup_formal #(
     ) u_rs (
         .i_clk(i_clk),
         .i_rst_n(i_rst_n),
+        .i_b2b_allow(i_b2b_allow),
         .i_dispatch(i_dispatch),
         .i_dispatch_2(i_dispatch_2),
         .i_intent_1(i_intent_1),
@@ -193,6 +195,7 @@ module rs_b2b_wakeup_formal #(
         .PREISSUE_VALID_COFACTOR(Mem),
         .PREISSUE_RAW_WAKEUP(Mem),
         .PREISSUE_READY_EXPORT(Mem),
+        .ROTATING_ISSUE(Mem),
         .HAS_SRC3(1'b0),
         .DISPATCH_REPAIR_BYPASS(1'b0),
         .ISSUE_REPAIR_BYPASS(1'b0),
@@ -207,6 +210,7 @@ module rs_b2b_wakeup_formal #(
     ) u_rs (
         .i_clk(i_clk),
         .i_rst_n(i_rst_n),
+        .i_b2b_allow(i_b2b_allow),
         .i_dispatch(i_dispatch),
         .i_dispatch_2(i_dispatch_2),
         .i_intent_1(i_intent_1),

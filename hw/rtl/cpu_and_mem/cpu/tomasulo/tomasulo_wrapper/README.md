@@ -84,6 +84,15 @@ station reports full and full-for-2 status to dispatch; for FP_RS the
 wrapper adds its one-entry dispatch buffer to that count. The LQ and SQ
 allocate from the MEM_RS packets of both slots, slot 1 first.
 
+The wrapper removes `FENCE` and `FENCE.I` from MEM_RS dispatch and its slot-1
+allocation intent. These instructions are complete at ROB allocation; the
+ROB serializer performs their store drain and instruction synchronization.
+They consume neither a memory station entry nor an issue slot, including
+when fetched speculatively past a branch. `SFENCE.VMA` still enters MEM_RS
+to deliver its address and ASID operands to the ROB.
+The shared and split dispatch tests check store draining, instruction sync,
+SFENCE operand capture, and mixed fence/store pairs at MEM_RS capacity.
+
 ## Flush coordination
 
 The wrapper receives four flush inputs and distributes them, with the ROB head
@@ -525,6 +534,17 @@ port-0 result that passes through the ALU2 adapter. A load, store or
 multiply can therefore issue and complete while port 0 still holds its
 producer behind a pending ALU adapter.
 
+The integer stage-2 lanes remain exported while FP work is active, but the
+INT, MEM, and MUL stations defer consuming them until FP work drains. A
+registered admission bit covers the FP station and its dispatch buffer, the
+issued packet, the engine, the pipeline and result FIFO, and both result
+adapters. MEM_RS rotates its ready scan after each selection while admission
+is enabled, preventing reused low rows from repeatedly passing ready higher
+rows. FP activity restores index priority as well as normal CDB wakeup. Waiting for pipeline and
+adapter activity as well as station occupancy avoids reopening early wakeup
+between FP issue and completion. The `tomasulo_b2b_wakeup` regression checks
+CDB delivery during this interval and consecutive dependent issue afterward.
+
 In simulation the wrapper checks, for every ROB tag, that each consumer of a
 producer, in any of the three stations, takes the same word, that the
 producer's ROB entry stays live, and that the producer's CDB broadcast
@@ -556,7 +576,10 @@ top-level and cache counter blocks. See the
   wake, loads, stores and multiplies that issue the cycle after their
   producers (a multiply on both lanes at once), a load that issues on the
   result of a producer port 0 holds, and partial flushes in the cycle a
-  consumer would issue.
+  consumer would issue. It also checks CDB wakeup while FP work is pending,
+  the pipeline remains active after FP_RS empties, and early issue resumes.
+  Ready memory rows exercise scan wrap and the return to index priority during
+  FP activity.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
 - The `tomasulo_wrapper` formal target checks the combinational commit
   ports, flush composition, INT_RS's side-RAM tag rule against the real ROB,

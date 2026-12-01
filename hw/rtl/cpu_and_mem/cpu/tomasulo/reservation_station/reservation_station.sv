@@ -23,7 +23,8 @@
  * dispatch cycle is delivered one cycle later from registered lane values,
  * keeping live CDB data and compares off the dispatch writes. Optional
  * allocation-indexed repair avoids comparing repair tags against every
- * resident entry. Port 0 issues the lowest ready index; DUAL_ISSUE (INT_RS)
+ * resident entry. Port 0 uses index order, or a rotating scan in MEM_RS
+ * while early wakeup is enabled. DUAL_ISSUE (INT_RS)
  * adds port 1, which issues the lowest ready non-branch entry other than port
  * 0's pick, with its own payload storage and stage2 register. Optional src3
  * supports FMA. Partial and full flushes clear validity.
@@ -49,6 +50,10 @@ module reservation_station #(
     // With PREISSUE_VALID_COFACTOR, export candidate ready vectors and entry
     // ROB tags so the LQ can match tags before selecting the ready winner.
     parameter bit PREISSUE_READY_EXPORT = 1'b0,
+    // MEM_RS only: start each ready scan after the preceding issue's entry.
+    // DUAL_ISSUE and PREPARE_ISSUE_CONTROLS must be off.
+    // Early-wakeup admission also selects rotation; FP work uses index order.
+    parameter bit ROTATING_ISSUE = 1'b0,
     parameter bit DISPATCH_REPAIR_BYPASS = 1'b1,
     parameter bit ISSUE_REPAIR_BYPASS = 1'b1,
     // Route repair channels 1-3 to slot 1's saved allocation index and
@@ -159,6 +164,7 @@ module reservation_station #(
 ) (
     input logic i_clk,
     input logic i_rst_n,
+    input logic i_b2b_allow = 1'b1,
 
     // =========================================================================
     // Dispatch Interface (from Dispatch Unit)
@@ -877,9 +883,27 @@ module reservation_station #(
 
   // Issue selection
   logic [DEPTH-1:0] entry_ready;
+  logic [DEPTH-1:0] entry_ready_unranked;
+  // A newly reused low row must not repeatedly pass ready higher rows.
+  // Mask entries below the scan start when an entry at or above it is ready;
+  // otherwise wrap. The existing lowest-index selector chooses within it.
+  logic [$clog2(DEPTH)-1:0] next_issue_q;
+  function automatic logic [DEPTH-1:0] prioritize_after_last_issue(input logic [DEPTH-1:0] ready);
+    logic [DEPTH-1:0] upper;
+    begin
+      upper = ready & ~((DEPTH'(1) << next_issue_q) - 1'b1);
+      prioritize_after_last_issue = (ROTATING_ISSUE && i_b2b_allow && |upper) ? upper : ready;
+    end
+  endfunction
   logic [$clog2(DEPTH)-1:0] issue_idx;
   logic any_ready;
   logic issue_fire;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || i_flush_all) next_issue_q <= '0;
+    else if (issue_fire) next_issue_q <= (issue_idx == $clog2(DEPTH)'(DEPTH-1)) ?
+        '0 : issue_idx + 1'b1;
+  end
+
   // Declare port-1 state for shared count and valid logic; tie off when disabled.
   logic [$clog2(DEPTH)-1:0] issue_idx_2;
   logic [DEPTH-1:0] issue_sel_2;
@@ -1746,8 +1770,8 @@ module reservation_station #(
         ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[entry] : rs_src1_tag[entry];
     wire [ReorderBufferTagWidth-1:0] src2_tag =
         ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[entry] : rs_src2_tag[entry];
-    wire src1_open = B2B_WAKEUP && !rs_src1_ready[entry] && !src1_cdb_pend[entry];
-    wire src2_open = B2B_WAKEUP && !rs_src2_ready[entry] && !src2_cdb_pend[entry];
+    wire src1_open = B2B_WAKEUP && i_b2b_allow && !rs_src1_ready[entry] && !src1_cdb_pend[entry];
+    wire src2_open = B2B_WAKEUP && i_b2b_allow && !rs_src2_ready[entry] && !src2_cdb_pend[entry];
     assign src1_b2b_0[entry] = src1_open && b2b_valid_bank_0[Bank] &&
         src1_tag == b2b_tag_bank_0[Bank];
     assign src1_b2b_1[entry] = src1_open && b2b_valid_bank_1[Bank] &&
@@ -1768,9 +1792,9 @@ module reservation_station #(
       (i_divider_busy || (stage2_valid && stage2_is_divide));
 
   // --- Ready check per entry ---
-  // entry_ready counts the back-to-back lanes. entry_ready_port1 leaves them
-  // out: port 1 issues only its entries, other than port 0's pick, the
-  // lowest entry of entry_ready. Without B2B_WAKEUP the two are equal.
+  // The raw primary readiness includes back-to-back lanes; entry_ready_port1
+  // leaves them out. INT port 1 excludes port 0's lowest ready entry. MEM
+  // applies its rotating scan to primary readiness and pre-issue exports.
   logic [DEPTH-1:0] entry_ready_port1;
   always_comb begin
     for (int i = 0; i < DEPTH; i++) begin
@@ -1783,7 +1807,7 @@ module reservation_station #(
           src2_fwd_wake[i] || (src2_repair_sel[i] != 3'd0)) &&
           (rs_src3_ready[i] || src3_cdb_bypass[i] || src3_cdb_bypass_l1[i] ||
            src3_fwd_wake[i] || (src3_repair_sel[i] != 3'd0));
-      entry_ready[i] = rs_valid[i] && !(rs_is_divide[i] && divide_blocked) &&
+      entry_ready_unranked[i] = rs_valid[i] && !(rs_is_divide[i] && divide_blocked) &&
           (rs_src1_ready[i] || src1_cdb_bypass[i] || src1_cdb_bypass_l1[i] ||
            src1_fwd_wake[i] || src1_b2b_0[i] || src1_b2b_1[i] || (src1_repair_sel[i] != 3'd0))
       && (rs_src2_ready[i] || src2_cdb_bypass[i] || src2_cdb_bypass_l1[i] ||
@@ -1792,6 +1816,8 @@ module reservation_station #(
            src3_fwd_wake[i] || (src3_repair_sel[i] != 3'd0));
     end
   end
+
+  assign entry_ready = prioritize_after_last_issue(entry_ready_unranked);
 
   // Prepare readiness for both CDB validity bits before choosing a payload:
   // issue_ready_choice for port 1, and issue_ready_choice_b2b, which also
@@ -1846,7 +1872,7 @@ module reservation_station #(
     end
   end
 
-  // --- Issue selection (priority encoder: lowest ready index) ---
+  // --- Issue selection (lowest index within the prioritized ready vector) ---
   // With CAPTURE_PRIMARY_EFFECTIVE_OPERANDS, issue_idx comes from the grouped
   // select below, which equals this scan for every ready vector.
   logic [$clog2(DEPTH)-1:0] issue_idx_scan;
@@ -2289,7 +2315,8 @@ module reservation_station #(
     if (!i_rst_n) begin
       perf_two_ready_one_issued_q <= 1'b0;
     end else begin
-      perf_two_ready_one_issued_q <= issue_fire && |(entry_ready & (entry_ready - 1'b1));
+      perf_two_ready_one_issued_q <=
+          issue_fire && |(entry_ready_unranked & (entry_ready_unranked - 1'b1));
     end
   end
   assign o_perf_two_ready_one_issued = perf_two_ready_one_issued_q;
@@ -2369,6 +2396,7 @@ module reservation_station #(
                 !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
                 rs_src3_tag[entry] == tag1));
         end
+        ready = prioritize_after_last_issue(ready);
         index = '0;
         found = 1'b0;
         for (int entry = 0; entry < DEPTH; entry++) begin

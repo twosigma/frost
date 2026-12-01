@@ -6,10 +6,11 @@ is one parameterized module, and the
 [Tomasulo wrapper](../tomasulo_wrapper/README.md) instantiates it four times.
 Each instance accepts up to two instructions per cycle from dispatch, wakes
 waiting operands from both lanes of the common data bus (CDB), and issues the
-lowest-index ready entry through a stage-2 register. The integer station has a
+selected ready entry through a stage-2 register. The integer station has a
 second issue port for a second ALU. The integer, memory and multiply stations
 also wake operands from both of the integer station's stage-2 registers, so an
-operation issues in the cycle after the ALU operation it depends on.
+operation can issue in the cycle after the ALU operation it depends on.
+The wrapper defers this early wakeup while FP work is active.
 
 | Instance | Entries | Issues to |
 |----------|---------|-----------|
@@ -111,7 +112,17 @@ live CDB, repair, and dispatch writes.
 
 ## Issue
 
-A station's issue port (port 0 on INT_RS) takes the lowest-index ready entry.
+A station's issue port (port 0 on INT_RS) normally takes the lowest-index
+ready entry. MEM_RS uses `ROTATING_ISSUE=1` with back-to-back wakeup: while
+`i_b2b_allow` is set, its scan starts after the preceding stage-2 selection
+and wraps when no ready entry remains at or above that start. A newly reused
+low row therefore waits behind ready higher rows. Reset and a full flush
+reset the scan to zero. The pointer advances only when an entry enters
+stage 2.
+During FP activity, the admission input restores ordinary index priority.
+The pre-issue ready vectors exported to the LQ apply the same scan mask.
+The issue-contention counter continues to count all ready entries.
+
 Index is not age: allocation reuses the lowest free entry, so a younger
 instruction can sit below an older one. INT_RS finds that entry in two
 levels, the lowest ready entry in each group of four and then the lowest
@@ -267,12 +278,20 @@ amount; port 0's ALU derives its own.
 
 ## Back-to-back wakeup
 
-INT_RS, MEM_RS and MUL_RS use `B2B_WAKEUP=1`. A CDB broadcast reaches the
-stations in the cycle after its unit produces the result, so a consumer woken
-by the CDB issues two cycles after its producer. Each of INT_RS's stage-2
-registers is therefore also a wakeup lane: while it holds a packet that writes
-the CDB, a waiting source with that packet's ROB tag counts as ready, and an
-entry issued on it captures that lane's ALU result (`i_b2b_value` for port 0's
+INT_RS, MEM_RS and MUL_RS use `B2B_WAKEUP=1`. The wrapper temporarily
+clears `i_b2b_allow` while FP work waits, executes, or holds a result. Those
+stations then use normal CDB wakeup, avoiding early integer-derived addresses
+that reorder memory issues around FP stores. The admission input defaults to
+one and changes neither resident source capture nor the exported producer
+lanes. Early wakeup resumes after the FP station, pipeline, engine, and result
+adapters drain.
+
+A CDB broadcast reaches the stations in the cycle after its unit produces
+the result, so a consumer woken by the CDB issues two cycles after its
+producer. Each of INT_RS's stage-2
+registers is therefore also a wakeup lane: with admission enabled, while it
+holds a packet that writes the CDB, a waiting source with that packet's ROB
+tag counts as ready, and an entry issued on it captures that lane's ALU result (`i_b2b_value` for port 0's
 packet, `i_b2b_value_2` for port 1's) as its operand on the same edge. An ALU
 operation, a load or store (address base or store data) or a multiply that
 depends on a single-cycle integer operation issues in the cycle after its
@@ -419,6 +438,7 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `PREISSUE_VALID_COFACTOR` | 0 | `EARLY_LOAD_WAKEUP` on MEM | One look-ahead winner per combination of CDB lane valids |
 | `PREISSUE_RAW_WAKEUP` | 0 | 1 on MEM | Eight look-ahead candidates (lane valids and the early-load token) instead of four |
 | `PREISSUE_READY_EXPORT` | 0 | `EARLY_LOAD_WAKEUP` on MEM | Export the candidate ready vectors and entry tags to the LQ |
+| `ROTATING_ISSUE` | 0 | `INT_B2B_WAKEUP && MEM_B2B_WAKEUP` on MEM | Rotate the ready scan while `i_b2b_allow` is set; other stations retain index priority |
 | `DISPATCH_STATUS_RESERVE` | 0 | Default everywhere | Nonzero: register the full flags from the current count with this many entries held back, instead of exactly |
 | `FORMAL_STANDALONE_ENV` | 1 | 0 everywhere | Formal only. 1 (standalone target): assume the dispatch rules and the side-RAM tag rule, and enable covers. 0 (wrapper target): assert the tag rule against the real ROB instead |
 
