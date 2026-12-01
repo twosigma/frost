@@ -1834,10 +1834,26 @@ module reservation_station #(
       end
     end
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
+`ifdef FORMAL
     always_comb begin
+`elsif SYNTHESIS
+    always_comb begin
+`else
+    always @(posedge i_clk) begin
+`endif
       p_primary_readiness_exact : assert (issue_ready_choice_b2b[issue_valid_case] == entry_ready);
       p_port1_readiness_exact : assert (issue_ready_choice[issue_valid_case] == entry_ready_port1);
     end
+`endif
+`ifndef SYNTHESIS
+`ifndef FORMAL
+`ifndef COHERENT_RS_CONTROL_LOCAL_PROOF
+    always @(posedge i_clk) begin
+      p_primary_readiness_exact : assert (issue_ready_choice_b2b[issue_valid_case] == entry_ready);
+      p_port1_readiness_exact : assert (issue_ready_choice[issue_valid_case] == entry_ready_port1);
+    end
+`endif
+`endif
 `endif
   end else begin : gen_issue_ready_direct
     for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
@@ -2009,7 +2025,11 @@ module reservation_station #(
        (i_cdb.value & {FLEN{issue_src2_bypass}}) |
        (i_cdb_2.value & {FLEN{issue_src2_bypass_l1}}));
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (any_ready
 `ifndef FORMAL
         && !$isunknown(
@@ -2625,7 +2645,13 @@ module reservation_station #(
             .o_issue_2_idx(f_index),
             .o_issue_2_onehot(f_onehot)
         );
+`ifdef FORMAL
         always_comb begin
+`elsif SYNTHESIS
+        always_comb begin
+`else
+        always @(posedge i_clk) begin
+`endif
           p_ready_choice_exact :
           assert (ready_choice[live_case] == entry_ready_port1[Issue2Window-1:0]);
           p_lower_choice_exact : assert (lower_choice[live_case] == entry_ready[Issue2Window-1:0]);
@@ -2651,6 +2677,11 @@ module reservation_station #(
             .o_issue_2_onehot(reference_onehot)
         );
         always @(posedge i_clk) begin
+`ifndef COHERENT_RS_CONTROL_LOCAL_PROOF
+          p_ready_choice_exact :
+          assert (ready_choice[live_case] == entry_ready_port1[Issue2Window-1:0]);
+          p_lower_choice_exact : assert (lower_choice[live_case] == entry_ready[Issue2Window-1:0]);
+`endif
           if (reset_seen_q && !$isunknown(
                   {live_case, entry_ready_port1[Issue2Window-1:0], entry_ready[Issue2Window-1:0],
                    rs_is_branch_class[Issue2Window-1:0]}

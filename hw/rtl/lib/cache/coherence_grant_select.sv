@@ -19,6 +19,12 @@ module coherence_grant_select #(
     parameter int unsigned SLOTS = 8,
     localparam int unsigned IndexBits = $clog2(SLOTS)
 ) (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // Sample consistency checks at the consuming edge; formal checks every valuation.
+    input logic i_clk,
+`endif
+`endif
     input logic [SLOTS-1:0] i_offer,
     input logic [SLOTS-1:0] i_failure,
     input logic [SLOTS-1:0] i_owner_store,
@@ -79,7 +85,11 @@ module coherence_grant_select #(
   logic ref_valid;
   logic [IndexBits-1:0] ref_index;
   logic [SLOTS-1:0] ref_onehot;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     ref_valid  = 1'b0;
     ref_index  = '0;
     ref_onehot = '0;

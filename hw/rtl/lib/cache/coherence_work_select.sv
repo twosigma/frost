@@ -23,6 +23,12 @@ module coherence_work_select #(
     parameter bit LAST_CODED = 1'b0,
     parameter int unsigned CODE_BITS = SLOTS > 1 ? $clog2(SLOTS) : 1
 ) (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // Sample consistency checks at the consuming edge; formal checks every valuation.
+    input logic i_clk,
+`endif
+`endif
     input logic [SLOTS-1:0] i_eligible,
     input logic [SLOTS-1:0] i_ready,
     // i_later[slot]: the slot is at or after the rotation point.
@@ -97,7 +103,11 @@ module coherence_work_select #(
   logic [CODE_BITS-1:0] reference_pick, reference_first;
   logic [SLOTS-1:0] reference_selected, reference_first_selected;
   logic reference_after, ready_found;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     ready_found = |(i_eligible & i_ready);
     reference_pick = '0;
     reference_first = '0;
