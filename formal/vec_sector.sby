@@ -10,7 +10,7 @@ bmc: depth 80
 bmc: timeout 1200
 cover: mode cover
 cover: depth 90
-cover: timeout 600
+cover: timeout 720
 
 [engines]
 smtbmc boolector

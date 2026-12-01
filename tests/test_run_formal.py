@@ -3989,6 +3989,13 @@ SBY_TASKS = [
         "arith_bmc",
         "Memory unit beside a ghost arithmetic engine, register reservations, 45 frames.",
     ),
+    ("bmc_ff", "Checked fault-only-first sectors and precise faults, 80 frames."),
+    ("bmc_stride", "Checked stride-two sectors and precise faults, 80 frames."),
+    (
+        "cover_ff",
+        "Fault-only-first completion and first/later page and response faults.",
+    ),
+    ("cover_stride", "Stride-two completion and first/later page and response faults."),
     ("ctx_bmc", "Memory unit contexts against a three-command ghost, 36 frames."),
     ("ctx_cover", "Memory unit context overlap reachability, 40 frames."),
     ("route_bmc", "Memory unit watched-byte load routing across contexts, 36 frames."),
