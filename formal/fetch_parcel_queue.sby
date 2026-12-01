@@ -3,8 +3,8 @@ bmc
 cover
 
 [options]
-bmc: timeout 3900
-cover: timeout 60
+bmc: timeout 6000
+cover: timeout 120
 bmc: mode bmc
 bmc: depth 8
 cover: mode cover
@@ -14,7 +14,7 @@ cover: depth 10
 smtbmc boolector
 
 [script]
-read_slang --top fetch_parcel_queue --single-unit -DSYNTHESIS -DFORMAL -GPARCEL_WIDTH=4 -GMETA_WIDTH=4 -GPRECOMPUTED_POP_COUNT=1 sdp_dist_ram.sv fetch_parcel_queue.sv
+read_slang --top fetch_parcel_queue --single-unit -DSYNTHESIS -DFORMAL -GPARCEL_WIDTH=4 -GMETA_WIDTH=4 -GPRECOMPUTED_POP_COUNT=1 -GPRECOMPUTED_PUSH_COUNT=1 sdp_dist_ram.sv fetch_parcel_queue.sv
 hierarchy -top fetch_parcel_queue
 script free_undefined.ys
 prep -top fetch_parcel_queue

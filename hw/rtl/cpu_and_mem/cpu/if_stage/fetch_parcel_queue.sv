@@ -41,7 +41,8 @@ module fetch_parcel_queue #(
     parameter int unsigned META_DEPTH = 8,
     parameter int unsigned STOP_PARCEL_THRESH = 8,
     parameter int unsigned STOP_META_THRESH = 6,
-    parameter bit PRECOMPUTED_POP_COUNT = 1'b0
+    parameter bit PRECOMPUTED_POP_COUNT = 1'b0,
+    parameter bit PRECOMPUTED_PUSH_COUNT = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -53,6 +54,11 @@ module fetch_parcel_queue #(
     input logic [           3:0][PARCEL_WIDTH-1:0] i_push_parcels,
     input logic                                    i_push_shift = 1'b0,
     input logic [META_WIDTH-1:0]                   i_push_meta,
+
+    // Optional arrival counts prepared before the branch truncation decision.
+    input logic [2:0] i_push_count_notaken = 3'd0,
+    input logic [2:0] i_push_count_taken = 3'd0,
+    input logic i_push_taken = 1'b0,
 
     // Pop interface (0..4 parcels consumed by drain this cycle)
     input logic [2:0] i_pop_count,
@@ -78,6 +84,10 @@ module fetch_parcel_queue #(
     // Registered fetch backpressure (cleared synchronously on flush/reset)
     output logic o_stop_fetch
 );
+
+  logic [2:0] push_count;
+  assign push_count = PRECOMPUTED_PUSH_COUNT ?
+      (i_push_taken ? i_push_count_taken : i_push_count_notaken) : i_push_count;
 
   logic [2:0] pop_count;
   logic [2:0] pop_without_push;
@@ -149,7 +159,7 @@ module fetch_parcel_queue #(
   // Keep i_flush off the combinational count/view/next-state paths: flush
   // synchronously clears all pointers, counts, and stop_fetch_q at the flop.
   logic [2:0] push_cnt_eff;
-  assign push_cnt_eff = i_push_valid ? i_push_count : 3'd0;
+  assign push_cnt_eff = i_push_valid ? push_count : 3'd0;
 
   logic [CountBits-1:0] avail_sum;
   assign avail_sum = count_q + CountBits'(push_cnt_eff);
@@ -157,11 +167,11 @@ module fetch_parcel_queue #(
 
   // Form o_avail_ge[3:0] from pre-registered count_ge_q and a 3-bit low-count
   // sum rather than through the 5-bit avail_sum adder so i_push_valid and
-  // i_push_count reach drain validity in two shallow LUT levels.
+  // push_count reach drain validity in two shallow LUT levels.
   logic [2:0] low_avail_sum;
-  assign low_avail_sum = {1'b0, count_q[1:0]} + i_push_count;
+  assign low_avail_sum = {1'b0, count_q[1:0]} + push_count;
   assign o_avail_ge[0] = count_ge_q[0] || i_push_valid;
-  assign o_avail_ge[1] = count_ge_q[1] || (i_push_valid && (count_q[0] || (i_push_count >= 3'd2)));
+  assign o_avail_ge[1] = count_ge_q[1] || (i_push_valid && (count_q[0] || (push_count >= 3'd2)));
   assign o_avail_ge[2] = count_ge_q[2] || (i_push_valid && (low_avail_sum >= 3'd3));
   assign o_avail_ge[3] = count_ge_q[3] || (i_push_valid && (low_avail_sum >= 3'd4));
   assign o_count_ge    = count_ge_q;
@@ -184,7 +194,7 @@ module fetch_parcel_queue #(
     assign src_bank = head_q[1:0] + 2'(k);
     assign ring_view[k] = bank_rd[src_bank];
 
-    assign push_is_last[k] = (3'(k) == (i_push_count - 3'd1));
+    assign push_is_last[k] = (3'(k) == (push_count - 3'd1));
 
     assign from_ring = count_ge_q[k];
     // When !from_ring, count_q is in 0..k <= 3, so k - count_q[1:0] selects the bypassed parcel.
@@ -219,7 +229,7 @@ module fetch_parcel_queue #(
   // i_push_valid selects directly at the final LUT before the control flops.
   // Clamping the pop amount to available parcels when avail < 4 keeps parcel
   // occupancy non-negative under unbounded formal induction without feeding
-  // i_push_count back to drain or into metadata retirement.
+  // push_count back to drain or into metadata retirement.
   logic [2:0] pop_nopush;
   logic [CountBits-1:0] count_next_nopush;
   logic [PtrBits-1:0] head_next_nopush;
@@ -259,12 +269,12 @@ module fetch_parcel_queue #(
   logic [7:0] stop_parcel_p_by_pop;
   logic [3:0][RowBits-1:0] rd_row_p_by_pop[8];
   for (genvar p = 0; p < 8; p++) begin : gen_arrival_select
-    assign count_p_by_pop[p] = count_p_cand[i_push_count][p];
-    assign head_p_by_pop[p] = head_p_cand[i_push_count][p];
-    assign count_ge_p_by_pop[p] = count_ge_p_cand[i_push_count][p];
-    assign count_eq1_p_by_pop[p] = count_eq1_p_cand[i_push_count][p];
-    assign stop_parcel_p_by_pop[p] = stop_parcel_p_cand[i_push_count][p];
-    assign rd_row_p_by_pop[p] = rd_row_p_cand[i_push_count][p];
+    assign count_p_by_pop[p] = count_p_cand[push_count][p];
+    assign head_p_by_pop[p] = head_p_cand[push_count][p];
+    assign count_ge_p_by_pop[p] = count_ge_p_cand[push_count][p];
+    assign count_eq1_p_by_pop[p] = count_eq1_p_cand[push_count][p];
+    assign stop_parcel_p_by_pop[p] = stop_parcel_p_cand[push_count][p];
+    assign rd_row_p_by_pop[p] = rd_row_p_cand[push_count][p];
   end
 
   assign pop_nopush = (!count_ge_q[3] && (pop_without_push > {1'b0, count_q[1:0]})) ?
@@ -275,9 +285,6 @@ module fetch_parcel_queue #(
   assign avail_ge4_push = count_ge_q[3] || low_avail_sum[2];
   assign pop_push = (!avail_ge4_push && (pop_with_push > {1'b0, low_avail_sum[1:0]})) ?
       {1'b0, low_avail_sum[1:0]} : pop_with_push;
-  assign count_next_push = count_p_by_pop[pop_with_push];
-  assign head_next_push = head_p_by_pop[pop_with_push];
-  assign tail_next_push = tail_p_cand[i_push_count];
 
   logic [          2:0] pop_cnt_eff;
   logic [  PtrBits-1:0] head_next;
@@ -286,13 +293,13 @@ module fetch_parcel_queue #(
   logic [          3:0] count_ge_next;
   logic                 count_eq1_next;
   assign pop_cnt_eff = i_push_valid ? pop_push : pop_nopush;
-  assign head_next = i_push_valid ? head_next_push : head_next_nopush;
-  assign tail_next = i_push_valid ? tail_next_push : tail_q;
-  assign count_next = i_push_valid ? count_next_push : count_next_nopush;
-  assign count_ge_next = i_push_valid ?
-      count_ge_p_by_pop[pop_with_push] : count_ge_np_cand[pop_without_push];
-  assign count_eq1_next = i_push_valid ?
-      count_eq1_p_by_pop[pop_with_push] : count_eq1_np_cand[pop_without_push];
+  assign head_next   = i_push_valid ? head_next_push : head_next_nopush;
+  assign tail_next   = i_push_valid ? tail_next_push : tail_q;
+  assign count_next  = i_push_valid ? count_next_push : count_next_nopush;
+  logic [3:0] count_ge_push;
+  logic count_eq1_push;
+  assign count_ge_next  = i_push_valid ? count_ge_push : count_ge_np_cand[pop_without_push];
+  assign count_eq1_next = i_push_valid ? count_eq1_push : count_eq1_np_cand[pop_without_push];
 
   // Prepare metadata release choices from registered ring state before
   // either arrival or drain count selects a completed update.
@@ -344,10 +351,10 @@ module fetch_parcel_queue #(
 
   for (genvar p = 0; p < 5; p++) begin : gen_meta_cand
     logic [MetaPtrBits-1:0] mh_np_p1;
-    assign meta_head_p_by_pop[p] = meta_head_p_cand[i_push_count][p];
-    assign meta_head_even_p_by_pop[p] = meta_head_even_p_cand[i_push_count][p];
-    assign meta_count_p_by_pop[p] = meta_count_p_cand[i_push_count][p];
-    assign meta_we_p_by_pop[p] = meta_we_p_cand[i_push_count][p];
+    assign meta_head_p_by_pop[p] = meta_head_p_cand[push_count][p];
+    assign meta_head_even_p_by_pop[p] = meta_head_even_p_cand[push_count][p];
+    assign meta_count_p_by_pop[p] = meta_count_p_cand[push_count][p];
+    assign meta_we_p_by_pop[p] = meta_we_p_cand[push_count][p];
     assign meta_head_np_cand[p] = meta_head_q + MetaPtrBits'(ring_meta_freed_cand[p]);
     assign mh_np_p1 = meta_head_np_cand[p] + MetaPtrBits'(1);
     assign meta_head_even_np_cand[p] = mh_np_p1[MetaPtrBits-1:1];
@@ -471,15 +478,16 @@ module fetch_parcel_queue #(
   logic stop_fetch_next;
   assign stop_fetch_np = stop_parcel_np_cand[pop_without_push] ||
                          (meta_count_q >= MetaCountBits'(STOP_META_THRESH));
-  assign stop_fetch_p = stop_parcel_p_by_pop[pop_with_push] ||
+  logic stop_parcel_push;
+  assign stop_fetch_p = stop_parcel_push ||
                         ((meta_count_q + MetaCountBits'(1)) >= MetaCountBits'(STOP_META_THRESH));
   assign stop_fetch_next = i_push_valid ? stop_fetch_p : stop_fetch_np;
 
   // Per-bank write controls (at most one write per bank per cycle since push_count <= 4).
   // Write every bank whose tail slot is currently unoccupied (bank_free_q[b]):
-  // since i_push_count <= DEPTH - count_q, every pushed parcel lands in an
+  // since push_count <= DEPTH - count_q, every pushed parcel lands in an
   // unoccupied slot and writes on !i_push_valid or past tail_next only touch
-  // unoccupied slots, keeping both i_push_valid and i_push_count off ring_q CEs.
+  // unoccupied slots, keeping both i_push_valid and push_count off ring_q CEs.
   logic [3:0] bank_we;
   logic [EntryBits-1:0] bank_wdata[4];
   for (genvar b = 0; b < 4; b++) begin : gen_bank_wr
@@ -516,7 +524,7 @@ module fetch_parcel_queue #(
   logic [3:0] bank_free_p_by_pop[8];
   for (genvar p = 0; p < 8; p++) begin : gen_parcel_nopush
     logic [2:0] pop_np;
-    assign bank_free_p_by_pop[p] = bank_free_p_cand[i_push_count][p];
+    assign bank_free_p_by_pop[p] = bank_free_p_cand[push_count][p];
     if (p == 0) begin : gen_no_pop
       assign pop_np = '0;
     end else begin : gen_pop
@@ -601,20 +609,22 @@ module fetch_parcel_queue #(
     assign rd_row_np_cand_value = rd_row_np_cand[k];
     (* keep = "true" *) logic [3:0] bank_free_np_cand_value;
     assign bank_free_np_cand_value = bank_free_np_cand[k];
-    (* keep = "true" *) logic [CountBits-1:0] count_p_by_pop_value;
-    assign count_p_by_pop_value = count_p_by_pop[k];
-    (* keep = "true" *) logic [PtrBits-1:0] head_p_by_pop_value;
-    assign head_p_by_pop_value = head_p_by_pop[k];
-    (* keep = "true" *) logic [3:0] count_ge_p_by_pop_value;
-    assign count_ge_p_by_pop_value = count_ge_p_by_pop[k];
-    (* keep = "true" *) logic count_eq1_p_by_pop_value;
-    assign count_eq1_p_by_pop_value = count_eq1_p_by_pop[k];
-    (* keep = "true" *) logic stop_parcel_p_by_pop_value;
-    assign stop_parcel_p_by_pop_value = stop_parcel_p_by_pop[k];
-    (* keep = "true" *) logic [4*RowBits-1:0] rd_row_p_by_pop_value;
-    assign rd_row_p_by_pop_value = rd_row_p_by_pop[k];
-    (* keep = "true" *) logic [3:0] bank_free_p_by_pop_value;
-    assign bank_free_p_by_pop_value = bank_free_p_by_pop[k];
+    if (!PRECOMPUTED_PUSH_COUNT) begin : gen_selected_arrival
+      (* keep = "true" *) logic [CountBits-1:0] count_p_by_pop_value;
+      assign count_p_by_pop_value = count_p_by_pop[k];
+      (* keep = "true" *) logic [PtrBits-1:0] head_p_by_pop_value;
+      assign head_p_by_pop_value = head_p_by_pop[k];
+      (* keep = "true" *) logic [3:0] count_ge_p_by_pop_value;
+      assign count_ge_p_by_pop_value = count_ge_p_by_pop[k];
+      (* keep = "true" *) logic count_eq1_p_by_pop_value;
+      assign count_eq1_p_by_pop_value = count_eq1_p_by_pop[k];
+      (* keep = "true" *) logic stop_parcel_p_by_pop_value;
+      assign stop_parcel_p_by_pop_value = stop_parcel_p_by_pop[k];
+      (* keep = "true" *) logic [4*RowBits-1:0] rd_row_p_by_pop_value;
+      assign rd_row_p_by_pop_value = rd_row_p_by_pop[k];
+      (* keep = "true" *) logic [3:0] bank_free_p_by_pop_value;
+      assign bank_free_p_by_pop_value = bank_free_p_by_pop[k];
+    end
   end
 
   for (genvar k = 1; k < 5; k++) begin : gen_keep_arrival
@@ -640,11 +650,73 @@ module fetch_parcel_queue #(
     end
   end
 
+  // Each arrival count chooses complete parcel updates before the drain count.
+  // Keep both choices through the late branch decision, then select validity.
+  // The default interface resolves the single arrival count in the usual way.
+  typedef struct packed {
+    logic [CountBits-1:0] count;
+    logic [PtrBits-1:0] head;
+    logic [PtrBits-1:0] tail;
+    logic [3:0] count_ge;
+    logic count_eq1;
+    logic stop_parcel;
+    logic [3:0][RowBits-1:0] rd_row;
+    logic [3:0][RowBits-1:0] wr_row;
+    logic [3:0] bank_free;
+  } parcel_update_t;
+
+  if (PRECOMPUTED_PUSH_COUNT) begin : gen_arrival_choices
+    parcel_update_t completed[2];
+    for (genvar a = 0; a < 2; a++) begin : gen_choice
+      logic [2:0] arrival_count;
+      parcel_update_t by_pop[8];
+      assign arrival_count = a == 0 ? i_push_count_notaken : i_push_count_taken;
+      for (genvar p = 0; p < 8; p++) begin : gen_drain
+        assign by_pop[p] = {
+          count_p_cand[arrival_count][p],
+          head_p_cand[arrival_count][p],
+          tail_p_cand[arrival_count],
+          count_ge_p_cand[arrival_count][p],
+          count_eq1_p_cand[arrival_count][p],
+          stop_parcel_p_cand[arrival_count][p],
+          rd_row_p_cand[arrival_count][p],
+          wr_row_p_cand[arrival_count],
+          bank_free_p_cand[arrival_count][p]
+        };
+        if (p <= 4) begin : gen_keep
+          (* keep = "true" *) parcel_update_t value;
+          assign value = by_pop[p];
+        end
+      end
+      (* keep = "true" *) parcel_update_t drained;
+      assign drained = by_pop[pop_with_push];
+      assign completed[a] = drained;
+    end
+    parcel_update_t selected;
+    assign selected = i_push_taken ? completed[1] : completed[0];
+    assign count_next_push = selected.count;
+    assign head_next_push = selected.head;
+    assign tail_next_push = selected.tail;
+    assign count_ge_push = selected.count_ge;
+    assign count_eq1_push = selected.count_eq1;
+    assign stop_parcel_push = selected.stop_parcel;
+    assign rd_row_p = selected.rd_row;
+    assign wr_row_p = selected.wr_row;
+    assign bank_free_p = selected.bank_free;
+  end else begin : gen_single_arrival
+    assign count_next_push = count_p_by_pop[pop_with_push];
+    assign head_next_push = head_p_by_pop[pop_with_push];
+    assign tail_next_push = tail_p_cand[push_count];
+    assign count_ge_push = count_ge_p_by_pop[pop_with_push];
+    assign count_eq1_push = count_eq1_p_by_pop[pop_with_push];
+    assign stop_parcel_push = stop_parcel_p_by_pop[pop_with_push];
+    assign rd_row_p = rd_row_p_by_pop[pop_with_push];
+    assign wr_row_p = wr_row_p_cand[push_count];
+    assign bank_free_p = bank_free_p_by_pop[pop_with_push];
+  end
+
   assign bank_free_np = bank_free_np_cand[pop_without_push];
-  assign bank_free_p = bank_free_p_by_pop[pop_with_push];
   assign rd_row_np = rd_row_np_cand[pop_without_push];
-  assign rd_row_p = rd_row_p_by_pop[pop_with_push];
-  assign wr_row_p = wr_row_p_cand[i_push_count];
 
   always_comb begin
     for (int b = 0; b < 4; b++) begin
@@ -696,9 +768,8 @@ module fetch_parcel_queue #(
   always_ff @(posedge i_clk) begin
     if (i_rst) reset_seen_q <= 1'b1;
     if (reset_seen_q && !i_rst && !i_flush) begin
-      if (!$isunknown({i_push_valid, i_push_count, count_q, pop_count, meta_count_q})) begin
-        p_push_count_range :
-        assert (!i_push_valid || (i_push_count >= 3'd1 && i_push_count <= 3'd4));
+      if (!$isunknown({i_push_valid, push_count, count_q, pop_count, meta_count_q})) begin
+        p_push_count_range : assert (!i_push_valid || (push_count >= 3'd1 && push_count <= 3'd4));
         p_pop_within_avail : assert (CountBits'(pop_count) <= avail_sum);
         p_no_parcel_overflow : assert (avail_sum <= CountBits'(DEPTH));
         p_no_meta_overflow :
@@ -747,7 +818,7 @@ module fetch_parcel_queue #(
   always_comb begin
     if (!i_rst) begin
       if (i_push_valid) begin
-        assume (i_push_count >= 3'd1 && i_push_count <= (i_push_shift ? 3'd3 : 3'd4));
+        assume (push_count >= 3'd1 && push_count <= (i_push_shift ? 3'd3 : 3'd4));
       end
       assume (pop_count <= 3'd4);
       if (!i_flush) begin
@@ -784,13 +855,13 @@ module fetch_parcel_queue #(
       if (f_mwatch_popped) f_mwatch_valid_q <= 1'b0;
       if (i_push_valid) begin
         for (int k = 0; k < 4; k++) begin
-          if ((3'(k) < i_push_count) && (PtrBits'(f_tail_q + PtrBits'(k)) == f_watch_idx)) begin
+          if ((3'(k) < push_count) && (PtrBits'(f_tail_q + PtrBits'(k)) == f_watch_idx)) begin
             // If this pushed parcel is bypassed and popped in the same cycle,
             // it does not remain resident in the ring.
             if ((f_count_q + CountBits'(k)) >= CountBits'(pop_cnt_eff)) begin
               f_watch_valid_q  <= 1'b1;
               f_watch_parcel_q <= i_push_parcels[2'(k)+{1'b0, i_push_shift}];
-              f_watch_last_q   <= (3'(k) == (i_push_count - 3'd1));
+              f_watch_last_q   <= (3'(k) == (push_count - 3'd1));
             end
           end
         end
@@ -885,7 +956,7 @@ module fetch_parcel_queue #(
           p_f_view_bypass_exact :
           assert (o_view_parcels[k] ==
                   i_push_parcels[2'(k)-f_count_q[1:0]+{1'b0, i_push_shift}] &&
-                  o_view_last[k] == (3'(2'(k) - f_count_q[1:0]) == (i_push_count - 3'd1)));
+                  o_view_last[k] == (3'(2'(k) - f_count_q[1:0]) == (push_count - 3'd1)));
         end
       end
     end
@@ -899,7 +970,7 @@ module fetch_parcel_queue #(
       // Cover zero-cycle empty bypass, partial bypass, shifted push, wraparound, and backpressure.
       cover (count_q == '0 && i_push_valid && pop_count == 3'd2);
       cover (count_q == 5'd1 && i_push_valid && pop_count == 3'd3);
-      cover (i_push_valid && i_push_shift && i_push_count == 3'd3);
+      cover (i_push_valid && i_push_shift && push_count == 3'd3);
       cover (meta_freed == 3'd2);
       cover (o_stop_fetch);
       cover (head_q == 4'd15 && o_avail_ge[3]);

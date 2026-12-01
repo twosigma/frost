@@ -117,11 +117,13 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
 The parcel banks register their pointers, occupancy flags and write permissions.
 Each arrival and drain combination has precomputed pointer, row, flag and
 metadata updates. IF computes independent drain counts for absent and present
-arrivals. The queue first resolves arrival count, then each case's drain count,
-and finally arrival validity. Metadata retirement therefore selects completed
-head, count and write-permission updates. Scoped `keep` aliases preserve the
-used constant-count choices and arrival-selected updates while allowing other
-count encodings to be optimized. Empty and partial bypass retain their original
+arrivals. It also supplies the full and branch-truncated arrival counts before
+selecting between them. The queue prepares parcel updates for both counts,
+including occupancy comparisons, before the drain count and branch decision
+select completed updates. Arrival validity selects last. Metadata retirement
+also selects completed head, count and write-permission updates. Scoped `keep`
+aliases preserve the used constant-count choices and arrival-selected updates
+while allowing other count encodings to be optimized. Empty and partial bypass retain their original
 cycle behavior.
 
 Fetch providers expand compressed instructions as part of predecode (see

@@ -604,6 +604,11 @@ the same queue integrated with fetch validation and instruction pairing.
 The fetch instance enables `PRECOMPUTED_POP_COUNT`: `i_pop_without_push` and
 `i_pop_with_push` describe the two arrival cases before `i_push_valid` selects
 the completed state update. The default interface still uses `i_pop_count`.
+It also enables `PRECOMPUTED_PUSH_COUNT`: `i_push_count_notaken` and
+`i_push_count_taken` prepare full and branch-truncated parcel updates before
+`i_push_taken` selects a completed update. The default interface uses
+`i_push_count`. The selected arrival and drain counts retain every encoding;
+neither optional interface adds queue state or a pipeline cycle.
 Metadata candidates resolve arrival count before drain count, preserving the
 same empty/partial bypass, flush behavior, and cycle-by-cycle queue state.
 `keep` aliases cover used arrival/drain pairs and arrival-selected candidates;
@@ -617,8 +622,9 @@ Run the source-to-source transition check with:
 
 It extracts the actual queue instance from `if_stage`, also checks default and
 reduced payload widths in both interface modes, and requires zero unmatched
-state bits. A separate all-input check compares the IF drain expressions with
-the reference. Planted pointer and arrival-selector mutations must fail. Scripts,
+state bits. Separate all-input checks compare the IF drain and arrival-count
+expressions with the reference. Planted pointer, drain-selector and
+arrival-selector mutations must fail. Scripts,
 source hashes, proofs, and counterexamples are saved under
 `sim_build/fetch_queue_equivalence/`.
 

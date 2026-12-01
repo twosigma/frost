@@ -1486,6 +1486,7 @@ module if_stage #(
   logic [1:0] btb_end_hw;
   logic [2:0] f1_push_count_taken;
   logic [2:0] f1_push_count_notaken;
+  logic f1_push_taken;
   // Pass redirect-free push valid to u_parcel_queue; u_parcel_queue resets
   // pointers and counts synchronously when i_flush (pqueue_flush) fires.
   assign f1_push_valid = i_instr_valid && f1_tag_match &&
@@ -1495,8 +1496,8 @@ module if_stage #(
   assign btb_end_hw = f1_src_btb_pos + (f1_src_btb_comp ? 2'd0 : 2'd1);
   assign f1_push_count_taken = {1'b0, btb_end_hw} - {2'b00, f1_start_off} + 3'd1;
   assign f1_push_count_notaken = f1_is_span_tail ? 3'd1 : (f1_start_off ? 3'd3 : 3'd4);
-  assign f1_push_count = (f1_btb_taken_raw && !f1_src_btb_is_span) ?
-      f1_push_count_taken : f1_push_count_notaken;
+  assign f1_push_taken = f1_btb_taken_raw && !f1_src_btb_is_span;
+  assign f1_push_count = f1_push_taken ? f1_push_count_taken : f1_push_count_notaken;
 
   // Pass unshifted raw parcels to u_parcel_queue and fold f1_start_off into
   // the queue's bank-write and bypass index muxes.
@@ -1726,13 +1727,17 @@ module if_stage #(
       .META_DEPTH(8),
       .STOP_PARCEL_THRESH(8),
       .STOP_META_THRESH(7),
-      .PRECOMPUTED_POP_COUNT(1'b1)
+      .PRECOMPUTED_POP_COUNT(1'b1),
+      .PRECOMPUTED_PUSH_COUNT(1'b1)
   ) u_parcel_queue (
       .i_clk,
       .i_rst(i_pipeline_ctrl.reset),
       .i_flush(pqueue_flush),
       .i_push_valid(f1_push_valid),
       .i_push_count(f1_push_count),
+      .i_push_count_notaken(f1_push_count_notaken),
+      .i_push_count_taken(f1_push_count_taken),
+      .i_push_taken(f1_push_taken),
       .i_push_parcels(f1_push_parcels),
       .i_push_shift(f1_start_off),
       .i_push_meta(f1_push_meta),

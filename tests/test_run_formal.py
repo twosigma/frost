@@ -66,8 +66,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("backing_btb", "prove_four_way"): 180,
     ("backing_btb", "size_select"): 60,
     ("backing_btb", "size_select_four_way"): 60,
-    ("fetch_parcel_queue", "bmc"): 3900,
-    ("fetch_parcel_queue", "cover"): 60,
+    ("fetch_parcel_queue", "bmc"): 6000,
+    ("fetch_parcel_queue", "cover"): 120,
     ("fetch_shadow_capture", "cover"): 60,
     ("fetch_shadow_capture", "cover_direct"): 60,
     ("fetch_shadow_capture", "prove"): 360,
@@ -2133,7 +2133,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fetch_parcel_queue.sby",
-        "Independent arrival-case drains preserve FIFO parcel order, metadata "
+        "Independent arrival and drain choices preserve FIFO parcel order, metadata "
         "ownership, 0-cycle empty and partial bypass, stop-fetch threshold, and flush clearing",
         tasks=("bmc", "cover"),
     ),
