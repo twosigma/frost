@@ -482,7 +482,8 @@ station does:
   removes it, so the unit takes the same result. Covers reach a port-0 issue
   on each lane, a capture from a held producer, and three dependent operations
   issued in consecutive cycles. Its `mem_*` and `mul_*` tasks build MEM_RS and
-  MUL_RS with the lanes and words on free inputs, and check the same
+  MUL_RS with the lanes, words, and early-wakeup admission on free inputs,
+  enable the rotating scan on MEM_RS, and check the same
   one-wakeup rule and that an entry issued on a lane presents that lane's
   word.
   The `tomasulo_b2b_wakeup` bench checks the issue cycles in the wrapper (see

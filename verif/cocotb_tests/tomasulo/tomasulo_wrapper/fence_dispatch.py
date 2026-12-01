@@ -14,6 +14,8 @@
 
 """Exercise operand-free fences through each wrapper dispatch interface."""
 
+from cocotb.triggers import Timer
+
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import AllocationRequest
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import FU_DIV, FU_MUL
 
@@ -77,11 +79,14 @@ async def check_fence_retirement(dut_if: TomasuloInterface, *, split: bool) -> N
         commits = []
         flushes = 0
         for _ in range(16):
-            await dut_if.step()
+            # Releasing the store or sync hold can present a commit immediately.
+            # Sample the handshake before the edge that removes the ROB entry.
+            await Timer(1, unit="ps")
             assert not dut_if.rs_issue_valid_for(RS_MEM)
             if dut_if.commit_valid:
                 commits.append(dut_if.read_commit())
             flushes += int(dut.o_fence_i_flush.value)
+            await dut_if.step()
         assert len(commits) == 1
         assert commits[0]["tag"] == tag and commits[0]["pc"] == 0x1800
         assert commits[0]["is_fence_i"] == instruction_fence

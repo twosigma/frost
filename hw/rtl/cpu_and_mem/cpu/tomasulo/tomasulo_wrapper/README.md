@@ -54,9 +54,9 @@ adapter wiring.
 | `ROB_SHARED_LINK_BANK` | 0 | Shares the ROB value memories' allocation link bank when dispatch never allocates slot 2 behind a slot-1 branch; enabled by `cpu_ooo` |
 | `INT_RS_DEPTH` | 16 (`riscv_pkg::IntRsDepth`) | INT_RS entries: a power of two from 2 to 32, the ROB depth. It changes only INT_RS and the width of its occupancy count; port 1's window stays at eight entries, or the whole station if smaller |
 | `EARLY_LOAD_WAKEUP` | 1 (`riscv_pkg::EarlyLoadWakeup`) | [Early load wakeup](#early-load-wakeup) |
-| `INT_B2B_WAKEUP` | 1 | INT_RS [back-to-back wakeup](#back-to-back-integer-issue): a dependent ALU operation issues on port 0 in the cycle after its producer |
-| `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP`, MEM_RS wakes from INT_RS's stage-2 registers: a load or store issues in the cycle after the ALU operation that computes its address base or store data |
-| `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP`, MUL_RS wakes from INT_RS's stage-2 registers: a multiply issues in the cycle after the ALU operations it reads |
+| `INT_B2B_WAKEUP` | 1 | INT_RS [back-to-back wakeup](#back-to-back-integer-issue): while FP work is idle, a dependent ALU operation can issue on port 0 in the cycle after its producer |
+| `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and FP work idle, MEM_RS wakes from INT_RS's stage-2 registers: a load or store can issue in the cycle after the ALU operation that computes its address base or store data |
+| `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and FP work idle, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | Optional Normal read-cache/write-through policy; FROST enables it, excluding the debug data page |
