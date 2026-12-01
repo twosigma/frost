@@ -2261,6 +2261,7 @@ module if_stage #(
   wire _unused_if = &{
     1'b0,
     i_instr_low_by_parity,
+    f1_short_win,
     i_instr_high,
     i_instr_window_high,
     i_instr_pc_metadata,
