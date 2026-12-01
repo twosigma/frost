@@ -116,7 +116,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_perf_prove"): 120,
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
-    ("csr_file", "vector_bmc"): 11400,
+    ("csr_file", "vector_bmc"): 12600,
     ("vec_vmu", "bmc"): 3000,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
@@ -6819,7 +6819,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # Per-task maxima across the four newest completed main proof runs and
     # current-source local runs; sources and measurements are in formal/README.md.
     measured_s = {
-        "Vector CSR state": 5028,
+        "Vector CSR state": 5473,
         "Tomasulo wrapper": 5780.42,
         "Block proofs": 4397.92,
         "Payload twin": 7687.57,
@@ -16809,7 +16809,7 @@ def test_fatal_frame_validation(
         ("tomasulo_wrapper", "bmc_depth6", 2500),
         ("csr_file", "bmc", 6900),
         ("csr_file", "bmc_perf_off", 5700),
-        ("csr_file", "vector_bmc", 11400),
+        ("csr_file", "vector_bmc", 12600),
         ("reorder_buffer", "bmc", 6600),
         ("coherent_hart_cache", "coh_hart_maint_prove", 7200),
         ("coherent_hart_cache", "coh_hart_maint_owned_prove", 1200),

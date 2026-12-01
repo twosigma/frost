@@ -1988,10 +1988,10 @@ jobs:
           - shard: Payload twin
             pytest_filter: rs_payload_twin and not rs_payload_twin_bmc_operands
             timeout_minutes: 304
-          # The vector CSR BMC has a 190-minute allowance and its own job.
+          # The vector CSR BMC has a 210-minute allowance and its own job.
           - shard: Vector CSR state
             pytest_filter: csr_file_vector_bmc
-            timeout_minutes: 255
+            timeout_minutes: 280
           # Vector CSR covers, the memory unit, legality and the vtype tracker.
           # Sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
