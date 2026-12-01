@@ -1277,6 +1277,10 @@ capturing both source halves before either destination half is written.
 Group selection and result formatting are registered separately from the
 arithmetic pipelines. Restart and tail boundaries remain four elements;
 carry-less multiplication retains its masked 64-bit element transfers.
+A single SHA-256 group (`vl=4`, `vstart=0`) uses the initial registered VRF
+read directly and registers its fixed first-group write from the SHA result.
+It releases the executor when that write completes. Other group geometries
+retain the general read, selection and write sequence.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
 physical one. Every write port has its own storage copy for every read port,

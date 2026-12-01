@@ -69,7 +69,7 @@ module vec_crypto_exec #(
   logic [3:0][4:0] raddr_q;
   logic [255:0] a_q, b_q, d_q, result_q;
   logic clmul, scalar_key, sha, ghash, active;
-  logic split_group, last_beat;
+  logic split_group, last_beat, sha256_one;
   // An LMUL group spans at most eight registers. OP-VE starts on a
   // four-element boundary, so its word index supplies the low two bits.
   localparam int unsigned AddrBits = ByteBits + 3;
@@ -94,6 +94,8 @@ module vec_crypto_exec #(
   assign active = !clmul || insn_q[25] || mask_q[MaskBits'(idx_q)];
   assign split_group = !clmul && VLEN == 128 && sew_q == 3;
   assign last_beat = !split_group || word_q[1];
+  // The initial addresses already select this complete, unmasked group.
+  assign sha256_one = sha && sew_q == 2 && vl_q == 16'd4 && idx_q == 0;
   assign o_raddr = raddr_q;
   vec_pkg::aes_op_e aes_op;
   vec_pkg::sha_op_e sha_op;
@@ -169,19 +171,19 @@ module vec_crypto_exec #(
     else
       case (state)
         IDLE: if (i_valid) state <= PRE;
-        PRE: state <= VRF_REG_DATA ? PRE2 : SNAP;
-        PRE2: state <= SNAP;
+        PRE: state <= VRF_REG_DATA ? PRE2 : sha256_one ? CAPTURE : SNAP;
+        PRE2: state <= sha256_one ? CAPTURE : SNAP;
         SNAP: state <= ADDRESS;
         ADDRESS: state <= idx_q >= vl_q ? IDLE : READ;
         READ: state <= VRF_REG_DATA ? READ2 : CAPTURE;
         READ2: state <= CAPTURE;
-        CAPTURE: state <= EXTRACT;
+        CAPTURE: state <= sha256_one ? LAUNCH : EXTRACT;
         EXTRACT: state <= clmul ? NEXT_WORD : last_beat ? LAUNCH : ADDRESS;
         NEXT_WORD: state <= LAUNCH;
         LAUNCH: state <= WAIT_RESULT;
-        WAIT_RESULT: if (av || sv || gv || cv) state <= FORMAT;
+        WAIT_RESULT: if (av || sv || gv || cv) state <= sha256_one ? WRITE : FORMAT;
         FORMAT: state <= WRITE;
-        WRITE: state <= last_beat ? ADVANCE : FORMAT;
+        WRITE: state <= sha256_one ? IDLE : last_beat ? ADVANCE : FORMAT;
         ADVANCE: state <= ADDRESS;
         default: state <= IDLE;
       endcase
@@ -210,7 +212,14 @@ module vec_crypto_exec #(
         raddr_q[2] <= vd + 5'(byte_index >> ByteBits);
         raddr_q[3] <= 5'd0;
       end
-      CAPTURE: regs_q <= i_rdata[2:0];
+      CAPTURE: begin
+        if (sha256_one) begin
+          // A single SHA-256 group needs no slice selection or mask read.
+          a_q[127:0] <= i_rdata[0][127:0];
+          b_q[127:0] <= i_rdata[1][127:0];
+          d_q[127:0] <= i_rdata[2][127:0];
+        end else regs_q <= i_rdata[2:0];
+      end
       EXTRACT: begin
         if (clmul) begin
           a_q[64*word_q+:64] <= regs_q[0][64*byte_index[ByteBits-1:3]+:64];
@@ -233,6 +242,14 @@ module vec_crypto_exec #(
       WAIT_RESULT:
       if (av || sv || gv || cv) begin
         result_q <= cv ? 256'(cr) : gv ? 256'(gr) : av ? 256'(ar) : sr;
+        if (sha256_one) begin
+          // Register the fixed first-group write directly from the SHA result.
+          o_waddr <= vd;
+          for (int k = 0; k < VLEN / 128; k++) begin
+            o_wdata[128*k+:128] <= sr[127:0];
+            o_wbe[16*k+:16] <= {16{k == 0}};
+          end
+        end
       end
       FORMAT: begin
         o_waddr <= vd + 5'(byte_index >> ByteBits);

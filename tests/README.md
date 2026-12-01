@@ -1717,6 +1717,10 @@ enables. The
 `vec_crypto_exec_reg_v*` variants repeat these checks with the engine's extra
 VRF output register. AES, SHA-2 and GHASH retain their arithmetic pipelines;
 only operand and result transfers operate on whole groups.
+Single SHA-256 groups also check the shorter initial-read and final-write
+sequence, reset and reuse at each active cycle, and unchanged SHA-512 group
+latencies. The split-engine tests put dependent crypto and ALU operations
+immediately after the shorter path.
 They are built with assertions on, so the engine's element-group bounds and
 key-register checks run against every case, and all three run in CI.
 
@@ -1729,13 +1733,15 @@ everything. The registers it saves must be the instruction's sources when
 `mepc` is at or before the instruction and its complete result when `mepc` is
 after it. The result, vl, vtype and vstart after the handler must equal an
 uninterrupted run's. The cases are `vaesz.vs`, `vaesz.vs` directly after
-`csrw vstart`, `vclmul.vv`, and SHA-512 `vsha2ms/ch/cl` at e64/m2.
+`csrw vstart`, `vclmul.vv`, and `vsha2ms/ch/cl` at e32/m2 and e64/m2.
 For each SHA form the simulation monitor requires an accepted timer interrupt
 between the two operand beats and between the two result beats at VLEN 128.
-At every VLEN it also requires an ECALL and a flush while SHA is active. The
-program varies the younger ECALL distance, compares the handler snapshot and
-final result with the uninterrupted run, and reads v17 immediately after SHA
-without an intervening vector CSR read. The VLEN 128 and 256 programs share a
+At every VLEN it also requires a timer interrupt, an ECALL and a flush while
+each SHA form is active at both element widths. The program varies the younger
+ECALL distance, including an immediately following ECALL, and compares the
+handler snapshot and final result with the uninterrupted run. It reads v16
+after SHA-256 and v17 after SHA-512 without an intervening vector CSR read.
+The VLEN 128 and 256 programs share a
 separate CI shard, retaining the two-beat interrupt check and allowing room for
 the expanded sweep. The split-engine bench drives `i_crypto_valid` between ALU
 producers and dependent ALU/integer consumers, checking all registers after each

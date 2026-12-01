@@ -146,6 +146,7 @@ async def crypto_families(dut: Any) -> None:
     count = 0
     combined = set()
     identities = set()
+    single_sha = set()
     for name, f6, sub, f3, opcode in SPECS:
         widths = (
             (64,)
@@ -317,6 +318,18 @@ async def crypto_families(dut: Any) -> None:
                             raise AssertionError("timeout")
                         cycles.append(step)
                         context = f"{name} sew={sew} lm={lm} vl={vl} start={start} vm={vm} sample={sample}"
+                        if name in ("MS", "CL", "CH") and vl == 4 and start == 0:
+                            expected_cycles = (
+                                9 + reg_data
+                                if sew == 32
+                                else 22 + 3 * reg_data
+                                if vlen == 128
+                                else 16 + 2 * reg_data
+                            )
+                            assert step == expected_cycles, (
+                                f"{context}: {step} cycles != {expected_cycles}"
+                            )
+                            single_sha.add((name, sew))
                         assert writes == expected_writes, (
                             f"{context}: writes {writes} != {expected_writes}"
                         )
@@ -336,6 +349,9 @@ async def crypto_families(dut: Any) -> None:
     assert identities == {
         (name, sample) for name in ("GHSH", "GMUL") for sample in (0, 1)
     }
+    assert single_sha == {
+        (name, sew) for name in ("MS", "CL", "CH") for sew in (32, 64)
+    }
     for name, f3 in (
         ("MS", 2),
         ("CL", 2),
@@ -346,6 +362,47 @@ async def crypto_families(dut: Any) -> None:
         ("clmulh", 6),
     ):
         assert (name, 64, f3) in combined, (name, f3, combined)
+    # Reset at each cycle of the short path, then execute a fresh group. A
+    # write already offered at the reset edge may complete; none may appear
+    # afterward, and the next instruction must reread its operands.
+    reset_cases = 0
+    for name, f6 in (("MS", 0x2D), ("CH", 0x2E), ("CL", 0x2F)):
+        for delay in range(9 + reg_data):
+            memory[:] = [rng.getrandbits(vlen) for _ in range(32)]
+            dut.i_insn.value = (
+                f6 << 26 | 1 << 25 | 8 << 20 | 24 << 15 | 2 << 12 | 16 << 7 | 0x77
+            )
+            dut.i_sew.value = 2
+            dut.i_vl.value = 4
+            dut.i_vstart.value = 0
+            dut.i_valid.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_valid.value = 0
+            for _ in range(delay):
+                await FallingEdge(dut.i_clk)
+            dut.i_rst.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_rst.value = 0
+            snapshot = memory.copy()
+            writes.clear()
+            for _ in range(8):
+                await FallingEdge(dut.i_clk)
+                assert int(dut.o_idle.value) and not int(dut.o_we.value)
+                assert memory == snapshot and not writes
+            model.regs = memory.copy()
+            execute(model, name, 32, 4, 0, 1, 16, 8, 24, 0, f6, 2, 0)
+            dut.i_valid.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_valid.value = 0
+            for step in range(20):
+                if int(dut.o_idle.value):
+                    break
+                await FallingEdge(dut.i_clk)
+            assert step == 9 + reg_data
+            assert writes == [(16, 0xFFFF)]
+            assert memory == model.regs, (name, delay)
+            reset_cases += 1
+    dut._log.info("%d single SHA-256 reset and reuse cases matched", reset_cases)
     dut._log.info(
         "%d crypto instruction/width/group/restart cases matched; combined boundaries %s; field identities %s",
         count,

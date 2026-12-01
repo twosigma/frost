@@ -196,9 +196,11 @@ static void operation(unsigned c, unsigned long mie, unsigned long spins, struct
             WINDOW("nop", VCLMUL_VV);
             break;
         case 3:
+        case 6:
             WINDOW("nop", VSHA2(0x2d));
             break;
         case 4:
+        case 7:
             WINDOW("nop", VSHA2(0x2e));
             break;
         default:
@@ -212,8 +214,8 @@ static void operation(unsigned c, unsigned long mie, unsigned long spins, struct
 static unsigned g_words;
 
 /* The dependent scalar read has no intervening vector CSR drain. */
-#define READ_AFTER(word)                                                                           \
-    __asm__ volatile(".word %1\n.insn r 0x57, 2, 0x21, %0, x0, x17"                                \
+#define READ_AFTER(word, reg)                                                                      \
+    __asm__ volatile(".word %1\n.insn r 0x57, 2, 0x21, %0, x0, " #reg                              \
                      : "=r"(value)                                                                 \
                      : "i"(word)                                                                   \
                      : "memory")
@@ -226,38 +228,59 @@ static unsigned g_words;
                      : "i"(word)                                                                   \
                      : "memory")
 
+#define FAULT_NOW(word)                                                                            \
+    __asm__ volatile("lla %0, 1f\n.word %1\n1: ecall" : "=&r"(pc) : "i"(word) : "memory")
+
+#define READ_SHA(word)                                                                             \
+    do {                                                                                           \
+        if (c >= 6)                                                                                \
+            READ_AFTER(word, x16);                                                                 \
+        else                                                                                       \
+            READ_AFTER(word, x17);                                                                 \
+    } while (0)
+
+#define FAULT_SHA(word)                                                                            \
+    do {                                                                                           \
+        if (distance)                                                                              \
+            FAULT_AFTER(word);                                                                     \
+        else                                                                                       \
+            FAULT_NOW(word);                                                                       \
+    } while (0)
+
 static void probe_younger(unsigned c, unsigned long vt)
 {
     unsigned long value;
     load_registers();
     setvl(4, vt);
-    switch (c) {
-        case 3:
-            READ_AFTER(VSHA2(0x2d));
+    switch (c % 3) {
+        case 0:
+            READ_SHA(VSHA2(0x2d));
             break;
-        case 4:
-            READ_AFTER(VSHA2(0x2e));
+        case 1:
+            READ_SHA(VSHA2(0x2e));
             break;
         default:
-            READ_AFTER(VSHA2(0x2f));
+            READ_SHA(VSHA2(0x2f));
             break;
     }
-    VT_EQ(value, IMG(IMG_REFERENCE)[g_words / 2], "immediate scalar read of v17");
-    for (unsigned distance = 1; distance <= 24; distance++) {
+    uint64_t expected = c >= 6 ? (uint64_t) (int64_t) (int32_t) IMG(IMG_REFERENCE)[0]
+                               : IMG(IMG_REFERENCE)[g_words / 2];
+    VT_EQ(value, expected, "immediate scalar read of crypto result");
+    for (unsigned distance = 0; distance <= 24; distance++) {
         load_registers();
         setvl(4, vt);
         (void) VT_CSR_READ(vl);
         unsigned long pc, delay = distance;
         uint64_t before = g_exceptions;
-        switch (c) {
-            case 3:
-                FAULT_AFTER(VSHA2(0x2d));
+        switch (c % 3) {
+            case 0:
+                FAULT_SHA(VSHA2(0x2d));
                 break;
-            case 4:
-                FAULT_AFTER(VSHA2(0x2e));
+            case 1:
+                FAULT_SHA(VSHA2(0x2e));
                 break;
             default:
-                FAULT_AFTER(VSHA2(0x2f));
+                FAULT_SHA(VSHA2(0x2f));
                 break;
         }
         store_registers(IMG_RESULT);
@@ -368,11 +391,11 @@ static int probe_irq(unsigned c,
     return pos;
 }
 
-/* Two element groups of e32/m2 (vl = 8) or four elements of e64/m2 at every
- * vector length, so the sweep has the same length at each. */
+/* AES uses two e32 groups; multiply and both SHA widths use four elements. */
 static void run_case(unsigned c)
 {
-    const unsigned long vt = c >= 2 ? VT_VTYPE(VT_E64, VT_M2, 0) : VT_VTYPE(VT_E32, VT_M2, 0);
+    const unsigned long vt =
+        c >= 2 && c < 6 ? VT_VTYPE(VT_E64, VT_M2, 0) : VT_VTYPE(VT_E32, VT_M2, 0);
     const unsigned long avl = c >= 2 ? 4 : 8;
     const unsigned start = c == 1 ? 4 : 0;
     struct marks m;
@@ -520,10 +543,10 @@ int main(void)
         IMG(IMAGES_BASE)[w + (w / g_words) * (16 - g_words)] = vt_rand(&seed);
     MTIMECMP_HI = ~0u;
     __asm__ volatile("csrs mie, %0" ::"r"(1ul << 7));
-    for (unsigned c = 0; c < 6; c++)
+    for (unsigned c = 0; c < 9; c++)
         run_case(c);
     __asm__ volatile("csrc mie, %0" ::"r"(1ul << 7));
-    VT_EQ(g_exceptions, 72, "only the expected younger exceptions");
+    VT_EQ(g_exceptions, 150, "only the expected younger exceptions");
     vt_puts("interrupts before ");
     vt_dec(g_before);
     vt_puts(", at ");

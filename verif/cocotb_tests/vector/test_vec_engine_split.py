@@ -571,6 +571,18 @@ async def test_vec_engine_split_directed(dut: Any) -> None:
         ]
         _, stalls, _ = await run_burst(dut, model, ops, f"crypto_{name}_{sew}")
         assert stalls > 0, f"{name}: missing crypto handoff stalls"
+    # Single SHA-256 groups use the initial VRF read and release the port at
+    # their only write. Follow each with another crypto form and an ALU reader.
+    for name in ("MS", "CH", "CL"):
+        ops = [
+            encode_grp_op("xor", "vv", 32, 3, 8 * epr32, 0, 1, 8, 24, 16),
+            encode_crypto(name, 32, 4, 0),
+            encode_crypto("MS", 64, 4, 0),
+            encode_crypto(name, 32, 4, 0),
+            encode_grp_op("add", "vv", 32, 0, epr32, 0, 1, 24, 16, 8),
+            encode_vmacc_vv(32, 0, epr32, 0, 1, 4, 16, 24),
+        ]
+        await run_burst(dut, model, ops, f"single_sha256_{name}")
     dut._log.info(f"Directed split-issue suites passed at VLEN={vlen}")
 
 
