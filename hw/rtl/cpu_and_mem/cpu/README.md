@@ -115,9 +115,9 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   advances the queue by 1 to 4 halfwords when PD accepts the bundle.
 
 The parcel banks register their pointers, occupancy flags and write permissions.
-Each possible drain amount has precomputed pointer, row and flag values,
-selected by the final pop count. This preserves empty and partial bypass without
-adding a fetch cycle.
+Each arrival and drain combination has precomputed pointer, row and flag values,
+selected by the final push and pop counts. This preserves empty and partial bypass
+without adding a fetch cycle.
 
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2
