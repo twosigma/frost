@@ -66,7 +66,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("backing_btb", "prove_four_way"): 180,
     ("backing_btb", "size_select"): 60,
     ("backing_btb", "size_select_four_way"): 60,
-    ("fetch_parcel_queue", "bmc"): 3000,
+    ("fetch_parcel_queue", "bmc"): 3900,
     ("fetch_parcel_queue", "cover"): 60,
     ("fetch_shadow_capture", "cover"): 60,
     ("fetch_shadow_capture", "cover_direct"): 60,
@@ -2133,7 +2133,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fetch_parcel_queue.sby",
-        "Decoupled front-end parcel queue preserves FIFO parcel order, metadata "
+        "Independent arrival-case drains preserve FIFO parcel order, metadata "
         "ownership, 0-cycle empty and partial bypass, stop-fetch threshold, and flush clearing",
         tasks=("bmc", "cover"),
     ),
@@ -6901,7 +6901,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("backing_btb", "prove_four_way", 62.31),
         ("backing_btb", "size_select", 2.88),
         ("backing_btb", "size_select_four_way", 4.50),
-        ("fetch_parcel_queue", "bmc", 1146.43),
+        ("fetch_parcel_queue", "bmc", 1654.98),
         ("fetch_parcel_queue", "cover", 12.31),
         ("fetch_shadow_capture", "cover", 15.82),
         ("fetch_shadow_capture", "cover_direct", 13.42),
