@@ -9,7 +9,7 @@ safety: mode bmc
 witness: mode cover
 depth 20
 add32_bmc: timeout 600
-add64_bmc: timeout 3300
+add64_bmc: timeout 3600
 add32_cover: timeout 60
 add64_cover: timeout 90
 

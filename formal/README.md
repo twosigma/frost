@@ -462,17 +462,17 @@ cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
 180), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
 shim, engine-op and mutation proofs alongside the store-queue vector hold
-proofs, 140), Ordered FP add (all `vec_ordered_add` tasks, 100), Vector head MMU (all `vec_head_mmu` tasks, 140), and Other tasks (215, sized by its measured plan plus setup under 80%). Other tasks takes every task that no
+proofs, 140), Ordered FP add (all `vec_ordered_add` tasks, 105), Vector head MMU (all `vec_head_mmu` tasks, 140), and Other tasks (215, sized by its measured plan plus setup under 80%). Other tasks takes every task that no
 other job selects, so new small equivalence proofs and block proofs go there
 unless they belong to one of the named areas; the fast test that requires
 exactly one job per task checks the placement.
 Job limits include image setup.
 
-The ordered-add comparison measured maxima of 242 s for FP32 and 1,438 s
+The ordered-add comparison measured maxima of 247 s for FP32 and 1,611 s
 for FP64; the covers took at most 16 s and 31 s. Their respective task and
-runner allowances are 600, 3,300, 60 and 90 s, each above 2.2 times its
-measured run. Their dedicated CI job allows 100 minutes: 4,050 s of task
-allowances plus 600 s overhead is below 80% of 6,000 s. The comparison
+runner allowances are 600, 3,600, 60 and 90 s, each above 2.2 times its
+measured run. Their dedicated CI job allows 105 minutes: 4,350 s of task
+allowances plus 600 s overhead is below 80% of 6,300 s. The comparison
 depth and symbolic inputs are unchanged.
 
 The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper

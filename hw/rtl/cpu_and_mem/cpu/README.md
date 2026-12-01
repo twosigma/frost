@@ -1337,8 +1337,8 @@ tags and results pass through another register before write formatting.
 Broadcasts copy a prepared register pattern per transfer; masks, tails and `vstart` bound
 the byte enables. Slides, mask comparisons and reductions retain sequential
 service. Reductions reuse each source snapshot and wait for each rounded
-accumulator before launching the next element. Ordered FP32/FP64 sums and
-widening ordered sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
+accumulator before launching the next element. Ordered and unordered FP32/FP64
+sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
 steps within each source snapshot launch every four/five clocks; widening
 prepends exact conversion. See [ordered accumulation](vector/README.md).
 `vec_fp_lane` holds `vec_fma`,

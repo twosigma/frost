@@ -28,12 +28,14 @@ result bits and flags leave. Widths remain fixed until completion. An exact
 nine-register `vec_f2f` conversion precedes a widening add and its NV flag
 follows the result. This gives thirteen/fourteen registers through the
 widening unit before executor state overhead. Same-width operations bypass
-conversion. FP16 ordinary reductions,
-unordered reductions and other arithmetic continue through `vec_fp_lane`.
+conversion. FP16 ordinary reductions and other arithmetic continue through
+`vec_fp_lane`.
 
-`vec_fp_exec` selects this unit only for `vfredosum` at FP32/FP64 and
-`vfwredosum`. It forwards each rounded result directly to the next same-width
-step within the current source-register snapshot. At register boundaries it
+`vec_fp_exec` selects this unit for `vfredosum` and `vfredusum` at FP32/FP64,
+and for `vfwredosum` and `vfwredusum`. Both unordered forms retain the same
+sequential evaluation and rounding as before. It forwards each rounded result
+directly to the next same-width step within the current source-register snapshot.
+At register boundaries it
 returns to the existing read sequence. The next source and continuation
 decision are registered while the current add is in flight. Masked elements
 retain the previous accumulator and contribute no flags. Operand and result
@@ -42,7 +44,9 @@ the next launch. Widening steps use the existing serial
 launch sequence. No reduction step moves ahead of its predecessor.
 
 The cocotb `vec_ordered_add32/64` benches compare both arithmetic paths with
-SoftFloat. `vec_fp_exec_v*` and `vec_fp_exec_reg_v*` check instruction semantics
-and the dependent launch interval. `formal/vec_ordered_add.sby` compares the
-arithmetic and valid schedule with the existing add path over all operand
+SoftFloat, including odd-LSB halfway ties, both alignment operand orders and
+both cancellation sign orders. `vec_fp_exec_v*` and `vec_fp_exec_reg_v*` check
+instruction semantics, masked and unmasked dependent launch intervals, and
+reset during ordered and unordered accumulation. `formal/vec_ordered_add.sby`
+compares the arithmetic and valid schedule with the existing add path over all operand
 encodings and legal rounding modes within its stated bound.

@@ -59,7 +59,7 @@ SBY_TASK_TIMEOUT_S = 2400
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_ordered_add", "add32_bmc"): 600,
-    ("vec_ordered_add", "add64_bmc"): 3300,
+    ("vec_ordered_add", "add64_bmc"): 3600,
     ("vec_ordered_add", "add32_cover"): 60,
     ("vec_ordered_add", "add64_cover"): 90,
     ("imem_predecode_twin", "imem_predecode_live"): 60,
@@ -6742,8 +6742,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "vec_ordered_add", task
         )
     ordered_measured = {
-        "add32_bmc": 242,
-        "add64_bmc": 1438,
+        "add32_bmc": 247,
+        "add64_bmc": 1611,
         "add32_cover": 16,
         "add64_cover": 31,
     }

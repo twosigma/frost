@@ -406,7 +406,8 @@ module vec_fp_exec #(
       PRE: begin
         scalar_form <= scalar_form_d;
         reduce_op <= reduce_op_d;
-        ordered_sum_q <= reduce_op_d && (f6 == 3 || f6 == 6'h33) && dw_d >= 2;
+        ordered_sum_q <= reduce_op_d && dw_d >= 2 &&
+            (f6 == 1 || f6 == 3 || f6 == 6'h31 || f6 == 6'h33);
         conversion <= conversion_d;
         mask_dest <= mask_dest_d;
         scalar_move <= scalar_move_d;

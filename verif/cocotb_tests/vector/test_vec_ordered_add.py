@@ -55,19 +55,24 @@ def pairs(width: int) -> list[tuple[int, int, int]]:
                 a = one | tail
                 b = ((bias - distance) << frac) | tail
                 for signs in range(4):
-                    cases.append(
-                        (
-                            a ^ (sign if signs & 1 else 0),
-                            b ^ (sign if signs & 2 else 0),
-                            rm,
-                        )
-                    )
+                    x = a ^ (sign if signs & 1 else 0)
+                    y = b ^ (sign if signs & 2 else 0)
+                    cases.extend(((x, y, rm), (y, x, rm)))
+        # Odd retained LSB at an exact halfway tie, and the half-ulp boundary
+        # where rounding the largest finite value may overflow.
+        for a, b in (
+            (one | 1, (bias - frac - 1) << frac),
+            (inf - 1, ((1 << exp) - 3 - frac) << frac),
+        ):
+            for s in (0, sign):
+                cases.extend(((a | s, b | s, rm), (b | s, a | s, rm)))
         # Small and large binades, exact and near cancellation down to one ulp.
         for e in (1, 2, bias, (1 << exp) - 2):
             for tail in (0, 1, 2, (1 << frac) - 1):
                 a = (e << frac) | tail
                 for difference in (-2, -1, 0, 1, 2):
-                    cases.append((a, (a + difference) ^ sign, rm))
+                    b = a + difference
+                    cases.extend(((a, b ^ sign, rm), (a ^ sign, b, rm)))
     rng = random.Random(64032 + width)
     for k in range(60000):
         a, b = special(rng, exp, frac), special(rng, exp, frac)
@@ -100,7 +105,7 @@ async def test_ordered_add(dut: Any) -> None:
     while source < len(cases) or expected or old_expected:
         # Resets are confined to the random portion, so every directed pair
         # gets checked. Random bubbles also exercise both pipeline drains.
-        reset = source > 10000 and cycle % 997 == 0
+        reset = source > len(cases) - 60000 and cycle % 997 == 0
         valid = not reset and source < len(cases) and cycle % 13 != 12
         dut.i_rst.value = reset
         dut.i_valid.value = valid

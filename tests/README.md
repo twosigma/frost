@@ -1652,14 +1652,21 @@ and none for one that raises none. They also check consecutive element
 launches, register-wide broadcasts without lane transactions, legal widening
 and narrowing aliases, sequential reductions, and reset with live elements
 followed by a new instruction, with both VRF read configurations. FP32/FP64
-ordered sums additionally check four/five clocks between dependent launches
-within each captured register group. Widening ordered sums retain exact
+ordered and unordered sums additionally check four/five clocks between dependent
+launches within each captured register group, including masked reductions.
+Directed sum cases cover all rounding modes, signed special values, cancellation,
+alignment, ties, subnormals, overflow, and all-inactive signaling-NaN seeds.
+Reset during each ordered and unordered sum form cancels a pending third addition
+after earlier results have accumulated flags; a fresh reduction checks that no
+partial result or flag survives. Widening sums retain exact
 conversion and sequential rounding; inactive elements preserve the accumulator
 and raise no flags.
 `vec_ordered_add32` and `vec_ordered_add64` compare the dedicated add pipeline
 and the existing FMA add operation against SoftFloat. Directed signed special
 values, all five rounding modes, every relevant alignment distance, rounding
-ties and cancellation complement 60,000 random pairs per format. The bench
+ties with even and odd retained LSBs, both alignment operand orders, both
+cancellation sign orders and the finite-to-infinite rounding boundary complement
+60,000 random pairs per format. The bench
 checks valid on every clock, including bubbles and reset with pending results.
 `vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every
 reciprocal-estimate table index, normal and subnormal exponent boundaries,
