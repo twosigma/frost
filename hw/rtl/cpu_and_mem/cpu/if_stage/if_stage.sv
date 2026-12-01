@@ -2881,7 +2881,10 @@ module if_stage #(
     // An interior-halfword BTB hit (not on a valid instruction boundary) or a
     // size/opcode/fault mismatch on an accepted F1 window must trigger
     // f1_false_btb_resteer and suppress btb_taken on every pushed parcel.
-    if (f1_accept && f1_src_btb_taken && !f1_is_span_tail &&
+    // Checked from the first reset edge on: f1_btb_fault reads btb_veto where
+    // the model's hw_fault reads span_veto, and the two flops agree only once
+    // reset has written them (p_wp_btb_veto_covers_span_veto).
+    if (f_wp_past_valid && f1_accept && f1_src_btb_taken && !f1_is_span_tail &&
         (!valid_start[f1_src_btb_pos] ||
          (hw_comp[f1_src_btb_pos] != f1_src_btb_comp) ||
          !hw_is_control[f1_src_btb_pos] ||
@@ -2899,6 +2902,11 @@ module if_stage #(
     end
     // Slot 2 never emits when slot 1 is a bubble, fault, or predicted-taken
     // (checked after reset once count_ge_q is initialized).
+    // btb_veto registers span_veto or the short-window word-1 veto, so it
+    // covers span_veto in every cycle after reset.
+    if (f_wp_past_valid) begin
+      p_wp_btb_veto_covers_span_veto : assert (!f1_req_q.span_veto || f1_req_q.btb_veto);
+    end
     if (f_wp_past_valid && !i_pipeline_ctrl.reset) begin
       p_wp_slot2_order :
       assert (!f_wp_s2_real || (f_wp_s1_real && !o_from_if_to_pd.fetch_fault &&
