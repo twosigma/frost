@@ -3226,6 +3226,11 @@ endmodule
       // slots, p_committed_survives_flush.
       cover_dead_window :
       cover (o_full && o_empty && !i_flush_en && !i_flush_all && !flush_pullback_pending);
+      if (f_past_valid && !i_flush_all)
+        cover_dead_window_collapse_antecedent :
+        cover ($past(
+            i_rst_n && !i_flush_all && o_full && o_empty && !i_flush_en && !flush_pullback_pending
+        ));
       cover_committed_survives_slot6 :
       cover (i_flush_en && !i_flush_all && sq_valid[DEPTH-2] && sq_committed[DEPTH-2]);
       cover_committed_survives_slot7 :

@@ -418,6 +418,8 @@ module if_prediction_walk_past_formal (
       c_bypass_compressed :
       cover (!from_if_to_pd.sel_nop && !from_if_to_pd.fetch_fault &&
              (u_if_stage.u_parcel_queue.count_q == '0) && (from_if_to_pd.raw_parcel[1:0] != 2'b11));
+      c_backing_hit_near_region_boundary :
+      cover (backing_hit[1] && (&from_if_to_pd.program_counter[riscv_pkg::PhysAddrBits-1:3]));
     end
   end
 `endif

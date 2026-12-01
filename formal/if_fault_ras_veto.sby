@@ -32,7 +32,7 @@ setattr -mod -unset keep_hierarchy *
 setundef -undriven -anyseq
 prep -flatten -top if_stage
 veto: select -assert-count 7 t:$check r:FLAVOR=assert %i
-veto: select -assert-count 4 t:$check r:FLAVOR=cover %i
+veto: select -assert-count 5 t:$check r:FLAVOR=cover %i
 redundant: select -assert-count 5 t:$check r:FLAVOR=assert %i
 redundant: select -assert-count 1 t:$check r:FLAVOR=assume %i
 redundant: select -assert-none t:$check r:FLAVOR=cover %i
