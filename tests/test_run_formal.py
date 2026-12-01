@@ -58,7 +58,10 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_ordered_add", "add32_bmc"): 600,
     ("vec_ordered_add", "add64_bmc"): 2700,
+    ("vec_ordered_add", "add32_cover"): 60,
+    ("vec_ordered_add", "add64_cover"): 60,
     ("imem_predecode_twin", "imem_predecode_live"): 60,
     ("l0_store_boundary_twin", "boundary_twin"): 60,
     ("coherence_store_bank", "coh_store_bank_class_bmc"): 3600,
@@ -6738,7 +6741,14 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         assert sby_timeouts["vec_ordered_add"][task] == formal_task_timeout_s(
             "vec_ordered_add", task
         )
-    assert sby_timeouts["vec_ordered_add"]["add64_bmc"] >= 2.2 * 1201
+    ordered_measured = {
+        "add32_bmc": 242,
+        "add64_bmc": 1201,
+        "add32_cover": 16,
+        "add64_cover": 24,
+    }
+    for task, measured in ordered_measured.items():
+        assert sby_timeouts["vec_ordered_add"][task] >= 2.2 * measured
     assert (
         5 * (sum(ordered_limits) + FORMAL_SHARD_SETUP_S)
         < 4 * shard_timeouts_s["Ordered FP add"]
