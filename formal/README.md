@@ -265,11 +265,13 @@ alone. Local cache and SC covers keeps the L1D local ownership proofs and
 the local-atomic SC cover in a separate 160-minute job. Local atomic proofs
 runs the AMO BMC and reservation proof in a 120-minute job. The reorder-buffer
 job also runs the local-atomic SC BMC.
-The three CSR jobs reserve strictly more than 20% beyond their task allowance
-and 600 seconds of setup. Their allowance/job pairs are 6,900 seconds/160
+For each of the three CSR jobs, the task allowance plus 600 seconds of setup
+must be strictly below 80% of the job timeout. Their allowance/job pairs are 6,900 seconds/160
 minutes, 5,700 seconds/135 minutes, and 7,800 seconds/180 minutes, for 78.125%,
-77.778%, and 77.778% utilization. The budget tests also check each task's
-measured runtime margin. The hart maintenance proof, its ownership induction, the store-free
+77.778%, and 77.778% utilization. The scalar models retain their established
+CI-calibrated allowances. The changed vector model's allowance and job
+timeout also retain at least 2.2 times its measured runtime, including setup
+for the job. The hart maintenance proof, its ownership induction, the store-free
 eight-endpoint L1D stream control BMC and its independent unbounded payload
 proof share a job with a 335-minute limit. Their 240 minutes of allowances
 plus ten minutes for setup use 74.6% of that limit. The scripted L1D stream
