@@ -6728,6 +6728,21 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         )
         assert sby_limit_s == runner_limit_s, (tgt, tsk, sby_limit_s, runner_limit_s)
         ptw_effective_limits_s.append(effective_limit_s)
+    ordered_tasks = {"add32_bmc", "add64_bmc", "add32_cover", "add64_cover"}
+    assert {
+        node.split("[", 1)[1].rstrip("]")
+        for node in selected_by_shard["Ordered FP add"]
+    } == {f"vec_ordered_add_{task}" for task in ordered_tasks}
+    ordered_limits = [sby_timeouts["vec_ordered_add"][task] for task in ordered_tasks]
+    for task in ordered_tasks:
+        assert sby_timeouts["vec_ordered_add"][task] == formal_task_timeout_s(
+            "vec_ordered_add", task
+        )
+    assert sby_timeouts["vec_ordered_add"]["add64_bmc"] >= 2.2 * 1201
+    assert (
+        5 * (sum(ordered_limits) + FORMAL_SHARD_SETUP_S)
+        < 4 * shard_timeouts_s["Ordered FP add"]
+    )
     assert len(ptw_effective_limits_s) == len(selected_by_shard["Page table walker"])
     assert (
         5 * (sum(ptw_effective_limits_s) + FORMAL_SHARD_SETUP_S)
