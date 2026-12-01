@@ -6,11 +6,11 @@ does not compensate for a losing pair.
 
 Run `./scripts/frost.py cocotb vec_perf_bench_v128` (and `_v256`, `_v512`).
 All runs use cached DDR and the same vector-length-agnostic program, built for
-minimum VLEN 128. Use the repository container for comparable measurements.
+minimum VLEN 128. Use the repository wrapper for comparable measurements.
 
 The program retains the original 53 `PAIR` workloads and adds four grouped
 methods plus 30 crossover workloads: 87 `PAIR` rows per width. Another 70
-`VARIANT` rows compare the remaining S1 methods with
+`VARIANT` rows compare the remaining grouped methods with
 the same scalar implementations. Every row must have a correct result, valid
 counts and ratio, unique consecutive ID, and the expected name and width.
 Missing variants fail too. Five wrapping methods also have strict performance
@@ -27,21 +27,18 @@ A new ordinary workload must win without adding an exception.
 The bounded short-input class contains exactly 33 workloads at all three
 widths: `strlen_empty`, `strcpy_empty`, `memcmp_first_256`, and the 30
 16/32/64-byte crossover rows. All 99 comparisons require vector cycles <=
-scalar cycles + 32. The fixed allowance is unchanged from the early-exit
-measurements; a crossover that exceeds it fails. These names cannot appear in
-an ordinary exception list. Membership is explicit, so other lengths and future
-workloads remain strict. See [the previous measurements](s1_measurements.md)
-for the original 25-cycle maximum overhead and the seven-cycle margin.
-The [merged-run report](s1d_measurements.md) records the current counts and
-checks every short input against the unchanged allowance.
+scalar cycles + 32. The fixed allowance adds seven cycles to the initial
+25-cycle early-exit maximum; a crossover that exceeds it fails. These names
+cannot appear in an ordinary exception list. Membership is explicit, so other lengths and future
+workloads remain strict. The current maximum overhead across all 99 bounded
+comparisons is 30 cycles at VLEN 128, 256 and 512.
 
-The corrected [baseline](baseline.json) is retained exactly from the reviewed
-gate: 53 workloads at each width, measured with one shared compiled boundary.
+The frozen [baseline](baseline.json) covers 53 workloads at each width,
+measured with one shared compiled boundary.
 It records 118 initial losses (43/38/37). The original
 [known-slower list](known_slower.json) only shrinks from those entries, including
 against the immediate predecessor. The current list has 104 entries
 (39/33/32 by VLEN). Recoveries leave in the same change.
-The earlier measurements with an asymmetric counter spill are superseded.
 
 [added_pairs.json](added_pairs.json) retains the additional workload coverage
 and historical measurements. It authorizes no exceptions. The separate added
@@ -64,7 +61,7 @@ coverage collection disabled to bound its runtime.
 Each run has a six-million-cycle limit for the expanded roster. The comparisons pin DDR latency to
 80 cycles, jitter and response reordering to zero, and the cocotb seed to 1.
 For comparable cycle counts the performance entries use default zero register
-initialization, matching the archived measurements. They disable startup sweeps
+initialization. They disable startup sweeps
 and override the job's randomized startup setting: even a fixed random seed changes scalar costs
 enough to reverse narrow wins. Optional CSV capture is off in CI.
 
@@ -172,9 +169,8 @@ empty input before alignment or word setup. For aligned pointers, eight-byte
 probes stay within a mapped page. A word is stored only after proving it has
 no NUL; a word containing NUL is copied byte by byte through the terminator.
 This may read bytes after NUL inside the same word, and never stores them.
-Other alignments use an unrolled byte prefix that stops at NUL. The measured
-16/32/64 cases at every VLEN determine these boundaries; the
-[results](s1d_measurements.md) explain the selection and rejected candidate.
+Other alignments use an unrolled byte prefix that stops at NUL. These boundaries
+cover the measured 16/32/64 cases at every VLEN.
 
 The first fault-only-first vector strip remains capped at 16 bytes and later
 strips at 64, independently of VLEN. Existing function footprints retain the
@@ -187,7 +183,9 @@ The string correctness program exercises every early position through 80,
 lengths zero and one, all eight start alignments, starts crossing a mapped
 4-KiB boundary, the final mapped byte followed by inaccessible memory,
 unsigned-character search/compare results, zero-length memory operations at
-an inaccessible address, overlap, and destination guard bytes. These are
+an inaccessible address, overlap at lengths 63, 64 and 65 across all tested
+displacements, and destination guard bytes. Fill tests include zero, 0xff,
+0x80, 0x7f, negative values and values outside the byte range. These are
 correctness checks; they do not establish translated-memory throughput.
 
 For service analysis set `FROST_VEC_PERF_TRACE` to a CSV output path. The

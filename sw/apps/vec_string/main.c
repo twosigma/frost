@@ -98,7 +98,13 @@ static void test_memmove(void)
     /* Every overlap: dst below src, equal, above src, by up to 70 bytes. */
     static const int deltas[] = {-70, -57, -44, -31, -18, -13, -5, -3, -2, -1, 0,
                                  1,   2,   3,   5,   13,  18,  31, 44, 57, 70};
-    for (unsigned n = 0; n <= 200; n += (n < 20 ? 1 : 7)) {
+    /* Include the scalar/vector boundary at every displacement. */
+    static const unsigned sizes[] = {
+        0,  1,   2,   3,   4,   5,   6,   7,   8,   9,   10,  11,  12,  13,  14, 15, 16,
+        17, 18,  19,  20,  27,  34,  41,  48,  55,  62,  63,  64,  65,  69,  76, 83, 90,
+        97, 104, 111, 118, 125, 132, 139, 146, 153, 160, 167, 174, 181, 188, 195};
+    for (unsigned ni = 0; ni < sizeof sizes / sizeof sizes[0]; ni++) {
+        unsigned n = sizes[ni];
         for (unsigned di = 0; di < sizeof deltas / sizeof deltas[0]; di++) {
             int delta = deltas[di];
             fill_random(a_, sizeof a_);
@@ -116,15 +122,19 @@ static void test_memmove(void)
 
 static void test_memset(void)
 {
+    static const int values[] = {0x00, 0xff, 0x80, 0x7f, 0x1a7, 0x1a5, -1};
     for (unsigned n = 0; n <= 300; n += LSTEP) {
         unsigned off = n & 7;
-        memset(b_, 0x11, sizeof b_);
-        memcpy(ref, b_, sizeof b_);
-        for (unsigned i = 0; i < n; i++)
-            ref[16 + off + i] = 0xa7;
-        void *r = memset_rvv(b_ + 16 + off, 0x1a7, n); /* only the low byte is used */
-        VT_EQ(r, b_ + 16 + off, "memset return");
-        VT_EQ(memcmp(b_, ref, 400), 0, "memset contents and guards");
+        for (unsigned vi = 0; vi < sizeof values / sizeof values[0]; vi++) {
+            int value = values[vi];
+            memset(b_, 0x11, sizeof b_);
+            memcpy(ref, b_, sizeof b_);
+            for (unsigned i = 0; i < n; i++)
+                ref[16 + off + i] = (uint8_t) value;
+            void *r = memset_rvv(b_ + 16 + off, value, n);
+            VT_EQ(r, b_ + 16 + off, "memset return");
+            VT_EQ(memcmp(b_, ref, 400), 0, "memset contents and guards");
+        }
     }
 }
 

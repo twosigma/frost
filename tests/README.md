@@ -1208,7 +1208,7 @@ ten million cycles:
 
 | Program | Largest reference instruction count | Cycle ceiling |
 |---|---:|---:|
-| vec_string (`VT_QUICK`) | 85,519,537 | 860,000,000 |
+| vec_string (`VT_QUICK`) | 89,870,413 | 900,000,000 |
 | vec_dot_int | 8,604,058 | 90,000,000 |
 | vec_dot_fp | 5,229,393 | 60,000,000 |
 

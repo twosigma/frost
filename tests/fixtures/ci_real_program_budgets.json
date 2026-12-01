@@ -578,6 +578,6 @@
     }
   },
   "projection_notes": {
-    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. The expanded 87-pair/70-variant program reserves 1800 seconds each for VLEN128/256, 2200 for VLEN512 and 500 seconds overhead: 6300 total. Local 128/256 runs took about 1256/1547 seconds with four build workers; refresh from hosted measurements."
+    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. The expanded 87-pair/70-variant program reserves 1800 seconds each for VLEN128/256, 2200 for VLEN512 and 500 seconds overhead: 6300 total."
   }
 }

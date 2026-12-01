@@ -6904,7 +6904,7 @@ VECTOR_BRING_UP_PROGRAMS = {
     ),
     "vec_string": (
         "scalar-prefix and vector string routines",
-        860_000_000,
+        900_000_000,
         "-DVT_QUICK",
     ),
     "vec_dot_int": (
