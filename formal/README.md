@@ -281,7 +281,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_zero_buffer_prove`, `coh_l1d_zero_buffer_cover` | 60 / 1 each |
 | `coherence_l1d` | `coh_l1d_data_bmc`, `coh_l1d_data1_bmc`, `coh_l1d_data2_bmc`, `coh_l1d_data3_bmc` | 3,900 / 65 each |
 | `coherence_l1d` | `coh_l1d_multi_data0_bmc` through `coh_l1d_multi_data3_bmc` | 9,300 / 155 each |
-| `coherence_l1d` | `coh_l1d_store_payload_bmc` | 1,080 / 18 |
+| `coherence_l1d` | `coh_l1d_store_payload_bmc` | 1,800 / 30 |
 | `coherence_l1d` | `coh_l1d_store_grant_bmc` | 3,600 / 60 |
 | `coherence_l1d` | `coh_l1d_store_multi_payload_bmc` | 1,800 / 30 |
 | `coherence_l1d` | `coh_l1d_store_multi_grant_bmc` | 9,600 / 160 |
@@ -380,7 +380,7 @@ while `bmc_intervening_other_flow`, `bmc_intervening_same_value` and
 `bmc_intervening_other_value` run in dedicated 240-, 200- and 284-minute jobs.
 
 The L1D control job runs `coh_l1d_bmc` alone with a 260-minute limit (240-minute
-allowance plus setup), and the three-endpoint control assertions run across eight
+allowance plus setup), and the three-endpoint control assertions run across nine
 dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
 minutes, 71 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 38
 assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
@@ -518,7 +518,7 @@ additions). The control BMCs and unbounded control proofs
 include the absorbed-PutM ownership, snapshot-image control and held-reply
 checks; the 163 unbounded PDR checks split without cross-partition
 assumptions into `coh_l1d_stream_store_prove` (4 store-limit and exclusion
-assertions, 6 minutes), `coh_l1d_stream_data_prove` (21 grant, read, probe,
+assertions, 7 minutes), `coh_l1d_stream_data_prove` (21 grant, read, probe,
 snapshot and atomic assertions, 39 minutes), and
 `coh_l1d_stream_prove` (138 remaining control assertions, 40 minutes);
 `coh_l1d_stream_snapshot_prove` proves the absorbed-PutM ownership

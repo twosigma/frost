@@ -1727,8 +1727,8 @@ jobs:
           - shard: Coherence L1D four-way data
             pytest_filter: coh_l1d_ways_data
             timeout_minutes: 270
-          # The L1D control BMCs and single-endpoint cover with cbo.zero writes,
-          # and the matching full-line and withdrawn-put control BMCs, each run
+          # The L1D control BMCs with cbo.zero writes and the matching
+          # full-line and withdrawn-put control BMCs each run
           # in exhaustive assertion partitions at depth 40. Each allows 275
           # minutes in a 360-minute job, with ten minutes for setup.
           - shard: Coherence L1D zero control
@@ -1781,7 +1781,7 @@ jobs:
           # Upper-sector request exclusion with the store queue's hints free, by
           # holding endpoint: endpoints 0 and 2 share a job (195 minutes of
           # allowances); endpoint 1's case, split by the operation in
-          # operation_q, has its own (110 minutes). Its 155-minute job keeps the
+          # operation_q, has its own (111 minutes). Its 155-minute job keeps the
           # task allowances plus ten minutes of setup below 80% of the limit.
           - shard: Coherence L1D zero stream, hinted endpoints 0 and 2
             pytest_filter: >-
