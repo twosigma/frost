@@ -14,7 +14,7 @@ combinational dependencies now sample at the consuming rising edge, retaining
 the same expressions and conditions. Four processes compare constants or
 registered copies and retain their immediate checks. The other 246 processes
 are proof-only combinational branches, including helpers that already sampled
-on a clock edge in simulation. They are unchanged.
+on a clock edge in simulation. Their formal views are unchanged.
 
 Simulation reference calculations private to one assertion process are sampled
 with its assertions. Shared references remain combinational so every clocked
@@ -39,6 +39,40 @@ transition as the original immediate assertion. Edge sampling avoids depending
 on deferred-immediate scheduling in this simulator. A sampled violation still
 fails on the edge where consuming sequential logic would accept an incorrect
 decision.
+
+## Audit after merging main
+
+The audit was repeated after merging `f98c76d43`, scanning all 284 tracked RTL
+files, including conditional define branches and all clocked processes. The
+normal simulation configurations, with and without coverage and
+`FROST_SIM_ASSERTIONS`, retain only the four safe combinational assertion
+processes listed above. No clocked process writes a module-scope reference
+with a blocking assignment that another clocked process reads.
+
+Main added readiness identities in `reservation_station` under
+`COHERENT_RS_CONTROL_LOCAL_PROOF`. Coverage alone does not define that macro,
+so those particular checks were absent from ordinary simulation. Their
+reference vectors remain combinational. Simulation now checks the same
+identities on every rising edge, including when the local proof macro is
+explicitly enabled. The original combinational checks remain token-identical
+under `FORMAL` and `SYNTHESIS`. The existing second-port selection check and
+its reset guard are unchanged.
+
+These locations refer to `f98c76d43`:
+
+| Process | Assertion lines | Simulation checks |
+| --- | --- | --- |
+| `hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv:1837` | `1838`, `1839` | `p_primary_readiness_exact`, `p_port1_readiness_exact` |
+| `hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv:2628` | `2630`, `2631` | `p_ready_choice_exact`, `p_lower_choice_exact`; the existing local-proof selector identities also sample on the edge when that macro is enabled |
+
+The remaining local-proof-only branches are excluded from ordinary simulation;
+their guards and formal checks are retained. Formal and synthesis token
+identity is checked against the merged main revision across all 284 RTL files,
+with other macros preserved symbolically. The reservation-station and wrapper
+benches, including the INT, MEM and MUL station cases and back-to-back wakeup
+suite, run with coverage enabled.
+
+## Original audit locations
 
 | Process (before change) | Assertion lines (before change) | Disposition |
 | --- | --- | --- |

@@ -54,6 +54,10 @@ module rs_mem_broadcast_formal #(
     input logic i_fwd_wake_valid,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_fwd_wake_tag,
     input logic [riscv_pkg::FLEN-1:0] i_fwd_value,
+    input logic [riscv_pkg::FLEN-1:0] i_b2b_value,
+    input logic [riscv_pkg::FLEN-1:0] i_b2b_value_2,
+    input logic [1:0] i_b2b_lane_valid,
+    input logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_b2b_lane_tag,
     input logic i_fu_ready_2,
     input logic [2:0] i_pre_issue_raw_valid,
     input logic [3*riscv_pkg::ReorderBufferTagWidth-1:0] i_pre_issue_raw_tags,
@@ -82,11 +86,15 @@ module rs_mem_broadcast_formal #(
         .SPECULATIVE_DATA_WRITES(1'b1),
         .BROADCAST_FREE_SOURCE_VALUES(broadcast != 0),
         .FORMAL_STANDALONE_ENV(1'b0),
-        .TRUST_DISPATCH_VALID(1'b1)
+        .TRUST_DISPATCH_VALID(1'b1),
+        .B2B_WAKEUP(1'b1),
+        .B2B_EXTERNAL_LANES(1'b1)
     ) dut (
         .o_full(),
         .o_full_for_2(),
         .o_issue(),
+        .o_b2b_lane_valid(),
+        .o_b2b_lane_tag(),
         .o_issue_writes_cdb_hint(),
         .o_branch_predicate_tag(),
         .o_issue_is_jalr(),

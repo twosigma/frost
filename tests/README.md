@@ -1976,10 +1976,10 @@ assertions from `predictor_fetch_contract.sv` and uses them as input assumptions
 Each target and task is a separate pytest case. Fast checks compare every SBY
 task list with the runner registration; selecting no matching task is an error.
 The Tomasulo wrapper job contains all ten wrapper tasks and both registered
-commit-bus tasks. The remaining 29 Block proofs tasks keep a separate job;
-each job allows 180 minutes. Fast checks require disjoint, exhaustive placement
+commit-bus tasks and allows 234 minutes. The remaining 29 Block proofs tasks
+keep a separate job, which allows 184 minutes. Fast checks require disjoint, exhaustive placement
 and enforce at least 2.2 times the measured runtime, as documented in the formal guide.
-The Primitive forms job runs `rs_payload_twin:cover_cmo_request` to require a
+The Payload twin job runs `rs_payload_twin:cover_cmo_request` to require a
 simultaneous CMO request from both copies at the second commit comparison’s depth.
 
 In the Frontend and predictor shard, `test_predictor_mutations.py` changes one

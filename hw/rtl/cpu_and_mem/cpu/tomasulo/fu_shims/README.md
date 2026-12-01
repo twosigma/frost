@@ -30,7 +30,10 @@ go to `int_muldiv_shim`, and the shim asserts in simulation that none arrive
 here. The tag travels with the data and `o_fu_busy` is tied low. Back-pressure
 comes from the adapters: a pending ALU2 adapter deasserts port 1's ready, and
 while the ALU adapter is pending, port 0 presents only when its result can pass
-through the idle ALU2 adapter (tomasulo_wrapper README).
+through the idle ALU2 adapter (tomasulo_wrapper README). Each shim's result
+also goes to INT_RS, MEM_RS and MUL_RS, which give it to an operation that
+issues on it in the same cycle (reservation station README, back-to-back
+wakeup).
 
 The RS sends conditional branches and JALR only to port 0, so only
 `u_alu_shim` sees them. Conditional branches do not write the CDB:

@@ -1794,6 +1794,9 @@ module coherence_l1d #(
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst && active && phase_q == LookupWait && array_valid &&
         operation_q == GrantOp && !selected_grant_store && array_hit)
+`ifdef GRANT_CHECK_EP
+      if (grant_ep_q == EpBits'(`GRANT_CHECK_EP))
+`endif
       p_grant_keeps_modified : assert (array_state != coherence_pkg::Modified);
 `ifndef FORMAL
   // A prefetch acquires only a sector that is absent, and its endpoint holds
