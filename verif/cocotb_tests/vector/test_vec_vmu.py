@@ -631,3 +631,95 @@ async def test_checked_sector_loads(dut: Any) -> None:
                 await edge(dut)
             else:
                 raise AssertionError(f"sector did not drain: {stride2=} {case=}")
+
+
+@cocotb.test()
+async def test_response_class_handoff(dut: Any) -> None:
+    """A waiting command cannot change the outstanding response's error class."""
+    # Alternate retired spans and checked loads without resetting. The final
+    # ordinary response faults while another checked command waits to enter.
+    commands = [(0, 0), (1, 0), (0, 0), (1, 1), (0, 1), (1, 0)]
+    ppnbits = len(dut.i_seg0) - 15
+    put(
+        dut,
+        clk=0,
+        rst=1,
+        fatal_stop=0,
+        cmd_valid=0,
+        ppn0=0x83000,
+        ppn1=0x83100,
+        page_offset=0,
+        first_elem=0,
+        last_elem=3,
+        eew_log2=0,
+        row_stride=0,
+        row_count=1,
+        active_mask=15,
+        is_store=0,
+        vd_vs3=8,
+        vmt_idx=2,
+        free_vmt_on_done=1,
+        seg0=(1 << (ppnbits + 14)) | (0x83000 << 14),
+        seg1=0,
+        xr_data=0,
+        lc_req_ready=1,
+        lc_resp_valid=0,
+        lc_resp_id=2,
+        lc_resp_data=int.from_bytes(bytes(range(32)), "little"),
+        lc_resp_error=0,
+    )
+    await edge(dut)
+    await edge(dut)
+    put(dut, rst=0)
+    accepted = issued = completed = releases = writes = 0
+    pending = None
+    held_classes: set[int] = set()
+    for cycle in range(200):
+        checked, _ = commands[accepted]
+        put(
+            dut,
+            cmd_valid=1,
+            run_sector=checked,
+            free_vmt_on_done=1 - checked,
+            lc_resp_valid=0,
+            lc_resp_error=0,
+        )
+        if pending is not None and cycle == pending[0]:
+            _, rid, index = pending
+            put(dut, lc_resp_valid=1, lc_resp_id=rid, lc_resp_error=commands[index][1])
+            pending = None
+        await Timer(1, unit="ns")
+        if int(dut.o_fatal.value):
+            assert (accepted, issued, completed, releases, writes) == (5, 5, 4, 2, 3)
+            assert held_classes == {0, 1}
+            assert int(dut.o_fatal_addr.value) == 0x83000000
+            assert not int(dut.o_xw_en.value)
+            assert not int(dut.o_done.value)
+            assert not int(dut.o_vmt_done_valid.value)
+            break
+        if pending is not None:
+            held_classes.add(checked)
+            assert not int(dut.o_ready.value)
+        if int(dut.o_ready.value):
+            accepted += 1
+        if int(dut.o_lc_req_valid.value):
+            assert pending is None and issued < accepted
+            assert int(dut.o_lc_req_addr.value) == 0x83000000
+            pending = (cycle + 9, int(dut.o_lc_req_id.value), issued)
+            issued += 1
+        if int(dut.o_xw_en.value):
+            assert int(dut.o_xw_addr.value) == 8
+            assert int(dut.o_xw_be.value) == 15
+            assert int(dut.o_xw_data.value) & 0xFFFFFFFF == 0x03020100
+            writes += 1
+        if int(dut.o_done.value):
+            checked_done, error = commands[completed]
+            assert int(dut.o_run_error.value) == error
+            assert int(dut.o_vmt_done_valid.value) == 1 - checked_done
+            releases += int(dut.o_vmt_done_valid.value)
+            completed += 1
+        await edge(dut)
+    else:
+        raise AssertionError(
+            "alternating response classes did not reach the final fault"
+        )

@@ -1200,6 +1200,9 @@ group boundaries. `test_checked_sector_loads` checks byte-accurate FF/stride-8
 writeback, masked holes, error completion without writes, and cancellation before
 issue, while queued, in flight and during writeback. FROST has no PMP; these
 checks exercise its implemented Sv39, PMA and PBMT access controls.
+`test_response_class_handoff` alternates retired spans and checked sectors
+without reset, including both response-error classes while the next command
+waits, and checks writes, completion and VMT release.
 The head-control bench additionally cancels unpublished preparation across
 span, walk and holding phases on head/configuration/privilege/interrupt/flush
 changes. It delays obsolete replies across cancellation, checks store drain

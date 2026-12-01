@@ -494,28 +494,28 @@ module vec_vmu #(
   // --------------------------------------------------------------------------
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      issue_state_q    <= VMU_IDLE;
-      wb_state_q       <= WB_IDLE;
-      alloc_ptr_q      <= '0;
-      buf_valid_q      <= '0;
-      buf_ready_q      <= '0;
-      xw_en_q          <= 1'b0;
-      fatal_q          <= 1'b0;
-      fatal_addr_q     <= '0;
-      ctx_live_q       <= '0;
-      ctx_load_mask_q  <= '0;
-      ctx_store_mask_q <= '0;
-      ctx_done_q       <= '0;
-      ctx_issuing_q    <= '0;
-      ctx_sector_q     <= '0;
-      ctx_error_q      <= '0;
-      ctx_cancel_q     <= '0;
+      issue_state_q     <= VMU_IDLE;
+      wb_state_q        <= WB_IDLE;
+      alloc_ptr_q       <= '0;
+      buf_valid_q       <= '0;
+      buf_ready_q       <= '0;
+      xw_en_q           <= 1'b0;
+      fatal_q           <= 1'b0;
+      fatal_addr_q      <= '0;
+      ctx_live_q        <= '0;
+      ctx_load_mask_q   <= '0;
+      ctx_store_mask_q  <= '0;
+      ctx_done_q        <= '0;
+      ctx_issuing_q     <= '0;
+      ctx_sector_q      <= '0;
+      ctx_error_q       <= '0;
+      ctx_cancel_q      <= '0;
       response_sector_q <= 1'b0;
-      pay_valid_q      <= '0;
-      pay_wr_q         <= 1'b0;
-      pay_rd_q         <= 1'b0;
-      cmd_seen_q       <= 1'b0;
-      cmd_clear_q      <= 1'b0;
+      pay_valid_q       <= '0;
+      pay_wr_q          <= 1'b0;
+      pay_rd_q          <= 1'b0;
+      cmd_seen_q        <= 1'b0;
+      cmd_clear_q       <= 1'b0;
     end else begin
       cmd_seen_q <= i_cmd_valid && !cmd_accept;
       cmd_clear_q <= !cmd_conflict;
