@@ -31,6 +31,10 @@
  * wait for older stores to drain with or without the shield, so it is taken
  * after they drain, once. The cached data must read back intact.
  *
+ * Last, with interrupts off, device stores back to back for well over 4096
+ * cycles keep the shield up from one store to the next. The shield check
+ * counts each access on its own, so they must not trip its service bound.
+ *
  * With STALL_EXTERNAL_WINDOW defined, the device store goes to the external
  * AXI4-Lite window instead (EXT_AXIL_WINDOW=1), which the bench never
  * answers. Once the stores ahead of it drain, the shield stays up with
@@ -121,6 +125,15 @@ int main(void)
     }
     disable_interrupts();
     disable_timer_interrupt();
+
+    /* Device stores back to back, with interrupts off. */
+    register volatile uint32_t *msip_p __asm__("a1") = &MSIP;
+    __asm__ volatile(".rept 1024\n"
+                     "  sw zero, 0(a1)\n"
+                     ".endr\n"
+                     :
+                     : "r"(msip_p)
+                     : "memory");
 
     unsigned bad =
         check_lines(0u, 0x5a5a5a5a5a5a5a5aull) + check_lines(LINES, 0xa5a5a5a5a5a5a5a5ull);

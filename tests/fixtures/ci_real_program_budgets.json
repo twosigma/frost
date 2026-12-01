@@ -79,7 +79,7 @@
       "debug_openocd_test": 2318,
       "debug_progbuf_btb_test": 68,
       "debug_test": 3021,
-      "device_shield_test": 60,
+      "device_shield_test": 80,
       "dma_torture": 602,
       "dma_torture_equal_lines": 601,
       "dma_torture_link1": 792,
@@ -231,6 +231,7 @@
       "vec_crypto_exec_test_v256": 48,
       "vec_crypto_irq_test_v256": 240,
       "vec_debug_partial": 1400,
+      "vec_device_shield_test_v256": 80,
       "vec_ff_test_v256": 187,
       "vec_fp_test_v256": 395,
       "vec_index_test_v256": 731,
@@ -239,6 +240,9 @@
       "vec_mem_source_eew_test_v256": 187,
       "vec_mem_test_v256": 651,
       "vec_order_test_v256": 1037,
+      "vec_perf_bench_v128": 1200,
+      "vec_perf_bench_v256": 1400,
+      "vec_perf_bench_v512": 1800,
       "vec_segment_test_v256": 778,
       "vec_source_eew_test_v256": 14,
       "vec_state_test": 768,
@@ -451,6 +455,7 @@
       "vec_crypto_exec_test_v256": 46,
       "vec_crypto_irq_test_v256": 791,
       "vec_debug_partial": 1100,
+      "vec_device_shield_test_v256": 120,
       "vec_ff_test_v256": 154,
       "vec_fp_test_v256": 166,
       "vec_index_test_v256": 542,
@@ -528,7 +533,8 @@
       "Zicboz clearing benchmark": 110,
       "Zicboz eviction": 136,
       "Zicboz large cache": 129,
-      "Zicboz pages": 225
+      "Zicboz pages": 225,
+      "Vector programs, scalar comparisons": 500
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -572,5 +578,8 @@
       "OpenSBI smoke": 10107,
       "OpenSBI smoke, no misaligned hardware": 10058
     }
+  },
+  "projection_notes": {
+    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements."
   }
 }
