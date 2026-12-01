@@ -20,8 +20,10 @@ zero honor the rounding mode.
 `vec_ordered_sum` is the integration boundary: request valid, source width,
 accumulator width, rounding mode, source and accumulator enter; result valid,
 result bits and flags leave. Widths remain fixed until completion. An exact
-`vec_f2f` conversion precedes a widening add and its NV flag follows the
-result. Same-width operations bypass conversion. FP16 ordinary reductions,
+nine-register `vec_f2f` conversion precedes a widening add and its NV flag
+follows the result. This gives thirteen/fourteen registers through the
+widening unit before executor state overhead. Same-width operations bypass
+conversion. FP16 ordinary reductions,
 unordered reductions and other arithmetic continue through `vec_fp_lane`.
 
 `vec_fp_exec` selects this unit only for `vfredosum` at FP32/FP64 and

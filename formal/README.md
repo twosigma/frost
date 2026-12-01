@@ -462,11 +462,17 @@ cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
 180), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
 shim, engine-op and mutation proofs alongside the store-queue vector hold
-proofs, 140), Vector head MMU (all `vec_head_mmu` tasks, 140), and Other tasks (215, sized by its measured plan plus setup under 80%). Other tasks takes every task that no
+proofs, 140), Ordered FP add (all `vec_ordered_add` tasks, 240), Vector head MMU (all `vec_head_mmu` tasks, 140), and Other tasks (215, sized by its measured plan plus setup under 80%). Other tasks takes every task that no
 other job selects, so new small equivalence proofs and block proofs go there
 unless they belong to one of the named areas; the fast test that requires
 exactly one job per task checks the placement.
 Job limits include image setup.
+
+The ordered-add comparison measured 242 s for FP32 and 1,201 s for FP64.
+FP64 has a 2,700 s task and runner allowance, above 2.2 times its measured
+run; the other three tasks retain 2,400 s allowances. Their dedicated CI job
+allows 240 minutes: 9,900 s of task allowances plus 600 s overhead is below
+80% of 14,400 s. The comparison depth and symbolic inputs are unchanged.
 
 The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper
 and 29 in Block proofs. The newest completed main measurements before the
@@ -504,19 +510,12 @@ inside the image to repeat the measurements.
 | `tomasulo_wrapper` | 10 | 2,784.04 | 3,832.37 |
 | `tomasulo_wrapper_commit_bus` | 2 | 107.76 | 113.87 |
 | `cache_flash_valid` | 6 | 709.19 | 722.78 |
-| `vec_ordered_add` | FP32/FP64 results, all five flags and the delayed valid schedule equal the existing `vec_fma` add path at depth 20 (`add32_bmc`, `add64_bmc`). Every operand bit, all five legal rounding modes, input-valid gaps and reset are symbolic; neither arithmetic datapath is abstracted. Only the first reset is forced. `add32_cover` and `add64_cover` reach a result, NV, OF and negative zero under the same environment. The four/five-register result is delayed to match the existing fifteen-register path. This checks a bounded pipeline history, not an unbounded induction result. |
 | `vec_vmt` | 2 | 87.59 | 90.05 |
 | `reservation_station` | 4 | 435.24 | 435.91 |
 | `rs_mem_broadcast` | 3 | 76.03 | 77.09 |
 | `rat_checkpoint_restore` | 9 | 818.48 | 873.34 |
 | `home_seat_next_equiv` | 4 | 251.93 | 255.67 |
 | `rs_payload_twin` (operand task) | 1 | 1,185.02 | 1,185.02 |
-
-The ordered-add comparison measured 242 s for FP32 and 1,201 s for FP64.
-FP64 has a 2,700 s task and runner allowance, above 2.2 times its measured
-run; the other three tasks retain 2,400 s allowances. Their dedicated CI job
-allows 240 minutes: 9,900 s of task allowances plus 600 s overhead is below
-80% of 14,400 s. The comparison depth and symbolic inputs are unchanged.
 
 The resulting job budgets include the conservative setup allowance:
 
@@ -1005,6 +1004,7 @@ count.
 | `coherent_store_pma_twin` | The store page decoder's primitive form (the LUT6s that test seven groups of upper base bits for all zeros and all ones, and the final LUT5) equals its portable form at the 1 GiB and 2 GiB DDR sizes, where its bounded-map form holds those primitives. Both forms open undefined values, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
 | `cdb_arbiter` | The two-lane grant tree equals a reference priority scan. Grants are one-hot per lane, disjoint, at most two, and only to valid requesters, and a kill clears both CDB valid bits and the visible grants. Assumes the ALU value-source rule: a live value belongs to a valid completion and equals its value, and otherwise the fallback value does |
 | `divider` | Results equal RISC-V division and remainder at 8 bits, including signed, unsigned, divide by zero, overflow and W forms (`bmc_width8`). At 64 bits, `prove_width64` proves setup and recurrence control, held completion and cancellation, unbounded. Arithmetic values and a global latency bound at 64 bits are outside that proof. See below |
+| `vec_ordered_add` | FP32/FP64 results, all five flags and the delayed valid schedule equal the existing `vec_fma` add path at depth 20 (`add32_bmc`, `add64_bmc`). Every operand bit, all five legal rounding modes, input-valid gaps and reset are symbolic; neither arithmetic datapath is abstracted. Only the first reset is forced. `add32_cover` and `add64_cover` reach a result, NV, OF and negative zero under the same environment. The four/five-register result is delayed to match the existing fifteen-register path. This checks a bounded pipeline history, not an unbounded induction result. |
 | `fp_shim` | Busy exactly while the engine holds an operation, results only while busy and with the tag of the latest operation, a kill frees the engine on the next cycle, and no later result for an operation a flush squashed (a result in the flush cycle itself is the CDB adapter's to drop). The engine is replaced by a model with arbitrary latency, results, and flags. Assumes FP_RS issues only while the shim is not busy |
 | `fp_shim_pipe` | Unbounded tracker and FIFO control with the production pipeline and delayed launch squash. A forward wake names the next tail tag. A squashed tag cannot complete or wake before reuse, a live tag completes at most once, and total occupancy stays within 16. Assumes a free engine, a pipeline credit and a fresh live tag for their respective issues, and the station's bubble after a squashed engine launch. Arithmetic results are arbitrary. |
 | `fp_launch_squash` | With the engine-only shim, both launch modes match a launch-gated reference on busy, completion valid and every field of a valid completion. The engines use the multiplier's registered reduction and valid pipelines. Each cycle the four combinational tile products are arbitrary and shared for equal operand pairs. After reset the proof also checks that the launched product is valid on the engine's capture cycle. Unbounded under equal initial data state, no issue while busy and, with `LAUNCH_SQUASH=1`, a bubble after a flushed issue |
