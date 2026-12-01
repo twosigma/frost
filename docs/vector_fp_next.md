@@ -45,10 +45,11 @@ completed numerical and cycle results, resource counts and remaining gates.
 ## I50: independent work while an earlier instruction drains
 
 After E7 passes, separate instruction ownership from element-lane occupancy.
-Keep a bounded set of instruction contexts with their operation, captured
-scalar operand, rounding mode, masks, source/destination widths, indices and
-flag accumulator. An active context's read/write register masks remain live
-until its operand reads and destination writes finish. Admission checks RAW,
+Keep two instruction contexts with register masks, pending-write counts,
+producer completion and flags. One operand producer holds the operation,
+captured scalar operand, rounding mode, widths, indices and VRF snapshots.
+An active context's read/write register masks remain live through ordered
+completion after its destination writes finish. Admission checks RAW,
 WAW and WAR against every older context and uses the existing VMU hazard mask.
 Integer, cryptographic and ordered operations retain their existing sequencing
 unless the overlap protocol explicitly proves them safe.
@@ -69,3 +70,74 @@ dependencies and VMU conflicts, mixed-format/unit returns, masking and precise
 flags. Measure softmax, layer normalization and explicit FP16 widening, then
 repeat the complete E7 gate set. Memory service changes remain in the separate
 vector-memory item. Full beat-width expansion is outside this sequence.
+
+## I50 ownership and return protocol
+
+Use two instruction contexts with one operand producer and the existing two
+physical lanes. A context retains only live register masks, a pending-write
+count, producer completion and accumulated flags. The producer alone holds the
+current instruction, scalar operand, rounding mode and wide VRF snapshots. It
+releases those registers after its final reads and launches, allowing an
+independent instruction to enter while older returns drain. Iterative units,
+reductions, mask destinations, slides and non-broadcast moves remain exclusive
+among FP instructions. An idle FP backend may admit any legal instruction
+alongside a disjoint active VMU transfer; its arithmetic sequence is unchanged.
+
+Admission compares the incoming read/write union against every live write
+mask, and the incoming write mask against every live read/write union. These
+checks cover RAW, WAW and WAR, including mask-register reads, widened groups
+and destination operands. Keep masks until ordered completion after actual
+writes. The existing VMU load/store hazard mask also gates FP admission.
+Integer and cryptographic admission retain their existing rules. VMU commands
+still wait for engine idle; this change permits incoming FP work alongside an
+already active VMU transfer without changing memory launch or translation.
+
+Each arithmetic beat's FIFO entry carries its context ID, destination base,
+destination width, aligned element index and active slots. Registered returns
+and packed writes use that metadata rather than the current producer's fields.
+Every launched beat reserves a write in its context; only an actual VRF write
+releases that reservation. Ordered completion waits for producer completion
+and zero pending writes, then publishes one nonzero-only flag pulse. Completion
+also has a separate indication for instructions with zero flags. Consecutive
+completions retain distinct flag values, and global idle waits for all contexts,
+returned data, pending writes and the last flag pulse. Reset drops validity
+through the entire ownership chain.
+
+Different fixed-latency units share a small register calendar in each lane.
+The calendar carries only result-selector metadata; the existing result mux and
+output register remain. A launch reserves its future return position, and the
+executor admits later launches only when their return is strictly later than
+the previous reserved return. Equal-latency streams retain one beat per cycle.
+This keeps the destination FIFO in order and prevents simultaneous packed
+writes without adding VRF ports. A separate entry-stage guard prevents a direct
+FMA from colliding with an older widened operation as it enters the shared
+arithmetic core. Iterative operations remain exclusive and use their existing
+ready/valid protocol.
+
+Broadcasts participate in overlap because they account for most measured
+independent softmax waits. Reuse the existing serial write registers as a tagged
+one-entry pending broadcast write. Packed arithmetic writes have priority;
+a broadcast holds its payload until granted. On the final broadcast formatting
+edge, the producer may accept an independent instruction while the old payload
+enters this pending register. The old context remains live through the actual
+write and completion. Multi-register broadcasts wait for buffer capacity before
+advancing. No extra wide payload register or VRF port is introduced.
+
+The single-entry auxiliary write mask clears on an FP admission. Live FP write
+masks instead join the engine's aggregate write mask, preserving protection for
+off-head vector-to-scalar reads. Keep the existing one-cycle issue guard and
+all non-FP admission behavior. A newly allocated context captures metadata only
+once; an older completion never clears a younger context's mask or flags.
+
+Verification adds mixed formats, functional units and rounding modes; deadline
+collisions and widened-FMA reentry; reset with both contexts occupied; precise
+per-instruction flags; broadcasts competing with returned arithmetic writes;
+and all three register dependencies, including aliases and mask/group hazards.
+A standalone unit-level check exercises disjoint and conflicting active VMU
+loads/stores. Frozen benchmark traces must witness two live FP contexts and
+FP/VMU overlap, particularly for softmax, layer normalization and explicit FP16
+widening. Repeat the complete arithmetic checkpoint's numerical, performance,
+scalar-control and repository gates before delivery.
+
+E7's completed checkpoint is `952eed61f0714ae900809935d66bf7a343cf456c`.
+This ownership protocol is recorded before its RTL changes.
