@@ -31,7 +31,9 @@ unordered reductions and other arithmetic continue through `vec_fp_lane`.
 step within the current source-register snapshot. At register boundaries it
 returns to the existing read sequence. The next source and continuation
 decision are registered while the current add is in flight. Masked elements
-retain the previous accumulator and contribute no flags. Widening steps use the existing serial
+retain the previous accumulator and contribute no flags. Operand and result
+selection use the stable width and continuation state; result valid qualifies
+the next launch. Widening steps use the existing serial
 launch sequence. No reduction step moves ahead of its predecessor.
 
 The cocotb `vec_ordered_add32/64` benches compare both arithmetic paths with

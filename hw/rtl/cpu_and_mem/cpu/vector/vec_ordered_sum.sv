@@ -44,6 +44,8 @@ module vec_ordered_sum (
   logic [1:0] result_valid;
   logic [1:0][63:0] result;
   logic [1:0][4:0] flags;
+  logic widening;
+  assign widening = i_aw != i_dw;
   for (genvar d = 2; d <= 3; d++) begin : g_format
     localparam int DW = 8 << d;
     localparam int SW = DW / 2;
@@ -62,7 +64,7 @@ module vec_ordered_sum (
     ) u_widen (
         .i_clk(i_clk),
         .i_rst(i_rst),
-        .i_valid(i_valid && i_dw == 2'(d) && i_aw != i_dw),
+        .i_valid(i_valid && i_dw == 2'(d) && widening),
         .i_rm(3'd0),
         .i_a(i_a[SW-1:0]),
         .o_valid(cv_valid),
@@ -75,10 +77,10 @@ module vec_ordered_sum (
     ) u_add (
         .i_clk(i_clk),
         .i_rst(i_rst),
-        .i_valid(cv_valid || (i_valid && i_dw == 2'(d) && i_aw == i_dw)),
-        .i_rm(cv_valid ? rm_q[8] : i_rm),
-        .i_a(cv_valid ? cv_result : i_a[DW-1:0]),
-        .i_b(cv_valid ? acc_q[8][DW-1:0] : i_acc[DW-1:0]),
+        .i_valid(cv_valid || (i_valid && i_dw == 2'(d) && !widening)),
+        .i_rm(widening ? rm_q[8] : i_rm),
+        .i_a(widening ? cv_result : i_a[DW-1:0]),
+        .i_b(widening ? acc_q[8][DW-1:0] : i_acc[DW-1:0]),
         .o_valid(result_valid[d-2]),
         .o_result(add_result),
         .o_flags(add_flags)
@@ -90,6 +92,6 @@ module vec_ordered_sum (
     assign flags[d-2]  = add_flags | {invalid_q[Stages-1], 4'b0};
   end
   assign o_valid  = |result_valid;
-  assign o_result = result_valid[1] ? result[1] : result[0];
-  assign o_flags  = result_valid[1] ? flags[1] : flags[0];
+  assign o_result = i_dw == 3 ? result[1] : result[0];
+  assign o_flags  = i_dw == 3 ? flags[1] : flags[0];
 endmodule

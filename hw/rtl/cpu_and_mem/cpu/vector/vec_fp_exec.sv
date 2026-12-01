@@ -178,10 +178,12 @@ module vec_fp_exec #(
   logic [63:0] lane_result;
   logic [4:0] lane_flags;
   logic regular_valid, ordered_valid, ordered_launch, ordered_continue, serial_start;
+  logic ordered_feedback;
   logic [63:0] regular_result, ordered_result, ordered_next_a_q;
   logic [4:0] regular_flags, ordered_flags;
   logic ordered_next_active_q, ordered_more_q;
-  assign ordered_continue = state == WAIT_RESULT && ordered_valid && ordered_more_q;
+  assign ordered_feedback = state == WAIT_RESULT && ordered_more_q;
+  assign ordered_continue = ordered_feedback && ordered_valid;
   assign ordered_launch = ordered_sum_q && (state == LAUNCH || ordered_continue);
   assign lane_valid = ordered_sum_q ? ordered_valid : regular_valid;
   assign lane_result = ordered_sum_q ? ordered_result : regular_result;
@@ -193,8 +195,8 @@ module vec_fp_exec #(
       .i_aw(aw),
       .i_dw(dw),
       .i_rm(lane_rm_q),
-      .i_a(ordered_continue ? ordered_next_a_q : a_q),
-      .i_acc(ordered_continue && active_q ? ordered_result : acc_q),
+      .i_a(ordered_feedback ? ordered_next_a_q : a_q),
+      .i_acc(ordered_feedback && active_q ? ordered_result : acc_q),
       .o_valid(ordered_valid),
       .o_result(ordered_result),
       .o_flags(ordered_flags)
