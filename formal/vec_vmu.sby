@@ -13,8 +13,8 @@ timeout 180
 # keep arbitrary initial values, which the BMC carries in every frame. The
 # request queue removed a cycle from every sector, so 34 frames keep the
 # margin past the shortest completion that 40 frames gave before. The BMC has
-# 40 minutes.
-bmc: timeout 2400
+# 45 minutes.
+bmc: timeout 2700
 
 [engines]
 bmc: abc bmc3

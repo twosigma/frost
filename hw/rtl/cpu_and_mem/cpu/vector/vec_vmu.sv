@@ -828,7 +828,7 @@ module vec_vmu #(
       // A presented command holds still until the unit takes it: the
       // registered ordering check is made from the command a cycle earlier.
       assert (!(cmd_seen_q && i_cmd_valid) || (cmd_hold == cmd_hold_q));
-      // The registered reported masks follow the context flags exactly, and
+      // The reported masks follow the context flags exactly, and
       // the kept masks predict them.
       assert ((o_load_mask == ref_load_mask) && (o_store_mask == ref_store_mask));
       if (!$past(i_rst)) begin

@@ -652,7 +652,7 @@ module vec_unit #(
 
   // Queued instructions run beside an active VMU transfer unless they read
   // or write a load's destination registers or write a store's source
-  // registers (vmu_hazard, from per-register masks registered on launch).
+  // registers (vmu_hazard, from context groups gated by their report flags).
   // Multi-cycle auxiliary executors also wait for an idle engine and receive
   // pre-decoded per-executor issue pulses.
   logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_non_grp;

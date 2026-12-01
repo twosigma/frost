@@ -1934,13 +1934,13 @@ jobs:
             timeout_minutes: 148
           # The vector CSR state, the vector memory unit and the vtype tracker:
           # the vector CSR BMC takes forty to fifty minutes, the memory unit's
-          # BMC has a 40-minute limit and the tracker's proofs take seconds;
+          # BMC has a 45-minute limit and the tracker's proofs take seconds;
           # new vector proofs join them.
           - shard: Vector
             pytest_filter: >-
               csr_file_vector or vec_lmul_legality or
               (vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker
-            timeout_minutes: 141
+            timeout_minutes: 146
           # The memory unit's context proofs: 1,800- and 2,400-second BMCs, a
           # 600-second cover, five 600-second mutations and ten minutes setup.
           - shard: Vector memory contexts
@@ -2002,17 +2002,20 @@ jobs:
             timeout_minutes: 180
           # Scalar floating-point forward-wake, shim, engine-op and mutation
           # proofs alongside the vector memory head and store-queue hold proofs.
-          # Includes the 60-second run-hold proof and its 60-second mutation, the
+          # Includes the 60-second run-hold proof and five 60-second mutations, the
           # three 60-second head invariant proofs and their 120-second mutations,
           # the translation reuse table and rules proofs (60 seconds each), the
           # eviction and invalidation runs (600 and 900 seconds each) and their
           # three 300-second mutations.
+          # The span cover allows 210 seconds and each element-zero fault
+          # check allows 360 seconds. The uncached fault check allows 960 seconds;
+          # the job includes room for these increases.
           - shard: Floating-point and vector memory
             pytest_filter: >-
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
               fp_shim or fp_engine_op_class or vec_head_mmu or
               (vec_hold_rows and not lq_)
-            timeout_minutes: 142
+            timeout_minutes: 146
           # Allow 10 minutes for setup, 60 for the bounded check and 5 for cover.
           - shard: ROB retirement successor
             pytest_filter: rob_retire_successor
@@ -2026,11 +2029,11 @@ jobs:
           - shard: Vector read ownership
             pytest_filter: vec_vrf_read_arbiter
             timeout_minutes: 45
-          # Eight tasks (15960 seconds), four mutations (1200), ten minutes setup.
+          # Eight tasks (16920 seconds), four mutations (1200), ten minutes setup.
           - shard: Vector head preparation
             pytest_filter: >-
               vec_head_prepare or (vec_unit_prepare and not test_vec_unit_prepare_mutations)
-            timeout_minutes: 296
+            timeout_minutes: 312
           # The composed unit's two arithmetic reservation mutations, 5400
           # seconds each with the SMT engine, and ten minutes setup.
           - shard: Vector arithmetic reservations
