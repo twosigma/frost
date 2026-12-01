@@ -76,6 +76,11 @@ class CryptoIrqWatch:
         cocotb.log.info(
             "Crypto trap events VLEN=%d: %s", self.vlen, sorted(self.hits.items())
         )
+        cocotb.log.info(
+            "SHA-256 trap events VLEN=%d: %s",
+            self.vlen,
+            sorted(self.sha256_hits.items()),
+        )
         events: tuple[str, ...] = ("interrupt", "exception", "flush")
         if self.vlen == 128:
             events += ("read_gap", "write_gap")
@@ -84,11 +89,6 @@ class CryptoIrqWatch:
                 assert self.hits[f6, event], (
                     f"SHA funct6={f6:#x} missed {event}: {self.hits}"
                 )
-        cocotb.log.info(
-            "SHA-256 trap events VLEN=%d: %s",
-            self.vlen,
-            sorted(self.sha256_hits.items()),
-        )
         for f6 in (0x2D, 0x2E, 0x2F):
             for event in ("interrupt", "exception", "flush"):
                 assert self.sha256_hits[f6, event], (

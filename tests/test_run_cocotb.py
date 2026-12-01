@@ -1478,8 +1478,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Timer interrupts in each cycle of a crypto instruction's ROB-head service "
                 f"and engine execution at VLEN {vlen}, with a handler that saves, changes "
-                "and restores vector state; SHA-512 beat gaps, younger ECALLs and a "
-                "dependent scalar read of the second destination register"
+                "and restores vector state; forward and reverse SHA-512 beat-gap sweeps "
+                "at VLEN 128, younger ECALLs and dependent scalar reads for both SHA widths"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),

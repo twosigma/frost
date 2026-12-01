@@ -1734,8 +1734,11 @@ everything. The registers it saves must be the instruction's sources when
 after it. The result, vl, vtype and vstart after the handler must equal an
 uninterrupted run's. The cases are `vaesz.vs`, `vaesz.vs` directly after
 `csrw vstart`, `vclmul.vv`, and `vsha2ms/ch/cl` at e32/m2 and e64/m2.
-For each SHA form the simulation monitor requires an accepted timer interrupt
+For each SHA-512 form the simulation monitor requires an accepted timer interrupt
 between the two operand beats and between the two result beats at VLEN 128.
+Those cases also sweep the observed crossing in reverse order, changing the
+probe history to cover read gaps that cached instruction fetch can skip in an
+ascending sweep.
 At every VLEN it also requires a timer interrupt, an ECALL and a flush while
 each SHA form is active at both element widths. The program varies the younger
 ECALL distance, including an immediately following ECALL, and compares the
@@ -2586,7 +2589,7 @@ checks; all were split off to keep their parents inside their
 time limits. Runtime benchmarks groups the PAUSE and RAS benchmarks by
 their shared builds. Vector programs, memory and strides holds the vector
 memory ordering, strided, indexed, segment, fault-only-first and debug checks.
-Vector crypto interrupts holds the SHA-512 interrupt and exception sweep.
+Vector crypto interrupts holds the SHA-256 and SHA-512 interrupt and exception sweeps.
 Vector programs, scalar comparisons selects all three performance widths.
 Vector programs selects every remaining registry name that starts
 with `vec_`, so a vector program added later joins it without a workflow
@@ -2596,6 +2599,7 @@ unless its shard sets `timeout_minutes`. Size the timeout at 1.8 times the plann
 time, rounded up to whole minutes. The real-program ceiling is 300 minutes.
 Debug and UART, CoreMark-PRO nnet and both OpenSBI smoke variants use that ceiling.
 CoreMark-PRO loops has a 340-minute exception for its single workload.
+Vector crypto interrupts uses a 294-minute limit for the expanded SHA sweeps.
 
 The fast budget check adds the job overhead and the cost of every selected
 program in that memory tier. The wall-time inputs come from hosted job elapsed

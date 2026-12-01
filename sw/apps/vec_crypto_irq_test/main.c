@@ -37,8 +37,10 @@
  * arrive between the two), and vclmul.vv on four elements, which runs one
  * element at a time. The three SHA-512 forms use e64/m2 and vl=4, crossing
  * two registers at VLEN 128. They also run with a younger ECALL and with an
- * immediate scalar read of v17. The simulation monitor requires interrupts
- * between both read and write beats and an exception during SHA execution.
+ * immediate scalar read of v17. The three SHA-256 forms use e32/m2 and vl=4,
+ * followed by a younger ECALL or an immediate scalar read of v16. The
+ * simulation monitor requires interrupts between both SHA-512 beats and an
+ * interrupt, exception and flush during every SHA form at both widths.
  */
 #include "../vec_common/vec_test.h"
 #include "mmio.h"
@@ -481,6 +483,22 @@ static void run_case(unsigned c)
             last_before = k;
         else if (p == WIN_AFTER && k < first_after)
             first_after = k;
+    }
+
+    /* Repeat the two-beat SHA-512 window in the opposite direction. Cached
+     * code and predictor history can move the read gap past an ascending
+     * probe even when both architectural sides of the instruction were hit.
+     * Reversing the order supplies a second history at every nearby offset. */
+    if (g_words == 4 && c >= 3 && c < 6) {
+        const uint64_t edge_lo = last_before < first_after ? last_before : first_after;
+        const uint64_t edge_hi = last_before < first_after ? first_after : last_before;
+        const uint64_t reverse_lo = edge_lo > SWEEP_PAD_BEFORE ? edge_lo - SWEEP_PAD_BEFORE : 0;
+        const uint64_t reverse_hi = edge_hi + busy + SWEEP_PAD_AFTER;
+        for (uint64_t k = reverse_hi;; k--) {
+            (void) probe_irq(c, avl, vt, vl, k, &m, &counts);
+            if (k == reverse_lo)
+                break;
+        }
     }
 
     /* Bounded retries around the observed crossing if memory jitter shifts a

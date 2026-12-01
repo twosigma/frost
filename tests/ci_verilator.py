@@ -246,6 +246,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
         {
             "name": "Real Programs (Vector crypto interrupts)",
+            "timeout_minutes": 294,
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[vec_crypto_irq_test_v128] or [vec_crypto_irq_test_v256]",

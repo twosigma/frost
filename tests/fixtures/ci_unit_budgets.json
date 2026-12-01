@@ -356,14 +356,14 @@
     "vec_aes_group": 22,
     "vec_clmul_lane": 17,
     "vec_crypto_exec_reg_v128": 64,
-    "vec_crypto_exec_reg_v256": 112,
-    "vec_crypto_exec_reg_v512": 232,
+    "vec_crypto_exec_reg_v256": 117,
+    "vec_crypto_exec_reg_v512": 274,
     "vec_crypto_exec_v128": 64,
-    "vec_crypto_exec_v256": 92,
+    "vec_crypto_exec_v256": 97,
     "vec_crypto_exec_v512": 301,
-    "vec_engine_split_v128": 65,
-    "vec_engine_split_v256": 68,
-    "vec_engine_split_v512": 87,
+    "vec_engine_split_v128": 72,
+    "vec_engine_split_v256": 76,
+    "vec_engine_split_v512": 109,
     "vec_engine_v128": 15,
     "vec_engine_v256": 16,
     "vec_f2f_f16_f32": 19,
@@ -476,6 +476,26 @@
         "vec_engine_split_v128": 29.509,
         "vec_engine_split_v256": 30.465,
         "vec_engine_split_v512": 33.213
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "127f33d0bf044150bb9b4cd4270a7bc33860bf93",
+      "description": "Clean container builds with single-group SHA-256 reset sweeps and dependent engine consumers; allowances retain prior maxima and at least 2.2 times the measured duration.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_crypto_exec.py": "21ecd816db8ac8631e2f6ca04ea5ff3eb33f19dbcdb572f9e41e28c0e36a0915",
+        "verif/cocotb_tests/vector/test_vec_engine_split.py": "0891d6d77c9725ca2594a8e65d393ab5689cb998a91ee6f3e373e008be461929"
+      },
+      "measured_seconds": {
+        "vec_crypto_exec_v128": 24.957,
+        "vec_crypto_exec_reg_v128": 26.054,
+        "vec_crypto_exec_v256": 43.669,
+        "vec_crypto_exec_reg_v256": 52.806,
+        "vec_crypto_exec_v512": 114.868,
+        "vec_crypto_exec_reg_v512": 124.225,
+        "vec_engine_split_v128": 32.278,
+        "vec_engine_split_v256": 34.531,
+        "vec_engine_split_v512": 49.313
       },
       "allowance_multiplier": 2.2
     }
