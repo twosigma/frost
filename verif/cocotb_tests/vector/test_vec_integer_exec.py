@@ -705,23 +705,31 @@ async def packed_mask_logic(dut: Any) -> None:
     for op in operations:
         cases.extend((op, bit + 1, bit) for bit in range(vlen))
         cases.extend(
-            (op, rng.randrange(vlen + 1), rng.randrange(vlen + 1))
-            for _ in range(64)
+            (op, rng.randrange(vlen + 1), rng.randrange(vlen + 1)) for _ in range(64)
         )
     rng.shuffle(cases)
     Clock(dut.i_clk, 10, unit="ns").start()
     for sig in (
-        "i_valid", "i_insn", "i_vsew", "i_vlmul", "i_vl", "i_vstart",
-        "i_rs1", "i_vxrm", "i_xr_addr", "i_xw_en", "i_xw_addr",
-        "i_xw_data", "i_xw_be",
+        "i_valid",
+        "i_insn",
+        "i_vsew",
+        "i_vlmul",
+        "i_vl",
+        "i_vstart",
+        "i_rs1",
+        "i_vxrm",
+        "i_xr_addr",
+        "i_xw_en",
+        "i_xw_addr",
+        "i_xw_data",
+        "i_xw_be",
     ):
         getattr(dut, sig).value = 0
     dut.i_rst.value = 1
     for _ in range(3):
         await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
-    # Retain all register images between instructions; changing only the
-    # operands also exercises immediate dependencies on earlier mask writes.
+    # Keep every register image so writes outside the destination are visible.
     regs = [rng.getrandbits(vlen) for _ in range(32)]
     for reg, value in enumerate(regs):
         dut.i_xw_en.value = 1
@@ -732,8 +740,15 @@ async def packed_mask_logic(dut: Any) -> None:
     dut.i_xw_en.value = 0
     overheads: set[int] = set()
     counts = dict.fromkeys((op[0] for op in operations), 0)
-    overlaps = [(16, 8, 24), (8, 8, 24), (24, 8, 24), (8, 8, 8),
-                (0, 8, 24), (0, 0, 0), (31, 1, 2)]
+    overlaps = [
+        (16, 8, 24),
+        (8, 8, 24),
+        (24, 8, 24),
+        (8, 8, 8),
+        (0, 8, 24),
+        (0, 0, 0),
+        (31, 1, 2),
+    ]
     for case, ((name, f6, truth), vl, start) in enumerate(cases):
         vd, vs1, vs2 = overlaps[case % len(overlaps)]
         if name in {"vmmv", "vmnot"}:
@@ -742,8 +757,9 @@ async def packed_mask_logic(dut: Any) -> None:
             vs1 = vs2 = vd
         # Ensure asymmetric source bits and both old tail values occur.
         for reg in sorted({vd, vs1, vs2}):
-            regs[reg] = rng.choice([0, full, full // 3, full ^ (full // 3),
-                                    rng.getrandbits(vlen)])
+            regs[reg] = rng.choice(
+                [0, full, full // 3, full ^ (full // 3), rng.getrandbits(vlen)]
+            )
             dut.i_xw_en.value = 1
             dut.i_xw_addr.value = reg
             dut.i_xw_data.value = regs[reg]
@@ -756,15 +772,21 @@ async def packed_mask_logic(dut: Any) -> None:
         regs[vd] = expected
         # Select a legal SEW/LMUL with enough elements for vl. Mask operands
         # still occupy exactly one register, including an unaligned vd.
-        geometries = [(sew, lm) for sew in range(4) for lm in (0, 1, 2, 3, 5, 6, 7)
-                      if (vlen >> (3 + sew)) * 2 ** (lm if lm < 4 else lm - 8)
-                      >= max(1, vl)]
+        geometries = [
+            (sew, lm)
+            for sew in range(4)
+            for lm in (0, 1, 2, 3, 5, 6, 7)
+            if (vlen >> (3 + sew)) * 2 ** (lm if lm < 4 else lm - 8) >= max(1, vl)
+            and (8 << sew) <= 64 * 2 ** (lm if lm < 4 else lm - 8)
+        ]
         sew, lm = rng.choice(geometries)
         dut.i_vsew.value = sew
         dut.i_vlmul.value = lm
         dut.i_vl.value = vl
         dut.i_vstart.value = start
-        dut.i_insn.value = f6 << 26 | 1 << 25 | vs2 << 20 | vs1 << 15 | 2 << 12 | vd << 7 | 0x57
+        dut.i_insn.value = (
+            f6 << 26 | 1 << 25 | vs2 << 20 | vs1 << 15 | 2 << 12 | vd << 7 | 0x57
+        )
         dut.i_valid.value = 1
         await FallingEdge(dut.i_clk)
         dut.i_valid.value = 0
@@ -780,7 +802,9 @@ async def packed_mask_logic(dut: Any) -> None:
             raise AssertionError(f"packed mask latency exceeded: {context}")
         if beats:
             overheads.add(cycles - beats)
-            assert len(overheads) == 1, f"non-streaming mask beats: {overheads} {context}"
+            assert len(overheads) == 1, (
+                f"non-streaming mask beats: {overheads} {context}"
+            )
         # Every register, including bytes straddling vstart/vl, must match.
         for reg, expected_reg in enumerate(regs):
             dut.i_xr_addr.value = reg
@@ -788,4 +812,6 @@ async def packed_mask_logic(dut: Any) -> None:
             assert int(dut.o_xr_data.value) == expected_reg, f"{context} v{reg}"
         counts[name] += 1
     assert all(count > 0 for count in counts.values())
-    dut._log.info("Packed mask cases VLEN=%d: %s; cycle overhead=%s", vlen, counts, overheads)
+    dut._log.info(
+        "Packed mask cases VLEN=%d: %s; cycle overhead=%s", vlen, counts, overheads
+    )

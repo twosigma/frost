@@ -746,15 +746,15 @@ module vec_int_exec #(
         raddr_q[3] <= 5'd0;
       end
       PRE: begin
-        wide_mul_q  <= wide_mul;
-        wide_mac_q  <= wide_mac;
-        mask_dest_q <= mask_dest;
-        compress_q  <= compress;
-        dw_q        <= dw;
-        ml_beat_q <= LaneBits'(vstart_q >> 6);
+        wide_mul_q      <= wide_mul;
+        wide_mac_q      <= wide_mac;
+        mask_dest_q     <= mask_dest;
+        compress_q      <= compress;
+        dw_q            <= dw;
+        ml_beat_q       <= LaneBits'(vstart_q >> 6);
         ml_first_beat_q <= LaneBits'(vstart_q >> 6);
-        ml_last_beat_q <= LaneBits'(ml_last >> 6);
-        ml_last_bit_q <= ml_last[5:0];
+        ml_last_beat_q  <= LaneBits'(ml_last >> 6);
+        ml_last_bit_q   <= ml_last[5:0];
         if (grp_mul_op && !no_body) begin
           g_q <= first_g_raw[3:0];
           last_g_q <= eff_last_g;
