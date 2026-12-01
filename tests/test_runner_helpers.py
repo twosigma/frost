@@ -649,6 +649,59 @@ def test_ddr_model_timing_needs_a_seed_and_the_soc(
     assert unit_bench.verilator_extra_args == ()
 
 
+@pytest.mark.parametrize(
+    ("seed", "latency", "arguments", "external", "response_cycles"),
+    [
+        ("", "", (), "", 80),
+        ("46543522440-test-verilator-63", "", (), "", 161),
+        ("46543522440-test-verilator-63", "38", (), "", 45),
+        ("46543522440-test-verilator-63", "38", ("-GDDR_MODEL_LATENCY=144",), "", 151),
+        (
+            "46543522440-test-verilator-63",
+            "38",
+            ("-GDDR_MODEL_LATENCY=144",),
+            "-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=31 -GDDR_MODEL_REORDER=1",
+            198,
+        ),
+        ("", "80", (), "-GDDR_MODEL_LATENCY=154 -GDDR_MODEL_REORDER=0", 154),
+    ],
+)
+def test_irq_latency_build_uses_configured_memory_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    seed: str,
+    latency: str,
+    arguments: tuple[str, ...],
+    external: str,
+    response_cycles: int,
+) -> None:
+    """The program budget follows the effective DDR draw and explicit overrides."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
+    import compile_app
+
+    monkeypatch.setenv("FROST_DDR_MODEL_SEED", seed)
+    monkeypatch.delenv("DDR_MODEL_LATENCY", raising=False)
+    if latency:
+        monkeypatch.setenv("DDR_MODEL_LATENCY", latency)
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", external)
+    monkeypatch.setenv("EXTRA_CFLAGS", "-DTRIALS=8")
+    observed = []
+
+    def compile_fixture(*args: object, **kwargs: object) -> bool:
+        observed.append(os.environ["EXTRA_CFLAGS"])
+        return True
+
+    monkeypatch.setattr(compile_app, "compile_app", compile_fixture)
+    runner = test_run_cocotb.CocotbRunner(
+        "cocotb_tests.test_real_program", "frost", "irq_take_latency", arguments
+    )
+    try:
+        assert runner._compile_app()
+        assert observed == [f"-DTRIALS=8 -DIRQ_DDR_RESPONSE_CYCLES={response_cycles}"]
+        assert os.environ["EXTRA_CFLAGS"] == "-DTRIALS=8"
+    finally:
+        runner.restore_environment()
+
+
 @pytest.mark.parametrize("outcome", ("pass", "exit", "timeout"))
 def test_arch_simulation_signature_and_diagnostics(
     monkeypatch: pytest.MonkeyPatch,

@@ -7609,6 +7609,11 @@ class CocotbRunner:
                 os.environ["EXTRA_CFLAGS"] = (
                     f"{previous_cflags or ''} -DVEC_ADVERTISE={self._expected_misa_v()}"
                 ).strip()
+            if self.app_name == "irq_take_latency":
+                os.environ["EXTRA_CFLAGS"] = (
+                    f"{previous_cflags or ''} "
+                    f"-DIRQ_DDR_RESPONSE_CYCLES={self._irq_ddr_response_cycles()}"
+                ).strip()
             return compile_app(
                 self.app_name,
                 verbose=True,
@@ -7621,6 +7626,27 @@ class CocotbRunner:
             else:
                 os.environ["EXTRA_CFLAGS"] = previous_cflags
             sys.path.pop(0)
+
+    def _irq_ddr_response_cycles(self) -> int:
+        """Maximum DDR interval for the interrupt test's memory-service budget."""
+        parameters = {
+            "DDR_MODEL_LATENCY": int(os.environ.get("DDR_MODEL_LATENCY", "80"), 0),
+            "DDR_MODEL_LATENCY_JITTER": 0,
+            "DDR_MODEL_REORDER": 0,
+        }
+        # Use the same precedence as the simulation: Makefile default or
+        # environment, seed draw, registry pins, then external -G overrides.
+        for argument in self._verilator_extra_args_string().split():
+            name, _, value = argument.removeprefix("-G").partition("=")
+            if argument.startswith("-G") and name in parameters:
+                parameters[name] = int(value, 0)
+        if any(value < 0 for value in parameters.values()):
+            raise ValueError("DDR model parameters must be nonnegative")
+        return (
+            parameters["DDR_MODEL_LATENCY"]
+            + parameters["DDR_MODEL_LATENCY_JITTER"]
+            + (7 if parameters["DDR_MODEL_REORDER"] else 0)
+        )
 
     def _expected_misa_v(self) -> int:
         """Return misa.V from the frost build parameters, including external overrides."""

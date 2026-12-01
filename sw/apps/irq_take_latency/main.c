@@ -42,8 +42,9 @@
  * wider spacings and atomics for comparison.
  *
  * Every trial must be taken. LIMIT_CYCLES fails a pattern whose worst
- * latency exceeds it; the DDR-bound patterns (chase, st_stream, mixed) may
- * add DDR round trips (CHASE_LIMIT_CYCLES). LIMIT_CYCLES=0 reports only.
+ * latency exceeds it; the DDR-bound patterns (chase, st_stream, mixed) have
+ * a separate memory-service allowance (CHASE_LIMIT_CYCLES, below).
+ * LIMIT_CYCLES=0 reports only.
  */
 
 #include <stdint.h>
@@ -60,11 +61,37 @@
 #ifndef SRC_MASK
 #define SRC_MASK 15u
 #endif
+#ifndef IRQ_DDR_RESPONSE_CYCLES
+#define IRQ_DDR_RESPONSE_CYCLES 80ul
+#endif
 #ifndef LIMIT_CYCLES
-#define LIMIT_CYCLES 200
+/* The first handler time read includes fetch service after the trap. An
+ * already accepted instruction fill survives the redirect and can delay the
+ * handler, even when trap entry itself takes only three cycles. Keep the
+ * original 200-cycle allowance at the 80-cycle DDR default and add the excess
+ * of one configured response interval for slower memory.
+ */
+#define LIMIT_CYCLES                                                                               \
+    (200ul + (IRQ_DDR_RESPONSE_CYCLES > 80ul ? IRQ_DDR_RESPONSE_CYCLES - 80ul : 0ul))
 #endif
 #ifndef CHASE_LIMIT_CYCLES
-#define CHASE_LIMIT_CYCLES 1000
+/* Trap entry holds retirement and waits for committed SQ entries and L1D
+ * store records to drain. Cold partial stores need DDR fills for ownership;
+ * dirty cache lines need not all reach DDR before the trap. Thus st_stream's
+ * delay grows with memory response latency, even with no interrupt starvation.
+ *
+ * Keep the original 1000-cycle allowance as a floor: cache/control overhead
+ * remains even with fast DDR. Above the unseeded 80-cycle default, allow
+ * 200 cycles for the core path plus ten memory-service intervals. The stream
+ * can leave 16 SQ stores and four L1D records; the head and one lookahead
+ * acquisition can overlap, giving ten intervals for those 20 records. This is a
+ * regression envelope for these four trial phases, not an architectural bound
+ * for arbitrary queue occupancy. The runner supplies the configured maximum
+ * response interval: latency + jitter + (reorder ? 7 : 0), matching the model.
+ * The ordinary allowance above accounts for one pending instruction fill.
+ */
+#define DDR_SERVICE_LIMIT_CYCLES (200ul + 10ul * IRQ_DDR_RESPONSE_CYCLES)
+#define CHASE_LIMIT_CYCLES (DDR_SERVICE_LIMIT_CYCLES > 1000ul ? DDR_SERVICE_LIMIT_CYCLES : 1000ul)
 #endif
 
 #define CHASE_BASE 0x80400000ul

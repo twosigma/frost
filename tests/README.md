@@ -457,6 +457,30 @@ cached line. The stores and ECALL share one instruction-cache line.
 The program checks the stored word after trap return. Its CPU monitor
 requires accepted stores during the ECALL and FENCE.I waits and checks
 that trap entry waits for the stores to drain.
+
+`irq_take_latency` measures delegated STI, LCOFI, SEI and nested STI from
+23 supervisor instruction mixes. Every trial must take its interrupt.
+With `R = DDR_MODEL_LATENCY + DDR_MODEL_LATENCY_JITTER + (DDR_MODEL_REORDER ? 7 : 0)`,
+ordinary patterns allow `200 + max(0, R - 80)` cycles. This preserves the
+200-cycle default and accounts for one already accepted instruction fill
+delaying the handler's first `time` read after a prompt trap redirect.
+The DDR-bound `chase`, `st_stream` and `mixed` patterns allow
+`max(1000, 200 + 10 * R)` cycles.
+The runner passes the effective settings to the program build, including the
+seed draw and registry or external overrides. This preserves the original
+1,000-cycle allowance at the unseeded 80-cycle DDR default and retains it as
+a floor for cache/control overhead at faster DDR settings. It is a regression
+envelope for the program's trial phases, not a general architectural bound.
+The stream can leave 16 SQ stores and four L1D records; the head and one
+lookahead acquisition can overlap, budgeting ten intervals for 20 records.
+Trap entry stops retirement and waits for committed SQ entries and L1D store
+records; cold partial stores can need DDR fills to acquire ownership. It does
+not require every dirty cache line to be written back to DDR. A fixed limit
+therefore misclassifies a slower configured memory as an interrupt regression.
+`LIMIT_CYCLES` and `CHASE_LIMIT_CYCLES` can explicitly replace the ordinary
+and memory-bound limits in a manual program build. `LIMIT_CYCLES=0` still
+reports without enforcing limits.
+
 `l2_capacity_chase_smoke` checks the dependent-load measurement program
 with 8, 16 and 32 KiB working sets and a 4 MiB L2 in the real-program shards.
 The CLI-only `l2_capacity_chase` entry retains its full-size working sets
