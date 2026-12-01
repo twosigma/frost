@@ -27,7 +27,8 @@ The two-lane validation passed:
   latency settings, plus 2,112 lane initiation checks. Coverage includes all
   rounding modes, signed zero, subnormal and exceptional values, sNaNs, flags,
   masking, tails, unaligned starts, supported aliases and reset.
-- 180,000 standalone FMA differential cases across FP16/32/64.
+- 60,000 standalone FP16 FMA differential cases on retained arithmetic, plus
+  120,000 cases on the uninstantiated FP32/64 reference cores.
 - `vec_fp_test` and `vec_dot_fp` at all three widths.
 - All 39 FP comparisons improve. All 120 non-FP comparisons retain both counts,
   and all 159 scalar counts match the base.
@@ -219,8 +220,9 @@ loop estimate.
 ## Ranked changes and conditional ratio projections
 
 These are the historical profile scenarios. The accepted next sequence is
-[E7, then I50](vector_fp_next.md). N6 now targets a four/five-stage adder and
-a four-to-five-cycle recurrence; O3 below is retained as the original estimate.
+[shared arithmetic, then instruction overlap](vector_fp_next.md). The separate
+ordered-reduction adder targets four or five stages and a four-to-five-cycle
+recurrence; the three-stage ordered-addition scenario is the original estimate.
 
 The columns below change one measured component at a time. They are planning
 estimates, not new simulation results, and are not additive: earlier changes
@@ -231,32 +233,32 @@ particular, a shorter FMA and a reduction tree affect the same reduction chain
 when combined. No scalar denominator is changed.
 
 1. **Vector-memory item: reduce command/admission cost and overlap independent
-   transfers.** The working estimate **M50** halves exposed VMU plus memory
+   transfers.** The working estimate **halved memory service** halves exposed VMU plus memory
    admission cycles, leaving all other measured cycles intact. A 40–60% savings
    range is more appropriate than the displayed precision. The approximately
    96-to-45 cycles/16 B target motivates that range. On the measured m1/128
-   copy, M50 gives 797 cycles, or 49.81 per 16 B; reaching 45 would require
+   copy, halved memory service gives 797 cycles, or 49.81 per 16 B; reaching 45 would require
    hiding 55.5% of its measured memory component. It is not proof that each
    kernel or width realizes the same fractional saving. Wider commands already
    amortize overhead. Area risk is medium (additional command/context storage);
    path and routing risk is high at descriptor admission, VRF arbitration and
    cache request/response control. This work belongs to the vector-memory item,
    not further FP lane replication.
-2. **FP item N6: shorten ordered addition without reassociation.** **O3** assumes
+2. **Ordered-reduction adder: shorten ordered addition without reassociation.** **three-stage ordered addition** assumes
    a three-stage F/D adder in place of each measured 15-stage FMA used for
    ordered addition: twelve cycles saved per ordered element, with the existing
    operand and feedback stages retained. The measured sum launch interval is
    21 cycles (15 core, two wrapper, four feedback/setup); this replacement
    alone leaves nine cycles between dependent launches. The feedback protocol
-   therefore also needs attention in N6 before claiming a scalar-beating
+   therefore also needs attention in the dedicated adder before claiming a scalar-beating
    ordered chain. A two-to-four-stage implementation
    gives a thirteen-to-eleven-cycle saving range. FP16 is unchanged in this
    estimate. This is first priority for the ordered-dot kernels, even though
    it is narrower in scope than memory work. Area risk is medium for dedicated
    adders; normalization and rounding in fewer stages carry high path-depth
    risk. This task makes no change to that path.
-3. **FP item N3: reduce unordered sums/min/max with a fixed tree on the existing
-   two lanes.** **U2** retains the measured lane latency and fixed setup/write
+3. **Vector FP datapath: reduce unordered sums/min/max with a fixed tree on the existing
+   two lanes.** **paired reduction tree** retains the measured lane latency and fixed setup/write
    costs. This models the measured m1 reductions; a general implementation
    also needs bounded partial storage and validation for larger LMUL. For each
    reduction, replace its measured extraction/operand/launch/
@@ -270,8 +272,8 @@ when combined. No scalar denominator is changed.
    (partial results, masks and tags, reusing arithmetic); selection and result
    routing risk is medium to high. Numerical/flag verification must model the
    tree explicitly, including empty inputs, sNaNs and signed zeros.
-4. **FP item N3: reuse the seven-stage F/D arithmetic for elementwise operations.**
-   **E7** saves eight exposed tail cycles per measured FP32/64 arithmetic
+4. **Vector FP datapath: reuse the seven-stage F/D arithmetic for elementwise operations.**
+   **shared arithmetic** saves eight exposed tail cycles per measured FP32/64 arithmetic
    instruction, including widened FP16 arithmetic with an FP32 destination.
    It saves eight per instruction, not per independent element. Conversion
    latency and all operand/write stages remain; FP16 arithmetic and reductions
@@ -282,8 +284,8 @@ when combined. No scalar denominator is changed.
    excludes division, conversion and other retained lane functions. Adapter,
    format selection, tags and result fanout create medium path/routing risk;
    arithmetic equivalence still requires the full differential checks.
-5. **FP item N3, coordinated with memory: admit independent instructions while
-   previous work drains.** **I50** takes half of an optimistic overlap bound:
+5. **Vector FP datapath, coordinated with memory: admit independent instructions while
+   previous work drains.** **instruction overlap** takes half of an optimistic overlap bound:
    for each queued FP instruction, cap its independent FP/VMU blocking cycles
    by that instruction's measured service duration, then sum. Register masks
    check RAW, WAW and WAR conflicts against the active FP instruction; the
@@ -294,7 +296,7 @@ when combined. No scalar denominator is changed.
    tags and precise flag completion add medium area and high VRF/result
    arbitration risk. Different operation latencies also require tagged return
    handling; the present FIFO assumes a single instruction's fixed latency.
-6. **Vector control/software item: reduce exposed loop and setup work.** **L50**
+6. **Vector control/software item: reduce exposed loop and setup work.** **halved control overhead**
    halves only observed integer loop/setup, branch/call and vector-configuration
    cycles while the vector units are idle. It leaves scalar memory, scalar FP,
    wrapper and vector front-end waits intact. This is a bound on a relatively
@@ -312,7 +314,7 @@ would leave the observed instruction, memory and reduction waits in place.
 
 ### VLEN 128
 
-| Kernel | Two lanes | M50 | O3 | U2 | E7 | I50 | L50 |
+| Kernel | Two lanes | halved memory service | three-stage ordered addition | paired reduction tree | shared arithmetic | instruction overlap | halved control overhead |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | dot_f32_ord_n64 | 6.397 | 5.235 | 4.966 | 6.397 | 6.158 | 6.397 | 6.379 |
 | dot_f32_fma_n64 | 4.046 | 2.793 | 3.950 | 4.046 | 3.789 | 4.046 | 4.012 |
@@ -330,7 +332,7 @@ would leave the observed instruction, memory and reduction waits in place.
 
 ### VLEN 256
 
-| Kernel | Two lanes | M50 | O3 | U2 | E7 | I50 | L50 |
+| Kernel | Two lanes | halved memory service | three-stage ordered addition | paired reduction tree | shared arithmetic | instruction overlap | halved control overhead |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | dot_f32_ord_n64 | 4.549 | 3.968 | 3.119 | 4.549 | 4.430 | 4.549 | 4.532 |
 | dot_f32_fma_n64 | 2.400 | 1.773 | 2.207 | 2.400 | 2.271 | 2.400 | 2.373 |
@@ -348,7 +350,7 @@ would leave the observed instruction, memory and reduction waits in place.
 
 ### VLEN 512
 
-| Kernel | Two lanes | M50 | O3 | U2 | E7 | I50 | L50 |
+| Kernel | Two lanes | halved memory service | three-stage ordered addition | paired reduction tree | shared arithmetic | instruction overlap | halved control overhead |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | dot_f32_ord_n64 | 3.700 | 3.372 | 2.270 | 3.700 | 3.641 | 3.700 | 3.682 |
 | dot_f32_fma_n64 | 1.910 | 1.556 | 1.524 | 1.910 | 1.845 | 1.910 | 1.888 |
@@ -365,7 +367,7 @@ would leave the observed instruction, memory and reduction waits in place.
 | dot_f16_widen_n64 | 0.808 | 0.700 | 0.675 | 0.808 | 0.786 | 0.731 | 0.803 |
 
 
-The conditional projections still leave most FP32/64 pairs above one. The U2
+The conditional projections still leave most FP32/64 pairs above one. The paired reduction tree
 softmax/VLEN512 projection crosses one, but it is not a measured recovery and
 its exception remains. Each proposed implementation needs the same frozen
 comparison, numerical checks and independent physical qualification before

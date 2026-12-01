@@ -39,6 +39,7 @@ from test_run_cocotb import (
     UNIT_TESTS,
     UNIT_TESTS_IN_JOB_B,
     UNIT_TESTS_IN_JOB_C,
+    UNIT_TESTS_IN_JOB_D,
 )
 
 
@@ -514,10 +515,13 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests A",
         "Unit Tests B",
         "Unit Tests C",
+        "Unit Tests D",
     ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
     assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
+    assert not UNIT_TESTS_IN_JOB_D - set(UNIT_TESTS), "stale job D entries"
     assert not (UNIT_TESTS_IN_JOB_B & UNIT_TESTS_IN_JOB_C), "overlap between B and C"
+    assert not (UNIT_TESTS_IN_JOB_D & (UNIT_TESTS_IN_JOB_B | UNIT_TESTS_IN_JOB_C))
     assert len(UNIT_TEST_PARAMS) == len(UNIT_TESTS)
     selected: dict[str, list[str]] = {}
     for param in UNIT_TEST_PARAMS:
@@ -558,6 +562,38 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         assert planned < timeout * 80 // 100, (job["name"], planned, timeout)
         # Unit coverage is identical in regular and manual toggle runs.
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
+
+
+def test_vector_fp_coverage_allowances_and_assertions() -> None:
+    """Keep measured coverage costs and executable RTL assertions in the CI plan."""
+    cases = {
+        *(
+            f"vec_fp_exec{variant}_v{width}"
+            for variant in ("", "_reg")
+            for width in (128, 256, 512)
+        ),
+        "vec_fd_fma",
+        "vec_fp_lane",
+        "vec_fp_contexts",
+        *(
+            f"{prefix}_v{width}"
+            for prefix in ("vec_fp_overlap", "vec_fp_vmu")
+            for width in (128, 256, 512)
+        ),
+    }
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    measurements = budgets["coverage_measurements"]
+    assert measurements["configuration"] == {
+        "FROST_COVERAGE": "1",
+        "FROST_COVERAGE_TOGGLE": "1",
+        "FROST_VERILATOR_THREADS": "1",
+        "assertions": True,
+    }
+    assert measurements["case_seconds"].keys() == cases
+    for name, seconds in measurements["case_seconds"].items():
+        assert seconds > 0
+        assert budgets["case_seconds"][name] >= ceil(2.2 * seconds), name
+        assert "--assert" in TEST_REGISTRY[name].verilator_extra_args, name
 
 
 def test_shard_time_limits_stay_within_github_and_policy(

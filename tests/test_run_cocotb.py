@@ -3654,7 +3654,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"FP parallel element beats, register broadcasts, aliases, restart, mixed "
                 f"widths and precise reduction/flag completion at VLEN {vlen}"
             ),
-            verilator_extra_args=(f"-GVLEN={vlen}",),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
         for vlen in (128, 256, 512)
     },
@@ -3665,7 +3665,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"FP parallel element beats and restart with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
-            verilator_extra_args=(f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
         for vlen in (128, 256, 512)
     },
@@ -3813,6 +3813,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_fd_fma": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fd_fma",
         hdl_toplevel_module="vec_fd_fma",
+        verilator_extra_args=("--assert",),
         description=(
             "Shared F/D vector arithmetic against SoftFloat, mixed formats, raw element "
             "boxing, sign mappings, bubbles and reset"
@@ -3827,13 +3828,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_fma32": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",
-        description="Vector FP32 fused multiply-add, bit for bit against Berkeley SoftFloat",
+        description="Standalone FP32 reference FMA core, bit for bit against Berkeley SoftFloat",
         verilator_extra_args=("-GEXP=8", "-GFRAC=23"),
     ),
     "vec_fma64": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",
-        description="Vector FP64 fused multiply-add, bit for bit against Berkeley SoftFloat",
+        description="Standalone FP64 reference FMA core, bit for bit against Berkeley SoftFloat",
         verilator_extra_args=("-GEXP=11", "-GFRAC=52"),
     ),
     "vec_fp_misc16": CocotbRunConfig(
@@ -7158,12 +7159,12 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in "Unit Tests A", "Unit Tests B", and "Unit Tests C".
-# The benches below carry cocotb_unit_b or cocotb_unit_c; every other bench
+# CI runs the unit benches in jobs A through D.
+# The benches below carry cocotb_unit_b, cocotb_unit_c or cocotb_unit_d; every other bench
 # carries cocotb_unit_a. The fast shard check charges each bench against
 # fixtures/ci_unit_budgets.json and requires every job to stay below 288
 # minutes, including setup and uploads. New benches join A; add their budget
-# and move benches to B or C when needed.
+# and move benches to another shard when needed.
 UNIT_TESTS_IN_JOB_B = frozenset(
     {
         "aplic_default",
@@ -7375,6 +7376,9 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "platform_ext_ddr_reset_link",
     }
 )
+UNIT_TESTS_IN_JOB_D = frozenset(
+    f"vec_fp_exec{variant}_v{width}" for variant in ("", "_reg") for width in (256, 512)
+)
 UNIT_TEST_PARAMS = [
     pytest.param(
         name,
@@ -7385,6 +7389,8 @@ UNIT_TEST_PARAMS = [
             if name in UNIT_TESTS_IN_JOB_B
             else pytest.mark.cocotb_unit_c
             if name in UNIT_TESTS_IN_JOB_C
+            else pytest.mark.cocotb_unit_d
+            if name in UNIT_TESTS_IN_JOB_D
             else pytest.mark.cocotb_unit_a,
         ],
     )

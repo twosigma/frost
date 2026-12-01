@@ -1981,7 +1981,7 @@ jobs:
           # a 50-minute limit); new vector proofs join them.
           - shard: Vector
             pytest_filter: >-
-              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
+              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_fp_contexts
             timeout_minutes: 158
           # The line client link proofs, in two jobs: the zero-stage BMC, the
           # two-identity one-stage BMC and the cover take about an hour; the
@@ -2075,7 +2075,7 @@ jobs:
             pytest_filter: >-
               not (csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
-              vec_lmul_legality or vec_vmu or vec_vtype_tracker or line_client_link or ptw or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_fp_contexts or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
               if_prediction_walk_past or
               fetch_parcel_queue or fetch_shadow_capture or backing_btb or predictor_fetch_contract or

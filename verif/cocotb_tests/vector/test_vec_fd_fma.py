@@ -15,6 +15,7 @@
 """Check the vector adapter's arithmetic, boxing, formats and reset ownership."""
 
 import random
+from itertools import product
 from typing import Any
 
 import cocotb
@@ -25,6 +26,121 @@ from .test_vec_fma import functions, reference, special
 
 # The sampling edge produces the first of the scalar core's seven registers.
 LAST = 6
+
+
+def directed_cases() -> list[tuple[int, int, int, int, int, int, int, int, str]]:
+    """Exercise adapter-specific signs, ignored operands, boxing and format runs."""
+    cases = []
+    for width in (32, 64):
+        sign = 1 << (width - 1)
+        one = 0x3F800000 if width == 32 else 0x3FF0000000000000
+        snan = 0x7F800001 if width == 32 else 0x7FF0000000000001
+        for rm in range(5):
+            for a, b in product((0, sign), repeat=2):
+                cases.append((width, 1, 1, 0, rm, a, b, 0, "negated zero product"))
+            for np, na in product(range(2), repeat=2):
+                cases.append(
+                    (
+                        width,
+                        1,
+                        np,
+                        na,
+                        rm,
+                        one,
+                        one,
+                        snan,
+                        "multiply ignores signaling addend",
+                    )
+                )
+                cases.append(
+                    (
+                        width,
+                        2,
+                        np,
+                        na,
+                        rm,
+                        one,
+                        snan,
+                        one,
+                        "add ignores signaling multiplier and product sign",
+                    )
+                )
+    for upper in product((0, 0x7FFFFFFF, 0xFFFFFFFE, 0xFFFFFFFF), repeat=3):
+        a, b, c = tuple(
+            (hi << 32) | lo
+            for hi, lo in zip(upper, (0x3F800000, 0x40000000, 0x40400000))
+        )
+        for rm, op in product(range(5), range(3)):
+            cases.append((32, op, 1, 0, rm, a, b, c, "raw vector upper halves"))
+    for widths in ((64,) * 7 + (32,), (32,) * 7 + (64,)):
+        for rm in range(5):
+            for index, width in enumerate(widths):
+                one = 0x3F800000 if width == 32 else 0x3FF0000000000000
+                cases.append(
+                    (
+                        width,
+                        index % 3,
+                        index % 2,
+                        (index // 2) % 2,
+                        rm,
+                        one,
+                        one,
+                        one,
+                        "asymmetric format transition",
+                    )
+                )
+    return cases
+
+
+@cocotb.test()
+async def adapter_corners(dut: Any) -> None:
+    """Check the deterministic adapter matrix at one launch per clock."""
+    Clock(dut.i_clk, 2, unit="ns").start()
+    dut.i_valid.value = 0
+    dut.i_rst.value = 1
+    for _ in range(3):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    cases = directed_cases()
+    pending: dict[int, tuple[int, int, int, str]] = {}
+    fns = {width: functions(width) for width in (32, 64)}
+    checked = 0
+    for cycle in range(len(cases) + LAST + 1):
+        dut.i_valid.value = cycle < len(cases)
+        if cycle < len(cases):
+            width, op, np, na, rm, a, b, c, label = cases[cycle]
+            mask = (1 << width) - 1
+            result, flags = reference(
+                fns[width], width, op, np, na, rm, a & mask, b & mask, c & mask
+            )
+            context = f"{label}: {width=} {op=} {np=} {na=} {rm=} {a=:x} {b=:x} {c=:x}"
+            pending[cycle + LAST] = width, result, flags, context
+            for name, value in (
+                ("i_double", width == 64),
+                ("i_op", op),
+                ("i_neg_prod", np),
+                ("i_neg_add", na),
+                ("i_rm", rm),
+                ("i_a", a),
+                ("i_b", b),
+                ("i_c", c),
+            ):
+                getattr(dut, name).value = value
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        expected = pending.pop(cycle, None)
+        assert int(dut.o_valid.value) == int(expected is not None)
+        if expected is not None:
+            width, result, flags, context = expected
+            assert int(dut.o_double.value) == int(width == 64), context
+            assert (int(dut.o_result.value), int(dut.o_flags.value)) == (
+                result,
+                flags,
+            ), context
+            checked += 1
+        await FallingEdge(dut.i_clk)
+    assert checked == len(cases) and not pending
+    dut._log.info("Directed F/D adapter: %d exact corner cases", checked)
 
 
 @cocotb.test()

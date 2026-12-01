@@ -1,6 +1,6 @@
 # Shared vector arithmetic measurements
 
-The E7 arithmetic revision is `c6f94f886a1472eed676e632463e879f35d0b46c`,
+The shared F/D arithmetic revision is `c6f94f886a1472eed676e632463e879f35d0b46c`,
 compared with the two-lane checkpoint `192b8945d603925825c34cd6f4c5096ab77c7fdc`.
 Both retain two lanes and execute the same frozen benchmark image. Smaller
 vector/scalar cycle ratios are better. The [implementation design](vector_fp_next.md)
@@ -11,7 +11,7 @@ Exact counts and reproducibility metadata are retained in the accompanying
 
 ## Frozen cycle comparisons
 
-| FP workload | VLEN 128 (two → e7) | VLEN 256 | VLEN 512 |
+| FP workload | VLEN 128 (two → shared arithmetic) | VLEN 256 | VLEN 512 |
 |---|---:|---:|---:|
 | dot_f32_ord_n64 | 6.396648 → 5.204842 | 4.549348 → 3.476723 | 3.700186 → 2.687151 |
 | dot_f32_fma_n64 | 4.046185 → 3.724900 | 2.399598 → 2.142570 | 1.909639 → 1.588353 |
@@ -33,9 +33,9 @@ using the replacement arithmetic with the same rounding order. No reduction
 tree or dedicated ordered adder is introduced here.
 All 120 non-FP pairs and all 159 scalar counts are exact against both the
 original base and the preceding two-lane checkpoint. The exception roster is
-unchanged by E7. The official VLEN 128 and 256 gates pass. At VLEN 512, the sole
+unchanged by shared arithmetic. The official VLEN 128 and 256 gates pass. At VLEN 512, the sole
 gate failure is inherited `memset_256`: 150 vector cycles versus 132 scalar
-cycles on both the original base and E7. No exception is added for it. Later
+cycles on both the original base and shared arithmetic. No exception is added for it. Later
 scalar changes on main produce 152 scalar cycles and explain its earlier
 removal from main's roster; this branch has not incorporated those changes.
 
@@ -43,7 +43,9 @@ removal from main's roster; this branch has not incorporated those changes.
 
 The shared F/D adapter passes 133,967 SoftFloat comparisons, including mixed
 formats, every rounding mode, exceptional values, flags, bubbles and reset.
-The existing FP16/32/64 arithmetic suites pass 180,000 additional cases.
+The standalone FP16 core passes 60,000 additional cases on retained arithmetic.
+Another 120,000 FP32/64 cases test the uninstantiated reference cores; those
+cases do not validate the shared F/D datapath.
 All six executor configurations pass 79,560 instruction cases and 2,112
 initiation checks across VLEN 128/256/512 and both VRF register variants.
 The FP and dot programs pass at every width.
@@ -71,7 +73,7 @@ The complete adapter saves 1,828 LUTs, 1,676 registers and one DSP per lane.
 Interface optimization changes the surrounding logic as well, so complete-lane
 and executor totals are reported separately:
 
-| Scope | LUTs before → E7 | Registers before → E7 | DSPs before → E7 |
+| Scope | LUTs before → shared arithmetic | Registers before → shared arithmetic | DSPs before → shared arithmetic |
 |---|---:|---:|---:|
 | Lane 0 | 15,257 → 13,574 | 11,437 → 9,835 | 12 → 11 |
 | Lane 1 | 14,781 → 13,098 | 11,438 → 9,836 | 12 → 11 |
@@ -94,14 +96,14 @@ The full repository hooks pass. On `8a54b7049c75949d14b84f06380ff623f0466d6b`,
 the complete fast suites pass with submodules (4,790 passed, two skipped) and
 without submodules (4,787 passed, five skipped); both deselect 2,021 long or
 separately run cases. Public text is clean. The arithmetic RTL is identical
-to the numerical and physical revision above. This completes E7's checks,
+to the numerical and physical revision above. This completes shared arithmetic's checks,
 with the inherited benchmark failure explicitly retained as reported above.
 The following checkpoint adds instruction overlap without changing this arithmetic.
 
-## I50 instruction overlap results
+## Instruction overlap results
 
 The overlap RTL revision is `b929124590b3e522392b5dbeb47d0c63d58cfaf0`.
-It retains both lanes and the E7 arithmetic. Two instruction contexts track
+It retains both lanes and the shared F/D arithmetic. Two instruction contexts track
 register ownership, tagged writes and precise flags while one operand producer
 feeds the existing VRF ports. Mixed fixed-latency returns stay ordered through
 reserved return positions. A pending broadcast write yields to returned
@@ -110,7 +112,7 @@ FP admission also uses the existing VMU register hazard mask; memory launch and
 service are unchanged. Iterative operations and reductions retain exclusive FP
 sequencing, including the original reduction rounding order.
 
-| FP workload | VLEN 128 (e7 → i50) | VLEN 256 | VLEN 512 |
+| FP workload | VLEN 128 (shared arithmetic → instruction overlap) | VLEN 256 | VLEN 512 |
 |---|---:|---:|---:|
 | dot_f32_ord_n64 | 5.204842 → 5.202980 | 3.476723 → 3.474860 | 2.687151 → 2.685289 |
 | dot_f32_fma_n64 | 3.724900 → 3.722892 | 2.142570 → 2.140562 | 1.588353 → 1.586345 |
@@ -126,11 +128,11 @@ sequencing, including the original reduction rounding order.
 | dot_f16_fwma_n64 | 1.373883 → 1.373196 | 0.782818 → 0.782131 | 0.540893 → 0.540206 |
 | dot_f16_widen_n64 | 1.866992 → 1.576602 | 1.050836 → 0.894150 | 0.697075 → 0.607242 |
 
-Thirty FP comparisons improve over E7 and nine remain equal. No FP pair gets
+Thirty FP comparisons improve over shared arithmetic and nine remain equal. No FP pair gets
 slower; all 120 non-FP vector counts and 158 scalar counts remain exact against
-E7 and the original base. The sole scalar difference is `sha256_block_64` at
+shared arithmetic and the original base. The sole scalar difference is `sha256_block_64` at
 VLEN 512: 3,321 → 3,320 cycles, with its vector count unchanged at 4,249.
-The complete I50 replay reproduces all 53 rows, including this one-cycle scalar
+The complete instruction overlap replay reproduces all 53 rows, including this one-cycle scalar
 improvement. All FP scalar counts remain exact.
 
 The independent paired trace confirms ordinary SQ address-bank contention
@@ -140,13 +142,13 @@ dot's printed vector count changes from 1,001 to 872. At scalar SHA entry both
 queues are empty, with head/tail positions 13 versus 11. Warm-up and fences
 drain work without resetting that position.
 
-At marker +119, E7's normal address update to SQ slot 4 uses bank 0 and its
-early update to slot 8 uses bank 2; both succeed. I50 instead uses slots 2 and 6,
+At marker +119, shared arithmetic's normal address update to SQ slot 4 uses bank 0 and its
+early update to slot 8 uses bank 2; both succeed. instruction overlap instead uses slots 2 and 6,
 both in bank 0. Normal issue wins, leaving slot 6's address unknown until +130.
 At +126 the first input-byte load sees unknown-older-address mask zero versus
-`0x40`; at +128 only E7 permits and settles the load probe. Its first `lbu`
+`0x40`; at +128 only shared arithmetic permits and settles the load probe. Its first `lbu`
 retires at +134 versus +147. Subsequent byte-load interleaving settles to a
-one-cycle I50 lead at instruction 267 and retains it through the final counter
+one-cycle instruction overlap lead at instruction 267 and retains it through the final counter
 read. The SQ, forwarding, LQ and wrapper sources are identical.
 
 Both marker windows retire the same 3,682 PCs, destinations and flags. The only
@@ -172,7 +174,7 @@ the analyzer verifies tagged completion, register-mask independence and VMU
 admission for every instruction. All 15 traced scalar/vector pairs are checked
 at each width. The table focuses on the three requested workloads.
 
-| Workload | VLEN | E7 → I50 cycles | Two live FP contexts | FP and VMU active | Admission during arithmetic drain |
+| Workload | VLEN | shared arithmetic → instruction overlap cycles | Two live FP contexts | FP and VMU active | Admission during arithmetic drain |
 |---|---:|---:|---:|---:|---:|
 | softmax_poly6_f32_n64 | 128 | 9314 → 8015 | 288 | 880 | 16 |
 | softmax_poly6_f32_n64 | 256 | 5512 → 4861 | 144 | 440 | 8 |
@@ -201,9 +203,9 @@ instruction's flags and destination image.
 Resource measurements use VLEN 256 for every revision. Counts include the
 complete lane or executor boundary; the F/D adapter comparison above excludes
 other retained operations. The overlap control and return-selector metadata
-add the following resources relative to E7:
+add the following resources relative to shared arithmetic:
 
-| Scope | LUTs E7 → I50 | Registers E7 → I50 | DSPs E7 → I50 |
+| Scope | LUTs shared arithmetic → instruction overlap | Registers shared arithmetic → instruction overlap | DSPs shared arithmetic → instruction overlap |
 |---|---:|---:|---:|
 | Lane 0 | 13,574 → 13,706 | 9,835 → 9,907 | 11 → 11 |
 | Lane 1 | 13,098 → 13,232 | 9,836 → 9,907 | 11 → 11 |
@@ -212,19 +214,19 @@ add the following resources relative to E7:
 Lane 0's shared F/D adapter contains 3,481 LUTs, 1,956 registers and 10 DSPs.
 Lane 1's shared F/D adapter contains 3,481 LUTs, 1,956 registers and 10 DSPs.
 
-Relative to the original two-lane executor, the bundled E7/I50 result changes
+Relative to the original two-lane executor, the bundled shared arithmetic/instruction overlap result changes
 -1,773 LUTs, -2,877 registers, -2 DSPs.
 
 ### Completed overlap checks
 
-The adapter again passes 133,967 SoftFloat cases, the standalone FMA suites
-pass 180,000 cases, and all six executor configurations pass 79,560 instruction
+The adapter again passes 133,967 SoftFloat cases, the retained FP16 FMA core
+passes 60,000 cases (with 120,000 separate cases on uninstantiated FP32/64 cores), and all six executor configurations pass 79,560 instruction
 cases and 2,112 initiation checks. Every rounding mode, signed zeros,
 subnormals, infinities, quiet/signaling NaNs and exact exception flags remain
 covered. All six FP program configurations pass. All ten CoreMark/CSR controls
 remain cycle-exact, including the vector-enabled runs at each width.
 
-The new mixed-unit lane test checks 9,814 exact returns, every fixed latency,
+The original mixed-unit lane run checked 9,814 exact returns, every fixed latency,
 a 1,024-transaction consecutive-launch streak, widening reentry and reset.
 The context test checks 3,453 ordered completions and 6,730 blocked admissions.
 Each of the three composed overlap benches checks 288 completions, real
@@ -243,3 +245,41 @@ add the pending scalar-read check, reject overlap traces in the historical
 single-owner analyzer and correct the FP/VMU admission comment. They do not
 alter the circuit logic used for the numerical, frozen-cycle or resource
 measurements. The exception roster only shrinks.
+
+## Assertion and formal coverage
+
+All six executor configurations run the complete 79,560-case instruction
+matrix and 2,112 initiation checks with RTL assertions, line/branch coverage
+and toggle coverage enabled. The matrix keeps every opcode, element width,
+LMUL, rounding, mask, tail, alias and restart combination; each VRF variant
+exercises its own registered-read boundary.
+
+The shared F/D adapter passes 1,160 deterministic corner cases in addition to
+133,967 random cases, totaling 135,127. The table explicitly crosses negated
+signed-zero multiplication with all rounding modes; signaling NaNs in ignored
+FMUL/FADD operands with sign controls; FP32 upper halves 0, 0x7fffffff,
+0xfffffffe and 0xffffffff on every input; and seven-to-one format transitions
+in both directions. All nine widening lane operations use actual narrow/wide
+operand and accumulator widths at both source widths and every rounding mode.
+The retained standalone FP16 core supplies 60,000 further cases. Another
+120,000 standalone FP32/64 cases check uninstantiated reference cores.
+
+The context controller's separate formal harness proves register hazard
+exclusion, ordered completion and flags, exact pending-write accounting and
+synchronous reset. A 16-frame bounded check and unbounded k-induction pass.
+All ten covers are reached, including both owners live with writes pending,
+the three dependency classes, a younger finished owner waiting behind the
+head, concurrent events and reset during outstanding work. The harness states
+the producer's mask and return-credit contracts explicitly. Each task has a
+300-second allowance in SBY and the registered runner, above 2.2 times its
+measured duration. All four WFI commit-guard proof/cover tasks pass under SBY.
+
+The six executor and nine support benches are measured using the CI coverage,
+toggle and assertion configuration. Allowances include at least 2.2 times each
+complete wall measurement. The four unit jobs remain below 80% of their
+360-minute timeouts, including 600 seconds of setup each. The
+[unit plan](../tests/README.md) and both allowance fixtures record the same
+totals. Production RTL is unchanged by these verification and CI corrections.
+
+The expanded mixed-lane run checks 10,637 exact returns, including all nine
+widening operations at both widths and every rounding mode.

@@ -541,7 +541,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "[cache_counters_openocd] or [hw_debug_check_openocd]",
             },
         },
-        # Three unit jobs retain room to grow under the six-hour hosted limit.
+        # Four unit jobs fit their measured allowances under the six-hour limit.
         # tests/test_run_cocotb.py assigns the benches; the fast shard check
         # budgets them from fixtures/ci_unit_budgets.json, including uploads.
         {
@@ -568,6 +568,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "name": "Unit Tests C",
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_c",
+                "pytest_filter": "test_unit",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests D",
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_d",
                 "pytest_filter": "test_unit",
             },
         },

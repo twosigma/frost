@@ -23,10 +23,10 @@ spill are superseded. Retain the corrected historical counts and workload
 coverage when adding future cases. A new workload must pass without adding
 an exception. The baseline stores only the per-width counts consumed by the gate.
 
-The list currently retains 113 pairs: 43, 37 and 33 at the three widths.
-The streamed FP baseline also recovers the half-precision fused dot at VLEN
+The list currently retains 112 pairs: 43, 36 and 33 at the three widths.
+The FP datapath recovers the half-precision fused dot at VLEN
 512, the widening fused dot at VLEN 256/512, and the explicit widening dot
-at VLEN 512. Those four entries have been removed.
+at VLEN 256/512. The recovered entries are absent from the list.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
 against 152 scalar cycles and left the list. This branch starts before those
 scalar changes: it measures 150/132 on both the one-lane base and two-lane

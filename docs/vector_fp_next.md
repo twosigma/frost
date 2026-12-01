@@ -4,7 +4,7 @@ This sequence starts from `4cc6e4a868125edd657d82f00e7898148645365a` and keeps
 two physical element lanes. The second lane is intended to land together with
 the arithmetic replacement; it is not a standalone delivery.
 
-## E7: one shared F/D arithmetic pipeline per lane
+## Shared F/D arithmetic pipeline per lane
 
 Replace each lane's separate FP32 and FP64 `vec_fma` instances with one
 `fp_fma_pipe`, the scalar unit's seven-stage F/D arithmetic. Retain the FP16
@@ -27,24 +27,25 @@ never launch. Reset discards all valid markers.
 
 The executor's ordered reduction controller and rounding sequence remain
 unchanged. Its F/D additions also use the replacement core, so their recurrence
-gets shorter without reassociation. N6 separately supplies the dedicated
-four/five-stage ordered adder with a four-to-five-cycle recurrence. The earlier
-profile's three-stage O3 column is a historical planning scenario, not N6's
-current implementation specification.
+gets shorter without reassociation. A dedicated ordered-reduction adder is
+separate work, targeting four or five stages and a four-to-five-cycle recurrence.
+The profile's three-stage ordered-addition column is a historical estimate.
 
 Check the new adapter directly against SoftFloat at both widths, including
 mixed formats, signs, rounding modes, bubbles and reset, in addition to the
-existing 180,000 FMA cases. Repeat all six executor configurations, initiation
+60,000 retained FP16 FMA cases and 120,000 separate reference-core cases.
+Repeat all six executor configurations, initiation
 checks, vector FP programs, frozen comparisons and scalar controls. Record
-arithmetic and complete-lane resource counts separately. Complete E7's gates
+arithmetic and complete-lane resource counts separately. Complete the arithmetic gates
 before modifying instruction overlap.
 
 The [arithmetic checkpoint measurements](vector_fp_results.md) record the
 completed numerical and cycle results, resource counts and remaining gates.
 
-## I50: independent work while an earlier instruction drains
+## Independent instructions while an earlier instruction drains
 
-After E7 passes, separate instruction ownership from element-lane occupancy.
+After arithmetic verification passes, separate instruction ownership from
+element-lane occupancy.
 Keep two instruction contexts with register masks, pending-write counts,
 producer completion and flags. One operand producer holds the operation,
 captured scalar operand, rounding mode, widths, indices and VRF snapshots.
@@ -68,10 +69,10 @@ The overlap checkpoint must demonstrate actual admission during an older
 instruction's drain, disjoint-register progress, stalls for all three register
 dependencies and VMU conflicts, mixed-format/unit returns, masking and precise
 flags. Measure softmax, layer normalization and explicit FP16 widening, then
-repeat the complete E7 gate set. Memory service changes remain in the separate
+repeat the complete shared arithmetic gate set. Memory service changes remain in the separate
 vector-memory item. Full beat-width expansion is outside this sequence.
 
-## I50 ownership and return protocol
+## Instruction ownership and return protocol
 
 Use two instruction contexts with one operand producer and the existing two
 physical lanes. A context retains only live register masks, a pending-write
@@ -139,7 +140,7 @@ FP/VMU overlap, particularly for softmax, layer normalization and explicit FP16
 widening. Repeat the complete arithmetic checkpoint's numerical, performance,
 scalar-control and repository gates before delivery.
 
-E7's completed checkpoint is `952eed61f0714ae900809935d66bf7a343cf456c`.
+shared arithmetic's completed checkpoint is `952eed61f0714ae900809935d66bf7a343cf456c`.
 This ownership protocol is recorded before its RTL changes.
 
 The [completed measurements](vector_fp_results.md) record both arithmetic and

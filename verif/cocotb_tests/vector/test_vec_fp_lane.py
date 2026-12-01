@@ -59,8 +59,14 @@ async def mixed_returns(dut: Any) -> None:
         "msac",
         "nmsac",
         "wmacc",
+        "wnmacc",
+        "wmsac",
+        "wnmsac",
         "wadd",
         "wadd_w",
+        "wsub",
+        "wsub_w",
+        "wmul",
         "min",
         "max",
         "sgnj",
@@ -92,6 +98,7 @@ async def mixed_returns(dut: Any) -> None:
     guard_waits = 0
     peak = 0
     longest = streak = 0
+    widening: set[tuple[str, int, int]] = set()
     for cycle in range(36040):
         reset = 18000 <= cycle < 18003
         dut.i_rst.value = reset
@@ -121,9 +128,10 @@ async def mixed_returns(dut: Any) -> None:
                 name
             ]
         else:
-            op = 2 if "add" in name or name == "sub" else 1 if name == "mul" else 0
-            negp = name in {"nmacc", "nmsac"}
-            nega = name in {"sub", "nmacc", "msac"}
+            arithmetic = name.removeprefix("w").removesuffix("_w")
+            op = 2 if arithmetic in {"add", "sub"} else 1 if arithmetic == "mul" else 0
+            negp = arithmetic in {"nmacc", "nmsac"}
+            nega = arithmetic in {"sub", "nmacc", "msac"}
         a, b, c = fp_value(rng, aw), fp_value(rng, bw), fp_value(rng, dw)
         if kind == 4:
             a = rng.getrandbits(aw)
@@ -161,6 +169,8 @@ async def mixed_returns(dut: Any) -> None:
             latencies.add(latency)
             kinds.add(kind)
             formats.add(dw)
+            if name.startswith("w"):
+                widening.add((name, sew, rm))
         streak = streak + 1 if valid else 0
         longest = max(longest, streak)
         peak = max(peak, len(pending))
@@ -184,6 +194,15 @@ async def mixed_returns(dut: Any) -> None:
     assert kinds == {0, 1, 3, 4, 5}
     assert formats == {16, 32, 64}
     assert peak > 7 and longest >= 1024 and guard_waits > 0
+    assert widening == {
+        (name, sew, rm)
+        for name in names
+        if name.startswith("w")
+        for sew in (16, 32)
+        for rm in range(5)
+    }, (
+        "each widening operation must launch at both source widths and every rounding mode"
+    )
     dut._log.info(
         "Mixed lane: %d exact returns; latencies %s; peak %d; reentry waits %d",
         checked,

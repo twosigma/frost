@@ -12,7 +12,7 @@
     "seed": 1,
     "initialization": 0
   },
-  "e7": {
+  "shared_arithmetic": {
     "fp_pairs": {
       "128": {
         "dot_f32_ord_n64": {
@@ -414,12 +414,11 @@
     "non_fp_pairs_exact": 120,
     "scalar_counts_exact": 159,
     "adapter_cases": 133967,
-    "standalone_fma_cases": 180000,
     "executor_cases": 79560,
     "initiation_checks": 2112,
     "vector_program_configurations": 6,
     "scalar_controls": {
-      "label": "e7",
+      "label": "shared_arithmetic",
       "all_exact": true,
       "cases": {
         "coremark": {
@@ -434,7 +433,7 @@
               ]
             ]
           },
-          "e7": {
+          "shared_arithmetic": {
             "ticks": [
               "200627"
             ],
@@ -458,7 +457,7 @@
               ]
             ]
           },
-          "e7": {
+          "shared_arithmetic": {
             "ticks": [
               "243861"
             ],
@@ -484,7 +483,7 @@
               ]
             ]
           },
-          "e7": {
+          "shared_arithmetic": {
             "ticks": [],
             "run_cycles": [
               [
@@ -508,7 +507,7 @@
               ]
             ]
           },
-          "e7": {
+          "shared_arithmetic": {
             "ticks": [],
             "run_cycles": [
               [
@@ -530,7 +529,7 @@
               ]
             ]
           },
-          "e7": {
+          "shared_arithmetic": {
             "ticks": [
               "243861"
             ],
@@ -552,7 +551,7 @@
               ]
             ]
           },
-          "e7": {
+          "shared_arithmetic": {
             "ticks": [],
             "run_cycles": [
               [
@@ -574,7 +573,7 @@
               ]
             ]
           },
-          "e7": {
+          "shared_arithmetic": {
             "ticks": [
               "243861"
             ],
@@ -596,7 +595,7 @@
               ]
             ]
           },
-          "e7": {
+          "shared_arithmetic": {
             "ticks": [],
             "run_cycles": [
               [
@@ -618,7 +617,7 @@
               ]
             ]
           },
-          "e7": {
+          "shared_arithmetic": {
             "ticks": [
               "243861"
             ],
@@ -640,7 +639,7 @@
               ]
             ]
           },
-          "e7": {
+          "shared_arithmetic": {
             "ticks": [],
             "run_cycles": [
               [
@@ -749,10 +748,12 @@
         }
       },
       "full_pre_commit": "passed"
-    }
+    },
+    "retained_fp16_fma_cases": 60000,
+    "uninstantiated_fp32_fp64_fma_cases": 120000
   },
   "overlap": "b929124590b3e522392b5dbeb47d0c63d58cfaf0",
-  "i50": {
+  "instruction_overlap": {
     "fp_pairs": {
       "128": {
         "dot_f32_ord_n64": {
@@ -1162,7 +1163,7 @@
       }
     ],
     "paired_scalar_trace": {
-      "i50_e7_sha_reference": {
+      "instruction_overlap_shared_arithmetic_sha_reference": {
         "cycles": 3321,
         "interval": [
           1113184,
@@ -1174,7 +1175,7 @@
         "fp_busy": 0,
         "vmu_busy": 0
       },
-      "i50_sha_repeat": {
+      "instruction_overlap_sha_repeat": {
         "cycles": 3320,
         "interval": [
           1112051,
@@ -1191,72 +1192,72 @@
       "confirmed": true,
       "mechanism": "Existing store-queue address-bank arbitration with different ring phase from prior benchmark output",
       "revisions": {
-        "e7": "c6f94f886a1472eed676e632463e879f35d0b46c",
-        "i50": "b929124590b3e522392b5dbeb47d0c63d58cfaf0"
+        "shared_arithmetic": "c6f94f886a1472eed676e632463e879f35d0b46c",
+        "instruction_overlap": "b929124590b3e522392b5dbeb47d0c63d58cfaf0"
       },
       "scalar_cycles": {
-        "e7": 3321,
-        "i50": 3320
+        "shared_arithmetic": 3321,
+        "instruction_overlap": 3320
       },
       "vector_cycles": 4249,
       "observed_rows_per_capture": 52,
       "all_observed_counts_exact": true,
       "compiled_source_counts": {
-        "e7": 304,
-        "i50": 305
+        "shared_arithmetic": 304,
+        "instruction_overlap": 305
       },
       "first_different_ring_position": {
         "marker": 92,
-        "e7_head": 17,
-        "i50_head": 15,
-        "e7_valid": 0,
-        "i50_valid": 0
+        "shared_arithmetic_head": 17,
+        "instruction_overlap_head": 15,
+        "shared_arithmetic_valid": 0,
+        "instruction_overlap_valid": 0
       },
       "preceding_printed_vector_count": {
         "kernel": "dot_f16_widen_n64",
-        "e7": 1001,
-        "i50": 872
+        "shared_arithmetic": 1001,
+        "instruction_overlap": 872
       },
       "empty_sq_position_at_sha": {
-        "e7": 13,
-        "i50": 11
+        "shared_arithmetic": 13,
+        "instruction_overlap": 11
       },
       "rob_tag_offset": 5,
       "address_update_cycle": 119,
       "address_state_difference_cycle": 120,
       "normal_store": {
         "address": "0x8010a7a0",
-        "e7_slot": 4,
-        "e7_tag": 5,
-        "e7_bank": 0,
-        "i50_slot": 2,
-        "i50_tag": 10,
-        "i50_bank": 0
+        "shared_arithmetic_slot": 4,
+        "shared_arithmetic_tag": 5,
+        "shared_arithmetic_bank": 0,
+        "instruction_overlap_slot": 2,
+        "instruction_overlap_tag": 10,
+        "instruction_overlap_bank": 0
       },
       "early_store": {
         "address": "0x8010a780",
-        "e7_slot": 8,
-        "e7_tag": 9,
-        "e7_bank": 2,
-        "i50_slot": 6,
-        "i50_tag": 14,
-        "i50_bank": 0
+        "shared_arithmetic_slot": 8,
+        "shared_arithmetic_tag": 9,
+        "shared_arithmetic_bank": 2,
+        "instruction_overlap_slot": 6,
+        "instruction_overlap_tag": 14,
+        "instruction_overlap_bank": 0
       },
-      "i50_early_update_losing_mask": "0x40",
-      "i50_early_address_valid_cycle": 130,
+      "instruction_overlap_early_update_losing_mask": "0x40",
+      "instruction_overlap_early_address_valid_cycle": 130,
       "load_address": "0x8000a718",
       "unknown_older_address_mask_cycle126": {
-        "e7": "0x0",
-        "i50": "0x40"
+        "shared_arithmetic": "0x0",
+        "instruction_overlap": "0x40"
       },
       "load_permission_cycle128": {
-        "e7": 1,
-        "i50": 0
+        "shared_arithmetic": 1,
+        "instruction_overlap": 0
       },
       "first_byte_load": {
         "pc": "0x80003f1a",
-        "e7_relative_retirement": 134,
-        "i50_relative_retirement": 147
+        "shared_arithmetic_relative_retirement": 134,
+        "instruction_overlap_relative_retirement": 147
       },
       "stable_one_cycle_lead_from_index": 267,
       "stable_cycles": [
@@ -1270,8 +1271,8 @@
         "pc": "0x80004082",
         "dest_reg": 9,
         "csr_addr": 0,
-        "e7": "0x10fc60",
-        "i50": "0x10f7f3"
+        "shared_arithmetic": "0x10fc60",
+        "instruction_overlap": "0x10f7f3"
       },
       "scalar_and_vector_fp_busy_cycles": 0,
       "vmu_busy_cycles": 0,
@@ -1283,12 +1284,11 @@
       }
     },
     "adapter_cases": 133967,
-    "standalone_fma_cases": 180000,
     "executor_cases": 79560,
     "initiation_checks": 2112,
     "vector_program_configurations": 6,
     "scalar_controls": {
-      "label": "i50",
+      "label": "instruction_overlap",
       "all_exact": true,
       "cases": {
         "coremark": {
@@ -1303,7 +1303,7 @@
               ]
             ]
           },
-          "i50": {
+          "instruction_overlap": {
             "ticks": [
               "200627"
             ],
@@ -1327,7 +1327,7 @@
               ]
             ]
           },
-          "i50": {
+          "instruction_overlap": {
             "ticks": [
               "243861"
             ],
@@ -1353,7 +1353,7 @@
               ]
             ]
           },
-          "i50": {
+          "instruction_overlap": {
             "ticks": [],
             "run_cycles": [
               [
@@ -1377,7 +1377,7 @@
               ]
             ]
           },
-          "i50": {
+          "instruction_overlap": {
             "ticks": [],
             "run_cycles": [
               [
@@ -1399,7 +1399,7 @@
               ]
             ]
           },
-          "i50": {
+          "instruction_overlap": {
             "ticks": [
               "243861"
             ],
@@ -1421,7 +1421,7 @@
               ]
             ]
           },
-          "i50": {
+          "instruction_overlap": {
             "ticks": [],
             "run_cycles": [
               [
@@ -1443,7 +1443,7 @@
               ]
             ]
           },
-          "i50": {
+          "instruction_overlap": {
             "ticks": [
               "243861"
             ],
@@ -1465,7 +1465,7 @@
               ]
             ]
           },
-          "i50": {
+          "instruction_overlap": {
             "ticks": [],
             "run_cycles": [
               [
@@ -1487,7 +1487,7 @@
               ]
             ]
           },
-          "i50": {
+          "instruction_overlap": {
             "ticks": [
               "243861"
             ],
@@ -1509,7 +1509,7 @@
               ]
             ]
           },
-          "i50": {
+          "instruction_overlap": {
             "ticks": [],
             "run_cycles": [
               [
@@ -1563,17 +1563,17 @@
         },
         "adapter_path": "x3_frost/subsystem/frost_processor/cpu_and_memory_subsystem/cpu/hart/cpu_inst/gen_vector_unit.u_vec_unit/u_engine/u_fp_exec/u_lane/u_fd_fma",
         "core_path": "x3_frost/subsystem/frost_processor/cpu_and_memory_subsystem/cpu/hart/cpu_inst/gen_vector_unit.u_vec_unit/u_engine/u_fp_exec/u_lane/u_fd_fma/u_pipe",
-        "e7_lane": {
+        "shared_arithmetic_lane": {
           "LUT": 13574,
           "FF": 9835,
           "DSP": 11
         },
-        "e7_adapter": {
+        "shared_arithmetic_adapter": {
           "LUT": 3495,
           "FF": 1956,
           "DSP": 10
         },
-        "i50_increment": {
+        "instruction_overlap_increment": {
           "LUT": 132,
           "FF": 72,
           "DSP": 0
@@ -1609,17 +1609,17 @@
         },
         "adapter_path": "x3_frost/subsystem/frost_processor/cpu_and_memory_subsystem/cpu/hart/cpu_inst/gen_vector_unit.u_vec_unit/u_engine/u_fp_exec/g_lane[1].u_lane/u_fd_fma",
         "core_path": "x3_frost/subsystem/frost_processor/cpu_and_memory_subsystem/cpu/hart/cpu_inst/gen_vector_unit.u_vec_unit/u_engine/u_fp_exec/g_lane[1].u_lane/u_fd_fma/u_pipe",
-        "e7_lane": {
+        "shared_arithmetic_lane": {
           "LUT": 13098,
           "FF": 9836,
           "DSP": 11
         },
-        "e7_adapter": {
+        "shared_arithmetic_adapter": {
           "LUT": 3495,
           "FF": 1956,
           "DSP": 10
         },
-        "i50_increment": {
+        "instruction_overlap_increment": {
           "LUT": 134,
           "FF": 71,
           "DSP": 0
@@ -1636,12 +1636,12 @@
           "FF": 22911,
           "DSP": 22
         },
-        "e7": {
+        "shared_arithmetic": {
           "LUT": 34208,
           "FF": 22586,
           "DSP": 22
         },
-        "i50_increment": {
+        "instruction_overlap_increment": {
           "LUT": 1592,
           "FF": 325,
           "DSP": 0
@@ -2469,6 +2469,133 @@
       },
       "yosys_0_70_scopes": 18,
       "physical_comparison_pass": true
-    }
+    },
+    "retained_fp16_fma_cases": 60000,
+    "uninstantiated_fp32_fp64_fma_cases": 120000
+  },
+  "verification_coverage": {
+    "adapter_directed_cases": 1160,
+    "adapter_random_cases": 133967,
+    "adapter_total_cases": 135127,
+    "retained_fp16_fma_cases": 60000,
+    "uninstantiated_reference_fma_cases": 120000,
+    "executor_instruction_cases": 79560,
+    "executor_initiation_checks": 2112,
+    "all_six_executor_assertions": true,
+    "coverage": true,
+    "toggle_coverage": true,
+    "mixed_lane_exact_returns": 10637,
+    "widening_ops": 9,
+    "widening_widths": [
+      16,
+      32
+    ],
+    "rounding_modes": 5,
+    "context_formal": [
+      {
+        "task": "bmc",
+        "seconds": 33.0579514503479,
+        "status": "PASS"
+      },
+      {
+        "task": "prove",
+        "seconds": 5.676142692565918,
+        "status": "PASS"
+      },
+      {
+        "task": "cover",
+        "seconds": 2.1854135990142822,
+        "status": "PASS"
+      }
+    ],
+    "wfi_formal": [
+      {
+        "task": "prove",
+        "seconds": 14.098909854888916,
+        "status": "PASS"
+      },
+      {
+        "task": "cover",
+        "seconds": 18.48469614982605,
+        "status": "PASS"
+      },
+      {
+        "task": "retirement_prove",
+        "seconds": 9.428000926971436,
+        "status": "PASS"
+      },
+      {
+        "task": "retirement_cover",
+        "seconds": 17.57726240158081,
+        "status": "PASS"
+      }
+    ],
+    "ci_allowances": {
+      "case_seconds": {
+        "vec_fp_exec_v128": 632.0093975067139,
+        "vec_fp_exec_v256": 978.8833050727844,
+        "vec_fp_exec_v512": 1649.3107903003693,
+        "vec_fp_exec_reg_v128": 601.683155298233,
+        "vec_fp_exec_reg_v256": 1025.848488330841,
+        "vec_fp_exec_reg_v512": 1680.2772510051727,
+        "vec_fd_fma": 68.07589960098267,
+        "vec_fp_lane": 47.45042562484741,
+        "vec_fp_contexts": 23.440650701522827,
+        "vec_fp_overlap_v128": 46.75623941421509,
+        "vec_fp_overlap_v256": 50.976855993270874,
+        "vec_fp_overlap_v512": 44.44774913787842,
+        "vec_fp_vmu_v128": 74.88328719139099,
+        "vec_fp_vmu_v256": 67.07962322235107,
+        "vec_fp_vmu_v512": 82.11399793624878
+      },
+      "allowances": {
+        "vec_fp_exec_v128": 1391,
+        "vec_fp_exec_v256": 2154,
+        "vec_fp_exec_v512": 3629,
+        "vec_fp_exec_reg_v128": 1324,
+        "vec_fp_exec_reg_v256": 2257,
+        "vec_fp_exec_reg_v512": 3697,
+        "vec_fd_fma": 150,
+        "vec_fp_lane": 105,
+        "vec_fp_contexts": 52,
+        "vec_fp_overlap_v128": 103,
+        "vec_fp_overlap_v256": 113,
+        "vec_fp_overlap_v512": 98,
+        "vec_fp_vmu_v128": 165,
+        "vec_fp_vmu_v256": 148,
+        "vec_fp_vmu_v512": 181
+      },
+      "jobs": {
+        "Unit Tests A": {
+          "cases": 209,
+          "allowance_plus_setup_seconds": 11654,
+          "planned_minutes": 194.23333333333332,
+          "timeout_minutes": 360,
+          "timeout_percent": 53.9537037037037
+        },
+        "Unit Tests B": {
+          "cases": 189,
+          "allowance_plus_setup_seconds": 11261,
+          "planned_minutes": 187.68333333333334,
+          "timeout_minutes": 360,
+          "timeout_percent": 52.13425925925926
+        },
+        "Unit Tests C": {
+          "cases": 14,
+          "allowance_plus_setup_seconds": 10343,
+          "planned_minutes": 172.38333333333333,
+          "timeout_minutes": 360,
+          "timeout_percent": 47.88425925925926
+        },
+        "Unit Tests D": {
+          "cases": 4,
+          "allowance_plus_setup_seconds": 12337,
+          "planned_minutes": 205.61666666666667,
+          "timeout_minutes": 360,
+          "timeout_percent": 57.11574074074074
+        }
+      }
+    },
+    "production_rtl_changed": false
   }
 }
