@@ -49,6 +49,9 @@ module reservation_station #(
     // With PREISSUE_VALID_COFACTOR, export candidate ready vectors and entry
     // ROB tags so the LQ can match tags before selecting the ready winner.
     parameter bit PREISSUE_READY_EXPORT = 1'b0,
+    // Select the oldest ready allocation when i_oldest_ready is asserted.
+    // This policy supports the generic single-issue selector.
+    parameter bit AGE_ISSUE = 1'b0,
     parameter bit DISPATCH_REPAIR_BYPASS = 1'b1,
     parameter bit ISSUE_REPAIR_BYPASS = 1'b1,
     // Route repair channels 1-3 to slot 1's saved allocation index and
@@ -160,6 +163,7 @@ module reservation_station #(
     input logic i_clk,
     input logic i_rst_n,
     input logic i_b2b_allow = 1'b1,
+    input logic i_oldest_ready = 1'b0,
 
     // =========================================================================
     // Dispatch Interface (from Dispatch Unit)
@@ -878,6 +882,44 @@ module reservation_station #(
 
   // Issue selection
   logic [DEPTH-1:0] entry_ready;
+  logic [DEPTH-1:0] entry_ready_unranked;
+  // Only valid rows participate in selection. Reallocating a row makes it
+  // younger than all resident rows; slot 1 precedes a simultaneous slot 2.
+  // A flush invalidates rows without changing surviving rows' relative order.
+  logic [DEPTH-1:0] age_before[DEPTH];
+  for (genvar a = 0; a < DEPTH; a++) begin : gen_age_a
+    assign age_before[a][a] = 1'b0;
+    for (genvar b = a + 1; b < DEPTH; b++) begin : gen_age_b
+      if (AGE_ISSUE) begin : gen_track
+        logic before_q;
+        wire alloc_a1 = dispatch_fire && int'(free_idx) == a;
+        wire alloc_a2 = dispatch_fire_2 && int'(alloc_idx_2) == a;
+        wire alloc_b1 = dispatch_fire && int'(free_idx) == b;
+        wire alloc_b2 = dispatch_fire_2 && int'(alloc_idx_2) == b;
+        always_ff @(posedge i_clk) begin
+          if (!i_rst_n) before_q <= 1'b0;
+          else if (alloc_a1) before_q <= alloc_b2;
+          else if (alloc_a2) before_q <= 1'b0;
+          else if (alloc_b1 || alloc_b2) before_q <= 1'b1;
+        end
+        assign age_before[a][b] = before_q;
+        assign age_before[b][a] = !before_q;
+      end else begin : gen_none
+        assign age_before[a][b] = 1'b0;
+        assign age_before[b][a] = 1'b0;
+      end
+    end
+  end
+  function automatic logic [DEPTH-1:0] prioritize_age(input logic [DEPTH-1:0] ready);
+    logic [DEPTH-1:0] selected;
+    begin
+      selected = ready;
+      for (int row = 0; row < DEPTH; row++)
+        for (int other = 0; other < DEPTH; other++)
+          if (ready[other] && age_before[other][row]) selected[row] = 1'b0;
+      prioritize_age = (AGE_ISSUE && i_oldest_ready) ? selected : ready;
+    end
+  endfunction
   logic [$clog2(DEPTH)-1:0] issue_idx;
   logic any_ready;
   logic issue_fire;
@@ -1740,6 +1782,14 @@ module reservation_station #(
       assign o_b2b_lane_tag[c] = '0;
     end
   end
+  // Qualify each bank's lane validity before the source-tag comparisons.
+  // The exported lanes and registered source capture keep their original validity.
+  (* keep = "true" *)
+  logic [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_0, b2b_match_valid_1;
+  for (genvar bank = 0; bank < ISSUE_CDB_TAG_BANKS; bank++) begin : gen_b2b_admission
+    assign b2b_match_valid_0[bank] = b2b_valid_bank_0[bank] && i_b2b_allow;
+    assign b2b_match_valid_1[bank] = b2b_valid_bank_1[bank] && i_b2b_allow;
+  end
   logic [DEPTH-1:0] src1_b2b_0, src1_b2b_1, src2_b2b_0, src2_b2b_1;
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_b2b_match
     localparam int unsigned Bank = entry * ISSUE_CDB_TAG_BANKS / DEPTH;
@@ -1747,15 +1797,15 @@ module reservation_station #(
         ISSUE_CDB_TAG_SHADOW ? rs_src1_issue_tag[entry] : rs_src1_tag[entry];
     wire [ReorderBufferTagWidth-1:0] src2_tag =
         ISSUE_CDB_TAG_SHADOW ? rs_src2_issue_tag[entry] : rs_src2_tag[entry];
-    wire src1_open = B2B_WAKEUP && i_b2b_allow && !rs_src1_ready[entry] && !src1_cdb_pend[entry];
-    wire src2_open = B2B_WAKEUP && i_b2b_allow && !rs_src2_ready[entry] && !src2_cdb_pend[entry];
-    assign src1_b2b_0[entry] = src1_open && b2b_valid_bank_0[Bank] &&
+    wire src1_open = B2B_WAKEUP && !rs_src1_ready[entry] && !src1_cdb_pend[entry];
+    wire src2_open = B2B_WAKEUP && !rs_src2_ready[entry] && !src2_cdb_pend[entry];
+    assign src1_b2b_0[entry] = src1_open && b2b_match_valid_0[Bank] &&
         src1_tag == b2b_tag_bank_0[Bank];
-    assign src1_b2b_1[entry] = src1_open && b2b_valid_bank_1[Bank] &&
+    assign src1_b2b_1[entry] = src1_open && b2b_match_valid_1[Bank] &&
         src1_tag == b2b_tag_bank_1[Bank];
-    assign src2_b2b_0[entry] = src2_open && b2b_valid_bank_0[Bank] &&
+    assign src2_b2b_0[entry] = src2_open && b2b_match_valid_0[Bank] &&
         src2_tag == b2b_tag_bank_0[Bank];
-    assign src2_b2b_1[entry] = src2_open && b2b_valid_bank_1[Bank] &&
+    assign src2_b2b_1[entry] = src2_open && b2b_match_valid_1[Bank] &&
         src2_tag == b2b_tag_bank_1[Bank];
   end
 
@@ -1784,7 +1834,7 @@ module reservation_station #(
           src2_fwd_wake[i] || (src2_repair_sel[i] != 3'd0)) &&
           (rs_src3_ready[i] || src3_cdb_bypass[i] || src3_cdb_bypass_l1[i] ||
            src3_fwd_wake[i] || (src3_repair_sel[i] != 3'd0));
-      entry_ready[i] = rs_valid[i] && !(rs_is_divide[i] && divide_blocked) &&
+      entry_ready_unranked[i] = rs_valid[i] && !(rs_is_divide[i] && divide_blocked) &&
           (rs_src1_ready[i] || src1_cdb_bypass[i] || src1_cdb_bypass_l1[i] ||
            src1_fwd_wake[i] || src1_b2b_0[i] || src1_b2b_1[i] || (src1_repair_sel[i] != 3'd0))
       && (rs_src2_ready[i] || src2_cdb_bypass[i] || src2_cdb_bypass_l1[i] ||
@@ -1793,6 +1843,8 @@ module reservation_station #(
            src3_fwd_wake[i] || (src3_repair_sel[i] != 3'd0));
     end
   end
+
+  assign entry_ready = prioritize_age(entry_ready_unranked);
 
   // Prepare readiness for both CDB validity bits before choosing a payload:
   // issue_ready_choice for port 1, and issue_ready_choice_b2b, which also
@@ -2061,7 +2113,7 @@ module reservation_station #(
     end
   end
   assign o_head_query_in_rs = |head_query_match;
-  assign o_head_query_rs_ready = |(head_query_match & entry_ready);
+  assign o_head_query_rs_ready = |(head_query_match & entry_ready_unranked);
   assign o_head_query_in_stage2 = (stage2_valid && (stage2_rob_tag == i_head_query_tag)) ||
       stage2b_head_query_match;
 
@@ -2290,7 +2342,8 @@ module reservation_station #(
     if (!i_rst_n) begin
       perf_two_ready_one_issued_q <= 1'b0;
     end else begin
-      perf_two_ready_one_issued_q <= issue_fire && |(entry_ready & (entry_ready - 1'b1));
+      perf_two_ready_one_issued_q <=
+          issue_fire && |(entry_ready_unranked & (entry_ready_unranked - 1'b1));
     end
   end
   assign o_perf_two_ready_one_issued = perf_two_ready_one_issued_q;
@@ -2370,6 +2423,7 @@ module reservation_station #(
                 !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
                 rs_src3_tag[entry] == tag1));
         end
+        ready = prioritize_age(ready);
         index = '0;
         found = 1'b0;
         for (int entry = 0; entry < DEPTH; entry++) begin
@@ -4576,12 +4630,139 @@ module reservation_station #(
   end
 
 
+`ifdef FORMAL
+`ifdef RS_MEM_AGE_PROOF
+  if (AGE_ISSUE) begin : gen_mem_age_proof
+    localparam int AgeIndexWidth = $clog2(DEPTH);
+    localparam int AgeCountWidth = $clog2(DEPTH + 1);
+    // An allocation list is independent of the implementation's pairwise bits.
+    logic [AgeIndexWidth-1:0] f_order[DEPTH], f_order_next[DEPTH];
+    logic [AgeCountWidth-1:0] f_order_count, f_order_count_next;
+    logic f_reset_seen = 1'b0;
+    always_comb begin
+      f_order_count_next = '0;
+      for (int pos = 0; pos < DEPTH; pos++) f_order_next[pos] = '0;
+      if (!i_flush_all) begin
+        for (int pos = 0; pos < DEPTH; pos++) begin
+          if (pos < int'(f_order_count) && rs_valid[f_order[pos]] &&
+              !(issue_fire && issue_idx == f_order[pos]) &&
+              !(i_flush_en && should_flush_entry(
+                  rs_rob_tag[f_order[pos]], i_flush_tag, i_rob_head_tag))) begin
+            if (int'(f_order_count_next) < DEPTH) begin
+              f_order_next[f_order_count_next] = f_order[pos];
+              f_order_count_next = f_order_count_next + 1'b1;
+            end
+          end
+        end
+        if (!i_flush_en) begin
+          if (dispatch_fire && int'(f_order_count_next) < DEPTH) begin
+            f_order_next[f_order_count_next] = free_idx;
+            f_order_count_next = f_order_count_next + 1'b1;
+          end
+          if (dispatch_fire_2 && int'(f_order_count_next) < DEPTH) begin
+            f_order_next[f_order_count_next] = alloc_idx_2;
+            f_order_count_next = f_order_count_next + 1'b1;
+          end
+        end
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) begin
+        f_reset_seen <= 1'b1;
+        f_order_count <= '0;
+        for (int pos = 0; pos < DEPTH; pos++) f_order[pos] <= '0;
+      end else begin
+        f_order_count <= f_order_count_next;
+        for (int pos = 0; pos < DEPTH; pos++) f_order[pos] <= f_order_next[pos];
+      end
+    end
+    logic [DEPTH-1:0] f_members;
+    logic f_unique, f_found, f_pair_order;
+    logic [AgeIndexWidth-1:0] f_winner, f_index_winner;
+    always_comb begin
+      f_members = '0;
+      f_unique = 1'b1;
+      f_pair_order = 1'b1;
+      f_winner = '0;
+      f_index_winner = '0;
+      f_found = 1'b0;
+      for (int pos = 0; pos < DEPTH; pos++) begin
+        if (pos < int'(f_order_count)) begin
+          if (f_members[f_order[pos]]) f_unique = 1'b0;
+          f_members[f_order[pos]] = 1'b1;
+          if (!f_found && entry_ready_unranked[f_order[pos]]) begin
+            f_found = 1'b1;
+            f_winner = f_order[pos];
+          end
+        end
+      end
+      // These state invariants make the allocation-list check inductive.
+      // They are assertions, so the design must establish and preserve them.
+      for (int older = 0; older < DEPTH; older++) begin
+        for (int younger = older + 1; younger < DEPTH; younger++) begin
+          if (younger < int'(f_order_count))
+            f_pair_order &= age_before[f_order[older]][f_order[younger]];
+        end
+      end
+      for (int row = DEPTH - 1; row >= 0; row--) begin
+        if (entry_ready_unranked[row]) f_index_winner = AgeIndexWidth'(row);
+      end
+      if (!i_oldest_ready) f_winner = f_index_winner;
+      if (f_reset_seen && i_rst_n) begin
+        p_mem_age_count : assert (int'(f_order_count) <= DEPTH);
+        p_mem_age_state_count : assert (f_order_count == count);
+        p_mem_age_pair_order : assert (f_pair_order);
+        p_mem_age_unique : assert (f_unique);
+        p_mem_age_members : assert (f_members == rs_valid);
+        p_mem_age_eligible : assert (any_ready == f_found);
+        p_mem_age_winner : assert (!f_found || issue_idx == f_winner);
+      end
+    end
+    logic f_low_reuse, f_partial_survivor, f_previous_mode;
+    logic [AgeIndexWidth-1:0] f_low_index, f_old_index;
+    logic [ReorderBufferTagWidth-1:0] f_low_tag, f_old_tag;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n || i_flush_all) begin
+        f_low_reuse <= 1'b0;
+        f_partial_survivor <= 1'b0;
+        f_previous_mode <= 1'b0;
+      end else begin
+        f_previous_mode <= i_oldest_ready;
+        if (i_flush_en && |rs_valid_next) f_partial_survivor <= 1'b1;
+        if (!i_flush_en && dispatch_fire && f_order_count != 0 && free_idx < f_order[0]) begin
+          f_low_reuse <= 1'b1;
+          f_low_index <= free_idx;
+          f_low_tag <= dispatch_rob_tag;
+          f_old_index <= f_order[0];
+          f_old_tag <= rs_rob_tag[f_order[0]];
+        end
+      end
+      if (f_reset_seen && i_rst_n) begin
+        c_mem_age_reused_low : cover (
+            f_low_reuse && i_oldest_ready && issue_fire &&
+            entry_ready_unranked[f_low_index] && entry_ready_unranked[f_old_index] &&
+            rs_rob_tag[f_low_index] == f_low_tag && rs_rob_tag[f_old_index] == f_old_tag &&
+            issue_idx == f_old_index && f_old_index > f_low_index);
+        c_mem_age_after_partial : cover (f_partial_survivor && i_oldest_ready && issue_fire);
+        c_mem_age_two_allocations : cover (
+            i_oldest_ready && dispatch_fire && dispatch_fire_2 && !i_flush_en && !i_flush_all);
+        c_mem_age_mode_change : cover (
+            !f_previous_mode && i_oldest_ready && issue_fire && issue_idx != f_index_winner);
+      end
+    end
+  end
+`endif
+`endif
+
   // ===========================================================================
   // Simulation Assertions
   // ===========================================================================
 `ifndef SYNTHESIS
 `ifndef FORMAL
   initial begin
+    if (AGE_ISSUE && (DUAL_ISSUE || PREPARE_ISSUE_CONTROLS ||
+                     CAPTURE_PRIMARY_EFFECTIVE_OPERANDS))
+      $error("AGE_ISSUE requires the generic single-issue selector");
     if (ALLOC_INDEXED_REPAIR && (DISPATCH_REPAIR_BYPASS || ISSUE_REPAIR_BYPASS))
       $error("ALLOC_INDEXED_REPAIR requires both repair bypass parameters disabled");
     if (BROADCAST_FREE_SOURCE_VALUES && !SPECULATIVE_DATA_WRITES)

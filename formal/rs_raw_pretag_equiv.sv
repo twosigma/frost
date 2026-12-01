@@ -22,13 +22,16 @@
 // every exported ready vector's lowest entry carries that candidate's tag and
 // that the selected vector's lowest entry is the issue select's entry.
 module rs_raw_pretag_equiv #(
-    parameter bit PREISSUE_READY_EXPORT = 1'b0
+    parameter bit PREISSUE_READY_EXPORT = 1'b0,
+    parameter bit AGE_ISSUE = 1'b0
 ) (
     input logic i_clk
 );
   (* anyseq *) riscv_pkg::fu_complete_t early_load;
   (* anyseq *) riscv_pkg::cdb_broadcast_t registered_0, registered_1;
   (* anyseq *) logic enable;
+  (* anyseq *) logic oldest_ready;
+  (* anyseq *) logic b2b_allow;
   (* anyseq *) logic [1:0] b2b_lane_valid;
   (* anyseq *) logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] b2b_lane_tag;
   riscv_pkg::cdb_broadcast_t merged_0, merged_1;
@@ -44,6 +47,7 @@ module rs_raw_pretag_equiv #(
       .o_injected()
   );
   reservation_station #(
+      .AGE_ISSUE(AGE_ISSUE),
       .PREISSUE_VALID_COFACTOR(1'b1),
       .PREISSUE_RAW_WAKEUP(1'b1),
       .PREISSUE_READY_EXPORT(PREISSUE_READY_EXPORT),
@@ -55,6 +59,8 @@ module rs_raw_pretag_equiv #(
       .B2B_EXTERNAL_LANES(1'b1)
   ) station (
       .i_clk(i_clk),
+      .i_oldest_ready(oldest_ready),
+      .i_b2b_allow(b2b_allow),
       .i_cdb(merged_0),
       .i_cdb_2(merged_1),
       .i_b2b_lane_valid(b2b_lane_valid),

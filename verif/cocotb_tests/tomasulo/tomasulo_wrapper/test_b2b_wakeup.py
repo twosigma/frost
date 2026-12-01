@@ -512,3 +512,131 @@ async def test_fp_activity_keeps_cdb_wakeup_and_restores_early_issue(dut: Any) -
     for offset, label in enumerate(resumed):
         assert first[label] == (start + offset, "int0")
     assert set(results) == computed(resumed)
+
+
+async def check_memory_allocation_order(dut: Any, *, fp_waiting: bool) -> None:
+    """Reuse a low MEM row while older high rows wait on the same result."""
+    from .test_tomasulo_wrapper import RS_FP, make_fp_req
+
+    iface, _ = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_all_fu_ready(True)
+    first_source = await iface.dispatch(make_int_req(rd=1))
+    shared_source = await iface.dispatch(make_int_req(rd=2))
+    fp_source = await iface.dispatch(make_int_req(rd=3))
+    fp_tag = await iface.dispatch(make_fp_req(fd=4))
+    stores = [
+        await iface.dispatch(make_store_req(pc=0x2000 + 4 * i)) for i in range(16)
+    ]
+    for _ in range(3):
+        await iface.step()
+    assert bool(iface.sq_full)
+    assert int(dut.mem_oldest_ready_q.value)
+
+    async def insert_store(index: int, source_tag: int) -> None:
+        iface.drive_rs_dispatch(
+            RS_MEM,
+            rob_tag=stores[index],
+            op=OPS["STORE"],
+            src1_ready=True,
+            src1_value=0x2000 + 8 * index,
+            src2_ready=False,
+            src2_tag=source_tag,
+            src3_ready=True,
+            use_imm=True,
+            imm=0,
+            mem_size=3,
+            mem_signed=False,
+        )
+        await iface.step()
+        iface.clear_rs_dispatch()
+
+    await insert_store(0, first_source)
+    await insert_store(1, shared_source)
+    await insert_store(2, shared_source)
+    iface.drive_fu_complete(FU_DIV, first_source, value=0x1234)
+    await iface.step()
+    iface.clear_all_fu_completes()
+    first = []
+    for _ in range(12):
+        await Timer(1, unit="ps")
+        issue = iface.read_rs_issue_for(RS_MEM)
+        if issue["valid"]:
+            first.append(issue)
+        await iface.step()
+    assert [issue["rob_tag"] for issue in first] == [stores[0]], first
+    assert first[0]["src2_value"] == 0x1234
+    assert iface.rs_count_for(RS_MEM) == 2
+
+    # Entry zero is free again, while entries one and two retain older stores.
+    await insert_store(3, shared_source)
+    if fp_waiting:
+        iface.drive_rs_dispatch(
+            RS_FP,
+            rob_tag=fp_tag,
+            op=OPS["FADD_D"],
+            src1_ready=False,
+            src1_tag=fp_source,
+            src2_ready=True,
+            src2_value=0x4000_0000_0000_0000,
+            src3_ready=True,
+        )
+        await iface.step()
+        iface.clear_rs_dispatch()
+        for _ in range(4):
+            await iface.step()
+        assert not int(dut.int_b2b_allow_q.value)
+        assert not int(dut.mem_oldest_ready_q.value)
+        expected = [3, 1, 2]
+    else:
+        # Remove later SQ allocations, retaining these three ready candidates.
+        # The episode persists even after capacity becomes available again.
+        iface.drive_flush_en(stores[3])
+        await iface.step()
+        iface.clear_flush_en()
+        for _ in range(3):
+            await iface.step()
+        assert not bool(iface.sq_full)
+        assert not bool(iface.sq_empty)
+        assert int(dut.mem_oldest_ready_q.value)
+        expected = [1, 2, 3]
+
+    iface.drive_fu_complete(FU_DIV, shared_source, value=0xCAFE_BABE)
+    await iface.step()
+    iface.clear_all_fu_completes()
+    observed = []
+    for _ in range(18):
+        await Timer(1, unit="ps")
+        issue = iface.read_rs_issue_for(RS_MEM)
+        if issue["valid"]:
+            observed.append(issue)
+        await iface.step()
+    assert [issue["rob_tag"] for issue in observed] == [stores[i] for i in expected], (
+        observed
+    )
+    for issue, index in zip(observed, expected, strict=True):
+        assert issue["src1_value"] == 0x2000 + 8 * index
+        assert issue["src2_value"] == 0xCAFE_BABE
+    assert iface.rs_count_for(RS_MEM) == 0
+
+    iface.drive_flush_all()
+    await iface.step()
+    iface.clear_flush_all()
+    for _ in range(3):
+        await iface.step()
+    assert bool(iface.sq_empty)
+    assert not int(dut.mem_oldest_ready_q.value)
+
+
+@cocotb.test()
+async def test_memory_pressure_keeps_allocation_order_after_partial_flush(
+    dut: Any,
+) -> None:
+    """An SQ pressure episode orders ready stores across low-row reuse and a flush."""
+    await check_memory_allocation_order(dut, fp_waiting=False)
+
+
+@cocotb.test()
+async def test_memory_pressure_returns_to_index_order_for_fp(dut: Any) -> None:
+    """Waiting FP work closes early admission and restores index selection."""
+    await check_memory_allocation_order(dut, fp_waiting=True)

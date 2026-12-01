@@ -3495,8 +3495,18 @@ module tomasulo_wrapper #(
         mem_rs_dispatch_2.op != riscv_pkg::FENCE && mem_rs_dispatch_2.op != riscv_pkg::FENCE_I;
   end
 
+  // Once the SQ has fewer than two free slots, keep ready memory operations
+  // in allocation order until it empties or the registered FP guard closes.
+  // Use a registered mode so SQ capacity does not enter the issue select.
+  logic mem_oldest_ready_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || o_sq_empty || !int_b2b_allow_q) mem_oldest_ready_q <= 1'b0;
+    else if (o_sq_full_for_2) mem_oldest_ready_q <= 1'b1;
+  end
+
   reservation_station #(
       .DEPTH(riscv_pkg::MemRsDepth),
+      .AGE_ISSUE(1'b1),
       .PREISSUE_VALID_COFACTOR(EARLY_LOAD_WAKEUP),
       .PREISSUE_RAW_WAKEUP(1'b1),
       .PREISSUE_READY_EXPORT(EARLY_LOAD_WAKEUP),
@@ -3517,6 +3527,7 @@ module tomasulo_wrapper #(
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
       .i_b2b_allow(int_b2b_allow_q),
+      .i_oldest_ready(mem_oldest_ready_q),
       .i_dispatch(mem_rs_dispatch),
       .i_dispatch_2(mem_rs_dispatch_2),
       .i_intent_1(mem_rs_intent_1 &&

@@ -141,6 +141,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
     ("tomasulo_wrapper", "bmc_depth6"): 2500,
     ("tomasulo_wrapper_commit_bus", "cover"): 360,
+    ("rs_mem_age", "order_prove"): 1800,
+    ("rs_mem_age", "order_cover"): 1800,
+    ("rs_mem_age", "raw_bmc"): 1800,
+    ("rs_mem_age", "raw_export_bmc"): 1800,
+    ("rs_mem_age", "raw_vector_bmc"): 1800,
+    ("rs_mem_age", "payload_prove"): 1800,
+    ("rs_mem_age", "wake_bmc"): 1800,
+    ("rs_mem_age", "wake_cover"): 1800,
     ("rs_payload_twin", "bmc"): 3600,
     ("rs_payload_twin", "bmc_cdb"): 3800,
     ("rs_payload_twin", "bmc_cdb_2"): 3800,
@@ -1052,6 +1060,21 @@ FORMAL_TARGETS = [
         "Sscofpmf counter overflow, OF stickiness, inhibits, privilege attribution "
         "and LCOFIP updates hold from arbitrary state",
         tasks=("prove", "prove_integrated", "prove_perf_off"),
+    ),
+    FormalTarget(
+        "rs_mem_age.sby",
+        "Memory issue allocation order across row reuse and flushes, with free priority "
+        "admission, raw wakeup candidates, held payloads and early-lane values",
+        tasks=(
+            "order_prove",
+            "order_cover",
+            "raw_bmc",
+            "raw_export_bmc",
+            "raw_vector_bmc",
+            "payload_prove",
+            "wake_bmc",
+            "wake_cover",
+        ),
     ),
     FormalTarget(
         "rs_raw_pretag.sby",
@@ -6618,6 +6641,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # and may not hold any multi-hour (> 120 minute) task.
     allowance_shards = (set(dedicated_shards.values()) - {"Store boundary"}) | {
         "Load queue",
+        "Memory issue order",
         "Payload twin",
         "Coherence store lookup banks",
         "Coherence home fast",
@@ -7471,6 +7495,12 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         {
             "bmc16 bmc8 bmc4": ["opt"],
             "prove": ["memory_map", "opt"],
+        },
+    ),
+    "rs_mem_age": (
+        "raw candidates and payloads retain the existing opt after free undefined inputs",
+        {
+            "raw_bmc raw_export_bmc raw_vector_bmc payload_prove": ["opt"],
         },
     ),
     "rs_raw_pretag": (

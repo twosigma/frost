@@ -548,6 +548,15 @@ producer, in any of the three stations, takes the same word, that the
 producer's ROB entry stays live, and that the producer's CDB broadcast
 carries that word, until the broadcast or a flush that removes the producer.
 
+## Memory issue order
+
+MEM_RS normally picks the lowest-index ready entry. When the SQ has fewer
+than two free slots, a registered mode selects the oldest ready allocation.
+It stays active until the SQ empties or the registered FP admission guard
+closes. The mode preserves memory issue order through low-row reuse during
+an SQ pressure episode; unready older operations do not block ready younger
+ones. The LQ's pre-issue candidates use the same selection policy.
+
 ## Performance counters
 
 With `PERF_COUNTERS` nonzero, `perf/tomasulo_perf_counters.sv` keeps the
@@ -576,6 +585,9 @@ top-level and cache counter blocks. See the
   result of a producer port 0 holds, and partial flushes in the cycle a
   consumer would issue. It also checks CDB wakeup while FP work is pending,
   the pipeline remains active after FP_RS empties, and early issue resumes.
+  Its memory-order cases fill the SQ, reuse a low MEM row, retain the order
+  through a partial flush, restore index order while FP work waits, and
+  clear the pressure episode when a full flush empties the SQ.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
 - The `tomasulo_wrapper` formal target checks the combinational commit
   ports, flush composition, INT_RS's side-RAM tag rule against the real ROB,

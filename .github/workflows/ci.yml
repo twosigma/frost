@@ -2081,6 +2081,11 @@ jobs:
           - shard: ROB retirement successor
             pytest_filter: rob_retire_successor
             timeout_minutes: 75
+          # Eight memory issue-policy tasks, with 30-minute backstops each.
+          # Their allowances plus ten minutes of setup fit within this job.
+          - shard: Memory issue order
+            pytest_filter: rs_mem_age
+            timeout_minutes: 320
           # Small equivalence proofs and block proofs without a dedicated
           # shard use this job, including wfi_commit_guard prove and cover:
           # sized by measured plan (convention b): measured tasks plus ten
@@ -2088,7 +2093,7 @@ jobs:
           # task's limit at least 2.2 times its measured time.
           - shard: Other tasks
             pytest_filter: >-
-              not (csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
+              not (rs_mem_age or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
               vec_lmul_legality or vec_vmu or vec_vtype_tracker or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or

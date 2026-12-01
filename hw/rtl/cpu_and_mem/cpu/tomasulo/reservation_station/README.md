@@ -112,8 +112,19 @@ live CDB, repair, and dispatch writes.
 
 ## Issue
 
-A station's issue port (port 0 on INT_RS) takes the lowest-index ready entry.
-The pre-issue ready vectors exported to the LQ use the same index order.
+A station's issue port (port 0 on INT_RS) normally takes the lowest-index ready
+entry. MEM_RS enables `AGE_ISSUE`: when `i_oldest_ready` is high, it takes the
+oldest ready allocation. A bit per pair of rows records their allocation order;
+slot 1 precedes a simultaneous slot 2, and reused rows follow resident rows.
+Flushes remove entries without changing the survivors' order. This option
+requires the generic single-issue selector (`DUAL_ISSUE`,
+`PREPARE_ISSUE_CONTROLS` and `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` are off).
+
+The wrapper raises the registered mode when the SQ has fewer than two free
+slots and retains it until the SQ empties or the registered FP admission guard
+closes. Each pre-issue candidate applies the same ordering before exporting
+its winner to the LQ. Readiness diagnostics and the contention counter still
+count every eligible row, independently of selection priority.
 
 Index is not age: allocation reuses the lowest free entry, so a younger
 instruction can sit below an older one. INT_RS finds that entry in two
@@ -310,6 +321,8 @@ entry on a lane wake (see [dual issue](#dual-issue-int_rs)).
   stations, on `o_b2b_lane_valid` and `o_b2b_lane_tag`. The copies load with
   the terms of the stage-2 registers they copy. MEM_RS and MUL_RS read their
   copy on `i_b2b_lane_valid` and `i_b2b_lane_tag` (`B2B_EXTERNAL_LANES`).
+- Each bank qualifies its lane valid bits with `i_b2b_allow` before the
+  source-tag comparisons. Raw exported lanes and CDB capture are unchanged.
 - MEM_RS and MUL_RS store the ALU result in the stage-2 operand register that
   otherwise holds the resident or repair value, with no CDB bypass mask, so
   the operand mux after stage 2 is unchanged. MEM_RS's pre-issue look-ahead
@@ -414,6 +427,7 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `PREPARE_ISSUE_CONTROLS` | 0 | 1 on INT, MUL | Compute issue controls, count and full flags from prepared outcomes; use prefix eligibility, arithmetic selection and per-entry shift values for port 1 |
 | `HAS_SRC3` | 1 | 1 on FP, 0 elsewhere | Third source operand, for FMA |
 | `DUAL_ISSUE` | 0 | 1 on INT | Second issue port |
+| `AGE_ISSUE` | 0 | 1 on MEM | Select the oldest ready allocation while `i_oldest_ready` is high; requires the generic single-issue selector |
 | `ISSUE2_WINDOW` | 0 (all entries) | 8 on INT | Port 1 considers only entries below this index |
 | `LANE1_ISSUE_BYPASS` | 1 | Default everywhere | CDB lane 1 feeds the same-cycle issue bypass; off, a lane-1 result wakes consumers a cycle later |
 | `TAG_INDEXED_BRANCH_PAYLOAD` | 0 | 1 on INT | Branch side RAM; off, port 0 drives `pc`, `link_addr`, and `predicted_target` to zero |
@@ -448,6 +462,15 @@ station does:
 | `BRANCH_PREDICATE_TAG_ANCHOR` | 0 | 1 on INT | A copy of the stage-2 ROB tag drives `o_branch_predicate_tag` for branch resolution's checkpoint and age compares; off, the output is the stage-2 tag |
 
 ## Verification
+
+- `rs_mem_age` checks the eight-entry MEM configuration with free priority
+  admission. An unbounded proof with an independent allocation list checks the
+  pairwise order and occupancy through row reuse, two-slot dispatch and flushes.
+  Covers reach a reused low row
+  waiting behind an older high row, a partial-flush survivor, two allocations,
+  and a priority-mode transition. Separate tasks check every raw-wakeup
+  candidate, exported winner, selected ready vector, held stage-2 payload and
+  captured early-lane word. The existing station targets remain enabled.
 
 - The `reservation_station` cocotb bench builds an eight-entry station with
   dual issue, indexed repair, speculative and broadcast writes, the tag
