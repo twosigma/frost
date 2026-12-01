@@ -239,9 +239,9 @@
       "vec_mem_source_eew_test_v256": 187,
       "vec_mem_test_v256": 651,
       "vec_order_test_v256": 1037,
-      "vec_perf_bench_v128": 650,
-      "vec_perf_bench_v256": 650,
-      "vec_perf_bench_v512": 800,
+      "vec_perf_bench_v128": 1200,
+      "vec_perf_bench_v256": 1400,
+      "vec_perf_bench_v512": 1800,
       "vec_segment_test_v256": 778,
       "vec_source_eew_test_v256": 14,
       "vec_state_test": 768,
@@ -578,6 +578,6 @@
     }
   },
   "projection_notes": {
-    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. It reserves 650 seconds each for VLEN128/256, 800 for VLEN512 and 500 seconds overhead: 2600 total. Local 2026-11-30 runs informed these estimates; refresh from hosted measurements."
+    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements."
   }
 }

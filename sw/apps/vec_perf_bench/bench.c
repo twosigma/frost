@@ -40,9 +40,10 @@ static inline void drain(void)
     __asm__ volatile("fence rw,rw" ::: "memory");
 }
 
-static uint64_t measure(bench_fn fn, unsigned id)
+static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id)
 {
     /* Both sides warm once, then measure completed work including the drain.
+     * Keep one compiled boundary so caller register pressure cannot bias a side.
      * No console, reference copying or correctness check is inside the interval. */
     fn();
     drain();

@@ -52,9 +52,9 @@ class Counts:
 def read_baseline(text: str) -> dict[Pair, Counts]:
     """Read the frozen main measurements, also used as the workload roster."""
     raw = json.loads(text)
-    if raw.get("schema_version") != 1:
+    if raw.get("schema_version") != 2:
         raise ValueError("unsupported vector performance baseline schema")
-    widths = raw["measurements"]["main"]
+    widths = raw["measurements_by_vlen"]
     if set(widths) != {str(w) for w in WIDTHS}:
         raise ValueError("baseline must cover VLEN 128, 256 and 512")
     result: dict[Pair, Counts] = {}
@@ -230,10 +230,7 @@ def check_history(base_ref: str | None = None, *, root: Path = ROOT) -> None:
                 "initial measurements and workload coverage must be retained"
             )
     if previous_text is None:
-        if current != initial_exceptions(baseline):
-            raise ValueError(
-                "initial exception list must equal the measured main losers"
-            )
+        require_shrink(current, initial_exceptions(baseline))
     else:
         require_shrink(current, read_exceptions(previous_text, baseline))
 

@@ -6975,6 +6975,7 @@ for _vlen in (128, 256, 512):
             # Match the recorded performance samples across simulator builds.
             ("FROST_RANDOM_START_SEED", ""),
             ("FROST_RANDOM_START", "0"),
+            ("FROST_STARTUP_SWEEP", "0"),
         ),
     )
 

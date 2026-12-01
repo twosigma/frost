@@ -191,15 +191,13 @@ def write_policy(root: Path, known: dict[str, list[str]]) -> None:
     directory = root / BASELINE.parent
     directory.mkdir(parents=True, exist_ok=True)
     raw = {
-        "schema_version": 1,
-        "measurements": {
-            "main": {
-                str(w): [
-                    {"kernel": "loss", "scalar": 100, "vector": 120},
-                    {"kernel": "win", "scalar": 100, "vector": 80},
-                ]
-                for w in WIDTHS
-            }
+        "schema_version": 2,
+        "measurements_by_vlen": {
+            str(w): [
+                {"kernel": "loss", "scalar": 100, "vector": 120},
+                {"kernel": "win", "scalar": 100, "vector": 80},
+            ]
+            for w in WIDTHS
         },
     }
     (root / BASELINE).write_text(json.dumps(raw))
@@ -229,8 +227,8 @@ def test_git_history_rejects_readding_a_removed_pair(tmp_path: Path) -> None:
         check_history(recovered, root=tmp_path)
 
 
-def test_initial_list_is_exact_and_missing_base_is_an_error(tmp_path: Path) -> None:
-    """Require the measured initial list and a resolvable comparison revision."""
+def test_initial_list_can_shrink_and_missing_base_is_an_error(tmp_path: Path) -> None:
+    """Allow recovery before landing while requiring a resolvable base."""
     git(tmp_path, "init", "-q")
     before_gate = commit(tmp_path)
     known = {str(w): ["loss"] for w in WIDTHS}
@@ -238,8 +236,13 @@ def test_initial_list_is_exact_and_missing_base_is_an_error(tmp_path: Path) -> N
     check_history(before_gate, root=tmp_path)
     known["128"] = []
     write_policy(tmp_path, known)
-    with pytest.raises(ValueError, match="initial exception list must equal"):
+    check_history(before_gate, root=tmp_path)
+    known["128"] = ["win"]
+    write_policy(tmp_path, known)
+    with pytest.raises(ValueError, match="outside the initial slower pairs"):
         check_history(before_gate, root=tmp_path)
+    known["128"] = []
+    write_policy(tmp_path, known)
     with pytest.raises(ValueError, match="cannot resolve ratchet base"):
         check_history("no-such-revision", root=tmp_path)
 
@@ -252,10 +255,23 @@ def test_removing_benchmark_coverage_cannot_bypass_the_gate(tmp_path: Path) -> N
     before = commit(tmp_path)
     path = tmp_path / BASELINE
     raw = json.loads(path.read_text())
-    for rows in raw["measurements"]["main"].values():
+    for rows in raw["measurements_by_vlen"].values():
         rows.pop()
     path.write_text(json.dumps(raw))
     with pytest.raises(ValueError, match="workload coverage must be retained"):
+        check_history(before, root=tmp_path)
+
+
+def test_rewriting_initial_counts_cannot_bypass_the_gate(tmp_path: Path) -> None:
+    """Keep the measured reference immutable after its first commit."""
+    git(tmp_path, "init", "-q")
+    write_policy(tmp_path, {str(w): ["loss"] for w in WIDTHS})
+    before = commit(tmp_path)
+    path = tmp_path / BASELINE
+    raw = json.loads(path.read_text())
+    raw["measurements_by_vlen"]["128"][0]["vector"] += 1
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="initial measurements"):
         check_history(before, root=tmp_path)
 
 
@@ -283,33 +299,62 @@ def test_each_width_is_collected_once_with_fixed_memory_and_seed(width: int) -> 
     assert env["COCOTB_RANDOM_SEED"] == "1"
     assert env["FROST_RANDOM_START_SEED"] == ""
     assert env["FROST_RANDOM_START"] == "0"
+    assert env["FROST_STARTUP_SWEEP"] == "0"
     assert int(env["COCOTB_MAX_CYCLES"]) <= 2_000_000
 
 
 @pytest.mark.parametrize("coverage", ("0", "1"))
 @pytest.mark.parametrize("width", WIDTHS)
 def test_job_randomization_cannot_change_the_performance_sample(
-    monkeypatch: pytest.MonkeyPatch, coverage: str, width: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coverage: str, width: int
 ) -> None:
     """Keep archived startup conditions when a CI job requests random startup."""
     from ci_sim_models import settings
+    import random_start_sweep
     from test_run_cocotb import CocotbRunner
 
     monkeypatch.setenv("FROST_RANDOM_START_SEED", "changing-job-seed")
     monkeypatch.setenv("FROST_RANDOM_START", "1")
+    monkeypatch.setenv("FROST_STARTUP_SWEEP", "1")
     monkeypatch.setenv("FROST_DDR_MODEL_SEED", "changing-memory-seed")
     monkeypatch.setenv("FROST_COVERAGE", coverage)
     monkeypatch.delenv("FROST_SIM_MODELS", raising=False)
+    checked: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        random_start_sweep, "check_built_model", lambda *args: checked.append(args)
+    )
     runner = CocotbRunner.for_test(f"vec_perf_bench_v{width}")
     try:
         env = runner.setup_environment()
         assert env["FROST_RANDOM_START_SEED"] == ""
         assert env["FROST_RANDOM_START"] == "0"
+        assert env["FROST_STARTUP_SWEEP"] == "0"
         assert "FROST_RANDOM_START" not in settings("frost", env)
         assert env["FROST_DDR_TIMING_ARGS"].split() == [
             "-GDDR_MODEL_LATENCY=80",
             "-GDDR_MODEL_LATENCY_JITTER=0",
             "-GDDR_MODEL_REORDER=0",
         ]
+        runner._update_verilator_toplevel_marker(tmp_path)
+        assert (tmp_path / ".last_toplevel").read_text() == "frost"
+        assert not checked
     finally:
         runner.restore_environment()
+
+
+def test_startup_planner_skips_fixed_start_comparisons(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Do not allocate a sweep for entries that explicitly opt out of the job."""
+    import random_start_sweep
+
+    monkeypatch.setenv("FROST_STARTUP_SWEEP", "1")
+    monkeypatch.setenv("FROST_RANDOM_START", "1")
+    monkeypatch.setenv("FROST_STARTUP_SEEDS", "1")
+    monkeypatch.setattr(random_start_sweep, "__file__", str(tmp_path / "sweep.py"))
+    names = [f"vec_perf_bench_v{width}" for width in WIDTHS]
+    random_start_sweep.plan_startup_sweeps(names)
+    plan = tmp_path / "startup_sweep" / "plan.json"
+    assert not plan.exists()
+    random_start_sweep.plan_startup_sweeps([*names, "hello_world"])
+    assert json.loads(plan.read_text())["builds"] == 1

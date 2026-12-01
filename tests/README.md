@@ -1213,8 +1213,9 @@ Equality is not a win, and rounded ratios never decide the gate.
 Each slower pair must appear in the checked-in
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json). New losses
 fail; a listed pair that beats scalar also fails until its entry is removed.
-The list starts with the 118 losing pairs out of 159 measured on main on
-2026-11-30. `test_vector_perf.py` checks that the list only shrinks against
+The corrected baseline starts with 118 losing pairs out of 159 measured on
+main on 2026-11-30, using one shared non-inlined measurement function.
+The earlier counts with an asymmetric counter spill are superseded. `test_vector_perf.py` checks that the list only shrinks against
 `FROST_VEC_PERF_BASE` (the PR base or push predecessor in CI, `origin/main`
 locally), and that historical measurements and workload coverage remain.
 Missing history fails instead of skipping this check. Its negative controls
@@ -1225,8 +1226,9 @@ All three widths run in Vector programs, scalar comparisons. This shard
 selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
 DDR-axis run. The entries pin DDR latency/jitter/reorder
 to 80/0/0, use cocotb seed 1 and default zero register initialization to match
-the archived samples, and have a two-million-cycle ceiling. The ordinary
-shard plan reserves 2,600 seconds, within the 8,000-second planning allowance
+the archived samples, disable startup sweeps, and have a two-million-cycle ceiling. The ordinary
+shard plan reserves 4,900 seconds for all three local simulator builds,
+their simulations and job overhead, within the 8,000-second planning allowance
 for a four-hour job. It uses the normal simulator build with coverage collection
 disabled and is omitted from the optional toggle-coverage matrix.
 Refresh those costs from hosted measurements; local trace runs informed the
