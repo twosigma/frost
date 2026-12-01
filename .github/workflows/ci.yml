@@ -1967,16 +1967,23 @@ jobs:
           - shard: Hart snapshot ownership
             pytest_filter: coh_hart_maint_free_
             timeout_minutes: 250
-          # Compare hand-instantiated primitives with their portable forms. The
-          # payload twin's operand group runs with the wrapper proofs. This job
-          # runs the other twin tasks, the read select's primitive tasks, the
-          # INT_RS copy proofs (rs_issue_tag_banks and rs_issue_tag_copies)
-          # and the tagged predictor's table-copy proof (tage_copy_convergence).
+          # Compare hand-instantiated primitives with their portable forms. This
+          # job runs the twin targets other than the payload twin, the read
+          # select's primitive tasks, the INT_RS copy proofs (rs_issue_tag_banks
+          # and rs_issue_tag_copies) and the tagged predictor's table-copy proof
+          # (tage_copy_convergence).
           - shard: Primitive forms
             pytest_filter: >-
-              (_twin and not rs_payload_twin_bmc_operands) or
+              (_twin and not rs_payload_twin) or
               (coh_read_select and xilinx) or rs_issue_tag_ or tage_copy_convergence
             timeout_minutes: 180
+          # The payload twin's packet, model and request-cover tasks; its
+          # operand group runs in Block proofs. The limit allows at least 2.2
+          # times their measured time plus ten minutes of setup, as
+          # formal/README.md lists.
+          - shard: Payload twin
+            pytest_filter: rs_payload_twin and not rs_payload_twin_bmc_operands
+            timeout_minutes: 304
           # The vector CSR state, the vector memory unit and the vtype tracker:
           # sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
@@ -2043,7 +2050,7 @@ jobs:
           # tasks plus ten minutes of setup, as formal/README.md lists.
           - shard: Tomasulo wrapper
             pytest_filter: tomasulo_wrapper
-            timeout_minutes: 180
+            timeout_minutes: 234
           # Flash-valid cache bits, the vector memory tracker, issue and rename
           # blocks, payload-twin operands and the home's seat logic.
           - shard: Block proofs
@@ -2052,7 +2059,7 @@ jobs:
               reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               rs_payload_twin_bmc_operands
-            timeout_minutes: 180
+            timeout_minutes: 184
           # Scalar floating-point forward-wake, shim, engine-op and mutation
           # proofs alongside the store-queue vector hold proofs.
           - shard: Floating-point and vector memory
