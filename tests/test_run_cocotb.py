@@ -1484,7 +1484,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
             rerun_after_reset=False,
-            include_in_pytest=(vlen == 256),
+            # VLEN 128 exercises interrupts between the two SHA-512 beats.
+            include_in_pytest=(vlen != 512),
         )
         for vlen in (128, 256, 512)
     },

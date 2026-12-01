@@ -354,15 +354,15 @@
     "vcu118_sgmii_link": 15,
     "vec_aes_group": 22,
     "vec_clmul_lane": 17,
-    "vec_crypto_exec_reg_v128": 45,
-    "vec_crypto_exec_reg_v256": 93,
-    "vec_crypto_exec_reg_v512": 197,
-    "vec_crypto_exec_v128": 53,
-    "vec_crypto_exec_v256": 65,
-    "vec_crypto_exec_v512": 177,
-    "vec_engine_split_v128": 47,
-    "vec_engine_split_v256": 53,
-    "vec_engine_split_v512": 57,
+    "vec_crypto_exec_reg_v128": 64,
+    "vec_crypto_exec_reg_v256": 112,
+    "vec_crypto_exec_reg_v512": 232,
+    "vec_crypto_exec_v128": 64,
+    "vec_crypto_exec_v256": 92,
+    "vec_crypto_exec_v512": 301,
+    "vec_engine_split_v128": 65,
+    "vec_engine_split_v256": 68,
+    "vec_engine_split_v512": 87,
     "vec_engine_v128": 15,
     "vec_engine_v256": 16,
     "vec_f2f_f16_f32": 19,
@@ -446,6 +446,35 @@
         "vec_crypto_exec_reg_v128": 20.184,
         "vec_crypto_exec_reg_v256": 41.892,
         "vec_crypto_exec_reg_v512": 89.341
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "e98b1900d525c9ca3b0d0947ae153bcc5b4224c3",
+      "description": "Clean container builds with combined restart and tail sweeps and crypto port handoffs; planned seconds include a 2.2x allowance.",
+      "measured_seconds": {
+        "vec_crypto_exec_v128": 28.853,
+        "vec_crypto_exec_reg_v128": 28.973,
+        "vec_crypto_exec_v256": 41.708,
+        "vec_crypto_exec_reg_v256": 50.739,
+        "vec_crypto_exec_v512": 136.612,
+        "vec_crypto_exec_reg_v512": 105.398,
+        "vec_engine_split_v128": 26.338,
+        "vec_engine_split_v256": 29.445,
+        "vec_engine_split_v512": 39.439
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "e98b1900d525c9ca3b0d0947ae153bcc5b4224c3",
+      "description": "Split-engine consumers read the active crypto group; clean container builds with a 2.2x allowance.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_engine_split.py": "d1d9d924d21841163d3e27cb8f22a517d9dbfe3aebd2bdb7540b49a23e4b21de"
+      },
+      "measured_seconds": {
+        "vec_engine_split_v128": 29.509,
+        "vec_engine_split_v256": 30.465,
+        "vec_engine_split_v512": 33.213
       },
       "allowance_multiplier": 2.2
     }

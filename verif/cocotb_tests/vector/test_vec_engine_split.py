@@ -548,7 +548,7 @@ async def test_vec_engine_split_directed(dut: Any) -> None:
     ]
     await run_burst(dut, model, mixed_ops, "unary_mv_and_int_handoff")
     # 6. Hand the shared VRF ports from ALU producers to every crypto family
-    # and straight back to consumers of the result, including v17 at VLEN 128.
+    # and back to consumers of the active result, including its second register.
     for name, sew in (
         ("EM", 32),
         ("GHSH", 32),
@@ -561,11 +561,13 @@ async def test_vec_engine_split_directed(dut: Any) -> None:
         ("clmulh", 64),
     ):
         epr = vlen // sew
+        first = 16 + 4 * sew // vlen
+        last = 16 + (8 * sew - 1) // vlen
         ops = [
             encode_grp_op("xor", "vv", sew, 3, 8 * epr, 0, 1, 8, 24, 16),
             encode_crypto(name, sew, 12, 4),
             encode_grp_op("add", "vv", sew, 3, 8 * epr, 0, 1, 24, 16, 8),
-            encode_vmacc_vv(sew, 0, epr, 0, 1, 4, 17, 16),
+            encode_vmacc_vv(sew, 0, epr, 0, 1, 4, last, first),
         ]
         _, stalls, _ = await run_burst(dut, model, ops, f"crypto_{name}_{sew}")
         assert stalls > 0, f"{name}: missing crypto handoff stalls"

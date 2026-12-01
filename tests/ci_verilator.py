@@ -219,9 +219,9 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[pause_test] or [ras_slot_bench] or [ras_repair_bench]",
         },
-        # The VLEN 256 programs share one build, split into two shards to keep
-        # regular BRAM runs well inside the four-hour default timeout. Every
-        # other registry name starting with vec_ selects the second shard.
+        # Vector programs share a model at each VLEN. Memory programs and the
+        # crypto interrupt sweep have dedicated shards; the remaining vec_ names
+        # share the arithmetic shard.
         {
             "name": "Real Programs (Vector programs, memory and strides)",
             "coverage": ["bram"],
@@ -241,8 +241,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
                 "[vec_mem_test_v256] or [vec_index_test_v256] or [vec_ff_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_debug_partial])"
+                "[vec_debug_partial] or [vec_crypto_irq_test_v128] or "
+                "[vec_crypto_irq_test_v256])"
             ),
+        },
+        {
+            "name": "Real Programs (Vector crypto interrupts)",
+            "coverage": ["bram"],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[vec_crypto_irq_test_v128] or [vec_crypto_irq_test_v256]",
         },
         {
             "name": "Real Programs (NIC stress)",

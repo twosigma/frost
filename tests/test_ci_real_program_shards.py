@@ -42,7 +42,13 @@ from test_run_cocotb import (
 )
 
 
-VECTOR_SHARDS = frozenset({"Vector programs", "Vector programs, memory and strides"})
+VECTOR_SHARDS = frozenset(
+    {
+        "Vector programs",
+        "Vector programs, memory and strides",
+        "Vector crypto interrupts",
+    }
+)
 SPLIT_DEFAULT_SHARDS = frozenset(
     {
         "Fetch and branch prediction",
@@ -327,6 +333,18 @@ def test_registered_programs_have_one_ci_shard(
                 "debug_fatal_stop_with_engine",
             ) and matches != ["Debug and UART"]:
                 errors.append((name, tier, matches, ["Debug and UART"]))
+            if name in (
+                "vec_crypto_irq_test_v128",
+                "vec_crypto_irq_test_v256",
+            ) and matches != ["Vector crypto interrupts"]:
+                errors.append((name, tier, matches, ["Vector crypto interrupts"]))
+            if (
+                name not in ("vec_crypto_irq_test_v128", "vec_crypto_irq_test_v256")
+                and "Vector crypto interrupts" in matches
+            ):
+                errors.append(
+                    (name, tier, matches, "outside the crypto interrupt shard")
+                )
             if name.startswith("vec_") and (
                 len(matches) != 1 or matches[0] not in VECTOR_SHARDS
             ):

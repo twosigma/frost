@@ -229,7 +229,7 @@
       "vec_arith_test_v256": 47,
       "vec_crypto_exec_test_v128": 833,
       "vec_crypto_exec_test_v256": 48,
-      "vec_crypto_irq_test_v256": 240,
+      "vec_crypto_irq_test_v256": 3270,
       "vec_debug_partial": 1400,
       "vec_ff_test_v256": 187,
       "vec_fp_test_v256": 395,
@@ -261,7 +261,8 @@
       "writecount_probe": 26,
       "zawrs_test": 209,
       "zicbop_test": 252,
-      "zihpm_test": 108
+      "zihpm_test": 108,
+      "vec_crypto_irq_test_v128": 3128
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -449,7 +450,7 @@
       "vec_arith_test_v256": 24,
       "vec_crypto_exec_test_v128": 247,
       "vec_crypto_exec_test_v256": 46,
-      "vec_crypto_irq_test_v256": 791,
+      "vec_crypto_irq_test_v256": 1602,
       "vec_debug_partial": 1100,
       "vec_ff_test_v256": 154,
       "vec_fp_test_v256": 166,
@@ -480,7 +481,8 @@
       "writecount_probe": 16,
       "zawrs_test": 74,
       "zicbop_test": 90,
-      "zihpm_test": 36
+      "zihpm_test": 36,
+      "vec_crypto_irq_test_v128": 1362
     }
   },
   "job_overhead_seconds": {
@@ -528,7 +530,8 @@
       "Zicboz clearing benchmark": 110,
       "Zicboz eviction": 136,
       "Zicboz large cache": 129,
-      "Zicboz pages": 225
+      "Zicboz pages": 225,
+      "Vector crypto interrupts": 600
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -564,7 +567,8 @@
       "Vector programs, memory and strides": 150,
       "Zicboz": 152,
       "Zicboz eviction": 136,
-      "Zicboz pages": 154
+      "Zicboz pages": 154,
+      "Vector crypto interrupts": 600
     }
   },
   "capped_plan_seconds": {
@@ -572,5 +576,27 @@
       "OpenSBI smoke": 10107,
       "OpenSBI smoke, no misaligned hardware": 10058
     }
-  }
+  },
+  "local_measurements": [
+    {
+      "commit": "e98b1900d525c9ca3b0d0947ae153bcc5b4224c3",
+      "description": "SHA-512 interrupt and younger-exception sweeps in the container; planned seconds include a 2.2x allowance.",
+      "program": "vec_crypto_irq_test_v256",
+      "measured_seconds": {
+        "bram": 1486.126,
+        "ddr": 727.971
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "e98b1900d525c9ca3b0d0947ae153bcc5b4224c3",
+      "description": "Two-beat SHA-512 interrupt and younger-exception sweeps in the container; planned seconds include a 2.2x allowance.",
+      "program": "vec_crypto_irq_test_v128",
+      "measured_seconds": {
+        "bram": 1421.724,
+        "ddr": 618.954
+      },
+      "allowance_multiplier": 2.2
+    }
+  ]
 }
