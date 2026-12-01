@@ -595,6 +595,12 @@ non-waveform selective-visibility `frost` builds (default 1), capped at
 are experimental. `FROST_RETIRE_TRACE=1` compiles and writes
 `tests/retire_trace.log` in `frost` runs.
 
+The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
+flags and registered backpressure against a FIFO model. It checks every legal
+push/pop count pair, empty and partial bypass, shifted arrivals, pointer wrap,
+full queues, and reset or flush with live entries. The `if_stage` bench covers
+the same queue integrated with fetch validation and instruction pairing.
+
 Applications run from low BRAM by default. To run them from cached DDR:
 
 ```bash
@@ -2666,23 +2672,25 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-Splitting the 407 benches across three jobs moves the six `cpu_top_*` cases,
+The three jobs contain 409 benches and keep the six `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
-`directed_traps` into C (213 in A, 180 in B, 14 in C), retaining all 407 tests
+`directed_traps` in C (215 in A, 180 in B, 14 in C), retaining all 409 tests
 exactly once and leaving over 115 minutes of headroom below the 288-minute
 ceiling in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
 seconds. Each job also receives ten minutes for setup and coverage uploads,
-more than the observed overhead in any of the six jobs. This conservative
+more than the observed overhead in any of the six jobs. The new
+`fetch_parcel_queue` bench has an initial allowance of 60 seconds, pending
+hosted measurements. This conservative
 plan changes as follows:
 
 | Assignment | A planned minutes | B planned minutes | C planned minutes |
 | --- | ---: | ---: | ---: |
 | Before moving the five benches | 322.9 | 172.6 | — |
 | Two-way rebalance | 239.4 | 256.1 | — |
-| Current (three-way split) | 164.1 | 169.1 | 172.4 |
+| Current (three-way split) | 165.5 | 169.1 | 172.4 |
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces the 80%

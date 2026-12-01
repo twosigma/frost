@@ -490,7 +490,7 @@ the hart maintenance covers and the reset-state lemma induction) and the
 tasks with a 240-minute limit. The home
 tasks run in two jobs: the default home tasks in a 359-minute job and
 the `FAST_TAG_LAUNCH=1` home tasks in a 170-minute job.
-Thirteen jobs split the rest: Vector (the vector CSR
+The remaining jobs split by proof family: Vector (the vector CSR
 tasks, `vec_vtype_tracker`, `vec_lmul_legality_equiv` and `vec_vmu`, 158
 minutes, sized by its measured plan plus setup under 80%), two Line client links jobs (98 and 80 minutes), Page table walker
 (all 18 `ptw` and `ptw_pbmt_alias` tasks, 360: matching SBY and runner allowances
@@ -504,9 +504,10 @@ their SBY allowances, about 2.2 times each task's time on a development host,
 sum to 155 minutes, plus setup and mutation headroom), Load queue
 blocks (its helper blocks, its AMO datapath and the range holds at its
 address-update port, 95: sized by its measured plan, about 2.2 times their 36
-minutes on a development host, plus setup), Frontend and predictor (branch prediction hand-off, release,
-walk-past and fetch shadow capture, backing BTB, predictor fetch contract and
-predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
+minutes on a development host, plus setup), Fetch queue and walk-past (parcel
+queue and fetch continuity checks, 180), Fetch provider and backing BTB (shadow
+and direct captures, plus backing lookup checks, 150), Frontend and predictor
+(predictor fetch contract and predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
 and both `tomasulo_wrapper_commit_bus` tasks, 234), Block proofs (the flash-valid
 cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
@@ -517,6 +518,55 @@ other job selects, so new small equivalence proofs and block proofs go there
 unless they belong to one of the named areas; the fast test that requires
 exactly one job per task checks the placement.
 Job limits include image setup.
+
+The frontend jobs use explicit per-task SBY limits, matched by the runner's
+`SBY_TASK_TIMEOUT_OVERRIDES_S`. The following wall-time measurements came
+from current-source container runs on 2026-12-01. Each allowance is at least
+2.2 times its measurement. The parcel-queue BMC uses the larger of its new
+measurement and the preceding 1,146.43-second run. Proof depths, engines,
+properties and assumptions are unchanged.
+
+| Target | Task | Measured maximum (s) | Allowance (s) |
+| --- | --- | ---: | ---: |
+| `backing_btb` | `bmc` | 613.80 | 1,500 |
+| `backing_btb` | `bmc_four_way` | 880.19 | 2,100 |
+| `backing_btb` | `cover` | 12.48 | 60 |
+| `backing_btb` | `cover_four_way` | 11.66 | 60 |
+| `backing_btb` | `prove` | 28.54 | 120 |
+| `backing_btb` | `prove_four_way` | 62.31 | 180 |
+| `backing_btb` | `size_select` | 2.88 | 60 |
+| `backing_btb` | `size_select_four_way` | 4.50 | 60 |
+| `fetch_parcel_queue` | `bmc` | 1146.43 | 3,000 |
+| `fetch_parcel_queue` | `cover` | 12.31 | 60 |
+| `fetch_shadow_capture` | `cover` | 15.82 | 60 |
+| `fetch_shadow_capture` | `cover_direct` | 13.42 | 60 |
+| `fetch_shadow_capture` | `prove` | 141.34 | 360 |
+| `fetch_shadow_capture` | `prove_direct` | 84.39 | 240 |
+| `fetch_shadow_capture` | `prove_victim0` | 89.42 | 240 |
+| `fetch_shadow_capture` | `prove_victim1` | 148.77 | 360 |
+| `if_prediction_walk_past` | `bmc` | 1162.25 | 2,700 |
+| `if_prediction_walk_past` | `continuity` | 506.65 | 1,200 |
+| `if_prediction_walk_past` | `cover` | 13.14 | 60 |
+| `predictor_fetch_contract` | `bmc` | 64.78 | 180 |
+| `predictor_fetch_contract` | `cover` | 54.15 | 120 |
+| `predictor_fetch_contract` | `cover_backing` | 388.71 | 900 |
+| `predictor_fetch_contract` | `prove_addresses` | 31.08 | 120 |
+| `predictor_fetch_contract` | `prove_buffer_source` | 59.33 | 180 |
+| `predictor_fetch_contract` | `prove_order` | 45.63 | 120 |
+| `predictor_fetch_contract` | `prove_slot1_sources` | 193.30 | 480 |
+| `predictor_fetch_contract` | `prove_slot2_sources` | 206.40 | 480 |
+| `predictor_fetch_contract` | `prove_targets` | 20.02 | 60 |
+
+The six predictor mutation tests retain their 180-second limits and contribute
+1,080 seconds to the predictor job. The shard guard counts all selected tests,
+requires matching SBY and runner limits, and checks these allowance sums plus
+600 seconds of setup strictly below 80% of each job timeout.
+
+| Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
+| --- | ---: | ---: | ---: | ---: |
+| Fetch queue and walk-past | 5 | 7,020 + 600 = 7,620 | 8,640 | 180 |
+| Fetch provider and backing BTB | 14 | 5,460 + 600 = 6,060 | 7,200 | 150 |
+| Frontend and predictor | 15 | 3,720 + 600 = 4,320 | 7,200 | 150 |
 
 The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper
 and 29 in Block proofs. The newest completed main measurements before the

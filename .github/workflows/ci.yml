@@ -2037,13 +2037,16 @@ jobs:
               (load_queue_amo or lq_) and not
               (coherence_ or coherent_ or _twin or test_lq_port1_amo_mutations)
             timeout_minutes: 95
-          # Front-end branch-prediction, backing BTB, fetch-contract and
-          # predictor-mutation proofs.
+          # Sum every task allowance plus ten minutes of setup below 80% of
+          # each job limit; formal/README.md lists the measured task budgets.
+          - shard: Fetch queue and walk-past
+            pytest_filter: if_prediction_walk_past or fetch_parcel_queue
+            timeout_minutes: 180
+          - shard: Fetch provider and backing BTB
+            pytest_filter: fetch_shadow_capture or (backing_btb and not _twin)
+            timeout_minutes: 150
           - shard: Frontend and predictor
-            pytest_filter: >-
-              if_prediction_walk_past or
-              fetch_parcel_queue or fetch_shadow_capture or (backing_btb and not _twin) or
-              predictor_fetch_contract or test_predictor_mutations
+            pytest_filter: predictor_fetch_contract or test_predictor_mutations
             timeout_minutes: 150
           # Isolate the wrapper and its registered commit bus from the other
           # block proofs. Both jobs allow at least 2.2 times their measured
