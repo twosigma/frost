@@ -1327,9 +1327,11 @@ packed destination cursor. Whole-register moves use the encoded register count
 independently of `vl` and LMUL.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements
-through one `vec_fp_lane`, with one launch per cycle for arithmetic and
-conversions. A 32-entry destination FIFO associates results with their element
-indices while reads and writes proceed independently. The instruction retains
+through two `vec_fp_lane` instances. Pipelined arithmetic and conversions accept one
+beat per cycle, with up to two active elements per beat. A 32-entry destination
+FIFO associates each beat with its aligned element index and active slots;
+returned elements pack into one write through the existing VRF port. Reads
+and writes proceed independently. The instruction retains
 the shared VRF port until every accepted result and write has drained. Decode
 and scalar NaN-box preparation use the initial register-read stages. The lane
 registers each accepted operand set before enabling an arithmetic unit; returned
@@ -1337,10 +1339,12 @@ tags and results pass through another register before write formatting.
 Broadcasts copy a prepared register pattern per transfer; masks, tails and `vstart` bound
 the byte enables. Slides, mask comparisons and reductions retain sequential
 service. Reductions reuse each source snapshot and wait for each rounded
-accumulator before launching the next element. `vec_fp_lane` holds `vec_fma`,
-`vec_fp_misc`, `vec_fdivsqrt` and `vec_fp_estimate` for each of FP16, FP32 and
-FP64 and a conversion block for each same-width, widening and narrowing pair
-of widths; a widening operation converts its narrow operands exactly before
+accumulator before launching the next element. Each `vec_fp_lane` shares one
+seven-stage scalar `fp_fma_pipe` between FP32 and FP64 through `vec_fd_fma`,
+which boxes raw FP32 inputs and strips result boxing. FP16 retains `vec_fma`.
+Each format has its own `vec_fp_misc`, `vec_fdivsqrt` and `vec_fp_estimate`,
+with a conversion block for each same-width, widening and narrowing pair
+of widths. A widening operation converts its narrow operands exactly before
 the wider operation; the two narrow operands convert in parallel, with
 their flags carried alongside the arithmetic result. Divide and estimates
 reserve the input register while an accepted element enters the iterative unit.

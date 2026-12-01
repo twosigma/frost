@@ -39,6 +39,9 @@ checks, vector FP programs, frozen comparisons and scalar controls. Record
 arithmetic and complete-lane resource counts separately. Complete E7's gates
 before modifying instruction overlap.
 
+The [arithmetic checkpoint measurements](vector_fp_results.md) record the
+completed numerical and cycle results, resource counts and remaining gates.
+
 ## I50: independent work while an earlier instruction drains
 
 After E7 passes, separate instruction ownership from element-lane occupancy.
