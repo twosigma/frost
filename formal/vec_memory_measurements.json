@@ -20,7 +20,9 @@
     {
       "target": "vec_head_mmu",
       "task": "stride_fault_e0_bmc",
-      "seconds": 178
+      "seconds": 198,
+      "reference_seconds": 178,
+      "rerun_seconds": 198
     },
     {
       "target": "vec_head_mmu",
@@ -40,7 +42,9 @@
     {
       "target": "vec_head_mmu",
       "task": "index_fault_e0_bmc",
-      "seconds": 137
+      "seconds": 137,
+      "reference_seconds": 137,
+      "rerun_seconds": 108
     },
     {
       "target": "vec_head_mmu",
@@ -65,7 +69,9 @@
     {
       "target": "vec_head_mmu",
       "task": "uncached_bmc",
-      "seconds": 358
+      "seconds": 358,
+      "reference_seconds": 358,
+      "rerun_seconds": 306
     },
     {
       "target": "vec_head_mmu",
@@ -105,7 +111,9 @@
     {
       "target": "vec_head_mmu",
       "task": "run_hold_cover",
-      "seconds": 637
+      "seconds": 637,
+      "reference_seconds": 637,
+      "rerun_seconds": 528
     },
     {
       "target": "vec_head_mmu",
@@ -135,7 +143,9 @@
     {
       "target": "vec_head_mmu",
       "task": "reuse_evict_bmc",
-      "seconds": 367
+      "seconds": 367,
+      "reference_seconds": 367,
+      "rerun_seconds": 345
     },
     {
       "target": "vec_head_mmu",
@@ -160,7 +170,9 @@
     {
       "target": "vec_head_prepare",
       "task": "prepare_bmc",
-      "seconds": 733
+      "seconds": 733,
+      "reference_seconds": 733,
+      "rerun_seconds": 565
     },
     {
       "target": "vec_head_prepare",
@@ -170,52 +182,72 @@
     {
       "target": "vec_sector",
       "task": "prove_lemmas_ff",
-      "seconds": 35
+      "seconds": 35,
+      "reference_seconds": 35,
+      "rerun_seconds": 29
     },
     {
       "target": "vec_sector",
       "task": "prove_lemmas_stride",
-      "seconds": 29
+      "seconds": 29,
+      "reference_seconds": 29,
+      "rerun_seconds": 27
     },
     {
       "target": "vec_sector",
       "task": "prove_masks_ff",
-      "seconds": 42
+      "seconds": 42,
+      "reference_seconds": 42,
+      "rerun_seconds": 38
     },
     {
       "target": "vec_sector",
       "task": "prove_masks_stride",
-      "seconds": 24
+      "seconds": 24,
+      "reference_seconds": 24,
+      "rerun_seconds": 23
     },
     {
       "target": "vec_sector",
       "task": "prove_control_ff",
-      "seconds": 584
+      "seconds": 584,
+      "reference_seconds": 584,
+      "rerun_seconds": 359
     },
     {
       "target": "vec_sector",
       "task": "prove_control_stride",
-      "seconds": 639
+      "seconds": 639,
+      "reference_seconds": 639,
+      "rerun_seconds": 370
     },
     {
       "target": "vec_sector",
       "task": "bmc_value_ff",
-      "seconds": 58
+      "seconds": 58,
+      "reference_seconds": 58,
+      "rerun_seconds": 57
     },
     {
       "target": "vec_sector",
       "task": "bmc_value_stride",
-      "seconds": 54
+      "seconds": 83,
+      "reference_seconds": 54,
+      "rerun_seconds": 83
     },
     {
       "target": "vec_sector",
       "task": "cover_ff",
-      "seconds": 304
+      "seconds": 307,
+      "reference_seconds": 304,
+      "rerun_seconds": 307
     },
     {
       "target": "vec_sector",
       "task": "cover_stride",
-      "seconds": 286
+      "seconds": 286,
+      "reference_seconds": 286,
+      "rerun_seconds": 245
     },
     {
       "target": "vec_unit_prepare",
@@ -232,7 +264,9 @@
     {
       "target": "vec_unit_prepare",
       "task": "store_walk_bmc",
-      "seconds": 3861
+      "seconds": 3861,
+      "reference_seconds": 3861,
+      "rerun_seconds": 3617
     },
     {
       "target": "vec_unit_prepare",
@@ -252,7 +286,9 @@
     {
       "target": "vec_vmu",
       "task": "bmc",
-      "seconds": 1351
+      "seconds": 1351,
+      "reference_seconds": 1351,
+      "rerun_seconds": 1182
     },
     {
       "target": "vec_vmu",
@@ -330,15 +366,21 @@
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[page1_slot_reference]",
-      "seconds": 151.43
+      "seconds": 151.43,
+      "reference_seconds": 151.43,
+      "rerun_seconds": 129.91
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[invalidation_ignored]",
-      "seconds": 7.97
+      "seconds": 7.97,
+      "reference_seconds": 7.97,
+      "rerun_seconds": 5.28
     },
     {
       "case": "tests/test_vec_head_mmu_reuse_mutations.py::test_reuse_rejects_planted_bug[noncanonical_page1_hit]",
-      "seconds": 7.65
+      "seconds": 7.65,
+      "reference_seconds": 7.65,
+      "rerun_seconds": 5.83
     },
     {
       "case": "tests/test_vec_head_prepare_mutations.py::test_preparation_rejects_planted_bug[admission]",

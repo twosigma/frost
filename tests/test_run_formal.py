@@ -5573,6 +5573,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         )
     }
     measured_mutations = {row["case"] for row in measurements["mutations"]}
+    assert len(measured_mutations) == len(measurements["mutations"])
     collected_mutations = {
         node for node in nodes if node.split("::", 1)[0] in mutation_files
     }
@@ -5785,7 +5786,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("vec_vmt_vmt_bmc", "Block proofs"),
         ("vec_vmt_cover", "Block proofs"),
         ("fp_forward_wake_bmc", "Floating-point and vector memory"),
-        ("vec_head_mmu_stride_bmc", "Floating-point and vector memory"),
+        ("vec_head_mmu_stride_bmc", "Vector head access"),
         ("vec_hold_rows_vhold_sq_bmc", "Floating-point and vector memory"),
         ("store_queue_bmc", "Other tasks"),
     ):
