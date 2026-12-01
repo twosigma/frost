@@ -1215,7 +1215,10 @@ Each slower pair must appear in the checked-in
 fail; a listed pair that beats scalar also fails until its entry is removed.
 The corrected baseline starts with 118 losing pairs out of 159 measured on
 main on 2026-11-30, using one shared non-inlined measurement function.
-The earlier counts with an asymmetric counter spill are superseded. `test_vector_perf.py` checks that the list only shrinks against
+The list now retains 117 pairs (43/38/36 by VLEN), after the VLEN-512
+`memset_256` comparison recovered on later main changes. The historical
+baseline remains unchanged. The earlier counts with an asymmetric counter
+spill are superseded. `test_vector_perf.py` checks that the list only shrinks against
 `FROST_VEC_PERF_BASE` (the PR base or push predecessor in CI, `origin/main`
 locally), and that historical measurements and workload coverage remain.
 Missing history fails instead of skipping this check. Its negative controls

@@ -23,6 +23,10 @@ spill are superseded. Retain the corrected historical counts and workload
 coverage when adding future cases. A new workload must pass without adding
 an exception. The baseline stores only the per-width counts consumed by the gate.
 
+The list currently retains 117 pairs: 43, 38 and 36 at the three widths.
+After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
+against 152 scalar cycles and left the list. The historical baseline is unchanged.
+
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default
 to `origin/main`. An unavailable base is an error. To check explicitly, run
@@ -36,8 +40,8 @@ coverage collection disabled to bound its runtime.
 Each run has a two-million-cycle limit. The comparisons pin DDR latency to
 80 cycles, jitter and response reordering to zero, and the cocotb seed to 1.
 For comparable cycle counts the performance entries use default zero register
-initialization, matching the archived measurements. They disable startup sweeps and override the job's
-randomized startup setting: even a fixed random seed changes scalar costs
+initialization, matching the archived measurements. They disable startup sweeps
+and override the job's randomized startup setting: even a fixed random seed changes scalar costs
 enough to reverse narrow wins. Optional CSV capture is off in CI.
 
 The original instruction probes remain: four-element `vadd` at m1/m4/m8,
@@ -62,8 +66,8 @@ ordered dots preserve their ordered accumulation. The original hand-written
 scalar loops are retained only in the historical instruction benchmark section.
 The ordinary memcpy and memset baselines call the repository C library,
 including its word-copy paths. Memmove and memcmp use the library's
-byte-wise scalar versions; the memmove sample uses non-overlapping buffers. Both m1 and m8 copies also have a paired
-64-bit scalar loop, so byte-at-a-time references cannot hide their overhead.
+byte-wise scalar versions; the memmove sample uses non-overlapping buffers.
+Both m1 and m8 copies also have a paired 64-bit scalar loop, so byte-at-a-time references cannot hide their overhead.
 The scalar half-precision baseline uses Zfhmin conversions and single-precision
 arithmetic with explicit half rounding; the scalar unit does not implement full
 Zfh arithmetic. Any unexpected trap fails the whole program.
@@ -88,8 +92,8 @@ page-boundary or all-input performance.
 
 `softmax_poly6_f32_n64` uses max subtraction, a degree-six exponential
 polynomial on [-1, 0], sum and normalization. Both maximum reductions start
-from the first input; the sample has a maximum below -1 to exercise that rule. It measures a specified small-model
-approximation, not a general-purpose `expf`. Layer normalization computes mean,
+from the first input; the sample has a maximum below -1 to exercise that rule.
+It measures a specified small-model approximation, not a general-purpose `expf`. Layer normalization computes mean,
 population variance, epsilon 1e-5, reciprocal square root, scale 0.75 and bias
 0.125. Their scalar/vector outputs must agree within 1e-5 times (1 + absolute
 reference value). Other cases use exact comparisons; dyadic FP inputs make

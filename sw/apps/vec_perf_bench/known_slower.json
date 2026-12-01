@@ -109,7 +109,6 @@
     "memcpy_256",
     "memcpy_8",
     "memcpy_m1_word_256",
-    "memset_256",
     "popcount_u64_n64",
     "saxpy_f32_n64",
     "sha256_block_64",
