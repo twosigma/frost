@@ -1487,6 +1487,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
+    **{
+        f"vec_device_shield_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_device_shield_test",
+            nic_mac_clocks=False,
+            description=(
+                "A device store and a device read at the ROB head behind a full vector "
+                f"issue queue retire without waiting for the vector commit hold at VLEN "
+                f"{vlen}, once each, and a timer interrupt due meanwhile is taken at the "
+                "next instruction"
+            ),
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
+            rerun_after_reset=False,
+            include_in_pytest=(vlen == 256),
+        )
+        for vlen in (128, 256, 512)
+    },
     "vec_arith_test_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -2743,7 +2762,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "A device store waits under the interrupt shield for cached stores held by the "
             "L2 reset sweep and a device read for later cache misses; a timer interrupt due "
-            "during the store's wait is taken once"
+            "during the store's wait is taken once; device stores back to back stay within "
+            "the shield check's per-access bound"
         ),
         verilator_extra_args=("-GSIM_FAST_MAINT=0",),
         extra_env=(("COCOTB_MAX_CYCLES", "200000"),),
