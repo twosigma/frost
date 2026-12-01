@@ -554,6 +554,7 @@ module vec_unit #(
   logic [11:0] vmem_desc_page_offset_q;
   logic [15:0] vmem_desc_first_elem_q, vmem_desc_last_elem_q;
   logic [1:0] vmem_desc_eew_log2_q;
+  logic vmem_desc_run_sector_q, vmem_desc_stride2_q;
   logic [VLEN-1:0] vmem_desc_active_mask_q;
   logic vmem_desc_is_store_q;
   logic [4:0] vmem_desc_vd_vs3_q;
@@ -562,6 +563,7 @@ module vec_unit #(
   logic [SegW-1:0] vmem_desc_seg0_q, vmem_desc_seg1_q;
 
   logic vmu_idle, vmu_idle_next, vmu_ready, vmu_done, vmu_cmd_valid;
+  logic vmu_run_error;
   logic vmu_store_busy;
   logic [31:0] vmu_load_mask, vmu_store_mask;
   logic [31:0] vmu_load_mask_kept, vmu_store_mask_kept;
@@ -1173,6 +1175,7 @@ module vec_unit #(
   logic [11:0] desc_launch_page_offset;
   logic [15:0] desc_launch_first_elem, desc_launch_last_elem;
   logic [1:0] desc_launch_eew_log2;
+  logic desc_launch_run_sector, desc_launch_stride2;
   logic [VLEN-1:0] desc_launch_active_mask;
   logic [4:0] desc_launch_vd_vs3;
   logic [VmtIdxW-1:0] desc_launch_vmt_idx;
@@ -1262,6 +1265,8 @@ module vec_unit #(
       .o_desc_first_elem        (desc_launch_first_elem),
       .o_desc_last_elem         (desc_launch_last_elem),
       .o_desc_eew_log2          (desc_launch_eew_log2),
+      .o_desc_run_sector        (desc_launch_run_sector),
+      .o_desc_stride2           (desc_launch_stride2),
       .o_desc_active_mask       (desc_launch_active_mask),
       .o_desc_is_store          (desc_launch_is_store),
       .o_desc_vd_vs3            (desc_launch_vd_vs3),
@@ -1271,6 +1276,7 @@ module vec_unit #(
       .o_desc_seg1              (desc_launch_seg1),
       .i_vmu_done               (vmu_done),
       .i_vmu_fatal              (o_vmu_fatal),
+      .i_vmu_run_error          (vmu_run_error),
       .i_unc_port_ready         (i_unc_port_ready),
       .o_unc_bus_hold           (o_unc_bus_hold),
       .o_unc_req_valid          (o_unc_req_valid),
@@ -1288,8 +1294,8 @@ module vec_unit #(
       .o_vrf_write_be           (vhead_vrf_write_be)
   );
 
-  // Handoff latch: never cleared by i_flush_all, because retired vector memory
-  // instructions must run to completion across any younger mispredict/trap flush.
+  // Retired descriptors survive a younger flush. A checked head-sector load
+  // is cancelled with its head attempt, including before VMU acceptance.
   // The descriptor's register group is formed as it enters the latch. Older
   // arithmetic may still be executing when it launches: a load waits while
   // its group is read or written there, a store while its group is written.
@@ -1307,7 +1313,8 @@ module vec_unit #(
   // idle, or a free context and no conflict with its live command).
   logic vmu_accept;
   assign vmu_cmd_valid = vmem_desc_valid_q && !desc_arith_hazard && !arith_pop_d1_q &&
-                         !i_fatal_stop && !o_vmu_fatal;
+                         !i_fatal_stop && !o_vmu_fatal &&
+                         !(i_flush_all && vmem_desc_run_sector_q);
   assign vmu_accept = vmu_cmd_valid && vmu_ready;
   assign vmu_busy = !vmu_idle;
 
@@ -1361,7 +1368,7 @@ module vec_unit #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       vmem_desc_valid_q <= 1'b0;
-    end else if (i_fatal_stop || o_vmu_fatal) begin
+    end else if (i_fatal_stop || o_vmu_fatal || (i_flush_all && vmem_desc_run_sector_q)) begin
       vmem_desc_valid_q <= 1'b0;
     end else begin
       if (desc_launch_valid) begin
@@ -1381,6 +1388,8 @@ module vec_unit #(
       vmem_desc_first_elem_q  <= desc_launch_first_elem;
       vmem_desc_last_elem_q   <= desc_launch_last_elem;
       vmem_desc_eew_log2_q    <= desc_launch_eew_log2;
+      vmem_desc_run_sector_q  <= desc_launch_run_sector;
+      vmem_desc_stride2_q     <= desc_launch_stride2;
       vmem_desc_active_mask_q <= desc_launch_active_mask;
       vmem_desc_is_store_q    <= desc_launch_is_store;
       vmem_desc_vd_vs3_q      <= desc_launch_vd_vs3;
@@ -1406,6 +1415,9 @@ module vec_unit #(
       .i_first_elem      (vmem_desc_first_elem_q),
       .i_last_elem       (vmem_desc_last_elem_q),
       .i_eew_log2        (vmem_desc_eew_log2_q),
+      .i_run_sector      (vmem_desc_run_sector_q),
+      .i_stride2         (vmem_desc_stride2_q),
+      .i_cancel_run      (i_flush_all),
       .i_row_stride      (64'd0),
       .i_row_count       (16'd1),
       .i_active_mask     (vmem_desc_active_mask_q),
@@ -1419,6 +1431,7 @@ module vec_unit #(
       .o_idle            (vmu_idle),
       .o_idle_next       (vmu_idle_next),
       .o_done            (vmu_done),
+      .o_run_error       (vmu_run_error),
       .o_vmt_done_valid  (vmu_vmt_done_valid),
       .o_vmt_done_idx    (vmu_vmt_done_idx),
       .o_load_mask       (vmu_load_mask),

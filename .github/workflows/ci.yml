@@ -2030,13 +2030,17 @@ jobs:
           - shard: Vector head preparation
             pytest_filter: vec_head_prepare or vec_unit_prepare
             timeout_minutes: 311
+          # Two tasks (1800 seconds) plus ten minutes for setup.
+          - shard: Vector sector runs
+            pytest_filter: vec_sector
+            timeout_minutes: 60
           # Small equivalence proofs and block proofs without a dedicated
           # shard use this job, including wfi_commit_guard prove and cover.
           - shard: Other tasks
             pytest_filter: >-
               not (csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
-              vec_lmul_legality or vec_vmu or vec_vtype_tracker or line_client_link or ptw or
+              vec_lmul_legality or vec_vmu or vec_sector or vec_vtype_tracker or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
               if_prediction_walk_past or
               fetch_parcel_queue or fetch_shadow_capture or backing_btb or predictor_fetch_contract or

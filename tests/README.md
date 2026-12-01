@@ -1172,7 +1172,7 @@ response reordering, backpressure, stalled VRF read grants, optional mask-read
 suppression, fatal errors, two-page translation, and
 partial-fault descriptors, including an enabled suffix whose first element
 straddles the faulting page, strided, indexed and segment element runs (one
-descriptor per cached element or segment field in order, index reads, precise
+descriptor per cached element, eligible sector group or segment field in order, index reads, precise
 faults with the faulting element's `vstart` and address, pointer masking and
 the VS-dirty report), and uncached element runs
 (`test_uncached_all_forms_and_widths` and
@@ -1193,6 +1193,13 @@ and memory must equal in-order execution, a command that must run alone never
 starts beside another, two commands must have been live at once, a store
 must have released its source registers while waiting for acknowledgements,
 and a later command must have started beside a posted store.
+`test_cached_sector_runs` checks every byte-group restart index at each VLEN,
+all eight-element masks, aligned FF widths and sector offsets, stride-8 word
+parities, denied second pages, first and later sector errors, and interrupts at
+group boundaries. `test_checked_sector_loads` checks byte-accurate FF/stride-8
+writeback, masked holes, error completion without writes, and cancellation before
+issue, while queued, in flight and during writeback. FROST has no PMP; these
+checks exercise its implemented Sv39, PMA and PBMT access controls.
 The head-control bench additionally cancels unpublished preparation across
 span, walk and holding phases on head/configuration/privilege/interrupt/flush
 changes. It delays obsolete replies across cancellation, checks store drain
@@ -1209,7 +1216,10 @@ independent multiply-adds to issue while a load is in flight, loads to start
 while older arithmetic on other registers runs, two independent loads to be
 in the memory unit at once, arithmetic to overwrite a store's source
 registers once the store has captured them, and a copy loop's load to start
-beside the previous strip's posted store, with a load of a just-stored
+beside the previous strip's posted store. Checked fault-only-first and
+stride-two loads also traverse the descriptor latch and feed arithmetic and
+stores; the test checks the exact sector request count for four offsets.
+Coverage includes a load of a just-stored
 sector and two stores to one sector in the same program.
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and

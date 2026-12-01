@@ -17,8 +17,9 @@
 /*
   Head-executed legality, span calculation, and DMMU translation for vector
   loads and stores: unit-stride, whole-register and mask forms as one span in
-  cached DDR, and strided, indexed, segment, fault-only-first, and any
-  uncached-region form element by element.
+  cached DDR, and head-executed runs for other forms. Aligned contiguous
+  fault-only-first loads and stride-8 word loads group cached elements within
+  one sector; other runs execute one element or segment at a time.
 
   A VLOAD or VSTORE dispatches with RS_NONE and waits for the ROB head. Once at
   the head with older CSR work settled, this unit prepares ordinary unmasked
@@ -85,6 +86,18 @@
   The VMT range is never written for element-run instructions, so younger
   scalar loads and stores wait for the whole instruction; the VMT entry is
   freed when the instruction retires.
+
+  For an aligned, non-segmented FF load or stride-8 word load, a successful
+  cached page verdict admits the remaining elements of that 32-byte sector
+  together. Each group starts at an active element and ends at the sector
+  boundary or the last active element, preserving masks and prestart bytes.
+  The next sector waits for all writes from this one, so a denied next page
+  cannot publish data above a trimmed vl. A failed sector writes no bytes:
+  its first active element supplies the precise access fault, or the FF trim
+  when that absolute index is above zero. Interrupts yield between completed
+  groups with vstart naming the next element. Cancellation drains an issued
+  sector without further writes and drops any unpublished sector. Device,
+  NC and IO accesses, segments and other strides keep their element rules.
 
   Element addresses take the Ssnpm pointer-masking transform of the data mode
   sampled with the translation state (riscv_pkg::pm_tval, sign extension under
@@ -202,6 +215,9 @@ module vec_head_mmu #(
     output logic [                     15:0] o_desc_first_elem,
     output logic [                     15:0] o_desc_last_elem,
     output logic [                      1:0] o_desc_eew_log2,
+    // An isolated, checked sector load; stride2 gathers four-byte words.
+    output logic                             o_desc_run_sector,
+    output logic                             o_desc_stride2,
     output logic [                 VLEN-1:0] o_desc_active_mask,
     output logic                             o_desc_is_store,
     output logic [                      4:0] o_desc_vd_vs3,
@@ -213,6 +229,7 @@ module vec_head_mmu #(
     // Case-C partial Page-0 and run element completion from vec_vmu
     input logic i_vmu_done,
     input logic i_vmu_fatal,
+    input logic i_vmu_run_error = 1'b0,
 
     // Head-executed uncached element load/store port (single in-flight beat)
     input  logic                                               i_unc_port_ready = 1'b1,
@@ -339,6 +356,13 @@ module vec_head_mmu #(
   logic [XLEN-1:0] seg_last_q;
   logic [15:0] run_elem_q;
   logic [XLEN-1:0] run_addr_q, stride_q;
+  logic run_sector_q, run_stride2_q;
+  logic sector_candidate_q;
+  logic [15:0] sector_last_q, run_last_q;
+  logic [XLEN-1:0] sector_next_addr_q, run_next_addr_q;
+  logic [ 5:0] sector_count;
+  logic [15:0] sector_limit;
+  logic sector_stride2, sector_candidate;
   logic [VLEN-1:0] idx_vrf_q;
   logic idx_vrf_cap_q;
   logic vs_dirty_q;
@@ -639,6 +663,17 @@ module vec_head_mmu #(
   logic [XLEN-1:0] run_va_d, run_va_last_d;
   assign run_va_d = riscv_pkg::pm_tval(run_addr_q, pm_mode_q, translate_q);
   assign run_va_last_d = riscv_pkg::pm_tval(run_addr_q + seg_last_q, pm_mode_q, translate_q);
+
+  // Form only naturally aligned loads wholly inside the current sector.
+  // The page verdict is still taken for the first active element before
+  // HM_RUN_ARM selects this candidate. Masked bytes retain their VRF values.
+  assign sector_stride2 = (insn_q[27:26] == 2'b10) && (eew_log2_q == 2'd2) && (stride_q == 64'd8);
+  assign sector_candidate = !is_store_q && !idx_q && (nf_q == 3'd0) &&
+      (ff_q || sector_stride2) && ((run_addr_q & eew_last_byte_mask) == 64'd0);
+  assign sector_limit = run_elem_q + (sector_stride2 ?
+      ({11'd0, ~run_addr_q[4:0]} >> 3) :
+      ({11'd0, ~run_addr_q[4:0]} >> eew_log2_q));
+  assign sector_count = 6'(sector_last_q - run_elem_q) + 6'd1;
 
   // Field f of a segment: its page offset from the segment's first byte, and
   // whether it starts on the segment's second page.
@@ -1116,8 +1151,9 @@ module vec_head_mmu #(
       unc_req_q <= 1'b0;
       // Case C's partial run, cached run elements, and uncached load
       // writebacks write the VRF before the instruction retires or traps.
-      vs_dirty_q <= (!is_store_q && i_vmu_done &&
-                     ((state_q == HM_PARTIAL_RUN) || (state_q == HM_RUN_WAIT))) ||
+      vs_dirty_q <= (!is_store_q && i_vmu_done && !cancel_outputs &&
+                     ((state_q == HM_PARTIAL_RUN) ||
+                      ((state_q == HM_RUN_WAIT) && !(run_sector_q && i_vmu_run_error)))) ||
                     (!cancel_outputs && (state_q == HM_RUN_UNC_WB));
 
       if (fatal_q) begin
@@ -1735,21 +1771,30 @@ module vec_head_mmu #(
           // that page's base.
           HM_RUN_ADDR: begin
             if (!midrun_mismatch_hold) begin
-              field_q             <= '0;
-              va_first_q          <= run_va_d;
-              va_last_end_q       <= run_va_last_d;
-              first_p0_elem_q     <= run_elem_q;
-              first_p1_elem_q     <= run_elem_q;
+              sector_candidate_q <= sector_candidate;
+              sector_last_q      <= (sector_limit < last_active_elem_q) ?
+                                     sector_limit : last_active_elem_q;
+              run_last_q <= run_elem_q;
+              run_next_addr_q <= run_addr_q + stride_q;
+              run_sector_q <= 1'b0;
+              run_stride2_q <= 1'b0;
+              field_q <= '0;
+              va_first_q <= run_va_d;
+              va_last_end_q <= run_va_last_d;
+              first_p0_elem_q <= run_elem_q;
+              first_p1_elem_q <= run_elem_q;
               has_p0_only_elems_q <= 1'b0;
-              state_q             <= HM_RUN_SPLIT;
+              state_q <= HM_RUN_SPLIT;
             end
           end
 
           HM_RUN_SPLIT: begin
             if (!midrun_mismatch_hold) begin
-              has_p1_q  <= span_has_p1;
+              sector_next_addr_q <= run_addr_q + (XLEN'(sector_count) <<
+                                     (sector_stride2 ? 2'd3 : eew_log2_q));
+              has_p1_q <= span_has_p1;
               p1_tval_q <= {va_last_end_q[XLEN-1:12], 12'h000};
-              state_q   <= HM_CHECK_P0;
+              state_q <= HM_CHECK_P0;
             end
           end
 
@@ -1769,6 +1814,12 @@ module vec_head_mmu #(
               // invalidation discards both page verdicts.
               state_q <= HM_CHECK_P0;
             end else if (run_started_q || i_sq_committed_empty) begin
+              if (sector_candidate_q && p0_cached_q && !has_p1_q) begin
+                run_sector_q    <= 1'b1;
+                run_stride2_q   <= sector_stride2;
+                run_last_q      <= sector_last_q;
+                run_next_addr_q <= sector_next_addr_q;
+              end
               seg0_q         <= full_seg0_d;
               seg1_q         <= full_seg1_d;
               shield_q       <= 1'b1;
@@ -1808,19 +1859,34 @@ module vec_head_mmu #(
           end
 
           HM_RUN_WAIT: begin
-            if (i_vmu_done && (field_q != nf_q)) begin
+            if (i_vmu_done && run_sector_q && i_vmu_run_error) begin
+              // A sector response is atomic: no byte from the failed
+              // sector reached the VRF. Earlier sectors have completed.
+              if (ff_trim) begin
+                trim_q    <= 1'b1;
+                trim_vl_q <= run_elem_q;
+                state_q   <= HM_CDB_OK;
+              end else begin
+                fault_cause_q     <= access_fault_cause;
+                fault_tval_q      <= va_first_q;
+                fault_vstart_q    <= run_elem_q;
+                fault_vstart_en_q <= 1'b1;
+                fault_pending_q   <= 1'b1;
+                state_q           <= HM_CDB_FAULT;
+              end
+            end else if (i_vmu_done && (field_q != nf_q)) begin
               // The segment's next field, under the shield already up.
               field_q <= field_q + 3'd1;
               unc_bus_hold_q <= !next_field_is_cached;
               state_q        <= next_field_is_cached ? HM_RUN_LAUNCH :
                                 is_store_q ? HM_RUN_UNC_RD : HM_RUN_UNC_PRE;
             end else if (i_vmu_done) begin
-              if (run_elem_q == last_active_elem_q) begin
+              if (run_last_q == last_active_elem_q) begin
                 state_q <= HM_CDB_OK;
               end else begin
                 shield_q   <= 1'b0;
-                run_elem_q <= run_elem_q + 16'd1;
-                run_addr_q <= run_addr_q + stride_q;
+                run_elem_q <= run_last_q + 16'd1;
+                run_addr_q <= run_next_addr_q;
                 state_q    <= HM_RUN_SEEK;
               end
             end
@@ -2116,7 +2182,7 @@ module vec_head_mmu #(
   assign retire_launch = !cancel_outputs && commit_hit && !zero_active_q && !run_q;
   assign run_launch = !cancel_outputs && head_matches_q && (state_q == HM_RUN_LAUNCH);
 
-  // A run element's descriptor covers that element alone; its segments
+  // A run descriptor covers one element/field or one checked sector; its segments
   // bound the requests for vec_vmu's check and are not written to the VMT.
   assign o_desc_valid = partial_launch || retire_launch || run_launch;
   assign o_desc_ppn0 = (run_q && field_off[12]) ? ppn1_q : ppn0_q;
@@ -2125,10 +2191,12 @@ module vec_head_mmu #(
   assign o_desc_first_elem = first_p0_elem_q;
   // Selected by state alone: a descriptor is valid in HM_PARTIAL_SETTLE only
   // for the partial launch, so the field needs none of the launch terms.
-  assign o_desc_last_elem = run_q ? run_elem_q :
+  assign o_desc_last_elem = run_q ? run_last_q :
                             (state_q == HM_PARTIAL_SETTLE) ? last_p0_only_elem_q :
                             last_active_elem_q;
   assign o_desc_eew_log2 = eew_log2_q;
+  assign o_desc_run_sector = run_q && run_sector_q;
+  assign o_desc_stride2 = run_q && run_stride2_q;
   assign o_desc_active_mask = active_mask_q;
   assign o_desc_is_store = is_store_q;
   assign o_desc_vd_vs3 = run_q ? (vd_vs3_q + (5'(field_q) << emul_regs_log2_q)) : vd_vs3_q;
@@ -3031,6 +3099,8 @@ module vec_head_mmu #(
         `VHM_LEMMA(l_address,
             (va_first_q == f_l_va) && (va_last_end_q == f_l_va_last) &&
             (first_p0_elem_q == run_elem_q) && (first_p1_elem_q == run_elem_q) &&
+            (run_last_q == run_elem_q) && (run_next_addr_q == run_addr_q + stride_q) &&
+            !sector_candidate_q && !run_sector_q && !run_stride2_q &&
             !has_p0_only_elems_q && (field_q == 3'd0))
       end
       if (f_l_checked) begin
@@ -3517,6 +3587,7 @@ module vec_head_mmu #(
         (state_q == HM_WALK_WAIT_P0) || (state_q == HM_WALK_EVAL_P0) ||
         (state_q == HM_CHECK_P1) || (state_q == HM_WALK_REQ_P1) ||
         (state_q == HM_WALK_WAIT_P1) || (state_q == HM_WALK_EVAL_P1);
+    // verilog_format: off
     f_run_inv =
         (!f_state_nonrun_only || !run_q) &&
         (!f_state_run_pre_addr || run_q) &&
@@ -3529,6 +3600,7 @@ module vec_head_mmu #(
            (prepared_resume_q == HM_PARTIAL_ARM) || (prepared_resume_q == HM_RUN_SEEK)) &&
           ((prepared_resume_q != HM_RUN_SEEK) || run_q) &&
           ((prepared_resume_q != HM_PARTIAL_ARM) || !run_q)));
+    // verilog_format: on
     p_head_fault_comb :
     assert (o_vmem_head_fault == (fault_pending_q && head_matches_q && !flush_q));
     // A held started run issues no descriptor, walk request or VRF read.
@@ -3748,8 +3820,13 @@ module vec_head_mmu #(
           p_prestart_settle_mismatch_abandons : assert ((state_q == HM_IDLE) && !shield_q);
         end else if (($past(state_q) == HM_WALK_REQ_P0) || ($past(state_q) == HM_WALK_REQ_P1)) begin
           p_prestart_walk_req_holds :
-          assert ((state_q == ($past(preparing_q) ? HM_IDLE : $past(state_q))) &&
-                  !$past(o_walk_req_valid));
+          assert ((state_q == ($past(
+              preparing_q
+          ) ? HM_IDLE : $past(
+              state_q
+          ))) && !$past(
+              o_walk_req_valid
+          ));
         end
       end
       if (($past(

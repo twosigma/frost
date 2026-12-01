@@ -60,7 +60,7 @@ def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
 
 @dataclass(frozen=True)
 class Op:
-    """One instruction: kind in {vle, vse, vadd, vmv, vmacc}."""
+    """One instruction: vle, vleff, vlse, vse, vadd, vmv or vmacc."""
 
     kind: str
     vd: int = 0
@@ -73,6 +73,10 @@ class Op:
         """Return the instruction word."""
         if self.kind == "vle":
             return enc_vle32(self.vd)
+        if self.kind == "vleff":
+            return enc_vle32(self.vd) | (16 << 20)
+        if self.kind == "vlse":
+            return enc_vle32(self.vd) | (2 << 26) | (11 << 20)
         if self.kind == "vse":
             return enc_vse32(self.vd)
         if self.kind == "vadd":
@@ -105,8 +109,13 @@ class Reference:
     def run(self, op: Op) -> None:
         """Execute one instruction in program order."""
         nbytes = self.vlen // 8
-        if op.kind == "vle":
-            data = bytes(self.mem.get(op.addr + b, 0) for b in range(nbytes))
+        if op.kind in ("vle", "vleff", "vlse"):
+            data = bytes(
+                self.mem.get(
+                    op.addr + (b // 4 * 8 + b % 4 if op.kind == "vlse" else b), 0
+                )
+                for b in range(nbytes)
+            )
             self.regs[op.vd] = int.from_bytes(data, "little")
         elif op.kind == "vse":
             data = self.regs[op.vd].to_bytes(nbytes, "little")
@@ -215,6 +224,7 @@ class Harness:
                     self.mem[addr + b] = (data >> (8 * b)) & 255
             payload = 0
         else:
+            self.note("read_requests", True)
             payload = int.from_bytes(
                 bytes(self.mem.get(addr + b, 0) for b in range(32)), "little"
             )
@@ -241,7 +251,7 @@ class Harness:
             commit = {}
             if next_op < len(program) and len(rob) < 8:
                 op = program[next_op]
-                vmem = op.kind in ("vle", "vse")
+                vmem = op.kind in ("vle", "vleff", "vlse", "vse")
                 if not vmem or self.free_vmt:
                     vmt = self.free_vmt.pop(0) if vmem else 0
                     pulses.update(
@@ -249,7 +259,7 @@ class Harness:
                         i_alloc_tag=next_tag,
                         i_alloc_is_varith=int(not vmem),
                         i_alloc_is_vmem=int(vmem),
-                        i_alloc_is_vload=int(op.kind == "vle"),
+                        i_alloc_is_vload=int(op.kind in ("vle", "vleff", "vlse")),
                         i_alloc_vtype=vtype,
                         i_alloc_vmt_idx=vmt,
                         i_alloc_insn=op.insn(),
@@ -259,7 +269,13 @@ class Harness:
                     next_op += 1
             if rob:
                 b.set_state(i_rob_empty=0, i_head_tag=rob[0]["tag"])
-                b.set_state(i_rf_read_data=rob[0]["op"].addr or BASE)
+                head_op = rob[0]["op"]
+                b.set_state(
+                    i_rf_read_data=8
+                    if head_op.kind == "vlse"
+                    and int(self.dut.o_rf_read_addr.value) == 11
+                    else head_op.addr or BASE
+                )
             else:
                 b.set_state(i_rob_empty=1, i_head_tag=next_tag)
             pulses.update(self.respond())
@@ -280,7 +296,7 @@ class Harness:
             # memory one cycle after its completion entered the reorder buffer.
             if rob:
                 head = rob[0]
-                if head["op"].kind in ("vle", "vse"):
+                if head["op"].kind in ("vle", "vleff", "vlse", "vse"):
                     ok = head["tag"] in cdb_at and self.cycle - cdb_at[head["tag"]] >= 1
                 else:
                     ok = self.cycle - head["alloc"] >= 2 and not s["commit_hold"]
@@ -334,6 +350,27 @@ async def check_program(dut: Any, seed: int, program: list[Op]) -> dict[str, int
 def stride(vlen: int) -> int:
     """Return the bytes of one register."""
     return vlen // 8
+
+
+@cocotb.test()
+async def test_checked_sector_handoff(dut: Any) -> None:
+    """Fault-only-first and stride-two commands preserve data and request bounds."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = []
+    reads = 0
+    for k, offset in enumerate((0, 4, 12, 28)):
+        for j, kind in enumerate(("vleff", "vlse")):
+            start = BASE + k * 256 + offset
+            span = r if kind == "vleff" else 2 * r - 4
+            reads += (start + span - 1) // 32 - start // 32 + 1
+            program += [
+                Op(kind, vd=4, addr=start),
+                Op("vadd", vd=4, vs2=4, scalar=k + 1),
+                Op("vse", vd=4, addr=BASE + 4096 + (2 * k + j) * r),
+            ]
+    events = await check_program(dut, 0x3A1 + vlen, program)
+    assert events.get("read_requests", 0) == reads, events
 
 
 @cocotb.test()

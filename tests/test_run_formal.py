@@ -1311,6 +1311,11 @@ FORMAL_TARGETS = [
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
+        "vec_sector.sby",
+        "Composed cached FF and stride-8 sector loads: checked pages, oldest faults, "
+        "masked byte routing, cancellation, trim and exactly-once retirement release",
+    ),
+    FormalTarget(
         "vec_vmu.sby",
         "Vector sector order, identity conservation and stalled preparation registers",
         tasks=("bmc", "cover"),
