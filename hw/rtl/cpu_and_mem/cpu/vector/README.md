@@ -29,8 +29,9 @@ unordered reductions and other arithmetic continue through `vec_fp_lane`.
 `vec_fp_exec` selects this unit only for `vfredosum` at FP32/FP64 and
 `vfwredosum`. It forwards each rounded result directly to the next same-width
 step within the current source-register snapshot. At register boundaries it
-returns to the existing read sequence. Masked elements retain the previous
-accumulator and contribute no flags. Widening steps use the existing serial
+returns to the existing read sequence. The next source and continuation
+decision are registered while the current add is in flight. Masked elements
+retain the previous accumulator and contribute no flags. Widening steps use the existing serial
 launch sequence. No reduction step moves ahead of its predecessor.
 
 The cocotb `vec_ordered_add32/64` benches compare both arithmetic paths with

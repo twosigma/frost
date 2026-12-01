@@ -180,9 +180,8 @@ module vec_fp_exec #(
   logic regular_valid, ordered_valid, ordered_launch, ordered_continue, serial_start;
   logic [63:0] regular_result, ordered_result, ordered_next_a_q;
   logic [4:0] regular_flags, ordered_flags;
-  logic ordered_next_active_q;
-  assign ordered_continue = state == WAIT_RESULT && ordered_sum_q && aw == dw &&
-      ordered_valid && following_idx < limit_q && !group_end;
+  logic ordered_next_active_q, ordered_more_q;
+  assign ordered_continue = state == WAIT_RESULT && ordered_valid && ordered_more_q;
   assign ordered_launch = ordered_sum_q && (state == LAUNCH || ordered_continue);
   assign lane_valid = ordered_sum_q ? ordered_valid : regular_valid;
   assign lane_result = ordered_sum_q ? ordered_result : regular_result;
@@ -202,6 +201,7 @@ module vec_fp_exec #(
   );
   always_ff @(posedge i_clk) begin
     if (state == WAIT_RESULT) begin
+      ordered_more_q <= ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
       ordered_next_a_q <= cut(64'(regs_q[0] >> (8 * int'(following_abyte[ByteBits-1:0]))), aw);
       ordered_next_active_q <= insn_q[25] || mask_q[MaskBits'(following_idx)];
     end
