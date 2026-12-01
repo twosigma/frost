@@ -2058,12 +2058,12 @@ jobs:
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
             timeout_minutes: 140
-          # Ordered FP32/64 comparisons measured 242/1201 s; covers took <=24 s.
-          # The 600/2700/60/60 s allowances each exceed 2.2 times those runs.
-          # 3420 s of task allowances plus 600 s setup fits below 80% of 90 min.
+          # Ordered FP32/64 comparisons measured 242/1438 s; covers took 16/31 s.
+          # The 600/3300/60/90 s allowances each exceed 2.2 times those runs.
+          # 4050 s of task allowances plus 600 s setup fits below 80% of 100 min.
           - shard: Ordered FP add
             pytest_filter: vec_ordered_add
-            timeout_minutes: 90
+            timeout_minutes: 100
           # Vector memory head MMU tasks (strided, indexed, uncached and hold).
           - shard: Vector head MMU
             pytest_filter: vec_head_mmu

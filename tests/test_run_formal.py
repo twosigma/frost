@@ -59,9 +59,9 @@ SBY_TASK_TIMEOUT_S = 2400
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_ordered_add", "add32_bmc"): 600,
-    ("vec_ordered_add", "add64_bmc"): 2700,
+    ("vec_ordered_add", "add64_bmc"): 3300,
     ("vec_ordered_add", "add32_cover"): 60,
-    ("vec_ordered_add", "add64_cover"): 60,
+    ("vec_ordered_add", "add64_cover"): 90,
     ("imem_predecode_twin", "imem_predecode_live"): 60,
     ("l0_store_boundary_twin", "boundary_twin"): 60,
     ("coherence_store_bank", "coh_store_bank_class_bmc"): 3600,
@@ -6743,9 +6743,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         )
     ordered_measured = {
         "add32_bmc": 242,
-        "add64_bmc": 1201,
+        "add64_bmc": 1438,
         "add32_cover": 16,
-        "add64_cover": 24,
+        "add64_cover": 31,
     }
     for task, measured in ordered_measured.items():
         assert sby_timeouts["vec_ordered_add"][task] >= 2.2 * measured
