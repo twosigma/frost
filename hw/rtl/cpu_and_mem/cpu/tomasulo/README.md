@@ -222,7 +222,10 @@ faults and SC results.
 FENCE and FENCE.I retain the memory dispatch class, but the wrapper removes
 them before MEM_RS allocation. Their ordering work belongs to the ROB
 serializer. SFENCE.VMA and `sinval.vma` still use MEM_RS for their operands.
-FP activity uses normal CDB wakeup. Issue selection retains index priority.
+FP activity uses normal CDB wakeup. Stations normally select by index; MEM_RS
+selects the oldest ready allocation during a registered SQ pressure episode,
+until the SQ empties or the FP admission guard closes. See the wrapper's
+[memory issue order](tomasulo_wrapper/README.md#memory-issue-order).
 
 `INT_RS_DEPTH` must be a power of two from 2 to 32. The INT RS's second issue
 port considers only the lowest eight entries (`riscv_pkg::IntRsIssue2Window`).
