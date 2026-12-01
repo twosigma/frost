@@ -1699,9 +1699,9 @@ engine benches check all eight operations and the `vmmv`, `vmclr`, `vmset`
 and `vmnot` aliases against a bitwise truth-table model at every VLEN. They
 cover source/destination overlap (including `v0`), every bit as a restart
 and end boundary, empty bodies, partial bytes, and random intervals and
-operands. Completion cycles must equal the number of body beats plus a
-fixed overhead. Bits before `vstart` and tail bits are retained; retaining
-tails is the implementation's permitted choice under the mask destination's
+operands. For nonempty bodies, completion cycles must equal the number of
+body beats plus a fixed overhead. Bits before `vstart` and tail bits are
+retained. Keeping tail bits is permitted under the mask destination's
 always-tail-agnostic policy, regardless of `vta`.
 
 The `vec_fp_test_v128`, `vec_fp_test_v256` and `vec_fp_test_v512` entries
