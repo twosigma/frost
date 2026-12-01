@@ -104,3 +104,10 @@ all 39 FP comparisons, the exact counter partitions, scalar controls and
 conditional ratio projections. Memory admission/service and sequential
 reduction chains account for much more time than element launch width. Full
 beat expansion remains deferred; the committed RTL retains two lanes.
+
+## Next implementation sequence
+
+The [shared-arithmetic and overlap design](vector_fp_next.md) supersedes the
+stop-at-profile status: replace the F/D cores first, then overlap independent
+FP instruction contexts after the arithmetic checkpoint passes. Two lanes are
+retained throughout; further lane replication remains deferred.

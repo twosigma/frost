@@ -218,6 +218,10 @@ loop estimate.
 
 ## Ranked changes and conditional ratio projections
 
+These are the historical profile scenarios. The accepted next sequence is
+[E7, then I50](vector_fp_next.md). N6 now targets a four/five-stage adder and
+a four-to-five-cycle recurrence; O3 below is retained as the original estimate.
+
 The columns below change one measured component at a time. They are planning
 estimates, not new simulation results, and are not additive: earlier changes
 can expose other waits or remove opportunities counted by later changes.
