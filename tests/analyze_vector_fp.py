@@ -66,8 +66,8 @@ def summarize(
     rows: list[dict[str, int]], instructions: dict[int, dict[str, Any]], expected: int
 ) -> dict[str, Any]:
     """Partition one exact counter interval and correlate hardware handshakes."""
-    assert not any(r.get("fp_context_valid_q", 0) == 3 for r in rows), (
-        "overlapping instruction trace: use analyze_vector_fp_overlap.py"
+    assert not any("fp_context_valid_q" in r for r in rows), (
+        "two-context executor trace: use analyze_vector_fp_overlap.py"
     )
     reads = [
         r

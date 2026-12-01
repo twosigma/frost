@@ -96,4 +96,150 @@ without submodules (4,787 passed, five skipped); both deselect 2,021 long or
 separately run cases. Public text is clean. The arithmetic RTL is identical
 to the numerical and physical revision above. This completes E7's checks,
 with the inherited benchmark failure explicitly retained as reported above.
-Instruction overlap is the following checkpoint.
+The following checkpoint adds instruction overlap without changing this arithmetic.
+
+## I50 instruction overlap results
+
+The overlap RTL revision is `b929124590b3e522392b5dbeb47d0c63d58cfaf0`.
+It retains both lanes and the E7 arithmetic. Two instruction contexts track
+register ownership, tagged writes and precise flags while one operand producer
+feeds the existing VRF ports. Mixed fixed-latency returns stay ordered through
+reserved return positions. A pending broadcast write yields to returned
+arithmetic, and the producer may accept new work on its final formatting edge.
+FP admission also uses the existing VMU register hazard mask; memory launch and
+service are unchanged. Iterative operations and reductions retain exclusive FP
+sequencing, including the original reduction rounding order.
+
+| FP workload | VLEN 128 (e7 → i50) | VLEN 256 | VLEN 512 |
+|---|---:|---:|---:|
+| dot_f32_ord_n64 | 5.204842 → 5.202980 | 3.476723 → 3.474860 | 2.687151 → 2.685289 |
+| dot_f32_fma_n64 | 3.724900 → 3.722892 | 2.142570 → 2.140562 | 1.588353 → 1.586345 |
+| dot_f64_ord_n64 | 9.056530 → 9.054581 | 5.438596 → 5.436647 | 3.785575 → 3.783626 |
+| dot_f64_fma_n64 | 7.007984 → 7.005988 | 3.706587 → 3.704591 | 2.293413 → 2.291417 |
+| saxpy_f32_n64 | 5.135081 → 5.135081 | 2.635081 → 2.635081 | 1.514113 → 1.514113 |
+| axpy_f64_n64 | 10.496868 → 10.496868 | 5.319415 → 5.319415 | 3.000000 → 3.000000 |
+| gemv_f32_8x64 | 4.060564 → 4.058331 | 2.301144 → 2.298912 | 1.684901 → 1.682668 |
+| gemm_f32_8x8x8 | 3.140047 → 3.140047 | 1.620828 → 1.620828 | 1.620828 → 1.620828 |
+| softmax_poly6_f32_n64 | 2.800361 → 2.409802 | 1.657246 → 1.461515 | 1.111846 → 1.006314 |
+| layernorm_f32_n64 | 4.349449 → 4.269890 | 2.820685 → 2.780294 | 2.145043 → 2.124235 |
+| dot_f16_fma_n64 | 0.414709 → 0.414368 | 0.316990 → 0.316650 | 0.361253 → 0.360912 |
+| dot_f16_fwma_n64 | 1.373883 → 1.373196 | 0.782818 → 0.782131 | 0.540893 → 0.540206 |
+| dot_f16_widen_n64 | 1.866992 → 1.576602 | 1.050836 → 0.894150 | 0.697075 → 0.607242 |
+
+Thirty FP comparisons improve over E7 and nine remain equal. No FP pair gets
+slower; all 120 non-FP vector counts and 158 scalar counts remain exact against
+E7 and the original base. The sole scalar difference is `sha256_block_64` at
+VLEN 512: 3,321 → 3,320 cycles, with its vector count unchanged at 4,249.
+The complete I50 replay reproduces all 53 rows, including this one-cycle scalar
+improvement. All FP scalar counts remain exact.
+
+The independent paired trace confirms ordinary SQ address-bank contention
+caused by its different ring position after earlier benchmark/output work.
+The first different empty SQ position is observed after the explicit-widening
+dot's printed vector count changes from 1,001 to 872. At scalar SHA entry both
+queues are empty, with head/tail positions 13 versus 11. Warm-up and fences
+drain work without resetting that position.
+
+At marker +119, E7's normal address update to SQ slot 4 uses bank 0 and its
+early update to slot 8 uses bank 2; both succeed. I50 instead uses slots 2 and 6,
+both in bank 0. Normal issue wins, leaving slot 6's address unknown until +130.
+At +126 the first input-byte load sees unknown-older-address mask zero versus
+`0x40`; at +128 only E7 permits and settles the load probe. Its first `lbu`
+retires at +134 versus +147. Subsequent byte-load interleaving settles to a
+one-cycle I50 lead at instruction 267 and retains it through the final counter
+read. The SQ, forwarding, LQ and wrapper sources are identical.
+
+Both marker windows retire the same 3,682 PCs, destinations and flags. The only
+recorded value difference is the restored saved counter timestamp in `s1` at
+`0x80004082`; all SHA data agree. The earlier trace's 3,679 PCs inside the exact
+counter interval also match, with 145 branches and 11 mispredictions. Scalar FP,
+vector FP and VMU are idle throughout both windows. Each diagnostic reproduces
+all 52 observed rows from its complete run and verifies the unchanged images
+and every compiled source. This is an existing scalar memory scheduling effect;
+the measured one-cycle change remains recorded without a scalar-memory edit.
+
+`dot_f16_widen_n64` at VLEN 256 recovers to 1,284 vector
+cycles versus 1,436 scalar cycles, so its exception is removed. The first run's
+stale-exception rejection is retained, followed by a passing official rerun.
+The VLEN 128 gate passes. VLEN 512 retains only the inherited `memset_256`
+failure described above, with no new exception.
+
+### Measured instruction and memory overlap
+
+These counts come from simulator signals on the same frozen binaries. Each
+window matches both architectural `rdcycle` reads and the printed cycle count;
+the analyzer verifies tagged completion, register-mask independence and VMU
+admission for every instruction. All 15 traced scalar/vector pairs are checked
+at each width. The table focuses on the three requested workloads.
+
+| Workload | VLEN | E7 → I50 cycles | Two live FP contexts | FP and VMU active | Admission during arithmetic drain |
+|---|---:|---:|---:|---:|---:|
+| softmax_poly6_f32_n64 | 128 | 9314 → 8015 | 288 | 880 | 16 |
+| softmax_poly6_f32_n64 | 256 | 5512 → 4861 | 144 | 440 | 8 |
+| softmax_poly6_f32_n64 | 512 | 3698 → 3347 | 72 | 244 | 4 |
+| layernorm_f32_n64 | 128 | 7107 → 6977 | 0 | 96 | 0 |
+| layernorm_f32_n64 | 256 | 4609 → 4543 | 0 | 48 | 0 |
+| layernorm_f32_n64 | 512 | 3505 → 3471 | 0 | 24 | 0 |
+| dot_f16_widen_n64 | 128 | 2681 → 2264 | 0 | 384 | 0 |
+| dot_f16_widen_n64 | 256 | 1509 → 1284 | 16 | 192 | 8 |
+| dot_f16_widen_n64 | 512 | 1001 → 872 | 24 | 96 | 4 |
+
+Activity columns overlap and are not additive cycle savings. Admission can
+coincide with an older completion, so admission during an older lifetime does
+not by itself prove two simultaneously live contexts. Softmax exhibits both
+FP-context and FP/VMU overlap. Layer normalization has no two-context cycles;
+its smaller improvement comes from FP admission during independent memory
+activity and the shorter instruction-completion sequence. The explicit-widening
+dot shows actual two-context cycles at the larger widths, while all widths
+benefit from FP/VMU overlap. Broadcast producer release also reduces instruction
+spacing; the directed registered-VRF check measures a four-cycle admission
+interval. The numerical and program checks still verify each owning
+instruction's flags and destination image.
+
+### Resources after overlap
+
+Resource measurements use VLEN 256 for every revision. Counts include the
+complete lane or executor boundary; the F/D adapter comparison above excludes
+other retained operations. The overlap control and return-selector metadata
+add the following resources relative to E7:
+
+| Scope | LUTs E7 → I50 | Registers E7 → I50 | DSPs E7 → I50 |
+|---|---:|---:|---:|
+| Lane 0 | 13,574 → 13,706 | 9,835 → 9,907 | 11 → 11 |
+| Lane 1 | 13,098 → 13,232 | 9,836 → 9,907 | 11 → 11 |
+| Complete two-lane executor | 34,208 → 35,800 | 22,586 → 22,911 | 22 → 22 |
+
+Lane 0's shared F/D adapter contains 3,481 LUTs, 1,956 registers and 10 DSPs.
+Lane 1's shared F/D adapter contains 3,481 LUTs, 1,956 registers and 10 DSPs.
+
+Relative to the original two-lane executor, the bundled E7/I50 result changes
+-1,773 LUTs, -2,877 registers, -2 DSPs.
+
+### Completed overlap checks
+
+The adapter again passes 133,967 SoftFloat cases, the standalone FMA suites
+pass 180,000 cases, and all six executor configurations pass 79,560 instruction
+cases and 2,112 initiation checks. Every rounding mode, signed zeros,
+subnormals, infinities, quiet/signaling NaNs and exact exception flags remain
+covered. All six FP program configurations pass. All ten CoreMark/CSR controls
+remain cycle-exact, including the vector-enabled runs at each width.
+
+The new mixed-unit lane test checks 9,814 exact returns, every fixed latency,
+a 1,024-transaction consecutive-launch streak, widening reentry and reset.
+The context test checks 3,453 ordered completions and 6,730 blocked admissions.
+Each of the three composed overlap benches checks 288 completions, real
+broadcast/arithmetic write contention, masked and widened register hazards,
+precise flags and reset with both contexts live. FP/VMU tests cover disjoint
+and conflicting loads/stores at all widths, plus a scalar read that waits for
+its destination write while an unrelated younger FP owner is still draining.
+The existing off-head and split-engine regressions also pass at all widths.
+
+Eighteen Yosys 0.70 parse scopes, the full repository hooks and the physical
+comparison pass. The complete fast suites pass with submodules
+(4,790 passed, 2 skipped) and without submodules
+(4,787 passed, 5 skipped); both deselect 2,029 separately run cases.
+The final support changes correct the broadcast-contention test window,
+add the pending scalar-read check, reject overlap traces in the historical
+single-owner analyzer and correct the FP/VMU admission comment. They do not
+alter the circuit logic used for the numerical, frozen-cycle or resource
+measurements. The exception roster only shrinks.

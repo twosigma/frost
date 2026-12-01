@@ -141,3 +141,7 @@ scalar-control and repository gates before delivery.
 
 E7's completed checkpoint is `952eed61f0714ae900809935d66bf7a343cf456c`.
 This ownership protocol is recorded before its RTL changes.
+
+The [completed measurements](vector_fp_results.md) record both arithmetic and
+instruction-overlap results, numerical checks, scalar controls and the
+recovered exception.

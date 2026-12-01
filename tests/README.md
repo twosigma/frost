@@ -1696,6 +1696,17 @@ launches, consecutive beats, one packed write per active beat, register-wide
 broadcasts without lane transactions, legal widening
 and narrowing aliases, sequential reductions, and reset with live elements
 followed by a new instruction, with both VRF read configurations.
+`vec_fd_fma` compares the shared F/D adapter with SoftFloat across mixed
+formats, rounding modes, exceptional values, bubbles and reset. `vec_fp_lane`
+mixes arithmetic and conversion returns, including widened arithmetic reentry,
+and checks exact results, flags and consecutive launches. `vec_fp_contexts`
+checks register hazards, pending writes and ordered per-instruction completion
+against a queue model. The `vec_fp_overlap_v*` benches exercise two live owners,
+RAW/WAW/WAR stalls, masked and widened register groups, mixed return latencies,
+competing broadcast and arithmetic writes, precise flags and reset. The
+`vec_fp_vmu_v*` benches check independent progress and conflicting load/store
+masks, plus a scalar read waiting for its FP destination while unrelated FP
+work continues. These composed checks run at VLEN 128, 256 and 512.
 `vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every
 reciprocal-estimate table index, normal and subnormal exponent boundaries,
 special values, flags and the fixed latency.

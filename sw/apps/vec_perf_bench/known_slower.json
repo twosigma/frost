@@ -47,7 +47,6 @@
   "256": [
     "add_i32_n64",
     "axpy_f64_n64",
-    "dot_f16_widen_n64",
     "dot_f32_fma_n64",
     "dot_f32_ord_n64",
     "dot_f64_fma_n64",

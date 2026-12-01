@@ -226,7 +226,7 @@ async def overlapping_instructions(dut: Any) -> None:
 
     # Place a multi-register broadcast across arithmetic writeback. It must
     # hold each formatted payload until the packed arithmetic port releases.
-    for delay in range(8, 15):
+    for delay in range(18, 28):
         await b.send(Instruction("macc", sew=16, vl=2))
         for _ in range(delay):
             await b.tick()

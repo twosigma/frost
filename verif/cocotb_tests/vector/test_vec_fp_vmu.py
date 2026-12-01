@@ -115,3 +115,61 @@ async def memory_hazards(dut: Any) -> None:
         expected = 0x40400000 if load and relation == "read" else 0x40000000
         assert result == 0xFFFFFFFF00000000 | expected
     dut._log.info("VMU FP admission: six disjoint/RAW/WAW/WAR load/store cases passed")
+
+
+@cocotb.test()
+async def pending_fp_scalar_read(dut: Any) -> None:
+    """Release a scalar read after its owner writes while another FP owner drains."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = VecUnitBench(dut)
+    await b.reset()
+    for reg, value in (
+        (8, 0x3F800000),
+        (24, 0x40000000),
+        (16, 0),
+        (12, 0x3F800000),
+        (28, 0x40000000),
+        (20, 0),
+    ):
+        await b.write_vreg_splat(reg, value, sew=32)
+    vtype = make_vtype(32)
+    b.set_state(i_head_tag=0, i_rob_empty=0, i_vtype=vtype, i_vl=b.vlen // 32)
+    mul = 0x24 << 26 | 1 << 25 | 8 << 20 | 24 << 15 | 1 << 12 | 16 << 7 | 0x57
+    wide = 0x38 << 26 | 1 << 25 | 12 << 20 | 28 << 15 | 1 << 12 | 20 << 7 | 0x57
+    for tag, insn in ((0, mul), (1, wide)):
+        await b.tick(
+            i_alloc=1,
+            i_alloc_tag=tag,
+            i_alloc_is_varith=1,
+            i_alloc_vtype=vtype,
+            i_alloc_insn=insn,
+        )
+    await b.tick(
+        i_alloc=1,
+        i_alloc_tag=2,
+        i_alloc_is_vtox=1,
+        i_alloc_vtype=vtype,
+        i_alloc_insn=enc_vfmv_fs(16),
+    )
+    await b.tick(i_commit_valid=1, i_commit_tag=0, i_head_tag=1)
+    await b.tick(i_commit_valid=1, i_commit_tag=1, i_head_tag=2)
+    saw_owned_mask = False
+    for _ in range(400):
+        mask_before = int(dut.eng_wr_mask.value)
+        saw_owned_mask |= bool(mask_before & (1 << 16))
+        sample = await b.tick()
+        if sample["comp"]["valid"]:
+            assert sample["comp"]["tag"] == 2
+            assert not sample["comp"]["exception"]
+            assert sample["comp"]["value"] == 0xFFFFFFFF40000000
+            assert not mask_before & (1 << 16), "read escaped its pending FP write"
+            assert mask_before & (1 << 20), "read waited for unrelated FP completion"
+            break
+    else:
+        raise AssertionError("pending FP scalar read did not complete")
+    assert saw_owned_mask
+    await b.tick(i_commit_valid=1, i_commit_tag=2, i_head_tag=3, i_rob_empty=1)
+    await b.wait_idle()
+    dut._log.info(
+        "Pending FP scalar read: owned mask blocked stale data and released independently"
+    )
