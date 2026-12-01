@@ -18,10 +18,10 @@
  * Vector memcpy, memmove, memset, memcmp, strlen, strchr and strcpy in the
  * style C libraries use (string_rvv.S), checked against scalar references
  * for every length 0..300 at several source and destination alignments,
- * with guard bytes around each destination. The string routines also run
- * on strings whose NUL is the last byte of the last mapped page, which
- * only passes if their over-reads use fault-only-first loads. Prefix checks
- * cover every offset through 80, including misaligned and page-crossing starts.
+ * with guard bytes around each destination. Strings also end at the last
+ * byte of the last mapped page, exercising page-contained scalar probes and
+ * fault-only-first vector loads. Prefix checks cover every offset through 80,
+ * including misaligned and page-crossing starts.
  */
 
 #include "vec_test.h"

@@ -12,12 +12,13 @@
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
-// Vector memory routines use e8/m8.
-// General copies up to 64 bytes use scalar code; comparisons through 32 bytes
-// stay scalar, with an eight-byte prefix for longer inputs. Strings check
-// bytes 0..64 before vector code. Vector string loads
-// remain fault-only-first; each later scalar load follows a checked nonzero byte. The first vector chunk is at most 16 bytes, later chunks
-// at most 64; this bounds speculative fault-only-first work at every VLEN.
+// General copies and fills through 64 bytes use scalar code. Comparisons
+// through 32 bytes stay scalar; longer inputs compare the first eight bytes
+// before vector setup. Strings examine bytes 0..64 before vector code.
+// Aligned strcpy probes page-contained words and stores whole words only
+// after proving they contain no NUL. Its byte fallback stores through NUL.
+// Vector string loads remain fault-only-first: the first strip is capped at
+// 16 bytes and later strips at 64, independently of VLEN.
 
     .text
 
@@ -142,28 +143,33 @@ memset_rvv:
     mv a3, a0
     li t0, 64
     bgtu a2, t0, .Lset_vector
-    andi t0, a3, 7
-    bnez t0, .Lset_byte
-    li t0, 8
-    bltu a2, t0, .Lset_byte
-    andi t1, a1, 255
-    slli t2, t1, 8
-    or t1, t1, t2
-    slli t2, t1, 16
-    or t1, t1, t2
-    slli t2, t1, 32
-    or t1, t1, t2
+    andi a4, a3, 7
+    bnez a4, .Lset_byte
+    li a4, 8
+    bltu a2, a4, .Lset_byte
+    andi a5, a1, 255
+    slli a4, a5, 8
+    or a5, a5, a4
+    slli a4, a5, 16
+    or a5, a5, a4
+    slli a4, a5, 32
+    or a5, a5, a4
+    add a4, a3, a2
+    andi a4, a4, -8
 .Lset_word:
-    sd t1, 0(a3)
+    sd a5, 0(a3)
     addi a3, a3, 8
-    addi a2, a2, -8
-    bgeu a2, t0, .Lset_word
+    bne a3, a4, .Lset_word
+    andi a2, a2, 7
     beqz a2, .Lset_done
 .Lset_byte:
     sb a1, 0(a3)
     addi a3, a3, 1
     addi a2, a2, -1
     bnez a2, .Lset_byte
+    j .Lset_done
+    // Keep the established large-input block and later entries in place.
+    .org memset_rvv + 78, 0
 .Lset_done:
     ret
 .Lset_vector:
@@ -185,28 +191,76 @@ memset_rvv:
     .type memcmp_rvv, @function
 memcmp_rvv:
     beqz a2, .Lcmp_equal
-    .rept 8
-    lbu t2, 0(a0)
-    lbu t3, 0(a1)
-    bne t2, t3, .Lcmp_diff
-    addi a2, a2, -1
+    lbu a3, 0(a0)
+    lbu a4, 0(a1)
+    beq a3, a4, .Lcmp_first_equal
+    // A first-byte mismatch returns locally, before prefix dispatch.
+    sub a0, a3, a4
+    ret
+.Lcmp_first_equal:
+    addi t0, a2, -1
+    beqz t0, .Lcmp_equal
+    li t0, 8
+    bltu a2, t0, .Lcmp_byte_setup
+    or a5, a0, a1
+    andi a5, a5, 7
+    bnez a5, .Lcmp_byte_setup
+.Lcmp_words:
+    ld a3, 0(a0)
+    ld a4, 0(a1)
+    bne a3, a4, .Lcmp_word_diff
+    addi a0, a0, 8
+    addi a1, a1, 8
+    addi a2, a2, -8
     beqz a2, .Lcmp_equal
-    addi a0, a0, 1
-    addi a1, a1, 1
-    .endr
     li t0, 24
     bgtu a2, t0, .Lcmp_vector
-.Lcmp_short:
-    .rept 8
-    lbu t2, 0(a0)
-    lbu t3, 0(a1)
-    bne t2, t3, .Lcmp_diff
-    addi a2, a2, -1
-    beqz a2, .Lcmp_equal
+    li t0, 8
+    bgeu a2, t0, .Lcmp_words
+    j .Lcmp_byte_setup
+.Lcmp_word_diff:
+    // Select the first differing byte without reading beyond either word.
+    xor t0, a3, a4
+    slli a5, t0, 32
+    bnez a5, .Lcmp_low_half
+    srli t0, t0, 32
+    srli a3, a3, 32
+    srli a4, a4, 32
+.Lcmp_low_half:
+    slli a5, t0, 48
+    bnez a5, .Lcmp_low_pair
+    srli t0, t0, 16
+    srli a3, a3, 16
+    srli a4, a4, 16
+.Lcmp_low_pair:
+    andi a5, t0, 255
+    bnez a5, .Lcmp_word_bytes
+    srli a3, a3, 8
+    srli a4, a4, 8
+.Lcmp_word_bytes:
+    andi a3, a3, 255
+    andi a4, a4, 255
+    sub a0, a3, a4
+    ret
+.Lcmp_byte_setup:
+    li t0, 32
+    bgtu a2, t0, .Lcmp_byte_prefix
+    mv t0, a2
+    j .Lcmp_bytes
+.Lcmp_byte_prefix:
+    li t0, 8
+.Lcmp_bytes:
+    lbu a3, 0(a0)
+    lbu a4, 0(a1)
+    bne a3, a4, .Lcmp_diff
     addi a0, a0, 1
     addi a1, a1, 1
-    .endr
-    j .Lcmp_short
+    addi a2, a2, -1
+    addi t0, t0, -1
+    bnez t0, .Lcmp_bytes
+    beqz a2, .Lcmp_equal
+    j .Lcmp_vector
+    .org memcmp_rvv + 342, 0
 .Lcmp_vector:
     vsetvli t0, a2, e8, m8, ta, ma
     vle8.v v0, (a0)
@@ -224,10 +278,10 @@ memcmp_rvv:
 .Lcmp_found:
     add a0, a0, t1
     add a1, a1, t1
-    lbu t2, 0(a0)
-    lbu t3, 0(a1)
+    lbu a3, 0(a0)
+    lbu a4, 0(a1)
 .Lcmp_diff:
-    sub a0, t2, t3
+    sub a0, a3, a4
     ret
     .size memcmp_rvv, . - memcmp_rvv
 
@@ -310,11 +364,91 @@ strchr_rvv:
     .globl strcpy_rvv
     .type strcpy_rvv, @function
 strcpy_rvv:
-    .irp pos, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64
-    lbu t0, \pos(a1)
-    sb t0, \pos(a0)
-    beqz t0, .Lstrcopy_done
+    lbu a4, 0(a1)
+    bnez a4, .Lstrcopy_nonempty
+    sb zero, 0(a0)
+    ret
+.Lstrcopy_nonempty:
+    or a2, a0, a1
+    andi a2, a2, 7
+    bnez a2, .Lstrcopy_byte_prefix
+    mv a3, a0
+    addi a6, a1, 64
+    li a4, 257
+    slli a5, a4, 16
+    or a4, a4, a5
+    slli a5, a4, 32
+    or a4, a4, a5
+    slli a5, a4, 7
+.Lstrcopy_word_prefix:
+    ld a2, 0(a1)
+    sub t0, a2, a4
+    not t1, a2
+    and t0, t0, t1
+    and t0, t0, a5
+    bnez t0, .Lstrcopy_word_tail
+    sd a2, 0(a3)
+    addi a1, a1, 8
+    addi a3, a3, 8
+    bne a1, a6, .Lstrcopy_word_prefix
+    lbu a2, 0(a1)
+    sb a2, 0(a3)
+    beqz a2, .Lstrcopy_word_done
+    addi a1, a1, -64
+    j .Lstrcopy_vector_setup
+.Lstrcopy_word_tail:
+    lbu a2, 0(a1)
+    sb a2, 0(a3)
+    bnez a2, .Lstrcopy_word_tail_more
+.Lstrcopy_word_done:
+    ret
+.Lstrcopy_word_tail_more:
+    addi a1, a1, 1
+    addi a3, a3, 1
+    j .Lstrcopy_word_tail
+.Lstrcopy_byte_prefix:
+    .irp pos, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+    lbu a2, \pos(a1)
+    sb a2, \pos(a0)
+    beqz a2, .Lstrcopy_byte_done_0
     .endr
+    j .Lstrcopy_byte_next_0
+.Lstrcopy_byte_done_0:
+    ret
+.Lstrcopy_byte_next_0:
+    .irp pos, 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    lbu a2, \pos(a1)
+    sb a2, \pos(a0)
+    beqz a2, .Lstrcopy_byte_done_1
+    .endr
+    j .Lstrcopy_byte_next_1
+.Lstrcopy_byte_done_1:
+    ret
+.Lstrcopy_byte_next_1:
+    .irp pos, 32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47
+    lbu a2, \pos(a1)
+    sb a2, \pos(a0)
+    beqz a2, .Lstrcopy_byte_done_2
+    .endr
+    j .Lstrcopy_byte_next_2
+.Lstrcopy_byte_done_2:
+    ret
+.Lstrcopy_byte_next_2:
+    .irp pos, 48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63
+    lbu a2, \pos(a1)
+    sb a2, \pos(a0)
+    beqz a2, .Lstrcopy_byte_done_3
+    .endr
+    j .Lstrcopy_byte_next_3
+.Lstrcopy_byte_done_3:
+    ret
+.Lstrcopy_byte_next_3:
+    lbu a2, 64(a1)
+    sb a2, 64(a0)
+    bnez a2, .Lstrcopy_vector_setup
+    ret
+    .org strcpy_rvv + 780, 0
+.Lstrcopy_vector_setup:
     addi a3, a0, 65
     addi a1, a1, 65
     vsetivli zero, 16, e8, m8, ta, ma

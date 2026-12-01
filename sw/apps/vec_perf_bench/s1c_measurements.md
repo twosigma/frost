@@ -1,5 +1,8 @@
 # S1 gate reconciliation measurements
 
+This archived snapshot records the bound failures before the library repair.
+See [the current measurements](s1d_measurements.md) for the repaired paths.
+
 The reviewed gate `766d1d821` is merged. Its corrected baseline is unchanged. The ordinary exception count is **104**, down from the corrected baseline of 118 and the reviewed gate's current 117. No new ordinary exceptions exist. The 30 crossover workloads are bounded comparisons, alongside the nine original early-exit pairs.
 
 Every bounded comparison uses the unchanged **vector <= scalar + 32 cycles** allowance. Membership is fixed at 33 workload names, or 99 comparisons over VLEN 128/256/512. Other `PAIR` rows and the five protected integer alternatives remain strict. The other 65 alternatives retain correctness and coverage checks.

@@ -32,8 +32,8 @@ measurements; a crossover that exceeds it fails. These names cannot appear in
 an ordinary exception list. Membership is explicit, so other lengths and future
 workloads remain strict. See [the previous measurements](s1_measurements.md)
 for the original 25-cycle maximum overhead and the seven-cycle margin.
-The [merged-run report](s1c_measurements.md) records the current counts and
-identifies every short input that exceeds the unchanged allowance.
+The [merged-run report](s1d_measurements.md) records the current counts and
+checks every short input against the unchanged allowance.
 
 The corrected [baseline](baseline.json) is retained exactly from the reviewed
 gate: 53 workloads at each width, measured with one shared compiled boundary.
@@ -157,18 +157,31 @@ coefficient broadcasts move outside the strip loops where register capacity
 permits. The m4 polynomial rematerializes one seed per strip to avoid spills;
 inspection of the executable found no whole-register vector spills.
 
-The general string library uses scalar copy/set paths through 64 bytes;
-naturally aligned copies use bounded word accesses and other alignments use
-bytes. Larger spans use e8/m8 unit-stride transfers without over-reading.
-`memcmp` stays scalar through 32 bytes and checks an eight-byte prefix for
-longer inputs, testing n before each next read. String routines check bytes 0..64 with scalar loads
-that stop at the first NUL or match, without word over-reads. This bounded
-prefix covers the crossover sizes. The first fault-only-first vector strip is
-capped at 16 bytes and subsequent strips at 64, independent of VLEN, so larger
-vectors cannot multiply speculative byte work. `strcpy` writes only through
-the NUL. The explicit m8 word-copy row bypasses scalar dispatch and omits
-unused cursor updates for a single vector strip. Its first load/store launch
-before the remaining-length branch; m1 stays m1.
+The string library keeps scalar copy/set paths through 64 bytes. Naturally
+aligned accesses use bounded words; other alignments use bytes. `memset`
+uses a pointer-end word loop without a length update at every store.
+`memcmp` returns a first-byte mismatch before dispatch. Inputs through 32
+bytes remain scalar; aligned inputs compare whole words and locate the exact
+first differing byte with shifts, while other inputs use bytes. Longer inputs
+compare their first eight bytes in scalar code before vector setup. No
+`memcmp` load extends beyond n.
+
+`strlen` and `strchr` check bytes 0..64 individually, stopping at NUL or a
+match. `strcpy` retains that 65-byte boundary. Its first-byte check handles
+empty input before alignment or word setup. For aligned pointers, eight-byte
+probes stay within a mapped page. A word is stored only after proving it has
+no NUL; a word containing NUL is copied byte by byte through the terminator.
+This may read bytes after NUL inside the same word, and never stores them.
+Other alignments use an unrolled byte prefix that stops at NUL. The measured
+16/32/64 cases at every VLEN determine these boundaries; the
+[results](s1d_measurements.md) explain the selection and rejected candidate.
+
+The first fault-only-first vector strip remains capped at 16 bytes and later
+strips at 64, independently of VLEN. Existing function footprints retain the
+other kernels' locations; the large memset entry/vector block and strcpy
+vector block have identical bytes. The explicit m8 word-copy row retains its
+method and bypasses scalar dispatch. Its first load/store launch before the
+remaining-length branch; m1 stays m1.
 
 The string correctness program exercises every early position through 80,
 lengths zero and one, all eight start alignments, starts crossing a mapped
