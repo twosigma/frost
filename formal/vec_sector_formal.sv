@@ -73,6 +73,8 @@ module vec_sector_formal #(
   logic [PW-1:0] ppn0, ppn1;
   logic [11:0] offset;
   logic [15:0] first_elem, last_elem;
+  // Compare the page offset after explicitly discarding the page carry.
+  wire [63:0] expected_address = 64'h400ff0 + (64'(first_elem) << (stride2 ? 3 : 0));
   logic [1:0] desc_eew;
   logic [127:0] active;
   logic [4:0] vd;
@@ -286,7 +288,7 @@ module vec_sector_formal #(
         p_page_verdict : assert (checked[ppn0==PW'(20'h83100)]);
         p_address :
         assert (ppn0 == (first_elem < split_elem ? PW'(20'h83000) : PW'(20'h83100)) &&
-                           offset == (12'hff0 + (12'(first_elem) << (stride2 ? 3 : 0))));
+                           offset == expected_address[11:0]);
         p_element_range :
         assert (first_elem >= 16'(restart) && first_elem <= last_elem &&
                                  last_elem < vl && mask[first_elem[4:0]]);
