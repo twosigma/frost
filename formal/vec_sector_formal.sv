@@ -17,7 +17,9 @@
 // Composed head and memory unit, with a single checked page crossing.
 // The walker and line client answer only accepted requests. Stalls, masks,
 // restart, first/later faults and cancellation are independent symbolic inputs.
-module vec_sector_formal (
+module vec_sector_formal #(
+    parameter bit Stride2 = 1'b0
+) (
     input logic i_clk
 );
   localparam int VLEN = 128;
@@ -26,7 +28,8 @@ module vec_sector_formal (
   localparam int SW   = 1 + PW + 14;
   logic past_valid = 1'b0;
   wire  rst = !past_valid;
-  (* anyconst *) logic stride2, restart;
+  wire  stride2 = Stride2;
+  (* anyconst *)logic restart;
   (* anyconst *) logic [1:0] bad_page, bad_sector;
   (* anyconst *)logic [31:0] mask;
   (* anyconst *)logic [ 6:0] watched_byte;
@@ -318,10 +321,11 @@ module vec_sector_formal (
       if (zero_done) begin
         p_release_once : assert (retired && !freed && done_idx == IW'(2));
       end
-      cover (zero_done && !failing && !stride2);
-      cover (zero_done && !failing && stride2);
-      cover (trim_valid && bad_page == 1 && bad_sector == 3);
-      cover (trim_valid && bad_sector == 1 && bad_page == 3);
+      cover (zero_done && !failing);
+      cover ((stride2 ? complete.valid && complete.exception && fault_start == split_elem :
+               trim_valid) && bad_page == 1 && bad_sector == 3);
+      cover ((stride2 ? complete.valid && complete.exception && fault_start == split_elem :
+               trim_valid) && bad_sector == 1 && bad_page == 3);
       cover (complete.valid && complete.exception && bad_page == 0 && !restart);
       cover (complete.valid && complete.exception && bad_sector == 0 && bad_page == 3 && !restart);
     end

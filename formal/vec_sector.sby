@@ -1,6 +1,8 @@
 [tasks]
-bmc
-cover
+bmc_ff bmc ff
+bmc_stride bmc stride
+cover_ff cover ff
+cover_stride cover stride
 
 [options]
 bmc: mode bmc
@@ -17,11 +19,13 @@ smtbmc boolector
 read -formal -sv riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv vec_vmu.sv
 bmc: read -formal -sv vec_sector_formal.sv
 cover: read -formal -D VEC_SECTOR_COVER -sv vec_sector_formal.sv
+ff: chparam -set Stride2 0 vec_sector_formal
+stride: chparam -set Stride2 1 vec_sector_formal
 hierarchy -top vec_sector_formal
 script free_undefined.ys
 prep -top vec_sector_formal -flatten
 select -assert-count 16 t:$check r:FLAVOR=assert %i
-select -assert-count 6 t:$check r:FLAVOR=cover %i
+select -assert-count 5 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

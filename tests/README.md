@@ -1219,6 +1219,9 @@ registers once the store has captured them, and a copy loop's load to start
 beside the previous strip's posted store. Checked fault-only-first and
 stride-two loads also traverse the descriptor latch and feed arithmetic and
 stores; the test checks the exact sector request count for four offsets.
+It flushes those loads at descriptor handoff, with a stalled request, with a
+response pending, and after the first write, checking drain without further
+writes, requests, retirement or VMT release.
 Coverage includes a load of a just-stored
 sector and two stores to one sector in the same program.
 `vec_debug_partial` runs in the Vector programs,

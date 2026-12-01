@@ -1597,6 +1597,43 @@ async def test_uncached_all_forms_and_widths(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_sector_candidates_stay_exact_on_uncached(dut: Any) -> None:
+    """Eligible FF and stride-two forms keep exact accesses on device/NC/IO pages."""
+    common = (10 << 15) | (6 << 12) | (8 << 7) | 0x07
+    for insn, step in ((common | (16 << 20), 4), (common | (2 << 26) | (11 << 20), 8)):
+        for base, translate, pbmt, pa in (
+            (0x18000, 0, 0, 0x18000),
+            (0x40000008, 0, 0, 0x40000008),
+            (0x400000, 1, 1, 0xC0010000),
+            (0x400000, 1, 2, 0xC0010000),
+        ):
+            for vstart in range(5):
+                for mask in (0, 1, 5, 15):
+                    res = await _uncached_case(
+                        dut,
+                        insn=insn,
+                        base=base,
+                        stride=step,
+                        vl=4,
+                        eew_log2=2,
+                        store=0,
+                        vstart=vstart,
+                        mask=mask,
+                        translate=translate,
+                        page_map={0x400: {"ppn": 0xC0010, "pbmt": pbmt}},
+                        port_ready_mod=3,
+                    )
+                    elements = [e for e in range(vstart, 4) if mask >> e & 1]
+                    assert res["exc"] is None and res["freed"]
+                    assert res["cached_descs"] == []
+                    assert [b["addr"] for b in res["unc_beats"]] == [
+                        pa + e * step for e in elements
+                    ]
+                    assert all(b["size"] == 2 for b in res["unc_beats"])
+                    assert len(res["vrf_writes"]) == len(elements)
+
+
+@cocotb.test()
 async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
     """Alignment, PMA, Svpbmt, bus-error, FoF trim, and mid-run IRQ on uncached ops."""
     vle32 = (1 << 25) | (10 << 15) | (6 << 12) | (8 << 7) | 0x07

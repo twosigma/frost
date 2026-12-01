@@ -164,6 +164,9 @@ class Harness:
             "idle": int(dut.o_idle.value),
             "commit_hold": int(dut.o_commit_hold.value),
             "done_mask": int(dut.o_vmt_done_mask.value),
+            "desc_launch": int(dut.desc_launch_valid.value),
+            "req_valid": int(dut.o_lc_req_valid.value),
+            "xw": int(dut.vmu_xw_en.value),
             "req": None,
         }
         if int(dut.o_lc_req_valid.value) and values["i_lc_req_ready"]:
@@ -374,6 +377,74 @@ async def test_checked_sector_handoff(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_checked_sector_cancellation(dut: Any) -> None:
+    """Flush pending descriptors, stalled requests, responses and partial writes."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for kind in ("vleff", "vlse"):
+        for phase in ("handoff", "request", "response", "writeback"):
+            rng = random.Random(0x3A2)
+            h = Harness(dut, rng, initial_memory(rng))
+            b = h.bench
+            await b.reset()
+            vtype = make_vtype(32) | 3  # m8 spans several checked sectors.
+            b.set_state(
+                i_vl=h.vlen // 4,
+                i_vtype=vtype,
+                i_grant=1,
+                i_rob_empty=0,
+                i_head_tag=0,
+                i_rf_read_data=BASE,
+                i_lc_req_ready=int(phase != "request"),
+            )
+            await h.step(
+                dict(
+                    i_alloc=1,
+                    i_alloc_tag=0,
+                    i_alloc_is_vmem=1,
+                    i_alloc_is_vload=1,
+                    i_alloc_vmt_idx=0,
+                    i_alloc_vtype=vtype,
+                    i_alloc_insn=Op(kind, vd=8).insn(),
+                )
+            )
+            cancel_next = False
+            cancelled = False
+            quiet = 0
+            for _ in range(300):
+                b.set_state(
+                    i_rf_read_data=8
+                    if kind == "vlse" and int(dut.o_rf_read_addr.value) == 11
+                    else BASE
+                )
+                pulses: dict[str, int] = {}
+                if cancel_next:
+                    pulses.update(i_flush_all=1, i_flush_spec=1)
+                    b.set_state(i_rob_empty=1, i_head_tag=1, i_lc_req_ready=1)
+                    cancelled = True
+                    cancel_next = False
+                if cancelled or phase == "writeback":
+                    pulses.update(h.respond())
+                s = await h.step(pulses)
+                h.accept(s["req"])
+                assert not s["comp"]["valid"] and s["done_mask"] == 0
+                assert not int(dut.o_vmu_fatal.value)
+                if cancelled:
+                    assert not s["req_valid"] and not s["xw"]
+                    quiet = quiet + 1 if s["idle"] and not h.pending else 0
+                    if quiet == 5:
+                        break
+                else:
+                    cancel_next = bool(
+                        (phase == "handoff" and s["desc_launch"])
+                        or (phase == "request" and s["req_valid"])
+                        or (phase == "response" and s["req"] is not None)
+                        or (phase == "writeback" and s["xw"])
+                    )
+            else:
+                raise AssertionError(f"cancel did not drain: {kind=} {phase=}")
+
+
+@cocotb.test()
 async def test_auxiliary_arithmetic_beside_memory(dut: Any) -> None:
     """Independent multiply-adds run beside loads; dependent ones wait for the data."""
     vlen = len(dut.u_engine.o_xr_data)
@@ -383,6 +454,8 @@ async def test_auxiliary_arithmetic_beside_memory(dut: Any) -> None:
         Op("vmv", vd=2, scalar=5),
         Op("vmv", vd=6, scalar=7),
     ]
+    # Reset leaves the vector RAM unchanged, including cancelled load bytes.
+    program += [Op("vmv", vd=8 + k, scalar=0) for k in range(6)]
     for k in range(6):
         program += [
             Op("vle", vd=4, addr=BASE + k * r),
