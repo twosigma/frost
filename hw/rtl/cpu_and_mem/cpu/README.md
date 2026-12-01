@@ -115,9 +115,13 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   advances the queue by 1 to 4 halfwords when PD accepts the bundle.
 
 The parcel banks register their pointers, occupancy flags and write permissions.
-Each arrival and drain combination has precomputed pointer, row and flag values,
-selected by the final push and pop counts. This preserves empty and partial bypass
-without adding a fetch cycle.
+Each arrival and drain combination has precomputed pointer, row, flag and
+metadata updates. IF computes independent drain counts for absent and present
+arrivals. The queue first resolves arrival count, then each case's drain count,
+and finally arrival validity. Metadata retirement therefore selects completed
+head, count and write-permission updates. Scoped `keep` aliases preserve the
+used choices at those boundaries while allowing other count encodings to be
+optimized. Empty and partial bypass retain their original cycle behavior.
 
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2

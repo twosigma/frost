@@ -601,6 +601,27 @@ push/pop count pair, empty and partial bypass, shifted arrivals, pointer wrap,
 full queues, and reset or flush with live entries. The `if_stage` bench covers
 the same queue integrated with fetch validation and instruction pairing.
 
+The fetch instance enables `PRECOMPUTED_POP_COUNT`: `i_pop_without_push` and
+`i_pop_with_push` describe the two arrival cases before `i_push_valid` selects
+the completed state update. The default interface still uses `i_pop_count`.
+Metadata candidates resolve arrival count before drain count, preserving the
+same empty/partial bypass, flush behavior, and cycle-by-cycle queue state.
+`keep` aliases cover used drain encodings and arrival-selected candidates;
+the other count encodings retain their complete expressions.
+
+Run the source-to-source transition check with:
+
+```bash
+./scripts/frost.py run python3 formal/check_fetch_queue_equivalence.py
+```
+
+It extracts the actual queue instance from `if_stage`, also checks default and
+reduced payload widths in both interface modes, and requires zero unmatched
+state bits. A separate all-input check compares the IF drain expressions with
+the reference. Planted pointer and arrival-selector mutations must fail. Scripts,
+source hashes, proofs, and counterexamples are saved under
+`sim_build/fetch_queue_equivalence/`.
+
 Applications run from low BRAM by default. To run them from cached DDR:
 
 ```bash
