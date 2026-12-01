@@ -138,7 +138,7 @@ streamsnap: timeout 600
 covermode: mode cover
 covermode: depth 80
 covermode: timeout 600
-coh_l1d_local_cover: timeout 900
+coh_l1d_local_cover: timeout 1080
 # The stream witnesses include the eight-endpoint state and need time to
 # serialize after the cover queries complete.
 streamcovers: timeout 1200
@@ -231,7 +231,7 @@ coh_l1d_data_bmc: timeout 3900
 coh_l1d_data1_bmc: timeout 3900
 coh_l1d_data2_bmc: timeout 3900
 coh_l1d_data3_bmc: timeout 3900
-coh_l1d_store_payload_bmc: timeout 1080
+coh_l1d_store_payload_bmc: timeout 1800
 coh_l1d_zero_bmc: timeout 16500
 # The zero and full payload BMCs build the L1D with both twin kinds; they
 # took about 40 minutes in earlier runs on a loaded host. The full-line one
@@ -261,7 +261,7 @@ coh_l1d_ways_data_bmc: timeout 15000
 # enabled on the same three-endpoint geometry, a prefetch into a cbo.zero twin
 # is first reachable at step 29.
 zmulti: depth 30
-contract: timeout 900
+contract: timeout 1080
 zstreamhint: depth 31
 zstreamline: depth 31
 zstreamline: timeout 5400
@@ -297,7 +297,7 @@ streamanswer: depth 16
 
 perfretime: mode prove
 perfretime: depth 4
-perfretime: timeout 120
+perfretime: timeout 180
 
 bufprove: mode prove
 bufprove: depth 4

@@ -20,7 +20,7 @@ covers: mode cover
 cover: depth 9
 cover_backing: depth 521
 cover_backing: skip 513
-cover_backing: timeout 600
+cover_backing: timeout 780
 cover_backing: vcd off
 
 [engines]

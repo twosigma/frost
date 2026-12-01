@@ -92,8 +92,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home_twin", "home_twin_addr40"): 660,
     ("coherence_sc_wa", "sc_wa_s0_prove"): 600,
     ("coherence_sc_wa", "sc_wa_s1_prove"): 600,
-    ("coherence_sc_wa", "sc_wa_s2_prove"): 780,
-    ("coherence_sc_wa", "sc_wa_s3_prove"): 780,
+    ("coherence_sc_wa", "sc_wa_s2_prove"): 900,
+    ("coherence_sc_wa", "sc_wa_s3_prove"): 900,
     ("coherence_sc_wa", "sc_wa_s0_cover"): 1200,
     ("coherence_sc_wa", "sc_wa_s1_cover"): 1200,
     ("coherence_sc_wa", "sc_wa_s2_cover"): 1200,
@@ -115,7 +115,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_wb_prove"): 180,
     ("coherence_home", "coh_home_victim_cover"): 180,
     ("coherence_home", "coh_home_error_cover"): 180,
-    ("coherence_l1d", "coh_l1d_perf_prove"): 120,
+    ("coherence_l1d", "coh_l1d_perf_prove"): 180,
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 6300,
@@ -180,7 +180,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_data1_bmc"): 3900,
     ("coherence_l1d", "coh_l1d_data2_bmc"): 3900,
     ("coherence_l1d", "coh_l1d_data3_bmc"): 3900,
-    ("coherence_l1d", "coh_l1d_store_payload_bmc"): 1080,
+    ("coherence_l1d", "coh_l1d_store_payload_bmc"): 1800,
     ("coherence_l1d", "coh_l1d_store_grant_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_store_multi_payload_bmc"): 1800,
     ("coherence_l1d", "coh_l1d_store_multi_grant_bmc"): 9600,
@@ -206,7 +206,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_withdraw_zero_payload_bmc"): 9000,
     ("coherence_l1d", "coh_l1d_withdraw_full_cover"): 5160,
     ("coherence_l1d", "coh_l1d_full_hold_cover"): 1200,
-    ("coherence_l1d", "coh_l1d_buffer_contract_bmc"): 900,
+    ("coherence_l1d", "coh_l1d_buffer_contract_bmc"): 1080,
     ("coherence_l1d", "coh_l1d_zero_stream_line_bmc"): 5400,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep0_bmc"): 9000,
     ("coherence_l1d", "coh_l1d_zero_stream_upper_ep1_read_bmc"): 4200,
@@ -6450,6 +6450,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     }
     assert len(filters) == len(shards), "Duplicate formal shard names"
     dedicated_shards = {
+        "predictor_fetch_contract_cover_backing": "Backing predictor cover",
+        "coherence_l1d_coh_l1d_store_payload_bmc": "Coherence L1D data store payload",
         "rob_retire_successor_bmc": "ROB retirement successor",
         "rob_retire_successor_cover": "ROB retirement successor",
         "coherent_hart_cache_coh_hart_maint_prove": "Hart maintenance",
@@ -6689,22 +6691,47 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for shard_name, minutes in (
         ("Coherence store lookup banks", 250),
         ("Store boundary AMO other C2b", 180),
+        ("Coherence L1D full-line holds", 65),
+        ("Coherence L1D data store payload", 55),
+        ("Coherence L1D data stores", 350),
+        ("Backing predictor cover", 30),
     ):
         assert shard_timeouts_s[shard_name] == minutes * 60
         assert 5 * (sum(selected_limits_s[shard_name]) + FORMAL_SHARD_SETUP_S) < (
             4 * shard_timeouts_s[shard_name]
         ), (shard_name, selected_limits_s[shard_name], minutes)
     for measured_target, measured_task, measured_task_s in (
-        ("coherence_store_boundary", "bmc_amo_other_home_state", 413.96),
-        ("coherence_l1d", "coh_l1d_local_cover", 340.16),
-        ("coherence_sc_wa", "sc_wa_s2_prove", 308.67),
-        ("coherence_sc_wa", "sc_wa_s3_prove", 321.25),
+        ("coherence_store_boundary", "bmc_amo_other_home_state", 420.50),
+        ("coherence_l1d", "coh_l1d_local_cover", 481.58),
+        ("coherence_l1d", "coh_l1d_perf_prove", 73.89),
+        ("coherence_snapshot", "coh_snapshot_versions_cover", 437.30),
+        ("predictor_fetch_contract", "cover_backing", 330.92),
+        ("coherence_sc_wa", "sc_wa_s2_prove", 388.83),
+        ("coherence_sc_wa", "sc_wa_s3_prove", 362.06),
     ):
         assert sby_timeouts[measured_target][measured_task] >= 2.2 * measured_task_s
         assert (
             formal_task_timeout_s(measured_target, measured_task)
             >= sby_timeouts[measured_target][measured_task]
         )
+    store_payload_limit = formal_task_timeout_s(
+        "coherence_l1d", "coh_l1d_store_payload_bmc"
+    )
+    assert (
+        sby_timeouts["coherence_l1d"]["coh_l1d_store_payload_bmc"]
+        == store_payload_limit
+    )
+    assert store_payload_limit == 1800
+    assert store_payload_limit >= 2.2 * 761.91
+    buffer_contract_limit = formal_task_timeout_s(
+        "coherence_l1d", "coh_l1d_buffer_contract_bmc"
+    )
+    assert buffer_contract_limit == 1080
+    assert buffer_contract_limit >= 2.2 * 475.29
+    assert (
+        sby_timeouts["coherence_l1d"]["coh_l1d_buffer_contract_bmc"]
+        >= buffer_contract_limit
+    )
     assert len(selected_by_shard["Coherence L1D zero cover"]) == 1
     assert len(selected_by_shard["Coherence L1D local holds"]) == 1
     for task in ("prove", "cover"):
@@ -6783,7 +6810,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for test_id, expected_shard in (
         ("backing_btb_bmc_four_way", "Frontend and predictor"),
         ("fetch_parcel_queue_bmc", "Frontend and predictor"),
-        ("predictor_fetch_contract_cover_backing", "Frontend and predictor"),
+        ("predictor_fetch_contract_cover_backing", "Backing predictor cover"),
         ("cache_flash_valid_bmc_fast", "Block proofs"),
         ("rs_payload_twin_bmc_operands", "Block proofs"),
         ("vec_vmt_vmt_bmc", "Block proofs"),
@@ -11896,7 +11923,7 @@ def test_coherence_sc_wa_contract() -> None:
         prove_task = f"sc_wa_s{stages}_prove"
         prove_cfg = formal_task_config(target.name, prove_task)
         prove_opts = dict(line.split(None, 1) for line in prove_cfg["[options]"])
-        prove_timeout = 780 if stages >= 2 else 600
+        prove_timeout = 900 if stages >= 2 else 600
         assert prove_opts == {
             "mode": "prove",
             "depth": "2",
@@ -16695,7 +16722,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_multi_data1_bmc", 9300),
         ("coherence_l1d", "coh_l1d_multi_data2_bmc", 9300),
         ("coherence_l1d", "coh_l1d_multi_data3_bmc", 9300),
-        ("coherence_l1d", "coh_l1d_store_payload_bmc", 1080),
+        ("coherence_l1d", "coh_l1d_store_payload_bmc", 1800),
         ("coherence_l1d", "coh_l1d_store_grant_bmc", 3600),
         ("coherence_l1d", "coh_l1d_store_multi_payload_bmc", 1800),
         ("coherence_l1d", "coh_l1d_store_multi_grant_bmc", 9600),

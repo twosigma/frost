@@ -8,6 +8,7 @@ covers: mode cover
 covers: vcd_sim on
 depth 290
 timeout 900
+covers: timeout 1020
 bounded: aigsmt boolector
 
 [engines]
