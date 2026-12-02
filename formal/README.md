@@ -559,8 +559,8 @@ the job timeout. Jobs explicitly sized by measured plan use convention (b):
 measured task times plus 600 seconds stay below 80%, and each task allowance
 is at least 2.2 times its measured runtime. A summed-allowance comparison is
 not the acceptance test for a measured-plan job. The three cover allowances
-below use invocation times from the final container runs, including runner
-overhead: 601.15 seconds for `sc_wa_general_cover` (1,500-second allowance),
+below use the larger retained successful container invocation times,
+including runner overhead: 601.15 seconds for `sc_wa_general_cover` (1,500-second allowance),
 727.06 seconds for `cover_free_siblings` (1,800 seconds), and 1,209 seconds for
 `coh_hart_maint_four_free_cover` (2,700 seconds). Each exceeds 2.2 times its
 measurement; the sibling and pressure checks have separate jobs to preserve
@@ -611,7 +611,7 @@ convention (b) budgets; their hang backstops are not summed as a job plan.
 | Memory management | 59 | 2,956 | 5,760 | 120 |
 | Load queue blocks | 78 | 2,690 | 5,040 | 105 |
 | Block proofs | 29 | 5,459 | 10,080 | 210 |
-| Floating-point and vector memory | 65 | 8,791 | 10,080 | 210 |
+| Floating-point and vector memory | 65 | 8,853 | 10,080 | 210 |
 | Other tasks | 317 | 6,657 | 11,040 | 230 |
 
 The frontend jobs use explicit per-task SBY limits, matched by the runner's
