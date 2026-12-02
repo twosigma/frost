@@ -31,6 +31,10 @@ async def ordered_ownership(dut: Any) -> None:
         "overlap",
         "rw_mask",
         "wr_mask",
+        "query_overlap",
+        "query_rw_mask",
+        "query_wr_mask",
+        "forward",
         "reserve",
         "reserve_id",
         "write",
@@ -58,7 +62,15 @@ async def ordered_ownership(dut: Any) -> None:
         wr = 1 << rng.randrange(8)
         rw = wr | (1 << rng.randrange(8))
         events = {pin: 0 for pin in pins}
-        events.update(overlap=overlap, wr_mask=wr, rw_mask=rw)
+        events.update(
+            overlap=overlap,
+            wr_mask=wr,
+            rw_mask=rw,
+            query_overlap=overlap,
+            query_wr_mask=wr,
+            query_rw_mask=rw,
+        )
+        events["forward"] = rng.randrange(4)
         live = [i for i, owner in enumerate(owners) if owner is not None]
         for event in ("reserve", "write", "finish", "flags"):
             candidates = [
@@ -75,12 +87,29 @@ async def ordered_ownership(dut: Any) -> None:
                 events[event + "_id"] = owner_id
                 if event == "flags":
                     events["flags"] = 1 << rng.randrange(5)
-        ready = owners[tail] is None and all(
-            not ((rw & owner["wr"]) | (wr & owner["rw"]))
+        owner = owners[head]
+        done = bool(
+            owner is not None
+            and (owner["finished"] or events["finish"] and events["finish_id"] == head)
+            and (
+                owner["pending"] == 0
+                or owner["pending"] == 1
+                and events["write"]
+                and events["write_id"] == head
+            )
+            and not (events["reserve"] and events["reserve_id"] == head)
+        )
+        retiring = bool(done and owner is not None and owner["finished"])
+        ready = (owners[tail] is None or retiring and tail == head) and all(
+            (
+                not ((rw & owner["wr"]) | (wr & owner["rw"]))
+                or events["forward"] >> k & 1
+                and owner["finished"]
+            )
             and overlap
             and owner["overlap"]
-            for owner in owners
-            if owner is not None
+            for k, owner in enumerate(owners)
+            if owner is not None and not (retiring and k == head)
         )
         events["allocate"] = int(ready and rng.randrange(3) != 0 and cycle < 11950)
         if reset:
@@ -97,15 +126,20 @@ async def ordered_ownership(dut: Any) -> None:
                 if owner is not None:
                     mask |= owner["wr"]
             assert int(dut.o_wr_mask.value) == mask
+            forward_mask = 0
+            for k, candidate in enumerate(owners):
+                if (
+                    candidate is not None
+                    and not (retiring and k == head)
+                    and candidate["finished"]
+                    and candidate["overlap"]
+                    and events["forward"] >> k & 1
+                ):
+                    forward_mask |= candidate["wr"]
+            assert int(dut.o_forward_mask.value) == forward_mask
             blocked += int(not ready)
             full += int(len(live) == 2)
         owner = owners[head]
-        done = bool(
-            owner is not None
-            and (owner["finished"] or events["finish"] and events["finish_id"] == head)
-            and owner["pending"] == 0
-            and not (events["reserve"] and events["reserve_id"] == head)
-        )
         done_id = head
         flags = 0
         if done:

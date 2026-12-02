@@ -1,0 +1,4602 @@
+{
+  "schema_version": 1,
+  "base": "53281d2df17dc1f9a4ecac77dc2ed58cf3d842f2",
+  "measurement_date": "2026-12-02",
+  "configuration": {
+    "image": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "compiler": "GCC 16.2.0",
+    "simulator": "Verilator 5.054 2026-11-01",
+    "cocotb": "2.1.0",
+    "ddr_latency": 80,
+    "ddr_jitter": 0,
+    "ddr_reorder": 0,
+    "seed": 1,
+    "initialization": "zero",
+    "clean_before_each_cocotb_run": true
+  },
+  "identical_loaded_images_by_vlen": {
+    "128": {
+      "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+      "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+      "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+      "sw_ddr.bin": "071c35802b671e3560415f4c4544738f78d4d5ad5de8fac1cdf3943f18eb33f0",
+      "sw_ddr.mem": "1af2261bd328022f98a789b0e356d3e5739d88110ebf1b07329c67408b28c493",
+      "sw_ddr.txt": "12db111370559c34643a211de9aea8f1556dc3ae767879ae49d99edaf9780d56"
+    },
+    "256": {
+      "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+      "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+      "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+      "sw_ddr.bin": "071c35802b671e3560415f4c4544738f78d4d5ad5de8fac1cdf3943f18eb33f0",
+      "sw_ddr.mem": "1af2261bd328022f98a789b0e356d3e5739d88110ebf1b07329c67408b28c493",
+      "sw_ddr.txt": "12db111370559c34643a211de9aea8f1556dc3ae767879ae49d99edaf9780d56"
+    },
+    "512": {
+      "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+      "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+      "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+      "sw_ddr.bin": "071c35802b671e3560415f4c4544738f78d4d5ad5de8fac1cdf3943f18eb33f0",
+      "sw_ddr.mem": "1af2261bd328022f98a789b0e356d3e5739d88110ebf1b07329c67408b28c493",
+      "sw_ddr.txt": "12db111370559c34643a211de9aea8f1556dc3ae767879ae49d99edaf9780d56"
+    }
+  },
+  "comparison_summary": {
+    "pairs": 159,
+    "faster": 39,
+    "unchanged": 120,
+    "scalar_count_changes": 0,
+    "vector_regressions": [],
+    "ratio_regressions": []
+  },
+  "measurements_by_vlen": {
+    "128": [
+      {
+        "kernel": "dot_i8_n64",
+        "id": 1,
+        "scalar": 378,
+        "base_vector": 514,
+        "candidate_vector": 514
+      },
+      {
+        "kernel": "dot_u8_n64",
+        "id": 2,
+        "scalar": 316,
+        "base_vector": 515,
+        "candidate_vector": 515
+      },
+      {
+        "kernel": "dot_su8_n64",
+        "id": 3,
+        "scalar": 326,
+        "base_vector": 514,
+        "candidate_vector": 514
+      },
+      {
+        "kernel": "dot_i16_n64",
+        "id": 4,
+        "scalar": 384,
+        "base_vector": 951,
+        "candidate_vector": 951
+      },
+      {
+        "kernel": "dot_i32_n64",
+        "id": 5,
+        "scalar": 393,
+        "base_vector": 1834,
+        "candidate_vector": 1834
+      },
+      {
+        "kernel": "dot_i64_n64",
+        "id": 6,
+        "scalar": 328,
+        "base_vector": 3526,
+        "candidate_vector": 3526
+      },
+      {
+        "kernel": "dot_i8_wrap_n64",
+        "id": 7,
+        "scalar": 358,
+        "base_vector": 479,
+        "candidate_vector": 479
+      },
+      {
+        "kernel": "dot_i16_wrap_n64",
+        "id": 8,
+        "scalar": 335,
+        "base_vector": 862,
+        "candidate_vector": 862
+      },
+      {
+        "kernel": "dot_i32_wrap_n64",
+        "id": 9,
+        "scalar": 326,
+        "base_vector": 1627,
+        "candidate_vector": 1627
+      },
+      {
+        "kernel": "dot_i64_wrap_n64",
+        "id": 10,
+        "scalar": 389,
+        "base_vector": 3164,
+        "candidate_vector": 3164
+      },
+      {
+        "kernel": "dot_f32_ord_n64",
+        "id": 11,
+        "scalar": 537,
+        "base_vector": 2794,
+        "candidate_vector": 2682
+      },
+      {
+        "kernel": "dot_f32_fma_n64",
+        "id": 12,
+        "scalar": 498,
+        "base_vector": 1854,
+        "candidate_vector": 1758
+      },
+      {
+        "kernel": "dot_f64_ord_n64",
+        "id": 13,
+        "scalar": 513,
+        "base_vector": 4645,
+        "candidate_vector": 4421
+      },
+      {
+        "kernel": "dot_f64_fma_n64",
+        "id": 14,
+        "scalar": 501,
+        "base_vector": 3510,
+        "candidate_vector": 3318
+      },
+      {
+        "kernel": "memcpy_256",
+        "id": 15,
+        "scalar": 192,
+        "base_vector": 324,
+        "candidate_vector": 324
+      },
+      {
+        "kernel": "memset_256",
+        "id": 16,
+        "scalar": 132,
+        "base_vector": 228,
+        "candidate_vector": 228
+      },
+      {
+        "kernel": "memmove_256",
+        "id": 17,
+        "scalar": 1107,
+        "base_vector": 309,
+        "candidate_vector": 309
+      },
+      {
+        "kernel": "memcmp_equal_256",
+        "id": 18,
+        "scalar": 1089,
+        "base_vector": 333,
+        "candidate_vector": 333
+      },
+      {
+        "kernel": "strlen_255",
+        "id": 19,
+        "scalar": 744,
+        "base_vector": 8625,
+        "candidate_vector": 8625
+      },
+      {
+        "kernel": "strchr_miss_255",
+        "id": 20,
+        "scalar": 1111,
+        "base_vector": 12005,
+        "candidate_vector": 12005
+      },
+      {
+        "kernel": "strcpy_255",
+        "id": 21,
+        "scalar": 1097,
+        "base_vector": 8745,
+        "candidate_vector": 8745
+      },
+      {
+        "kernel": "memcmp_first_256",
+        "id": 22,
+        "scalar": 50,
+        "base_vector": 213,
+        "candidate_vector": 213
+      },
+      {
+        "kernel": "memcmp_last_256",
+        "id": 23,
+        "scalar": 1100,
+        "base_vector": 370,
+        "candidate_vector": 370
+      },
+      {
+        "kernel": "strchr_last_255",
+        "id": 24,
+        "scalar": 1095,
+        "base_vector": 12018,
+        "candidate_vector": 12018
+      },
+      {
+        "kernel": "strlen_empty",
+        "id": 25,
+        "scalar": 47,
+        "base_vector": 4309,
+        "candidate_vector": 4309
+      },
+      {
+        "kernel": "strcpy_empty",
+        "id": 26,
+        "scalar": 41,
+        "base_vector": 4357,
+        "candidate_vector": 4357
+      },
+      {
+        "kernel": "memcpy_8",
+        "id": 27,
+        "scalar": 85,
+        "base_vector": 134,
+        "candidate_vector": 134
+      },
+      {
+        "kernel": "add_i32_n64",
+        "id": 28,
+        "scalar": 472,
+        "base_vector": 2273,
+        "candidate_vector": 2273
+      },
+      {
+        "kernel": "stride2_i32_n64",
+        "id": 29,
+        "scalar": 341,
+        "base_vector": 3156,
+        "candidate_vector": 3156
+      },
+      {
+        "kernel": "sum_i32_n64",
+        "id": 30,
+        "scalar": 269,
+        "base_vector": 918,
+        "candidate_vector": 918
+      },
+      {
+        "kernel": "max_i32_n64",
+        "id": 31,
+        "scalar": 254,
+        "base_vector": 925,
+        "candidate_vector": 925
+      },
+      {
+        "kernel": "saxpy_f32_n64",
+        "id": 32,
+        "scalar": 496,
+        "base_vector": 2547,
+        "candidate_vector": 2451
+      },
+      {
+        "kernel": "axpy_f64_n64",
+        "id": 33,
+        "scalar": 479,
+        "base_vector": 5028,
+        "candidate_vector": 4836
+      },
+      {
+        "kernel": "gemv_f32_8x64",
+        "id": 34,
+        "scalar": 3583,
+        "base_vector": 14541,
+        "candidate_vector": 13773
+      },
+      {
+        "kernel": "gemm_f32_8x8x8",
+        "id": 35,
+        "scalar": 2999,
+        "base_vector": 9417,
+        "candidate_vector": 8649
+      },
+      {
+        "kernel": "softmax_poly6_f32_n64",
+        "id": 36,
+        "scalar": 3326,
+        "base_vector": 8015,
+        "candidate_vector": 6591
+      },
+      {
+        "kernel": "layernorm_f32_n64",
+        "id": 37,
+        "scalar": 1634,
+        "base_vector": 6977,
+        "candidate_vector": 6097
+      },
+      {
+        "kernel": "dot_i32_vwmacc_n64",
+        "id": 38,
+        "scalar": 379,
+        "base_vector": 1633,
+        "candidate_vector": 1633
+      },
+      {
+        "kernel": "dot_i32_vwmul_n64",
+        "id": 39,
+        "scalar": 353,
+        "base_vector": 1834,
+        "candidate_vector": 1834
+      },
+      {
+        "kernel": "dot_i32_vmacc_n64",
+        "id": 40,
+        "scalar": 316,
+        "base_vector": 1628,
+        "candidate_vector": 1628
+      },
+      {
+        "kernel": "memcpy_m8_word_256",
+        "id": 41,
+        "scalar": 207,
+        "base_vector": 292,
+        "candidate_vector": 292
+      },
+      {
+        "kernel": "memcpy_m1_word_256",
+        "id": 42,
+        "scalar": 173,
+        "base_vector": 1493,
+        "candidate_vector": 1493
+      },
+      {
+        "kernel": "dot_f16_fma_n64",
+        "id": 43,
+        "scalar": 2937,
+        "base_vector": 1217,
+        "candidate_vector": 1169
+      },
+      {
+        "kernel": "dot_f16_fwma_n64",
+        "id": 44,
+        "scalar": 1455,
+        "base_vector": 1998,
+        "candidate_vector": 1902
+      },
+      {
+        "kernel": "dot_f16_widen_n64",
+        "id": 45,
+        "scalar": 1436,
+        "base_vector": 2264,
+        "candidate_vector": 2056
+      },
+      {
+        "kernel": "popcount_u64_n64",
+        "id": 46,
+        "scalar": 344,
+        "base_vector": 3200,
+        "candidate_vector": 3200
+      },
+      {
+        "kernel": "aes128_expand",
+        "id": 47,
+        "scalar": 4294,
+        "base_vector": 1177,
+        "candidate_vector": 1177
+      },
+      {
+        "kernel": "aes256_expand",
+        "id": 48,
+        "scalar": 5658,
+        "base_vector": 1672,
+        "candidate_vector": 1672
+      },
+      {
+        "kernel": "aes128_encrypt_16",
+        "id": 49,
+        "scalar": 5323,
+        "base_vector": 1175,
+        "candidate_vector": 1175
+      },
+      {
+        "kernel": "aes256_encrypt_16",
+        "id": 50,
+        "scalar": 7410,
+        "base_vector": 1550,
+        "candidate_vector": 1550
+      },
+      {
+        "kernel": "ghash_64",
+        "id": 51,
+        "scalar": 111340,
+        "base_vector": 611,
+        "candidate_vector": 611
+      },
+      {
+        "kernel": "sha256_block_64",
+        "id": 52,
+        "scalar": 3320,
+        "base_vector": 4249,
+        "candidate_vector": 4249
+      },
+      {
+        "kernel": "aes128_gcm_64",
+        "id": 53,
+        "scalar": 172923,
+        "base_vector": 8708,
+        "candidate_vector": 8708
+      }
+    ],
+    "256": [
+      {
+        "kernel": "dot_i8_n64",
+        "id": 1,
+        "scalar": 378,
+        "base_vector": 306,
+        "candidate_vector": 306
+      },
+      {
+        "kernel": "dot_u8_n64",
+        "id": 2,
+        "scalar": 316,
+        "base_vector": 307,
+        "candidate_vector": 307
+      },
+      {
+        "kernel": "dot_su8_n64",
+        "id": 3,
+        "scalar": 326,
+        "base_vector": 306,
+        "candidate_vector": 306
+      },
+      {
+        "kernel": "dot_i16_n64",
+        "id": 4,
+        "scalar": 384,
+        "base_vector": 535,
+        "candidate_vector": 535
+      },
+      {
+        "kernel": "dot_i32_n64",
+        "id": 5,
+        "scalar": 393,
+        "base_vector": 1002,
+        "candidate_vector": 1002
+      },
+      {
+        "kernel": "dot_i64_n64",
+        "id": 6,
+        "scalar": 328,
+        "base_vector": 1862,
+        "candidate_vector": 1862
+      },
+      {
+        "kernel": "dot_i8_wrap_n64",
+        "id": 7,
+        "scalar": 358,
+        "base_vector": 293,
+        "candidate_vector": 293
+      },
+      {
+        "kernel": "dot_i16_wrap_n64",
+        "id": 8,
+        "scalar": 335,
+        "base_vector": 488,
+        "candidate_vector": 488
+      },
+      {
+        "kernel": "dot_i32_wrap_n64",
+        "id": 9,
+        "scalar": 326,
+        "base_vector": 877,
+        "candidate_vector": 877
+      },
+      {
+        "kernel": "dot_i64_wrap_n64",
+        "id": 10,
+        "scalar": 389,
+        "base_vector": 1662,
+        "candidate_vector": 1662
+      },
+      {
+        "kernel": "dot_f32_ord_n64",
+        "id": 11,
+        "scalar": 537,
+        "base_vector": 1866,
+        "candidate_vector": 1810
+      },
+      {
+        "kernel": "dot_f32_fma_n64",
+        "id": 12,
+        "scalar": 498,
+        "base_vector": 1066,
+        "candidate_vector": 1018
+      },
+      {
+        "kernel": "dot_f64_ord_n64",
+        "id": 13,
+        "scalar": 513,
+        "base_vector": 2789,
+        "candidate_vector": 2677
+      },
+      {
+        "kernel": "dot_f64_fma_n64",
+        "id": 14,
+        "scalar": 501,
+        "base_vector": 1856,
+        "candidate_vector": 1760
+      },
+      {
+        "kernel": "memcpy_256",
+        "id": 15,
+        "scalar": 192,
+        "base_vector": 207,
+        "candidate_vector": 207
+      },
+      {
+        "kernel": "memset_256",
+        "id": 16,
+        "scalar": 132,
+        "base_vector": 154,
+        "candidate_vector": 154
+      },
+      {
+        "kernel": "memmove_256",
+        "id": 17,
+        "scalar": 1107,
+        "base_vector": 210,
+        "candidate_vector": 210
+      },
+      {
+        "kernel": "memcmp_equal_256",
+        "id": 18,
+        "scalar": 1089,
+        "base_vector": 220,
+        "candidate_vector": 220
+      },
+      {
+        "kernel": "strlen_255",
+        "id": 19,
+        "scalar": 744,
+        "base_vector": 8542,
+        "candidate_vector": 8542
+      },
+      {
+        "kernel": "strchr_miss_255",
+        "id": 20,
+        "scalar": 1111,
+        "base_vector": 11900,
+        "candidate_vector": 11900
+      },
+      {
+        "kernel": "strcpy_255",
+        "id": 21,
+        "scalar": 1097,
+        "base_vector": 8627,
+        "candidate_vector": 8627
+      },
+      {
+        "kernel": "memcmp_first_256",
+        "id": 22,
+        "scalar": 50,
+        "base_vector": 242,
+        "candidate_vector": 242
+      },
+      {
+        "kernel": "memcmp_last_256",
+        "id": 23,
+        "scalar": 1100,
+        "base_vector": 215,
+        "candidate_vector": 215
+      },
+      {
+        "kernel": "strchr_last_255",
+        "id": 24,
+        "scalar": 1097,
+        "base_vector": 11931,
+        "candidate_vector": 11931
+      },
+      {
+        "kernel": "strlen_empty",
+        "id": 25,
+        "scalar": 47,
+        "base_vector": 8533,
+        "candidate_vector": 8533
+      },
+      {
+        "kernel": "strcpy_empty",
+        "id": 26,
+        "scalar": 41,
+        "base_vector": 8572,
+        "candidate_vector": 8572
+      },
+      {
+        "kernel": "memcpy_8",
+        "id": 27,
+        "scalar": 85,
+        "base_vector": 118,
+        "candidate_vector": 118
+      },
+      {
+        "kernel": "add_i32_n64",
+        "id": 28,
+        "scalar": 468,
+        "base_vector": 1153,
+        "candidate_vector": 1153
+      },
+      {
+        "kernel": "stride2_i32_n64",
+        "id": 29,
+        "scalar": 341,
+        "base_vector": 2651,
+        "candidate_vector": 2651
+      },
+      {
+        "kernel": "sum_i32_n64",
+        "id": 30,
+        "scalar": 269,
+        "base_vector": 504,
+        "candidate_vector": 504
+      },
+      {
+        "kernel": "max_i32_n64",
+        "id": 31,
+        "scalar": 254,
+        "base_vector": 509,
+        "candidate_vector": 509
+      },
+      {
+        "kernel": "saxpy_f32_n64",
+        "id": 32,
+        "scalar": 496,
+        "base_vector": 1307,
+        "candidate_vector": 1259
+      },
+      {
+        "kernel": "axpy_f64_n64",
+        "id": 33,
+        "scalar": 479,
+        "base_vector": 2548,
+        "candidate_vector": 2452
+      },
+      {
+        "kernel": "gemv_f32_8x64",
+        "id": 34,
+        "scalar": 3583,
+        "base_vector": 8237,
+        "candidate_vector": 7853
+      },
+      {
+        "kernel": "gemm_f32_8x8x8",
+        "id": 35,
+        "scalar": 2996,
+        "base_vector": 4856,
+        "candidate_vector": 4472
+      },
+      {
+        "kernel": "softmax_poly6_f32_n64",
+        "id": 36,
+        "scalar": 3326,
+        "base_vector": 4861,
+        "candidate_vector": 4069
+      },
+      {
+        "kernel": "layernorm_f32_n64",
+        "id": 37,
+        "scalar": 1634,
+        "base_vector": 4543,
+        "candidate_vector": 4055
+      },
+      {
+        "kernel": "dot_i32_vwmacc_n64",
+        "id": 38,
+        "scalar": 379,
+        "base_vector": 885,
+        "candidate_vector": 885
+      },
+      {
+        "kernel": "dot_i32_vwmul_n64",
+        "id": 39,
+        "scalar": 353,
+        "base_vector": 1002,
+        "candidate_vector": 1002
+      },
+      {
+        "kernel": "dot_i32_vmacc_n64",
+        "id": 40,
+        "scalar": 317,
+        "base_vector": 878,
+        "candidate_vector": 878
+      },
+      {
+        "kernel": "memcpy_m8_word_256",
+        "id": 41,
+        "scalar": 207,
+        "base_vector": 193,
+        "candidate_vector": 193
+      },
+      {
+        "kernel": "memcpy_m1_word_256",
+        "id": 42,
+        "scalar": 173,
+        "base_vector": 765,
+        "candidate_vector": 765
+      },
+      {
+        "kernel": "dot_f16_fma_n64",
+        "id": 43,
+        "scalar": 2937,
+        "base_vector": 930,
+        "candidate_vector": 906
+      },
+      {
+        "kernel": "dot_f16_fwma_n64",
+        "id": 44,
+        "scalar": 1455,
+        "base_vector": 1138,
+        "candidate_vector": 1090
+      },
+      {
+        "kernel": "dot_f16_widen_n64",
+        "id": 45,
+        "scalar": 1436,
+        "base_vector": 1284,
+        "candidate_vector": 1180
+      },
+      {
+        "kernel": "popcount_u64_n64",
+        "id": 46,
+        "scalar": 344,
+        "base_vector": 1619,
+        "candidate_vector": 1619
+      },
+      {
+        "kernel": "aes128_expand",
+        "id": 47,
+        "scalar": 4294,
+        "base_vector": 1173,
+        "candidate_vector": 1173
+      },
+      {
+        "kernel": "aes256_expand",
+        "id": 48,
+        "scalar": 5658,
+        "base_vector": 1672,
+        "candidate_vector": 1672
+      },
+      {
+        "kernel": "aes128_encrypt_16",
+        "id": 49,
+        "scalar": 5325,
+        "base_vector": 1175,
+        "candidate_vector": 1175
+      },
+      {
+        "kernel": "aes256_encrypt_16",
+        "id": 50,
+        "scalar": 7410,
+        "base_vector": 1550,
+        "candidate_vector": 1550
+      },
+      {
+        "kernel": "ghash_64",
+        "id": 51,
+        "scalar": 111346,
+        "base_vector": 611,
+        "candidate_vector": 611
+      },
+      {
+        "kernel": "sha256_block_64",
+        "id": 52,
+        "scalar": 3321,
+        "base_vector": 4249,
+        "candidate_vector": 4249
+      },
+      {
+        "kernel": "aes128_gcm_64",
+        "id": 53,
+        "scalar": 172923,
+        "base_vector": 8708,
+        "candidate_vector": 8708
+      }
+    ],
+    "512": [
+      {
+        "kernel": "dot_i8_n64",
+        "id": 1,
+        "scalar": 378,
+        "base_vector": 212,
+        "candidate_vector": 212
+      },
+      {
+        "kernel": "dot_u8_n64",
+        "id": 2,
+        "scalar": 316,
+        "base_vector": 215,
+        "candidate_vector": 215
+      },
+      {
+        "kernel": "dot_su8_n64",
+        "id": 3,
+        "scalar": 326,
+        "base_vector": 214,
+        "candidate_vector": 214
+      },
+      {
+        "kernel": "dot_i16_n64",
+        "id": 4,
+        "scalar": 384,
+        "base_vector": 347,
+        "candidate_vector": 347
+      },
+      {
+        "kernel": "dot_i32_n64",
+        "id": 5,
+        "scalar": 393,
+        "base_vector": 626,
+        "candidate_vector": 626
+      },
+      {
+        "kernel": "dot_i64_n64",
+        "id": 6,
+        "scalar": 328,
+        "base_vector": 1110,
+        "candidate_vector": 1110
+      },
+      {
+        "kernel": "dot_i8_wrap_n64",
+        "id": 7,
+        "scalar": 358,
+        "base_vector": 215,
+        "candidate_vector": 215
+      },
+      {
+        "kernel": "dot_i16_wrap_n64",
+        "id": 8,
+        "scalar": 335,
+        "base_vector": 324,
+        "candidate_vector": 324
+      },
+      {
+        "kernel": "dot_i32_wrap_n64",
+        "id": 9,
+        "scalar": 326,
+        "base_vector": 545,
+        "candidate_vector": 545
+      },
+      {
+        "kernel": "dot_i64_wrap_n64",
+        "id": 10,
+        "scalar": 389,
+        "base_vector": 994,
+        "candidate_vector": 994
+      },
+      {
+        "kernel": "dot_f32_ord_n64",
+        "id": 11,
+        "scalar": 537,
+        "base_vector": 1442,
+        "candidate_vector": 1414
+      },
+      {
+        "kernel": "dot_f32_fma_n64",
+        "id": 12,
+        "scalar": 498,
+        "base_vector": 790,
+        "candidate_vector": 766
+      },
+      {
+        "kernel": "dot_f64_ord_n64",
+        "id": 13,
+        "scalar": 513,
+        "base_vector": 1941,
+        "candidate_vector": 1885
+      },
+      {
+        "kernel": "dot_f64_fma_n64",
+        "id": 14,
+        "scalar": 501,
+        "base_vector": 1148,
+        "candidate_vector": 1100
+      },
+      {
+        "kernel": "memcpy_256",
+        "id": 15,
+        "scalar": 192,
+        "base_vector": 207,
+        "candidate_vector": 207
+      },
+      {
+        "kernel": "memset_256",
+        "id": 16,
+        "scalar": 132,
+        "base_vector": 150,
+        "candidate_vector": 150
+      },
+      {
+        "kernel": "memmove_256",
+        "id": 17,
+        "scalar": 1107,
+        "base_vector": 210,
+        "candidate_vector": 210
+      },
+      {
+        "kernel": "memcmp_equal_256",
+        "id": 18,
+        "scalar": 1089,
+        "base_vector": 216,
+        "candidate_vector": 216
+      },
+      {
+        "kernel": "strlen_255",
+        "id": 19,
+        "scalar": 744,
+        "base_vector": 16990,
+        "candidate_vector": 16990
+      },
+      {
+        "kernel": "strchr_miss_255",
+        "id": 20,
+        "scalar": 1111,
+        "base_vector": 23676,
+        "candidate_vector": 23676
+      },
+      {
+        "kernel": "strcpy_255",
+        "id": 21,
+        "scalar": 1097,
+        "base_vector": 17075,
+        "candidate_vector": 17075
+      },
+      {
+        "kernel": "memcmp_first_256",
+        "id": 22,
+        "scalar": 50,
+        "base_vector": 238,
+        "candidate_vector": 238
+      },
+      {
+        "kernel": "memcmp_last_256",
+        "id": 23,
+        "scalar": 1100,
+        "base_vector": 211,
+        "candidate_vector": 211
+      },
+      {
+        "kernel": "strchr_last_255",
+        "id": 24,
+        "scalar": 1097,
+        "base_vector": 23707,
+        "candidate_vector": 23707
+      },
+      {
+        "kernel": "strlen_empty",
+        "id": 25,
+        "scalar": 47,
+        "base_vector": 16981,
+        "candidate_vector": 16981
+      },
+      {
+        "kernel": "strcpy_empty",
+        "id": 26,
+        "scalar": 41,
+        "base_vector": 17020,
+        "candidate_vector": 17020
+      },
+      {
+        "kernel": "memcpy_8",
+        "id": 27,
+        "scalar": 85,
+        "base_vector": 118,
+        "candidate_vector": 118
+      },
+      {
+        "kernel": "add_i32_n64",
+        "id": 28,
+        "scalar": 468,
+        "base_vector": 657,
+        "candidate_vector": 657
+      },
+      {
+        "kernel": "stride2_i32_n64",
+        "id": 29,
+        "scalar": 341,
+        "base_vector": 2423,
+        "candidate_vector": 2423
+      },
+      {
+        "kernel": "sum_i32_n64",
+        "id": 30,
+        "scalar": 271,
+        "base_vector": 316,
+        "candidate_vector": 316
+      },
+      {
+        "kernel": "max_i32_n64",
+        "id": 31,
+        "scalar": 254,
+        "base_vector": 321,
+        "candidate_vector": 321
+      },
+      {
+        "kernel": "saxpy_f32_n64",
+        "id": 32,
+        "scalar": 496,
+        "base_vector": 751,
+        "candidate_vector": 727
+      },
+      {
+        "kernel": "axpy_f64_n64",
+        "id": 33,
+        "scalar": 479,
+        "base_vector": 1437,
+        "candidate_vector": 1389
+      },
+      {
+        "kernel": "gemv_f32_8x64",
+        "id": 34,
+        "scalar": 3583,
+        "base_vector": 6029,
+        "candidate_vector": 5837
+      },
+      {
+        "kernel": "gemm_f32_8x8x8",
+        "id": 35,
+        "scalar": 2996,
+        "base_vector": 4856,
+        "candidate_vector": 4472
+      },
+      {
+        "kernel": "softmax_poly6_f32_n64",
+        "id": 36,
+        "scalar": 3326,
+        "base_vector": 3347,
+        "candidate_vector": 2871
+      },
+      {
+        "kernel": "layernorm_f32_n64",
+        "id": 37,
+        "scalar": 1634,
+        "base_vector": 3471,
+        "candidate_vector": 3179
+      },
+      {
+        "kernel": "dot_i32_vwmacc_n64",
+        "id": 38,
+        "scalar": 379,
+        "base_vector": 557,
+        "candidate_vector": 557
+      },
+      {
+        "kernel": "dot_i32_vwmul_n64",
+        "id": 39,
+        "scalar": 353,
+        "base_vector": 626,
+        "candidate_vector": 626
+      },
+      {
+        "kernel": "dot_i32_vmacc_n64",
+        "id": 40,
+        "scalar": 317,
+        "base_vector": 546,
+        "candidate_vector": 546
+      },
+      {
+        "kernel": "memcpy_m8_word_256",
+        "id": 41,
+        "scalar": 207,
+        "base_vector": 193,
+        "candidate_vector": 193
+      },
+      {
+        "kernel": "memcpy_m1_word_256",
+        "id": 42,
+        "scalar": 173,
+        "base_vector": 445,
+        "candidate_vector": 445
+      },
+      {
+        "kernel": "dot_f16_fma_n64",
+        "id": 43,
+        "scalar": 2937,
+        "base_vector": 1060,
+        "candidate_vector": 1048
+      },
+      {
+        "kernel": "dot_f16_fwma_n64",
+        "id": 44,
+        "scalar": 1455,
+        "base_vector": 786,
+        "candidate_vector": 762
+      },
+      {
+        "kernel": "dot_f16_widen_n64",
+        "id": 45,
+        "scalar": 1436,
+        "base_vector": 872,
+        "candidate_vector": 820
+      },
+      {
+        "kernel": "popcount_u64_n64",
+        "id": 46,
+        "scalar": 344,
+        "base_vector": 913,
+        "candidate_vector": 913
+      },
+      {
+        "kernel": "aes128_expand",
+        "id": 47,
+        "scalar": 4294,
+        "base_vector": 1173,
+        "candidate_vector": 1173
+      },
+      {
+        "kernel": "aes256_expand",
+        "id": 48,
+        "scalar": 5658,
+        "base_vector": 1672,
+        "candidate_vector": 1672
+      },
+      {
+        "kernel": "aes128_encrypt_16",
+        "id": 49,
+        "scalar": 5325,
+        "base_vector": 1175,
+        "candidate_vector": 1175
+      },
+      {
+        "kernel": "aes256_encrypt_16",
+        "id": 50,
+        "scalar": 7410,
+        "base_vector": 1550,
+        "candidate_vector": 1550
+      },
+      {
+        "kernel": "ghash_64",
+        "id": 51,
+        "scalar": 111340,
+        "base_vector": 611,
+        "candidate_vector": 611
+      },
+      {
+        "kernel": "sha256_block_64",
+        "id": 52,
+        "scalar": 3320,
+        "base_vector": 4249,
+        "candidate_vector": 4249
+      },
+      {
+        "kernel": "aes128_gcm_64",
+        "id": 53,
+        "scalar": 172923,
+        "base_vector": 8708,
+        "candidate_vector": 8708
+      }
+    ]
+  },
+  "profiles_by_vlen": {
+    "128": {
+      "base": {
+        "dot_f32_ord_n64": {
+          "cycles": 2794,
+          "interval": [
+            188661,
+            191455
+          ],
+          "activity": {
+            "neither": 602,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 832,
+            "admissions": 32,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1360
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e32/vl4": {
+              "24": 16
+            },
+            "0e2f9fd7/e32/vl4": {
+              "63": 16
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "dot_f32_fma_n64": {
+          "cycles": 1854,
+          "interval": [
+            198419,
+            200273
+          ],
+          "activity": {
+            "neither": 592,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 832,
+            "admissions": 17,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 430
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl4": {
+              "24": 16
+            },
+            "0e4f9fd7/e32/vl4": {
+              "63": 1
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "dot_f64_ord_n64": {
+          "cycles": 4645,
+          "interval": [
+            209850,
+            214495
+          ],
+          "activity": {
+            "neither": 1125,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1664,
+            "admissions": 64,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1856
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e64/vl2": {
+              "23": 32
+            },
+            "0e2f9fd7/e64/vl2": {
+              "37": 32
+            }
+          },
+          "exposed_memory_admission": 832
+        },
+        "dot_f64_fma_n64": {
+          "cycles": 3510,
+          "interval": [
+            222778,
+            226288
+          ],
+          "activity": {
+            "neither": 1106,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1664,
+            "admissions": 33,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 740
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e64/vl2": {
+              "23": 32
+            },
+            "0e4f9fd7/e64/vl2": {
+              "37": 1
+            }
+          },
+          "exposed_memory_admission": 832
+        },
+        "saxpy_f32_n64": {
+          "cycles": 2547,
+          "interval": [
+            440632,
+            443179
+          ],
+          "activity": {
+            "neither": 787,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1392,
+            "admissions": 16,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 368
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl4": {
+              "24": 16
+            }
+          },
+          "exposed_memory_admission": 624
+        },
+        "axpy_f64_n64": {
+          "cycles": 5028,
+          "interval": [
+            454349,
+            459377
+          ],
+          "activity": {
+            "neither": 1540,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 2784,
+            "admissions": 32,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 704
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e64/vl2": {
+              "23": 32
+            }
+          },
+          "exposed_memory_admission": 1248
+        },
+        "gemv_f32_8x64": {
+          "cycles": 14541,
+          "interval": [
+            487856,
+            502397
+          ],
+          "activity": {
+            "neither": 4445,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 6656,
+            "admissions": 136,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 3440
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl4": {
+              "24": 128
+            },
+            "0e4f9fd7/e32/vl4": {
+              "63": 8
+            }
+          },
+          "exposed_memory_admission": 3328
+        },
+        "gemm_f32_8x8x8": {
+          "cycles": 9417,
+          "interval": [
+            522159,
+            531576
+          ],
+          "activity": {
+            "neither": 2585,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 3888,
+            "admissions": 128,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 2944
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl4": {
+              "24": 128
+            }
+          },
+          "exposed_memory_admission": 1872
+        },
+        "softmax_poly6_f32_n64": {
+          "cycles": 8015,
+          "interval": [
+            552165,
+            560180
+          ],
+          "activity": {
+            "neither": 1510,
+            "two_fp_contexts": 288,
+            "broadcast_write_conflict": 0,
+            "admissions": 257,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 96,
+            "admit_while_returns_drain": 16,
+            "admit_while_vmu_live": 96,
+            "fp_only": 4102,
+            "memory_only": 1523,
+            "fp_and_memory": 880
+          },
+          "instruction_lifetime_histograms": {
+            "4207d0d7/e32/vl1": {
+              "15": 1
+            },
+            "1e2090d7/e32/vl4": {
+              "43": 15
+            },
+            "1e2090d7/e32/vl3": {
+              "35": 1
+            },
+            "5e0050d7/e32/vl4": {
+              "7": 16
+            },
+            "5e055457/e32/vl4": {
+              "7": 16
+            },
+            "5e05d3d7/e32/vl4": {
+              "7": 16
+            },
+            "5e065357/e32/vl4": {
+              "7": 16
+            },
+            "5e06d2d7/e32/vl4": {
+              "7": 16
+            },
+            "0a275157/e32/vl4": {
+              "24": 16
+            },
+            "5e07d1d7/e32/vl4": {
+              "12": 16
+            },
+            "a28110d7/e32/vl4": {
+              "24": 16
+            },
+            "a27110d7/e32/vl4": {
+              "24": 16
+            },
+            "a26110d7/e32/vl4": {
+              "24": 16
+            },
+            "a25110d7/e32/vl4": {
+              "24": 16
+            },
+            "a23110d7/e32/vl4": {
+              "24": 32
+            },
+            "06121257/e32/vl4": {
+              "63": 16
+            },
+            "9217d0d7/e32/vl4": {
+              "24": 16
+            }
+          },
+          "exposed_memory_admission": 1040
+        },
+        "layernorm_f32_n64": {
+          "cycles": 6977,
+          "interval": [
+            576174,
+            583151
+          ],
+          "activity": {
+            "neither": 1345,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1712,
+            "admissions": 128,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 16,
+            "fp_only": 3824,
+            "fp_and_memory": 96
+          },
+          "instruction_lifetime_histograms": {
+            "063090d7/e32/vl4": {
+              "63": 16
+            },
+            "0a17d0d7/e32/vl4": {
+              "24": 32
+            },
+            "921090d7/e32/vl4": {
+              "24": 16
+            },
+            "06111157/e32/vl4": {
+              "63": 16
+            },
+            "5e065157/e32/vl4": {
+              "7": 16
+            },
+            "921750d7/e32/vl4": {
+              "24": 16
+            },
+            "b216d157/e32/vl4": {
+              "24": 16
+            }
+          },
+          "exposed_memory_admission": 832
+        },
+        "memcpy_m8_word_256": {
+          "cycles": 292,
+          "interval": [
+            612495,
+            612787
+          ],
+          "activity": {
+            "neither": 88,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 204
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 53
+        },
+        "memcpy_m1_word_256": {
+          "cycles": 1493,
+          "interval": [
+            619812,
+            621305
+          ],
+          "activity": {
+            "neither": 517,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 976
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 416
+        },
+        "dot_f16_fma_n64": {
+          "cycles": 1217,
+          "interval": [
+            633569,
+            634786
+          ],
+          "activity": {
+            "neither": 359,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 416,
+            "admissions": 9,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 442
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e16/vl8": {
+              "34": 8
+            },
+            "0e4f9fd7/e16/vl8": {
+              "179": 1
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "dot_f16_fwma_n64": {
+          "cycles": 1998,
+          "interval": [
+            643464,
+            645462
+          ],
+          "activity": {
+            "neither": 592,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 832,
+            "admissions": 17,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 574
+          },
+          "instruction_lifetime_histograms": {
+            "f2101257/e16/vl4": {
+              "33": 16
+            },
+            "0e4f9fd7/e32/vl4": {
+              "63": 1
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "dot_f16_widen_n64": {
+          "cycles": 2264,
+          "interval": [
+            654396,
+            656660
+          ],
+          "activity": {
+            "neither": 586,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 448,
+            "admissions": 49,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 16,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 16,
+            "fp_and_memory": 384,
+            "fp_only": 846
+          },
+          "instruction_lifetime_histograms": {
+            "4a061157/e16/vl4": {
+              "26": 16
+            },
+            "4a1611d7/e16/vl4": {
+              "26": 16
+            },
+            "b2311257/e32/vl4": {
+              "24": 16
+            },
+            "0e4f9fd7/e32/vl4": {
+              "63": 1
+            }
+          },
+          "exposed_memory_admission": 416
+        }
+      },
+      "candidate": {
+        "dot_f32_ord_n64": {
+          "cycles": 2682,
+          "interval": [
+            188549,
+            191231
+          ],
+          "activity": {
+            "neither": 586,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 832,
+            "admissions": 32,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 16,
+            "admit_while_returns_drain": 16,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1264
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e32/vl4": {
+              "18": 16
+            },
+            "0e2f9fd7/e32/vl4": {
+              "63": 16
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "dot_f32_fma_n64": {
+          "cycles": 1758,
+          "interval": [
+            198101,
+            199859
+          ],
+          "activity": {
+            "neither": 592,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 832,
+            "admissions": 17,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 334
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl4": {
+              "18": 16
+            },
+            "0e4f9fd7/e32/vl4": {
+              "63": 1
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "dot_f64_ord_n64": {
+          "cycles": 4421,
+          "interval": [
+            209212,
+            213633
+          ],
+          "activity": {
+            "neither": 1093,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1664,
+            "admissions": 64,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 32,
+            "admit_while_returns_drain": 32,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1664
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e64/vl2": {
+              "17": 32
+            },
+            "0e2f9fd7/e64/vl2": {
+              "37": 32
+            }
+          },
+          "exposed_memory_admission": 832
+        },
+        "dot_f64_fma_n64": {
+          "cycles": 3318,
+          "interval": [
+            221723,
+            225041
+          ],
+          "activity": {
+            "neither": 1106,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1664,
+            "admissions": 33,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 548
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e64/vl2": {
+              "17": 32
+            },
+            "0e4f9fd7/e64/vl2": {
+              "37": 1
+            }
+          },
+          "exposed_memory_admission": 832
+        },
+        "saxpy_f32_n64": {
+          "cycles": 2451,
+          "interval": [
+            439295,
+            441746
+          ],
+          "activity": {
+            "neither": 787,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1392,
+            "admissions": 16,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 272
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl4": {
+              "18": 16
+            }
+          },
+          "exposed_memory_admission": 624
+        },
+        "axpy_f64_n64": {
+          "cycles": 4836,
+          "interval": [
+            452724,
+            457560
+          ],
+          "activity": {
+            "neither": 1540,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 2784,
+            "admissions": 32,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 512
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e64/vl2": {
+              "17": 32
+            }
+          },
+          "exposed_memory_admission": 1248
+        },
+        "gemv_f32_8x64": {
+          "cycles": 13773,
+          "interval": [
+            485271,
+            499044
+          ],
+          "activity": {
+            "neither": 4445,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 6656,
+            "admissions": 136,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 2672
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl4": {
+              "18": 128
+            },
+            "0e4f9fd7/e32/vl4": {
+              "63": 8
+            }
+          },
+          "exposed_memory_admission": 3328
+        },
+        "gemm_f32_8x8x8": {
+          "cycles": 8649,
+          "interval": [
+            518035,
+            526684
+          ],
+          "activity": {
+            "neither": 2585,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 3888,
+            "admissions": 128,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 2176
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl4": {
+              "18": 128
+            }
+          },
+          "exposed_memory_admission": 1872
+        },
+        "softmax_poly6_f32_n64": {
+          "cycles": 6591,
+          "interval": [
+            545849,
+            552440
+          ],
+          "activity": {
+            "neither": 1430,
+            "two_fp_contexts": 1040,
+            "broadcast_write_conflict": 0,
+            "admissions": 257,
+            "forwarded_admissions": 80,
+            "admit_while_fp_live": 176,
+            "admit_while_returns_drain": 112,
+            "admit_while_vmu_live": 96,
+            "fp_only": 2758,
+            "memory_only": 1539,
+            "fp_and_memory": 864
+          },
+          "instruction_lifetime_histograms": {
+            "4207d0d7/e32/vl1": {
+              "15": 1
+            },
+            "1e2090d7/e32/vl4": {
+              "43": 15
+            },
+            "1e2090d7/e32/vl3": {
+              "35": 1
+            },
+            "5e0050d7/e32/vl4": {
+              "6": 16
+            },
+            "5e055457/e32/vl4": {
+              "6": 16
+            },
+            "5e05d3d7/e32/vl4": {
+              "6": 16
+            },
+            "5e065357/e32/vl4": {
+              "6": 16
+            },
+            "5e06d2d7/e32/vl4": {
+              "6": 16
+            },
+            "0a275157/e32/vl4": {
+              "18": 16
+            },
+            "5e07d1d7/e32/vl4": {
+              "12": 16
+            },
+            "a28110d7/e32/vl4": {
+              "18": 16
+            },
+            "a27110d7/e32/vl4": {
+              "21": 16
+            },
+            "a26110d7/e32/vl4": {
+              "21": 16
+            },
+            "a25110d7/e32/vl4": {
+              "21": 16
+            },
+            "a23110d7/e32/vl4": {
+              "21": 32
+            },
+            "06121257/e32/vl4": {
+              "63": 16
+            },
+            "9217d0d7/e32/vl4": {
+              "18": 16
+            }
+          },
+          "exposed_memory_admission": 1040
+        },
+        "layernorm_f32_n64": {
+          "cycles": 6097,
+          "interval": [
+            567554,
+            573651
+          ],
+          "activity": {
+            "neither": 1281,
+            "two_fp_contexts": 480,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1728,
+            "admissions": 128,
+            "forwarded_admissions": 48,
+            "admit_while_fp_live": 64,
+            "admit_while_returns_drain": 64,
+            "admit_while_vmu_live": 16,
+            "fp_only": 3008,
+            "fp_and_memory": 80
+          },
+          "instruction_lifetime_histograms": {
+            "063090d7/e32/vl4": {
+              "63": 16
+            },
+            "0a17d0d7/e32/vl4": {
+              "18": 32
+            },
+            "921090d7/e32/vl4": {
+              "21": 16
+            },
+            "06111157/e32/vl4": {
+              "63": 16
+            },
+            "5e065157/e32/vl4": {
+              "6": 16
+            },
+            "921750d7/e32/vl4": {
+              "21": 16
+            },
+            "b216d157/e32/vl4": {
+              "21": 16
+            }
+          },
+          "exposed_memory_admission": 832
+        },
+        "memcpy_m8_word_256": {
+          "cycles": 292,
+          "interval": [
+            602995,
+            603287
+          ],
+          "activity": {
+            "neither": 88,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 204
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 53
+        },
+        "memcpy_m1_word_256": {
+          "cycles": 1493,
+          "interval": [
+            610312,
+            611805
+          ],
+          "activity": {
+            "neither": 517,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 976
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 416
+        },
+        "dot_f16_fma_n64": {
+          "cycles": 1169,
+          "interval": [
+            624024,
+            625193
+          ],
+          "activity": {
+            "neither": 359,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 416,
+            "admissions": 9,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 394
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e16/vl8": {
+              "28": 8
+            },
+            "0e4f9fd7/e16/vl8": {
+              "179": 1
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "dot_f16_fwma_n64": {
+          "cycles": 1902,
+          "interval": [
+            633780,
+            635682
+          ],
+          "activity": {
+            "neither": 592,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 832,
+            "admissions": 17,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 478
+          },
+          "instruction_lifetime_histograms": {
+            "f2101257/e16/vl4": {
+              "27": 16
+            },
+            "0e4f9fd7/e32/vl4": {
+              "63": 1
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "dot_f16_widen_n64": {
+          "cycles": 2056,
+          "interval": [
+            644400,
+            646456
+          ],
+          "activity": {
+            "neither": 586,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 528,
+            "admissions": 49,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 16,
+            "admit_while_returns_drain": 16,
+            "admit_while_vmu_live": 16,
+            "fp_and_memory": 304,
+            "fp_only": 638
+          },
+          "instruction_lifetime_histograms": {
+            "4a061157/e16/vl4": {
+              "20": 16
+            },
+            "4a1611d7/e16/vl4": {
+              "20": 16
+            },
+            "b2311257/e32/vl4": {
+              "18": 16
+            },
+            "0e4f9fd7/e32/vl4": {
+              "63": 1
+            }
+          },
+          "exposed_memory_admission": 416
+        }
+      }
+    },
+    "256": {
+      "base": {
+        "dot_f32_ord_n64": {
+          "cycles": 1866,
+          "interval": [
+            168532,
+            170398
+          ],
+          "activity": {
+            "neither": 338,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 416,
+            "admissions": 16,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1112
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e32/vl8": {
+              "26": 8
+            },
+            "0e2f9fd7/e32/vl8": {
+              "115": 8
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "dot_f32_fma_n64": {
+          "cycles": 1066,
+          "interval": [
+            176573,
+            177639
+          ],
+          "activity": {
+            "neither": 336,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 416,
+            "admissions": 9,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 314
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl8": {
+              "26": 8
+            },
+            "0e4f9fd7/e32/vl8": {
+              "115": 1
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "dot_f64_ord_n64": {
+          "cycles": 2789,
+          "interval": [
+            185360,
+            188149
+          ],
+          "activity": {
+            "neither": 597,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 832,
+            "admissions": 32,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1360
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e64/vl4": {
+              "24": 16
+            },
+            "0e2f9fd7/e64/vl4": {
+              "63": 16
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "dot_f64_fma_n64": {
+          "cycles": 1856,
+          "interval": [
+            194777,
+            196633
+          ],
+          "activity": {
+            "neither": 594,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 832,
+            "admissions": 17,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 430
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e64/vl4": {
+              "24": 16
+            },
+            "0e4f9fd7/e64/vl4": {
+              "63": 1
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "saxpy_f32_n64": {
+          "cycles": 1307,
+          "interval": [
+            420059,
+            421366
+          ],
+          "activity": {
+            "neither": 411,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 696,
+            "admissions": 8,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 200
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl8": {
+              "26": 8
+            }
+          },
+          "exposed_memory_admission": 312
+        },
+        "axpy_f64_n64": {
+          "cycles": 2548,
+          "interval": [
+            430046,
+            432594
+          ],
+          "activity": {
+            "neither": 788,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1392,
+            "admissions": 16,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 368
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e64/vl4": {
+              "24": 16
+            }
+          },
+          "exposed_memory_admission": 624
+        },
+        "gemv_f32_8x64": {
+          "cycles": 8237,
+          "interval": [
+            454714,
+            462951
+          ],
+          "activity": {
+            "neither": 2397,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 3328,
+            "admissions": 72,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 2512
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl8": {
+              "26": 64
+            },
+            "0e4f9fd7/e32/vl8": {
+              "115": 8
+            }
+          },
+          "exposed_memory_admission": 1664
+        },
+        "gemm_f32_8x8x8": {
+          "cycles": 4856,
+          "interval": [
+            478079,
+            482935
+          ],
+          "activity": {
+            "neither": 1312,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1944,
+            "admissions": 64,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1600
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl8": {
+              "26": 64
+            }
+          },
+          "exposed_memory_admission": 936
+        },
+        "softmax_poly6_f32_n64": {
+          "cycles": 4861,
+          "interval": [
+            500373,
+            505234
+          ],
+          "activity": {
+            "neither": 788,
+            "two_fp_contexts": 144,
+            "broadcast_write_conflict": 0,
+            "admissions": 129,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 48,
+            "admit_while_returns_drain": 8,
+            "admit_while_vmu_live": 48,
+            "fp_only": 2854,
+            "memory_only": 779,
+            "fp_and_memory": 440
+          },
+          "instruction_lifetime_histograms": {
+            "4207d0d7/e32/vl1": {
+              "15": 1
+            },
+            "1e2090d7/e32/vl8": {
+              "75": 7
+            },
+            "1e2090d7/e32/vl7": {
+              "67": 1
+            },
+            "5e0050d7/e32/vl8": {
+              "7": 8
+            },
+            "5e055457/e32/vl8": {
+              "7": 8
+            },
+            "5e05d3d7/e32/vl8": {
+              "7": 8
+            },
+            "5e065357/e32/vl8": {
+              "7": 8
+            },
+            "5e06d2d7/e32/vl8": {
+              "7": 8
+            },
+            "0a275157/e32/vl8": {
+              "26": 8
+            },
+            "5e07d1d7/e32/vl8": {
+              "12": 8
+            },
+            "a28110d7/e32/vl8": {
+              "26": 8
+            },
+            "a27110d7/e32/vl8": {
+              "26": 8
+            },
+            "a26110d7/e32/vl8": {
+              "26": 8
+            },
+            "a25110d7/e32/vl8": {
+              "26": 8
+            },
+            "a23110d7/e32/vl8": {
+              "26": 16
+            },
+            "06121257/e32/vl8": {
+              "115": 8
+            },
+            "9217d0d7/e32/vl8": {
+              "26": 8
+            }
+          },
+          "exposed_memory_admission": 520
+        },
+        "layernorm_f32_n64": {
+          "cycles": 4543,
+          "interval": [
+            518815,
+            523358
+          ],
+          "activity": {
+            "neither": 815,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 856,
+            "admissions": 64,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 8,
+            "fp_only": 2824,
+            "fp_and_memory": 48
+          },
+          "instruction_lifetime_histograms": {
+            "063090d7/e32/vl8": {
+              "115": 8
+            },
+            "0a17d0d7/e32/vl8": {
+              "26": 16
+            },
+            "921090d7/e32/vl8": {
+              "26": 8
+            },
+            "06111157/e32/vl8": {
+              "115": 8
+            },
+            "5e065157/e32/vl8": {
+              "7": 8
+            },
+            "921750d7/e32/vl8": {
+              "26": 8
+            },
+            "b216d157/e32/vl8": {
+              "26": 8
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "memcpy_m8_word_256": {
+          "cycles": 193,
+          "interval": [
+            547834,
+            548027
+          ],
+          "activity": {
+            "neither": 57,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 136
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 26
+        },
+        "memcpy_m1_word_256": {
+          "cycles": 765,
+          "interval": [
+            554324,
+            555089
+          ],
+          "activity": {
+            "neither": 277,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 488
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 208
+        },
+        "dot_f16_fma_n64": {
+          "cycles": 930,
+          "interval": [
+            567022,
+            567952
+          ],
+          "activity": {
+            "neither": 228,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 208,
+            "admissions": 5,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 494
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e16/vl16": {
+              "38": 4
+            },
+            "0e4f9fd7/e16/vl16": {
+              "347": 1
+            }
+          },
+          "exposed_memory_admission": 104
+        },
+        "dot_f16_fwma_n64": {
+          "cycles": 1138,
+          "interval": [
+            575715,
+            576853
+          ],
+          "activity": {
+            "neither": 336,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 416,
+            "admissions": 9,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 386
+          },
+          "instruction_lifetime_histograms": {
+            "f2101257/e16/vl8": {
+              "35": 8
+            },
+            "0e4f9fd7/e32/vl8": {
+              "115": 1
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "dot_f16_widen_n64": {
+          "cycles": 1284,
+          "interval": [
+            584806,
+            586090
+          ],
+          "activity": {
+            "neither": 330,
+            "two_fp_contexts": 16,
+            "broadcast_write_conflict": 0,
+            "memory_only": 224,
+            "admissions": 25,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 8,
+            "admit_while_returns_drain": 8,
+            "admit_while_vmu_live": 8,
+            "fp_and_memory": 192,
+            "fp_only": 538
+          },
+          "instruction_lifetime_histograms": {
+            "4a061157/e16/vl8": {
+              "28": 8
+            },
+            "4a1611d7/e16/vl8": {
+              "28": 8
+            },
+            "b2311257/e32/vl8": {
+              "26": 8
+            },
+            "0e4f9fd7/e32/vl8": {
+              "115": 1
+            }
+          },
+          "exposed_memory_admission": 208
+        }
+      },
+      "candidate": {
+        "dot_f32_ord_n64": {
+          "cycles": 1810,
+          "interval": [
+            168476,
+            170286
+          ],
+          "activity": {
+            "neither": 330,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 416,
+            "admissions": 16,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 8,
+            "admit_while_returns_drain": 8,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1064
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e32/vl8": {
+              "20": 8
+            },
+            "0e2f9fd7/e32/vl8": {
+              "115": 8
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "dot_f32_fma_n64": {
+          "cycles": 1018,
+          "interval": [
+            176413,
+            177431
+          ],
+          "activity": {
+            "neither": 336,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 416,
+            "admissions": 9,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 266
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl8": {
+              "20": 8
+            },
+            "0e4f9fd7/e32/vl8": {
+              "115": 1
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "dot_f64_ord_n64": {
+          "cycles": 2677,
+          "interval": [
+            185040,
+            187717
+          ],
+          "activity": {
+            "neither": 581,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 832,
+            "admissions": 32,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 16,
+            "admit_while_returns_drain": 16,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1264
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e64/vl4": {
+              "18": 16
+            },
+            "0e2f9fd7/e64/vl4": {
+              "63": 16
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "dot_f64_fma_n64": {
+          "cycles": 1760,
+          "interval": [
+            194249,
+            196009
+          ],
+          "activity": {
+            "neither": 594,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 832,
+            "admissions": 17,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 334
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e64/vl4": {
+              "18": 16
+            },
+            "0e4f9fd7/e64/vl4": {
+              "63": 1
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "saxpy_f32_n64": {
+          "cycles": 1259,
+          "interval": [
+            419393,
+            420652
+          ],
+          "activity": {
+            "neither": 411,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 696,
+            "admissions": 8,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 152
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl8": {
+              "20": 8
+            }
+          },
+          "exposed_memory_admission": 312
+        },
+        "axpy_f64_n64": {
+          "cycles": 2452,
+          "interval": [
+            429236,
+            431688
+          ],
+          "activity": {
+            "neither": 788,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1392,
+            "admissions": 16,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 272
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e64/vl4": {
+              "18": 16
+            }
+          },
+          "exposed_memory_admission": 624
+        },
+        "gemv_f32_8x64": {
+          "cycles": 7853,
+          "interval": [
+            453424,
+            461277
+          ],
+          "activity": {
+            "neither": 2397,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 3328,
+            "admissions": 72,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 2128
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl8": {
+              "20": 64
+            },
+            "0e4f9fd7/e32/vl8": {
+              "115": 8
+            }
+          },
+          "exposed_memory_admission": 1664
+        },
+        "gemm_f32_8x8x8": {
+          "cycles": 4472,
+          "interval": [
+            476025,
+            480497
+          ],
+          "activity": {
+            "neither": 1312,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1944,
+            "admissions": 64,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1216
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl8": {
+              "20": 64
+            }
+          },
+          "exposed_memory_admission": 936
+        },
+        "softmax_poly6_f32_n64": {
+          "cycles": 4069,
+          "interval": [
+            497143,
+            501212
+          ],
+          "activity": {
+            "neither": 748,
+            "two_fp_contexts": 520,
+            "broadcast_write_conflict": 0,
+            "admissions": 129,
+            "forwarded_admissions": 40,
+            "admit_while_fp_live": 88,
+            "admit_while_returns_drain": 56,
+            "admit_while_vmu_live": 48,
+            "fp_only": 2102,
+            "memory_only": 787,
+            "fp_and_memory": 432
+          },
+          "instruction_lifetime_histograms": {
+            "4207d0d7/e32/vl1": {
+              "15": 1
+            },
+            "1e2090d7/e32/vl8": {
+              "75": 7
+            },
+            "1e2090d7/e32/vl7": {
+              "67": 1
+            },
+            "5e0050d7/e32/vl8": {
+              "6": 8
+            },
+            "5e055457/e32/vl8": {
+              "6": 8
+            },
+            "5e05d3d7/e32/vl8": {
+              "6": 8
+            },
+            "5e065357/e32/vl8": {
+              "6": 8
+            },
+            "5e06d2d7/e32/vl8": {
+              "6": 8
+            },
+            "0a275157/e32/vl8": {
+              "20": 8
+            },
+            "5e07d1d7/e32/vl8": {
+              "12": 8
+            },
+            "a28110d7/e32/vl8": {
+              "20": 8
+            },
+            "a27110d7/e32/vl8": {
+              "21": 8
+            },
+            "a26110d7/e32/vl8": {
+              "21": 8
+            },
+            "a25110d7/e32/vl8": {
+              "21": 8
+            },
+            "a23110d7/e32/vl8": {
+              "21": 16
+            },
+            "06121257/e32/vl8": {
+              "115": 8
+            },
+            "9217d0d7/e32/vl8": {
+              "20": 8
+            }
+          },
+          "exposed_memory_admission": 520
+        },
+        "layernorm_f32_n64": {
+          "cycles": 4055,
+          "interval": [
+            514305,
+            518360
+          ],
+          "activity": {
+            "neither": 783,
+            "two_fp_contexts": 240,
+            "broadcast_write_conflict": 0,
+            "memory_only": 864,
+            "admissions": 64,
+            "forwarded_admissions": 24,
+            "admit_while_fp_live": 32,
+            "admit_while_returns_drain": 32,
+            "admit_while_vmu_live": 8,
+            "fp_only": 2368,
+            "fp_and_memory": 40
+          },
+          "instruction_lifetime_histograms": {
+            "063090d7/e32/vl8": {
+              "115": 8
+            },
+            "0a17d0d7/e32/vl8": {
+              "20": 16
+            },
+            "921090d7/e32/vl8": {
+              "21": 8
+            },
+            "06111157/e32/vl8": {
+              "115": 8
+            },
+            "5e065157/e32/vl8": {
+              "6": 8
+            },
+            "921750d7/e32/vl8": {
+              "21": 8
+            },
+            "b216d157/e32/vl8": {
+              "21": 8
+            }
+          },
+          "exposed_memory_admission": 416
+        },
+        "memcpy_m8_word_256": {
+          "cycles": 193,
+          "interval": [
+            542836,
+            543029
+          ],
+          "activity": {
+            "neither": 57,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 136
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 26
+        },
+        "memcpy_m1_word_256": {
+          "cycles": 765,
+          "interval": [
+            549326,
+            550091
+          ],
+          "activity": {
+            "neither": 277,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 488
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 208
+        },
+        "dot_f16_fma_n64": {
+          "cycles": 906,
+          "interval": [
+            562000,
+            562906
+          ],
+          "activity": {
+            "neither": 228,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 208,
+            "admissions": 5,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 470
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e16/vl16": {
+              "32": 4
+            },
+            "0e4f9fd7/e16/vl16": {
+              "347": 1
+            }
+          },
+          "exposed_memory_admission": 104
+        },
+        "dot_f16_fwma_n64": {
+          "cycles": 1090,
+          "interval": [
+            570622,
+            571712
+          ],
+          "activity": {
+            "neither": 336,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 416,
+            "admissions": 9,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 338
+          },
+          "instruction_lifetime_histograms": {
+            "f2101257/e16/vl8": {
+              "29": 8
+            },
+            "0e4f9fd7/e32/vl8": {
+              "115": 1
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "dot_f16_widen_n64": {
+          "cycles": 1180,
+          "interval": [
+            579560,
+            580740
+          ],
+          "activity": {
+            "neither": 330,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 248,
+            "admissions": 25,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 8,
+            "admit_while_returns_drain": 8,
+            "admit_while_vmu_live": 8,
+            "fp_and_memory": 168,
+            "fp_only": 434
+          },
+          "instruction_lifetime_histograms": {
+            "4a061157/e16/vl8": {
+              "22": 8
+            },
+            "4a1611d7/e16/vl8": {
+              "22": 8
+            },
+            "b2311257/e32/vl8": {
+              "20": 8
+            },
+            "0e4f9fd7/e32/vl8": {
+              "115": 1
+            }
+          },
+          "exposed_memory_admission": 208
+        }
+      }
+    },
+    "512": {
+      "base": {
+        "dot_f32_ord_n64": {
+          "cycles": 1442,
+          "interval": [
+            159222,
+            160664
+          ],
+          "activity": {
+            "neither": 206,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 248,
+            "admissions": 8,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 988
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e32/vl16": {
+              "30": 4
+            },
+            "0e2f9fd7/e32/vl16": {
+              "219": 4
+            }
+          },
+          "exposed_memory_admission": 104
+        },
+        "dot_f32_fma_n64": {
+          "cycles": 790,
+          "interval": [
+            166583,
+            167373
+          ],
+          "activity": {
+            "neither": 208,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 248,
+            "admissions": 5,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 334
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl16": {
+              "30": 4
+            },
+            "0e4f9fd7/e32/vl16": {
+              "219": 1
+            }
+          },
+          "exposed_memory_admission": 104
+        },
+        "dot_f64_ord_n64": {
+          "cycles": 1941,
+          "interval": [
+            174093,
+            176034
+          ],
+          "activity": {
+            "neither": 333,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 496,
+            "admissions": 16,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1112
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e64/vl8": {
+              "26": 8
+            },
+            "0e2f9fd7/e64/vl8": {
+              "115": 8
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "dot_f64_fma_n64": {
+          "cycles": 1148,
+          "interval": [
+            181953,
+            183101
+          ],
+          "activity": {
+            "neither": 338,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 496,
+            "admissions": 9,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 314
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e64/vl8": {
+              "26": 8
+            },
+            "0e4f9fd7/e64/vl8": {
+              "115": 1
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "saxpy_f32_n64": {
+          "cycles": 751,
+          "interval": [
+            518670,
+            519421
+          ],
+          "activity": {
+            "neither": 223,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 412,
+            "admissions": 4,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 116
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl16": {
+              "30": 4
+            }
+          },
+          "exposed_memory_admission": 156
+        },
+        "axpy_f64_n64": {
+          "cycles": 1437,
+          "interval": [
+            526924,
+            528361
+          ],
+          "activity": {
+            "neither": 413,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 824,
+            "admissions": 8,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 200
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e64/vl8": {
+              "26": 8
+            }
+          },
+          "exposed_memory_admission": 312
+        },
+        "gemv_f32_8x64": {
+          "cycles": 6029,
+          "interval": [
+            548100,
+            554129
+          ],
+          "activity": {
+            "neither": 1373,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1984,
+            "admissions": 40,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 2672
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl16": {
+              "30": 32
+            },
+            "0e4f9fd7/e32/vl16": {
+              "219": 8
+            }
+          },
+          "exposed_memory_admission": 832
+        },
+        "gemm_f32_8x8x8": {
+          "cycles": 4856,
+          "interval": [
+            569255,
+            574111
+          ],
+          "activity": {
+            "neither": 1312,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1944,
+            "admissions": 64,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1600
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl8": {
+              "26": 64
+            }
+          },
+          "exposed_memory_admission": 936
+        },
+        "softmax_poly6_f32_n64": {
+          "cycles": 3347,
+          "interval": [
+            590019,
+            593366
+          ],
+          "activity": {
+            "neither": 429,
+            "two_fp_contexts": 72,
+            "broadcast_write_conflict": 20,
+            "admissions": 65,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 24,
+            "admit_while_returns_drain": 4,
+            "admit_while_vmu_live": 24,
+            "fp_only": 2206,
+            "memory_only": 468,
+            "fp_and_memory": 244
+          },
+          "instruction_lifetime_histograms": {
+            "4207d0d7/e32/vl1": {
+              "15": 1
+            },
+            "1e2090d7/e32/vl16": {
+              "139": 3
+            },
+            "1e2090d7/e32/vl15": {
+              "131": 1
+            },
+            "5e0050d7/e32/vl16": {
+              "7": 4
+            },
+            "5e055457/e32/vl16": {
+              "7": 4
+            },
+            "5e05d3d7/e32/vl16": {
+              "7": 4
+            },
+            "5e065357/e32/vl16": {
+              "7": 4
+            },
+            "5e06d2d7/e32/vl16": {
+              "7": 4
+            },
+            "0a275157/e32/vl16": {
+              "30": 4
+            },
+            "5e07d1d7/e32/vl16": {
+              "12": 4
+            },
+            "a28110d7/e32/vl16": {
+              "30": 4
+            },
+            "a27110d7/e32/vl16": {
+              "30": 4
+            },
+            "a26110d7/e32/vl16": {
+              "30": 4
+            },
+            "a25110d7/e32/vl16": {
+              "30": 4
+            },
+            "a23110d7/e32/vl16": {
+              "30": 8
+            },
+            "06121257/e32/vl16": {
+              "219": 4
+            },
+            "9217d0d7/e32/vl16": {
+              "30": 4
+            }
+          },
+          "exposed_memory_admission": 261
+        },
+        "layernorm_f32_n64": {
+          "cycles": 3471,
+          "interval": [
+            605846,
+            609317
+          ],
+          "activity": {
+            "neither": 611,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 512,
+            "admissions": 32,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 4,
+            "fp_only": 2324,
+            "fp_and_memory": 24
+          },
+          "instruction_lifetime_histograms": {
+            "063090d7/e32/vl16": {
+              "219": 4
+            },
+            "0a17d0d7/e32/vl16": {
+              "30": 8
+            },
+            "921090d7/e32/vl16": {
+              "30": 4
+            },
+            "06111157/e32/vl16": {
+              "219": 4
+            },
+            "5e065157/e32/vl16": {
+              "7": 4
+            },
+            "921750d7/e32/vl16": {
+              "30": 4
+            },
+            "b216d157/e32/vl16": {
+              "30": 4
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "memcpy_m8_word_256": {
+          "cycles": 193,
+          "interval": [
+            631661,
+            631854
+          ],
+          "activity": {
+            "neither": 57,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 136
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 26
+        },
+        "memcpy_m1_word_256": {
+          "cycles": 445,
+          "interval": [
+            637838,
+            638283
+          ],
+          "activity": {
+            "neither": 157,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 288
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 104
+        },
+        "dot_f16_fma_n64": {
+          "cycles": 1060,
+          "interval": [
+            650343,
+            651403
+          ],
+          "activity": {
+            "neither": 164,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 124,
+            "admissions": 3,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 772
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e16/vl32": {
+              "46": 2
+            },
+            "0e4f9fd7/e16/vl32": {
+              "683": 1
+            }
+          },
+          "exposed_memory_admission": 52
+        },
+        "dot_f16_fwma_n64": {
+          "cycles": 786,
+          "interval": [
+            658872,
+            659658
+          ],
+          "activity": {
+            "neither": 208,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 208,
+            "admissions": 5,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 370
+          },
+          "instruction_lifetime_histograms": {
+            "f2101257/e16/vl16": {
+              "39": 4
+            },
+            "0e4f9fd7/e32/vl16": {
+              "219": 1
+            }
+          },
+          "exposed_memory_admission": 104
+        },
+        "dot_f16_widen_n64": {
+          "cycles": 872,
+          "interval": [
+            667141,
+            668013
+          ],
+          "activity": {
+            "neither": 202,
+            "two_fp_contexts": 24,
+            "broadcast_write_conflict": 0,
+            "memory_only": 112,
+            "admissions": 13,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 4,
+            "admit_while_returns_drain": 4,
+            "admit_while_vmu_live": 4,
+            "fp_and_memory": 96,
+            "fp_only": 462
+          },
+          "instruction_lifetime_histograms": {
+            "4a061157/e16/vl16": {
+              "32": 4
+            },
+            "4a1611d7/e16/vl16": {
+              "32": 4
+            },
+            "b2311257/e32/vl16": {
+              "30": 4
+            },
+            "0e4f9fd7/e32/vl16": {
+              "219": 1
+            }
+          },
+          "exposed_memory_admission": 104
+        }
+      },
+      "candidate": {
+        "dot_f32_ord_n64": {
+          "cycles": 1414,
+          "interval": [
+            159194,
+            160608
+          ],
+          "activity": {
+            "neither": 202,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 248,
+            "admissions": 8,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 4,
+            "admit_while_returns_drain": 4,
+            "admit_while_vmu_live": 0,
+            "fp_only": 964
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e32/vl16": {
+              "24": 4
+            },
+            "0e2f9fd7/e32/vl16": {
+              "219": 4
+            }
+          },
+          "exposed_memory_admission": 104
+        },
+        "dot_f32_fma_n64": {
+          "cycles": 766,
+          "interval": [
+            166493,
+            167259
+          ],
+          "activity": {
+            "neither": 208,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 248,
+            "admissions": 5,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 310
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl16": {
+              "24": 4
+            },
+            "0e4f9fd7/e32/vl16": {
+              "219": 1
+            }
+          },
+          "exposed_memory_admission": 104
+        },
+        "dot_f64_ord_n64": {
+          "cycles": 1885,
+          "interval": [
+            173923,
+            175808
+          ],
+          "activity": {
+            "neither": 325,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 496,
+            "admissions": 16,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 8,
+            "admit_while_returns_drain": 8,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1064
+          },
+          "instruction_lifetime_histograms": {
+            "92009157/e64/vl8": {
+              "20": 8
+            },
+            "0e2f9fd7/e64/vl8": {
+              "115": 8
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "dot_f64_fma_n64": {
+          "cycles": 1100,
+          "interval": [
+            181679,
+            182779
+          ],
+          "activity": {
+            "neither": 338,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 496,
+            "admissions": 9,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 266
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e64/vl8": {
+              "20": 8
+            },
+            "0e4f9fd7/e64/vl8": {
+              "115": 1
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "saxpy_f32_n64": {
+          "cycles": 727,
+          "interval": [
+            518330,
+            519057
+          ],
+          "activity": {
+            "neither": 223,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 412,
+            "admissions": 4,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 92
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl16": {
+              "24": 4
+            }
+          },
+          "exposed_memory_admission": 156
+        },
+        "axpy_f64_n64": {
+          "cycles": 1389,
+          "interval": [
+            526512,
+            527901
+          ],
+          "activity": {
+            "neither": 413,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 824,
+            "admissions": 8,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 152
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e64/vl8": {
+              "20": 8
+            }
+          },
+          "exposed_memory_admission": 312
+        },
+        "gemv_f32_8x64": {
+          "cycles": 5837,
+          "interval": [
+            547448,
+            553285
+          ],
+          "activity": {
+            "neither": 1373,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1984,
+            "admissions": 40,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 2480
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e32/vl16": {
+              "24": 32
+            },
+            "0e4f9fd7/e32/vl16": {
+              "219": 8
+            }
+          },
+          "exposed_memory_admission": 832
+        },
+        "gemm_f32_8x8x8": {
+          "cycles": 4472,
+          "interval": [
+            568031,
+            572503
+          ],
+          "activity": {
+            "neither": 1312,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 1944,
+            "admissions": 64,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 1216
+          },
+          "instruction_lifetime_histograms": {
+            "b227d0d7/e32/vl8": {
+              "20": 64
+            }
+          },
+          "exposed_memory_admission": 936
+        },
+        "softmax_poly6_f32_n64": {
+          "cycles": 2871,
+          "interval": [
+            587935,
+            590806
+          ],
+          "activity": {
+            "neither": 409,
+            "two_fp_contexts": 260,
+            "broadcast_write_conflict": 24,
+            "admissions": 65,
+            "forwarded_admissions": 20,
+            "admit_while_fp_live": 44,
+            "admit_while_returns_drain": 28,
+            "admit_while_vmu_live": 24,
+            "fp_only": 1750,
+            "memory_only": 472,
+            "fp_and_memory": 240
+          },
+          "instruction_lifetime_histograms": {
+            "4207d0d7/e32/vl1": {
+              "15": 1
+            },
+            "1e2090d7/e32/vl16": {
+              "139": 3
+            },
+            "1e2090d7/e32/vl15": {
+              "131": 1
+            },
+            "5e0050d7/e32/vl16": {
+              "6": 4
+            },
+            "5e055457/e32/vl16": {
+              "6": 4
+            },
+            "5e05d3d7/e32/vl16": {
+              "6": 4
+            },
+            "5e065357/e32/vl16": {
+              "6": 4
+            },
+            "5e06d2d7/e32/vl16": {
+              "6": 4
+            },
+            "0a275157/e32/vl16": {
+              "24": 4
+            },
+            "5e07d1d7/e32/vl16": {
+              "12": 4
+            },
+            "a28110d7/e32/vl16": {
+              "24": 4
+            },
+            "a27110d7/e32/vl16": {
+              "21": 4
+            },
+            "a26110d7/e32/vl16": {
+              "21": 4
+            },
+            "a25110d7/e32/vl16": {
+              "21": 4
+            },
+            "a23110d7/e32/vl16": {
+              "21": 8
+            },
+            "06121257/e32/vl16": {
+              "219": 4
+            },
+            "9217d0d7/e32/vl16": {
+              "24": 4
+            }
+          },
+          "exposed_memory_admission": 261
+        },
+        "layernorm_f32_n64": {
+          "cycles": 3179,
+          "interval": [
+            602994,
+            606173
+          ],
+          "activity": {
+            "neither": 595,
+            "two_fp_contexts": 120,
+            "broadcast_write_conflict": 0,
+            "memory_only": 516,
+            "admissions": 32,
+            "forwarded_admissions": 12,
+            "admit_while_fp_live": 16,
+            "admit_while_returns_drain": 16,
+            "admit_while_vmu_live": 4,
+            "fp_only": 2048,
+            "fp_and_memory": 20
+          },
+          "instruction_lifetime_histograms": {
+            "063090d7/e32/vl16": {
+              "219": 4
+            },
+            "0a17d0d7/e32/vl16": {
+              "24": 8
+            },
+            "921090d7/e32/vl16": {
+              "21": 4
+            },
+            "06111157/e32/vl16": {
+              "219": 4
+            },
+            "5e065157/e32/vl16": {
+              "6": 4
+            },
+            "921750d7/e32/vl16": {
+              "21": 4
+            },
+            "b216d157/e32/vl16": {
+              "21": 4
+            }
+          },
+          "exposed_memory_admission": 208
+        },
+        "memcpy_m8_word_256": {
+          "cycles": 193,
+          "interval": [
+            628517,
+            628710
+          ],
+          "activity": {
+            "neither": 57,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 136
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 26
+        },
+        "memcpy_m1_word_256": {
+          "cycles": 445,
+          "interval": [
+            634694,
+            635139
+          ],
+          "activity": {
+            "neither": 157,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 288
+          },
+          "instruction_lifetime_histograms": {},
+          "exposed_memory_admission": 104
+        },
+        "dot_f16_fma_n64": {
+          "cycles": 1048,
+          "interval": [
+            647187,
+            648235
+          ],
+          "activity": {
+            "neither": 164,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 124,
+            "admissions": 3,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 760
+          },
+          "instruction_lifetime_histograms": {
+            "b2101257/e16/vl32": {
+              "40": 2
+            },
+            "0e4f9fd7/e16/vl32": {
+              "683": 1
+            }
+          },
+          "exposed_memory_admission": 52
+        },
+        "dot_f16_fwma_n64": {
+          "cycles": 762,
+          "interval": [
+            655677,
+            656439
+          ],
+          "activity": {
+            "neither": 208,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 208,
+            "admissions": 5,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 0,
+            "admit_while_returns_drain": 0,
+            "admit_while_vmu_live": 0,
+            "fp_only": 346
+          },
+          "instruction_lifetime_histograms": {
+            "f2101257/e16/vl16": {
+              "33": 4
+            },
+            "0e4f9fd7/e32/vl16": {
+              "219": 1
+            }
+          },
+          "exposed_memory_admission": 104
+        },
+        "dot_f16_widen_n64": {
+          "cycles": 820,
+          "interval": [
+            663879,
+            664699
+          ],
+          "activity": {
+            "neither": 198,
+            "two_fp_contexts": 0,
+            "broadcast_write_conflict": 0,
+            "memory_only": 112,
+            "admissions": 13,
+            "forwarded_admissions": 0,
+            "admit_while_fp_live": 8,
+            "admit_while_returns_drain": 8,
+            "admit_while_vmu_live": 4,
+            "fp_and_memory": 96,
+            "fp_only": 414
+          },
+          "instruction_lifetime_histograms": {
+            "4a061157/e16/vl16": {
+              "26": 4
+            },
+            "4a1611d7/e16/vl16": {
+              "26": 4
+            },
+            "b2311257/e32/vl16": {
+              "24": 4
+            },
+            "0e4f9fd7/e32/vl16": {
+              "219": 1
+            }
+          },
+          "exposed_memory_admission": 104
+        }
+      }
+    }
+  },
+  "evidence_sha256": {
+    "base_v128.trace.csv": "ecd2b304a1cf799cad0544d83ca34543ee30476adb0e324b2aec3aff9ecc9334",
+    "base_v128.log": "3306c1849607ddde1fe40c1fd4916359d63c59307bccd2e3c9cb42732fc7a5b1",
+    "r4candidate_v128.trace.csv": "2e1f7fe15c299b50893a6dd5a945b9e30055d83d71d779f9ca3778fc62a33b09",
+    "r4candidate_v128.log": "969a212797c31023571fafc01df9b53123a7bd34268cf667e8703bfb738d7c56",
+    "base_v256.trace.csv": "2ccbdc6fedc6f5711b5fdc7a272d1f884ab1d4164f0741c357b68cfa1ecb08de",
+    "base_v256.log": "d47589c2d799803775be4162ef38344e254f3794f97239a4640a96824655217d",
+    "r4candidate_v256.trace.csv": "9d88080095576bd48e3f9272f514719be935387bf3dfb865005eea88968c7499",
+    "r4candidate_v256.log": "7bd00a877b8843878bb6cb5d73c018be2a38aaa39506fe41f04c3172dfeac6eb",
+    "base_v512.trace.csv": "86f575e7df449d1d0cadc5732f4189d5da1d2a8cb1dbed40584c825fa86ab498",
+    "base_v512.log": "937de9d6777a3e6a7d2707f1a83d53e7cf3c3714978aa3875e0d9218f29a9cbe",
+    "r4candidate_v512.trace.csv": "8a76c6be4f6a3d835c287028469b314bd6192327a03e8cdc9f542cd6696b7fed",
+    "r4candidate_v512.log": "036eba6b0af9b47b50afb9a6689dded45355f5d50b16ff7103038dc120acc857",
+    "r4final_vec_fp_exec_v128.log": "5a8217cd72c9037bc1700729b86ac6aaacfa51ef527c65c95da8114989245315",
+    "r4final_vec_fp_exec_reg_v128.log": "649e1fd073f6640df5e2de847df46ccc3968cb110a2f515f1093701905e50cea",
+    "r4final_vec_fp_exec_v256.log": "46b5b9e5a7492f9d9732444ce8bb961a8691b7deef1d5fdee3375ef89c1ff8b3",
+    "r4final_vec_fp_exec_reg_v256.log": "1f2d4342bfca3891df3fc783324ec31fb0f7cd6284baeb15627692895dcdedd8",
+    "r4final_vec_fp_exec_v512.log": "926d08d3fe395b89900070de7b90c75ac0f25b4694161e3a3b4b1ef6619eb499",
+    "r4final_vec_fp_exec_reg_v512.log": "2e3006fc693743026f075351814c5718fe5ab8f44624612e04fc898ba9017339",
+    "r4final_overlap_comb_v128.log": "1db51faf833420df9998b4c1b7eceabca75218838b03fbbb9128591a3a97f54e",
+    "r4final_vec_fp_overlap_v128.log": "9be303bd4b33418a4891008d1fabe4d44b15a829d4d875beac35a4ebb1e932f5",
+    "r4final_overlap_comb_v256.log": "8ce9fbb8fac89e2ccd8437460f42384bdcc7cb1fc29841747c1b7bbfe92f508e",
+    "r4final_vec_fp_overlap_v256.log": "ee1f2f603ac3d5b52fc711cb84dcaa621362211f03c602897131fc8f82369935",
+    "r4final_overlap_comb_v512.log": "dfbbf94ad63fc53e6bb69bc06760ac58e129f98e6e03055008ac1c657626b11d",
+    "r4final_vec_fp_overlap_v512.log": "52acebac9a821887d87c4329613861df0abf5abca7b9d5891f0da0216afe7659",
+    "r4final_vec_fd_fma.log": "fe30659a48c4196eed07205ed7058b3845627ef10322214096a4ce8803b0bc1e",
+    "r4final_vec_fma16.log": "9b5ffb73672ef9395e1eaf7a21656298f97246113f3c9143aba1a739d95a44b1",
+    "r4final_vec_fp_lane.log": "b9b3f24e847c1259dbfc190e9181a23b3ef8a4edf3efcd55185e5493db4d05ba",
+    "r4reference_vec_fma32.log": "59dbe2ed5ae03f2f28aa806189c3a96aa636b5b1d4812a16003228793f4c11b9",
+    "r4reference_vec_fma64.log": "bf414ed98b00fcd4c1a5257d015cddcfcb4148b3489708800ee828c66f7b939e",
+    "r4_vec_fp_test_v128.log": "b0d44652bdb1644d96ed0c38296230a5b836f2a1d0ce10e509f5a03e3aefe02d",
+    "r4_vec_dot_fp_v128.log": "d13eb1bb2e420255277a21cd22f29544e1922463caabce7d326387b08044c7f6",
+    "r4_vec_fp_test_v256.log": "a6ce79577e5ff5647885da119f974fa50559b7ef3c3500e5008449f341cf9596",
+    "r4_vec_dot_fp_v256.log": "9bf64ee6f1328e2843051a96410aabed9956faa9ac2c50ba62b555fbd67e8ce4",
+    "r4_vec_fp_test_v512.log": "29e4629865ff47007c4d96dd513c1fc2008086b41b8c1de00f8dd872a26eb579",
+    "r4_vec_dot_fp_v512.log": "24b56ce41b438935608413ef390e0a73035dec9caccc2b842df41bd45460a1c5",
+    "formal_vec_fp_contexts_r4.log": "f64cc0b6d48cbd758662ba07ebe876a1f0619ba22f06bcfb88f0f4bbbe088050",
+    "formal_vec_fp_forward_final2.log": "f7c7d08c36b6561f8ff037d2844d66256ccf6d36f1c0899603405425f8066d92",
+    "formal_fp_forward_wake.log": "628880180b23b16b4b90756fa9b9e12bfc1376b6702b6fcc96bebaf9a35c5596",
+    "formal_fp_launch_squash.log": "6b1d49692f9cae304fde61befd38b28831f1041376ef2946db9e9f5910018983",
+    "formal_fp_launch_squash_rs.log": "5426cdd4edf738c20d5b1c4d97cc4aa558c89d1e0ae16f6131a195b8851ee02b",
+    "formal_fp_shim.log": "850ef320efe5f1a2e65e603174054947e6c240f6c05454c5bc438466c7d4e746",
+    "formal_fp_shim_pipe.log": "f151687ac07bf3f5acd7135a74a317dae006e4cd3f69f5ceefe5285ffa8a5134",
+    "formal_fp_engine_op_class.log": "42f56ba43cda74247d810603ff2daf75c951c9b454020f1441a95faf5abdfdeb",
+    "formal_fp_engine_twin.log": "97588068a9ee70d018d56a9bbb61dbe04152a965a09745fa69bc11a28ede8fbf",
+    "formal_wfi_commit_guard_r4.log": "f8f249f46537f7169e43886b14ac5d4202ba953711d58616df137ab3339af2cd",
+    "fp_mutations.log": "8aa0816852bb71efe9547df43f9bb517b887819f794a8250943430c4970c9777",
+    "r4_testrig_v128.log": "efd363629f543d7b9ceb55db44b4ef3c0c844c0f1beb221408f455ce8f110ad5",
+    "r4_testrig_v256.log": "304cef18fa3aec8e025ebdb095e0689cf8b62b6e04c4f0e708c0b50841b5f8ce",
+    "r4_testrig_v512.log": "145e66f5589a140b127c29f19846b3cc33b802acf7cdbde9ed378bfeab722dd1",
+    "r4_testrig_segments_v128.log": "12e55096c8b8979db1361dd62806b28cc7ad42f768a68d1f9b0c397dc489fa5b",
+    "r4_testrig_segments_v256.log": "47f6ddcd1083f829a2278bbe21ae3126c960364e73d664fcca07a7998ca7ef3b",
+    "r4_testrig_segments_v512.log": "f76511ec171d3bfc7e311950668b1c899c0accf196cd8a460f03cee2fee26a08",
+    "fast_full.log": "736e65261f1a6af145b7dc93d4a40988356694362e1242177dbdb7dc565f5413",
+    "fast_nosub.log": "a528e4b0bc83317231fba0a0cffc724846d09a06fe9963efc3a90f04e30c0253",
+    "lint_all.log": "9da9b0ec69f2ab8aa7519809cb92f976e61e6cbd595a674a75131048a131d7e5",
+    "parse_r4.log": "7eeed67fcfc1579be253da7534dc5b6a61fbf7a88e3259026ababa47b95412f9",
+    "ratchet_replay.log": "3a8e04a026128f802dd89cf21f17e87e8fc5f7dc4dad0a3804856e356efab9f4",
+    "base_source_audit.json": "14a9bf91147d119d8316a35f9b6a4d71fbca6da4d4a32eca3e4215124f8950fa",
+    "formal_source_audit_r4.json": "b7dd21f2f47d83ec5aca75ebcc181957db84fdac0ce8080596e48ee1d06eac62",
+    "r4_container_provenance.json": "4e5776fa7d221120f161ff4488bac333bbc4b7d0de3ef5c127ebf011f20b1692",
+    "submodules_r4.json": "8debccd52ee6345912c8801417b04e1679daee297d21cd0b28e7e4e3122ec4bc",
+    "container_audit_r4.jsonl": "d0e99369dd556b2c94db2af37573e2b033fd6083ea62f908e5f93073f8bbbfe6"
+  },
+  "removed_exceptions": [
+    {
+      "kernel": "softmax_poly6_f32_n64",
+      "vlen": 512
+    }
+  ],
+  "inherited_ratchet_failure": {
+    "kernel": "memset_256",
+    "vlen": 512,
+    "base_vector": 150,
+    "candidate_vector": 150,
+    "scalar": 132,
+    "exception_added": false
+  },
+  "softmax_recurrence": {
+    "128": {
+      "base": {
+        "first_beats": 96,
+        "horner_links": 80,
+        "first_beat_gap_histogram": {
+          "24": 80
+        }
+      },
+      "r4candidate": {
+        "first_beats": 96,
+        "horner_links": 80,
+        "first_beat_gap_histogram": {
+          "10": 80
+        }
+      }
+    },
+    "256": {
+      "base": {
+        "first_beats": 48,
+        "horner_links": 40,
+        "first_beat_gap_histogram": {
+          "26": 40
+        }
+      },
+      "r4candidate": {
+        "first_beats": 48,
+        "horner_links": 40,
+        "first_beat_gap_histogram": {
+          "10": 40
+        }
+      }
+    },
+    "512": {
+      "base": {
+        "first_beats": 24,
+        "horner_links": 20,
+        "first_beat_gap_histogram": {
+          "30": 20
+        }
+      },
+      "r4candidate": {
+        "first_beats": 24,
+        "horner_links": 20,
+        "first_beat_gap_histogram": {
+          "10": 20
+        }
+      }
+    }
+  },
+  "scalar_controls": {
+    "configurations": 10,
+    "all_counters_exact": true,
+    "all_loaded_images_identical": true,
+    "total_cycle_events_compared": 1883909,
+    "trace_metadata_ignored": [
+      "rtl_commit"
+    ],
+    "results": {
+      "coremark_bram": {
+        "all_run_cycles": [
+          [
+            "1",
+            "303588"
+          ]
+        ],
+        "coremark_ticks": [
+          "200627"
+        ],
+        "events_compared": 355993,
+        "event_sha256": "1109ae042f5653d8fefbd90f96b155fab38f2cae8ec3ce6fda5dfc537caa9fee",
+        "images": {
+          "sw.bin": "d302c201b8c51254daa87617b5274564785d57b7d13c2171d249183feaa26abd",
+          "sw.mem": "bb5d911e8ef76c8d923d317400b86252c8e40c849620f031766ae1065fa0a3d1",
+          "sw64.mem": "9109701b9230d8affdb56e5534e33eb2108682d70d16021db42d6d1b926e703a"
+        }
+      },
+      "csr_test_bram": {
+        "all_run_cycles": [
+          [
+            "1",
+            "49898"
+          ],
+          [
+            "2",
+            "49652"
+          ]
+        ],
+        "coremark_ticks": [],
+        "events_compared": 21212,
+        "event_sha256": "a0dc5cc3999f9c7829dcb1752b33f267c4bce3113f3f249d480ec359b2508308",
+        "images": {
+          "sw.bin": "af83d049d9f26ed807bc86d74c33404f1f0460967d8d13d481c38a0e174026a3",
+          "sw.mem": "e231e0a28b8773e1d33d7fa3c494588e928769c1675fbd948163782dbc75abe3",
+          "sw64.mem": "ff1bd346dcf10acdf754102d2bed11bfa39010dfa1c58b529f00e653ab30bc50"
+        }
+      },
+      "coremark_ddr": {
+        "all_run_cycles": [
+          [
+            "1",
+            "353909"
+          ]
+        ],
+        "coremark_ticks": [
+          "243861"
+        ],
+        "events_compared": 355956,
+        "event_sha256": "a6289c02a878ab3c062c8144781334f45acdbc370aac4579bed40dc92fee9d97",
+        "images": {
+          "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+          "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+          "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+          "sw_ddr.bin": "fe6d2f0ab8a4b061cee76fab5f46fcb0b294c9a6ce03341487c371893634c6ec",
+          "sw_ddr.mem": "96508114360c09014a6713f5c5621b01a31191a9f5c944810241e41afb551e03",
+          "sw_ddr.txt": "da683cde7040a26e59127a3a1049a332779c2df9c854bb3cf2d9ffdb9855f851"
+        }
+      },
+      "csr_test_ddr": {
+        "all_run_cycles": [
+          [
+            "1",
+            "50523"
+          ]
+        ],
+        "coremark_ticks": [],
+        "events_compared": 20720,
+        "event_sha256": "dce2d12b9e644a4c4e20764bf43be6a55a7f37a1099ac1ebcdc92556bfec6690",
+        "images": {
+          "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+          "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+          "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+          "sw_ddr.bin": "60d55a9e883bc6069da9971abc4879767c327116b6a7548f0614b51c2e574df8",
+          "sw_ddr.mem": "e93f7c8ba42a3cebf2c687c2d504290324cdf9b398a531cd5416cf8e33284766",
+          "sw_ddr.txt": "03575548742357427015050ab461e7cf187fdc9a0a7b563b2270d3bb69e59fe4"
+        }
+      },
+      "coremark_v128": {
+        "all_run_cycles": [
+          [
+            "1",
+            "353909"
+          ]
+        ],
+        "coremark_ticks": [
+          "243861"
+        ],
+        "events_compared": 355956,
+        "event_sha256": "a6289c02a878ab3c062c8144781334f45acdbc370aac4579bed40dc92fee9d97",
+        "images": {
+          "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+          "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+          "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+          "sw_ddr.bin": "fe6d2f0ab8a4b061cee76fab5f46fcb0b294c9a6ce03341487c371893634c6ec",
+          "sw_ddr.mem": "96508114360c09014a6713f5c5621b01a31191a9f5c944810241e41afb551e03",
+          "sw_ddr.txt": "da683cde7040a26e59127a3a1049a332779c2df9c854bb3cf2d9ffdb9855f851"
+        }
+      },
+      "csr_test_v128": {
+        "all_run_cycles": [
+          [
+            "1",
+            "50523"
+          ]
+        ],
+        "coremark_ticks": [],
+        "events_compared": 20720,
+        "event_sha256": "dce2d12b9e644a4c4e20764bf43be6a55a7f37a1099ac1ebcdc92556bfec6690",
+        "images": {
+          "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+          "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+          "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+          "sw_ddr.bin": "60d55a9e883bc6069da9971abc4879767c327116b6a7548f0614b51c2e574df8",
+          "sw_ddr.mem": "e93f7c8ba42a3cebf2c687c2d504290324cdf9b398a531cd5416cf8e33284766",
+          "sw_ddr.txt": "03575548742357427015050ab461e7cf187fdc9a0a7b563b2270d3bb69e59fe4"
+        }
+      },
+      "coremark_v256": {
+        "all_run_cycles": [
+          [
+            "1",
+            "353909"
+          ]
+        ],
+        "coremark_ticks": [
+          "243861"
+        ],
+        "events_compared": 355956,
+        "event_sha256": "a6289c02a878ab3c062c8144781334f45acdbc370aac4579bed40dc92fee9d97",
+        "images": {
+          "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+          "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+          "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+          "sw_ddr.bin": "fe6d2f0ab8a4b061cee76fab5f46fcb0b294c9a6ce03341487c371893634c6ec",
+          "sw_ddr.mem": "96508114360c09014a6713f5c5621b01a31191a9f5c944810241e41afb551e03",
+          "sw_ddr.txt": "da683cde7040a26e59127a3a1049a332779c2df9c854bb3cf2d9ffdb9855f851"
+        }
+      },
+      "csr_test_v256": {
+        "all_run_cycles": [
+          [
+            "1",
+            "50523"
+          ]
+        ],
+        "coremark_ticks": [],
+        "events_compared": 20720,
+        "event_sha256": "dce2d12b9e644a4c4e20764bf43be6a55a7f37a1099ac1ebcdc92556bfec6690",
+        "images": {
+          "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+          "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+          "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+          "sw_ddr.bin": "60d55a9e883bc6069da9971abc4879767c327116b6a7548f0614b51c2e574df8",
+          "sw_ddr.mem": "e93f7c8ba42a3cebf2c687c2d504290324cdf9b398a531cd5416cf8e33284766",
+          "sw_ddr.txt": "03575548742357427015050ab461e7cf187fdc9a0a7b563b2270d3bb69e59fe4"
+        }
+      },
+      "coremark_v512": {
+        "all_run_cycles": [
+          [
+            "1",
+            "353909"
+          ]
+        ],
+        "coremark_ticks": [
+          "243861"
+        ],
+        "events_compared": 355956,
+        "event_sha256": "a6289c02a878ab3c062c8144781334f45acdbc370aac4579bed40dc92fee9d97",
+        "images": {
+          "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+          "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+          "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+          "sw_ddr.bin": "fe6d2f0ab8a4b061cee76fab5f46fcb0b294c9a6ce03341487c371893634c6ec",
+          "sw_ddr.mem": "96508114360c09014a6713f5c5621b01a31191a9f5c944810241e41afb551e03",
+          "sw_ddr.txt": "da683cde7040a26e59127a3a1049a332779c2df9c854bb3cf2d9ffdb9855f851"
+        }
+      },
+      "csr_test_v512": {
+        "all_run_cycles": [
+          [
+            "1",
+            "50523"
+          ]
+        ],
+        "coremark_ticks": [],
+        "events_compared": 20720,
+        "event_sha256": "dce2d12b9e644a4c4e20764bf43be6a55a7f37a1099ac1ebcdc92556bfec6690",
+        "images": {
+          "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+          "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+          "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+          "sw_ddr.bin": "60d55a9e883bc6069da9971abc4879767c327116b6a7548f0614b51c2e574df8",
+          "sw_ddr.mem": "e93f7c8ba42a3cebf2c687c2d504290324cdf9b398a531cd5416cf8e33284766",
+          "sw_ddr.txt": "03575548742357427015050ab461e7cf187fdc9a0a7b563b2270d3bb69e59fe4"
+        }
+      }
+    }
+  },
+  "candidate_rtl_sha256": {
+    "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv": "650d0a59ff798f31e5bd27cf1650b5cb451210d53fdd924348ef56f975a069c7",
+    "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv": "35b7998d76c36efb9082dfa0c1e346508cb0a7db26758878d06ae2ac5284574a",
+    "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv": "7427d2df04bf25fe9e677829c08ea74aa13e55d5c71d57ee42ca9f82c54a4c61",
+    "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv": "e72d65143bf0533c6ba314ee42b23f6657120e6f498938571571edca7feef9fa",
+    "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv": "7a1a294d2cf0e2dc4d3e33f8b162ae7ca8aab7b1a2549f218bf11099acebb241",
+    "hw/rtl/cpu_and_mem/cpu/vector/vector.f": "3ae523abc9cf560a3296b7c0ba758669c8212be3750f9074958b4617c918d52e"
+  },
+  "validation": {
+    "executor_matrices": {
+      "vec_fp_exec_v128": {
+        "cases": 13260,
+        "initiation_checks": 348,
+        "seconds": 602,
+        "assertions": true,
+        "coverage": true,
+        "toggle_coverage": true
+      },
+      "vec_fp_exec_reg_v128": {
+        "cases": 13260,
+        "initiation_checks": 348,
+        "seconds": 655,
+        "assertions": true,
+        "coverage": true,
+        "toggle_coverage": true
+      },
+      "vec_fp_exec_v256": {
+        "cases": 13260,
+        "initiation_checks": 357,
+        "seconds": 914,
+        "assertions": true,
+        "coverage": true,
+        "toggle_coverage": true
+      },
+      "vec_fp_exec_reg_v256": {
+        "cases": 13260,
+        "initiation_checks": 357,
+        "seconds": 1137,
+        "assertions": true,
+        "coverage": true,
+        "toggle_coverage": true
+      },
+      "vec_fp_exec_v512": {
+        "cases": 13260,
+        "initiation_checks": 351,
+        "seconds": 1908,
+        "assertions": true,
+        "coverage": true,
+        "toggle_coverage": true
+      },
+      "vec_fp_exec_reg_v512": {
+        "cases": 13260,
+        "initiation_checks": 351,
+        "seconds": 1856,
+        "assertions": true,
+        "coverage": true,
+        "toggle_coverage": true
+      }
+    },
+    "dependent_chains": {
+      "v128_reg0": {
+        "completions": 738,
+        "forwarded_admissions": 663,
+        "immediate_return_beats": 800,
+        "isolated_bench_counts": {
+          "32": 16,
+          "64": 15
+        },
+        "first_beat_gap_range": {
+          "32": [
+            10,
+            10
+          ],
+          "64": [
+            10,
+            10
+          ]
+        },
+        "return_to_launch_one_cycle_checks": 575
+      },
+      "v128_reg1": {
+        "completions": 738,
+        "forwarded_admissions": 663,
+        "immediate_return_beats": 800,
+        "isolated_bench_counts": {
+          "32": 17,
+          "64": 16
+        },
+        "first_beat_gap_range": {
+          "32": [
+            10,
+            10
+          ],
+          "64": [
+            10,
+            10
+          ]
+        },
+        "return_to_launch_one_cycle_checks": 575
+      },
+      "v256_reg0": {
+        "completions": 858,
+        "forwarded_admissions": 778,
+        "immediate_return_beats": 1490,
+        "isolated_bench_counts": {
+          "32": 18,
+          "64": 16
+        },
+        "first_beat_gap_range": {
+          "32": [
+            10,
+            10
+          ],
+          "64": [
+            10,
+            10
+          ]
+        },
+        "return_to_launch_one_cycle_checks": 690
+      },
+      "v256_reg1": {
+        "completions": 858,
+        "forwarded_admissions": 778,
+        "immediate_return_beats": 1490,
+        "isolated_bench_counts": {
+          "32": 19,
+          "64": 17
+        },
+        "first_beat_gap_range": {
+          "32": [
+            10,
+            10
+          ],
+          "64": [
+            10,
+            10
+          ]
+        },
+        "return_to_launch_one_cycle_checks": 690
+      },
+      "v512_reg0": {
+        "completions": 858,
+        "forwarded_admissions": 778,
+        "immediate_return_beats": 2574,
+        "isolated_bench_counts": {
+          "32": 22,
+          "64": 18
+        },
+        "first_beat_gap_range": {
+          "32": [
+            10,
+            10
+          ],
+          "64": [
+            10,
+            10
+          ]
+        },
+        "return_to_launch_one_cycle_checks": 690
+      },
+      "v512_reg1": {
+        "completions": 858,
+        "forwarded_admissions": 778,
+        "immediate_return_beats": 2574,
+        "isolated_bench_counts": {
+          "32": 23,
+          "64": 19
+        },
+        "first_beat_gap_range": {
+          "32": [
+            10,
+            10
+          ],
+          "64": [
+            10,
+            10
+          ]
+        },
+        "return_to_launch_one_cycle_checks": 690
+      }
+    },
+    "unit_benches": 25,
+    "arithmetic": {
+      "fd_directed": 1160,
+      "fd_differential": {
+        "32": 60000,
+        "64": 60000,
+        "mixed/reset": 13967
+      },
+      "half_differential": 60000,
+      "mixed_lane_returns": 10637,
+      "uninstantiated_reference_fma": {
+        "32": 60000,
+        "64": 60000
+      }
+    },
+    "fp_programs": {
+      "vec_fp_test_v128": {
+        "checks_per_run": [
+          1393,
+          1393
+        ]
+      },
+      "vec_dot_fp_v128": {
+        "checks_per_run": [
+          207
+        ]
+      },
+      "vec_fp_test_v256": {
+        "checks_per_run": [
+          2139,
+          2139
+        ]
+      },
+      "vec_dot_fp_v256": {
+        "checks_per_run": [
+          207
+        ]
+      },
+      "vec_fp_test_v512": {
+        "checks_per_run": [
+          3631,
+          3631
+        ]
+      },
+      "vec_dot_fp_v512": {
+        "checks_per_run": [
+          195
+        ]
+      }
+    },
+    "formal": {
+      "vec_fp_contexts": {
+        "tasks_passed": 3
+      },
+      "vec_fp_forward": {
+        "tasks_passed": 3
+      },
+      "fp_forward_wake": {
+        "tasks_passed": 13
+      },
+      "fp_launch_squash": {
+        "tasks_passed": 3
+      },
+      "fp_launch_squash_rs": {
+        "tasks_passed": 2
+      },
+      "fp_shim": {
+        "tasks_passed": 2
+      },
+      "fp_shim_pipe": {
+        "tasks_passed": 2
+      },
+      "fp_engine_op_class": {
+        "tasks_passed": 2
+      },
+      "fp_engine_twin": {
+        "tasks_passed": 1
+      },
+      "wfi_commit_guard": {
+        "tasks_passed": 4
+      }
+    },
+    "wake_mutations_passed": 27,
+    "testrig_vector": {
+      "128": {
+        "traces": 42,
+        "instructions": 29615
+      },
+      "256": {
+        "traces": 42,
+        "instructions": 31151
+      },
+      "512": {
+        "traces": 42,
+        "instructions": 34223
+      }
+    },
+    "testrig_vector_segments": {
+      "128": {
+        "traces": 6,
+        "instructions": 10208
+      },
+      "256": {
+        "traces": 6,
+        "instructions": 10208
+      },
+      "512": {
+        "traces": 6,
+        "instructions": 10208
+      }
+    },
+    "fast_suites": {
+      "full": {
+        "summary": "4791 passed, 2 skipped, 2035 deselected in 2328.51s (0:38:48)",
+        "performance_history_base": "53281d2df17dc1f9a4ecac77dc2ed58cf3d842f2",
+        "initialized_submodules": 7
+      },
+      "nosub": {
+        "summary": "4788 passed, 5 skipped, 2035 deselected in 2307.34s (0:38:27)",
+        "performance_history_base": "53281d2df17dc1f9a4ecac77dc2ed58cf3d842f2",
+        "initialized_submodules": 0
+      }
+    },
+    "all_file_hooks_pass": true,
+    "synthesis_parse": {
+      "version": "Yosys 0.70",
+      "scopes": 16,
+      "pass": true
+    },
+    "performance_policy": {
+      "history_shrinks_from_task_base": true,
+      "current_main_revision": "39f1f14831f17d66add2d7f3e5d130248d307d4a",
+      "current_main_history_error": "known-slower list may only shrink; added: [('sha256_block_64', 128), ('sha256_block_64', 256), ('sha256_block_64', 512)]",
+      "widths": {
+        "128": {
+          "rows": 53,
+          "ratchet_error": null
+        },
+        "256": {
+          "rows": 53,
+          "ratchet_error": null
+        },
+        "512": {
+          "rows": 53,
+          "ratchet_error": "vector/scalar ratchet failed:\nnew slower pair: memset_256/VLEN512 (vector 150, scalar 132)"
+        }
+      },
+      "only_inherited_failure": true
+    },
+    "exception_audit": {
+      "pass": true,
+      "removed": [
+        {
+          "kernel": "softmax_poly6_f32_n64",
+          "vlen": 512
+        }
+      ],
+      "added": [],
+      "remaining_by_vlen": {
+        "128": 43,
+        "256": 36,
+        "512": 32
+      },
+      "sha256": "cf3f4424e3ff7caa4d2e4b7ad7ae5a790489b1caeb232314162353c0cb4c42b6"
+    },
+    "formal_source_closures_verified": true,
+    "base_source_files_verified": 337
+  }
+}

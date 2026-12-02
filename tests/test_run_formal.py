@@ -59,8 +59,11 @@ SBY_TASK_TIMEOUT_S = 2400
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_contexts", "bmc"): 300,
+    ("vec_fp_forward", "bmc"): 300,
     ("vec_fp_contexts", "prove"): 300,
+    ("vec_fp_forward", "prove"): 300,
     ("vec_fp_contexts", "cover"): 300,
+    ("vec_fp_forward", "cover"): 300,
     ("imem_predecode_twin", "imem_predecode_live"): 60,
     ("l0_store_boundary_twin", "boundary_twin"): 60,
     ("coherence_store_bank", "coh_store_bank_class_bmc"): 3600,
@@ -1320,8 +1323,14 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_contexts.sby",
-        "Two FP owners exclude register hazards, preserve ordered flags and completion, "
+        "Two FP owners interlock unsupported dependencies, admit qualified rounded forwarding, "
         "and account for every reserved write through simultaneous events and reset",
+        tasks=("bmc", "prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fp_forward.sby",
+        "Rounded FP beat identity, direct and stored operands, allocation invalidation "
+        "and reset through a symbolic owner and beat",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(

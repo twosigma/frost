@@ -20,9 +20,9 @@ read_slang --top vec_fp_contexts --single-unit -DSYNTHESIS vec_fp_contexts.sv ve
 hierarchy -top vec_fp_contexts
 script free_undefined.ys
 prep -top vec_fp_contexts -flatten
-select -assert-count 16 t:$check r:FLAVOR=assert %i
-select -assert-count 7 t:$check r:FLAVOR=assume %i
-select -assert-count 10 t:$check r:FLAVOR=cover %i
+select -assert-count 17 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=assume %i
+select -assert-count 13 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv

@@ -1215,8 +1215,10 @@ Each slower pair must appear in the checked-in
 fail; a listed pair that beats scalar also fails until its entry is removed.
 The corrected baseline starts with 118 losing pairs out of 159 measured on
 main on 2026-11-30, using one shared non-inlined measurement function.
-The list now retains 117 pairs (43/38/36 by VLEN), after the VLEN-512
-`memset_256` comparison recovered on later main changes. The historical
+The list now retains 111 pairs (43/36/32 by VLEN), after the FP arithmetic,
+instruction overlap and rounded forwarding improvements and the VLEN-512
+`memset_256` recovery on later main changes. The latter still measures 150/132
+on this branch and its reviewed base; its exception is not restored. The historical
 baseline remains unchanged. The earlier counts with an asymmetric counter
 spill are superseded. `test_vector_perf.py` checks that the list only shrinks against
 `FROST_VEC_PERF_BASE` (the PR base or push predecessor in CI, `origin/main`
@@ -1711,10 +1713,16 @@ and each launches at both source widths and every rounding mode.
 The standalone FP16 FMA test exercises retained lane arithmetic; the standalone
 FP32/64 FMA tests exercise separate reference cores.
 `vec_fp_contexts`
-checks register hazards, pending writes and ordered per-instruction completion
-against a queue model. The `vec_fp_overlap_v*` benches exercise two live owners,
-RAW/WAW/WAR stalls, masked and widened register groups, mixed return latencies,
-competing broadcast and arithmetic writes, precise flags and reset. The
+checks register hazards, qualified forwarding, pending writes, owner reuse on
+the final write, and ordered per-instruction completion against a queue model.
+The `vec_fp_overlap_v*` benches exercise two live owners, RAW/WAW/WAR stalls,
+masked and widened register groups, mixed return latencies, competing broadcast
+and arithmetic writes, precise flags and reset. Rounded dependent chains sweep
+FP32/64 arithmetic, vector and scalar forms, all rounding modes, exceptional
+values, scalar NaN boxing, source aliases and repeated destination reuse. Prepared candidates
+check first-beat recurrence, rounded return-to-launch distance, replacement,
+changed geometry, withdrawal and intervening writes. Incomplete producers, mismatched element
+widths, and longer, masked or restarted consumers check the dependency fallback. The
 `vec_fp_vmu_v*` benches check independent progress and conflicting load/store
 masks, plus a scalar read waiting for its FP destination while unrelated FP
 work continues. These composed checks run at VLEN 128, 256 and 512.
@@ -2445,7 +2453,7 @@ and Fast Python Tests jobs locally.
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; the three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have two shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (three jobs sized by measured duration, split by the `cocotb_unit_a`, `cocotb_unit_b` and `cocotb_unit_c` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Cocotb unit benches (four jobs sized by measured duration, split by the `cocotb_unit_a`, `cocotb_unit_b`, `cocotb_unit_c` and `cocotb_unit_d` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB; generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR, in groups of extensions, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both; each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
@@ -2689,10 +2697,10 @@ and uploads.
 
 | Unit job | Benches | Planned minutes | Timeout minutes | Timeout used |
 |---|---:|---:|---:|---:|
-| Unit Tests A | 209 | 194.23 | 360 | 53.95% |
-| Unit Tests B | 189 | 187.68 | 360 | 52.13% |
+| Unit Tests A | 209 | 197.77 | 360 | 54.94% |
+| Unit Tests B | 189 | 193.27 | 360 | 53.69% |
 | Unit Tests C | 14 | 172.38 | 360 | 47.88% |
-| Unit Tests D | 4 | 205.62 | 360 | 57.12% |
+| Unit Tests D | 4 | 225.63 | 360 | 62.68% |
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces the 80%

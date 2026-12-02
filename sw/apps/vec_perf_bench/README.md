@@ -23,14 +23,16 @@ spill are superseded. Retain the corrected historical counts and workload
 coverage when adding future cases. A new workload must pass without adding
 an exception. The baseline stores only the per-width counts consumed by the gate.
 
-The list currently retains 112 pairs: 43, 36 and 33 at the three widths.
+The list currently retains 111 pairs: 43, 36 and 32 at the three widths.
 The FP datapath recovers the half-precision fused dot at VLEN
 512, the widening fused dot at VLEN 256/512, and the explicit widening dot
-at VLEN 256/512. The recovered entries are absent from the list.
+at VLEN 256/512. Rounded operand forwarding also recovers softmax at VLEN 512,
+with 2,871 vector cycles against 3,326 scalar cycles. The recovered entries
+are absent from the list.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
 against 152 scalar cycles and left the list. This branch starts before those
-scalar changes: it measures 150/132 on both the one-lane base and two-lane
-candidate. The inherited VLEN 512 gate failure remains visible until integration
+scalar changes: it measures 150/132 on both the reviewed two-lane base
+`53281d2df` and the forwarding candidate. The inherited VLEN 512 gate failure remains visible until integration
 with main; its exception is not restored. The historical baseline is unchanged.
 
 The fast suite compares the list with the PR base or push predecessor. CI

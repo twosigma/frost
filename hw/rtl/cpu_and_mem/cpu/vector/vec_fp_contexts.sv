@@ -24,6 +24,13 @@ module vec_fp_contexts (
     i_overlap,
     input logic [31:0] i_rw_mask,
     i_wr_mask,
+    // The caller may prepare a hazard query before allocation. An allocation
+    // with live owners must match that query; an empty queue needs no lookup.
+    input logic i_query_overlap,
+    input logic [31:0] i_query_rw_mask,
+    i_query_wr_mask,
+    input logic [1:0] i_forward,
+    output logic [31:0] o_forward_mask,
     output logic o_ready,
     o_allocate_id,
     o_busy,
@@ -47,25 +54,42 @@ module vec_fp_contexts (
   logic [31:0] rw_q[2], wr_q[2];
   logic [5:0] pending_q[2];
   logic [4:0] flags_q  [2];
-  logic hazard, exclusive, complete;
+  logic hazard, exclusive, complete, retiring, remaining;
   always_comb begin
     hazard = 1'b0;
     exclusive = 1'b0;
+    remaining = 1'b0;
     o_wr_mask = '0;
+    o_forward_mask = '0;
     for (int k = 0; k < 2; k++) begin
       if (valid_q[k]) begin
-        hazard |= |((i_rw_mask & wr_q[k]) | (i_wr_mask & rw_q[k]));
-        exclusive |= !overlap_q[k];
         o_wr_mask |= wr_q[k];
+      end
+      if (valid_q[k] && !(retiring && head_q == 1'(k))) begin
+        remaining = 1'b1;
+        // The producer has captured every source before releasing its owner.
+        // A qualified consumer receives the older rounded destination beats.
+        if (i_forward[k] && finished_q[k] && overlap_q[k]) o_forward_mask |= wr_q[k];
+        else hazard |= |((i_query_rw_mask & wr_q[k]) | (i_query_wr_mask & rw_q[k]));
+        exclusive |= !overlap_q[k];
       end
     end
   end
   assign o_busy = |valid_q;
   assign o_allocate_id = tail_q;
-  assign o_ready = !valid_q[tail_q] && !hazard && (!o_busy || (i_overlap && !exclusive));
-  assign complete = valid_q[head_q] &&
-      (finished_q[head_q] || (i_finish && i_finish_id == head_q)) &&
-      pending_q[head_q] == 0 && !(i_reserve && i_reserve_id == head_q);
+  assign o_ready = (!valid_q[tail_q] || (retiring && head_q == tail_q)) && !hazard &&
+      (!remaining || (i_query_overlap && !exclusive));
+  // A finished producer cannot reserve another beat. Admission therefore
+  // uses its registered finish state and the actual final write directly.
+  // An empty producer can still complete on its finish edge; its owner is
+  // available to admission after that edge.
+  assign retiring = valid_q[head_q] && finished_q[head_q] &&
+      (pending_q[head_q] == 0 ||
+       (pending_q[head_q] == 1 && i_write && i_write_id == head_q));
+  assign complete = retiring || (valid_q[head_q] && i_finish && i_finish_id == head_q &&
+      (pending_q[head_q] == 0 ||
+       (pending_q[head_q] == 1 && i_write && i_write_id == head_q)) &&
+      !(i_reserve && i_reserve_id == head_q));
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -112,8 +136,15 @@ module vec_fp_contexts (
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
-      if (i_allocate) assert (o_ready);
-      if (i_reserve) assert (valid_q[i_reserve_id] && pending_q[i_reserve_id] < 6'd63);
+      if (i_allocate) begin
+        assert (o_ready);
+        if (o_busy)
+          assert (i_query_rw_mask == i_rw_mask && i_query_wr_mask == i_wr_mask &&
+              i_query_overlap == i_overlap);
+      end
+      if (i_reserve)
+        assert (valid_q[i_reserve_id] && !finished_q[i_reserve_id] &&
+            pending_q[i_reserve_id] < 6'd63);
       if (i_write) assert (valid_q[i_write_id] && pending_q[i_write_id] != 0);
       if (i_finish) assert (valid_q[i_finish_id] && !finished_q[i_finish_id]);
       if (i_flags_valid) assert (valid_q[i_flags_id]);

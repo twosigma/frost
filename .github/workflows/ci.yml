@@ -1976,13 +1976,14 @@ jobs:
             timeout_minutes: 180
           # The vector CSR state, the vector memory unit and the vtype tracker:
           # sized by measured plan (convention b): measured tasks plus ten
-          # minutes of setup stay below 80% of the 158-minute limit, with each
+          # minutes of setup stay below 80% of the 161-minute limit, with each
           # task's limit at least 2.2 times its measured time (vec_vmu:bmc has
-          # a 50-minute limit); new vector proofs join them.
+          # a 50-minute limit). The rounded-beat owner proofs add 102 seconds
+          # to the measured plan and three minutes to this job's allowance.
           - shard: Vector
             pytest_filter: >-
-              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_fp_contexts
-            timeout_minutes: 158
+              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_fp_contexts or vec_fp_forward
+            timeout_minutes: 161
           # The line client link proofs, in two jobs: the zero-stage BMC, the
           # two-identity one-stage BMC and the cover take about an hour; the
           # four- and eight-identity BMCs about forty minutes.
@@ -2075,7 +2076,7 @@ jobs:
             pytest_filter: >-
               not (csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
-              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_fp_contexts or line_client_link or ptw or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_fp_contexts or vec_fp_forward or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
               if_prediction_walk_past or
               fetch_parcel_queue or fetch_shadow_capture or backing_btb or predictor_fetch_contract or

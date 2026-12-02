@@ -1,5 +1,10 @@
 # Shared F/D arithmetic, then overlapping FP instructions
 
+The subsequent [rounded operand forwarding design](vector_fp_forward.md) extends
+this independent-overlap protocol with qualified dependent admission and shorter
+first-group capture and completion. The sections below record the preceding
+implementation sequence.
+
 This sequence starts from `4cc6e4a868125edd657d82f00e7898148645365a` and keeps
 two physical element lanes. The second lane is intended to land together with
 the arithmetic replacement; it is not a standalone delivery.

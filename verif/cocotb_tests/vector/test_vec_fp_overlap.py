@@ -42,11 +42,12 @@ class Instruction:
     start: int = 0
     rm: int = 0
     scalar: int = 0xFFFFFFFF3F800000
+    scalar_form: bool = False
 
     def encoded(self, vlen: int) -> tuple[dict[str, int], bool]:
         """Encode one instruction and conservatively cover every operand group."""
         _, f6, f3, code = next(s for s in SPECS if s[0] == self.name)
-        if self.name == "mv_v_f":
+        if self.name == "mv_v_f" or self.scalar_form:
             f3 = 5
         aw, dw, _, red = geometry(self.name, self.sew)
 
@@ -102,24 +103,42 @@ class OverlapBench:
         self.broadcast_conflicts = 0
         self.accepted_cycles: list[int] = []
         self.cycle = 0
+        self.launches: list[tuple[int, int]] = []
+        self.completion_cycles: list[int] = []
+        self.forwarded_admissions = 0
+        self.forwarded_returns = 0
+        self.measure_chain = False
+        self.first_forward_cycle: int | None = None
+        self.return_to_launch: list[int] = []
         self.last = Instruction("add").encoded(self.vlen)[0]
 
-    async def tick(self, insn: Instruction | None = None, reset: bool = False) -> bool:
+    async def tick(
+        self,
+        insn: Instruction | None = None,
+        reset: bool = False,
+        prepare: bool = True,
+        issue: bool = True,
+    ) -> bool:
         """Sample one write/admission and check the resulting completion pulse."""
         dut = self.dut
         await FallingEdge(dut.i_clk)
         dut.i_rst.value = reset
         dut.i_valid.value = 0
+        dut.i_prepare.value = insn is not None and not reset and prepare
         if insn is not None:
             self.last, scalar_form = insn.encoded(self.vlen)
         for pin, val in self.last.items():
             getattr(dut, pin).value = val
         await Timer(1, unit="ns")
-        accepted = insn is not None and bool(int(dut.o_ready.value)) and not reset
+        accepted = (
+            insn is not None and bool(int(dut.o_ready.value)) and not reset and issue
+        )
         dut.i_valid.value = accepted
         if reset:
             self.expected.clear()
+            self.first_forward_cycle = None
         elif accepted:
+            self.forwarded_admissions += bool(int(dut.forward_mask.value))
             self.overlapped += int(not int(dut.o_idle.value))
             self.accepted_cycles.append(self.cycle)
             assert insn is not None
@@ -142,6 +161,25 @@ class OverlapBench:
         self.broadcast_conflicts += int(
             int(dut.broadcast_pending_q.value) and int(dut.stream_we_q.value)
         )
+        if not reset and int(dut.stream_launch.value):
+            self.launches.append((self.cycle, int(dut.idx_q.value)))
+            if int(dut.idx_q.value) == 0 and self.first_forward_cycle is not None:
+                lag = self.cycle - self.first_forward_cycle
+                self.return_to_launch.append(lag)
+                assert lag == 1, (
+                    "rounded return did not reach the next registered launch"
+                )
+                self.first_forward_cycle = None
+        if (
+            not reset
+            and int(dut.forward_sources_q.value)
+            and int(dut.operands_ready.value)
+            and int(dut.u_forward.returning.value)
+            and int(dut.operand_idx.value) < int(dut.limit_q.value)
+        ):
+            self.forwarded_returns += 1
+            if self.measure_chain and int(dut.operand_idx.value) == 0:
+                self.first_forward_cycle = self.cycle
         addresses = int(dut.o_raddr.value)
         reads = sum(
             self.memory[(addresses >> (5 * k)) & 31] << (self.vlen * k)
@@ -166,6 +204,7 @@ class OverlapBench:
             assert int(dut.o_flags_valid.value) == bool(flags), f"{owner}: flag pulse"
             assert int(dut.o_flags.value) == flags, f"{owner}: flags"
             self.completed += 1
+            self.completion_cycles.append(self.cycle)
         else:
             assert not int(dut.o_flags_valid.value), (
                 "flags without instruction completion"
@@ -226,7 +265,7 @@ async def overlapping_instructions(dut: Any) -> None:
 
     # Place a multi-register broadcast across arithmetic writeback. It must
     # hold each formatted payload until the packed arithmetic port releases.
-    for delay in range(18, 28):
+    for delay in range(32):
         await b.send(Instruction("macc", sew=16, vl=2))
         for _ in range(delay):
             await b.tick()
@@ -248,8 +287,11 @@ async def overlapping_instructions(dut: Any) -> None:
         stalled = 0
         for _ in range(1000):
             older_live = bool(b.expected)
+            before = b.completed
             if await b.tick(new):
-                assert not older_live, f"{hazard} admitted before older completion"
+                assert not older_live or b.completed > before, (
+                    f"{hazard} admitted before older completion"
+                )
                 break
             stalled += int(older_live)
         else:
@@ -304,4 +346,176 @@ async def overlapping_instructions(dut: Any) -> None:
         b.overlapped,
         b.both,
         b.broadcast_conflicts,
+    )
+
+
+@cocotb.test()
+async def dependent_rounded_beats(dut: Any) -> None:
+    """Check dependent rounded operands, precise flags, owner reuse and fallback."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    dut.i_rdata.value = 0
+    b = OverlapBench(dut)
+    await b.tick(reset=True)
+    await b.tick(reset=True)
+    await b.tick()
+    rng = random.Random(7461 + b.vlen)
+    gaps: dict[int, list[int]] = {32: [], 64: []}
+    isolated: dict[int, int] = {}
+    for sew in (32, 64):
+        n = b.vlen // sew
+        for rm in range(5):
+            for length in sorted({1, max(1, n // 2), n}):
+                for r in range(32):
+                    b.memory[r] = sum(fp_value(rng, sew) << (sew * k) for k in range(n))
+                b.model.regs = b.memory.copy()
+                start = len(b.launches)
+                b.measure_chain = True
+                families = (
+                    "macc",
+                    "add",
+                    "madd",
+                    "sub",
+                    "nmacc",
+                    "mul",
+                    "rsub",
+                    "nmadd",
+                    "msub",
+                    "nmsub",
+                    "msac",
+                    "nmsac",
+                )
+                for link in range(24):
+                    await b.send(
+                        Instruction(
+                            families[link % len(families)],
+                            sew=sew,
+                            vl=length,
+                            vd=16,
+                            vs2=16 if link % 3 == 0 else 8,
+                            vs1=16 if link % 3 == 1 else 24,
+                            rm=rm,
+                            scalar_form=link >= len(families),
+                            scalar=fp_value(rng, sew)
+                            | (((1 << 32) - 1) << 32 if sew == 32 else 0),
+                        )
+                    )
+                await b.drain()
+                b.measure_chain = False
+                firsts = [cycle for cycle, idx in b.launches[start:] if idx == 0]
+                assert len(firsts) == 24
+                intervals = [right - left for left, right in zip(firsts, firsts[1:])]
+                gaps[sew].extend(intervals)
+                assert max(intervals) <= 10, "prepared dependency recurrence"
+        await b.send(Instruction("macc", sew=sew, vl=n))
+        admitted = b.accepted_cycles[-1]
+        await b.drain()
+        isolated[sew] = b.completion_cycles[-1] - admitted
+        assert isolated[sew] <= 18 + (n + 1) // 2
+
+        if sew == 32:
+            # Malformed scalar boxes become quiet NaNs before arithmetic,
+            # including a lower word that would otherwise signal invalid.
+            for scalar in (0x3F800000, 0x7F800001):
+                for r in (8, 16, 24):
+                    b.memory[r] = sum(0x3F800000 << (32 * k) for k in range(n))
+                b.model.regs = b.memory.copy()
+                first = len(b.launches)
+                await b.send(Instruction("macc", sew=sew, vl=n))
+                await b.send(
+                    Instruction("macc", sew=sew, vl=n, scalar_form=True, scalar=scalar)
+                )
+                assert len(b.expected) == 2
+                assert b.expected[-1][0] == 0
+                await b.drain()
+                launches = [cycle for cycle, idx in b.launches[first:] if idx == 0]
+                assert len(launches) == 2 and launches[1] - launches[0] == 10
+
+        # A short producer cannot supply untouched tail elements to a longer
+        # consumer. Masked and restarted consumers also retain the interlock.
+        for old_length, vm, restart in ((1, 1, 0), (n, 0, 0), (n, 1, 1)):
+            await b.send(Instruction("add", sew=sew, vl=old_length, vd=16))
+            await b.send(
+                Instruction("macc", sew=sew, vl=n, vd=16, vm=vm, start=restart)
+            )
+            assert len(b.expected) == 1, "unsupported forwarding geometry admitted"
+            await b.drain()
+        for vm, restart in ((0, 0), (1, 1)):
+            await b.send(Instruction("add", sew=sew, vl=n, vd=16, vm=vm, start=restart))
+            await b.send(Instruction("macc", sew=sew, vl=n, vd=16))
+            assert len(b.expected) == 1, "incomplete producer forwarded"
+            await b.drain()
+        other_sew = 96 - sew
+        await b.send(Instruction("add", sew=sew, vl=n, vd=16))
+        await b.send(Instruction("macc", sew=other_sew, vl=b.vlen // other_sew, vd=16))
+        assert len(b.expected) == 1, "different element widths forwarded"
+        await b.drain()
+
+        # A descriptor can change without changing its instruction bits. The
+        # previously prepared length and width must not qualify its successor.
+        for changed in (
+            Instruction("macc", sew=sew, vl=n, vd=16),
+            Instruction("macc", sew=other_sew, vl=1, vd=16),
+            Instruction("macc", sew=sew, vl=1, vd=16, start=1),
+        ):
+            prepared = Instruction("macc", sew=sew, vl=1, vd=16)
+            await b.send(prepared)
+            for _ in range(6):
+                await b.tick(prepared, issue=False)
+            await b.send(changed)
+            assert len(b.expected) == 1, "stale prepared geometry forwarded"
+            await b.drain()
+
+        # Reuse both tags repeatedly, including a destination that was an older
+        # source. The older snapshot must survive those younger writes.
+        for link in range(30):
+            await b.send(
+                Instruction(
+                    "macc",
+                    sew=sew,
+                    vl=n,
+                    vd=8 if link & 1 else 16,
+                    vs2=16 if link & 1 else 8,
+                    vs1=24,
+                    rm=link % 5,
+                )
+            )
+        await b.drain()
+        # Replacing a prefetched queue candidate must restart its read. A
+        # withdrawn preparation qualification likewise prevents using reads
+        # from before an external register writer finished.
+        for withdraw in (False, True):
+            old = Instruction("macc", sew=sew, vl=n, vd=16, vs2=12)
+            prepared = Instruction("macc", sew=sew, vl=n, vd=16, vs2=12)
+            changed = Instruction("macc", sew=sew, vl=n, vd=16, vs2=8)
+            await b.send(old)
+            for _ in range(6):
+                await b.tick(prepared, issue=False)
+            if withdraw:
+                await b.tick(changed, prepare=False, issue=False)
+                b.memory[8] = sum(fp_value(rng, sew) << (sew * k) for k in range(n))
+                b.model.regs[8] = b.memory[8]
+            await b.send(changed)
+            await b.drain()
+        for delay in range(12):
+            await b.send(Instruction("macc", sew=sew, vl=n, vd=16))
+            await b.send(Instruction("macc", sew=sew, vl=n, vd=16))
+            for _ in range(delay):
+                await b.tick()
+            await b.tick(reset=True)
+            await b.tick(reset=True)
+            await b.tick()
+            await b.send(Instruction("add", sew=sew, vl=n, vd=16))
+            await b.drain()
+    assert b.forwarded_admissions > 100
+    assert b.forwarded_returns > 0
+    assert b.return_to_launch and set(b.return_to_launch) == {1}
+    dut._log.info(
+        "Dependent FP: %d completions, %d forwarded admissions, %d immediate returns; "
+        "isolated %s; first-beat gaps %s; %d first-return-to-launch checks at one cycle",
+        b.completed,
+        b.forwarded_admissions,
+        b.forwarded_returns,
+        isolated,
+        {sew: (min(values), max(values)) for sew, values in gaps.items()},
+        len(b.return_to_launch),
     )

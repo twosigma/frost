@@ -107,7 +107,6 @@
     "popcount_u64_n64",
     "saxpy_f32_n64",
     "sha256_block_64",
-    "softmax_poly6_f32_n64",
     "strchr_last_255",
     "strchr_miss_255",
     "strcpy_255",

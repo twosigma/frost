@@ -1335,8 +1335,30 @@ through the existing VRF port. Two instruction contexts retain register masks,
 pending writes and accumulated flags through ordered completion. A single
 operand producer releases its snapshots after its final launch, so a register-
 independent FP instruction can enter while older results drain. Admission checks
-RAW, WAW and WAR against both contexts. Decode
-and scalar NaN-box preparation use the initial register-read stages. The lane
+RAW, WAW and WAR against both contexts. Qualified unmasked FP32/64 arithmetic
+can also consume rounded beats from a finished producer before its writes drain.
+Both instructions must start at element zero, write one register, and use the
+same element width; the consumer cannot require more active elements than the
+producer supplies. Other dependencies retain the register interlock.
+`vec_fp_forward` retains each owner's rounded beats until reuse, and each
+consumer registers the selected values before arithmetic launch. Completion
+can coincide with the final VRF write, while flags remain registered and ordered.
+Admission uses registered producer finish state, and no further reservation may
+follow that finish.
+
+Ordinary streaming work captures its first source group alongside the mask.
+While those snapshots serve the current instruction, the free read addresses
+can prepare a qualified queue candidate. Eligibility and producer length checks
+are registered during preparation. Context hazard queries use the registered
+descriptor, which must match the current candidate before admission with live
+owners. Empty executors retain direct acceptance. The instruction, register
+masks, width, length and start position must stay stable across the VRF read
+latency with no external hazard; conflicting writes restart it unless a rounded
+result supplies that source. A prepared admission
+captures these operands and its decode together. Other admissions retain the
+initial register-read stages for decode and scalar NaN-box preparation. The
+[forwarding design](../../../../docs/vector_fp_forward.md) details ownership
+and the preparation interlocks. The lane
 registers each accepted operand set before enabling an arithmetic unit; returned
 tags and results pass through another register before write formatting.
 A per-lane metadata calendar selects each fixed-latency result. The executor
