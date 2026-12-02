@@ -350,8 +350,8 @@ completed runner durations and allowances are:
 | --- | --- | --- |
 | `prove` | 125 | 600 |
 | `cover` | 266 | 600 |
-| `prefetch_cover` | 69 | 300 |
-| `install_bmc` | 835 | 2,100 |
+| `prefetch_cover` | 72 | 300 |
+| `install_bmc` | 900 | 2,100 |
 
 Each allowance exceeds 2.2 times its measurement. The dedicated 90-minute CI
 job reserves 3,600 seconds for these tasks and 600 for setup: 4,200 seconds,

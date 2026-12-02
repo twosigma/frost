@@ -14434,8 +14434,8 @@ def test_l1d_grant_induction_contract() -> None:
     for task, measured_s in (
         ("prove", 125),
         ("cover", 266),
-        ("prefetch_cover", 69),
-        ("install_bmc", 835),
+        ("prefetch_cover", 72),
+        ("install_bmc", 900),
     ):
         config = formal_task_config("coherence_l1d_grant", task)
         task_options = dict(line.split(maxsplit=1) for line in config["[options]"])
