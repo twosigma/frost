@@ -116,8 +116,10 @@ A station's issue port (port 0 on INT_RS) normally takes the lowest-index ready
 entry. MEM_RS enables `AGE_ISSUE`: when `i_oldest_ready` is high, it takes the
 oldest ready allocation. A bit per pair of rows records their allocation order;
 slot 1 precedes a simultaneous slot 2, and reused rows follow resident rows.
-Flushes remove entries without changing the survivors' order. This option
-requires the generic single-issue selector (`DUAL_ISSUE`,
+Flushes remove entries without changing the survivors' order. Each row's age
+mask includes the issue mode before combining with readiness, so the other
+ready rows are checked in parallel. In index mode the masks are empty. This
+option requires the generic single-issue selector (`DUAL_ISSUE`,
 `PREPARE_ISSUE_CONTROLS` and `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` are off).
 
 The wrapper raises the registered mode when the SQ has fewer than two free

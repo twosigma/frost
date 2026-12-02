@@ -916,15 +916,17 @@ module reservation_station #(
       end
     end
   end
-  function automatic logic [DEPTH-1:0] prioritize_age(input logic [DEPTH-1:0] ready);
-    logic [DEPTH-1:0] selected;
-    begin
-      selected = ready;
-      for (int row = 0; row < DEPTH; row++)
-        for (int other = 0; other < DEPTH; other++)
-          if (ready[other] && age_before[other][row]) selected[row] = 1'b0;
-      prioritize_age = (AGE_ISSUE && i_oldest_ready) ? selected : ready;
+  // Form the age masks from registered state before combining ready entries.
+  // In index order the masks are empty, so all ready entries remain eligible.
+  (* keep = "true" *) logic [DEPTH-1:0] issue_age_mask[DEPTH];
+  for (genvar row = 0; row < DEPTH; row++) begin : gen_issue_age_row
+    for (genvar other = 0; other < DEPTH; other++) begin : gen_issue_age_other
+      assign issue_age_mask[row][other] = AGE_ISSUE && i_oldest_ready && age_before[other][row];
     end
+  end
+  function automatic logic [DEPTH-1:0] prioritize_age(input logic [DEPTH-1:0] ready);
+    for (int row = 0; row < DEPTH; row++)
+      prioritize_age[row] = ready[row] && !(|(ready & issue_age_mask[row]));
   endfunction
   logic [$clog2(DEPTH)-1:0] issue_idx;
   logic any_ready;
