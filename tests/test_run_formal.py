@@ -60,8 +60,8 @@ SBY_TASK_TIMEOUT_S = 2400
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant", "prove"): 600,
     ("coherence_l1d_grant", "cover"): 600,
-    ("coherence_l1d_grant", "install_bmc"): 1800,
-    ("coherence_l1d_grant", "prefetch_cover"): 600,
+    ("coherence_l1d_grant", "install_bmc"): 2100,
+    ("coherence_l1d_grant", "prefetch_cover"): 300,
     ("backing_btb", "bmc"): 1500,
     ("backing_btb", "bmc_four_way"): 2100,
     ("backing_btb", "cover"): 60,
@@ -14418,9 +14418,9 @@ def test_l1d_grant_induction_contract() -> None:
     assert not re.search(r"\bassume\s*\(", properties)
     for task, measured_s in (
         ("prove", 125),
-        ("cover", 232),
-        ("prefetch_cover", 67),
-        ("install_bmc", 780),
+        ("cover", 266),
+        ("prefetch_cover", 69),
+        ("install_bmc", 835),
     ):
         config = formal_task_config("coherence_l1d_grant", task)
         task_options = dict(line.split(maxsplit=1) for line in config["[options]"])

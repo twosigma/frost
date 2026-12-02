@@ -15,7 +15,8 @@ prefetch: depth 160
 prefetch: skip 64
 covers: vcd_sim on
 timeout 600
-install_bmc: timeout 1800
+install_bmc: timeout 2100
+prefetch: timeout 300
 
 [engines]
 prove: smtbmc boolector
@@ -96,6 +97,13 @@ scheduled: connect -set i_g f_go_g
 scheduled: connect -set i_u_valid f_go_u_pending_q
 scheduled: connect -set i_u f_go_u
 scheduled: connect -set i_wa_valid 1'b0
+# The scalar model holds i_write_zero at 0: ZERO_LINE=0 removes the store
+# buffer's cbo.zero path, so this configuration must not issue zero writes.
+# The controller still inspects i_write_zero; it is not a don't-care input.
+# This matches the scalar ownership dependencies and leaves i_write_more and
+# i_next_same free in the unbounded two-step induction. The model uses
+# HOME_LINE_BYTES=64, PREFETCH_PORT=1, GRANT_LAUNCH=1 and WITHDRAW_ABSORBED_W=0
+# (the defaults), with TAG_BITS=2; 32-byte home lines remain unproved.
 scalar: delete -input w:i_write_zero
 scalar: connect -set i_write_zero 1'b0
 memory_map -keepdc

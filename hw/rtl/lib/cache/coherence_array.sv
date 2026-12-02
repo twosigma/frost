@@ -501,8 +501,16 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
 `endif
           .o_read_data(copy_rdata[way])
       );
+`ifdef GRANT_OWNER_PROOF
+`ifndef SNAPSHOT_OWNER_PROOF
+      assign o_f_copy_tags[way*Sets*TagEntryBits+:Sets*TagEntryBits] = '0;
+`endif
+`endif
     end
   end else begin : gen_no_hit_port
+`ifdef GRANT_OWNER_PROOF
+    assign o_f_copy_tags = '0;
+`endif
     for (genvar way = 0; way < WAYS; way++) begin : gen_copy
       assign copy_rdata[way] = '0;
     end
