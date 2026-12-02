@@ -1718,12 +1718,12 @@ package riscv_pkg;
   // Device windows use whole 4 KiB pages. Keep them aligned with the register
   // decode in soc_top.sv (hw/rtl/README.md, "Memory Map"). Its startup
   // checks validate the layout used by the store-issue and DTLB page decodes.
-  localparam logic [19:0] MmioFirstPage  = 20'h4_0000;
-  localparam logic [19:0] MmioLastPage   = 20'h4_0030;
+  localparam logic [19:0] MmioFirstPage = 20'h4_0000;
+  localparam logic [19:0] MmioLastPage = 20'h4_0030;
   localparam logic [19:0] AplicFirstPage = 20'h4_4000;
-  localparam logic [19:0] AplicLastPage  = 20'h4_43FF;
+  localparam logic [19:0] AplicLastPage = 20'h4_43FF;
   localparam logic [19:0] ImsicFirstPage = 20'h4_8000;
-  localparam logic [19:0] ImsicLastPage  = 20'h4_81FF;
+  localparam logic [19:0] ImsicLastPage = 20'h4_81FF;
 
   // Eligible private Normal memory for the optional read-cache/write-through
   // profile. Debug data bypasses L0 to observe transport updates immediately.
@@ -1966,7 +1966,7 @@ package riscv_pkg;
 
   // Offer each PMLEN only when every configured physical region lies below
   // 2**(XLEN-PMLEN-2), as required by the equivalence argument above.
-  localparam bit SsnpmPmlen7  = PmaAddressLimit <= (64'(1) << (XLEN - 7 - 2));
+  localparam bit SsnpmPmlen7 = PmaAddressLimit <= (64'(1) << (XLEN - 7 - 2));
   localparam bit SsnpmPmlen16 = PmaAddressLimit <= (64'(1) << (XLEN - 16 - 2));
 
   // senvcfg.PMM write legalization: an unsupported value keeps the old one.
@@ -3266,7 +3266,7 @@ package riscv_pkg;
   // older than anything in the ROB; until its range is known an entry overlaps
   // everything. A range is up to two segments (one per page): a physical page
   // number and the first and last 32-byte sector index in that page.
-  localparam int unsigned VmtDepth   = 4;
+  localparam int unsigned VmtDepth = 4;
   localparam int unsigned VmtPpnBits = PhysAddrBits - 12;
   typedef struct packed {
     logic                  valid;
@@ -3807,8 +3807,8 @@ package riscv_pkg;
 
       // Instructions that don't need RS (dispatch directly to Reorder Buffer).
       // SRET and DRET ride the MRET machinery.
-      // VTOX, VTOF, VARITH_F, VARITH_C, VLOAD and VSTORE complete from the vector unit at
-      // the ROB head.
+      // VARITH_F, VARITH_C, VLOAD and VSTORE complete from the vector unit at
+      // the ROB head; VTOX and VTOF complete in its off-head path.
       JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_F, VARITH_C, VLOAD, VSTORE:
       get_rs_type = RS_NONE;
 
