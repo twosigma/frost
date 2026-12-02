@@ -500,7 +500,8 @@ module coherence_store_home_free_cover_wrapper #(
   ) dut (
       .i_clk(i_clk),
       .i_store_go((cyc_q >= 9'd8) && (cyc_q[1:0] == 2'd0)),
-      .i_mem_go((cyc_q >= 9'd48) && (cyc_q[1:0] == 2'd3)),
+      .i_mem_go((cyc_q >= 9'd48) && !(PRESSURE && (cyc_q >= 9'd124) && (cyc_q < 9'd144)) &&
+          (cyc_q[1:0] == 2'd3)),
       .i_agent_go(1'b1),
       .i_mem_order_low(mem_order_low_q),
       .i_extra_mask(cyc_q[2] ? 7'h05 : 7'h02),
