@@ -58,6 +58,10 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("coherence_l1d_grant", "prove"): 600,
+    ("coherence_l1d_grant", "cover"): 600,
+    ("coherence_l1d_grant", "install_bmc"): 1800,
+    ("coherence_l1d_grant", "prefetch_cover"): 600,
     ("backing_btb", "bmc"): 1500,
     ("backing_btb", "bmc_four_way"): 2100,
     ("backing_btb", "cover"): 60,
@@ -645,6 +649,16 @@ FORMAL_TARGETS = [
         "coherence_read_stream.sby",
         "Ascending demand streams stay within the look-ahead window and physical page.",
         tasks=("stream_prove", "stream_cover"),
+    ),
+    FormalTarget(
+        "coherence_l1d_grant.sby",
+        "Scalar-stream ownership through non-store grant installation.",
+        tasks=(
+            "prove",
+            "cover",
+            "prefetch_cover",
+            "install_bmc",
+        ),
     ),
     FormalTarget(
         "coherence_l1d.sby",
@@ -2561,6 +2575,8 @@ SBY_TASKS = [
     ),
     ("limit_bmc", "Bounded proof that the runtime occupancy limit caps the writer."),
     ("limit_cover", "The writer stalls at a runtime limit below the RAM's capacity."),
+    ("install_bmc", "Returned and installed bytes for load, LR, AMO and SC witnesses."),
+    ("prefetch_cover", "A stream prefetch grant completes its installation."),
     (
         "coh_l1d_perf_prove",
         "The L1D counter stream equals the direct serializer delayed once.",
@@ -4807,6 +4823,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
+    ("coherence_l1d_grant", "prefetch_cover"): 64,
     ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 64,
     ("axi_coherent_bridge", "cover_soc"): 60,
     ("coherence_l1d", "coh_l1d_zero_cover"): 48,
@@ -6645,6 +6662,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # remaining catch-all shards group short partitions under hang backstops
     # and may not hold any multi-hour (> 120 minute) task.
     allowance_shards = (set(dedicated_shards.values()) - {"Store boundary"}) | {
+        "Coherence grant ownership",
         "Fetch queue and walk-past",
         "Fetch provider and backing BTB",
         "Frontend and predictor",
@@ -6765,6 +6783,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     grant_shard_budgets = {
+        "Coherence grant ownership": (4, 90),
         "Coherence L1D multi-endpoint grant": (4, 200),
         "Coherence L1D grant endpoint 1": (1, 330),
     }
@@ -14324,6 +14343,114 @@ def test_l1d_multi_partitions_complete() -> None:
         ceiling = 660 if grant else 15840
         assert int(opts["timeout"]) <= ceiling
         assert formal_task_timeout_s("coherence_l1d", name) <= ceiling
+
+
+def test_l1d_grant_induction_contract() -> None:
+    """Keep the grant theorem asserted and its dependencies on the matching model."""
+    proof = formal_task_config("coherence_l1d_grant", "prove")
+    script = proof["[script]"]
+    options = dict(line.split(maxsplit=1) for line in proof["[options]"])
+    assert options["mode"] == "prove"
+    assert proof["[engines]"] == ["smtbmc boolector"]
+    assert all(
+        "GRANT_INSTALL_COVER" not in line and "PREFETCH_HINT_COVER" not in line
+        for line in script
+    )
+    assert (
+        "select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
+    ) in script
+    assumed = [line for line in script if line.startswith("chformal -assert2assume")]
+    assert len(assumed) == 2
+    assert all(
+        "p_grant_keeps_modified" not in line and "p_go_" not in line for line in assumed
+    )
+    assert "chformal -assert2assume c:p_snap_*" in assumed
+    assert not any(line.startswith("cutpoint ") for line in script)
+    assert [line for line in script if line.startswith("connect ")] == [
+        "connect -set i_write_zero 1'b0"
+    ]
+
+    def geometry(lines: list[str]) -> dict[str, str]:
+        result = {}
+        for line in lines:
+            words = line.split()
+            if words[0] == "chparam" and words[-1] == "coherence_l1d":
+                for index, word in enumerate(words):
+                    if word == "-set":
+                        result[words[index + 1]] = words[index + 2]
+        return result
+
+    for dependency in ("coh_l1d_stream_owned_prove", "coh_l1d_stream_snapshot_prove"):
+        reference = l1d_task_config(dependency)["[script]"]
+        assert geometry(script) == geometry(reference)
+        l1d_read = next(line for line in script if line.endswith("coherence_l1d.sv"))
+        reference_read = next(
+            line for line in reference if line.endswith("coherence_l1d.sv")
+        )
+        assert l1d_read.replace(" -D GRANT_OWNER_PROOF", "") == reference_read
+        assert [line for line in reference if line.startswith("connect ")] == [
+            "connect -set i_write_zero 1'b0"
+        ]
+        if dependency == "coh_l1d_stream_owned_prove":
+            kept = next(
+                line
+                for line in reference
+                if line.startswith("chformal -assert -remove")
+            )
+            owned_assumptions = next(line for line in assumed if "c:p_owned_*" in line)
+            assert set(owned_assumptions.split()[2:]) == {
+                token for token in kept.split() if token.startswith("c:")
+            }
+            assert not any(
+                line.startswith("chformal -assert2assume") for line in reference
+            )
+    assert geometry(script) == {
+        "CACHE_BYTES": "64",
+        "WAYS": "1",
+        "TAG_BITS": "2",
+        "MISSES": "8",
+        "STREAM_PREFETCH": "1",
+        "ZERO_LINE": "0",
+        "FULL_LINE": "0",
+    }
+    root = Path(__file__).resolve().parents[1]
+    properties = (root / "formal/coherence_l1d_grant_properties.svh").read_text()
+    assert not re.search(r"\bassume\s*\(", properties)
+    for task, measured_s in (
+        ("prove", 125),
+        ("cover", 232),
+        ("prefetch_cover", 67),
+        ("install_bmc", 780),
+    ):
+        config = formal_task_config("coherence_l1d_grant", task)
+        task_options = dict(line.split(maxsplit=1) for line in config["[options]"])
+        limit_s = formal_task_timeout_s("coherence_l1d_grant", task)
+        assert int(task_options["timeout"]) == limit_s
+        assert limit_s >= 2.2 * measured_s
+
+
+def test_l1d_grant_installation_witness_model() -> None:
+    """The installation covers use the bounded byte check's exact input history."""
+    cover = formal_task_config("coherence_l1d_grant", "cover")
+    bounded = formal_task_config("coherence_l1d_grant", "install_bmc")
+
+    def model(config: dict[str, list[str]]) -> list[str]:
+        return [
+            line
+            for line in config["[script]"]
+            if not assertion_command(line) and line != "delete -output w:*"
+        ]
+
+    assert model(cover) == model(bounded)
+    for config, mode in ((cover, "cover"), (bounded, "bmc")):
+        options = dict(line.split(maxsplit=1) for line in config["[options]"])
+        assert options["mode"] == mode and options["depth"] == "48"
+        assert "skip" not in options
+    assert "select -assert-count 7 t:$check r:FLAVOR=assert %i" in bounded["[script]"]
+    assert "select -assert-count 9 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+    assert not any(
+        line.startswith("chformal -assert2assume") for line in bounded["[script]"]
+    )
 
 
 def test_l1d_grant_cases_complete() -> None:

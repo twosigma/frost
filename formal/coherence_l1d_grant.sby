@@ -1,0 +1,128 @@
+[tasks]
+prove scalar plain
+cover scalar covers installs scheduled
+install_bmc scalar scheduled
+prefetch_cover scalar covers prefetch
+
+[options]
+prove: mode prove
+install_bmc: mode bmc
+install_bmc: depth 48
+prove: depth 2
+covers: mode cover
+installs: depth 48
+prefetch: depth 160
+prefetch: skip 64
+covers: vcd_sim on
+timeout 600
+install_bmc: timeout 1800
+
+[engines]
+prove: smtbmc boolector
+install_bmc: smtbmc --nopresat boolector
+covers: btor btormc
+
+[script]
+read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
+read -formal -sv coherence_request_endpoint.sv
+read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
+plain: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_OWNER_PROOF coherence_read_payload.sv coherence_l1d.sv
+scheduled: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_OWNER_PROOF -D GRANT_INSTALL_COVER coherence_read_payload.sv coherence_l1d.sv
+prefetch: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_OWNER_PROOF -D PREFETCH_HINT_COVER coherence_read_payload.sv coherence_l1d.sv
+read -sv -D GRANT_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 -set ZERO_LINE 0 -set FULL_LINE 0 coherence_l1d
+hierarchy -top coherence_l1d
+script free_undefined.ys
+prep -flatten -top coherence_l1d
+prove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_snap_* c:p_owned_* c:p_go_* c:*p_go_* c:p_grant_keeps_modified c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_acquire_read_role c:p_prefetch_owner_conflict c:p_request_payload %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+# These dependencies are proved on the identical scalar stream model.
+prove: select -assert-count 51 c:p_snap_* t:$check %i r:FLAVOR=assert %i
+prove: select -assert-count 22 c:p_go_* t:$check %i r:FLAVOR=assert %i
+prove: chformal -assert2assume c:p_owned_* c:p_selected_kind c:p_path_shadowed c:p_local_failed_owned c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
+prove: chformal -assert2assume c:p_snap_*
+prove: select -assert-count 26 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i
+install_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_go_schedule_* c:p_grant_keeps_modified %u %d
+install_bmc: select -assert-count 7 t:$check r:FLAVOR=assert %i
+~covers: chformal -cover -remove
+covers: chformal -assert -remove
+covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_go_* %d
+installs: chformal -cover -remove c:c_go_prefetch
+installs: select -assert-count 9 t:$check r:FLAVOR=cover %i
+prefetch: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_go_prefetch %d
+prefetch: select -assert-count 1 t:$check r:FLAVOR=cover %i
+covers: delete -output w:*
+# The installation schedule omits ordinary stores, maintenance and fatal stops.
+# Atomic writes remain legal; the unrestricted induction inputs are unaffected.
+scheduled: delete -input w:i_write_atomic w:i_maint_valid w:i_fatal_stop w:i_read_ready w:i_sc_result_ready w:i_d_ready w:i_c_ready w:i_r_ready w:i_w_ready w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done
+scheduled: connect -set i_write_atomic 1'b1
+scheduled: connect -set i_maint_valid 1'b0
+scheduled: connect -set i_fatal_stop 1'b0
+scheduled: connect -set i_read_ready 1'b1
+scheduled: connect -set i_sc_result_ready 1'b1
+scheduled: connect -set i_d_ready 8'hff
+scheduled: connect -set i_c_ready 8'hff
+scheduled: connect -set i_r_ready 1'b1
+scheduled: connect -set i_w_ready 1'b1
+scheduled: connect -set i_cut_admit_ready 1'b1
+scheduled: connect -set i_cut_admit_clean 1'b1
+scheduled: connect -set i_cut_inval_done 1'b1
+# These connections are the schedule's input equalities. Exposing the driver
+# expressions before optimization removes redundant free-input constraints.
+scheduled: delete -input w:i_p_valid w:i_p w:i_read_valid w:i_read_id w:i_read_kind w:i_read_size w:i_read_tag w:i_address w:i_sc_valid w:i_sc_address w:i_sc_size w:i_sc_tag w:i_sc_commit w:i_write_mask w:i_write_sc w:i_write_tag w:i_write_data w:i_reservation_valid w:i_reservation_addr w:i_reservation_size w:i_atomic_protected w:i_g_valid w:i_g w:i_u_valid w:i_u w:i_wa_valid
+scheduled: connect -set i_p_valid f_go_probe_offer
+scheduled: connect -set i_p f_go_check
+scheduled: connect -set i_read_valid f_go_read_offer
+scheduled: connect -set i_read_id f_go_read_id
+scheduled: connect -set i_read_kind f_go_read_kind
+scheduled: connect -set i_read_size 3'd3
+scheduled: connect -set i_read_tag 2'd0
+scheduled: connect -set i_address f_go_cpu_address
+scheduled: connect -set i_sc_valid f_go_sc_offer
+scheduled: connect -set i_sc_address f_go_cpu_address
+scheduled: connect -set i_sc_size 3'd3
+scheduled: connect -set i_sc_tag 2'd0
+scheduled: connect -set i_sc_commit f_go_commit
+scheduled: connect -set i_write_mask f_go_write_mask
+scheduled: connect -set i_write_sc atomic_sc_q
+scheduled: connect -set i_write_tag atomic_tag_q
+scheduled: connect -set i_write_data f_go_written_word
+scheduled: connect -set i_reservation_valid 1'b1
+scheduled: connect -set i_reservation_addr f_go_cpu_address
+scheduled: connect -set i_reservation_size 3'd3
+scheduled: connect -set i_atomic_protected 1'b1
+scheduled: connect -set i_g_valid f_go_grant_offer
+scheduled: connect -set i_g f_go_g
+scheduled: connect -set i_u_valid f_go_u_pending_q
+scheduled: connect -set i_u f_go_u
+scheduled: connect -set i_wa_valid 1'b0
+scalar: delete -input w:i_write_zero
+scalar: connect -set i_write_zero 1'b0
+memory_map -keepdc
+opt -keepdc
+setundef -anyseq
+opt_clean -purge
+check -assert
+
+[files]
+coherence_l1d_grant_schedule.svh
+coherence_l1d_grant_properties.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys
