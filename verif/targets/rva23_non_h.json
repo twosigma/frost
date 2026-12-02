@@ -2135,7 +2135,7 @@
         "RVA23S64"
       ],
       "status": "excluded",
-      "note": "Complete aggregate excluded; S-mode Ssstateen is being implemented separately.",
+      "note": "Complete aggregate excluded because H is absent; the S-mode Ssstateen component is implemented.",
       "enable": {
         "parameters": {},
         "condition": "Requires H, outside this target.",
