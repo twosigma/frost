@@ -349,20 +349,21 @@ async def test_explicit_redirect_after_accepted_window_retargets(dut: Any) -> No
     _drive_pc(dut, DDR_BASE)
     await _wait_window(dut, DDR_BASE)
 
-    # The accepted window points fetch at a cold address whose translation has
-    # not resolved. This becomes the normal next owed ask and sets
-    # accepted_prev_q, but cannot launch memory traffic.
+    # The accepted window points fetch at a cold, translated address. This
+    # becomes the normal next owed ask and sets accepted_prev_q, but the
+    # missing line prevents immediate publication.
     old_ask = DDR_BASE + 0x1000
     _drive_pc(dut, old_ask)
-    dut.i_pa_valid.value = 0
+    dut.i_pa_valid.value = 1
     await FallingEdge(dut.i_clk)
     assert int(dut.accepted_prev_q.value) == 1
     assert int(dut.ask_q.value) == old_ask
+    assert int(dut.ask_pa_valid_q.value) == 1
     assert int(dut.o_instr_valid.value) == 0
 
     # A recovery lands on the cycle right after that accepted window. PC
     # movement alone counts as flow here, so i_retarget must override it and
-    # replace the unresolved ask at the next edge.
+    # replace the resolved ask at the next edge.
     target = DDR_BASE + 0x2000
     _drive_pc(dut, target)
     dut.i_pa_valid.value = 1
@@ -376,7 +377,6 @@ async def test_explicit_redirect_after_accepted_window_retargets(dut: Any) -> No
     dut.i_retarget.value = 0
 
     await _wait_window(dut, target)
-    assert old_ask not in reqs
     assert target in reqs
 
 

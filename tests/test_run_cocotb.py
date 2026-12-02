@@ -5961,10 +5961,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "fetch_provider_direct": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.predecode.test_fetch_provider_errors,"
-            "cocotb_tests.predecode.test_fetch_provider_direct"
+            "cocotb_tests.predecode.test_fetch_provider_direct,"
+            "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Direct instruction-cache hits, conflicts, errors and coincident response/reset/invalidation",
+        description="Direct instruction-cache hits, translation refresh identity, conflicts, errors and coincident response/reset/invalidation",
         verilator_extra_args=(
             "--assert",
             "-GDIRECT_LOOKUP=1",
@@ -6525,9 +6526,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "fetch_provider": CocotbRunConfig(
-        python_test_module="cocotb_tests.predecode.test_fetch_provider",
+        python_test_module=(
+            "cocotb_tests.predecode.test_fetch_provider,"
+            "cocotb_tests.predecode.test_fetch_provider_pair"
+        ),
         hdl_toplevel_module="fetch_provider",
-        description="Cached-DDR fetch windows, line fills, redirects, and invalidation",
+        description="Cached-DDR fetch windows, translation refresh identity, line fills, redirects, and invalidation",
         verilator_extra_args=("--assert",),
     ),
     "frontend_validity_tracker": CocotbRunConfig(

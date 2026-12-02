@@ -74,6 +74,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "prove_direct"): 240,
     ("fetch_shadow_capture", "prove_victim0"): 240,
     ("fetch_shadow_capture", "prove_victim1"): 360,
+    ("fetch_shadow_capture", "prove_pair"): 60,
+    ("fetch_shadow_capture", "prove_pair_direct"): 60,
+    ("fetch_shadow_capture", "cover_pair"): 60,
+    ("fetch_shadow_capture", "cover_pair_direct"): 90,
     ("if_prediction_walk_past", "bmc"): 2700,
     ("if_prediction_walk_past", "continuity"): 1200,
     ("if_prediction_walk_past", "cover"): 60,
@@ -1021,7 +1025,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "fetch_shadow_capture.sby",
         "Fetch shadows and grouped direct-cache writes match qualified captures; "
-        "indexed hits match complete tags",
+        "indexed hits match complete tags; translation refresh preserves window identity",
         tasks=(
             "prove",
             "cover",
@@ -1029,6 +1033,10 @@ FORMAL_TARGETS = [
             "prove_victim1",
             "prove_direct",
             "cover_direct",
+            "prove_pair",
+            "cover_pair",
+            "prove_pair_direct",
+            "cover_pair_direct",
         ),
     ),
     FormalTarget(
@@ -3969,6 +3977,10 @@ SBY_TASKS = [
         "Unbounded fetch-shadow equivalence with the victim store disabled",
     ),
     ("prove_victim1", "Unbounded fetch-shadow equivalence with one victim entry"),
+    ("prove_pair", "Unbounded fetch virtual and physical request identity"),
+    ("cover_pair", "Unresolved fetch steering and later clean publication"),
+    ("prove_pair_direct", "Unbounded direct-fetch request identity"),
+    ("cover_pair_direct", "Direct-fetch unresolved steering and clean publication"),
     ("prove_direct", "Unbounded grouped direct-fetch payload equivalence"),
     ("cover_direct", "Direct-fetch responses coincident with clears and errors"),
     ("bmc_repair", "Bounded equivalence with insertion-time repair enabled"),
@@ -6781,7 +6793,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # Count every proof and mutation, including fallback runner allowances.
     for shard_name, expected_count in (
         ("Fetch queue and walk-past", 5),
-        ("Fetch provider and backing BTB", 14),
+        ("Fetch provider and backing BTB", 18),
         ("Frontend and predictor", 15),
     ):
         assert len(selected_by_shard[shard_name]) == expected_count
@@ -6909,6 +6921,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("fetch_shadow_capture", "prove_direct", 84.39),
         ("fetch_shadow_capture", "prove_victim0", 89.42),
         ("fetch_shadow_capture", "prove_victim1", 148.77),
+        ("fetch_shadow_capture", "prove_pair", 14.00),
+        ("fetch_shadow_capture", "prove_pair_direct", 11.00),
+        ("fetch_shadow_capture", "cover_pair", 18.00),
+        ("fetch_shadow_capture", "cover_pair_direct", 31.00),
         ("if_prediction_walk_past", "bmc", 1162.25),
         ("if_prediction_walk_past", "continuity", 506.65),
         ("if_prediction_walk_past", "cover", 13.14),
