@@ -21,6 +21,7 @@ read -formal -D COHERENCE_ARRAY_RESET_PROMOTE -sv coherence_array.sv coherence_a
 hierarchy -top coherence_array_reset_promote
 script free_undefined.ys
 prep -flatten -top coherence_array_reset_promote
+select -assert-count 5 t:$check r:FLAVOR=assume %i
 select -assert-count 25 t:$check r:FLAVOR=assert %i
 # Keep only the production promotion observer in this directed witness.
 chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_reset_promote_read %d

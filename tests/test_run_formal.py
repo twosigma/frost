@@ -13092,6 +13092,7 @@ def test_array_reset_promotion_model() -> None:
         assert all(
             "-cover -remove" in line for line in script if line.startswith("chformal ")
         )
+        assert "select -assert-count 5 t:$check r:FLAVOR=assume %i" in script
         assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
         options = dict(line.split(maxsplit=1) for line in cfg["[options]"])
         assert options["depth"] == "635"
