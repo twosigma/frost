@@ -7460,7 +7460,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("coherence_sc_wa", "sc_wa_general_cover", 601.15),
         ("coherence_store_home", "cover_free_siblings", 727.06),
         ("coherent_hart_cache", "coh_hart_maint_four_free_cover", 1209),
-        ("fp_forward_wake", "bmc", 1435),
+        ("fp_forward_wake", "bmc", 1443.97),
         ("fp_forward_wake", "delivery_bmc", 2899.37),
         ("rs_payload_twin", "bmc_cdb", 1718.09),
         ("rs_payload_twin", "bmc_cdb_2", 1653.83),
