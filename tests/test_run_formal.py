@@ -71,6 +71,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file_twin", "csr_twin"): 60,
     ("csr_file_twin", "csr_twin_vector"): 60,
     ("fp_engine_twin", "fp_engine_twin"): 60,
+    ("vec_fp_stream", "prove"): 1200,
+    ("vec_fp_stream", "cover"): 1200,
     ("store_queue_twin", "sq_twin"): 120,
     ("store_queue_twin", "sq_twin_cpu"): 120,
     ("id_stage_kill_equiv", "id_kill_equiv"): 120,
@@ -2239,6 +2241,11 @@ FORMAL_TARGETS = [
         "csr_file_twin.sby",
         "CSR file: primitive and portable forms are equivalent with VECTOR=0 and 1.",
         tasks=("csr_twin", "csr_twin_vector"),
+    ),
+    FormalTarget(
+        "vec_fp_stream.sby",
+        "Vector FP destination tags, write data, byte enables and flags remain owned through drain and reset.",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "fp_engine_twin.sby",
@@ -6545,6 +6552,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "Store boundary AMO other home"
         ),
         "coherence_store_boundary_bmc_sc": "Store boundary",
+        "vec_fp_stream_prove": "Vector floating-point stream",
+        "vec_fp_stream_cover": "Vector floating-point stream",
     }
     # Shards sized directly from their tasks' allowances plus CI setup; the
     # remaining catch-all shards group short partitions under hang backstops
@@ -6665,6 +6674,16 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if any(f"[coherence_l1d_{prefix}" in node for prefix in data_prefixes):
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
+    stream_shard = "Vector floating-point stream"
+    assert len(selected_by_shard[stream_shard]) == 2
+    stream_limits = sby_timeouts["vec_fp_stream"]
+    assert stream_limits == {"prove": 1200, "cover": 1200}
+    for task, measured in (("prove", 276.9), ("cover", 43.8)):
+        assert formal_task_timeout_s("vec_fp_stream", task) == stream_limits[task]
+        assert stream_limits[task] >= 2.2 * measured
+    assert 5 * (sum(stream_limits.values()) + FORMAL_SHARD_SETUP_S) < (
+        4 * shard_timeouts_s[stream_shard]
+    )
     grant_shard = "Coherence L1D multi-endpoint grant"
     assert len(selected_by_shard[grant_shard]) == 1
     grant_limit = formal_task_timeout_s("coherence_l1d", "coh_l1d_multi_grant_bmc")
@@ -8354,8 +8373,8 @@ TWIN_COMPARISONS = {
         registers=2,
         clock="i_clk",
         paired_free=1032,
-        gold_only_free=198,
-        gate_only_free=198,
+        gold_only_free=210,
+        gate_only_free=210,
         name_free=True,
         hide_wires=ID_KILL_HIDE_WIRES,
         clean_hidden=True,
@@ -8372,8 +8391,8 @@ TWIN_COMPARISONS = {
         registers=2,
         clock="i_clk",
         paired_free=1126,
-        gold_only_free=226,
-        gate_only_free=226,
+        gold_only_free=256,
+        gate_only_free=256,
         name_free=True,
         hide_wires=ID_KILL_HIDE_WIRES,
         clean_hidden=True,

@@ -1652,6 +1652,11 @@ and none for one that raises none. They also check consecutive element
 launches, register-wide broadcasts without lane transactions, legal widening
 and narrowing aliases, sequential reductions, and reset with live elements
 followed by a new instruction, with both VRF read configurations.
+The `vec_fp_stream` formal target checks destination and flag ownership in the
+production vector FP executor with arbitrary ordered lane returns. Its unbounded
+proof and seven reachability covers complement the arithmetic reference cases;
+the lane abstraction does not replace their rounding, exception or initiation
+interval checks. The formal CI matrix gives these two tasks a dedicated job.
 `vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every
 reciprocal-estimate table index, normal and subnormal exponent boundaries,
 special values, flags and the fixed latency.
