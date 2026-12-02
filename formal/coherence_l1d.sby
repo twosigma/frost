@@ -3,7 +3,11 @@ coh_l1d_perf_prove stream multi perfretime
 coh_l1d_conflict_prove single conflict
 coh_l1d_conflict_multi_prove multi conflict padded
 coh_l1d_conflict_stream_prove stream multi conflict padded
-coh_l1d_bmc single control control_single
+coh_l1d_control_ownership_bmc single control control_single singleparts single_ownership
+coh_l1d_control_grants_bmc single control control_single singleparts single_grants
+coh_l1d_control_probes_bmc single control control_single singleparts single_probes
+coh_l1d_control_stores_bmc single control control_single singleparts single_stores
+coh_l1d_control_paths_bmc single control control_single singleparts single_paths
 coh_l1d_multi_bmc multi control control_multi multiparts multiother padded
 coh_l1d_multi_hold_bmc multi control control_multi multiparts multihold padded
 coh_l1d_multi_atomic_bmc multi control control_multi multiparts multiatomic padded
@@ -210,9 +214,8 @@ nostore: timeout 3600
 # look-ahead admission. Their CI jobs group tasks by measured cost.
 control_single: depth 40
 control_single: timeout 10800
-# The 11,942.61-second CI result needs more than six hours at 2.2x.
-# Retain the model pending the assertion partition described in README.md.
-coh_l1d_bmc: timeout 14400
+# Independent assertion groups on the original depth-40 model.
+singleparts: timeout 21000
 control_multi: timeout 18000
 # The seven assertion groups have no cross-partition assumptions. The grant
 # group is subdivided below without restricting histories. Other measured
@@ -317,7 +320,7 @@ coh_l1d_local_cover: timeout 660
 bufprove: abc pdr
 bufcover: smtbmc boolector
 perfretime: smtbmc boolector
-coh_l1d_bmc: abc bmc3
+singleparts: abc bmc3
 # With zero writes and full-line stores in the model, Glucose finishes the
 # single-endpoint control BMCs in about half the default engine's time.
 # Optimize the combinational AIG before the zero and grant BMCs. The
@@ -855,6 +858,25 @@ bufprove: select -assert-none t:$check r:FLAVOR=cover %i
 bufcover: chformal -assert -remove
 bufcover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 --
+
+# Partition the fully prepared single-endpoint model. The final group is
+# the complement of the four named groups, so unnamed checks remain covered.
+# The only assertion assumption is the original prefetch-conflict lemma.
+singleparts: select -assert-count 218 t:$check r:FLAVOR=assert %i
+single_ownership: select -assert-count 37 t:$check r:FLAVOR=assert %i c:p_atomic_* c:p_local_* c:p_owned_* c:p_bounded_atomic_* c:p_bounded_pending_atomic c:p_bounded_sc_write_done c:p_bounded_local_atomic_idle c:$assert$coherence_l1d.sv:2* c:*coherence_read_payload.sv:* %u %u %u %u %u %u %u %u %i
+single_ownership: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_atomic_* c:p_local_* c:p_owned_* c:p_bounded_atomic_* c:p_bounded_pending_atomic c:p_bounded_sc_write_done c:p_bounded_local_atomic_idle c:$assert$coherence_l1d.sv:2* c:*coherence_read_payload.sv:* %u %u %u %u %u %u %u %u %d
+single_ownership: select -assert-count 37 t:$check r:FLAVOR=assert %i
+single_grants: select -assert-count 41 t:$check r:FLAVOR=assert %i c:p_grant_* c:p_bounded_grant_* c:$assert$coherence_l1d.sv:8* %u %u %i
+single_grants: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_* c:p_bounded_grant_* c:$assert$coherence_l1d.sv:8* %u %u %d
+single_grants: select -assert-count 41 t:$check r:FLAVOR=assert %i
+single_probes: select -assert-count 9 t:$check r:FLAVOR=assert %i c:p_probe_* c:p_bounded_probe_* c:p_cut_hold_exact c:p_snapshot_* c:p_reply_hold c:p_load_payload_held %u %u %u %u %u %i
+single_probes: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_probe_* c:p_bounded_probe_* c:p_cut_hold_exact c:p_snapshot_* c:p_reply_hold c:p_load_payload_held %u %u %u %u %u %d
+single_probes: select -assert-count 9 t:$check r:FLAVOR=assert %i
+single_stores: select -assert-count 52 t:$check r:FLAVOR=assert %i c:p_store_* c:p_borrowed_store_* c:p_block_zero_* c:p_bounded_store_* c:$assert$coherence_l1d.sv:4* %u %u %u %u %i
+single_stores: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_store_* c:p_borrowed_store_* c:p_block_zero_* c:p_bounded_store_* c:$assert$coherence_l1d.sv:4* %u %u %u %u %d
+single_stores: select -assert-count 52 t:$check r:FLAVOR=assert %i
+single_paths: chformal -assert -remove c:p_atomic_* c:p_local_* c:p_owned_* c:p_bounded_atomic_* c:p_bounded_pending_atomic c:p_bounded_sc_write_done c:p_bounded_local_atomic_idle c:$assert$coherence_l1d.sv:2* c:*coherence_read_payload.sv:* c:p_grant_* c:p_bounded_grant_* c:$assert$coherence_l1d.sv:8* c:p_probe_* c:p_bounded_probe_* c:p_cut_hold_exact c:p_snapshot_* c:p_reply_hold c:p_load_payload_held c:p_store_* c:p_borrowed_store_* c:p_block_zero_* c:p_bounded_store_* c:$assert$coherence_l1d.sv:4*
+single_paths: select -assert-count 79 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/lib/cache/coherence_read_stream.sv

@@ -1741,12 +1741,27 @@ jobs:
             budget_convention: allowances
             pytest_filter: coherence_store_home_link_bmc_pressure
             timeout_minutes: 180
-          # The unchanged depth-40 control BMC needs a property partition:
-          # 2.2x its recorded duration exceeds the six-hour ceiling. The fast
-          # budget guard reports this unresolved margin; see formal/README.md.
-          - shard: Coherence L1D control
+          # Independent assertion groups on the original depth-40 model.
+          # Each job uses its recorded plan; no group assumes another group.
+          - shard: Coherence L1D control ownership
             budget_convention: measured
-            pytest_filter: coh_l1d_bmc
+            pytest_filter: coh_l1d_control_ownership_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D control grants
+            budget_convention: measured
+            pytest_filter: coh_l1d_control_grants_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D control probes
+            budget_convention: measured
+            pytest_filter: coh_l1d_control_probes_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D control stores
+            budget_convention: measured
+            pytest_filter: coh_l1d_control_stores_bmc
+            timeout_minutes: 360
+          - shard: Coherence L1D control paths
+            budget_convention: measured
+            pytest_filter: coh_l1d_control_paths_bmc
             timeout_minutes: 360
           # The three-endpoint control assertions have six non-grant groups
           # and the grant family below, all at the original depth.
@@ -1952,7 +1967,7 @@ jobs:
               axi_coherent_bridge or
               (coherence_l1d and not (coherence_l1d_grant or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
               coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or
-              coh_l1d_bmc or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
+              coh_l1d_control_ or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
               coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or
               coh_l1d_multi_grant_ or coh_l1d_multi_acquire_bmc or
               coh_l1d_multi_path_bmc or coh_l1d_zero or coh_l1d_full or coh_l1d_data or
@@ -2068,13 +2083,16 @@ jobs:
               coherence_store_boundary_bmc_intervening or
               coherence_store_boundary_prove_intervening_fatal_sticky or amo or probe)
             timeout_minutes: 330
-          # Composed probe-launch and C2b store_ack boundary checks. The
-          # other-sector BMC needs a property partition: 2.2x its timed-out
-          # invocation exceeds the six-hour ceiling. Its properties are retained,
-          # and the fast budget guard reports the unresolved margin.
+          # The other-sector depth-80 probe model has independent flow and
+          # load-value tasks. The matching cover retains its original model.
           - shard: Store boundary probe launch other
             budget_convention: measured
-            pytest_filter: coherence_store_boundary and probe and other
+            pytest_filter: >-
+              coherence_store_boundary and probe and other and not other_value
+            timeout_minutes: 360
+          - shard: Store boundary probe launch other value
+            budget_convention: measured
+            pytest_filter: coherence_store_boundary_bmc_probe_kept_other_value
             timeout_minutes: 360
           - shard: Store boundary probe launch same
             budget_convention: measured

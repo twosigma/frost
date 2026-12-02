@@ -18,9 +18,6 @@
     "local-proof-additions": {
       "description": "Successful pinned-container runner invocations for the proof additions merged in c112544153201be961871d558971c24a7f8c0e06; whole-invocation seconds from the retained run summaries."
     },
-    "probe-timeout": {
-      "description": "Pinned-container bmc_probe_kept_other invocation stopped by its 10,500-second backstop after 10,503 seconds; censored lower bound, not a passing measurement."
-    },
     "local-sby-additions": {
       "description": "Successful pinned-container SBY elapsed seconds retained in the verification logs for the proof additions merged in c112544153201be961871d558971c24a7f8c0e06. Subsecond completions are rounded up to one second."
     },
@@ -1525,10 +1522,6 @@
       "seconds": 862.41,
       "source": "ci-46098319719"
     },
-    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_bmc]": {
-      "seconds": 11942.61,
-      "source": "ci-46807564232"
-    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_buffer_contract_bmc]": {
       "seconds": 256.47,
       "source": "ci-46749865194"
@@ -2260,11 +2253,6 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_old]": {
       "seconds": 362.23,
       "source": "ci-46807564232"
-    },
-    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_probe_kept_other]": {
-      "seconds": 10503,
-      "source": "probe-timeout",
-      "kind": "timeout_lower_bound"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_probe_kept_same]": {
       "seconds": 3006.09,
