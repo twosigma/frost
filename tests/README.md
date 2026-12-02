@@ -612,7 +612,9 @@ neither optional interface adds queue state or a pipeline cycle.
 Metadata candidates resolve arrival count before drain count, preserving the
 same empty/partial bypass, flush behavior, and cycle-by-cycle queue state.
 `keep` aliases cover used arrival/drain pairs and arrival-selected candidates;
-the other count encodings retain their complete expressions.
+the other count encodings retain their complete expressions. Backpressure
+combines parcel and metadata thresholds in each prepared case before the late
+drain, branch and arrival selections.
 
 Run the source-to-source transition check with:
 
@@ -624,7 +626,7 @@ It extracts the actual queue instance from `if_stage`, also checks default and
 reduced payload widths in both interface modes, and requires zero unmatched
 state bits. Separate all-input checks compare the IF drain and arrival-count
 expressions with the reference. Planted pointer, drain-selector and
-arrival-selector mutations must fail. Scripts,
+arrival-selector and stop-decision mutations must fail. Scripts,
 source hashes, proofs, and counterexamples are saved under
 `sim_build/fetch_queue_equivalence/`.
 

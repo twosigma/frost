@@ -266,14 +266,12 @@ module fetch_parcel_queue #(
   logic [PtrBits-1:0] head_p_by_pop[8];
   logic [3:0] count_ge_p_by_pop[8];
   logic [7:0] count_eq1_p_by_pop;
-  logic [7:0] stop_parcel_p_by_pop;
   logic [3:0][RowBits-1:0] rd_row_p_by_pop[8];
   for (genvar p = 0; p < 8; p++) begin : gen_arrival_select
     assign count_p_by_pop[p] = count_p_cand[push_count][p];
     assign head_p_by_pop[p] = head_p_cand[push_count][p];
     assign count_ge_p_by_pop[p] = count_ge_p_cand[push_count][p];
     assign count_eq1_p_by_pop[p] = count_eq1_p_cand[push_count][p];
-    assign stop_parcel_p_by_pop[p] = stop_parcel_p_cand[push_count][p];
     assign rd_row_p_by_pop[p] = rd_row_p_cand[push_count][p];
   end
 
@@ -470,18 +468,41 @@ module fetch_parcel_queue #(
   assign meta_count_next = i_push_valid ? meta_count_p : meta_count_np;
   assign meta_we_next = i_push_valid ? meta_we_p : meta_we_np;
 
-  // Keep meta_freed off stop_fetch_q by using pre-pop metadata occupancy while
-  // keeping exact post-pop parcel occupancy (count_next >= STOP_PARCEL_THRESH)
-  // so steady-state two-wide draining never triggers spurious fetch pauses.
-  logic stop_fetch_np;
-  logic stop_fetch_p;
+  // Prepare the complete backpressure decision for each arrival and drain.
+  // Metadata uses pre-pop occupancy, while parcels use exact post-pop occupancy.
+  // Keep the metadata OR before every count and branch selection.
+  logic stop_meta_np;
+  logic stop_meta_p;
+  (* keep = "true" *) logic [7:0] stop_fetch_np_cand;
+  logic [7:0] stop_fetch_p_cand[8];
+  (* keep = "true" *) logic [7:0] stop_fetch_choices[2];
+  (* keep = "true" *) logic [7:0] stop_fetch_terms_np;
+  (* keep = "true" *) logic [7:0] stop_fetch_terms_p[2];
   logic stop_fetch_next;
-  assign stop_fetch_np = stop_parcel_np_cand[pop_without_push] ||
-                         (meta_count_q >= MetaCountBits'(STOP_META_THRESH));
-  logic stop_parcel_push;
-  assign stop_fetch_p = stop_parcel_push ||
-                        ((meta_count_q + MetaCountBits'(1)) >= MetaCountBits'(STOP_META_THRESH));
-  assign stop_fetch_next = i_push_valid ? stop_fetch_p : stop_fetch_np;
+  assign stop_meta_np = meta_count_q >= MetaCountBits'(STOP_META_THRESH);
+  assign stop_meta_p  = (meta_count_q + MetaCountBits'(1)) >= MetaCountBits'(STOP_META_THRESH);
+  for (genvar p = 0; p < 8; p++) begin : gen_stop_drain
+    assign stop_fetch_np_cand[p] = stop_parcel_np_cand[p] || stop_meta_np;
+    for (genvar s = 0; s < 8; s++) begin : gen_arrival
+      assign stop_fetch_p_cand[s][p] = stop_parcel_p_cand[s][p] || stop_meta_p;
+    end
+    // Each product fits one LUT before the final balanced reduction. Keep the
+    // drain count, branch decision and arrival validity out of the comparisons.
+    assign stop_fetch_terms_np[p] = !i_push_valid &&
+        (pop_without_push == 3'(p)) && stop_fetch_np_cand[p];
+    for (genvar a = 0; a < 2; a++) begin : gen_choice
+      logic [2:0] arrival_count;
+      logic arrival_case;
+      assign arrival_count = PRECOMPUTED_PUSH_COUNT ?
+          (a == 0 ? i_push_count_notaken : i_push_count_taken) : i_push_count;
+      assign arrival_case = !PRECOMPUTED_PUSH_COUNT ? (a == 0) : (i_push_taken == 1'(a));
+      assign stop_fetch_choices[a][p] = stop_fetch_p_cand[arrival_count][p];
+      assign stop_fetch_terms_p[a][p] = i_push_valid && arrival_case &&
+          (pop_with_push == 3'(p)) && stop_fetch_choices[a][p];
+    end
+  end
+  assign stop_fetch_next = (|stop_fetch_terms_np) ||
+      (|stop_fetch_terms_p[0]) || (|stop_fetch_terms_p[1]);
 
   // Per-bank write controls (at most one write per bank per cycle since push_count <= 4).
   // Write every bank whose tail slot is currently unoccupied (bank_free_q[b]):
@@ -618,8 +639,6 @@ module fetch_parcel_queue #(
       assign count_ge_p_by_pop_value = count_ge_p_by_pop[k];
       (* keep = "true" *) logic count_eq1_p_by_pop_value;
       assign count_eq1_p_by_pop_value = count_eq1_p_by_pop[k];
-      (* keep = "true" *) logic stop_parcel_p_by_pop_value;
-      assign stop_parcel_p_by_pop_value = stop_parcel_p_by_pop[k];
       (* keep = "true" *) logic [4*RowBits-1:0] rd_row_p_by_pop_value;
       assign rd_row_p_by_pop_value = rd_row_p_by_pop[k];
       (* keep = "true" *) logic [3:0] bank_free_p_by_pop_value;
@@ -659,7 +678,6 @@ module fetch_parcel_queue #(
     logic [PtrBits-1:0] tail;
     logic [3:0] count_ge;
     logic count_eq1;
-    logic stop_parcel;
     logic [3:0][RowBits-1:0] rd_row;
     logic [3:0][RowBits-1:0] wr_row;
     logic [3:0] bank_free;
@@ -678,7 +696,6 @@ module fetch_parcel_queue #(
           tail_p_cand[arrival_count],
           count_ge_p_cand[arrival_count][p],
           count_eq1_p_cand[arrival_count][p],
-          stop_parcel_p_cand[arrival_count][p],
           rd_row_p_cand[arrival_count][p],
           wr_row_p_cand[arrival_count],
           bank_free_p_cand[arrival_count][p]
@@ -699,7 +716,6 @@ module fetch_parcel_queue #(
     assign tail_next_push = selected.tail;
     assign count_ge_push = selected.count_ge;
     assign count_eq1_push = selected.count_eq1;
-    assign stop_parcel_push = selected.stop_parcel;
     assign rd_row_p = selected.rd_row;
     assign wr_row_p = selected.wr_row;
     assign bank_free_p = selected.bank_free;
@@ -709,7 +725,6 @@ module fetch_parcel_queue #(
     assign tail_next_push = tail_p_cand[push_count];
     assign count_ge_push = count_ge_p_by_pop[pop_with_push];
     assign count_eq1_push = count_eq1_p_by_pop[pop_with_push];
-    assign stop_parcel_push = stop_parcel_p_by_pop[pop_with_push];
     assign rd_row_p = rd_row_p_by_pop[pop_with_push];
     assign wr_row_p = wr_row_p_cand[push_count];
     assign bank_free_p = bank_free_p_by_pop[pop_with_push];

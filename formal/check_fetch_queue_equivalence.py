@@ -58,11 +58,14 @@ def prove(
     candidate_source = pathlib.Path(candidate_path) if candidate_path else ROOT / RTL
     current = candidate_source.read_bytes()
     if mutation:
-        needle = b"assign head_np_cand[p] = head_q + PtrBits'(pop_np);"
+        if mutation == "stop":
+            needle = b"assign stop_fetch_np_cand[p] = stop_parcel_np_cand[p] || stop_meta_np;"
+            replacement = b"assign stop_fetch_np_cand[p] = stop_parcel_np_cand[p] && stop_meta_np;"
+        else:
+            needle = b"assign head_np_cand[p] = head_q + PtrBits'(pop_np);"
+            replacement = b"assign head_np_cand[p] = head_q + PtrBits'(pop_np) + 1'b1;"
         assert needle in current
-        current = current.replace(
-            needle, b"assign head_np_cand[p] = head_q + PtrBits'(pop_np) + 1'b1;"
-        )
+        current = current.replace(needle, replacement)
     # Adapt the reference interface only. Its state equations are unchanged.
     original_bound = original.replace(
         b"parameter int unsigned STOP_META_THRESH = 6",
@@ -506,5 +509,12 @@ if __name__ == "__main__":
         precomputed_push=True,
     )
     prove("native_reduced", "-GPARCEL_WIDTH=4 -GMETA_WIDTH=4", native=True)
+    prove(
+        "stop_mutation",
+        "-GPARCEL_WIDTH=4 -GMETA_WIDTH=4",
+        mutation="stop",
+        precomputed=True,
+        precomputed_push=True,
+    )
     prove_drain_cofactor()
     prove_arrival_cofactor()
