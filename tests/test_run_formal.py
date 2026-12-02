@@ -129,7 +129,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_sc_wa", "sc_wa_s2_cover"): 3600,
     ("coherence_sc_wa", "sc_wa_s3_cover"): 3600,
     ("coherence_sc_wa", "sc_wa_general_bmc"): 3000,
-    ("coherence_sc_wa", "sc_wa_general_cover"): 1200,
+    ("coherence_sc_wa", "sc_wa_general_cover"): 1500,
     ("coherence_home", "coh_home_control_prove"): 1800,
     ("coherence_home", "coh_home_control64_prove"): 1800,
     ("coherence_home", "coh_home_control64_cover"): 900,
@@ -203,7 +203,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherent_hart_cache", "coh_hart_maint_free_prove"): 7200,
     ("coherent_hart_cache", "coh_hart_maint_four_bmc"): 7200,
     ("coherent_hart_cache", "coh_hart_maint_four_free_bmc"): 4200,
-    ("coherent_hart_cache", "coh_hart_maint_four_free_cover"): 2400,
+    ("coherent_hart_cache", "coh_hart_maint_four_free_cover"): 2700,
     ("coherence_l1d", "coh_l1d_stream_bmc"): 7200,
     ("coherence_l1d", "coh_l1d_stream_hold_bmc"): 3600,
     ("coherence_l1d", "coh_l1d_stream_cover"): 1200,
@@ -325,7 +325,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_home", "cover_pressure"): 900,
     ("coherence_store_home", "link_cover_pressure"): 900,
     ("coherence_store_home", "bmc_free_siblings"): 3600,
-    ("coherence_store_home", "cover_free_siblings"): 1500,
+    ("coherence_store_home", "cover_free_siblings"): 1800,
     ("coherence_store_home", "bmc_free_pressure"): 3600,
     ("coherence_store_home", "bmc_free_pressure_hi"): 3600,
     ("coherence_store_home", "cover_free_pressure"): 4200,
@@ -7164,6 +7164,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence array equivalence four-way",
         "Coherence array equivalence four-way URAM and promote",
         "Coherence store home free",
+        "Coherence store home free pressure",
         "Coherence SC write-allocate proofs",
         "Coherence SC write-allocate covers",
         "Coherence hart maintenance free",
@@ -7335,14 +7336,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Line client links (eight)": 160,
         "Coherence": 260,
         "Coherence harts and CPU": 300,
-        "Coherence hart maintenance free": 195,
+        "Coherence hart maintenance free": 200,
         "Coherence home": 345,
         "Coherence home four-way and UltraRAM": 355,
         "Coherence home fast": 290,
         "Coherence array equivalence four-way": 225,
         "Coherence array equivalence four-way URAM and promote": 270,
-        "Coherence store home free": 360,
-        "Coherence SC write-allocate proofs": 205,
+        "Coherence store home free": 130,
+        "Coherence store home free pressure": 255,
+        "Coherence SC write-allocate proofs": 210,
         "Coherence SC write-allocate covers": 260,
         "Frontend and predictor": 150,
         "Fetch queue and walk-past": 180,
@@ -7375,6 +7377,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence array equivalence four-way",
         "Coherence array equivalence four-way URAM and promote",
         "Coherence store home free",
+        "Coherence store home free pressure",
         "Coherence SC write-allocate proofs",
         "Coherence SC write-allocate covers",
     )
@@ -7454,6 +7457,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert amo_same_limit_s >= 2.2 * measured_s["Store boundary AMO same"]
     # Local task measurements, including the frontend jobs (formal/README.md).
     for target_name, task, result_s in (
+        ("coherence_sc_wa", "sc_wa_general_cover", 564),
+        ("coherence_store_home", "cover_free_siblings", 705),
+        ("coherent_hart_cache", "coh_hart_maint_four_free_cover", 1209),
         ("rs_payload_twin", "bmc_cdb", 1718.09),
         ("rs_payload_twin", "bmc_cdb_2", 1653.83),
         ("rs_payload_twin", "bmc_commit_2", 2426.30),
@@ -12689,9 +12695,9 @@ def test_coherence_sc_wa_contract() -> None:
         "depth": "56",
         "skip": "45",
         "vcd_sim": "on",
-        "timeout": "1200",
+        "timeout": "1500",
     }
-    assert formal_task_timeout_s(target.name, "sc_wa_general_cover") == 1200
+    assert formal_task_timeout_s(target.name, "sc_wa_general_cover") == 1500
     assert gen_cov["[engines]"] == ["btor btormc"]
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_cov["[script]"]
     assert "select -assert-count 8 t:$check r:FLAVOR=cover %i" in gen_cov["[script]"]
@@ -12763,7 +12769,7 @@ def test_store_home_cover_budgets() -> None:
         assert positions[-1] < model.index("setundef -anyseq")
 
     for task, depth, skip, timeout in (
-        ("cover_free_siblings", 260, 105, 1500),
+        ("cover_free_siblings", 260, 105, 1800),
         ("cover_free_pressure", 380, 225, 4200),
     ):
         config = formal_task_config(target.name, task)

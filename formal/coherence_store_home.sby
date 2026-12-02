@@ -42,7 +42,7 @@ cover_pressure: depth 235
 link_cover_pressure: depth 250
 timeout 2400
 compact_covers: timeout 900
-cover_free_siblings: timeout 1500
+cover_free_siblings: timeout 1800
 cover_free_pressure: timeout 4200
 bmc: timeout 900
 bmc_free_siblings: timeout 3600

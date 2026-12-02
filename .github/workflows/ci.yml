@@ -1631,11 +1631,11 @@ jobs:
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))
             timeout_minutes: 300
           # Four-record hart maintenance extended-cover BMC/cover and the
-          # owned-lemma cover: 140 minutes of allowances plus ten minutes for
-          # setup stay below 80% of the 195-minute job.
+          # owned-lemma cover: 145 minutes of allowances plus ten minutes for
+          # setup stay below 80% of the 200-minute job.
           - shard: Coherence hart maintenance free
             pytest_filter: coh_hart_maint_four_free_ or coh_hart_maint_owned_cover
-            timeout_minutes: 195
+            timeout_minutes: 200
           # One-way home control proofs/covers, fill, CMO, writeback, victim and
           # error tasks: 262 minutes of allowances plus ten minutes for setup
           # stay below 80% of the 345-minute job.
@@ -1680,12 +1680,15 @@ jobs:
             pytest_filter: >-
               coherence_store_home and not (coherence_store_home_link or _free_)
             timeout_minutes: 240
-          # Staggered-ready store-home sibling and pressure BMCs and covers:
-          # 275 minutes of allowances plus ten minutes for setup stay below 80%
-          # of the 360-minute job (79.17%).
+          # Directed staggered-ready store-home sibling and pressure checks:
+          # 90 and 190 minutes of allowances, each plus ten minutes for setup,
+          # stay below 80% of their 130- and 255-minute jobs.
           - shard: Coherence store home free
-            pytest_filter: coherence_store_home and _free_
-            timeout_minutes: 360
+            pytest_filter: coherence_store_home and _free_siblings
+            timeout_minutes: 130
+          - shard: Coherence store home free pressure
+            pytest_filter: coherence_store_home and _free_pressure
+            timeout_minutes: 255
           # The link proofs, and the store-home composition with one register
           # stage between the L1D and the home. The sibling BMC's two
           # watched-byte cases (15 minutes each) share a job with the cover;
@@ -1696,11 +1699,11 @@ jobs:
               (coherence_store_home_link and not coherence_store_home_link_bmc_pressure)
             timeout_minutes: 200
           # Composed SC write-allocate induction proofs (four link depths) and
-          # bounded depth-56 general-input BMC/cover: 150 minutes of allowances
-          # plus ten minutes for setup stay below 80% of the 205-minute job.
+          # bounded depth-56 general-input BMC/cover: 155 minutes of allowances
+          # plus ten minutes for setup stay below 80% of the 210-minute job.
           - shard: Coherence SC write-allocate proofs
             pytest_filter: coherence_sc_wa and (prove or general)
-            timeout_minutes: 205
+            timeout_minutes: 210
           # Composed SC write-allocate covers across four link depths: 190
           # minutes of allowances plus ten minutes for setup stay below 80% of
           # the 260-minute job.

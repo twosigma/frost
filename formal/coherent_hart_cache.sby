@@ -45,7 +45,7 @@ four_free_bmc: timeout 4200
 four_free_cover: mode cover
 four_free_cover: vcd_sim on
 four_free_cover: skip 95
-four_free_cover: timeout 2400
+four_free_cover: timeout 2700
 bounded: mode bmc
 bounded: timeout 2400
 # With every register starting free, the four-record bounded task takes

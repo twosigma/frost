@@ -602,13 +602,13 @@ module fp_forward_wake_formal (
       c_engine_issue_and_busy :
       cover (dut.gen_forward_contract.engine_launch_q && dut.gen_forward_contract.engine_busy);
 `ifdef FP_FORWARD_DELIVERY
-      c_offer_multi_entry_fifo_and_held :
+      c_offer_two_entry_fifo_and_held :
       cover (dut.gen_forward_contract.gen_tag[0].offer_q &&
              !dut.gen_forward_contract.gen_tag[0].killed &&
              dut.gen_forward_contract.gen_tag[0].held &&
              (dut.u_fp_shim.g_pipe.fifo_count >= 5'd2));
 `else
-      c_offer_multi_entry_fifo_and_held :
+      c_offer_queued_fifo_and_held :
       cover (dut.gen_forward_contract.gen_tag[0].offer_q &&
              !dut.gen_forward_contract.gen_tag[0].killed &&
              dut.gen_forward_contract.gen_tag[0].held &&
@@ -624,7 +624,10 @@ module fp_forward_wake_formal (
       c_backend_recovery_hold_blocks_fp : cover (recovery_hold && dut.fp_dispatch_pending_valid);
       c_flush_after_head_commit_kills_offer :
       cover (dut.gen_forward_contract.gen_tag[0].offer_q && flush_after_head);
-      c_slot2_mem_and_branch : cover (mem2.valid || branch_upd.valid);
+      c_slot2_branch_update : cover (branch_upd.valid);
+`ifdef FP_FORWARD_SLOT2_MEM
+      c_slot2_mem_dispatch : cover (mem2.valid);
+`endif
 `endif
     end
   end
