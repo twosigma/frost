@@ -3807,8 +3807,8 @@ package riscv_pkg;
 
       // Instructions that don't need RS (dispatch directly to Reorder Buffer).
       // SRET and DRET ride the MRET machinery.
-      // VTOX, VTOF, VARITH_F, VARITH_C, VLOAD and VSTORE complete from the vector unit at
-      // the ROB head.
+      // VARITH_F, VARITH_C, VLOAD and VSTORE complete from the vector unit at
+      // the ROB head; VTOX and VTOF complete in its off-head path.
       JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_F, VARITH_C, VLOAD, VSTORE:
       get_rs_type = RS_NONE;
 
