@@ -7005,8 +7005,10 @@ module cpu_ooo #(
 
   always_comb begin
     completion_owner_mem = '0;
+    // An address-less allocation cannot complete. The RS or translation
+    // stage owns the entry until the address handoff reaches this queue.
     for (int q = 0; q < u_tomasulo.u_lq.DEPTH; q++)
-      if (u_tomasulo.u_lq.lq_valid[q])
+      if (u_tomasulo.u_lq.lq_valid[q] && u_tomasulo.u_lq.lq_addr_valid[q])
         completion_owner_mem[u_tomasulo.u_lq.lq_rob_tag[q]] = 1'b1;
     // Stores retain their address/translation work here until its direct done
     // or fault transfer. A plain SQ entry waiting for commit cannot complete
@@ -7017,15 +7019,24 @@ module cpu_ooo #(
       completion_owner_mem[u_tomasulo.u_dmmu.s1_q.tag] = 1'b1;
     if (u_tomasulo.u_dmmu.s2_valid_q)
       completion_owner_mem[u_tomasulo.u_dmmu.s2_tag_q] = 1'b1;
-    // Only precise uncached stores complete through the SQ response path.
+    // Only precise uncached stores with both operands can complete through
+    // the SQ response path. An SC also needs its success permit or a request
+    // already sent; a failed SC completes through its separate result path.
     // Committed stores may survive ROB tag reuse and cannot own the new entry.
     for (int q = 0; q < u_tomasulo.u_sq.DEPTH; q++)
       if (u_tomasulo.u_sq.PRECISE_UNCACHED && u_tomasulo.u_sq.sq_valid[q] &&
           !u_tomasulo.u_sq.sq_committed[q] && u_tomasulo.u_sq.sq_addr_valid[q] &&
-          u_tomasulo.u_sq.sq_precise_class[q] && !u_tomasulo.u_sq.sq_is_cmo[q])
+          u_tomasulo.u_sq.sq_data_valid[q] && u_tomasulo.u_sq.sq_precise_class[q] &&
+          !u_tomasulo.u_sq.sq_is_cmo[q] &&
+          (!u_tomasulo.u_sq.sq_is_sc[q] || u_tomasulo.u_sq.sq_sent[q] ||
+              (u_tomasulo.u_sq.uncached_sc_permit_q &&
+                  u_tomasulo.u_sq.uncached_sc_tag_q == u_tomasulo.u_sq.sq_rob_tag[q])))
         completion_owner_mem[u_tomasulo.u_sq.sq_rob_tag[q]] = 1'b1;
+    // Translated SCs wait in the address stages until their PA arrives.
+    // Faulting SCs instead hand off to the held fault completion below.
     for (int q = 0; q < u_tomasulo.sc_pending_unit_inst.ScTableDepth; q++)
-      if (u_tomasulo.sc_pending_unit_inst.sct_valid[q])
+      if (u_tomasulo.sc_pending_unit_inst.sct_valid[q] &&
+          u_tomasulo.sc_pending_unit_inst.sct_addr_valid[q])
         completion_owner_mem[u_tomasulo.sc_pending_unit_inst.sct_tag[q]] = 1'b1;
     // LQ output valid pauses during any partial flush, including one younger
     // than this result. The retained stage still owns its surviving tag.
