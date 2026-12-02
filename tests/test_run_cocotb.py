@@ -1894,6 +1894,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
         include_in_pytest=False,
     ),
+    **{
+        f"vec_alloc_fault_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_alloc_fault_test",
+            nic_mac_clocks=False,
+            description=(
+                f"Full-core vector allocation-fault completion at VLEN {vlen}: "
+                "arithmetic, crypto, FP scalar operands and scalar results trap "
+                "under vill, nonzero vstart, reserved SEW and frm"
+            ),
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(
+                ("EXTRA_CFLAGS", f"-DVEC_VLEN={vlen}"),
+                ("COCOTB_MAX_CYCLES", "100000"),
+            ),
+            include_in_pytest=(vlen == 256),
+        )
+        for vlen in (128, 256, 512)
+    },
     "vec_vtype_handoff_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",

@@ -267,7 +267,8 @@
       "zicbop_test": 252,
       "zihpm_test": 108,
       "vec_crypto_irq_test_v128": 4517,
-      "vec_csr_order_test_v256": 1200
+      "vec_csr_order_test_v256": 1200,
+      "vec_alloc_fault_test_v256": 800
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -489,7 +490,8 @@
       "zicbop_test": 90,
       "zihpm_test": 36,
       "vec_crypto_irq_test_v128": 2981,
-      "vec_csr_order_test_v256": 1200
+      "vec_csr_order_test_v256": 1200,
+      "vec_alloc_fault_test_v256": 600
     }
   },
   "job_overhead_seconds": {
@@ -631,6 +633,19 @@
       "measured_seconds": {
         "bram": 2118.978,
         "ddr": 1306.198
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "0c1bdd1c5fdc219d615b359d422b4ad46c7e9ae7",
+      "test_source_sha256": {
+        "sw/apps/vec_alloc_fault_test/main.c": "8335df1b97bcfd8b9485337f96f3cb8c19acab6ed90923ddd11e094de73af37b"
+      },
+      "description": "Full-core vector allocation-fault program including the simulator build; BRAM runs twice after reset and DDR runs once. Planned seconds retain at least a 2.2x allowance.",
+      "program": "vec_alloc_fault_test_v256",
+      "measured_seconds": {
+        "bram": 266.36,
+        "ddr": 242.259
       },
       "allowance_multiplier": 2.2
     }

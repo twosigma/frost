@@ -6669,7 +6669,7 @@ module cpu_ooo #(
         .i_alloc_tag(rob_alloc_resp.alloc_tag),
         .i_alloc_is_varith(vec_alloc_is_varith),
         .i_alloc_fault(vec_alloc_fault),
-        .i_alloc_is_vtox(vec_alloc_is_vtox && !vec_alloc_fault),
+        .i_alloc_is_vtox(vec_alloc_is_vtox),
         .i_alloc_is_vmem(vec_alloc_is_vmem),
         .i_alloc_is_vload(vec_alloc_is_vload),
         .i_alloc_is_vcfg(vec_alloc_is_vcfg),
