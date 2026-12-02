@@ -69,6 +69,9 @@ coh_home_array_uram4_byte31_prove proof uram4 uram4_b31
 coh_home_array_uram4_byte32_prove proof uram4 uram4_b32
 coh_home_array_uram4_byte63_prove proof uram4 uram4_b63
 coh_home_array_uram4_cover covers uram4 uram4_b0
+coh_home_array_uram4_byte31_cover covers uram4 uram4_b31
+coh_home_array_uram4_byte32_cover covers uram4 uram4_b32
+coh_home_array_uram4_byte63_cover covers uram4 uram4_b63
 coh_home_array_cover covers bram_covers
 coh_home_array_uram_cover covers uram_cover
 

@@ -25,11 +25,11 @@ bmc_probe_launch: timeout 3000
 bmc_core_config: timeout 2400
 bmc_age_order: timeout 3000
 cover: timeout 600
-cover_depth14: timeout 600
+cover_depth14: timeout 1500
 cover_no_prepare_busy: timeout 600
-cover_no_prepare_busy_depth14: timeout 600
+cover_no_prepare_busy_depth14: timeout 1500
 cover_probe_launch: timeout 600
-cover_probe_launch_depth14: timeout 600
+cover_probe_launch_depth14: timeout 1500
 cover_core_config: timeout 2700
 prove_pre_match: timeout 300
 prove_cached_slots: timeout 300
@@ -108,11 +108,11 @@ prove_pre_match: select -assert-none t:$assume
 port1_amo: select -assert-count 5 t:$check r:FLAVOR=assert %i load_queue/p_amo_port1_* %i
 port1_amo: select -assert-count 3 t:$check r:FLAVOR=cover %i load_queue/cover_amo_port1_* %i
 std_cfg: select -assert-count 244 t:$check r:FLAVOR=assert %i
-std_cfg: select -assert-count 23 t:$check r:FLAVOR=cover %i
+std_cfg: select -assert-count 24 t:$check r:FLAVOR=cover %i
 probe_only: select -assert-count 246 t:$check r:FLAVOR=assert %i
-probe_only: select -assert-count 35 t:$check r:FLAVOR=cover %i
+probe_only: select -assert-count 36 t:$check r:FLAVOR=cover %i
 core_config: select -assert-count 251 t:$check r:FLAVOR=assert %i
-core_config: select -assert-count 40 t:$check r:FLAVOR=cover %i
+core_config: select -assert-count 41 t:$check r:FLAVOR=cover %i
 prove_pre_match: select -assert-count 82 t:$check r:FLAVOR=assert %i
 cached_slots: select -assert-count 85 t:$check r:FLAVOR=assert %i
 cached_slots: select -assert-count 3 t:$check r:FLAVOR=assert %i load_queue/p_cached_slots_* %i

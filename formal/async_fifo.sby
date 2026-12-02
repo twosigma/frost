@@ -27,10 +27,10 @@ hierarchy -top async_fifo
 script free_undefined.ys
 prep -top async_fifo
 select -assert-count 11 t:$check r:FLAVOR=assert %i
-bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
-cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
-limit_bmc: select -assert-count 8 t:$check r:FLAVOR=cover %i
-limit_cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
+bmc: select -assert-count 9 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
+limit_bmc: select -assert-count 10 t:$check r:FLAVOR=cover %i
+limit_cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc
 bmc_mode: techmap

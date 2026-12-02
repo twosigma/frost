@@ -240,22 +240,32 @@ module async_fifo #(
 `endif
 `ifdef FORMAL
   // Bounded proof under free-running unrelated clocks (sby: multiclock on).
-  // Models the documented overlapping-reset contract: initial and runtime
-  // resets assert both sides until both clocks have observed at least one
-  // reset edge, after which i_rst and o_rst may release independently.
+  // Models the documented overlapping-reset contract without requiring
+  // simultaneous assertion: either side may assert reset first (matching the
+  // NIC's registered TX/RX reset skew). Once a reset episode begins, asserted
+  // resets stay high until both overlap and both clocks have observed at least
+  // one reset edge during that overlap, after which i_rst and o_rst may
+  // release independently.
   logic f_init_done = 1'b0;
   logic f_prev_i_clk = 1'b0;
   logic f_prev_o_clk = 1'b0;
-  logic f_prev_i_rst = 1'b1;
-  logic f_prev_o_rst = 1'b1;
+  logic f_prev_i_rst = 1'b0;
+  logic f_prev_o_rst = 1'b0;
+  logic f_in_rst_ep = 1'b1;
   logic f_w_rst_ticked = 1'b0;
   logic f_r_rst_ticked = 1'b0;
   logic f_saw_delivered = 1'b0;
   logic f_saw_runtime_rst = 1'b0;
+  logic f_saw_wr_first_skew = 1'b0;
+  logic f_saw_rd_first_skew = 1'b0;
   wire  f_i_clk_rose = f_init_done && !f_prev_i_clk && i_clk;
   wire  f_o_clk_rose = f_init_done && !f_prev_o_clk && o_clk;
-  wire  f_new_rst = f_init_done && ((i_rst && !f_prev_i_rst) || (o_rst && !f_prev_o_rst));
-  wire  f_rst_ready = f_init_done && f_w_rst_ticked && f_r_rst_ticked && !f_new_rst;
+  wire  f_new_rst = f_init_done && !f_in_rst_ep &&
+      ((i_rst && !f_prev_i_rst) || (o_rst && !f_prev_o_rst));
+  wire  f_in_overlap = f_init_done && f_prev_i_rst && f_prev_o_rst;
+  wire  f_w_tick_next = f_w_rst_ticked || (f_in_overlap && f_i_clk_rose);
+  wire  f_r_tick_next = f_r_rst_ticked || (f_in_overlap && f_o_clk_rose);
+  wire  f_rst_ready = f_init_done && !f_in_rst_ep && !f_new_rst;
 
   always @($global_clock) begin
     f_init_done  <= 1'b1;
@@ -264,28 +274,32 @@ module async_fifo #(
     f_prev_i_rst <= i_rst;
     f_prev_o_rst <= o_rst;
     if (!f_init_done) begin
+      f_in_rst_ep    <= 1'b1;
       f_w_rst_ticked <= 1'b0;
       f_r_rst_ticked <= 1'b0;
     end else if (f_new_rst) begin
-      // Require both domains to observe a reset edge after the overlapping
-      // runtime reset asserts (rising edges entering this step sampled the
-      // pre-reset level f_prev_*_rst).
+      // Require both domains to observe a reset edge during an overlapping
+      // reset window before either side may release.
+      f_in_rst_ep    <= 1'b1;
       f_w_rst_ticked <= 1'b0;
       f_r_rst_ticked <= 1'b0;
-    end else begin
-      if (f_i_clk_rose && f_prev_i_rst) f_w_rst_ticked <= 1'b1;
-      if (f_o_clk_rose && f_prev_o_rst) f_r_rst_ticked <= 1'b1;
+    end else if (f_in_rst_ep) begin
+      f_w_rst_ticked <= f_w_tick_next;
+      f_r_rst_ticked <= f_r_tick_next;
+      if (f_w_tick_next && f_r_tick_next) f_in_rst_ep <= 1'b0;
     end
     if (f_rst_ready && f_delivered) f_saw_delivered <= 1'b1;
     if (f_saw_delivered && f_new_rst) f_saw_runtime_rst <= 1'b1;
+    if (f_saw_delivered && (f_new_rst || f_in_rst_ep) && i_rst && !o_rst)
+      f_saw_wr_first_skew <= 1'b1;
+    if (f_saw_delivered && (f_new_rst || f_in_rst_ep) && !i_rst && o_rst)
+      f_saw_rd_first_skew <= 1'b1;
   end
 
   always_comb begin
-    if (!f_init_done) begin
-      assume (i_rst && o_rst);
-    end else begin
-      if (f_new_rst) assume (i_rst && o_rst);
-      if (!(f_w_rst_ticked && f_r_rst_ticked)) assume (i_rst && o_rst);
+    if (f_init_done && f_in_rst_ep) begin
+      if (f_prev_i_rst) assume (i_rst);
+      if (f_prev_o_rst) assume (o_rst);
     end
   end
 
@@ -356,8 +370,10 @@ module async_fifo #(
       f_pops <= f_pops + 1'b1;
       if (f_pops == f_watch) begin
         f_delivered <= 1'b1;
-        f_watched_word_in_order : assert (f_seen);
-        f_watched_word_intact : assert (o_data == f_data);
+        if (f_rst_ready) begin
+          f_watched_word_in_order : assert (f_seen);
+          f_watched_word_intact : assert (o_data == f_data);
+        end
       end
     end
   end
@@ -381,6 +397,8 @@ module async_fifo #(
       cover_wrap_watched_delivered : cover (f_delivered && (f_watch >= PtrBits'(DEPTH)));
       cover_skid_full : cover (&skid_valid_q);
       cover_runtime_reset_recovery : cover (f_saw_runtime_rst && f_delivered);
+      cover_staggered_assert_wr_first : cover (f_saw_wr_first_skew && f_delivered);
+      cover_staggered_assert_rd_first : cover (f_saw_rd_first_skew && f_delivered);
     end
   end
   // With a lowered limit the writer stalls at the limit, below the RAM's capacity.

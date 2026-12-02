@@ -634,8 +634,9 @@ module coherence_dma_ingress #(
       end
 `ifdef COHERENCE_DMA_INGRESS_CONTRACT
       c_c_stall_and_early_read_error :
-      cover ($past(o_c_valid && !i_c_ready) && o_c_valid && o_resp_valid && o_resp_error &&
-             phase_q[response_slot_q] != Respond);
+      cover ($past(
+          o_c_valid && !i_c_ready
+      ) && o_c_valid && o_resp_valid && o_resp_error && phase_q[response_slot_q] != Respond);
       c_d_stall_hold : cover ($past(o_d_valid && !i_d_ready) && !i_fatal_stop && o_d_valid);
       c_fatal_stop_active : cover (i_fatal_stop && count_q != 0);
 `endif

@@ -243,7 +243,9 @@ Rows
       if (DATA_BYTE >= 0) begin
         c_equiv_data_hit_held :
         cover (resp_valid[1] && resp_data_valid[1] && resp_hit[1] && written_q[response_row] &&
-               $past(resp_valid[1] && resp_data_valid[1] && !i_resp_ready));
+               $past(
+            resp_valid[1] && resp_data_valid[1] && !i_resp_ready
+        ));
       end
       c_equiv_store_hit :
       cover (store_lookup_q && impl_no_bank && resp_valid[0] && resp_valid[1] &&

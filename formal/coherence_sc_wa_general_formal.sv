@@ -69,7 +69,7 @@ module coherence_sc_wa_general_formal #(
   `FROST_COHERENCE_TYPES(AddrWidth)
 
   logic past_q = 1'b0;
-  wire rst = !past_q;
+  wire  rst = !past_q;
   always_ff @(posedge i_clk) past_q <= 1'b1;
 
   logic store_credit_q;
@@ -168,14 +168,14 @@ module coherence_sc_wa_general_formal #(
 
   logic [L1dMisses-1:0] l1d_d_valid, l1d_d_ready, l1d_c_valid, l1d_c_ready;
   logic [L1dMisses-1:0][AddrWidth+311:0] l1d_d;
-  logic [L1dMisses-1:0][AddrWidth+17:0] l1d_c;
+  logic [L1dMisses-1:0][ AddrWidth+17:0] l1d_c;
   logic l1d_p_valid, l1d_p_ready, l1d_r_valid, l1d_r_ready;
   logic l1d_w_valid, l1d_w_ready, l1d_wa_valid, l1d_wa_ready;
   logic l1d_g_valid, l1d_g_ready, l1d_u_valid, l1d_u_ready;
-  logic [AddrWidth+29:0] home_p;
+  logic [ AddrWidth+29:0] home_p;
   logic [AddrWidth+274:0] l1d_r;
   logic [AddrWidth+259:0] l1d_w;
-  logic [AddrWidth+10:0] home_wa;
+  logic [ AddrWidth+10:0] home_wa;
   logic home_d_valid, home_d_ready, home_c_valid, home_c_ready;
   logic home_g_valid, home_g_ready, home_u_valid, home_u_ready;
   logic [AddrWidth+311:0] home_d;
@@ -342,8 +342,8 @@ module coherence_sc_wa_general_formal #(
       .o_fatal_addr()
   );
 
-  assign l1d_g_valid = home_g_valid && home_g.q.src == 2'd0;
-  assign l1d_u_valid = home_u_valid && home_u.q.src == 2'd0;
+  assign l1d_g_valid  = home_g_valid && home_g.q.src == 2'd0;
+  assign l1d_u_valid  = home_u_valid && home_u.q.src == 2'd0;
   assign home_g_ready = home_g.q.src == 2'd2 ? dma_g_ready : l1d_g_ready;
   assign home_u_ready = home_u.q.src == 2'd2 ? dma_u_ready : l1d_u_ready;
 
@@ -473,6 +473,7 @@ module coherence_sc_wa_general_formal #(
       (hart.wb_addr[1][AddrWidth-1:5] == home_g.addr[AddrWidth-1:5]);
 
   logic read_seen_q, zero_seen_q, dma_wr_seen_q, err_seen_q, multi_ep_seen_q;
+  logic lr_amo_seen_q, maint_seen_q, full_line_hint_seen_q, bp_seen_q;
   always_ff @(posedge i_clk) begin
     if (rst) begin
       read_seen_q <= 1'b0;
@@ -480,9 +481,19 @@ module coherence_sc_wa_general_formal #(
       dma_wr_seen_q <= 1'b0;
       err_seen_q <= 1'b0;
       multi_ep_seen_q <= 1'b0;
+      lr_amo_seen_q <= 1'b0;
+      maint_seen_q <= 1'b0;
+      full_line_hint_seen_q <= 1'b0;
+      bp_seen_q <= 1'b0;
     end else begin
       if (read_valid) read_seen_q <= 1'b1;
+      if (read_valid && (read_kind != 2'd0)) lr_amo_seen_q <= 1'b1;
       if (do_write_zero) zero_seen_q <= 1'b1;
+      if (maint_valid) maint_seen_q <= 1'b1;
+      if (ordinary_store_ok && (write_more || next_same)) full_line_hint_seen_q <= 1'b1;
+      if ((mem_req_valid && !i_mem_req_ready) || (o_read_valid && !i_read_ready) ||
+          (dma_g_hit && !dma_g_ready) || (dma_u_hit && !dma_u_ready))
+        bp_seen_q <= 1'b1;
       if (dma_d_valid && dma_d_ready && dma_d_q.opcode == coherence_pkg::DMAWrite)
         dma_wr_seen_q <= 1'b1;
       if (mem_resp_valid && i_mem_resp_error) err_seen_q <= 1'b1;
@@ -499,6 +510,11 @@ module coherence_sc_wa_general_formal #(
       c_gen_sc_dma_write_probe :
       cover (sc_ep0_grantm && dma_phase_q != DmaIdle && dma_d_q.opcode == coherence_pkg::DMAWrite);
       c_gen_sc_with_mem_error : cover (sc_ep0_grantm && err_seen_q && dma_wr_seen_q);
+      c_gen_sc_with_lr_amo : cover (sc_ep0_grantm && lr_amo_seen_q);
+      c_gen_sc_with_maint : cover (sc_ep0_grantm && maint_seen_q);
+      c_gen_multi_ep_full_line_hints :
+      cover (multi_ep_seen_q && full_line_hint_seen_q && !o_pending_store);
+      c_gen_sc_with_backpressure : cover (sc_ep0_grantm && bp_seen_q);
     end
   end
 endmodule
@@ -510,27 +526,42 @@ module coherence_sc_wa_general_cover_wrapper #(
     parameter int unsigned ADDR_BITS = 9
 ) (
     input logic i_clk,
+    input logic [2:0] i_mode_sel,
     input logic i_sc_req,
     input logic i_mem_resp_error
 );
+  // Latched scenario selector drives only external top-level ports of
+  // coherence_sc_wa_general_formal across ordinary/write-zero, LR/AMO,
+  // maintenance, full-line hints, and active backpressure scenarios.
   logic [5:0] cyc_q = 6'd0;
-  always_ff @(posedge i_clk) if (cyc_q != 6'd63) cyc_q <= cyc_q + 6'd1;
+  logic [2:0] mode_sel_q = 3'd0;
+  always_ff @(posedge i_clk) begin
+    if (cyc_q == 6'd0) mode_sel_q <= i_mode_sel;
+    if (cyc_q != 6'd63) cyc_q <= cyc_q + 6'd1;
+  end
+
+  wire mode_lr = (mode_sel_q == 3'd1);
+  wire mode_maint = (mode_sel_q == 3'd2);
+  wire mode_hints = (mode_sel_q == 3'd3);
+  wire mode_bp = (mode_sel_q == 3'd4);
 
   coherence_sc_wa_general_formal #(
       .ADDR_BITS(ADDR_BITS)
   ) dut (
       .i_clk(i_clk),
-      .i_cpu_addr((cyc_q == 6'd2) ? 9'h080 : 9'h040),
-      .i_read_req(cyc_q == 6'd2),
+      .i_cpu_addr((cyc_q == 6'd2 && !mode_hints) || (mode_hints && (cyc_q == 6'd3)) ? 9'h080 :
+                  (mode_hints && (cyc_q == 6'd6)) ? 9'h048 : 9'h040),
+      .i_read_req(mode_hints ? (cyc_q == 6'd3) : (!mode_maint && (cyc_q == 6'd2))),
       .i_read_id(3'd0),
-      .i_read_kind(2'd0),
+      .i_read_kind(mode_lr ? 2'd1 : 2'd0),
       .i_read_size(3'd3),
-      .i_read_ready(1'b1),
-      .i_store_req(cyc_q == 6'd3),
+      .i_read_ready(!mode_bp || (cyc_q[1:0] != 2'd2)),
+      .i_store_req(mode_hints ? ((cyc_q == 6'd2) || (cyc_q == 6'd6)) :
+                   (!mode_maint && (cyc_q == 6'd3))),
       .i_store_mask(8'hff),
-      .i_write_zero_req(1'b1),
-      .i_write_more(1'b0),
-      .i_next_same(1'b0),
+      .i_write_zero_req(!mode_hints),
+      .i_write_more(mode_hints && (cyc_q == 6'd2)),
+      .i_next_same(mode_hints && (cyc_q == 6'd2)),
       .i_atomic_write_req(1'b1),
       .i_atomic_write_mask(8'hff),
       .i_atomic_protected_extra(1'b1),
@@ -542,19 +573,19 @@ module coherence_sc_wa_general_cover_wrapper #(
       .i_res_valid(1'b1),
       .i_res_addr(9'h000),
       .i_res_size(3'd3),
-      .i_maint_req(1'b0),
-      .i_maint_line(1'b0),
+      .i_maint_req(mode_maint && (cyc_q == 6'd1)),
+      .i_maint_line(mode_maint),
       .i_maint_addr(9'h000),
       .i_cut_admit_ready(1'b1),
       .i_cut_admit_clean(1'b1),
       .i_cut_inval_done(1'b1),
-      .i_dma_req(cyc_q == 6'd6),
+      .i_dma_req(!mode_maint && !mode_hints && (cyc_q == 6'd6)),
       .i_dma_write(1'b1),
       .i_dma_sector(4'h8),
-      .i_dma_g_ready(1'b1),
+      .i_dma_g_ready(!mode_bp || (cyc_q[1:0] != 2'd3)),
       .i_dma_c_valid(1'b0),
-      .i_dma_u_ready(1'b1),
-      .i_mem_req_ready(1'b1),
+      .i_dma_u_ready(!mode_bp || (cyc_q[1:0] != 2'd0)),
+      .i_mem_req_ready(!mode_bp || (cyc_q[1:0] != 2'd1)),
       .i_mem_resp_go(1'b1),
       .i_mem_resp_rot(5'd0),
       .i_mem_resp_error(i_mem_resp_error)

@@ -27,7 +27,19 @@ module coherence_store_home_formal #(
     // cycles to every round trip, so the progress bound grows with it.
     parameter int unsigned LINK_STAGES = 0
 ) (
-    input logic i_clk
+    input logic i_clk,
+    input logic i_store_go,
+    input logic i_mem_go,
+    input logic i_agent_go,
+    input logic i_mem_order_low,
+    input logic [6:0] i_extra_mask,
+    input logic [7:0] i_extra_byte,
+    input logic i_mem_req_ready,
+    input logic i_agent_g_ready,
+    input logic i_agent_u_ready,
+    input logic i_read_ready,
+    input logic i_cut_admit_ready,
+    input logic i_cut_inval_done
 );
   logic requested_q, granted_q, completed_q, completion_sent_q, finished_q;
   localparam int unsigned AddrWidth = 32;
@@ -65,29 +77,37 @@ module coherence_store_home_formal #(
   logic mem_req_stall_q, agent_g_stall_q, agent_u_stall_q;
   logic read_stall_q, cut_admit_stall_q, cut_inval_stall_q;
   logic mem_reordered_seen_q, mem_reordered_overlap_seen_q, backpressure_seen_q;
-  logic store_go, mem_go, mem_order_low;
+  logic mem_delayed_seen_q;
+  logic extra_mask_seen_q, mask_varied_seen_q;
+  logic [6:0] first_extra_mask_q;
+  logic [4:0] mem_oldest_id_q;
+  logic store_go, mem_go, agent_go, mem_order_low;
   logic [6:0] extra_write_mask;
+  logic [55:0] extra_write_data;
   logic mem_req_ready, agent_g_ready, agent_u_ready;
   logic read_ready, cut_admit_ready, cut_inval_done;
   if (FREE_SCHEDULE) begin : gen_free_schedule
-    (* anyconst *) logic any_mem_order_low;
-    (* anyconst *) logic [6:0] any_extra_mask;
-    wire stall_pulse = (cycle_q[2:0] == 3'd2);
-    assign store_go = (cycle_q >= 9'd8) && (cycle_q[1:0] == 2'd1);
-    assign mem_go = (cycle_q >= 9'd48) && (cycle_q[1:0] == 2'd2);
-    assign mem_order_low = any_mem_order_low;
-    assign extra_write_mask = any_extra_mask;
-    assign mem_req_ready = !stall_pulse;
-    assign agent_g_ready = !stall_pulse;
-    assign agent_u_ready = !stall_pulse;
-    assign read_ready = !stall_pulse;
-    assign cut_admit_ready = !stall_pulse;
-    assign cut_inval_done = !stall_pulse;
+    // Unrestricted per-cycle primary inputs for schedule, backpressure,
+    // masks, and memory response timing/ordering in safety verification.
+    assign store_go = i_store_go;
+    assign mem_go = i_mem_go;
+    assign agent_go = i_agent_go;
+    assign mem_order_low = i_mem_order_low;
+    assign extra_write_mask = i_extra_mask;
+    assign extra_write_data = {7{i_extra_byte}};
+    assign mem_req_ready = i_mem_req_ready;
+    assign agent_g_ready = i_agent_g_ready;
+    assign agent_u_ready = i_agent_u_ready;
+    assign read_ready = i_read_ready;
+    assign cut_admit_ready = i_cut_admit_ready;
+    assign cut_inval_done = i_cut_inval_done;
   end else begin : gen_fixed_schedule
     assign store_go = (cycle_q >= 8) && (cycle_q[1:0] == 0);
     assign mem_go = (cycle_q >= 48) && (cycle_q[1:0] == 3);
+    assign agent_go = 1'b1;
     assign mem_order_low = 1'b0;
     assign extra_write_mask = 7'd0;
+    assign extra_write_data = 56'd0;
     assign mem_req_ready = 1'b1;
     assign agent_g_ready = 1'b1;
     assign agent_u_ready = 1'b1;
@@ -96,7 +116,8 @@ module coherence_store_home_formal #(
     assign cut_inval_done = 1'b1;
   end
 
-  wire store_eligible = ready && sent_q < (PRESSURE ? 4 : 2) && (cycle_q >= 8) && !bootstrap &&
+  wire store_eligible = ready && sent_q < (PRESSURE ? 4 : 2) && (FREE_SCHEDULE || cycle_q >= 8) &&
+      !bootstrap &&
       (!PRESSURE || (sent_q < 2 ? (!pending && !(|live_stores) && sent_q == acknowledged_q) :
        pressure_armed_q));
 
@@ -122,8 +143,11 @@ module coherence_store_home_formal #(
       cut_admit_stall_q <= 0;
       cut_inval_stall_q <= 0;
       backpressure_seen_q <= 0;
+      extra_mask_seen_q <= 0;
+      mask_varied_seen_q <= 0;
+      first_extra_mask_q <= 0;
     end else begin
-      write_mask   <= 0;
+      write_mask <= 0;
       read_valid_q <= 0;
       mem_req_stall_q <= !mem_req_ready;
       agent_g_stall_q <= !agent_g_ready;
@@ -138,9 +162,13 @@ module coherence_store_home_formal #(
         pressure_armed_q <= 1;
       if (store_eligible && store_go) begin
         write_mask <= {extra_write_mask, 1'b1};
+        if (|extra_write_mask) extra_mask_seen_q <= 1'b1;
+        if (sent_q == 0) first_extra_mask_q <= extra_write_mask;
+        else if (extra_write_mask != first_extra_mask_q) mask_varied_seen_q <= 1'b1;
         address <= PRESSURE ? First + (32'(sent_q) << 6) : sent_q == 0 ? First : Second;
         write_data <= {
-          56'b0, (sent_q[0] ? second_byte : first_byte) ^ (PRESSURE && sent_q < 2 ? 8'hff : 8'h00)
+          extra_write_data,
+          (sent_q[0] ? second_byte : first_byte) ^ (PRESSURE && sent_q < 2 ? 8'hff : 8'h00)
         };
         sent_q <= sent_q + 1'b1;
         store_wait_q <= 0;
@@ -166,10 +194,10 @@ module coherence_store_home_formal #(
       assert ($countones(live_stores) <= 2);
       assert (acknowledged_q <= sent_q);
       if (!PRESSURE && SECTOR_CASE == 2) assert ($countones(live_stores) <= 1);
-      p_home_store_bounded_progress :
-      assert (cycle_q < ((FREE_SCHEDULE ? (PRESSURE ? 360 : 240) :
-              (PRESSURE || SECTOR_CASE == 2 ? 340 : 220)) + 60 * LINK_STAGES) ||
-          (finished_q && (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q))));
+      if (!FREE_SCHEDULE)
+        p_home_store_bounded_progress :
+        assert (cycle_q < ((PRESSURE || SECTOR_CASE == 2 ? 340 : 220) + 60 * LINK_STAGES) ||
+            (finished_q && (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q))));
     end
   end
   logic mem_valid, mem_write;
@@ -190,7 +218,7 @@ module coherence_store_home_formal #(
       for (int id = 0; id < 32; id++) if (memory_pending_q[id]) response_id = 5'(id);
     end
     response_valid = |memory_pending_q && mem_go;
-    response_data  = '0;
+    response_data = '0;
     if (memory_watched_q[response_id]) response_data[8*watched[5:0]+:8] = memory_byte_q;
   end
   always_ff @(posedge i_clk) begin
@@ -199,23 +227,27 @@ module coherence_store_home_formal #(
       memory_watched_q <= 0;
       memory_byte_q <= 0;
       mem_wait_q <= 0;
+      mem_oldest_id_q <= 0;
+      mem_delayed_seen_q <= 0;
       mem_reordered_seen_q <= 0;
       mem_reordered_overlap_seen_q <= 0;
     end else begin
       if (response_valid) begin
         memory_pending_q[response_id] <= 0;
         mem_wait_q <= 0;
-        if ($countones(memory_pending_q) >= 2) begin
+        if (($countones(memory_pending_q) >= 2) && (response_id != mem_oldest_id_q)) begin
           mem_reordered_seen_q <= 1'b1;
           if (overlap_q) mem_reordered_overlap_seen_q <= 1'b1;
         end
       end else if (|memory_pending_q) begin
+        mem_delayed_seen_q <= 1'b1;
         if (mem_wait_q < 2'd3) mem_wait_q <= mem_wait_q + 2'd1;
       end else begin
         mem_wait_q <= 0;
       end
       if (mem_valid && mem_req_ready) begin
         assert (!memory_pending_q[mem_id]);
+        if (memory_pending_q == '0) mem_oldest_id_q <= mem_id;
         memory_pending_q[mem_id] <= 1;
         memory_watched_q[mem_id] <= mem_addr[31:6] == watched[31:6];
         if (mem_write && mem_addr[31:6] == watched[31:6] && mem_mask[watched[5:0]])
@@ -229,6 +261,9 @@ module coherence_store_home_formal #(
   coh_u_t agent_release;
   logic [5:0] agent_tid_q;
   logic agent_valid, agent_ready, agent_g_valid, agent_c_valid, agent_c_ready, agent_u_valid;
+  logic agent_offer_q;
+  wire agent_eligible = !requested_q && !finished_q && (bootstrap ? cycle_q >= 8 :
+      PRESSURE ? load_grant_q : acknowledged_q == 2 && !pending);
   always_comb begin
     agent_request = '0;
     agent_request.opcode = bootstrap ? coherence_pkg::DMAWrite : coherence_pkg::DMARead;
@@ -236,12 +271,12 @@ module coherence_store_home_formal #(
     agent_request.addr = bootstrap ? Second : watched;
     agent_request.size = 3;
     agent_request.mask = bootstrap ? '1 : '0;
-    agent_valid = !requested_q && !finished_q && (bootstrap ? cycle_q >= 8 :
-        PRESSURE ? load_grant_q : acknowledged_q == 2 && !pending);
+    agent_valid = FREE_SCHEDULE ? agent_offer_q : agent_eligible;
   end
   assign agent_c_valid = completed_q;
   always_ff @(posedge i_clk) begin
     if (rst) begin
+      agent_offer_q <= 0;
       requested_q <= 0;
       granted_q <= 0;
       completed_q <= 0;
@@ -254,8 +289,11 @@ module coherence_store_home_formal #(
     end else begin
       if (agent_valid && agent_ready) begin
         assert (!requested_q && !granted_q && !completed_q && !completion_sent_q);
+        agent_offer_q <= 0;
         requested_q <= 1;
         accepted_request_q <= agent_request;
+      end else if (FREE_SCHEDULE && !agent_offer_q && agent_eligible && agent_go) begin
+        agent_offer_q <= 1;
       end
       if (agent_g_valid && agent_g_ready) begin
         assert (requested_q && !granted_q && !completion_sent_q && !finished_q);
@@ -300,7 +338,10 @@ module coherence_store_home_formal #(
             (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q)));
       end else if (FREE_SCHEDULE) begin : gen_free_covers
         c_free_store_home_done :
-        cover (!rst && finished_q && overlap_q && backpressure_seen_q && (|extra_write_mask) &&
+        cover (!rst && finished_q && overlap_q && backpressure_seen_q &&
+            extra_mask_seen_q && mask_varied_seen_q && mem_delayed_seen_q &&
+            ((!PRESSURE && SECTOR_CASE == 0) ||
+             (mem_reordered_seen_q && mem_reordered_overlap_seen_q)) &&
             (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q)));
       end
     end
@@ -423,5 +464,52 @@ module coherence_store_home_formal #(
       .o_line_resp_id(),
       .o_line_resp_data(),
       .o_line_resp_error()
+  );
+endmodule
+
+// Primary-input witness wrapper for cover_free_siblings and cover_free_pressure.
+// Drives only the external input ports of coherence_store_home_formal with
+// FREE_SCHEDULE=1, so every witness trace is a valid trace of the unconstrained
+// safety BMC.
+module coherence_store_home_free_cover_wrapper #(
+    parameter int unsigned SECTOR_CASE = 0,
+    parameter bit PRESSURE = 1'b0,
+    parameter int unsigned LINK_STAGES = 0
+) (
+    input logic i_clk,
+    input logic i_mem_order_low,
+    input logic [2:0] i_bp_phase
+);
+  logic [8:0] cyc_q = 9'd0;
+  logic mem_order_low_q = 1'b0;
+  logic [2:0] bp_phase_q = 3'd0;
+  always_ff @(posedge i_clk) begin
+    if (cyc_q == 9'd0) begin
+      mem_order_low_q <= i_mem_order_low;
+      bp_phase_q      <= i_bp_phase;
+    end
+    if (!(&cyc_q)) cyc_q <= cyc_q + 9'd1;
+  end
+
+  coherence_store_home_formal #(
+      .SECTOR_CASE(SECTOR_CASE),
+      .PRESSURE(PRESSURE),
+      .COVER_MODE(1'b0),
+      .FREE_SCHEDULE(1'b1),
+      .LINK_STAGES(LINK_STAGES)
+  ) dut (
+      .i_clk(i_clk),
+      .i_store_go((cyc_q >= 9'd8) && (cyc_q[1:0] == 2'd0)),
+      .i_mem_go((cyc_q >= 9'd48) && (cyc_q[1:0] == 2'd3)),
+      .i_agent_go(1'b1),
+      .i_mem_order_low(mem_order_low_q),
+      .i_extra_mask(cyc_q[2] ? 7'h05 : 7'h02),
+      .i_extra_byte(8'h3c),
+      .i_mem_req_ready(cyc_q[2:0] != bp_phase_q),
+      .i_agent_g_ready(cyc_q[2:0] != (bp_phase_q + 3'd2)),
+      .i_agent_u_ready(cyc_q[2:0] != (bp_phase_q + 3'd4)),
+      .i_read_ready(cyc_q[2:0] != (bp_phase_q + 3'd6)),
+      .i_cut_admit_ready(1'b1),
+      .i_cut_inval_done(1'b1)
   );
 endmodule

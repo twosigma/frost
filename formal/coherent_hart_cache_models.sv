@@ -141,11 +141,18 @@ module coherence_l1d #(
   wire evict = 1'b0;
 `elsif COH_MAINT_FOUR
   logic four_records_q = 0;
-  wire  install = four_records_q;
 `ifdef COH_MAINT_FREE_COVER
-  wire  evict = four_records_q && !put_q;
+`ifdef COH_MAINT_COVER
+  wire install = four_records_q;
+  wire evict = four_records_q && !put_q;
 `else
-  wire  evict = 1'b0;
+  (* anyseq *) logic install_any, evict_any;
+  wire install = install_any;
+  wire evict = evict_any;
+`endif
+`else
+  wire install = four_records_q;
+  wire evict = 1'b0;
 `endif
   always_ff @(posedge i_clk) begin
     if (i_rst) four_records_q <= 0;
@@ -169,6 +176,8 @@ module coherence_l1d #(
 `ifdef COH_MAINT_RETAINED
   wire keep_snapshot = 1'b1;
 `elsif COH_MAINT_OWNED
+  wire keep_snapshot = !evict;
+`elsif COH_MAINT_FREE_COVER
   wire keep_snapshot = !evict;
 `else
   wire keep_snapshot = 1'b0;

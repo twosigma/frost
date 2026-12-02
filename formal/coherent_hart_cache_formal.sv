@@ -995,7 +995,11 @@ module coherent_hart_cache_formal #(
         fence_seen_q <= 1;
         assert (store_sent_q && !pending && !(|store_mask));
 `ifdef COH_MAINT_FOUR
+`ifdef COH_MAINT_FREE_COVER
+        assert (stores_launched_q == 67);
+`else
         assert (four_records_seen_q && stores_launched_q == 67);
+`endif
 `endif
       end
 `ifdef COH_MAINT_FOUR

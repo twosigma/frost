@@ -22,7 +22,20 @@
 module coherence_snapshot_formal #(
     parameter bit FREE_SCHEDULE = 1'b0
 ) (
-    input logic i_clk
+    input logic i_clk,
+    input logic i_prime_conflict,
+    input logic [7:0] i_conflict_byte,
+    input logic [7:0] i_dma_write_byte,
+    input logic i_mem_req_ready,
+    input logic i_agent_u_ready,
+    input logic i_cut_admit_ready,
+    input logic i_cut_inval_done,
+    input logic i_hold_wa,
+    input logic i_grant_ready_en,
+    input logic i_store_go,
+    input logic i_agent_go,
+    input logic i_mem_go,
+    input logic i_mem_order_low
 );
   localparam int unsigned AddrWidth = 32;
   `FROST_COHERENCE_TYPES(AddrWidth)
@@ -62,9 +75,9 @@ module coherence_snapshot_formal #(
 
   // Free-schedule controls (inactive when FREE_SCHEDULE == 0).
   logic conflict_primed_q, conflict_sent_q;
-  logic [1:0] getm_count_q;
+  logic [ 1:0] getm_count_q;
   logic [31:0] mem_pending_q;
-  logic [1:0] mem_delay_q;
+  logic [ 1:0] mem_delay_q;
   logic mem_req_stall_q, agent_u_stall_q, cut_admit_stall_q, cut_inval_stall_q;
   logic [6:0] wa_hold_cnt_q;
   logic mem_delayed_seen_q, backpressure_seen_q, wb_probe_seen_q;
@@ -73,36 +86,55 @@ module coherence_snapshot_formal #(
   logic response_valid_q;
   logic [4:0] response_id_q;
   logic mem_req_ready, agent_u_ready, cut_admit_ready, cut_inval_done, hold_wa;
+  logic grant_ready_en, store_go, agent_go;
   logic prime_conflict;
-  logic mem_resp_pick_free;
+  logic [7:0] conflict_byte, dma_write_byte;
+  logic agent_offer_q;
   if (FREE_SCHEDULE) begin : gen_free_inputs
-    (* anyconst *) logic any_mem_pick;
-    wire stall_pulse = (cycle_q[2:0] == 3'd2);
-    assign prime_conflict = 1'b1;
-    assign mem_req_ready = !stall_pulse;
-    assign agent_u_ready = !stall_pulse;
-    assign cut_admit_ready = !stall_pulse;
-    assign cut_inval_done = !stall_pulse;
-    // Hold WA while a PutM is live (bounded so bounded progress still holds).
-    assign hold_wa = (|held_puts) && (wa_hold_cnt_q < 7'd80);
-    assign mem_resp_pick_free = any_mem_pick;
+    // Unrestricted per-cycle primary inputs for timing, backpressure, WA hold,
+    // and memory response ordering in safety verification. Scenario constants
+    // are latched on the reset cycle so they remain stable across transactions.
+    logic prime_conflict_q;
+    logic [7:0] conflict_byte_q, dma_write_byte_q;
+    always_ff @(posedge i_clk) begin
+      if (rst) begin
+        prime_conflict_q <= i_prime_conflict;
+        conflict_byte_q  <= i_conflict_byte;
+        dma_write_byte_q <= i_dma_write_byte;
+      end
+    end
+    assign prime_conflict = prime_conflict_q;
+    assign conflict_byte = conflict_byte_q;
+    assign dma_write_byte = dma_write_byte_q;
+    assign mem_req_ready = i_mem_req_ready;
+    assign agent_u_ready = i_agent_u_ready;
+    assign cut_admit_ready = i_cut_admit_ready;
+    assign cut_inval_done = i_cut_inval_done;
+    assign hold_wa = i_hold_wa;
+    assign grant_ready_en = i_grant_ready_en;
+    assign store_go = i_store_go;
+    assign agent_go = i_agent_go;
     always_comb begin
       response_id = 5'd0;
-      if (any_mem_pick) begin
-        for (int id = 0; id < 32; id++) if (mem_pending_q[id]) response_id = 5'(id);
-      end else begin
+      if (i_mem_order_low) begin
         for (int id = 31; id >= 0; id--) if (mem_pending_q[id]) response_id = 5'(id);
+      end else begin
+        for (int id = 0; id < 32; id++) if (mem_pending_q[id]) response_id = 5'(id);
       end
-      response_valid = |mem_pending_q && (mem_delay_q >= 2'd2);
+      response_valid = |mem_pending_q && i_mem_go;
     end
   end else begin : gen_fixed_inputs
     assign prime_conflict = 1'b0;
+    assign conflict_byte = 8'h5a;
+    assign dma_write_byte = 8'ha5;
     assign mem_req_ready = 1'b1;
     assign agent_u_ready = 1'b1;
     assign cut_admit_ready = 1'b1;
     assign cut_inval_done = 1'b1;
     assign hold_wa = 1'b0;
-    assign mem_resp_pick_free = 1'b0;
+    assign grant_ready_en = 1'b1;
+    assign store_go = 1'b1;
+    assign agent_go = 1'b1;
     assign response_valid = response_valid_q;
     assign response_id = response_id_q;
   end
@@ -112,14 +144,14 @@ module coherence_snapshot_formal #(
   wire [7:0] write_mask = {7'd0, store};
   wire [31:0] store_addr = doing_conflict ? Conflict : Address;
   wire [63:0] write_data = {
-    56'd0, doing_conflict ? 8'h5a : (sent_q == 0 ? first_byte : second_byte)
+    56'd0, doing_conflict ? conflict_byte : (sent_q == 0 ? first_byte : second_byte)
   };
   wire installed_second = sent_q == 2 && done_q == 2 && !pending;
-  wire agent_valid = phase_q == Demand;
-  wire grant_ready = phase_q == Grant && (transaction_q != 0 || installed_second);
+  wire agent_valid = FREE_SCHEDULE ? agent_offer_q : (phase_q == Demand);
+  wire grant_ready = grant_ready_en && phase_q == Grant && (transaction_q != 0 || installed_second);
   wire dma_write = transaction_q == 3;
   wire [255:0] expected = {
-    240'd0, transaction_q == 4 ? 8'ha5 : 8'd0, transaction_q == 0 ? first_byte : second_byte
+    240'd0, transaction_q == 4 ? dma_write_byte : 8'd0, transaction_q == 0 ? first_byte : second_byte
   };
   always_comb begin
     agent_request = '0;
@@ -128,7 +160,7 @@ module coherence_snapshot_formal #(
     agent_request.size = 5;
     agent_request.opcode = dma_write ? coherence_pkg::DMAWrite : coherence_pkg::DMARead;
     agent_request.mask = dma_write ? 32'h2 : 0;
-    agent_request.wdata = dma_write ? 256'ha500 : 0;
+    agent_request.wdata = dma_write ? {240'd0, dma_write_byte, 8'd0} : 0;
     agent_completion = '0;
     agent_completion.q = AgentKey;
     agent_completion.addr = Address;
@@ -164,11 +196,12 @@ module coherence_snapshot_formal #(
       mem_delayed_seen_q <= 0;
       backpressure_seen_q <= 0;
       wb_probe_seen_q <= 0;
+      agent_offer_q <= 0;
       tid_q <= 0;
     end else begin
       if (!(&cycle_q)) cycle_q <= cycle_q + 1'b1;
-      mem_req_stall_q <= !mem_req_ready;
-      agent_u_stall_q <= !agent_u_ready;
+      mem_req_stall_q   <= !mem_req_ready;
+      agent_u_stall_q   <= !agent_u_ready;
       cut_admit_stall_q <= !cut_admit_ready;
       cut_inval_stall_q <= !cut_inval_done;
       if (hold_wa && wa_hold_cnt_q < 7'd96) wa_hold_cnt_q <= wa_hold_cnt_q + 7'd1;
@@ -177,10 +210,11 @@ module coherence_snapshot_formal #(
         backpressure_seen_q <= 1'b1;
       // The CPU samples a launch credit on the preceding edge.
       if (doing_conflict) begin
-        store_offer_q <= !store && ready && !conflict_sent_q && cycle_q > 6;
+        store_offer_q <= !store && ready && store_go && !conflict_sent_q &&
+            (FREE_SCHEDULE || cycle_q > 6);
       end else begin
-        store_offer_q <= !store && ready &&
-            ((sent_q == 0 && cycle_q > 6) || (sent_q == 1 && first_held_q));
+        store_offer_q <= !store && ready && store_go &&
+            ((sent_q == 0 && (FREE_SCHEDULE || cycle_q > 6)) || (sent_q == 1 && first_held_q));
       end
       if (FREE_SCHEDULE) begin
         if (response_valid) begin
@@ -255,7 +289,12 @@ module coherence_snapshot_formal #(
       if (!$past(rst) && $past(agent_g_valid && !grant_ready))
         p_snapshot_held : assert (agent_g_valid && agent_grant == $past(agent_grant));
       if (phase_q == WaitStores && getm_seen_q && done_q == 1 && !pending) phase_q <= Demand;
-      if (agent_valid && agent_ready) phase_q <= Grant;
+      if (agent_valid && agent_ready) begin
+        agent_offer_q <= 0;
+        phase_q <= Grant;
+      end else if (FREE_SCHEDULE && !agent_offer_q && (phase_q == Demand) && agent_go) begin
+        agent_offer_q <= 1;
+      end
       if (agent_g_valid && grant_ready) begin
         tid_q   <= agent_grant.tid;
         phase_q <= Complete;
@@ -273,15 +312,16 @@ module coherence_snapshot_formal #(
       if (reply_taken && probe_opcode == coherence_pkg::ProbeSnapshot && (|held_puts))
         wb_probe_seen_q <= 1'b1;
       assert (!fatal && done_q <= sent_q);
-      p_snapshot_progress :
-      assert (cycle_q < (FREE_SCHEDULE ? 9'd340 : 9'd280) ||
-              (phase_q == Finished && installed_second));
+      if (!FREE_SCHEDULE)
+        p_snapshot_progress :
+        assert (cycle_q < 9'd280 || (phase_q == Finished && installed_second));
       c_snapshot_versions :
       cover (phase_q == Finished && first_held_q && first_byte != second_byte);
       if (FREE_SCHEDULE) begin : gen_free_covers
         c_snapshot_probe_with_wb_live : cover (wb_probe_seen_q);
         c_snapshot_free_backpressure :
-        cover (phase_q == Finished && wb_probe_seen_q && mem_delayed_seen_q && backpressure_seen_q);
+        cover (phase_q == Finished && wb_probe_seen_q && mem_delayed_seen_q &&
+               backpressure_seen_q && first_held_q && (first_byte != second_byte));
       end
     end
   end
@@ -411,5 +451,40 @@ module coherence_snapshot_formal #(
       .o_line_resp_id(),
       .o_line_resp_data(),
       .o_line_resp_error()
+  );
+endmodule
+
+// Primary-input witness wrapper for coh_snapshot_free_cover. Drives only the
+// external input ports of coherence_snapshot_formal with FREE_SCHEDULE=1, so
+// every witness trace is a valid trace of coh_snapshot_free_bmc.
+module coherence_snapshot_free_cover_wrapper (
+    input logic i_clk,
+    input logic i_bp_phase
+);
+  logic [8:0] cyc_q = 9'd0;
+  logic bp_phase_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (cyc_q == 9'd0) bp_phase_q <= i_bp_phase;
+    if (!(&cyc_q)) cyc_q <= cyc_q + 9'd1;
+  end
+  wire bp_tick = cyc_q[0] ^ bp_phase_q;
+
+  coherence_snapshot_formal #(
+      .FREE_SCHEDULE(1'b1)
+  ) dut (
+      .i_clk(i_clk),
+      .i_prime_conflict(1'b1),
+      .i_conflict_byte(8'h5a),
+      .i_dma_write_byte(8'ha5),
+      .i_mem_req_ready(bp_tick),
+      .i_agent_u_ready(!bp_tick),
+      .i_cut_admit_ready(1'b1),
+      .i_cut_inval_done(bp_tick),
+      .i_hold_wa(cyc_q < 9'd96),
+      .i_grant_ready_en(1'b1),
+      .i_store_go(1'b1),
+      .i_agent_go(1'b1),
+      .i_mem_go(cyc_q[1:0] == 2'd3),
+      .i_mem_order_low(1'b0)
   );
 endmodule

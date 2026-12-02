@@ -18,24 +18,24 @@ module wfi_commit_guard_formal (
     input logic i_clk,
     input logic i_rst,
 
-    input logic        i_legal_head_wfi,
-    input logic        i_head_stored_ready,
-    input logic        i_slot1_ready,
-    input logic        i_unrelated_commit_hold,
-    input logic        i_csr_commit_fire,
-    input logic        i_trap_mret_commit_hold_q,
-    input logic        i_trap_pending,
-    input logic        i_mret_start,
-    input logic        i_trap_drain_wait,
-    input logic        i_coherent_head_protected,
-    input logic        i_step_done_set,
-    input logic        i_step_done_q,
-    input logic        i_step_armed_q,
-    input logic        i_coherent_retire_hold,
-    input logic        i_fatal_stop,
-    input logic        i_jal_mispredict_retired,
-    input logic        i_commit_recovery,
-    input logic        i_full_flush,
+    input logic i_legal_head_wfi,
+    input logic i_head_stored_ready,
+    input logic i_slot1_ready,
+    input logic i_unrelated_commit_hold,
+    input logic i_csr_commit_fire,
+    input logic i_trap_mret_commit_hold_q,
+    input logic i_trap_pending,
+    input logic i_mret_start,
+    input logic i_trap_drain_wait,
+    input logic i_coherent_head_protected,
+    input logic i_step_done_set,
+    input logic i_step_done_q,
+    input logic i_step_armed_q,
+    input logic i_coherent_retire_hold,
+    input logic i_fatal_stop,
+    input logic i_jal_mispredict_retired,
+    input logic i_commit_recovery,
+    input logic i_full_flush,
 
     input logic        i_debug_allows_seed,
     input logic        i_higher_arm_d,
@@ -153,8 +153,7 @@ module wfi_commit_guard_formal (
     // a waiting head WFI, slot 1 was ready; unconditionally, the seeded head
     // was a legal non-discarded WFI and interrupt_resume_pc carries its PC+4.
     if (reset_seen && i_wfi_arm_q) begin
-      if (!$past(wfi_preserved_hold))
-        p_wfi_arm_passes_slot1_gate : assert ($past(i_slot1_ready));
+      if (!$past(wfi_preserved_hold)) p_wfi_arm_passes_slot1_gate : assert ($past(i_slot1_ready));
       p_wfi_arm_legal_not_discarded :
       assert ($past(
           i_legal_head_wfi && !i_full_flush && !i_commit_recovery && i_debug_allows_seed &&

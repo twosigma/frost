@@ -338,10 +338,8 @@ module imsic_file #(
     if (sel == 8'h70) f_ireg = aplic_q ? 64'h4000_0000 : 64'(deliver_q);
     if (sel == 8'h72) f_ireg = 64'(eithreshold_q);
     for (int w = 0; w < int'(NumWords); w++) begin
-      if (sel == 8'(8'h80 + 2 * w))
-        f_ireg = (w == 0) ? {eip_q[63:1], 1'b0} : eip_q[64*w+:64];
-      if (sel == 8'(8'hC0 + 2 * w))
-        f_ireg = (w == 0) ? {eie_q[63:1], 1'b0} : eie_q[64*w+:64];
+      if (sel == 8'(8'h80 + 2 * w)) f_ireg = (w == 0) ? {eip_q[63:1], 1'b0} : eip_q[64*w+:64];
+      if (sel == 8'(8'hC0 + 2 * w)) f_ireg = (w == 0) ? {eie_q[63:1], 1'b0} : eie_q[64*w+:64];
     end
   endfunction
 `else
@@ -403,17 +401,17 @@ module imsic_file #(
       f_msip_b_eq[b] = (f_msi_id_p[5:0] == 6'(b));
     end
     f_claimed_p = '0;
-    f_eip_wr_p = '0;
-    f_eie_wr_p = '0;
+    f_eip_wr_p  = '0;
+    f_eie_wr_p  = '0;
     f_msi_hit_p = '0;
     for (int w = 0; w < int'(NumWords); w++) begin
-      f_eip_wr_p[64*w+:64] = {64{f_we_p && (f_sel_p == 8'(8'h80 + 2 * w))}};
-      f_eie_wr_p[64*w+:64] = {64{f_we_p && (f_sel_p == 8'(8'hC0 + 2 * w))}};
+      f_eip_wr_p[64*w+:64]  = {64{f_we_p && (f_sel_p == 8'(8'h80 + 2 * w))}};
+      f_eie_wr_p[64*w+:64]  = {64{f_we_p && (f_sel_p == 8'(8'hC0 + 2 * w))}};
       f_claimed_p[64*w+:64] = (f_claim_p && f_topp_w_eq[w]) ? f_topp_b_eq : 64'b0;
       f_msi_hit_p[64*w+:64] = (f_msi_p && f_msip_w_eq[w]) ? f_msip_b_eq : 64'b0;
     end
-    f_claimed_p[0] = 1'b0;
-    f_msi_hit_p[0] = 1'b0;
+    f_claimed_p[0]  = 1'b0;
+    f_msi_hit_p[0]  = 1'b0;
     f_after_claim_p = f_eip_p & ~f_claimed_p;
   end
 `else
@@ -514,7 +512,7 @@ module imsic_file #(
     end
     f_eip_next_exp[0] = 1'b0;
     f_eie_next_exp[0] = 1'b0;
-    f_cand_p_min_ok = (top_q == '0) ? (f_cand_p == '0) : (f_cand_below_top == '0);
+    f_cand_p_min_ok   = (top_q == '0) ? (f_cand_p == '0) : (f_cand_below_top == '0);
   end
 
   // Combinational priority-tree lemmas for IMSIC_VECTOR_ASSERTS: proved on the

@@ -276,8 +276,11 @@ module coherence_line_bridge #(
         c_late_fatal_release : cover (i_fatal_stop && phase_q == Release && f_response_debt_q);
         c_late_dma_write_resp :
         cover (o_resp_valid &&
-               (SOURCE != 2 || (demand_q.opcode == coherence_pkg::DMAWrite && demand_q.non_alloc)) &&
-               $past(i_u_valid && o_u_ready));
+               (SOURCE != 2 ||
+                (demand_q.opcode == coherence_pkg::DMAWrite && demand_q.non_alloc)) &&
+               $past(
+            i_u_valid && o_u_ready
+        ));
       end
     end
   end

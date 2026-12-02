@@ -3310,7 +3310,11 @@ module coherence_home #(
 `ifdef COHERENCE_HOME_BMC4_COVER
   if (ULTRA) begin : gen_bmc4_ultra_cover
     always_ff @(posedge i_clk)
-      if (!i_rst) c_control4_ultra_spec_wait : cover (run && (|f_spec_wait_valid_q));
+      if (!i_rst) begin
+        c_control4_ultra_spec_wait : cover (run && (|f_spec_wait_valid_q));
+        c_control4_ultra_excl :
+        cover (run && array_response && (streaming_exclude != '0) && decision_fill);
+      end
   end
 `endif
 `endif

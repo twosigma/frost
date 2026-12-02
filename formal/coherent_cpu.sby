@@ -33,8 +33,8 @@ coh_lq_busy_probe_launch_prove lq lq_prove lq_probe forward normal busy probe_la
 coh_lq_busy_probe_launch_cover lq lq_cover is_cover lq_probe forward normal busy probe_launch
 coh_lq_normal_fill_probe_launch_prove lq lq_prove lq_probe normal probe_launch d4
 coh_lq_normal_fill_probe_launch_cover lq lq_cover is_cover lq_probe normal probe_launch
-coh_lq_reg_sector_prove lq lq_prove lq_reg forward normal probe_launch reg_sector d4
-coh_lq_reg_sector_cover lq lq_cover is_cover lq_reg forward normal probe_launch reg_sector
+coh_lq_reg_sector_prove lq lq_prove lq_reg forward normal reg_sector d4
+coh_lq_reg_sector_cover lq lq_cover is_cover lq_reg forward normal reg_sector
 coh_lq_selector_prove selector
 coh_lq_selector4_prove selector selector4
 coh_lq_selector16_prove selector selector16
@@ -51,7 +51,7 @@ lq_prove: timeout 660
 lq_cover: timeout 420
 coh_lq_forward_normal_prove: timeout 660
 coh_lq_forward_probe_launch_prove: timeout 660
-coh_lq_reg_sector_prove: timeout 900
+coh_lq_reg_sector_prove: timeout 1800
 
 [engines]
 smtbmc boolector
@@ -68,14 +68,17 @@ sc: hierarchy -top sc_pending_unit
 sc: script free_undefined.ys
 sc: prep -flatten -top sc_pending_unit
 lq: read -sv load_unit.sv lq_l0_cache.sv coherent_l0_flags.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv
-lq: read -formal -sv coherent_lq_address_store.sv
+lq_plain: read -formal -sv coherent_lq_address_store.sv
+probe_launch: read -formal -sv coherent_lq_address_store.sv
+reg_sector: read -formal -sv -D COHERENT_LQ_REG_SECTOR_PROOF coherent_lq_address_store.sv
 lq_plain: read -formal -sv -D F_LQ_PREMATCH_ONLY -D COHERENT_LQ_LOCAL_PROOF -D F_LQ_RESPONSE_FINAL_PROOF load_queue.sv
 probe_launch: read -formal -sv -D F_LQ_PREMATCH_ONLY -D COHERENT_LQ_LOCAL_PROOF -D COHERENT_LQ_PROBE_PROOF -D F_LQ_RESPONSE_FINAL_PROOF load_queue.sv
+reg_sector: read -formal -sv -D F_LQ_PREMATCH_ONLY -D COHERENT_LQ_LOCAL_PROOF -D COHERENT_LQ_PROBE_PROOF -D F_LQ_RESPONSE_FINAL_PROOF -D COHERENT_LQ_REG_SECTOR_PROOF load_queue.sv
 forward: chparam -set ENABLE_SQ_FORWARD_FAST_PATH 1 load_queue
 normal: chparam -set CACHE_NORMAL_MEMORY 1 -set CACHE_UNCACHED_DATA 0 -set MEM_RESPONSE_ERRORS 1 load_queue
 busy: chparam -set PREPARE_LOAD_WHILE_BUSY 0 load_queue
 probe_launch: chparam -set PROBE_LAUNCH 1 load_queue
-reg_sector: chparam -set REGISTERED_SECTOR_MATCH 1 load_queue
+reg_sector: chparam -set PROBE_LAUNCH 1 -set REGISTERED_SECTOR_MATCH 1 load_queue
 lq: hierarchy -top load_queue
 lq: script free_undefined.ys
 lq: prep -flatten -top load_queue

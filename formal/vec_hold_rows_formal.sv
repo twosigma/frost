@@ -156,9 +156,6 @@ module vec_hold_rows_formal #(
       if (!DIRECT_ADDR) assume ($onehot0(upd_mask));
       for (int i = 0; i < D; i++) begin
         if (upd_mask[i]) assume (s_valid[i] && !s_ak[i]);
-        // A scalar memory access stays within the PA-bit physical address space
-        // (ma_engine splits page-crossing accesses, so addr + size - 1 never wraps PA).
-        assume (addr_in[i] <= {PA{1'b1}} - PA'((1 << size_in[i]) - 1));
       end
     end
   end
@@ -189,7 +186,7 @@ module vec_hold_rows_formal #(
           s_valid[i] <= 1'b0;
           s_ak[i] <= 1'b0;
         end else if (upd_mask[i]) begin
-          s_ak[i] <= 1'b1;
+          s_ak[i]   <= 1'b1;
           addr_q[i] <= addr_in[i];
           size_q[i] <= size_in[i];
         end
@@ -339,7 +336,11 @@ module vec_hold_rows_formal #(
     a_end   = block_access ? a_start + 63 : a + PA'((1 << sz) - 1);
     r_start = {p, lo, 5'd0};
     r_end   = {p, hi, 5'd31};
-    seg_hit = v && a_start <= r_end && a_end >= r_start;
+    // Raw AGU addresses can wrap modulo 2^PA (e.g. a faulting size-8 access at
+    // the top of PA); the touched byte set is then [a_start, max_PA] U [0, a_end].
+    seg_hit = v && ((a_start <= a_end) ?
+                    ((a_start <= r_end) && (a_end >= r_start)) :
+                    ((a_start <= r_end) || (a_end >= r_start)));
   endfunction
 
   logic [D-1:0][V-1:0] older, cause, cause_settled;
@@ -463,6 +464,12 @@ module vec_hold_rows_formal #(
       )));
       // A scalar entry is allocated in the cleanup cycle.
       c_cleanup_alloc : cover (rob_order && |v_pend && a1_en && !a1_vec);
+      // A raw AGU address wrapping modulo 2^PA still holds on sector-0 overlap.
+      c_pa_wrap_overlap :
+      cover (s_valid[0] && ak_settled[0] && !s_atomic[0] && !s_block[0] &&
+             older[0][0] && !older[0][1] && v_known_p[0] && rng_v0[0] && !rng_v1[0] &&
+             (addr_c[0] > (addr_c[0] + PA'((1 << size_c[0]) - 1))) &&
+             (rng_p0[0] == '0) && (rng_lo0[0] == '0) && hold[0]);
     end
   end
 
