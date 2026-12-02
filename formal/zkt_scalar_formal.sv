@@ -139,6 +139,12 @@ module zkt_scalar_formal #(
           stalled_q <= 1'b0;
         end
         if (pending[0] && !grant && buffered_different_q) stalled_q <= 1'b1;
+        // The ALU adapter writes its payload on every valid FU input, even
+        // while pending. Discard the old witness on an overwrite or refill.
+        if (!MULTIPLY && pending[0] && result[0].valid) begin
+          buffered_different_q <= 1'b0;
+          stalled_q <= 1'b0;
+        end
         if (granted && (pending[0] ? buffered_different_q : result_different)) completed_q <= 1'b1;
       end
       if (MULTIPLY && result[0].valid) seen_ops <= {seen_ops[0], 1'b1};
@@ -157,7 +163,8 @@ module zkt_scalar_formal #(
       if (!MULTIPLY) cover (granted && !pending[0] && result_different && result[0].valid);
       if (!DIRECT) begin
         cover (pending[0] && !grant && completed_q && !flush && !flush_en);
-        cover (granted && pending[0] && stalled_q && buffered_different_q);
+        cover (granted && pending[0] && stalled_q && buffered_different_q &&
+            (MULTIPLY || complete[0].value != complete[1].value));
       end
       if (MULTIPLY) begin
         cover (seen_ops[1]);

@@ -23,7 +23,9 @@ implemented Zkt/Zvkt instructions, their execution paths, the shared public
 controls and the limits of the two-copy completion and handshake properties.
 The off-head VMV.X.S target uses the `vec_unit.sv` region preserved in
 `zvkt_vtox_body.svh`; `tests/test_zvkt_vtox_projection.py` checks that its
-executable tokens match the production source.
+executable tokens match the production source. The formal runner enforces
+the same check, and each off-head task's CI reuse key includes both the
+production source and the projection checker.
 
 The predictor comparisons use the `predictor_reference/` sources from commit
 `89670c4757ebcc7c2d84491b28caebd02a1ff4a8`. The reference keeps its own

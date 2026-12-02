@@ -34,7 +34,8 @@ module zvkt_group_formal #(
   logic [1:0][31:0] wr_mask;
   logic started = 1'b0;
   logic clean_stream, active_accept, active_write, e0_different;
-  logic multi_seen, raw_seen, mwr_different;
+  logic multi_seen, seq_raw_seen, raw_mwr, raw_write, mwr_different;
+  logic [4:0] raw_pipe;
   logic [2:0] different_pipe;
   logic [3:0] accepted, completed;
   logic [15:0] vlmax;
@@ -55,6 +56,12 @@ module zvkt_group_formal #(
   assign active_write = gen_copy[0].dut.rf_we[0] && (|gen_copy[0].dut.rf_wbe[0]) &&
       ((gen_copy[0].dut.w_valid_q && !gen_copy[0].dut.w_mask_dest_q && different_pipe[2]) ||
        (gen_copy[0].dut.mwr_pending_q && mwr_different));
+  // Follow the stalled sequencer entry through R1, E0, E1, E2 and W. Only
+  // its own final write (or compare-mask write) can satisfy the recovery cover.
+  assign raw_write = active_write &&
+      ((gen_copy[0].dut.w_valid_q && !gen_copy[0].dut.w_mask_dest_q &&
+        gen_copy[0].dut.w_last_q && raw_pipe[4]) ||
+       (gen_copy[0].dut.mwr_pending_q && raw_mwr));
   always_comb begin
     if (!started) assume (rst);
     if (valid) assume (ready[0]);
@@ -172,7 +179,9 @@ module zvkt_group_formal #(
     if (rst) begin
       clean_stream <= 1'b1;
       multi_seen <= 1'b0;
-      raw_seen <= 1'b0;
+      seq_raw_seen <= 1'b0;
+      raw_pipe <= '0;
+      raw_mwr <= 1'b0;
       mwr_different <= 1'b0;
       different_pipe <= '0;
       accepted <= '0;
@@ -184,9 +193,15 @@ module zvkt_group_formal #(
       mwr_different <= gen_copy[0].dut.w_valid_q &&
           gen_copy[0].dut.w_mask_dest_q && gen_copy[0].dut.w_last_q && different_pipe[2];
       if (gen_copy[0].dut.seq_started_q && gen_copy[0].dut.seq_issue_fire) multi_seen <= 1'b1;
-      if (gen_copy[0].dut.seq_valid_q && gen_copy[0].dut.seq_ok_q &&
+      // seq_accept may replace an entry on the same edge as its last issue;
+      // the pipeline marker below uses the old entry's stall history.
+      if (gen_copy[0].dut.seq_accept) seq_raw_seen <= 1'b0;
+      else if (gen_copy[0].dut.seq_valid_q && gen_copy[0].dut.seq_ok_q &&
           !gen_copy[0].dut.seq_no_body_q && gen_copy[0].dut.raw_hazard)
-        raw_seen <= 1'b1;
+        seq_raw_seen <= 1'b1;
+      raw_pipe <= {raw_pipe[3:0], gen_copy[0].dut.seq_issue_fire && seq_raw_seen};
+      raw_mwr <= gen_copy[0].dut.w_valid_q && gen_copy[0].dut.w_mask_dest_q &&
+          gen_copy[0].dut.w_last_q && raw_pipe[4];
       if (active_write && (gen_copy[0].dut.mwr_pending_q || gen_copy[0].dut.w_last_q) &&
           completed < 4)
         completed <= completed + 1'b1;
@@ -203,7 +218,7 @@ module zvkt_group_formal #(
         cover (active_accept && e0_different);
         cover (gen_copy[0].dut.seq_valid_q && gen_copy[0].dut.seq_ok_q &&
             !gen_copy[0].dut.seq_no_body_q && gen_copy[0].dut.raw_hazard && !ready[0]);
-        cover (raw_seen && active_write);
+        cover (raw_write);
         cover (multi_seen && completed != 0 && idle[0]);
         cover (accepted == 4 && completed == 4 && idle[0]);
       end

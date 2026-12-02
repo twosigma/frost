@@ -33,6 +33,9 @@ The off-head target includes a source projection of `vec_unit.sv`'s complete
 `OV_*` region and its two helper functions. The formal runner and a fast test
 require identical executable tokens; the projection retains the actual state
 transitions and data formatting, including the `OV_IDLE -> OV_CHK -> OV_CAP_MV -> OV_OUT` path.
+All six off-head task reuse keys include both `vec_unit.sv` and
+`tests/zvkt_vtox_projection.py`, in addition to the SBY inputs. Private proof
+fixtures also stage both files, so changes to either invalidate those keys.
 Pending tags, per-tag VMV.X.S metadata, older-ROB metadata, backend write masks,
 port ownership, head-service state, grants and flush controls are equal symbolic
 boundary inputs. The four metadata flags are zero for VMV.X.S; SEW and vs2
@@ -149,39 +152,40 @@ Covers are separate bounded reachability checks.
 
 | Target / task prefix | Prove (s) | Cover (s) | Prove / cover allowance (s) |
 | --- | ---: | ---: | ---: |
-| `zkt_scalar` `alu` | 6 | 12 | 120 / 120 |
-| `zkt_scalar` `alu_hint` | 7 | 10 | 120 / 120 |
-| `zkt_scalar` `mul` | 25 | 28 | 180 / 120 |
-| `zkt_scalar` `mul_direct` | 4 | 6 | 120 / 120 |
-| `zkt_scalar` `mul_full` | 33 | 18 | 120 / 120 |
-| `zkt_scalar` `mul_direct_full` | 4 | 6 | 120 / 120 |
-| `zkt_products` | 2 | 3 | 60 / 60 |
-| `zvkt_lane` `lane` | 3 | 4 | 60 / 60 |
-| `zvkt_exec` `int128` | 6 | 324 | 180 / 1200 |
-| `zvkt_exec` `int256` | 10 | 362 | 180 / 1200 |
-| `zvkt_exec` `int512` | 14 | 509 | 180 / 1800 |
-| `zvkt_exec` `crypto128` | 9 | 56 | 180 / 600 |
-| `zvkt_exec` `crypto256` | 10 | 48 | 180 / 600 |
-| `zvkt_exec` `crypto512` | 18 | 57 | 180 / 600 |
-| `zvkt_exec` `slide128` | 26 | 114 | 180 / 600 |
-| `zvkt_exec` `slide256` | 24 | 102 | 180 / 600 |
-| `zvkt_exec` `slide512` | 26 | 119 | 180 / 600 |
-| `zvkt_group` `group128` | 38 | 127 | 600 / 600 |
-| `zvkt_group` `group256` | 48 | 127 | 600 / 600 |
-| `zvkt_group` `group512` | 53 | 207 | 600 / 600 |
-| `zvkt_vtox` `move128` | 8 | 7 | 120 / 120 |
-| `zvkt_vtox` `move256` | 7 | 11 | 120 / 120 |
-| `zvkt_vtox` `move512` | 7 | 21 | 120 / 120 |
+| `zkt_scalar` `alu` | 8 | 10 | 120 / 120 |
+| `zkt_scalar` `alu_hint` | 9 | 13 | 120 / 120 |
+| `zkt_scalar` `mul` | 39 | 41 | 180 / 120 |
+| `zkt_scalar` `mul_direct` | 5 | 8 | 120 / 120 |
+| `zkt_scalar` `mul_full` | 31 | 23 | 120 / 120 |
+| `zkt_scalar` `mul_direct_full` | 5 | 8 | 120 / 120 |
+| `zkt_products` | 3 | 3 | 60 / 60 |
+| `zvkt_lane` `lane` | 3 | 5 | 60 / 60 |
+| `zvkt_exec` `crypto128` | 13 | 57 | 180 / 600 |
+| `zvkt_exec` `crypto256` | 11 | 54 | 180 / 600 |
+| `zvkt_exec` `crypto512` | 17 | 64 | 180 / 600 |
+| `zvkt_exec` `int128` | 8 | 376 | 180 / 1200 |
+| `zvkt_exec` `int256` | 10 | 405 | 180 / 1200 |
+| `zvkt_exec` `int512` | 12 | 576 | 180 / 1800 |
+| `zvkt_exec` `slide128` | 29 | 122 | 180 / 600 |
+| `zvkt_exec` `slide256` | 39 | 123 | 180 / 600 |
+| `zvkt_exec` `slide512` | 39 | 134 | 180 / 600 |
+| `zvkt_group` `group128` | 53 | 134 | 600 / 600 |
+| `zvkt_group` `group256` | 52 | 223 | 600 / 600 |
+| `zvkt_group` `group512` | 66 | 334 | 600 / 900 |
+| `zvkt_vtox` `move128` | 7 | 8 | 120 / 120 |
+| `zvkt_vtox` `move256` | 8 | 14 | 120 / 120 |
+| `zvkt_vtox` `move512` | 10 | 32 | 120 / 120 |
 
-The `int512_cover` remeasurement took 509 seconds through the registered
-runner and 481 seconds in a repeat in the same pinned image. The table keeps
-509 seconds; the 1,800-second allowance provides 3.54 times that measurement.
-The smallest allowance-to-measurement ratio across all tasks is about 2.90 times
-(`group512_cover`, 207 seconds against 600 seconds).
+The `int512_cover` remeasurement took 576 seconds through the registered
+runner; its 1,800-second allowance provides 3.125 times that measurement.
+The stronger `group512_cover` took 334 seconds. Its allowance was raised to
+900 seconds, and a repeat passed in 325 seconds; the table retains 334.
+The smallest ratio of allowance to measurement across all tasks is 2.69
+(`zvkt_group:group256_cover`, 223 seconds against 600 seconds).
 
 The `Operand independence` CI shard selects exactly 46 cases. The sum of
-all task allowances is 258 minutes; adding ten minutes for setup gives
-268 minutes (74.4%) of the 360-minute job limit, below its 80% cap. Fast tests
+all task allowances is 263 minutes; adding ten minutes for setup gives
+273 minutes (75.8%) of the 360-minute job limit, below its 80% cap. Fast tests
 enforce that selection, matching SBY/runner limits, and the per-task
 2.2-times margin.
 
@@ -189,19 +193,52 @@ The scalar covers require an unflushed, granted completion associated with
 differing operands; ALU witnesses use ADD so both differing source registers
 are consumed, with a valid write hint and result on that same operation. A
 separate cover stalls a buffered differing result and drains it with a later
-grant. Group covers allow only legal, supported, nonempty Zvkt group
-instructions in the witness history and observe actual VRF write strobes. They separately reach ordinary writes, compare-mask writes,
-active overlap, RAW stalls and subsequent writes, multiple register groups,
-and four accepted instructions completing. Differing active vs2 data are
-tracked from E0 to writeback and require a nonzero byte enable, so an unused scalar input
-cannot satisfy the witness. Crypto witnesses likewise compare captured vs2
-operands at actual writeback.
+grant with differing payload values. An ALU payload overwrite clears the
+buffered witness and stall markers; FU valid remains unconstrained while
+pending in the proof. Group covers allow only legal, supported, nonempty Zvkt
+group instructions in the witness history and observe actual VRF write
+strobes. They separately reach ordinary writes, compare-mask writes, active
+overlap, RAW stalls and recovery, multiple register groups, and four accepted
+instructions completing. The recovery cover follows the stalled sequencer
+entry through issue and the pipeline to that entry's own final writeback,
+including the extra compare-mask write cycle. Differing vs2 data are tracked
+from E0 to writeback and require a nonzero byte enable, so an unused scalar
+input cannot satisfy the witness.
+
+The three RAW recovery traces issue the previously stalled instruction at
+step 8 and write its own destination at step 13; the differing source bits
+overlap active elements. Both ALU buffer traces capture at step 1, stall at
+step 2 and drain on a grant at step 3, retaining the original differing
+payload. These steps exclude the VCD's final clock-only frame.
+
+Crypto witnesses compare captured vs2 operands at actual writeback, restricted
+to the bits consumed by the operation: 64 for VCLMUL/H, 128 for AES, GHASH and
+SHA-256, and 256 for SHA-512. The unused upper bits of reset-free `a_q` do not
+participate. Every nonempty crypto completion cover requires differing
+captured operands, including the opcode loop for VCLMUL/H, VAESKF1/2 and VGHSH.
+The empty-length cover first completes a nonempty operation with differing
+captured operands, then completes the empty operation without a write.
 
 Crypto covers distinguish all AES round subencodings in both .VV and .VS,
 VAESZ.VS, VGMUL.VV, and each SHA-2 opcode at both SEW32 and SEW64. The VLEN128
 SHA-512 covers require an actual write through `split_group`. Off-head covers
 complete VMV.X.S with differing captured results at each SEW, including hazard,
 port-ownership and CDB-grant stalls before completion.
+
+The crypto traces were checked against VRF reads and the production capture
+and extraction steps, independently tracking which operand bits had been
+initialized since acceptance. All 71 traces (23 at VLEN128, 24 each at VLEN256
+and VLEN512) contain a completed operation whose consumed captured operands
+differ. This includes all nine SHA-256 and all three VGMUL.VV witnesses, the
+AES encodings, both carry-less multiply opcodes, and SHA-512 at every VLEN.
+
+The other cover operands were checked for the same use of uninitialized
+state. The integer executor captures the entire carry-mask register before
+using it; group witnesses use the live VRF read word and reset pipeline
+markers. The product and lane witnesses qualify pipeline data with valid
+outputs after filling the pipeline. Off-head witnesses observe the fully
+assigned scalar result after capture. The scalar buffer witness now discards
+its association when a later input overwrites the held result.
 
 These proofs cover execution-unit completion and the stated local scheduling
 interfaces under equal public control streams. They do not establish a

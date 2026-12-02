@@ -2841,7 +2841,9 @@ computes a key for each one, a SHA-256 over:
   The `coh_home_cmo_cover` and `coh_home_cmo_fast_cover` keys also include
   their Python replay helper. Both
   `store_completion_cofactor` keys include their source projection helper.
-  Private proof fixtures copy these helpers into their `tests/` directory;
+  All six `zvkt_vtox` keys include `tests/zvkt_vtox_projection.py` and the
+  production `hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv` that it reads.
+  Private proof fixtures copy these helpers and their source inputs;
 - `tests/conftest.py`, the pytest settings in `pyproject.toml`, other pytest
   configuration files (present or absent), and `scripts/frost.py`;
 - the identity of the tool image (a digest of its layers and environment,

@@ -40,7 +40,7 @@ module zvkt_exec_formal #(
   logic [2:0] running_lmul;
   logic [15:0] running_start, running_vl;
   logic issued, wrote, different, legal_q;
-  logic split_seen;
+  logic split_seen, crypto_completed_different;
   logic [15:0] vlmax;
   assign vlmax = lmul[2] ? (16'(VLEN/8) >> (4'(sew) + (4'd8 - {1'b0,lmul}))) :
       ((16'(VLEN/8) << lmul) >> sew);
@@ -63,9 +63,14 @@ module zvkt_exec_formal #(
   end
   if (KIND == 1) begin : gen_crypto_witness
     assign crypto_split = gen_copy[0].gen_crypto.dut.split_group;
-    // At writeback a_q holds the captured and extracted vs2 operand.
-    assign crypto_operand_different = gen_copy[0].gen_crypto.dut.a_q !=
-        gen_copy[1].gen_crypto.dut.a_q;
+    // Only the consumed slice is initialized by this operation. Upper bits
+    // of a_q retain arbitrary old state for CLMUL and 128-bit crypto groups.
+    wire [255:0] captured_a0 = gen_copy[0].gen_crypto.dut.a_q;
+    wire [255:0] captured_a1 = gen_copy[1].gen_crypto.dut.a_q;
+    assign crypto_operand_different = gen_copy[0].gen_crypto.dut.clmul ?
+        (captured_a0[63:0] != captured_a1[63:0]) :
+        (gen_copy[0].gen_crypto.dut.sha && gen_copy[0].gen_crypto.dut.sew_q == 2'd3) ?
+        (captured_a0 != captured_a1) : (captured_a0[127:0] != captured_a1[127:0]);
   end else begin : gen_no_crypto_witness
     assign crypto_operand_different = 1'b0;
     assign crypto_split = 1'b0;
@@ -383,6 +388,7 @@ module zvkt_exec_formal #(
       legal_q <= 1'b0;
       running_insn <= '0;
       split_seen <= 1'b0;
+      crypto_completed_different <= 1'b0;
     end else begin
       if (valid && idle[0]) begin
         legal_q <= !riscv_pkg::vector_arith_illegal(
@@ -400,6 +406,8 @@ module zvkt_exec_formal #(
       end
       if (KIND != 1 && !idle[0] && data[0][0] != data[1][0]) different <= 1'b1;
       if (KIND == 1 && we[0] && crypto_operand_different) different <= 1'b1;
+      if (KIND == 1 && legal_q && issued && idle[0] && wrote && different)
+        crypto_completed_different <= 1'b1;
       if (we[0]) wrote <= 1'b1;
       if (KIND == 1) begin
         if (!idle[0] && crypto_split && we[0]) split_seen <= 1'b1;
@@ -409,17 +417,23 @@ module zvkt_exec_formal #(
       assert (idle[0] == idle[1]);
       assert (we[0] == we[1]);
       cover (legal_q && issued && idle[0] && wrote && different);
-      cover (legal_q && issued && idle[0] && !wrote && running_vl == 0);
-      cover (legal_q && issued && idle[0] && wrote && running_start != 0);
+      // An empty crypto body has no operand capture; first witness a completed
+      // nonempty operation with differing consumed operands in that trace.
+      cover (legal_q && issued && idle[0] && !wrote && running_vl == 0 &&
+          (KIND != 1 || crypto_completed_different));
+      cover (legal_q && issued && idle[0] && wrote && running_start != 0 &&
+          (KIND != 1 || different));
       cover (legal_q && issued && idle[0] && wrote && !running_insn[25] && different);
       for (int s = 0; s < 4; s++) begin
         if (KIND == 0 || (KIND == 1 && s >= 2) || (KIND == 2 && s >= 1))
-          cover (legal_q && issued && idle[0] && wrote && running_sew == 2'(s));
+          cover (legal_q && issued && idle[0] && wrote && running_sew == 2'(s) &&
+              (KIND != 1 || different));
       end
       if (KIND == 1) begin
         for (int f = 0; f < 64; f++) begin
           if (f inside {12, 13, 34, 40, 41, 42, 44, 45, 46, 47})
-            cover (legal_q && issued && idle[0] && wrote && running_insn[31:26] == 6'(f));
+            cover (legal_q && issued && idle[0] && wrote && different &&
+                running_insn[31:26] == 6'(f));
         end
       end
       if (KIND == 1) begin
