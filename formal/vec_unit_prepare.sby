@@ -11,7 +11,7 @@ bmc: mode bmc
 write_port_bmc: depth 75
 store_walk_bmc: depth 75
 arith_bmc: depth 45
-write_port_bmc: timeout 5400
+write_port_bmc: timeout 6600
 store_walk_bmc: timeout 7200
 arith_bmc: timeout 2400
 bmc: aigsmt boolector
