@@ -8,7 +8,7 @@ cover: mode cover
 depth 10
 bmc: timeout 180
 bmc: aigsmt boolector
-cover: timeout 360
+cover: timeout 420
 
 [engines]
 bmc: abc bmc3

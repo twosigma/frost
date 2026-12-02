@@ -509,7 +509,8 @@ minutes on a development host, plus setup), Fetch queue and walk-past (parcel
 queue and fetch continuity checks, 220), Fetch provider and backing BTB (shadow
 and direct captures, plus backing lookup checks, 150), Frontend and predictor
 (predictor fetch contract and predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
-and both `tomasulo_wrapper_commit_bus` tasks, 360), Block proofs (the flash-valid
+and both `tomasulo_wrapper_commit_bus` tasks, 360 minutes; commit-bus BMC and
+cover process limits are 180 and 420 seconds), Block proofs (the flash-valid
 cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
 300), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
@@ -665,6 +666,19 @@ changes exceeded the former 2,400-second allowance. The other eleven tasks
 completed in 4,325.38 seconds in the same run; the task and job limits must
 both retain at least 2.2 times each completed measurement. The depth, free
 inputs, assumptions and three ALU-issue cover statements are unchanged.
+
+After combining the prepared fetch and direct load-class changes, all twelve
+wrapper tasks completed in 4,961.14 seconds. The existing 9,000-second task
+budget still covers that sum. Fresh process measurements require the following
+matched SBY and runner allowances; the depths, engines, assumptions and queries
+are unchanged. The integer control proof belongs to the Other tasks job.
+
+| Target | Task | Complete process seconds | Limit seconds |
+| --- | --- | ---: | ---: |
+| `tomasulo_wrapper` | `bmc_depth6` | 1,122.96 | 2,500 |
+| `tomasulo_wrapper` | `fp_repair_bmc_depth6` | 1,196.79 | 2,800 |
+| `tomasulo_wrapper_commit_bus` | `cover` | 177.50 | 420 |
+| `coherent_rs_control` | `coh_rs_control_int_prove` | 59.63 | 150 |
 
 The resulting job budgets include the conservative setup allowance:
 
