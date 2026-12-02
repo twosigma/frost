@@ -12,20 +12,6 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Copyright 2026 Two Sigma Open Source, LLC
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
 """Guard the declared architecture and distinguish coverage from configuration."""
 
 import importlib
@@ -105,6 +91,39 @@ def test_target_agrees_with_build_and_verification() -> None:
             "production DDR size",
         ),
         ("vector", "extensions.V.vlen_exp", 7, "Sail VLEN"),
+        ("base", "base.xlen", 32, "Sail scalar XLEN"),
+        ("base", "extensions.V.elen_exp", 5, "Sail scalar ELEN"),
+        (
+            "base",
+            "base.privileged_isa_version",
+            "Privileged_ISA_1_12",
+            "Sail scalar privileged version",
+        ),
+        ("vector", "base.xlen", 32, "Sail vlen256 XLEN"),
+        ("vector", "extensions.V.elen_exp", 5, "Sail vlen256 ELEN"),
+        (
+            "vector",
+            "base.privileged_isa_version",
+            "Privileged_ISA_1_12",
+            "Sail vlen256 privileged version",
+        ),
+        *[
+            (file, path, value, f"Sail {label} {field}")
+            for file, label in (
+                ("v128", "vlen128"),
+                ("v512", "vlen512"),
+                ("wfi", "wfi"),
+            )
+            for path, value, field in (
+                ("base.xlen", 32, "XLEN"),
+                ("extensions.V.elen_exp", 5, "ELEN"),
+                (
+                    "base.privileged_isa_version",
+                    "Privileged_ISA_1_12",
+                    "privileged version",
+                ),
+            )
+        ],
     ],
 )
 def test_drift_is_reported(
@@ -120,6 +139,9 @@ def test_drift_is_reported(
         "tests": target.TEST_CONFIG,
         "base": Path("verif/testrig/sail_frost.json"),
         "vector": Path("verif/testrig/sail_frost_vlen256.json"),
+        "v128": Path("verif/testrig/sail_frost_vlen128.json"),
+        "v512": Path("verif/testrig/sail_frost_vlen512.json"),
+        "wfi": Path("verif/testrig/sail_frost_wfi.json"),
         "production": Path("verif/targets/sail_x3_pma.json"),
     }
     original = target.load_json
@@ -131,7 +153,9 @@ def test_drift_is_reported(
             parts = path.split(".")
             for part in parts[:-1]:
                 current = (
-                    current[int(part)] if isinstance(current, list) else current[part]
+                    current[int(part)]
+                    if isinstance(current, list)
+                    else current.setdefault(part, {})
                 )
             key: Any = int(parts[-1]) if isinstance(current, list) else parts[-1]
             current[key] = value
@@ -142,18 +166,78 @@ def test_drift_is_reported(
 
 
 def test_pending_state_is_not_advertised(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The scope decision cannot silently become an implementation claim."""
+    """Pending implementation cannot silently become an advertised claim."""
     original = target.load_json
 
     def changed(filename: Path) -> dict[str, Any]:
         result = original(filename)
         if filename == target.ROOT / target.MANIFEST:
             entry = next(e for e in result["extensions"] if e["name"] == "Ssstateen")
+            entry["status"] = "pending"
             entry["advertisement"]["isa_tokens"] = ["ssstateen"]
         return result
 
     monkeypatch.setattr(target, "load_json", changed)
     assert any("Ssstateen unclaimed advertisement" in error for error in target.check())
+
+
+@pytest.mark.parametrize(
+    ("addresses", "expected"),
+    [
+        (set(), "pending"),
+        ({0x10C}, "partial"),
+        (set(range(0x10C, 0x110)), "implemented"),
+    ],
+)
+def test_ssstateen_status_follows_csr_existence(
+    monkeypatch: pytest.MonkeyPatch,
+    addresses: set[int],
+    expected: str,
+) -> None:
+    """Adding the supervisor controls requires data updates rather than checker edits."""
+    original = target.load_json
+
+    def changed(filename: Path) -> dict[str, Any]:
+        result = original(filename)
+        if filename == target.ROOT / target.MANIFEST:
+            entry = next(e for e in result["extensions"] if e["name"] == "Ssstateen")
+            entry["status"] = "excluded"
+            entry["advertisement"]["isa_tokens"] = []
+            entry["sail"]["value"] = False
+        return result
+
+    monkeypatch.setattr(target, "load_json", changed)
+    monkeypatch.setattr(target, "csr_existence_addresses", lambda root: addresses)
+    errors = target.check()
+    assert f"Ssstateen status: found 'excluded'; expected {expected!r}" in errors
+    assert any("Ssstateen CSR advertisement" in error for error in errors) == (
+        expected == "implemented"
+    )
+    assert any("Ssstateen CSR model" in error for error in errors) == (
+        expected == "implemented"
+    )
+
+
+def test_csr_map_ignores_unimplemented_names(tmp_path: Path) -> None:
+    """A named constant or a comment does not establish a legal CSR address."""
+    package = tmp_path / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+    reorder = (
+        tmp_path / "hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv"
+    )
+    package.parent.mkdir(parents=True)
+    reorder.parent.mkdir(parents=True)
+    package.write_text("localparam bit [11:0] CsrSstateen0 = 12'h10C;\n")
+    reorder.write_text(
+        "function automatic logic csr_addr_exists(input logic [11:0] addr);\n"
+        "case (addr)\n// riscv_pkg::CsrSstateen0, 12'h10D,\n"
+        "12'h300: csr_addr_exists = 1'b1;\n"
+        "default: csr_addr_exists = 1'b0;\nendcase\nendfunction\n"
+    )
+    assert target.csr_existence_addresses(tmp_path) == {0x300}
+    reorder.write_text(
+        reorder.read_text().replace("12'h300:", "riscv_pkg::CsrSstateen0:")
+    )
+    assert target.csr_existence_addresses(tmp_path) == {0x10C}
 
 
 def test_production_sail_configuration_is_accepted(tmp_path: Path) -> None:

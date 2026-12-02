@@ -18,8 +18,10 @@ configuration: RV64, one hart, VLEN 256, ELEN 64, hardware misalignment in
 1 GiB of coherent cached DDR, and the complete DDR NC/IO alias. It lists every
 RVA23U64 and RVA23S64 extension and option, its implementation status,
 enabling configuration, software advertisement, test sources and acceptance
-route. H and its dependent state are excluded. Ssstateen is pending a scope
-decision. An implemented status records source evidence, not certification.
+route. H and its dependent state are excluded. Ssstateen is pending
+(implementation in progress), including the machine state-enable controls.
+The checker derives its expected status from the CSR existence map. An
+implemented status records source evidence, not certification.
 
 The fast suite checks this manifest against the build defaults, generated
 device tree, Sail settings and architecture-test selection. Run it directly:
@@ -42,14 +44,13 @@ matching simulator parameters for the existing development runners:
 
 ```bash
 ./scripts/frost.py run python3 verif/rva23.py --run testrig --vector-ext
-./scripts/frost.py run python3 verif/rva23.py --run arch
 ```
 
-These commands clean `tests/` first and select sparse DDR backing with full
-address keys for the declared aperture. They run coverage subsets and report
-their limitations, including the harness PMAs and the legacy vector
-signatures at VLEN 128. The ten acceptance routes retain the production
-tests needed beyond those subsets. Full RVA23S64 includes H, so this target
+The replay command cleans `tests/` first and selects sparse DDR backing with
+full address keys for the declared aperture. It runs a coverage subset and
+reports its limitations. The architecture-test configuration records its
+legacy vector signatures at VLEN 128. The ten acceptance routes retain the
+production tests needed beyond those subsets. Full RVA23S64 includes H, so this target
 does not claim complete RVA23S64 conformance.
 
 ## Architecture

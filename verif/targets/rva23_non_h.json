@@ -578,8 +578,7 @@
       "note": "Implementation evidence is not a conformance result.",
       "enable": {
         "parameters": {
-          "ENABLE_CACHED_TIER": 1,
-          "MISALIGNED_HW": 1
+          "ENABLE_CACHED_TIER": 1
         },
         "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
         "sources": [
@@ -619,8 +618,7 @@
       "note": "Progress under competing agents still needs qualification.",
       "enable": {
         "parameters": {
-          "ENABLE_CACHED_TIER": 1,
-          "MISALIGNED_HW": 1
+          "ENABLE_CACHED_TIER": 1
         },
         "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
         "sources": [
@@ -660,8 +658,7 @@
       "note": "Implementation evidence is not a conformance result.",
       "enable": {
         "parameters": {
-          "ENABLE_CACHED_TIER": 1,
-          "MISALIGNED_HW": 1
+          "ENABLE_CACHED_TIER": 1
         },
         "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
         "sources": [
@@ -702,9 +699,10 @@
       "enable": {
         "parameters": {
           "ENABLE_CACHED_TIER": 1,
-          "MISALIGNED_HW": 1
+          "MISALIGNED_HW": 1,
+          "VECTOR": 1
         },
-        "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
+        "condition": "Coherent cached DDR only; MISALIGNED_HW enables scalar splitting and VECTOR enables vector accesses. Low BRAM and devices retain their alignment restrictions.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/misaligned/ma_engine.sv",
           "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv",
@@ -1528,8 +1526,7 @@
       "note": "Implementation evidence is not a conformance result.",
       "enable": {
         "parameters": {
-          "ENABLE_CACHED_TIER": 1,
-          "MISALIGNED_HW": 1
+          "ENABLE_CACHED_TIER": 1
         },
         "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
         "sources": [
@@ -1720,8 +1717,7 @@
       "note": "Implementation evidence is not a conformance result.",
       "enable": {
         "parameters": {
-          "ENABLE_CACHED_TIER": 1,
-          "MISALIGNED_HW": 1
+          "ENABLE_CACHED_TIER": 1
         },
         "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
         "sources": [
@@ -1873,8 +1869,7 @@
       "note": "Full NC/IO alias coverage for this 1 GiB target; other capacities are separate targets.",
       "enable": {
         "parameters": {
-          "ENABLE_CACHED_TIER": 1,
-          "MISALIGNED_HW": 1
+          "ENABLE_CACHED_TIER": 1
         },
         "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
         "sources": [
@@ -2136,7 +2131,7 @@
         "RVA23S64"
       ],
       "status": "excluded",
-      "note": "Complete aggregate excluded; S-mode Ssstateen remains a separate decision.",
+      "note": "Complete aggregate excluded; S-mode Ssstateen is being implemented separately.",
       "enable": {
         "parameters": {},
         "condition": "Requires H, outside this target.",
@@ -2198,12 +2193,14 @@
         "RVA23S64"
       ],
       "status": "pending",
-      "note": "pending (decision outstanding)",
+      "note": "pending (implementation in progress)",
       "enable": {
         "parameters": {},
-        "condition": "pending (decision outstanding); S-mode scope has not been selected. H-mode state is excluded.",
+        "condition": "Supervisor state-enable CSRs and machine state-enable controls are being implemented. H-mode state is excluded.",
         "sources": [
-          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv"
         ]
       },
       "advertisement": {

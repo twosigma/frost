@@ -164,8 +164,8 @@ NO_COMPRESS_TESTS = {
 # The default scalar matrix excludes vector extensions. Generate their references with
 # --extensions Zvk. Each test turns on mstatus.VS itself. The references are
 # made at VLEN 128, and so are for a core at VLEN 128: the suite's macros skip a
-# case when AVL * SEW exceeds VLEN, so five of the tests (the SHA-2 and SM3 ones
-# at SEW 64 or large AVL) check little at 128. Another length needs references
+# case when AVL * SEW exceeds VLEN, so selected SHA-2 tests at SEW 64 or large
+# AVL check little at 128. Another length needs references
 # made with its own zvl<N>b. Keep FROST_VECTOR_MARCH equal to VECTOR_ARCH in
 # tests/test_arch_compliance.py.
 VECTOR_EXTENSIONS = {"Zvk"}

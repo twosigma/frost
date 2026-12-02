@@ -12,20 +12,6 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Copyright 2026 Two Sigma Open Source, LLC
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
 """Check and select the concrete non-H RVA23 development target.
 
 The production Sail PMAs and the instruction-injection harness PMAs are
@@ -120,6 +106,40 @@ def load_module(path: Path, name: str) -> Any:
     return module
 
 
+def csr_existence_addresses(root: Path = ROOT) -> set[int]:
+    """Read the unconditional CSR existence map, resolving package constants."""
+
+    def uncomment(text: str) -> str:
+        return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.DOTALL)
+
+    package = uncomment((root / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv").read_text())
+    source = uncomment(
+        (
+            root / "hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv"
+        ).read_text()
+    )
+    function = re.search(
+        r"function\s+automatic\s+logic\s+csr_addr_exists\b(.*?)endfunction",
+        source,
+        re.DOTALL,
+    )
+    labels = re.search(
+        r"case\s*\(addr\)(.*?)csr_addr_exists\s*=\s*1'b1",
+        function[1] if function else "",
+        re.DOTALL,
+    )
+    if labels is None:
+        raise ValueError("Cannot read the CSR existence map")
+    constants = dict(
+        re.findall(r"\b(Csr\w+)\s*=\s*(\d+'[bdh][0-9a-fA-F_]+)\s*;", package)
+    )
+    names = re.findall(r"riscv_pkg::(Csr\w+)", labels[1])
+    if any(name not in constants for name in names):
+        raise ValueError("Cannot resolve a CSR existence map constant")
+    literals = re.findall(r"\b12'[bdh][0-9a-fA-F_]+", labels[1])
+    return {sv_integer(value) for value in literals + [constants[n] for n in names]}
+
+
 def simulator_args(manifest: dict[str, Any]) -> list[str]:
     """Select the architectural parameters for either development runner."""
     simulation = load_json(ROOT / TEST_CONFIG)["simulator"]
@@ -196,12 +216,24 @@ def check(root: Path = ROOT) -> list[str]:
         sorted(manifest["routes"]),
         sorted(f"T{i}" for i in range(1, 11)),
     )
-    equal("Ssstateen status", entries["Ssstateen"]["status"], "pending")
-    equal(
-        "Ssstateen decision",
-        entries["Ssstateen"]["note"],
-        "pending (decision outstanding)",
-    )
+    try:
+        stateen_csrs = csr_existence_addresses(root) & set(range(0x10C, 0x110))
+        stateen_status = {0: "pending", 4: "implemented"}.get(
+            len(stateen_csrs), "partial"
+        )
+        equal("Ssstateen status", entries["Ssstateen"]["status"], stateen_status)
+        equal(
+            "Ssstateen CSR advertisement",
+            entries["Ssstateen"]["advertisement"]["isa_tokens"],
+            ["ssstateen"] if stateen_status == "implemented" else [],
+        )
+        equal(
+            "Ssstateen CSR model",
+            entries["Ssstateen"]["sail"]["value"],
+            stateen_status == "implemented",
+        )
+    except ValueError as error:
+        errors.append(str(error))
     for name in (
         "H Sha Shcounterenw Shvstvala Shtvala Shvstvecd Shvsatpa Shgatpa"
     ).split():
@@ -360,13 +392,24 @@ def check(root: Path = ROOT) -> list[str]:
         1 << production["extensions"]["V"]["vlen_exp"],
         build["parameters"]["VLEN"],
     )
-    equal("Sail XLEN", production["base"]["xlen"], build["xlen"])
-    equal("Sail ELEN", 1 << production["extensions"]["V"]["elen_exp"], build["elen"])
-    equal(
-        "Sail privileged version",
-        production["base"]["privileged_isa_version"],
-        "Privileged_ISA_1_13",
-    )
+    harness_base = root / selection["sail"]["base"]
+    harness_configs = {"scalar": load_json(harness_base)}
+    for overlay in ("vlen128", "vlen256", "vlen512", "wfi"):
+        config = deepcopy(harness_configs["scalar"])
+        merge(config, load_json(harness_base.with_name(f"sail_frost_{overlay}.json")))
+        harness_configs[overlay] = config
+    for label, config in {"production": production, **harness_configs}.items():
+        equal(f"Sail {label} XLEN", at_path(config, "base.xlen"), build["xlen"])
+        equal(
+            f"Sail {label} ELEN",
+            at_path(config, "extensions.V.elen_exp"),
+            build["elen"].bit_length() - 1,
+        )
+        equal(
+            f"Sail {label} privileged version",
+            at_path(config, "base.privileged_isa_version"),
+            "Privileged_ISA_1_13",
+        )
     equal(
         "Sail block size",
         1 << production["platform"]["cache_block_size_exp"],
@@ -508,6 +551,17 @@ def check(root: Path = ROOT) -> list[str]:
     try:
         arch = load_module(root / "tests/test_arch_compliance.py", "rva23_arch")
         testrig = load_module(root / "tests/test_testrig.py", "rva23_testrig")
+        equal(
+            "TestRIG base configuration",
+            testrig.SAIL_CONFIG.relative_to(root).as_posix(),
+            selection["sail"]["base"],
+        )
+        for vlen in (128, 256, 512):
+            equal(
+                f"TestRIG VLEN {vlen} configuration",
+                testrig.sail_vector_overlay(vlen),
+                harness_base.with_name(f"sail_frost_vlen{vlen}.json"),
+            )
         equal(
             "ACT selected suites",
             arch.SUPPORTED_EXTENSIONS,

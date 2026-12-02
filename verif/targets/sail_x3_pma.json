@@ -323,14 +323,6 @@
     },
     "Ssccptr": {
       "supported": true
-    },
-    "V": {
-      "elen_exp": 6
     }
-  },
-  "base": {
-    "xlen": 64,
-    "E": false,
-    "privileged_isa_version": "Privileged_ISA_1_13"
   }
 }
