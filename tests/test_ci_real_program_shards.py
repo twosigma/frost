@@ -532,7 +532,9 @@ def test_program_shards_fit_wall_time_budgets(
     assert not failures, "CI real-program budget exceeded:\n" + "\n".join(failures)
 
 
-def test_recorded_program_measurements_retain_allowance(budgets: dict[str, Any]) -> None:
+def test_recorded_program_measurements_retain_allowance(
+    budgets: dict[str, Any],
+) -> None:
     """Keep recorded local and hosted measurements below their planned allowances."""
     for record in budgets["local_measurements"] + budgets["hosted_measurements"]:
         multiplier = record["allowance_multiplier"]

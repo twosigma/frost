@@ -31,6 +31,7 @@ class TaskBudget:
 
     @property
     def effective_s(self) -> int:
+        """Return the first enforced limit that can stop the task."""
         return min(self.runner_s, self.sby_s or self.runner_s)
 
 
@@ -60,6 +61,9 @@ def check_formal_shard_budgets(
     measurements = fixture["measurements"]
     if extra := set(measurements) - set(nodes):
         errors.append(f"stale formal measurements: {sorted(extra)}")
+    job_measurements = fixture.get("job_measurements", {})
+    if stale_jobs := set(job_measurements) - set(names):
+        errors.append(f"stale formal job measurements: {sorted(stale_jobs)}")
     measured_s: dict[str, Decimal] = {}
     for node, record in measurements.items():
         seconds = record.get("seconds")
@@ -119,6 +123,21 @@ def check_formal_shard_budgets(
                 errors.append(f"{name}: missing measurement for {node}")
             else:
                 total += measured_s[node]
+        if name in job_measurements:
+            record = job_measurements[name]
+            seconds = record.get("seconds")
+            if (
+                convention != "measured"
+                or type(seconds) not in (int, float)
+                or not math.isfinite(seconds)
+                or seconds <= 0
+                or record.get("source") not in fixture["sources"]
+            ):
+                errors.append(f"{name}: invalid retained job measurement")
+            else:
+                # Retain larger historical group measurements without assigning
+                # invented costs to individual cases or hiding new cases.
+                total = max(total, Decimal(str(seconds)) + SETUP_SECONDS)
         if 5 * total >= 4 * minutes * 60:
             errors.append(
                 f"{name}: {convention} plan plus setup is {total}s; "

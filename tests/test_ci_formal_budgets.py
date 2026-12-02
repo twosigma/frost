@@ -27,6 +27,7 @@ def plan(
 ) -> tuple[
     list[dict[str, Any]], dict[str, list[str]], dict[str, TaskBudget], dict[str, Any]
 ]:
+    """Build a small complete plan with proof, mutation and tool costs."""
     return (
         [{"shard": "New job", "timeout_minutes": 100, "budget_convention": convention}],
         {"New job": ["proof", "mutation", "tool"]},
@@ -48,11 +49,13 @@ def plan(
 
 @pytest.mark.parametrize("convention", ["allowances", "measured"])
 def test_formal_budget_accepts_both_conventions(convention: str) -> None:
+    """Accept complete plans under either declared convention."""
     check_formal_shard_budgets(*plan(convention))
 
 
 @pytest.mark.parametrize("convention", ["allowances", "measured"])
 def test_formal_budget_rejects_equality_at_eighty_percent(convention: str) -> None:
+    """Reject equality at the strict policy boundary for both conventions."""
     shards, selected, limits, fixture = plan(convention)
     selected["New job"] = ["proof"]
     limits = {"proof": TaskBudget(4200 if convention == "allowances" else 9300)}
@@ -64,6 +67,7 @@ def test_formal_budget_rejects_equality_at_eighty_percent(convention: str) -> No
 
 
 def test_formal_budget_sums_runner_fallback_and_auxiliary_cases() -> None:
+    """Count complete subprocess allowances instead of inner solver limits."""
     shards, selected, limits, fixture = plan("allowances")
     limits["proof"] = TaskBudget(4200, 2200)
     # The inner solver limit does not replace the full runner allowance.
@@ -95,6 +99,7 @@ def test_formal_budget_sums_runner_fallback_and_auxiliary_cases() -> None:
 def test_formal_budget_rejects_incomplete_or_unsafe_plan(
     fault: str, reason: str
 ) -> None:
+    """Reject missing data, invalid declarations and insufficient margins."""
     shards, selected, limits, fixture = deepcopy(plan())
     if fault == "declaration":
         shards[0].pop("budget_convention")
@@ -133,7 +138,20 @@ def test_formal_budget_rejects_incomplete_or_unsafe_plan(
 
 
 def test_formal_budget_checks_recorded_margin_for_allowance_jobs() -> None:
+    """Apply recorded task margins even when the job sums allowances."""
     shards, selected, limits, fixture = plan("allowances")
     fixture["measurements"]["mutation"]["seconds"] = 100
     with pytest.raises(AssertionError, match="mutation: 180s limit is below 2.2"):
+        check_formal_shard_budgets(shards, selected, limits, fixture)
+
+
+def test_formal_budget_retains_larger_historical_group_measurement() -> None:
+    """Retain aggregate observations without masking missing task records."""
+    shards, selected, limits, fixture = plan()
+    fixture["job_measurements"] = {"New job": {"seconds": 4200, "source": "receipt"}}
+    with pytest.raises(AssertionError, match="must be below 4800s"):
+        check_formal_shard_budgets(shards, selected, limits, fixture)
+    fixture["job_measurements"]["New job"]["seconds"] = 4199
+    fixture["measurements"].pop("mutation")
+    with pytest.raises(AssertionError, match="missing measurement"):
         check_formal_shard_budgets(shards, selected, limits, fixture)
