@@ -100,6 +100,78 @@ def test_profile_programs_use_the_ci_jobs_ddr_seed(
         case.restore_environment()
 
 
+def test_profile_measurements_cover_the_matrix_and_ci_allowances() -> None:
+    """Published measurements retain the complete matrix and measured headroom."""
+    import hashlib
+    import math
+
+    runner = importlib.import_module("test_run_cocotb")
+    limits = importlib.import_module("real_program_limits")
+    config = target.load_json(target.ROOT / target.TEST_CONFIG)
+    qualification = config["directed_profile_qualification"]
+    assert qualification["status"] == "passed"
+    factor = qualification["minimum_allowance_factor"]
+    assert factor >= 2.2
+    measurements = qualification["measurements"]
+    programs = {entry["test"] for entry in config["directed_profile_tests"]}
+    pinned = [entry for entry in measurements if entry["ddr_seed"] is None]
+    assert len(pinned) == 20
+    assert {
+        (
+            entry["program"],
+            entry["memory_config"],
+            entry["ddr_parameters"]["DDR_MODEL_LATENCY"],
+        )
+        for entry in pinned
+    } == {
+        (program, tier, latency)
+        for program in programs
+        for tier in ("bram", "ddr")
+        for latency in (38, 40, 44, 80, 160)
+    }
+    for entry in pinned:
+        assert entry["ddr_parameters"]["DDR_MODEL_LATENCY_JITTER"] == 31
+        assert entry["ddr_parameters"]["DDR_MODEL_REORDER"] == 1
+    assert {
+        (entry["program"], entry["ddr_seed"])
+        for entry in measurements
+        if entry["ddr_seed"] is not None
+    } == {(program, f"rva23-profile-job-{i}") for program in programs for i in (1, 2)}
+    budgets = target.load_json(
+        target.ROOT / "tests/fixtures/ci_real_program_budgets.json"
+    )
+    replay = qualification["original_failure_replay"]
+    assert replay["ddr_parameters"] == {
+        "DDR_MODEL_LATENCY": 160,
+        "DDR_MODEL_LATENCY_JITTER": 0,
+        "DDR_MODEL_REORDER": 0,
+    }
+    assert qualification["completed_runs"] == 35
+    for entry in [*measurements, replay]:
+        case = runner.TEST_REGISTRY[entry["program"]]
+        cycle_limit = limits.real_program_cycle_limit(
+            case.app_name, dict(case.extra_env)
+        )
+        assert len(entry["cycles_per_run"]) == (
+            2 if entry["memory_config"] == "bram" else 1
+        )
+        assert cycle_limit >= math.ceil(factor * max(entry["cycles_per_run"]))
+        wall = entry["elapsed_seconds"] + max(
+            qualification["model_build_seconds"].values()
+        )
+        assert budgets["case_seconds"][entry["memory_config"]][
+            entry["program"]
+        ] >= math.ceil(factor * wall)
+        assert entry["runtime_arguments"] == [
+            f"-G{name}={value}" for name, value in entry["ddr_parameters"].items()
+        ]
+        if entry["ddr_seed"] is not None:
+            assert entry["ddr_parameters"] == runner.ddr_model_timing(entry["ddr_seed"])
+            assert entry["memory_config"] == "ddr"
+    for source, digest in qualification["program_sha256"].items():
+        assert hashlib.sha256((target.ROOT / source).read_bytes()).hexdigest() == digest
+
+
 @pytest.mark.parametrize(
     ("file", "path", "value", "diagnostic"),
     [

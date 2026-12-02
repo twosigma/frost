@@ -72,9 +72,18 @@ bus-fault, fetch-straddle, selective invalidation and dirty-walker tests
 remain complementary coverage; this finite single-hart selection does not
 establish region-wide or multi-hart memory properties.
 
+The qualification passes with the separately merged fetch request identity
+correction: both programs in BRAM and DDR at latencies 38, 40, 44, 80 and
+160, with jitter 31 and reordering 1. Each BRAM case passes twice across
+reset with the recorded initialization seed. Four additional DDR cases use
+two independent job seeds, and a source rebuild also passes the original
+160/0/0 configuration. The JSON records all 35 completed program runs,
+launch arguments, source hashes and measured allowances. Each wall allowance
+exceeds 2.2 times a full simulator build plus the slowest case for that
+program and memory tier.
+
 The first qualification exposed a fetch-pair assertion in the DDR remap
-phase. The fetch request identity correction is merged separately, and the
-qualification matrix is being rerun on that correction. The historical
+phase; the separate correction resolves it. The historical
 measurements in the test-selection JSON retain their actual settings:
 latency 160 for the seeded cases, jitter 0 and reordering 0. Bare
 `DDR_MODEL_LATENCY_JITTER` and `DDR_MODEL_REORDER` environment variables were
