@@ -159,6 +159,34 @@ def test_refused_miss_leaves_lookup_port_available() -> None:
     assert len(cache.mshrs) == 1
 
 
+def test_store_stream_keeps_lookahead_under_writeback_pressure() -> None:
+    """A constrained lookup port must not cure artificial acquisition starvation."""
+    calibration = _load("tools/board_calibration.py", "board_store_calibration")
+    study = _load("tools/residual_study.py", "residual_store_study")
+    directory = PERF_MODELING / "results/vcu118_sync10i"
+    manifest, _, config = calibration.load_set(directory)
+    capture = json.loads((directory / "home_lookup.json").read_text())
+    cases = study.experiments(manifest, capture)
+    stored = json.loads((directory / "residual_study.json").read_text())
+    rates = []
+    for case in ("baseline", "lookup_and_room"):
+        trial = calibration.model.with_config(config, config.name, **cases[case])
+        run = calibration.run_kernel(
+            trial, "stream_write", manifest["clocks_mhz"]["cpu"]
+        )
+        assert run["l1d"]["store_lookaheads"] >= run["l1d"]["store_acquisitions"] - 2
+        assert run["prefetcher"]["streams_allocated"] == 2
+        assert run["l2"].get("writeback_backpressure", 0) == 0
+        expected = next(
+            p
+            for p in stored["cases"][case]["points"]
+            if p["name"] == "sequential_write"
+        )
+        assert run["figure"] == pytest.approx(expected["figure"])
+        rates.append(run["figure"])
+    assert rates[1] < rates[0]
+
+
 @pytest.mark.parametrize("source,slot", [("l1d", 1), ("store", 0)])
 def test_l1d_victim_put_waits_for_grant_installation(source: str, slot: int) -> None:
     """A blocked PutM cannot precede GetS/GetM or lose its frozen victim after install."""
@@ -188,7 +216,8 @@ def test_l1d_victim_put_waits_for_grant_installation(source: str, slot: int) -> 
     address = victim_address + cache.sets_count * cache.line_bytes
     primary = model.Request(address, source == "store", source, 0, lambda ok: None)
     status = cache._allocate_miss(primary, address // cache.line_bytes, index, 0, slot)
-    assert status is not None and status.wb_slot is not None
+    assert status is not None
+    assert (status.wb_slot is not None) == (slot == 0)
     if source == "store":
         cache.records.append(
             model.StoreRecord(status.line_address, status=status, sealed=True)
@@ -201,6 +230,7 @@ def test_l1d_victim_put_waits_for_grant_installation(source: str, slot: int) -> 
     advance(loop, 25)
     assert not lower.put_offers  # a buffered grant alone does not freeze a victim
     assert cache._start_grant()
+    assert status.wb_slot is not None
     freeze = loop.cycle + cache.lookup_cycles + cache.data_cycles + 1
     advance(loop, freeze - 1)
     assert not lower.put_offers
@@ -220,6 +250,104 @@ def test_l1d_victim_put_waits_for_grant_installation(source: str, slot: int) -> 
     assert not cache._wb_holds(victim_address // cache.line_bytes)
 
 
+@pytest.mark.parametrize("source", ["l1d", "store_lookahead"])
+@pytest.mark.parametrize("dirty", [False, True])
+def test_nonzero_endpoint_takes_writeback_credit_only_at_grant(
+    source: str, dirty: bool
+) -> None:
+    """Even a clean nonzero grant waits for credit; its acquisition needs none."""
+    loop, lower = model.EventLoop(), HeldLower()
+    cache = model.CoherentL1d(loop, lower, model.ModelConfig())
+    victim = 0x80000000
+    _, index, tag = cache._set_and_tag(victim)
+    cache._ways(index)[0] = model.CacheLine(tag=tag, valid=True, dirty=dirty)
+    cache._used_wb_slots.update((0, 1))
+    address = victim + cache.sets_count * cache.line_bytes
+    req = model.Request(
+        address, source == "store_lookahead", source, 0, lambda ok: None
+    )
+    status = cache._allocate_miss(req, address // cache.line_bytes, index, 0, 1)
+    assert status is not None and status.wb_slot is None
+    assert status.waiting_for_wb == dirty
+    assert cache._used_wb_slots == {0, 1}
+    assert cache.stats["writeback_backpressure"] == 0
+    if source == "store_lookahead":
+        cache.records.append(model.StoreRecord(status.line_address, status=status))
+    advance(loop, 5)
+    assert len(lower.requests) == 1
+    assert lower.requests[0].request_id.kind == "fill"
+    lower.requests[0].complete(True)
+    before_busy = cache.busy_until
+    assert not cache._start_grant()
+    assert cache.busy_until == before_busy and status in cache.grants
+    assert status.wb_slot is None and len(lower.requests) == 1
+    cache._used_wb_slots.remove(0)  # an older PutM is acknowledged
+    assert cache._start_grant()
+    assert status.wb_slot == (0 if dirty else None)
+    advance(loop, cache.busy_until + 5)
+    assert status.line_address not in cache.mshrs
+    if dirty:
+        put = lower.requests[-1]
+        assert put.request_id.kind == "writeback" and put.address == victim
+        assert cache._used_wb_slots == {0, 1}
+        put.complete(True)
+    else:
+        assert len(lower.requests) == 1
+    assert cache._used_wb_slots == {1}
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_zero_endpoint_reserves_credit_through_installation(dirty: bool) -> None:
+    """Zero needs credit before Acquire and holds it even if PutM acks early."""
+    loop, lower = model.EventLoop(), HeldLower()
+    cache = model.CoherentL1d(loop, lower, model.ModelConfig())
+    victim = 0x80000000
+    _, index, tag = cache._set_and_tag(victim)
+    cache._ways(index)[0] = model.CacheLine(tag=tag, valid=True, dirty=dirty)
+    cache._used_wb_slots.update((0, 1))
+    address = victim + cache.sets_count * cache.line_bytes
+    req = model.Request(address, True, "store", 0, lambda ok: None)
+    assert cache._allocate_miss(req, address // cache.line_bytes, index, 0, 0) is None
+    assert cache._ways(index)[0].valid and not cache.mshrs
+    cache._used_wb_slots.remove(0)
+    status = cache._allocate_miss(req, address // cache.line_bytes, index, 0, 0)
+    assert status is not None and status.wb_slot == 0
+    cache.records.append(model.StoreRecord(status.line_address, status=status))
+    advance(loop, 5)
+    lower.requests[0].complete(True)
+    assert cache._start_grant()  # its reserved credit suffices with both slots busy
+    if dirty:
+        advance(loop, loop.cycle + cache.lookup_cycles + cache.data_cycles + 1)
+        put = lower.requests[-1]
+        assert put.request_id.kind == "writeback"
+        put.complete(True)
+        assert cache._used_wb_slots == {0, 1}
+        assert not cache._wb_holds(victim // cache.line_bytes)
+    advance(loop, cache.busy_until + 5)
+    assert cache._used_wb_slots == {1}
+    assert cache.stats["writebacks_completed"] == int(dirty)
+
+
+def test_zero_endpoint_upgrade_releases_unused_writeback_credit() -> None:
+    """A Shared-to-Modified acquisition reserves zero's credit without a PutM."""
+    loop, lower = model.EventLoop(), HeldLower()
+    cache = model.CoherentL1d(loop, lower, model.ModelConfig())
+    address = 0x80000000
+    line, index, tag = cache._set_and_tag(address)
+    cache._ways(index)[0] = model.CacheLine(tag=tag, valid=True)
+    record = model.StoreRecord(line)
+    cache.records.append(record)
+    cache._acquire_store(record, 0, "store")
+    assert record.status is not None and record.status.wb_slot == 0
+    assert cache._used_wb_slots == {0}
+    advance(loop, cache.busy_until)
+    lower.requests[0].complete(True)
+    assert cache._start_grant()
+    advance(loop, cache.busy_until + 5)
+    assert len(lower.requests) == 1 and not cache._used_wb_slots
+    assert cache._ways(index)[0].dirty
+
+
 def test_prefetch_runs_on_home_edges_and_ignores_subcycle_room_dips() -> None:
     """Training, pump and room admission use the same two-CPU-cycle clock."""
     config = replace(
@@ -231,6 +359,7 @@ def test_prefetch_runs_on_home_edges_and_ignores_subcycle_room_dips() -> None:
     loop = model.EventLoop()
     memory = model.CpuTopMemoryHierarchy(config, loop)
     cache, pf = memory.l2, memory.prefetcher
+    assert not cache.prefetch_room(pf.reserve)
     cache.lower = HeldLower()
     trained: list[int] = []
     pumped: list[int] = []

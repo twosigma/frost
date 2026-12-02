@@ -79,6 +79,7 @@ def study(directory: Path) -> dict[str, Any]:
             "measurements.json",
             "model_config.json",
             "home_lookup.json",
+            "main_reference.json",
         )
     ]
     paths.extend(

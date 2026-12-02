@@ -362,7 +362,7 @@
     }
   },
   "micro_ops": 9328,
-  "micro_ops_per_second": 23435,
+  "micro_ops_per_second": 86851,
   "model_version": "1.0",
   "pipeline": {
     "max_occupancy": {
@@ -396,7 +396,7 @@
   },
   "retired": 9328,
   "seed": 11,
-  "simulated_cycles_per_second": 17722,
+  "simulated_cycles_per_second": 65678,
   "soc_top": {
     "configuration": {
       "bram_base": 0,
@@ -442,6 +442,6 @@
       "ddr_reads_forwarded": 128
     }
   },
-  "wall_time_seconds": 0.398023,
+  "wall_time_seconds": 0.107402,
   "workload": "coremark"
 }

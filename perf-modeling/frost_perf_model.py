@@ -478,8 +478,9 @@ class CacheLine:
 class MissStatus:
     """One MSHR: the missing line, the way it reserves, and its requests.
 
-    A miss that evicts a dirty line writes it back first, or beside the
-    fill when the cache buffers its victims.
+    Generic caches write a dirty victim before or beside the fill.
+    CoherentL1d freezes it during grant installation; waiting_for_wb
+    tracks that obligation separately from ownership of a writeback slot.
     """
 
     slot: int
@@ -725,8 +726,8 @@ class CacheLevel:
     ) -> MissStatus | None:
         """Reserve victim_way and miss slot for line_address and start the miss.
 
-        Return None, with nothing reserved, when a dirty victim finds no
-        writeback slot.
+        Return None, with nothing reserved, when acquisition requires a
+        writeback slot and none is free.
         """
         victim = self._ways(set_index)[victim_way]
         needs_wb = victim.valid and victim.dirty
@@ -736,7 +737,7 @@ class CacheLevel:
             else None
         )
         wb_slot: int | None = None
-        if needs_wb:
+        if self._reserve_writeback_on_miss(slot, needs_wb):
             wb_slot = self._allocate_slot(self._used_wb_slots, self.wb_slots)
             if wb_slot is None:
                 self.stats["writeback_backpressure"] += 1
@@ -766,6 +767,10 @@ class CacheLevel:
             self.stats["dirty_evictions"] += 1
         self.loop.after(self.tag_cycles, lambda status=status: self._begin_miss(status))
         return status
+
+    def _reserve_writeback_on_miss(self, slot: int, dirty: bool) -> bool:
+        """Require a victim buffer before a generic cache launches a dirty miss."""
+        return dirty
 
     def prefetch_lookup(self, line_address: int, reserve: int) -> bool:
         """Serve one Prefetch request at the home (``coherence_home.sv``).
@@ -2286,6 +2291,10 @@ class CoherentL1d(CacheLevel):
         return True
 
     # Grants.
+    def _reserve_writeback_on_miss(self, slot: int, dirty: bool) -> bool:
+        """Only endpoint zero reserves credit at Acquire, even for a clean way."""
+        return slot == 0
+
     def _begin_miss(self, status: MissStatus) -> None:
         """Send GetS/GetM before the victim is frozen by GrantOp installation."""
         if self.mshrs.get(status.line_address) is status:
@@ -2317,10 +2326,20 @@ class CoherentL1d(CacheLevel):
     def _start_grant(self) -> bool:
         if not self.grants:
             return False
+        # i_other_credit(wb_free) gates every nonzero grant before its
+        # victim lookup. Endpoint zero already owns its acquisition credit.
+        free_wb = len(self._used_wb_slots) < self.wb_slots
+        eligible = [status for status in self.grants if status.slot == 0 or free_wb]
+        if not eligible:
+            self.stats["grant_writeback_backpressure"] += 1
+            return False
         # Endpoint 0's grant goes first, then the lowest-numbered load grant.
-        status = min(self.grants, key=lambda item: item.slot)
+        status = min(eligible, key=lambda item: item.slot)
         self.grants.remove(status)
-        victim_dirty = status.wb_slot is not None
+        victim_dirty = status.waiting_for_wb
+        if status.slot != 0 and victim_dirty:
+            status.wb_slot = self._allocate_slot(self._used_wb_slots, self.wb_slots)
+            assert status.wb_slot is not None
         cycles = self.update_cycles + (self.data_cycles + 1 if victim_dirty else 0)
         self._occupy(
             cycles,
@@ -2366,6 +2385,12 @@ class CoherentL1d(CacheLevel):
         line = self._ways(status.set_index)[status.way_index]
         line.reserved_by = None
         del self.mshrs[status.line_address]
+        if status.slot == 0 and not status.waiting_for_wb:
+            # Release unused credit, or credit whose PutM was acknowledged
+            # before UpdateWait. A live PutM keeps ownership until its ack.
+            assert status.wb_slot is not None
+            self._used_wb_slots.remove(status.wb_slot)
+            status.wb_slot = None
         self.loop.after(
             self.release_cycles,
             lambda slot=status.slot, source=status.primary.source: self._release(
@@ -2381,6 +2406,15 @@ class CoherentL1d(CacheLevel):
             # Attached loads look up again; one takes a turn before more grants.
             self.replays.extend(status.waiters)
             self.read_turn = True
+
+    def _writeback_done(self, status: MissStatus) -> None:
+        """End the frozen victim's lifetime without releasing zero's grant credit."""
+        status.waiting_for_wb = False
+        assert status.wb_slot is not None
+        self._wb_lines.pop(status.wb_slot, None)
+        if status.slot != 0 or self.mshrs.get(status.line_address) is not status:
+            self._used_wb_slots.remove(status.wb_slot)
+        self.stats["writebacks_completed"] += 1
 
     def _publish_grant(self, status: MissStatus) -> None:
         """Write the tag/data image before ending the controller's update wait."""
@@ -2559,6 +2593,12 @@ class CoherentL1d(CacheLevel):
         self._occupy(self.lookup_cycles + 1, touch=hit_way is not None)
         if hit_way is not None:
             # A Shared copy needs permission; it stays in its way.
+            wb_slot = None
+            if endpoint == 0:
+                wb_slot = self._allocate_slot(self._used_wb_slots, self.wb_slots)
+                if wb_slot is None:
+                    self.stats["writeback_backpressure"] += 1
+                    return
             if self.hit_path:
                 self._touch_controller(set_index, hit_way)
             line = self._ways(set_index)[hit_way]
@@ -2571,6 +2611,7 @@ class CoherentL1d(CacheLevel):
                 way_index=hit_way,
                 primary=request,
                 write_intent=True,
+                wb_slot=wb_slot,
             )
             self.mshrs[line_address] = status
             self.stats["store_upgrades"] += 1
@@ -4473,14 +4514,14 @@ def rtl_audit() -> dict[str, Any]:
             "Explicit CpuTopModel + SocTopModel separation across the 6-bit-ID, 512-bit AXI4 boundary so downstream projects can replace SocTopModel or DdrController independently.",
             "Two-wide dispatch/retire, bounded ROB/RS/LQ/SQ with MEM_RS release at issue and LQ release at the result, out-of-order load/ALU completion, two-lane CDB contention, and committed stores draining from the SQ into the L1D's store records.",
             "Configurable direct-mapped L0 with fills from memory responses: synthetic defaults use 256 dword entries and one-cycle dependent hits; BRAM calibration uses 512 entries and measured three-cycle dependent hits.",
-            "Coherent L1D with an independent four-cycle hit path, tags-only controller shadows, two-entry hit stream training, request endpoints held through U, attached loads that look up again after installation, stream look-ahead on the highest endpoints, four ordered store records with one lent endpoint, and victim writebacks frozen during grant installation after the acquisition response.",
+            "Coherent L1D with an independent four-cycle hit path, tags-only controller shadows, two-entry hit stream training, request endpoints held through U, attached loads that look up again after installation, stream look-ahead on the highest endpoints, four ordered store records with one lent endpoint, and victim writebacks frozen during grant installation after the acquisition response, with acquisition credit reserved only for endpoint zero and nonzero grants gated on a free writeback slot.",
             "Separate L1I and L1D caches; 32-byte to 64-byte sector adapter; L2 with the home's stream prefetch agent; fill ownership; coalescing; writeback slots; write intent; cache-line dirty state.",
             "Explicit cache lower transaction IDs ({type, slot}), 64-byte single-beat AXI transfers, soc_axi_slave physical address decode (DDR vs. local BRAM/MMIO), and a single-channel 512-bit AXI DDR model matching axi_behavioral_memory.sv.",
             "Deterministic workload generators, sweep driver, self-tests, and machine-readable bottleneck counters.",
         ],
         "assumptions_not_claimed_as_rtl_calibration": [
             "Cache stage timing, insertion-LFSR phase, and pipeline stage latencies are abstractions that require cycle-by-cycle calibration.",
-            "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; victim ways and writeback slots are reserved early, and the SQ launch interval and C-to-U interval (coherence_release_cycles) are abstractions. Optional L2 lookup occupancy and room sampled on the prefetch agent's home clock constrain admission; home engine scheduling, same-set claim hazards, transport queues, the instruction prefetch table and DMA pause remain outside the model.",
+            "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; victim ways are reserved and invalidated at acquisition before Freeze records their addresses, so intervening victim accesses can miss instead of hitting the still-valid RTL victim; the SQ launch interval and C-to-U interval (coherence_release_cycles) are abstractions. Optional L2 lookup occupancy and room sampled on the prefetch agent's home clock constrain admission; home engine scheduling, same-set claim hazards, transport queues, the instruction prefetch table and DMA pause remain outside the model.",
             "The default DDR endpoint models FROST's single-channel axi_behavioral_memory.sv (LATENCY=80, NUM_SLOTS=max(L2MaxSlots,8)); board DDR4 MIG refresh and bank/row timing require hardware or VIP trace calibration.",
             "Sweep micro-ops are representative pressure patterns, not captured Redis, HTTP, Linux or FaaS execution traces. BRAM CoreMark uses a captured instruction stream but omits wrong-path execution/cache pollution and starts the timed window with empty pipeline/data caches.",
             "The model does not execute the RISC-V ISA, model Sv39 page walks/DMA coherence traffic as workload events, or prove functional RTL equivalence.",

@@ -161,7 +161,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -286,7 +286,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -390,7 +390,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 2285,
+        "micro_ops_per_second": 1230,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -423,7 +423,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 37561,
+        "simulated_cycles_per_second": 20222,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -469,7 +469,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.428706,
+        "wall_time_seconds": 0.796303,
         "workload": "redis_kv"
       },
       "score": {
@@ -595,7 +595,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -730,7 +730,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -842,7 +842,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 1513,
+        "micro_ops_per_second": 962,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -877,7 +877,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 36566,
+        "simulated_cycles_per_second": 23267,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -923,7 +923,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 1.015055,
+        "wall_time_seconds": 1.595246,
         "workload": "http_api"
       },
       "score": {
@@ -1291,7 +1291,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1092,
+        "micro_ops_per_second": 668,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -1324,7 +1324,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 45253,
+        "simulated_cycles_per_second": 27679,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -1373,7 +1373,7 @@
             "ddr_writes_forwarded": 87
           }
         },
-        "wall_time_seconds": 2.049589,
+        "wall_time_seconds": 3.350954,
         "workload": "faas_cold"
       },
       "score": {
@@ -1499,7 +1499,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -1629,7 +1629,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -1736,7 +1736,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1428,
+        "micro_ops_per_second": 714,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -1771,7 +1771,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 55908,
+        "simulated_cycles_per_second": 27939,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -1817,7 +1817,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 1.063723,
+        "wall_time_seconds": 2.128599,
         "workload": "linux_service"
       },
       "score": {
@@ -1943,7 +1943,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 1065,
@@ -2061,7 +2061,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 1065,
@@ -2163,7 +2163,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 2744,
+        "micro_ops_per_second": 1559,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -2191,7 +2191,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 51130,
+        "simulated_cycles_per_second": 29046,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -2237,7 +2237,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.400036,
+        "wall_time_seconds": 0.704178,
         "workload": "memory_stress"
       },
       "score": {
@@ -2615,7 +2615,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 42504,
+        "micro_ops_per_second": 17838,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -2649,7 +2649,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 32142,
+        "simulated_cycles_per_second": 13489,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -2695,7 +2695,7 @@
             "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.219461,
+        "wall_time_seconds": 0.522919,
         "workload": "coremark"
       },
       "score": {
@@ -2821,7 +2821,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -2946,7 +2946,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -3050,7 +3050,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 3072,
+        "micro_ops_per_second": 1291,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -3083,7 +3083,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 50482,
+        "simulated_cycles_per_second": 21216,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -3129,7 +3129,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.318983,
+        "wall_time_seconds": 0.758989,
         "workload": "redis_kv"
       },
       "score": {
@@ -3255,7 +3255,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -3390,7 +3390,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -3502,7 +3502,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 2137,
+        "micro_ops_per_second": 1170,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -3537,7 +3537,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 51653,
+        "simulated_cycles_per_second": 28290,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -3583,7 +3583,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.718579,
+        "wall_time_seconds": 1.312008,
         "workload": "http_api"
       },
       "score": {
@@ -3951,7 +3951,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1070,
+        "micro_ops_per_second": 607,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -3984,7 +3984,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 44312,
+        "simulated_cycles_per_second": 25165,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -4033,7 +4033,7 @@
             "ddr_writes_forwarded": 87
           }
         },
-        "wall_time_seconds": 2.09315,
+        "wall_time_seconds": 3.685707,
         "workload": "faas_cold"
       },
       "score": {
@@ -4159,7 +4159,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -4289,7 +4289,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -4396,437 +4396,437 @@
           }
         },
         "micro_ops": 1520,
+        "micro_ops_per_second": 658,
+        "model_version": "1.0",
+        "pipeline": {
+          "max_occupancy": {
+            "int_rs": 10,
+            "lq": 8,
+            "mem_rs": 8,
+            "rob": 21,
+            "sq": 2,
+            "store_records": 1
+          },
+          "stats": {
+            "branch_mispredicts": 4,
+            "completed": 1520,
+            "dispatch_stall_lq": 50333,
+            "dispatch_stall_mem_rs": 7377,
+            "dispatched": 1520,
+            "early_load_tokens": 640,
+            "fetch_requests": 320,
+            "frontend_fetch_stall": 266,
+            "frontend_recovery_stall": 8,
+            "l0_fills": 635,
+            "l0_hits": 5,
+            "l0_misses": 635,
+            "l0_store_updates": 1,
+            "l1i_request_backpressure": 86,
+            "load_store_disambiguation_stall": 50421,
+            "loads_issued": 640,
+            "retire_head_not_ready": 59302,
+            "retired": 1520,
+            "stores_drained": 80
+          }
+        },
+        "retired": 1520,
+        "seed": 14,
+        "simulated_cycles_per_second": 25755,
+        "soc_top": {
+          "configuration": {
+            "bram_base": 0,
+            "bram_bytes": 262144,
+            "ddr_aw_register_cycles": 1,
+            "ddr_base": 2147483648,
+            "ddr_bytes": 1073741824,
+            "local_bram_read_cycles": 2,
+            "local_bram_write_cycles": 2,
+            "local_mmio_cycles": 2,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
+            "mmio_base": 1073741824,
+            "mmio_bytes": 268435456
+          },
+          "ddr": {
+            "configuration": {
+              "channels": 1,
+              "controller": "behavioral",
+              "cycles_per_line": 1,
+              "id_bits": 5,
+              "interleave_bytes": 64,
+              "jitter_seed": 44257,
+              "latency_cycles": 80,
+              "latency_jitter": 0,
+              "line_bytes": 64,
+              "num_slots": 8,
+              "reorder": false
+            },
+            "effective_slots": 8,
+            "inflight_reads": 0,
+            "inflight_writes": 0,
+            "kind": "frost_single_channel_axi_ddr",
+            "stats": {
+              "accepted": 888,
+              "completed": 888,
+              "read_completed": 888,
+              "reads": 888
+            }
+          },
+          "kind": "frost_soc_top",
+          "stats": {
+            "ddr_reads_forwarded": 888
+          }
+        },
+        "wall_time_seconds": 2.309073,
+        "workload": "linux_service"
+      },
+      "score": {
+        "axi_controller_backpressure": 0,
+        "cycles": 59471,
+        "l1d_mshr_backpressure": 0,
+        "l2_mshr_backpressure": 0,
+        "retire_head_not_ready": 59302
+      },
+      "workload": "linux_service"
+    },
+    {
+      "config": "l2_mshr_8",
+      "result": {
+        "configuration": {
+          "alu_cycles": 1,
+          "alu_issue_width": 2,
+          "axi_data_bytes": 64,
+          "axi_id_bits": 5,
+          "axi_id_pool_size": 32,
+          "branch_recovery_cycles": 2,
+          "cache_fill_cycles": 1,
+          "cache_normal_memory": true,
+          "cache_response_cycles": 1,
+          "cdb_width": 2,
+          "checkpoints": 12,
+          "coherence_release_cycles": 4,
+          "cpu_axi_id_bits": 6,
+          "ddr": {
+            "channels": 1,
+            "controller": "behavioral",
+            "cycles_per_line": 1,
+            "id_bits": 5,
+            "interleave_bytes": 64,
+            "jitter_seed": 44257,
+            "latency_cycles": 80,
+            "latency_jitter": 0,
+            "line_bytes": 64,
+            "num_slots": 8,
+            "reorder": false
+          },
+          "decoded_queue_bundles": 4,
+          "dispatch_width": 2,
+          "early_load_wakeup": true,
+          "int_rs_entries": 16,
+          "int_rs_issue2_window": 8,
+          "l0_cache_depth": 256,
+          "l1_data_cycles": 2,
+          "l1_line_bytes": 32,
+          "l1_tag_cycles": 1,
+          "l1_write_cycles": 1,
+          "l1d_bimodal_insert": true,
+          "l1d_bytes": 131072,
+          "l1d_hit_path": true,
+          "l1d_id_bits": 4,
+          "l1d_lookahead_hints": false,
+          "l1d_lookahead_sectors": 8,
+          "l1d_lookahead_slots": 2,
+          "l1d_mshrs": 8,
+          "l1d_read_slots": 8,
+          "l1d_request_cycles": 1,
+          "l1d_response_cycles": 2,
+          "l1d_return_cycles": 2,
+          "l1d_store_lookahead": true,
+          "l1d_store_records": 4,
+          "l1d_ways": 4,
+          "l1d_wb_slots": 2,
+          "l1i_bytes": 16384,
+          "l1i_mshrs": 2,
+          "l1i_ways": 4,
+          "l2_bimodal_insert": false,
+          "l2_bytes": 2097152,
+          "l2_clock_cycles": 1,
+          "l2_data_cycles": 6,
+          "l2_id_bits": 5,
+          "l2_line_bytes": 64,
+          "l2_lookup_interval_cycles": 1,
+          "l2_mshrs": 8,
+          "l2_prefetch": true,
+          "l2_prefetch_distance": 8,
+          "l2_prefetch_inflight": 3,
+          "l2_prefetch_room_delay_cycles": 0,
+          "l2_prefetch_streams": 4,
+          "l2_tag_cycles": 3,
+          "l2_waiters": 2,
+          "l2_ways": 4,
+          "l2_wb_slots": 2,
+          "load_issue_width": 1,
+          "load_queue_entries": 8,
+          "local_load_pipeline_cycles": 0,
+          "mem_rs_entries": 8,
+          "mul_rs_entries": 4,
+          "name": "l2_mshr_8",
+          "normal_fetch_lines": 256,
+          "prefetch_page_bytes": 4096,
+          "retire_width": 2,
+          "rob_entries": 32,
+          "soc": {
+            "bram_base": 0,
+            "bram_bytes": 262144,
+            "ddr_aw_register_cycles": 1,
+            "ddr_base": 2147483648,
+            "ddr_bytes": 1073741824,
+            "local_bram_read_cycles": 2,
+            "local_bram_write_cycles": 2,
+            "local_mmio_cycles": 2,
+            "local_turnaround_cycles": 0,
+            "local_wide_fetch_cycles": 7,
+            "mmio_base": 1073741824,
+            "mmio_bytes": 268435456
+          },
+          "store_drain_cycles": 3,
+          "store_queue_entries": 8
+        },
+        "cpu_top": {
+          "axi_master": {
+            "inflight_cycles": 92640,
+            "max_inflight": 8,
+            "read_beats": 1158,
+            "responses": 1158
+          },
+          "l1d": {
+            "occupancy": {
+              "mshrs": 2,
+              "store_records": 1,
+              "writeback_slots": 1
+            },
+            "stats": {
+              "bimodal_untouched_allocations": 1065,
+              "controller_busy_cycles": 13196,
+              "dirty_evictions": 9,
+              "downstream_backpressure": 1554,
+              "fills_issued": 1097,
+              "hit_path_offers": 960,
+              "hit_path_refused": 273,
+              "hit_path_takes": 687,
+              "installations": 1097,
+              "misses": 1098,
+              "mru_allocations": 33,
+              "shadow_lookups": 1,
+              "store_acquisitions": 138,
+              "store_records": 138,
+              "store_records_installed": 137,
+              "writebacks_completed": 9
+            }
+          },
+          "l1i": {
+            "occupancy": {
+              "mshrs": 0,
+              "writeback_slots": 0
+            },
+            "stats": {
+              "fills_issued": 121,
+              "misses": 121,
+              "mru_allocations": 121
+            }
+          },
+          "l2": {
+            "occupancy": {
+              "mshrs": 0,
+              "writeback_slots": 0
+            },
+            "stats": {
+              "fills_issued": 1158,
+              "hits": 69,
+              "misses": 1158,
+              "mru_allocations": 1158,
+              "mshr_backpressure": 1554
+            }
+          },
+          "line_size_adapter": {
+            "backpressure": 1554,
+            "requests": 2781,
+            "sector_0": 1167,
+            "sector_1": 60
+          },
+          "pipeline": {
+            "max_occupancy": {
+              "lq": 8,
+              "mem_rs": 5,
+              "rob": 10,
+              "sq": 2,
+              "store_records": 1
+            },
+            "stats": {
+              "completed": 1098,
+              "dispatch_stall_lq": 19629,
+              "dispatched": 1098,
+              "early_load_tokens": 960,
+              "fetch_requests": 121,
+              "frontend_fetch_stall": 511,
+              "l0_fills": 960,
+              "l0_misses": 960,
+              "load_store_disambiguation_stall": 43772,
+              "loads_issued": 960,
+              "retire_head_not_ready": 20364,
+              "retired": 1098,
+              "stores_drained": 138
+            }
+          },
+          "prefetcher": {
+            "observations": 1097,
+            "streams_allocated": 1097
+          }
+        },
+        "cycles": 20454,
+        "ipc": 0.05368143150484013,
+        "memory": {
+          "axi": {
+            "inflight_cycles": 92640,
+            "max_inflight": 8,
+            "read_beats": 1158,
+            "responses": 1158
+          },
+          "ddr": {
+            "configuration": {
+              "channels": 1,
+              "controller": "behavioral",
+              "cycles_per_line": 1,
+              "id_bits": 5,
+              "interleave_bytes": 64,
+              "jitter_seed": 44257,
+              "latency_cycles": 80,
+              "latency_jitter": 0,
+              "line_bytes": 64,
+              "num_slots": 8,
+              "reorder": false
+            },
+            "effective_slots": 8,
+            "inflight_reads": 0,
+            "inflight_writes": 0,
+            "kind": "frost_single_channel_axi_ddr",
+            "stats": {
+              "accepted": 1158,
+              "completed": 1158,
+              "read_completed": 1158,
+              "reads": 1158
+            }
+          },
+          "l1d": {
+            "occupancy": {
+              "mshrs": 2,
+              "store_records": 1,
+              "writeback_slots": 1
+            },
+            "stats": {
+              "bimodal_untouched_allocations": 1065,
+              "controller_busy_cycles": 13196,
+              "dirty_evictions": 9,
+              "downstream_backpressure": 1554,
+              "fills_issued": 1097,
+              "hit_path_offers": 960,
+              "hit_path_refused": 273,
+              "hit_path_takes": 687,
+              "installations": 1097,
+              "misses": 1098,
+              "mru_allocations": 33,
+              "shadow_lookups": 1,
+              "store_acquisitions": 138,
+              "store_records": 138,
+              "store_records_installed": 137,
+              "writebacks_completed": 9
+            }
+          },
+          "l1i": {
+            "occupancy": {
+              "mshrs": 0,
+              "writeback_slots": 0
+            },
+            "stats": {
+              "fills_issued": 121,
+              "misses": 121,
+              "mru_allocations": 121
+            }
+          },
+          "l2": {
+            "occupancy": {
+              "mshrs": 0,
+              "writeback_slots": 0
+            },
+            "stats": {
+              "fills_issued": 1158,
+              "hits": 69,
+              "misses": 1158,
+              "mru_allocations": 1158,
+              "mshr_backpressure": 1554
+            }
+          },
+          "line_size_adapter": {
+            "backpressure": 1554,
+            "requests": 2781,
+            "sector_0": 1167,
+            "sector_1": 60
+          },
+          "prefetcher": {
+            "observations": 1097,
+            "streams_allocated": 1097
+          },
+          "soc": {
+            "configuration": {
+              "bram_base": 0,
+              "bram_bytes": 262144,
+              "ddr_aw_register_cycles": 1,
+              "ddr_base": 2147483648,
+              "ddr_bytes": 1073741824,
+              "local_bram_read_cycles": 2,
+              "local_bram_write_cycles": 2,
+              "local_mmio_cycles": 2,
+              "local_turnaround_cycles": 0,
+              "local_wide_fetch_cycles": 7,
+              "mmio_base": 1073741824,
+              "mmio_bytes": 268435456
+            },
+            "ddr": {
+              "configuration": {
+                "channels": 1,
+                "controller": "behavioral",
+                "cycles_per_line": 1,
+                "id_bits": 5,
+                "interleave_bytes": 64,
+                "jitter_seed": 44257,
+                "latency_cycles": 80,
+                "latency_jitter": 0,
+                "line_bytes": 64,
+                "num_slots": 8,
+                "reorder": false
+              },
+              "effective_slots": 8,
+              "inflight_reads": 0,
+              "inflight_writes": 0,
+              "kind": "frost_single_channel_axi_ddr",
+              "stats": {
+                "accepted": 1158,
+                "completed": 1158,
+                "read_completed": 1158,
+                "reads": 1158
+              }
+            },
+            "kind": "frost_soc_top",
+            "stats": {
+              "ddr_reads_forwarded": 1158
+            }
+          }
+        },
+        "micro_ops": 1098,
         "micro_ops_per_second": 1483,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
-            "int_rs": 10,
-            "lq": 8,
-            "mem_rs": 8,
-            "rob": 21,
-            "sq": 2,
-            "store_records": 1
-          },
-          "stats": {
-            "branch_mispredicts": 4,
-            "completed": 1520,
-            "dispatch_stall_lq": 50333,
-            "dispatch_stall_mem_rs": 7377,
-            "dispatched": 1520,
-            "early_load_tokens": 640,
-            "fetch_requests": 320,
-            "frontend_fetch_stall": 266,
-            "frontend_recovery_stall": 8,
-            "l0_fills": 635,
-            "l0_hits": 5,
-            "l0_misses": 635,
-            "l0_store_updates": 1,
-            "l1i_request_backpressure": 86,
-            "load_store_disambiguation_stall": 50421,
-            "loads_issued": 640,
-            "retire_head_not_ready": 59302,
-            "retired": 1520,
-            "stores_drained": 80
-          }
-        },
-        "retired": 1520,
-        "seed": 14,
-        "simulated_cycles_per_second": 58042,
-        "soc_top": {
-          "configuration": {
-            "bram_base": 0,
-            "bram_bytes": 262144,
-            "ddr_aw_register_cycles": 1,
-            "ddr_base": 2147483648,
-            "ddr_bytes": 1073741824,
-            "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 2,
-            "local_mmio_cycles": 2,
-            "local_turnaround_cycles": 0,
-            "local_wide_fetch_cycles": 7,
-            "mmio_base": 1073741824,
-            "mmio_bytes": 268435456
-          },
-          "ddr": {
-            "configuration": {
-              "channels": 1,
-              "controller": "behavioral",
-              "cycles_per_line": 1,
-              "id_bits": 5,
-              "interleave_bytes": 64,
-              "jitter_seed": 44257,
-              "latency_cycles": 80,
-              "latency_jitter": 0,
-              "line_bytes": 64,
-              "num_slots": 8,
-              "reorder": false
-            },
-            "effective_slots": 8,
-            "inflight_reads": 0,
-            "inflight_writes": 0,
-            "kind": "frost_single_channel_axi_ddr",
-            "stats": {
-              "accepted": 888,
-              "completed": 888,
-              "read_completed": 888,
-              "reads": 888
-            }
-          },
-          "kind": "frost_soc_top",
-          "stats": {
-            "ddr_reads_forwarded": 888
-          }
-        },
-        "wall_time_seconds": 1.024604,
-        "workload": "linux_service"
-      },
-      "score": {
-        "axi_controller_backpressure": 0,
-        "cycles": 59471,
-        "l1d_mshr_backpressure": 0,
-        "l2_mshr_backpressure": 0,
-        "retire_head_not_ready": 59302
-      },
-      "workload": "linux_service"
-    },
-    {
-      "config": "l2_mshr_8",
-      "result": {
-        "configuration": {
-          "alu_cycles": 1,
-          "alu_issue_width": 2,
-          "axi_data_bytes": 64,
-          "axi_id_bits": 5,
-          "axi_id_pool_size": 32,
-          "branch_recovery_cycles": 2,
-          "cache_fill_cycles": 1,
-          "cache_normal_memory": true,
-          "cache_response_cycles": 1,
-          "cdb_width": 2,
-          "checkpoints": 12,
-          "coherence_release_cycles": 4,
-          "cpu_axi_id_bits": 6,
-          "ddr": {
-            "channels": 1,
-            "controller": "behavioral",
-            "cycles_per_line": 1,
-            "id_bits": 5,
-            "interleave_bytes": 64,
-            "jitter_seed": 44257,
-            "latency_cycles": 80,
-            "latency_jitter": 0,
-            "line_bytes": 64,
-            "num_slots": 8,
-            "reorder": false
-          },
-          "decoded_queue_bundles": 4,
-          "dispatch_width": 2,
-          "early_load_wakeup": true,
-          "int_rs_entries": 16,
-          "int_rs_issue2_window": 8,
-          "l0_cache_depth": 256,
-          "l1_data_cycles": 2,
-          "l1_line_bytes": 32,
-          "l1_tag_cycles": 1,
-          "l1_write_cycles": 1,
-          "l1d_bimodal_insert": true,
-          "l1d_bytes": 131072,
-          "l1d_hit_path": true,
-          "l1d_id_bits": 4,
-          "l1d_lookahead_hints": false,
-          "l1d_lookahead_sectors": 8,
-          "l1d_lookahead_slots": 2,
-          "l1d_mshrs": 8,
-          "l1d_read_slots": 8,
-          "l1d_request_cycles": 1,
-          "l1d_response_cycles": 2,
-          "l1d_return_cycles": 2,
-          "l1d_store_lookahead": true,
-          "l1d_store_records": 4,
-          "l1d_ways": 4,
-          "l1d_wb_slots": 2,
-          "l1i_bytes": 16384,
-          "l1i_mshrs": 2,
-          "l1i_ways": 4,
-          "l2_bimodal_insert": false,
-          "l2_bytes": 2097152,
-          "l2_clock_cycles": 1,
-          "l2_data_cycles": 6,
-          "l2_id_bits": 5,
-          "l2_line_bytes": 64,
-          "l2_lookup_interval_cycles": 1,
-          "l2_mshrs": 8,
-          "l2_prefetch": true,
-          "l2_prefetch_distance": 8,
-          "l2_prefetch_inflight": 3,
-          "l2_prefetch_room_delay_cycles": 0,
-          "l2_prefetch_streams": 4,
-          "l2_tag_cycles": 3,
-          "l2_waiters": 2,
-          "l2_ways": 4,
-          "l2_wb_slots": 2,
-          "load_issue_width": 1,
-          "load_queue_entries": 8,
-          "local_load_pipeline_cycles": 0,
-          "mem_rs_entries": 8,
-          "mul_rs_entries": 4,
-          "name": "l2_mshr_8",
-          "normal_fetch_lines": 256,
-          "prefetch_page_bytes": 4096,
-          "retire_width": 2,
-          "rob_entries": 32,
-          "soc": {
-            "bram_base": 0,
-            "bram_bytes": 262144,
-            "ddr_aw_register_cycles": 1,
-            "ddr_base": 2147483648,
-            "ddr_bytes": 1073741824,
-            "local_bram_read_cycles": 2,
-            "local_bram_write_cycles": 2,
-            "local_mmio_cycles": 2,
-            "local_turnaround_cycles": 0,
-            "local_wide_fetch_cycles": 7,
-            "mmio_base": 1073741824,
-            "mmio_bytes": 268435456
-          },
-          "store_drain_cycles": 3,
-          "store_queue_entries": 8
-        },
-        "cpu_top": {
-          "axi_master": {
-            "inflight_cycles": 92640,
-            "max_inflight": 8,
-            "read_beats": 1158,
-            "responses": 1158
-          },
-          "l1d": {
-            "occupancy": {
-              "mshrs": 2,
-              "store_records": 1,
-              "writeback_slots": 0
-            },
-            "stats": {
-              "bimodal_untouched_allocations": 1065,
-              "controller_busy_cycles": 13196,
-              "dirty_evictions": 9,
-              "downstream_backpressure": 1554,
-              "fills_issued": 1097,
-              "hit_path_offers": 960,
-              "hit_path_refused": 273,
-              "hit_path_takes": 687,
-              "installations": 1097,
-              "misses": 1098,
-              "mru_allocations": 33,
-              "shadow_lookups": 1,
-              "store_acquisitions": 138,
-              "store_records": 138,
-              "store_records_installed": 137,
-              "writebacks_completed": 9
-            }
-          },
-          "l1i": {
-            "occupancy": {
-              "mshrs": 0,
-              "writeback_slots": 0
-            },
-            "stats": {
-              "fills_issued": 121,
-              "misses": 121,
-              "mru_allocations": 121
-            }
-          },
-          "l2": {
-            "occupancy": {
-              "mshrs": 0,
-              "writeback_slots": 0
-            },
-            "stats": {
-              "fills_issued": 1158,
-              "hits": 69,
-              "misses": 1158,
-              "mru_allocations": 1158,
-              "mshr_backpressure": 1554
-            }
-          },
-          "line_size_adapter": {
-            "backpressure": 1554,
-            "requests": 2781,
-            "sector_0": 1167,
-            "sector_1": 60
-          },
-          "pipeline": {
-            "max_occupancy": {
-              "lq": 8,
-              "mem_rs": 5,
-              "rob": 10,
-              "sq": 2,
-              "store_records": 1
-            },
-            "stats": {
-              "completed": 1098,
-              "dispatch_stall_lq": 19629,
-              "dispatched": 1098,
-              "early_load_tokens": 960,
-              "fetch_requests": 121,
-              "frontend_fetch_stall": 511,
-              "l0_fills": 960,
-              "l0_misses": 960,
-              "load_store_disambiguation_stall": 43772,
-              "loads_issued": 960,
-              "retire_head_not_ready": 20364,
-              "retired": 1098,
-              "stores_drained": 138
-            }
-          },
-          "prefetcher": {
-            "observations": 1097,
-            "streams_allocated": 1097
-          }
-        },
-        "cycles": 20454,
-        "ipc": 0.05368143150484013,
-        "memory": {
-          "axi": {
-            "inflight_cycles": 92640,
-            "max_inflight": 8,
-            "read_beats": 1158,
-            "responses": 1158
-          },
-          "ddr": {
-            "configuration": {
-              "channels": 1,
-              "controller": "behavioral",
-              "cycles_per_line": 1,
-              "id_bits": 5,
-              "interleave_bytes": 64,
-              "jitter_seed": 44257,
-              "latency_cycles": 80,
-              "latency_jitter": 0,
-              "line_bytes": 64,
-              "num_slots": 8,
-              "reorder": false
-            },
-            "effective_slots": 8,
-            "inflight_reads": 0,
-            "inflight_writes": 0,
-            "kind": "frost_single_channel_axi_ddr",
-            "stats": {
-              "accepted": 1158,
-              "completed": 1158,
-              "read_completed": 1158,
-              "reads": 1158
-            }
-          },
-          "l1d": {
-            "occupancy": {
-              "mshrs": 2,
-              "store_records": 1,
-              "writeback_slots": 0
-            },
-            "stats": {
-              "bimodal_untouched_allocations": 1065,
-              "controller_busy_cycles": 13196,
-              "dirty_evictions": 9,
-              "downstream_backpressure": 1554,
-              "fills_issued": 1097,
-              "hit_path_offers": 960,
-              "hit_path_refused": 273,
-              "hit_path_takes": 687,
-              "installations": 1097,
-              "misses": 1098,
-              "mru_allocations": 33,
-              "shadow_lookups": 1,
-              "store_acquisitions": 138,
-              "store_records": 138,
-              "store_records_installed": 137,
-              "writebacks_completed": 9
-            }
-          },
-          "l1i": {
-            "occupancy": {
-              "mshrs": 0,
-              "writeback_slots": 0
-            },
-            "stats": {
-              "fills_issued": 121,
-              "misses": 121,
-              "mru_allocations": 121
-            }
-          },
-          "l2": {
-            "occupancy": {
-              "mshrs": 0,
-              "writeback_slots": 0
-            },
-            "stats": {
-              "fills_issued": 1158,
-              "hits": 69,
-              "misses": 1158,
-              "mru_allocations": 1158,
-              "mshr_backpressure": 1554
-            }
-          },
-          "line_size_adapter": {
-            "backpressure": 1554,
-            "requests": 2781,
-            "sector_0": 1167,
-            "sector_1": 60
-          },
-          "prefetcher": {
-            "observations": 1097,
-            "streams_allocated": 1097
-          },
-          "soc": {
-            "configuration": {
-              "bram_base": 0,
-              "bram_bytes": 262144,
-              "ddr_aw_register_cycles": 1,
-              "ddr_base": 2147483648,
-              "ddr_bytes": 1073741824,
-              "local_bram_read_cycles": 2,
-              "local_bram_write_cycles": 2,
-              "local_mmio_cycles": 2,
-              "local_turnaround_cycles": 0,
-              "local_wide_fetch_cycles": 7,
-              "mmio_base": 1073741824,
-              "mmio_bytes": 268435456
-            },
-            "ddr": {
-              "configuration": {
-                "channels": 1,
-                "controller": "behavioral",
-                "cycles_per_line": 1,
-                "id_bits": 5,
-                "interleave_bytes": 64,
-                "jitter_seed": 44257,
-                "latency_cycles": 80,
-                "latency_jitter": 0,
-                "line_bytes": 64,
-                "num_slots": 8,
-                "reorder": false
-              },
-              "effective_slots": 8,
-              "inflight_reads": 0,
-              "inflight_writes": 0,
-              "kind": "frost_single_channel_axi_ddr",
-              "stats": {
-                "accepted": 1158,
-                "completed": 1158,
-                "read_completed": 1158,
-                "reads": 1158
-              }
-            },
-            "kind": "frost_soc_top",
-            "stats": {
-              "ddr_reads_forwarded": 1158
-            }
-          }
-        },
-        "micro_ops": 1098,
-        "micro_ops_per_second": 3139,
-        "model_version": "1.0",
-        "pipeline": {
-          "max_occupancy": {
             "lq": 8,
             "mem_rs": 5,
             "rob": 10,
@@ -4851,7 +4851,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 58481,
+        "simulated_cycles_per_second": 27642,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -4897,7 +4897,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.349753,
+        "wall_time_seconds": 0.739946,
         "workload": "memory_stress"
       },
       "score": {
@@ -5275,7 +5275,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 40105,
+        "micro_ops_per_second": 26506,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -5309,7 +5309,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 30328,
+        "simulated_cycles_per_second": 20044,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -5355,7 +5355,7 @@
             "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.232588,
+        "wall_time_seconds": 0.351913,
         "workload": "coremark"
       },
       "score": {
@@ -5481,7 +5481,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -5606,7 +5606,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -5710,7 +5710,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 3268,
+        "micro_ops_per_second": 1536,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -5743,7 +5743,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 53698,
+        "simulated_cycles_per_second": 25255,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -5789,7 +5789,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.299877,
+        "wall_time_seconds": 0.637606,
         "workload": "redis_kv"
       },
       "score": {
@@ -5915,7 +5915,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -6050,7 +6050,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -6162,7 +6162,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 2254,
+        "micro_ops_per_second": 1002,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -6197,7 +6197,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 54476,
+        "simulated_cycles_per_second": 24228,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -6243,7 +6243,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.681345,
+        "wall_time_seconds": 1.531938,
         "workload": "http_api"
       },
       "score": {
@@ -6611,7 +6611,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1390,
+        "micro_ops_per_second": 652,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -6644,7 +6644,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 57563,
+        "simulated_cycles_per_second": 26999,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -6693,7 +6693,7 @@
             "ddr_writes_forwarded": 87
           }
         },
-        "wall_time_seconds": 1.611289,
+        "wall_time_seconds": 3.435298,
         "workload": "faas_cold"
       },
       "score": {
@@ -6819,7 +6819,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -6949,7 +6949,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -7056,7 +7056,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1462,
+        "micro_ops_per_second": 664,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -7091,7 +7091,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 57222,
+        "simulated_cycles_per_second": 26018,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -7137,7 +7137,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 1.039289,
+        "wall_time_seconds": 2.285719,
         "workload": "linux_service"
       },
       "score": {
@@ -7263,7 +7263,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 1065,
@@ -7381,7 +7381,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 1065,
@@ -7483,7 +7483,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 2907,
+        "micro_ops_per_second": 1341,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -7511,7 +7511,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 54169,
+        "simulated_cycles_per_second": 24991,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -7557,7 +7557,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.377593,
+        "wall_time_seconds": 0.818426,
         "workload": "memory_stress"
       },
       "score": {
@@ -7935,7 +7935,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 42124,
+        "micro_ops_per_second": 20353,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -7969,7 +7969,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 31855,
+        "simulated_cycles_per_second": 15391,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -8015,7 +8015,7 @@
             "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.22144,
+        "wall_time_seconds": 0.458305,
         "workload": "coremark"
       },
       "score": {
@@ -8141,7 +8141,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -8263,7 +8263,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -8364,7 +8364,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 2582,
+        "micro_ops_per_second": 1472,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -8397,7 +8397,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 42426,
+        "simulated_cycles_per_second": 24195,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -8443,7 +8443,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.379548,
+        "wall_time_seconds": 0.665549,
         "workload": "redis_kv"
       },
       "score": {
@@ -8569,7 +8569,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 504,
@@ -8694,7 +8694,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 504,
@@ -8796,7 +8796,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 2046,
+        "micro_ops_per_second": 1147,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -8831,7 +8831,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 50043,
+        "simulated_cycles_per_second": 28064,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -8877,7 +8877,7 @@
             "ddr_reads_forwarded": 655
           }
         },
-        "wall_time_seconds": 0.750507,
+        "wall_time_seconds": 1.33826,
         "workload": "http_api"
       },
       "score": {
@@ -9239,7 +9239,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1498,
+        "micro_ops_per_second": 603,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -9272,7 +9272,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 62043,
+        "simulated_cycles_per_second": 24979,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -9321,7 +9321,7 @@
             "ddr_writes_forwarded": 87
           }
         },
-        "wall_time_seconds": 1.494962,
+        "wall_time_seconds": 3.713091,
         "workload": "faas_cold"
       },
       "score": {
@@ -9447,7 +9447,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -9574,7 +9574,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -9678,7 +9678,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1641,
+        "micro_ops_per_second": 692,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -9713,7 +9713,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 64212,
+        "simulated_cycles_per_second": 27102,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -9759,7 +9759,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 0.926165,
+        "wall_time_seconds": 2.194304,
         "workload": "linux_service"
       },
       "score": {
@@ -9885,7 +9885,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 1065,
@@ -10000,7 +10000,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 1065,
@@ -10099,7 +10099,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 3065,
+        "micro_ops_per_second": 1663,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -10127,7 +10127,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 57101,
+        "simulated_cycles_per_second": 30982,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -10173,7 +10173,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.358204,
+        "wall_time_seconds": 0.660173,
         "workload": "memory_stress"
       },
       "score": {
@@ -10520,7 +10520,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 31641,
+        "micro_ops_per_second": 19094,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -10553,7 +10553,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 31000,
+        "simulated_cycles_per_second": 18707,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -10599,7 +10599,7 @@
             "ddr_reads_forwarded": 96
           }
         },
-        "wall_time_seconds": 0.294801,
+        "wall_time_seconds": 0.488508,
         "workload": "coremark"
       },
       "score": {
@@ -10725,7 +10725,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -10850,7 +10850,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -10954,7 +10954,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 2366,
+        "micro_ops_per_second": 1570,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -10987,7 +10987,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 38878,
+        "simulated_cycles_per_second": 25803,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -11033,7 +11033,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.414187,
+        "wall_time_seconds": 0.624069,
         "workload": "redis_kv"
       },
       "score": {
@@ -11159,7 +11159,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -11294,7 +11294,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -11406,7 +11406,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 2254,
+        "micro_ops_per_second": 1028,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -11441,7 +11441,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 54490,
+        "simulated_cycles_per_second": 24858,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -11487,7 +11487,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.681171,
+        "wall_time_seconds": 1.493122,
         "workload": "http_api"
       },
       "score": {
@@ -11855,7 +11855,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1521,
+        "micro_ops_per_second": 603,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -11888,7 +11888,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 63009,
+        "simulated_cycles_per_second": 24975,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -11937,7 +11937,7 @@
             "ddr_writes_forwarded": 87
           }
         },
-        "wall_time_seconds": 1.472036,
+        "wall_time_seconds": 3.713786,
         "workload": "faas_cold"
       },
       "score": {
@@ -12063,7 +12063,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -12193,7 +12193,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -12300,7 +12300,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1121,
+        "micro_ops_per_second": 717,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -12335,7 +12335,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 43895,
+        "simulated_cycles_per_second": 28070,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -12381,7 +12381,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 1.354839,
+        "wall_time_seconds": 2.118609,
         "workload": "linux_service"
       },
       "score": {
@@ -12507,7 +12507,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 1066,
@@ -12622,7 +12622,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 1066,
@@ -12721,7 +12721,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 2387,
+        "micro_ops_per_second": 1417,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -12749,7 +12749,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 42763,
+        "simulated_cycles_per_second": 25382,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -12795,7 +12795,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.459882,
+        "wall_time_seconds": 0.774795,
         "workload": "memory_stress"
       },
       "score": {
@@ -13169,7 +13169,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 37271,
+        "micro_ops_per_second": 18571,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -13203,7 +13203,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 28109,
+        "simulated_cycles_per_second": 14006,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -13249,7 +13249,7 @@
             "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.250269,
+        "wall_time_seconds": 0.502262,
         "workload": "coremark"
       },
       "score": {
@@ -13375,7 +13375,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -13500,7 +13500,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 387,
@@ -13604,7 +13604,7 @@
           }
         },
         "micro_ops": 980,
-        "micro_ops_per_second": 2635,
+        "micro_ops_per_second": 1251,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -13637,7 +13637,7 @@
         },
         "retired": 980,
         "seed": 11,
-        "simulated_cycles_per_second": 43308,
+        "simulated_cycles_per_second": 20559,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -13683,7 +13683,7 @@
             "ddr_reads_forwarded": 548
           }
         },
-        "wall_time_seconds": 0.371822,
+        "wall_time_seconds": 0.783257,
         "workload": "redis_kv"
       },
       "score": {
@@ -13809,7 +13809,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -13944,7 +13944,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 505,
@@ -14056,7 +14056,7 @@
           }
         },
         "micro_ops": 1536,
-        "micro_ops_per_second": 1744,
+        "micro_ops_per_second": 1067,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -14091,7 +14091,7 @@
         },
         "retired": 1536,
         "seed": 12,
-        "simulated_cycles_per_second": 42164,
+        "simulated_cycles_per_second": 25805,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -14137,7 +14137,7 @@
             "ddr_reads_forwarded": 665
           }
         },
-        "wall_time_seconds": 0.880298,
+        "wall_time_seconds": 1.438349,
         "workload": "http_api"
       },
       "score": {
@@ -14505,7 +14505,7 @@
           }
         },
         "micro_ops": 2240,
-        "micro_ops_per_second": 1012,
+        "micro_ops_per_second": 620,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -14538,7 +14538,7 @@
         },
         "retired": 2240,
         "seed": 13,
-        "simulated_cycles_per_second": 41942,
+        "simulated_cycles_per_second": 25677,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -14587,7 +14587,7 @@
             "ddr_writes_forwarded": 87
           }
         },
-        "wall_time_seconds": 2.211402,
+        "wall_time_seconds": 3.612232,
         "workload": "faas_cold"
       },
       "score": {
@@ -14713,7 +14713,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -14843,7 +14843,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 672,
@@ -14950,7 +14950,7 @@
           }
         },
         "micro_ops": 1520,
-        "micro_ops_per_second": 1436,
+        "micro_ops_per_second": 637,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -14985,7 +14985,7 @@
         },
         "retired": 1520,
         "seed": 14,
-        "simulated_cycles_per_second": 56222,
+        "simulated_cycles_per_second": 24953,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -15031,7 +15031,7 @@
             "ddr_reads_forwarded": 888
           }
         },
-        "wall_time_seconds": 1.057782,
+        "wall_time_seconds": 2.383289,
         "workload": "linux_service"
       },
       "score": {
@@ -15157,7 +15157,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 1066,
@@ -15272,7 +15272,7 @@
             "occupancy": {
               "mshrs": 2,
               "store_records": 1,
-              "writeback_slots": 0
+              "writeback_slots": 1
             },
             "stats": {
               "bimodal_untouched_allocations": 1066,
@@ -15371,7 +15371,7 @@
           }
         },
         "micro_ops": 1098,
-        "micro_ops_per_second": 2369,
+        "micro_ops_per_second": 1851,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -15399,7 +15399,7 @@
         },
         "retired": 1098,
         "seed": 15,
-        "simulated_cycles_per_second": 42438,
+        "simulated_cycles_per_second": 33169,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -15445,7 +15445,7 @@
             "ddr_reads_forwarded": 1158
           }
         },
-        "wall_time_seconds": 0.463397,
+        "wall_time_seconds": 0.592895,
         "workload": "memory_stress"
       },
       "score": {
@@ -15819,7 +15819,7 @@
           }
         },
         "micro_ops": 9328,
-        "micro_ops_per_second": 22285,
+        "micro_ops_per_second": 25234,
         "model_version": "1.0",
         "pipeline": {
           "max_occupancy": {
@@ -15853,7 +15853,7 @@
         },
         "retired": 9328,
         "seed": 16,
-        "simulated_cycles_per_second": 16807,
+        "simulated_cycles_per_second": 19031,
         "soc_top": {
           "configuration": {
             "bram_base": 0,
@@ -15899,7 +15899,7 @@
             "ddr_reads_forwarded": 128
           }
         },
-        "wall_time_seconds": 0.418561,
+        "wall_time_seconds": 0.369648,
         "workload": "coremark"
       },
       "score": {
