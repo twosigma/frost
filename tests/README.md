@@ -1802,6 +1802,15 @@ and none for one that raises none.
 reciprocal-estimate table index, normal and subnormal exponent boundaries,
 special values, flags and the fixed latency.
 
+The `vec_alloc_fault_test_v128/v256/v512` programs exercise vector allocation
+exceptions through the full core on BRAM or DDR. Sixteen cases cover integer,
+crypto and FP arithmetic, `vmv.x.s`, `vcpop.m`, `vfirst.m` and `vfmv.f.s` under
+reset `vill`, nonzero `vstart`, SEW 8 and reserved `frm=5`. Every case checks
+its setup and exactly one illegal-instruction trap, including `mcause=2`,
+`mtval`, `mepc` and entry `vstart`. The program requires all 132 checks.
+BRAM runs again after reset; DDR runs once because its memory persists across
+reset. VLEN 256 belongs to the vector-program CI shard.
+
 The `vec_crypto_exec_test_v*` programs run the crypto forms through the core.
 They transfer register images through cached memory and check known answers,
 partial-group traps, restart, and scalar operands. A `vsetivli`, a
