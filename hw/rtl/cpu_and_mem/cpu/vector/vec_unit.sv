@@ -563,7 +563,8 @@ module vec_unit #(
   logic vmu_idle, vmu_idle_next, vmu_ready, vmu_done, vmu_cmd_valid;
   logic vmu_store_busy;
   logic [31:0] vmu_load_mask, vmu_store_mask;
-  logic [31:0] vmu_load_mask_kept, vmu_store_mask_kept;
+  logic [63:0] vmu_ctx_mask;
+  logic [1:0] vmu_ctx_load_kept, vmu_ctx_store_kept;
   logic vmu_vmt_done_valid;
   logic [VmtIdxW-1:0] vmu_vmt_done_idx;
   logic zero_vmt_done_valid;
@@ -1318,31 +1319,38 @@ module vec_unit #(
   assign vmu_accept = vmu_cmd_valid && vmu_ready;
   assign vmu_busy = !vmu_idle;
 
-  // Next cycle's head instruction and its overlap with the memory unit's
-  // registers after this edge. Each candidate head is checked against the
-  // kept masks and the latched descriptor's group (the register group the
-  // memory unit gives the command it accepts) separately, so the pop, push
-  // and accept decisions only select among finished verdicts.
+  // The next head's overlap with each context is independent of retirement.
+  // Sample both on the same edge, then combine their narrow verdicts. A
+  // completing context drops its hazard on that edge, without sending the
+  // retirement decision through the register-group reduction.
   logic [$clog2(Depth)-1:0] head_p1;
   logic nh_from_push;
   assign head_p1 = head_q + 1'b1;
   assign nh_from_push = push && (count_q == ($clog2(Depth) + 1)'(pop));
-  function automatic logic vmu_overlap(input logic [31:0] rw, input logic [31:0] wr,
-                                       input logic [31:0] load_mask, input logic [31:0] store_mask);
-    vmu_overlap = |((rw & load_mask) | (wr & store_mask));
-  endfunction
   function automatic logic cmd_overlap(input logic [31:0] rw, input logic [31:0] wr,
                                        input logic is_store, input logic [31:0] mask);
     cmd_overlap = |((is_store ? wr : rw) & mask);
   endfunction
   logic [31:0] push_rw_mask;
-  logic hz_stay, hz_adv, hz_push, hz_stay_cmd, hz_adv_cmd, hz_push_cmd, hz_next;
   assign push_rw_mask = push_rd_mask | push_wr_mask;
-  assign hz_stay = vmu_overlap(e_rw_mask, e_wr_mask, vmu_load_mask_kept, vmu_store_mask_kept);
-  assign hz_adv = vmu_overlap(
-      viq_rw_mask_q[head_p1], viq_wr_mask_q[head_p1], vmu_load_mask_kept, vmu_store_mask_kept
-  );
-  assign hz_push = vmu_overlap(push_rw_mask, push_wr_mask, vmu_load_mask_kept, vmu_store_mask_kept);
+  logic [1:0] hz_load_q, hz_store_q, hz_load_kept_q, hz_store_kept_q;
+  logic hz_cmd_q;
+  for (genvar c = 0; c < 2; c++) begin : gen_ctx_hazard
+    logic load_stay, load_adv, load_push, store_stay, store_adv, store_push;
+    assign load_stay  = |(e_rw_mask & vmu_ctx_mask[32*c+:32]);
+    assign load_adv   = |(viq_rw_mask_q[head_p1] & vmu_ctx_mask[32*c+:32]);
+    assign load_push  = |(push_rw_mask & vmu_ctx_mask[32*c+:32]);
+    assign store_stay = |(e_wr_mask & vmu_ctx_mask[32*c+:32]);
+    assign store_adv  = |(viq_wr_mask_q[head_p1] & vmu_ctx_mask[32*c+:32]);
+    assign store_push = |(push_wr_mask & vmu_ctx_mask[32*c+:32]);
+    always_ff @(posedge i_clk) begin
+      hz_load_q[c] <= nh_from_push ? load_push : pop ? load_adv : load_stay;
+      hz_store_q[c] <= nh_from_push ? store_push : pop ? store_adv : store_stay;
+      hz_load_kept_q[c] <= !i_rst && vmu_ctx_load_kept[c];
+      hz_store_kept_q[c] <= !i_rst && vmu_ctx_store_kept[c];
+    end
+  end
+  logic hz_stay_cmd, hz_adv_cmd, hz_push_cmd;
   assign hz_stay_cmd = cmd_overlap(e_rw_mask, e_wr_mask, vmem_desc_is_store_q, vmem_desc_mask_q);
   assign hz_adv_cmd = cmd_overlap(
       viq_rw_mask_q[head_p1], viq_wr_mask_q[head_p1], vmem_desc_is_store_q, vmem_desc_mask_q
@@ -1350,20 +1358,14 @@ module vec_unit #(
   assign hz_push_cmd = cmd_overlap(
       push_rw_mask, push_wr_mask, vmem_desc_is_store_q, vmem_desc_mask_q
   );
-  always_comb begin
-    if (nh_from_push) hz_next = hz_push || (vmu_accept && hz_push_cmd);
-    else if (pop) hz_next = hz_adv || (vmu_accept && hz_adv_cmd);
-    else hz_next = hz_stay || (vmu_accept && hz_stay_cmd);
-  end
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      vmu_hazard_q <= 1'b0;
-      vmu_busy_q   <= 1'b0;
-    end else begin
-      vmu_hazard_q <= hz_next;
-      vmu_busy_q   <= !(vmu_idle_next && !vmu_accept);
-    end
+    hz_cmd_q <= !i_rst && vmu_accept &&
+        (nh_from_push ? hz_push_cmd : pop ? hz_adv_cmd : hz_stay_cmd);
+    if (i_rst) vmu_busy_q <= 1'b0;
+    else vmu_busy_q <= !(vmu_idle_next && !vmu_accept);
   end
+  assign vmu_hazard_q = (|(hz_load_q & hz_load_kept_q)) ||
+                       (|(hz_store_q & hz_store_kept_q)) || hz_cmd_q;
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -1430,8 +1432,11 @@ module vec_unit #(
       .o_vmt_done_idx    (vmu_vmt_done_idx),
       .o_load_mask       (vmu_load_mask),
       .o_store_mask      (vmu_store_mask),
-      .o_load_mask_kept  (vmu_load_mask_kept),
-      .o_store_mask_kept (vmu_store_mask_kept),
+      .o_load_mask_kept  (),
+      .o_store_mask_kept (),
+      .o_ctx_mask        (vmu_ctx_mask),
+      .o_ctx_load_kept   (vmu_ctx_load_kept),
+      .o_ctx_store_kept  (vmu_ctx_store_kept),
       .o_store_busy      (vmu_store_busy),
       .o_xr_req          (vmu_xr_req),
       .i_xr_grant        (port4_grant[2]),

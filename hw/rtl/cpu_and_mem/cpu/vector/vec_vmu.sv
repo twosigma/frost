@@ -111,21 +111,26 @@ module vec_vmu #(
     input logic [      SegW-1:0] i_seg1,
 
     // Status & VMT completion
-    output logic               o_ready,
-    output logic               o_idle,
+    output logic                 o_ready,
+    output logic                 o_idle,
     // Idle after this edge unless a command is accepted on it
-    output logic               o_idle_next,
-    output logic               o_done,
-    output logic               o_vmt_done_valid,
-    output logic [VmtIdxW-1:0] o_vmt_done_idx,
+    output logic                 o_idle_next,
+    output logic                 o_done,
+    output logic                 o_vmt_done_valid,
+    output logic [  VmtIdxW-1:0] o_vmt_done_idx,
     // Register ownership of live commands
-    output logic [       31:0] o_load_mask,
-    output logic [       31:0] o_store_mask,
-    output logic               o_store_busy,
+    output logic [         31:0] o_load_mask,
+    output logic [         31:0] o_store_mask,
+    output logic                 o_store_busy,
     // The same masks after this edge for the commands already live; an
     // accepted command adds its register group from that edge.
-    output logic [       31:0] o_load_mask_kept,
-    output logic [       31:0] o_store_mask_kept,
+    output logic [         31:0] o_load_mask_kept,
+    output logic [         31:0] o_store_mask_kept,
+    // Context groups and their ownership after this edge, kept separate so
+    // the consumer can sample overlap and retirement independently.
+    output logic [32*NumCtx-1:0] o_ctx_mask,
+    output logic [   NumCtx-1:0] o_ctx_load_kept,
+    output logic [   NumCtx-1:0] o_ctx_store_kept,
 
     // VRF read port (1-cycle registered read), granted through capture.
     output logic            o_xr_req,
@@ -420,6 +425,15 @@ module vec_vmu #(
           o_store_mask_kept = o_store_mask_kept | ctx_store_mask_q[c];
       end
     end
+  end
+
+  for (genvar c = 0; c < NumCtx; c++) begin : gen_ctx_ownership
+    assign o_ctx_mask[32*c+:32] = ctx_mask_q[c];
+    assign o_ctx_load_kept[c] = ctx_load_report_q[c] &&
+        (fatal_now || ctx_done_q[c] || !ctx_enter_done[c]);
+    assign o_ctx_store_kept[c] = ctx_store_report_q[c] &&
+        (fatal_now || ctx_done_q[c] || !ctx_enter_done[c]) &&
+        !(capture_last && (iss_ctx_q == 1'(c)));
   end
 
   // Segments as riscv_pkg::vmt_seg_t bits: {valid, ppn, s_lo, s_hi}

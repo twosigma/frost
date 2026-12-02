@@ -1441,7 +1441,11 @@ back to back (stalling on RAW hazards or in-flight mask-destination compares),
 and register-independent instructions pop from the VIQ and run in
 `vec_engine` concurrently with an active `vec_vmu` transfer: an instruction
 waits only while it would read or write a load's destination group or write a
-store's source group. Multi-cycle `vec_int_exec`, `vec_fp_exec` and
+store's source group. The next VIQ head's overlaps with each memory
+context and the context's ownership after retirement are sampled separately
+on the same edge. Their narrow registered verdicts combine for issue, so a
+completed load or captured store releases its registers without another cycle.
+Multi-cycle `vec_int_exec`, `vec_fp_exec` and
 `vec_crypto_exec` instructions keep every register they name reserved while
 they are busy and execute in order without overlapping other engine
 operations. The group pipeline exports the registers it will still write and
