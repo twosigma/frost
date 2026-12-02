@@ -46,7 +46,7 @@ prove_fp_ckpt_lo: select -assert-count 16 t:$check r:FLAVOR=assert %i
 prove_fp_ckpt_mid: select -assert-count 16 t:$check r:FLAVOR=assert %i
 prove_fp_ckpt_hi: select -assert-count 16 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 116 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

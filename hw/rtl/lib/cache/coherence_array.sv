@@ -656,7 +656,17 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
       nru_q <= '0;
       nru_clear_q <= 1'b0;
       plru_hit_q <= 1'b0;
+`ifdef FORMAL
+`ifdef COHERENCE_ARRAY_BIMODAL_PROMOTE
+      // Reachable state on the real 16'hACE1 LFSR orbit (cycle 604, ten cycles
+      // before the first insert_lfsr_q[6:0] == 7'd0 promotion at cycle 614).
+      insert_lfsr_q <= 16'h77A1;
+`else
       insert_lfsr_q <= 16'hACE1;
+`endif
+`else
+      insert_lfsr_q <= 16'hACE1;
+`endif
       o_resp_hit <= 1'b0;
       o_resp_available <= 1'b0;
       o_resp_way <= '0;
