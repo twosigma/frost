@@ -18,6 +18,10 @@ undefined unless `-D FORMAL` is passed explicitly, so inline `ifdef FORMAL`
 blocks (such as `async_fifo`'s startup reset assumptions and initial-zero block)
 are omitted unless requested.
 
+The [operand-independence proofs](operand_independence.md) enumerate the
+implemented Zkt/Zvkt instructions, their execution paths, the shared public
+controls and the limits of the two-copy completion and handshake properties.
+
 The predictor comparisons use the `predictor_reference/` sources from commit
 `89670c4757ebcc7c2d84491b28caebd02a1ff4a8`. The reference keeps its own
 instruction definitions, decoder and target helpers. A fast test checks the

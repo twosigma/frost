@@ -1008,7 +1008,7 @@
         "RVA23S64"
       ],
       "status": "implemented",
-      "note": "Structural implementation; complete latency attestation remains open.",
+      "note": "Execution-unit and CDB-interface relational proofs; whole-core dependent-use qualification remains open.",
       "enable": {
         "parameters": {},
         "condition": "Always present in the selected core.",
@@ -1030,12 +1030,14 @@
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/tomasulo/fu_shims/test_int_muldiv_shim.py"
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_muldiv_shim.py",
+          "formal/zkt_scalar.sby",
+          "formal/zkt_products.sby"
         ],
         "routes": [
           "T10"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "Execution-unit results and assumptions are documented in formal/operand_independence.md; whole-core retirement/dependent-use noninterference remains open."
       }
     },
     {
@@ -1175,7 +1177,7 @@
         "RVA23S64"
       ],
       "status": "implemented",
-      "note": "Local paired-latency evidence; complete core acceptance remains open.",
+      "note": "Relational integer, crypto, FP slide-one and group-scheduling proofs; whole-core dependent-use qualification remains open.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -1202,12 +1204,15 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/vector/test_vec_integer_exec.py",
-          "verif/cocotb_tests/vector/test_vec_crypto_exec.py"
+          "verif/cocotb_tests/vector/test_vec_crypto_exec.py",
+          "formal/zvkt_lane.sby",
+          "formal/zvkt_exec.sby",
+          "formal/zvkt_group.sby"
         ],
         "routes": [
           "T10"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "Execution-unit results and architectural control exemptions are documented in formal/operand_independence.md; whole-core retirement/dependent-use noninterference remains open."
       }
     },
     {

@@ -1,0 +1,440 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// Unit-level relational proof, including the production arithmetic children.
+// Only execution masks, gather indices and variable slide amounts are shared.
+// Carry-in masks remain independent data. No result/operand equality is assumed.
+module zvkt_exec_formal #(
+    parameter int unsigned KIND = 0,
+    parameter int unsigned VLEN = 256,
+    parameter bit REG_DATA = 1'b1
+) (
+    input logic i_clk
+);
+  (* anyseq *) logic rst, valid;
+  (* anyseq *) logic [31:0] insn;
+  (* anyseq *) logic [1:0] sew, vxrm;
+  (* anyseq *) logic [2:0] lmul;
+  (* anyseq *) logic [15:0] vl, vstart;
+  (* anyseq *) logic [1:0][63:0] scalar;
+  (* anyseq *) logic [1:0][3:0][VLEN-1:0] data;
+  logic [1:0] idle, we;
+  logic [1:0][3:0][VLEN-1:0] operand_data;
+  logic [1:0][63:0] scalar_data;
+  logic started = 1'b0;
+  logic [31:0] running_insn;
+  logic [1:0] running_sew;
+  logic [2:0] running_lmul;
+  logic [15:0] running_start, running_vl;
+  logic issued, wrote, different, legal_q;
+  logic [15:0] vlmax;
+  assign vlmax = lmul[2] ? (16'(VLEN/8) >> (4'(sew) + (4'd8 - {1'b0,lmul}))) :
+      ((16'(VLEN/8) << lmul) >> sew);
+  logic iv, mv, carry_data, gather_vector, scalar_control;
+  logic carry_mask_different;
+  logic [5:0] f6;
+  assign f6 = insn[31:26];
+  assign iv = insn[14:12] inside {3'd0, 3'd3, 3'd4};
+  assign mv = insn[14:12] inside {3'd2, 3'd6};
+  assign carry_data = KIND == 0 && (running_insn[14:12] inside {3'd0,3'd3,3'd4}) &&
+      (running_insn[31:26] inside {6'h10,6'h11,6'h12,6'h13});
+  assign gather_vector = KIND == 0 && running_insn[14:12] == 0 &&
+      (running_insn[31:26] inside {6'h0c,6'h0e});
+  assign scalar_control = KIND == 0 && insn[14:12] == 4 && (f6 inside {6'h0c, 6'h0e, 6'h0f});
+  if (KIND == 0) begin : gen_carry_witness
+    assign carry_mask_different = gen_copy[0].gen_int.dut.mask0_q !=
+        gen_copy[1].gen_int.dut.mask0_q;
+  end else begin : gen_no_carry_witness
+    assign carry_mask_different = 1'b0;
+  end
+  always_comb begin
+    if (!started) assume (rst);
+    // Choose the specified integer subset. Width/length controls are otherwise
+    // unrestricted, so the proof also includes empty bodies and fractional LMUL.
+    if (KIND == 0) begin
+      assume (riscv_pkg::vector_int_extra_ok(insn));
+      assume ((iv && ((f6 inside {6'h0c,6'h0e,6'h0f,6'h10,6'h11,6'h12,6'h13,
+                        6'h2c,6'h2d,6'h35}) || (f6 == 6'h27 && insn[14:12] == 3))) ||
+          (mv && (f6 inside {6'h0e,6'h0f,6'h10,6'h12,6'h18,6'h19,6'h1a,6'h1b,
+                             6'h1c,6'h1d,6'h1e,6'h1f,6'h24,6'h25,6'h26,6'h27,
+                             6'h29,6'h2b,6'h2d,6'h2f,6'h30,6'h31,6'h32,6'h33,
+                             6'h34,6'h35,6'h36,6'h37,6'h38,6'h3a,6'h3b,6'h3c,
+                             6'h3d,6'h3e,6'h3f})));
+    end else if (KIND == 1)
+      assume (riscv_pkg::vector_crypto_ok(insn));
+      else begin
+        assume (insn[6:0] == 7'h57 && insn[14:12] == 5);
+        assume (f6 == 6'h0e || f6 == 6'h0f);
+      end
+    operand_data = data;
+    scalar_data  = scalar;
+    if (scalar_control) scalar_data[1] = scalar[0];
+    if (gather_vector) operand_data[1][1] = data[0][1];
+    if (!carry_data) operand_data[1][3] = data[0][3];
+  end
+  for (genvar c = 0; c < 2; c++) begin : gen_copy
+    if (KIND == 0) begin : gen_int
+      vec_int_exec #(
+          .VLEN(VLEN)
+      ) dut (
+          .i_clk(i_clk),
+          .i_rst(rst),
+          .i_valid(valid),
+          .i_insn(insn),
+          .i_sew(sew),
+          .i_lmul(lmul),
+          .i_vl(vl),
+          .i_vstart(vstart),
+          .i_scalar(scalar_data[c]),
+          .i_vxrm(vxrm),
+          .o_idle(idle[c]),
+          .o_sat(),
+          .o_raddr(),
+          .i_rdata(operand_data[c]),
+          .o_we(we[c]),
+          .o_waddr(),
+          .o_wdata(),
+          .o_wbe()
+      );
+    end else if (KIND == 1) begin : gen_crypto
+      vec_crypto_exec #(
+          .VLEN(VLEN),
+          .VRF_REG_DATA(REG_DATA)
+      ) dut (
+          .i_clk(i_clk),
+          .i_rst(rst),
+          .i_valid(valid),
+          .i_insn(insn),
+          .i_sew(sew),
+          .i_vl(vl),
+          .i_vstart(vstart),
+          .i_scalar(scalar_data[c]),
+          .o_idle(idle[c]),
+          .o_raddr(),
+          .i_rdata(operand_data[c]),
+          .o_we(we[c]),
+          .o_waddr(),
+          .o_wdata(),
+          .o_wbe()
+      );
+    end else begin : gen_fp_slide
+      vec_fp_exec #(
+          .VLEN(VLEN),
+          .VRF_REG_DATA(REG_DATA)
+      ) dut (
+          .i_clk(i_clk),
+          .i_rst(rst),
+          .i_valid(valid),
+          .i_insn(insn),
+          .i_sew(sew),
+          .i_vl(vl),
+          .i_vstart(vstart),
+          .i_scalar(scalar_data[c]),
+          .i_frm(3'b0),
+          .o_idle(idle[c]),
+          .o_flags_valid(),
+          .o_flags(),
+          .o_raddr(),
+          .i_rdata(operand_data[c]),
+          .o_we(we[c]),
+          .o_waddr(),
+          .o_wdata(),
+          .o_wbe()
+      );
+    end
+  end
+  // Proved control-state relations expose the induction argument. Data
+  // results, register addresses and byte masks are not latency observations.
+  // Preserve the layout of long hierarchical assertion expressions.
+  // verilog_format: off
+  if (KIND == 0) begin : gen_relation_0
+    always_ff @(posedge i_clk) begin
+      if (started && !rst) begin
+        assert (gen_copy[0].gen_int.dut.state == gen_copy[1].gen_int.dut.state);
+        if (!issued)
+          assert (gen_copy[0].gen_int.dut.state == 0 && gen_copy[1].gen_int.dut.state == 0);
+        assert (gen_copy[0].gen_int.dut.mul_ovalid == gen_copy[1].gen_int.dut.mul_ovalid);
+        assert (gen_copy[0].gen_int.dut.mask_valid == gen_copy[1].gen_int.dut.mask_valid);
+        assert (gen_copy[0].gen_int.dut.fixed_valid == gen_copy[1].gen_int.dut.fixed_valid);
+        assert (gen_copy[0].gen_int.dut.div_valid == gen_copy[1].gen_int.dut.div_valid);
+        assert (gen_copy[0].gen_int.dut.u_fixed.v0 == gen_copy[1].gen_int.dut.u_fixed.v0);
+        assert (gen_copy[0].gen_int.dut.u_fixed.v1 == gen_copy[1].gen_int.dut.u_fixed.v1);
+        assert (gen_copy[0].gen_int.dut.u_fixed.v2 == gen_copy[1].gen_int.dut.u_fixed.v2);
+        assert (gen_copy[0].gen_int.dut.u_fixed.v3 == gen_copy[1].gen_int.dut.u_fixed.v3);
+        assert (gen_copy[0].gen_int.dut.u_mask.s0_valid == gen_copy[1].gen_int.dut.u_mask.s0_valid);
+        assert (gen_copy[0].gen_int.dut.u_mask.s1_valid == gen_copy[1].gen_int.dut.u_mask.s1_valid);
+        assert (gen_copy[0].gen_int.dut.u_mul.s0_valid == gen_copy[1].gen_int.dut.u_mul.s0_valid);
+        assert (gen_copy[0].gen_int.dut.u_mul.sa_valid == gen_copy[1].gen_int.dut.u_mul.sa_valid);
+        assert (gen_copy[0].gen_int.dut.u_mul.s2_valid == gen_copy[1].gen_int.dut.u_mul.s2_valid);
+        assert (gen_copy[0].gen_int.dut.u_mul.pv[0] == gen_copy[1].gen_int.dut.u_mul.pv[0]);
+        assert (gen_copy[0].gen_int.dut.u_mul.pv[1] == gen_copy[1].gen_int.dut.u_mul.pv[1]);
+        assert (gen_copy[0].gen_int.dut.u_mul.pv[2] == gen_copy[1].gen_int.dut.u_mul.pv[2]);
+        assert (!gen_copy[0].gen_int.dut.u_div.busy_q && !gen_copy[1].gen_int.dut.u_div.busy_q);
+        // States 22..25 are grouped multiply; 26..28 are excluded reductions.
+        assert (gen_copy[0].gen_int.dut.state <= 25);
+        if (gen_copy[0].gen_int.dut.state >= 22) assert (gen_copy[0].gen_int.dut.grp_mul_op);
+        if (issued) begin
+          assert (gen_copy[0].gen_int.dut.insn_q == gen_copy[1].gen_int.dut.insn_q);
+          assert (gen_copy[0].gen_int.dut.sew_q == gen_copy[1].gen_int.dut.sew_q);
+          assert (gen_copy[0].gen_int.dut.vl_q == gen_copy[1].gen_int.dut.vl_q);
+          assert (gen_copy[0].gen_int.dut.idx_q == gen_copy[1].gen_int.dut.idx_q);
+          assert (gen_copy[0].gen_int.dut.limit_q == gen_copy[1].gen_int.dut.limit_q);
+          assert (gen_copy[0].gen_int.dut.insn_q == running_insn);
+          assert (
+              !gen_copy[0].gen_int.dut.divide_op
+              && !gen_copy[0].gen_int.dut.compress
+              && !gen_copy[0].gen_int.dut.reduce_op
+              && !gen_copy[0].gen_int.dut.fractional
+          );
+          assert (riscv_pkg::vector_int_extra_ok(running_insn));
+          assert (gen_copy[0].gen_int.dut.lmul_q == gen_copy[1].gen_int.dut.lmul_q);
+          assert (gen_copy[0].gen_int.dut.vstart_q == gen_copy[1].gen_int.dut.vstart_q);
+          assert (gen_copy[0].gen_int.dut.vlmax_q == gen_copy[1].gen_int.dut.vlmax_q);
+          if (gen_copy[0].gen_int.dut.state >= 22) begin
+            assert (gen_copy[0].gen_int.dut.g_q == gen_copy[1].gen_int.dut.g_q);
+            assert (gen_copy[0].gen_int.dut.last_g_q == gen_copy[1].gen_int.dut.last_g_q);
+            assert (gen_copy[0].gen_int.dut.gm_beat_q == gen_copy[1].gen_int.dut.gm_beat_q);
+            assert (
+                gen_copy[0].gen_int.dut.gm_last_beat_q
+                == gen_copy[1].gen_int.dut.gm_last_beat_q
+            );
+            assert (gen_copy[0].gen_int.dut.gm_wr_beat_q == gen_copy[1].gen_int.dut.gm_wr_beat_q);
+          end
+          if (gen_copy[0].gen_int.dut.state >= 9 && gen_copy[0].gen_int.dut.state <= 21) begin
+            // INDEX through ADVANCE: active and write enables are initialized.
+            assert (gen_copy[0].gen_int.dut.active_q == gen_copy[1].gen_int.dut.active_q);
+          end
+          if (gen_copy[0].gen_int.dut.state >= 10 && gen_copy[0].gen_int.dut.state <= 21) begin
+            assert (
+                gen_copy[0].gen_int.dut.write_element_q
+                == gen_copy[1].gen_int.dut.write_element_q
+            );
+          end
+          if (!carry_data &&
+              gen_copy[0].gen_int.dut.state >= 4 &&
+              gen_copy[0].gen_int.dut.state <= 21) begin
+            assert (gen_copy[0].gen_int.dut.mask0_q == gen_copy[1].gen_int.dut.mask0_q);
+          end
+          if (running_insn[14:12] == 3 || (running_insn[14:12] == 4 &&
+              (running_insn[31:26] inside {6'h0c,6'h0e,6'h0f}))) begin
+            assert (gen_copy[0].gen_int.dut.scalar_q == gen_copy[1].gen_int.dut.scalar_q);
+          end
+        end
+      end
+    end
+  end
+  if (KIND == 1) begin : gen_relation_1
+    always_ff @(posedge i_clk) begin
+      if (started && !rst) begin
+        assert (gen_copy[0].gen_crypto.dut.state == gen_copy[1].gen_crypto.dut.state);
+        if (!issued)
+          assert (gen_copy[0].gen_crypto.dut.state == 0 && gen_copy[1].gen_crypto.dut.state == 0);
+        assert (
+            gen_copy[0].gen_crypto.dut.u_aes.s0_valid
+            == gen_copy[1].gen_crypto.dut.u_aes.s0_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_aes.s1_valid
+            == gen_copy[1].gen_crypto.dut.u_aes.s1_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_sha.s0_valid
+            == gen_copy[1].gen_crypto.dut.u_sha.s0_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_sha.s1_valid
+            == gen_copy[1].gen_crypto.dut.u_sha.s1_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_sha.s2_valid
+            == gen_copy[1].gen_crypto.dut.u_sha.s2_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_sha.s3_valid
+            == gen_copy[1].gen_crypto.dut.u_sha.s3_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_ghash.s0_valid
+            == gen_copy[1].gen_crypto.dut.u_ghash.s0_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_ghash.lane_valid
+            == gen_copy[1].gen_crypto.dut.u_ghash.lane_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_ghash.u_ll.s0_valid
+            == gen_copy[1].gen_crypto.dut.u_ghash.u_ll.s0_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_ghash.u_ll.s1_valid
+            == gen_copy[1].gen_crypto.dut.u_ghash.u_ll.s1_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_clmul.s0_valid
+            == gen_copy[1].gen_crypto.dut.u_clmul.s0_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.u_clmul.s1_valid
+            == gen_copy[1].gen_crypto.dut.u_clmul.s1_valid
+        );
+        assert (gen_copy[0].gen_crypto.dut.av == gen_copy[1].gen_crypto.dut.av);
+        assert (gen_copy[0].gen_crypto.dut.sv == gen_copy[1].gen_crypto.dut.sv);
+        assert (gen_copy[0].gen_crypto.dut.gv == gen_copy[1].gen_crypto.dut.gv);
+        assert (gen_copy[0].gen_crypto.dut.cv == gen_copy[1].gen_crypto.dut.cv);
+        if (issued) begin
+          assert (gen_copy[0].gen_crypto.dut.insn_q == gen_copy[1].gen_crypto.dut.insn_q);
+          assert (gen_copy[0].gen_crypto.dut.sew_q == gen_copy[1].gen_crypto.dut.sew_q);
+          assert (gen_copy[0].gen_crypto.dut.vl_q == gen_copy[1].gen_crypto.dut.vl_q);
+          assert (gen_copy[0].gen_crypto.dut.idx_q == gen_copy[1].gen_crypto.dut.idx_q);
+          assert (gen_copy[0].gen_crypto.dut.word_q == gen_copy[1].gen_crypto.dut.word_q);
+          assert (gen_copy[0].gen_crypto.dut.insn_q == running_insn);
+          if (gen_copy[0].gen_crypto.dut.clmul && gen_copy[0].gen_crypto.dut.state >= 4) begin
+            assert (gen_copy[0].gen_crypto.dut.mask_q == gen_copy[1].gen_crypto.dut.mask_q);
+          end
+        end
+      end
+    end
+  end
+  if (KIND == 2) begin : gen_relation_2
+    always_ff @(posedge i_clk) begin
+      if (started && !rst) begin
+        assert (gen_copy[0].gen_fp_slide.dut.state == gen_copy[1].gen_fp_slide.dut.state);
+        if (!issued)
+          assert (
+              gen_copy[0].gen_fp_slide.dut.state
+              == 0
+              && gen_copy[1].gen_fp_slide.dut.state
+              == 0
+          );
+        assert (
+            !gen_copy[0].gen_fp_slide.dut.o_flags_valid
+            && !gen_copy[1].gen_fp_slide.dut.o_flags_valid
+        );
+        assert (
+            gen_copy[0].gen_fp_slide.dut.u_lane.state
+            == 0
+            && gen_copy[1].gen_fp_slide.dut.u_lane.state
+            == 0
+        );
+        if (issued) begin
+          assert (gen_copy[0].gen_fp_slide.dut.insn_q == gen_copy[1].gen_fp_slide.dut.insn_q);
+          assert (gen_copy[0].gen_fp_slide.dut.sew_q == gen_copy[1].gen_fp_slide.dut.sew_q);
+          assert (gen_copy[0].gen_fp_slide.dut.vl_q == gen_copy[1].gen_fp_slide.dut.vl_q);
+          assert (gen_copy[0].gen_fp_slide.dut.idx_q == gen_copy[1].gen_fp_slide.dut.idx_q);
+          assert (gen_copy[0].gen_fp_slide.dut.limit_q == gen_copy[1].gen_fp_slide.dut.limit_q);
+          assert (gen_copy[0].gen_fp_slide.dut.insn_q == running_insn);
+          assert (running_insn[14:12] == 5 &&
+              (running_insn[31:26] == 6'h0e || running_insn[31:26] == 6'h0f));
+          assert (
+              gen_copy[0].gen_fp_slide.dut.acc_flags_q
+              == 0
+              && gen_copy[1].gen_fp_slide.dut.acc_flags_q
+              == 0
+          );
+          if (gen_copy[0].gen_fp_slide.dut.state >= 4) begin
+            assert (gen_copy[0].gen_fp_slide.dut.mask_q == gen_copy[1].gen_fp_slide.dut.mask_q);
+          end
+          if (gen_copy[0].gen_fp_slide.dut.state >= 10) begin
+            assert (gen_copy[0].gen_fp_slide.dut.active_q == gen_copy[1].gen_fp_slide.dut.active_q);
+            assert (
+                gen_copy[0].gen_fp_slide.dut.flags_q
+                == 0
+                && gen_copy[1].gen_fp_slide.dut.flags_q
+                == 0
+            );
+          end
+          if (gen_copy[0].gen_fp_slide.dut.state >= 11) begin
+            assert (gen_copy[0].gen_fp_slide.dut.write_q == gen_copy[1].gen_fp_slide.dut.write_q);
+          end
+        end
+      end
+    end
+  end
+  // verilog_format: on
+  always_ff @(posedge i_clk) begin
+    started <= 1'b1;
+    if (rst) begin
+      issued <= 1'b0;
+      wrote <= 1'b0;
+      different <= 1'b0;
+      legal_q <= 1'b0;
+      running_insn <= '0;
+    end else begin
+      if (valid && idle[0]) begin
+        legal_q <= !riscv_pkg::vector_arith_illegal(
+            {4'b0, sew, lmul}, insn, VLEN, vl, vstart
+        ) && vl <= vlmax;
+        running_insn <= insn;
+        running_sew <= sew;
+        running_lmul <= lmul;
+        running_start <= vstart;
+        running_vl <= vl;
+        issued <= 1'b1;
+        wrote <= 1'b0;
+        different <= scalar_data[0] != scalar_data[1];
+      end
+      if (!idle[0] && data[0][0] != data[1][0]) different <= 1'b1;
+      if (we[0]) wrote <= 1'b1;
+    end
+    if (started && !rst) begin
+      assert (idle[0] == idle[1]);
+      assert (we[0] == we[1]);
+      cover (legal_q && issued && idle[0] && wrote && different);
+      cover (legal_q && issued && idle[0] && !wrote && running_vl == 0);
+      cover (legal_q && issued && idle[0] && wrote && running_start != 0);
+      cover (legal_q && issued && idle[0] && wrote && !running_insn[25] && different);
+      for (int s = 0; s < 4; s++) begin
+        if (KIND == 0 || (KIND == 1 && s >= 2) || (KIND == 2 && s >= 1))
+          cover (legal_q && issued && idle[0] && wrote && running_sew == 2'(s));
+      end
+      if (KIND == 1) begin
+        for (int f = 0; f < 64; f++) begin
+          if (f inside {12, 13, 34, 40, 41, 42, 44, 45, 46, 47})
+            cover (legal_q && issued && idle[0] && wrote && running_insn[31:26] == 6'(f));
+        end
+      end
+      if (KIND == 2) begin
+        cover (legal_q && issued && idle[0] && wrote && running_insn[31:26] == 6'h0e);
+        cover (legal_q && issued && idle[0] && wrote && running_insn[31:26] == 6'h0f);
+      end
+      if (KIND == 0) begin
+        cover (legal_q && issued && idle[0] && wrote && running_lmul > 4);
+        cover (legal_q && issued && idle[0] && wrote && running_lmul == 3);
+        cover (legal_q && we[0] && carry_data && carry_mask_different);
+        cover (legal_q && issued && idle[0] && wrote && running_insn[31:26] == 6'h25);
+        cover (legal_q && issued && idle[0] && wrote && running_insn[31:26] == 6'h3d);
+        cover (legal_q && issued && idle[0] && wrote && gather_vector);
+        // Completed witnesses for the remaining distinct integer control paths.
+        for (int f = 0; f < 64; f++) begin
+          if (f inside {16, 39, 44, 53})
+            cover (legal_q && issued && idle[0] && wrote &&
+                (running_insn[14:12] inside {3'd0,3'd3,3'd4}) &&
+                running_insn[31:26] == 6'(f));
+          if (f inside {18, 24, 48})
+            cover (legal_q && issued && idle[0] && wrote &&
+                (running_insn[14:12] inside {3'd2,3'd6}) &&
+                running_insn[31:26] == 6'(f));
+        end
+        cover (legal_q && issued && idle[0] && wrote &&
+            running_insn[14:12] == 4 && running_insn[31:26] == 6'h0e);
+        cover (legal_q && issued && idle[0] && wrote &&
+            running_insn[14:12] == 6 && running_insn[31:26] == 6'h0e);
+        cover (legal_q && issued && idle[0] && wrote &&
+            running_insn[14:12] == 6 && running_insn[31:26] == 6'h10);
+      end
+    end
+  end
+endmodule
