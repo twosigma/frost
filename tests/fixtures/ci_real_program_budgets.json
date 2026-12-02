@@ -156,7 +156,7 @@
       "nic_loopback_sram_macros": 1246,
       "nic_rate": 494,
       "nic_sg_loopback": 1657,
-      "node_reuse_test": 3805,
+      "node_reuse_test": 2528,
       "ns16550_irq_console_test": 13,
       "ns16550_test": 41,
       "odd_halfword_pred_test": 180,
@@ -388,7 +388,7 @@
       "nic_loopback": 381,
       "nic_rate": 111,
       "nic_sg_loopback": 624,
-      "node_reuse_test": 2326,
+      "node_reuse_test": 1448,
       "ns16550_irq_console_test": 12,
       "ns16550_test": 29,
       "odd_halfword_pred_test": 120,
@@ -650,5 +650,20 @@
   ],
   "projection_notes": {
     "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements."
-  }
+  },
+  "hosted_measurements": [
+    {
+      "program": "node_reuse_test",
+      "description": "Maximum successful whole-job durations from six main runs, including setup, retained conservatively as program measurements. Planned seconds round up a 2.2x allowance.",
+      "measured_seconds": {
+        "bram": 1149,
+        "ddr": 658
+      },
+      "allowance_multiplier": 2.2,
+      "source_jobs": {
+        "bram": "https://github.com/twosigma/frost/actions/runs/46250641013/job/141666753050",
+        "ddr": "https://github.com/twosigma/frost/actions/runs/46467959797/job/142052077131"
+      }
+    }
+  ]
 }

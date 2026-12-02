@@ -2731,7 +2731,11 @@ The fast budget check adds the job overhead and the cost of every selected
 program in that memory tier. The wall-time inputs come from hosted job elapsed
 times and pytest call durations, with estimates for configurations that lack
 a complete measurement. Record each program's cost for the tiers where it
-runs in `tests/fixtures/ci_real_program_budgets.json`. Include any extra model
+runs in `tests/fixtures/ci_real_program_budgets.json`. The node-reuse plan uses
+successful hosted maxima of 1,149 seconds for BRAM and 658 seconds for DDR,
+including setup conservatively, with 2.2-times allowances rounded up to
+2,528 and 1,448 seconds. The fixture records the source jobs, and fast tests
+check the multiplier for every recorded local and hosted measurement. Include any extra model
 build in the cost. Refresh the inputs when a complete hosted run measures the
 selection. If the ceiling prevents the 1.8 multiplier, the recorded plan caps
 the selection's total cost.

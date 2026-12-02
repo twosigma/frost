@@ -532,6 +532,18 @@ def test_program_shards_fit_wall_time_budgets(
     assert not failures, "CI real-program budget exceeded:\n" + "\n".join(failures)
 
 
+def test_recorded_program_measurements_retain_allowance(budgets: dict[str, Any]) -> None:
+    """Keep recorded local and hosted measurements below their planned allowances."""
+    for record in budgets["local_measurements"] + budgets["hosted_measurements"]:
+        multiplier = record["allowance_multiplier"]
+        assert multiplier >= 2.2
+        for tier, measured_s in record["measured_seconds"].items():
+            assert measured_s > 0
+            assert budgets["case_seconds"][tier][record["program"]] >= ceil(
+                multiplier * measured_s
+            ), (record["program"], tier, measured_s)
+
+
 def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     """Require one job per bench and measured plans below 80% of the job limit."""
     jobs = [
