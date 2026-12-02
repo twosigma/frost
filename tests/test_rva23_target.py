@@ -32,6 +32,36 @@ def test_target_agrees_with_build_and_verification() -> None:
     assert target.check() == []
 
 
+def test_directed_profile_cases_use_the_declared_architecture() -> None:
+    """Profile-property evidence must run on the declared architectural build."""
+    runner = importlib.import_module("test_run_cocotb")
+    config = target.load_json(target.ROOT / target.TEST_CONFIG)
+    manifest = target.load_json(target.ROOT / target.MANIFEST)
+    covered: set[str] = set()
+    for case in config["directed_profile_tests"]:
+        entry = runner.TEST_REGISTRY[case["test"]]
+        assert entry.include_in_pytest
+        assert entry.hdl_toplevel_module == "frost"
+        assert case["source"] == f"sw/apps/{entry.app_name}/main.c"
+        assert (target.ROOT / case["source"]).is_file()
+        assert case["memory_configs"] == ["bram", "ddr"]
+        assert case["test"] not in runner.DDR_TIER_EXCLUDE
+        assert case["expected_outcomes"]
+        assert set(case["routes"]) <= {"T4", "T6", "T7", "T8"}
+        for parameter, value in manifest["build"]["parameters"].items():
+            assert f"-G{parameter}={value}" in entry.verilator_extra_args
+        covered.update(case["requirements"])
+    assert covered == {
+        "Ssccptr",
+        "Sstvecd",
+        "Sstvala",
+        "Ssu64xl",
+        "Svade",
+        "Svinval",
+        "Sscounterenw",
+    }
+
+
 @pytest.mark.parametrize(
     ("file", "path", "value", "diagnostic"),
     [

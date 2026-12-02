@@ -266,7 +266,9 @@
       "zawrs_test": 209,
       "zicbop_test": 252,
       "zihpm_test": 108,
-      "vec_crypto_irq_test_v128": 4517
+      "vec_crypto_irq_test_v128": 4517,
+      "rva23_priv_test": 3000,
+      "rva23_vm_test": 3000
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -487,7 +489,9 @@
       "zawrs_test": 74,
       "zicbop_test": 90,
       "zihpm_test": 36,
-      "vec_crypto_irq_test_v128": 2981
+      "vec_crypto_irq_test_v128": 2981,
+      "rva23_priv_test": 3000,
+      "rva23_vm_test": 3000
     }
   },
   "job_overhead_seconds": {
@@ -537,7 +541,8 @@
       "Zicboz large cache": 129,
       "Zicboz pages": 225,
       "Vector crypto interrupts": 600,
-      "Vector programs, scalar comparisons": 500
+      "Vector programs, scalar comparisons": 500,
+      "RVA23 privilege properties": 600
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -574,7 +579,8 @@
       "Zicboz": 152,
       "Zicboz eviction": 136,
       "Zicboz pages": 154,
-      "Vector crypto interrupts": 600
+      "Vector crypto interrupts": 600,
+      "RVA23 privilege properties": 600
     }
   },
   "capped_plan_seconds": {

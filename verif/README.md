@@ -53,6 +53,44 @@ legacy vector signatures at VLEN 128. The ten acceptance routes retain the
 production tests needed beyond those subsets. Full RVA23S64 includes H, so this target
 does not claim complete RVA23S64 conformance.
 
+The `directed_profile_tests` records in the test selection describe the
+bare-metal `rva23_priv_test` (T6/T8) and `rva23_vm_test` (T4/T6/T7) cases,
+including their exact expected outcomes and measured allowances. CI's
+"RVA23 privilege properties" selection runs both programs in BRAM and DDR
+with VLEN 256, vector advertisement, hardware misalignment and coherent
+cached DDR enabled. BRAM relocates the program only; all page tables and
+tested data/code frames remain in cached DDR in both tiers.
+
+These cases cover every `stvec.BASE` bit, Direct/Vectored trap entry,
+supervisor trap values, UXL write attempts followed by U-mode RV64 arithmetic,
+and counter-enable writes made in S-mode. The translation program checks
+all A/D combinations for S/U loads, stores and instruction fetches, retaining
+exact PTEs and failed-store data, then publishes dirty cached PTE edits at
+each Sv39 level using the Svinval ordering sequence. Both subsequent loads
+and production instruction fetches must use the new mappings. Existing
+bus-fault, fetch-straddle, selective invalidation and dirty-walker tests
+remain complementary coverage; this finite single-hart selection does not
+establish region-wide or multi-hart memory properties.
+
+Qualification is currently blocked by an RTL assertion in the DDR run of
+`rva23_vm_test`: `fetch_provider.sv:424`,
+`p_window_pair_offset_contract`, at simulation time 163596 ns. The A/D and
+permission/address cases passed before the ordered remap phase triggered
+the assertion. The BRAM VM runs and the CSR program in BRAM and DDR passed.
+The test-selection JSON records the configuration, measurements, source and
+executable hashes, and the incomplete runs. This is an internal fetch-pair
+contract failure; the ordering phase did not complete an architectural
+outcome comparison. No RTL change accompanies these tests.
+
+To reproduce the failing configuration with the pinned image:
+
+```bash
+FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 \
+FROST_RANDOM_START_SEED=rva23priv-qualification \
+DDR_MODEL_LATENCY=160 DDR_MODEL_LATENCY_JITTER=31 DDR_MODEL_REORDER=1 \
+./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
+```
+
 ## Architecture
 
 ```mermaid
