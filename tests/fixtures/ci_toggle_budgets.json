@@ -85,7 +85,6 @@
             "vec_integer_test_v256": 1344,
             "vec_fp_test_v256": 776,
             "vec_crypto_exec_test_v256": 246,
-            "vec_crypto_irq_test_v256": 4500,
             "vec_device_shield_test_v256": 400,
             "vec_arith_test_v256": 141
           }
@@ -343,7 +342,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 10378,
+      "observed_seconds": 11186,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -352,7 +351,7 @@
       ]
     },
     "Unit Tests B": {
-      "observed_seconds": 11582,
+      "observed_seconds": 11642,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -367,6 +366,19 @@
         46098319719,
         46152220109,
         46209746620
+      ]
+    },
+    "Real Programs (Vector crypto interrupts)": {
+      "observed_seconds": 9779,
+      "old_timeout_minutes": 240,
+      "parts": [
+        {
+          "overhead_seconds": 600,
+          "case_seconds": {
+            "vec_crypto_irq_test_v256": 4662,
+            "vec_crypto_irq_test_v128": 4517
+          }
+        }
       ]
     }
   },

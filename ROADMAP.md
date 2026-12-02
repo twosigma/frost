@@ -7,6 +7,15 @@ set the direction of this roadmap. The sections are in priority order.
 
 FROST is working toward the RVA23 profile without the hypervisor extension:
 the RVA23U64 user profile and every RVA23S64 supervisor extension except H.
+[verif/targets/rva23_non_h.json](verif/targets/rva23_non_h.json) gives the
+status of each extension, and the fast suite checks it against the X3 build,
+its device tree and the test configurations.
+
+Ssstateen, the supervisor state-enable registers with their machine-level
+controls, is the one mandatory extension outside H still to add. After it,
+qualifying the profile needs wider floating-point and vector test coverage,
+tests of the privilege and profile properties, and evidence that the Zkt and
+Zvkt instructions take the same time for all data.
 
 Next, improve the vector memory path before adding the second hart.
 

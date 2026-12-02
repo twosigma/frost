@@ -49,6 +49,11 @@ and the Python predecode mirror.
 
 ## Fast checks
 
+The [non-H RVA23 target check](../verif/README.md#non-h-rva23-target) compares
+the extension inventory, build defaults, device tree and verification
+configurations. Its known coverage gaps remain explicit even when the
+configuration is consistent.
+
 ```bash
 ./scripts/frost.py doctor   # read-only check of Docker, the image, submodules, and file ownership
 ./scripts/frost.py check    # CI's Lint and Fast Python Tests jobs
@@ -457,6 +462,78 @@ cached line. The stores and ECALL share one instruction-cache line.
 The program checks the stored word after trap return. Its CPU monitor
 requires accepted stores during the ECALL and FENCE.I waits and checks
 that trap entry waits for the stores to drain.
+
+`irq_take_latency` measures delegated STI, LCOFI, SEI and nested STI from
+23 supervisor instruction mixes. Every trial must take its interrupt.
+Ordinary patterns keep a 200-cycle limit in BRAM mode. In DDR mode their
+limit is `200 + max(0, R - 80)`, with
+`R = DDR_MODEL_LATENCY + DDR_MODEL_LATENCY_JITTER + (DDR_MODEL_REORDER ? 7 : 0)`.
+That extra allowance covers one already accepted instruction fill delaying the
+handler's first `time` read after a prompt trap redirect. BRAM fetches never
+use DDR, so they receive no instruction-fill allowance.
+
+`chase` and `mixed` each have a separate 100-cycle limit. Only `st_stream`
+uses a multi-store drain budget: `ceil(7 * M / 5)`, a fixed 40% margin over
+a monotone upper envelope `M`. `fixtures/irq_take_latency_profile.json`
+records maxima from multiple startup seeds at DDR latencies 1, 38, 80,
+144, 154 and 160, jitter 0 and 31, and reorder off and on, for BRAM and DDR
+code. Each envelope knot takes the maximum over seeds and every lower or
+equal latency, jitter and reorder setting, within its program memory tier.
+Every knot has at least three startup seeds; points with large variation
+receive additional samples. For each latency curve, the reference then uses
+the smallest concave curve above those knots, rounded up. This upper hull
+bridges dips between observed peaks, protecting nearby settings when startup
+seeds or compiled limits move a peak. `irq_latency_limits.py` interpolates
+linearly in latency and jitter using exact arithmetic. The budget never
+decreases as latency, jitter or reorder increases. Raw measurements can dip
+with cache, prefetch and DDR delay phases; those dips cannot lower the envelope.
+Calibration is committed data, never the result of the current test run.
+Automatic limits cover the CI domain of latency 1..160 and jitter 0..31;
+other memory settings require an explicit `STREAM_LIMIT_CYCLES` override.
+It includes the controller floor at fast DDR and the measured overlap from
+the default L2 prefetcher (eight lines ahead, three data requests in flight)
+in addition to the head and lookahead L1D acquisitions. Counting ten
+serialized DDR responses for 16 SQ stores and four L1D records would miss
+that prefetch overlap and hide its loss.
+
+Trap entry stops retirement and waits for committed SQ entries and L1D store
+records; cold partial stores can need DDR fills to acquire ownership. It does
+not require every dirty cache line to be written back to DDR. The profile is
+a regression envelope for the default prefetch-enabled configuration and the
+program's four trial phases, not an architectural bound.
+
+The measured fill-slowdown detection floor is **175 additional cycles per
+DDR read**, or more, at every DDR control corner: 80/0/1, 154/0/1 and
+160/31/1 (latency/jitter/reorder). It uses the worst `st_stream STI` latency
+across four trials per seed. The control adds the same delay to every DDR
+read serving the store-stream region, including prefetch fills, with the
+declared memory parameters unchanged. All nine combinations of the three
+control seeds and three corners must exceed their caps by at least 2%.
+The measurements and seeds are recorded in
+`fixtures/irq_take_latency_fill_controls.json`.
+
+Changing the delay also shifts prefetch and jitter phases: +125 exceeded
+all nine caps by at least 2%, but +150 stayed below one cap. The floor is the
+smallest uniform slowdown in the tested 25-cycle steps starting at 100 whose
+measurements and all higher tested steps clear every cap by at least 2%.
+Higher steps are checked through at least 300 cycles and at least 100 cycles
+above the floor. Smaller stalls can fit within the allowance for normal
+startup-seed variation; the limits retain their
+fixed 1.4 multiplier on the monotone envelope. Prefetch disabled and prefetch
+distance reduced to one line must also fail at all three control corners.
+These are measured regression controls for this configuration, not an
+architectural guarantee for every workload.
+
+The runner applies the same defaults, seed draw, registry pins and external
+overrides to the program budget and simulator. Empty `DDR_MODEL_LATENCY`
+selects the 80-cycle default; numeric sized Verilog literals are normalized
+to decimal. Prior runner-owned response-budget definitions in `EXTRA_CFLAGS`
+are replaced, while other flags and explicit `LIMIT_CYCLES`,
+`CHASE_LIMIT_CYCLES`, `MIXED_LIMIT_CYCLES` and `STREAM_LIMIT_CYCLES` overrides
+remain available. `LIMIT_CYCLES=0` reports without enforcing limits.
+A manual build defaults to the 80/0/0 BRAM reference; configured simulation
+runs receive their store-stream budget from the runner.
+
 `l2_capacity_chase_smoke` checks the dependent-load measurement program
 with 8, 16 and 32 KiB working sets and a 4 MiB L2 in the real-program shards.
 The CLI-only `l2_capacity_chase` entry retains its full-size working sets
@@ -724,7 +801,7 @@ of its memory and ALU loop.
 | Entries that run once | Reason |
 | --- | --- |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` | One warmed scalar/vector sample per workload; each width already forces cached DDR and skips the duplicate tier. |
-| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v256`, `vec_device_shield_test_v256` | Run time |
+| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128`, `vec_crypto_irq_test_v256`, `vec_device_shield_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
@@ -1124,8 +1201,10 @@ both sets). The `bram` and `icache` tiers, whose data is in low BRAM, compare
 them with the Spike references, which record the trap.
 
 The vector crypto tests in `rv32i_m/Zvk` also declare RV64. The repository
-carries 32 Spike signatures at VLEN 128. Five cover ShangMi, and the others
-exercise bit manipulation, carry-less multiply, AES, SHA-2 and GHASH. Use
+carries 32 Spike signatures at VLEN 128. Five cover unsupported ShangMi
+instructions and are excluded from selection and reference generation. The
+27 selected tests exercise bit manipulation, carry-less multiply, AES,
+SHA-2 and GHASH. Use
 `--test rv32i_m/Zvk/src/<name>.S --mem-config ddr` on a core built with
 `FROST_VERILATOR_EXTRA_ARGS='-GVECTOR=1 -GVLEN=128'`. The default scalar
 matrix excludes this directory. Five upstream tests have no signature:
@@ -1740,6 +1819,23 @@ The `vec_crypto_exec_v128`, `vec_crypto_exec_v256` and `vec_crypto_exec_v512`
 benches compare carry-less multiply, AES, SHA-2 and GHASH with independent
 element and group models. Each pair of runs uses different data at the same
 configuration and checks both the register image and completion time.
+Every legal group boundary is exercised as both a restart and a tail across
+the supported LMUL register groups. Interior boundaries also combine a nonzero
+restart with an active body and a tail, including SHA-512 and both carry-less
+multiply forms. GHASH and GMUL use distinct registers for zero and field-identity
+keys, with nonzero multiplicands and explicit expected products. The benches
+check each write address and byte enable: a contained crypto group writes once,
+while SHA-512 at VLEN 128 writes two 128-bit beats. Final register images
+check the operand capture indirectly; the bench does not inspect the read
+sequence. Unused words, prestart elements and tails must receive no write
+enables. The
+`vec_crypto_exec_reg_v*` variants repeat these checks with the engine's extra
+VRF output register. AES, SHA-2 and GHASH retain their arithmetic pipelines;
+only operand and result transfers operate on whole groups.
+Single SHA-256 groups also check the shorter initial-read and final-write
+sequence, reset and reuse at each active cycle, and unchanged SHA-512 group
+latencies. The split-engine tests put dependent crypto and ALU operations
+immediately after the shorter path.
 They are built with assertions on, so the engine's element-group bounds and
 key-register checks run against every case, and all three run in CI.
 
@@ -1752,7 +1848,22 @@ everything. The registers it saves must be the instruction's sources when
 `mepc` is at or before the instruction and its complete result when `mepc` is
 after it. The result, vl, vtype and vstart after the handler must equal an
 uninterrupted run's. The cases are `vaesz.vs`, `vaesz.vs` directly after
-`csrw vstart` and `vclmul.vv`.
+`csrw vstart`, `vclmul.vv`, and `vsha2ms/ch/cl` at e32/m2 and e64/m2.
+For each SHA-512 form the simulation monitor requires an accepted timer interrupt
+between the two operand beats and between the two result beats at VLEN 128.
+Those cases also sweep the observed crossing in reverse order, changing the
+probe history to cover read gaps that cached instruction fetch can skip in an
+ascending sweep.
+At every VLEN it also requires a timer interrupt, an ECALL and a flush while
+each SHA form is active at both element widths. The program varies the younger
+ECALL distance, including an immediately following ECALL, and compares the
+handler snapshot and final result with the uninterrupted run. It reads v16
+after SHA-256 and v17 after SHA-512 without an intervening vector CSR read.
+The VLEN 128 and 256 programs share a
+separate CI shard, retaining the two-beat interrupt check and allowing room for
+the expanded sweep. The split-engine bench drives `i_crypto_valid` between ALU
+producers and dependent ALU/integer consumers, checking all registers after each
+burst.
 
 The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
 engine while six more wait in the vector issue queue, which raises the vector
@@ -2466,7 +2577,7 @@ and Fast Python Tests jobs locally.
 | Formal verification | The jobs cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. The L1D scripted and free control checks, the four-way hit-port array check, the two stream payload checks, the ownership covers and the grant turn cover have dedicated jobs. The hart maintenance job groups its two hart proofs with the store-free L1D control BMC and the independent stream payload proof. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
-| Coverage | One job merges coverage from 34 jobs into a report |
+| Coverage | One job merges coverage from 35 jobs into a report |
 
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
@@ -2520,13 +2631,16 @@ differs from the model's by more than the tolerance in
 `perf-modeling/calibration/ci_baseline.json`, and it prints the figures and
 deltas either way.
 
-The report covers 34 of the simulating jobs, chosen so that it keeps 99.9% of
-the line, branch and cover points that every job together would reach, with no
-cover point lost. They are Arch Tests (I B C / bram); the Real Programs jobs
-Debug and UART, both OpenSBI smoke configurations, cold and warm OpenSBI reset,
+The coverage selection comes from a report covering 34 simulating jobs that
+retained 99.9% of the line, branch and cover points, with no cover point lost.
+The crypto interrupt sweep now has a separate covered shard, retaining those
+programs and adding the VLEN 128 sweep. The covered jobs are Arch Tests
+(I B C / bram); the Real Programs jobs Debug and UART, both OpenSBI smoke
+configurations, cold and warm OpenSBI reset,
 NIC stress, Memory stress, Cache management and memory errors, Self-modifying code and
 fence.i, Runtime benchmarks, Vector programs (memory and strides, and the remaining
-vector programs), Fetch and branch prediction, ISA, NAPOT and pointer masking,
+vector programs), Vector crypto interrupts, Fetch and branch prediction,
+ISA, NAPOT and pointer masking,
 Runtime and other, and
 SRAM macros in BRAM and C library and RTOS, DMA NIC and coherence, Interrupts,
 Memory link stage (other programs) and Privilege and MMU in DDR; four Physical address aperture jobs
@@ -2585,6 +2699,7 @@ checks; all were split off to keep their parents inside their
 time limits. Runtime benchmarks groups the PAUSE and RAS benchmarks by
 their shared builds. Vector programs, memory and strides holds the vector
 memory ordering, strided, indexed, segment, fault-only-first and debug checks.
+Vector crypto interrupts holds the SHA-256 and SHA-512 interrupt and exception sweeps.
 Vector programs, scalar comparisons selects all three performance widths.
 Vector programs selects every remaining registry name that starts
 with `vec_`, so a vector program added later joins it without a workflow
@@ -2594,6 +2709,7 @@ unless its shard sets `timeout_minutes`. Size the timeout at 1.8 times the plann
 time, rounded up to whole minutes. The real-program ceiling is 300 minutes.
 Debug and UART, CoreMark-PRO nnet and both OpenSBI smoke variants use that ceiling.
 CoreMark-PRO loops has a 340-minute exception for its single workload.
+Vector crypto interrupts uses a 294-minute limit for the expanded SHA sweeps.
 
 The fast budget check adds the job overhead and the cost of every selected
 program in that memory tier. The wall-time inputs come from hosted job elapsed
@@ -2685,24 +2801,27 @@ vector coverage; the added benches alone do not explain the increase.
 The three jobs contain 409 benches and keep the six `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
 `directed_traps` in C (215 in A, 180 in B, 14 in C), retaining all 409 tests
-exactly once and leaving at least 95 minutes of headroom below the 288-minute
+exactly once and leaving at least 93 minutes of headroom below the 288-minute
 ceiling in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
-seconds. Each job also receives ten minutes for setup and coverage uploads,
-more than the observed overhead in any of the six jobs. The new
-`fetch_parcel_queue` bench has an initial allowance of 60 seconds, pending
-hosted measurements. The `vec_integer_exec_v128`, `_v256` and `_v512`
-allowances (380, 680 and 1,820 seconds) are at least 2.2 times their local
-times with packed mask logic, also pending hosted measurements. This conservative
+seconds. The expanded crypto transfer benches also record local clean-build
+measurements, with a 2.2-times allowance in their planned seconds. The same
+allowance covers the split-engine crypto handoff cases. Each job also receives
+ten minutes for setup and coverage uploads, more than the observed overhead in
+any of the six jobs. The new `fetch_parcel_queue` bench has an initial
+allowance of 60 seconds, pending hosted measurements. The
+`vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
+seconds) are at least 2.2 times their local times with packed mask logic, also
+pending hosted measurements. This conservative
 plan changes as follows:
 
 | Assignment | A planned minutes | B planned minutes | C planned minutes |
 | --- | ---: | ---: | ---: |
 | Before moving the five benches | 322.9 | 172.6 | — |
 | Two-way rebalance | 239.4 | 256.1 | — |
-| Current (three-way split) | 173.0 | 193.0 | 172.4 |
+| Current (three-way split) | 186.4 | 194.0 | 172.4 |
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces the 80%
