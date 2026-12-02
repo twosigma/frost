@@ -1275,6 +1275,17 @@ InvMixColumns in three fixed cycles, so the timing does not depend on the data.
 four 32-bit (SHA-256) or 64-bit (SHA-512) words: each round's sums use
 carry-save adders and one carry adder, and the two rounds, like the message
 schedule's two dependent word pairs, take four fixed cycles.
+`vec_crypto_exec` captures each AES, SHA-2 or GHASH operand group from a
+registered VRF read and publishes the result with one group byte-enable
+write. SHA-512 at VLEN 128 takes two 128-bit transfers in each direction,
+capturing both source halves before either destination half is written.
+Group selection and result formatting are registered separately from the
+arithmetic pipelines. Restart and tail boundaries remain four elements;
+carry-less multiplication retains its masked 64-bit element transfers.
+A single SHA-256 group (`vl=4`, `vstart=0`) uses the initial registered VRF
+read directly and registers its fixed first-group write from the SHA result.
+It releases the executor when that write completes. Other group geometries
+retain the general read, selection and write sequence.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
 physical one. Every write port has its own storage copy for every read port,

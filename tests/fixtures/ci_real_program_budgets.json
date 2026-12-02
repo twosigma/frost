@@ -229,7 +229,7 @@
       "vec_arith_test_v256": 47,
       "vec_crypto_exec_test_v128": 833,
       "vec_crypto_exec_test_v256": 48,
-      "vec_crypto_irq_test_v256": 240,
+      "vec_crypto_irq_test_v256": 4662,
       "vec_debug_partial": 1400,
       "vec_device_shield_test_v256": 80,
       "vec_ff_test_v256": 187,
@@ -265,7 +265,8 @@
       "writecount_probe": 26,
       "zawrs_test": 209,
       "zicbop_test": 252,
-      "zihpm_test": 108
+      "zihpm_test": 108,
+      "vec_crypto_irq_test_v128": 4517
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -453,7 +454,7 @@
       "vec_arith_test_v256": 24,
       "vec_crypto_exec_test_v128": 247,
       "vec_crypto_exec_test_v256": 46,
-      "vec_crypto_irq_test_v256": 791,
+      "vec_crypto_irq_test_v256": 2874,
       "vec_debug_partial": 1100,
       "vec_device_shield_test_v256": 120,
       "vec_ff_test_v256": 154,
@@ -485,7 +486,8 @@
       "writecount_probe": 16,
       "zawrs_test": 74,
       "zicbop_test": 90,
-      "zihpm_test": 36
+      "zihpm_test": 36,
+      "vec_crypto_irq_test_v128": 2981
     }
   },
   "job_overhead_seconds": {
@@ -534,6 +536,7 @@
       "Zicboz eviction": 136,
       "Zicboz large cache": 129,
       "Zicboz pages": 225,
+      "Vector crypto interrupts": 600,
       "Vector programs, scalar comparisons": 500
     },
     "ddr": {
@@ -570,7 +573,8 @@
       "Vector programs, memory and strides": 150,
       "Zicboz": 152,
       "Zicboz eviction": 136,
-      "Zicboz pages": 154
+      "Zicboz pages": 154,
+      "Vector crypto interrupts": 600
     }
   },
   "capped_plan_seconds": {
@@ -579,6 +583,56 @@
       "OpenSBI smoke, no misaligned hardware": 10058
     }
   },
+  "local_measurements": [
+    {
+      "commit": "e98b1900d525c9ca3b0d0947ae153bcc5b4224c3",
+      "description": "SHA-512 interrupt and younger-exception sweeps in the container; planned seconds include a 2.2x allowance.",
+      "program": "vec_crypto_irq_test_v256",
+      "measured_seconds": {
+        "bram": 1486.126,
+        "ddr": 727.971
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "e98b1900d525c9ca3b0d0947ae153bcc5b4224c3",
+      "description": "Two-beat SHA-512 interrupt and younger-exception sweeps in the container; planned seconds include a 2.2x allowance.",
+      "program": "vec_crypto_irq_test_v128",
+      "measured_seconds": {
+        "bram": 1421.724,
+        "ddr": 618.954
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "127f33d0bf044150bb9b4cd4270a7bc33860bf93",
+      "test_source_sha256": {
+        "sw/apps/vec_crypto_irq_test/main.c": "a6cf13582dcefc4b66ba50dba8b4eeee34870c67221924cc319916bc4100d298",
+        "verif/cocotb_tests/vector/crypto_irq_watch.py": "32236bfeaec4d5d9a6ff1df1615981303e226abf1c63f3f9db620da69dc4460e"
+      },
+      "description": "Both SHA widths with interrupts, immediate scalar consumers and younger-exception distances including zero; allowances retain previous maxima and at least 2.2 times container elapsed time.",
+      "program": "vec_crypto_irq_test_v128",
+      "measured_seconds": {
+        "bram": 2052.781,
+        "ddr": 1354.908
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "127f33d0bf044150bb9b4cd4270a7bc33860bf93",
+      "test_source_sha256": {
+        "sw/apps/vec_crypto_irq_test/main.c": "a6cf13582dcefc4b66ba50dba8b4eeee34870c67221924cc319916bc4100d298",
+        "verif/cocotb_tests/vector/crypto_irq_watch.py": "32236bfeaec4d5d9a6ff1df1615981303e226abf1c63f3f9db620da69dc4460e"
+      },
+      "description": "Both SHA widths with interrupts, immediate scalar consumers and younger-exception distances including zero; allowances retain previous maxima and at least 2.2 times container elapsed time.",
+      "program": "vec_crypto_irq_test_v256",
+      "measured_seconds": {
+        "bram": 2118.978,
+        "ddr": 1306.198
+      },
+      "allowance_multiplier": 2.2
+    }
+  ],
   "projection_notes": {
     "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements."
   }
