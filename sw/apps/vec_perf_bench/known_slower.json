@@ -17,8 +17,6 @@
     "dot_i32_wrap_n64",
     "dot_i64_n64",
     "dot_i64_wrap_n64",
-    "dot_i8_n64",
-    "dot_i8_wrap_n64",
     "dot_su8_n64",
     "dot_u8_n64",
     "gemm_f32_8x8x8",

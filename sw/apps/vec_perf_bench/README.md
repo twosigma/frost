@@ -23,11 +23,12 @@ spill are superseded. Retain the corrected historical counts and workload
 coverage when adding future cases. A new workload must pass without adding
 an exception. The baseline stores only the per-width counts consumed by the gate.
 
-The list currently retains 114 pairs: 42, 37 and 35 at the three widths.
+The list currently retains 112 pairs: 40, 37 and 35 at the three widths.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
 against 152 scalar cycles and left the list. The single-group SHA-256 transfer
 path also removes `sha256_block_64` at all three widths. The historical
-baseline is unchanged.
+baseline is unchanged. The two signed i8 dot-product cases at VLEN 128
+also leave the list: their vector/scalar counts are 336/378 and 307/351.
 
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default
