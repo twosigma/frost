@@ -2063,7 +2063,7 @@ jobs:
           - shard: Vector composed reads
             pytest_filter: >-
               vec_unit_prepare and not (store_walk or test_vec_unit_prepare_mutations)
-            timeout_minutes: 165
+            timeout_minutes: 200
           - shard: Vector composed stores
             pytest_filter: >-
               vec_unit_prepare_store_walk

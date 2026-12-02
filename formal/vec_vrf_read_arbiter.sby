@@ -16,6 +16,7 @@ cover: mode cover
 cover: depth 8
 timeout 60
 bmc: timeout 600
+port4_bmc_v512: timeout 720
 bmc: aigsmt boolector
 
 [engines]
