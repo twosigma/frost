@@ -3359,7 +3359,7 @@ package riscv_pkg;
     logic slot2_pred_taken;  // Slot-2 BTB predicted-taken accepted (the 1-bubble redirect)
   } if_width_events_t;
 
-  // Integer arithmetic served by the element sequencer in vec_int_exec.
+  // Instruction forms served by the auxiliary integer executor, vec_int_exec.
   // Width, register-group, overlap and vstart rules are checked separately.
   function automatic logic vector_int_extra_ok(input logic [31:0] insn);
     logic [5:0] f6;
