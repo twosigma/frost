@@ -362,7 +362,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("imsic", "prove_ids2047_bits"): 600,
     ("imsic", "prove_ids2047_cases"): 900,
     ("imsic", "cover_ids2047"): 900,
-    ("fp_forward_wake", "bmc"): 3600,
+    ("fp_forward_wake", "bmc"): 5400,
     ("fp_forward_wake", "delivery_bmc"): 7200,
     ("rs_issue_tag_banks", "int_equiv"): 600,
     ("rs_issue_tag_banks", "int_equiv_prims"): 600,
@@ -7352,7 +7352,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Tomasulo wrapper": 234,
         "Block proofs": 210,
         "Payload twin": 304,
-        "Floating-point and vector memory": 200,
+        "Floating-point and vector memory": 210,
         "Vector head MMU": 140,
         "Other tasks": 230,
     }
@@ -7458,8 +7458,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # Local task measurements, including the frontend jobs (formal/README.md).
     for target_name, task, result_s in (
         ("coherence_sc_wa", "sc_wa_general_cover", 601.15),
-        ("coherence_store_home", "cover_free_siblings", 705),
+        ("coherence_store_home", "cover_free_siblings", 727.06),
         ("coherent_hart_cache", "coh_hart_maint_four_free_cover", 1209),
+        ("fp_forward_wake", "bmc", 1435),
         ("fp_forward_wake", "delivery_bmc", 2899.37),
         ("rs_payload_twin", "bmc_cdb", 1718.09),
         ("rs_payload_twin", "bmc_cdb_2", 1653.83),

@@ -2153,7 +2153,7 @@ jobs:
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
-            timeout_minutes: 200
+            timeout_minutes: 210
           # Vector memory head MMU tasks (strided, indexed, uncached and hold).
           - shard: Vector head MMU
             pytest_filter: vec_head_mmu
