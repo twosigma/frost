@@ -595,6 +595,13 @@ non-waveform selective-visibility `frost` builds (default 1), capped at
 are experimental. `FROST_RETIRE_TRACE=1` compiles and writes
 `tests/retire_trace.log` in `frost` runs.
 
+PD packet tests treat `inject_nop` as the only invalidation state. Payload
+loads or holds without a reset or bubble clear. The PD bench checks held
+payload across stalled reset, and ID checks that poisoned fault and illegal
+status on a bubble produces no fault or real instruction. The composed
+transition proof in `formal/check_pd_payload_equivalence.py` checks both
+scalar and vector decode, including valid payload and qualification mutations.
+
 The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
 flags and registered backpressure against a FIFO model. It checks every legal
 push/pop count pair, empty and partial bypass, shifted arrivals, pointer wrap,

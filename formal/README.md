@@ -836,6 +836,16 @@ Grouped by area; `--list-targets` shows each target's tasks.
 
 ### Fetch and branch prediction
 
+The composed PD/ID payload transition check runs with
+`./scripts/frost.py run python3 formal/check_pd_payload_equivalence.py`.
+It permits changed PD payload and ID payload to differ only while their own
+packet is invalid; other state remains paired. Next payload compares under
+next validity, so reset, flush, redirect, advance and independent stalls are
+covered. Both decoder configurations are checked, with payload/validity
+mutations and an unqualified-output counterexample. The history twin also
+compares PD packets only while valid.
+
+
 The `predictor_fetch_contract` and `if_prediction_walk_past` harnesses give
 IF arbitrary instruction-MMU addresses, valid bits, and faults. They hold
 page-table walk request-ready and response-valid low. For translated fetches
