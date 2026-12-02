@@ -53,6 +53,11 @@ legacy vector signatures at VLEN 128. The ten acceptance routes retain the
 production tests needed beyond those subsets. Full RVA23S64 includes H, so this target
 does not claim complete RVA23S64 conformance.
 
+The [Zkt/Zvkt formal inventory](../formal/operand_independence.md) records
+execution-unit operand-independence proofs, including scalar multiply and
+vector integer, crypto, FP slide-one and off-head VMV.X.S paths. Whole-core dependent-use
+qualification remains a separate part of route T10.
+
 ## Architecture
 
 ```mermaid

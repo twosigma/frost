@@ -14,8 +14,9 @@ its device tree and the test configurations.
 Ssstateen, the supervisor state-enable registers with their machine-level
 controls, is the one mandatory extension outside H still to add. After it,
 qualifying the profile needs wider floating-point and vector test coverage,
-tests of the privilege and profile properties, and evidence that the Zkt and
-Zvkt instructions take the same time for all data.
+tests of the privilege and profile properties, and whole-core dependent-use
+qualification for Zkt and Zvkt. The [execution-unit proofs](formal/operand_independence.md)
+check operand-independent completion and local scheduling interfaces.
 
 Next, improve the vector memory path before adding the second hart.
 
