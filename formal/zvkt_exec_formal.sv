@@ -40,11 +40,12 @@ module zvkt_exec_formal #(
   logic [2:0] running_lmul;
   logic [15:0] running_start, running_vl;
   logic issued, wrote, different, legal_q;
+  logic split_seen;
   logic [15:0] vlmax;
   assign vlmax = lmul[2] ? (16'(VLEN/8) >> (4'(sew) + (4'd8 - {1'b0,lmul}))) :
       ((16'(VLEN/8) << lmul) >> sew);
   logic iv, mv, carry_data, gather_vector, scalar_control;
-  logic carry_mask_different;
+  logic carry_mask_different, crypto_operand_different, crypto_split;
   logic [5:0] f6;
   assign f6 = insn[31:26];
   assign iv = insn[14:12] inside {3'd0, 3'd3, 3'd4};
@@ -59,6 +60,15 @@ module zvkt_exec_formal #(
         gen_copy[1].gen_int.dut.mask0_q;
   end else begin : gen_no_carry_witness
     assign carry_mask_different = 1'b0;
+  end
+  if (KIND == 1) begin : gen_crypto_witness
+    assign crypto_split = gen_copy[0].gen_crypto.dut.split_group;
+    // At writeback a_q holds the captured and extracted vs2 operand.
+    assign crypto_operand_different = gen_copy[0].gen_crypto.dut.a_q !=
+        gen_copy[1].gen_crypto.dut.a_q;
+  end else begin : gen_no_crypto_witness
+    assign crypto_operand_different = 1'b0;
+    assign crypto_split = 1'b0;
   end
   always_comb begin
     if (!started) assume (rst);
@@ -372,6 +382,7 @@ module zvkt_exec_formal #(
       different <= 1'b0;
       legal_q <= 1'b0;
       running_insn <= '0;
+      split_seen <= 1'b0;
     end else begin
       if (valid && idle[0]) begin
         legal_q <= !riscv_pkg::vector_arith_illegal(
@@ -384,10 +395,15 @@ module zvkt_exec_formal #(
         running_vl <= vl;
         issued <= 1'b1;
         wrote <= 1'b0;
-        different <= scalar_data[0] != scalar_data[1];
+        split_seen <= 1'b0;
+        different <= KIND != 1 && scalar_data[0] != scalar_data[1];
       end
-      if (!idle[0] && data[0][0] != data[1][0]) different <= 1'b1;
+      if (KIND != 1 && !idle[0] && data[0][0] != data[1][0]) different <= 1'b1;
+      if (KIND == 1 && we[0] && crypto_operand_different) different <= 1'b1;
       if (we[0]) wrote <= 1'b1;
+      if (KIND == 1) begin
+        if (!idle[0] && crypto_split && we[0]) split_seen <= 1'b1;
+      end
     end
     if (started && !rst) begin
       assert (idle[0] == idle[1]);
@@ -404,6 +420,25 @@ module zvkt_exec_formal #(
         for (int f = 0; f < 64; f++) begin
           if (f inside {12, 13, 34, 40, 41, 42, 44, 45, 46, 47})
             cover (legal_q && issued && idle[0] && wrote && running_insn[31:26] == 6'(f));
+        end
+      end
+      if (KIND == 1) begin
+        // Distinct encodings sharing funct6 need distinct completed witnesses.
+        for (int subop = 0; subop < 4; subop++) begin
+          cover (legal_q && issued && idle[0] && wrote && different &&
+              running_insn[31:26] == 6'h28 && running_insn[19:15] == 5'(subop));
+          cover (legal_q && issued && idle[0] && wrote && different &&
+              running_insn[31:26] == 6'h29 && running_insn[19:15] == 5'(subop));
+        end
+        cover (legal_q && issued && idle[0] && wrote && different &&
+            running_insn[31:26] == 6'h28 && running_insn[19:15] == 17);
+        cover (legal_q && issued && idle[0] && wrote && different &&
+            running_insn[31:26] == 6'h29 && running_insn[19:15] == 7);
+        for (int sha_op = 45; sha_op <= 47; sha_op++) begin
+          for (int sha_sew = 2; sha_sew <= 3; sha_sew++)
+          cover (legal_q && issued && idle[0] && wrote && different &&
+                running_insn[31:26] == 6'(sha_op) && running_sew == 2'(sha_sew) &&
+                (VLEN != 128 || sha_sew != 3 || split_seen));
         end
       end
       if (KIND == 2) begin

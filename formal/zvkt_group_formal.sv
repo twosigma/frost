@@ -33,8 +33,28 @@ module zvkt_group_formal #(
   logic [1:0] idle, ready, unsupported;
   logic [1:0][31:0] wr_mask;
   logic started = 1'b0;
-  logic launched, active_seen, different;
-  logic [3:0] accepted;
+  logic clean_stream, active_accept, active_write, e0_different;
+  logic multi_seen, raw_seen, mwr_different;
+  logic [2:0] different_pipe;
+  logic [3:0] accepted, completed;
+  logic [15:0] vlmax;
+  assign vlmax = lmul[2] ? (16'(VLEN/8) >> (4'(sew) + (4'd8 - {1'b0,lmul}))) :
+      ((16'(VLEN/8) << lmul) >> sew);
+  assign active_accept = valid && ready[0] && gen_copy[0].dut.d_ok &&
+      !gen_copy[0].dut.d_no_body && vl <= vlmax &&
+      !(gen_copy[0].dut.d_op inside {
+        vec_pkg::VI_MINU, vec_pkg::VI_MIN, vec_pkg::VI_MAXU, vec_pkg::VI_MAX
+      }) &&
+      !riscv_pkg::vector_arith_illegal(
+      {3'b0, sew, lmul}, insn, VLEN, vl, vstart
+  );
+  // Port zero supplies vs2 to this active lane, not an unused scalar input.
+  assign e0_different = gen_copy[0].dut.e0_valid_q &&
+      gen_copy[0].dut.e0_op_q != vec_pkg::VI_MV &&
+      gen_copy[0].dut.rf_rdata_q[0] != gen_copy[1].dut.rf_rdata_q[0];
+  assign active_write = gen_copy[0].dut.rf_we[0] && (|gen_copy[0].dut.rf_wbe[0]) &&
+      ((gen_copy[0].dut.w_valid_q && !gen_copy[0].dut.w_mask_dest_q && different_pipe[2]) ||
+       (gen_copy[0].dut.mwr_pending_q && mwr_different));
   always_comb begin
     if (!started) assume (rst);
     if (valid) assume (ready[0]);
@@ -150,18 +170,26 @@ module zvkt_group_formal #(
   always_ff @(posedge i_clk) begin
     started <= 1'b1;
     if (rst) begin
-      launched <= 1'b0;
-      active_seen <= 1'b0;
-      different <= 1'b0;
+      clean_stream <= 1'b1;
+      multi_seen <= 1'b0;
+      raw_seen <= 1'b0;
+      mwr_different <= 1'b0;
+      different_pipe <= '0;
       accepted <= '0;
+      completed <= '0;
     end else begin
-      if (valid && ready[0]) begin
-        launched <= 1'b1;
-        accepted <= accepted + 1'b1;
-        if (scalar[0] != scalar[1]) different <= 1'b1;
-      end
-      if (xw_en && xw_data[0] != xw_data[1]) different <= 1'b1;
-      if (|wr_mask[0]) active_seen <= 1'b1;
+      if (valid && ready[0] && !active_accept) clean_stream <= 1'b0;
+      if (active_accept && accepted < 4) accepted <= accepted + 1'b1;
+      different_pipe <= {different_pipe[1:0], e0_different};
+      mwr_different <= gen_copy[0].dut.w_valid_q &&
+          gen_copy[0].dut.w_mask_dest_q && gen_copy[0].dut.w_last_q && different_pipe[2];
+      if (gen_copy[0].dut.seq_started_q && gen_copy[0].dut.seq_issue_fire) multi_seen <= 1'b1;
+      if (gen_copy[0].dut.seq_valid_q && gen_copy[0].dut.seq_ok_q &&
+          !gen_copy[0].dut.seq_no_body_q && gen_copy[0].dut.raw_hazard)
+        raw_seen <= 1'b1;
+      if (active_write && (gen_copy[0].dut.mwr_pending_q || gen_copy[0].dut.w_last_q) &&
+          completed < 4)
+        completed <= completed + 1'b1;
     end
     if (started && !rst) begin
       assert (idle[0] == idle[1]);
@@ -169,10 +197,16 @@ module zvkt_group_formal #(
       assert (wr_mask[0] == wr_mask[1]);
       assert (unsupported[0] == unsupported[1]);
       assert (gen_copy[0].dut.rf_we == gen_copy[1].dut.rf_we);
-      cover (launched && active_seen && idle[0] && different);
-      cover (valid && ready[0] && !idle[0] && different);
-      cover (accepted == 4 && idle[0] && active_seen);
-      cover (launched && !ready[0] && !idle[0]);
+      if (clean_stream && !unsupported[0] && (!valid || active_accept)) begin
+        cover (active_write && !gen_copy[0].dut.mwr_pending_q);
+        cover (active_write && gen_copy[0].dut.mwr_pending_q);
+        cover (active_accept && e0_different);
+        cover (gen_copy[0].dut.seq_valid_q && gen_copy[0].dut.seq_ok_q &&
+            !gen_copy[0].dut.seq_no_body_q && gen_copy[0].dut.raw_hazard && !ready[0]);
+        cover (raw_seen && active_write);
+        cover (multi_seen && completed != 0 && idle[0]);
+        cover (accepted == 4 && completed == 4 && idle[0]);
+      end
     end
   end
 endmodule

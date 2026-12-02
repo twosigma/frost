@@ -34,6 +34,11 @@ module zkt_scalar_formal #(
   riscv_pkg::fu_complete_t result[2], complete[2];
   logic started = 1'b0;
   logic different_q, issued_q, completed_q;
+  logic buffered_different_q, stalled_q, result_different, granted;
+  assign result_different = MULTIPLY ? (issued_q && different_q) :
+      (control.op == riscv_pkg::ADD && control.valid && writes_hint && result[0].valid &&
+       src1[0] != src1[1] && src2[0] != src2[1]);
+  assign granted = complete[0].valid && (DIRECT || grant) && !flush && !flush_en;
   logic [1:0] seen_ops;
   logic mul_op;
   assign mul_op = control.op inside {
@@ -55,6 +60,7 @@ module zkt_scalar_formal #(
     end
     if (MULTIPLY) begin : gen_mul
       int_muldiv_shim #(
+          .VECTOR(1'b1),
           .SHORT_WORD_OPS(SHORT),
           .DIRECT_MUL(DIRECT)
       ) dut (
@@ -115,12 +121,26 @@ module zkt_scalar_formal #(
       issued_q <= 1'b0;
       completed_q <= 1'b0;
       seen_ops <= '0;
+      buffered_different_q <= 1'b0;
+      stalled_q <= 1'b0;
     end else begin
       if (control.valid && !busy[0] && !pending[0] && !flush && !flush_en) begin
         different_q <= src1[0] != src1[1] && src2[0] != src2[1];
         issued_q <= 1'b1;
       end
-      if (complete[0].valid && issued_q && different_q) completed_q <= 1'b1;
+      // Associate bypass completions and held results with their own operands.
+      if (flush || flush_en) begin
+        issued_q <= 1'b0;
+        buffered_different_q <= 1'b0;
+        stalled_q <= 1'b0;
+      end else begin
+        if (!pending[0] || grant) begin
+          buffered_different_q <= result[0].valid && result_different;
+          stalled_q <= 1'b0;
+        end
+        if (pending[0] && !grant && buffered_different_q) stalled_q <= 1'b1;
+        if (granted && (pending[0] ? buffered_different_q : result_different)) completed_q <= 1'b1;
+      end
       if (MULTIPLY && result[0].valid) seen_ops <= {seen_ops[0], 1'b1};
     end
     if (started && !rst) begin
@@ -134,7 +154,11 @@ module zkt_scalar_formal #(
       cover (completed_q && control.valid && !busy[0]);
       cover (completed_q && flush_en);
       cover (completed_q && flush);
-      if (!DIRECT) cover (pending[0] && !grant && completed_q);
+      if (!MULTIPLY) cover (granted && !pending[0] && result_different && result[0].valid);
+      if (!DIRECT) begin
+        cover (pending[0] && !grant && completed_q && !flush && !flush_en);
+        cover (granted && pending[0] && stalled_q && buffered_different_q);
+      end
       if (MULTIPLY) begin
         cover (seen_ops[1]);
         cover (busy[0] && issued_q);

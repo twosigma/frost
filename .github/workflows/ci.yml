@@ -2079,11 +2079,11 @@ jobs:
           - shard: ROB retirement successor
             pytest_filter: rob_retire_successor
             timeout_minutes: 75
-          # Forty operand-independence proof/cover tasks. Their allowances
+          # Forty-six operand-independence proof/cover tasks. Their allowances
           # plus ten minutes of setup stay below 80% of this job limit.
           - shard: Operand independence
             pytest_filter: zkt_ or zvkt_
-            timeout_minutes: 300
+            timeout_minutes: 360
           # Small equivalence proofs and block proofs without a dedicated
           # shard use this job, including wfi_commit_guard prove and cover:
           # sized by measured plan (convention b): measured tasks plus ten

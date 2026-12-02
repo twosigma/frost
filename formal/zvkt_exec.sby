@@ -27,7 +27,7 @@ prove: timeout 180
 cover: timeout 600
 int128_cover: timeout 1200
 int256_cover: timeout 1200
-int512_cover: timeout 1200
+int512_cover: timeout 1800
 
 [engines]
 prove: smtbmc boolector

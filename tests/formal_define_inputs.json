@@ -1228,5 +1228,11 @@
   "zvkt_group:group512_cover": [],
   "zvkt_group:group512_prove": [],
   "zvkt_lane:lane_cover": [],
-  "zvkt_lane:lane_prove": []
+  "zvkt_lane:lane_prove": [],
+  "zvkt_vtox:move128_cover": [],
+  "zvkt_vtox:move128_prove": [],
+  "zvkt_vtox:move256_cover": [],
+  "zvkt_vtox:move256_prove": [],
+  "zvkt_vtox:move512_cover": [],
+  "zvkt_vtox:move512_prove": []
 }

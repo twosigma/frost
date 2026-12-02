@@ -25,12 +25,12 @@ prove: abc pdr
 cover: smtbmc boolector
 
 [script]
-alu: read_slang --single-unit --top zkt_scalar_formal -GHINT=0 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
-alu_hint: read_slang --single-unit --top zkt_scalar_formal -GHINT=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
-mul: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
-mul_direct: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 -GDIRECT=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
-mul_full: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 -GSHORT=0 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
-mul_direct_full: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 -GSHORT=0 -GDIRECT=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+alu: read_slang --single-unit --top zkt_scalar_formal -GHINT=0 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+alu_hint: read_slang --single-unit --top zkt_scalar_formal -GHINT=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+mul: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+mul_direct: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 -GDIRECT=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+mul_full: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 -GSHORT=0 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
+mul_direct_full: read_slang --single-unit --top zkt_scalar_formal -GMULTIPLY=1 -GSHORT=0 -GDIRECT=1 riscv_pkg.sv alu.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv int_alu_shim.sv int_muldiv_shim.sv vec_cfg_unit.sv fu_cdb_adapter.sv zkt_scalar_formal.sv
 hierarchy -top zkt_scalar_formal
 script free_undefined.ys
 prep -top zkt_scalar_formal -flatten
@@ -48,5 +48,6 @@ select -assert-min 1 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
 zkt_scalar_formal.sv
 free_undefined.ys

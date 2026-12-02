@@ -1177,7 +1177,7 @@
         "RVA23S64"
       ],
       "status": "implemented",
-      "note": "Relational integer, crypto, FP slide-one and group-scheduling proofs; whole-core dependent-use qualification remains open.",
+      "note": "Relational integer, crypto, FP slide-one, off-head VMV.X.S and group-scheduling proofs; whole-core dependent-use qualification remains open.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -1188,7 +1188,10 @@
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_int_lane.sv",
           "hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv",
-          "hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv"
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv"
         ]
       },
       "advertisement": {
@@ -1207,7 +1210,9 @@
           "verif/cocotb_tests/vector/test_vec_crypto_exec.py",
           "formal/zvkt_lane.sby",
           "formal/zvkt_exec.sby",
-          "formal/zvkt_group.sby"
+          "formal/zvkt_group.sby",
+          "formal/zvkt_vtox.sby",
+          "tests/test_zvkt_vtox_projection.py"
         ],
         "routes": [
           "T10"

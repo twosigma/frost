@@ -41,6 +41,7 @@ import yaml  # type: ignore[import-untyped]
 import ci_reuse
 import l0_store_boundary
 import sby_config
+import zvkt_vtox_projection
 from formal_predicates import (
     PredicateExemption,
     harness_tokens,
@@ -58,6 +59,12 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("zvkt_vtox", "move128_prove"): 120,
+    ("zvkt_vtox", "move128_cover"): 120,
+    ("zvkt_vtox", "move256_prove"): 120,
+    ("zvkt_vtox", "move256_cover"): 120,
+    ("zvkt_vtox", "move512_prove"): 120,
+    ("zvkt_vtox", "move512_cover"): 120,
     ("zkt_scalar", "alu_prove"): 120,
     ("zkt_scalar", "alu_cover"): 120,
     ("zkt_scalar", "alu_hint_prove"): 120,
@@ -79,7 +86,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "int256_prove"): 180,
     ("zvkt_exec", "int256_cover"): 1200,
     ("zvkt_exec", "int512_prove"): 180,
-    ("zvkt_exec", "int512_cover"): 1200,
+    ("zvkt_exec", "int512_cover"): 1800,
     ("zvkt_exec", "crypto128_prove"): 180,
     ("zvkt_exec", "crypto128_cover"): 600,
     ("zvkt_exec", "crypto256_prove"): 180,
@@ -93,11 +100,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "slide512_prove"): 180,
     ("zvkt_exec", "slide512_cover"): 600,
     ("zvkt_group", "group128_prove"): 600,
-    ("zvkt_group", "group128_cover"): 300,
+    ("zvkt_group", "group128_cover"): 600,
     ("zvkt_group", "group256_prove"): 600,
-    ("zvkt_group", "group256_cover"): 300,
+    ("zvkt_group", "group256_cover"): 600,
     ("zvkt_group", "group512_prove"): 600,
-    ("zvkt_group", "group512_cover"): 300,
+    ("zvkt_group", "group512_cover"): 600,
     ("backing_btb", "bmc"): 1500,
     ("backing_btb", "bmc_four_way"): 2100,
     ("backing_btb", "cover"): 60,
@@ -427,6 +434,18 @@ FORMAL_TARGETS = [
             "group256_cover",
             "group512_prove",
             "group512_cover",
+        ),
+    ),
+    FormalTarget(
+        "zvkt_vtox.sby",
+        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data",
+        tasks=(
+            "move128_prove",
+            "move128_cover",
+            "move256_prove",
+            "move256_cover",
+            "move512_prove",
+            "move512_cover",
         ),
     ),
     FormalTarget(
@@ -2503,6 +2522,12 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("move128_prove", "Off-head scalar move operand independence prove"),
+    ("move128_cover", "Off-head scalar move operand independence cover"),
+    ("move256_prove", "Off-head scalar move operand independence prove"),
+    ("move256_cover", "Off-head scalar move operand independence cover"),
+    ("move512_prove", "Off-head scalar move operand independence prove"),
+    ("move512_cover", "Off-head scalar move operand independence cover"),
     ("alu_prove", "Prove equal execution handshakes for independent data"),
     ("alu_cover", "Reach active execution and completion with independent data"),
     ("alu_hint_prove", "Prove equal execution handshakes for independent data"),
@@ -6924,7 +6949,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         )
     # Count every proof and mutation, including fallback runner allowances.
     for shard_name, expected_count in (
-        ("Operand independence", 40),
+        ("Operand independence", 46),
         ("Fetch queue and walk-past", 5),
         ("Fetch provider and backing BTB", 14),
         ("Frontend and predictor", 15),
@@ -7066,46 +7091,52 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("predictor_fetch_contract", "prove_slot1_sources", 193.30),
         ("predictor_fetch_contract", "prove_slot2_sources", 206.40),
         ("predictor_fetch_contract", "prove_targets", 20.02),
-        ("zkt_scalar", "alu_prove", 9),
-        ("zkt_scalar", "alu_cover", 7),
-        ("zkt_scalar", "alu_hint_prove", 6),
-        ("zkt_scalar", "alu_hint_cover", 7),
-        ("zkt_scalar", "mul_prove", 58),
-        ("zkt_scalar", "mul_cover", 16),
-        ("zkt_scalar", "mul_direct_prove", 3),
-        ("zkt_scalar", "mul_direct_cover", 7),
-        ("zkt_scalar", "mul_full_prove", 23),
-        ("zkt_scalar", "mul_full_cover", 13),
-        ("zkt_scalar", "mul_direct_full_prove", 2),
-        ("zkt_scalar", "mul_direct_full_cover", 4),
-        ("zkt_products", "prove", 1),
-        ("zkt_products", "cover", 2),
-        ("zvkt_lane", "lane_prove", 2),
-        ("zvkt_lane", "lane_cover", 3),
-        ("zvkt_exec", "int128_prove", 7),
-        ("zvkt_exec", "int128_cover", 298),
-        ("zvkt_exec", "int256_prove", 7),
-        ("zvkt_exec", "int256_cover", 304),
-        ("zvkt_exec", "int512_prove", 10),
-        ("zvkt_exec", "int512_cover", 500),
-        ("zvkt_exec", "crypto128_prove", 8),
-        ("zvkt_exec", "crypto128_cover", 23),
+        ("zkt_scalar", "alu_prove", 6),
+        ("zkt_scalar", "alu_cover", 12),
+        ("zkt_scalar", "alu_hint_prove", 7),
+        ("zkt_scalar", "alu_hint_cover", 10),
+        ("zkt_scalar", "mul_prove", 25),
+        ("zkt_scalar", "mul_cover", 28),
+        ("zkt_scalar", "mul_direct_prove", 4),
+        ("zkt_scalar", "mul_direct_cover", 6),
+        ("zkt_scalar", "mul_full_prove", 33),
+        ("zkt_scalar", "mul_full_cover", 18),
+        ("zkt_scalar", "mul_direct_full_prove", 4),
+        ("zkt_scalar", "mul_direct_full_cover", 6),
+        ("zvkt_vtox", "move128_prove", 8),
+        ("zvkt_vtox", "move128_cover", 7),
+        ("zvkt_vtox", "move256_prove", 7),
+        ("zvkt_vtox", "move256_cover", 11),
+        ("zvkt_vtox", "move512_prove", 7),
+        ("zvkt_vtox", "move512_cover", 21),
+        ("zkt_products", "prove", 2),
+        ("zkt_products", "cover", 3),
+        ("zvkt_lane", "lane_prove", 3),
+        ("zvkt_lane", "lane_cover", 4),
+        ("zvkt_exec", "int128_prove", 6),
+        ("zvkt_exec", "int128_cover", 324),
+        ("zvkt_exec", "int256_prove", 10),
+        ("zvkt_exec", "int256_cover", 362),
+        ("zvkt_exec", "int512_prove", 14),
+        ("zvkt_exec", "int512_cover", 509),
+        ("zvkt_exec", "crypto128_prove", 9),
+        ("zvkt_exec", "crypto128_cover", 56),
         ("zvkt_exec", "crypto256_prove", 10),
-        ("zvkt_exec", "crypto256_cover", 32),
-        ("zvkt_exec", "crypto512_prove", 14),
-        ("zvkt_exec", "crypto512_cover", 35),
+        ("zvkt_exec", "crypto256_cover", 48),
+        ("zvkt_exec", "crypto512_prove", 18),
+        ("zvkt_exec", "crypto512_cover", 57),
         ("zvkt_exec", "slide128_prove", 26),
-        ("zvkt_exec", "slide128_cover", 118),
-        ("zvkt_exec", "slide256_prove", 28),
-        ("zvkt_exec", "slide256_cover", 111),
-        ("zvkt_exec", "slide512_prove", 25),
-        ("zvkt_exec", "slide512_cover", 115),
-        ("zvkt_group", "group128_prove", 33),
-        ("zvkt_group", "group128_cover", 66),
-        ("zvkt_group", "group256_prove", 41),
-        ("zvkt_group", "group256_cover", 80),
-        ("zvkt_group", "group512_prove", 58),
-        ("zvkt_group", "group512_cover", 87),
+        ("zvkt_exec", "slide128_cover", 114),
+        ("zvkt_exec", "slide256_prove", 24),
+        ("zvkt_exec", "slide256_cover", 102),
+        ("zvkt_exec", "slide512_prove", 26),
+        ("zvkt_exec", "slide512_cover", 119),
+        ("zvkt_group", "group128_prove", 38),
+        ("zvkt_group", "group128_cover", 127),
+        ("zvkt_group", "group256_prove", 48),
+        ("zvkt_group", "group256_cover", 127),
+        ("zvkt_group", "group512_prove", 53),
+        ("zvkt_group", "group512_cover", 207),
     ):
         limit_s = sby_timeouts[target_name][task]
         assert limit_s == formal_task_timeout_s(target_name, task), (target_name, task)
@@ -16213,6 +16244,8 @@ class FormalRunner:
         if not sby_path.exists():
             raise FileNotFoundError(f"SBY file not found: {sby_path}")
 
+        if target.name == "zvkt_vtox":
+            zvkt_vtox_projection.check_projection(self.root_dir)
         checkout_cfg = sby_config.source(sby_path).task(task)
         expanded = checkout_cfg.parsed(sby_path.parent, keep_script_entries=True)
         if (target.name, task) == l0_store_boundary.PAIR:

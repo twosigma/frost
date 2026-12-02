@@ -55,7 +55,7 @@ does not claim complete RVA23S64 conformance.
 
 The [Zkt/Zvkt formal inventory](../formal/operand_independence.md) records
 execution-unit operand-independence proofs, including scalar multiply and
-vector integer, crypto and FP slide-one paths. Whole-core dependent-use
+vector integer, crypto, FP slide-one and off-head VMV.X.S paths. Whole-core dependent-use
 qualification remains a separate part of route T10.
 
 ## Architecture
