@@ -1610,7 +1610,7 @@ jobs:
               ((coherence_ or coherent_) and not
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
-              coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or
+              coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
               coherence_store_bank or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx) or
               coherent_hart_cache or coherent_cpu or coherence_dma_ingress or
@@ -1628,7 +1628,7 @@ jobs:
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
               coh_hart_maint_owned_prove or coh_hart_maint_free_ or coh_hart_maint_four_free_ or
-              coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or
+              coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
               coherence_store_bank or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))
             timeout_minutes: 300
@@ -1676,6 +1676,11 @@ jobs:
           - shard: Coherence array equivalence four-way URAM and promote
             pytest_filter: coh_array_equiv4 and (uram or bimodal_promote)
             timeout_minutes: 270
+          # Production-reset promotion: 1,200 seconds of allowances and
+          # 600 seconds of setup fit below 80% of this job.
+          - shard: Coherence array reset promotion
+            pytest_filter: coherence_array_reset_promote
+            timeout_minutes: 40
           # Each bounded store-home schedule checks both watched-byte choices
           # at its full depth, with 15 minutes allowed for each case.
           # Sized by measured plan (convention b); see formal/README.md.

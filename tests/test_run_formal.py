@@ -417,6 +417,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("imsic", "cover_ids2047"): 900,
     ("fp_forward_wake", "bmc"): 5400,
     ("fp_forward_wake", "delivery_bmc"): 7200,
+    ("coherence_array_reset_promote", "bmc"): 600,
+    ("coherence_array_reset_promote", "cover"): 600,
     ("rs_issue_tag_banks", "int_equiv"): 600,
     ("rs_issue_tag_banks", "int_equiv_prims"): 600,
     ("rs_issue_tag_copies", "prove"): 600,
@@ -1118,6 +1120,11 @@ FORMAL_TARGETS = [
             "coh_snapshot_free_bmc",
             "coh_snapshot_free_cover",
         ),
+    ),
+    FormalTarget(
+        "coherence_array_reset_promote.sby",
+        "Production-reset bimodal insertion and replacement-bit readback with reference comparison.",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "coherence_array.sby",
@@ -5486,6 +5493,7 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_home", "coh_home_control4_ultra_fast_cover"): 26,
     ("coherence_sc_wa", "sc_wa_general_cover"): 45,
     ("coherence_snapshot", "coh_snapshot_free_cover"): 210,
+    ("coherence_array_reset_promote", "cover"): 620,
     ("coherence_store_home", "cover_free_siblings"): 105,
     ("coherence_store_home", "cover_free_pressure"): 225,
     ("coherent_hart_cache", "coh_hart_maint_owned_cover"): 34,
@@ -7360,6 +7368,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence home fast",
         "Coherence array equivalence four-way",
         "Coherence array equivalence four-way URAM and promote",
+        "Coherence array reset promotion",
         "Coherence store home free",
         "Coherence store home free pressure",
         "Coherence SC write-allocate proofs",
@@ -7551,6 +7560,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence home fast": 290,
         "Coherence array equivalence four-way": 225,
         "Coherence array equivalence four-way URAM and promote": 270,
+        "Coherence array reset promotion": 40,
         "Coherence store home free": 130,
         "Coherence store home free pressure": 255,
         "Coherence SC write-allocate proofs": 210,
@@ -7586,6 +7596,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence home fast",
         "Coherence array equivalence four-way",
         "Coherence array equivalence four-way URAM and promote",
+        "Coherence array reset promotion",
         "Coherence store home free",
         "Coherence store home free pressure",
         "Coherence SC write-allocate proofs",
@@ -7667,6 +7678,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert amo_same_limit_s >= 2.2 * measured_s["Store boundary AMO same"]
     # Local task measurements, including the frontend jobs (formal/README.md).
     for target_name, task, result_s in (
+        ("coherence_array_reset_promote", "bmc", 13.27),
+        ("coherence_array_reset_promote", "cover", 6.30),
         ("coherence_sc_wa", "sc_wa_general_cover", 601.15),
         ("coherence_store_home", "cover_free_siblings", 727.06),
         ("coherent_hart_cache", "coh_hart_maint_four_free_cover", 1209),
@@ -12964,6 +12977,23 @@ def test_coherence_sc_wa_contract() -> None:
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_cov["[script]"]
     assert "select -assert-count 8 t:$check r:FLAVOR=cover %i" in gen_cov["[script]"]
     assert "abc" not in gen_cov["[script]"]
+
+
+def test_array_reset_promotion_model() -> None:
+    """The long prefix must retain production reset and every array assertion."""
+    for task in ("bmc", "cover"):
+        cfg = formal_task_config("coherence_array_reset_promote", task)
+        script = cfg["[script]"]
+        assert any("-D COHERENCE_ARRAY_RESET_PROMOTE " in line for line in script)
+        assert not any("COHERENCE_ARRAY_BIMODAL_PROMOTE" in line for line in script)
+        assert not any(line.startswith(("connect ", "cutpoint ")) for line in script)
+        assert all(
+            "-cover -remove" in line for line in script if line.startswith("chformal ")
+        )
+        assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
+        options = dict(line.split(maxsplit=1) for line in cfg["[options]"])
+        assert options["depth"] == "635"
+        assert options.get("skip") == ("620" if task == "cover" else None)
 
 
 def test_store_home_cover_budgets() -> None:
