@@ -272,11 +272,6 @@ module fu_cdb_adapter #(
     end
   end
 
-  // Partial flush and full flush should not coincide
-  always_comb begin
-    a_no_partial_and_full_flush : assume (!(i_flush && i_flush_en));
-  end
-
   // -------------------------------------------------------------------------
   // Safety assertions
   // -------------------------------------------------------------------------
@@ -491,6 +486,8 @@ module fu_cdb_adapter #(
 
       cover_flush_pending : cover (result_pending && i_flush);
 
+      cover_coincident_full_and_partial_flush : cover (result_pending && i_flush && i_flush_en);
+
       cover_partial_flush_pending : cover (partial_flush_held);
 
       cover_partial_flush_passthrough : cover (partial_flush_input);
@@ -508,6 +505,13 @@ module fu_cdb_adapter #(
       // A captured result reaches the registered output.
       always @(posedge i_clk) begin
         if (i_rst_n) cover_registered_output_valid : cover (o_fu_complete.valid);
+      end
+    end
+    if (!ALLOW_GRANT_REFILL_PAYLOAD_WRITE) begin : gen_simplified_payload_cover
+      always @(posedge i_clk) begin
+        if (f_past_valid && i_rst_n && $past(i_rst_n) && $past(i_fu_result.valid)) begin
+          cover_simplified_payload_capture : cover (result_pending);
+        end
       end
     end
   endgenerate
@@ -549,6 +553,8 @@ module fu_cdb_adapter #(
       cover_watch_squashed_held : cover (f_watch_squashed_now && result_pending);
       cover_watch_squashed_refill :
       cover (f_watch_squashed_now && result_pending && i_grant && i_fu_result.valid);
+      cover_output_while_watch_dead :
+      cover (f_watch_dead_q && !f_watch_refire && o_fu_complete.valid);
     end
   end
 
@@ -583,6 +589,8 @@ module fu_cdb_adapter #(
                  o_fu_complete.valid && i_grant);
           cover_always_granted_full_flush :
           cover (i_fu_result.valid && i_flush && o_fu_complete.valid);
+          cover_always_granted_coincident_flush :
+          cover (i_fu_result.valid && i_flush && i_flush_en && o_fu_complete.valid);
           cover_always_granted_held_value :
           cover (f_past_valid && $past(i_rst_n && i_fu_result.valid) &&
                  (o_held_value == $past(i_fu_result.value)) && (o_held_value != '0));

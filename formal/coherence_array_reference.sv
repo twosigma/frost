@@ -372,7 +372,11 @@ module coherence_array_reference #(
       nru_q <= '0;
       nru_clear_q <= 1'b0;
       plru_hit_q <= 1'b0;
+`ifdef COHERENCE_ARRAY_BIMODAL_PROMOTE
+      insert_lfsr_q <= 16'h77A1;
+`else
       insert_lfsr_q <= 16'hACE1;
+`endif
       o_resp_hit <= 1'b0;
       o_resp_available <= 1'b0;
       o_resp_way <= '0;
