@@ -1878,12 +1878,15 @@ jobs:
           - shard: Coherence L1D turn cover
             pytest_filter: coh_l1d_turn_cover
             timeout_minutes: 40
+          - shard: Coherence grant ownership
+            pytest_filter: coherence_l1d_grant
+            timeout_minutes: 90
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
             pytest_filter: >-
               axi_coherent_bridge or
-              (coherence_l1d and not (_twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
+              (coherence_l1d and not (coherence_l1d_grant or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
               coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or
               coh_l1d_bmc or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
               coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or
@@ -2154,6 +2157,11 @@ jobs:
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
             timeout_minutes: 210
+          # Packed mask executor assertions and reachability at VLEN 128.
+          # Fifteen minutes of task allowances plus ten for setup use 71.4%.
+          - shard: Vector mask logic
+            pytest_filter: vec_int_exec_mask
+            timeout_minutes: 35
           # Vector memory head MMU tasks (strided, indexed, uncached and hold).
           - shard: Vector head MMU
             pytest_filter: vec_head_mmu
@@ -2171,7 +2179,7 @@ jobs:
             pytest_filter: >-
               not (csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
-              vec_lmul_legality or vec_vmu or vec_vtype_tracker or line_client_link or ptw or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
               if_prediction_walk_past or
               fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or

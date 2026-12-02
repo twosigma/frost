@@ -1773,6 +1773,16 @@ operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
 LMUL and rounding modes.
 
+Mask-register logical instructions process 64 packed bits per cycle. The
+engine benches check all eight operations and the `vmmv`, `vmclr`, `vmset`
+and `vmnot` aliases against a bitwise truth-table model at every VLEN. They
+cover source/destination overlap (including `v0`), every bit as a restart
+and end boundary, empty bodies, partial bytes, and random intervals and
+operands. For nonempty bodies, completion cycles must equal the number of
+body beats plus a fixed overhead. Bits before `vstart` and tail bits are
+retained. Keeping tail bits is permitted under the mask destination's
+always-tail-agnostic policy, regardless of `vta`.
+
 The `vec_fp_test_v128`, `vec_fp_test_v256` and `vec_fp_test_v512` entries
 execute every floating-point instruction form through the core at SEW 16, 32
 and 64, reading register images through scalar moves and `fflags` after each
@@ -2134,6 +2144,13 @@ The `backing_btb_twin` target covers held and shifted reads and all five RAM int
 The `predictor_fetch_contract` target checks the real fetch stage’s packet and
 registered PC outputs. The PD comparison reads those same packet and restore
 assertions from `predictor_fetch_contract.sv` and uses them as input assumptions.
+The `vec_int_exec_mask` target checks the production executor's packed mask
+logical instructions at VLEN 128 against independent bit truth tables. Its
+depth-12 BMC includes restart and empty-body cases, tail preservation and
+arbitrary register overlap; 24 covers require all eight operations and four
+aliases, a positive restart and a partial beat to complete. Both tasks run in
+the dedicated Vector mask logic job, with measured task allowances and setup
+strictly below 80% of the job limit (see the formal guide).
 
 ```bash
 ./scripts/frost.py formal                          # every task of every target
@@ -2791,7 +2808,7 @@ vector coverage; the added benches alone do not explain the increase.
 The three jobs contain 409 benches and keep the six `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
 `directed_traps` in C (215 in A, 180 in B, 14 in C), retaining all 409 tests
-exactly once and leaving over 108 minutes of headroom below the 288-minute
+exactly once and leaving at least 93 minutes of headroom below the 288-minute
 ceiling in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -2801,14 +2818,17 @@ measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases. Each job also receives
 ten minutes for setup and coverage uploads, more than the observed overhead in
 any of the six jobs. The new `fetch_parcel_queue` bench has an initial
-allowance of 60 seconds, pending hosted measurements. This conservative
+allowance of 60 seconds, pending hosted measurements. The
+`vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
+seconds) are at least 2.2 times their local times with packed mask logic, also
+pending hosted measurements. This conservative
 plan changes as follows:
 
 | Assignment | A planned minutes | B planned minutes | C planned minutes |
 | --- | ---: | ---: | ---: |
 | Before moving the five benches | 322.9 | 172.6 | — |
 | Two-way rebalance | 239.4 | 256.1 | — |
-| Current (three-way split) | 179.0 | 169.1 | 172.4 |
+| Current (three-way split) | 186.4 | 194.0 | 172.4 |
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces the 80%
