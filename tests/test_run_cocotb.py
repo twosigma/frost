@@ -1502,10 +1502,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "A device store and a device read at the ROB head behind a full vector "
                 f"issue queue retire without waiting for the vector commit hold at VLEN "
                 f"{vlen}, once each, and a timer interrupt due meanwhile is taken at the "
-                "next instruction"
+                "loop after the access; handler retirement is bounded independently of VLEN"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
-            extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
+            extra_env=(
+                ("COCOTB_MAX_CYCLES", "1000000"),
+                ("FROST_VEC_IRQ_LATENCY", "1"),
+                ("FROST_VEC_IRQ_LATENCY_LIMIT", "256"),
+            ),
+            rerun_after_reset=False,
+            include_in_pytest=(vlen == 256),
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_csr_order_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_csr_order_test",
+            nic_mac_clocks=False,
+            description=(
+                f"CSR reads, WAW clears and rounding snapshots after queued vector work at VLEN {vlen}"
+            ),
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(("COCOTB_MAX_CYCLES", "5000000"),),
             rerun_after_reset=False,
             include_in_pytest=(vlen == 256),
         )

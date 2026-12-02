@@ -80,17 +80,17 @@
           "overhead_seconds": 1346,
           "case_seconds": {
             "vec_crypto_exec_test_v128": 677,
-            "vec_state_test_v256": 1249,
             "vec_vsetvl_test_v256": 730,
             "vec_integer_test_v256": 1344,
             "vec_fp_test_v256": 776,
             "vec_crypto_exec_test_v256": 246,
             "vec_device_shield_test_v256": 400,
-            "vec_arith_test_v256": 141
+            "vec_arith_test_v256": 141,
+            "vec_csr_order_test_v256": 2400
           }
         },
         {
-          "name": "reserved forms and restart",
+          "name": "state, reserved forms and restart",
           "overhead_seconds": 2150,
           "case_seconds": {
             "vec_uncached_grant_test_v256": 90,
@@ -100,7 +100,8 @@
             "vec_vtype_handoff_test_v256": 36,
             "vec_source_eew_test_v256": 42,
             "vec_mem_reserved_forms_test_v256": 7200,
-            "vec_mem_source_eew_test_v256": 561
+            "vec_mem_source_eew_test_v256": 561,
+            "vec_state_test_v256": 1249
           }
         }
       ]

@@ -1585,14 +1585,18 @@ jobs:
       matrix:
         include:
           - shard: CSR profiling on
+            pytest_filter: csr_file_bmc and not csr_file_bmc_perf_off
+            timeout_minutes: 160
+          - shard: Local cache and SC covers
             pytest_filter: >-
-              (csr_file_bmc and not csr_file_bmc_perf_off) or
               (coherence_l1d and coh_l1d_local and prove) or
               (coherent_local_atomic and sc_cover)
             timeout_minutes: 160
           - shard: CSR profiling off
+            pytest_filter: csr_file_bmc_perf_off
+            timeout_minutes: 135
+          - shard: Local atomic proofs
             pytest_filter: >-
-              csr_file_bmc_perf_off or
               (coherent_local_atomic and (amo_bmc or reservation_prove))
             timeout_minutes: 120
           - shard: Reorder buffer
@@ -1984,14 +1988,19 @@ jobs:
           - shard: Payload twin
             pytest_filter: rs_payload_twin and not rs_payload_twin_bmc_operands
             timeout_minutes: 304
-          # The vector CSR state, the vector memory unit and the vtype tracker:
-          # sized by measured plan (convention b): measured tasks plus ten
+          # The vector CSR BMC has a 210-minute allowance and its own job.
+          - shard: Vector CSR state
+            pytest_filter: csr_file_vector_bmc
+            timeout_minutes: 280
+          # Vector CSR covers, the memory unit, legality and the vtype tracker.
+          # Sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
           # task's limit at least 2.2 times its measured time (vec_vmu:bmc has
           # a 50-minute limit); new vector proofs join them.
           - shard: Vector
             pytest_filter: >-
-              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
+              (csr_file_vector and not csr_file_vector_bmc) or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker
             timeout_minutes: 158
           # The line client link proofs, in two jobs: the zero-stage BMC, the
           # two-identity one-stage BMC and the cover take about an hour; the

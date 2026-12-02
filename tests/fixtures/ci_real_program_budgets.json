@@ -266,7 +266,8 @@
       "zawrs_test": 209,
       "zicbop_test": 252,
       "zihpm_test": 108,
-      "vec_crypto_irq_test_v128": 4517
+      "vec_crypto_irq_test_v128": 4517,
+      "vec_csr_order_test_v256": 1200
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -487,7 +488,8 @@
       "zawrs_test": 74,
       "zicbop_test": 90,
       "zihpm_test": 36,
-      "vec_crypto_irq_test_v128": 2981
+      "vec_crypto_irq_test_v128": 2981,
+      "vec_csr_order_test_v256": 1200
     }
   },
   "job_overhead_seconds": {

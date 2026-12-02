@@ -144,7 +144,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_perf_prove"): 120,
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
-    ("csr_file", "vector_bmc"): 6300,
+    ("csr_file", "vector_bmc"): 12600,
     ("vec_vmu", "bmc"): 3000,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
@@ -6529,6 +6529,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     }
     assert len(filters) == len(shards), "Duplicate formal shard names"
     dedicated_shards = {
+        "csr_file_bmc": "CSR profiling on",
+        "csr_file_bmc_perf_off": "CSR profiling off",
+        "csr_file_vector_bmc": "Vector CSR state",
         "rob_retire_successor_bmc": "ROB retirement successor",
         "rob_retire_successor_cover": "ROB retirement successor",
         "coherent_hart_cache_coh_hart_maint_prove": "Hart maintenance",
@@ -6763,6 +6766,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
                 assert matches == [shard], (node, matches)
         if any(f"[coherence_l1d_{prefix}" in node for prefix in data_prefixes):
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
+    assert len(selected_by_shard["CSR profiling on"]) == 1
+    assert len(selected_by_shard["CSR profiling off"]) == 1
+    assert len(selected_by_shard["Vector CSR state"]) == 1
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     grant_shard_budgets = {
         "Coherence L1D multi-endpoint grant": (4, 200),
@@ -6868,6 +6874,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # Per-task maxima across the four newest completed main proof runs and
     # current-source local runs; sources and measurements are in formal/README.md.
     measured_s = {
+        "Vector CSR state": 5473,
         "Tomasulo wrapper": 5780.42,
         "Block proofs": 4397.92,
         "Payload twin": 7687.57,
@@ -6881,6 +6888,19 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             <= shard_timeouts_s[shard_name]
             <= 360 * 60
         ), (shard_name, task_time_s, shard_timeouts_s[shard_name])
+    for task, shard_name in (
+        ("bmc", "CSR profiling on"),
+        ("bmc_perf_off", "CSR profiling off"),
+        ("vector_bmc", "Vector CSR state"),
+    ):
+        # The scalar models retain their established CI-calibrated allowances.
+        # Only the changed vector model uses the new local measurement.
+        if task == "vector_bmc":
+            assert (
+                formal_task_timeout_s("csr_file", task) >= 2.2 * measured_s[shard_name]
+            )
+        limit = formal_task_timeout_s("csr_file", task)
+        assert 5 * (limit + FORMAL_SHARD_SETUP_S) < 4 * shard_timeouts_s[shard_name]
     amo_same_limit_s = sby_timeouts["coherence_store_boundary"]["bmc_amo_same"]
     assert amo_same_limit_s == formal_task_timeout_s(
         "coherence_store_boundary", "bmc_amo_same"
@@ -16872,7 +16892,7 @@ def test_fatal_frame_validation(
         ("tomasulo_wrapper", "bmc_depth6", 2500),
         ("csr_file", "bmc", 6900),
         ("csr_file", "bmc_perf_off", 5700),
-        ("csr_file", "vector_bmc", 6300),
+        ("csr_file", "vector_bmc", 12600),
         ("reorder_buffer", "bmc", 6600),
         ("coherent_hart_cache", "coh_hart_maint_prove", 7200),
         ("coherent_hart_cache", "coh_hart_maint_owned_prove", 1200),
