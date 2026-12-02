@@ -4510,15 +4510,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("-GENABLE_RESPONSE_ERRORS=1", "-GSIM_FAST_MAINT=1"),
     ),
     "fetch_provider_errors": CocotbRunConfig(
-        python_test_module="cocotb_tests.predecode.test_fetch_provider_errors",
+        python_test_module=(
+            "cocotb_tests.predecode.test_fetch_provider_errors,"
+            "cocotb_tests.predecode.test_fetch_provider_pair"
+        ),
         hdl_toplevel_module="fetch_provider",
-        description="Instruction read faults, line straddles, and recovery without poisoned victims",
+        description="Instruction read faults, same-VA retries, translation replacement and line straddles",
         verilator_extra_args=("--assert", "-GENABLE_RESPONSE_ERRORS=1"),
+        extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
     ),
     "fetch_provider_uncached": CocotbRunConfig(
-        python_test_module="cocotb_tests.predecode.test_fetch_provider_uncached",
+        python_test_module=(
+            "cocotb_tests.predecode.test_fetch_provider_uncached,"
+            "cocotb_tests.predecode.test_fetch_provider_pair"
+        ),
         hdl_toplevel_module="fetch_provider",
-        description="Replay handoff from cached fetch to uncached instructions or page faults",
+        description="Uncached 8-byte fetch identity, translation recovery, bus-error retries and replay handoff",
+        extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",
             "-GLINE_BYTES=8",
@@ -5965,7 +5973,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Direct instruction-cache hits, translation refresh identity, conflicts, errors and coincident response/reset/invalidation",
+        description="Direct instruction-cache hits, physical request identity, same-VA retries, conflicts and invalidation",
+        extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",
             "-GDIRECT_LOOKUP=1",
@@ -6531,7 +6540,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Cached-DDR fetch windows, translation refresh identity, line fills, redirects, and invalidation",
+        description="Cached-DDR fetch windows, physical request identity, translation recovery, line fills and invalidation",
         verilator_extra_args=("--assert",),
     ),
     "frontend_validity_tracker": CocotbRunConfig(

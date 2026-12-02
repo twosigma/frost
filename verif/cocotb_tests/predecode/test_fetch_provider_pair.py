@@ -12,8 +12,9 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Keep the served virtual tag with the physical pair during translation refresh."""
+"""Keep published bytes and faults with their complete fetch request identity."""
 
+import os
 from typing import Any
 
 import cocotb
@@ -30,6 +31,51 @@ from cocotb_tests.predecode.test_fetch_provider import (
 )
 
 
+def _base(dut: Any) -> int:
+    """Select the executable tier for the registered 8-byte or 32-byte provider."""
+    return 0 if len(dut.i_line_resp_rdata) == 64 else DDR_BASE
+
+
+def _faults(dut: Any, value: int) -> None:
+    """Drive both translation fault flags and their page-fault classifications."""
+    dut.i_fault0.value = value
+    dut.i_fault0_page.value = value
+    dut.i_fault1.value = value
+    dut.i_fault1_page.value = value
+
+
+async def _installed_response(
+    dut: Any, responses: list[tuple[int, int]], pa: int
+) -> None:
+    """Stop after the requested fill installs, before its window can publish."""
+    for _ in range(TIMEOUT):
+        await FallingEdge(dut.i_clk)
+        await Timer(1, unit="ns")
+        if any(addr == pa for _, addr in responses):
+            await FallingEdge(dut.i_clk)
+            await Timer(1, unit="ns")
+            assert not int(dut.o_instr_valid.value)
+            assert int(dut.window_ready.value)
+            return
+    raise AssertionError("requested fill never installed")
+
+
+async def _clean_publication(dut: Any, va: int, pa: int) -> None:
+    """Validate the first publication, including an unwanted stale fault or data."""
+    for _ in range(TIMEOUT):
+        await Timer(1, unit="ns")
+        if int(dut.o_instr_valid.value):
+            assert int(dut.o_served_word.value) == va >> 2
+            assert not int(dut.o_served_fault0.value), "stale word-zero fault"
+            assert not int(dut.o_served_fault1.value), "stale word-one fault"
+            assert not int(dut.o_served_fault0_page.value)
+            assert not int(dut.o_served_fault1_page.value)
+            _check_window(dut, pa)
+            return
+        await FallingEdge(dut.i_clk)
+    raise AssertionError("replacement translation never published")
+
+
 @cocotb.test()
 @cocotb.parametrize(target_offset=[4, 8])
 async def unresolved_after_accept(dut: Any, target_offset: int) -> None:
@@ -42,8 +88,8 @@ async def unresolved_after_accept(dut: Any, target_offset: int) -> None:
     await _setup(dut)
     requests: list[int] = []
     cocotb.start_soon(_line_slave(dut, latency=5, log=requests))
-    old_pc = DDR_BASE + 0x1000
-    target = DDR_BASE + 0x2000 + target_offset
+    old_pc = _base(dut) + 0x1000
+    target = _base(dut) + 0x2000 + target_offset
     _drive_pc(dut, old_pc)
     await _wait_window(dut, old_pc)
 
@@ -75,3 +121,96 @@ async def unresolved_after_accept(dut: Any, target_offset: int) -> None:
             assert served == target
             return
     raise AssertionError("resolved target never published")
+
+
+@cocotb.test()
+async def same_va_translation_retarget(dut: Any) -> None:
+    """Replace a filled translated page with Bare bytes at the same virtual PC."""
+    await _setup(dut)
+    dut.i_line_after_ok.value = 0
+    va = _base(dut) + 0x2000
+    old_pa = _base(dut) + (0x01000000 if _base(dut) else 0x10000)
+    requests: list[int] = []
+    responses: list[tuple[int, int]] = []
+    cocotb.start_soon(_line_slave(dut, 5, requests, responses=responses))
+    _drive_pc(dut, va)
+    dut.i_pa0.value = old_pa
+    dut.i_pa1.value = old_pa + 4
+    await _installed_response(dut, responses, old_pa)
+
+    # A trap has already cleared F1. Its following retarget has the same VA
+    # and a ready Bare translation, so F1 can arm for this very next window.
+    _drive_pc(dut, va)
+    dut.i_retarget.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_retarget.value = 0
+    await _clean_publication(dut, va, va)
+    assert va in requests
+
+
+@cocotb.test()
+@cocotb.parametrize(delayed_translation=[False, True])
+async def invalidate_translation_fault(dut: Any, delayed_translation: bool) -> None:
+    """Expire a saved page fault before a same-VA translation becomes usable."""
+    await _setup(dut)
+    dut.i_line_after_ok.value = 0
+    va = _base(dut) + 0x2000
+    requests: list[int] = []
+    cocotb.start_soon(_line_slave(dut, 5, requests))
+    _drive_pc(dut, va)
+    _faults(dut, 1)
+    dut.i_pipeline_stall.value = 1
+    dut.i_retarget.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_retarget.value = 0
+    for _ in range(2):
+        await FallingEdge(dut.i_clk)
+    assert int(dut.ask_pa_valid_q.value)
+    assert int(dut.ask_fault0_q.value)
+    assert int(dut.ask_fault1_q.value)
+    assert not int(dut.o_instr_valid.value)
+
+    dut.i_invalidate.value = 1
+    dut.i_pa_valid.value = 0
+    _faults(dut, 0)
+    dut.i_pipeline_stall.value = 0
+    await FallingEdge(dut.i_clk)
+    dut.i_invalidate.value = 0
+    if delayed_translation:
+        # The saved fault must also expire when a walk has not resolved yet,
+        # independently of the later retarget's publication veto.
+        for _ in range(2):
+            await FallingEdge(dut.i_clk)
+            assert not int(dut.o_instr_valid.value), "invalidated fault republished"
+    dut.i_pa_valid.value = 1
+    dut.i_retarget.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_retarget.value = 0
+    await _clean_publication(dut, va, va)
+
+
+@cocotb.test(skip=os.environ.get("FROST_FETCH_RESPONSE_ERRORS") != "1")
+@cocotb.parametrize(published_fault=[False, True])
+async def bus_error_same_va_retry(dut: Any, published_fault: bool) -> None:
+    """Retry a failed line before or after its fault reaches publication."""
+    await _setup(dut)
+    dut.i_line_after_ok.value = 0
+    va = _base(dut) + 0x2000
+    requests: list[int] = []
+    responses: list[tuple[int, int]] = []
+    errors = {va}
+    cocotb.start_soon(_line_slave(dut, 5, requests, responses=responses, errors=errors))
+    _drive_pc(dut, va)
+    await _installed_response(dut, responses, va)
+    if published_fault:
+        await FallingEdge(dut.i_clk)
+        assert int(dut.o_instr_valid.value)
+        assert int(dut.o_served_fault0.value)
+    errors.clear()
+    dut.i_retarget.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_retarget.value = 0
+    assert not int(dut.o_instr_valid.value), "retry reused a failed line"
+    await _clean_publication(dut, va, va)
+    assert requests.count(va) >= 2
+    assert sum(addr == va for _, addr in responses) >= 2
