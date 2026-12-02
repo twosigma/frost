@@ -1985,7 +1985,7 @@ jobs:
             pytest_filter: >-
               rs_payload_twin and not
               (rs_payload_twin_bmc_operands or rs_payload_twin_bmc_commit_2)
-            timeout_minutes: 304
+            timeout_minutes: 320
           - shard: Payload commit
             pytest_filter: rs_payload_twin_bmc_commit_2
             timeout_minutes: 220

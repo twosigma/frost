@@ -641,16 +641,20 @@ second commit 3,283.48, and the operands 2,200.90. The other tasks took
 collection and setup, rounded up to a hundredth of a second.
 
 The second-commit task now runs alone in `Payload commit`. For the five
-remaining tasks in `Payload twin`, a 7,000-second task budget exceeds their
-6,927.52-second conservative bound: use the larger CDB results above, the new
-model result, and the previous 1,077.66-second upper bound for each of the
-first-commit and request-cover tasks. `Block proofs` has a rounded
+remaining tasks in `Payload twin`, a 7,600-second task budget exceeds
+the 7,523.29-second conservative bound. The complete process measurements
+used are 1,301.86 seconds for the model, 1,945.40 for the first
+CDB packet and 2,120.71 for the second. The CDB measurements include
+the combined memory load-class and fetch changes. The previous
+1,077.66-second upper bound is retained for each first-commit and
+request-cover task. `Block proofs` has a rounded
 7,300-second task budget. It covers the previous 4,397.92-second budget with
 the operand budget replaced by 3,126.27 seconds, plus all 724.64 seconds
 of the new reservation-station runs and a separate 313.64-second reserve for
 broadcast proofs. The reserve is the sum of their limits divided by 2.2;
 adding these complete groups is conservative where measurements overlap.
-With the sixteen-cycle FP idle guard, complete local process durations were
+Earlier runs with the sixteen-cycle FP idle guard, before combining the
+prepared fetch and load-class changes, had complete process durations of
 3,126.27 seconds for operands, 4,938.63 seconds for the second commit and
 1,752.25 seconds for the second CDB packet.
 Their process and job allowances include these larger measurements.
@@ -668,7 +672,7 @@ The resulting job budgets include the conservative setup allowance:
 | --- | ---: | ---: | ---: |
 | Tomasulo wrapper | 9,600.00 seconds (160.00 minutes) | 360 minutes | 2.25 times |
 | Block proofs | 7,900.00 seconds (131.67 minutes) | 300 minutes | 2.27 times |
-| Payload twin | 7,600.00 seconds (126.67 minutes) | 304 minutes | 2.40 times |
+| Payload twin | 8,200.00 seconds (136.67 minutes) | 320 minutes | 2.34 times |
 | Payload commit | 5,538.63 seconds (92.31 minutes) | 220 minutes | 2.38 times |
 
 Fast tests require exactly these 12, 29, 5 and 1 tasks, exclusive placement of
@@ -681,8 +685,8 @@ runner unit tests check their membership and read scopes.
 
 The slowest payload twin tasks and the wrapper's `bmc_depth6` have matching
 SBY and runner allowances of at least 2.2 times their largest recorded results:
-3,600 seconds for `bmc` (1,301.86 seconds), 3,800 for `bmc_cdb` (1,718.09),
-4,200 for `bmc_cdb_2` (1,752.25), 11,400 for `bmc_commit_2` (4,938.63), 7,200 for
+3,600 seconds for `bmc` (1,301.86 seconds), 4,500 for `bmc_cdb` (1,945.40),
+4,900 for `bmc_cdb_2` (2,120.71), 11,400 for `bmc_commit_2` (4,938.63), 7,200 for
 `bmc_operands` (3,126.27), and 2,500 for `bmc_depth6` (1,104.66). The
 first-commit and request-cover tasks keep the generic 2,400-second backstop.
 The two payload jobs also fit the sum of their task allowances plus setup.
