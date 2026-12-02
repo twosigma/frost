@@ -7457,7 +7457,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert amo_same_limit_s >= 2.2 * measured_s["Store boundary AMO same"]
     # Local task measurements, including the frontend jobs (formal/README.md).
     for target_name, task, result_s in (
-        ("coherence_sc_wa", "sc_wa_general_cover", 564),
+        ("coherence_sc_wa", "sc_wa_general_cover", 601.15),
         ("coherence_store_home", "cover_free_siblings", 705),
         ("coherent_hart_cache", "coh_hart_maint_four_free_cover", 1209),
         ("rs_payload_twin", "bmc_cdb", 1718.09),
