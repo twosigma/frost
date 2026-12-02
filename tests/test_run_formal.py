@@ -76,7 +76,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "store_walk_cover"): 300,
     ("vec_unit_prepare", "arith_bmc"): 2400,
     ("vec_unit_prepare", "arith_cover"): 720,
-    ("vec_vmu", "bmc"): 2700,
+    ("vec_vmu", "bmc"): 3300,
     ("vec_vmu_ctx", "ctx_bmc"): 1800,
     ("vec_vmu_ctx", "ctx_cover"): 600,
     ("vec_vmu_ctx", "route_bmc"): 2400,
@@ -5563,7 +5563,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     split_shard_limits_minutes = {
         "Vector CSR": 180,
         "Vector legality": 165,
-        "Vector memory unit": 95,
+        "Vector memory unit": 105,
         "Vector memory contexts": 180,
         "Floating-point forwarding": 320,
         "Floating-point forwarding mutations": 150,

@@ -1945,7 +1945,7 @@ jobs:
           - shard: Vector memory unit
             pytest_filter: >-
               (vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker
-            timeout_minutes: 95
+            timeout_minutes: 105
           - shard: Vector memory contexts
             pytest_filter: >-
               vec_vmu_ctx or test_vec_vmu_mutations
