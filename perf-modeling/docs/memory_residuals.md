@@ -308,6 +308,10 @@ probe exports the selected revision to its own build directory and cleans
 experiment; the performance tests repeat the stride-32 calibration and verify
 source hashes. Default self-test, exploration and sweep fixtures were
 regenerated only after checking that every non-configuration result matched.
-The final handoff records the performance-test, pre-commit and public-text
-gates and identifies remaining capture dependencies. The task cannot claim
-complete attribution of all six residuals with the available evidence.
+[Validation results](../results/vcu118_sync10i/validation.json) record 203
+passing performance tests, the passing full pre-commit gate, a clean public
+text check, the successful historical RTL probe, and exact BRAM preservation.
+Every simulation and test used the pinned container. No synthesizable RTL
+changed. Complete attribution remains blocked on the missing sync10i
+integration artifacts and paired captures for DMA, identity transport, DDR
+service and copy execution; none of these four is classified as insignificant.
