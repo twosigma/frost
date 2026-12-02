@@ -186,7 +186,7 @@
       "svinval_test"
     ]
   },
-  "directed_profile_qualification": {
+  "previous_directed_profile_qualification": {
     "status": "blocked",
     "date_utc": "2026-12-02",
     "rtl_reference": "2c162d85ef7d04c591f8a1238ab6e58685209bc7",
@@ -198,8 +198,8 @@
       "verilator_seed": 658909111,
       "verilator_threads": 1,
       "ddr_model_latency": 160,
-      "ddr_model_latency_jitter": 31,
-      "ddr_model_reorder": 1
+      "ddr_model_latency_jitter": 0,
+      "ddr_model_reorder": 0
     },
     "measurements": {
       "priv-bram": {
@@ -231,7 +231,7 @@
         "elapsed_seconds": 332
       }
     },
-    "measurement_notes": "priv-bram is the default-initialization/default-DDR baseline; the other measurements use seeded_configuration. Wall measurements include clean, application build, simulator build and simulation. The seeded CSR BRAM run was cancelled after the DDR VM failure.",
+    "measurement_notes": "priv-bram is the default-initialization/default-DDR baseline; the other measurements use seeded_configuration. Wall measurements include clean, application build, simulator build and simulation. The seeded CSR BRAM run was cancelled after the DDR VM failure. Correction: bare DDR_MODEL_LATENCY_JITTER=31 and DDR_MODEL_REORDER=1 were ignored. All these runs actually used jitter 0 and reorder 0. Only latency 160 was applied for the seeded runs.",
     "allowances": {
       "minimum_factor": 2.2,
       "max_cycles_per_run": 2000000,
@@ -252,7 +252,24 @@
       ],
       "program_sha256": "9758450b9e4831ad4b70cdda81f6453581acf4f5fa1f99ce113795c977a10f34",
       "elf_sha256": "4e2bda95392bdff96b378ade5ac64530d276f2ddac5ca7d112d6ee389dc8280d",
-      "interpretation": "RTL fetch-pair contract assertion failure; no architectural outcome comparison completed for the ordering phase. Further simulations stopped and RTL was not changed."
+      "interpretation": "RTL fetch-pair contract assertion failure; no architectural outcome comparison completed for the ordering phase. Further simulations stopped and RTL was not changed.",
+      "resolution_commit": "3dd22e549050f40fadc763a9d15495cba423cbba"
     }
+  },
+  "directed_profile_qualification": {
+    "status": "in_progress",
+    "fetch_fix": "3dd22e549050f40fadc763a9d15495cba423cbba",
+    "fetch_fix_merge": "2ec0b0360835893fd9d9b2fab7cb89e480c02e15",
+    "latencies": [
+      38,
+      40,
+      44,
+      80,
+      160
+    ],
+    "latency_jitter": 31,
+    "reorder": 1,
+    "parameter_selection": "All three DDR settings are supplied through FROST_VERILATOR_EXTRA_ARGS as decimal -G arguments; the runner passes them to the DDR model as runtime plusargs.",
+    "ci_parameter_selection": "The ordinary CI entries leave DDR settings unpinned and consume each job FROST_DDR_MODEL_SEED draw."
   }
 }

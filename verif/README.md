@@ -72,24 +72,28 @@ bus-fault, fetch-straddle, selective invalidation and dirty-walker tests
 remain complementary coverage; this finite single-hart selection does not
 establish region-wide or multi-hart memory properties.
 
-Qualification is currently blocked by an RTL assertion in the DDR run of
-`rva23_vm_test`: `fetch_provider.sv:424`,
-`p_window_pair_offset_contract`, at simulation time 163596 ns. The A/D and
-permission/address cases passed before the ordered remap phase triggered
-the assertion. The BRAM VM runs and the CSR program in BRAM and DDR passed.
-The test-selection JSON records the configuration, measurements, source and
-executable hashes, and the incomplete runs. This is an internal fetch-pair
-contract failure; the ordering phase did not complete an architectural
-outcome comparison. No RTL change accompanies these tests.
+The first qualification exposed a fetch-pair assertion in the DDR remap
+phase. The fetch request identity correction is merged separately, and the
+qualification matrix is being rerun on that correction. The historical
+measurements in the test-selection JSON retain their actual settings:
+latency 160 for the seeded cases, jitter 0 and reordering 0. Bare
+`DDR_MODEL_LATENCY_JITTER` and `DDR_MODEL_REORDER` environment variables were
+ignored in those runs.
 
-To reproduce the failing configuration with the pinned image:
+Pin all three DDR parameters through `FROST_VERILATOR_EXTRA_ARGS` for a
+qualification run (substitute each of 38, 40, 44, 80 and 160 for latency,
+and run each program in BRAM and DDR):
 
 ```bash
 FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 \
 FROST_RANDOM_START_SEED=rva23priv-qualification \
-DDR_MODEL_LATENCY=160 DDR_MODEL_LATENCY_JITTER=31 DDR_MODEL_REORDER=1 \
+FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=31 -GDDR_MODEL_REORDER=1" \
 ./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
 ```
+
+Ordinary CI runs both programs with the job's own `FROST_DDR_MODEL_SEED`,
+without the qualification pins. Fast checks verify that the registry keeps
+all three settings available to that job's draw.
 
 ## Architecture
 

@@ -62,6 +62,44 @@ def test_directed_profile_cases_use_the_declared_architecture() -> None:
     }
 
 
+@pytest.mark.parametrize("name", ["rva23_priv_test", "rva23_vm_test"])
+@pytest.mark.parametrize("seed", ["rva23-profile-job-1", "rva23-profile-job-2"])
+def test_profile_programs_use_the_ci_jobs_ddr_seed(
+    monkeypatch: pytest.MonkeyPatch, name: str, seed: str
+) -> None:
+    """Qualification pins must not replace the DDR draw in ordinary CI jobs."""
+    runner = importlib.import_module("test_run_cocotb")
+    matrix = importlib.import_module("ci_matrix")
+    jobs = matrix.workflow_jobs()
+    job_env = next(
+        step["env"]
+        for step in jobs["test-verilator"]["steps"]
+        if "PYTEST_MARK" in step.get("env", {})
+    )
+    assert "strategy.job-index" in job_env["FROST_DDR_MODEL_SEED"]
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "ddr")
+    monkeypatch.setenv("FROST_DDR_MODEL_SEED", seed)
+    for key in (
+        "DDR_MODEL_LATENCY",
+        "DDR_MODEL_LATENCY_JITTER",
+        "DDR_MODEL_REORDER",
+        "FROST_VERILATOR_EXTRA_ARGS",
+        "FROST_SIM_MODELS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    case = runner.CocotbRunner.for_test(name)
+    try:
+        environment = case.setup_environment()
+        actual = {
+            arg.removeprefix("-G").split("=", 1)[0]: int(arg.split("=", 1)[1])
+            for arg in environment["FROST_DDR_TIMING_ARGS"].split()
+        }
+        assert actual == runner.ddr_model_timing(seed)
+        assert case.mem_config == "ddr"
+    finally:
+        case.restore_environment()
+
+
 @pytest.mark.parametrize(
     ("file", "path", "value", "diagnostic"),
     [
