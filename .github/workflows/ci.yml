@@ -2048,6 +2048,11 @@ jobs:
           - shard: Frontend and predictor
             pytest_filter: predictor_fetch_contract or test_predictor_mutations
             timeout_minutes: 150
+          # Four tasks at 600 seconds plus 600 seconds of setup fit below
+          # 80% of this job's allowance.
+          - shard: Fetch error ownership
+            pytest_filter: fetch_error_ownership
+            timeout_minutes: 75
           # Isolate the wrapper and its registered commit bus from the other
           # block proofs. Both jobs allow at least 2.2 times their measured
           # tasks plus ten minutes of setup, as formal/README.md lists.
@@ -2091,7 +2096,8 @@ jobs:
               vec_lmul_legality or vec_vmu or vec_vtype_tracker or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
               if_prediction_walk_past or
-              fetch_parcel_queue or fetch_shadow_capture or backing_btb or predictor_fetch_contract or
+              fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or
+              backing_btb or predictor_fetch_contract or
               test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or
               reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
