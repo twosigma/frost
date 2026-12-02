@@ -497,14 +497,27 @@ not require every dirty cache line to be written back to DDR. The profile is
 a regression envelope for the default prefetch-enabled configuration and the
 program's four trial phases, not an architectural bound.
 
-At the highest DDR latency and jitter setting, a stall of 100 cycles per
-read can fit within the allowance for normal startup-seed variation. The
-test bounds structural regressions there, including lost prefetch overlap,
-and catches smaller fill regressions at lower latencies. The required
-fill-delay controls are DDR 80/0/1 and 154/0/1 (latency/jitter/reorder).
-Prefetch disabled and prefetch distance reduced to one line must fail at
-both of those settings and at 160/31/1. The fill+100 result at 160/31/1 is
-recorded as a diagnostic, with no requirement to exceed the cap.
+The measured fill-slowdown detection floor is **175 additional cycles per
+DDR read**, or more, at every DDR control corner: 80/0/1, 154/0/1 and
+160/31/1 (latency/jitter/reorder). It uses the worst `st_stream STI` latency
+across four trials per seed. The control adds the same delay to every DDR
+read serving the store-stream region, including prefetch fills, with the
+declared memory parameters unchanged. All nine combinations of the three
+control seeds and three corners must exceed their caps by at least 2%.
+The measurements and seeds are recorded in
+`fixtures/irq_take_latency_fill_controls.json`.
+
+Changing the delay also shifts prefetch and jitter phases: +125 exceeded
+all nine caps by at least 2%, but +150 stayed below one cap. The floor is the
+smallest uniform slowdown in the tested 25-cycle steps starting at 100 whose
+measurements and all higher tested steps clear every cap by at least 2%.
+Higher steps are checked through at least 300 cycles and at least 100 cycles
+above the floor. Smaller stalls can fit within the allowance for normal
+startup-seed variation; the limits retain their
+fixed 1.4 multiplier on the monotone envelope. Prefetch disabled and prefetch
+distance reduced to one line must also fail at all three control corners.
+These are measured regression controls for this configuration, not an
+architectural guarantee for every workload.
 
 The runner applies the same defaults, seed draw, registry pins and external
 overrides to the program budget and simulator. Empty `DDR_MODEL_LATENCY`

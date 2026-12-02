@@ -16,6 +16,7 @@
 
 from fractions import Fraction
 import itertools
+import json
 from pathlib import Path
 import re
 
@@ -219,3 +220,44 @@ def test_profile_interpolation_preserves_an_independent_linear_surface(
     assert (
         limits.stream_limit(latency, jitter, reorder, mode) == (7 * expected + 4) // 5
     )
+
+
+def test_documented_fill_floor_retains_two_percent_detection_margin() -> None:
+    """Keep the stated floor and its minimum strength tied to the actual caps."""
+    controls = json.loads(
+        (
+            Path(__file__).with_name("fixtures") / "irq_take_latency_fill_controls.json"
+        ).read_text()
+    )
+    seeds = set(controls["control_seeds"])
+    settings = {tuple(point) for point in controls["control_settings"]}
+    assert len(seeds) == 3
+    assert settings == {(80, 0, 1), (154, 0, 1), (160, 31, 1)}
+    assert controls["minimum_measured_to_limit"] == [51, 50]
+    assert controls["first_tested_cycles"] == 100
+    assert controls["step_cycles"] == 25
+    outcomes = {}
+    for campaign in controls["campaigns"]:
+        samples = campaign["samples"]
+        assert len(samples) == 9
+        assert {
+            (sample["seed"], sample["latency"], sample["jitter"], sample["reorder"])
+            for sample in samples
+        } == {(seed, *point) for seed in seeds for point in settings}
+        margins = []
+        for sample in samples:
+            cap = limits.stream_limit(
+                sample["latency"], sample["jitter"], sample["reorder"], "ddr"
+            )
+            assert sample["compiled_limit"] == cap
+            assert sample["bad"] == 0
+            margins.append(Fraction(sample["maximum"], cap))
+        outcomes[campaign["added_cycles"]] = min(margins) >= Fraction(51, 50)
+    floor = controls["detection_floor_cycles"]
+    assert sorted(outcomes) == list(range(100, max(outcomes) + 1, 25))
+    assert (
+        floor
+        == max([75] + [delay for delay, caught in outcomes.items() if not caught]) + 25
+    )
+    assert max(outcomes) >= max(300, floor + 100)
+    assert all(caught for delay, caught in outcomes.items() if delay >= floor)
