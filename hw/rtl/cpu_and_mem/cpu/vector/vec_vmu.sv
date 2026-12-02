@@ -73,6 +73,7 @@
 module vec_vmu #(
     parameter int unsigned VLEN = 256,
     parameter bit CONCURRENT = 1'b1,
+    parameter bit PREDECODED_MASK = 1'b0,
     localparam int unsigned NumSlots = 6,
     localparam int unsigned SlotBits = 3,
     localparam int unsigned NumCtx = 2,
@@ -104,6 +105,8 @@ module vec_vmu #(
     input logic [      VLEN-1:0] i_active_mask,
     input logic                  i_is_store,
     input logic [           4:0] i_vd_vs3,
+    // The descriptor's registered group mask when PREDECODED_MASK is set.
+    input logic [          31:0] i_reg_mask = 32'd0,
     input logic [   VmtIdxW-1:0] i_vmt_idx,
     input logic                  i_free_vmt_on_done,
     // The command's VMT segments: every sector it may touch
@@ -270,7 +273,7 @@ module vec_vmu #(
   logic [12:0] cmd_first_vrf_byte, cmd_last_vrf_byte;
   logic [13:0] cmd_p0_start, cmd_p0_end;
   logic [4:0] cmd_first_reg, cmd_last_reg;
-  logic [31:0] cmd_reg_mask;
+  logic [31:0] cmd_reg_mask, cmd_decoded_mask;
 
   assign cmd_first_vrf_byte = {3'b000, i_first_elem[9:0]} << i_eew_log2;
   assign cmd_last_vrf_byte  = ({3'b000, i_last_elem[9:0]} << i_eew_log2) +
@@ -281,11 +284,15 @@ module vec_vmu #(
   assign cmd_first_reg = i_vd_vs3 + 5'(cmd_first_vrf_byte >> Log2VlenBytes);
   assign cmd_last_reg = i_vd_vs3 + 5'(cmd_last_vrf_byte >> Log2VlenBytes);
   always_comb begin
-    cmd_reg_mask = 32'd0;
+    cmd_decoded_mask = 32'd0;
     for (int r = 0; r < 32; r++) begin
-      cmd_reg_mask[r] = (5'(r) - cmd_first_reg) <= {2'b00, 3'(cmd_last_reg - cmd_first_reg)};
+      cmd_decoded_mask[r] = (5'(r) - cmd_first_reg) <= {2'b00, 3'(cmd_last_reg - cmd_first_reg)};
     end
   end
+
+  // The integrated unit captures this mask with the other descriptor fields.
+  // Standalone users can retain the local byte-span decoder.
+  assign cmd_reg_mask = PREDECODED_MASK ? i_reg_mask : cmd_decoded_mask;
 
   logic signed [14:0] prep_vrf_base_d, prep_vrf_end_d;
   logic [12:0] prep_vrf_lo_d, prep_vrf_hi_d;
@@ -788,9 +795,10 @@ module vec_vmu #(
 `ifndef FORMAL
   logic vmu_reset_seen_q = 1'b0;
   // The presented command's fields, compared with the cycle before.
-  localparam int unsigned HoldW = 2 * SegW + 2 * VmtPpnBits + VmtIdxW + 53;
+  localparam int unsigned HoldW = 2 * SegW + 2 * VmtPpnBits + VmtIdxW + 85;
   logic [HoldW-1:0] cmd_hold, cmd_hold_q;
   assign cmd_hold = {
+    (PREDECODED_MASK ? i_reg_mask : 32'd0),
     i_is_store,
     i_vd_vs3,
     i_seg0,
@@ -842,6 +850,7 @@ module vec_vmu #(
       // A presented command holds still until the unit takes it: the
       // registered ordering check is made from the command a cycle earlier.
       assert (!(cmd_seen_q && i_cmd_valid) || (cmd_hold == cmd_hold_q));
+      assert (!PREDECODED_MASK || !i_cmd_valid || (i_reg_mask == cmd_decoded_mask));
       // The reported masks follow the context flags exactly, and
       // the kept masks predict them.
       assert ((o_load_mask == ref_load_mask) && (o_store_mask == ref_store_mask));

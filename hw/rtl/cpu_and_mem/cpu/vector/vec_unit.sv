@@ -184,14 +184,12 @@ module vec_unit #(
     endcase
   endfunction
 
-  function automatic logic reg_in_aligned_group(input logic [4:0] reg_idx, input logic [4:0] base,
-                                                input logic [1:0] log2_n);
-    unique case (log2_n)
-      2'd0: reg_in_aligned_group = (reg_idx == base);
-      2'd1: reg_in_aligned_group = (reg_idx[4:1] == base[4:1]);
-      2'd2: reg_in_aligned_group = (reg_idx[4:2] == base[4:2]);
-      default: reg_in_aligned_group = (reg_idx[4:3] == base[4:3]);
-    endcase
+  function automatic logic [3:0] aligned_group_parts(
+      input logic [4:0] reg_idx, input logic [4:0] base, input logic [1:0] log2_n);
+    aligned_group_parts[3] = reg_idx[4:3] == base[4:3];
+    aligned_group_parts[2] = (&log2_n) || (reg_idx[2] == base[2]);
+    aligned_group_parts[1] = log2_n[1] || (reg_idx[1] == base[1]);
+    aligned_group_parts[0] = (|log2_n) || (reg_idx[0] == base[0]);
   endfunction
 
   // Pre-decoded register-span (2-bit log2 aligned group size) and issue-class
@@ -974,7 +972,8 @@ module vec_unit #(
   // these boundaries so the read-retention decision uses a balanced tree.
   localparam int OvHazardGroups = (RobDepth + 3) / 4;
   (* keep = "true" *) logic [OvHazardGroups-1:0] ov_rob_group;
-  logic ov_older_rob_hazard;
+  // Compare each prefix independently; the group size only masks low bits.
+  (* keep = "true" *) logic [RobDepth-1:0][3:0] ov_match_parts;
   assign ov_no_wrap = (head_tag_q <= ov_tag_q);
   always_comb begin
     for (int j = 0; j < RobDepth; j++) begin
@@ -983,8 +982,8 @@ module vec_unit #(
       j_from_head = (TagW'(j) >= head_tag_q);
       j_before_ov = (TagW'(j) < ov_tag_q);
       j_older = ov_no_wrap ? (j_from_head && j_before_ov) : (j_from_head || j_before_ov);
-      hit_vs2 = rob_vload_q[j] ||
-          (rob_vwrite_q[j] && reg_in_aligned_group(ov_vs2, rob_vd_q[j], rob_wlog2_q[j]));
+      ov_match_parts[j] = aligned_group_parts(ov_vs2, rob_vd_q[j], rob_wlog2_q[j]);
+      hit_vs2 = rob_vload_q[j] || (rob_vwrite_q[j] && (&ov_match_parts[j]));
       hit_v0 = ov_masked && (rob_vload_q[j] || rob_wr_v0_q[j]);
       hit_vl = ov_is_mask_red && rob_vl_chg_q[j];
       ov_rob_blk[j] = j_older && (hit_vs2 || hit_v0 || hit_vl);
@@ -994,7 +993,6 @@ module vec_unit #(
     localparam int GroupSize = ((RobDepth - 4 * g) < 4) ? (RobDepth - 4 * g) : 4;
     assign ov_rob_group[g] = |ov_rob_blk[4*g+:GroupSize];
   end
-  assign ov_older_rob_hazard = |ov_rob_group;
 
   // Registered committed-backend write mask (VIQ + engine + VMU); any new
   // write entering on the commit, cpush_q or VIQ-push cycle stalls via the
@@ -1017,13 +1015,28 @@ module vec_unit #(
     end
   end
 
-  logic ov_backend_hazard, ov_vl_hazard, ov_hazard;
-  assign ov_backend_hazard = varith_commit_only || cpush_valid_q || backend_push_d1_q ||
-      backend_vload_live || backend_vload_d1_q || backend_wr_mask_q[ov_vs2] ||
-      (ov_masked && backend_wr_mask_q[0]);
-  assign ov_vl_hazard = ov_is_mask_red &&
+  // Give ROB groups, backend flags and VL changes equal reduction depth.
+  // Kept groups of four prevent serial folding into the read control.
+  localparam int OvHazardTerms = OvHazardGroups + 8;
+  localparam int OvHazardJoinGroups = (OvHazardTerms + 3) / 4;
+  (* keep = "true" *) logic [OvHazardTerms-1:0] ov_hazard_terms;
+  (* keep = "true" *) logic [OvHazardJoinGroups-1:0] ov_hazard_group;
+  (* keep = "true" *) logic ov_hazard;
+  assign ov_hazard_terms[OvHazardGroups-1:0] = ov_rob_group;
+  assign ov_hazard_terms[OvHazardGroups+0] = varith_commit_only;
+  assign ov_hazard_terms[OvHazardGroups+1] = cpush_valid_q;
+  assign ov_hazard_terms[OvHazardGroups+2] = backend_push_d1_q;
+  assign ov_hazard_terms[OvHazardGroups+3] = backend_vload_live;
+  assign ov_hazard_terms[OvHazardGroups+4] = backend_vload_d1_q;
+  assign ov_hazard_terms[OvHazardGroups+5] = backend_wr_mask_q[ov_vs2];
+  assign ov_hazard_terms[OvHazardGroups+6] = ov_masked && backend_wr_mask_q[0];
+  assign ov_hazard_terms[OvHazardGroups+7] = ov_is_mask_red &&
       (i_vcfg_commit_valid || o_vl_trim_valid || i_csr_wb_pending);
-  assign ov_hazard = ov_older_rob_hazard || ov_backend_hazard || ov_vl_hazard;
+  for (genvar g = 0; g < OvHazardJoinGroups; g++) begin : gen_ov_hazard_group
+    localparam int GroupSize = ((OvHazardTerms - 4 * g) < 4) ? (OvHazardTerms - 4 * g) : 4;
+    assign ov_hazard_group[g] = |ov_hazard_terms[4*g+:GroupSize];
+  end
+  assign ov_hazard = |ov_hazard_group;
 
   // Full speculative flushes (i_flush_spec) are already suppressed at the CDB
   // arbiter via i_kill and take effect here on flush_spec_d1_q; partial
@@ -1402,8 +1415,9 @@ module vec_unit #(
   end
 
   vec_vmu #(
-      .VLEN      (VLEN),
-      .CONCURRENT(VMU_CONCURRENT)
+      .VLEN           (VLEN),
+      .CONCURRENT     (VMU_CONCURRENT),
+      .PREDECODED_MASK(1'b1)
   ) u_vmu (
       .i_clk             (i_clk),
       .i_rst             (i_rst),
@@ -1420,6 +1434,7 @@ module vec_unit #(
       .i_active_mask     (vmem_desc_active_mask_q),
       .i_is_store        (vmem_desc_is_store_q),
       .i_vd_vs3          (vmem_desc_vd_vs3_q),
+      .i_reg_mask        (vmem_desc_mask_q),
       .i_vmt_idx         (vmem_desc_vmt_idx_q),
       .i_free_vmt_on_done(vmem_desc_free_vmt_q),
       .i_seg0            (vmem_desc_seg0_q),
@@ -1550,7 +1565,7 @@ module vec_unit #(
       else $error("vec_unit: registered memory overlap verdict disagreed with the head");
       assert (vmu_busy_q == vmu_busy)
       else $error("vec_unit: registered memory unit busy state disagreed with its idle output");
-      assert (!vmem_desc_valid_q || (vmem_desc_mask_q == u_vmu.cmd_reg_mask))
+      assert (!vmem_desc_valid_q || (vmem_desc_mask_q == u_vmu.cmd_decoded_mask))
       else $error("vec_unit: descriptor register group disagreed with the memory unit's");
       // Serial commands (element runs, partial launches) start in an empty unit.
       assert (!vmu_accept || vmem_desc_free_vmt_q || vmu_idle)

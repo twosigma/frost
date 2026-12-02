@@ -1152,7 +1152,9 @@ actual read still obeys those hazards and the existing head claim. The arbiter s
 previous owner separately, with one registered bit selecting retention after
 a read. This preserves the grant edge and synchronous capture while keeping
 the late hazard verdict on a data input. Older-ROB hazards reduce through
-kept groups of four before the final reduction. Uncached admission remains serialized behind the whole backend. On indexed stores, data
+kept groups of four. Register-group membership compares independent prefix
+parts, and a balanced reduction joins the ROB groups with backend and VL
+checks. Uncached admission remains serialized behind the whole backend. On indexed stores, data
 and index groups may overlap only at equal element widths. Both checks cover
 every data field of a segment. The unit then computes the active byte span
 from `vl`, `vstart` and `v0`, translates
@@ -1200,7 +1202,10 @@ completion or store capture. A retired span may start in the free
 context while the other command drains, once a registered check made a cycle
 after the descriptor appears finds no conflict: its registers must not meet
 a live load's destination group, and its VMT sectors must not meet a live
-store's, or for a store a live load's. A store is therefore posted: once
+store's, or for a store a live load's. The descriptor captures its register
+group mask alongside its other fields; the integrated VMU uses that mask
+directly, with an independent decoder checking the handoff in simulation.
+Standalone VMU users retain the local decoder by default. A store is therefore posted: once
 its payload is captured, the next span starts while the store waits for its
 acknowledgements, and its VMT entry, which holds scalar accesses to its
 sectors and every fence-like drain, stays live until the last of them; the
