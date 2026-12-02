@@ -358,4 +358,23 @@ module fp_forward_wake_formal (
       .i_perf_snapshot_capture('0),
       .i_perf_counter_select('0)
   );
+`ifdef FP_FORWARD_WAKE_PROOF
+`ifndef FP_FORWARD_WITNESS
+  always @(posedge clk) begin
+    if (rst_n && dut.gen_forward_contract.armed) begin
+      c_engine_issue_and_busy :
+      cover (dut.gen_forward_contract.engine_launch_q && dut.gen_forward_contract.engine_busy);
+    end
+  end
+`endif
+`endif
+`ifdef FP_FORWARD_CREDIT_PROOF
+  always @(posedge clk) begin
+    if (rst_n) begin
+      if (dut.fp_rs_issue_w.valid) p_route_pipeline_credit : assert (!dut.fp_pipe_busy);
+      c_pipe_credit_reached :
+      cover (dut.fp_pipe_busy && dut.u_fp_rs.stage2_valid && !dut.fp_rs_issue_w.valid);
+    end
+  end
+`endif
 endmodule

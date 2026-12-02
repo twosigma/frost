@@ -19,6 +19,8 @@ the first cycle o_grp_ready is high without waiting for o_idle, exercising the
 R1/E0/E1/E2/W/MWR RAW hazard logic, pipe_tail_wr_mask_q, group skipping past
 vl, mask-destination compare serialization, v0 hazards, and split i_int_valid
 handoff (including multi-beat single-width and widening multiply-accumulate).
+Crypto instructions also take the shared ports between an ALU producer and
+dependent ALU and integer consumers, including both SHA-512 registers.
 All 32 architectural vector registers are checked against the element-level
 reference model after each burst.
 """
@@ -32,6 +34,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge
 
 from cocotb_tests.vector.test_vec_engine import OPS, UIMM, UNARY, Model
+from cocotb_tests.vector.test_vec_crypto_exec import SPECS, execute as execute_crypto
 
 NAME_TO_FUNCT6: dict[str, int] = {name: f6 for f6, (name, _) in OPS.items()}
 UNARY_TO_CODE: dict[str, int] = {name: code for code, name in UNARY.items()}
@@ -41,7 +44,7 @@ UNARY_TO_CODE: dict[str, int] = {name: code for code, name in UNARY.items()}
 class EngineOp:
     """One encoded vec_engine instruction and its model inputs."""
 
-    kind: str  # "grp" or "int"
+    kind: str  # "grp", "int" or "crypto"
     name: str
     form: str
     sew: int
@@ -196,8 +199,33 @@ def encode_vwmacc_vv(
     )
 
 
+def encode_crypto(name: str, sew: int, vl: int, vstart: int = 0) -> EngineOp:
+    """Encode a crypto instruction with separate m8 source and destination groups."""
+    _, f6, sub, f3, opcode = next(spec for spec in SPECS if spec[0] == name)
+    field = 24 if sub is None else sub
+    insn = f6 << 26 | 1 << 25 | 8 << 20 | field << 15 | f3 << 12 | 16 << 7 | opcode
+    return EngineOp("crypto", name, "vv", sew, 3, vl, vstart, 1, 16, 24, 8, 0, 0, insn)
+
+
 def apply_model(model: Model, op: EngineOp) -> None:
-    """Apply either a group-ALU op, vmacc.vv or vwmacc.vv to the architectural model."""
+    """Apply group-ALU, integer and crypto instructions to the architectural model."""
+    if op.kind == "crypto":
+        execute_crypto(
+            model,
+            op.name,
+            op.sew,
+            op.vl,
+            op.vstart,
+            op.vm,
+            op.vd,
+            op.vs2,
+            op.vs1,
+            op.scalar,
+            op.insn >> 26,
+            op.insn >> 12 & 7,
+            op.insn >> 15 & 31,
+        )
+        return
     if op.kind == "grp":
         model.execute(
             op.name,
@@ -334,6 +362,7 @@ async def run_burst(
                 overlapped += 1
             dut.i_valid.value = 1 if op.kind == "grp" else 0
             dut.i_int_valid.value = 1 if op.kind == "int" else 0
+            dut.i_crypto_valid.value = 1 if op.kind == "crypto" else 0
             dut.i_insn.value = op.insn
             dut.i_vsew.value = sew_code[op.sew]
             dut.i_vlmul.value = op.lmul_code
@@ -344,11 +373,12 @@ async def run_burst(
             if op.kind == "grp":
                 held_mask = read_mask(op)
             apply_model(model, op)
-            issued_aux = op.kind == "int"
+            issued_aux = op.kind != "grp"
             idx += 1
         else:
             dut.i_valid.value = 0
             dut.i_int_valid.value = 0
+            dut.i_crypto_valid.value = 0
             issued_aux = False
             stalls += 1
 
@@ -358,6 +388,7 @@ async def run_burst(
 
     dut.i_valid.value = 0
     dut.i_int_valid.value = 0
+    dut.i_crypto_valid.value = 0
 
     for _ in range(2000):
         assert int(dut.o_unsupported.value) == 0, (
@@ -548,6 +579,42 @@ async def test_vec_engine_split_directed(dut: Any) -> None:
         encode_grp_op("xor", "vv", 32, 0, epr32, 0, 1, 9, 18, 19),
     ]
     await run_burst(dut, model, mixed_ops, "unary_mv_and_int_handoff")
+    # 6. Hand the shared VRF ports from ALU producers to every crypto family
+    # and back to consumers of the active result, including its second register.
+    for name, sew in (
+        ("EM", 32),
+        ("GHSH", 32),
+        ("GMUL", 32),
+        ("MS", 32),
+        ("MS", 64),
+        ("CH", 64),
+        ("CL", 64),
+        ("clmul", 64),
+        ("clmulh", 64),
+    ):
+        epr = vlen // sew
+        first = 16 + 4 * sew // vlen
+        last = 16 + (8 * sew - 1) // vlen
+        ops = [
+            encode_grp_op("xor", "vv", sew, 3, 8 * epr, 0, 1, 8, 24, 16),
+            encode_crypto(name, sew, 12, 4),
+            encode_grp_op("add", "vv", sew, 3, 8 * epr, 0, 1, 24, 16, 8),
+            encode_vmacc_vv(sew, 0, epr, 0, 1, 4, last, first),
+        ]
+        _, stalls, _ = await run_burst(dut, model, ops, f"crypto_{name}_{sew}")
+        assert stalls > 0, f"{name}: missing crypto handoff stalls"
+    # Single SHA-256 groups use the initial VRF read and release the port at
+    # their only write. Follow each with another crypto form and an ALU reader.
+    for name in ("MS", "CH", "CL"):
+        ops = [
+            encode_grp_op("xor", "vv", 32, 3, 8 * epr32, 0, 1, 8, 24, 16),
+            encode_crypto(name, 32, 4, 0),
+            encode_crypto("MS", 64, 4, 0),
+            encode_crypto(name, 32, 4, 0),
+            encode_grp_op("add", "vv", 32, 0, epr32, 0, 1, 24, 16, 8),
+            encode_vmacc_vv(32, 0, epr32, 0, 1, 4, 16, 24),
+        ]
+        await run_burst(dut, model, ops, f"single_sha256_{name}")
     dut._log.info(f"Directed split-issue suites passed at VLEN={vlen}")
 
 

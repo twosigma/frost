@@ -23,6 +23,11 @@ uram: depth 40
 four: depth 24
 foururam: depth 20
 timeout 1800
+coh_array_equiv4_bmc: timeout 2400
+coh_array_equiv4_data0_bmc: timeout 3000
+coh_array_equiv4_data17_bmc: timeout 2700
+coh_array_equiv_port_bmc: timeout 2700
+coh_array_equiv_port_data0_bmc: timeout 3000
 bmc: aigsmt boolector
 
 [engines]

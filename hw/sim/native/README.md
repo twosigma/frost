@@ -20,7 +20,8 @@ and writes UART bytes to standard output as the CPU produces them.
 [`frost_native.vlt`](frost_native.vlt) exposes only the internal signals that
 [`main.cpp`](main.cpp) accesses: the CPU UART write strobe and byte, three
 reset-synchronizer registers, the reorder buffer's retirement-log file
-descriptor, and, for `--stats`, four read-only activity signals (below).
+descriptor, four read-only activity signals for `--stats`, and two read-only
+reorder-buffer head PC signals for `--regions` (below).
 Keeping the rest of the hierarchy internal lets Verilator inline and partition
 combinational and sequential logic across C++ translation units without VPI
 signal tables.
@@ -91,10 +92,13 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   edges `0..7` in C++, whereas cocotb steps through `ReadWrite` and 8 reset
   edges and loads memory after cold reset through `sim_load_image` and a Python
   instruction-memory predecode loader.
-- `frost-native` fixes the behavioral AXI memory model latency at
-  `DDR_MODEL_LATENCY=80` and uses deterministic power-up state (matching
-  unseeded local cocotb runs), whereas CI cocotb jobs draw per-job memory
-  timing and startup seeds from `FROST_DDR_MODEL_SEED` and
+- `frost-native` omits `+define+FROST_RUNTIME_DDR`, fixing the behavioral AXI
+  memory model timing at elaboration (`DDR_MODEL_LATENCY=80`) and using
+  deterministic power-up state (matching unseeded local cocotb runs), whereas
+  `tests/Makefile` compiles `TOPLEVEL=frost` with `+define+FROST_RUNTIME_DDR`
+  so cocotb can pass per-job DDR timing plusargs (`+DDR_MODEL_LATENCY`,
+  `+DDR_MODEL_LATENCY_JITTER`, `+DDR_MODEL_REORDER`) and CI cocotb jobs draw
+  per-job memory timing and startup seeds from `FROST_DDR_MODEL_SEED` and
   `FROST_RANDOM_START_SEED`.
 
 ## Running Applications
@@ -116,7 +120,7 @@ To run another bare-metal application, pass its name from
 
 ```bash
 ./scripts/frost.py native isa_test --threads 4
-./scripts/frost.py native directed_traps
+./scripts/frost.py native csr_test
 ./scripts/frost.py native ddr_heap_test --mem-config ddr --threads 4
 ./scripts/frost.py native freertos_demo --max-cycles 2000000
 ```
@@ -194,9 +198,9 @@ On every simulated clock cycle, host software evaluates the combinational and
 sequential logic of the SoC in C++, depending on host processor, thread count,
 and memory-tier activity; RTL simulation is far slower than hardware.
 
-Bare-metal CoreMark prints `Baremetal Coremark 1 iterations, assuming 20000 Hz
+Bare-metal CoreMark prints `Baremetal Coremark 1 iterations, assuming 10000 Hz
 FPGA clock` because simulation builds compile CoreMark with `ITERATIONS=1` and
-a nominal 20 kHz constant to satisfy CoreMark's minimum-time check in a single
+a nominal 10 kHz constant to satisfy CoreMark's minimum-time check in a single
 iteration. The printed `Total time`, `Iterations/Sec`, and `CoreMark 1.0` score
 lines are not meaningful at simulation speed; `CoreMark ticks` (`Total ticks`)
 is the simulated CPU's cycle count for that iteration.

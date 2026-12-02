@@ -7,6 +7,12 @@ prove_direct proof direct
 cover_direct reach direct
 
 [options]
+cover: timeout 60
+cover_direct: timeout 60
+prove: timeout 360
+prove_direct: timeout 240
+prove_victim0: timeout 240
+prove_victim1: timeout 360
 proof: mode prove
 proof: depth 6
 reach: mode cover

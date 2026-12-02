@@ -128,11 +128,12 @@ class Bench:
 
 @cocotb.test()
 async def startup_response_state_waits_for_reset(dut: Any) -> None:
-    """Response ownership and lane state are arbitrary before cold reset."""
+    """Sample arbitrary response ownership and lane state before cold reset."""
     for handle in dut:
         if handle._name.startswith("i_"):
             handle.value = Immediate(0)
     await Timer(1, unit="ns")
+    b = Bench(dut)
     master = dut.master
     for name, value in {
         "r_valid_q": 0,
@@ -142,14 +143,17 @@ async def startup_response_state_waits_for_reset(dut: Any) -> None:
         "prefer_b_q": 1,
     }.items():
         getattr(master, name).value = Immediate(value)
-    await Timer(1, unit="ns")
+    await b.step()
+    assert not dut.reset_seen_q.value
+    assert not dut.axi_reset_seen_q.value
     master.b_valid_q.value = 0
     master.r_valid_q.value = 1
     master.r_id_q.value = 34
     dut.fetch_dword_q[0].value = 0
     dut.fetch_resp_dword_q.value = 1
-    await Timer(1, unit="ns")
-    b = Bench(dut)
+    await b.step()
+    assert not dut.reset_seen_q.value
+    assert not dut.axi_reset_seen_q.value
     await b.reset()
     assert dut.reset_seen_q.value
     assert dut.axi_reset_seen_q.value

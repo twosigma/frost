@@ -14,10 +14,10 @@
  *    limitations under the License.
  */
 
-// Committed Zvbc and AES/SHA2/GHASH execution. Four element transfers gather
-// a complete crypto group before any write, including SHA-512 across two
-// registers at VLEN128. Setting VRF_REG_DATA=1 accommodates an extra VRF
-// output register stage in vec_engine. Every operation has data-independent
+// Committed Zvbc and AES/SHA2/GHASH execution. Registered transfers gather
+// a complete crypto group before any write: one register slice, or two
+// 128-bit beats for SHA-512 at VLEN128. Setting VRF_REG_DATA=1 accommodates
+// an extra VRF output register stage in vec_engine. Every operation has data-independent
 // execution time.
 module vec_crypto_exec #(
     parameter int unsigned VLEN = 256,
@@ -69,6 +69,7 @@ module vec_crypto_exec #(
   logic [3:0][4:0] raddr_q;
   logic [255:0] a_q, b_q, d_q, result_q;
   logic clmul, scalar_key, sha, ghash, active;
+  logic split_group, last_beat, sha256_one;
   // An LMUL group spans at most eight registers. OP-VE starts on a
   // four-element boundary, so its word index supplies the low two bits.
   localparam int unsigned AddrBits = ByteBits + 3;
@@ -89,8 +90,12 @@ module vec_crypto_exec #(
   assign element = clmul ? idx_q[AddrBits-3:0] : {idx_q[AddrBits-3:2], word_q};
   assign byte_index = (sew_q == 3) ? {element[AddrBits-4:0], 3'b0} : {element, 2'b0};
   assign key_word = scalar_key ? (ByteBits - 2)'(word_q) : byte_index[ByteBits-1:2];
-  assign write_word = (sew_q == 3) ? result_q[64*word_q+:64] : 64'(result_q[32*word_q+:32]);
+  assign write_word = result_q[63:0];
   assign active = !clmul || insn_q[25] || mask_q[MaskBits'(idx_q)];
+  assign split_group = !clmul && VLEN == 128 && sew_q == 3;
+  assign last_beat = !split_group || word_q[1];
+  // The initial addresses already select this complete, unmasked group.
+  assign sha256_one = sha && sew_q == 2 && vl_q == 16'd4 && idx_q == 0;
   assign o_raddr = raddr_q;
   vec_pkg::aes_op_e aes_op;
   vec_pkg::sha_op_e sha_op;
@@ -166,19 +171,19 @@ module vec_crypto_exec #(
     else
       case (state)
         IDLE: if (i_valid) state <= PRE;
-        PRE: state <= VRF_REG_DATA ? PRE2 : SNAP;
-        PRE2: state <= SNAP;
+        PRE: state <= VRF_REG_DATA ? PRE2 : sha256_one ? CAPTURE : SNAP;
+        PRE2: state <= sha256_one ? CAPTURE : SNAP;
         SNAP: state <= ADDRESS;
         ADDRESS: state <= idx_q >= vl_q ? IDLE : READ;
         READ: state <= VRF_REG_DATA ? READ2 : CAPTURE;
         READ2: state <= CAPTURE;
-        CAPTURE: state <= EXTRACT;
-        EXTRACT: state <= NEXT_WORD;
-        NEXT_WORD: state <= (clmul || word_q == 3) ? LAUNCH : ADDRESS;
+        CAPTURE: state <= sha256_one ? LAUNCH : EXTRACT;
+        EXTRACT: state <= clmul ? NEXT_WORD : last_beat ? LAUNCH : ADDRESS;
+        NEXT_WORD: state <= LAUNCH;
         LAUNCH: state <= WAIT_RESULT;
-        WAIT_RESULT: if (av || sv || gv || cv) state <= FORMAT;
+        WAIT_RESULT: if (av || sv || gv || cv) state <= sha256_one ? WRITE : FORMAT;
         FORMAT: state <= WRITE;
-        WRITE: state <= (clmul || word_q == 3) ? ADVANCE : FORMAT;
+        WRITE: state <= sha256_one ? IDLE : last_beat ? ADVANCE : FORMAT;
         ADVANCE: state <= ADDRESS;
         default: state <= IDLE;
       endcase
@@ -207,34 +212,66 @@ module vec_crypto_exec #(
         raddr_q[2] <= vd + 5'(byte_index >> ByteBits);
         raddr_q[3] <= 5'd0;
       end
-      CAPTURE: regs_q <= i_rdata[2:0];
+      CAPTURE: begin
+        if (sha256_one) begin
+          // A single SHA-256 group needs no slice selection or mask read.
+          a_q[127:0] <= i_rdata[0][127:0];
+          b_q[127:0] <= i_rdata[1][127:0];
+          d_q[127:0] <= i_rdata[2][127:0];
+        end else regs_q <= i_rdata[2:0];
+      end
       EXTRACT: begin
-        if (sew_q == 3) begin
+        if (clmul) begin
           a_q[64*word_q+:64] <= regs_q[0][64*byte_index[ByteBits-1:3]+:64];
           b_q[64*word_q+:64] <= regs_q[1][64*byte_index[ByteBits-1:3]+:64];
           d_q[64*word_q+:64] <= regs_q[2][64*byte_index[ByteBits-1:3]+:64];
+        end else if (VLEN >= 256 && sew_q == 3) begin
+          // SHA-512 groups fit in one register at these lengths. The
+          // shift selects only an aligned 256-bit slice of the saved read.
+          a_q <= 256'(regs_q[0] >> (256 * (int'(byte_index[ByteBits-1:0]) >> 5)));
+          b_q <= 256'(regs_q[1] >> (256 * (int'(byte_index[ByteBits-1:0]) >> 5)));
+          d_q <= 256'(regs_q[2] >> (256 * (int'(byte_index[ByteBits-1:0]) >> 5)));
         end else begin
-          a_q[32*word_q+:32] <= regs_q[0][32*key_word+:32];
-          b_q[32*word_q+:32] <= regs_q[1][32*byte_index[ByteBits-1:2]+:32];
-          d_q[32*word_q+:32] <= regs_q[2][32*byte_index[ByteBits-1:2]+:32];
+          a_q[128*word_q[1]+:128] <= regs_q[0][128*(int'(key_word)>>2)+:128];
+          b_q[128*word_q[1]+:128] <= regs_q[1][128*(int'(byte_index[ByteBits-1:0])>>4)+:128];
+          d_q[128*word_q[1]+:128] <= regs_q[2][128*(int'(byte_index[ByteBits-1:0])>>4)+:128];
         end
+        if (!clmul) word_q <= last_beat ? 2'd0 : 2'd2;
       end
-      NEXT_WORD: word_q <= (clmul || word_q == 3) ? 2'd0 : (word_q + 2'd1);
+      NEXT_WORD: word_q <= 2'd0;
       WAIT_RESULT:
       if (av || sv || gv || cv) begin
         result_q <= cv ? 256'(cr) : gv ? 256'(gr) : av ? 256'(ar) : sr;
+        if (sha256_one) begin
+          // Register the fixed first-group write directly from the SHA result.
+          o_waddr <= vd;
+          for (int k = 0; k < VLEN / 128; k++) begin
+            o_wdata[128*k+:128] <= sr[127:0];
+            o_wbe[16*k+:16] <= {16{k == 0}};
+          end
+        end
       end
       FORMAT: begin
         o_waddr <= vd + 5'(byte_index >> ByteBits);
-        // Replicate the word across the port. Only the addressed 32- or
-        // 64-bit slice has its byte enables set.
-        for (int k = 0; k < VLEN / 32; k++) begin
-          o_wdata[32*k+:32] <= (sew_q == 3 && k % 2 == 1) ? write_word[63:32] : write_word[31:0];
-          o_wbe[4*k+:4] <= {4{(sew_q == 3) ? (int'(byte_index[ByteBits-1:3]) == k/2) :
-              (int'(byte_index[ByteBits-1:2]) == k)}};
+        if (clmul) begin
+          // Zvbc keeps its element write and mask behavior.
+          for (int k = 0; k < VLEN / 32; k++) begin
+            o_wdata[32*k+:32] <= k % 2 == 1 ? write_word[63:32] : write_word[31:0];
+            o_wbe[4*k+:4] <= {4{int'(byte_index[ByteBits-1:3]) == k / 2}};
+          end
+        end else begin
+          // Replicate the group across the port; enable only its aligned
+          // slice. Both SHA-512 halves are captured before either is written.
+          for (int k = 0; k < VLEN / 128; k++) begin
+            o_wdata[128*k+:128] <= (VLEN == 128) ? result_q[128*word_q[1]+:128] :
+                (sew_q == 3) ? result_q[128*(k%2)+:128] : result_q[127:0];
+            o_wbe[16*k+:16] <= {16{(sew_q == 3) ?
+                ((int'(byte_index[ByteBits-1:0]) >> 5) == k/2) :
+                ((int'(byte_index[ByteBits-1:0]) >> 4) == k)}};
+          end
         end
       end
-      WRITE: word_q <= word_q + 2'd1;
+      WRITE: word_q <= last_beat ? 2'd0 : 2'd2;
       ADVANCE: begin
         word_q <= 0;
         idx_q  <= idx_q + (clmul ? 16'd1 : 16'd4);
@@ -250,10 +287,11 @@ module vec_crypto_exec #(
   // a whole group across the boundary. The ROB head traps that case; these
   // checks catch an operand that reaches the engine without passing it.
   logic crypto_reset_seen_q = 1'b0;
-  logic [15:0] vstart_chk_q, write_element;
+  logic [15:0] vstart_chk_q, write_element, write_last_element;
   logic [5:0] f6_in;
   assign f6_in = i_insn[31:26];
   assign write_element = clmul ? idx_q : {idx_q[15:2], word_q};
+  assign write_last_element = write_element + (clmul ? 16'd0 : split_group ? 16'd1 : 16'd3);
   always @(posedge i_clk) begin
     if (i_rst) crypto_reset_seen_q <= 1'b1;
     if (state == IDLE && i_valid) vstart_chk_q <= i_vstart;
@@ -279,6 +317,13 @@ module vec_crypto_exec #(
               "vec_crypto_exec: element %0d written outside vstart %0d to vl %0d",
               write_element,
               vstart_chk_q,
+              vl_q
+          );
+        assert (write_last_element < vl_q)
+        else
+          $error(
+              "vec_crypto_exec: group write ends at element %0d past vl %0d",
+              write_last_element,
               vl_q
           );
         // Dispatch rejects a .vs or vaesz.vs destination group that holds the

@@ -28,9 +28,13 @@
 // Pairwise merges of those three give the exact serial result in
 // ceil(log2(DEPTH)) levels.
 module rs_issue2_selector #(
-    parameter int unsigned DEPTH = 16
+    parameter int unsigned DEPTH = 16,
+    // Exclude the lowest entry of i_lower_ready, a superset of i_ready,
+    // instead of the lowest entry of i_ready.
+    parameter bit LOWER_READY = 1'b0
 ) (
     input logic [DEPTH-1:0] i_ready,
+    input logic [DEPTH-1:0] i_lower_ready = '0,
     input logic [DEPTH-1:0] i_branch_class,
 
     output logic                     o_issue_2_valid,
@@ -61,7 +65,7 @@ module rs_issue2_selector #(
       localparam logic [IdxWidth-1:0] LeafIdx = IdxWidth'(leaf);
       localparam logic [DEPTH-1:0] LeafOnehot = ({{(DEPTH - 1) {1'b0}}, 1'b1} << leaf);
 
-      assign tree_any_ready[LeafNode] = i_ready[leaf];
+      assign tree_any_ready[LeafNode] = LOWER_READY ? i_lower_ready[leaf] : i_ready[leaf];
       assign tree_first_nonbranch_valid[LeafNode] = i_ready[leaf] && !i_branch_class[leaf];
       assign tree_first_nonbranch_idx[LeafNode] =
           tree_first_nonbranch_valid[LeafNode] ? LeafIdx : '0;
@@ -142,15 +146,16 @@ module rs_issue2_selector #(
     reference_issue_2_onehot = '0;
 
     for (int unsigned i = 0; i < DEPTH; i++) begin
-      if (i_ready[i] && !reference_issue_valid) begin
+      if ((LOWER_READY ? i_lower_ready[i] : i_ready[i]) && !reference_issue_valid) begin
         reference_issue_valid = 1'b1;
         reference_issue_idx   = IdxWidth'(i);
       end
     end
 
+    // An eligible entry has the excluded entry below it.
     for (int unsigned i = 0; i < DEPTH; i++) begin
-      if (i_ready[i] && !i_branch_class[i] &&
-          (IdxWidth'(i) != reference_issue_idx) &&
+      if (i_ready[i] && !i_branch_class[i] && reference_issue_valid &&
+          (IdxWidth'(i) > reference_issue_idx) &&
           !reference_issue_2_valid) begin
         reference_issue_2_valid = 1'b1;
         reference_issue_2_idx = IdxWidth'(i);

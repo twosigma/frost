@@ -100,6 +100,8 @@ ENGINE_FORMS: dict[tuple[str, ...], frozenset[str]] = {
     ("abc", "bmc3", "-c"): frozenset({"bmc"}),
     ("abc", "bmc3", "-c", "-S", "139"): frozenset({"bmc"}),
     ("abc", "bmc3", "-g"): frozenset({"bmc"}),
+    ("abc", "dc2;", "bmc3", "-c"): frozenset({"bmc"}),
+    ("abc", "dc2;", "bmc3", "-g"): frozenset({"bmc"}),
     ("abc", "pdr"): frozenset({"prove"}),
     ("abc", "pdr", "-r"): frozenset({"prove"}),
     ("abc", "lcorr;", "pdr"): frozenset({"prove"}),
@@ -1665,7 +1667,8 @@ def sby_outcomes(texts: dict[str, str]) -> dict[str, dict]:
     """Return SymbiYosys's verdict on each configuration text, unchecked.
 
     Each value is {"error": message} when SymbiYosys refuses the text, else
-    {"tasks": {task: configuration fields}}.
+    {"tasks": {task: configuration fields}}. Engines combine the common
+    section with the section for that task's resolved mode, as SBY runs them.
     """
     driver = Path(__file__).with_name("sby_dump.sby")
     run = subprocess.run(

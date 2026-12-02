@@ -164,14 +164,12 @@ NO_COMPRESS_TESTS = {
 # The default scalar matrix excludes vector extensions. Generate their references with
 # --extensions Zvk. Each test turns on mstatus.VS itself. The references are
 # made at VLEN 128, and so are for a core at VLEN 128: the suite's macros skip a
-# case when AVL * SEW exceeds VLEN, so five of the tests (the SHA-2 and SM3 ones
-# at SEW 64 or large AVL) check little at 128. Another length needs references
+# case when AVL * SEW exceeds VLEN, so selected SHA-2 tests at SEW 64 or large
+# AVL check little at 128. Another length needs references
 # made with its own zvl<N>b. Keep FROST_VECTOR_MARCH equal to VECTOR_ARCH in
 # tests/test_arch_compliance.py.
 VECTOR_EXTENSIONS = {"Zvk"}
-FROST_VECTOR_MARCH = (
-    "rv64imafdcv_zicsr_zifencei_zvbb_zvbc_zvkg_zvkned_zvknhb_zvksed_zvksh_zvkt"
-)
+FROST_VECTOR_MARCH = "rv64imafdcv_zicsr_zifencei_zvbb_zvbc_zvkg_zvkned_zvknhb_zvkt"
 SPIKE_VECTOR_ISA = f"{FROST_VECTOR_MARCH}_zvl128b"
 
 # Zcb, Zimop and Zcmop tests (by filename prefix) build and run with these
@@ -272,9 +270,19 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
 # loop at address 0. vandn.vx, vrol.vx and vror.vx load their scalar operand into
 # the register that holds the test's data pointer, and vsha2ch-e32 and
 # vsha2cl-e32 give the vector SHA-2 instructions overlapping operands, which are
-# illegal. The other 32 run.
+# illegal. Five more exercise unimplemented SM3/SM4 instructions; 27 remain.
 EXTENSION_TEST_EXCLUDES: dict[str, set[str]] = {
-    "Zvk": {"vandn.vx", "vrol.vx", "vror.vx", "vsha2ch-e32", "vsha2cl-e32"},
+    "Zvk": {
+        "vandn.vx",
+        "vrol.vx",
+        "vror.vx",
+        "vsha2ch-e32",
+        "vsha2cl-e32",
+        "vsm3c",
+        "vsm3me",
+        "vsm4k",
+        "vsm4r",
+    },
 }
 
 

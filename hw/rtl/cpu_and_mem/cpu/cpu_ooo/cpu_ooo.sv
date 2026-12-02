@@ -1232,7 +1232,9 @@ module cpu_ooo #(
   logic [XLEN-1:0] vec_l0_inval_addr;
   logic vec_vmu_fatal;
   logic [riscv_pkg::PhysAddrBits-1:0] vec_vmu_fatal_addr;
-  logic vec_commit_hold;
+  // The vector unit's hold for its nearly full issue queue, and the commit
+  // hold made from it (see vec_commit_hold's assignment).
+  logic vec_queue_commit_hold, vec_commit_hold;
   logic vec_idle;
   logic vec_vstart_nonzero, vec_vxsat_set, vec_vtox_commit;
   // FP exception flags of a committed vector instruction's active elements,
@@ -1731,7 +1733,11 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
       // The queue's split shadow select rebuilds the stall from its terms and
       // takes ID's two outcomes; both must match what ID itself uses.
+`ifdef FORMAL
       always_comb begin
+`else
+      always @(posedge i_clk) begin
+`endif
         if (reset_seen_q && !i_rst && !$isunknown(
                 {
                   frontend_stall_without_pa_hold,
@@ -2412,6 +2418,17 @@ module cpu_ooo #(
   // router uses device_request_pending_q to check staging; only trap_unit
   // consumes this shield.
   logic device_read_shield_q;
+  // The vector unit raises vec_queue_commit_hold to keep vector arithmetic out
+  // of its nearly full issue queue, and the ROB's commit hold applies it to
+  // every commit. It does not apply to the access under the device shield,
+  // which is the ROB head: a scalar access enters no vector queue, and
+  // nothing that retires beside it in slot 2 is vector arithmetic or
+  // configuration. The access launches and commits, and an interrupt its
+  // shield defers follows it, without waiting for a long vector instruction.
+  // When the registered commit shows the access's own commit, the shield
+  // stays up for one more cycle while the next instruction is at the head,
+  // and the hold applies to that instruction again.
+  assign vec_commit_hold = vec_queue_commit_hold && !(device_read_shield_q && !rob_commit_valid);
   // An armed interrupt take holds the next device access while the shield is
   // down. Without it, a device access a few instructions behind a store (two
   // device stores, or a cached store and then a device read) re-raises the
@@ -3411,6 +3428,11 @@ module cpu_ooo #(
       .XLEN(XLEN)
   ) branch_resolution_inst (
 `ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
+`ifndef SYNTHESIS
       .i_check_enable(reset_seen_q && !i_rst),
 `endif
       .i_rs_issue_int(rs_issue_int),
@@ -3539,17 +3561,27 @@ module cpu_ooo #(
   end
 
   // While the device shield defers interrupts, trap_drain_wait must not block
-  // commit. The load must commit and release the shield; detect a stuck shield.
+  // commit. The access must commit and release the shield; detect a stuck
+  // shield. Each shielded cycle counts toward one of two bounds. A take waits
+  // for committed stores and retired vector memory operations to drain
+  // (sq_committed_empty_for_trap) with or without the shield, and both
+  // shielded accesses wait for older committed stores before they launch: the
+  // router accepts a parked Device read only with sq_committed_empty, and the
+  // SQ launches a precise uncached store only with no write in flight and the
+  // L1D store buffer empty. That drain can include cache initialization, such
+  // as the L2's reset sweep, and external memory, so its cycles count toward
+  // the longer drain bound. The service bound counts the cycles in which the
+  // shield alone defers interrupts. Both count per access: a commit while the
+  // shield is up is the shielded access's own, and a device access right
+  // behind it may keep the shield up for itself.
   localparam int unsigned DeviceShieldWatchdogCycles = 4096;
   localparam int unsigned DeviceShieldDrainWatchdogCycles = 65536;
   int unsigned device_shield_stuck_cnt;
   int unsigned device_shield_drain_cnt;
   always @(posedge i_clk) begin
-    // A parked Device read waits for older committed writes, including cache
-    // initialization and external memory. Its service bound starts after drain.
-    if (!reset_seen_q || i_rst || !device_read_shield_q) begin
+    if (!reset_seen_q || i_rst || !device_read_shield_q || rob_commit_valid) begin
       device_shield_stuck_cnt <= 0;
-    end else if (!(lq_device_request_pending && !sq_committed_empty)) begin
+    end else if (sq_committed_empty_for_trap) begin
       device_shield_stuck_cnt <= device_shield_stuck_cnt + 1;
       if (device_shield_stuck_cnt == DeviceShieldWatchdogCycles)
 `ifdef FROST_SIM_ASSERTIONS
@@ -3566,21 +3598,22 @@ module cpu_ooo #(
     end
   end
   always @(posedge i_clk) begin
-    if (!reset_seen_q || i_rst || !device_read_shield_q) begin
+    if (!reset_seen_q || i_rst || !device_read_shield_q || rob_commit_valid) begin
       device_shield_drain_cnt <= 0;
-    end else if (lq_device_request_pending && !sq_committed_empty) begin
+    end else if (!sq_committed_empty_for_trap) begin
       device_shield_drain_cnt <= device_shield_drain_cnt + 1;
       if (device_shield_drain_cnt == DeviceShieldDrainWatchdogCycles)
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0)
         else
           $error(
-              "cpu_ooo: device-read interrupt shield waited for older writes for %0d cycles",
+              "cpu_ooo: device-read interrupt shield waited %0d cycles for older memory operations",
               DeviceShieldDrainWatchdogCycles
           );
 `else
-        $error("cpu_ooo: device-read interrupt shield waited for older writes for %0d cycles",
-               DeviceShieldDrainWatchdogCycles);
+        $error(
+            "cpu_ooo: device-read interrupt shield waited %0d cycles for older memory operations",
+            DeviceShieldDrainWatchdogCycles);
 `endif
     end
   end
@@ -4181,6 +4214,11 @@ module cpu_ooo #(
   ex_comb_synthesizer #(
       .XLEN(XLEN)
   ) ex_comb_synthesizer_inst (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
       .i_early_mispredict_active(early_mispredict_active),
       .i_early_mispredict_redirect_pc(early_mispredict_redirect_pc),
       .i_early_mispredict_pc(early_mispredict_pc),
@@ -4245,7 +4283,11 @@ module cpu_ooo #(
   // partial flush in place of flush_en. This checks what that relies on:
   // outside a full flush and a commit-time recovery (which the LQ treats as a
   // full flush), the only back-end partial flush is the early-recovery pulse.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (reset_seen_q && !i_rst && !$isunknown(
             {flush_all, commit_recovery_flush_after_head, flush_en, early_backend_recovery_pending}
         )) begin
@@ -6700,7 +6742,7 @@ module cpu_ooo #(
         .o_vmem_head_fault(vec_head_fault),
         .o_vmu_fatal(vec_vmu_fatal),
         .o_vmu_fatal_addr(vec_vmu_fatal_addr),
-        .o_commit_hold(vec_commit_hold),
+        .o_commit_hold(vec_queue_commit_hold),
         .o_idle(vec_idle)
     );
     // A vector load or store takes a VMT entry when it dispatches (slot 1
@@ -6866,7 +6908,7 @@ module cpu_ooo #(
     assign vec_unc_req_wstrb = '0;
     assign vec_vmu_fatal = 1'b0;
     assign vec_vmu_fatal_addr = '0;
-    assign vec_commit_hold = 1'b0;
+    assign vec_queue_commit_hold = 1'b0;
     assign vec_idle = 1'b1;
     assign vec_vstart_nonzero = 1'b0;
     assign vec_vxsat_set = 1'b0;

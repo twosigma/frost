@@ -275,7 +275,7 @@ def test_vector_directed_replay(
     plan = test_testrig.prepare_inputs(arguments, tmp_path, config)
     trace_dir = tmp_path / "vector"
     assert plan.command == ["-d", str(trace_dir)]
-    expected = (46, instructions + 27841) if vector_directed else (15, instructions)
+    expected = (47, instructions + 27864) if vector_directed else (15, instructions)
     assert (plan.traces, plan.instructions) == expected
     assert len(list(trace_dir.glob("vector_42_*.S"))) == 12
     for family in ("integer", "fp", "memory"):
@@ -293,6 +293,7 @@ def test_vector_directed_replay(
         ("vector_fp_convert.S", 210, 209),
         ("vector_cached_load.S", 13, 4),
         ("vector_cached_store.S", 12, 4),
+        ("vector_misaligned_ddr.S", 23, 10),
         ("vector_unit_stride.S", 926, 336),
         ("vector_int_compare.S", 261, 210),
         ("vector_strided.S", 1846, 629),
@@ -938,6 +939,7 @@ def _check_vector_store_readbacks(traces: Iterable[Path]) -> None:
             continue
         if trace.name in (
             "vector_unit_stride.S",
+            "vector_misaligned_ddr.S",
             "vector_strided.S",
             "vector_indexed.S",
             "vector_segment.S",

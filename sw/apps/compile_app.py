@@ -32,9 +32,9 @@ APP_SIM_SETTINGS: dict[str, dict[str, str]] = {
     "coremark": {
         # Keep simulation short.
         "ITERATIONS": "1",
-        # At 20 kHz, 200k cycles meet CoreMark's ten-second check, allowing
+        # At 10 kHz, 100k cycles meet CoreMark's ten-second check, allowing
         # validation and score output. Board runs use the real clock.
-        "FPGA_CPU_CLK_FREQ": "20000",
+        "FPGA_CPU_CLK_FREQ": "10000",
     },
     "freertos_demo": {
         # A 10 MHz clock makes the 1 ms timer tick 10,000 cycles for simulation.
