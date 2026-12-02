@@ -611,7 +611,9 @@ Additional vector-extension behaviors are not compared against Sail 0.16:
   The `vec_fp_test` program covers `fli.h` with `VS = Off` on RTL and Spike.
 - `Zvkt` data-independent execution timing: Sail 0.16 is an instruction-level
   functional model and has no cycle counts, so TestRIG cannot observe timing.
-  Fixed-latency, operand-independent timing is covered outside TestRIG by
+  The [relational execution proofs](../../formal/operand_independence.md)
+  check completion and handshakes for independent operands, including FP
+  slide-one and off-head VMV.X.S, at VLEN 128/256/512. Directed comparisons also run outside TestRIG in
   `vec_integer_exec_v{128,256,512}`
   (`verif/cocotb_tests/vector/test_vec_integer_exec.py:zvkt_arithmetic_latency`),
   `vec_crypto_exec_v{128,256,512}`
