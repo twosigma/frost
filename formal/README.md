@@ -23,6 +23,48 @@ The predictor comparisons use the `predictor_reference/` sources from commit
 instruction definitions, decoder and target helpers. A fast test checks the
 Git blob ID of each copy without needing repository history.
 
+`vec_int_exec_mask` checks the production `vec_int_exec` packed mask logical
+path at VLEN 128 against the [RVV 1.0 mask logical
+semantics](https://docs.riscv.org/reference/isa/v20260120/unpriv/v-st-ext.html).
+Its reference selects one result bit from a four-entry Boolean truth table
+for each index in `vstart <= i < vl`, retaining every other destination bit.
+Retaining tail bits is this implementation's permitted tail-agnostic choice.
+All eight operations (`vmandn`, `vmand`, `vmor`, `vmxor`, `vmorn`, `vmnand`,
+`vmnor`, `vmxnor`) and the equal-source aliases (`vmmv`, `vmclr`, `vmset`,
+`vmnot`) are included. This checks the executor's use of `vstart`; the
+architectural CSR clear belongs to its caller.
+
+The harness issues one instruction after reset. Register addresses and all
+32 initial register images are symbolic, and a shared byte-write register
+file with two-cycle reads preserves source/destination overlap. `vstart`
+spans the full input range; `vl` spans zero through VLMAX for every legal
+SEW/LMUL at VLEN 128 and ELEN 64, including `vl=128`. Only the instruction
+class, legal vector settings and that `vl` bound constrain the inputs.
+The actual executor and its arithmetic submodules are elaborated together.
+No executor state or arithmetic result is assumed or replaced.
+
+The depth-12 BMC checks each write's destination, byte enables and enabled
+bits, the number of beats, saturation remaining clear, completion by cycle
+9, the final destination and an arbitrary other register. The deadline
+assertion also covers `vl=0` and `vstart>=vl`, which must complete without a
+write. Twenty-four covers reach completed nonempty executions of all eight
+opcodes and four aliases, positive `vstart`, a partial upper beat, zero
+`vl`, a nonzero empty body, disjoint operands, each destination overlap,
+destination v0, full-length two-beat writes and the 63/64 restart boundary.
+Both tasks run in the dedicated **Vector mask logic** CI job; its allowances
+match the runner's limits and are at least 2.2 times their container runner
+measurements on 2026-12-02:
+
+| Task | Depth | Measured (s) | SBY and runner allowance (s) |
+| --- | ---: | ---: | ---: |
+| `bmc` | 12 | 180 | 600 |
+| `cover` | 12 | 75 | 300 |
+
+The 35-minute job's 900 seconds of task allowances plus 600 seconds for
+setup total 1,500 seconds, strictly below its 1,680-second 80% threshold
+(71.4% of the job timeout). Fast checks enforce exclusive task selection,
+matching limits, the measured allowance multiplier and this budget sum.
+
 Run through the pinned Docker image:
 
 ```bash
@@ -490,7 +532,8 @@ the hart maintenance covers and the reset-state lemma induction) and the
 tasks with a 240-minute limit. The home
 tasks run in two jobs: the default home tasks in a 359-minute job and
 the `FAST_TAG_LAUNCH=1` home tasks in a 170-minute job.
-The remaining jobs split by proof family: Vector (the vector CSR
+The remaining jobs split by proof family: Vector mask logic (both
+`vec_int_exec_mask` tasks, 35 minutes), Vector (the vector CSR
 tasks, `vec_vtype_tracker`, `vec_lmul_legality_equiv` and `vec_vmu`, 158
 minutes, sized by its measured plan plus setup under 80%), two Line client links jobs (98 and 80 minutes), Page table walker
 (all 18 `ptw` and `ptw_pbmt_alias` tasks, 360: matching SBY and runner allowances
@@ -1081,6 +1124,7 @@ the failing assertion.
 | `sq_committed_empty` | Committed-empty next state equals the reference over full flush and registered and same-cycle commits. All four final outputs include pending coherent stores, the selected SC write and an arriving cached write |
 | `sq_live_count` | Both per-half live store counters' next values equal the reference arithmetic for each allocation outcome, and their sum equals the full-queue adder form. Each entry's staged removal equals one expression of its causes (the partial-flush kill and failed-SC terms that `sq_valid` uses, the Zicbom free and the completing write), and each half's next value equals the adder form over that expression's entries counted one at a time. Every register value and input is free, with no assumptions. `bmc` runs with the module's default parameters and `bmc_cpu` with the CPU's |
 | `sq_next_same` | The same-sector claim (`o_coherent_next_same`'s next value), formed for each launch outcome and selected by the launch, equals one expression of the cursor entry, sent marks and last write after the cycle's launch and allocation, for every register value and input and with no assumptions. The same check compares each sent register's input with allocation clearing followed by a completing write or a Zicbom drain. `bmc` uses the module's default parameters and `bmc_cpu` the CPU's: trusted dispatch room, precise uncached writes and buffered Normal-memory writes |
+| `vec_int_exec_mask` | VLEN-128 production packed mask executor against independent bit truth tables for all eight operations and four aliases. A symbolic shared VRF with two-cycle reads includes every overlap, legal SEW/LMUL, zero and partial-beat vl, arbitrary vstart, prestart and tail preservation, exact writes and bounded completion. Depth-12 BMC and 24 completed-execution covers; scope and assumptions above |
 | `vec_vtype_tracker` | A surviving allocation of a vector instruction other than configuration (arithmetic, floating point, cryptographic element groups, a vector-to-scalar move, a load or a store) keeps its predicted vstart clear through delayed architectural reload, including checkpoints saved while vtype is unknown. A later retiring CSR supersedes the prediction; full flush discards it, and partial recovery restores the saved ownership. The tracked vtype follows its rule in every cycle: reset, a full flush and a retiring CSR make it unknown; vsetvli and vsetivli install the vtype of their immediate, compared with the specification's rule (vill for a reserved setting or a SEW above LMUL * 64); vsetvl makes it unknown; any other cycle keeps a known vtype; an unknown vtype reloads the architectural vtype exactly when the last three cycles had no reset and no configuration instruction allocating or in flight, and none is in flight now; and a restore returns the vtype that its checkpoint's allocation produced, for one arbitrary watched checkpoint. Assumes an initial reset, no allocation during reset/recovery/CSR retirement, no checkpoint save during recovery, a checkpoint save only while slot 1 allocates (bundles dispatch whole; the core asserts it), restore only of a checkpoint saved since the last full flush, and no restore during reset, a full flush or an architectural reload. Architectural values and the delayed configuration indication are otherwise free. Bounded to 12 frames, and unbounded by property-directed reachability; covers reach reload with older nonzero architectural vstart, checkpoint restore and later CSR retirement, a legal and a vill immediate configuration, a known vtype held, a register-form configuration reloaded with a different vtype, and a restore that makes the vtype known |
 | `vec_lmul_legality_equiv` | `bmc`: `vec_arith_legality`, which forms the queue head's registered legality, equals `vector_arith_illegal` for every vtype and instruction, including floating point and the crypto geometry and architectural group bounds at VLEN 128, 256 and 512; given that value for slot 1's own instruction, dispatch's illegal flag (VECTOR=1) equals the arithmetic rule (which VTOF, `vfmv.f.s`, also takes), the vill rule for VTOX and the nonzero-vstart trap rule. Carry-less multiply, whole-register moves and the scalar inserts (`vmv.s.x`, `vfmv.s.f`) permit nonzero vstart, and element groups permit multiples of four; scalar extraction ignores it, while population and first-set reject it. Covers every vtype, instruction, operation and restart flag; combinational. `prove`: `vec_dispatch_legality`'s registered result matches the head's legality under the current vtype and its instruction's restart classes whenever it is ready, assuming that an unpopped, unflushed queue head keeps its instruction and that a known vtype changes only on an allocation or a flush (the core assertion checks the result at every vector arithmetic allocation); `cover` reaches a ready legal and a ready illegal result. These prove the restructured form against the reference function, not the reference against the specification |
 | `vec_hold_rows` | Range-ordering holds against the vector memory table, driven by a ghost program with two allocations a cycle, flush tag rollback, and retirement only as the head passes. A flushed table entry is freed on the flush edge or the next. Table ranges are fixed once published and can change after reuse. Scalar addresses are written once and confined to four pages, and the starting sequence can place tags near wrap. An older live table entry holds a scalar entry when the vector range or scalar address is unknown, the ranges share a byte, or the scalar entry is atomic. Cache-block entries use their aligned 64-byte block. A settled hold always has such a cause. Once every vector entry is free, every hold is released. Eventual memory completion requires environment fairness. `vhold_lq_bmc` and `vhold_lq_bmc_cover` run to depth 8 with the load queue's address-update port, `vhold_sq_bmc`, `vhold_sq_cursor_bmc`, `vhold_sq_bmc_cover`, and `vhold_sq_cursor_bmc_cover` run to depth 9 with the store queue's per-entry addresses, and `vhold_lq_cover`, `cover`, and `vhold_sq_cursor_cover` retain their 16-frame cover depth. Both cover slot-2 allocation behind a table entry, free and reallocation, table range reuse, settled post-reuse release (`c_range_reuse_settled_release`), unknown-to-known release, tag wrap, a retired table entry, a flush-cleanup entry that overlaps a settled scalar entry without holding it, and a scalar allocation during cleanup. Both cleanup witnesses forbid head advancement on any rollback edge in their traces. The store-queue cover also isolates a hold from a single neighboring sector within a scalar cache block. Each task has a 1,800-second solver limit |

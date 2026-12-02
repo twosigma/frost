@@ -149,6 +149,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 6300,
+    ("vec_int_exec_mask", "bmc"): 600,
+    ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 3000,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
@@ -1382,6 +1384,12 @@ FORMAL_TARGETS = [
         "nonzero-vstart rules. The registered legality and restart classes match "
         "the current queue head whenever it is ready",
         tasks=("bmc", "prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_int_exec_mask.sby",
+        "VLEN-128 packed mask logic matches RVV bit truth tables with prestart and "
+        "tail preservation, every source/destination overlap, and bounded completion",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "vec_vmu.sby",
@@ -6450,6 +6458,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "vec_int_exec_mask": ["bmc", "cover"],
         "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
         "predictor_fetch_contract": ["prove_buffer_source", "prove_slot1_sources"],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
@@ -6660,6 +6669,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # remaining catch-all shards group short partitions under hang backstops
     # and may not hold any multi-hour (> 120 minute) task.
     allowance_shards = (set(dedicated_shards.values()) - {"Store boundary"}) | {
+        "Vector mask logic",
         "Fetch queue and walk-past",
         "Fetch provider and backing BTB",
         "Frontend and predictor",
@@ -6793,6 +6803,16 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             allowance_s,
             shard_timeouts_s[shard_name],
         )
+    mask_ids = {"vec_int_exec_mask_bmc", "vec_int_exec_mask_cover"}
+    assert {
+        node.split("[", 1)[1].rstrip("]")
+        for node in selected_by_shard["Vector mask logic"]
+    } == mask_ids
+    assert len(selected_limits_s["Vector mask logic"]) == len(mask_ids)
+    mask_allowance_s = sum(selected_limits_s["Vector mask logic"])
+    assert 5 * (mask_allowance_s + FORMAL_SHARD_SETUP_S) < (
+        4 * shard_timeouts_s["Vector mask logic"]
+    )
     # Count every proof and mutation, including fallback runner allowances.
     for shard_name, expected_count in (
         ("Fetch queue and walk-past", 5),
@@ -6829,6 +6849,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Block proofs": 184,
         "Payload twin": 304,
         "Floating-point and vector memory": 140,
+        "Vector mask logic": 35,
         "Vector head MMU": 140,
         "Other tasks": 215,
     }
@@ -6936,6 +6957,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("predictor_fetch_contract", "prove_slot1_sources", 193.30),
         ("predictor_fetch_contract", "prove_slot2_sources", 206.40),
         ("predictor_fetch_contract", "prove_targets", 20.02),
+        ("vec_int_exec_mask", "bmc", 180),
+        ("vec_int_exec_mask", "cover", 75),
     ):
         limit_s = sby_timeouts[target_name][task]
         assert limit_s == formal_task_timeout_s(target_name, task), (target_name, task)
@@ -6950,6 +6973,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("rs_payload_twin_cover_cmo_request", "Payload twin"),
         ("vec_vmt_vmt_bmc", "Block proofs"),
         ("vec_vmt_cover", "Block proofs"),
+        ("vec_int_exec_mask_bmc", "Vector mask logic"),
+        ("vec_int_exec_mask_cover", "Vector mask logic"),
         ("fp_forward_wake_bmc", "Floating-point and vector memory"),
         ("ptw_bmc", "Page table walker"),
         ("vec_head_mmu_stride_bmc", "Vector head MMU"),
