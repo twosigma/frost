@@ -41,7 +41,7 @@ def prove(mutation=False):
     """Prove reset, inductive selector equality and all parent observations."""
     work = (
         ROOT
-        / "sim_build/fetchqredesign/provider_equivalence"
+        / "sim_build/fetch_provider_equivalence"
         / ("mutation" if mutation else "reference")
     )
     work.mkdir(parents=True, exist_ok=True)

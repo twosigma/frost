@@ -29,9 +29,10 @@
  * deep. Each parcel carries a last-of-window marker; popping a marked parcel
  * frees its metadata entry.
  *
- * Registered backpressure o_stop_fetch asserts when next occupancy reaches
- * STOP_PARCEL_THRESH (8) or STOP_META_THRESH (6), leaving headroom for both
- * the arriving window and one in-flight fetch. Flush clears all pointers,
+ * Registered backpressure o_stop_fetch uses post-drain parcel occupancy at
+ * STOP_PARCEL_THRESH (8) and pre-drain metadata occupancy, including arrival,
+ * at STOP_META_THRESH (6). This leaves headroom for the arriving window and
+ * one in-flight fetch. Flush clears all pointers,
  * counts, and o_stop_fetch synchronously.
  */
 module fetch_parcel_queue #(
@@ -189,6 +190,7 @@ module fetch_parcel_queue #(
   logic [EntryBits-1:0] ring_view[4];
   logic [4:0] old_ctl[8];
   logic [4:0] incoming_ctl[4];
+  logic [3:0][3:0] unshifted_ctl;
   logic [3:0] push_is_last;
   logic [3:0] bank_we;
   logic [EntryBits-1:0] bank_wdata[4];
@@ -207,6 +209,9 @@ module fetch_parcel_queue #(
   for (genvar k = 0; k < 4; k++) begin : gen_view
     logic [1:0] src_bank, push_idx, push_parcel_idx;
     logic [3:0] bypass_ctl;
+    logic [4:0] raw_ctl;
+    assign raw_ctl = project_ctl({1'b0, i_push_parcels[k]});
+    assign unshifted_ctl[k] = raw_ctl[4:1];
     assign src_bank = head_q[1:0] + 2'(k);
     assign ring_view[k] = bank_rd[src_bank];
     assign old_ctl[k] = head_ctl_q[k] & {5{q_thermo_q[k]}};
@@ -224,12 +229,9 @@ module fetch_parcel_queue #(
     assign o_view_parcels[k] = count_ge_q[k] ?
         ring_view[k][PARCEL_WIDTH-1:0] : i_push_parcels[push_parcel_idx];
     assign o_view_last[k] = count_ge_q[k] ? head_ctl_q[k][0] : push_is_last[push_idx];
-    always_comb begin
-      bypass_ctl = '0;
-      for (int n = 0; n <= k; n++) bypass_ctl |= incoming_ctl[k-n][4:1] & {4{q_low_oh_q[n]}};
-    end
+    assign bypass_ctl = unshifted_ctl[push_parcel_idx];
     assign o_head_ctl[k] = head_ctl_q[k][4:1] & {4{q_thermo_q[k]}};
-    assign o_view_ctl[k] = o_head_ctl[k] | bypass_ctl;
+    assign o_view_ctl[k] = q_thermo_q[k] ? head_ctl_q[k][4:1] : bypass_ctl;
   end
   assign o_ring_last = {head_ctl_q[1][0] && q_thermo_q[1], head_ctl_q[0][0] && q_thermo_q[0]};
 
@@ -260,13 +262,12 @@ module fetch_parcel_queue #(
   typedef struct packed {
     logic [DEPTH-1:0] thermo;
     logic [3:0] low_oh;
-    logic [3:0][1:0] bank_step;
+    logic [3:0][BankRows:0] bank_count;
+    logic [3:0] bank_free;
     logic stop_fetch;
-    logic [PtrBits-1:0] head;
-    logic [3:0][RowBits-1:0] rd_row;
-    logic [3:0][4:0] head_ctl;
+    logic [3:0] head_last;
   } update_t;
-  localparam int UpdateBits = DEPTH + 4 + 8 + 1 + PtrBits + 4 * RowBits + 20;
+  localparam int UpdateBits = DEPTH + 4 + 4 * (BankRows + 1) + 4 + 1 + 4;
   typedef struct packed {
     logic [META_DEPTH:0] meta_count;
     logic [MetaPtrBits-1:0] meta_head;
@@ -374,13 +375,6 @@ module fetch_parcel_queue #(
       localparam bit Arrives = shape_id != 0;
       localparam int Delta = Size - p;
       logic stop_meta;
-      if (p > Size) begin : gen_clamped_head
-        assign prepared_value.head   = q_thermo_q[p-Size-1] ? head_by_pop[p] : tail_by_push[Size];
-        assign prepared_value.rd_row = q_thermo_q[p-Size-1] ? rd_by_pop[p] : wr_by_push[Size];
-      end else begin : gen_full_head
-        assign prepared_value.head   = head_by_pop[p];
-        assign prepared_value.rd_row = rd_by_pop[p];
-      end
       for (genvar k = 0; k < 4; k++) begin : gen_head_ctl
         localparam int Index = p + k;
         logic arriving_last;
@@ -389,9 +383,7 @@ module fetch_parcel_queue #(
           if (Source == 0) assign arriving_last = !q_thermo_q[0];
           else assign arriving_last = q_thermo_q[Source-1] && !q_thermo_q[Source];
         end else assign arriving_last = 1'b0;
-        assign prepared_value.head_ctl[k] = {
-          ctl_suffix[p][k][4:1], old_ctl[Index][0] || arriving_last
-        };
+        assign prepared_value.head_last[k] = old_ctl[Index][0] || arriving_last;
       end
       assign prepared_value.thermo = shift_thermo(q_thermo_q, Delta);
       for (genvar n = 0; n < 4; n++) begin : gen_low
@@ -411,7 +403,16 @@ module fetch_parcel_queue #(
         if (p == 0) assign removed = 1'b0;
         else if (p == 4) assign removed = 1'b1;
         else assign removed = {1'b0, 2'(2'(b) - head_q[1:0])} < 3'(p);
-        assign prepared_value.bank_step[b] = {removed && !added, added && !removed};
+        // Prepare this bank's data before drain and arrival select it.
+        // Simultaneous append and removal leave its occupancy unchanged.
+        always_comb begin
+          if (added && !removed) prepared_value.bank_count[b] = bank_cnt_q[b] << 1;
+          else if (removed && !added)
+            prepared_value.bank_count[b] = (bank_cnt_q[b] >> 1) |
+                {{BankRows{1'b0}}, bank_cnt_q[b][0]};
+          else prepared_value.bank_count[b] = bank_cnt_q[b];
+          prepared_value.bank_free[b] = !prepared_value.bank_count[b][BankRows];
+        end
       end
       // Metadata stop uses PRE-drain occupancy, including this arrival.
       assign stop_meta = |(meta_count_hot_q >> (STOP_META_THRESH - Arrives));
@@ -483,29 +484,73 @@ module fetch_parcel_queue #(
         ((PREPARED_DRAIN && i_push_taken) ? metadata_selected_p[1] : metadata_selected_p[0]);
   end
 
-  // Local occupancy data traverses only this shift selector. Arrival and
-  // drain choose direction separately, so a bank's own count never traverses
-  // the global candidate tables. Retain zero on an over-drain of an empty bank.
-  logic [3:0][BankRows:0] bank_cnt_next;
-  logic [3:0] bank_free_next;
-  for (genvar b = 0; b < 4; b++) begin : gen_local_count
-    (* keep = "true" *) logic up, down;
-    assign up = update_d.bank_step[b][0];
-    assign down = update_d.bank_step[b][1];
-    assign bank_cnt_next[b] =
-        (bank_cnt_q[b] & {(BankRows+1){!up && !down}}) |
-        ((bank_cnt_q[b] << 1) & {(BankRows+1){up}}) |
-        (((bank_cnt_q[b] >> 1) | {{BankRows{1'b0}}, bank_cnt_q[b][0]}) &
-         {(BankRows+1){down}});
-    assign bank_free_next[b] = !bank_cnt_next[b][BankRows];
+  // Non-marker controls depend only on the drain. Share them between the
+  // two arrival shapes instead of routing them through both kept records.
+  localparam int HeadDataBits = 4 * 4;
+  logic [HeadDataBits-1:0] head_data_by_pop[5];
+  (* keep = "true" *) logic [HeadDataBits-1:0] head_data_np, head_data_p;
+  logic [HeadDataBits-1:0] head_data_next;
+  for (genvar p = 0; p <= 4; p++) begin : gen_head_data
+    for (genvar k = 0; k < 4; k++) begin : gen_slot
+      assign head_data_by_pop[p][4*k+:4] = ctl_suffix[p][k][4:1];
+    end
+  end
+  always_comb begin
+    head_data_np = '0;
+    head_data_p  = '0;
+    for (int p = 0; p <= 4; p++) begin
+      head_data_np |= head_data_by_pop[p] & {HeadDataBits{drain_hot_np[p]}};
+      head_data_p |= head_data_by_pop[p] & {HeadDataBits{drain_hot_p[p]}};
+    end
+    head_data_next = i_push_valid ? head_data_p : head_data_np;
   end
 
+  // The normal head and rows are independent of arrival size. A separate
+  // tail fallback preserves clamped over-drains on arbitrary standalone
+  // inputs without duplicating normal addressing in the arrival records.
+  localparam int PositionBits = PtrBits + 4 * RowBits;
+  logic [PositionBits-1:0] position_by_pop[5], position_by_push[5];
+  logic [PositionBits-1:0] position_np_by_pop[5];
+  (* keep = "true" *) logic [PositionBits-1:0] position_np, position_p;
+  logic [PositionBits-1:0] position_arrival[2], position_next;
+  logic [4:0] overdrain_by_size[5];
+  logic overdrain_p[2];
+  for (genvar p = 0; p <= 4; p++) begin : gen_position
+    assign position_by_pop[p]  = {head_by_pop[p], rd_by_pop[p]};
+    assign position_by_push[p] = {tail_by_push[p], wr_by_push[p]};
+    if (p == 0) assign position_np_by_pop[p] = position_by_pop[p];
+    else assign position_np_by_pop[p] = q_thermo_q[p-1] ? position_by_pop[p] : position_by_push[0];
+    for (genvar size = 0; size <= 4; size++) begin : gen_size
+      if (p > size) assign overdrain_by_size[size][p] = !q_thermo_q[p-size-1];
+      else assign overdrain_by_size[size][p] = 1'b0;
+    end
+  end
+  always_comb begin
+    position_np = '0;
+    position_p  = '0;
+    for (int p = 0; p <= 4; p++) begin
+      position_np |= position_np_by_pop[p] & {PositionBits{drain_hot_np[p]}};
+      position_p |= position_by_pop[p] & {PositionBits{drain_hot_p[p]}};
+    end
+  end
+  for (genvar a = 0; a < 2; a++) begin : gen_position_arrival
+    assign overdrain_p[a] = |(overdrain_by_size[arrival_count[a]] & drain_hot_p);
+    assign position_arrival[a] = overdrain_p[a] ? position_by_push[arrival_count[a]] : position_p;
+  end
+  assign position_next = !i_push_valid ? position_np :
+      ((PREPARED_DRAIN && i_push_taken) ? position_arrival[1] : position_arrival[0]);
+
+  logic [3:0][BankRows:0] bank_cnt_next;
+  logic [3:0] bank_free_next;
+  assign bank_cnt_next  = update_d.bank_count;
+  assign bank_free_next = update_d.bank_free;
   logic [PtrBits-1:0] head_next, tail_next;
   logic [3:0][RowBits-1:0] rd_row_next, wr_row_next;
   logic [3:0][4:0] head_ctl_next;
-  assign head_next = update_d.head;
-  assign rd_row_next = update_d.rd_row;
-  assign head_ctl_next = update_d.head_ctl;
+  assign {head_next, rd_row_next} = position_next;
+  for (genvar k = 0; k < 4; k++) begin : gen_head_next
+    assign head_ctl_next[k] = {head_data_next[4*k+:4], update_d.head_last[k]};
+  end
   assign tail_next = !i_push_valid ? tail_q :
       (i_push_taken && PREPARED_DRAIN ? tail_by_push[arrival_count[1]] :
                                       tail_by_push[arrival_count[0]]);
@@ -524,11 +569,11 @@ module fetch_parcel_queue #(
   // These aliases are observations for the existing watched-slot model.
   logic [2:0] meta_freed;
   logic meta_push_eff;
-  assign meta_push_eff = i_push_valid;
+  assign meta_push_eff = i_push_valid && (!PREPARED_DRAIN || push_count != 0);
   always_comb begin
     meta_freed = '0;
     for (int k = 0; k < 4; k++) if (k < pop_cnt_eff) meta_freed += 3'(old_last_valid[k]);
-    if (i_push_valid && count_q < 4 &&
+    if (meta_push_eff && count_q < 4 &&
         count_q + CountBits'(push_count) == CountBits'(requested_pop))
       meta_freed += 3'd1;
   end
@@ -542,7 +587,7 @@ module fetch_parcel_queue #(
       rd_row_q <= '0;
       wr_row_q <= '0;
       for (int b = 0; b < 4; b++) bank_cnt_q[b] <= {{BankRows{1'b0}}, 1'b1};
-      bank_free_q <= 4'b0001111;
+      bank_free_q <= 4'b1111;
       meta_count_hot_q <= {{META_DEPTH{1'b0}}, 1'b1};
       meta_head_q <= '0;
       meta_tail_q <= '0;
@@ -574,9 +619,14 @@ module fetch_parcel_queue #(
   always_ff @(posedge i_clk) begin
     if (i_rst) reset_seen_q <= 1'b1;
     if (reset_seen_q && !i_rst && !i_flush) begin
-      if (!$isunknown({i_push_valid, push_count, count_q, pop_cnt_eff, meta_count_q})) begin
+      if (PREPARED_DRAIN) begin
+        p_drain_np_onehot : assert ($onehot(drain_hot_np));
+        p_drain_p_onehot : assert ($onehot(drain_hot_p));
+      end
+      if (!$isunknown({i_push_valid, push_count, count_q, requested_pop, meta_count_q})) begin
         p_push_count_range : assert (!i_push_valid || (push_count >= 3'd1 && push_count <= 3'd4));
-        p_pop_within_avail : assert (CountBits'(pop_cnt_eff) <= avail_sum);
+        p_pop_count_range : assert (PREPARED_DRAIN || i_pop_count <= 3'd4);
+        p_pop_within_avail : assert (CountBits'(requested_pop) <= avail_sum);
         p_no_parcel_overflow : assert (avail_sum <= CountBits'(DEPTH));
         p_no_meta_overflow :
         assert ((meta_count_q + MetaCountBits'(i_push_valid)) <= MetaCountBits'(META_DEPTH));
@@ -635,9 +685,9 @@ module fetch_parcel_queue #(
       if (i_push_valid) begin
         assume (push_count >= 3'd1 && push_count <= (i_push_shift ? 3'd3 : 3'd4));
       end
-      assume (pop_cnt_eff <= 3'd4);
+      assume (PREPARED_DRAIN ? requested_pop <= 3'd4 : i_pop_count <= 3'd4);
       if (!i_flush) begin
-        assume (CountBits'(pop_cnt_eff) <= avail_sum);
+        assume (CountBits'(requested_pop) <= avail_sum);
         // Backpressure contract: caller respects headroom so ring never overflows.
         assume (avail_sum <= CountBits'(DEPTH));
         assume ((f_mcount_q + MetaCountBits'(i_push_valid)) <= MetaCountBits'(META_DEPTH));

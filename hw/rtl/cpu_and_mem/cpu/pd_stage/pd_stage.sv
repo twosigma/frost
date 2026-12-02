@@ -2103,7 +2103,7 @@ module pd_stage #(
                 !o_from_pd_to_id.fetch_fault && !pd_dir_redirect_1_r && !pd_backing_redirect_r);
       end
       if (!o_from_pd_to_id.inject_nop && (o_from_pd_to_id.illegal_instruction ||
-           (!o_from_pd_to_id.inject_nop && o_from_pd_to_id.is_compressed &&
+           (o_from_pd_to_id.is_compressed &&
             (o_from_pd_to_id.instruction == 32'h0010_0073))) &&
           !o_from_pd_to_id.fetch_fault) begin
         p_reserved_slot_holds_redirect :

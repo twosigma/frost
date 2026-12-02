@@ -32,7 +32,7 @@ from check_fetch_queue_refinement import (  # noqa: E402
     UNROLL_LIMIT,
 )
 
-TASK = ROOT / "sim_build/fetchqredesign/shape_range"
+TASK = ROOT / "sim_build/fetch_shape_range"
 
 
 def lower(top, source_path, observations):

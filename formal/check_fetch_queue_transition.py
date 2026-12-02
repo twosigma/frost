@@ -39,7 +39,7 @@ from check_fetch_queue_refinement import (  # noqa: E402
 
 def prove(reference, name, width, meta, actual, raw):
     """Compare all outputs and all next-state bits under an exact state pairing."""
-    work = ROOT / "sim_build/fetchqredesign/transition_equivalence" / name
+    work = ROOT / "sim_build/fetch_queue_transition" / name
     work.mkdir(parents=True, exist_ok=True)
     if actual:
         width, meta = 93, 668

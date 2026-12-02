@@ -68,6 +68,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("backing_btb", "size_select_four_way"): 60,
     ("fetch_parcel_queue", "bmc"): 3000,
     ("fetch_parcel_queue", "cover"): 60,
+    ("fetch_parcel_queue", "bmc_raw"): 3000,
+    ("fetch_parcel_queue", "cover_raw"): 60,
     ("fetch_shadow_capture", "cover"): 60,
     ("fetch_shadow_capture", "cover_direct"): 60,
     ("fetch_shadow_capture", "prove"): 360,
@@ -81,7 +83,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("predictor_fetch_contract", "cover"): 120,
     ("predictor_fetch_contract", "cover_backing"): 900,
     ("predictor_fetch_contract", "prove_addresses"): 120,
-    ("predictor_fetch_contract", "prove_buffer_source"): 180,
+    ("predictor_fetch_contract", "prove_buffer_source"): 1200,
     ("predictor_fetch_contract", "prove_order"): 120,
     ("predictor_fetch_contract", "prove_slot1_sources"): 480,
     ("predictor_fetch_contract", "prove_slot2_sources"): 480,
@@ -2134,8 +2136,9 @@ FORMAL_TARGETS = [
     FormalTarget(
         "fetch_parcel_queue.sby",
         "Decoupled front-end parcel queue preserves FIFO parcel order, metadata "
-        "ownership, 0-cycle empty and partial bypass, stop-fetch threshold, and flush clearing",
-        tasks=("bmc", "cover"),
+        "ownership, 0-cycle empty and partial bypass, stop-fetch threshold, and flush clearing "
+        "through both prepared and scalar drain interfaces",
+        tasks=("bmc", "cover", "bmc_raw", "cover_raw"),
     ),
     FormalTarget(
         "fp_shim.sby",
@@ -3980,7 +3983,8 @@ SBY_TASKS = [
     ("prove_copy", "Staged address copies sample identical inputs on every edge"),
     ("prove_perf_off", "Unbounded proof with profiling counters absent"),
     ("prove_vector", "Unbounded proof with vector state enabled"),
-    ("bmc_raw", "Bounded equivalence with eight raw-wakeup candidates"),
+    ("bmc_raw", "Bounded checks of the raw-input interface"),
+    ("cover_raw", "Reach queue boundaries through the raw-input interface"),
     ("prove_raw", "Unbounded equivalence with eight raw-wakeup candidates"),
     ("bmc_forward", "Bounded equivalence with store forwarding enabled"),
     ("bmc_forward_only", "Bounded equivalence with store forwarding and no L0"),
@@ -6780,7 +6784,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         )
     # Count every proof and mutation, including fallback runner allowances.
     for shard_name, expected_count in (
-        ("Fetch queue and walk-past", 5),
+        ("Fetch queue and walk-past", 7),
         ("Fetch provider and backing BTB", 14),
         ("Frontend and predictor", 15),
     ):
@@ -6808,7 +6812,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Page table walker": 360,
         "Memory management": 120,
         "Frontend and predictor": 150,
-        "Fetch queue and walk-past": 180,
+        "Fetch queue and walk-past": 240,
         "Fetch provider and backing BTB": 150,
         "Tomasulo wrapper": 234,
         "Block proofs": 184,
@@ -6916,7 +6920,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("predictor_fetch_contract", "cover", 54.15),
         ("predictor_fetch_contract", "cover_backing", 388.71),
         ("predictor_fetch_contract", "prove_addresses", 31.08),
-        ("predictor_fetch_contract", "prove_buffer_source", 59.33),
+        ("predictor_fetch_contract", "prove_buffer_source", 481.00),
         ("predictor_fetch_contract", "prove_order", 45.63),
         ("predictor_fetch_contract", "prove_slot1_sources", 193.30),
         ("predictor_fetch_contract", "prove_slot2_sources", 206.40),

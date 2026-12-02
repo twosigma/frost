@@ -14,7 +14,7 @@ bmc: timeout 180
 cover: timeout 120
 cover_backing: timeout 900
 prove_addresses: timeout 120
-prove_buffer_source: timeout 180
+prove_buffer_source: timeout 1200
 prove_order: timeout 120
 prove_slot1_sources: timeout 480
 prove_slot2_sources: timeout 480
@@ -121,10 +121,14 @@ prove_order: select -assert-count 2 @queue_inv t:$check %i r:FLAVOR=assert %i
 prove_order: chformal -assert2assume @queue_inv
 prove_order: select -set obligations c:contract.p_pair_control c:contract.p_pair_fault c:contract.p_pair_bubble c:contract.p_pd_restore c:contract.p_slot1_cond_clear
 prove_order: select -assert-count 5 @obligations t:$check %i r:FLAVOR=assert %i
+prove_addresses: select -set queue_source c:p_queue_source_on_use
+prove_addresses: select -assert-count 1 @queue_source t:$check %i r:FLAVOR=assert %i
+prove_addresses: chformal -assert2assume @queue_source
+prove_addresses: select -assert-count 2 t:$check r:FLAVOR=assume %i
 prove_addresses: select -set obligations c:contract.p_packet_step c:contract.p_backing_region c:contract.p_backing_by_size
 prove_addresses: select -assert-count 3 @obligations t:$check %i r:FLAVOR=assert %i
 # Prove that every occupied parcel-queue slot was written from a live window
-# with matching predecode sideband. The slot-1, slot-2, and order proofs assume
+# with matching predecode sideband. The address, slot-1, slot-2, and order proofs assume
 # only these proven queue invariants.
 prove_buffer_source: select -set obligations c:p_queue_source_on_use
 prove_buffer_source: select -assert-count 1 @obligations t:$check %i r:FLAVOR=assert %i

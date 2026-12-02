@@ -2041,7 +2041,7 @@ jobs:
           # each job limit; formal/README.md lists the measured task budgets.
           - shard: Fetch queue and walk-past
             pytest_filter: if_prediction_walk_past or fetch_parcel_queue
-            timeout_minutes: 180
+            timeout_minutes: 240
           - shard: Fetch provider and backing BTB
             pytest_filter: fetch_shadow_capture or (backing_btb and not _twin)
             timeout_minutes: 150

@@ -32,7 +32,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-TASK = ROOT / "sim_build/fetchqredesign/refinement"
+TASK = ROOT / "sim_build/fetch_queue_refinement"
 REFERENCE = "2c162d85ef7d04c591f8a1238ab6e58685209bc7"
 QUEUE = "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv"
 IF = "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv"
@@ -116,8 +116,8 @@ def elaborate(
             ),
             "metadata": ("(STOP_META_THRESH - Arrives)", "STOP_META_THRESH"),
             "bank_cancel": (
-                "{removed && !added, added && !removed}",
-                "{removed && !added, added}",
+                "if (added && !removed) prepared_value.bank_count[b]",
+                "if (added) prepared_value.bank_count[b]",
             ),
         }
         before, after = substitutions[mutation]

@@ -1969,8 +1969,8 @@ module if_stage #(
   };
   assign s2_nat_p2 = {view2.parcel, view1.parcel};
   assign s2_nat_p4 = {view3.parcel, view2.parcel};
-  assign s2_instr_p2 = (view1.parcel[1:0] != 2'b11) ? s2_rvc_exp_p2 : s2_nat_p2;
-  assign s2_instr_p4 = (view2.parcel[1:0] != 2'b11) ? s2_rvc_exp_p4 : s2_nat_p4;
+  assign s2_instr_p2 = q_view_ctl[1][3] ? s2_rvc_exp_p2 : s2_nat_p2;
+  assign s2_instr_p4 = q_view_ctl[2][3] ? s2_rvc_exp_p4 : s2_nat_p4;
   assign s2_instr = s1_comp ? s2_instr_p2 : s2_instr_p4;
 
   logic [2:0] s2_source_hot;
@@ -2033,8 +2033,8 @@ module if_stage #(
   assign s2_tage_pv_sel_p4 = view2.hw_in_win[1] ? s2_tage_pv_p4[1] : s2_tage_pv_p4[0];
   assign s2_tage_tk_sel_p2 = view1.hw_in_win[1] ? s2_tage_tk_p2[1] : s2_tage_tk_p2[0];
   assign s2_tage_tk_sel_p4 = view2.hw_in_win[1] ? s2_tage_tk_p4[1] : s2_tage_tk_p4[0];
-  assign s2_fault_p2 = view1.fault || ((view1.parcel[1:0] == 2'b11) && view2.fault);
-  assign s2_fault_p4 = view2.fault || ((view2.parcel[1:0] == 2'b11) && view3.fault);
+  assign s2_fault_p2 = q_view_ctl[1][2] || (!q_view_ctl[1][3] && q_view_ctl[2][2]);
+  assign s2_fault_p4 = q_view_ctl[2][2] || (!q_view_ctl[2][3] && q_view_ctl[3][2]);
   assign s2_tage_valid_p2 = s2_tage_pv_sel_p2 && !s2_fault_p2;
   assign s2_tage_valid_p4 = s2_tage_pv_sel_p4 && !s2_fault_p4;
 
@@ -2073,16 +2073,17 @@ module if_stage #(
     need_two = !ctl[0][2] && !ctl[0][3];
     first_have = need_two ? have[1] : have[0];
     enable = !stall && !trap_hold;
-    // Prepare the four width combinations directly. Each availability flag
-    // includes every earlier parcel, so a complete pair also has slot 1.
+    // Check every required parcel explicitly. This also makes pair validity
+    // imply slot-1 validity for arbitrary occupancy encodings in induction.
     pair_cc = ctl[0][3] && !ctl[0][2] && ctl[0][1] &&
-        ctl[1][0] && !ctl[1][2] && ctl[1][3] && have[1];
+        ctl[1][0] && !ctl[1][2] && ctl[1][3] && have[0] && have[1];
     pair_cn = ctl[0][3] && !ctl[0][2] && ctl[0][1] &&
-        ctl[1][0] && !ctl[1][2] && !ctl[1][3] && !ctl[2][2] && have[2];
+        ctl[1][0] && !ctl[1][2] && !ctl[1][3] && !ctl[2][2] && have[0] && have[1] && have[2];
     pair_nc = !ctl[0][3] && !ctl[0][2] && !ctl[1][2] && ctl[0][1] &&
-        ctl[2][0] && !ctl[2][2] && ctl[2][3] && have[2];
+        ctl[2][0] && !ctl[2][2] && ctl[2][3] && have[0] && have[1] && have[2];
     pair_nn = !ctl[0][3] && !ctl[0][2] && !ctl[1][2] && ctl[0][1] &&
-        ctl[2][0] && !ctl[2][2] && !ctl[2][3] && !ctl[3][2] && have[3];
+        ctl[2][0] && !ctl[2][2] && !ctl[2][3] && !ctl[3][2] &&
+        have[0] && have[1] && have[2] && have[3];
     result.s1_valid = !trap_hold && first_have;
     result.s2_valid = !trap_hold && (pair_cc || pair_cn || pair_nc || pair_nn);
     result.drain_hot[0] = stall || !result.s1_valid;
@@ -2419,12 +2420,24 @@ module if_stage #(
   end
 
   initial begin
+    parcel_t control_probe;
+    logic [4:0] projected;
     if ($bits(check_parcel) != ParcelBits)
       $fatal(
           1, "if_stage: ParcelBits (%0d) != $bits(parcel_t) (%0d)", ParcelBits, $bits(check_parcel)
       );
     if ($bits(check_meta) != MetaBits)
       $fatal(1, "if_stage: MetaBits (%0d) != $bits(meta_t) (%0d)", MetaBits, $bits(check_meta));
+    // Walking zeros exercise both raw compression bits as well as each
+    // named control field, detecting a future parcel-layout change.
+    for (int bit_idx = 0; bit_idx < ParcelBits; bit_idx++) begin
+      control_probe = parcel_t'(~(ParcelBits'(1) << bit_idx));
+      projected = u_parcel_queue.project_ctl({1'b0, control_probe});
+      p_control_projection_layout :
+      assert (projected[4:1] == {control_probe.parcel[1:0] != 2'b11,
+          control_probe.fault, control_probe.allows_slot2_after, control_probe.slot2_start_valid})
+      else $fatal(1, "if_stage: queue control offsets disagree with parcel_t");
+    end
   end
 
   always_ff @(posedge i_clk) begin
