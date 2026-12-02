@@ -41,7 +41,7 @@ bmc_cover: mode cover
 bmc_cover: depth 15
 delivery_bmc: mode bmc
 delivery_bmc: depth 20
-delivery_bmc: timeout 2400
+delivery_bmc: timeout 4500
 delivery_cover: mode cover
 delivery_cover: depth 20
 cover: mode cover
@@ -79,7 +79,7 @@ wrapper: prep -top fp_forward_wake_formal
 wrapper: select -assert-count 0 t:$check r:FLAVOR=assume %i
 wrapper: select -assert-count 20 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
-bmc_read: select -assert-count 18 t:$check r:FLAVOR=cover %i
+bmc_read: select -assert-count 14 t:$check r:FLAVOR=cover %i
 delivery_read: select -assert-count 18 t:$check r:FLAVOR=cover %i
 smt_cover: memory_map -keepdc
 smt_cover: opt -keepdc

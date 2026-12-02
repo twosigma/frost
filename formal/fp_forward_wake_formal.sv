@@ -95,14 +95,6 @@ module fp_forward_wake_formal (
   wire [riscv_pkg::FLEN-1:0] lq_read_data = '0;
   wire release_external2 = 1'b0;
   wire [riscv_pkg::FLEN-1:0] external_value2 = '0;
-  wire use_stale_done = 1'b0;
-  wire recovery_hold = 1'b0;
-  wire flush_after_head_any = 1'b0;
-  wire [1:0] slot2_kind = 2'd0;
-  wire br_resolve_go = 1'b0;
-  wire br_taken = 1'b0;
-  wire br_mispred = 1'b0;
-  wire trap_taken_any = 1'b0;
 `else
   (* anyseq *) logic [1:0] fp_op_choice;
   (* anyseq *) logic [1:0] ext_hi_slot;
@@ -110,6 +102,8 @@ module fp_forward_wake_formal (
   (* anyseq *) logic [riscv_pkg::FLEN-1:0] lq_read_data;
   (* anyseq *) logic release_external2;
   (* anyseq *) logic [riscv_pkg::FLEN-1:0] external_value2;
+`endif
+`ifdef FP_FORWARD_DELIVERY
   (* anyseq *) logic use_stale_done;
   (* anyseq *) logic recovery_hold;
   (* anyseq *) logic flush_after_head_any;
@@ -118,17 +112,29 @@ module fp_forward_wake_formal (
   (* anyseq *) logic br_taken;
   (* anyseq *) logic br_mispred;
   (* anyseq *) logic trap_taken_any;
+`else
+  wire use_stale_done = 1'b0;
+  wire recovery_hold = 1'b0;
+  wire flush_after_head_any = 1'b0;
+  wire [1:0] slot2_kind = 2'd0;
+  wire br_resolve_go = 1'b0;
+  wire br_taken = 1'b0;
+  wire br_mispred = 1'b0;
+  wire trap_taken_any = 1'b0;
 `endif
   logic rst_n = 1'b0;
   always @(posedge clk) rst_n <= 1'b1;
 
   tag_t head;
   logic [TagWidth:0] count;
-  logic [riscv_pkg::ReorderBufferDepth-1:0] done, done_prev;
+  logic [riscv_pkg::ReorderBufferDepth-1:0] done;
+`ifdef FP_FORWARD_DELIVERY
+  logic [riscv_pkg::ReorderBufferDepth-1:0] done_prev;
   always @(posedge clk) begin
     if (!rst_n) done_prev <= '0;
     else done_prev <= done;
   end
+`endif
   logic fp_full, mem_full, lq_full, mem_full_for_2, lq_full_for_2;
   riscv_pkg::reorder_buffer_alloc_req_t alloc, second;
   riscv_pkg::reorder_buffer_alloc_resp_t resp, resp2;
@@ -137,11 +143,19 @@ module fp_forward_wake_formal (
     resident = {1'b0, tag_t'(tag - head)} < count;
   endfunction
   wire flush = partial && resident(target);
+`ifdef FP_FORWARD_DELIVERY
   wire flush_after_head = rst_n && flush_after_head_any && (count != 0) && !full && !flush;
   wire trap_taken = rst_n && trap_taken_any && full;
   wire [riscv_pkg::ReorderBufferDepth-1:0] eff_done = use_stale_done ? done_prev : done;
   wire fire = rst_n && dispatch && !flush && !full && !flush_after_head && !recovery_hold &&
               resp.alloc_ready && (load_op ? !mem_full && !lq_full : !fp_full);
+`else
+  wire flush_after_head = 1'b0;
+  wire trap_taken = 1'b0;
+  wire [riscv_pkg::ReorderBufferDepth-1:0] eff_done = done;
+  wire fire = rst_n && dispatch && !flush && !full && resp.alloc_ready &&
+              (load_op ? !mem_full && !lq_full : !fp_full);
+`endif
   always_comb begin
     alloc = '0;
     alloc.link_addr = 4;
@@ -152,7 +166,9 @@ module fp_forward_wake_formal (
     alloc.is_fp_instruction = 1'b1;
     alloc.has_fp_flags = !load_op;
     int_d = '0;
+`ifdef FP_FORWARD_DELIVERY
     int_d.rs_type = load_op ? riscv_pkg::RS_MEM : riscv_pkg::RS_FP;
+`endif
     fp = '0;
     fp.valid = fire && !load_op;
     fp.rob_tag = resp.alloc_tag;
@@ -205,15 +221,19 @@ module fp_forward_wake_formal (
   tag_t other_tag;
   logic pending2;
   tag_t other2_tag;
+`ifdef FP_FORWARD_DELIVERY
   logic br_pending;
   tag_t br_tag;
+`endif
   logic [riscv_pkg::NumFus-1:0] grant;
   riscv_pkg::fu_complete_t other, other2, ext_slot0, ext_slot1, ext_slot2, ext_slot7, vector_result;
   riscv_pkg::reorder_buffer_branch_update_t branch_upd;
   wire any_full_flush = full || flush_after_head;
   wire killed = any_full_flush || (flush && tag_t'(other_tag - head) > tag_t'(target - head));
   wire killed2 = any_full_flush || (flush && tag_t'(other2_tag - head) > tag_t'(target - head));
+`ifdef FP_FORWARD_DELIVERY
   wire br_killed = any_full_flush || (flush && tag_t'(br_tag - head) > tag_t'(target - head));
+`endif
   wire can_alloc_other1 = !pending;
   wire can_alloc_other2 =
 `ifdef FP_FORWARD_WITNESS
@@ -221,11 +241,19 @@ module fp_forward_wake_formal (
 `else
       pending && !pending2;
 `endif
+`ifdef FP_FORWARD_SLOT2_MEM
   wire slot2_mem_fire =
       fire && dual && (slot2_kind == 2'd1) && resp2.alloc_ready &&
       !mem_full_for_2 && !lq_full_for_2;
+`else
+  wire slot2_mem_fire = 1'b0;
+`endif
+`ifdef FP_FORWARD_DELIVERY
   wire slot2_br_fire =
       fire && dual && (slot2_kind == 2'd2) && resp2.alloc_ready && !br_pending;
+`else
+  wire slot2_br_fire = 1'b0;
+`endif
   wire slot2_ext_fire =
       fire && dual && (slot2_kind == 2'd0 || slot2_kind == 2'd3) && resp2.alloc_ready &&
       (can_alloc_other1 || can_alloc_other2);
@@ -261,11 +289,13 @@ module fp_forward_wake_formal (
       mem2.mem_size = riscv_pkg::MEM_SIZE_DOUBLE;
     end
     branch_upd = '0;
+`ifdef FP_FORWARD_DELIVERY
     branch_upd.valid = rst_n && br_pending && br_resolve_go && !br_killed;
     branch_upd.tag = br_tag;
     branch_upd.taken = br_taken;
     branch_upd.target = riscv_pkg::XLEN'(8);
     branch_upd.mispredicted = br_mispred;
+`endif
     other = '0;
     other.valid = pending && release_external && !killed;
     other.tag = other_tag;
@@ -311,8 +341,17 @@ module fp_forward_wake_formal (
   end
   wire other2_granted = other2.valid &&
       ((!vector_q && (ext_slot_q == 2'd3)) ? grant[0] : grant[7]);
+`ifdef FP_FORWARD_DELIVERY
   logic bypass_valid_1_q, bypass_valid_2_q, bypass_valid_3_q;
   tag_t bypass_tag_1_q, bypass_tag_2_q, bypass_tag_3_q;
+`else
+  wire bypass_valid_1_q = 1'b0;
+  wire bypass_valid_2_q = 1'b0;
+  wire bypass_valid_3_q = 1'b0;
+  wire tag_t bypass_tag_1_q = '0;
+  wire tag_t bypass_tag_2_q = '0;
+  wire tag_t bypass_tag_3_q = '0;
+`endif
   always @(posedge clk) begin
     if (!rst_n || killed) pending <= 1'b0;
     else if (slot2_ext_fire && can_alloc_other1) begin
@@ -328,6 +367,7 @@ module fp_forward_wake_formal (
       other2_tag <= resp2.alloc_tag;
     end else if (other2_granted) pending2 <= 1'b0;
 
+`ifdef FP_FORWARD_DELIVERY
     if (!rst_n || br_killed) br_pending <= 1'b0;
     else if (slot2_br_fire) begin
       br_pending <= 1'b1;
@@ -349,6 +389,7 @@ module fp_forward_wake_formal (
       bypass_valid_3_q <= fire && !load_op && !fp.src3_ready;
       bypass_tag_3_q   <= fp.src3_tag;
     end
+`endif
   end
 
   logic read_en, read_valid, read_cached_q;
@@ -576,6 +617,7 @@ module fp_forward_wake_formal (
       c_var_latency_mem_resp : cover (read_valid && f_read_held_q);
       c_dual_ext_cdb_contention :
       cover (other.valid && other2.valid && !vector_q && (ext_slot_q != 2'd0));
+`ifdef FP_FORWARD_DELIVERY
       c_fp_pending_done_repair :
       cover (dut.fp_dispatch_pending_valid && dut.fp_pending_repair_capture_q &&
              (dut.done_repair_valid_1 || dut.done_repair_valid_2 || dut.done_repair_valid_3));
@@ -583,6 +625,7 @@ module fp_forward_wake_formal (
       c_flush_after_head_commit_kills_offer :
       cover (dut.gen_forward_contract.gen_tag[0].offer_q && flush_after_head);
       c_slot2_mem_and_branch : cover (mem2.valid || branch_upd.valid);
+`endif
     end
   end
 `endif

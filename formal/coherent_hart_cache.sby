@@ -85,10 +85,10 @@ owned_cover: read -formal -D COH_MAINT_OWNED -D COH_MAINT_OWNED_COVER -sv cohere
 coh_hart_maint_cover: read -formal -D COH_MAINT_COVER -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
 retained: read -formal -D COH_MAINT_COVER -D COH_MAINT_RETAINED -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
 four: read -formal -D COH_MAINT_COVER -D COH_MAINT_FOUR -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
-four_free_bmc: read -formal -D COH_MAINT_FOUR -D COH_MAINT_FREE_COVER -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
+four_free_bmc: read -formal -D COH_MAINT_COVER -D COH_MAINT_FOUR -D COH_MAINT_FREE_COVER -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
 four_free_cover: read -formal -D COH_MAINT_COVER -D COH_MAINT_FOUR -D COH_MAINT_FREE_COVER -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
 covers: chparam -set COVER_MODE 1 coherent_hart_cache_formal
-four_free_cover: chparam -set COVER_MODE 1 coherent_hart_cache_formal
+four_free: chparam -set COVER_MODE 1 coherent_hart_cache_formal
 snapshot_cover: chparam -set COVER_MODE 1 coherent_hart_cache_formal
 bounded: chparam -set COVER_MODE 1 coherent_hart_cache_formal
 hierarchy -top coherent_hart_cache_formal

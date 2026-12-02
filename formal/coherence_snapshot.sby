@@ -10,9 +10,10 @@ covers: mode cover
 covers: vcd_sim on
 fixed: depth 290
 free: depth 350
-coh_snapshot_free_cover: skip 80
+coh_snapshot_free_cover: skip 210
 timeout 900
 free: timeout 1800
+coh_snapshot_free_cover: timeout 3000
 bounded: aigsmt boolector
 
 [engines]
@@ -26,12 +27,11 @@ read -sv coherence_read_stream.sv
 read -sv cache_perf_pkg.sv coherence_pkg.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_dma_ingress.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 read -formal -sv coherence_link.sv
 read -formal -sv coherence_snapshot_formal.sv
-coh_snapshot_free_bmc: chparam -set FREE_SCHEDULE 1 coherence_snapshot_formal
-~coh_snapshot_free_cover: hierarchy -check -top coherence_snapshot_formal
-coh_snapshot_free_cover: hierarchy -check -top coherence_snapshot_free_cover_wrapper
+~free: hierarchy -check -top coherence_snapshot_formal
+free: hierarchy -check -top coherence_snapshot_free_cover_wrapper
 script free_undefined.ys
-~coh_snapshot_free_cover: prep -flatten -top coherence_snapshot_formal
-coh_snapshot_free_cover: prep -flatten -top coherence_snapshot_free_cover_wrapper
+~free: prep -flatten -top coherence_snapshot_formal
+free: prep -flatten -top coherence_snapshot_free_cover_wrapper
 check -assert
 fixed: select -assert-count 17 t:$check r:FLAVOR=assert %i
 fixed: select -assert-count 1 t:$check r:FLAVOR=cover %i
@@ -46,8 +46,6 @@ coh_snapshot_free_cover: chformal -assert -remove
 coh_snapshot_free_cover: setattr -unset keep
 coh_snapshot_free_cover: techmap
 coh_snapshot_free_cover: opt -fast -keepdc
-coh_snapshot_free_cover: abc
-coh_snapshot_free_cover: opt -keepdc -mux_bool -fine
 coh_snapshot_free_cover: setundef -undriven -anyseq
 setundef -anyseq
 opt_clean

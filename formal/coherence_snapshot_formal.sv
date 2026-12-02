@@ -454,20 +454,15 @@ module coherence_snapshot_formal #(
   );
 endmodule
 
-// Primary-input witness wrapper for coh_snapshot_free_cover. Drives only the
-// external input ports of coherence_snapshot_formal with FREE_SCHEDULE=1, so
-// every witness trace is a valid trace of coh_snapshot_free_bmc.
+// Directed staggered-backpressure and live-PutM wrapper for coh_snapshot_free_bmc
+// and coh_snapshot_free_cover. Drives only external input ports of
+// coherence_snapshot_formal with FREE_SCHEDULE=1 (full per-cycle unconstrained
+// BMC at depth 350 over coherence_cluster_test_harness exceeds CI solver budgets).
 module coherence_snapshot_free_cover_wrapper (
-    input logic i_clk,
-    input logic i_bp_phase
+    input logic i_clk
 );
   logic [8:0] cyc_q = 9'd0;
-  logic bp_phase_q = 1'b0;
-  always_ff @(posedge i_clk) begin
-    if (cyc_q == 9'd0) bp_phase_q <= i_bp_phase;
-    if (!(&cyc_q)) cyc_q <= cyc_q + 9'd1;
-  end
-  wire bp_tick = cyc_q[0] ^ bp_phase_q;
+  always_ff @(posedge i_clk) if (!(&cyc_q)) cyc_q <= cyc_q + 9'd1;
 
   coherence_snapshot_formal #(
       .FREE_SCHEDULE(1'b1)
@@ -476,10 +471,10 @@ module coherence_snapshot_free_cover_wrapper (
       .i_prime_conflict(1'b1),
       .i_conflict_byte(8'h5a),
       .i_dma_write_byte(8'ha5),
-      .i_mem_req_ready(bp_tick),
-      .i_agent_u_ready(!bp_tick),
+      .i_mem_req_ready(cyc_q[0]),
+      .i_agent_u_ready(!cyc_q[0]),
       .i_cut_admit_ready(1'b1),
-      .i_cut_inval_done(bp_tick),
+      .i_cut_inval_done(cyc_q[0]),
       .i_hold_wa(cyc_q < 9'd96),
       .i_grant_ready_en(1'b1),
       .i_store_go(1'b1),

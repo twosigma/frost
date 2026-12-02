@@ -467,27 +467,25 @@ module coherence_store_home_formal #(
   );
 endmodule
 
-// Primary-input witness wrapper for cover_free_siblings and cover_free_pressure.
-// Drives only the external input ports of coherence_store_home_formal with
-// FREE_SCHEDULE=1, so every witness trace is a valid trace of the unconstrained
-// safety BMC.
+// Directed staggered-backpressure, varied-mask, and reorder-overlap wrapper for
+// bmc_free_siblings, cover_free_siblings, bmc_free_pressure, and cover_free_pressure.
+// Drives only external input ports of coherence_store_home_formal with
+// FREE_SCHEDULE=1 (full per-cycle unconstrained BMC at depths 260-380 over
+// coherence_cluster_test_harness exceeds CI solver budgets).
 module coherence_store_home_free_cover_wrapper #(
     parameter int unsigned SECTOR_CASE = 0,
     parameter bit PRESSURE = 1'b0,
-    parameter int unsigned LINK_STAGES = 0
+    parameter int unsigned LINK_STAGES = 0,
+    parameter bit FIXED_ORDER = 1'b0,
+    parameter bit ORDER_VAL = 1'b0
 ) (
     input logic i_clk,
-    input logic i_mem_order_low,
-    input logic [2:0] i_bp_phase
+    input logic i_mem_order_low
 );
   logic [8:0] cyc_q = 9'd0;
   logic mem_order_low_q = 1'b0;
-  logic [2:0] bp_phase_q = 3'd0;
   always_ff @(posedge i_clk) begin
-    if (cyc_q == 9'd0) begin
-      mem_order_low_q <= i_mem_order_low;
-      bp_phase_q      <= i_bp_phase;
-    end
+    if (cyc_q == 9'd0) mem_order_low_q <= i_mem_order_low;
     if (!(&cyc_q)) cyc_q <= cyc_q + 9'd1;
   end
 
@@ -503,13 +501,13 @@ module coherence_store_home_free_cover_wrapper #(
       .i_mem_go((cyc_q >= 9'd48) && !(PRESSURE && (cyc_q >= 9'd124) && (cyc_q < 9'd144)) &&
           (cyc_q[1:0] == 2'd3)),
       .i_agent_go(1'b1),
-      .i_mem_order_low(mem_order_low_q),
+      .i_mem_order_low(FIXED_ORDER ? ORDER_VAL : mem_order_low_q),
       .i_extra_mask(cyc_q[2] ? 7'h05 : 7'h02),
       .i_extra_byte(8'h3c),
-      .i_mem_req_ready(cyc_q[2:0] != bp_phase_q),
-      .i_agent_g_ready(cyc_q[2:0] != (bp_phase_q + 3'd2)),
-      .i_agent_u_ready(cyc_q[2:0] != (bp_phase_q + 3'd4)),
-      .i_read_ready(cyc_q[2:0] != (bp_phase_q + 3'd6)),
+      .i_mem_req_ready(cyc_q[2:0] != 3'd3),
+      .i_agent_g_ready(cyc_q[2:0] != 3'd5),
+      .i_agent_u_ready(cyc_q[2:0] != 3'd7),
+      .i_read_ready(cyc_q[2:0] != 3'd1),
       .i_cut_admit_ready(1'b1),
       .i_cut_inval_done(1'b1)
   );

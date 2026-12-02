@@ -1630,9 +1630,9 @@ jobs:
               coherence_store_bank or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))
             timeout_minutes: 300
-          # Free-schedule four-way hart maintenance BMC/cover and the owned-lemma
-          # cover: 140 minutes of allowances plus ten minutes for setup stay
-          # below 80% of the 195-minute job.
+          # Four-record hart maintenance extended-cover BMC/cover and the
+          # owned-lemma cover: 140 minutes of allowances plus ten minutes for
+          # setup stay below 80% of the 195-minute job.
           - shard: Coherence hart maintenance free
             pytest_filter: coh_hart_maint_four_free_ or coh_hart_maint_owned_cover
             timeout_minutes: 195
@@ -1645,18 +1645,18 @@ jobs:
               (fast or control4 or ways4 or ultra or prefetch or dispatch)
             timeout_minutes: 345
           # Four-way and UltraRAM home control proofs, BMCs and covers plus
-          # prefetch and dispatch covers: 205 minutes of allowances plus ten
-          # minutes for setup stay below 80% of the 275-minute job.
+          # prefetch and dispatch covers: 270 minutes of allowances plus ten
+          # minutes for setup stay below 80% of the 355-minute job.
           - shard: Coherence home four-way and UltraRAM
             pytest_filter: >-
               coherence_home_coh_home_ and not fast and
               (control4 or ways4 or ultra or prefetch or dispatch)
-            timeout_minutes: 275
-          # Direct-tag-launch home task limits total 150 minutes; with ten
-          # minutes for setup they stay below 80% of the 205-minute job.
+            timeout_minutes: 355
+          # Direct-tag-launch home task limits total 215 minutes; with ten
+          # minutes for setup they stay below 80% of the 290-minute job.
           - shard: Coherence home fast
             pytest_filter: coherence_home_coh_home_ and fast
-            timeout_minutes: 205
+            timeout_minutes: 290
           - shard: Coherence store lookup banks
             pytest_filter: coherence_array_progress or coherence_store_bank
             timeout_minutes: 152
@@ -1680,12 +1680,12 @@ jobs:
             pytest_filter: >-
               coherence_store_home and not (coherence_store_home_link or _free_)
             timeout_minutes: 240
-          # Free-schedule store-home sibling and pressure BMCs and covers:
-          # 190 minutes of allowances plus ten minutes for setup stay below 80%
-          # of the 260-minute job.
+          # Staggered-ready store-home sibling and pressure BMCs and covers:
+          # 275 minutes of allowances plus ten minutes for setup stay below 80%
+          # of the 360-minute job (79.17%).
           - shard: Coherence store home free
             pytest_filter: coherence_store_home and _free_
-            timeout_minutes: 260
+            timeout_minutes: 360
           # The link proofs, and the store-home composition with one register
           # stage between the L1D and the home. The sibling BMC's two
           # watched-byte cases (15 minutes each) share a job with the cover;
@@ -1696,11 +1696,11 @@ jobs:
               (coherence_store_home_link and not coherence_store_home_link_bmc_pressure)
             timeout_minutes: 200
           # Composed SC write-allocate induction proofs (four link depths) and
-          # general-input BMC/cover: 145 minutes of allowances plus ten minutes
-          # for setup stay below 80% of the 200-minute job.
+          # bounded depth-56 general-input BMC/cover: 150 minutes of allowances
+          # plus ten minutes for setup stay below 80% of the 205-minute job.
           - shard: Coherence SC write-allocate proofs
             pytest_filter: coherence_sc_wa and (prove or general)
-            timeout_minutes: 200
+            timeout_minutes: 205
           # Composed SC write-allocate covers across four link depths: 190
           # minutes of allowances plus ten minutes for setup stay below 80% of
           # the 260-minute job.
@@ -2080,15 +2080,16 @@ jobs:
             timeout_minutes: 120
           # The load queue's own proofs and port-1 AMO mutation checks, split
           # into two jobs sized by summed task allowances plus ten minutes of
-          # setup below 80% of each limit (145 minutes plus mutations in 215,
-          # and 185 minutes in 250 for core-config, probe-launch and age-order).
+          # setup below 80% of each limit (202 minutes including mutations in
+          # 275, and 185 minutes in 250 for core-config, probe-launch and
+          # age-order).
           - shard: Load queue
             pytest_filter: >-
               (load_queue_ and not
               (load_queue_amo or bmc_core_config or cover_core_config or
               bmc_probe_launch or bmc_age_order) and not
               (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations
-            timeout_minutes: 215
+            timeout_minutes: 275
           - shard: Load queue core and age
             pytest_filter: >-
               load_queue_ and

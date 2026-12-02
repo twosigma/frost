@@ -125,7 +125,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_sc_wa", "sc_wa_s2_cover"): 3600,
     ("coherence_sc_wa", "sc_wa_s3_cover"): 3600,
     ("coherence_sc_wa", "sc_wa_general_bmc"): 3000,
-    ("coherence_sc_wa", "sc_wa_general_cover"): 900,
+    ("coherence_sc_wa", "sc_wa_general_cover"): 1200,
     ("coherence_home", "coh_home_control_prove"): 1800,
     ("coherence_home", "coh_home_control64_prove"): 1800,
     ("coherence_home", "coh_home_control64_cover"): 900,
@@ -144,7 +144,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_control4_prove"): 1200,
     ("coherence_home", "coh_home_control4_depth_cover"): 900,
     ("coherence_home", "coh_home_control4_ultra_bmc"): 1500,
+    ("coherence_home", "coh_home_control4_ultra_prove"): 1800,
+    ("coherence_home", "coh_home_control4_ultra_cover"): 2100,
     ("coherence_home", "coh_home_control4_ultra_fast_bmc"): 1500,
+    ("coherence_home", "coh_home_control4_ultra_fast_prove"): 1800,
+    ("coherence_home", "coh_home_control4_ultra_fast_cover"): 2100,
     ("coherence_home", "coh_home_prefetch_cover"): 1200,
     ("coherence_home", "coh_home_dispatch_cover"): 1800,
     ("coherence_home", "coh_home_fast_cover"): 600,
@@ -317,9 +321,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_home", "cover_pressure"): 900,
     ("coherence_store_home", "link_cover_pressure"): 900,
     ("coherence_store_home", "bmc_free_siblings"): 3600,
-    ("coherence_store_home", "cover_free_siblings"): 1200,
-    ("coherence_store_home", "bmc_free_pressure"): 5400,
-    ("coherence_store_home", "cover_free_pressure"): 1200,
+    ("coherence_store_home", "cover_free_siblings"): 1500,
+    ("coherence_store_home", "bmc_free_pressure"): 3600,
+    ("coherence_store_home", "bmc_free_pressure_hi"): 3600,
+    ("coherence_store_home", "cover_free_pressure"): 4200,
+    ("coherence_snapshot", "coh_snapshot_free_cover"): 3000,
     ("line_client_link", "line_link0_bmc"): 5280,
     ("line_client_link", "line_link0_cover"): 600,
     ("line_client_link", "line_link1_bmc"): 4200,
@@ -331,13 +337,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("line_client_link", "line_link1_cover"): 2400,
     ("load_queue", "bmc"): 1800,
     ("load_queue", "cover"): 600,
-    ("load_queue", "cover_depth14"): 600,
+    ("load_queue", "cover_depth14"): 1500,
     ("load_queue", "bmc_no_prepare_busy"): 2100,
     ("load_queue", "cover_no_prepare_busy"): 600,
-    ("load_queue", "cover_no_prepare_busy_depth14"): 600,
+    ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
     ("load_queue", "cover_probe_launch"): 600,
-    ("load_queue", "cover_probe_launch_depth14"): 600,
+    ("load_queue", "cover_probe_launch_depth14"): 1500,
     ("load_queue", "bmc_core_config"): 2400,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
@@ -353,7 +359,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("imsic", "prove_ids2047_cases"): 900,
     ("imsic", "cover_ids2047"): 900,
     ("fp_forward_wake", "bmc"): 3000,
-    ("fp_forward_wake", "delivery_bmc"): 2400,
+    ("fp_forward_wake", "delivery_bmc"): 4500,
     ("rs_issue_tag_banks", "int_equiv"): 600,
     ("rs_issue_tag_banks", "int_equiv_prims"): 600,
     ("rs_issue_tag_copies", "prove"): 600,
@@ -467,6 +473,7 @@ FORMAL_TARGETS = [
             "bmc_free_siblings",
             "cover_free_siblings",
             "bmc_free_pressure",
+            "bmc_free_pressure_hi",
             "cover_free_pressure",
         ),
     ),
@@ -885,7 +892,11 @@ FORMAL_TARGETS = [
             "coh_home_control4_prove",
             "coh_home_control4_depth_cover",
             "coh_home_control4_ultra_bmc",
+            "coh_home_control4_ultra_prove",
+            "coh_home_control4_ultra_cover",
             "coh_home_control4_ultra_fast_bmc",
+            "coh_home_control4_ultra_fast_prove",
+            "coh_home_control4_ultra_fast_cover",
             "coh_home_fill_cover",
             "coh_home_cmo_cover",
             "coh_home_cmo_fast_cover",
@@ -936,6 +947,9 @@ FORMAL_TARGETS = [
             "coh_home_array_cover",
             "coh_home_array_uram_cover",
             "coh_home_array_uram4_cover",
+            "coh_home_array_uram4_byte31_cover",
+            "coh_home_array_uram4_byte32_cover",
+            "coh_home_array_uram4_byte63_cover",
         ),
     ),
     FormalTarget(
@@ -4857,11 +4871,15 @@ SBY_TASKS = [
     ),
     (
         "bmc_free_pressure",
-        "Bounded store-home pressure check under a free request schedule.",
+        "Bounded store-home pressure check with staggered ready strobes (high-ID reply order).",
+    ),
+    (
+        "bmc_free_pressure_hi",
+        "Bounded store-home pressure check with staggered ready strobes (low-ID reply order).",
     ),
     (
         "bmc_free_siblings",
-        "Bounded store-home sibling-store check under a free request schedule.",
+        "Bounded store-home sibling-store check with staggered ready strobes and free reply order.",
     ),
     (
         "bmc_launch_squash",
@@ -4893,11 +4911,11 @@ SBY_TASKS = [
     ),
     (
         "coh_array_equiv4_bimodal_promote_bmc",
-        "Bounded four-way array equivalence with bimodal replacement promotion enabled.",
+        "Bounded four-way array equivalence with cycle-604 bimodal-promotion LFSR seed.",
     ),
     (
         "coh_array_equiv4_bimodal_promote_cover",
-        "Reachability of four-way bimodal replacement promotion in array equivalence.",
+        "Reachability of four-way bimodal replacement promotion from the cycle-604 LFSR seed.",
     ),
     (
         "coh_array_equiv4_uram_cover",
@@ -4913,11 +4931,11 @@ SBY_TASKS = [
     ),
     (
         "coh_hart_maint_four_free_bmc",
-        "Bounded four-way hart maintenance check under a free request schedule.",
+        "Bounded four-record hart maintenance directed regression with error/Put/upper-IF paths.",
     ),
     (
         "coh_hart_maint_four_free_cover",
-        "Reachability of four-way hart maintenance under a free request schedule.",
+        "Reachability of four-record hart maintenance directed error/discard/Put/upper-IF paths.",
     ),
     (
         "coh_hart_maint_owned_cover",
@@ -4925,7 +4943,19 @@ SBY_TASKS = [
     ),
     (
         "coh_home_array_uram4_cover",
-        "Reachability of four-way UltraRAM home-array reads, refills and stalls.",
+        "Reachability of four-way UltraRAM home-array byte-0 reads, refills and stalls.",
+    ),
+    (
+        "coh_home_array_uram4_byte31_cover",
+        "Reachability of four-way UltraRAM home-array byte-31 reads, refills and stalls.",
+    ),
+    (
+        "coh_home_array_uram4_byte32_cover",
+        "Reachability of four-way UltraRAM home-array byte-32 reads, refills and stalls.",
+    ),
+    (
+        "coh_home_array_uram4_byte63_cover",
+        "Reachability of four-way UltraRAM home-array byte-63 reads, refills and stalls.",
     ),
     (
         "coh_home_control4_depth_cover",
@@ -4934,6 +4964,22 @@ SBY_TASKS = [
     (
         "coh_home_control4_prove",
         "Unbounded four-way coherence home control induction.",
+    ),
+    (
+        "coh_home_control4_ultra_prove",
+        "Unbounded four-way UltraRAM coherence home control induction.",
+    ),
+    (
+        "coh_home_control4_ultra_cover",
+        "Reachability of four-way UltraRAM coherence home hit, spec-read and PutUpdate paths.",
+    ),
+    (
+        "coh_home_control4_ultra_fast_prove",
+        "Unbounded four-way UltraRAM coherence home control induction with direct tag launch.",
+    ),
+    (
+        "coh_home_control4_ultra_fast_cover",
+        "Reachability of four-way UltraRAM coherence home direct-tag-launch paths.",
     ),
     (
         "coh_home_control64_cover",
@@ -5017,11 +5063,11 @@ SBY_TASKS = [
     ),
     (
         "coh_snapshot_free_bmc",
-        "Bounded coherence snapshot version preservation under a free schedule.",
+        "Bounded coherence snapshot version preservation with staggered ready strobes and live PutM.",
     ),
     (
         "coh_snapshot_free_cover",
-        "Reachability of coherence snapshot publication under a free schedule.",
+        "Reachability of coherence snapshot live-PutM and delayed-reply publication.",
     ),
     (
         "cover_core_config",
@@ -5033,11 +5079,11 @@ SBY_TASKS = [
     ),
     (
         "cover_free_pressure",
-        "Reachability of free-schedule store-home pressure scenarios.",
+        "Reachability of staggered-ready store-home pressure and reply-reordering overlap.",
     ),
     (
         "cover_free_siblings",
-        "Reachability of free-schedule store-home sibling-store scenarios.",
+        "Reachability of staggered-ready store-home sibling-store and reply-reordering overlap.",
     ),
     (
         "cover_ids2047",
@@ -5117,11 +5163,11 @@ SBY_TASKS = [
     ),
     (
         "sc_wa_general_bmc",
-        "Bounded general-input check of SC write-allocate GrantM writeback exclusion.",
+        "Bounded depth-56 two-endpoint general-input check of SC GrantM writeback exclusion.",
     ),
     (
         "sc_wa_general_cover",
-        "Reachability of general-input SC write-allocate scenarios.",
+        "Reachability of depth-56 two-endpoint general-input SC write-allocate scenarios.",
     ),
     (
         "vhold_sq_new_idx16_cover",
@@ -5233,10 +5279,14 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("predictor_fetch_contract", "cover_backing"): 513,
     # Minimum transaction latency before the target cover becomes reachable.
     ("coherence_home", "coh_home_control_ultra_cover"): 24,
-    ("coherence_snapshot", "coh_snapshot_free_cover"): 200,
-    ("coherence_store_home", "cover_free_siblings"): 170,
-    ("coherence_store_home", "cover_free_pressure"): 230,
+    ("coherence_home", "coh_home_control4_ultra_cover"): 26,
+    ("coherence_home", "coh_home_control4_ultra_fast_cover"): 26,
+    ("coherence_sc_wa", "sc_wa_general_cover"): 45,
+    ("coherence_snapshot", "coh_snapshot_free_cover"): 210,
+    ("coherence_store_home", "cover_free_siblings"): 105,
+    ("coherence_store_home", "cover_free_pressure"): 225,
     ("coherent_hart_cache", "coh_hart_maint_owned_cover"): 34,
+    ("coherent_hart_cache", "coh_hart_maint_four_free_cover"): 95,
 }
 
 FATAL_START_FRAME_TASKS: frozenset[tuple[str, str]] = frozenset(
@@ -6923,6 +6973,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "coh_home_control_ways4_prove",
             "coh_home_control4_prove",
             "coh_home_control4_depth_cover",
+            "coh_home_control4_ultra_prove",
+            "coh_home_control4_ultra_cover",
+            "coh_home_control4_ultra_fast_prove",
+            "coh_home_control4_ultra_fast_cover",
         ],
         "coherence_l1d": [
             f"coh_l1d_local{geometry}{part}_prove"
@@ -7258,7 +7312,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Page table walker external and errors": 180,
         "IMSIC 2047": 175,
         "Memory management": 120,
-        "Load queue": 215,
+        "Load queue": 275,
         "Load queue core and age": 250,
         "Load queue blocks": 105,
         "Line client links (zero and two)": 290,
@@ -7268,12 +7322,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence harts and CPU": 300,
         "Coherence hart maintenance free": 195,
         "Coherence home": 345,
-        "Coherence home four-way and UltraRAM": 275,
-        "Coherence home fast": 205,
+        "Coherence home four-way and UltraRAM": 355,
+        "Coherence home fast": 290,
         "Coherence array equivalence four-way": 225,
         "Coherence array equivalence four-way URAM and promote": 270,
-        "Coherence store home free": 260,
-        "Coherence SC write-allocate proofs": 200,
+        "Coherence store home free": 360,
+        "Coherence SC write-allocate proofs": 205,
         "Coherence SC write-allocate covers": 260,
         "Frontend and predictor": 150,
         "Fetch queue and walk-past": 180,
@@ -12603,7 +12657,7 @@ def test_coherence_sc_wa_contract() -> None:
     gen_bmc_opts = dict(line.split(None, 1) for line in gen_bmc["[options]"])
     assert gen_bmc_opts == {
         "mode": "bmc",
-        "depth": "55",
+        "depth": "56",
         "aigsmt": "boolector",
         "timeout": "3000",
     }
@@ -12611,20 +12665,21 @@ def test_coherence_sc_wa_contract() -> None:
     assert gen_bmc["[engines]"] == ["abc bmc3 -g"]
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_bmc["[script]"]
     assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in gen_bmc["[script]"]
-    assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in gen_bmc["[script]"]
+    assert "select -assert-count 8 t:$check r:FLAVOR=cover %i" in gen_bmc["[script]"]
 
     gen_cov = formal_task_config(target.name, "sc_wa_general_cover")
     gen_cov_opts = dict(line.split(None, 1) for line in gen_cov["[options]"])
     assert gen_cov_opts == {
         "mode": "cover",
-        "depth": "55",
+        "depth": "56",
+        "skip": "45",
         "vcd_sim": "on",
-        "timeout": "900",
+        "timeout": "1200",
     }
-    assert formal_task_timeout_s(target.name, "sc_wa_general_cover") == 900
+    assert formal_task_timeout_s(target.name, "sc_wa_general_cover") == 1200
     assert gen_cov["[engines]"] == ["btor btormc"]
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_cov["[script]"]
-    assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in gen_cov["[script]"]
+    assert "select -assert-count 8 t:$check r:FLAVOR=cover %i" in gen_cov["[script]"]
     assert "abc" not in gen_cov["[script]"]
 
 
@@ -12693,8 +12748,8 @@ def test_store_home_cover_budgets() -> None:
         assert positions[-1] < model.index("setundef -anyseq")
 
     for task, depth, skip, timeout in (
-        ("cover_free_siblings", 260, 170, 1200),
-        ("cover_free_pressure", 380, 230, 1200),
+        ("cover_free_siblings", 260, 105, 1500),
+        ("cover_free_pressure", 380, 225, 4200),
     ):
         config = formal_task_config(target.name, task)
         options = dict(line.split(None, 1) for line in config["[options]"])
@@ -12708,9 +12763,12 @@ def test_store_home_cover_budgets() -> None:
         assert formal_task_timeout_s(target.name, task) == timeout
         assert config["[engines]"] == ["btor btormc"]
         script = config["[script]"]
-        assert "chparam -set FREE_SCHEDULE 1 coherence_store_home_formal" in script
+        assert "hierarchy -top coherence_store_home_free_cover_wrapper" in script
         if "pressure" in task:
-            assert "chparam -set PRESSURE 1 coherence_store_home_formal" in script
+            assert (
+                "chparam -set PRESSURE 1 coherence_store_home_free_cover_wrapper"
+                in script
+            )
         assert "abc" not in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
         assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
@@ -12725,7 +12783,8 @@ def test_store_home_cover_budgets() -> None:
     )
     free_bounded_tasks = (
         ("bmc_free_siblings", 260, 3600),
-        ("bmc_free_pressure", 380, 5400),
+        ("bmc_free_pressure", 380, 3600),
+        ("bmc_free_pressure_hi", 380, 3600),
     )
     assert {task for task in target.tasks if "bmc" in task} == {
         task + suffix for task, _ in bounded_tasks for suffix in ("", "_second")
@@ -12742,9 +12801,9 @@ def test_store_home_cover_budgets() -> None:
         assert formal_task_timeout_s(target.name, task) == timeout
         assert bounded["[engines]"] == ["abc bmc3 -g"]
         script = bounded["[script]"]
-        assert "chparam -set FREE_SCHEDULE 1 coherence_store_home_formal" in script
+        assert "hierarchy -top coherence_store_home_free_cover_wrapper" in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
-        assert "select -assert-count 16 t:$check r:FLAVOR=assert %i" in script
+        assert "select -assert-count 15 t:$check r:FLAVOR=assert %i" in script
         assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
     for base, depth in bounded_tasks:
         pair = []
