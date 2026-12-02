@@ -44,8 +44,8 @@ hierarchy -top vec_hold_rows_formal
 script free_undefined.ys
 prep -top vec_hold_rows_formal
 select -assert-count 3 t:$check r:FLAVOR=assert %i
-lq_tasks: select -assert-count 11 t:$check r:FLAVOR=cover %i
-sq_tasks: select -assert-count 12 t:$check r:FLAVOR=cover %i
+lq_tasks: select -assert-count 12 t:$check r:FLAVOR=cover %i
+sq_tasks: select -assert-count 13 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

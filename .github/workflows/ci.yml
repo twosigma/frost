@@ -1990,7 +1990,7 @@ jobs:
           - shard: Vector memory unit
             pytest_filter: >-
               (vec_vmu and not vec_vmu_ctx and not test_vec_vmu_mutations) or vec_vtype_tracker
-            timeout_minutes: 110
+            timeout_minutes: 120
           - shard: Vector memory contexts
             pytest_filter: >-
               vec_vmu_ctx or test_vec_vmu_mutations
@@ -2076,8 +2076,16 @@ jobs:
           # Each full allowance sum plus setup stays below 80% of its job.
           - shard: Floating-point forwarding
             pytest_filter: >-
-              fp_forward_wake and not test_fp_forward_wake_mutations
-            timeout_minutes: 320
+              fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_)
+            timeout_minutes: 270
+          - shard: Floating-point forwarding FIFO and routing
+            pytest_filter: >-
+              fp_forward_wake and (fifo_ or route_) and not test_fp_forward_wake_mutations
+            timeout_minutes: 215
+          - shard: Floating-point forwarding service
+            pytest_filter: >-
+              fp_forward_wake and (credit_ or service_) and not test_fp_forward_wake_mutations
+            timeout_minutes: 215
           - shard: Floating-point forwarding mutations
             pytest_filter: >-
               test_fp_forward_wake_mutations

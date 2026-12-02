@@ -18,8 +18,8 @@ cover_bmc: timeout 360
 # keep arbitrary initial values, which the BMC carries in every frame. The
 # request queue removed a cycle from every sector, so 34 frames keep the
 # margin past the shortest completion that 40 frames gave before. The BMC has
-# 50 minutes.
-bmc: timeout 3000
+# 55 minutes.
+bmc: timeout 3300
 
 [engines]
 bmc: abc bmc3
