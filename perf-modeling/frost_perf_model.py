@@ -1881,6 +1881,7 @@ class StoreRecord:
     status: MissStatus | None = None  # its GetM, once acquired
     checked: bool = False  # a look-ahead lookup found it Modified
     writing: bool = False  # a head hit is updating the array
+    pending_miss: bool = False  # a head lookup waits for writeback credit
 
 
 @dataclass
@@ -1918,6 +1919,8 @@ class CoherentL1d(CacheLevel):
     records; only the youngest unsealed record combines, and every record
     installs at the head. A dirty victim freezes during grant installation;
     its writeback follows the answered GetS/GetM and drains independently.
+    A head miss without writeback credit pays for one lookup, then yields
+    the controller until credit returns, allowing younger stores to acquire.
     """
 
     def __init__(
@@ -2518,6 +2521,8 @@ class CoherentL1d(CacheLevel):
         )
         if line_address in self.mshrs or 0 in self._used_mshr_slots:
             return False
+        if head.pending_miss and len(self._used_wb_slots) >= self.wb_slots:
+            return False
         head.sealed = True
         self.read_turn = True
         hit_way = self._find(set_index, tag)
@@ -2590,7 +2595,6 @@ class CoherentL1d(CacheLevel):
             bytes_size=self.line_bytes,
         )
         hit_way = self._find(set_index, tag)
-        self._occupy(self.lookup_cycles + 1, touch=hit_way is not None)
         if hit_way is not None:
             # A Shared copy needs permission; it stays in its way.
             wb_slot = None
@@ -2598,6 +2602,8 @@ class CoherentL1d(CacheLevel):
                 wb_slot = self._allocate_slot(self._used_wb_slots, self.wb_slots)
                 if wb_slot is None:
                     self.stats["writeback_backpressure"] += 1
+                    record.pending_miss = True
+                    self._occupy(self.lookup_cycles, touch=True)
                     return
             if self.hit_path:
                 self._touch_controller(set_index, hit_way)
@@ -2621,13 +2627,17 @@ class CoherentL1d(CacheLevel):
         else:
             victim_way = self._victim(set_index)
             if victim_way is None:
+                self._occupy(self.lookup_cycles + 1)
                 return
             allocated = self._allocate_miss(
                 request, line_address, set_index, victim_way, endpoint
             )
             if allocated is None:
+                record.pending_miss = True
+                self._occupy(self.lookup_cycles)
                 return
             status = allocated
+        self._occupy(self.lookup_cycles + 1, touch=hit_way is not None)
         record.status = status
         if source == "store":
             self.stats["store_acquisitions"] += 1

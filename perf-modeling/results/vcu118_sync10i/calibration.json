@@ -165,12 +165,12 @@
     {
       "board": 97.7,
       "kernel": "stream_write",
-      "model": 94.7,
-      "model_cycles_per_access": 16.9,
+      "model": 100.5,
+      "model_cycles_per_access": 15.91,
       "model_sq_full_fraction": 0.999,
-      "model_window_ipc": 0.237,
+      "model_window_ipc": 0.251,
       "name": "sequential_write",
-      "residual": -0.0309,
+      "residual": 0.029,
       "role": "prediction",
       "unit": "MB/s"
     },
@@ -189,12 +189,12 @@
     {
       "board": 97.6,
       "kernel": "memset",
-      "model": 94.7,
-      "model_cycles_per_access": 16.9,
+      "model": 100.5,
+      "model_cycles_per_access": 15.92,
       "model_sq_full_fraction": 1.0,
-      "model_window_ipc": 0.089,
+      "model_window_ipc": 0.094,
       "name": "memset",
-      "residual": -0.03,
+      "residual": 0.03,
       "role": "prediction",
       "unit": "MB/s"
     },

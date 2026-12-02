@@ -12,7 +12,8 @@ No parameter was fitted: `l2_data_cycles=39` and `ddr.latency_cycles=148`
 retain their upstream values. The configuration adds the measured CPU/home
 ratio, `l2_clock_cycles=2`. The L1D now sends PutM during grant installation,
 reserves acquisition writeback credit only for endpoint 0, and gates nonzero
-grants on a free slot. These corrections also affect predictions without
+grants on a free slot. A pending head store yields the controller until its
+writeback credit returns. These corrections also affect predictions without
 the optional home constraints. BRAM replay remains exact.
 
 ## Evidence and interpretation
@@ -85,7 +86,7 @@ Fills have `tag_valid[Client]=0`; their installation uses the update port.
 `l2_lookup_interval_cycles=10` shares admission among demand, prefetch and
 incoming writeback lookups while retaining the fitted response latencies.
 Relative to the current baseline it reduces stride-32 overprediction by
-14.44 percentage points and slows sequential write from 94.68 to 87.69 MB/s.
+14.44 percentage points and slows sequential write from 100.54 to 95.01 MB/s.
 Engine queues, retry lookups, claim hazards and
 arbitration fairness remain abstract; the complete integration sources are
 needed to validate that boundary.
@@ -101,16 +102,26 @@ address and slot through acknowledgement. Endpoint 0 releases unused credit
 at installation and retains that credit if its PutM acknowledges earlier.
 Shared-to-Modified upgrades follow the same endpoint-0 reservation rule.
 
+`coherence_l1d.sv:869-871,2072-2074,2276-2279` also gates a pending head
+miss on endpoint-0 credit. A missing or Shared head that finds both writeback
+slots busy pays for the lookup, then returns to Idle without an Acquire
+cycle. While `pending_miss_q` is set, it cannot repeat that lookup until
+credit returns. The controller can select a younger store's look-ahead
+acquisition in the meantime. The pending indication clears when the head
+pops; `StoreRecord.pending_miss` follows that record's lifetime.
+
 `CoherentL1d` follows these rules. Reserving every endpoint's slot early while
 deferring PutM to installation would create starvation that the RTL does not
 have. Tests verify that loads and store look-ahead acquire with both slots
 occupied, wait at grant selection, and proceed when a slot becomes free.
 They also cover clean grants, endpoint-0 upgrades, early acknowledgements,
-and PutM backpressure through installation. Generic L2 victim handling is
-unchanged.
+and PutM backpressure through installation. Separate missing-line and
+Shared-upgrade cases check that a blocked head occupies only its initial
+lookup, yields to look-ahead at the next idle cycle, and acquires once credit
+returns. Generic L2 victim handling is unchanged.
 
 The current sequential-write baseline and combined profile each have
-509 store look-ahead acquisitions, two prefetch-stream allocations and
+510 store look-ahead acquisitions, two prefetch-stream allocations and
 zero L2 writeback-backpressure attempts. Adding lookup occupancy slows
 stores. The store-stream regression checks both cases so a lookup constraint
 cannot mask artificial acquisition starvation.
@@ -120,10 +131,15 @@ PutM the same `l2_tag_cycles + l2_data_cycles + 1 = 46` CPU cycles as a read.
 But `coherence_home.sv:1168-1219` sets `read_valid[Client]=0` for PutM and uses
 PutLookup -> PutUpdate -> PutUpdateWait -> PutAck, without a data read.
 The fitted 39-cycle read component is not an independent PutM acknowledgement
-measurement. Its long slot lifetime contributes to the remaining
-1,897 baseline and 1,475 combined L1D acquisition-backpressure attempts.
-These are attempts, not disjoint stall cycles. No new acknowledgement latency
-was fitted; an isolated PutM-hit acceptance-to-WA capture is needed first.
+measurement. With the pending-head gate, the baseline and combined runs have
+248 and 231 failed acquisition lookups, respectively. Each occupies four
+controller cycles, then the head waits without occupying the controller or
+repeating its lookup while both slots remain busy. Total controller occupancy
+is 16,294 and 16,221 cycles, including successful operations. The coupled
+PutM service still affects credit availability, but these counters alone do
+not attribute its contribution to the hardware gap. No new acknowledgement
+latency was fitted; an isolated PutM-hit acceptance-to-WA capture is needed
+first.
 
 Victim selection is also still early: `_allocate_miss` reserves the way and
 clears its valid bit before Freeze records the old address in `_wb_lines`.
@@ -140,9 +156,9 @@ ordering abstraction, not evidence of data correctness. It is recorded in
 | Stride 32 B | +41.80% | +41.16% | +26.72% |
 | Stride 64 B | +1.17% | +1.18% | +1.15% |
 | Stride 128 B | -21.64% | -21.64% | -7.66% |
-| Sequential write | +6.42% | -3.09% | -10.25% |
+| Sequential write | +6.42% | +2.90% | -2.75% |
 | memcpy | -45.58% | -45.36% | -46.93% |
-| memset | +6.51% | -3.00% | -10.17% |
+| memset | +6.51% | +3.00% | -2.67% |
 | DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% |
 | L2 chain (historical fit) | +0.07% | +0.07% | +2.36% |
 
@@ -171,9 +187,9 @@ traffic quiescent and active while preserving the executable and memory map.
 | Stride 32 B | +41.80% | +41.16% | -21.62% |
 | Stride 64 B | +1.17% | +1.18% | -15.92% |
 | Stride 128 B | -21.64% | -21.64% | -21.64% |
-| Sequential write | +6.42% | -3.09% | -24.71% |
+| Sequential write | +6.42% | +2.90% | -24.71% |
 | memcpy | -45.58% | -45.36% | -43.72% |
-| memset | +6.51% | -3.00% | -24.64% |
+| memset | +6.51% | +3.00% | -24.64% |
 | DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% |
 | L2 chain (historical fit) | +0.07% | +0.07% | +0.12% |
 
@@ -206,9 +222,9 @@ fill completion before introducing distinct transport parameters.
 | Stride 32 B | +41.80% | +41.16% | +41.16% |
 | Stride 64 B | +1.17% | +1.18% | -4.98% |
 | Stride 128 B | -21.64% | -21.64% | -21.64% |
-| Sequential write | +6.42% | -3.09% | -3.71% |
+| Sequential write | +6.42% | +2.90% | -1.22% |
 | memcpy | -45.58% | -45.36% | -45.36% |
-| memset | +6.51% | -3.00% | -3.63% |
+| memset | +6.51% | +3.00% | -1.13% |
 | DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% |
 | L2 chain (historical fit) | +0.07% | +0.07% | +0.07% |
 
@@ -257,9 +273,9 @@ change to the measured hardware gap.
 | Stride 32 B | +41.80% | +41.16% | +39.58% |
 | Stride 64 B | +1.17% | +1.18% | +1.18% |
 | Stride 128 B | -21.64% | -21.64% | -21.64% |
-| Sequential write | +6.42% | -3.09% | -3.09% |
+| Sequential write | +6.42% | +2.90% | +2.90% |
 | memcpy | -45.58% | -45.36% | -45.36% |
-| memset | +6.51% | -3.00% | -3.00% |
+| memset | +6.51% | +3.00% | +3.00% |
 | DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% |
 | L2 chain (historical fit) | +0.07% | +0.07% | +0.07% |
 
@@ -293,9 +309,9 @@ cost outside the DRAM controller. The significance remains undetermined.
 | Stride 32 B | +41.80% | +41.16% |
 | Stride 64 B | +1.17% | +1.18% |
 | Stride 128 B | -21.64% | -21.64% |
-| Sequential write | +6.42% | -3.09% |
+| Sequential write | +6.42% | +2.90% |
 | memcpy | -45.58% | -45.36% |
-| memset | +6.51% | -3.00% |
+| memset | +6.51% | +3.00% |
 | DRAM chase (historical fit) | +0.20% | +0.20% |
 | L2 chain (historical fit) | +0.07% | +0.07% |
 
@@ -313,7 +329,7 @@ denominator correction is unsupported.
 The baseline error changes from main's -45.58% to -45.36% with
 the lifecycle and clock corrections. Lookup plus room gives -46.93%,
 leaving a large unexplained gap. The hint-enabled diagnostic gives
--12.87% but contradicts the prior hint evidence. A separate
+-15.09% but contradicts the prior hint evidence. A separate
 hit-path control gives -45.86%; that path is absent in the historical
 L1D and is not a repair. Missing store overlap, execution order and physical
 source/destination placement cannot be distinguished from the excerpts.
@@ -333,9 +349,9 @@ Keep hints off while testing any proposed overlap correction.
 | Stride 32 B | +41.80% | +41.16% | +26.21% | +41.16% |
 | Stride 64 B | +1.17% | +1.18% | +1.16% | +1.18% |
 | Stride 128 B | -21.64% | -21.64% | -7.66% | -21.64% |
-| Sequential write | +6.42% | -3.09% | -10.25% | -3.09% |
-| memcpy | -45.58% | -45.36% | -46.93% | -12.87% |
-| memset | +6.51% | -3.00% | -10.17% | -3.00% |
+| Sequential write | +6.42% | +2.90% | -2.75% | +2.90% |
+| memcpy | -45.58% | -45.36% | -46.93% | -15.09% |
+| memset | +6.51% | +3.00% | -2.67% | +3.00% |
 | DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% | +0.20% |
 | L2 chain (historical fit) | +0.07% | +0.07% | +2.04% | +0.07% |
 
@@ -353,9 +369,9 @@ current implementation.
 | Stride 32 B | 327.5 MB/s | 464.4 | 462.3 | 413.3 | +41.80% | +41.16% | +26.21% |
 | Stride 64 B | 518.1 MB/s | 524.2 | 524.2 | 524.1 | +1.17% | +1.18% | +1.16% |
 | Stride 128 B | 1108.0 MB/s | 868.2 | 868.2 | 1023.2 | -21.64% | -21.64% | -7.66% |
-| Sequential write | 97.7 MB/s | 104.0 | 94.7 | 87.7 | +6.42% | -3.09% | -10.25% |
+| Sequential write | 97.7 MB/s | 104.0 | 100.5 | 95.0 | +6.42% | +2.90% | -2.75% |
 | memcpy | 172.3 MB/s | 93.8 | 94.1 | 91.4 | -45.58% | -45.36% | -46.93% |
-| memset | 97.6 MB/s | 104.0 | 94.7 | 87.7 | +6.51% | -3.00% | -10.17% |
+| memset | 97.6 MB/s | 104.0 | 100.5 | 95.0 | +6.51% | +3.00% | -2.67% |
 | DRAM chase (historical fit) | 818.6 ns per load | 820.2 | 820.2 | 820.2 | +0.20% | +0.20% | +0.20% |
 | L2 chain (historical fit) | 181.9 ns per load | 182.0 | 182.0 | 185.6 | +0.07% | +0.07% | +2.04% |
 
@@ -371,9 +387,9 @@ diagnostics on the current implementation.
 | Stride 32 B | +41.80% | +41.16% | +24.26% | +26.21% |
 | Stride 64 B | +1.17% | +1.18% | -1.99% | +1.16% |
 | Stride 128 B | -21.64% | -21.64% | -7.66% | -7.66% |
-| Sequential write | -2.95% | -3.09% | -8.95% | -10.25% |
+| Sequential write | +2.94% | +2.90% | -3.02% | -2.75% |
 | memcpy | -45.28% | -45.36% | -47.63% | -46.93% |
-| memset | -2.87% | -3.00% | -8.87% | -10.17% |
+| memset | +3.03% | +3.00% | -2.94% | -2.67% |
 | DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% | +0.20% |
 | L2 chain (historical fit) | +0.07% | +0.07% | +2.22% | +2.04% |
 
@@ -422,7 +438,7 @@ intact. The residual study runs all ten points for each of ten experiments.
 The performance tests repeat stride-32 calibration, verify source hashes,
 reject incompatible clock ratios and lookup captures, and verify that a
 refused demand does not consume the lookup port. Store-stream regression
-checks preserve look-ahead under writeback pressure. All 218 performance
+checks preserve look-ahead under writeback pressure. All 220 performance
 and trace tests pass with these fixtures. No synthesizable RTL changed.
 Complete attribution still requires the missing sync10i integration artifacts
 and paired captures for DMA, identity transport, DDR service and copy execution.

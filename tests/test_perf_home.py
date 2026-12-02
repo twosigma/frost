@@ -328,6 +328,60 @@ def test_zero_endpoint_reserves_credit_through_installation(dirty: bool) -> None
     assert cache.stats["writebacks_completed"] == int(dirty)
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_pending_head_store_yields_to_lookahead_until_writeback_credit(
+    shared: bool,
+) -> None:
+    """A blocked head pays one lookup, yields to a younger store, then retries."""
+    loop, lower = model.EventLoop(), HeldLower()
+    cache = model.CoherentL1d(loop, lower, model.ModelConfig())
+    address = 0x80000000
+    _, index, tag = cache._set_and_tag(address)
+    if shared:
+        cache._ways(index)[0] = model.CacheLine(tag=tag, valid=True)
+    cache.push_store(address)
+    cache.push_store(address + 64)
+    head, younger = cache.records
+    cache._used_wb_slots.update((0, 1))
+
+    cache.step_after_loads()
+    assert head.pending_miss and head.status is None
+    assert cache.busy_until == cache.lookup_cycles
+    assert cache.stats["controller_busy_cycles"] == cache.lookup_cycles
+    assert cache.stats["writeback_backpressure"] == 1
+    advance(loop, cache.busy_until - 1)
+    before_busy, before_stats = cache.busy_until, dict(cache.stats)
+    assert not cache._start_store()
+    assert cache.busy_until == before_busy and dict(cache.stats) == before_stats
+
+    cache.step_after_loads()
+    assert head.status is None
+    assert younger.status is not None and younger.status.slot != 0
+    assert younger.status.wb_slot is None and not younger.pending_miss
+    assert cache.stats["store_lookaheads"] == 1
+    assert cache._used_wb_slots == {0, 1}
+    advance(loop, cache.busy_until - 1)
+    assert len(lower.requests) == 1
+    assert lower.requests[0].address == address + 64
+    before_busy, before_stats = cache.busy_until, dict(cache.stats)
+    for _ in range(3):
+        cache.step_after_loads()
+        assert cache.busy_until == before_busy and dict(cache.stats) == before_stats
+        advance(loop, loop.cycle)
+
+    cache._used_wb_slots.remove(0)  # an older PutM is acknowledged
+    cache.step_after_loads()
+    status = cache.records[0].status
+    assert status is not None and status.slot == 0
+    assert status.wb_slot == 0
+    assert cache.busy_until == loop.cycle + cache.lookup_cycles + 1
+    assert cache.stats["store_acquisitions"] == 1
+    assert cache.stats["writeback_backpressure"] == 1
+    assert cache._used_wb_slots == {0, 1}
+    advance(loop, cache.busy_until - 1)
+    assert [req.address for req in lower.requests] == [address + 64, address]
+
+
 def test_zero_endpoint_upgrade_releases_unused_writeback_credit() -> None:
     """A Shared-to-Modified acquisition reserves zero's credit without a PutM."""
     loop, lower = model.EventLoop(), HeldLower()
