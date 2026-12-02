@@ -96,19 +96,21 @@ run. The runner's default timeout is 40 minutes;
 `rs_payload_twin:bmc_operands` has 60 minutes. `csr_file:bmc` has 115 minutes,
 `csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 105 minutes,
 and `reorder_buffer:bmc` has 110 minutes.
-The 75-minute ROB retirement successor job allows 10 minutes for setup,
-60 minutes for `rob_retire_successor:bmc` and 5 minutes for its cover.
+The 75-minute ROB retirement successor job uses its measured plan plus
+10 minutes for setup. `rob_retire_successor:bmc` has a 60-minute runner
+allowance; its cover has a 40-minute runner allowance and a 5-minute SBY limit.
 `coherent_hart_cache:coh_hart_maint_prove`, `coh_hart_maint_free_owned_prove`,
-`coh_hart_maint_free_prove`, `coh_hart_maint_four_bmc`, and
-`coherence_store_boundary:cover_four` have 120 minutes.
+`coh_hart_maint_four_bmc`, and `coherence_store_boundary:cover_four` have
+120 minutes. `coh_hart_maint_free_prove` has 225 minutes against a
+6,059.69-second fresh CI measurement.
 The `coherence_store_boundary` four-record and intervening-load partitions
-each stay at or under 264 minutes (15,840 seconds), as listed in the table
+each stay at or under 270 minutes (16,200 seconds), as listed in the table
 below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40. The
 three-endpoint control assertions run in eleven BMC tasks at depth 40: the
 hold, complement, acquire, store, atomic and path groups, the thirteen-check
 grant control task, and four endpoint cases of Modified-line preservation.
 Their individual allowances are listed below.
-`coh_l1d_full_bmc` and `coh_l1d_withdraw_full_bmc` have 180 minutes each;
+`coh_l1d_full_bmc` and `coh_l1d_withdraw_full_bmc` have 250 and 220 minutes;
 `coh_l1d_zero_bmc` and `coh_l1d_withdraw_zero_bmc` have 275 minutes, all at
 depth 40 on the Glucose backend. Earlier runs took 55 to 72 minutes (the
 default engine did not finish the full-line task's last frame in 180 minutes).
@@ -161,7 +163,7 @@ minutes (all four BMCs preserve undefined bits with `memory_map -keepdc` and
 `line_link1_four_cover` have 10 minutes each, `line_link1_eight_cover` has 15
 minutes, and `line_link1_cover` has 40 minutes.
 `coherence_array:coh_array_port_bmc` and `coh_array4_uram_bmc` have 55 minutes
-each, and `coh_array4_port_bmc` has 125 minutes at depth 24. The L1D, store and
+each, and `coh_array4_port_bmc` has 150 minutes at depth 24. The L1D, store and
 hit-port allowances match in the SBY configurations and the runner.
 Individual SBY tasks can set shorter limits.
 
@@ -259,16 +261,16 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_multi_path_bmc` | 15,120 / 252 |
 | `coherence_l1d` | `coh_l1d_zero_bmc` | 16,500 / 275 |
 | `coherence_l1d` | `coh_l1d_zero_buffer_prove`, `coh_l1d_zero_buffer_cover` | 60 / 1 each |
-| `coherence_l1d` | `coh_l1d_data_bmc`, `coh_l1d_data1_bmc`, `coh_l1d_data2_bmc`, `coh_l1d_data3_bmc` | 3,900 / 65 each |
+| `coherence_l1d` | `coh_l1d_data_bmc`, `coh_l1d_data1_bmc`, `coh_l1d_data2_bmc`, `coh_l1d_data3_bmc` | 5,100 / 85 each |
 | `coherence_l1d` | `coh_l1d_multi_data0_bmc` through `coh_l1d_multi_data3_bmc` | 9,300 / 155 each |
-| `coherence_l1d` | `coh_l1d_store_payload_bmc` | 1,080 / 18 |
+| `coherence_l1d` | `coh_l1d_store_payload_bmc` | 1,260 / 21 |
 | `coherence_l1d` | `coh_l1d_store_grant_bmc` | 3,600 / 60 |
-| `coherence_l1d` | `coh_l1d_store_multi_payload_bmc` | 1,800 / 30 |
+| `coherence_l1d` | `coh_l1d_store_multi_payload_bmc` | 2,100 / 35 |
 | `coherence_l1d` | `coh_l1d_store_multi_grant_bmc` | 9,600 / 160 |
 | `coherence_l1d` | `coh_l1d_ways_data_bmc` | 15,000 / 250 |
 | `coherence_l1d` | `coh_l1d_local_control_bmc` | 3,600 / 60 |
 | `coherence_store_boundary` | `bmc_four_control` | 3,900 / 65 |
-| `coherence_store_boundary` | `bmc_four_value_3` | 3,600 / 60 |
+| `coherence_store_boundary` | `bmc_four_value_3` | 3,900 / 65 |
 | `coherence_store_boundary` | `bmc_four_value_0_w0` | 6,300 / 105 |
 | `coherence_store_boundary` | `bmc_four_value_0_w1` | 6,000 / 100 |
 | `coherence_store_boundary` | `bmc_four_value_0_w2` | 14,400 / 240 |
@@ -276,15 +278,15 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_four_value_1` | 15,000 / 250 |
 | `coherence_store_boundary` | `bmc_four_value_2` | 8,400 / 140 |
 | `coherence_store_boundary` | `bmc_intervening_fatal` | 1,200 / 20 |
-| `coherence_store_boundary` | `bmc_intervening_same_flow` | 8,400 / 140 |
+| `coherence_store_boundary` | `bmc_intervening_same_flow` | 9,000 / 150 |
 | `coherence_store_boundary` | `bmc_intervening_other_flow` | 13,200 / 220 |
 | `coherence_store_boundary` | `bmc_intervening_same_value` | 10,800 / 180 |
-| `coherence_store_boundary` | `bmc_intervening_other_value` | 15,840 / 264 |
+| `coherence_store_boundary` | `bmc_intervening_other_value` | 16,200 / 270 |
 | `coherence_store_boundary` | `bmc_load_same` | 3,300 / 55 |
 | `coherence_store_boundary` | `bmc_amo_same` | 12,600 / 210 |
 | `coherence_store_boundary` | `bmc_amo_other` | 6,900 / 115 |
 | `coherence_store_boundary` | `bmc_amo_other_c2b` | 6,900 / 115 |
-| `coherence_store_boundary` | `bmc_amo_other_home_state` | 660 / 11 |
+| `coherence_store_boundary` | `bmc_amo_other_home_state` | 780 / 13 |
 | `coherence_store_boundary` | `bmc_amo_other_home_id` | 14,700 / 245 |
 | `coherence_store_boundary` | `bmc_amo_same_owner` | 3,300 / 55 |
 | `coherence_store_boundary` | `bmc_amo_same_fatal` | 3,000 / 50 |
@@ -338,19 +340,21 @@ eight-endpoint L1D stream control BMC and its independent unbounded payload
 proof share a job with a 335-minute limit. Their 240 minutes of allowances
 plus ten minutes for setup use 74.6% of that limit. The scripted L1D stream
 control BMC has its own 165-minute job.
-Hart snapshot ownership runs two additional PDR tasks on the same
-free-state model. The first proves all 286 ownership facts without
+Hart snapshot ownership and Hart snapshot residual run two additional
+PDR tasks on the same free-state model. The first proves all 286 ownership facts without
 assumptions. The read-request fact pairs each IF or PTW bridge with its
 home entry from D acceptance to U release. It checks their request key,
 address and phases across G and C. The second task uses the ownership
 facts to prove the other 89 assertions.
-Their two 120-minute task limits and ten minutes for setup fit the
-250-minute job.
+The ownership task has 120 minutes in a 170-minute job. The residual task
+has 225 minutes in a 300-minute job, exceeding 2.2 times its 6,059.69-second
+CI measurement. Each task allowance plus 600 seconds stays below 80% of its
+job limit.
 The free-input stream BMC with stores passed in 5,908.8 seconds; its
 15,000-second allowance gives 2.54 times that measurement. It runs alone
 in a 330-minute job. The four-way hit-port array BMC has its own
-170-minute job. Their 250- and 125-minute allowances, each with ten
-minutes for setup, use 78.79% and 79.41% of their job limits.
+205-minute job. Their 250- and 150-minute allowances, each with ten
+minutes for setup, use 78.79% and 78.05% of their job limits.
 The four-record boundary checks run in six jobs:
 `bmc_four_control` (22 assertions) and `bmc_four_value_3` share a 140-minute
 job, `bmc_four_value_0_w0` and `bmc_four_value_0_w1` share a 225-minute job,
@@ -362,9 +366,10 @@ checks also run in four jobs: `bmc_intervening_same_flow` (17 assertions),
 while `bmc_intervening_other_flow`, `bmc_intervening_same_value` and
 `bmc_intervening_other_value` run in dedicated 240-, 200- and 284-minute jobs.
 
-The L1D control job runs `coh_l1d_bmc` alone with a 260-minute limit (240-minute
-allowance plus setup), and the three-endpoint control assertions run across eight
-dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
+The L1D control job runs `coh_l1d_bmc` alone with a 360-minute job limit.
+Its 240-minute task allowance still fails the required measured margin;
+see the unresolved partitions below. The three-endpoint control assertions
+run across eight dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
 minutes, 79 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 42
 assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
 `coh_l1d_multi_store_bmc` (170 minutes, 15 assertions), the grant family
@@ -496,7 +501,7 @@ grant history from which to justify a smaller bound.
 The zero-line control job runs `coh_l1d_zero_bmc`, its independent
 `coh_l1d_zero_buffer_prove` dependency and the matching component cover
 with a 360-minute limit. The full-line control job runs `coh_l1d_full_bmc`
-alone with a 200-minute limit; the zero-line and full-line
+alone with a 330-minute limit; the zero-line and full-line
 multi-endpoint jobs run `coh_l1d_zero_multi_bmc` and `coh_l1d_full_multi_bmc`
 alone with 330-minute limits, and the zero cover job runs `coh_l1d_zero_cover`
 alone with a 260-minute limit. `coh_l1d_zero_payload_bmc`,
@@ -512,19 +517,19 @@ job (35 minutes of allowances); `coh_l1d_full_payload_bmc` runs in
 a 120-minute job; `coh_l1d_full_cover`, `coh_l1d_full_lookahead_cover` and
 `coh_l1d_withdraw_full_cover` share a 340-minute job (326 minutes of
 allowances); and three withdrawn-put jobs
-(`WITHDRAW_ABSORBED_W=1`) run `coh_l1d_withdraw_full_bmc` (200 minutes),
+(`WITHDRAW_ABSORBED_W=1`) run `coh_l1d_withdraw_full_bmc` (300 minutes),
 `coh_l1d_withdraw_zero_bmc` (360 minutes), and both withdrawn-put payload BMCs
 (320 minutes). Five Coherence L1D data jobs run the four single-endpoint word tasks
 (330 minutes), the multi-endpoint word tasks two to a job (330 minutes each),
-the payload and grant tasks (350 minutes), and the four-way data task
-(270 minutes). Their task allowances sum to 260, 310, 310, 268 and 250
+the payload and grant tasks (360 minutes), and the four-way data task
+(270 minutes). Their task allowances sum to 340, 310, 310, 276 and 250
 minutes, respectively.
 The L1D and bridges job runs the remaining L1D tasks and AXI bridge targets
 with a 350-minute limit. The scheduled local real-array checks run in
 three parallel jobs: `coh_l1d_local_data_bmc` checks arbitrary-byte
-preservation and deferred probe data in a 30-minute job;
+preservation and deferred probe data in a 50-minute job;
 `coh_l1d_local_hold_bmc` checks the grant multiplexer, local image, load
-payload and reply holds in a 30-minute job; and `coh_l1d_local_control_bmc`
+payload and reply holds in a 50-minute job; and `coh_l1d_local_control_bmc`
 checks every remaining assertion in an 80-minute job (60-minute allowance
 plus 20 minutes for image setup). Each uses ABC BMC3, checks depth 80, and
 assumes nothing from the other partitions; data and hold have 1,200-second
@@ -643,8 +648,8 @@ The remaining jobs split by proof family: Vector mask logic (both
 tasks, `vec_vtype_tracker`, `vec_lmul_legality_equiv` and `vec_vmu`, 158
 minutes, sized by its measured plan plus setup under 80%), three Line client
 links jobs (290, 120 and 160 minutes, covering all nine BMCs and covers under
-80% of each limit), two Page table walker jobs (Page table walker at 280
-minutes for 210 minutes of allowances across the default, wide, 2g and alias
+80% of each limit), two Page table walker jobs (Page table walker at 294
+minutes for 225 minutes of allowances across the default, wide, 2g and alias
 tasks, and Page table walker external and errors at 180 minutes for 126
 minutes of allowances across `bmc_external`/`cover_external` and
 `bmc_resp_errors`/`cover_resp_errors`), IMSIC 2047 (all seven 2047-ID `imsic`
@@ -672,6 +677,59 @@ block proofs go there unless they belong to one of the named areas; the fast
 test that requires exactly one job per task checks the placement.
 Job limits include image setup.
 
+Every formal matrix entry declares `budget_convention: allowances` or
+`budget_convention: measured` in `.github/workflows/ci.yml`. The fast shard
+check collects the workflow's actual test command and checks every selected
+proof, mutation and installed-tool check. The
+[measurement fixture](../tests/fixtures/ci_formal_budgets.json) is the
+machine-readable per-case record, with sources. Missing declarations, missing
+measurements in measured jobs, stale cases, limits below 2.2 times a recorded
+measurement, unusable task allowances, and equality at the 80% boundary all
+fail the fast suite. Summed plans charge the runner allowance, including its
+fallback, even when an inner SBY timeout is shorter. The margin check uses
+the smaller of the runner and SBY limits. A timed-out measurement is a lower
+bound and cannot certify a completed plan.
+
+The recorded plans combine fresh CI call durations with successful local
+container receipts for newly added proofs. Pre-partition measurements of
+`coh_l1d_multi_bmc` and `vec_head_mmu` are excluded from their successor
+partitions. Recorded successful local measurements remain available for
+allowance-sized jobs as well. Larger previously recorded group measurements
+remain floors on the summed per-task plans; they never replace missing case
+measurements. Both conventions reserve exactly 600 seconds, and every job is
+capped at 360 minutes.
+
+Two unchanged proofs currently prevent the budget guard from passing:
+
+| Task | Recorded seconds | Required task allowance at 2.2x | Existing allowance |
+| --- | ---: | ---: | ---: |
+| `coherence_l1d:coh_l1d_bmc` | 11,942.61 (successful CI) | 26,274 s | 14,400 s |
+| `coherence_store_boundary:bmc_probe_kept_other` | 10,503 (timeout, lower bound) | at least 23,107 s | 10,500 s |
+
+Each required allowance exceeds the entire 21,600-second job ceiling before
+setup, even alone. Their jobs now allow the ceiling, but this does not repair
+the task margin. The checker intentionally reports both failures; no timeout
+exemption or smaller measurement is substituted. A sound next step is to
+partition each conjunction of assertions across independent tasks on the
+identical model. Retain depth 40 for `coh_l1d_bmc` and the full depth 80 for
+`bmc_probe_kept_other`, all existing assumptions and cover tasks, and every
+assertion. For the latter, isolate `p_load_value` from the other assertions;
+for L1D control, group the ownership, grants, probes, stores and path checks.
+Each group must prove its own assertions without assuming another group's
+result. Pin the union to the original assertion set, measure every group,
+and subdivide further if one still exceeds the ceiling. This is a proposed
+partition, not an implemented proof change.
+
+The remaining feasible margin increases retain models, engines, depths and
+properties: hart snapshot residual uses 13,500 seconds; full-line and
+withdrawn-full L1D control use 15,000 and 13,200; L1D stream induction uses
+3,000 and local cover 660; single-endpoint data words use 5,100 each; store
+payloads use 1,260 and 2,100; the array hit-port BMC uses 9,000; boundary
+value-3, same-flow, other-value and home-state use 3,900, 9,000, 16,200 and
+780; and PTW replacement uses 1,500. The four `coherence_store_buffer` tasks
+retain 2,400-second limits against recorded successful measurements of at
+most 23.55 seconds, already exceeding the required margin.
+
 The following table summarizes the allowance-sized CI jobs introduced or
 updated alongside the vacuity-audit additions. These jobs use convention (a):
 summed task allowances plus 600 seconds of setup stay strictly below 80% of
@@ -692,7 +750,7 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout, seconds | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Page table walker | 16 | 12,600 + 600 = 13,200 | 13,440 | 280 |
+| Page table walker | 16 | 13,500 + 600 = 14,100 | 14,112 | 294 |
 | Page table walker external and errors | 4 | 7,560 + 600 = 8,160 | 8,640 | 180 |
 | IMSIC 2047 | 7 | 7,500 + 600 = 8,100 | 8,400 | 175 |
 | Load queue | 16 | 12,240 + 600 = 12,840 | 13,200 | 275 |
@@ -713,22 +771,23 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 
 The changed jobs sized by measured plan use the following recorded budgets.
 These combine per-task call records from completed main runs
-[46098319719](https://github.com/twosigma/frost/actions/runs/46098319719) and
-[46749865194](https://github.com/twosigma/frost/actions/runs/46749865194) with
+[46098319719](https://github.com/twosigma/frost/actions/runs/46098319719),
+[46749865194](https://github.com/twosigma/frost/actions/runs/46749865194) and
+[46807564232](https://github.com/twosigma/frost/actions/runs/46807564232) with
 applicable local container measurements. Each task uses the larger hosted
 or local value; Block proofs retains its larger previously documented plan.
 The totals include 600 seconds of setup and are rounded up to seconds.
-Every measured task retains at least 2.2 times its recorded runtime in its
+Every task in these jobs retains at least 2.2 times its recorded runtime in its
 own allowance, including the mutation checks' subprocess limits. These are
 convention (b) budgets; their hang backstops are not summed as a job plan.
 
 | Job | Tests | Measured plan plus setup, seconds | 80% of job timeout, seconds | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
 | Coherence | 239 | 10,565 | 12,480 | 260 |
-| Coherence harts and CPU | 65 | 8,759 | 14,400 | 300 |
-| Coherence store home | 12 | 2,437 | 11,520 | 240 |
-| Coherence links | 14 | 1,226 | 9,600 | 200 |
-| Memory management | 59 | 2,956 | 5,760 | 120 |
+| Coherence harts and CPU | 65 | 9,465 | 14,400 | 300 |
+| Coherence store home | 12 | 2,452 | 11,520 | 240 |
+| Coherence links | 14 | 1,419 | 9,600 | 200 |
+| Memory management | 59 | 3,115 | 5,760 | 120 |
 | Load queue blocks | 78 | 2,690 | 5,040 | 105 |
 | Block proofs | 29 | 5,459 | 10,080 | 210 |
 | Floating-point and vector memory | 65 | 8,853 | 10,080 | 210 |

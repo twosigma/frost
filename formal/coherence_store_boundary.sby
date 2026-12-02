@@ -62,7 +62,7 @@ timeout 2400
 # RAM write-enable muxes across the store queue, load queue and L1D. The
 # four-record and intervening-load tasks are split by assertion partition
 # (control/flow, value, and fatal) and watched-store / sector case so every
-# partition finishes cleanly under 15,840 s with headroom for slower runners.
+# partition has an allowance of at most 16,200 s for slower runners.
 bmc_four_control: timeout 3900
 bmc_four_value_0_w0: timeout 6300
 bmc_four_value_0_w1: timeout 6000
@@ -70,17 +70,17 @@ bmc_four_value_0_w2: timeout 14400
 bmc_four_value_0_w3: timeout 15000
 bmc_four_value_1: timeout 15000
 bmc_four_value_2: timeout 8400
-bmc_four_value_3: timeout 3600
+bmc_four_value_3: timeout 3900
 cover_four: timeout 7200
-bmc_intervening_same_flow: timeout 8400
+bmc_intervening_same_flow: timeout 9000
 bmc_intervening_other_flow: timeout 13200
 bmc_intervening_same_value: timeout 10800
-bmc_intervening_other_value: timeout 15840
+bmc_intervening_other_value: timeout 16200
 bmc_intervening_fatal: timeout 1200
 bmc_load_same: timeout 3300
 bmc_amo_same: timeout 12600
 bmc_amo_other: timeout 6900
-bmc_amo_other_home_state: timeout 660
+bmc_amo_other_home_state: timeout 780
 bmc_amo_other_home_id: timeout 14700
 bmc_amo_other_c2b: timeout 6900
 bmc_amo_same_owner: timeout 3300
