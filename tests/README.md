@@ -675,7 +675,10 @@ are experimental. `FROST_RETIRE_TRACE=1` compiles and writes
 The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
 flags and registered backpressure against a FIFO model. It checks every legal
 push/pop count pair, empty and partial bypass, shifted arrivals, pointer wrap,
-full queues, and reset or flush with live entries. The `if_stage` bench covers
+full queues, and reset or flush with live entries. It instantiates the production
+prepared-drain interface, independently varies the unused arrival and drain
+cases, and checks raw control projections and masking of empty head entries.
+The `if_stage` bench covers
 the same queue integrated with fetch validation and instruction pairing.
 
 Applications run from low BRAM by default. To run them from cached DDR:

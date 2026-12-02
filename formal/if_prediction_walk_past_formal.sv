@@ -379,6 +379,34 @@ module if_prediction_walk_past_formal (
           (u_if_stage.u_parcel_queue.bank_free_q[b] ==
            (5'(wr_off) < (5'd16 - q_cnt)));
     end
+    queue_source_ok = queue_source_ok &&
+        (u_if_stage.u_parcel_queue.q_thermo_q == ((16'h0001 << q_cnt) - 1'b1)) &&
+        (u_if_stage.u_parcel_queue.q_low_oh_q == (4'b0001 << q_cnt));
+    for (int b = 0; b < 4; b++) begin
+      logic [2:0] occupied;
+      occupied = '0;
+      for (int k = 0; k < 16; k++) begin
+        if (k < q_cnt && 2'(q_head + 4'(k)) == 2'(b)) occupied += 3'd1;
+      end
+      queue_source_ok = queue_source_ok &&
+          (u_if_stage.u_parcel_queue.bank_cnt_q[b] == (5'b00001 << occupied));
+    end
+    for (int k = 0; k < 4; k++) begin
+      logic [3:0] idx;
+      logic [FParcelBits:0] entry;
+      logic [4:0] control;
+      idx = q_head + 4'(k);
+      entry = u_if_stage.u_parcel_queue.ring_q[idx[1:0]][idx[3:2]];
+      control = {
+        entry[FParcelBits-16+:2] != 2'b11,
+        entry[riscv_pkg::PhysAddrBits+5],
+        entry[FParcelBits-17],
+        entry[FParcelBits-18],
+        entry[FParcelBits]
+      };
+      if (k < q_cnt)
+        queue_source_ok = queue_source_ok && (u_if_stage.u_parcel_queue.head_ctl_q[k] == control);
+    end
     for (int k = 0; k < 16; k++) begin
       logic [3:0] idx;
       idx = q_head + 4'(k);

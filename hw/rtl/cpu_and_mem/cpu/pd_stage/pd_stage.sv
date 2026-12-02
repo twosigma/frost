@@ -32,8 +32,9 @@
 
   Both slots register the instruction without rewriting it to a NOP. A bubble
   (flush, PD redirect, or sel_nop) rides in inject_nop, which ID applies before
-  decode, and a bubble's early source fields are x0. An older illegal compressed
-  instruction also bubbles slot 2 while its own trap advances. PD and ID flush on
+  decode. Payload, including early source fields, is unspecified for a bubble.
+  An older illegal compressed instruction also bubbles slot 2 while its own trap
+  advances. PD and ID flush on
   branch, trap, xRET, and FENCE-class recovery.
 */
 module pd_stage #(
@@ -144,9 +145,7 @@ module pd_stage #(
   // ===========================================================================
   // Final Instruction Selection
   // ===========================================================================
-  // Reassemble slot 1, then select a NOP for its early source fields.
-
-  logic [31:0] final_instruction;
+  // Reassemble slot 1; inject_nop carries its validity separately.
 
   // Bits [24:15] come from IF's selected source fields. For a compressed
   // parcel, rvc_extra_predecoded supplies the remaining instruction bits.
@@ -165,23 +164,17 @@ module pd_stage #(
     };
   end
 
-  always_comb begin
-    if (i_from_if_to_pd.sel_nop) final_instruction = riscv_pkg::NOP;
-    else final_instruction = instruction_non_nop_predecoded_rs2;
-  end
-
   // ===========================================================================
   // Early Source Register Extraction
   // ===========================================================================
-  // Early source registers, taken from final_instruction: the predecoded
-  // fields above, or x0 for a NOP. No logic reads slot 1's copies; slot 2's
+  // Early source fields are payload. No logic reads slot 1's copies; slot 2's
   // rs1 and rs2 copies hold its instruction bits (see below).
 
   logic [4:0] source_reg_1;
   logic [4:0] source_reg_2;
 
-  assign source_reg_1 = final_instruction[19:15];
-  assign source_reg_2 = final_instruction[24:20];
+  assign source_reg_1 = instruction_non_nop_predecoded_rs2[19:15];
+  assign source_reg_2 = instruction_non_nop_predecoded_rs2[24:20];
 
   // ===========================================================================
   // Slot-2: Instruction Selection and Source Extraction
@@ -220,7 +213,6 @@ module pd_stage #(
 
   // Slot 2 stores rs1 and rs2 in the early source registers and the remaining
   // 22 bits in slot2_instruction_non_source_q, then reassembles the instruction.
-  localparam logic [21:0] Slot2NopNonSource = {7'b0000000, 15'h0013};
 
   assign instruction_non_nop_2 = i_from_if_to_pd_2.effective_instr;
 
@@ -229,15 +221,14 @@ module pd_stage #(
 
   // Unqualified source fields: rs1[2:1] comes from source_hot_predecoded,
   // the remaining rs1 bits from rs1_rest_predecoded, and rs2 from bits [24:20].
-  // slot2_early_source_clear applies invalidation through the register reset.
+  // inject_nop qualifies these fields at the consumer; no payload clear is needed.
   assign source_reg_1_2 = {
     i_from_if_to_pd_2.rs1_rest_predecoded[2:1],
     i_from_if_to_pd_2.source_hot_predecoded[1:0],
     i_from_if_to_pd_2.rs1_rest_predecoded[0]
   };
   assign source_reg_2_2 = i_from_if_to_pd_2.bits24_20_predecoded;
-  // ID applies inject_nop to these unqualified bits. Invalid slots still
-  // clear the separately registered source fields to x0.
+  // ID applies inject_nop to these unqualified bits and their source fields.
   assign slot2_instruction_non_source = {instruction_non_nop_2[31:25], instruction_non_nop_2[14:0]};
   assign o_from_pd_to_id_2.instruction = {
     slot2_instruction_non_source_q[21:15],
@@ -1790,129 +1781,54 @@ module pd_stage #(
   // Pipeline Register: PD to ID
   // ===========================================================================
 
+  // inject_nop is the packet validity control. Payload has no reset or
+  // invalidation: both slots load on advance and hold across a stall. ID
+  // substitutes NOP and qualifies status with inject_nop; PD's registered
+  // redirect/history consumers use pd_reg_live before observing payload.
   always_ff @(posedge i_clk) begin
     if (i_pipeline_ctrl.reset) begin
-      o_from_pd_to_id.instruction         <= riscv_pkg::NOP;
-      o_from_pd_to_id.inject_nop          <= 1'b1;
-      o_from_pd_to_id.is_compressed       <= 1'b0;
-      o_from_pd_to_id.illegal_instruction <= 1'b0;
-      o_from_pd_to_id.fetch_fault         <= 1'b0;
-      o_from_pd_to_id.fetch_fault_page    <= 1'b0;
-      o_from_pd_to_id.fetch_fault_hi      <= 1'b0;
-      // Branch prediction metadata
-      o_from_pd_to_id.btb_predicted_taken <= 1'b0;
-    end else if (~i_pipeline_ctrl.stall) begin
-      // ID and frontend_validity_tracker apply inject_nop. It squashes
-      // flushes, the packet behind a PD redirect, and sel_nop bubbles.
-      // Early source fields read x0 for a bubble.
-      o_from_pd_to_id.instruction <= instruction_non_nop_predecoded_rs2;
+      o_from_pd_to_id.inject_nop <= 1'b1;
+      o_from_pd_to_id_2.inject_nop <= 1'b1;
+    end else if (!i_pipeline_ctrl.stall) begin
       o_from_pd_to_id.inject_nop <= i_pipeline_ctrl.flush || pd_redirect_r ||
                                     i_from_if_to_pd.sel_nop;
-      o_from_pd_to_id.is_compressed <= (i_pipeline_ctrl.flush || pd_redirect_r ||
-                                        i_from_if_to_pd.sel_nop) ? 1'b0 :
-                                                                 pd_sel_compressed;
-      // Illegal compressed indication is only valid when compressed decode path is selected.
-      o_from_pd_to_id.illegal_instruction <= (i_pipeline_ctrl.flush || pd_redirect_r) ? 1'b0 :
-                                              (!i_from_if_to_pd.sel_nop &&
-                                              pd_sel_compressed && decomp_illegal);
-      // The fetch fault has the same flush/redirect clear and !sel_nop gate as
-      // the illegal flag. Decode replaces the instruction's garbage bytes with
-      // a fetch-fault pseudo-op.
-      o_from_pd_to_id.fetch_fault <= (i_pipeline_ctrl.flush || pd_redirect_r) ? 1'b0 :
-                                      (!i_from_if_to_pd.sel_nop &&
-                                       i_from_if_to_pd.fetch_fault);
-      // Fault kind and faulting-halfword qualifiers: meaningful only under
-      // fetch_fault, so they pass through unqualified.
+      o_from_pd_to_id_2.inject_nop <= i_pipeline_ctrl.flush || pd_redirect_r ||
+                                      pd_slot2_nop;
+    end
+    if (!i_pipeline_ctrl.stall) begin
+      o_from_pd_to_id.instruction <= instruction_non_nop_predecoded_rs2;
+      o_from_pd_to_id.is_compressed <= pd_sel_compressed;
+      o_from_pd_to_id.illegal_instruction <= pd_sel_compressed && decomp_illegal;
+      o_from_pd_to_id.fetch_fault <= i_from_if_to_pd.fetch_fault;
       o_from_pd_to_id.fetch_fault_page <= i_from_if_to_pd.fetch_fault_page;
       o_from_pd_to_id.fetch_fault_hi <= i_from_if_to_pd.fetch_fault_hi;
-      // ID applies the PD redirect's taken flag and target to the branch.
-      // Here, flush and redirect only clear the younger packet's taken flag.
-      o_from_pd_to_id.btb_predicted_taken <= (i_pipeline_ctrl.flush || pd_redirect_r) ? 1'b0 :
-                                              i_from_if_to_pd.btb_predicted_taken;
-    end
-
-    if (~i_pipeline_ctrl.stall) begin
+      o_from_pd_to_id.btb_predicted_taken <= i_from_if_to_pd.btb_predicted_taken;
       o_from_pd_to_id.program_counter <= i_from_if_to_pd.program_counter;
-      // Early source registers, x0 for a bubble
-      o_from_pd_to_id.source_reg_1_early <= (i_pipeline_ctrl.flush || pd_redirect_r) ?
-                                             5'd0 : source_reg_1;
-      o_from_pd_to_id.source_reg_2_early <= (i_pipeline_ctrl.flush || pd_redirect_r) ?
-                                             5'd0 : source_reg_2;
+      o_from_pd_to_id.source_reg_1_early <= source_reg_1;
+      o_from_pd_to_id.source_reg_2_early <= source_reg_2;
       o_from_pd_to_id.btb_predicted_target <= i_from_if_to_pd.btb_predicted_target;
       o_from_pd_to_id.ras_checkpoint_tos <= i_from_if_to_pd.ras_checkpoint_tos;
       o_from_pd_to_id.ras_checkpoint_valid_count <= i_from_if_to_pd.ras_checkpoint_valid_count;
       o_from_pd_to_id.ras_checkpoint_top <= i_from_if_to_pd.ras_checkpoint_top;
-      // Carry the predict-time bimodal index through to commit.
       o_from_pd_to_id.bp_dir_idx <= i_from_if_to_pd.bp_dir_idx;
-      // Raw start parcel, for Sstvala's illegal-instruction xtval.
       o_from_pd_to_id.raw_parcel <= i_from_if_to_pd.raw_parcel;
-    end
-  end
 
-  // ===========================================================================
-  // Slot-2 Pipeline Register: PD to ID
-  // ===========================================================================
-  // Both slots advance together. pd_redirect_r squashes both slots of the
-  // wrong-path packet following the branch.
-
-  always_ff @(posedge i_clk) begin
-    if (i_pipeline_ctrl.reset) begin
-      slot2_instruction_non_source_q        <= Slot2NopNonSource;
-      o_from_pd_to_id_2.inject_nop          <= 1'b1;
-      o_from_pd_to_id_2.is_compressed       <= 1'b0;
-      o_from_pd_to_id_2.illegal_instruction <= 1'b0;
-      o_from_pd_to_id_2.fetch_fault         <= 1'b0;
-      o_from_pd_to_id_2.fetch_fault_page    <= 1'b0;
-      o_from_pd_to_id_2.fetch_fault_hi      <= 1'b0;
-      o_from_pd_to_id_2.btb_predicted_taken <= 1'b0;
-    end else if (~i_pipeline_ctrl.stall) begin
       slot2_instruction_non_source_q <= slot2_instruction_non_source;
-      o_from_pd_to_id_2.inject_nop <= i_pipeline_ctrl.flush || pd_redirect_r || pd_slot2_nop;
-      o_from_pd_to_id_2.is_compressed <= (i_pipeline_ctrl.flush || pd_redirect_r ||
-                                          pd_slot2_nop) ? 1'b0 :
-                                                                    pd_sel_compressed_2;
-      o_from_pd_to_id_2.illegal_instruction <= (i_pipeline_ctrl.flush || pd_redirect_r) ? 1'b0 :
-                                                (!pd_slot2_nop &&
-                                                i_from_if_to_pd_2.decomp_illegal);
-      // slot-2 fetch-fault pass-through (see slot-1).
-      o_from_pd_to_id_2.fetch_fault <= (i_pipeline_ctrl.flush || pd_redirect_r) ? 1'b0 :
-                                        (!pd_slot2_nop &&
-                                         i_from_if_to_pd_2.fetch_fault);
+      o_from_pd_to_id_2.is_compressed <= pd_sel_compressed_2;
+      o_from_pd_to_id_2.illegal_instruction <= i_from_if_to_pd_2.decomp_illegal;
+      o_from_pd_to_id_2.fetch_fault <= i_from_if_to_pd_2.fetch_fault;
       o_from_pd_to_id_2.fetch_fault_page <= i_from_if_to_pd_2.fetch_fault_page;
       o_from_pd_to_id_2.fetch_fault_hi <= i_from_if_to_pd_2.fetch_fault_hi;
-      o_from_pd_to_id_2.btb_predicted_taken <= (i_pipeline_ctrl.flush || pd_redirect_r) ? 1'b0 :
-                                                i_from_if_to_pd_2.btb_predicted_taken;
-    end
-
-    if (~i_pipeline_ctrl.stall) begin
+      o_from_pd_to_id_2.btb_predicted_taken <= i_from_if_to_pd_2.btb_predicted_taken;
+      o_from_pd_to_id_2.source_reg_1_early <= source_reg_1_2;
+      o_from_pd_to_id_2.source_reg_2_early <= source_reg_2_2;
       o_from_pd_to_id_2.program_counter <= i_from_if_to_pd_2.program_counter;
       o_from_pd_to_id_2.btb_predicted_target <= i_from_if_to_pd_2.btb_predicted_target;
       o_from_pd_to_id_2.ras_checkpoint_tos <= i_from_if_to_pd_2.ras_checkpoint_tos;
       o_from_pd_to_id_2.ras_checkpoint_valid_count <= i_from_if_to_pd_2.ras_checkpoint_valid_count;
       o_from_pd_to_id_2.ras_checkpoint_top <= i_from_if_to_pd_2.ras_checkpoint_top;
-      // Carry the predict-time bimodal index through to commit.
       o_from_pd_to_id_2.bp_dir_idx <= i_from_if_to_pd_2.bp_dir_idx;
       o_from_pd_to_id_2.raw_parcel <= i_from_if_to_pd_2.raw_parcel;
-    end
-  end
-
-  // Clear slot 2's early source fields synchronously for invalidation, so
-  // Vivado can use the register reset pin. Include !stall: a bubble or flush
-  // must not overwrite held source addresses before the bundle advances.
-  logic slot2_early_source_clear;
-  assign slot2_early_source_clear = !i_pipeline_ctrl.stall &&
-      (i_pipeline_ctrl.flush || pd_redirect_r || pd_slot2_nop);
-
-  always_ff @(posedge i_clk) begin
-    if (i_pipeline_ctrl.reset) begin
-      o_from_pd_to_id_2.source_reg_1_early <= 5'd0;
-      o_from_pd_to_id_2.source_reg_2_early <= 5'd0;
-    end else if (slot2_early_source_clear) begin
-      o_from_pd_to_id_2.source_reg_1_early <= 5'd0;
-      o_from_pd_to_id_2.source_reg_2_early <= 5'd0;
-    end else if (!i_pipeline_ctrl.stall) begin
-      o_from_pd_to_id_2.source_reg_1_early <= source_reg_1_2;
-      o_from_pd_to_id_2.source_reg_2_early <= source_reg_2_2;
     end
   end
 
@@ -2186,7 +2102,7 @@ module pd_stage #(
                 !o_from_pd_to_id_2.inject_nop && !o_from_pd_to_id_2.fetch_fault &&
                 !o_from_pd_to_id.fetch_fault && !pd_dir_redirect_1_r && !pd_backing_redirect_r);
       end
-      if ((o_from_pd_to_id.illegal_instruction ||
+      if (!o_from_pd_to_id.inject_nop && (o_from_pd_to_id.illegal_instruction ||
            (!o_from_pd_to_id.inject_nop && o_from_pd_to_id.is_compressed &&
             (o_from_pd_to_id.instruction == 32'h0010_0073))) &&
           !o_from_pd_to_id.fetch_fault) begin
@@ -2195,7 +2111,8 @@ module pd_stage #(
                 (o_q_cond_branch == 2'b00) && (o_q_jalr == 2'b00) &&
                 (o_q_itt_eligible == 2'b00) && (o_q_cf == 2'b00));
       end
-      if (o_from_pd_to_id_2.illegal_instruction && !o_from_pd_to_id_2.fetch_fault) begin
+      if (!o_from_pd_to_id_2.inject_nop && o_from_pd_to_id_2.illegal_instruction &&
+          !o_from_pd_to_id_2.fetch_fault) begin
         p_reserved_slot2_no_redirect : assert (!o_pd_redirect_slot2);
       end
       if (pd_older_illegal) begin
