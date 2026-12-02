@@ -42,7 +42,7 @@ Run through the pinned Docker image:
 Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
 run. The runner's default timeout is 40 minutes;
-`rs_payload_twin:bmc_operands` has 45 minutes. `csr_file:bmc` has 115 minutes,
+`rs_payload_twin:bmc_operands` has 60 minutes. `csr_file:bmc` has 115 minutes,
 `csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 105 minutes,
 and `reorder_buffer:bmc` has 110 minutes.
 The 75-minute ROB retirement successor job allows 10 minutes for setup,
@@ -490,7 +490,7 @@ the hart maintenance covers and the reset-state lemma induction) and the
 tasks with a 240-minute limit. The home
 tasks run in two jobs: the default home tasks in a 359-minute job and
 the `FAST_TAG_LAUNCH=1` home tasks in a 170-minute job.
-Thirteen jobs split the rest: Vector (the vector CSR
+The remaining jobs split by proof family: Vector (the vector CSR
 tasks, `vec_vtype_tracker`, `vec_lmul_legality_equiv` and `vec_vmu`, 158
 minutes, sized by its measured plan plus setup under 80%), two Line client links jobs (98 and 80 minutes), Page table walker
 (all 18 `ptw` and `ptw_pbmt_alias` tasks, 360: matching SBY and runner allowances
@@ -504,19 +504,69 @@ their SBY allowances, about 2.2 times each task's time on a development host,
 sum to 155 minutes, plus setup and mutation headroom), Load queue
 blocks (its helper blocks, its AMO datapath and the range holds at its
 address-update port, 95: sized by its measured plan, about 2.2 times their 36
-minutes on a development host, plus setup), Frontend and predictor (branch prediction hand-off, release,
-walk-past and fetch shadow capture, backing BTB, predictor fetch contract and
-predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
-and both `tomasulo_wrapper_commit_bus` tasks, 180), Block proofs (the flash-valid
+minutes on a development host, plus setup), Fetch queue and walk-past (parcel
+queue and fetch continuity checks, 180), Fetch provider and backing BTB (shadow
+and direct captures, plus backing lookup checks, 150), Frontend and predictor
+(predictor fetch contract and predictor mutations, 150), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
+and both `tomasulo_wrapper_commit_bus` tasks, 234), Block proofs (the flash-valid
 cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
-180), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
+184), Floating-point and vector memory (scalar FP forward-wake, launch-squash,
 shim, engine-op and mutation proofs alongside the store-queue vector hold
 proofs, 140), Vector head MMU (all `vec_head_mmu` tasks, 140), and Other tasks (215, sized by its measured plan plus setup under 80%). Other tasks takes every task that no
 other job selects, so new small equivalence proofs and block proofs go there
 unless they belong to one of the named areas; the fast test that requires
 exactly one job per task checks the placement.
 Job limits include image setup.
+
+The frontend jobs use explicit per-task SBY limits, matched by the runner's
+`SBY_TASK_TIMEOUT_OVERRIDES_S`. The following wall-time measurements came
+from current-source container runs on 2026-12-01. Each allowance is at least
+2.2 times its measurement. The parcel-queue BMC uses the larger of its new
+measurement and the preceding 1,146.43-second run. Proof depths, engines,
+properties and assumptions are unchanged.
+
+| Target | Task | Measured maximum (s) | Allowance (s) |
+| --- | --- | ---: | ---: |
+| `backing_btb` | `bmc` | 613.80 | 1,500 |
+| `backing_btb` | `bmc_four_way` | 880.19 | 2,100 |
+| `backing_btb` | `cover` | 12.48 | 60 |
+| `backing_btb` | `cover_four_way` | 11.66 | 60 |
+| `backing_btb` | `prove` | 28.54 | 120 |
+| `backing_btb` | `prove_four_way` | 62.31 | 180 |
+| `backing_btb` | `size_select` | 2.88 | 60 |
+| `backing_btb` | `size_select_four_way` | 4.50 | 60 |
+| `fetch_parcel_queue` | `bmc` | 1146.43 | 3,000 |
+| `fetch_parcel_queue` | `cover` | 12.31 | 60 |
+| `fetch_shadow_capture` | `cover` | 15.82 | 60 |
+| `fetch_shadow_capture` | `cover_direct` | 13.42 | 60 |
+| `fetch_shadow_capture` | `prove` | 141.34 | 360 |
+| `fetch_shadow_capture` | `prove_direct` | 84.39 | 240 |
+| `fetch_shadow_capture` | `prove_victim0` | 89.42 | 240 |
+| `fetch_shadow_capture` | `prove_victim1` | 148.77 | 360 |
+| `if_prediction_walk_past` | `bmc` | 1162.25 | 2,700 |
+| `if_prediction_walk_past` | `continuity` | 506.65 | 1,200 |
+| `if_prediction_walk_past` | `cover` | 13.14 | 60 |
+| `predictor_fetch_contract` | `bmc` | 64.78 | 180 |
+| `predictor_fetch_contract` | `cover` | 54.15 | 120 |
+| `predictor_fetch_contract` | `cover_backing` | 388.71 | 900 |
+| `predictor_fetch_contract` | `prove_addresses` | 31.08 | 120 |
+| `predictor_fetch_contract` | `prove_buffer_source` | 59.33 | 180 |
+| `predictor_fetch_contract` | `prove_order` | 45.63 | 120 |
+| `predictor_fetch_contract` | `prove_slot1_sources` | 193.30 | 480 |
+| `predictor_fetch_contract` | `prove_slot2_sources` | 206.40 | 480 |
+| `predictor_fetch_contract` | `prove_targets` | 20.02 | 60 |
+
+The six predictor mutation tests retain their 180-second limits and contribute
+1,080 seconds to the predictor job. The shard guard counts all selected tests,
+requires matching SBY and runner limits, and checks these allowance sums plus
+600 seconds of setup strictly below 80% of each job timeout.
+
+| Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
+| --- | ---: | ---: | ---: | ---: |
+| Fetch queue and walk-past | 5 | 7,020 + 600 = 7,620 | 8,640 | 180 |
+| Fetch provider and backing BTB | 14 | 5,460 + 600 = 6,060 | 7,200 | 150 |
+| Frontend and predictor | 15 | 3,720 + 600 = 4,320 | 7,200 | 150 |
 
 The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper
 and 29 in Block proofs. The newest completed main measurements before the
@@ -549,41 +599,70 @@ Use the two jobs' `pytest_filter` values in [the workflow](../.github/workflows/
 with `pytest tests/test_run_formal.py -m formal -k FILTER -v --durations=0`
 inside the image to repeat the measurements.
 
-| Target | Tasks | Local seconds | Budget seconds |
+| Target | Tasks | Local runtime (numeric values in seconds) | Budget seconds |
 | --- | ---: | ---: | ---: |
 | `tomasulo_wrapper` | 10 | 2,784.04 | 3,832.37 |
 | `tomasulo_wrapper_commit_bus` | 2 | 107.76 | 113.87 |
-| `cache_flash_valid` | 6 | 709.19 | 722.78 |
+| `cache_flash_valid` | 6 | Several minutes | 722.78 |
 | `vec_vmt` | 2 | 87.59 | 90.05 |
 | `reservation_station` | 4 | 435.24 | 435.91 |
 | `rs_mem_broadcast` | 3 | 76.03 | 77.09 |
-| `rat_checkpoint_restore` | 9 | 818.48 | 873.34 |
+| `rat_checkpoint_restore` | 9 | Several minutes | 873.34 |
 | `home_seat_next_equiv` | 4 | 251.93 | 255.67 |
 | `rs_payload_twin` (operand task) | 1 | 1,185.02 | 1,185.02 |
+
+Local runs on 2026-11-30 of the back-to-back issue RTL shared the machine with
+other work (load average about 55 on 64 hardware threads, two formal batches at
+once), which roughly doubles their times: there, main's payload twin `bmc_cdb`
+took 806 seconds, against 378.71 seconds on a hosted runner. Back-to-back issue
+into MEM_RS and MUL_RS also lengthens the payload twin's packet tasks, because
+an ALU result can now reach those stations' stage-2 operands, so the two
+copies' idle payloads differ along more paths: the same `bmc_cdb` took
+1,718.09 seconds. Each budget below adds to the earlier one any excess of a
+task's 2026-11-30 result over its largest hosted time. The payload twin's other
+six tasks, now in their own job, take their 2026-11-30 results.
+
+| Target | Tasks | Local seconds (2026-11-30) | Budget seconds |
+| --- | ---: | ---: | ---: |
+| `tomasulo_wrapper` | 10 | 4,808.88 | 5,582.28 |
+| `tomasulo_wrapper_commit_bus` | 2 | 198.14 | 198.14 |
+| `reservation_station` | 4 | 615.53 | 670.80 |
+| `rs_mem_broadcast` | 3 | 152.37 | 153.95 |
+| `rs_payload_twin` (operand task) | 1 | 1,607.18 | 1,631.33 |
+| `rs_payload_twin` (other tasks) | 6 | 7,687.57 | 7,687.57 |
 
 The resulting job budgets include the conservative setup allowance:
 
 | Job | Per-task maxima plus 600-second setup | CI limit | Margin |
 | --- | ---: | ---: | ---: |
-| Tomasulo wrapper | 4,546.24 seconds (75.77 minutes) | 180 minutes | 2.38 times |
-| Block proofs | 4,239.86 seconds (70.66 minutes) | 180 minutes | 2.55 times |
+| Tomasulo wrapper | 6,380.42 seconds (106.34 minutes) | 234 minutes | 2.20 times |
+| Block proofs | 4,997.92 seconds (83.30 minutes) | 184 minutes | 2.21 times |
+| Payload twin | 8,287.57 seconds (138.13 minutes) | 304 minutes | 2.20 times |
 
-Fast tests require exactly these 12 and 29 tasks, exclusive placement of every
-formal case, matching SBY and runner limits for `bmc_amo_same` and
-`bmc_operands`, and at least 2.2 times the recorded measurements plus setup
-within the hosted 360-minute ceiling.
+Fast tests require exactly these 12, 29 and 6 tasks, exclusive placement of
+every formal case, matching SBY and runner limits for `bmc_amo_same` and for
+the tasks below, each at least 2.2 times its recorded result, and at least 2.2
+times each job's recorded measurements plus setup within the hosted 360-minute
+ceiling.
 The existing define-input declarations continue to cover these tasks; the
 runner unit tests check their membership and read scopes.
 
-The payload twin's operand task has matching 2,700-second SBY and runner
-allowances, 2.28 times its 1,185.02-second local result. The former generic
-2,400-second runner backstop gave only 2.03 times that result. Its proof
-script, depth, engine, property guards and define inputs keep the same values.
+The slowest payload twin tasks and the wrapper's `bmc_depth6` have matching
+SBY and runner allowances of at least 2.2 times their 2026-11-30 results:
+3,800 seconds for `bmc_cdb` (1,718.09 seconds) and `bmc_cdb_2` (1,653.83),
+5,400 for `bmc_commit_2` (2,426.30), 3,600 for `bmc_operands` (1,607.18) and
+2,500 for `bmc_depth6` (1,104.66). Their former limits, the generic
+2,400-second runner backstop and 2,700 seconds for `bmc_operands`, gave less
+than 2.2 times these results. The payload twin's other
+tasks took at most 1,077.66 seconds and keep the generic backstop. Proof
+scripts, depths, engines, property guards and define inputs keep the same
+values.
 
 In Block proofs, the `rs_mem_broadcast` portable proof (`prove`) took 53
 seconds and the Xilinx LUT proof (`prove_prims`) took 52. Both use depth-2
 induction and allow 300 seconds each. The eight-frame `cover` reached all
 five witnesses in 21 seconds and allows 90. The SBY and runner limits match.
+On 2026-11-30 the three tasks took 49, 77 and 26 seconds.
 
 The four-record `coherence_store_boundary` partitions (`bmc_four_control`,
 `bmc_four_value_0_w0` through `bmc_four_value_0_w3`, and `bmc_four_value_1`
@@ -743,11 +822,12 @@ contain state. The per-form state checks and compiled interface check apply
 independently of where the RTL declares the state.
 
 CI runs these comparisons in a formal shard of their own, `Primitive forms`,
-which takes the `*_twin` targets and the read select's `xilinx` tasks, and also
-the INT_RS issue-tag copy proofs `rs_issue_tag_banks` and `rs_issue_tag_copies`
-and the tagged predictor's table-copy proof `tage_copy_convergence`. The
-payload twin's operand group runs in `Block proofs`; the wrapper and its
-registered commit bus run in `Tomasulo wrapper`.
+which takes the `*_twin` targets other than `rs_payload_twin` and the read
+select's `xilinx` tasks, and also the INT_RS issue-tag copy proofs
+`rs_issue_tag_banks` and `rs_issue_tag_copies` and the tagged predictor's
+table-copy proof `tage_copy_convergence`. The payload twin's operand group runs
+in `Block proofs` and its other six tasks in `Payload twin`; the wrapper and
+its registered commit bus run in `Tomasulo wrapper`.
 
 ## Targets
 
@@ -833,20 +913,21 @@ cycle; simulation asserts the last three. The split shadow select that
 | `rs_dispatch_defer` | Dispatch's six CDB-deferral decisions equal the reference equations, with and without insertion-time repair (`bmc_repair`) |
 | `rs_issue2_selector` | The second issue port's balanced selector equals a serial scan at 16 entries |
 | `rs_indexed_deferred_fold` | In allocation-indexed stations, the allocation tokens are one-hot and cover every pending delivery, and the shared repair/deferred buses and factored selects give the same write enables and data as the serial priority; unbounded at the INT, MEM, and MUL sizes and with three sources. It removes the payload RAMs and output logic, so it covers the write decisions, not the whole station |
-| `rs_mem_broadcast` | Two eight-entry MEM stations with both dispatch ports and raw LQ prematch expose all 26 outputs. With `BROADCAST_FREE_SOURCE_VALUES` on and off, all state agrees except for the two operands of a free row or an empty issue stage. Only the two operands of an empty primary issue packet are masked at the interface. Dispatch obeys capacity and slot-1 intent on allocation edges. Reset, flush, wakeups, repair and FU backpressure are free. The portable and Xilinx LUT forms use unbounded induction. Covers from reset follow a surplus slot-1 write until that row is allocated and issued, through intervening full and partial flushes, on dual dispatch, and during simultaneous dispatch and issue. |
+| `rs_mem_broadcast` | Two eight-entry MEM stations with both dispatch ports and raw LQ prematch expose the 26 outputs other than the two back-to-back lane exports, which a MEM station ties to zero and the harness leaves unconnected. With `BROADCAST_FREE_SOURCE_VALUES` on and off, all state agrees except for the two operands of a free row or an empty issue stage. Only the two operands of an empty primary issue packet are masked at the interface. Dispatch obeys capacity and slot-1 intent on allocation edges. Reset, flush, wakeups (the back-to-back lanes included), repair and FU backpressure are free. The portable and Xilinx LUT forms use unbounded induction. Covers from reset follow a surplus slot-1 write until that row is allocated and issued, through intervening full and partial flushes, on dual dispatch, and during simultaneous dispatch and issue. |
 | `rob_link_value_ram` | The three-bank ROB value memory equals the four-bank one under the one-branch-allocation rule and, for head ports, one-hot read addresses; unbounded at 32 x 64; `prove_copy` checks that both staged allocation addresses equal the preceding input after every edge without assumptions |
 | `rob_link_dispatch` | Dispatch never allocates slot 2 behind a slot-1 branch, the rule the shared link bank needs, in all four bundle-valid and register-value configurations |
 | `sq_live_result_select` | The early store address and MMIO flag equal the reference priority with the live CDB sums selected last |
 | `sq_early_sq_copy` | Both per-half address copies and the MMIO copy equal the untranslated packet or zero; the instantiated wrapper's final packets, upper-half address copies, and capture enables equal the translation select for arbitrary state, reset, flush and translation inputs; depth-6 covers reach both translation transitions, fresh and repaired addresses, MMIO and reset |
-| `rs_payload_twin` | Two `tomasulo_wrapper` copies receive the same inputs, including PMM. Both start with the RTL's explicit initial values and zero in otherwise undefined initial bits. Each station's stage2/stage2b payload is arbitrary and independent while the stage holds no packet. Every wrapper output (including head-retirement and vector-configuration status) is equal, and payload outputs (issue packets, CDB, commit, memory and walk requests, trap value) are equal while their valid is set. The twin enables the coherent CMO requester, shares its ready and done inputs, and compares valid on every cycle and kind and address while valid. The other wrapper parameters have their defaults, which differ from the core's: `SPLIT_RS_DISPATCH`, `ENABLE_DISPATCH_DONE_REPAIR`, `ROB_SHARED_LINK_BANK`, `REGISTERED_SECTOR_MATCH`, `MEM_RESPONSE_ERRORS` and `CACHE_NORMAL_MEMORY` are 0, `L0_CACHE_DEPTH` is 128 and `PERF_COUNTERS` is 1; `VECTOR` is 0. Address translation is off (the wrapper's formal assumption). Independent undefined operands in the two wrappers make the wide packet comparisons expensive. Four tasks check the two CDB and two combinational commit packets, one checks the bypass and register-read operands in the Block proofs job, and one checks the remaining outputs. Five tasks use depth 5 to cover dispatch, issue and an ALU result. The second commit task also checks the three CMO outputs at depth 6. A committed store-queue entry first raises CMO valid in frame 5, counting the initial frame as 0. The registered `cover_cmo_request` task runs in Primitive forms and requires both copies to raise valid within the same six frames on the second commit model. `rs_stage2_payload_equiv` is the unbounded proof that a held payload is unchanged. After a deliberate change to the script, harness or other proof inputs outside the design RTL, run `python3 tests/rs_payload_twin_partition.py` in the formal image. The command also runs the registered request cover. Review the guarded comparisons and their compiled enables and operands for each task, then update the expected comparisons and SHA-256 hashes in `test_rs_payload_twin_assertion_groups` |
-| `rs_stage2_payload_equiv` | Unbounded induction across the INT (with dual issue), MUL, MEM, and FP station configurations: whenever `stage2_valid` or `stage2b_valid` holds, the FU-ready-loaded payload registers equal an `issue_fire`/`issue_fire_2`-gated reference across stalls, partial and full flushes, back-to-back issues, and mid-run resets, with `o_issue_is_jalr` and `MUL_RS` `o_issue.op` hold checks and reachability covers. The six-entry FP configuration checks each forward select, each operand's next-cycle value on a forward without a matching CDB lane, operand stability while held, and each resident source's deferred capture |
+| `rs_payload_twin` | Two `tomasulo_wrapper` copies receive the same inputs, including PMM. Both start with the RTL's explicit initial values and zero in otherwise undefined initial bits. Each station's stage2/stage2b payload is arbitrary and independent while the stage holds no packet. Every wrapper output (including head-retirement and vector-configuration status) is equal, and payload outputs (issue packets, CDB, commit, memory and walk requests, trap value) are equal while their valid is set. The twin enables the coherent CMO requester, shares its ready and done inputs, and compares valid on every cycle and kind and address while valid. The other wrapper parameters have their defaults, which differ from the core's: `SPLIT_RS_DISPATCH`, `ENABLE_DISPATCH_DONE_REPAIR`, `ROB_SHARED_LINK_BANK`, `REGISTERED_SECTOR_MATCH`, `MEM_RESPONSE_ERRORS` and `CACHE_NORMAL_MEMORY` are 0, `L0_CACHE_DEPTH` is 128 and `PERF_COUNTERS` is 1; `VECTOR` is 0. Address translation is off (the wrapper's formal assumption). Independent undefined operands in the two wrappers make the wide packet comparisons expensive. Four tasks check the two CDB and two combinational commit packets, one checks the bypass and register-read operands in the Block proofs job, and one checks the remaining outputs. Five tasks use depth 5 to cover dispatch, issue and an ALU result. The second commit task also checks the three CMO outputs at depth 6. A committed store-queue entry first raises CMO valid in frame 5, counting the initial frame as 0. The registered `cover_cmo_request` task runs in the Payload twin job and requires both copies to raise valid within the same six frames on the second commit model. `rs_stage2_payload_equiv` is the unbounded proof that a held payload is unchanged. After a deliberate change to the script, harness or other proof inputs outside the design RTL, run `python3 tests/rs_payload_twin_partition.py` in the formal image. The command also runs the registered request cover. Review the guarded comparisons and their compiled enables and operands for each task, then update the expected comparisons and SHA-256 hashes in `test_rs_payload_twin_assertion_groups` |
+| `rs_stage2_payload_equiv` | Unbounded induction across the INT, MUL and MEM (each with back-to-back wakeup, INT with dual issue) and FP station configurations: whenever `stage2_valid` or `stage2b_valid` holds, the FU-ready-loaded payload registers equal an `issue_fire`/`issue_fire_2`-gated reference across stalls, partial and full flushes, back-to-back issues, and mid-run resets, with `o_issue_is_jalr` and `MUL_RS` `o_issue.op` hold checks and reachability covers. The six-entry FP configuration checks each forward select, each operand's next-cycle value on a forward without a matching CDB lane, operand stability while held, and each resident source's deferred capture |
 | `store_completion_cofactor` | Unbounded proof of the direct ROB store-completion assertion from `tomasulo_wrapper` and the live `coherent_store_pm_select` equations. The runner extracts the named cone from the staged production wrapper. Translation mode, issue qualifiers, CMO flags, DMMU address, RS base and immediate, PMM mode, the shared PMA verdict, both memory flags and the 64-bit cached base and size are free. The effective address uses the wrapper's pointer mask and sum. The proof selects the split or full completion body using the production width rule and checks the assertion with zero assumptions. A depth-9 cover uses the DMMU and DTLB with a held MEM_RS stage and matching walk responses. It reaches completion, deferral, faults, stalls, kills, and overlapping RS issue and DMMU return. Both tasks run in the Other tasks job. |
 | `rs_primary_payload` | INT_RS's grouped port-0 payload read, address, and entry clear equal indexed selection at depths 4, 8, and 16; an unbounded proof compares grouped payload RAMs and opcode registers with a single RAM |
 | `rs_issue_clear` | The second issue port's one-hot entry clear equals the indexed clear, for single and dual issue at several depths and with the INT station's window |
 | `rs_pretag_cofactor` | The pre-issue ROB tag, computed for each combination of the two CDB valid bits, equals the reference priority select in two station configurations; the export tasks also check the candidate ready vectors |
-| `rs_raw_pretag` | With the real early-wakeup merger, the MEM station's look-ahead candidates and ready vectors agree with its issue winner |
-| `rs_lq_prematch` | MEM_RS and the LQ connected through the real merger and translation select: every candidate match and the registered selected match equal a direct tag CAM; bounded and unbounded |
+| `rs_raw_pretag` | With the real early-wakeup merger and free back-to-back lanes, the MEM station's look-ahead candidates and ready vectors agree with its issue winner |
+| `rs_lq_prematch` | MEM_RS, waking from free back-to-back lanes, and the LQ connected through the real merger and translation select: every candidate match and the registered selected match equal a direct tag CAM; bounded and unbounded |
 | `rs_issue_tag_banks` | INT_RS with four issue-tag copies (`ISSUE_CDB_TAG_BANKS=4`), each bank input driven by its lane's tag, equals INT_RS with the single tags: every output and every next state are the same for any register state and input. `int_equiv` compares the portable builds and `int_equiv_prims` the Xilinx-primitive builds. Both forms open undefined values with `free_undefined.ys`, preserve matching compiled RAM initializers, flatten as in the primitive twins, verify matching compiled ports and initial values in `twin_ports.json`, and cut every flop so its readers take a free input in its place (the state) and its output is compared (the next state). `equiv_make` pairs ports and nets by name, `equiv_struct -icells` adds a point for each pair of matching cells, and unrestricted `equiv_simple` and `equiv_status -assert` must prove every point. A sat check in each build confirms that one entry of each quarter compares against its lane's tag. Each copy equals its tag after one clock edge, which `rs_issue_tag_copies` proves, and a station whose state equals the single-tag station's, with bank inputs equal to the tags, has the same outputs and next state; INT_RS's behavior is therefore unchanged from reset, or from any corresponding initial state. Each task has a 600-second limit in Primitive forms |
+| `rs_b2b_wakeup` | Back-to-back wakeup. `bmc` and `cover`: INT_RS with four issue-tag banks and two exported lane copies, beside the two `int_alu_shim` copies that compute its forwarded results, connected as `tomasulo_wrapper` connects them. The station's standalone assumptions hold, and the environment keeps a live stage-2 tag off both CDB lanes and out of allocation; the wrapper checks both rules in simulation. `bmc` (four entries, the lower two in the second-issue window, depth 8) checks the `RS_B2B_WAKEUP_PROOF` assertions: each lane's register copies equal the stage-2 state they copy, a source a lane wakes matches no other lane or CDB lane, port 1 issues no entry on a lane, each port-0 issue edge captures the woken result in both operands, and a watched producer whose result a consumer took stays in its stage-2 register, with the packet its ALU read, until the unit takes it or a flush removes it. `cover` (eight entries, a four-entry window, depth 8) reaches a port-0 issue on each lane, a capture from a held producer and a chain of three. `mem_bmc` and `mem_cover` (eight MEM_RS entries) and `mul_bmc` and `mul_cover` (four MUL_RS entries), depth 6, read the lanes and their words from free inputs with distinct tags off the CDB lanes: a source a lane wakes matches no other lane or CDB lane, an entry issued on a lane presents that lane's word, and the covers reach an issue on each lane and one with a source on each. The `reservation_station` tagged tasks check the station's own assertions in the INT configuration |
 | `rs_issue_tag_copies` | Each of `tomasulo_wrapper`'s INT_RS issue-tag copies equals its tag after one clock edge, from any initial state: the wrapper is read as `tomasulo_wrapper` reads it, the eight copy assertions (the wrapper's only checks gated by `$initstate`) are kept, every other assertion, every assumption and every cover is removed, the outputs are deleted and the two next-tag nets are cut to free values; induction of depth 2. The task has a 600-second limit in Primitive forms |
 | `tomasulo_wrapper` | The back end together (ROB, RAT, four stations, CDB arbiter, and memory queues): a full flush or reset empties every structure, each station's copy of the CDB matches the bus, and the stations' ROB-tag rule holds with the real ROB allocator. See below |
 | `tomasulo_wrapper_commit_bus` | The wrapper's ROB, commit pipeline, RAT and fence flush, with both retirement and rename lanes. See below |
@@ -854,7 +935,8 @@ cycle; simulation asserts the last three. The split shadow select that
 
 `reservation_station` checks the module's default parameters at BMC depth
 12; no production station uses exactly those defaults. The `*_tag_indexed`
-tasks turn on the INT station's features at 8 entries, with BMC depth 8: the
+tasks turn on the INT station's features, back-to-back wakeup included, at 8
+entries, with BMC depth 8: the
 last entry first wakes, survives a partial flush or captures a deferred CDB
 delivery at step 6 (`cover_last_entry_*`), and the per-entry checks judge it
 one cycle later. Both have depth-20 cover tasks. Standalone, the station assumes a reset, a legal
@@ -1154,8 +1236,8 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherence_read_capture` | The eight read-data registers' next values equal the controller's procedural source priority for arbitrary binary register state and inputs, with one or eight endpoints and the registered endpoint-zero install class equal to the controller decode. A separate induction proves that class after reset with all inputs free. The capture check takes the registered array response indication and the per-slot read kinds as inputs; the two inductions at the end of this row tie them to the allocation fields and to the phase and early-reply decode. The operation register's next value, reset included, and the phase that an active Idle cycle takes equal a reference in the controller's procedural assignment order, under the same conditions, and the controller's last phase assignment for a found read or a ready store head applies on no other cycle. After each active Idle cycle without reset the phase register holds that cycle's reference phase, by three-step induction from any binary state with all inputs free, so a wrong phase fails in the base case with a trace from the initial state. Per-slot read kinds equal their buffered allocation fields after reset by unbounded induction. The registered array response indication equals the phase and early-reply decode after a reset, by unbounded induction with one or four ways at block-RAM and UltraRAM latencies. Reset and request inputs are arbitrary. These checks cover capture, Idle selection and response control, not the surrounding coherence protocol or unknown-state semantics |
 | `coherence_read_payload` | Unbounded equality of every read-slot payload and all buffered-write exports with independent reference storage, using eight slots with 42-bit and 74-bit payload vectors. The harness assumes first-edge reset. Later resets, allocation inputs and payloads are arbitrary, including consecutive same-slot writes and payload changes without allocation. Stored slots use the reference buffer's prior mask and payload. Field packing is outside this check |
 | `coherent_debug_request_count` | Unbounded binary request-count equality at eight and four bits, including reset, holds and modulo wrap. Assumes initial reset. Writer request wiring and completion synchronization are outside this helper proof |
-| `coherent_rs_control` | Combinational equality of allocation and repair target masks, the selected ready vector, primary opcode mask, second-issue outputs, immediate-use, ROB-tag and writeback-hint selection, clear mask, shift amount, next count and active flush count with direct reservation-station expressions. The configurations use eight entries with three sources and lane-1 bypass disabled, sixteen integer entries with an eight-entry window, eight entries with a five-entry window, five entries with a partial primary group, and four multiply-station entries. Local state is arbitrary without environment assumptions. Sequential station lifetime and X/Z equivalence are outside this check |
-| `coherent_rs_issue2_selector` | Unrestricted valid, index and one-hot equality against tree and serial selection at two, three, five, eight and sixteen entries. Ready and branch inputs are arbitrary. Reservation-station readiness decoding is outside the helper proof |
+| `coherent_rs_control` | Combinational equality of allocation and repair target masks, the selected ready vectors with and without the back-to-back lanes, primary opcode mask, second-issue outputs and the ready vector whose lowest entry port 1 excludes, immediate-use, ROB-tag and writeback-hint selection, clear mask, shift amount, next count and active flush count with direct reservation-station expressions. The configurations use eight entries with three sources and lane-1 bypass disabled, sixteen integer entries with an eight-entry window and back-to-back wakeup, eight entries with a five-entry window, five entries with a partial primary group, and four multiply-station entries with back-to-back wakeup from free lanes. Local state is arbitrary without environment assumptions. Sequential station lifetime and X/Z equivalence are outside this check |
+| `coherent_rs_issue2_selector` | Unrestricted valid, index and one-hot equality against tree and serial selection at two, three, five, eight and sixteen entries, and at eight and sixteen with a separate exclusion vector (`LOWER_READY`), where the tree and the serial scan take it too. Ready and branch inputs are arbitrary. Reservation-station readiness decoding is outside the helper proof |
 | `coherent_rs_payload` | Unbounded binary payload equality with two-write banked storage for every row at four, eight and sixteen entries, with seven-bit data and a 125-bit sixteen-entry case. Writes are arbitrary, including same-row write collisions. Storage has zero initial contents. The station's winner-mask contract and general X/Z equivalence are outside the helper proof |
 | `coherent_rs_capacity` | Unrestricted count and full-flag equality against modular issue/dispatch arithmetic at four, eight and sixteen entries. Counts, issue bits, dispatch bits and flush counts are arbitrary. Reservation-station event decoding is outside the helper proof |
 | `debug_dirty_next` | Unrestricted equality of all sixteen dirty-word next-state bits against indexed clearing and set-mask priority. Reseeding, clear index, readiness and set masks are arbitrary. Debug-module event decoding is outside this helper proof |

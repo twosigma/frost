@@ -219,9 +219,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[pause_test] or [ras_slot_bench] or [ras_repair_bench]",
         },
-        # The VLEN 256 programs share one build, split into two shards to keep
-        # regular BRAM runs well inside the four-hour default timeout. Every
-        # other registry name starting with vec_ selects the second shard.
+        # Vector memory programs, crypto interrupts and scalar comparisons have
+        # dedicated shards. The remaining vec_ names share the arithmetic shard.
         {
             "name": "Real Programs (Vector programs, memory and strides)",
             "coverage": ["bram"],
@@ -241,8 +240,16 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
                 "[vec_mem_test_v256] or [vec_index_test_v256] or [vec_ff_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_debug_partial])"
+                "[vec_debug_partial] or [vec_crypto_irq_test_v128] or "
+                "[vec_crypto_irq_test_v256] or [vec_perf_bench_v)"
             ),
+        },
+        {
+            "name": "Real Programs (Vector crypto interrupts)",
+            "timeout_minutes": 294,
+            "coverage": ["bram"],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[vec_crypto_irq_test_v128] or [vec_crypto_irq_test_v256]",
         },
         {
             "name": "Real Programs (NIC stress)",
@@ -424,6 +431,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
     ],
     "include": [
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Real Programs (Vector programs, scalar comparisons)",
+                "coverage": [],
+                "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                "pytest_filter": "[vec_perf_bench_v",
+            },
+        },
         # These configurations select their own program layout and DDR
         # geometry. Long runs have their own shards.
         {

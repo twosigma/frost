@@ -71,9 +71,11 @@ in `frost_hart.sv`.
   freeing the checkpoints of flushed branches;
 - the registered write enables and addresses for the register-file bypass;
 - commit and trap glue: the commit hold while a trap or xRET waits, the
-  interrupt shields that stop an interrupt from re-executing an AMO or device
-  read that has already started, the hold that keeps a new device access from
-  starting while an interrupt take is armed, the quiet window around
+  vector unit's commit hold, which does not hold the device access under the
+  interrupt shield, the interrupt shields that stop an interrupt from
+  re-executing an AMO or device read that has already started, the hold that
+  keeps a new device access from starting while an interrupt take is armed,
+  the quiet window around
   [translation-changing CSR writes](#csr-writes), and the interrupt resume PC
   (the PC an interrupt saves, which trap entry and xRET preset to their target
   because an interrupt can arrive before the first instruction there retires);
@@ -111,6 +113,11 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   boundaries, assembles 32-bit instructions that span words or windows, expands
   slot 2 from the predecode sideband, computes PD's split target candidates, and
   advances the queue by 1 to 4 halfwords when PD accepts the bundle.
+
+The parcel banks register their pointers, occupancy flags and write permissions.
+Each arrival and drain combination has precomputed pointer, row and flag values,
+selected by the final push and pop counts. This preserves empty and partial bypass
+without adding a fetch cycle.
 
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2
@@ -246,8 +253,7 @@ This rule does not change the existing limitation: after code is rewritten
 without FENCE.I or a valid executable mapping is replaced without
 SFENCE.VMA, a stale taken BTB hit on a different control-flow instruction at
 the same address and size costs a misprediction recovery, while a stale hit on
-a non-control instruction is caught and resteered in F1 (see the
-[roadmap](../../../../ROADMAP.md#possible-future-work)).
+a non-control instruction is caught and resteered in F1.
 
 PD can change the direction fetch followed for a conditional branch in either
 slot, and redirects a JAL or JALR that the BTB did not predict taken when the
@@ -1269,6 +1275,17 @@ InvMixColumns in three fixed cycles, so the timing does not depend on the data.
 four 32-bit (SHA-256) or 64-bit (SHA-512) words: each round's sums use
 carry-save adders and one carry adder, and the two rounds, like the message
 schedule's two dependent word pairs, take four fixed cycles.
+`vec_crypto_exec` captures each AES, SHA-2 or GHASH operand group from a
+registered VRF read and publishes the result with one group byte-enable
+write. SHA-512 at VLEN 128 takes two 128-bit transfers in each direction,
+capturing both source halves before either destination half is written.
+Group selection and result formatting are registered separately from the
+arithmetic pipelines. Restart and tail boundaries remain four elements;
+carry-less multiplication retains its masked 64-bit element transfers.
+A single SHA-256 group (`vl=4`, `vstart=0`) uses the initial registered VRF
+read directly and registers its fixed first-group write from the SHA result.
+It releases the executor when that write completes. Other group geometries
+retain the general read, selection and write sequence.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
 physical one. Every write port has its own storage copy for every read port,

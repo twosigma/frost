@@ -16,6 +16,12 @@
 
 // Allocation and completion masks update per-slot read status.
 module coherence_read_flags (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // Sample consistency checks at the consuming edge; formal checks every valuation.
+    input logic i_clk,
+`endif
+`endif
     input logic [7:0] i_valid,
     input logic [7:0] i_miss,
     input logic [7:0] i_ready,
@@ -81,7 +87,11 @@ module coherence_read_flags (
 
 `ifndef SYNTHESIS
   logic [7:0] reference_ready, reference_error, reference_valid, reference_miss;
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     reference_valid = i_valid;
     reference_miss  = i_miss;
     reference_ready = i_ready;

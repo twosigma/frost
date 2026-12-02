@@ -1,10 +1,14 @@
 // Sail RISC-V model settings for FROST, applied over sail_riscv_sim's default
 // configuration with --config-override (tests/test_testrig.py). They describe
-// FROST's implementation choices: its extensions, CSR write masks, xtval
-// values, misaligned-access traps, and physical memory map, so that TestRIG
-// reports only behavior the two disagree on. See verif/testrig/README.md.
+// FROST's extensions, CSR write masks, xtval values and misaligned-access
+// traps over the development harness's instruction-injection memory map,
+// so that TestRIG reports only behavior the two disagree on.
+// See verif/testrig/README.md.
 {
   "base": {
+    "xlen": 64,
+    "E": false,
+    "privileged_isa_version": "Privileged_ISA_1_13",
     // FIOM must be writable whenever satp.MODE can leave Bare, as FROST's is.
     "writable_fiom": true,
     // Machine counters 3..10 have storage. Selectors are disabled in saved
@@ -48,7 +52,8 @@
       "default_allowed_within_exp": 0,
       "byte_by_byte": false
     },
-    // FROST's physical memory attributes (riscv_pkg::pma_* and hw/rtl/README.md).
+    // Development harness map, not a production PMA declaration.
+    // verif/targets/sail_x3_pma.json supplies the production PMA projection.
     "regions": [
       // Low BRAM: loads, stores, and atomics; page tables live in DDR only.
       {
@@ -231,7 +236,7 @@
               "None": null
             },
             "vector": {
-              "Some": "AlignmentException"
+              "None": null
             },
             "amo": "AlignmentException",
             "lrsc": "AlignmentException"
@@ -329,7 +334,7 @@
     "Svbare": {"supported": true},
     "Sv39": {"supported": true},
     "C": {"mutable_misa": false},
-    "V": {"support_level": "Disabled", "mutable_misa": false},
+    "V": {"support_level": "Disabled", "mutable_misa": false, "elen_exp": 6},
     "H": {"supported": false},
     "Zibi": {"supported": false},
     "Zic64b": {"supported": true},

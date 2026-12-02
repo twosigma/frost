@@ -1,0 +1,4345 @@
+{
+  "schema_version": 1,
+  "id": "x3-rva23-non-h",
+  "profile_source": "https://github.com/riscv/riscv-profiles/blob/2852ae1f1bfbc34334fcee8b8345472e4811dfd7/src/rva23-profile.adoc",
+  "scope": "RVA23U64 and the non-H RVA23S64 requirements. H and dependent state are excluded; this is not an official RVA23S64 claim.",
+  "status_meaning": "Implemented records source presence, partial records incomplete behavior or qualification, pending records unimplemented or undecided scope, excluded is reserved for H dependencies. None means certified.",
+  "build": {
+    "source": "boards/x3/x3_frost.sv",
+    "parameters": {
+      "VECTOR": 1,
+      "VLEN": 256,
+      "VECTOR_ADVERTISE": 1,
+      "MISALIGNED_HW": 1,
+      "ENABLE_CACHED_TIER": 1
+    },
+    "defines": {
+      "FROST_DDR_CAPACITY_LOG2_BYTES": 30
+    },
+    "xlen": 64,
+    "elen": 64,
+    "endianness": "little",
+    "harts": 1,
+    "cache_block_bytes": 64,
+    "reservation_bytes": 32,
+    "pmlen": [
+      0,
+      7,
+      16
+    ],
+    "satp_modes": [
+      0,
+      8
+    ]
+  },
+  "device_tree": {
+    "source": "linux/buildroot-external/board/frost/frost_boot_image.py",
+    "isa": "rv64imafdcv_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbs_zcb_zcmop_zkt_zvbb_zvbc_zve32f_zve32x_zve64d_zve64f_zve64x_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvl32b_zvl64b_zvl128b_zvl256b_smaia_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc",
+    "isa_extensions": [
+      "i",
+      "m",
+      "a",
+      "f",
+      "d",
+      "c",
+      "v",
+      "zfa",
+      "zfhmin",
+      "zic64b",
+      "zicbom",
+      "zicbop",
+      "zicboz",
+      "ziccamoa",
+      "ziccif",
+      "zicclsm",
+      "ziccrse",
+      "zicntr",
+      "zicond",
+      "zicsr",
+      "zifencei",
+      "zihintntl",
+      "zihintpause",
+      "zihpm",
+      "zimop",
+      "za64rs",
+      "zawrs",
+      "zba",
+      "zbb",
+      "zbc",
+      "zbkb",
+      "zbkc",
+      "zbs",
+      "zcb",
+      "zcmop",
+      "zkt",
+      "zvbb",
+      "zvbc",
+      "zve32f",
+      "zve32x",
+      "zve64d",
+      "zve64f",
+      "zve64x",
+      "zvfh",
+      "zvfhmin",
+      "zvkb",
+      "zvkg",
+      "zvkn",
+      "zvknc",
+      "zvkned",
+      "zvkng",
+      "zvknha",
+      "zvknhb",
+      "zvkt",
+      "zvl32b",
+      "zvl64b",
+      "zvl128b",
+      "zvl256b",
+      "smaia",
+      "ssaia",
+      "ssccptr",
+      "sscofpmf",
+      "sscounterenw",
+      "ssnpm",
+      "sstc",
+      "sstvala",
+      "sstvecd",
+      "ssu64xl",
+      "svade",
+      "svinval",
+      "svnapot",
+      "svpbmt",
+      "svvptc"
+    ],
+    "mmu_type": "riscv,sv39"
+  },
+  "memory": {
+    "cached_ddr": {
+      "base": 2147483648,
+      "size": 1073741824,
+      "profile_extensions": [
+        "Ziccif",
+        "Ziccrse",
+        "Ziccamoa",
+        "Zicclsm",
+        "Ssccptr"
+      ],
+      "scalar_misaligned": true,
+      "vector_misaligned": true,
+      "misaligned_amo": false,
+      "misaligned_lrsc": false,
+      "atomicity_granule_bytes": 0
+    },
+    "bram": {
+      "data_bytes": 262144,
+      "instruction_bytes": 131072,
+      "coherent": false,
+      "separate_instruction_data": true,
+      "page_tables": false
+    },
+    "pbmt_alias": {
+      "base": 3221225472,
+      "size": 1073741824,
+      "bare_access": false,
+      "fetch": false,
+      "atomics": false,
+      "cbo_zero": false,
+      "misaligned": false
+    },
+    "production_sail_overlay": "verif/targets/sail_x3_pma.json",
+    "devices": [
+      {
+        "base": 1073741824,
+        "size": 200704
+      },
+      {
+        "base": 1140850688,
+        "size": 4194304
+      },
+      {
+        "base": 1207959552,
+        "size": 2097152
+      }
+    ],
+    "clint": {
+      "base": 1073807360,
+      "size": 49152
+    }
+  },
+  "routes": {
+    "T1": {
+      "subject": "Scalar instructions",
+      "qualification": "Required coverage, not a passing result.",
+      "acceptance": "Exhaustive compressed expansion, illegal neighbors, dependencies and precise retirement."
+    },
+    "T2": {
+      "subject": "Scalar floating point",
+      "qualification": "Required coverage, not a passing result.",
+      "acceptance": "All rounding modes, NaNs, flags, boxing and FS gates; include large and nested cases."
+    },
+    "T3": {
+      "subject": "Vector and vector crypto",
+      "qualification": "Required coverage, not a passing result.",
+      "acceptance": "SEW/LMUL, masks, tails, vstart, overlap, memory forms and legal fault progress; other VLENs are separate targets."
+    },
+    "T4": {
+      "subject": "Memory properties and misalignment",
+      "qualification": "Required coverage, not a passing result.",
+      "acceptance": "Every qualifying PMA, fetch atomicity, reservations, interference, ordering and permitted tearing. One hart cannot establish multi-hart guarantees."
+    },
+    "T5": {
+      "subject": "Cache blocks",
+      "qualification": "Required coverage, not a passing result.",
+      "acceptance": "Both sectors, dirty data, aliases, DMA and store ordering. Abstract memory is insufficient."
+    },
+    "T6": {
+      "subject": "Privilege and traps",
+      "qualification": "Required coverage, not a passing result.",
+      "acceptance": "S-mode trap environment, delegation, original instruction and fault address, WARL and context gates."
+    },
+    "T7": {
+      "subject": "Virtual memory",
+      "qualification": "Required coverage, not a passing result.",
+      "acceptance": "Coherent PTE reads, permissions, invalidation, PBMT, NAPOT and bounded invalid-PTE expiry."
+    },
+    "T8": {
+      "subject": "Counters and interrupts",
+      "qualification": "Required coverage, not a passing result.",
+      "acceptance": "Real timer/HPM events, pending races, filters, delegation and visibility."
+    },
+    "T9": {
+      "subject": "Pointer masking and execution environment",
+      "qualification": "Required coverage, not a passing result.",
+      "acceptance": "PMLEN 0/7/16, privilege, address forms, faults and context switches with the Linux selection interface."
+    },
+    "T10": {
+      "subject": "Data-independent latency",
+      "qualification": "Required coverage, not a passing result.",
+      "acceptance": "Paired operands with equal public configuration and stalls; core dependent use and relational properties, beyond retirement equivalence."
+    }
+  },
+  "extensions": [
+    {
+      "name": "M",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv",
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "m"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.M.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_muldiv_shim.py"
+        ],
+        "routes": [
+          "T1"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "A",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv",
+          "hw/rtl/lib/cache/coherent_hart_cache.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "a"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.A.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/rv64_amo_test/rv64_amo_test.S",
+          "verif/cocotb_tests/cache/test_local_atomics.py",
+          "verif/cocotb_tests/cache/test_coherence_cluster.py"
+        ],
+        "routes": [
+          "T1",
+          "T4"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "F",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "f"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.F.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/ex_stage/test_fp_engine.py",
+          "verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py",
+          "verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py"
+        ],
+        "routes": [
+          "T2"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "D",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "d"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.D.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "tests/test_arch_compliance.py",
+          "verif/cocotb_tests/ex_stage/test_fp_engine.py",
+          "verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py"
+        ],
+        "routes": [
+          "T2"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "C",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "c"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [
+          "Zca",
+          "Zcd"
+        ]
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/if_stage/test_rvc_decompressor.py"
+        ],
+        "routes": [
+          "T1",
+          "T2"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "B",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zba",
+          "zbb",
+          "zbs"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.B.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py"
+        ],
+        "routes": [
+          "T1"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zicsr",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zicsr"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zicsr.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/smode_test/main.c",
+          "verif/cocotb_tests/test_directed_traps.py"
+        ],
+        "routes": [
+          "T6"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zicntr",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zicntr"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zicntr.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/instret_test/main.c",
+          "verif/testrig/traces/hpm_counters.S",
+          "sw/apps/zihpm_test/main.c"
+        ],
+        "routes": [
+          "T8"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zihpm",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zihpm"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zihpm.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/zihpm_test/main.c",
+          "verif/testrig/traces/hpm_counters.S",
+          "sw/apps/sscofpmf_test/main.c"
+        ],
+        "routes": [
+          "T8"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Ziccif",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "ENABLE_CACHED_TIER": 1
+        },
+        "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
+        "sources": [
+          "hw/rtl/cpu_top/frost_hart.sv",
+          "hw/rtl/lib/cache/coherent_hart_cache.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "ziccif"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Ziccif.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/itlb_test/main.c"
+        ],
+        "routes": [
+          "T4",
+          "T6"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Ziccrse",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Progress under competing agents still needs qualification.",
+      "enable": {
+        "parameters": {
+          "ENABLE_CACHED_TIER": 1
+        },
+        "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "ziccrse"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Ziccrse.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/cache/test_local_atomics.py",
+          "verif/cocotb_tests/cache/test_coherence_cluster.py",
+          "verif/cocotb_tests/integration/test_local_atomic_contention.py"
+        ],
+        "routes": [
+          "T4"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Ziccamoa",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "ENABLE_CACHED_TIER": 1
+        },
+        "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/lib/cache/coherent_hart_cache.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "ziccamoa"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Ziccamoa.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/rv64_amo_test/rv64_amo_test.S",
+          "verif/cocotb_tests/cache/test_local_atomics.py"
+        ],
+        "routes": [
+          "T4"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zicclsm",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "ENABLE_CACHED_TIER": 1,
+          "MISALIGNED_HW": 1,
+          "VECTOR": 1
+        },
+        "condition": "Coherent cached DDR only; MISALIGNED_HW enables scalar splitting and VECTOR enables vector accesses. Low BRAM and devices retain their alignment restrictions.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/misaligned/ma_engine.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zicclsm"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zicclsm.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/misaligned_test/main.c",
+          "verif/cocotb_tests/misaligned/test_ma_engine.py",
+          "sw/apps/vec_mem_test/main.c",
+          "sw/apps/vec_stride_test/main.c",
+          "verif/testrig/vector_misaligned_ddr.S"
+        ],
+        "routes": [
+          "T4",
+          "T3"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Za64rs",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "za64rs"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [
+          "platform.reservation.reservation_set_size_exp"
+        ],
+        "note": "No independent supported switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/cache/test_coherence_cluster.py",
+          "verif/cocotb_tests/cache/test_local_atomics.py"
+        ],
+        "routes": [
+          "T4"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zihintpause",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zihintpause"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zihintpause.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/pause_test/main.c"
+        ],
+        "routes": [
+          "T1"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zic64b",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zic64b"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zic64b.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/cache/test_coherence_cbo_mgmt.py",
+          "verif/cocotb_tests/cache/test_coherence_cbo_zero.py",
+          "sw/apps/cbo_mgmt_test/main.c"
+        ],
+        "routes": [
+          "T5"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zicbom",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
+          "hw/rtl/lib/cache/coherence_cmo_agent.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zicbom"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zicbom.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/cbo_mgmt_test/main.c",
+          "verif/cocotb_tests/cache/test_coherence_cbo_mgmt.py",
+          "sw/apps/svpbmt_cmo_test/main.c"
+        ],
+        "routes": [
+          "T5"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zicbop",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zicbop"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zicbop.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/zicbop_test/main.c"
+        ],
+        "routes": [
+          "T1",
+          "T5"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zicboz",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv",
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zicboz"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zicboz.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/cbo_zero_test/main.c",
+          "verif/cocotb_tests/cache/test_coherence_cbo_zero.py"
+        ],
+        "routes": [
+          "T5"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zfhmin",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zfhmin"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zfhmin.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/ex_stage/test_fp_engine.py"
+        ],
+        "routes": [
+          "T2"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zkt",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Structural implementation; complete latency attestation remains open.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zkt"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zkt.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_muldiv_shim.py"
+        ],
+        "routes": [
+          "T10"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "V",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Vector unit enabled; ELEN=64.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "v"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.V.support_level",
+        "value": "Full"
+      },
+      "tests": {
+        "existing": [
+          "tests/test_riscv_vector_tests.py",
+          "tests/test_vector_legality_reference.py",
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3",
+          "T4"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zvfhmin",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Vector unit enabled; ELEN=64.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvfhmin"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zvfhmin.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/vec_fp_test/main.c",
+          "verif/testrig/vector_zvfhmin.S"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zvbb",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Vector unit enabled; ELEN=64.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_int_lane.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvbb"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zvbb.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_integer_exec.py",
+          "sw/apps/vec_integer_test/main.c",
+          "verif/testrig/vector_zvbb.S"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zvkt",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Local paired-latency evidence; complete core acceptance remains open.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Vector unit enabled; ELEN=64.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_int_lane.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvkt"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zvkt.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_integer_exec.py",
+          "verif/cocotb_tests/vector/test_vec_crypto_exec.py"
+        ],
+        "routes": [
+          "T10"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zihintntl",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv",
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zihintntl"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zihintntl.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/if_stage/test_rvc_decompressor.py",
+          "verif/testrig/traces/zcb_zimop_zcmop_ntl.S"
+        ],
+        "routes": [
+          "T1"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zicond",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zicond"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zicond.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py"
+        ],
+        "routes": [
+          "T1",
+          "T10"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zimop",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zimop"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zimop.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/test_mops.py",
+          "verif/testrig/traces/zcb_zimop_zcmop_ntl.S"
+        ],
+        "routes": [
+          "T1"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zcmop",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zcmop"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zcmop.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/if_stage/test_rvc_decompressor.py",
+          "verif/cocotb_tests/test_mops.py",
+          "verif/testrig/traces/zcb_zimop_zcmop_ntl.S"
+        ],
+        "routes": [
+          "T1"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zcb",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zcb"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zcb.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/if_stage/test_rvc_decompressor.py"
+        ],
+        "routes": [
+          "T1"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zfa",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zfa"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zfa.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/ex_stage/test_fp_engine.py",
+          "sw/apps/vec_fp_test/main.c"
+        ],
+        "routes": [
+          "T2"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zawrs",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/id_stage/id_stage.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zawrs"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zawrs.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/zawrs_test/main.c",
+          "verif/testrig/traces/zawrs_ops.S"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Supm",
+      "category": "u-mandatory",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Linux execution environment selects PMLEN=0/7/16 through senvcfg.PMM; not a standalone opcode.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "ssnpm"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [
+          "Ssnpm"
+        ],
+        "note": "No independent supported switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/pm_test/main.c",
+          "linux/buildroot-external/package/frost-stress/src/frost_supm_probe.c",
+          "linux/debian_kernel.py",
+          "verif/testrig/traces/ssnpm_pmm.S"
+        ],
+        "routes": [
+          "T9"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zifencei",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "ENABLE_CACHED_TIER": 1
+        },
+        "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv",
+          "hw/rtl/cpu_top/frost_hart.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zifencei"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zifencei.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/itlb_test/main.c"
+        ],
+        "routes": [
+          "T4",
+          "T6"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Ss1p13",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Baseline present; whole-version acceptance remains open.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv",
+          "hw/rtl/cpu_and_mem/cpu/control/trap_unit.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Privileged baseline; no whole-version DT claim."
+      },
+      "sail": {
+        "derived_from": [
+          "S",
+          "Sv39",
+          "Svade"
+        ],
+        "note": "No independent supported switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/smode_test/main.c",
+          "sw/apps/umode_test/main.c",
+          "sw/apps/vm_test/main.c",
+          "verif/cocotb_tests/control/test_trap_unit.py",
+          "verif/cocotb_tests/test_directed_traps.py"
+        ],
+        "routes": [
+          "T6",
+          "T9"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Svbare",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "satp.MODE=0; not a DT ISA token."
+      },
+      "sail": {
+        "path": "extensions.Svbare.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/vm_test/main.c",
+          "sw/apps/satp_drain_test/main.c"
+        ],
+        "routes": [
+          "T7"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Sv39",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv",
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "mmu-type = riscv,sv39"
+      },
+      "sail": {
+        "path": "extensions.Sv39.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/vm_test/main.c",
+          "sw/apps/itlb_test/main.c",
+          "sw/apps/sum_toggle_test/main.c",
+          "verif/cocotb_tests/mmu/test_ptw_errors.py",
+          "verif/cocotb_tests/mmu/test_l2tlb.py"
+        ],
+        "routes": [
+          "T7"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Svade",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "svade"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Svade.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/vm_test/main.c",
+          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py"
+        ],
+        "routes": [
+          "T7"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Ssccptr",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "ENABLE_CACHED_TIER": 1
+        },
+        "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "ssccptr"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Ssccptr.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/ptw_coherence_test/main.c",
+          "sw/apps/ptw_bus_fault_test/main.c",
+          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py"
+        ],
+        "routes": [
+          "T7",
+          "T4"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Sstvecd",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "sstvecd"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Sstvecd.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/smode_test/main.c",
+          "verif/cocotb_tests/control/test_trap_unit.py"
+        ],
+        "routes": [
+          "T6"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Sstvala",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "sstvala"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Sstvala.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/sstvala_test/main.c",
+          "sw/apps/sstvala_fault_test/main.c",
+          "verif/testrig/traces/sstvala_illegal.S",
+          "verif/testrig/traces/access_fault_tval.S"
+        ],
+        "routes": [
+          "T6",
+          "T7"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Sscounterenw",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "sscounterenw"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Sscounterenw.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/zihpm_test/main.c",
+          "sw/apps/sscofpmf_test/main.c",
+          "verif/testrig/traces/hpm_counters.S"
+        ],
+        "routes": [
+          "T8"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Svpbmt",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Full NC/IO alias coverage for this 1 GiB target; other capacities are separate targets.",
+      "enable": {
+        "parameters": {
+          "ENABLE_CACHED_TIER": 1
+        },
+        "condition": "Coherent cached DDR only; capacity exponent 30. Low BRAM and devices have separate PMAs.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv",
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "svpbmt"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Svpbmt.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/svpbmt_test/main.c",
+          "tests/test_run_cocotb.py",
+          "sw/apps/svpbmt_cmo_test/main.c",
+          "verif/testrig/traces/svpbmt_nc_io_order.S"
+        ],
+        "routes": [
+          "T7",
+          "T5",
+          "T4"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Svinval",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "svinval"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Svinval.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/svinval_test/main.c",
+          "verif/testrig/traces/svinval_sstc.S"
+        ],
+        "routes": [
+          "T7"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Svnapot",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "svnapot"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Svnapot.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/svnapot_test/main.c",
+          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
+          "verif/testrig/traces/svnapot_leaf.S"
+        ],
+        "routes": [
+          "T7"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Sstc",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "sstc"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Sstc.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/sstc_test/main.c",
+          "verif/testrig/traces/svinval_sstc.S"
+        ],
+        "routes": [
+          "T8"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Sscofpmf",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "sscofpmf"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Sscofpmf.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/sscofpmf_test/main.c",
+          "verif/testrig/sscofpmf/controls.S"
+        ],
+        "routes": [
+          "T8"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Ssnpm",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "ssnpm"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Ssnpm.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/pm_test/main.c",
+          "verif/testrig/traces/ssnpm_pmm.S"
+        ],
+        "routes": [
+          "T9"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Ssu64xl",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "ssu64xl"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [
+          "RV64I"
+        ],
+        "note": "No independent supported switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/testrig/traces/ssu64xl_uxl.S",
+          "sw/apps/umode_test/main.c"
+        ],
+        "routes": [
+          "T6"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Sha",
+      "category": "s-mandatory",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "excluded",
+      "note": "Complete aggregate excluded; S-mode Ssstateen is being implemented separately.",
+      "enable": {
+        "parameters": {},
+        "condition": "Requires H, outside this target.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Sha.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "H",
+      "category": "sha-component",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "excluded",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "Requires H, outside this target.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.H.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Ssstateen",
+      "category": "sha-component",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "pending (implementation in progress)",
+      "enable": {
+        "parameters": {},
+        "condition": "Supervisor state-enable CSRs and machine state-enable controls are being implemented. H-mode state is excluded.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Stateen.Ssstateen.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Shcounterenw",
+      "category": "sha-component",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "excluded",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "Requires H, outside this target.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Shcounterenw.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Shvstvala",
+      "category": "sha-component",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "excluded",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "Requires H, outside this target.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Shvstvala.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Shtvala",
+      "category": "sha-component",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "excluded",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "Requires H, outside this target.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Shtvala.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Shvstvecd",
+      "category": "sha-component",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "excluded",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "Requires H, outside this target.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Shvstvecd.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Shvsatpa",
+      "category": "sha-component",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "excluded",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "Requires H, outside this target.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Shvsatpa.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Shgatpa",
+      "category": "sha-component",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "excluded",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "Requires H, outside this target.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Shgatpa.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Zvkng",
+      "category": "u-localized",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Vector unit enabled; ELEN=64.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvkng"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [
+          "Zvkned",
+          "Zvknhb",
+          "Zvkg",
+          "Zvbb",
+          "Zvkt"
+        ],
+        "note": "No independent supported switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_crypto_exec.py",
+          "sw/apps/vec_crypto_exec_test/main.c",
+          "verif/testrig/vector_zvbc_zvkned_zvkg.S",
+          "verif/testrig/vector_zvknhb.S"
+        ],
+        "routes": [
+          "T3",
+          "T10"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zvksg",
+      "category": "u-localized",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "partial",
+      "note": "Zvkg/Zvkb/Zvkt present; SM3 and SM4 absent.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Vector unit enabled; ELEN=64.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "derived_from": [
+          "Zvksed",
+          "Zvksh",
+          "Zvkg",
+          "Zvbb",
+          "Zvkt"
+        ],
+        "note": "No independent supported switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_crypto_exec.py"
+        ],
+        "routes": [
+          "T3",
+          "T10"
+        ],
+        "gap": "Only the shared Zvkg/Zvkb/Zvkt subset is covered; no SM3/SM4 execution support."
+      }
+    },
+    {
+      "name": "Zabha",
+      "category": "u-development",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Zabha.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T4"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Zacas",
+      "category": "u-development",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Zacas.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T4"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Ziccamoc",
+      "category": "u-development",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Ziccamoc.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T4"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Zvbc",
+      "category": "u-development",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Vector unit enabled; ELEN=64.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvbc"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zvbc.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_crypto_exec.py",
+          "verif/testrig/vector_zvbc_zvkned_zvkg.S"
+        ],
+        "routes": [
+          "T3",
+          "T10"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zama16b",
+      "category": "u-development",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Zama16b.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T4"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Zfh",
+      "category": "u-expansion",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "partial",
+      "note": "Zfhmin and FLI.H only; full scalar half arithmetic is not supported.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Zfh.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [
+          "tests/test_arch_compliance.py",
+          "verif/cocotb_tests/ex_stage/test_fp_engine.py"
+        ],
+        "routes": [
+          "T2"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zbc",
+      "category": "u-expansion",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv",
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zbc"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zbc.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_muldiv_shim.py"
+        ],
+        "routes": [
+          "T1",
+          "T10"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zicfilp",
+      "category": "u-expansion",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Zicfilp.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Zicfiss",
+      "category": "u-expansion",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Zicfiss.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6",
+          "T7"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Zvfh",
+      "category": "u-expansion",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Vector unit enabled; ELEN=64.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvfh"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zvfh.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/vec_fp_test/main.c",
+          "verif/testrig/vector_zvfh_arith_fma.S",
+          "verif/testrig/vector_zvfh_cvt.S"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Zfbfmin",
+      "category": "u-expansion",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Zfbfmin.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T2"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Zvfbfmin",
+      "category": "u-expansion",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Zvfbfmin.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T3"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Zvfbfwma",
+      "category": "u-expansion",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Zvfbfwma.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T3"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Sv48",
+      "category": "s-expansion",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Sv48.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T7"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Sv57",
+      "category": "s-expansion",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Sv57.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T7"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Zkr",
+      "category": "s-expansion",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Zkr.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Svadu",
+      "category": "s-expansion",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv",
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Svadu.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T7",
+          "T4"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Sdtrig",
+      "category": "s-expansion",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Sdtrig.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T6"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "Ssstrict",
+      "category": "s-expansion",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "partial",
+      "note": "Not claimed until reserved encoding and contained-trap qualification.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "path": "extensions.Ssstrict.supported",
+        "value": false
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/if_stage/test_rvc_decompressor.py",
+          "verif/cocotb_tests/test_directed_traps.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Svvptc",
+      "category": "s-expansion",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always present in the selected core.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv",
+          "hw/rtl/cpu_and_mem/cpu/mmu/immu.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "svvptc"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Svvptc.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
+          "sw/apps/itlb_test/main.c",
+          "sw/apps/ptw_coherence_test/main.c"
+        ],
+        "routes": [
+          "T7"
+        ],
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+      }
+    },
+    {
+      "name": "Sspm",
+      "category": "s-expansion",
+      "profiles": [
+        "RVA23S64"
+      ],
+      "status": "pending",
+      "note": "Not claimed by this target.",
+      "enable": {
+        "parameters": {},
+        "condition": "No enabling configuration; not implemented.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Not advertised as an ISA token."
+      },
+      "sail": {
+        "derived_from": [
+          "Smnpm"
+        ],
+        "note": "No independent supported switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [],
+        "routes": [
+          "T9"
+        ],
+        "gap": "No executable support tests while unimplemented or excluded."
+      }
+    },
+    {
+      "name": "RV64I",
+      "category": "base",
+      "profiles": [
+        "RVA23U64",
+        "RVA23S64"
+      ],
+      "status": "implemented",
+      "note": "RV64, little endian, U ECALL to S and S ECALL to the execution environment.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "i"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Smaia",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Additional implemented feature; not a separate profile option.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "smaia"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/imsic/test_imsic.py",
+          "verif/cocotb_tests/aplic_imsic/test_aplic_imsic.py",
+          "sw/apps/imsic_csr_test/main.c",
+          "sw/apps/aplic_test/main.c"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Ssaia",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Additional implemented feature; not a separate profile option.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "ssaia"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/imsic/test_imsic.py",
+          "verif/cocotb_tests/aplic_imsic/test_aplic_imsic.py",
+          "sw/apps/imsic_csr_test/main.c",
+          "sw/apps/aplic_test/main.c"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zaamo",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by A.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Implied by A."
+      },
+      "sail": {
+        "derived_from": [
+          "A"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zalrsc",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by A.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Implied by A."
+      },
+      "sail": {
+        "derived_from": [
+          "A"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zbkb",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Additional implemented feature; not a separate profile option.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zbkb"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zbkb.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zbkc",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Additional implemented feature; not a separate profile option.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zbkc"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zbkc.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zca",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by C.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Implied by C."
+      },
+      "sail": {
+        "path": "extensions.Zca.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zcd",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by C.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [],
+        "discovery": "Implied by C."
+      },
+      "sail": {
+        "path": "extensions.Zcd.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zve32f",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zve32f"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zve32x",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zve32x"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zve64d",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zve64d"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zve64f",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zve64f"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zve64x",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zve64x"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvkb",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvkb"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvkg",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvkg"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "path": "extensions.Zvkg.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvkn",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvkn"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvknc",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvknc"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvkned",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvkned"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "path": "extensions.Zvkned.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvknha",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvknha"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "path": "extensions.Zvknha.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvknhb",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvknhb"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "path": "extensions.Zvknhb.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvl128b",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvl128b"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvl256b",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvl256b"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvl32b",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvl32b"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zvl64b",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by V.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvl64b"
+        ],
+        "discovery": "Implied by V."
+      },
+      "sail": {
+        "derived_from": [
+          "V"
+        ],
+        "note": "No independent switch in Sail 0.16."
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/vector/test_vec_engine.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zba",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by B.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zba"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions; component of B."
+      },
+      "sail": {
+        "path": "extensions.Zba.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
+          "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zbb",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by B.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zbb"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions; component of B."
+      },
+      "sail": {
+        "path": "extensions.Zbb.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
+          "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zbs",
+      "category": "dependency",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Included by B.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zbs"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions; component of B."
+      },
+      "sail": {
+        "path": "extensions.Zbs.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
+          "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    }
+  ],
+  "limitations": [
+    {
+      "id": "harness-pma",
+      "routes": [
+        "T4",
+        "T7"
+      ],
+      "reason": "Default TestRIG models devices as cacheable coherent RAM and BRAM as unified memory, disabling Ziccamoa/Ziccrse/Ssccptr. The target command enables the production PMAs, but injected fetch and RAM-backed devices remain harness limitations."
+    },
+    {
+      "id": "bram-copies",
+      "routes": [
+        "T4",
+        "T6"
+      ],
+      "reason": "Sail has one byte store and cannot model separate instruction and data BRAM copies. Production fetch tests remain required."
+    },
+    {
+      "id": "pbmt-overrides",
+      "routes": [
+        "T4",
+        "T5",
+        "T7"
+      ],
+      "reason": "Sail 0.16 does not expose FROST NC/IO overrides for fetch, atomics, zero and misalignment as configuration. Use the directed production tests."
+    },
+    {
+      "id": "cbo-zero-record",
+      "routes": [
+        "T5"
+      ],
+      "reason": "Sail RVFI-DII cannot record a successful 64-byte zero in its 16-byte memory packet. Dedicated cache tests supply coverage."
+    },
+    {
+      "id": "store-fault-progress",
+      "routes": [
+        "T3",
+        "T4"
+      ],
+      "reason": "Sail may write the first page before a second-page scalar store fault; FROST prevalidates. Legal partial progress needs outcome-aware comparison."
+    },
+    {
+      "id": "fetch-straddle-tval",
+      "routes": [
+        "T6",
+        "T7"
+      ],
+      "reason": "Injected fetch straddles clear xtval in one comparison path. Production parcel fetch tests must establish the fault address."
+    },
+    {
+      "id": "wrs-tw",
+      "routes": [
+        "T1",
+        "T6"
+      ],
+      "reason": "Sail no-op WRS bypasses TW checking; the non-nop RVFI-DII path consumes an extra packet. Directed zawrs_test covers TW."
+    },
+    {
+      "id": "events-and-latency",
+      "routes": [
+        "T8",
+        "T9",
+        "T10"
+      ],
+      "reason": "Retirement comparison cannot establish physical interrupts, elapsed counters, context switches or data-independent latency."
+    },
+    {
+      "id": "act-coverage",
+      "routes": [
+        "T1",
+        "T2",
+        "T3",
+        "T5",
+        "T6",
+        "T7",
+        "T8",
+        "T9",
+        "T10"
+      ],
+      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, large/nested FP omissions and address-dependent Zcmop signatures. Vector references use VLEN=128, not the target VLEN=256."
+    },
+    {
+      "id": "legal-nondeterminism",
+      "routes": [
+        "T3",
+        "T4",
+        "T7",
+        "T8"
+      ],
+      "reason": "Unfenced TLB retention, vector partial progress and asynchronous interrupts need an explicit comparison policy."
+    }
+  ]
+}

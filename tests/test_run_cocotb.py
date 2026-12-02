@@ -29,6 +29,7 @@ The cocotb and pytest shortcuts clean tests/ before running.
 import os
 import random
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -42,6 +43,8 @@ from xml.etree import ElementTree
 
 import pytest
 import cocotb
+
+from irq_latency_limits import stream_limit as irq_stream_limit
 
 from ci_sim_models import (
     MAKEFILE_BUILD_VARIABLES,
@@ -1478,10 +1481,31 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Timer interrupts in each cycle of a crypto instruction's ROB-head service "
                 f"and engine execution at VLEN {vlen}, with a handler that saves, changes "
-                "and restores vector state"
+                "and restores vector state; forward and reverse SHA-512 beat-gap sweeps "
+                "at VLEN 128, younger ECALLs and dependent scalar reads for both SHA widths"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
+            rerun_after_reset=False,
+            # VLEN 128 exercises interrupts between the two SHA-512 beats.
+            include_in_pytest=(vlen != 512),
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_device_shield_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_device_shield_test",
+            nic_mac_clocks=False,
+            description=(
+                "A device store and a device read at the ROB head behind a full vector "
+                f"issue queue retire without waiting for the vector commit hold at VLEN "
+                f"{vlen}, once each, and a timer interrupt due meanwhile is taken at the "
+                "next instruction"
+            ),
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
             rerun_after_reset=False,
             include_in_pytest=(vlen == 256),
         )
@@ -2743,7 +2767,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "A device store waits under the interrupt shield for cached stores held by the "
             "L2 reset sweep and a device read for later cache misses; a timer interrupt due "
-            "during the store's wait is taken once"
+            "during the store's wait is taken once; device stores back to back stay within "
+            "the shield check's per-access bound"
         ),
         verilator_extra_args=("-GSIM_FAST_MAINT=0",),
         extra_env=(("COCOTB_MAX_CYCLES", "200000"),),
@@ -4046,7 +4071,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_engine_split",
             hdl_toplevel_module="vec_engine",
             description=(
-                f"Vector engine split-issue back-to-back hazards and o_grp_ready at VLEN {vlen}"
+                f"Vector engine split-issue hazards, crypto port handoff and o_grp_ready at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSPLIT_ISSUE=1"),
         )
@@ -6649,6 +6674,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "oracle and predecode mirror for every parcel"
         ),
     ),
+    "fetch_parcel_queue": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_fetch_parcel_queue",
+        hdl_toplevel_module="fetch_parcel_queue",
+        description="Parcel and metadata FIFO equivalence across bypass, wrap, flush and every drain count",
+        verilator_extra_args=("--assert",),
+    ),
     "if_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_stage",
         hdl_toplevel_module="if_stage",
@@ -6714,6 +6745,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_load_wakeup",
         hdl_toplevel_module="tomasulo_wrapper",
         description=("Early load wakeup across dispatch, CDB contention, and recovery"),
+        verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
+    ),
+    "tomasulo_b2b_wakeup": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_b2b_wakeup",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description=(
+            "Back-to-back issue of ALU operations, loads, stores and multiplies "
+            "on INT_RS's two ALU stage-2 lanes, with held producers and partial flushes"
+        ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
     "tomasulo_coherence": CocotbRunConfig(
@@ -6971,15 +7011,25 @@ for _vlen in (128, 256, 512):
         app_name="vec_perf_bench",
         nic_mac_clocks=False,
         description=(
-            f"Vector engine performance microbenchmark at VLEN {_vlen} in cached DDR; CLI-only"
+            f"Paired vector/scalar performance ratchet at VLEN {_vlen} in cached DDR"
         ),
-        include_in_pytest=False,
         rerun_after_reset=False,
-        verilator_extra_args=("-GVECTOR=1", f"-GVLEN={_vlen}"),
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            f"-GVLEN={_vlen}",
+            "-GDDR_MODEL_LATENCY=80",
+            "-GDDR_MODEL_LATENCY_JITTER=0",
+            "-GDDR_MODEL_REORDER=0",
+        ),
         extra_env=(
             ("VLEN", str(_vlen)),
             ("COCOTB_MAX_CYCLES", "2000000"),
             ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("COCOTB_RANDOM_SEED", "1"),
+            # Match the recorded performance samples across simulator builds.
+            ("FROST_RANDOM_START_SEED", ""),
+            ("FROST_RANDOM_START", "0"),
+            ("FROST_STARTUP_SWEEP", "0"),
         ),
     )
 
@@ -7360,11 +7410,13 @@ UNIT_TEST_PARAMS = [
 #     in cached DDR; moving the driver does not add an invalidation case.
 #   - cache_counters_openocd, hw_debug_check_openocd: their program runs from
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
+#   - vec_perf_bench: all widths already force cached DDR; select them once.
 DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
     if name.endswith("_fetch_fuzz")
     or name.startswith("ddr_")
+    or name.startswith("vec_perf_bench_v")
     or name
     in {
         "ecc_scrub_test",
@@ -7543,7 +7595,7 @@ class CocotbRunner:
 
     def _verilator_extra_args_string(self) -> str:
         """Append external overrides after registry defaults and the job's draw."""
-        return " ".join(
+        arguments = " ".join(
             part
             for part in (
                 " ".join(self.verilator_extra_args),
@@ -7551,6 +7603,22 @@ class CocotbRunner:
             )
             if part
         )
+        if self.app_name == "irq_take_latency":
+            # The program budget and the simulator must consume the same
+            # value. Canonical DDR literals also avoid passing an apostrophe
+            # from a sized Verilog constant through the command shell.
+            normalized = []
+            for argument in arguments.split():
+                name, _, value = argument.removeprefix("-G").partition("=")
+                if argument.startswith("-G") and name in {
+                    "DDR_MODEL_LATENCY",
+                    "DDR_MODEL_LATENCY_JITTER",
+                    "DDR_MODEL_REORDER",
+                }:
+                    argument = f"-G{name}={self._irq_integer_parameter(value)}"
+                normalized.append(argument)
+            return " ".join(normalized)
+        return arguments
 
     def _verilator_build_signature(self) -> str:
         """Identify the build inputs and the artifact scope of a local Vtop."""
@@ -7577,6 +7645,36 @@ class CocotbRunner:
                 os.environ["EXTRA_CFLAGS"] = (
                     f"{previous_cflags or ''} -DVEC_ADVERTISE={self._expected_misa_v()}"
                 ).strip()
+            if self.app_name == "irq_take_latency":
+                response = self._irq_ddr_response_cycles()
+                flags = self._irq_cflags_without_overrides(previous_cflags or "")
+                flags.extend(
+                    (
+                        f"-DIRQ_DDR_RESPONSE_CYCLES={response}",
+                        f"-DIRQ_IFILL_RESPONSE_CYCLES={response if self.mem_config == 'ddr' else 80}",
+                    )
+                )
+                # Explicit limit overrides remain available for manual runs.
+                definitions = {
+                    argument.removeprefix("-D").partition("=")[0]
+                    for argument in flags
+                    if argument.startswith("-D")
+                }
+                definitions.update(
+                    flags[index + 1].partition("=")[0]
+                    for index, argument in enumerate(flags[:-1])
+                    if argument == "-D"
+                )
+                if "STREAM_LIMIT_CYCLES" not in definitions:
+                    timing = self._irq_ddr_parameters()
+                    budget = irq_stream_limit(
+                        timing["DDR_MODEL_LATENCY"],
+                        timing["DDR_MODEL_LATENCY_JITTER"],
+                        timing["DDR_MODEL_REORDER"],
+                        self.mem_config,
+                    )
+                    flags.append(f"-DSTREAM_LIMIT_CYCLES={budget}")
+                os.environ["EXTRA_CFLAGS"] = shlex.join(flags)
             return compile_app(
                 self.app_name,
                 verbose=True,
@@ -7589,6 +7687,77 @@ class CocotbRunner:
             else:
                 os.environ["EXTRA_CFLAGS"] = previous_cflags
             sys.path.pop(0)
+
+    @staticmethod
+    def _irq_integer_parameter(value: str) -> int:
+        """Read a known unsigned 32-bit decimal or based Verilog constant."""
+        value = value.strip()
+        literal = re.fullmatch(r"(?:(\d+))?'([sS]?)([bBoOdDhH])([0-9a-fA-F_]+)", value)
+        if literal:
+            width, signed, base, digits = literal.groups()
+            bits = int(width) if width else 32
+            if bits < 1:
+                raise ValueError("DDR parameter literal width must be positive")
+            number = int(
+                digits.replace("_", ""),
+                {"b": 2, "o": 8, "d": 10, "h": 16}[base.lower()],
+            )
+            if number.bit_length() > bits:
+                raise ValueError("DDR parameter literal exceeds its declared width")
+            if signed and number.bit_length() == bits:
+                raise ValueError("DDR model parameters must be nonnegative")
+        elif re.fullmatch(r"\+?[0-9][0-9_]*", value):
+            number = int(value.replace("_", ""), 10)
+        else:
+            number = int(value, 0)
+        if not 0 <= number <= 0xFFFFFFFF:
+            raise ValueError("DDR model parameters must be unsigned 32-bit values")
+        return number
+
+    @staticmethod
+    def _irq_cflags_without_overrides(cflags: str) -> list[str]:
+        """Replace runner-owned macros once, preserving other compiler arguments."""
+        reserved = {"IRQ_DDR_RESPONSE_CYCLES", "IRQ_IFILL_RESPONSE_CYCLES"}
+        arguments = iter(shlex.split(cflags))
+        kept: list[str] = []
+        for argument in arguments:
+            if argument == "-D":
+                definition = next(arguments, "")
+                if definition.partition("=")[0] not in reserved:
+                    kept.extend((argument, definition))
+            elif not (
+                argument.startswith("-D") and argument[2:].partition("=")[0] in reserved
+            ):
+                kept.append(argument)
+        return kept
+
+    def _irq_ddr_parameters(self) -> dict[str, int]:
+        """Resolve effective memory service, sharing precedence with the simulator."""
+        parameters = {
+            "DDR_MODEL_LATENCY": self._irq_integer_parameter(
+                os.environ.get("DDR_MODEL_LATENCY", "").strip() or "80"
+            ),
+            "DDR_MODEL_LATENCY_JITTER": 0,
+            "DDR_MODEL_REORDER": 0,
+        }
+        # Use the same precedence as the simulation: Makefile default or
+        # environment, seed draw, registry pins, then external -G overrides.
+        for argument in self._verilator_extra_args_string().split():
+            name, _, value = argument.removeprefix("-G").partition("=")
+            if argument.startswith("-G") and name in parameters:
+                parameters[name] = self._irq_integer_parameter(value)
+        if any(value < 0 for value in parameters.values()):
+            raise ValueError("DDR model parameters must be nonnegative")
+        return parameters
+
+    def _irq_ddr_response_cycles(self) -> int:
+        """Maximum DDR interval for the interrupt test's instruction-fill budget."""
+        parameters = self._irq_ddr_parameters()
+        return (
+            parameters["DDR_MODEL_LATENCY"]
+            + parameters["DDR_MODEL_LATENCY_JITTER"]
+            + (7 if parameters["DDR_MODEL_REORDER"] else 0)
+        )
 
     def _expected_misa_v(self) -> int:
         """Return misa.V from the frost build parameters, including external overrides."""
@@ -7638,6 +7807,15 @@ class CocotbRunner:
     def setup_environment(self) -> dict[str, str]:
         """Return a copy of os.environ with the simulation settings applied."""
         environment_variables = os.environ.copy()
+        if (
+            self.app_name == "irq_take_latency"
+            and "DDR_MODEL_LATENCY" in environment_variables
+        ):
+            environment_variables["DDR_MODEL_LATENCY"] = str(
+                self._irq_integer_parameter(
+                    environment_variables["DDR_MODEL_LATENCY"].strip() or "80"
+                )
+            )
         if self.hdl_toplevel_module == "frost":
             environment_variables["FROST_EXPECT_MISA_V"] = str(self._expected_misa_v())
 
