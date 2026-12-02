@@ -1017,6 +1017,14 @@ for the rest of the vector backend to empty; they retire alone in slot 1
 because `vec_unit` observes only the slot-1 commit bus for `o_vtox_commit`
 (`vtype` legality is checked at dispatch). Only `vcpop.m` and `vfirst.m` take
 extra cycles to mask, count or scan and combine the 64-bit blocks.
+Allocation faults retain the completion path for every vector class using
+`RS_NONE`: FP scalar-operand arithmetic (`VARITH_F`), crypto element groups
+(`VARITH_C`), integer scalar results (`VTOX`) and FP scalar results (`VTOF`).
+The ROB records the allocation exception but waits for CDB completion before
+taking it. The vector unit's operand read or head service supplies that
+completion; the recorded exception prevents architectural retirement and VIQ
+insertion. Integer vector arithmetic completes through its integer reservation
+station even when allocation has already recorded a fault.
 Scalar integer programs, including CoreMark, do not enter these states.
 Retiring these scalar-result instructions clears
 `vstart`, dirtying VS only if that changes it. Saturation from active,

@@ -6569,7 +6569,7 @@ module cpu_ooo #(
     end
     localparam int unsigned VecVmtIdxW = $clog2(riscv_pkg::VmtDepth);
     localparam int unsigned VecSegW = 1 + riscv_pkg::VmtPpnBits + 14;
-    logic vec_alloc, vec_eff_valid, vec_alloc_fault;
+    logic vec_alloc, vec_eff_valid;
     logic vec_alloc_is_varith, vec_alloc_is_vtox, vec_alloc_is_vmem;
     logic vec_alloc_is_vload, vec_alloc_is_vcfg;
     logic [VecVmtIdxW-1:0] vec_vmt_alloc_idx;
@@ -6579,9 +6579,6 @@ module cpu_ooo #(
 
     assign vec_alloc = rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready;
     assign vec_eff_valid = !from_id_to_ex.is_fetch_fault && !from_id_to_ex.is_illegal_instruction;
-    assign vec_alloc_fault = rob_alloc_req.vec_illegal ||
-        (rob_alloc_req.is_fp_instruction && csr_mstatus_fs_off) ||
-        (rob_alloc_req.fp_dyn_rm && (frm_csr > riscv_pkg::FRM_RMM));
     // Vector arithmetic, including FP and cryptographic groups, runs in the engine after it retires;
     // vector-to-scalar moves (vmv.x.s, vcpop.m, vfirst.m, vfmv.f.s) execute
     // off the ROB head once older vector writes and vl updates clear
@@ -6650,7 +6647,7 @@ module cpu_ooo #(
         .i_alloc(vec_alloc),
         .i_alloc_tag(rob_alloc_resp.alloc_tag),
         .i_alloc_is_varith(vec_alloc_is_varith),
-        .i_alloc_is_vtox(vec_alloc_is_vtox && !vec_alloc_fault),
+        .i_alloc_is_vtox(vec_alloc_is_vtox),
         .i_alloc_is_vmem(vec_alloc_is_vmem),
         .i_alloc_is_vload(vec_alloc_is_vload),
         .i_alloc_is_vcfg(vec_alloc_is_vcfg),
