@@ -20,6 +20,9 @@ vector_bmc: depth 20
 vector_cover: mode cover
 vector_cover: depth 25
 
+vector_bmc: timeout 5400
+vector_cover: timeout 2400
+
 [engines]
 smtbmc boolector
 

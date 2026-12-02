@@ -1421,7 +1421,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_vrf_read_arbiter.sby",
-        "Registered shared VRF read ownership, capture retention and retired-store priority; "
+        "Shared VRF read ownership with cycle-exact retention equivalence and retired-store priority; "
         "watched-byte capture against the production VRF at every supported vector length",
         tasks=(
             "port4_control_prove",
@@ -3952,7 +3952,7 @@ SBY_TASKS = [
     ("vscalar_younger_cover", "Younger vector LQ/SQ and VMT boundary reachability."),
     (
         "port4_control_prove",
-        "Shared VRF read grant and synchronous capture control_prove.",
+        "Shared VRF read grant, unrestricted recurrence equivalence and synchronous capture control_prove.",
     ),
     ("port4_bmc_v128", "Shared VRF read grant and synchronous capture bmc_v128."),
     ("port4_cover_v128", "Shared VRF read grant and synchronous capture cover_v128."),
@@ -5145,6 +5145,29 @@ def formal_task_timeout_s(target: str, task: str) -> int:
 # Measured CI setup budget (checkout, image download and docker load, collection).
 FORMAL_SHARD_SETUP_S = 600
 
+# These jobs reserve more than 20% beyond every task allowance and setup.
+FORMAL_HEADROOM_SHARDS = {
+    "Vector CSR",
+    "Vector legality",
+    "Vector memory unit",
+    "Vector memory contexts",
+    "Floating-point forwarding",
+    "Floating-point forwarding mutations",
+    "Floating-point launch",
+    "Floating-point interfaces",
+    "Vector head span and stride",
+    "Vector head indexed",
+    "Vector head uncached",
+    "Vector head invariants",
+    "Vector store range holds",
+    "Scalar-vector memory boundary",
+    "Vector read ownership",
+    "Vector head preparation",
+    "Vector composed reads",
+    "Vector composed stores",
+    "Vector arithmetic reservations",
+}
+
 
 def _sby_task_timeouts_s(sby_path: Path) -> dict[str, int]:
     """Return explicit ``timeout`` options (seconds) by task for an SBY file."""
@@ -5162,9 +5185,17 @@ def check_formal_shard_budgets(
     allowance_shards: set[str],
     setup_s: int = FORMAL_SHARD_SETUP_S,
 ) -> None:
-    """Check per-shard task limit sums and multi-hour task isolation."""
+    """Check allowance sums, vector job reserve, caps and multi-hour isolation."""
     for shard_name, limits_s in selected_limits_s.items():
         budget_s = shard_timeouts_s[shard_name]
+        if shard_name in FORMAL_HEADROOM_SHARDS:
+            assert budget_s <= 360 * 60, (shard_name, budget_s)
+            assert 5 * (sum(limits_s) + setup_s) < 4 * budget_s, (
+                shard_name,
+                sum(limits_s),
+                setup_s,
+                budget_s,
+            )
         for limit_s in limits_s:
             assert limit_s + setup_s <= budget_s, (shard_name, limit_s, budget_s)
             if limit_s > 7200:
@@ -5361,30 +5392,35 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # Shards sized directly from their tasks' allowances plus CI setup; the
     # remaining catch-all shards group short partitions under hang backstops
     # and may not hold any multi-hour (> 120 minute) task.
-    allowance_shards = (set(dedicated_shards.values()) - {"Store boundary"}) | {
-        "Scalar-vector memory boundary",
-        "Vector read ownership",
-        "Vector head preparation",
-        "Vector arithmetic reservations",
-        "Vector memory contexts",
-        "Load queue",
-        "Coherence store lookup banks",
-        "Coherence home fast",
-        "Coherence links pressure",
-        "Coherence L1D data single-endpoint",
-        "Coherence L1D data multi-endpoint",
-        "Coherence L1D data stores and ways",
-        "Coherence L1D zero payload and stream",
-        "Coherence L1D zero schedules",
-        "Coherence L1D full-line covers",
-        "Coherence L1D full-line holds",
-        "Coherence L1D withdrawn puts, payloads",
-        "Store boundary AMO fatal",
-        "Store boundary AMO checks",
-        "Store boundary probe launch other",
-        "Store boundary probe launch same",
-        "Reorder buffer",
-    }
+    allowance_shards = (
+        (set(dedicated_shards.values()) - {"Store boundary"})
+        | FORMAL_HEADROOM_SHARDS
+        | {
+            "Scalar-vector memory boundary",
+            "Vector read ownership",
+            "Vector head preparation",
+            "Vector arithmetic reservations",
+            "Vector memory contexts",
+            "Load queue",
+            "Coherence store lookup banks",
+            "Coherence home fast",
+            "Coherence links pressure",
+            "Coherence L1D data single-endpoint",
+            "Coherence L1D data multi-endpoint",
+            "Coherence L1D data stores and ways",
+            "Coherence L1D zero payload and stream",
+            "Coherence L1D zero schedules",
+            "Coherence L1D full-line covers",
+            "Coherence L1D full-line holds",
+            "Coherence L1D withdrawn puts, payloads",
+            "Store boundary AMO fatal",
+            "Store boundary AMO checks",
+            "Store boundary probe launch other",
+            "Store boundary probe launch same",
+            "Reorder buffer",
+        }
+    )
+    assert FORMAL_HEADROOM_SHARDS <= set(filters)
     data_prefixes = (
         "coh_l1d_data",
         "coh_l1d_multi_data",
@@ -5470,15 +5506,16 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_predictor_mutations.py::"):
             assert shard_name == "Frontend and predictor", node
         if node.startswith("tests/test_fp_forward_wake_mutations.py::"):
-            assert shard_name == "Floating-point and vector memory", node
+            assert shard_name == "Floating-point forwarding mutations", node
+            selected_limits_s[shard_name].append(240)
         if node.startswith("tests/test_vec_head_mmu_run_hold_mutations.py::"):
-            assert shard_name == "Floating-point and vector memory", node
+            assert shard_name == "Vector head invariants", node
             selected_limits_s[shard_name].append(60)
         if node.startswith("tests/test_vec_head_mmu_lemma_mutations.py::"):
-            assert shard_name == "Floating-point and vector memory", node
+            assert shard_name == "Vector head invariants", node
             selected_limits_s[shard_name].append(120)
         if node.startswith("tests/test_vec_head_mmu_reuse_mutations.py::"):
-            assert shard_name == "Floating-point and vector memory", node
+            assert shard_name == "Vector head invariants", node
             selected_limits_s[shard_name].append(300)
         if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
             assert shard_name == "Load queue", node
@@ -5524,15 +5561,28 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for node in selected_by_shard["Other tasks"]
         )
     split_shard_limits_minutes = {
+        "Vector CSR": 180,
+        "Vector legality": 165,
+        "Vector memory unit": 95,
+        "Vector memory contexts": 180,
+        "Floating-point forwarding": 320,
+        "Floating-point forwarding mutations": 150,
+        "Floating-point launch": 270,
+        "Floating-point interfaces": 320,
+        "Vector head span and stride": 115,
+        "Vector head indexed": 120,
+        "Vector head uncached": 135,
+        "Vector head invariants": 145,
+        "Vector store range holds": 165,
+        "Scalar-vector memory boundary": 140,
+        "Vector read ownership": 60,
+        "Vector head preparation": 85,
+        "Vector composed reads": 165,
+        "Vector composed stores": 175,
+        "Vector arithmetic reservations": 240,
         "Frontend and predictor": 150,
         "Tomasulo wrapper": 180,
         "Block proofs": 180,
-        "Floating-point and vector memory": 146,
-        "Scalar-vector memory boundary": 110,
-        "Vector read ownership": 45,
-        "Vector head preparation": 312,
-        "Vector arithmetic reservations": 190,
-        "Vector memory contexts": 140,
         "Other tasks": 124,
     }
     for shard_name, minutes in split_shard_limits_minutes.items():
@@ -5590,9 +5640,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("rs_payload_twin_bmc_operands", "Block proofs"),
         ("vec_vmt_vmt_bmc", "Block proofs"),
         ("vec_vmt_cover", "Block proofs"),
-        ("fp_forward_wake_bmc", "Floating-point and vector memory"),
-        ("vec_head_mmu_stride_bmc", "Floating-point and vector memory"),
-        ("vec_hold_rows_vhold_sq_bmc", "Floating-point and vector memory"),
+        ("fp_forward_wake_bmc", "Floating-point forwarding"),
+        ("vec_head_mmu_stride_bmc", "Vector head span and stride"),
+        ("vec_hold_rows_vhold_sq_bmc", "Vector store range holds"),
         ("store_queue_bmc", "Other tasks"),
     ):
         assert any(
@@ -5638,6 +5688,15 @@ def test_formal_shard_budget_sum_rejects_overcommitted_shard() -> None:
             {"Shared": [240 * 60]},
             set(),
         )
+
+
+def test_vector_formal_shard_reserves_twenty_percent() -> None:
+    """Reject the 80% boundary, an overfull sum, or a job above the CI cap."""
+    name = "Vector head preparation"
+    check_formal_shard_budgets({name: 1260}, {name: [400]}, {name})
+    for budget, limits in ((1250, [400]), (1260, [200, 210]), (21660, [400])):
+        with pytest.raises(AssertionError):
+            check_formal_shard_budgets({name: budget}, {name: limits}, {name})
 
 
 def formal_task_config(target: str, task: str) -> dict[str, list[str]]:

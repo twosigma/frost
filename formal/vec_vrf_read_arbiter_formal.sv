@@ -38,6 +38,31 @@ module vec_vrf_read_arbiter_formal #(
       .i_read(read_fire),
       .o_grant(grant)
   );
+  if (CONTROL) begin : gen_equivalence
+    // Compare the complete control recurrence with the original form.
+    // Reads are arbitrary here, including ungranted and concurrent reads;
+    // only the initial reset is shared. No owner qualification is assumed.
+    logic [2:0] reference_q, reference_d, unrestricted_grant;
+    always_comb begin
+      reference_d = '0;
+      if (request[2]) reference_d = 3'b100;
+      else if (request[1]) reference_d = 3'b010;
+      else if (request[0]) reference_d = 3'b001;
+      if (|(attempt & reference_q)) reference_d = reference_q;
+    end
+    always_ff @(posedge i_clk) begin
+      if (rst) reference_q <= '0;
+      else reference_q <= reference_d;
+      if (!rst) p_equivalent : assert (unrestricted_grant == reference_q);
+    end
+    vec_vrf_read_arbiter unrestricted (
+        .i_clk(i_clk),
+        .i_rst(rst),
+        .i_request(request),
+        .i_read(attempt),
+        .o_grant(unrestricted_grant)
+    );
+  end
   logic [2:0] read_q, priority_q;
   always_ff @(posedge i_clk) begin
     if (rst) begin

@@ -302,10 +302,9 @@ module vec_unit #(
   function automatic logic is_younger(input logic [TagW-1:0] entry_tag,
                                       input logic [TagW-1:0] flush_tag,
                                       input logic [TagW-1:0] head);
-    logic [TagW:0] entry_age, flush_age;
-    entry_age  = {1'b0, entry_tag} - {1'b0, head};
-    flush_age  = {1'b0, flush_tag} - {1'b0, head};
-    is_younger = entry_age > flush_age;
+    // Exactly one wrapped tag reverses ordinary tag order. Compare tags
+    // in parallel rather than comparing two subtracted ages.
+    is_younger = (entry_tag > flush_tag) ^ (entry_tag < head) ^ (flush_tag < head);
   endfunction
 
   logic [31:0] insn_q[RobDepth];
@@ -970,6 +969,10 @@ module vec_unit #(
   // the blocks and the descriptor-launch term into one chain ahead of the read
   // enable.
   (* keep = "true" *) logic [RobDepth-1:0] ov_rob_blk;
+  // Bound the reduction to groups of four before joining the groups. Keep
+  // these boundaries so the read-retention decision uses a balanced tree.
+  localparam int OvHazardGroups = (RobDepth + 3) / 4;
+  (* keep = "true" *) logic [OvHazardGroups-1:0] ov_rob_group;
   logic ov_older_rob_hazard;
   assign ov_no_wrap = (head_tag_q <= ov_tag_q);
   always_comb begin
@@ -985,8 +988,12 @@ module vec_unit #(
       hit_vl = ov_is_mask_red && rob_vl_chg_q[j];
       ov_rob_blk[j] = j_older && (hit_vs2 || hit_v0 || hit_vl);
     end
-    ov_older_rob_hazard = |ov_rob_blk;
   end
+  for (genvar g = 0; g < OvHazardGroups; g++) begin : gen_ov_rob_group
+    localparam int GroupSize = ((RobDepth - 4 * g) < 4) ? (RobDepth - 4 * g) : 4;
+    assign ov_rob_group[g] = |ov_rob_blk[4*g+:GroupSize];
+  end
+  assign ov_older_rob_hazard = |ov_rob_group;
 
   // Registered committed-backend write mask (VIQ + engine + VMU); any new
   // write entering on the commit, cpush_q or VIQ-push cycle stalls via the

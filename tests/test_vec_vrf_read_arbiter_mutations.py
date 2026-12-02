@@ -38,11 +38,9 @@ def test_port4_rejects_capture_grant_theft(tmp_path: Path) -> None:
     proof.write_text(script, encoding="utf-8")
     path = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv"
     source = path.read_text(encoding="utf-8")
-    original = "if (|(i_read & o_grant)) grant_d = o_grant;"
+    original = "!i_rst && (|(i_read & o_grant))"
     assert source.count(original) == 1
-    path.write_text(
-        source.replace(original, "if (1'b0) grant_d = o_grant;"), encoding="utf-8"
-    )
+    path.write_text(source.replace(original, "1'b0"), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
         result = subprocess.run(

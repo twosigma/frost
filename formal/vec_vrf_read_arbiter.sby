@@ -32,7 +32,7 @@ v512: chparam -set VLEN 512 vec_vrf_read_arbiter_formal
 hierarchy -top vec_vrf_read_arbiter_formal
 script free_undefined.ys
 prep -top vec_vrf_read_arbiter_formal
-control: select -assert-count 3 t:$check r:FLAVOR=assert %i
+control: select -assert-count 4 t:$check r:FLAVOR=assert %i
 control: select -assert-count 2 t:$check r:FLAVOR=cover %i
 data: select -assert-count 4 t:$check r:FLAVOR=assert %i
 data: select -assert-count 5 t:$check r:FLAVOR=cover %i

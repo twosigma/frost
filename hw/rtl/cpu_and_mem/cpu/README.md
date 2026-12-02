@@ -1142,7 +1142,11 @@ off-head vector-to-scalar reads. A read retains its owner through synchronous
 capture. Retired VMU gathering has priority at the next free boundary;
 nonowners stall. Off-head readers reserve ownership while waiting for operand
 hazards or VMU drain, so releasing a hazard adds no arbitration cycle; the
-actual read still obeys those hazards and the existing head claim. Uncached admission remains serialized behind the whole backend. On indexed stores, data
+actual read still obeys those hazards and the existing head claim. The arbiter samples request priority and the
+previous owner separately, with one registered bit selecting retention after
+a read. This preserves the grant edge and synchronous capture while keeping
+the late hazard verdict on a data input. Older-ROB hazards reduce through
+kept groups of four before the final reduction. Uncached admission remains serialized behind the whole backend. On indexed stores, data
 and index groups may overlap only at equal element widths. Both checks cover
 every data field of a segment. The unit then computes the active byte span
 from `vl`, `vstart` and `v0`, translates
