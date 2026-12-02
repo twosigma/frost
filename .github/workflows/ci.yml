@@ -1618,7 +1618,7 @@ jobs:
               (coherent_local_atomic and amo_cover)
             timeout_minutes: 260
           # The hart cache covers and induction, CPU interface, DMA ingress and
-          # home completion tasks; free-schedule four-way hart maintenance and
+          # home completion tasks; the directed four-record hart maintenance covers and
           # the owned-lemma cover run in their own job below.
           # Sized by measured plan (convention b); see formal/README.md.
           - shard: Coherence harts and CPU
