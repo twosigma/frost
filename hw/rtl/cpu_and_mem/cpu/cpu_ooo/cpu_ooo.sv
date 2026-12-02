@@ -6601,7 +6601,9 @@ module cpu_ooo #(
     // Vector arithmetic, including FP and cryptographic groups, runs in the engine after it retires;
     // vector-to-scalar moves (vmv.x.s, vcpop.m, vfirst.m, vfmv.f.s) execute
     // off the ROB head once older vector writes and vl updates clear
-    assign vec_alloc_is_varith = vec_eff_valid && !vec_alloc_fault &&
+    // Faulted element groups still need head service to complete their ROB
+    // entry. The vector unit excludes them only from its queue-space flag.
+    assign vec_alloc_is_varith = vec_eff_valid &&
         ((from_id_to_ex.instruction_operation == riscv_pkg::VARITH) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
@@ -6666,6 +6668,7 @@ module cpu_ooo #(
         .i_alloc(vec_alloc),
         .i_alloc_tag(rob_alloc_resp.alloc_tag),
         .i_alloc_is_varith(vec_alloc_is_varith),
+        .i_alloc_fault(vec_alloc_fault),
         .i_alloc_is_vtox(vec_alloc_is_vtox && !vec_alloc_fault),
         .i_alloc_is_vmem(vec_alloc_is_vmem),
         .i_alloc_is_vload(vec_alloc_is_vload),

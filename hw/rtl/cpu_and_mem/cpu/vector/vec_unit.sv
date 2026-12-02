@@ -51,6 +51,7 @@ module vec_unit #(
     input  logic                                                 i_alloc,
     input  logic                    [                  TagW-1:0] i_alloc_tag,
     input  logic                                                 i_alloc_is_varith,
+    input  logic                                                 i_alloc_fault,
     input  logic                                                 i_alloc_is_vtox,
     input  logic                                                 i_alloc_is_vmem,
     input  logic                                                 i_alloc_is_vload,
@@ -396,12 +397,13 @@ module vec_unit #(
   end
 
   // The queue consumer flag must be visible before raw retirement, one cycle
-  // earlier than is_varith_q, which serves the registered commit bus.
+  // earlier than is_varith_q, which serves the registered commit bus. Faults
+  // clear only this flag; element groups still need their head completion.
   logic [RobDepth-1:0] head_uses_viq_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) head_uses_viq_q <= '0;
     else begin
-      if (i_alloc) head_uses_viq_q[i_alloc_tag] <= i_alloc_is_varith;
+      if (i_alloc) head_uses_viq_q[i_alloc_tag] <= i_alloc_is_varith && !i_alloc_fault;
       if (i_alloc_2) head_uses_viq_q[i_alloc_tag_2] <= 1'b0;
     end
   end

@@ -1805,6 +1805,13 @@ and 256 programs run with the other vector programs in CI; VLEN 128 is the only
 length with SHA-512 groups across two registers and with element groups too
 wide for some legal register groups. The VLEN 512 program is command-line only.
 
+The `vec_unit_offhead_v128`, `vec_unit_offhead_v256` and
+`vec_unit_offhead_v512` benches also check an allocation-faulted crypto
+instruction's head completion. Its CDB result must survive backpressure and
+arrive after older queued execution drains. A divide burst creates queue
+pressure: a following arithmetic head waits, while faulted crypto and scalar
+heads do not. The faulted instruction must never enter the VIQ.
+
 The `vec_crypto_exec_v128`, `vec_crypto_exec_v256` and `vec_crypto_exec_v512`
 benches compare carry-less multiply, AES, SHA-2 and GHASH with independent
 element and group models. Each pair of runs uses different data at the same

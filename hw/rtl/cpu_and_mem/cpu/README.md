@@ -1003,6 +1003,10 @@ bits of architectural `vl` and `vstart` before retirement. The engine reads
 all four elements of each source before writing the group, preserves prestart
 and tail elements, and uses a fixed sequence for a given instruction and
 configuration. Masked carry-less multiply suppresses only the destination write.
+Element groups retain this head-completion path when dispatch records an
+allocation fault. The fault excludes them from the queue-space hold and from
+retirement into the VIQ, while the CDB completion lets the ROB take the
+recorded exception.
 The four scalar moves execute with any `vstart`, where the specification would
 also permit a trap: `vmv.x.s` and `vfmv.f.s` read element zero, and `vmv.s.x`
 and `vfmv.s.f` write element zero when `vstart < vl`, including
