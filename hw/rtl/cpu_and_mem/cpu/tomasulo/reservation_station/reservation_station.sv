@@ -31,7 +31,8 @@
  * Control and source fields stay in FFs for parallel wakeup and flush scans.
  * Dispatch payloads have two write ports and are read at issue. Coherent INT
  * port 1 and port 0's opcode use registers; other payload fields use
- * distributed RAM. Valid bits qualify payload use. The INT instance keeps
+ * distributed RAM. MEM look-ahead also keeps a register copy of the load class.
+ * Valid bits qualify payload use. The INT instance keeps
  * the XLEN-wide pc, link address and predicted target in a ROB-tag-indexed
  * side RAM read behind its port-0 stage2 tag (TAG_INDEXED_BRANCH_PAYLOAD), so
  * the per-entry payload and both stage2 banks carry no XLEN branch words.
@@ -41,7 +42,8 @@ module reservation_station #(
     parameter bit PREPARE_ISSUE_CONTROLS = 1'b0,
     parameter int unsigned DEPTH = 8,
     parameter bit HAS_SRC3 = 1'b1,
-    // Precompute lookahead winners for both CDB lane-valid bits.
+    // Precompute lookahead winners for both CDB lane-valid bits and read the
+    // load class directly with the first-ready one-hot mask.
     parameter bit PREISSUE_VALID_COFACTOR = 1'b0,
     // MEM_RS: precompute the winner for each combination of the two raw CDB
     // lane valids and the early-load token (eight candidates).
@@ -1889,10 +1891,26 @@ module reservation_station #(
       end
     end
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
+`ifdef FORMAL
     always_comb begin
+`elsif SYNTHESIS
+    always_comb begin
+`else
+    always @(posedge i_clk) begin
+`endif
       p_primary_readiness_exact : assert (issue_ready_choice_b2b[issue_valid_case] == entry_ready);
       p_port1_readiness_exact : assert (issue_ready_choice[issue_valid_case] == entry_ready_port1);
     end
+`endif
+`ifndef SYNTHESIS
+`ifndef FORMAL
+`ifndef COHERENT_RS_CONTROL_LOCAL_PROOF
+    always @(posedge i_clk) begin
+      p_primary_readiness_exact : assert (issue_ready_choice_b2b[issue_valid_case] == entry_ready);
+      p_port1_readiness_exact : assert (issue_ready_choice[issue_valid_case] == entry_ready_port1);
+    end
+`endif
+`endif
 `endif
   end else begin : gen_issue_ready_direct
     for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
@@ -2064,7 +2082,11 @@ module reservation_station #(
        (i_cdb.value & {FLEN{issue_src2_bypass}}) |
        (i_cdb_2.value & {FLEN{issue_src2_bypass_l1}}));
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (any_ready
 `ifndef FORMAL
         && !$isunknown(
@@ -2527,7 +2549,44 @@ module reservation_station #(
         i_rst_n && any_ready) assert (o_pre_issue_rob_tag == rs_rob_tag[issue_idx]);
   end
 `endif
-  assign o_pre_issue_needs_lq = issue_fire && pl_mem_needs_lq;
+  if (PREISSUE_VALID_COFACTOR) begin : gen_preissue_load_class
+    // Read the load class directly from the winning ready entry, alongside
+    // the payload address encoder. Both dispatch slots write the same bit as
+    // the payload RAM, with slot 2 winning a simultaneous write to one row.
+    wire [PayloadDepth-1:0] select_load;
+    wire needs_lq;
+    for (genvar entry = 0; entry < int'(PayloadDepth); entry++) begin : gen_select
+      if (entry == 0) begin : gen_zero
+        assign select_load[entry] = entry_ready[entry];
+      end else if (entry < int'(DEPTH)) begin : gen_entry
+        assign select_load[entry] = entry_ready[entry] && !(|entry_ready[entry-1:0]);
+      end else begin : gen_padding
+        assign select_load[entry] = 1'b0;
+      end
+    end
+    coherent_rs_payload_store #(
+        .ADDR_WIDTH($clog2(DEPTH)),
+        .DATA_WIDTH(1)
+    ) load_class (
+        .i_clk,
+        .i_write_enable({dispatch_fire_2, dispatch_fire}),
+        .i_write_address({alloc_idx_2, free_idx}),
+        .i_write_data({dispatch_mem_needs_lq_2, dispatch_mem_needs_lq}),
+        .i_read_onehot(select_load),
+        .o_read_data(needs_lq)
+    );
+    assign o_pre_issue_needs_lq = issue_fire && needs_lq;
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    always @(posedge i_clk) begin
+      if (reset_seen_q && i_rst_n && issue_fire)
+        assert (needs_lq == pl_mem_needs_lq);
+    end
+`endif
+`endif
+  end else begin : gen_preissue_load_class_indexed
+    assign o_pre_issue_needs_lq = issue_fire && pl_mem_needs_lq;
+  end
 
   // --- Issue port assignment ---
   // Payload is driven continuously; valid requires stage2_valid and FU ready.
@@ -2682,7 +2741,13 @@ module reservation_station #(
             .o_issue_2_idx(f_index),
             .o_issue_2_onehot(f_onehot)
         );
+`ifdef FORMAL
         always_comb begin
+`elsif SYNTHESIS
+        always_comb begin
+`else
+        always @(posedge i_clk) begin
+`endif
           p_ready_choice_exact :
           assert (ready_choice[live_case] == entry_ready_port1[Issue2Window-1:0]);
           p_lower_choice_exact : assert (lower_choice[live_case] == entry_ready[Issue2Window-1:0]);
@@ -2708,6 +2773,11 @@ module reservation_station #(
             .o_issue_2_onehot(reference_onehot)
         );
         always @(posedge i_clk) begin
+`ifndef COHERENT_RS_CONTROL_LOCAL_PROOF
+          p_ready_choice_exact :
+          assert (ready_choice[live_case] == entry_ready_port1[Issue2Window-1:0]);
+          p_lower_choice_exact : assert (lower_choice[live_case] == entry_ready[Issue2Window-1:0]);
+`endif
           if (reset_seen_q && !$isunknown(
                   {live_case, entry_ready_port1[Issue2Window-1:0], entry_ready[Issue2Window-1:0],
                    rs_is_branch_class[Issue2Window-1:0]}

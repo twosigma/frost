@@ -40,7 +40,9 @@ module fetch_parcel_queue #(
     parameter int unsigned DEPTH = 16,
     parameter int unsigned META_DEPTH = 8,
     parameter int unsigned STOP_PARCEL_THRESH = 8,
-    parameter int unsigned STOP_META_THRESH = 6
+    parameter int unsigned STOP_META_THRESH = 6,
+    parameter bit PRECOMPUTED_POP_COUNT = 1'b0,
+    parameter bit PRECOMPUTED_PUSH_COUNT = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -53,8 +55,16 @@ module fetch_parcel_queue #(
     input logic                                    i_push_shift = 1'b0,
     input logic [META_WIDTH-1:0]                   i_push_meta,
 
+    // Optional arrival counts prepared before the branch truncation decision.
+    input logic [2:0] i_push_count_notaken = 3'd0,
+    input logic [2:0] i_push_count_taken = 3'd0,
+    input logic i_push_taken = 1'b0,
+
     // Pop interface (0..4 parcels consumed by drain this cycle)
     input logic [2:0] i_pop_count,
+    // Optional independent drain counts for the absent and present arrival cases.
+    input logic [2:0] i_pop_without_push = 3'd0,
+    input logic [2:0] i_pop_with_push = 3'd0,
 
     // Head view (0..3) with zero-cycle empty and partial bypass
     output logic [4:0]                   o_avail,
@@ -74,6 +84,17 @@ module fetch_parcel_queue #(
     // Registered fetch backpressure (cleared synchronously on flush/reset)
     output logic o_stop_fetch
 );
+
+  logic [2:0] push_count;
+  assign push_count = PRECOMPUTED_PUSH_COUNT ?
+      (i_push_taken ? i_push_count_taken : i_push_count_notaken) : i_push_count;
+
+  logic [2:0] pop_count;
+  logic [2:0] pop_without_push;
+  logic [2:0] pop_with_push;
+  assign pop_without_push = PRECOMPUTED_POP_COUNT ? i_pop_without_push : i_pop_count;
+  assign pop_with_push = PRECOMPUTED_POP_COUNT ? i_pop_with_push : i_pop_count;
+  assign pop_count = i_push_valid ? pop_with_push : pop_without_push;
 
   localparam int unsigned PtrBits = $clog2(DEPTH);  // 4
   localparam int unsigned CountBits = PtrBits + 1;  // 5
@@ -138,7 +159,7 @@ module fetch_parcel_queue #(
   // Keep i_flush off the combinational count/view/next-state paths: flush
   // synchronously clears all pointers, counts, and stop_fetch_q at the flop.
   logic [2:0] push_cnt_eff;
-  assign push_cnt_eff = i_push_valid ? i_push_count : 3'd0;
+  assign push_cnt_eff = i_push_valid ? push_count : 3'd0;
 
   logic [CountBits-1:0] avail_sum;
   assign avail_sum = count_q + CountBits'(push_cnt_eff);
@@ -146,11 +167,11 @@ module fetch_parcel_queue #(
 
   // Form o_avail_ge[3:0] from pre-registered count_ge_q and a 3-bit low-count
   // sum rather than through the 5-bit avail_sum adder so i_push_valid and
-  // i_push_count reach drain validity in two shallow LUT levels.
+  // push_count reach drain validity in two shallow LUT levels.
   logic [2:0] low_avail_sum;
-  assign low_avail_sum = {1'b0, count_q[1:0]} + i_push_count;
+  assign low_avail_sum = {1'b0, count_q[1:0]} + push_count;
   assign o_avail_ge[0] = count_ge_q[0] || i_push_valid;
-  assign o_avail_ge[1] = count_ge_q[1] || (i_push_valid && (count_q[0] || (i_push_count >= 3'd2)));
+  assign o_avail_ge[1] = count_ge_q[1] || (i_push_valid && (count_q[0] || (push_count >= 3'd2)));
   assign o_avail_ge[2] = count_ge_q[2] || (i_push_valid && (low_avail_sum >= 3'd3));
   assign o_avail_ge[3] = count_ge_q[3] || (i_push_valid && (low_avail_sum >= 3'd4));
   assign o_count_ge    = count_ge_q;
@@ -173,7 +194,7 @@ module fetch_parcel_queue #(
     assign src_bank = head_q[1:0] + 2'(k);
     assign ring_view[k] = bank_rd[src_bank];
 
-    assign push_is_last[k] = (3'(k) == (i_push_count - 3'd1));
+    assign push_is_last[k] = (3'(k) == (push_count - 3'd1));
 
     assign from_ring = count_ge_q[k];
     // When !from_ring, count_q is in 0..k <= 3, so k - count_q[1:0] selects the bypassed parcel.
@@ -208,29 +229,60 @@ module fetch_parcel_queue #(
   // i_push_valid selects directly at the final LUT before the control flops.
   // Clamping the pop amount to available parcels when avail < 4 keeps parcel
   // occupancy non-negative under unbounded formal induction without feeding
-  // i_push_count back to drain or into metadata retirement.
+  // push_count back to drain or into metadata retirement.
   logic [2:0] pop_nopush;
   logic [CountBits-1:0] count_next_nopush;
   logic [PtrBits-1:0] head_next_nopush;
-  logic [CountBits-1:0] avail_sum_push;
   logic avail_ge4_push;
   logic [2:0] pop_push;
   logic [CountBits-1:0] count_next_push;
   logic [PtrBits-1:0] head_next_push;
   logic [PtrBits-1:0] tail_next_push;
 
-  assign pop_nopush = (!count_ge_q[3] && (i_pop_count > {1'b0, count_q[1:0]})) ?
-      {1'b0, count_q[1:0]} : i_pop_count;
-  assign count_next_nopush = count_q - CountBits'(pop_nopush);
-  assign head_next_nopush = head_q + PtrBits'(pop_nopush);
+  // Prepare every arrival and drain combination from registered queue state.
+  // s indexes arrival count and p indexes drain count, including all 0..7
+  // encodings and the existing clamp. Suffixes _np and _p denote absent and
+  // present arrivals. Independent drain counts select completed updates.
+  // Select arrival count before drain count; select arrival validity last.
+  // Scoped keep aliases below preserve these boundaries without adding state.
+  logic [CountBits-1:0] count_np_cand[8];
+  logic [CountBits-1:0] count_p_cand[8][8];
+  logic [PtrBits-1:0] head_np_cand[8];
+  logic [PtrBits-1:0] head_p_cand[8][8];
+  logic [PtrBits-1:0] tail_p_cand[8];
+  logic [3:0][RowBits-1:0] wr_row_p_cand[8];
+  logic [3:0] count_ge_np_cand[8];
+  logic [3:0] count_ge_p_cand[8][8];
+  logic [7:0] count_eq1_np_cand;
+  logic [7:0] count_eq1_p_cand[8];
+  logic [7:0] stop_parcel_np_cand;
+  logic [7:0] stop_parcel_p_cand[8];
+  logic [3:0][RowBits-1:0] rd_row_np_cand[8];
+  logic [3:0][RowBits-1:0] rd_row_p_cand[8][8];
 
-  assign avail_sum_push = count_q + CountBits'(i_push_count);
+  // Resolve the arrival count before the drain count selects an update.
+  // Retain this boundary so the two variable selects do not become one mux.
+  logic [CountBits-1:0] count_p_by_pop[8];
+  logic [PtrBits-1:0] head_p_by_pop[8];
+  logic [3:0] count_ge_p_by_pop[8];
+  logic [7:0] count_eq1_p_by_pop;
+  logic [3:0][RowBits-1:0] rd_row_p_by_pop[8];
+  for (genvar p = 0; p < 8; p++) begin : gen_arrival_select
+    assign count_p_by_pop[p] = count_p_cand[push_count][p];
+    assign head_p_by_pop[p] = head_p_cand[push_count][p];
+    assign count_ge_p_by_pop[p] = count_ge_p_cand[push_count][p];
+    assign count_eq1_p_by_pop[p] = count_eq1_p_cand[push_count][p];
+    assign rd_row_p_by_pop[p] = rd_row_p_cand[push_count][p];
+  end
+
+  assign pop_nopush = (!count_ge_q[3] && (pop_without_push > {1'b0, count_q[1:0]})) ?
+      {1'b0, count_q[1:0]} : pop_without_push;
+  assign count_next_nopush = count_np_cand[pop_without_push];
+  assign head_next_nopush = head_np_cand[pop_without_push];
+
   assign avail_ge4_push = count_ge_q[3] || low_avail_sum[2];
-  assign pop_push = (!avail_ge4_push && (i_pop_count > {1'b0, low_avail_sum[1:0]})) ?
-      {1'b0, low_avail_sum[1:0]} : i_pop_count;
-  assign count_next_push = avail_sum_push - CountBits'(pop_push);
-  assign head_next_push = head_q + PtrBits'(pop_push);
-  assign tail_next_push = tail_q + PtrBits'(i_push_count);
+  assign pop_push = (!avail_ge4_push && (pop_with_push > {1'b0, low_avail_sum[1:0]})) ?
+      {1'b0, low_avail_sum[1:0]} : pop_with_push;
 
   logic [          2:0] pop_cnt_eff;
   logic [  PtrBits-1:0] head_next;
@@ -239,33 +291,32 @@ module fetch_parcel_queue #(
   logic [          3:0] count_ge_next;
   logic                 count_eq1_next;
   assign pop_cnt_eff = i_push_valid ? pop_push : pop_nopush;
-  assign head_next = i_push_valid ? head_next_push : head_next_nopush;
-  assign tail_next = i_push_valid ? tail_next_push : tail_q;
-  assign count_next = i_push_valid ? count_next_push : count_next_nopush;
-  assign count_ge_next[0] = i_push_valid ?
-      (count_next_push >= CountBits'(1)) : (count_next_nopush >= CountBits'(1));
-  assign count_ge_next[1] = i_push_valid ?
-      (count_next_push >= CountBits'(2)) : (count_next_nopush >= CountBits'(2));
-  assign count_ge_next[2] = i_push_valid ?
-      (count_next_push >= CountBits'(3)) : (count_next_nopush >= CountBits'(3));
-  assign count_ge_next[3] = i_push_valid ?
-      (count_next_push >= CountBits'(4)) : (count_next_nopush >= CountBits'(4));
-  assign count_eq1_next = i_push_valid ?
-      (count_next_push == CountBits'(1)) : (count_next_nopush == CountBits'(1));
+  assign head_next   = i_push_valid ? head_next_push : head_next_nopush;
+  assign tail_next   = i_push_valid ? tail_next_push : tail_q;
+  assign count_next  = i_push_valid ? count_next_push : count_next_nopush;
+  logic [3:0] count_ge_push;
+  logic count_eq1_push;
+  assign count_ge_next  = i_push_valid ? count_ge_push : count_ge_np_cand[pop_without_push];
+  assign count_eq1_next = i_push_valid ? count_eq1_push : count_eq1_np_cand[pop_without_push];
 
-  // Precompute metadata head, even-bank index, and count updates for each
-  // possible i_pop_count (0..4) before selecting by i_pop_count and
-  // i_push_valid so late stall/pop qualifiers never sit ahead of adders.
+  // Prepare metadata release choices from registered ring state before
+  // either arrival or drain count selects a completed update.
   logic meta_push_eff;
   logic [3:0] ring_last_valid;
   logic [2:0] ring_meta_freed_cand[5];
-  logic [4:0] push_meta_freed_cand;
-  logic [MetaPtrBits-1:0] meta_head_np_cand[5];
-  logic [MetaPtrBits-1:0] meta_head_p_cand[5];
-  logic [MetaBankBits-1:0] meta_head_even_np_cand[5];
-  logic [MetaBankBits-1:0] meta_head_even_p_cand[5];
-  logic [MetaCountBits-1:0] meta_count_np_cand[5];
-  logic [MetaCountBits-1:0] meta_count_p_cand[5];
+  (* keep = "true" *) logic [MetaPtrBits-1:0] meta_head_np_cand[5];
+  logic [MetaPtrBits-1:0] meta_head_p_cand[8][5];
+  (* keep = "true" *) logic [MetaBankBits-1:0] meta_head_even_np_cand[5];
+  logic [MetaBankBits-1:0] meta_head_even_p_cand[8][5];
+  (* keep = "true" *) logic [MetaCountBits-1:0] meta_count_np_cand[5];
+  logic [MetaCountBits-1:0] meta_count_p_cand[8][5];
+  (* keep = "true" *) logic [1:0] meta_we_np_cand[5];
+  logic [1:0] meta_we_p_cand[8][5];
+  (* keep = "true" *) logic [MetaPtrBits-1:0] meta_head_p_by_pop[5];
+  (* keep = "true" *) logic [MetaBankBits-1:0] meta_head_even_p_by_pop[5];
+  (* keep = "true" *) logic [MetaCountBits-1:0] meta_count_p_by_pop[5];
+  (* keep = "true" *) logic [1:0] meta_we_p_by_pop[5];
+  (* keep = "true" *) logic [MetaPtrBits-1:0] meta_tail_p;
   logic [2:0] ring_meta_freed;
   logic push_meta_freed;
   logic [2:0] meta_freed;
@@ -298,98 +349,166 @@ module fetch_parcel_queue #(
 
   for (genvar p = 0; p < 5; p++) begin : gen_meta_cand
     logic [MetaPtrBits-1:0] mh_np_p1;
-    logic [MetaPtrBits-1:0] mh_p_p1;
-    assign push_meta_freed_cand[p] = !count_ge_q[3] && (low_avail_sum == 3'(p));
+    assign meta_head_p_by_pop[p] = meta_head_p_cand[push_count][p];
+    assign meta_head_even_p_by_pop[p] = meta_head_even_p_cand[push_count][p];
+    assign meta_count_p_by_pop[p] = meta_count_p_cand[push_count][p];
+    assign meta_we_p_by_pop[p] = meta_we_p_cand[push_count][p];
     assign meta_head_np_cand[p] = meta_head_q + MetaPtrBits'(ring_meta_freed_cand[p]);
-    assign meta_head_p_cand[p] = meta_head_np_cand[p] + MetaPtrBits'(push_meta_freed_cand[p]);
     assign mh_np_p1 = meta_head_np_cand[p] + MetaPtrBits'(1);
-    assign mh_p_p1 = meta_head_p_cand[p] + MetaPtrBits'(1);
     assign meta_head_even_np_cand[p] = mh_np_p1[MetaPtrBits-1:1];
-    assign meta_head_even_p_cand[p] = mh_p_p1[MetaPtrBits-1:1];
     assign meta_count_np_cand[p] = meta_count_q - MetaCountBits'(ring_meta_freed_cand[p]);
-    assign meta_count_p_cand[p]      = meta_count_q + MetaCountBits'(!push_meta_freed_cand[p]) -
+    assign meta_we_np_cand[p][0] =
+        (meta_count_np_cand[p] < MetaCountBits'(META_DEPTH)) && !meta_tail_q[0];
+    assign meta_we_np_cand[p][1] =
+        (meta_count_np_cand[p] < MetaCountBits'(META_DEPTH)) && meta_tail_q[0];
+    for (genvar s = 0; s < 8; s++) begin : gen_arrival
+      logic [2:0] low_avail_cand;
+      logic pushed_meta_freed;
+      logic [MetaPtrBits-1:0] mh_p_p1;
+      assign low_avail_cand = {1'b0, count_q[1:0]} + 3'(s);
+      assign pushed_meta_freed = !count_ge_q[3] && (low_avail_cand == 3'(p));
+      assign meta_head_p_cand[s][p] = meta_head_np_cand[p] + MetaPtrBits'(pushed_meta_freed);
+      assign mh_p_p1 = meta_head_p_cand[s][p] + MetaPtrBits'(1);
+      assign meta_head_even_p_cand[s][p] = mh_p_p1[MetaPtrBits-1:1];
+      assign meta_count_p_cand[s][p] = meta_count_q + MetaCountBits'(!pushed_meta_freed) -
                                        MetaCountBits'(ring_meta_freed_cand[p]);
+      assign meta_we_p_cand[s][p][0] =
+          (meta_count_p_cand[s][p] < MetaCountBits'(META_DEPTH)) && meta_tail_q[0];
+      assign meta_we_p_cand[s][p][1] =
+          (meta_count_p_cand[s][p] < MetaCountBits'(META_DEPTH)) && !meta_tail_q[0];
+    end
   end
 
   always_comb begin
-    unique case (i_pop_count)
+    unique case (pop_without_push)
       3'd0: begin
-        ring_meta_freed   = ring_meta_freed_cand[0];
-        meta_head_np      = meta_head_np_cand[0];
-        meta_head_p       = meta_head_p_cand[0];
+        meta_head_np = meta_head_np_cand[0];
         meta_head_even_np = meta_head_even_np_cand[0];
-        meta_head_even_p  = meta_head_even_p_cand[0];
-        meta_count_np     = meta_count_np_cand[0];
-        meta_count_p      = meta_count_p_cand[0];
+        meta_count_np = meta_count_np_cand[0];
+        meta_we_np = meta_we_np_cand[0];
       end
       3'd1: begin
-        ring_meta_freed   = ring_meta_freed_cand[1];
-        meta_head_np      = meta_head_np_cand[1];
-        meta_head_p       = meta_head_p_cand[1];
+        meta_head_np = meta_head_np_cand[1];
         meta_head_even_np = meta_head_even_np_cand[1];
-        meta_head_even_p  = meta_head_even_p_cand[1];
-        meta_count_np     = meta_count_np_cand[1];
-        meta_count_p      = meta_count_p_cand[1];
+        meta_count_np = meta_count_np_cand[1];
+        meta_we_np = meta_we_np_cand[1];
       end
       3'd2: begin
-        ring_meta_freed   = ring_meta_freed_cand[2];
-        meta_head_np      = meta_head_np_cand[2];
-        meta_head_p       = meta_head_p_cand[2];
+        meta_head_np = meta_head_np_cand[2];
         meta_head_even_np = meta_head_even_np_cand[2];
-        meta_head_even_p  = meta_head_even_p_cand[2];
-        meta_count_np     = meta_count_np_cand[2];
-        meta_count_p      = meta_count_p_cand[2];
+        meta_count_np = meta_count_np_cand[2];
+        meta_we_np = meta_we_np_cand[2];
       end
       3'd3: begin
-        ring_meta_freed   = ring_meta_freed_cand[3];
-        meta_head_np      = meta_head_np_cand[3];
-        meta_head_p       = meta_head_p_cand[3];
+        meta_head_np = meta_head_np_cand[3];
         meta_head_even_np = meta_head_even_np_cand[3];
-        meta_head_even_p  = meta_head_even_p_cand[3];
-        meta_count_np     = meta_count_np_cand[3];
-        meta_count_p      = meta_count_p_cand[3];
+        meta_count_np = meta_count_np_cand[3];
+        meta_we_np = meta_we_np_cand[3];
       end
       default: begin
-        ring_meta_freed   = ring_meta_freed_cand[4];
-        meta_head_np      = meta_head_np_cand[4];
-        meta_head_p       = meta_head_p_cand[4];
+        meta_head_np = meta_head_np_cand[4];
         meta_head_even_np = meta_head_even_np_cand[4];
-        meta_head_even_p  = meta_head_even_p_cand[4];
-        meta_count_np     = meta_count_np_cand[4];
-        meta_count_p      = meta_count_p_cand[4];
+        meta_count_np = meta_count_np_cand[4];
+        meta_we_np = meta_we_np_cand[4];
       end
     endcase
   end
 
-  assign push_meta_freed = i_push_valid && !count_ge_q[3] && (low_avail_sum == i_pop_count);
+  always_comb begin
+    unique case (pop_with_push)
+      3'd0: begin
+        meta_head_p = meta_head_p_by_pop[0];
+        meta_head_even_p = meta_head_even_p_by_pop[0];
+        meta_count_p = meta_count_p_by_pop[0];
+        meta_we_p = meta_we_p_by_pop[0];
+      end
+      3'd1: begin
+        meta_head_p = meta_head_p_by_pop[1];
+        meta_head_even_p = meta_head_even_p_by_pop[1];
+        meta_count_p = meta_count_p_by_pop[1];
+        meta_we_p = meta_we_p_by_pop[1];
+      end
+      3'd2: begin
+        meta_head_p = meta_head_p_by_pop[2];
+        meta_head_even_p = meta_head_even_p_by_pop[2];
+        meta_count_p = meta_count_p_by_pop[2];
+        meta_we_p = meta_we_p_by_pop[2];
+      end
+      3'd3: begin
+        meta_head_p = meta_head_p_by_pop[3];
+        meta_head_even_p = meta_head_even_p_by_pop[3];
+        meta_count_p = meta_count_p_by_pop[3];
+        meta_we_p = meta_we_p_by_pop[3];
+      end
+      default: begin
+        meta_head_p = meta_head_p_by_pop[4];
+        meta_head_even_p = meta_head_even_p_by_pop[4];
+        meta_count_p = meta_count_p_by_pop[4];
+        meta_we_p = meta_we_p_by_pop[4];
+      end
+    endcase
+  end
+
+  always_comb begin
+    unique case (pop_count)
+      3'd0: ring_meta_freed = ring_meta_freed_cand[0];
+      3'd1: ring_meta_freed = ring_meta_freed_cand[1];
+      3'd2: ring_meta_freed = ring_meta_freed_cand[2];
+      3'd3: ring_meta_freed = ring_meta_freed_cand[3];
+      default: ring_meta_freed = ring_meta_freed_cand[4];
+    endcase
+  end
+
+  assign push_meta_freed = i_push_valid && !count_ge_q[3] && (low_avail_sum == pop_count);
   assign meta_freed = ring_meta_freed + 3'(push_meta_freed);
   assign meta_head_next = i_push_valid ? meta_head_p : meta_head_np;
   assign meta_head_even_idx_next = i_push_valid ? meta_head_even_p : meta_head_even_np;
-  assign meta_tail_next = meta_tail_q + MetaPtrBits'(meta_push_eff);
+  assign meta_tail_p = meta_tail_q + MetaPtrBits'(1);
+  assign meta_tail_next = meta_push_eff ? meta_tail_p : meta_tail_q;
   assign meta_count_next = i_push_valid ? meta_count_p : meta_count_np;
-  assign meta_we_np[0] = (meta_count_np < MetaCountBits'(META_DEPTH)) && !meta_tail_q[0];
-  assign meta_we_np[1] = (meta_count_np < MetaCountBits'(META_DEPTH)) && meta_tail_q[0];
-  assign meta_we_p[0] = (meta_count_p < MetaCountBits'(META_DEPTH)) && meta_tail_q[0];
-  assign meta_we_p[1] = (meta_count_p < MetaCountBits'(META_DEPTH)) && !meta_tail_q[0];
   assign meta_we_next = i_push_valid ? meta_we_p : meta_we_np;
 
-  // Keep meta_freed off stop_fetch_q by using pre-pop metadata occupancy while
-  // keeping exact post-pop parcel occupancy (count_next >= STOP_PARCEL_THRESH)
-  // so steady-state two-wide draining never triggers spurious fetch pauses.
-  logic stop_fetch_np;
-  logic stop_fetch_p;
+  // Prepare the complete backpressure decision for each arrival and drain.
+  // Metadata uses pre-pop occupancy, while parcels use exact post-pop occupancy.
+  // Keep the metadata OR before every count and branch selection.
+  logic stop_meta_np;
+  logic stop_meta_p;
+  (* keep = "true" *) logic [7:0] stop_fetch_np_cand;
+  logic [7:0] stop_fetch_p_cand[8];
+  (* keep = "true" *) logic [7:0] stop_fetch_choices[2];
+  (* keep = "true" *) logic [7:0] stop_fetch_terms_np;
+  (* keep = "true" *) logic [7:0] stop_fetch_terms_p[2];
   logic stop_fetch_next;
-  assign stop_fetch_np = (count_next_nopush >= CountBits'(STOP_PARCEL_THRESH)) ||
-                         (meta_count_q >= MetaCountBits'(STOP_META_THRESH));
-  assign stop_fetch_p = (count_next_push >= CountBits'(STOP_PARCEL_THRESH)) ||
-                        ((meta_count_q + MetaCountBits'(1)) >= MetaCountBits'(STOP_META_THRESH));
-  assign stop_fetch_next = i_push_valid ? stop_fetch_p : stop_fetch_np;
+  assign stop_meta_np = meta_count_q >= MetaCountBits'(STOP_META_THRESH);
+  assign stop_meta_p  = (meta_count_q + MetaCountBits'(1)) >= MetaCountBits'(STOP_META_THRESH);
+  for (genvar p = 0; p < 8; p++) begin : gen_stop_drain
+    assign stop_fetch_np_cand[p] = stop_parcel_np_cand[p] || stop_meta_np;
+    for (genvar s = 0; s < 8; s++) begin : gen_arrival
+      assign stop_fetch_p_cand[s][p] = stop_parcel_p_cand[s][p] || stop_meta_p;
+    end
+    // Each product fits one LUT before the final balanced reduction. Keep the
+    // drain count, branch decision and arrival validity out of the comparisons.
+    assign stop_fetch_terms_np[p] = !i_push_valid &&
+        (pop_without_push == 3'(p)) && stop_fetch_np_cand[p];
+    for (genvar a = 0; a < 2; a++) begin : gen_choice
+      logic [2:0] arrival_count;
+      logic arrival_case;
+      assign arrival_count = PRECOMPUTED_PUSH_COUNT ?
+          (a == 0 ? i_push_count_notaken : i_push_count_taken) : i_push_count;
+      assign arrival_case = !PRECOMPUTED_PUSH_COUNT ? (a == 0) : (i_push_taken == 1'(a));
+      assign stop_fetch_choices[a][p] = stop_fetch_p_cand[arrival_count][p];
+      assign stop_fetch_terms_p[a][p] = i_push_valid && arrival_case &&
+          (pop_with_push == 3'(p)) && stop_fetch_choices[a][p];
+    end
+  end
+  assign stop_fetch_next = (|stop_fetch_terms_np) ||
+      (|stop_fetch_terms_p[0]) || (|stop_fetch_terms_p[1]);
 
   // Per-bank write controls (at most one write per bank per cycle since push_count <= 4).
   // Write every bank whose tail slot is currently unoccupied (bank_free_q[b]):
-  // since i_push_count <= DEPTH - count_q, every pushed parcel lands in an
+  // since push_count <= DEPTH - count_q, every pushed parcel lands in an
   // unoccupied slot and writes on !i_push_valid or past tail_next only touch
-  // unoccupied slots, keeping both i_push_valid and i_push_count off ring_q CEs.
+  // unoccupied slots, keeping both i_push_valid and push_count off ring_q CEs.
   logic [3:0] bank_we;
   logic [EntryBits-1:0] bank_wdata[4];
   for (genvar b = 0; b < 4; b++) begin : gen_bank_wr
@@ -418,21 +537,205 @@ module fetch_parcel_queue #(
   logic [3:0][RowBits-1:0] rd_row_next;
   logic [3:0][RowBits-1:0] wr_row_next;
   logic [3:0] bank_free_next;
+
+  // Include all eight encodings to retain the original clamping behavior.
+  // Derive each flag and bank index before either count selects an update.
+  logic [3:0] bank_free_np_cand[8];
+  logic [3:0] bank_free_p_cand[8][8];
+  logic [3:0] bank_free_p_by_pop[8];
+  for (genvar p = 0; p < 8; p++) begin : gen_parcel_nopush
+    logic [2:0] pop_np;
+    assign bank_free_p_by_pop[p] = bank_free_p_cand[push_count][p];
+    if (p == 0) begin : gen_no_pop
+      assign pop_np = '0;
+    end else begin : gen_pop
+      assign pop_np = (!count_ge_q[3] && (3'(p) > {1'b0, count_q[1:0]})) ?
+          {1'b0, count_q[1:0]} : 3'(p);
+    end
+    assign count_np_cand[p] = count_q - CountBits'(pop_np);
+    assign head_np_cand[p] = head_q + PtrBits'(pop_np);
+    assign count_eq1_np_cand[p] = count_np_cand[p] == CountBits'(1);
+    assign stop_parcel_np_cand[p] = count_np_cand[p] >= CountBits'(STOP_PARCEL_THRESH);
+    for (genvar b = 0; b < 4; b++) begin : gen_bank
+      logic [1:0] off_np;
+      assign off_np = 2'(b) - tail_q[1:0];
+      assign bank_free_np_cand[p][b] = CountBits'(off_np) < (CountBits'(DEPTH) - count_np_cand[p]);
+      assign count_ge_np_cand[p][b] = count_np_cand[p] >= CountBits'(b + 1);
+      if (b == 3) begin : gen_last_bank
+        assign rd_row_np_cand[p][b] = head_np_cand[p][PtrBits-1:2];
+      end else begin : gen_earlier_bank
+        assign rd_row_np_cand[p][b] = head_np_cand[p][PtrBits-1:2] +
+            ((2'(b) < head_np_cand[p][1:0]) ? RowBits'(1) : '0);
+      end
+    end
+  end
+  for (genvar s = 0; s < 8; s++) begin : gen_parcel_push
+    logic [CountBits-1:0] avail;
+    logic [2:0] low_avail;
+    logic avail_ge4;
+    assign avail = count_q + CountBits'(s);
+    assign low_avail = {1'b0, count_q[1:0]} + 3'(s);
+    assign avail_ge4 = count_ge_q[3] || low_avail[2];
+    assign tail_p_cand[s] = tail_q + PtrBits'(s);
+    for (genvar b = 0; b < 4; b++) begin : gen_write_bank
+      if (b == 3) begin : gen_last_bank
+        assign wr_row_p_cand[s][b] = tail_p_cand[s][PtrBits-1:2];
+      end else begin : gen_earlier_bank
+        assign wr_row_p_cand[s][b] = tail_p_cand[s][PtrBits-1:2] +
+            ((2'(b) < tail_p_cand[s][1:0]) ? RowBits'(1) : '0);
+      end
+    end
+    for (genvar p = 0; p < 8; p++) begin : gen_pop_choice
+      logic [2:0] pop_p;
+      if (p == 0) begin : gen_no_pop
+        assign pop_p = '0;
+      end else begin : gen_pop
+        assign pop_p = (!avail_ge4 && (3'(p) > {1'b0, low_avail[1:0]})) ?
+            {1'b0, low_avail[1:0]} : 3'(p);
+      end
+      assign count_p_cand[s][p] = avail - CountBits'(pop_p);
+      assign head_p_cand[s][p] = head_q + PtrBits'(pop_p);
+      assign count_eq1_p_cand[s][p] = count_p_cand[s][p] == CountBits'(1);
+      assign stop_parcel_p_cand[s][p] = count_p_cand[s][p] >= CountBits'(STOP_PARCEL_THRESH);
+      for (genvar b = 0; b < 4; b++) begin : gen_bank
+        logic [1:0] off_p;
+        assign off_p = 2'(b) - tail_p_cand[s][1:0];
+        assign bank_free_p_cand[s][p][b] =
+            CountBits'(off_p) < (CountBits'(DEPTH) - count_p_cand[s][p]);
+        assign count_ge_p_cand[s][p][b] = count_p_cand[s][p] >= CountBits'(b + 1);
+        if (b == 3) begin : gen_last_bank
+          assign rd_row_p_cand[s][p][b] = head_p_cand[s][p][PtrBits-1:2];
+        end else begin : gen_earlier_bank
+          assign rd_row_p_cand[s][p][b] = head_p_cand[s][p][PtrBits-1:2] +
+              ((2'(b) < head_p_cand[s][p][1:0]) ? RowBits'(1) : '0);
+        end
+      end
+    end
+  end
+  // Preserve only the completed choices used by fetch: drains 0..4 and
+  // arrivals 1..4. Other encodings keep their full behavior without barriers.
+  // Preserve both the constant-count and arrival-selected update boundaries.
+  for (genvar k = 0; k < 5; k++) begin : gen_keep_drain
+    (* keep = "true" *) logic [CountBits-1:0] count_np_cand_value;
+    assign count_np_cand_value = count_np_cand[k];
+    (* keep = "true" *) logic [PtrBits-1:0] head_np_cand_value;
+    assign head_np_cand_value = head_np_cand[k];
+    (* keep = "true" *) logic [3:0] count_ge_np_cand_value;
+    assign count_ge_np_cand_value = count_ge_np_cand[k];
+    (* keep = "true" *) logic count_eq1_np_cand_value;
+    assign count_eq1_np_cand_value = count_eq1_np_cand[k];
+    (* keep = "true" *) logic stop_parcel_np_cand_value;
+    assign stop_parcel_np_cand_value = stop_parcel_np_cand[k];
+    (* keep = "true" *) logic [4*RowBits-1:0] rd_row_np_cand_value;
+    assign rd_row_np_cand_value = rd_row_np_cand[k];
+    (* keep = "true" *) logic [3:0] bank_free_np_cand_value;
+    assign bank_free_np_cand_value = bank_free_np_cand[k];
+    if (!PRECOMPUTED_PUSH_COUNT) begin : gen_selected_arrival
+      (* keep = "true" *) logic [CountBits-1:0] count_p_by_pop_value;
+      assign count_p_by_pop_value = count_p_by_pop[k];
+      (* keep = "true" *) logic [PtrBits-1:0] head_p_by_pop_value;
+      assign head_p_by_pop_value = head_p_by_pop[k];
+      (* keep = "true" *) logic [3:0] count_ge_p_by_pop_value;
+      assign count_ge_p_by_pop_value = count_ge_p_by_pop[k];
+      (* keep = "true" *) logic count_eq1_p_by_pop_value;
+      assign count_eq1_p_by_pop_value = count_eq1_p_by_pop[k];
+      (* keep = "true" *) logic [4*RowBits-1:0] rd_row_p_by_pop_value;
+      assign rd_row_p_by_pop_value = rd_row_p_by_pop[k];
+      (* keep = "true" *) logic [3:0] bank_free_p_by_pop_value;
+      assign bank_free_p_by_pop_value = bank_free_p_by_pop[k];
+    end
+  end
+
+  for (genvar k = 1; k < 5; k++) begin : gen_keep_arrival
+    (* keep = "true" *) logic [PtrBits-1:0] tail_p_cand_value;
+    assign tail_p_cand_value = tail_p_cand[k];
+    (* keep = "true" *) logic [4*RowBits-1:0] wr_row_p_cand_value;
+    assign wr_row_p_cand_value = wr_row_p_cand[k];
+    for (genvar p = 0; p < 5; p++) begin : gen_keep_drain
+      (* keep = "true" *) logic [CountBits-1:0] count_p_cand_value;
+      assign count_p_cand_value = count_p_cand[k][p];
+      (* keep = "true" *) logic [PtrBits-1:0] head_p_cand_value;
+      assign head_p_cand_value = head_p_cand[k][p];
+      (* keep = "true" *) logic [3:0] count_ge_p_cand_value;
+      assign count_ge_p_cand_value = count_ge_p_cand[k][p];
+      (* keep = "true" *) logic count_eq1_p_cand_value;
+      assign count_eq1_p_cand_value = count_eq1_p_cand[k][p];
+      (* keep = "true" *) logic stop_parcel_p_cand_value;
+      assign stop_parcel_p_cand_value = stop_parcel_p_cand[k][p];
+      (* keep = "true" *) logic [4*RowBits-1:0] rd_row_p_cand_value;
+      assign rd_row_p_cand_value = rd_row_p_cand[k][p];
+      (* keep = "true" *) logic [3:0] bank_free_p_cand_value;
+      assign bank_free_p_cand_value = bank_free_p_cand[k][p];
+    end
+  end
+
+  // Each arrival count chooses complete parcel updates before the drain count.
+  // Keep both choices through the late branch decision, then select validity.
+  // The default interface resolves the single arrival count in the usual way.
+  typedef struct packed {
+    logic [CountBits-1:0] count;
+    logic [PtrBits-1:0] head;
+    logic [PtrBits-1:0] tail;
+    logic [3:0] count_ge;
+    logic count_eq1;
+    logic [3:0][RowBits-1:0] rd_row;
+    logic [3:0][RowBits-1:0] wr_row;
+    logic [3:0] bank_free;
+  } parcel_update_t;
+
+  if (PRECOMPUTED_PUSH_COUNT) begin : gen_arrival_choices
+    parcel_update_t completed[2];
+    for (genvar a = 0; a < 2; a++) begin : gen_choice
+      logic [2:0] arrival_count;
+      parcel_update_t by_pop[8];
+      assign arrival_count = a == 0 ? i_push_count_notaken : i_push_count_taken;
+      for (genvar p = 0; p < 8; p++) begin : gen_drain
+        assign by_pop[p] = {
+          count_p_cand[arrival_count][p],
+          head_p_cand[arrival_count][p],
+          tail_p_cand[arrival_count],
+          count_ge_p_cand[arrival_count][p],
+          count_eq1_p_cand[arrival_count][p],
+          rd_row_p_cand[arrival_count][p],
+          wr_row_p_cand[arrival_count],
+          bank_free_p_cand[arrival_count][p]
+        };
+        if (p <= 4) begin : gen_keep
+          (* keep = "true" *) parcel_update_t value;
+          assign value = by_pop[p];
+        end
+      end
+      (* keep = "true" *) parcel_update_t drained;
+      assign drained = by_pop[pop_with_push];
+      assign completed[a] = drained;
+    end
+    parcel_update_t selected;
+    assign selected = i_push_taken ? completed[1] : completed[0];
+    assign count_next_push = selected.count;
+    assign head_next_push = selected.head;
+    assign tail_next_push = selected.tail;
+    assign count_ge_push = selected.count_ge;
+    assign count_eq1_push = selected.count_eq1;
+    assign rd_row_p = selected.rd_row;
+    assign wr_row_p = selected.wr_row;
+    assign bank_free_p = selected.bank_free;
+  end else begin : gen_single_arrival
+    assign count_next_push = count_p_by_pop[pop_with_push];
+    assign head_next_push = head_p_by_pop[pop_with_push];
+    assign tail_next_push = tail_p_cand[push_count];
+    assign count_ge_push = count_ge_p_by_pop[pop_with_push];
+    assign count_eq1_push = count_eq1_p_by_pop[pop_with_push];
+    assign rd_row_p = rd_row_p_by_pop[pop_with_push];
+    assign wr_row_p = wr_row_p_cand[push_count];
+    assign bank_free_p = bank_free_p_by_pop[pop_with_push];
+  end
+
+  assign bank_free_np = bank_free_np_cand[pop_without_push];
+  assign rd_row_np = rd_row_np_cand[pop_without_push];
+
   always_comb begin
     for (int b = 0; b < 4; b++) begin
-      logic [1:0] wr_off_np_b;
-      logic [1:0] wr_off_p_b;
-      rd_row_np[b] = head_next_nopush[PtrBits-1:2] +
-          ((2'(b) < head_next_nopush[1:0]) ? RowBits'(1) : '0);
-      rd_row_p[b] = head_next_push[PtrBits-1:2] +
-          ((2'(b) < head_next_push[1:0]) ? RowBits'(1) : '0);
-      wr_off_np_b = 2'(b) - tail_q[1:0];
-      wr_off_p_b = 2'(b) - tail_next_push[1:0];
       wr_row_np[b] = tail_q[PtrBits-1:2] + ((2'(b) < tail_q[1:0]) ? RowBits'(1) : '0);
-      wr_row_p[b] = tail_next_push[PtrBits-1:2] +
-          ((2'(b) < tail_next_push[1:0]) ? RowBits'(1) : '0);
-      bank_free_np[b] = (CountBits'(wr_off_np_b) < (CountBits'(DEPTH) - count_next_nopush));
-      bank_free_p[b] = (CountBits'(wr_off_p_b) < (CountBits'(DEPTH) - count_next_push));
       rd_row_next[b] = i_push_valid ? rd_row_p[b] : rd_row_np[b];
       wr_row_next[b] = i_push_valid ? wr_row_p[b] : wr_row_np[b];
       bank_free_next[b] = i_push_valid ? bank_free_p[b] : bank_free_np[b];
@@ -480,10 +783,9 @@ module fetch_parcel_queue #(
   always_ff @(posedge i_clk) begin
     if (i_rst) reset_seen_q <= 1'b1;
     if (reset_seen_q && !i_rst && !i_flush) begin
-      if (!$isunknown({i_push_valid, i_push_count, count_q, i_pop_count, meta_count_q})) begin
-        p_push_count_range :
-        assert (!i_push_valid || (i_push_count >= 3'd1 && i_push_count <= 3'd4));
-        p_pop_within_avail : assert (CountBits'(i_pop_count) <= avail_sum);
+      if (!$isunknown({i_push_valid, push_count, count_q, pop_count, meta_count_q})) begin
+        p_push_count_range : assert (!i_push_valid || (push_count >= 3'd1 && push_count <= 3'd4));
+        p_pop_within_avail : assert (CountBits'(pop_count) <= avail_sum);
         p_no_parcel_overflow : assert (avail_sum <= CountBits'(DEPTH));
         p_no_meta_overflow :
         assert ((meta_count_q + MetaCountBits'(i_push_valid)) <= MetaCountBits'(META_DEPTH));
@@ -531,11 +833,11 @@ module fetch_parcel_queue #(
   always_comb begin
     if (!i_rst) begin
       if (i_push_valid) begin
-        assume (i_push_count >= 3'd1 && i_push_count <= (i_push_shift ? 3'd3 : 3'd4));
+        assume (push_count >= 3'd1 && push_count <= (i_push_shift ? 3'd3 : 3'd4));
       end
-      assume (i_pop_count <= 3'd4);
+      assume (pop_count <= 3'd4);
       if (!i_flush) begin
-        assume (CountBits'(i_pop_count) <= avail_sum);
+        assume (CountBits'(pop_count) <= avail_sum);
         // Backpressure contract: caller respects headroom so ring never overflows.
         assume (avail_sum <= CountBits'(DEPTH));
         assume ((f_mcount_q + MetaCountBits'(i_push_valid)) <= MetaCountBits'(META_DEPTH));
@@ -568,13 +870,13 @@ module fetch_parcel_queue #(
       if (f_mwatch_popped) f_mwatch_valid_q <= 1'b0;
       if (i_push_valid) begin
         for (int k = 0; k < 4; k++) begin
-          if ((3'(k) < i_push_count) && (PtrBits'(f_tail_q + PtrBits'(k)) == f_watch_idx)) begin
+          if ((3'(k) < push_count) && (PtrBits'(f_tail_q + PtrBits'(k)) == f_watch_idx)) begin
             // If this pushed parcel is bypassed and popped in the same cycle,
             // it does not remain resident in the ring.
             if ((f_count_q + CountBits'(k)) >= CountBits'(pop_cnt_eff)) begin
               f_watch_valid_q  <= 1'b1;
               f_watch_parcel_q <= i_push_parcels[2'(k)+{1'b0, i_push_shift}];
-              f_watch_last_q   <= (3'(k) == (i_push_count - 3'd1));
+              f_watch_last_q   <= (3'(k) == (push_count - 3'd1));
             end
           end
         end
@@ -669,7 +971,7 @@ module fetch_parcel_queue #(
           p_f_view_bypass_exact :
           assert (o_view_parcels[k] ==
                   i_push_parcels[2'(k)-f_count_q[1:0]+{1'b0, i_push_shift}] &&
-                  o_view_last[k] == (3'(2'(k) - f_count_q[1:0]) == (i_push_count - 3'd1)));
+                  o_view_last[k] == (3'(2'(k) - f_count_q[1:0]) == (push_count - 3'd1)));
         end
       end
     end
@@ -681,9 +983,9 @@ module fetch_parcel_queue #(
     end
     if (f_past_valid && !i_rst && !i_flush) begin
       // Cover zero-cycle empty bypass, partial bypass, shifted push, wraparound, and backpressure.
-      cover (count_q == '0 && i_push_valid && i_pop_count == 3'd2);
-      cover (count_q == 5'd1 && i_push_valid && i_pop_count == 3'd3);
-      cover (i_push_valid && i_push_shift && i_push_count == 3'd3);
+      cover (count_q == '0 && i_push_valid && pop_count == 3'd2);
+      cover (count_q == 5'd1 && i_push_valid && pop_count == 3'd3);
+      cover (i_push_valid && i_push_shift && push_count == 3'd3);
       cover (meta_freed == 3'd2);
       cover (o_stop_fetch);
       cover (head_q == 4'd15 && o_avail_ge[3]);

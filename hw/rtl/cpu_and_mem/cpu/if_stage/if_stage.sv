@@ -1486,6 +1486,7 @@ module if_stage #(
   logic [1:0] btb_end_hw;
   logic [2:0] f1_push_count_taken;
   logic [2:0] f1_push_count_notaken;
+  logic f1_push_taken;
   // Pass redirect-free push valid to u_parcel_queue; u_parcel_queue resets
   // pointers and counts synchronously when i_flush (pqueue_flush) fires.
   assign f1_push_valid = i_instr_valid && f1_tag_match &&
@@ -1495,8 +1496,8 @@ module if_stage #(
   assign btb_end_hw = f1_src_btb_pos + (f1_src_btb_comp ? 2'd0 : 2'd1);
   assign f1_push_count_taken = {1'b0, btb_end_hw} - {2'b00, f1_start_off} + 3'd1;
   assign f1_push_count_notaken = f1_is_span_tail ? 3'd1 : (f1_start_off ? 3'd3 : 3'd4);
-  assign f1_push_count = (f1_btb_taken_raw && !f1_src_btb_is_span) ?
-      f1_push_count_taken : f1_push_count_notaken;
+  assign f1_push_taken = f1_btb_taken_raw && !f1_src_btb_is_span;
+  assign f1_push_count = f1_push_taken ? f1_push_count_taken : f1_push_count_notaken;
 
   // Pass unshifted raw parcels to u_parcel_queue and fold f1_start_off into
   // the queue's bank-write and bypass index muxes.
@@ -1704,10 +1705,13 @@ module if_stage #(
   // Parcel Queue (16 halfwords + 8 window metadata entries, 0-cycle bypass)
   // ===========================================================================
   logic [2:0] q_pop_count;
+  logic [2:0] q_pop_without_push;
+  logic [2:0] q_pop_with_push;
   logic [4:0] q_avail;
   logic [3:0] q_avail_ge;
   logic [3:0] q_count_ge;
   logic [3:0] q_avail_ge_drain;
+  logic [3:0] q_avail_ge_with_push;
   logic [3:0][ParcelBits-1:0] q_view_raw;
   logic [3:0] q_view_last;
   logic [1:0] q_ring_last;
@@ -1722,17 +1726,24 @@ module if_stage #(
       .DEPTH(16),
       .META_DEPTH(8),
       .STOP_PARCEL_THRESH(8),
-      .STOP_META_THRESH(7)
+      .STOP_META_THRESH(7),
+      .PRECOMPUTED_POP_COUNT(1'b1),
+      .PRECOMPUTED_PUSH_COUNT(1'b1)
   ) u_parcel_queue (
       .i_clk,
       .i_rst(i_pipeline_ctrl.reset),
       .i_flush(pqueue_flush),
       .i_push_valid(f1_push_valid),
       .i_push_count(f1_push_count),
+      .i_push_count_notaken(f1_push_count_notaken),
+      .i_push_count_taken(f1_push_count_taken),
+      .i_push_taken(f1_push_taken),
       .i_push_parcels(f1_push_parcels),
       .i_push_shift(f1_start_off),
       .i_push_meta(f1_push_meta),
       .i_pop_count(q_pop_count),
+      .i_pop_without_push(q_pop_without_push),
+      .i_pop_with_push(q_pop_with_push),
       .o_avail(q_avail),
       .o_avail_ge(q_avail_ge),
       .o_count_ge(q_count_ge),
@@ -1758,6 +1769,12 @@ module if_stage #(
       (f1_push_valid && (f1_is_span_tail ? q_count_ge[1] : 1'b1));
   assign q_avail_ge_drain[3] = q_count_ge[3] ||
       (f1_push_valid && (f1_is_span_tail ? q_count_ge[2] : (q_count_ge[0] || !f1_start_off)));
+
+  assign q_avail_ge_with_push[0] = 1'b1;
+  assign q_avail_ge_with_push[1] = q_count_ge[1] || (f1_is_span_tail ? q_count_ge[0] : 1'b1);
+  assign q_avail_ge_with_push[2] = q_count_ge[2] || (f1_is_span_tail ? q_count_ge[1] : 1'b1);
+  assign q_avail_ge_with_push[3] = q_count_ge[3] ||
+      (f1_is_span_tail ? q_count_ge[2] : (q_count_ge[0] || !f1_start_off));
 
   parcel_t view0, view1, view2, view3;
   meta_t meta0;
@@ -2035,13 +2052,46 @@ module if_stage #(
   assign s2_btb_taken  = s2_valid && s2_p.btb_taken;
   assign s2_btb_target = {s2_m.btb_target_hi, 1'b0};
 
-  // Parcel queue pop count: keep pqueue_flush off q_pop_count (u_parcel_queue
-  // synchronously resets all pointers and counts when pqueue_flush fires).
-  logic [2:0] s1_pop_hw;
-  logic [2:0] s2_pop_hw;
-  assign s1_pop_hw   = s1_need_2 ? 3'd2 : 3'd1;
-  assign s2_pop_hw   = s2_valid_raw ? (s2_comp ? 3'd1 : 3'd2) : 3'd0;
-  assign q_pop_count = (!i_pipeline_ctrl.stall && s1_valid_raw) ? (s1_pop_hw + s2_pop_hw) : 3'd0;
+  // Keep both arrival cases independent through the queue update selections.
+  // Queue flush still resets the pointers independently of parcel consumption.
+  function automatic logic [2:0] pop_count_for_availability(
+      input logic [3:0] avail_ge, input logic slot1_need_2, input logic slot1_comp,
+      input logic slot2_comp, input logic pair_eligible, input logic drain_allowed);
+    logic have_slot1;
+    logic have_slot2;
+    logic take_slot2;
+    logic drain_valid;
+    begin
+      have_slot1 = slot1_need_2 ? avail_ge[1] : avail_ge[0];
+      case ({
+        slot1_comp, slot2_comp
+      })
+        2'b11: have_slot2 = avail_ge[1];
+        2'b10, 2'b01: have_slot2 = avail_ge[2];
+        default: have_slot2 = avail_ge[3];
+      endcase
+      take_slot2 = pair_eligible && have_slot2;
+      drain_valid = drain_allowed && have_slot1;
+      // Encode one or two parcels per slot without adding selected counts.
+      pop_count_for_availability[0] = drain_valid && ((!slot1_need_2) ^ (take_slot2 && slot2_comp));
+      pop_count_for_availability[1] = drain_valid &&
+          (slot1_need_2 ? (!take_slot2 || slot2_comp) : take_slot2);
+      pop_count_for_availability[2] = drain_valid && slot1_need_2 && take_slot2 && !slot2_comp;
+    end
+  endfunction
+
+  logic pop_pair_eligible;
+  logic pop_drain_allowed;
+  assign pop_pair_eligible = !s1_fault && s1_p.allows_slot2_after &&
+      !s2_fault && s2_p.slot2_start_valid;
+  assign pop_drain_allowed = !i_pipeline_ctrl.stall && !i_fetch_trap_hold;
+  assign q_pop_without_push = pop_count_for_availability(
+      q_count_ge, s1_need_2, s1_comp, s2_comp, pop_pair_eligible, pop_drain_allowed
+  );
+  assign q_pop_with_push = pop_count_for_availability(
+      q_avail_ge_with_push, s1_need_2, s1_comp, s2_comp, pop_pair_eligible, pop_drain_allowed
+  );
+  assign q_pop_count = f1_push_valid ? q_pop_with_push : q_pop_without_push;
 
   // ===========================================================================
   // Outputs to PD Stage & Predictor Metadata

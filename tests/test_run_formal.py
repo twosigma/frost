@@ -58,6 +58,34 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("backing_btb", "bmc"): 1500,
+    ("backing_btb", "bmc_four_way"): 2100,
+    ("backing_btb", "cover"): 60,
+    ("backing_btb", "cover_four_way"): 60,
+    ("backing_btb", "prove"): 120,
+    ("backing_btb", "prove_four_way"): 180,
+    ("backing_btb", "size_select"): 60,
+    ("backing_btb", "size_select_four_way"): 60,
+    ("fetch_parcel_queue", "bmc"): 5700,
+    ("fetch_parcel_queue", "cover"): 60,
+    ("fetch_shadow_capture", "cover"): 60,
+    ("fetch_shadow_capture", "cover_direct"): 60,
+    ("fetch_shadow_capture", "prove"): 360,
+    ("fetch_shadow_capture", "prove_direct"): 240,
+    ("fetch_shadow_capture", "prove_victim0"): 240,
+    ("fetch_shadow_capture", "prove_victim1"): 360,
+    ("if_prediction_walk_past", "bmc"): 2700,
+    ("if_prediction_walk_past", "continuity"): 1200,
+    ("if_prediction_walk_past", "cover"): 60,
+    ("predictor_fetch_contract", "bmc"): 180,
+    ("predictor_fetch_contract", "cover"): 120,
+    ("predictor_fetch_contract", "cover_backing"): 900,
+    ("predictor_fetch_contract", "prove_addresses"): 120,
+    ("predictor_fetch_contract", "prove_buffer_source"): 180,
+    ("predictor_fetch_contract", "prove_order"): 120,
+    ("predictor_fetch_contract", "prove_slot1_sources"): 480,
+    ("predictor_fetch_contract", "prove_slot2_sources"): 480,
+    ("predictor_fetch_contract", "prove_targets"): 60,
     ("imem_predecode_twin", "imem_predecode_live"): 60,
     ("l0_store_boundary_twin", "boundary_twin"): 60,
     ("coherence_store_bank", "coh_store_bank_class_bmc"): 3600,
@@ -931,6 +959,7 @@ FORMAL_TARGETS = [
             "coh_reader_late_prove",
             "coh_ingress_prove",
             "coh_atomic_guard_prove",
+            "coh_atomic_guard_sources_prove",
             "coh_atomic_select_prove",
             "coh_atomic_select_wide_prove",
             "coh_atomic_pair_prove",
@@ -2130,7 +2159,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fetch_parcel_queue.sby",
-        "Decoupled front-end parcel queue preserves FIFO parcel order, metadata "
+        "Independent arrival and drain choices preserve FIFO parcel order, metadata "
         "ownership, 0-cycle empty and partial bypass, stop-fetch threshold, and flush clearing",
         tasks=("bmc", "cover"),
     ),
@@ -3810,6 +3839,10 @@ SBY_TASKS = [
     ("coh_reader_late_prove", "Default reader response follows release."),
     ("coh_ingress_prove", "DMA identities survive through release."),
     ("coh_atomic_guard_prove", "Atomic protection covers retirement and release."),
+    (
+        "coh_atomic_guard_sources_prove",
+        "Atomic protection combines seven independently captured entry causes.",
+    ),
     ("coh_atomic_select_prove", "Atomic source qualification at five tag bits."),
     ("coh_atomic_select_wide_prove", "Atomic source qualification at nine tag bits."),
     (
@@ -6440,6 +6473,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     """Require proof dependencies and one CI shard for every formal case."""
     from _pytest.mark.expression import Expression
 
+    from test_predictor_mutations import MUTATION_TIMEOUT_S
+
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
@@ -6649,6 +6684,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # remaining catch-all shards group short partitions under hang backstops
     # and may not hold any multi-hour (> 120 minute) task.
     allowance_shards = (set(dedicated_shards.values()) - {"Store boundary"}) | {
+        "Fetch queue and walk-past",
+        "Fetch provider and backing BTB",
+        "Frontend and predictor",
         "Load queue",
         "Memory issue order",
         "Payload twin",
@@ -6746,6 +6784,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         shard_name = matches[0]
         if node.startswith("tests/test_predictor_mutations.py::"):
             assert shard_name == "Frontend and predictor", node
+            selected_limits_s[shard_name].append(MUTATION_TIMEOUT_S)
         if node.startswith("tests/test_fp_forward_wake_mutations.py::"):
             assert shard_name == "Floating-point and vector memory", node
         if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
@@ -6780,6 +6819,25 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             allowance_s,
             shard_timeouts_s[shard_name],
         )
+    # Count every proof and mutation, including fallback runner allowances.
+    for shard_name, expected_count in (
+        ("Fetch queue and walk-past", 5),
+        ("Fetch provider and backing BTB", 14),
+        ("Frontend and predictor", 15),
+    ):
+        assert len(selected_by_shard[shard_name]) == expected_count
+        assert len(selected_limits_s[shard_name]) == expected_count
+        allowance_s = sum(selected_limits_s[shard_name]) + FORMAL_SHARD_SETUP_S
+        assert 5 * allowance_s < 4 * shard_timeouts_s[shard_name], (
+            shard_name,
+            allowance_s,
+            shard_timeouts_s[shard_name],
+        )
+        for node in selected_by_shard[shard_name]:
+            if node.startswith("tests/test_run_formal.py::"):
+                test_id = node.split("[", 1)[1].rstrip("]")
+                tgt, tsk = target_by_id[test_id]
+                assert sby_timeouts[tgt][tsk] == formal_task_timeout_s(tgt, tsk)
     assert len(selected_by_shard["Coherence L1D zero cover"]) == 1
     assert len(selected_by_shard["Coherence L1D local holds"]) == 1
     for task in ("prove", "cover"):
@@ -6791,6 +6849,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Page table walker": 360,
         "Memory management": 120,
         "Frontend and predictor": 150,
+        "Fetch queue and walk-past": 220,
+        "Fetch provider and backing BTB": 150,
         "Tomasulo wrapper": 360,
         "Block proofs": 300,
         "Payload twin": 304,
@@ -6870,7 +6930,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_store_boundary", "bmc_amo_same"
     )
     assert amo_same_limit_s >= 2.2 * measured_s["Store boundary AMO same"]
-    # Local results of the slowest payload twin and wrapper tasks (formal/README.md).
+    # Local task measurements, including the frontend jobs (formal/README.md).
     for target_name, task, result_s in (
         ("rs_payload_twin", "bmc", 1301.86),
         ("rs_payload_twin", "bmc_cdb", 1718.09),
@@ -6878,13 +6938,41 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("rs_payload_twin", "bmc_commit_2", 4938.63),
         ("rs_payload_twin", "bmc_operands", 3126.27),
         ("tomasulo_wrapper", "bmc_depth6", 1104.66),
+        ("backing_btb", "bmc", 613.80),
+        ("backing_btb", "bmc_four_way", 880.19),
+        ("backing_btb", "cover", 12.48),
+        ("backing_btb", "cover_four_way", 11.66),
+        ("backing_btb", "prove", 28.54),
+        ("backing_btb", "prove_four_way", 62.31),
+        ("backing_btb", "size_select", 2.88),
+        ("backing_btb", "size_select_four_way", 4.50),
+        ("fetch_parcel_queue", "bmc", 2557.68),
+        ("fetch_parcel_queue", "cover", 14.68),
+        ("fetch_shadow_capture", "cover", 15.82),
+        ("fetch_shadow_capture", "cover_direct", 13.42),
+        ("fetch_shadow_capture", "prove", 141.34),
+        ("fetch_shadow_capture", "prove_direct", 84.39),
+        ("fetch_shadow_capture", "prove_victim0", 89.42),
+        ("fetch_shadow_capture", "prove_victim1", 148.77),
+        ("if_prediction_walk_past", "bmc", 1162.25),
+        ("if_prediction_walk_past", "continuity", 506.65),
+        ("if_prediction_walk_past", "cover", 13.14),
+        ("predictor_fetch_contract", "bmc", 64.78),
+        ("predictor_fetch_contract", "cover", 54.15),
+        ("predictor_fetch_contract", "cover_backing", 388.71),
+        ("predictor_fetch_contract", "prove_addresses", 31.08),
+        ("predictor_fetch_contract", "prove_buffer_source", 59.33),
+        ("predictor_fetch_contract", "prove_order", 45.63),
+        ("predictor_fetch_contract", "prove_slot1_sources", 193.30),
+        ("predictor_fetch_contract", "prove_slot2_sources", 206.40),
+        ("predictor_fetch_contract", "prove_targets", 20.02),
     ):
         limit_s = sby_timeouts[target_name][task]
         assert limit_s == formal_task_timeout_s(target_name, task), (target_name, task)
         assert limit_s >= 2.2 * result_s, (target_name, task)
     for test_id, expected_shard in (
-        ("backing_btb_bmc_four_way", "Frontend and predictor"),
-        ("fetch_parcel_queue_bmc", "Frontend and predictor"),
+        ("backing_btb_bmc_four_way", "Fetch provider and backing BTB"),
+        ("fetch_parcel_queue_bmc", "Fetch queue and walk-past"),
         ("predictor_fetch_contract_cover_backing", "Frontend and predictor"),
         ("cache_flash_valid_bmc_fast", "Block proofs"),
         ("rs_payload_twin_bmc_operands", "Block proofs"),

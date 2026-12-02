@@ -181,6 +181,7 @@
     "dtm_core": 15,
     "early_misprediction_recovery": 15,
     "ex_comb_synthesizer": 15,
+    "fetch_parcel_queue": 60,
     "fetch_provider": 24,
     "fetch_provider_direct": 25,
     "fetch_provider_errors": 24,

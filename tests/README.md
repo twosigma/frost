@@ -74,10 +74,11 @@ check yet goes in its `NOT_COVERED` table with a reason; the table shrinks as
 checks land and an entry for a block that gained one fails as stale.
 
 `test_asic_macro_placement.py` elaborates `platform_top` with the ASIC flow's
-sources, defines and parameters in Yosys, in about 90 seconds, without running
-the flow. It fails when a RAM wrapper's memory of more than 4,096 bits becomes
-an array where an SRAM macro is expected, naming the memory (the BTB's two 512-row payload
-images and its update memory, which have no macro, are listed in the test), when a macro's instance
+sources, defines and parameters in Yosys without running the flow. Allow a
+few minutes for this check. It fails when a RAM wrapper's memory of more
+than 4,096 bits becomes an array where an SRAM macro is expected, naming the
+memory (the BTB's two 512-row payload images and its update memory, which
+have no macro, are listed in the test), when a macro's instance
 count differs from the table in [`asic/README.md`](../asic/README.md#sram-macros),
 and when [`macro_placement.tcl`](../asic/macro_placement.tcl) cannot select,
 place or fit the macros that elaboration found; a selector group that matches
@@ -594,6 +595,48 @@ non-waveform selective-visibility `frost` builds (default 1), capped at
 are experimental. `FROST_RETIRE_TRACE=1` compiles and writes
 `tests/retire_trace.log` in `frost` runs.
 
+PD packet tests treat `inject_nop` as the only invalidation state. Payload
+loads or holds without a reset or bubble clear. The PD bench checks held
+payload across stalled reset, and ID checks that poisoned fault and illegal
+status on a bubble produces no fault or real instruction. The composed
+transition proof in `formal/check_pd_payload_equivalence.py` checks both
+scalar and vector decode, including valid payload and qualification mutations.
+
+The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
+flags and registered backpressure against a FIFO model. It checks every legal
+push/pop count pair, empty and partial bypass, shifted arrivals, pointer wrap,
+full queues, and reset or flush with live entries. The `if_stage` bench covers
+the same queue integrated with fetch validation and instruction pairing.
+
+The fetch instance enables `PRECOMPUTED_POP_COUNT`: `i_pop_without_push` and
+`i_pop_with_push` describe the two arrival cases before `i_push_valid` selects
+the completed state update. The default interface still uses `i_pop_count`.
+It also enables `PRECOMPUTED_PUSH_COUNT`: `i_push_count_notaken` and
+`i_push_count_taken` prepare full and branch-truncated parcel updates before
+`i_push_taken` selects a completed update. The default interface uses
+`i_push_count`. The selected arrival and drain counts retain every encoding;
+neither optional interface adds queue state or a pipeline cycle.
+Metadata candidates resolve arrival count before drain count, preserving the
+same empty/partial bypass, flush behavior, and cycle-by-cycle queue state.
+`keep` aliases cover used arrival/drain pairs and arrival-selected candidates;
+the other count encodings retain their complete expressions. Backpressure
+combines parcel and metadata thresholds in each prepared case before the late
+drain, branch and arrival selections.
+
+Run the source-to-source transition check with:
+
+```bash
+./scripts/frost.py run python3 formal/check_fetch_queue_equivalence.py
+```
+
+It extracts the actual queue instance from `if_stage`, also checks default and
+reduced payload widths in both interface modes, and requires zero unmatched
+state bits. Separate all-input checks compare the IF drain and arrival-count
+expressions with the reference. Planted pointer, drain-selector and
+arrival-selector and stop-decision mutations must fail. Scripts,
+source hashes, proofs, and counterexamples are saved under
+`sim_build/fetch_queue_equivalence/`.
+
 Applications run from low BRAM by default. To run them from cached DDR:
 
 ```bash
@@ -891,6 +934,27 @@ observe the queue reset through simulation-only ports. The checks are active
 in ordinary and random-start simulations. Full-board simulation with power-on
 reset tied inactive uses configuration initializers and does not arm the DTM ownership
 assertions. Transport verification requires a power-on reset pulse.
+
+Combinational consistency checks that compare independently evaluated logic
+sample the settled inputs and outputs on each consuming clock's rising edge
+in simulation. Their `FORMAL` branches retain the original `always_comb`
+checks, including checks made while idle; no predicate, reset gate, or input
+assumption is added. Helpers without a functional clock have a simulation-only
+`i_clk` port connected to their caller's clock. That port and its connections
+are absent under `SYNTHESIS` and `FORMAL`. The standalone branch-resolution and
+EX-combination benches pulse it after each input update has settled.
+Reference calculations shared with another clocked process remain
+combinational. The frontend validity and fabric startup benches carry each
+checked input state through a rising edge, including states before reset.
+
+Immediate checks in `always_comb` can observe intermediate values from other
+combinational processes. Coverage instrumentation exposed this in the grant
+selector when nonzero-endpoint credit became available. In Verilator 5.054,
+`assert final` still evaluated this case before settling, so it is not used
+as a substitute for edge sampling. Formal continues to prove all five grant
+identities for every input valuation at 2, 4, and 8 endpoints. See the
+[combinational assertion audit](../docs/combinational_assertions.md) for the
+reviewed locations and the checks that remain combinational.
 
 The whole-SoC program bench holds clocks low through the initial HDL
 evaluation. Production registers keep their seeded state until the driven
@@ -1333,11 +1397,9 @@ conversions each include the raw operands from both V and Zvfhmin.
 
 The generator starts a separate process for each instruction form. Each
 form starts its own TestFloat operand sequence, so selecting a form alone
-produces the same data as selecting it in a full run. The earlier generator
-shared TestFloat state across forms, and its operand data varied from run
-to run. One VLEN 128 comparison found changed data in 1,258 of the 3,017 RTL
-assembly files across 97 FP forms. Another found 1,239 across 96 forms. All
-non-FP files matched byte for byte in both comparisons.
+produces the same data as selecting it in a full run. Two complete VLEN 128
+generations with the pinned suite produced identical assembly for all 3,017
+files across 665 instruction forms.
 
 Each test compares whole registers against Spike. A legal choice such as the
 tail bits of a mask result or the granted `vl` for an AVL between VLMAX and
@@ -2292,15 +2354,10 @@ The report lists all missing source paths together and exits before annotation.
 
 Coverage builds expose every signal (`--public-flat-rw`) and run
 single-threaded, whereas plain `frost` builds expose only
-`hw/sim/frost_cocotb_visibility.vlt`. Coverage slows the build and the
-simulation. For `hello_world` on the whole
-SoC, compiled with four jobs:
-
-| Build | Build time | Simulation time | Coverage file |
-| --- | --- | --- | --- |
-| Without coverage | 55 s | 5.2 s | |
-| `FROST_COVERAGE=1` | 100 s | 6.6 s | 3.8 MB |
-| `FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=1` | 115 s | 29.7 s | 160 MB |
+`hw/sim/frost_cocotb_visibility.vlt`. Coverage builds can take several times
+longer than plain builds, depending on the workload and host load. The full
+toggle set adds substantially more simulation overhead and can produce
+coverage files of hundreds of megabytes.
 
 With `FROST_COVERAGE_TOGGLE=control`, CoreMark simulates about a quarter
 slower than with `FROST_COVERAGE=1` alone.
@@ -2502,10 +2559,10 @@ Memory link stage (other programs) and Privilege and MMU in DDR; four Physical a
 (1 GiB / Bare access, 1 GiB / Unit boundaries, 128 GiB / DMA, 128 GiB / NIC);
 riscv-tests (all suites / bram / p); riscv-torture (ddr / paged); TestRIG
 shards 1, 2 and 4; and all three unit-bench jobs. Debug and UART collects
-`irq_take_hold_test` in BRAM. Interrupts collects it in DDR. A model build
-with coverage takes about 2.3 times as long and a simulation about a quarter
-longer, so the other jobs build without it. The `coverage` field of a matrix
-entry sets `FROST_COVERAGE` and enables the merge and upload steps.
+`irq_take_hold_test` in BRAM. Interrupts collects it in DDR. Coverage can
+substantially increase build and simulation time, so the other jobs build
+without it. The `coverage` field of a matrix entry sets `FROST_COVERAGE` and
+enables the merge and upload steps.
 When a change adds a job or moves tests between jobs, check the points
 the report reaches and move the field if a job it relied on no longer
 contributes. In regular CI the unit-bench jobs also set
@@ -2651,23 +2708,25 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-Splitting the 407 benches across three jobs moves the six `cpu_top_*` cases,
+The three jobs contain 409 benches and keep the six `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
-`directed_traps` into C (213 in A, 180 in B, 14 in C), retaining all 407 tests
+`directed_traps` in C (215 in A, 180 in B, 14 in C), retaining all 409 tests
 exactly once and leaving over 115 minutes of headroom below the 288-minute
 ceiling in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
 seconds. Each job also receives ten minutes for setup and coverage uploads,
-more than the observed overhead in any of the six jobs. This conservative
+more than the observed overhead in any of the six jobs. The new
+`fetch_parcel_queue` bench has an initial allowance of 60 seconds, pending
+hosted measurements. This conservative
 plan changes as follows:
 
 | Assignment | A planned minutes | B planned minutes | C planned minutes |
 | --- | ---: | ---: | ---: |
 | Before moving the five benches | 322.9 | 172.6 | — |
 | Two-way rebalance | 239.4 | 256.1 | — |
-| Current (three-way split) | 164.1 | 169.1 | 172.4 |
+| Current (three-way split) | 165.5 | 169.1 | 172.4 |
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces the 80%

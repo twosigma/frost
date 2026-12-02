@@ -6655,6 +6655,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "oracle and predecode mirror for every parcel"
         ),
     ),
+    "fetch_parcel_queue": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_fetch_parcel_queue",
+        hdl_toplevel_module="fetch_parcel_queue",
+        description="Parcel and metadata FIFO equivalence across bypass, wrap, flush and every drain count",
+        verilator_extra_args=("--assert",),
+    ),
     "if_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_stage",
         hdl_toplevel_module="if_stage",

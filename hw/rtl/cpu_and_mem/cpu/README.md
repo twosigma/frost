@@ -114,6 +114,40 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   slot 2 from the predecode sideband, computes PD's split target candidates, and
   advances the queue by 1 to 4 halfwords when PD accepts the bundle.
 
+PD registers only `inject_nop` with reset/invalidation. Both slots' payload
+loads on advance and holds on stall, including a reset during a stall. Invalid
+payload has no defined value. The consumers qualify it as follows:
+
+| Consumer | Payload qualifier |
+| --- | --- |
+| ID instruction/operand decode | `inject_nop` selects NOP; fault and illegal status is ignored for bubbles |
+| ID output and dispatch | `is_real = !inject_nop`; `frontend_validity_tracker` qualifies bundle and slot validity |
+| PD redirects and history | `pd_reg_live` qualifies redirects and `o_q_cf`; direction payload is used only with that control-flow bit |
+| RAS link and backing refresh | Their push/refresh enable qualifies the associated payload |
+| Frontend control detection | `pd_effective_opcode` selects OP-IMM for an injected NOP |
+
+`formal/check_pd_payload_equivalence.py` proves the composed PD/ID transition
+with changed PD payload and all ID payload independent while invalid. It
+compares next payload under next validity, preserves every other state bit,
+and checks valid PD packets, all ID output views, and enabled redirect/history
+outputs. The scalar and vector decoders pass; payload, validity and missing
+qualification mutations must fail. Debug probes can sample invalid payload;
+those samples carry no instruction meaning.
+
+The parcel banks register their pointers, occupancy flags and write permissions.
+Each arrival and drain combination has precomputed pointer, row, flag and
+metadata updates. IF computes independent drain counts for absent and present
+arrivals. It also supplies the full and branch-truncated arrival counts before
+selecting between them. The queue prepares parcel updates for both counts,
+including occupancy comparisons, before the drain count and branch decision
+select completed updates. Backpressure prepares each complete parcel-and-metadata
+stop decision before selecting counts, branch truncation and arrival validity.
+Metadata retirement
+also selects completed head, count and write-permission updates. Scoped `keep`
+aliases preserve the used constant-count choices and arrival-selected updates
+while allowing other count encodings to be optimized. Empty and partial bypass retain their original
+cycle behavior.
+
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2
 from the RV64C expansion, PD does the same for slot 1 and extracts source

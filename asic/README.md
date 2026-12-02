@@ -257,12 +257,13 @@ stalls, wraparound, rotated frames, and reset. Their clocks exercise the
 macro models' falling-edge writes and delayed reads.
 
 `tests/test_asic_macro_placement.py`, which CI's fast Python job runs,
-elaborates `platform_top` as the flow does and checks, in about 90 seconds
-and before any flow step, that no RAM wrapper's memory of more than 4,096
-bits falls back to an array unless the test lists it (the BTB's two
-512-row payload images and its update memory, whose widths have no macro), that each macro has the instance count of the table above,
-and that `macro_placement.tcl` places what elaboration found. A memory that
-no macro matches, such as a tag that gains a bit, fails there by name.
+elaborates `platform_top` as the flow does and checks, before any flow step,
+that no RAM wrapper's memory of more than 4,096 bits falls back to an array
+unless the test lists it (the BTB's two 512-row payload images and its update
+memory, whose widths have no macro), that each macro has the instance count
+of the table above, and that `macro_placement.tcl` places what elaboration
+found. Allow a few minutes for this check. A memory that no macro matches,
+such as a tag that gains a bit, fails there by name.
 `macro_placement.tcl` itself stops with the name of a group that has no
 macros, such as "no L1D tag macros".
 
@@ -280,22 +281,21 @@ environment of the Python packages that
 fetched at the commit that `OPENRAM_COMMIT` names, from its dev branch. The
 last release, 1.2.48 from January 2024, connects an array's cells to the
 supply nets in quadratic time and caps the slew at the address pins at
-0.04 ns; on a 512 by 64 macro with a read-write port and a read port it had
-not finished routing the supply ring after 41 minutes, where the dev branch
-builds the same macro in 8 minutes. OpenRAM characterizes the macros with
-its analytical delay model at the Nangate45 library's corner, typical
-process at 1.1 V and 25 C, so no SPICE simulator is needed. Its tables reach
+0.04 ns; the pinned development version improves supply-net routing.
+OpenRAM characterizes the macros with its analytical delay model at the
+Nangate45 library's corner, typical process at 1.1 V and 25 C, so no SPICE
+simulator is needed. Its tables reach
 53.5 fF of load and 0.5 ns of input slew (`LOAD_SCALES` and `SLEW_SCALES`);
 with OpenRAM's defaults, which stop at 0.84 fF, the read data's maximum
 capacitance would be below a single Nangate45 gate's input, so the flow
 could not buffer it. OpenRAM sets the minimum period to 3.7 times the read
 delay at the largest load. It skips DRC and LVS, which need Magic and
 Netgen. Each macro has a supply ring on metal3 and metal4 and its pins on
-its edges. The 4,096 by 64 macros take about half an hour and 3.5 GB each,
-on one thread, the 8,192 by 28 macro about 25 minutes, and the others less
-than ten minutes; all of them at once take 34 minutes. OpenRAM could not
-route the pins of a 512 by 128 macro to its edges, so the L1s' data uses
-64-bit macros, four to a way's 256-bit line. A macro holds at most 8,192
+its edges. The 4,096 by 64 macros can take over an hour to generate and
+need several gigabytes of memory each, on one thread. Generating all shapes
+concurrently increases memory pressure; use `--jobs` to limit concurrency.
+OpenRAM could not route the pins of a 512 by 128 macro to its edges, so the
+L1s' data uses 64-bit macros, four to a way's 256-bit line. A macro holds at most 8,192
 words, 512 rows of 16, so each of the instruction memory's 16,384-word
 banks takes two rows of macros.
 

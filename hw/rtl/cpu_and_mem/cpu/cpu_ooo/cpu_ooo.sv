@@ -1733,7 +1733,11 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
       // The queue's split shadow select rebuilds the stall from its terms and
       // takes ID's two outcomes; both must match what ID itself uses.
+`ifdef FORMAL
       always_comb begin
+`else
+      always @(posedge i_clk) begin
+`endif
         if (reset_seen_q && !i_rst && !$isunknown(
                 {
                   frontend_stall_without_pa_hold,
@@ -2379,6 +2383,8 @@ module cpu_ooo #(
   logic csr_start, csr_done_ack;
   logic trap_pending;
   logic trap_mret_commit_hold_q;
+  logic [4:0] trap_mret_commit_hold_causes_q;
+  assign trap_mret_commit_hold_q = |trap_mret_commit_hold_causes_q;
   logic [XLEN-1:0] rob_trap_pc;
   logic rob_head_is_wfi;  // ROB head decodes as WFI (drives the WFI interrupt-resume-PC seed)
   logic rob_head_is_amo;  // ROB head decodes as AMO (drives the trap unit's AMO interrupt shield)
@@ -2634,7 +2640,8 @@ module cpu_ooo #(
 
   if (1'b1) begin : gen_coherent_atomic
     coherent_atomic_guard #(
-        .TAG_BITS(riscv_pkg::ReorderBufferTagWidth)
+        .TAG_BITS(riscv_pkg::ReorderBufferTagWidth),
+        .ENTRY_SOURCES(7)
     ) guard (
         .i_clk(i_clk),
         .i_rst(i_rst),
@@ -2642,8 +2649,8 @@ module cpu_ooo #(
         .i_arm_tag(coherent_arm_tag),
         .i_head_valid(head_valid),
         .i_head_tag(head_tag),
-        .i_entry_wins(flush_all || lq_router_flush_all || trap_taken || xret_taken ||
-            i_fatal_stop || step_done_set || step_done_q),
+        .i_entry_wins({flush_all, lq_router_flush_all, trap_taken, xret_taken,
+            i_fatal_stop, step_done_set, step_done_q}),
         .i_commit_valid(rob_commit_valid_raw),
         .i_commit_tag(head_tag),
         .i_home_live(i_coherent_atomic_live),
@@ -3160,16 +3167,17 @@ module cpu_ooo #(
   );
 
   always_ff @(posedge i_clk) begin
-    if (i_rst || flush_all) trap_mret_commit_hold_q <= 1'b0;
+    if (i_rst || flush_all) trap_mret_commit_hold_causes_q <= '0;
     // A drain holds younger retirement. The protected cached SC retires
     // before its pending write can complete.
     else
-      trap_mret_commit_hold_q <= trap_pending || mret_start ||
-      (trap_drain_wait && !coherent_head_protected) ||
+      // Combine the causes after capture; retirement observes the same edge.
+      trap_mret_commit_hold_causes_q <= {trap_pending, mret_start,
+      (trap_drain_wait && !coherent_head_protected),
       // Single step: after the stepped instruction retires, hold the next
       // head until the debug halt lands (registered: the first retirement
       // decides this cycle, the hold blocks the next one).
-      step_done_set || step_done_q;
+      step_done_set, step_done_q};
   end
 
   // Single-step engine. DRET with dcsr.step arms the step. The first
@@ -3423,6 +3431,11 @@ module cpu_ooo #(
   branch_resolution #(
       .XLEN(XLEN)
   ) branch_resolution_inst (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
 `ifndef SYNTHESIS
       .i_check_enable(reset_seen_q && !i_rst),
 `endif
@@ -4205,6 +4218,11 @@ module cpu_ooo #(
   ex_comb_synthesizer #(
       .XLEN(XLEN)
   ) ex_comb_synthesizer_inst (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
       .i_early_mispredict_active(early_mispredict_active),
       .i_early_mispredict_redirect_pc(early_mispredict_redirect_pc),
       .i_early_mispredict_pc(early_mispredict_pc),
@@ -4269,7 +4287,11 @@ module cpu_ooo #(
   // partial flush in place of flush_en. This checks what that relies on:
   // outside a full flush and a commit-time recovery (which the LQ treats as a
   // full flush), the only back-end partial flush is the early-recovery pulse.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (reset_seen_q && !i_rst && !$isunknown(
             {flush_all, commit_recovery_flush_after_head, flush_en, early_backend_recovery_pending}
         )) begin
