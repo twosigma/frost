@@ -40,7 +40,22 @@ def test_port4_rejects_capture_grant_theft(tmp_path: Path) -> None:
     source = path.read_text(encoding="utf-8")
     original = "!i_rst && (|(i_read & o_grant))"
     assert source.count(original) == 1
-    path.write_text(source.replace(original, "1'b0"), encoding="utf-8")
+    # Plant the bug in the owner checked by p_capture_owner. Keep the separate
+    # unrestricted-equivalence instance intact so it cannot preempt that trace.
+    unmutated = source.replace(
+        "module vec_vrf_read_arbiter (", "module vec_vrf_read_arbiter_unmutated ("
+    )
+    path.write_text(
+        source.replace(original, "1'b0") + "\n" + unmutated, encoding="utf-8"
+    )
+    harness = tmp_path / "formal/vec_vrf_read_arbiter_formal.sv"
+    harness.write_text(
+        harness.read_text(encoding="utf-8").replace(
+            "vec_vrf_read_arbiter unrestricted (",
+            "vec_vrf_read_arbiter_unmutated unrestricted (",
+        ),
+        encoding="utf-8",
+    )
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
         result = subprocess.run(
