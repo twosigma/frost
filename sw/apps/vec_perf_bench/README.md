@@ -23,9 +23,11 @@ spill are superseded. Retain the corrected historical counts and workload
 coverage when adding future cases. A new workload must pass without adding
 an exception. The baseline stores only the per-width counts consumed by the gate.
 
-The list currently retains 117 pairs: 43, 38 and 36 at the three widths.
+The list currently retains 114 pairs: 42, 37 and 35 at the three widths.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
-against 152 scalar cycles and left the list. The historical baseline is unchanged.
+against 152 scalar cycles and left the list. The single-group SHA-256 transfer
+path also removes `sha256_block_64` at all three widths. The historical
+baseline is unchanged.
 
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default
@@ -102,9 +104,13 @@ the reordered dot/GEMM results exact for these inputs. The full FP correctness
 program separately tests arbitrary rounding-sensitive data.
 
 For service analysis set `FROST_VEC_PERF_TRACE` to a CSV output path. The
-recorder binds named signals in the vector unit, engine, integer/FP executors,
-head MMU, VMU, ROB and scalar queues. `sscratch` contains twice the row ID for
-scalar samples, twice the ID plus one for vector samples, and zero otherwise.
+recorder binds named signals in the vector unit, engine, integer/FP/crypto
+executors, head MMU, VMU, ROB and scalar queues. Both retirement slots and the
+crypto operand, arithmetic and writeback states are recorded. `sscratch`
+contains twice the row ID for scalar samples, twice the ID plus one for vector
+samples, and zero otherwise.
+Set `FROST_VEC_PERF_TRACE_MARKERS` to a comma-separated list to restrict the
+recording to selected windows, for example `104,105` for SHA-256.
 The markers enclose the counter reads and contribute a small number of extra
 trace cycles, excluded from printed kernel cycles and counted per window.
 Stage occupancy can overlap; do not sum raw occupancies as if they were disjoint latency.
