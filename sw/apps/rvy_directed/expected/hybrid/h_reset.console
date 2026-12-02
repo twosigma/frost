@@ -1,0 +1,32 @@
+h_reset: hybrid reset state
+  PASS: auipc result has no tag: integer pointer mode
+  PASS: auipc result has no metadata
+  PASS: menvcfg is 0 (Y = 0)
+  PASS: senvcfg is 0 (Y = 0)
+  PASS: misa.Y
+  PASS: ddc tag
+  PASS: ddc metadata: root with P = 1
+  PASS: ddc address
+  PASS: ddc base
+  PASS: ddc length saturates
+  PASS: ddc permissions: all
+  PASS: ddc unsealed
+  PASS: ddc grants R, W, C and LM
+  PASS: PCC is the root (after the switch P = 0)
+  PASS: PCC tag
+  PASS: mepc metadata: root with P = 1
+  PASS: mepc tag
+  PASS: stvec metadata: root with P = 1
+  PASS: stvec tag
+  PASS: sepc metadata: root with P = 1
+  PASS: sepc tag
+  PASS: mtvec metadata: root with P = 1
+  PASS: mtvec tag
+  PASS: mscratch tag
+  PASS: sscratch tag
+  PASS: mtidc tag
+  PASS: s3 tag
+  PASS: s3 metadata
+  PASS: t6 tag
+  PASS: integer store and load through ddc
+<<PASS>>

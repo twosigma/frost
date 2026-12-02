@@ -1,0 +1,21 @@
+zylg: levels and the load filter
+  PASS: local stored with SL: tag kept
+  PASS: local stored without SL: tag clear
+  PASS: local stored without SL: bits kept
+  PASS: global stored without SL: tag kept
+  PASS: sealed local stored without SL: tag clear
+  PASS: load without LG: tag kept
+  PASS: load without LG: G and LG cleared
+  PASS: load with LG: unchanged
+  PASS: sealed load without LG: only G cleared
+  PASS: sealed load without LG: tag kept
+  PASS: sealed load without LG: still sealed
+  PASS: untagged load without LG: unchanged
+  PASS: load without LM: tag kept
+  PASS: load without LM: W, LM and SL cleared
+  PASS: sealed load without LM: unchanged
+  PASS: untagged load without LM: unchanged
+  PASS: load without LM and LG
+  PASS: filtered capability is a subset
+  PASS: read-only source without LM and LG
+<<PASS>>

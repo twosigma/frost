@@ -1,0 +1,14 @@
+h_jalr_mode: mode change by capability-mode JALR
+  PASS: capability-mode jalr to P = 1: now integer pointer mode
+  PASS: the link is a sentry
+  PASS: the link carries the caller's mode (P = 0)
+  PASS: integer-pointer-mode jalr through a capability-mode sentry: still integer pointer mode
+  PASS: integer-pointer-mode jalr through a sentry jumped
+  PASS: integer-pointer-mode jalr link is an integer
+  PASS: capability-mode jalr to P = 0: still capability mode
+  PASS: capability-mode jalr to a sentry with P = 1: integer pointer mode
+  PASS: after an integer-pointer-mode callee returned: integer pointer mode
+  PASS: the callee ran
+  PASS: capability-mode jalr with an offset to P = 1: integer pointer mode
+  PASS: capability-mode c.jalr to P = 1: integer pointer mode
+<<PASS>>

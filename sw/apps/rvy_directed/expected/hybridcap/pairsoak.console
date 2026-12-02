@@ -1,0 +1,4 @@
+pairsoak: random copies of a base and accesses through them
+  PASS: runs with a wrong result
+  PASS: some runs had to fault
+<<PASS>>

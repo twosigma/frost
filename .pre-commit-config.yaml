@@ -90,6 +90,7 @@ repos:
             linux/frost-memerr/.*|
             sw/lib/include/purecap\.h|
             sw/apps/cap_test/cap_test\.c|
+            sw/apps/rvy_directed/.*|
             sw/uboot/.*
           )$
 
@@ -164,6 +165,7 @@ repos:
             verif/cocotb_tests/mmu/test_(ptw_walk_cache|l2tlb)\.py|
             verif/cocotb_tests/ex_stage/test_fp_fma_pipe\.py|
             fpga/flash/(make_flash_image|program_flash)\.py|
+            verif/cocotb_tests/mmu/cap_device_watch\.py|
             verif/cocotb_tests/tomasulo/store_queue/test_store_wbuf\.py
           )$
         args:

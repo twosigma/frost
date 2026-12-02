@@ -1,0 +1,32 @@
+Copyright (c) 2026 John Goodacre.
+
+capatomic_lowram (purecap, hybridcap): ruled expectation for FROST
+
+Ruling: capability atomics fault outside cached DDR (LR.Y, SC.Y and AMOSWAP.Y;
+integer atomics unchanged; low RAM stays tag-capable for LY and SY).
+
+The reference model has one kind of memory and performs the three operations,
+so expected/<profile>/capatomic_lowram.console shows
+
+  PASS: lr.y in low RAM: no trap
+  PASS: sc.y in low RAM: no trap
+  PASS: amoswap.y in low RAM: no trap
+
+On FROST these three checks must instead report a trap, and the program then
+prints <<FAIL>>. FROST's whole console under the ruling is
+expected/ruled/capatomic_lowram.console; the lane (rvy_directed_capatomic_lowram)
+passes only when its console equals that file, not on the marker:
+
+  FAIL: lr.y in low RAM: no trap got=0000000000000005 exp=ffffffffffffffff
+  FAIL: sc.y in low RAM: no trap got=0000000000000007 exp=ffffffffffffffff
+  FAIL: amoswap.y in low RAM: no trap got=0000000000000007 exp=ffffffffffffffff
+
+Load access fault (5) for LR.Y, store/AMO access fault (7) for SC.Y and
+AMOSWAP.Y: the causes this core already gives an integer LR, SC or AMO on a
+page that does not allow atomics.
+
+Unchanged on FROST (must still pass):
+
+  PASS: ly in low RAM: no trap
+  PASS: ly in low RAM: value
+  PASS: lr.d in low RAM: no trap

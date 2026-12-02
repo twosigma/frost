@@ -1,0 +1,16 @@
+h_pte_int: cause 36 in integer pointer mode
+  PASS: U: sy tagged, PTE.Y = 1: no trap
+  PASS: U: ly, PTE.Y = 1: tag kept
+  PASS: U: ly, PTE.Y = 0: no trap
+  PASS: U: ly, PTE.Y = 0: tag clear
+  PASS: U: sy tagged, PTE.Y = 0: cause
+  PASS: U: sy tagged, PTE.Y = 0: tval
+  PASS: U: sy tagged, PTE.Y = 0: mepc
+  PASS: U: sy untagged, PTE.Y = 0: no trap
+  PASS: U: amoswap.y tagged, PTE.Y = 0: cause
+  PASS: U: amoswap.y tagged, PTE.Y = 0: tval
+  PASS: U: sy under a ddc without C, PTE.Y = 0: no trap
+  PASS: S: sy tagged, PTE.Y = 0: cause
+  PASS: S: sy tagged, PTE.Y = 0: tval
+  PASS: S: sy tagged, PTE.Y = 1: no trap
+<<PASS>>

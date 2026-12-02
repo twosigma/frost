@@ -1,0 +1,9 @@
+h_ddc_trap: ddc across trap entry and return
+  PASS: the handler sees the interrupted code's ddc
+  PASS: ddc after the return is unchanged
+  PASS: naive handler: nested trap cause
+  PASS: naive handler: nested mepc is the handler's load
+  PASS: naive handler: nested mtval is the handler's data
+  PASS: swapping handler: read its data
+  PASS: swapping handler: ddc restored for the interrupted code
+<<PASS>>

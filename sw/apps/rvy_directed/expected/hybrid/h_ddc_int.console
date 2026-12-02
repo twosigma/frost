@@ -1,0 +1,81 @@
+h_ddc_int: integer-pointer-mode loads and stores under ddc
+  PASS: ld inside: no trap
+  PASS: ld inside: value
+  PASS: ld last doubleword: no trap
+  PASS: lbu last byte: no trap
+  PASS: lbu last byte: value
+  PASS: sb inside: no trap
+  PASS: sb inside: memory
+  PASS: ld at the top: cause
+  PASS: ld at the top: tval
+  PASS: ld at the top: mepc
+  PASS: sd at the top: cause
+  PASS: sd at the top: tval
+  PASS: sd at the top: mepc
+  PASS: lbu at the top: cause
+  PASS: lbu at the top: tval
+  PASS: lbu at the top: mepc
+  PASS: ld straddling the top: cause
+  PASS: ld straddling the top: tval
+  PASS: ld straddling the top: mepc
+  PASS: sd straddling the top: cause
+  PASS: sd straddling the top: tval
+  PASS: sd straddling the top: mepc
+  PASS: lb below the base: cause
+  PASS: lb below the base: tval
+  PASS: lb below the base: mepc
+  PASS: sb below the base: cause
+  PASS: sb below the base: tval
+  PASS: sb below the base: mepc
+  PASS: faulting ld: cause
+  PASS: faulting ld: tval
+  PASS: faulting ld: mepc
+  PASS: faulting ld: rd unchanged
+  PASS: rs1 is a root capability, address outside ddc: cause
+  PASS: rs1 is a root capability, address outside ddc: tval
+  PASS: rs1 is a root capability, address outside ddc: mepc
+  PASS: rs1 is a capability without R: ddc authorises: no trap
+  PASS: rs1 untagged: no trap
+  PASS: ddc untagged: load: cause
+  PASS: ddc untagged: load: tval
+  PASS: ddc untagged: load: mepc
+  PASS: ddc untagged: store: cause
+  PASS: ddc untagged: store: tval
+  PASS: ddc untagged: store: mepc
+  PASS: ddc sealed: load: cause
+  PASS: ddc sealed: load: tval
+  PASS: ddc sealed: load: mepc
+  PASS: ddc sealed: store: cause
+  PASS: ddc sealed: store: tval
+  PASS: ddc sealed: store: mepc
+  PASS: ddc null: load: cause
+  PASS: ddc null: load: tval
+  PASS: ddc null: load: mepc
+  PASS: ddc null: store: cause
+  PASS: ddc null: store: tval
+  PASS: ddc null: store: mepc
+  PASS: ddc without R: load: cause
+  PASS: ddc without R: load: tval
+  PASS: ddc without R: load: mepc
+  PASS: ddc without R: store: no trap
+  PASS: ddc without W: store: cause
+  PASS: ddc without W: store: tval
+  PASS: ddc without W: store: mepc
+  PASS: ddc without W: load: no trap
+  PASS: ddc without W: loaded value
+  PASS: ddc without X and C: load: no trap
+  PASS: ddc malformed: load: cause
+  PASS: ddc malformed: load: tval
+  PASS: ddc malformed: load: mepc
+  PASS: lwu a3, 0(x0) under the root ddc: no trap
+  PASS: lwu a3, 0(x0): the word at address 0
+  PASS: lwu a3, 0(x0) under a narrow ddc: cause
+  PASS: lwu a3, 0(x0) under a narrow ddc: tval
+  PASS: lwu a3, 0(x0) under a narrow ddc: mepc
+  PASS: sd a3, 8(x0) under a narrow ddc: cause
+  PASS: sd a3, 8(x0) under a narrow ddc: tval
+  PASS: sd a3, 8(x0) under a narrow ddc: mepc
+  PASS: sy and ly under the root ddc: tag
+  PASS: integer-pointer-mode sb clears the tag
+  PASS: traps
+<<PASS>>

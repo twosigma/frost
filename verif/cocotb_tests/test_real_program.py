@@ -43,6 +43,7 @@ FROST_PRIV_STATE=1 adds the X3 DDR privilege companion to rva23_priv_test.
 Its BRAM observations must match the independent checks in priv_state.py.
 """
 
+import difflib
 import functools
 import importlib.util
 import json
@@ -3492,6 +3493,39 @@ def uart_failure_texts() -> tuple[str, ...]:
     return tuple(text for text in texts.split("|") if text)
 
 
+def expected_console() -> list[str] | None:
+    """Return the lines of FROST_EXPECTED_CONSOLE, or None when it is unset.
+
+    A lane whose program's verdict on FROST rests on a ruling sets it (a path
+    from the top of the checkout): the run then ends at either marker and
+    passes only when its console, from the file's first line to the marker,
+    equals the file. Unset for every other lane.
+    """
+    name = os.environ.get("FROST_EXPECTED_CONSOLE", "")
+    if not name:
+        return None
+    path = Path(name)
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parents[2] / path
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[-1] not in (PASS_MARKER, FAIL_MARKER):
+        raise ValueError(f"{path}: an expected console ends in a verdict marker")
+    return lines
+
+
+def console_differences(output: str, expected: list[str]) -> list[str]:
+    """Return a unified diff of a run's console against the expected lines.
+
+    The run is the output from the first line equal to the expected first
+    line; empty when the two are equal.
+    """
+    lines = output.splitlines()
+    start = lines.index(expected[0]) if expected[0] in lines else len(lines)
+    return list(
+        difflib.unified_diff(expected, lines[start:], "expected", "run", lineterm="")
+    )
+
+
 def success_marker_seen(output: str, success_marker: str) -> bool:
     """Return whether the console output satisfies the lane's pass condition."""
     texts = uart_success_texts()
@@ -3705,6 +3739,8 @@ async def run_until_complete(
     """
     test_passed = False
     failure_reason: str | None = None
+    expected_lines = expected_console()
+    console_diff: list[str] = []
     cycle = 0
     hello_world_period = (
         int(os.environ["FROST_HELLO_WORLD_PERIOD_TICKS"])
@@ -6311,6 +6347,35 @@ async def run_until_complete(
         output_changed = output_length != checked_output_length
         checked_output_length = output_length
 
+        # An expected console decides the verdict: either marker ends the
+        # run, which passes only when its console equals the expected one.
+        if (
+            expected_lines is not None
+            and output_changed
+            and (
+                uart_monitor.contains(PASS_MARKER) or uart_monitor.contains(FAIL_MARKER)
+            )
+        ):
+            console_diff = console_differences(
+                uart_monitor.get_output(), expected_lines
+            )
+            if console_diff:
+                cocotb.log.error(
+                    f"Run {run_number} FAILED: console differs from "
+                    f"{os.environ['FROST_EXPECTED_CONSOLE']}:\n"
+                    + "\n".join(console_diff)
+                )
+                failure_reason = (
+                    f"console differs from {os.environ['FROST_EXPECTED_CONSOLE']}"
+                )
+            else:
+                cocotb.log.info(
+                    f"Run {run_number} PASSED: console equals "
+                    f"{os.environ['FROST_EXPECTED_CONSOLE']} ({len(expected_lines)} lines)"
+                )
+                test_passed = True
+            break
+
         # The failure marker is checked first, so it wins if both appear.
         if output_changed and (
             uart_monitor.contains(FAIL_MARKER)
@@ -6440,7 +6505,10 @@ async def run_until_complete(
             for _ in range(UART_DRAIN_CYCLES):
                 await clock_edge
         output = uart_monitor.get_output()
-        if FAIL_MARKER in output:
+        # An expected console has already decided the verdict.
+        if expected_lines is not None:
+            pass
+        elif FAIL_MARKER in output:
             failure_reason = "program printed <<FAIL>> marker"
         elif fatal_line is None and success_marker:
             # Some probes label the verdict (for example, MMUREACH <<PASS>>).
@@ -6892,6 +6960,14 @@ async def test_real_program(dut: Any) -> None:
 
         tag_watch = TagControllerWatch(dut)
         cocotb.start_soon(tag_watch.run())
+    # FROST_CAP_DEVICE_WATCH=1: check that capability-width accesses refused on
+    # a device page from the S1 cache leave the core alone (mmu/cap_device_watch).
+    cap_device_watch = None
+    if os.environ.get("FROST_CAP_DEVICE_WATCH") == "1":
+        from cocotb_tests.mmu.cap_device_watch import CapDeviceWatch
+
+        cap_device_watch = CapDeviceWatch(dut)
+        cocotb.start_soon(cap_device_watch.run())
     nic_peer = NicEchoPeer(dut, uart_monitor) if app_name == "nic_echo" else None
     ecc_driver = EccReportDriver(dut) if app_name == "memerr_test" else None
     if app_name in ("memerr_readback", "ddr_walk"):
@@ -6966,6 +7042,8 @@ async def test_real_program(dut: Any) -> None:
             profile_task = cocotb.start_soon(profile_watch.run())
         if tag_watch is not None:
             tag_watch.clear()
+        if cap_device_watch is not None:
+            cap_device_watch.clear()
         if run_number > 1:
             cocotb.log.info(f"=== Asserting reset for {RESET_CYCLES} cycles ===")
             uart_monitor.clear()
@@ -7201,10 +7279,13 @@ async def test_real_program(dut: Any) -> None:
             cmo_watch.verify()
         if tag_watch is not None:
             tag_watch.verify(cocotb.log, run_number)
+        if cap_device_watch is not None:
+            cap_device_watch.verify(cocotb.log, run_number)
         # Serial TX can keep the monitor running beyond the marker drain.
-        assert not uart_monitor.contains(FAIL_MARKER), (
-            f"Run {run_number} failed: program printed <<FAIL>> marker"
-        )
+        # An expected console may hold <<FAIL>>; run_until_complete compared it.
+        assert expected_console() is not None or not uart_monitor.contains(
+            FAIL_MARKER
+        ), f"Run {run_number} failed: program printed <<FAIL>> marker"
         if result_file:
             uart_runs.append(uart_monitor.get_output())
         completed_runs += 1

@@ -1,0 +1,88 @@
+capatomic: LR.Y SC.Y AMOSWAP.Y, LR/SC permissions
+  PASS: lr.y loads the capability
+  PASS: sc.y succeeds
+  PASS: sc.y stored the capability
+  PASS: sc.y without a reservation fails
+  PASS: failed sc.y stores nothing
+  PASS: lr.y read-only, sc.y write-only: succeeds
+  PASS: lr.y read-only, sc.y write-only: stored
+  PASS: lr.y without R: cause
+  PASS: lr.y without R: tval
+  PASS: lr.y without R: mepc
+  PASS: sc.y without W: cause
+  PASS: sc.y without W: tval
+  PASS: sc.y without W: mepc
+  PASS: sc.y without W, no reservation: cause
+  PASS: sc.y without W, no reservation: tval
+  PASS: sc.y without W, no reservation: mepc
+  PASS: lr.y without LM: W, LM and SL cleared
+  PASS: lr.y without C: tag clear
+  PASS: sc.y without C: succeeds
+  PASS: sc.y without C: stored tag clear
+  PASS: sc.y of a local capability without SL: succeeds
+  PASS: sc.y of a local capability without SL: tag clear
+  PASS: amoswap.y returns the old capability
+  PASS: amoswap.y stores the new capability
+  PASS: amoswap.y rd=rs2
+  PASS: amoswap.y without W: cause
+  PASS: amoswap.y without W: tval
+  PASS: amoswap.y without W: mepc
+  PASS: amoswap.y without R: cause
+  PASS: amoswap.y without R: tval
+  PASS: amoswap.y without R: mepc
+  PASS: faulting amoswap.y stores nothing
+  PASS: amoswap.y without LM: W, LM and SL cleared
+  PASS: amoswap.y without C: loaded tag clear
+  PASS: amoswap.y without C: stored tag clear
+  PASS: lr.y out of bounds: cause
+  PASS: lr.y out of bounds: tval
+  PASS: lr.y out of bounds: mepc
+  PASS: sc.y out of bounds: cause
+  PASS: sc.y out of bounds: tval
+  PASS: sc.y out of bounds: mepc
+  PASS: amoswap.y out of bounds: cause
+  PASS: amoswap.y out of bounds: tval
+  PASS: amoswap.y out of bounds: mepc
+  PASS: lr.y misaligned: cause
+  PASS: lr.y misaligned: tval
+  PASS: lr.y misaligned: mepc
+  PASS: amoswap.y misaligned: cause
+  PASS: amoswap.y misaligned: tval
+  PASS: amoswap.y misaligned: mepc
+  PASS: lr.d read-only
+  PASS: sc.d write-only: succeeds
+  PASS: sc.d clears the tag
+  PASS: lr.w without R: cause
+  PASS: lr.w without R: tval
+  PASS: lr.w without R: mepc
+  PASS: sc.w without W: cause
+  PASS: sc.w without W: tval
+  PASS: sc.w without W: mepc
+  PASS: amoadd.w without W: cause
+  PASS: amoadd.w without W: tval
+  PASS: amoadd.w without W: mepc
+  PASS: amoadd.d without R: cause
+  PASS: amoadd.d without R: tval
+  PASS: amoadd.d without R: mepc
+  PASS: amoadd.w clears the tag
+  PASS: amoadd.w result
+  PASS: lr.h: no trap
+  PASS: lr.h value
+  PASS: sc.h: no trap
+  PASS: sc.h succeeds
+  PASS: lr.b: no trap
+  PASS: lr.b value
+  PASS: sc.b: no trap
+  PASS: sc.b succeeds
+  PASS: memory after sc.h and sc.b
+  PASS: lr.b without R: cause
+  PASS: lr.b without R: tval
+  PASS: lr.b without R: mepc
+  PASS: sc.h without W: cause
+  PASS: sc.h without W: tval
+  PASS: sc.h without W: mepc
+  PASS: amoswap.b: cause
+  PASS: amoadd.h: cause
+  PASS: lr.y rs1=x0: cause
+  PASS: lr.d rs1=x0: cause
+<<PASS>>

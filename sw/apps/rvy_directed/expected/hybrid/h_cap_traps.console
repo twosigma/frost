@@ -1,0 +1,16 @@
+h_cap_traps: capability-mode faults, integer-pointer-mode handler
+  PASS: load out of bounds: cause
+  PASS: load out of bounds: tval
+  PASS: resumed in capability mode
+  PASS: store without W: cause
+  PASS: store without W: tval
+  PASS: jump to a capability without X: cause
+  PASS: jump to a capability without X: tval
+  PASS: the address-only return left P = 0 in mepc
+  PASS: mepc tagged
+  PASS: S: scause
+  PASS: S: stval
+  PASS: S: resumed in capability mode
+  PASS: S integer pointer mode under a narrow ddc: scause
+  PASS: S integer pointer mode under a narrow ddc: stval
+<<PASS>>

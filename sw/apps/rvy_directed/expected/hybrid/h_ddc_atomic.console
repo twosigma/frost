@@ -1,0 +1,50 @@
+h_ddc_atomic: integer-pointer-mode atomics under ddc
+  PASS: lr.d: no trap
+  PASS: lr.d value
+  PASS: sc.d: no trap
+  PASS: sc.d succeeds
+  PASS: amoadd.d: no trap
+  PASS: amoadd.d old value
+  PASS: amoadd.d memory
+  PASS: amoswap.w old value
+  PASS: lr.b: no trap
+  PASS: lr.b value
+  PASS: lr.d, ddc without R: cause
+  PASS: lr.d, ddc without R: tval
+  PASS: sc.d, ddc without W: cause
+  PASS: sc.d, ddc without W: tval
+  PASS: amoadd.w, ddc without W: cause
+  PASS: amoadd.w, ddc without W: tval
+  PASS: amoadd.w, ddc without R: cause
+  PASS: amoadd.w, ddc without R: tval
+  PASS: lr.b, ddc without R: cause
+  PASS: lr.b, ddc without R: tval
+  PASS: lr.w, null ddc: cause
+  PASS: lr.w, null ddc: tval
+  PASS: lr.d out of bounds: cause
+  PASS: lr.d out of bounds: tval
+  PASS: sc.d out of bounds: cause
+  PASS: sc.d out of bounds: tval
+  PASS: amoor.d out of bounds: cause
+  PASS: amoor.d out of bounds: tval
+  PASS: lr.d (x0) under a narrow ddc: cause
+  PASS: lr.d (x0) under a narrow ddc: tval
+  PASS: lr.y: no trap
+  PASS: lr.y value
+  PASS: sc.y: no trap
+  PASS: sc.y succeeds
+  PASS: amoswap.y: no trap
+  PASS: amoswap.y returns the old value
+  PASS: amoswap.y stored the capability
+  PASS: lr.y, ddc without R: cause
+  PASS: lr.y, ddc without R: tval
+  PASS: sc.y, ddc without W: cause
+  PASS: sc.y, ddc without W: tval
+  PASS: amoswap.y, ddc without R: cause
+  PASS: amoswap.y, ddc without R: tval
+  PASS: amoswap.y, ddc without W: cause
+  PASS: amoswap.y, ddc without W: tval
+  PASS: lr.y, ddc without LM: W, LM and SL cleared
+  PASS: amoswap.y, ddc without C: loaded tag clear
+  PASS: amoswap.y, ddc without C: stored tag clear
+<<PASS>>

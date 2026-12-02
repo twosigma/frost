@@ -1,0 +1,12 @@
+devcap: capability access to a device page
+  PASS: scalar load, device page: no trap
+  PASS: ly, device page: cause
+  PASS: ly, device page: tval
+  PASS: ly, device page: mepc
+  PASS: ly, device page: what follows runs once
+  PASS: sy, device page: cause
+  PASS: sy, device page: tval
+  PASS: sy, device page: mepc
+  PASS: sy, device page: what follows runs once
+  PASS: scalar load after the faults: no trap
+<<PASS>>

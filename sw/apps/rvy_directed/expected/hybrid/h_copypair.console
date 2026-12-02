@@ -1,0 +1,42 @@
+h_copypair: a load through a copy of its base, by pointer mode
+  PASS: integer pointer mode, word 0: no trap
+  PASS: integer pointer mode, word 0: value
+  PASS: integer pointer mode, null ddc, word 0: cause
+  PASS: integer pointer mode, null ddc, word 0: tval
+  PASS: switch to capability mode, word 0: cause
+  PASS: switch to capability mode, word 0: tval
+  PASS: switch to integer pointer mode, word 0: no trap
+  PASS: switch to integer pointer mode, word 0: value
+  PASS: capability mode, ymv, word 0: no trap
+  PASS: capability mode, ymv, word 0: value
+  PASS: integer pointer mode, word 1: no trap
+  PASS: integer pointer mode, word 1: value
+  PASS: integer pointer mode, null ddc, word 1: cause
+  PASS: integer pointer mode, null ddc, word 1: tval
+  PASS: switch to capability mode, word 1: cause
+  PASS: switch to capability mode, word 1: tval
+  PASS: switch to integer pointer mode, word 1: no trap
+  PASS: switch to integer pointer mode, word 1: value
+  PASS: capability mode, ymv, word 1: no trap
+  PASS: capability mode, ymv, word 1: value
+  PASS: integer pointer mode, word 2: no trap
+  PASS: integer pointer mode, word 2: value
+  PASS: integer pointer mode, null ddc, word 2: cause
+  PASS: integer pointer mode, null ddc, word 2: tval
+  PASS: switch to capability mode, word 2: cause
+  PASS: switch to capability mode, word 2: tval
+  PASS: switch to integer pointer mode, word 2: no trap
+  PASS: switch to integer pointer mode, word 2: value
+  PASS: capability mode, ymv, word 2: no trap
+  PASS: capability mode, ymv, word 2: value
+  PASS: integer pointer mode, word 3: no trap
+  PASS: integer pointer mode, word 3: value
+  PASS: integer pointer mode, null ddc, word 3: cause
+  PASS: integer pointer mode, null ddc, word 3: tval
+  PASS: switch to capability mode, word 3: cause
+  PASS: switch to capability mode, word 3: tval
+  PASS: switch to integer pointer mode, word 3: no trap
+  PASS: switch to integer pointer mode, word 3: value
+  PASS: capability mode, ymv, word 3: no trap
+  PASS: capability mode, ymv, word 3: value
+<<PASS>>

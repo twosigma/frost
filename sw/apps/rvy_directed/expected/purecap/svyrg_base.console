@@ -1,0 +1,56 @@
+svyrg_base: YRGE = 0 is base RVY; reserved PTE bits
+  PASS: YRGE, SYRG, UYRG are 0
+  PASS: YRGE = 0: sy tagged, Y = 1: no trap
+  PASS: YRGE = 0: ly, Y = 1: no trap
+  PASS: YRGE = 0: ly, Y = 1: tag kept
+  PASS: YRGE = 0: sy tagged, Y = 0: cause
+  PASS: YRGE = 0: sy tagged, Y = 0: tval
+  PASS: YRGE = 0: sy tagged, Y = 0: mepc
+  PASS: YRGE = 0: sy untagged, Y = 0: no trap
+  PASS: YRGE = 0: ly, Y = 0: no trap
+  PASS: YRGE = 0: ly, Y = 0: tag cleared
+  PASS: YRGE = 0: sy tagged, Y = 1, D = 0: cause
+  PASS: YRGE = 0: sy tagged, Y = 1, D = 0: tval
+  PASS: YRGE = 0, SYRG = UYRG = 1: ly, Y = 1: no trap
+  PASS: YRGE = 0, SYRG = UYRG = 1: tag kept
+  PASS: YRGE = 0, bit 55: ld: cause
+  PASS: YRGE = 0, bit 55: ld: tval
+  PASS: YRGE = 0, bit 55: ld: mepc
+  PASS: YRGE = 0, bit 55: sd: cause
+  PASS: YRGE = 0, bit 55: sd: tval
+  PASS: YRGE = 0, bit 56: ly: cause
+  PASS: YRGE = 0, bit 56: ly: tval
+  PASS: YRGE = 0, bit 57, Y = 0: sy tagged (page fault first): cause
+  PASS: YRGE = 0, bit 57, Y = 0: sy tagged (page fault first): tval
+  PASS: YRGE = 0, bit 57: sd: cause
+  PASS: YRGE = 0, bit 57: sd: tval
+  PASS: U, YRGE = 0, bit 55: ld: cause
+  PASS: U, YRGE = 0, bit 55: ld: tval
+  PASS: YRGE = 0, bit 55: fetch: cause
+  PASS: YRGE = 0, bit 55: fetch: tval
+  PASS: YRGE = 0: fetch (control): no trap
+  PASS: YRGE = 0: fetch (control) ran
+  PASS: YRGE = 0: non-leaf without RVY bits (control): no trap
+  PASS: YRGE = 0: non-leaf, bit 58: cause
+  PASS: YRGE = 0: non-leaf, bit 58: tval
+  PASS: YRGE = 0: non-leaf, bit 55: cause
+  PASS: YRGE = 0: non-leaf, bit 55: tval
+  PASS: YRGE = 1, bit 55: ld: no trap
+  PASS: YRGE = 1, bit 56: ld: no trap
+  PASS: YRGE = 1, bit 57: sd: no trap
+  PASS: YRGE = 1, bits 58:55: sd: no trap
+  PASS: YRGE = 1, bits 57:55: fetch: no trap
+  PASS: YRGE = 1, bits 57:55: fetch ran
+  PASS: YRGE = 1: non-leaf, bit 58: cause
+  PASS: YRGE = 1: non-leaf, bit 58: tval
+  PASS: YRGE = 1: non-leaf, bit 57: cause
+  PASS: YRGE = 1: non-leaf, bit 57: tval
+  PASS: YRGE = 1, bit 59: ld: cause
+  PASS: YRGE = 1, bit 59: ld: tval
+  PASS: YRGE = 1, bit 54: ld: cause
+  PASS: YRGE = 1, bit 54: ld: tval
+  PASS: YRGE back to 0, bit 55: ld: cause
+  PASS: YRGE back to 0, bit 55: ld: tval
+  PASS: YRGE back to 0, bit 57: sy tagged: cause
+  PASS: YRGE back to 0, bit 57: sy tagged: tval
+<<PASS>>

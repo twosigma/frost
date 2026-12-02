@@ -1,0 +1,34 @@
+h_svyrg_int: Svyrg in integer pointer mode
+  PASS: S: sy tagged, YW = YD = 1: no trap
+  PASS: S: sy tagged, YW = 0: cause
+  PASS: S: sy tagged, YW = 0: tval
+  PASS: S: sy tagged, YW = 0: mepc
+  PASS: S: sy tagged, YW = 1, YD = 0: cause
+  PASS: S: sy tagged, YW = 1, YD = 0: tval
+  PASS: S: sy tagged, YW = 1, YD = 0: mepc
+  PASS: S: sy tagged, YW = 1, YD = 0, D = 0: cause
+  PASS: S: sy tagged, YW = 1, YD = 0, D = 0: tval
+  PASS: S: sy untagged, YW = 0: no trap
+  PASS: S: ly, YRG stale: cause
+  PASS: S: ly, YRG stale: tval
+  PASS: S: ly, YRG stale: mepc
+  PASS: S: ly, YR = 0, YRG = 0: no trap
+  PASS: S: ly, YR = 0, YRG = 0: tag cleared
+  PASS: S: ly, YR = 1, YRG = SYRG: no trap
+  PASS: S: ly, YRG = SYRG: tag kept
+  PASS: S: amoswap.y tagged, YW = 0 and YRG stale: cause
+  PASS: S: amoswap.y tagged, YW = 0 and YRG stale: tval
+  PASS: S: sy tagged, ddc without C, YW = 0: no trap
+  PASS: S: ly, ddc without C, YRG stale: no trap
+  PASS: S: ly, ddc without C: tag cleared
+  PASS: U: sy tagged, YW = 0: cause
+  PASS: U: sy tagged, YW = 0: tval
+  PASS: U: sy tagged, YW = 0: mepc
+  PASS: U: sy tagged, YW = 1, YD = 0: cause
+  PASS: U: sy tagged, YW = 1, YD = 0: tval
+  PASS: U: ly, YRG = 0, UYRG = 1: cause
+  PASS: U: ly, YRG = 0, UYRG = 1: tval
+  PASS: U: ly, YRG = 0, UYRG = 1: mepc
+  PASS: U: ly, YRG = UYRG = 1: no trap
+  PASS: U: ly, YRG = UYRG: tag kept
+<<PASS>>

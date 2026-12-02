@@ -1,0 +1,74 @@
+h_csr_xlen: CSR access width by pointer mode
+  PASS: mscratch: integer-pointer-mode read has no tag
+  PASS: mscratch: integer-pointer-mode read has no metadata
+  PASS: mscratch: integer-pointer-mode read is the address
+  PASS: mscratch: integer-pointer-mode csrrw result has no tag
+  PASS: mscratch: integer-pointer-mode csrrw result is the old address
+  PASS: mscratch: after an integer write: tag kept
+  PASS: mscratch: after an integer write: address
+  PASS: mscratch: after an integer write: metadata kept
+  PASS: mscratch: integer write of a capability register: metadata kept
+  PASS: mscratch: integer write of a capability register: address
+  PASS: mscratch: integer write, unrepresentable: tag clear
+  PASS: mscratch: integer write, unrepresentable: address
+  PASS: sscratch: integer-pointer-mode read has no tag
+  PASS: sscratch: integer-pointer-mode read has no metadata
+  PASS: sscratch: integer-pointer-mode read is the address
+  PASS: sscratch: integer-pointer-mode csrrw result has no tag
+  PASS: sscratch: integer-pointer-mode csrrw result is the old address
+  PASS: sscratch: after an integer write: tag kept
+  PASS: sscratch: after an integer write: address
+  PASS: sscratch: after an integer write: metadata kept
+  PASS: sscratch: integer write of a capability register: metadata kept
+  PASS: sscratch: integer write of a capability register: address
+  PASS: sscratch: integer write, unrepresentable: tag clear
+  PASS: sscratch: integer write, unrepresentable: address
+  PASS: mepc: integer-pointer-mode read has no tag
+  PASS: mepc: integer-pointer-mode read has no metadata
+  PASS: mepc: integer-pointer-mode read is the address
+  PASS: mepc: integer-pointer-mode csrrw result has no tag
+  PASS: mepc: integer-pointer-mode csrrw result is the old address
+  PASS: mepc: after an integer write: tag kept
+  PASS: mepc: after an integer write: address
+  PASS: mepc: after an integer write: metadata kept
+  PASS: mepc: integer write of a capability register: metadata kept
+  PASS: mepc: integer write of a capability register: address
+  PASS: mepc: integer write, unrepresentable: tag clear
+  PASS: mepc: integer write, unrepresentable: address
+  PASS: sepc: integer-pointer-mode read has no tag
+  PASS: sepc: integer-pointer-mode read has no metadata
+  PASS: sepc: integer-pointer-mode read is the address
+  PASS: sepc: integer-pointer-mode csrrw result has no tag
+  PASS: sepc: integer-pointer-mode csrrw result is the old address
+  PASS: sepc: after an integer write: tag kept
+  PASS: sepc: after an integer write: address
+  PASS: sepc: after an integer write: metadata kept
+  PASS: sepc: integer write of a capability register: metadata kept
+  PASS: sepc: integer write of a capability register: address
+  PASS: sepc: integer write, unrepresentable: tag clear
+  PASS: sepc: integer write, unrepresentable: address
+  PASS: stvec: integer-pointer-mode read has no tag
+  PASS: stvec: integer-pointer-mode read has no metadata
+  PASS: stvec: integer-pointer-mode read is the address
+  PASS: stvec: integer-pointer-mode csrrw result has no tag
+  PASS: stvec: integer-pointer-mode csrrw result is the old address
+  PASS: stvec: after an integer write: tag kept
+  PASS: stvec: after an integer write: address
+  PASS: stvec: after an integer write: metadata kept
+  PASS: stvec: integer write of a capability register: metadata kept
+  PASS: stvec: integer write of a capability register: address
+  PASS: stvec: integer write, unrepresentable: tag clear
+  PASS: stvec: integer write, unrepresentable: address
+  PASS: mtidc: integer-pointer-mode access is whole
+  PASS: mtidc: capability-mode read agrees
+  PASS: stidc: integer-pointer-mode access is whole
+  PASS: stidc: capability-mode read agrees
+  PASS: utidc: integer-pointer-mode access is whole
+  PASS: utidc: capability-mode read agrees
+  PASS: mtvec: integer-pointer-mode read has no tag
+  PASS: mtvec: integer-pointer-mode read is the address
+  PASS: mtvec: metadata is the reset root
+  PASS: capability-mode csrrsi: tag kept
+  PASS: capability-mode csrrsi: address
+  PASS: integer CSR read clears the tag of rd
+<<PASS>>

@@ -1,0 +1,30 @@
+h_ddc_cap: integer-pointer-mode LY and SY under ddc
+  PASS: root ddc: sy then ly
+  PASS: narrow ddc: ly inside: no trap
+  PASS: narrow ddc: ly value
+  PASS: narrow ddc: sy last slot: no trap
+  PASS: narrow ddc: sy stored
+  PASS: ly at the top: cause
+  PASS: ly at the top: tval
+  PASS: sy at the top: cause
+  PASS: sy at the top: tval
+  PASS: ly straddling the top: cause
+  PASS: ly straddling the top: tval
+  PASS: ly misaligned: cause
+  PASS: ly misaligned: tval
+  PASS: sy misaligned: cause
+  PASS: sy misaligned: tval
+  PASS: ly a3, 0x7f0(x0) under a narrow ddc: cause
+  PASS: ly a3, 0x7f0(x0) under a narrow ddc: tval
+  PASS: ly a3, 0x7f0(x0) under the root ddc: no trap
+  PASS: ddc without C: loaded tag clear
+  PASS: ddc without C: loaded bits
+  PASS: ddc without C: sy: no trap
+  PASS: ddc without C: stored tag clear
+  PASS: ddc without LM: W, LM and SL cleared
+  PASS: ddc without LM: tag kept
+  PASS: ddc without LG: G and LG cleared
+  PASS: ddc without SL: local capability stored without tag
+  PASS: ddc without SL: global capability keeps its tag
+  PASS: a capability-mode capability round trip
+<<PASS>>

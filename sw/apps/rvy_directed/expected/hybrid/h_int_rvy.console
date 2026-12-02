@@ -1,0 +1,22 @@
+h_int_rvy: 32-bit RVY instructions in integer pointer mode
+  PASS: ybndsw
+  PASS: yhir: bounded, root permissions, P = 1
+  PASS: ylenr
+  PASS: ybaser
+  PASS: ytopr
+  PASS: ypermr
+  PASS: yaddi
+  PASS: yaddi tag
+  PASS: yadd
+  PASS: yaddrw
+  PASS: ymv and yeq
+  PASS: ybndswi
+  PASS: ybndsrw
+  PASS: yss
+  PASS: ypermc
+  PASS: yseale and ytyper
+  PASS: yunseals
+  PASS: yhiw and ybld
+  PASS: yamask
+  PASS: addi clears the tag
+<<PASS>>

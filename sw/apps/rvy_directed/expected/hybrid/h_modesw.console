@@ -1,0 +1,16 @@
+h_modesw: YMODESWY, YMODESWI
+  PASS: before: integer pointer mode
+  PASS: ymodeswi in integer pointer mode: still integer
+  PASS: ymodeswy: the next instruction is in capability mode
+  PASS: PCC after ymodeswy: root with P = 0
+  PASS: ymodeswy in capability mode: still capability
+  PASS: ymodeswi: the next instruction is in integer pointer mode
+  PASS: integer AUIPC has no metadata
+  PASS: addresses advance normally across the switches
+  PASS: ddc unchanged by the switches
+  PASS: eight round trips
+  PASS: trap from capability mode: cause
+  PASS: the return resumed in capability mode
+  PASS: mode-switch encoding with funct5 = 2: cause
+  PASS: mode-switch encoding with funct5 = 2: tval
+<<PASS>>

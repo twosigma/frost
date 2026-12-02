@@ -1,0 +1,34 @@
+csr_svyrg: mstatus/sstatus UYRG, SYRG, YRGE
+  PASS: reset: mstatus bits 61:59
+  PASS: reset: sstatus bits 61:59
+  PASS: mstatus write 1: mstatus reads
+  PASS: mstatus write 1: sstatus reads
+  PASS: mstatus write 2: mstatus reads
+  PASS: mstatus write 2: sstatus reads
+  PASS: mstatus write 4: mstatus reads
+  PASS: mstatus write 4: sstatus reads
+  PASS: mstatus write 3: mstatus reads
+  PASS: mstatus write 3: sstatus reads
+  PASS: mstatus write 5: mstatus reads
+  PASS: mstatus write 5: sstatus reads
+  PASS: mstatus write 6: mstatus reads
+  PASS: mstatus write 6: sstatus reads
+  PASS: mstatus write 7: mstatus reads
+  PASS: mstatus write 7: sstatus reads
+  PASS: mstatus write 0: mstatus reads
+  PASS: mstatus write 0: sstatus reads
+  PASS: sstatus write 1: mstatus reads
+  PASS: sstatus write 1: sstatus reads
+  PASS: sstatus write 2: mstatus reads
+  PASS: sstatus write 2: sstatus reads
+  PASS: sstatus write 4: mstatus reads
+  PASS: sstatus write 4: sstatus reads
+  PASS: sstatus write 7: mstatus reads
+  PASS: sstatus write 7: sstatus reads
+  PASS: sstatus write 0: mstatus reads
+  PASS: sstatus write 0: sstatus reads
+  PASS: mstatus bits 58 and 62 stay zero
+  PASS: S: sstatus after setting all three
+  PASS: S: sstatus after clearing all three
+  PASS: S: mstatus view after clearing
+<<PASS>>

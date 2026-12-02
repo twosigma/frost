@@ -1,0 +1,4 @@
+h_pairsoak: random copies and accesses under a finite ddc
+  PASS: runs with a wrong result
+  PASS: some runs had to fault
+<<PASS>>

@@ -1,0 +1,56 @@
+h_y_off_s: S-mode with menvcfg.Y = 0
+  PASS: menvcfg.Y is 0
+  PASS: M: ytagr with menvcfg.Y = 0: no trap
+  PASS: S: ytagr: cause
+  PASS: S: ytagr: tval
+  PASS: S: yaddi: cause
+  PASS: S: yaddi: tval
+  PASS: S: ymv: cause
+  PASS: S: ymv: tval
+  PASS: S: ly: cause
+  PASS: S: ly: tval
+  PASS: S: sy: cause
+  PASS: S: sy: tval
+  PASS: S: lr.y: cause
+  PASS: S: lr.y: tval
+  PASS: S: ymodeswy: cause
+  PASS: S: ymodeswy: tval
+  PASS: S: ymodeswi: cause
+  PASS: S: ymodeswi: tval
+  PASS: S: ymoder: cause
+  PASS: S: ymoder: tval
+  PASS: S: ybndswi: cause
+  PASS: S: ybndswi: tval
+  PASS: S: csrr ddc: cause
+  PASS: S: csrr ddc: tval
+  PASS: S: csrw ddc: cause
+  PASS: S: csrw ddc: tval
+  PASS: S: csrr stidc: cause
+  PASS: S: csrr stidc: tval
+  PASS: S: csrr utidc: cause
+  PASS: S: csrr utidc: tval
+  PASS: S: csrr sscratch: no trap
+  PASS: S: sscratch reads as an address
+  PASS: S: ld through ddc: no trap
+  PASS: S: lwu a3, 0(x0): no trap
+  PASS: S: c.addi x1, 0: no trap
+  PASS: M resumed with P = 0: capability mode
+  PASS: S: auipc gave an integer
+  PASS: S: auipc result has no metadata
+  PASS: S: jal link is an integer
+  PASS: S: csrr sscratch gave no tag
+  PASS: S: csrw sscratch wrote the address, tag kept
+  PASS: S: csrw sscratch address
+  PASS: the PCC S ran with had P = 0
+  PASS: S, Y = 0: odd sepc write reads back even
+  PASS: S, Y = 0: odd sepc write kept the tag of sepc
+  PASS: S, Y = 0: load outside ddc
+  PASS: S, Y = 0: mtval
+  PASS: S, Y = 0: store inside ddc
+  PASS: menvcfg.Y set
+  PASS: S, Y = 1: PCC.P = 0 now means capability mode
+  PASS: S, Y = 1: ytagr: no trap
+  PASS: S, Y = 1: csrr ddc: no trap
+  PASS: S, Y = 1: csrr stidc: no trap
+  PASS: S, Y = 1: stidc is whole
+<<PASS>>

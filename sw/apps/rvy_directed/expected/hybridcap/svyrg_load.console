@@ -1,0 +1,49 @@
+svyrg_load: cause 35 and the loaded tag
+  PASS: S: ly, YR = 0, YRG = 0: no trap
+  PASS: S: ly, YR = 0, YRG = 0: tag cleared
+  PASS: S: ly, YR = 0, YRG = 0: bits kept
+  PASS: S: ly, YR = 0, YRG = 1: no trap
+  PASS: S: ly, YR = 0, YRG = 1: tag kept
+  PASS: S: ly, YR = 1, YRG = SYRG = 0: no trap
+  PASS: S: ly, YR = 1, YRG = SYRG: tag kept
+  PASS: S: ly tagged, YR = 1, YRG = 1, SYRG = 0: cause
+  PASS: S: ly tagged, YR = 1, YRG = 1, SYRG = 0: tval
+  PASS: S: ly tagged, YR = 1, YRG = 1, SYRG = 0: mepc
+  PASS: S: ly faulting: rd unchanged
+  PASS: S: ly untagged, YRG stale (conservative): cause
+  PASS: S: ly untagged, YRG stale (conservative): tval
+  PASS: S: ly untagged, YRG stale (conservative): mepc
+  PASS: S: ld, YRG stale: no trap
+  PASS: S: ly, authority without C, YRG stale: no trap
+  PASS: S: ly, authority without C: tag cleared
+  PASS: S: lr.y, YRG stale: cause
+  PASS: S: lr.y, YRG stale: tval
+  PASS: S: lr.y, YRG stale: mepc
+  PASS: S: amoswap.y untagged value, YRG stale: cause
+  PASS: S: amoswap.y untagged value, YRG stale: tval
+  PASS: S: amoswap.y untagged value, YRG stale: mepc
+  PASS: S: amoswap.y faulting: memory unchanged
+  PASS: S: amoswap.y, YR = 0, YRG = 0: no trap
+  PASS: S: amoswap.y, YR = 0, YRG = 0: loaded tag cleared
+  PASS: S: ly, YR = 1, YRG = SYRG = 1: no trap
+  PASS: S: ly, YRG = SYRG = 1: tag kept
+  PASS: S: ly, YR = 1, YRG = 0, SYRG = 1: cause
+  PASS: S: ly, YR = 1, YRG = 0, SYRG = 1: tval
+  PASS: U: ly, YRG = 1, UYRG = 0 (SYRG = 1): cause
+  PASS: U: ly, YRG = 1, UYRG = 0 (SYRG = 1): tval
+  PASS: U: ly, YRG = 1, UYRG = 0 (SYRG = 1): mepc
+  PASS: U: ly, YRG = UYRG = 0: no trap
+  PASS: U: ly, YRG = UYRG: tag kept
+  PASS: U: ly, YR = 0, YRG = 0: no trap
+  PASS: U: ly, YR = 0, YRG = 0: tag cleared
+  PASS: S, SUM: user page, YRG = UYRG = 0 (SYRG = 1): no trap
+  PASS: S, SUM: user page, YRG = 1, UYRG = 0 (SYRG = 1): cause
+  PASS: S, SUM: user page, YRG = 1, UYRG = 0 (SYRG = 1): tval
+  PASS: U: ly, YRG = UYRG = 1: no trap
+  PASS: U: ly, YRG = 0, UYRG = 1: cause
+  PASS: U: ly, YRG = 0, UYRG = 1: tval
+  PASS: M, MPRV, MPP = U: ly, YRG = 0, UYRG = 1: cause
+  PASS: M, MPRV, MPP = U: ly: tval
+  PASS: S, delegated: scause
+  PASS: S, delegated: stval
+<<PASS>>

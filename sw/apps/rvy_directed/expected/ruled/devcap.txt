@@ -1,0 +1,19 @@
+Copyright (c) 2026 John Goodacre.
+
+devcap (purecap, hybridcap): ruled expectation for FROST
+
+Ruling: LY and SY may use cached DDR and low RAM only, the memory that keeps a
+tag for each granule. On a device page they are an access fault, load (5) or
+store/AMO (7), with the virtual address in mtval (riscv_pkg::pma_cap_ok).
+
+The reference model lets a capability-width access reach any memory region,
+also one declared as IO memory, so expected/<profile>/devcap.console shows
+
+  FAIL: ly, device page: cause got=ffffffffffffffff exp=0000000000000005
+  FAIL: sy, device page: cause got=ffffffffffffffff exp=0000000000000007
+
+and fails the checks that follow from them. On FROST every check must pass:
+FROST's whole console under the ruling is expected/ruled/devcap.console, and
+the lanes compare with that file. They also check, in the design, that both
+accesses took their translation from the data MMU's S1 cache and that neither
+left the core as a device access (FROST_CAP_DEVICE_WATCH).

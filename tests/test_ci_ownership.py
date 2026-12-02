@@ -34,7 +34,12 @@ from ci_required import GROUPS, NEGATIVE_PROBES
 from ci_sim_plan import config_for, plan, registry_tests
 from ci_verilator import job_matrix
 from test_axi_checker_negative import SUITES as AXI_MONITOR_SUITES
-from test_run_cocotb import TEST_REGISTRY, CocotbRunner
+from test_run_cocotb import (
+    RVY_DIRECTED_PROGRAMS,
+    TEST_REGISTRY,
+    CocotbRunner,
+    rvy_directed_lane,
+)
 from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config
 
 
@@ -262,6 +267,11 @@ LOCAL_GROUPS = {
         "soc_bram_tags",
         "soc_bram_tags_split_clock",
         "tomasulo_wrapper_low_ram_caps",
+    ],
+    "RVY directed programs, which the RVY LLVM assembles": [
+        rvy_directed_lane(profile, source)
+        for profile, sources in RVY_DIRECTED_PROGRAMS.items()
+        for source in sources
     ],
 }
 LOCAL_ONLY = {key: reason for reason, keys in LOCAL_GROUPS.items() for key in keys}

@@ -1,0 +1,12 @@
+h_ddc_u: a narrow ddc in U-mode
+  PASS: U, Y = 0: load outside ddc
+  PASS: U, Y = 0: mtval
+  PASS: U, Y = 0: store outside ddc
+  PASS: U, Y = 0: load inside ddc
+  PASS: U, Y = 1: load outside ddc
+  PASS: U, Y = 1: mtval
+  PASS: U, Y = 1: store outside ddc
+  PASS: U, Y = 1: load inside ddc
+  PASS: U narrowed ddc: load outside
+  PASS: U: no capability beyond the narrow one can be made from it
+<<PASS>>

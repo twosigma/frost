@@ -11606,6 +11606,166 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
                 verilator_extra_args=(*_config.verilator_extra_args, "--assert"),
             )
 
+# The RVY directed programs (sw/apps/rvy_directed): one lane for each program
+# of tests/MANIFEST and each build profile the design has, purecap on a build
+# with FROST_RVY=1 and rvy0 on a build without RVY. The manifest's hybrid and
+# hybridcap profiles have no lane: there is no hybrid build of the design.
+# A lane does not choose the build; like every other lane it runs on the one
+# FROST_VERILATOR_EXTRA_ARGS selects (+define+FROST_RVY=1 for purecap). Each
+# program prints one line per check and <<PASS>> or <<FAIL>>;
+# sw/apps/rvy_directed/compare_console.py compares a lane's log with the
+# reference model's console. The programs are assembled by the RVY LLVM
+# (FROST_RVY_LLVM), which CI does not have, so
+# the lanes are run by name only. tests/test_rvy_directed.py keeps these
+# lists equal to the manifest.
+RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
+    "purecap": (
+        "tests/purecap/asr.S",
+        "tests/purecap/capatomic.S",
+        "tests/purecap/capatomic_lowram.S",
+        "tests/purecap/capmem.S",
+        "tests/purecap/copypair.S",
+        "tests/purecap/devcap.S",
+        "tests/purecap/csrcap.S",
+        "tests/purecap/stateen_tidc.S",
+        "tests/purecap/jumps.S",
+        "tests/purecap/pairsoak.S",
+        "tests/purecap/pte.S",
+        "tests/purecap/reset.S",
+        "tests/purecap/rvc.S",
+        "tests/purecap/traps.S",
+        "tests/purecap/tvec.S",
+        "tests/purecap/xepc.S",
+        "tests/purecap/yaddr.S",
+        "tests/purecap/ybounds.S",
+        "tests/purecap/yhi.S",
+        "tests/purecap/yinspect.S",
+        "tests/purecap/ypermc.S",
+        "tests/purecap/yseal.S",
+        "tests/purecap/zylg.S",
+        "tests/csr/csr_envcfg_y.S",
+        "tests/csr/csr_medeleg.S",
+        "tests/csr/csr_pmm.S",
+        "tests/csr/csr_svyrg.S",
+        "tests/purecap/svyrg_store.S",
+        "tests/purecap/svyrg_order.S",
+        "tests/purecap/svyrg_load.S",
+        "tests/purecap/svyrg_base.S",
+        "tests/purecap/tagrt.S",
+        "tests/purecap/tagsoak.S",
+    ),
+    "rvy0": (
+        "tests/csr/csr_envcfg_y.S",
+        "tests/csr/csr_medeleg.S",
+        "tests/csr/csr_pmm.S",
+        "tests/csr/csr_svyrg.S",
+    ),
+}
+
+
+# The tag round-trip programs move capability tags through main memory and
+# back: every granule they check has been written back from the caches and
+# refilled from DDR. Their lanes shrink the caches (4 KiB L1D, 16 KiB L2) so
+# that the programs' regions, sized for these caches, run in simulation, and
+# watch the tag controller (cocotb_tests/cache/tag_controller_watch.py): on
+# the internal tag setup (FROST_RVY=1, the design's default) a run fails
+# unless the controller fetched, wrote and (tagrt) folded tag lines. Run with
+# FROST_RVY_EXTERNAL_TAGS=1 as well, the watch counts tagged beats at the DDR
+# model instead. tagrt runs twice, with a reset between, and its second run
+# checks that the reset cleared the tags the first left in memory.
+RVY_DIRECTED_TAG_CACHES = ("-GL1_CACHE_BYTES=4096", "-GL2_CACHE_BYTES=16384")
+# The internal tag table sits at the top of DDR, past the dense DDR model, so
+# the tag lanes use the sparse model (FROST_WIDE_DDR_TEST), which holds any
+# address, and the table's write-backs land in it.
+RVY_DIRECTED_TAG_ARGS = (*RVY_DIRECTED_TAG_CACHES, "-DFROST_WIDE_DDR_TEST")
+RVY_DIRECTED_TAG_LANES: dict[str, CocotbRunConfig] = {
+    "tests/purecap/tagrt.S": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        rerun_after_reset=True,
+        verilator_extra_args=RVY_DIRECTED_TAG_ARGS,
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "3000000"),
+            ("FROST_TAG_CONTROLLER_WATCH", "1"),
+            ("FROST_TAG_CONTROLLER_MIN", "fetched=1,written=1,folded=1"),
+            ("FROST_TAG_EXTERNAL_MIN", "tagged_writes=1,tagged_reads=1"),
+        ),
+    ),
+    "tests/purecap/tagsoak.S": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        rerun_after_reset=False,
+        verilator_extra_args=RVY_DIRECTED_TAG_ARGS,
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "4000000"),
+            ("FROST_TAG_CONTROLLER_WATCH", "1"),
+            ("FROST_TAG_CONTROLLER_MIN", "fetched=1,written=1"),
+            ("FROST_TAG_EXTERNAL_MIN", "tagged_writes=1,tagged_reads=1"),
+        ),
+    ),
+}
+
+
+def rvy_directed_lane(profile: str, source: str) -> str:
+    """Return the lane of a directed program: purecap is the unnamed profile."""
+    program = Path(source).stem
+    if profile == "purecap":
+        return f"rvy_directed_{program}"
+    return f"rvy_directed_{profile}_{program}"
+
+
+def rvy_directed_ruled_console(source: str) -> str | None:
+    """Return FROST's console under a ruling (from the checkout's top), if any.
+
+    A RULED program whose ruling changes what FROST prints has its console
+    in expected/ruled/<program>.console; its lanes pass only on that console
+    (FROST_EXPECTED_CONSOLE), not on the program's marker.
+    """
+    console = f"sw/apps/rvy_directed/expected/ruled/{Path(source).stem}.console"
+    return console if (REPOSITORY_ROOT / console).is_file() else None
+
+
+for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
+    for _source in _sources:
+        _tag_lane = (
+            RVY_DIRECTED_TAG_LANES.get(_source) if _profile == "purecap" else None
+        )
+        _ruled_console = rvy_directed_ruled_console(_source)
+        TEST_REGISTRY[rvy_directed_lane(_profile, _source)] = CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="rvy_directed",
+            description=(
+                f"RVY directed program {Path(_source).stem}, {_profile} build "
+                f"profile ({_source})"
+            ),
+            include_in_pytest=False,
+            nic_mac_clocks=False,
+            rerun_after_reset=True
+            if _tag_lane is None
+            else _tag_lane.rerun_after_reset,
+            verilator_extra_args=()
+            if _tag_lane is None
+            else _tag_lane.verilator_extra_args,
+            extra_env=(
+                ("RVY_DIRECTED_TEST", _source),
+                ("RVY_DIRECTED_PROFILE", _profile),
+                *(() if _tag_lane is None else _tag_lane.extra_env),
+                *(
+                    ()
+                    if _ruled_console is None
+                    else (("FROST_EXPECTED_CONSOLE", _ruled_console),)
+                ),
+                # The refusal must come from the data MMU's S1 cache, and
+                # nothing may leave the core (mmu/cap_device_watch.py).
+                *(
+                    (("FROST_CAP_DEVICE_WATCH", "1"),)
+                    if Path(_source).stem == "devcap"
+                    else ()
+                ),
+            ),
+        )
+
 # Registry entries that build an app and are collected by pytest. The unit
 # benches have no app_name and are excluded. Entries with the same Verilator
 # arguments are collected together, in registry order, so that a pytest run

@@ -1,0 +1,8 @@
+capatomic_lowram: capability atomics in low RAM [RULED]
+  FAIL: lr.y in low RAM: no trap got=0000000000000005 exp=ffffffffffffffff
+  FAIL: sc.y in low RAM: no trap got=0000000000000007 exp=ffffffffffffffff
+  FAIL: amoswap.y in low RAM: no trap got=0000000000000007 exp=ffffffffffffffff
+  PASS: ly in low RAM: no trap
+  PASS: ly in low RAM: value
+  PASS: lr.d in low RAM: no trap
+<<FAIL>>

@@ -1,0 +1,27 @@
+h_ddc_csr: ddc reads and writes
+  PASS: integer pointer mode: csrrw returns the old ddc whole
+  PASS: integer pointer mode: csrrw wrote the whole capability
+  PASS: integer pointer mode: csrr reads ddc whole
+  PASS: capability mode: csrrw returns the old ddc whole
+  PASS: capability mode: csrrw wrote the whole capability
+  PASS: capability mode: csrr reads ddc whole
+  PASS: csrrs on the root: tag kept
+  PASS: csrrs on the root: address
+  PASS: csrrs on the root: metadata kept
+  PASS: an access does not add ddc's address
+  PASS: csrrc restores ddc
+  PASS: csrrwi writes the address
+  PASS: csrrwi on the root: tag kept
+  PASS: csrrwi on a bounded ddc, unrepresentable: tag clear
+  PASS: csrrwi on a bounded ddc: address
+  PASS: csrrwi on a bounded ddc: metadata kept
+  PASS: sealed capability stored whole
+  PASS: null stored
+  PASS: csrrs x0
+  PASS: PCC has no ASR
+  PASS: without ASR: ddc read
+  PASS: without ASR: ddc written
+  PASS: without ASR: mstatus is illegal
+  PASS: integer pointer mode without ASR: ddc read
+  PASS: integer pointer mode without ASR: mscratch is illegal: cause
+<<PASS>>

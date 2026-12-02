@@ -1,0 +1,21 @@
+h_rvc_hints: RV64Y-reserved 16-bit encodings by mode
+  PASS: integer pointer mode: c.addi a3, 0: no trap
+  PASS: capability mode: c.addi a3, 0: cause
+  PASS: capability mode: c.addi a3, 0: tval
+  PASS: integer pointer mode: c.addi x31, 0: no trap
+  PASS: capability mode: c.addi x31, 0: cause
+  PASS: capability mode: c.addi x31, 0: tval
+  PASS: integer pointer mode: c.slli a3, 0: no trap
+  PASS: capability mode: c.slli a3, 0: cause
+  PASS: capability mode: c.slli a3, 0: tval
+  PASS: integer pointer mode: c.srli a3, 0: no trap
+  PASS: capability mode: c.srli a3, 0: cause
+  PASS: capability mode: c.srli a3, 0: tval
+  PASS: integer pointer mode: c.srai a3, 0: no trap
+  PASS: capability mode: c.srai a3, 0: cause
+  PASS: capability mode: c.srai a3, 0: tval
+  PASS: the hints changed nothing
+  PASS: integer pointer mode: tag of a3 after c.addi a3, 0
+  PASS: capability mode: c.nop and c.addi a3, 1: no trap
+  PASS: c.addi a3, 1
+<<PASS>>

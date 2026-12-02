@@ -1,0 +1,26 @@
+pte: cause 36, capability bit of the PTE
+  PASS: satp holds Sv39
+  PASS: S: sy tagged, PTE.Y = 1: no trap
+  PASS: S: ly, PTE.Y = 1: tag kept
+  PASS: S: ly, PTE.Y = 0: no trap
+  PASS: S: ly, PTE.Y = 0: tag clear
+  PASS: S: ly, PTE.Y = 0: bits kept
+  PASS: S: sy tagged, PTE.Y = 0: cause
+  PASS: S: sy tagged, PTE.Y = 0: tval
+  PASS: S: sy tagged, PTE.Y = 0: mepc
+  PASS: S: sy untagged, PTE.Y = 0: no trap
+  PASS: S: sd, PTE.Y = 0: no trap
+  PASS: S: amoswap.y tagged, PTE.Y = 0: cause
+  PASS: S: amoswap.y tagged, PTE.Y = 0: tval
+  PASS: S: faulting amoswap.y stored nothing
+  PASS: S: amoswap.y untagged, PTE.Y = 0: no trap
+  PASS: S: amoswap.y, PTE.Y = 0: loaded tag clear
+  PASS: S: lr.y, PTE.Y = 0: loaded tag clear
+  PASS: S: sc.y tagged, PTE.Y = 0: cause
+  PASS: S: sy without C, PTE.Y = 0: no trap
+  PASS: S: sy without W, PTE.Y = 0: cause
+  PASS: medeleg holds bit 36
+  PASS: S, delegated: scause
+  PASS: S, delegated: stval
+  PASS: M: sy tagged, untranslated: no trap
+<<PASS>>

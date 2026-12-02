@@ -1,0 +1,36 @@
+tvec: mtvec and stvec capability writes, vectored range check
+  PASS: mtvec reads back tagged
+  PASS: stvec: direct, bounded: stored whole
+  PASS: stvec: vectored, in range: tag kept
+  PASS: stvec: vectored: mode bits read back
+  PASS: stvec: base+0x2fc8 is representable
+  PASS: stvec: direct near the limit: tag kept
+  PASS: stvec: vectored, base+52 representable: tag kept
+  PASS: stvec: vectored, base+52 unrepresentable: tag clear
+  PASS: stvec: vectored, unrepresentable: address kept
+  PASS: stvec: direct at base+4: tag kept
+  PASS: stvec: csrrsi to vectored, unrepresentable: tag clear
+  PASS: stvec: sealed write: tag clear
+  PASS: stvec: untagged write stored
+  PASS: stvec: csrrs keeps the tag
+  PASS: stvec: csrrs keeps the metadata
+  PASS: mtvec: direct, bounded: stored whole
+  PASS: mtvec: vectored, in range: tag kept
+  PASS: mtvec: vectored: mode bits read back
+  PASS: mtvec: base+0x2fc8 is representable
+  PASS: mtvec: direct near the limit: tag kept
+  PASS: mtvec: vectored, base+52 representable: tag kept
+  PASS: mtvec: vectored, base+52 unrepresentable: tag clear
+  PASS: mtvec: vectored, unrepresentable: address kept
+  PASS: mtvec: direct at base+4: tag kept
+  PASS: mtvec: csrrsi to vectored, unrepresentable: tag clear
+  PASS: mtvec: sealed write: tag clear
+  PASS: mtvec: untagged write stored
+  PASS: mtvec: csrrs keeps the tag
+  PASS: mtvec: csrrs keeps the metadata
+  PASS: exception through vectored mtvec: cause
+  PASS: S trap through an untagged stvec: fetch fault in M: cause
+  PASS: S trap through an untagged stvec: tval
+  PASS: mepc is the S handler address
+  PASS: scause of the first trap
+<<PASS>>

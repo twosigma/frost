@@ -1,0 +1,59 @@
+traps: causes 32, 33, 34 in M, S and U
+  PASS: jump to an untagged capability: cause
+  PASS: jump to an untagged capability: tval
+  PASS: mepc is the target
+  PASS: mepc has no tag
+  PASS: jump to a capability without X: cause
+  PASS: jump to a capability without X: tval
+  PASS: without X: mepc is the target
+  PASS: without X: mepc keeps its tag
+  PASS: without X: mepc has the target's permissions
+  PASS: sentry with an offset: cause
+  PASS: sentry with an offset: tval
+  PASS: sentry with an offset: mepc is the target
+  PASS: sentry with an offset: mepc has no tag
+  PASS: fall off the end of PCC: cause
+  PASS: fall off the end of PCC: tval
+  PASS: fall off the end: mepc is the first address outside
+  PASS: fall off the end: mepc tagged
+  PASS: fall off the end: mepc has the bounds of PCC
+  PASS: the instruction in bounds ran
+  PASS: instruction straddles the end of PCC: cause
+  PASS: instruction straddles the end of PCC: tval
+  PASS: straddle: mepc is the instruction
+  PASS: jal out of PCC bounds: cause
+  PASS: jal out of PCC bounds: tval
+  PASS: jal out of bounds: mepc is the target
+  PASS: jalr to an unrepresentable address: cause
+  PASS: unrepresentable target: mepc has no tag
+  PASS: M load: cause
+  PASS: M load: tval
+  PASS: M load: mepc
+  PASS: M load: mepc tagged
+  PASS: M load: mepc unsealed
+  PASS: M store: cause
+  PASS: M store: tval
+  PASS: S load, not delegated: cause
+  PASS: S load, not delegated: tval
+  PASS: S store, not delegated: cause
+  PASS: S store, not delegated: tval
+  PASS: back from S
+  PASS: medeleg holds bits 32 to 34
+  PASS: S load, delegated: scause
+  PASS: S load, delegated: stval
+  PASS: S load, delegated: sepc
+  PASS: S load, delegated: sepc tagged
+  PASS: S store, delegated: scause
+  PASS: S store, delegated: stval
+  PASS: S fetch, delegated: scause
+  PASS: S fetch, delegated: stval
+  PASS: S fetch, delegated: sepc
+  PASS: U load, delegated: scause
+  PASS: U load, delegated: stval
+  PASS: U store, delegated: scause
+  PASS: U store, delegated: stval
+  PASS: back from U
+  PASS: U load, not delegated: cause
+  PASS: U load, not delegated: tval
+  PASS: traps in M
+<<PASS>>
