@@ -1337,6 +1337,11 @@ through `vmxnor.mm` and their `vmmv`, `vmclr`, `vmset` and `vmnot` aliases) on
 64 packed mask bits per beat, and executes one element at a time for divide,
 carry and borrow, widening and narrowing add and shift, extension, fixed point,
 the mask scans (`vmsbf`, `vmsif`, `vmsof`, `viota` and `vid`) and permutations.
+The VLEN-128 `vec_int_exec_mask` formal target compares the packed mask path
+with per-bit truth tables, checking restart and tail preservation, empty
+bodies and source/destination overlap; its covers require every logical
+opcode and assembler alias to complete (see the
+[formal guide](../../../../formal/README.md)).
 `vec_fixed_lane` separates arithmetic, shifts, rounding and
 saturation into registered stages; `vec_div_lane` uses 64 restoring steps. The
 multiply, mask and reduction units supply their respective results. Gathers and

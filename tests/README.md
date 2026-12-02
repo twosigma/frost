@@ -2144,6 +2144,13 @@ The `backing_btb_twin` target covers held and shifted reads and all five RAM int
 The `predictor_fetch_contract` target checks the real fetch stage’s packet and
 registered PC outputs. The PD comparison reads those same packet and restore
 assertions from `predictor_fetch_contract.sv` and uses them as input assumptions.
+The `vec_int_exec_mask` target checks the production executor's packed mask
+logical instructions at VLEN 128 against independent bit truth tables. Its
+depth-12 BMC includes restart and empty-body cases, tail preservation and
+arbitrary register overlap; 24 covers require all eight operations and four
+aliases, a positive restart and a partial beat to complete. Both tasks run in
+the dedicated Vector mask logic job, with measured task allowances and setup
+strictly below 80% of the job limit (see the formal guide).
 
 ```bash
 ./scripts/frost.py formal                          # every task of every target
