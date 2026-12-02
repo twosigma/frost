@@ -41,7 +41,7 @@ def experiments(
         raise ValueError("lookup capture must demonstrate a constant service interval")
     lookup = int(ratio) * intervals[0]
     room = int(ratio)
-    return {
+    variants: dict[str, dict[str, Any]] = {
         "baseline": {},
         "lookup_service": {"l2_lookup_interval_cycles": lookup},
         "registered_room": {"l2_prefetch_room_delay_cycles": room},
@@ -53,6 +53,15 @@ def experiments(
         "release_doubled_control": {"coherence_release_cycles": 16},
         "hit_path_control": {"l1d_hit_path": True},
         "hints_enabled_control": {"l1d_lookahead_hints": True},
+        "cpu_clock_control": {"l2_clock_cycles": 1},
+        "cpu_clock_lookup_and_room_control": {
+            "l2_clock_cycles": 1,
+            "l2_lookup_interval_cycles": lookup,
+            "l2_prefetch_room_delay_cycles": room,
+        },
+    }
+    return {
+        name: {"l2_clock_cycles": room, **changes} for name, changes in variants.items()
     }
 
 

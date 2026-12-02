@@ -67,16 +67,16 @@ def main() -> int:
         path.write_bytes(data)
         sources.append(path)
         hashes[name] = hashlib.sha256(data).hexdigest()
-    # Use the same preflight cleanup as the repository's cocotb shortcut.
-    subprocess.run(["make", "clean"], cwd=root / "tests", check=True)
+    parameters = {"CACHE_BYTES": 1024, "ULTRA": 1, "TAG_READ_LATENCY": 3}
     runner = get_runner("verilator")
     runner.build(
         sources=sources,
         hdl_toplevel="coherence_home_array",
-        parameters={"CACHE_BYTES": 1024},
+        parameters=parameters,
         build_args=["--assert", "-Wno-fatal"],
         build_dir=build / "sim",
         always=True,
+        clean=True,
     )
     output.unlink(missing_ok=True)
     sys.path.insert(0, str(root / "verif"))
@@ -95,7 +95,7 @@ def main() -> int:
     record.update(
         rtl_commit=revision,
         sources=hashes,
-        parameters={"CACHE_BYTES": 1024, "ULTRA": 1, "TAG_READ_LATENCY": 3},
+        parameters=parameters,
         environment={
             "python": platform.python_version(),
             "cocotb": cocotb.__version__,

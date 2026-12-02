@@ -252,6 +252,7 @@ class ModelConfig:
     # supply their interval in CPU cycles without changing a fitted latency.
     l2_lookup_interval_cycles: int = 1
     l2_prefetch_room_delay_cycles: int = 0
+    l2_clock_cycles: int = 1  # prefetch training, issue and room sampling cadence
     cache_fill_cycles: int = 1
     cache_response_cycles: int = 1
     alu_cycles: int = 1
@@ -326,6 +327,7 @@ class ModelConfig:
             or self.coherence_release_cycles < 0
             or self.l2_lookup_interval_cycles < 1
             or self.l2_prefetch_room_delay_cycles < 0
+            or self.l2_clock_cycles < 1
             or min(
                 self.l1d_request_cycles,
                 self.l1d_response_cycles,
@@ -534,6 +536,7 @@ class CacheLevel:
         buffered_writeback: bool = False,
         lookup_interval_cycles: int = 1,
         prefetch_room_delay_cycles: int = 0,
+        clock_cycles: int = 1,
     ) -> None:
         """Create an empty cache with the given geometry, miss resources, and latencies.
 
@@ -542,13 +545,14 @@ class CacheLevel:
         of each accepted request from the L1D, hit or miss, as the home's
         prefetch agent sees hart GetS and GetM. With buffered_writeback, a
         dirty victim's writeback goes out beside the fill and holds its
-        writeback slot until acknowledged, as the coherent L1D's frozen PutM
-        slots and the home's detached victims do; otherwise the fill waits
-        for the writeback.
+        writeback slot until acknowledged, as the home's detached victims
+        do; otherwise the fill waits for the writeback. CoherentL1d instead
+        starts its acquisition first and freezes the victim during installation.
 
         lookup_interval_cycles limits shared demand, writeback and prefetch
         lookups without changing their response latency. A nonzero
-        prefetch_room_delay_cycles samples fill occupancy for admission;
+        prefetch_room_delay_cycles samples fill occupancy at clock_cycles
+        boundaries for admission;
         allocation still checks the current free count. These options leave
         same-set claim hazards, engine scheduling and transport queues abstract.
         """
@@ -574,10 +578,9 @@ class CacheLevel:
         self.buffered_writeback = buffered_writeback
         self.lookup_interval_cycles = lookup_interval_cycles
         self.prefetch_room_delay_cycles = prefetch_room_delay_cycles
-        # Reset deasserts room. Its first sample sees an empty fill table.
-        self._prefetch_mshrs = mshr_count
-        if prefetch_room_delay_cycles:
-            self._sample_prefetch_room(0)
+        self.clock_cycles = clock_cycles
+        self._room_reset_cycle = loop.cycle
+        self._prefetch_occupancy: deque[tuple[int, int]] = deque([(loop.cycle, 0)])
         self.sets: dict[int, list[CacheLine]] = {}
         self.mshrs: dict[int, MissStatus] = {}
         self._used_mshr_slots: set[int] = set()
@@ -817,25 +820,35 @@ class CacheLevel:
         if self.mshrs.get(status.line_address) is not status:
             return
         if status.waiting_for_wb and not status.wb_sent:
-            assert status.wb_slot is not None
-            wb_id = TransactionId(self.name, "writeback", status.wb_slot, self.id_bits)
-            evicted_line_address = self._evicted_line_address(status)
-            wb = Request(
-                address=evicted_line_address * self.line_bytes,
-                is_write=True,
-                source=f"{self.name}_writeback",
-                request_id=wb_id,
-                complete=lambda _ok, status=status: self._writeback_done(status),
-                bytes_size=self.line_bytes,
-            )
-            if not self.lower.submit(wb):
-                self.stats["downstream_backpressure"] += 1
+            if not self._send_writeback(status):
                 self.loop.after(1, lambda status=status: self._begin_miss(status))
                 return
-            status.wb_sent = True
-            self._wb_lines[status.wb_slot] = evicted_line_address
             if not self.buffered_writeback:
                 return
+        self._send_fill(status)
+
+    def _send_writeback(self, status: MissStatus) -> bool:
+        """Offer the frozen victim, retaining its slot until acknowledgement."""
+        assert status.wb_slot is not None
+        wb_id = TransactionId(self.name, "writeback", status.wb_slot, self.id_bits)
+        evicted_line_address = self._evicted_line_address(status)
+        wb = Request(
+            address=evicted_line_address * self.line_bytes,
+            is_write=True,
+            source=f"{self.name}_writeback",
+            request_id=wb_id,
+            complete=lambda _ok, status=status: self._writeback_done(status),
+            bytes_size=self.line_bytes,
+        )
+        if not self.lower.submit(wb):
+            self.stats["downstream_backpressure"] += 1
+            return False
+        status.wb_sent = True
+        self._wb_lines[status.wb_slot] = evicted_line_address
+        return True
+
+    def _send_fill(self, status: MissStatus) -> None:
+        """Offer the acquisition independently of a victim's transport state."""
         if status.fill_started:
             return
         fill_id = TransactionId(self.name, "fill", status.slot, self.id_bits)
@@ -898,23 +911,33 @@ class CacheLevel:
             self._respond(response, ok)
 
     def _sample_prefetch_room(self, occupied: int) -> None:
-        """Publish each fill-table change after the configured register delay.
-
-        This transports the count, including both allocations and releases.
-        The actual prefetch allocation still checks the current free count.
-        It does not add a delay to demand requests or extend fill ownership.
-        """
+        """Retain occupancy history until its next home-clock observation."""
         if self.prefetch_room_delay_cycles:
-            self.loop.after(
-                self.prefetch_room_delay_cycles,
-                lambda: setattr(self, "_prefetch_mshrs", occupied),
-            )
+            if self._prefetch_occupancy[-1][0] == self.loop.cycle:
+                self._prefetch_occupancy[-1] = (self.loop.cycle, occupied)
+            else:
+                self._prefetch_occupancy.append((self.loop.cycle, occupied))
+            self._room_sample()
+
+    def _room_sample(self) -> int:
+        sample = self.loop.cycle - self.prefetch_room_delay_cycles
+        sample -= sample % self.clock_cycles
+        # Keep the last value at or before the sampled edge, plus newer
+        # changes. A dip wholly between home edges is never observed.
+        while (
+            len(self._prefetch_occupancy) > 1
+            and self._prefetch_occupancy[1][0] <= sample
+        ):
+            self._prefetch_occupancy.popleft()
+        return sample
 
     def prefetch_room(self, reserve: int) -> bool:
         """Return the sampled room indication used by prefetch admission."""
-        occupied = (
-            self._prefetch_mshrs if self.prefetch_room_delay_cycles else len(self.mshrs)
-        )
+        occupied = len(self.mshrs)
+        if self.prefetch_room_delay_cycles:
+            if self._room_sample() < self._room_reset_cycle:
+                return False
+            occupied = self._prefetch_occupancy[0][1]
         return self.mshr_count - occupied > reserve
 
     def _respond(self, request: Request, ok: bool = True) -> None:
@@ -1669,7 +1692,7 @@ class StreamPrefetcher:
     The ``l2_stream_prefetcher.sv`` table holds l2_prefetch_streams entries,
     each the last training line of a stream and how many lines after it
     have been requested. Training comes from every accepted hart GetS and
-    GetM at the home, L2 hits included, one cycle later. A line after an
+    GetM at the home, L2 hits included, one home cycle later. A line after an
     entry's confirms and advances it; an entry's own line leaves it
     unchanged; any other line replaces an entry in rotation. The lowest
     confirmed entry with fewer than l2_prefetch_distance lines requested
@@ -1679,6 +1702,9 @@ class StreamPrefetcher:
     each Prefetch with GrantAck after one lookup; the identity returns at
     U, coherence_release_cycles later, while any fill goes on without it.
     A line that a live identity already holds is dropped.
+    Training, pumping and identity release occur on l2_clock_cycles boundaries
+    in CPU units. Room is sampled on those same home boundaries, so intermediate
+    CPU-cycle occupancy changes do not create additional admission opportunities.
     """
 
     def __init__(self, loop: EventLoop, l2: CacheLevel, config: ModelConfig) -> None:
@@ -1693,12 +1719,25 @@ class StreamPrefetcher:
         self.live: dict[int, int] = {}  # identity -> line
         self.pending: tuple[int, int] | None = None  # registered (identity, line)
         self._scheduled = False
+        self.clock_cycles = config.l2_clock_cycles
+        self._last_training_cycle = -self.clock_cycles
         self.stats: Counter = Counter()
 
+    def _edge(self, cycle: int) -> int:
+        """Round an event up to the next home edge, including an exact edge."""
+        return (
+            (cycle + self.clock_cycles - 1) // self.clock_cycles
+        ) * self.clock_cycles
+
     def observe(self, line: int) -> None:
-        """Train on an accepted hart data request for line, a cycle later."""
+        """Train on o_accepted one home cycle after acceptance, once per edge."""
         if self.config.l2_prefetch:
-            self.loop.after(1, lambda line=line: self._train(line))
+            cycle = max(
+                self._edge(self.loop.cycle) + self.clock_cycles,
+                self._last_training_cycle + self.clock_cycles,
+            )
+            self._last_training_cycle = cycle
+            self.loop.at(cycle, lambda line=line: self._train(line))
 
     def _train(self, line: int) -> None:
         self.stats["observations"] += 1
@@ -1717,7 +1756,7 @@ class StreamPrefetcher:
     def _schedule(self) -> None:
         if not self._scheduled:
             self._scheduled = True
-            self.loop.after(1, self._pump)
+            self.loop.at(self._edge(self.loop.cycle + 1), self._pump)
 
     def _candidate(self) -> PrefetchStream | None:
         for entry in self.streams:
@@ -1755,8 +1794,12 @@ class StreamPrefetcher:
             if self.l2.prefetch_lookup(line, self.reserve):
                 self.pending = None
                 self.stats["issued"] += 1
-                self.loop.after(
-                    self.l2.tag_cycles + self.config.coherence_release_cycles,
+                self.loop.at(
+                    self._edge(
+                        self.loop.cycle
+                        + self.l2.tag_cycles
+                        + self.config.coherence_release_cycles
+                    ),
                     lambda ident=ident: self._release(ident),
                 )
         if self.pending is not None or self._candidate() is not None:
@@ -1868,7 +1911,8 @@ class CoherentL1d(CacheLevel):
     Each endpoint stays live through U, coherence_release_cycles after
     installation. Committed stores enter l1d_store_records ordered sector
     records; only the youngest unsealed record combines, and every record
-    installs at the head. A dirty victim's writeback leaves beside the fill.
+    installs at the head. A dirty victim freezes during grant installation;
+    its writeback follows the answered GetS/GetM and drains independently.
     """
 
     def __init__(
@@ -2242,6 +2286,22 @@ class CoherentL1d(CacheLevel):
         return True
 
     # Grants.
+    def _begin_miss(self, status: MissStatus) -> None:
+        """Send GetS/GetM before the victim is frozen by GrantOp installation."""
+        if self.mshrs.get(status.line_address) is status:
+            self._send_fill(status)
+
+    def _freeze_writeback(self, status: MissStatus) -> None:
+        """Protect the victim address even while the PutM channel refuses it."""
+        assert status.wb_slot is not None
+        self._wb_lines[status.wb_slot] = self._evicted_line_address(status)
+        self._drain_writeback(status)
+
+    def _drain_writeback(self, status: MissStatus) -> None:
+        """Retry a frozen PutM independently of the completed acquisition."""
+        if not status.wb_sent and not self._send_writeback(status):
+            self.loop.after(1, lambda: self._drain_writeback(status))
+
     def _fill_done(self, status: MissStatus, ok: bool) -> None:
         if self.mshrs.get(status.line_address) is not status:
             return
@@ -2272,6 +2332,13 @@ class CoherentL1d(CacheLevel):
                 or bool(status.waiters)
             ),
         )
+        if victim_dirty:
+            # Lookup and the victim data read precede Freeze; the put
+            # endpoint may offer W while Update installs the new image.
+            self.loop.after(
+                self.lookup_cycles + self.data_cycles + 1,
+                lambda: self._freeze_writeback(status),
+            )
         if self.hit_path:
             if self._ways(status.set_index)[status.way_index].valid:
                 self._touch_controller(status.set_index, status.way_index)
@@ -2593,6 +2660,7 @@ class CpuTopMemoryHierarchy:
             buffered_writeback=True,
             lookup_interval_cycles=config.l2_lookup_interval_cycles,
             prefetch_room_delay_cycles=config.l2_prefetch_room_delay_cycles,
+            clock_cycles=config.l2_clock_cycles,
         )
         self.adapter = LineSizeAdapter(
             self.l2, config.l1_line_bytes, config.l2_line_bytes
@@ -4405,14 +4473,14 @@ def rtl_audit() -> dict[str, Any]:
             "Explicit CpuTopModel + SocTopModel separation across the 6-bit-ID, 512-bit AXI4 boundary so downstream projects can replace SocTopModel or DdrController independently.",
             "Two-wide dispatch/retire, bounded ROB/RS/LQ/SQ with MEM_RS release at issue and LQ release at the result, out-of-order load/ALU completion, two-lane CDB contention, and committed stores draining from the SQ into the L1D's store records.",
             "Configurable direct-mapped L0 with fills from memory responses: synthetic defaults use 256 dword entries and one-cycle dependent hits; BRAM calibration uses 512 entries and measured three-cycle dependent hits.",
-            "Coherent L1D with an independent four-cycle hit path, tags-only controller shadows, two-entry hit stream training, request endpoints held through U, attached loads that look up again after installation, stream look-ahead on the highest endpoints, four ordered store records with one lent endpoint, and buffered victim writebacks.",
+            "Coherent L1D with an independent four-cycle hit path, tags-only controller shadows, two-entry hit stream training, request endpoints held through U, attached loads that look up again after installation, stream look-ahead on the highest endpoints, four ordered store records with one lent endpoint, and victim writebacks frozen during grant installation after the acquisition response.",
             "Separate L1I and L1D caches; 32-byte to 64-byte sector adapter; L2 with the home's stream prefetch agent; fill ownership; coalescing; writeback slots; write intent; cache-line dirty state.",
             "Explicit cache lower transaction IDs ({type, slot}), 64-byte single-beat AXI transfers, soc_axi_slave physical address decode (DDR vs. local BRAM/MMIO), and a single-channel 512-bit AXI DDR model matching axi_behavioral_memory.sv.",
             "Deterministic workload generators, sweep driver, self-tests, and machine-readable bottleneck counters.",
         ],
         "assumptions_not_claimed_as_rtl_calibration": [
             "Cache stage timing, insertion-LFSR phase, and pipeline stage latencies are abstractions that require cycle-by-cycle calibration.",
-            "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; the SQ launch interval and C-to-U interval (coherence_release_cycles) are abstractions. Optional L2 lookup occupancy and sampled room constrain admission; home engine scheduling, same-set claim hazards, transport queues, the instruction prefetch table and DMA pause remain outside the model.",
+            "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; victim ways and writeback slots are reserved early, and the SQ launch interval and C-to-U interval (coherence_release_cycles) are abstractions. Optional L2 lookup occupancy and room sampled on the prefetch agent's home clock constrain admission; home engine scheduling, same-set claim hazards, transport queues, the instruction prefetch table and DMA pause remain outside the model.",
             "The default DDR endpoint models FROST's single-channel axi_behavioral_memory.sv (LATENCY=80, NUM_SLOTS=max(L2MaxSlots,8)); board DDR4 MIG refresh and bank/row timing require hardware or VIP trace calibration.",
             "Sweep micro-ops are representative pressure patterns, not captured Redis, HTTP, Linux or FaaS execution traces. BRAM CoreMark uses a captured instruction stream but omits wrong-path execution/cache pollution and starts the timed window with empty pipeline/data caches.",
             "The model does not execute the RISC-V ISA, model Sv39 page walks/DMA coherence traffic as workload events, or prove functional RTL equivalence.",

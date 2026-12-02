@@ -19,8 +19,8 @@ shrinks, then prints only the shrunk traces. It does not contain the first
 unshrunk mismatch. Therefore that mismatch was recovered by replaying the
 intact generated file with --no-shrink --verbosity 2. Both original and shrunk
 inputs were replayed through tests/test_testrig.py --trace, using the same
-engine path as CI's --trace-dir replay. Each run used the supplied fr16.sh
-image wrapper, the startup seed above, and make clean in tests beforehand.
+engine path as CI's --trace-dir replay. Each run used the FROST Docker image,
+the startup seed above, and make clean in tests beforehand.
 
 Local evidence, relative to the investigation worktree:
   evidence/input/original.S              original generated input

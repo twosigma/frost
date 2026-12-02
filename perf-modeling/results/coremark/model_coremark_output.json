@@ -57,6 +57,7 @@
     "l1i_ways": 4,
     "l2_bimodal_insert": false,
     "l2_bytes": 2097152,
+    "l2_clock_cycles": 1,
     "l2_data_cycles": 6,
     "l2_id_bits": 5,
     "l2_line_bytes": 64,
@@ -361,7 +362,7 @@
     }
   },
   "micro_ops": 9328,
-  "micro_ops_per_second": 86851,
+  "micro_ops_per_second": 23435,
   "model_version": "1.0",
   "pipeline": {
     "max_occupancy": {
@@ -395,7 +396,7 @@
   },
   "retired": 9328,
   "seed": 11,
-  "simulated_cycles_per_second": 65678,
+  "simulated_cycles_per_second": 17722,
   "soc_top": {
     "configuration": {
       "bram_base": 0,
@@ -441,6 +442,6 @@
       "ddr_reads_forwarded": 128
     }
   },
-  "wall_time_seconds": 0.107402,
+  "wall_time_seconds": 0.398023,
   "workload": "coremark"
 }
