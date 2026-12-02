@@ -1587,11 +1587,22 @@ jobs:
           - shard: CSR profiling on
             pytest_filter: csr_file_bmc and not csr_file_bmc_perf_off
             timeout_minutes: 160
+          # Sized by summed task allowances (convention a): three four-way
+          # local proofs and the SC cover total 90 minutes; with ten minutes
+          # of setup they stay below 80% of the 130-minute limit.
           - shard: Local cache and SC covers
             pytest_filter: >-
-              (coherence_l1d and coh_l1d_local and prove) or
+              (coherence_l1d and coh_l1d_local_ways and prove) or
               (coherent_local_atomic and sc_cover)
-            timeout_minutes: 160
+            timeout_minutes: 130
+          # Sized by summed task allowances (convention a): six single-way
+          # local proofs total 120 minutes; with ten minutes of setup they
+          # stay below 80% of the 165-minute limit. Each geometry keeps its
+          # ownership lemmas, ownership proof and sector proof together.
+          - shard: Local cache single and multi
+            pytest_filter: >-
+              coherence_l1d and coh_l1d_local and prove and not coh_l1d_local_ways
+            timeout_minutes: 165
           - shard: CSR profiling off
             pytest_filter: csr_file_bmc_perf_off
             timeout_minutes: 135
@@ -1995,8 +2006,9 @@ jobs:
           # Vector CSR covers, the memory unit, legality and the vtype tracker.
           # Sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
-          # task's limit at least 2.2 times its measured time (vec_vmu:bmc has
-          # a 50-minute limit); new vector proofs join them.
+          # task's limit at least 2.2 times its measured time. The fast shard
+          # check requires a measurement for every selected task, including
+          # new vector proofs; formal/README.md lists the complete plan.
           - shard: Vector
             pytest_filter: >-
               (csr_file_vector and not csr_file_vector_bmc) or

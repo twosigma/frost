@@ -2653,7 +2653,7 @@ programs and adding the VLEN 128 sweep. The covered jobs are Arch Tests
 (I B C / bram); the Real Programs jobs Debug and UART, both OpenSBI smoke
 configurations, cold and warm OpenSBI reset,
 NIC stress, Memory stress, Cache management and memory errors, Self-modifying code and
-fence.i, Runtime benchmarks, Vector programs (memory and strides, and the remaining
+fence.i, Runtime benchmarks, Vector programs (memory and strides, CSR ordering, and the remaining
 vector programs), Vector crypto interrupts, Fetch and branch prediction,
 ISA, NAPOT and pointer masking,
 Runtime and other, and
@@ -2715,6 +2715,12 @@ time limits. Runtime benchmarks groups the PAUSE and RAS benchmarks by
 their shared builds. Vector programs, memory and strides holds the vector
 memory ordering, strided, indexed, segment, fault-only-first, mid-run interrupt
 and debug checks.
+Vector programs, CSR ordering runs `vec_csr_order_test_v256` separately on
+both memory tiers, with BRAM coverage. Its complete local BRAM run took
+1,081 seconds including the simulator build, so its allowance is 2,400
+seconds; DDR took 818 seconds and has a 1,800-second allowance. Separating it
+keeps the other Vector programs plan at 6,220 seconds and memory and strides
+at 7,771 seconds, below each 8,000-second BRAM ceiling.
 Vector crypto interrupts holds the SHA-256 and SHA-512 interrupt and exception sweeps.
 Vector programs, scalar comparisons selects all three performance widths.
 Vector programs selects every remaining registry name that starts
@@ -2735,6 +2741,13 @@ runs in `tests/fixtures/ci_real_program_budgets.json`. Include any extra model
 build in the cost. Refresh the inputs when a complete hosted run measures the
 selection. If the ceiling prevents the 1.8 multiplier, the recorded plan caps
 the selection's total cost.
+The `local_measurements` entries retain complete container elapsed times,
+including builds. The fast check requires each recorded tier's allowance to
+be at least 2.2 times its measurement. The allocation-fault program's current
+325-second BRAM and 292-second DDR runs have 800- and 650-second allowances.
+The separate CSR-ordering toggle job retains its 2,400-second estimate and
+1,346 seconds for its build and setup; ordinary runs do not measure toggle
+execution.
 
 The other job families have a ceiling of 360 minutes, which is also the
 default for jobs without a configured timeout. In regular CI only the three cocotb

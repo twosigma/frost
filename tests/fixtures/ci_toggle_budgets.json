@@ -94,8 +94,7 @@
             "vec_crypto_exec_test_v256": 246,
             "vec_device_shield_test_v256": 400,
             "vec_alloc_fault_test_v256": 800,
-            "vec_arith_test_v256": 141,
-            "vec_csr_order_test_v256": 2400
+            "vec_arith_test_v256": 141
           }
         },
         {
@@ -386,6 +385,18 @@
           "case_seconds": {
             "vec_crypto_irq_test_v256": 4662,
             "vec_crypto_irq_test_v128": 4517
+          }
+        }
+      ]
+    },
+    "Real Programs (Vector programs, CSR ordering)": {
+      "observed_seconds": 0,
+      "projection_note": "No complete toggle measurement yet; retain the existing 2400-second case estimate and reserve a separate simulator build. Ordinary measurements do not calibrate toggle execution.",
+      "parts": [
+        {
+          "overhead_seconds": 1346,
+          "case_seconds": {
+            "vec_csr_order_test_v256": 2400
           }
         }
       ]

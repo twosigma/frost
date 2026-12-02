@@ -1626,8 +1626,8 @@ module csr_file #(
 
     // FP register writes, flag commits, and FP CSR writes set FS=Dirty,
     // even when the value is unchanged. A pure FP CSR read preserves FS.
-    // CSR serialization excludes concurrent mstatus writes. FS=Off prevents
-    // F/D instructions and FP CSR accesses from committing.
+    // Status writes affecting FS wait for pending vector flags; unrelated
+    // fields may change concurrently. FS=Off blocks F/D and FP CSR commits.
     if ((i_csr_write_enable && i_csr_read_enable && csr_write_intent &&
          (i_csr_address == riscv_pkg::CsrFflags || i_csr_address == riscv_pkg::CsrFrm ||
           i_csr_address == riscv_pkg::CsrFcsr)) ||

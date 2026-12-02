@@ -145,7 +145,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 12600,
-    ("vec_vmu", "bmc"): 3000,
+    ("vec_vmu", "bmc"): 4200,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
     ("ptw", "bmc_nopwc"): 180,
@@ -6431,6 +6431,38 @@ def check_formal_shard_budgets(
             )
 
 
+def check_formal_shard_plan(
+    timeout_s: int,
+    task_limits_s: dict[str, int],
+    measured_s: dict[str, float] | None = None,
+) -> None:
+    """Keep allowances (a) or a complete measured plan (b) below 80%."""
+    assert task_limits_s
+    assert all(limit > 0 for limit in task_limits_s.values())
+    plan_s: float
+    if measured_s is None:
+        plan_s = sum(task_limits_s.values())
+    else:
+        # An added task cannot silently escape calibration or the plan sum.
+        assert measured_s.keys() == task_limits_s.keys(), (
+            measured_s.keys(),
+            task_limits_s.keys(),
+        )
+        for task_id, seconds in measured_s.items():
+            assert seconds > 0, task_id
+            assert task_limits_s[task_id] >= 2.2 * seconds, (
+                task_id,
+                seconds,
+                task_limits_s[task_id],
+            )
+        plan_s = sum(measured_s.values())
+    assert 5 * (plan_s + FORMAL_SHARD_SETUP_S) < 4 * timeout_s, (
+        plan_s,
+        FORMAL_SHARD_SETUP_S,
+        timeout_s,
+    )
+
+
 def test_atomic_proof_pairs_and_formal_shards() -> None:
     """Require proof dependencies and one CI shard for every formal case."""
     from _pytest.mark.expression import Expression
@@ -6670,7 +6702,13 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Store boundary probe launch same",
         "Reorder buffer",
         "Page table walker",
+        "Local cache and SC covers",
+        "Local cache single and multi",
     }
+    measured_plan = json.loads(
+        (root / "tests/fixtures/ci_formal_measured_plans.json").read_text()
+    )["shards"]
+    assert measured_plan.keys() == {"Vector"}
     data_prefixes = (
         "coh_l1d_data",
         "coh_l1d_multi_data",
@@ -6730,6 +6768,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     )
     selected_by_shard: dict[str, list[str]] = {name: [] for name in filters}
     selected_limits_s: dict[str, list[int]] = {name: [] for name in filters}
+    selected_task_limits_s: dict[str, dict[str, int]] = {name: {} for name in filters}
     for node in nodes:
 
         def matches_keyword(keyword: str, /, **kwargs: str | int | bool | None) -> bool:
@@ -6757,10 +6796,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             if test_id in target_by_id:
                 tgt, tsk = target_by_id[test_id]
                 limit_s = sby_timeouts[tgt].get(tsk)
-                if limit_s is None and shard_name in allowance_shards:
+                if limit_s is None and (
+                    shard_name in allowance_shards or shard_name in measured_plan
+                ):
                     limit_s = formal_task_timeout_s(tgt, tsk)
                 if limit_s is not None:
                     selected_limits_s[shard_name].append(limit_s)
+                    selected_task_limits_s[shard_name][test_id] = min(
+                        limit_s, formal_task_timeout_s(tgt, tsk)
+                    )
         for test_id, shard in dedicated_shards.items():
             if node.endswith(f"[{test_id}]"):
                 assert matches == [shard], (node, matches)
@@ -6769,6 +6813,31 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert len(selected_by_shard["CSR profiling on"]) == 1
     assert len(selected_by_shard["CSR profiling off"]) == 1
     assert len(selected_by_shard["Vector CSR state"]) == 1
+    for shard_name, geometries in (
+        ("Local cache and SC covers", ("_ways",)),
+        ("Local cache single and multi", ("", "_multi")),
+    ):
+        expected = {
+            f"coherence_l1d_coh_l1d_local{geometry}{part}_prove"
+            for geometry in geometries
+            for part in ("", "_owned", "_sector")
+        }
+        if shard_name == "Local cache and SC covers":
+            expected.add("coherent_local_atomic_sc_cover")
+        assert selected_task_limits_s[shard_name].keys() == expected
+        assert len(selected_by_shard[shard_name]) == len(expected)
+        check_formal_shard_plan(
+            shard_timeouts_s[shard_name], selected_task_limits_s[shard_name]
+        )
+    for shard_name, measurements in measured_plan.items():
+        assert len(selected_task_limits_s[shard_name]) == len(
+            selected_by_shard[shard_name]
+        )
+        check_formal_shard_plan(
+            shard_timeouts_s[shard_name],
+            selected_task_limits_s[shard_name],
+            measurements["task_seconds"],
+        )
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     grant_shard_budgets = {
         "Coherence L1D multi-endpoint grant": (4, 200),
@@ -7004,6 +7073,38 @@ def test_formal_shard_budget_sum_rejects_overcommitted_shard() -> None:
             {"Shared": [240 * 60]},
             set(),
         )
+
+
+def test_formal_shard_plan_uses_declared_convention() -> None:
+    """Accept measured plans even when conservative task backstops sum too high."""
+    limits = {"cover": 2400, "bmc": 3000}
+    measured = {"cover": 30.0, "bmc": 1200.0}
+    check_formal_shard_plan(3600, limits, measured)
+    with pytest.raises(AssertionError):
+        check_formal_shard_plan(3600, limits)
+    check_formal_shard_plan(7600, limits)
+    # Exactly 80% still fails the strict allowance-plan ceiling.
+    with pytest.raises(AssertionError):
+        check_formal_shard_plan(7500, limits)
+
+
+@pytest.mark.parametrize(
+    "measured",
+    [
+        {"cover": 30.0},
+        {"cover": 30.0, "bmc": 1200.0, "new_proof": 1.0},
+        {"cover": 30.0, "bmc": 1400.0},
+        {"cover": 0.0, "bmc": 1200.0},
+        {"cover": 1000.0, "bmc": 1300.0},
+    ],
+    ids=("missing", "stale", "margin", "nonpositive", "aggregate"),
+)
+def test_formal_shard_plan_rejects_invalid_measurements(
+    measured: dict[str, float],
+) -> None:
+    """Reject incomplete calibration, small margins and measured plan overflow."""
+    with pytest.raises(AssertionError):
+        check_formal_shard_plan(3600, {"cover": 2400, "bmc": 3000}, measured)
 
 
 def formal_task_config(target: str, task: str) -> dict[str, list[str]]:
