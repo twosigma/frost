@@ -4,6 +4,9 @@ continuity
 cover
 
 [options]
+bmc: timeout 2700
+continuity: timeout 1200
+cover: timeout 60
 bmc: mode bmc
 bmc: depth 12
 bmc: aigsmt boolector

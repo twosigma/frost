@@ -34,8 +34,8 @@ conformance bugs fixed for
 | [`misaligned.py`](misaligned.py) | Directed misaligned load and store traces across widths, offsets, boundaries, and second-page faults (see [Misaligned loads and stores](#misaligned-loads-and-stores)) |
 | [`vector.py`](vector.py) | Random vector-instruction tests (see [The vector extension](#the-vector-extension)) |
 | [`vector_segments.py`](vector_segments.py) | Seeded deterministic generator for five segment memory matrix traces covering all 252 base-V segment encodings (`--vector-segments`) |
-| [`sail_frost.json`](sail_frost.json) | Sail settings that describe FROST |
-| `sail_frost_vlen128.json`, `sail_frost_vlen256.json`, `sail_frost_vlen512.json` | Overlays on `sail_frost.json` that turn on the vector unit (`V`, `Zvfh`, `Zvfhmin`) at one vector length; they differ only in `V.vlen_exp` |
+| [`sail_frost.json`](sail_frost.json) | FROST architectural settings with the development harness memory map |
+| `sail_frost_vlen128.json`, `sail_frost_vlen256.json`, `sail_frost_vlen512.json` | Overlays on `sail_frost.json` that turn on the vector unit (`V`, `Zvfh`, `Zvfhmin`, `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`, `Zvknha`, `Zvknhb`, `Zvkt`) at one vector length; they differ only in `V.vlen_exp` |
 | [`traces/`](traces/) | Saved counterexamples, replayed in CI |
 | [`sscofpmf/controls.S`](sscofpmf/controls.S) | Deterministic Sscofpmf delegation, controls and implemented HPM aliases, replayed with `--sscofpmf` in CI |
 
@@ -129,15 +129,15 @@ CI runs four scalar TestRIG jobs in parallel. Each draws its own 100 sequences p
 template, 200 A-extension tests, 40 Sv39 MMU tests, 80 CMO and Sstvala
 tests, 60 scalar FP tests (`--fp-ext 60 --test-length 250`), and 50 Zcb, Zcmop,
 Zimop, and Zihintntl tests (`--zcb 50 --test-length 200`). Shard 1 also replays
-`verif/testrig/traces` and runs `--crypto 50`, `--svinval 50`, `--sscofpmf`, and
-`--wfi`; shard 3 runs the startup assertion controls
+`verif/testrig/traces` and runs `--misaligned`, `--crypto 50`, `--svinval 50`,
+`--sscofpmf`, and `--wfi`; shard 3 runs the startup assertion controls
 (`tests/random_start_sweep.py --require-controls`). Each job simulates
 the SoC with its own DDR model timing (`FROST_DDR_MODEL_SEED`, see
 [tests/README.md](../../tests/README.md#environment-and-output)).
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `--arch` | `rv64imfdcs_zicsr_zifencei` | Architecture the templates target (`rv64imafdcs_zicsr_zifencei` with `--atomics`, `--mmu` or `--cmo`) |
+| `--arch` | `rv64imfdcs_zicsr_zifencei` | Architecture the templates target (`rv64imafdcs_zicsr_zifencei` with `--atomics`, `--misaligned`, `--mmu` or `--cmo`; `rv64imafdcsv_zicsr_zifencei` with `--vector`, `--vector-segments` or `--vector-ext`) |
 | `--tests` | 50 | Tests per template |
 | `--ddr-capacity-log2-bytes` | 30 (1 GiB) | Set the DDR aperture for both FROST and Sail; accepted values 30–37 (1–128 GiB) |
 | `--atomics` | off | Replay this many random A-extension tests instead of the templates |
@@ -155,7 +155,7 @@ the SoC with its own DDR model timing (`FROST_DDR_MODEL_SEED`, see
 | `--vector-directed` | off | Add the directed vector CSR, scalar-result, fractional LMUL, FP, cached DDR and uncached region memory traces to `--vector` |
 | `--vector-segments` | off | Replay the five seeded generated segment traces from `verif/testrig/vector_segments.py` plus `verif/testrig/vector_segment.S` (sets `--vlen` to 128 when omitted) |
 | `--vector-ext` | off | Replay the directed RVA23 vector extension traces (sets `--vlen` to 128 when omitted) |
-| `--vlen` | 128 with `--vector` / `--vector-segments` | Build FROST with the vector unit at this vector length (128, 256 or 512) and configure Sail to match; needed to replay vector traces with `--trace` or `--trace-dir` |
+| `--vlen` | 128 with `--vector` / `--vector-segments` / `--vector-ext` | Build FROST with the vector unit at this vector length (128, 256 or 512) and configure Sail to match; needed to replay vector traces with `--trace` or `--trace-dir` |
 | `--seed` | random (fixed for `--vector-segments`) | Seed for `--atomics`, `--zcb`, `--fp-ext`, `--mmu`, `--cmo`, `--svinval`, `--crypto`, `--vector` and `--vector-segments`; the runner prints the one it used |
 | `--test-length` | 200 | Maximum instructions per test |
 | `--include`, `--exclude` | see the runner | Template name regexes |
@@ -173,15 +173,20 @@ puts the branch and the add at the same address, one after the other.
 The `rvfi_dii` build (`FROST_RVFI_DII`, defined only by its entry in
 [`tests/test_run_cocotb.py`](../../tests/test_run_cocotb.py)) leaves the CPU
 unchanged except where noted below. It selects `frost_rvfi_platform` in place
-of the production `platform_top`. This fixture uses the fixed-latency
-Normal memory interface; the production AXI `CACHE_NORMAL_MEMORY` policy is
-not passed to it. The CPU's read-size output qualifies 32-bit APLIC reads on
-the fixture's MMIO path; unused request outputs are left open.
+of the production `platform_top`. This fixture enables `VARIABLE_UNCACHED=1`
+on `cpu_ooo` and connects the CPU's uncached request/response interface to
+`cpu_uncached_adapter` with `CACHE_NORMAL_MEMORY=0`, so the production
+`CACHE_NORMAL_MEMORY` parameter is not passed to it and uncached stores launch
+precisely at the ROB head. The CPU's uncached read-size output qualifies 32-bit
+APLIC reads on the fixture's MMIO path.
 The [CPU boundary tests](../../hw/rtl/cpu_top/README.md#verification) cover
 the production AXI interface separately.
 
 Cacheable data requests and page-table walks use the coherent hart cache and
-shared home. FENCE.I drains committed stores, waits for instruction-copy
+shared home. Uncached data accesses pass through `cpu_uncached_adapter`: low
+BRAM and device-quadrant accesses resolve locally, and Svpbmt NC/IO DDR alias
+accesses enter the shared home through the DMA interconnect as single-beat
+coherent AXI transfers at the real DDR address, matching `soc_top`. FENCE.I drains committed stores, waits for instruction-copy
 writes, and invalidates L1I. Refills obtain dirty L1D data through home probes.
 Cached LR/SC and AMO operations use
 the CPU's protected atomic interface. The home serves the DMA ingress and
@@ -231,9 +236,9 @@ record capacity. Completion waits for the requested stores and CSR read
 values. The hang bound counts cycles without a requested retirement or a
 store or CSR completion, including cycles that retire filler. The
 `rvfi_recorder` unit bench checks delayed data, two-store retirement at the
-capacity boundary, missing store completion, excessive capacity requests, and
-misaligned-access engine retirements, cross-page store reporting, and
-second-part faults.
+capacity boundary, missing store completion, excessive capacity requests,
+misaligned-access engine retirements, cross-page store reporting, second-part
+faults, and pre-commit uncached stores with Svpbmt alias-bit stripping.
 
 The build differs from the production core in these ways, all for
 simulation only:
@@ -264,15 +269,25 @@ on 0x8000_0000 with `minstret` at zero. Its records are dropped.
 
 ## Matching Sail to FROST
 
+The [non-H target](../README.md#non-h-rva23-target) supplies a production PMA
+overlay. `--production-pma` selects it at 1 GiB and VLEN 256, enables
+Ziccamoa/Ziccrse/Ssccptr, and separates private BRAM and devices from
+coherent cached DDR. It still uses injected fetch and emulated devices;
+production fetch, interrupt and cache tests remain necessary. The default
+map retains the development harness semantics. Both maps allow scalar and
+vector misalignment in cached DDR; `vector_misaligned_ddr.S`, included in
+`--vector-directed`, checks an unaligned vector load and store across a sector
+boundary and observes both results through integer reads.
+
 `sail_frost.json` overrides Sail's default configuration where FROST makes a
 different implementation choice:
 
 | Setting | FROST |
 |---------|-------|
 | Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only |
-| Memory regions | The PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
+| Memory regions | The development harness PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
 | Physical addresses | 64 bits wide, so an untranslated access beyond the memory map faults with its full address in `mtval` |
-| Misaligned accesses | Plain loads and stores to cached DDR complete in hardware (`Zicclsm` enabled in `sail_frost.json`); low BRAM, device windows, and atomics raise address-misaligned traps after translation and the PMA check |
+| Misaligned accesses | Plain loads and stores to cached DDR complete in hardware (`Zicclsm` enabled in `sail_frost.json`), while plain misaligned accesses to low BRAM and device windows raise address-misaligned traps after translation and the PMA check in `ma_engine`; misaligned atomics bypass `ma_engine`, trapping before translation under Sv39 and after the PMA check in Bare mode |
 | `mtval` | The faulting instruction's bits for illegal instructions (Sstvala) |
 | `mstatus.FS` | Dirty when an FP instruction raises a flag, even one already set |
 | `mstatus.VS` | Read-only zero in the scalar fixture. The vector overlays allow all four VS states |
@@ -298,7 +313,8 @@ assigns local counter overflow interrupt number 13 and specifies that
 Replay a saved counterexample directly with `--trace <file>` (or
 `--sscofpmf --trace <file>`); `--sscofpmf` cannot be combined with
 `--trace-dir`, `--misaligned`, `--atomics`, `--crypto`, `--zcb`, `--fp-ext`,
-`--mmu`, `--cmo`, `--svinval`, `--vector` or `--wfi`.
+`--mmu`, `--cmo`, `--svinval`, `--vector`, `--vector-segments`, `--vector-ext`
+or `--wfi`.
 
 ## What the comparison leaves out
 
@@ -402,6 +418,33 @@ from `sail_frost.json`.
 
 The tests come from a seed: `--seed` repeats a run, and without it the runner
 picks one and prints it. They are written to `tests/testrig_logs/atomics/`.
+
+## Svinval
+
+`--svinval N` mixes selective invalidations, live leaf remaps, privilege and
+ASID switches, malformed SYSTEM instructions, and Sstc accesses. ASIDs 1 and
+2 share one page-table root. Every remap orders the PTE store with
+`sfence.w.inval`, invalidates both ASIDs with `sinval.vma`, and ends with
+`sfence.inval.ir`. A selective invalidation for the current ASID is followed
+by one for the other ASID, using the same VA filter. All four VA/ASID operand
+forms remain exercised.
+
+Invalidating only the current ASID lets either side keep the old mapping for
+the other ASID until an invalidation covers it. Sail 0.16 caches translations
+in a 64-entry direct-mapped, ASID-tagged TLB that only `SFENCE.VMA` and
+`SINVAL.VMA` flush. A later access in that other ASID can differ legally when
+one side keeps the old mapping and the other walks the updated table. The
+generator must invalidate every ASID that can use a remapped page, and a
+`satp` write does not supply the missing ordering. See the [privileged specification, SFENCE.VMA and Svinval](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html)
+and the [original failure analysis](svinval_failure_20261129.txt).
+
+Each generated trace is one `.noshrink` strand. Removing a fence, a PTE-value
+instruction, or a privilege/ASID transition can invalidate the generator's
+ordering guarantees. Register results, stores, next PCs, traps, and privilege
+modes continue through the ordinary comparison. The ordered fault
+trace checks both a full Svinval sequence and `sfence.vma`; socket controls
+run the real comparison engine and require stale data or missing page faults
+after either sequence to fail.
 
 ## Scalar floating point and Zcb
 
@@ -719,10 +762,12 @@ Several architectural and harness rules keep the comparison deterministic:
 - A leading `cbo.inval` in a cached store/load sequence is preceded by
   `cbo.clean`. This gives both implementations the same value to reload after
   invalidation. The directed cache tests exercise discarding a dirty block.
-- Sail walks page tables in memory on every access, whereas FROST caches
+- Sail 0.16 caches translations in a 64-entry direct-mapped, ASID-tagged TLB
+  that only `SFENCE.VMA` and `SINVAL.VMA` flush, whereas FROST caches
   translations across its L1 ITLB, L1 DTLB, 256-entry S1 4 KiB data cache,
-  2,048-entry L2 TLB, superpage array, and walk cache. Each non-zero ASID binds
-  to one root table, valid-PTE edits pair with
+  2,048-entry L2 TLB, superpage array, and walk cache; without a covering
+  invalidation, either side may legally keep an old mapping. Each non-zero ASID
+  binds to one root table, valid-PTE edits pair with
   a matching `SFENCE.VMA`, and `Svvptc` invalid-to-valid upgrades install the
   leaf in the fault handler and drain committed stores via `mret` or `sret`
   without a fence.
@@ -736,8 +781,10 @@ Several architectural and harness rules keep the comparison deterministic:
   `cmo.py` exercises `cbo.zero` across `CBZE` privilege gates and Bare and Sv39
   access and page faults; retiring 64-byte zeroing is checked by the Zicboz
   cocotb benches.
-- Under Sv39, FROST checks alignment before the page-table walk. Sail walks
-  the page tables before checking alignment. Translated strands place
+- Under Sv39, FROST checks alignment before the page-table walk for misaligned
+  atomics (and in `MISALIGNED_HW=0` builds), whereas `ma_engine` walks the page
+  tables before checking region alignment for plain misaligned loads and stores.
+  Sail walks the page tables before checking alignment. Translated strands place
   misaligned checks on valid pages.
 
 ## Saved counterexamples
@@ -748,11 +795,12 @@ CI's TestRIG jobs replays all of them before its random run.
 | Trace | Checks |
 |-------|--------|
 | [`access_fault_tval.S`](traces/access_fault_tval.S) | Access faults on loads, stores, AMOs and LR write the faulting address to `mtval`, including Bare and Sv39 stores into a device-quadrant gap |
-| [`clint_window_load.S`](traces/clint_window_load.S) | A load just below 2^35 faults at the 1 GiB default and reaches DDR with a 64 GiB configuration; Sail disables its CLINT in both configurations |
+| [`cbo_pending_stores.S`](traces/cbo_pending_stores.S) | `cbo.clean`, `cbo.flush`, `cbo.inval` (including S/U `CBIE=01` flush-on-inval and deterministic `CBIE=11` post-states), and Sail-comparable faulting `cbo.zero` paths on lines with pending cached-DDR stores, plus low-BRAM `cbo.inval`, a device-window faulting `cbo.zero`, and an unmapped-PA faulting `cbo.zero` after a pending cached-DDR store |
+| [`clint_window_load.S`](traces/clint_window_load.S) | A load just below 2^35 faults at the 1 GiB default and reaches DDR with a 64 GiB configuration; Sail relocates its CLINT above the physical map in both configurations |
 | [`envcfg_fiom.S`](traces/envcfg_fiom.S) | `menvcfg.FIOM`, `senvcfg.FIOM` and both CBZE bits are writable |
 | [`fence_r0.S`](traces/fence_r0.S) | `fence r,0` retires |
 | [`fp_csr_fs.S`](traces/fp_csr_fs.S) | Pure reads of `fflags`, `frm` and `fcsr` preserve Initial and Clean FS, and writes set FS to Dirty even when the value is unchanged |
-| [`hpm_counters.S`](traces/hpm_counters.S) | Writable machine counter 3, zero-only machine counter/selector 31, and absent user alias 9 |
+| [`hpm_counters.S`](traces/hpm_counters.S) | Writable machine counter 3, zero-only machine counter/selector 31, and user alias 11 (M-mode zero read and write trap; S- and U-mode accesses also trap) |
 | [`imsic_window_load.S`](traces/imsic_window_load.S) | An aligned doubleword load in the IMSIC window reaches the TestRIG device RAM without an access fault |
 | [`instret_nops.S`](traces/instret_nops.S) | NOP and C.NOP count in `minstret` |
 | [`lr_reserved_rs2.S`](traces/lr_reserved_rs2.S) | Reserved `LR.W`/`LR.D` encodings with nonzero `rs2` trap as illegal without creating a reservation; legal `rs2 = 0` forms still pair with `SC` |
@@ -760,12 +808,17 @@ CI's TestRIG jobs replays all of them before its random run.
 | [`lrsc_jump.S`](traces/lrsc_jump.S) | A JAL, JALR, or taken branch between LR and SC keeps the reservation |
 | [`lrsc_older_store.S`](traces/lrsc_older_store.S) | An older store to the other word of the reserved doubleword drains before LR and permits the following SC |
 | [`pte_nonleaf_dau.S`](traces/pte_nonleaf_dau.S) | A non-leaf PTE with D, A, or U set raises a page fault |
+| [`pte_store_load.S`](traces/pte_store_load.S) | PTE stores followed by translated loads across ordered remaps (all four `sfence.vma` forms, full Svinval across both shared-root ASIDs, delayed-data stores, non-leaf and 2 MiB superpage updates, Svvptc invalid-to-valid via `mret`, and valid-to-invalid / read-only faults) and unordered valid-to-valid remaps (no fence, partial Svinval, single-ASID invalidation, and global-leaf ASID-only fence) |
 | [`svinval_sstc.S`](traces/svinval_sstc.S) | Svinval encodings, `mstatus.TVM`/U-mode legality, reserved `SYSTEM` `funct3=000` fields, and Sstc `stimecmp` gating across `menvcfg.STCE` and `mcounteren.TM` |
-| [`svpbmt_pbmte.S`](traces/svpbmt_pbmte.S) | PBMTE readback and PBMT page faults; Sail does not check the uncached alias transport or cache coherence |
+| [`svinval_shared_root.S`](traces/svinval_shared_root.S) | Shared leaf remaps invalidate both ASIDs before switching back; preserves the original seed-1885204601 test with the missing invalidations added |
+| [`svinval_ordered_faults.S`](traces/svinval_ordered_faults.S) | Warm a valid translation, clear its PTE, and require a load page fault after a full Svinval sequence or selective `sfence.vma` |
+| [`svpbmt_nc_io_order.S`](traces/svpbmt_nc_io_order.S) | Spec-ordered scalar Svpbmt NC and IO loads and stores after cached PMA stores to the same physical 4 KiB page, 2 MiB megapage, 1 GiB gigapage, and low-BRAM page across M (`MPRV=S`), S, and U modes |
+| [`svpbmt_pbmte.S`](traces/svpbmt_pbmte.S) | PBMTE readback and PBMT page faults (`svpbmt_nc_io_order.S` checks the spec-ordered NC and IO data path) |
 | [`svnapot_leaf.S`](traces/svnapot_leaf.S) | A 64 KiB NAPOT leaf (N, PPN[3:0] = 1000) translates two of its pages with PPN[3:0] = VA[15:12]; N with another PPN[3:0], in a 2 MiB leaf or in a pointer is a page fault |
 | [`ssu64xl_uxl.S`](traces/ssu64xl_uxl.S) | `mstatus.UXL`/`SXL` and `sstatus.UXL` read 2 and keep 2 when written with 3, 0 and 1 (UXLEN is 64) |
 | [`ssnpm_pmm.S`](traces/ssnpm_pmm.S) | `senvcfg.PMM` WARL (01 keeps the old value); with MPRV and MPP = U, tagged loads, stores and AMOs under Bare (PMLEN 16 and 7) and Sv39, masked faults with the transformed `mtval`, and no masking with MXR set or PMM = 00 |
 | [`sstvala_illegal.S`](traces/sstvala_illegal.S) | Illegal 32-bit and 16-bit instructions write their instruction bits to `mtval` and `stval` |
+| [`va_alias_store_load.S`](traces/va_alias_store_load.S) | Stores through one VA and loads through another mapping the same physical page across distinct page colors, delayed-data and delayed-address stores, mixed widths, cross-line and cross-page misaligned accesses, negative canonical VAs, 4 KiB/2 MiB aliases, cross-ASID switches, low BRAM, and S/U transitions |
 | [`zawrs_ops.S`](traces/zawrs_ops.S) | `wrs.sto` and `wrs.nto` retire in M, S, and U modes and preserve an active `LR.D` reservation |
 | [`zcb_zimop_zcmop_ntl.S`](traces/zcb_zimop_zcmop_ntl.S) | Zcb, Zcmop, Zimop, and Zihintntl encodings in M-mode compared with Sail, plus reserved neighboring encodings that stay illegal |
 | [`zicbom_ops.S`](traces/zicbom_ops.S) | `cbo.clean`, `cbo.flush`, and `cbo.inval` across cached DDR, low BRAM, device windows, and unmapped addresses, with `CBIE`/`CBCFE` WARL checks |

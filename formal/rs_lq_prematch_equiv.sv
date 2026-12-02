@@ -18,7 +18,8 @@
 // ports. The real merger drives MEM_RS's CDB inputs from the raw lanes and
 // early-load token; MEM_RS and the LQ are wired as in the wrapper, including
 // the translation-active muxes on the look-ahead tag, candidate tags and
-// needs-LQ bit, and the direct data-MMU tag port. Every other input is
+// needs-LQ bit, and the direct data-MMU tag port. Every other input,
+// including the back-to-back lanes MEM_RS reads from INT_RS, is
 // unconstrained. MEM_RS asserts (RS_PRETAG_LOCAL_PROOF) that its look-ahead
 // tag is the issue winner's and that the exported ready vectors pick the
 // same entries; the LQ asserts (F_LQ_PREMATCH_PAIR) that every ready-pick
@@ -36,6 +37,8 @@ module rs_lq_prematch_equiv (
   (* anyseq *) logic translation_active;
   (* anyseq *) logic [W-1:0] dmmu_pre_rob_tag;
   (* anyseq *) logic dmmu_pre_needs_lq;
+  (* anyseq *) logic [1:0] b2b_lane_valid;
+  (* anyseq *) logic [1:0][W-1:0] b2b_lane_tag;
   riscv_pkg::cdb_broadcast_t merged_0, merged_1;
   mem_wakeup_merge #(
       .FORMAL_STANDALONE_ENV(1'b0)
@@ -67,11 +70,15 @@ module rs_lq_prematch_equiv (
       .SPECULATIVE_DATA_WRITES(1'b1),
       .BROADCAST_FREE_SOURCE_VALUES(1'b1),
       .FORMAL_STANDALONE_ENV(1'b0),
-      .TRUST_DISPATCH_VALID(1'b1)
+      .TRUST_DISPATCH_VALID(1'b1),
+      .B2B_WAKEUP(1'b1),
+      .B2B_EXTERNAL_LANES(1'b1)
   ) station (
       .i_clk(i_clk),
       .i_cdb(merged_0),
       .i_cdb_2(merged_1),
+      .i_b2b_lane_valid(b2b_lane_valid),
+      .i_b2b_lane_tag(b2b_lane_tag),
       .i_issue_cdb_valid(merged_0.valid),
       .i_issue_cdb_tag(merged_0.tag),
       .i_issue_cdb_2_valid(merged_1.valid),

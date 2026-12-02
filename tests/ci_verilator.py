@@ -77,7 +77,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[sstc_test] or [sscofpmf_test] or [ns16550_irq_console_test] or "
                 "[wfi_mepc_test] or [wfi_drain_mepc_test] or [mret_timer_resume_test] "
                 "or [mtimer_stress] or [wfi_lost_tick] or [irq_mie_window] or "
-                "[ns16550_test] or [clint_test] or "
+                "[ns16550_test] or [clint_test] or [device_shield_test] or "
                 "[linux_irq_ddr_test] or [linux_irq_active_ddr_test] or "
                 "[linux_irq_stack_slot_test] or [linux_irq_find_next_slot_test]"
             ),
@@ -135,7 +135,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
         {
             "name": "Real Programs (Debug and UART)",
-            "timeout_minutes": 270,
+            "timeout_minutes": 300,
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter_extra": {"bram": "[irq_take_hold_test]"},
@@ -219,9 +219,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[pause_test] or [ras_slot_bench] or [ras_repair_bench]",
         },
-        # The VLEN 256 programs share one build, split into two shards to keep
-        # regular BRAM runs well inside the four-hour default timeout. Every
-        # other registry name starting with vec_ selects the second shard.
+        # Vector memory programs, crypto interrupts and scalar comparisons have
+        # dedicated shards. The remaining vec_ names share the arithmetic shard.
         {
             "name": "Real Programs (Vector programs, memory and strides)",
             "coverage": ["bram"],
@@ -241,8 +240,16 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
                 "[vec_mem_test_v256] or [vec_index_test_v256] or [vec_ff_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_debug_partial])"
+                "[vec_debug_partial] or [vec_crypto_irq_test_v128] or "
+                "[vec_crypto_irq_test_v256] or [vec_perf_bench_v)"
             ),
+        },
+        {
+            "name": "Real Programs (Vector crypto interrupts)",
+            "timeout_minutes": 294,
+            "coverage": ["bram"],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[vec_crypto_irq_test_v128] or [vec_crypto_irq_test_v256]",
         },
         {
             "name": "Real Programs (NIC stress)",
@@ -326,7 +333,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[sscofpmf_test] or [ns16550_irq_console_test] or [wfi_mepc_test] or "
                 "[wfi_drain_mepc_test] or [mret_timer_resume_test] or [mtimer_stress] "
                 "or [wfi_lost_tick] or [irq_mie_window] or [irq_take_hold_test] or "
-                "[ns16550_test] or [clint_test] or [linux_irq_ddr_test] or "
+                "[ns16550_test] or [clint_test] or [device_shield_test] or "
+                "[linux_irq_ddr_test] or "
                 "[linux_irq_active_ddr_test] or [linux_irq_stack_slot_test] or "
                 "[linux_irq_find_next_slot_test] or [branch_pred_test] or [c_ext_test] "
                 "or [cf_ext_test] or [call_stress] or [fpu_test] or "
@@ -423,6 +431,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
     ],
     "include": [
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Real Programs (Vector programs, scalar comparisons)",
+                "coverage": [],
+                "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                "pytest_filter": "[vec_perf_bench_v",
+            },
+        },
         # These configurations select their own program layout and DDR
         # geometry. Long runs have their own shards.
         {
@@ -530,8 +547,9 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "[cache_counters_openocd] or [hw_debug_check_openocd]",
             },
         },
-        # The unit benches run serially in two jobs of about equal duration.
-        # tests/test_run_cocotb.py assigns each bench to one of them.
+        # Three unit jobs retain room to grow under the six-hour hosted limit.
+        # tests/test_run_cocotb.py assigns the benches; the fast shard check
+        # budgets them from fixtures/ci_unit_budgets.json, including uploads.
         {
             "mem_config": "bram",
             "shard": {
@@ -547,6 +565,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "name": "Unit Tests B",
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_b",
+                "pytest_filter": "test_unit",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests C",
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_c",
                 "pytest_filter": "test_unit",
             },
         },

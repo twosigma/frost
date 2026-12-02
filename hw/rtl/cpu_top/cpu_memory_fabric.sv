@@ -209,8 +209,13 @@ module cpu_memory_fabric #(
 `else
   wire sim_reset_seen_q = reset_seen_q && axi_reset_seen_q;
 `endif
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q) begin
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q) begin
+`endif
       p_cache_selected_exact : assert (cache_selected == (selected == 0));
     end
 `endif
@@ -263,7 +268,11 @@ module cpu_memory_fabric #(
     if (i_rst) reset_seen_q <= 1'b1;
     if (i_axi_rst) axi_reset_seen_q <= 1'b1;
   end
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (sim_reset_seen_q)
       if (i_rst || i_axi_rst || (reset_seen_q && axi_reset_seen_q)) begin
         p_fetch_response_valid_exact :

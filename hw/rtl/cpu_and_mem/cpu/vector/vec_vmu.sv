@@ -976,6 +976,9 @@ module vec_vmu #(
       end
       c_full_slot : cover (issue_state_q == VMU_SEC_ALLOC && buf_valid_q[alloc_ptr_q]);
       c_complete : cover (o_done);
+      c_done_enters_idle : cover (f_past_valid && !$past(i_rst) && $past(o_done) && o_idle);
+      c_req_stall_reached :
+      cover (f_past_valid && !$past(i_rst) && $past(o_lc_req_valid && !i_lc_req_ready));
     end
   end
 `endif

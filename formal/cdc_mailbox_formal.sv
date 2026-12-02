@@ -206,6 +206,10 @@ module cdc_mailbox_formal #(
       // Reach runtime reset re-assertion after traffic followed by a fresh post-reset round trip.
       c_post_traffic_reset_recovery :
       cover (saw_post_traffic_rst && (dst_rcvd_cnt == 4'd1) && o_src_ready);
+
+      // Reach skewed-reset post-traffic reset recovery and a fresh post-reset round trip.
+      c_skew_post_traffic_reset_recovery :
+      cover (use_nic_rst_skew && saw_post_traffic_rst && (dst_rcvd_cnt == 4'd1) && o_src_ready);
     end
   end
 

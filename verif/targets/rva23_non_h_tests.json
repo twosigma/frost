@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "target": "x3-rva23-non-h",
+  "sail": {
+    "base": "verif/testrig/sail_frost.json",
+    "vector_overlay": "verif/testrig/sail_frost_vlen256.json",
+    "production_overlay": "verif/targets/sail_x3_pma.json",
+    "harness_disabled_profile_flags": [
+      "Ziccamoa",
+      "Ziccrse",
+      "Ssccptr"
+    ],
+    "version": "0.16",
+    "engine_commit": "5e15965a819ca1be9f14d2e8e319e98fd89a557f"
+  },
+  "simulator": {
+    "parameters": {
+      "VECTOR": 1,
+      "VLEN": 256,
+      "VECTOR_ADVERTISE": 1,
+      "MISALIGNED_HW": 1,
+      "ENABLE_CACHED_TIER": 1
+    },
+    "defines": {
+      "FROST_DDR_CAPACITY_LOG2_BYTES": 30
+    },
+    "backing_parameters": {
+      "DDR_MODEL_BYTES": 1073741824
+    },
+    "backing_defines": [
+      "FROST_WIDE_DDR_TEST"
+    ]
+  },
+  "arch_test": {
+    "gitlink": "9c3efe3a3c7f7856443db07746fade4814d48a15",
+    "memory_config": "ddr",
+    "suites": [
+      "I",
+      "M",
+      "A",
+      "F",
+      "D",
+      "C",
+      "B",
+      "K",
+      "Zicond",
+      "Zifencei",
+      "privilege",
+      "D_Zcd",
+      "hints",
+      "CMO",
+      "F_Zfa",
+      "D_Zfa",
+      "Zfh",
+      "Zimop"
+    ],
+    "include_large": true,
+    "nested_fp": "not discovered by the pinned runner",
+    "vector_reference_vlen": 128,
+    "vector_target_usable": false,
+    "assembler_subset_reason": "Keep per-test scalar assembly and link layout equal to committed signatures; enabling V in the DUT does not require vector instructions in each scalar test.",
+    "filters": {
+      "K": [
+        "brev8",
+        "pack",
+        "packh",
+        "packw"
+      ],
+      "privilege": [
+        "ebreak",
+        "ecall",
+        "misalign"
+      ],
+      "CMO": [
+        "cbo.zero"
+      ],
+      "Zfh": [
+        "fcvt.d.h",
+        "fcvt.h.d",
+        "fcvt.h.s",
+        "fcvt.s.h",
+        "flh",
+        "fmv.h.x",
+        "fmv.x.h",
+        "fsh"
+      ]
+    },
+    "excludes": {
+      "Zvk": [
+        "vandn.vx",
+        "vrol.vx",
+        "vror.vx",
+        "vsha2ch-e32",
+        "vsha2cl-e32",
+        "vsm3c",
+        "vsm3me",
+        "vsm4k",
+        "vsm4r"
+      ]
+    }
+  },
+  "commands": {
+    "arch": [
+      "python3",
+      "tests/test_arch_compliance.py",
+      "--all",
+      "--no-sim-filter",
+      "--mem-config",
+      "ddr"
+    ],
+    "testrig": [
+      "python3",
+      "tests/test_testrig.py",
+      "--vlen",
+      "256",
+      "--ddr-capacity-log2-bytes",
+      "30",
+      "--production-pma"
+    ]
+  },
+  "coverage_policy": "These commands run development subsets with production architectural parameters and PMAs. Injected fetch, emulated devices and pinned ACT coverage are explicitly incomplete; no command is a full conformance gate."
+}

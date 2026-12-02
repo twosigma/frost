@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Keep every collected real program in one appropriately sized CI shard."""
+"""Keep every collected program and unit bench in one suitably sized CI shard."""
 
 import json
 import re
@@ -38,10 +38,18 @@ from test_run_cocotb import (
     UNIT_TEST_PARAMS,
     UNIT_TESTS,
     UNIT_TESTS_IN_JOB_B,
+    UNIT_TESTS_IN_JOB_C,
 )
 
 
-VECTOR_SHARDS = frozenset({"Vector programs", "Vector programs, memory and strides"})
+VECTOR_SHARDS = frozenset(
+    {
+        "Vector programs",
+        "Vector programs, memory and strides",
+        "Vector crypto interrupts",
+        "Vector programs, scalar comparisons",
+    }
+)
 SPLIT_DEFAULT_SHARDS = frozenset(
     {
         "Fetch and branch prediction",
@@ -49,6 +57,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "Runtime and other",
         "Vector programs, memory and strides",
         "Vector programs",
+        "Vector programs, scalar comparisons",
         "NIC stress",
         "Memory stress",
     }
@@ -56,6 +65,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
 COMPLEMENT = "Runtime and other"
 SHARD_TITLE_PREFIX = "Real Programs ("
 BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_real_program_budgets.json"
+UNIT_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_unit_budgets.json"
 DEFAULT_TIMEOUT_MINUTES = 240
 TIMEOUT_CEILING_MINUTES = 300
 LONG_PROGRAM_SECONDS = 30 * 60
@@ -186,6 +196,18 @@ def real_program_shards(program_nodes: dict[str, str]) -> list[ProgramShard]:
     return _program_shards(rows, program_nodes)
 
 
+def test_vector_comparisons_use_one_normal_build_shard(
+    real_program_shards: list[ProgramShard],
+) -> None:
+    """Keep all widths together without duplicate tiers or coverage overhead."""
+    comparisons = {f"vec_perf_bench_v{width}" for width in (128, 256, 512)}
+    selected = [shard for shard in real_program_shards if shard.cases & comparisons]
+    assert len(selected) == 1
+    shard = selected[0]
+    assert shard.tier == "bram" and not shard.coverage
+    assert shard.cases == comparisons
+
+
 def test_toggle_shards_partition_covered_real_programs(
     program_nodes: dict[str, str], real_program_shards: list[ProgramShard]
 ) -> None:
@@ -248,7 +270,9 @@ def test_toggle_job_timeouts_fit_budgeted_work() -> None:
         if "excluded_cases" in budget:
             continue
         if name.startswith("Unit Tests"):
-            assert emitted[tier, name]["timeout_minutes"] == ceil(1.8 * observed / 60)
+            assert emitted[tier, name]["timeout_minutes"] == min(
+                360, ceil(1.8 * observed / 60)
+            )
             continue
         parts = budget["parts"]
         if observed > 216 * 60:
@@ -264,6 +288,7 @@ def test_toggle_job_timeouts_fit_budgeted_work() -> None:
             timeout = emitted[tier, child_name]["timeout_minutes"]
             assert timeout == min(360, ceil(1.8 * wall / 60))
             assert timeout > 40, (tier, name, part)
+            assert sum(part["case_seconds"].values()) + 600 < timeout * 60 * 80 // 100
             planned += wall
         assert planned >= observed, (tier, name)
 
@@ -323,8 +348,33 @@ def test_registered_programs_have_one_ci_shard(
                 "debug_fatal_stop_with_engine",
             ) and matches != ["Debug and UART"]:
                 errors.append((name, tier, matches, ["Debug and UART"]))
-            if name.startswith("vec_") and (
-                len(matches) != 1 or matches[0] not in VECTOR_SHARDS
+            if name in (
+                "vec_crypto_irq_test_v128",
+                "vec_crypto_irq_test_v256",
+            ) and matches != ["Vector crypto interrupts"]:
+                errors.append((name, tier, matches, ["Vector crypto interrupts"]))
+            if (
+                name not in ("vec_crypto_irq_test_v128", "vec_crypto_irq_test_v256")
+                and "Vector crypto interrupts" in matches
+            ):
+                errors.append(
+                    (name, tier, matches, "outside the crypto interrupt shard")
+                )
+            if name.startswith("vec_perf_bench_v") and matches != (
+                ["Vector programs, scalar comparisons"] if expected else []
+            ):
+                errors.append((name, tier, matches, "scalar comparison shard"))
+            if (
+                not name.startswith("vec_perf_bench_v")
+                and "Vector programs, scalar comparisons" in matches
+            ):
+                errors.append(
+                    (name, tier, matches, "outside the scalar comparison shard")
+                )
+            if (
+                name.startswith("vec_")
+                and expected
+                and (len(matches) != 1 or matches[0] not in VECTOR_SHARDS)
             ):
                 errors.append((name, tier, matches, sorted(VECTOR_SHARDS)))
             if not name.startswith("vec_") and any(
@@ -470,6 +520,10 @@ def test_program_shards_fit_wall_time_budgets(
             planned = overhead[shard.name] + sum(
                 case_seconds[name] for name in shard.cases
             )
+            assert (
+                sum(case_seconds[name] for name in shard.cases) + 600
+                < timeout * 80 // 100
+            )
             if planned > plan_limit:
                 failures.append(
                     f"{tier} / {shard.name}: {planned}s planned, {plan_limit}s allowed "
@@ -479,14 +533,20 @@ def test_program_shards_fit_wall_time_budgets(
 
 
 def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
-    """Require each unit bench to select one of the two unit-test CI jobs."""
+    """Require one job per bench and measured plans below 80% of the job limit."""
     jobs = [
         job["shard"]
         for job in VERILATOR_MATRIX["include"]
         if job["shard"]["name"].startswith("Unit Tests")
     ]
-    assert [job["name"] for job in jobs] == ["Unit Tests A", "Unit Tests B"]
+    assert [job["name"] for job in jobs] == [
+        "Unit Tests A",
+        "Unit Tests B",
+        "Unit Tests C",
+    ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
+    assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
+    assert not (UNIT_TESTS_IN_JOB_B & UNIT_TESTS_IN_JOB_C), "overlap between B and C"
     assert len(UNIT_TEST_PARAMS) == len(UNIT_TESTS)
     selected: dict[str, list[str]] = {}
     for param in UNIT_TEST_PARAMS:
@@ -510,14 +570,23 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         ]
     wrong = {name: names for name, names in selected.items() if len(names) != 1}
     assert not wrong, f"Unit benches must select exactly one job: {wrong}"
-    counts = [
-        sum(job == [n] for job in selected.values())
-        for n in ("Unit Tests A", "Unit Tests B")
-    ]
-    assert min(counts) > 0
-    # The assignment halves the benches by measured time, so neither job may
-    # hold much more than half of them.
-    assert max(counts) <= 0.6 * len(UNIT_TESTS), counts
+    budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    case_seconds = budgets["case_seconds"]
+    assert case_seconds.keys() == set(UNIT_TESTS), "update unit-bench budgets"
+    assert all(
+        type(seconds) is int and seconds > 0 for seconds in case_seconds.values()
+    )
+    overhead = budgets["job_overhead_seconds"]
+    assert type(overhead) is int and overhead >= 0
+    toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
+    for job in jobs:
+        cases = [name for name, matches in selected.items() if matches == [job["name"]]]
+        assert cases, job["name"]
+        planned = overhead + sum(case_seconds[name] for name in cases)
+        timeout = job.get("timeout_minutes", 360) * 60
+        assert planned < timeout * 80 // 100, (job["name"], planned, timeout)
+        # Unit coverage is identical in regular and manual toggle runs.
+        assert toggle_budgets[job["name"]]["observed_seconds"] == planned
 
 
 def test_shard_time_limits_stay_within_github_and_policy(
