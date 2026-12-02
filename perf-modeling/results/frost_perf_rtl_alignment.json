@@ -1,7 +1,7 @@
 {
   "assumptions_not_claimed_as_rtl_calibration": [
     "Cache stage timing, insertion-LFSR phase, and pipeline stage latencies are abstractions that require cycle-by-cycle calibration.",
-    "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; the SQ launch interval, the C-to-U interval (coherence_release_cycles), and the L2 home's lookup and fill timing are abstractions, and the home's instruction prefetch table and DMA pause are not modeled.",
+    "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; the SQ launch interval and C-to-U interval (coherence_release_cycles) are abstractions. Optional L2 lookup occupancy and sampled room constrain admission; home engine scheduling, same-set claim hazards, transport queues, the instruction prefetch table and DMA pause remain outside the model.",
     "The default DDR endpoint models FROST's single-channel axi_behavioral_memory.sv (LATENCY=80, NUM_SLOTS=max(L2MaxSlots,8)); board DDR4 MIG refresh and bank/row timing require hardware or VIP trace calibration.",
     "Sweep micro-ops are representative pressure patterns, not captured Redis, HTTP, Linux or FaaS execution traces. BRAM CoreMark uses a captured instruction stream but omits wrong-path execution/cache pollution and starts the timed window with empty pipeline/data caches.",
     "The model does not execute the RISC-V ISA, model Sv39 page walks/DMA coherence traffic as workload events, or prove functional RTL equivalence.",

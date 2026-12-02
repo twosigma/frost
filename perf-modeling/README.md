@@ -457,7 +457,7 @@ The `controller` group drives a balanced sequential read stream directly through
 
 ## 12. Model tests and calibration scope
 
-The Fast Python Tests job collects `tests/test_perf_model.py`, `tests/test_perf_memory.py`, `tests/test_perf_workloads.py`, `tests/test_perf_sweep.py`, `tests/test_perf_frontend.py`, and `tests/test_instruction_trace.py`. They cover model invariants, deterministic results, trace contracts, calibration checks, memory channel service, AXI ownership, kernel addresses and dependencies, and controller saturation. The JSON files under `results/` are regression fixtures, not independent RTL validation.
+The Fast Python Tests job collects `tests/test_perf_model.py`, `tests/test_perf_memory.py`, `tests/test_perf_workloads.py`, `tests/test_perf_sweep.py`, `tests/test_perf_frontend.py`, `tests/test_perf_home.py`, and `tests/test_instruction_trace.py`. They cover model invariants, deterministic results, trace contracts, calibration checks, memory channel service, AXI ownership, kernel addresses and dependencies, and controller saturation. The JSON files under `results/` are regression fixtures, not independent RTL validation.
 
 ```bash
 pytest tests/test_perf*.py tests/test_instruction_trace.py -q -p no:cacheprovider
@@ -569,10 +569,23 @@ The board data set predates the L1D hit path. Its configuration explicitly disab
 
 In this historical configuration, the L1D's one-at-a-time controller sets the rate of the sector-adjacent streams: a sequential sector takes a missing lookup, three loads that attach to its endpoint and look up again after the installation, and the installation (plus look-ahead lookups when `l1d_lookahead_hints` is set). With a lookup every cycle instead, the model reads 249 MB/s sequentially and 397 MB/s at a 16-byte stride. For the same reason, two more look-ahead endpoints add 4% to sequential reads with the home's prefetcher on and 21% with it off (with `l1d_lookahead_hints` set), and an LQ of 16 adds nothing without a wider ROB.
 
-With the home's prefetcher on and no look-ahead hints (the default recorded above), the model's sequential 8-byte reads are within 2% of the board, and its 16- and 32-byte strided reads are 19% and 42% faster. With `--set l1d_lookahead_hints=true`, which does not match the RTL, the three are 18%, 30% and 42% faster (156.5, 272.6 and 464.4 MB/s, and 149.6 MB/s on memcpy). With the prefetcher off, the model reads 16% to 30% slower. The model's prefetcher follows the RTL's agent, so the board's hides less latency for a reason the model omits. Candidates are the home's lookup bandwidth (one service engine at half the CPU clock takes demand requests, prefetch lookups, writebacks and completions in turn, while the model's L2 takes a lookup every CPU cycle), the prefetch pause beside the board's Ethernet DMA, the identity's GrantAck, C and U round trip across the clock boundary, the registered room flag, and the DDR4 controller's bank, refresh and turnaround timing. Strided reads at 128 bytes, which neither mechanism covers, depend on the endpoints' lifetime; a DDR latency near 105 cycles matches them and leaves the chase short by about 90 cycles for each page walk, but makes the store streams 30% to 37% faster than the board, a second open item.
+With the home's prefetcher on and no look-ahead hints (the historical default recorded above), sequential reads are within 2% of the measurements, while the 16- and 32-byte strides are 19% and 42% faster. Hints remain a diagnostic option and do not reproduce the historical RTL. The [residual audit](docs/memory_residuals.md) separates shared lookup capacity, DMA pause, identity lifetime, sampled room, DDR service and memcpy, with all ten errors before and after each experiment. It also records the missing captures required to distinguish their contributions.
+
+The historical home has eight service engines sharing an array. Its uncontended tag port accepts once per five home cycles, verified against `699b7068` by `tools/capture_home_lookup.py`; at the data set's 2:1 CPU/home ratio this is ten CPU cycles. `l2_lookup_interval_cycles` adds this occupancy independently of the fitted hit latency. `l2_prefetch_room_delay_cycles` delays both edges of the fill-room indication; actual allocation still checks the live reserve. Defaults of one and zero preserve the archived comparison and the BRAM calibration. These settings represent minimum port occupancy and a delayed admission signal, not all home arbitration or clock-crossing behavior.
+
+The sourced experiments use ten and two respectively and retain `l2_data_cycles=39` and `ddr.latency_cycles=148`. Together they move the 32-byte-stride error from +41.8% to +24.3%, but memcpy from -45.6% to -51.0%. The effects are not additive, and some predictions worsen. The historical configuration remains available unchanged; the separate study records the complete experiments and controls. No latency search is part of the study.
+
+```bash
+./scripts/frost.py run python3 perf-modeling/tools/residual_study.py \
+    --data-set perf-modeling/results/vcu118_sync10i \
+    --out /tmp/residual_study.json
+./scripts/frost.py run python3 perf-modeling/tools/capture_home_lookup.py \
+    --rtl-commit 699b7068 --expected-interval 5 --out /tmp/home_lookup.json
+```
+
 
 ### Open items
 
-- memcpy reads 46% slower than the board (94 against 172 MB/s) without look-ahead hints, against 13% slower with them. The model's hints supplied a share of the copy's read rate that the RTL does not issue, so the board's memcpy rate has another source that the model omits.
+- The historical memcpy comparison remains unresolved: 94 against 172 MB/s, or -45.6%. Shared lookup occupancy worsens it to -51.0%; enabling hints is not an accepted correction. The residual audit specifies the missing executable and paired memory/protocol captures needed to identify the cause.
 - Local BRAM service takes two cycles. CI adds eight cycles outside port occupancy to preserve the measured ten-cycle dependent alias chase; the placement of these intermediate pipeline stages remains approximate.
 - Synthetic workloads retain a one-cycle dependent L0 hit abstraction. Binary-bound BRAM replay uses the measured three-cycle dependent path.

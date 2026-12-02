@@ -247,6 +247,11 @@ class ModelConfig:
     l1d_return_cycles: int = 2
     l2_tag_cycles: int = 3
     l2_data_cycles: int = 6
+    # Shared tag-port occupancy, independent of the request's response latency.
+    # The historical home array has Tags, Select and Reply phases; studies
+    # supply their interval in CPU cycles without changing a fitted latency.
+    l2_lookup_interval_cycles: int = 1
+    l2_prefetch_room_delay_cycles: int = 0
     cache_fill_cycles: int = 1
     cache_response_cycles: int = 1
     alu_cycles: int = 1
@@ -319,6 +324,8 @@ class ModelConfig:
             or self.store_drain_cycles < 1
             or self.l1_write_cycles < 1
             or self.coherence_release_cycles < 0
+            or self.l2_lookup_interval_cycles < 1
+            or self.l2_prefetch_room_delay_cycles < 0
             or min(
                 self.l1d_request_cycles,
                 self.l1d_response_cycles,
@@ -525,6 +532,8 @@ class CacheLevel:
         bimodal_insert: bool = False,
         request_observer: Callable[[int], None] | None = None,
         buffered_writeback: bool = False,
+        lookup_interval_cycles: int = 1,
+        prefetch_room_delay_cycles: int = 0,
     ) -> None:
         """Create an empty cache with the given geometry, miss resources, and latencies.
 
@@ -536,6 +545,12 @@ class CacheLevel:
         writeback slot until acknowledged, as the coherent L1D's frozen PutM
         slots and the home's detached victims do; otherwise the fill waits
         for the writeback.
+
+        lookup_interval_cycles limits shared demand, writeback and prefetch
+        lookups without changing their response latency. A nonzero
+        prefetch_room_delay_cycles samples fill occupancy for admission;
+        allocation still checks the current free count. These options leave
+        same-set claim hazards, engine scheduling and transport queues abstract.
         """
         self.name = name
         if ways < 1 or ways & (ways - 1):
@@ -557,12 +572,18 @@ class CacheLevel:
         self.bimodal_insert = bimodal_insert
         self.request_observer = request_observer
         self.buffered_writeback = buffered_writeback
+        self.lookup_interval_cycles = lookup_interval_cycles
+        self.prefetch_room_delay_cycles = prefetch_room_delay_cycles
+        # Reset deasserts room. Its first sample sees an empty fill table.
+        self._prefetch_mshrs = mshr_count
+        if prefetch_room_delay_cycles:
+            self._sample_prefetch_room(0)
         self.sets: dict[int, list[CacheLine]] = {}
         self.mshrs: dict[int, MissStatus] = {}
         self._used_mshr_slots: set[int] = set()
         self._used_wb_slots: set[int] = set()
         self._wb_lines: dict[int, int] = {}  # writeback slot -> line in flight
-        self._last_accept_cycle = -1
+        self._last_accept_cycle = -lookup_interval_cycles
         self._last_response_cycle = -1
         self.plru: dict[int, int] = {}
         self._insert_lfsr = 0xACE1
@@ -637,14 +658,14 @@ class CacheLevel:
             self.stats["mru_allocations"] += 1
 
     def submit(self, request: Request) -> bool:
-        """Accept at most one tag lookup per modeled cache cycle."""
+        """Accept a lookup only when the shared tag port is available."""
         accepted = self._submit(request)
         if accepted and self.request_observer is not None and request.source == "l1d":
             self.request_observer(request.address // self.line_bytes)
         return accepted
 
     def _submit(self, request: Request) -> bool:
-        if self._last_accept_cycle == self.loop.cycle:
+        if self.loop.cycle < self._last_accept_cycle + self.lookup_interval_cycles:
             self.stats["input_backpressure"] += 1
             return False
         line_address, set_index, tag = self._set_and_tag(request.address)
@@ -733,6 +754,7 @@ class CacheLevel:
             evicted_line_address=evicted_line_address,
         )
         self.mshrs[line_address] = status
+        self._sample_prefetch_room(len(self.mshrs))
         touches = self.stats["mru_allocations"]
         self._touch(set_index, victim_way, allocation=True)
         status.replacement_touched = self.stats["mru_allocations"] != touches
@@ -753,7 +775,7 @@ class CacheLevel:
         free. Otherwise, or when a fill of the line is in flight, the
         prefetch completes having done nothing; it never waits or retries.
         """
-        if self._last_accept_cycle == self.loop.cycle:
+        if self.loop.cycle < self._last_accept_cycle + self.lookup_interval_cycles:
             self.stats["prefetch_port_backpressure"] += 1
             return False
         self._last_accept_cycle = self.loop.cycle
@@ -871,8 +893,29 @@ class CacheLevel:
         responses = [status.primary] + status.waiters
         del self.mshrs[status.line_address]
         self._used_mshr_slots.remove(status.slot)
+        self._sample_prefetch_room(len(self.mshrs))
         for response in responses:
             self._respond(response, ok)
+
+    def _sample_prefetch_room(self, occupied: int) -> None:
+        """Publish each fill-table change after the configured register delay.
+
+        This transports the count, including both allocations and releases.
+        The actual prefetch allocation still checks the current free count.
+        It does not add a delay to demand requests or extend fill ownership.
+        """
+        if self.prefetch_room_delay_cycles:
+            self.loop.after(
+                self.prefetch_room_delay_cycles,
+                lambda: setattr(self, "_prefetch_mshrs", occupied),
+            )
+
+    def prefetch_room(self, reserve: int) -> bool:
+        """Return the sampled room indication used by prefetch admission."""
+        occupied = (
+            self._prefetch_mshrs if self.prefetch_room_delay_cycles else len(self.mshrs)
+        )
+        return self.mshr_count - occupied > reserve
 
     def _respond(self, request: Request, ok: bool = True) -> None:
         response_cycle = max(
@@ -1696,7 +1739,7 @@ class StreamPrefetcher:
                 for ident in range(self.config.l2_prefetch_inflight)
                 if ident not in self.live
             ]
-            room = self.l2.mshr_count - len(self.l2.mshrs) > self.reserve
+            room = self.l2.prefetch_room(self.reserve)
             if entry is not None and free and room:
                 line = entry.line + entry.ahead + 1
                 entry.ahead += 1
@@ -2548,6 +2591,8 @@ class CpuTopMemoryHierarchy:
             config.l2_id_bits,
             bimodal_insert=config.l2_bimodal_insert,
             buffered_writeback=True,
+            lookup_interval_cycles=config.l2_lookup_interval_cycles,
+            prefetch_room_delay_cycles=config.l2_prefetch_room_delay_cycles,
         )
         self.adapter = LineSizeAdapter(
             self.l2, config.l1_line_bytes, config.l2_line_bytes
@@ -4367,7 +4412,7 @@ def rtl_audit() -> dict[str, Any]:
         ],
         "assumptions_not_claimed_as_rtl_calibration": [
             "Cache stage timing, insertion-LFSR phase, and pipeline stage latencies are abstractions that require cycle-by-cycle calibration.",
-            "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; the SQ launch interval, the C-to-U interval (coherence_release_cycles), and the L2 home's lookup and fill timing are abstractions, and the home's instruction prefetch table and DMA pause are not modeled.",
+            "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; the SQ launch interval and C-to-U interval (coherence_release_cycles) are abstractions. Optional L2 lookup occupancy and sampled room constrain admission; home engine scheduling, same-set claim hazards, transport queues, the instruction prefetch table and DMA pause remain outside the model.",
             "The default DDR endpoint models FROST's single-channel axi_behavioral_memory.sv (LATENCY=80, NUM_SLOTS=max(L2MaxSlots,8)); board DDR4 MIG refresh and bank/row timing require hardware or VIP trace calibration.",
             "Sweep micro-ops are representative pressure patterns, not captured Redis, HTTP, Linux or FaaS execution traces. BRAM CoreMark uses a captured instruction stream but omits wrong-path execution/cache pollution and starts the timed window with empty pipeline/data caches.",
             "The model does not execute the RISC-V ISA, model Sv39 page walks/DMA coherence traffic as workload events, or prove functional RTL equivalence.",
