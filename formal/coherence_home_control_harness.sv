@@ -459,13 +459,11 @@ module coherence_home_control_harness #(
           if (home.array.count_q == 3) begin
             assert (f_w4_ultra_rv[0]);
             assert (!f_w4_ultra_rg[0]);
-            for (int w = 0; w < 4; w++)
-            assert (f_w4_ultra_rd0[w] == f_w4_ram[w][home.array.set_q]);
+            for (int w = 0; w < 4; w++) assert (f_w4_ultra_rd0[w] == f_w4_ram[w][home.array.set_q]);
           end else if (home.array.count_q == 2) begin
             assert (f_w4_ultra_rv[1]);
             assert (!f_w4_ultra_rg[1]);
-            for (int w = 0; w < 4; w++)
-            assert (f_w4_ultra_rd1[w] == f_w4_ram[w][home.array.set_q]);
+            for (int w = 0; w < 4; w++) assert (f_w4_ultra_rd1[w] == f_w4_ram[w][home.array.set_q]);
           end else begin
             assert (home.array.count_q == 1);
             for (int w = 0; w < 4; w++) assert (f_w4_rdata[w] == f_w4_ram[w][home.array.set_q]);

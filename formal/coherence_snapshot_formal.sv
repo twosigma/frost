@@ -151,7 +151,9 @@ module coherence_snapshot_formal #(
   wire grant_ready = grant_ready_en && phase_q == Grant && (transaction_q != 0 || installed_second);
   wire dma_write = transaction_q == 3;
   wire [255:0] expected = {
-    240'd0, transaction_q == 4 ? dma_write_byte : 8'd0, transaction_q == 0 ? first_byte : second_byte
+    240'd0,
+    transaction_q == 4 ? dma_write_byte : 8'd0,
+    transaction_q == 0 ? first_byte : second_byte
   };
   always_comb begin
     agent_request = '0;

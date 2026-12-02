@@ -82,7 +82,7 @@ module coherence_store_home_formal #(
   logic [6:0] first_extra_mask_q;
   logic [4:0] mem_oldest_id_q;
   logic store_go, mem_go, agent_go, mem_order_low;
-  logic [6:0] extra_write_mask;
+  logic [ 6:0] extra_write_mask;
   logic [55:0] extra_write_data;
   logic mem_req_ready, agent_g_ready, agent_u_ready;
   logic read_ready, cut_admit_ready, cut_inval_done;
@@ -218,7 +218,7 @@ module coherence_store_home_formal #(
       for (int id = 0; id < 32; id++) if (memory_pending_q[id]) response_id = 5'(id);
     end
     response_valid = |memory_pending_q && mem_go;
-    response_data = '0;
+    response_data  = '0;
     if (memory_watched_q[response_id]) response_data[8*watched[5:0]+:8] = memory_byte_q;
   end
   always_ff @(posedge i_clk) begin

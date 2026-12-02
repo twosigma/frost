@@ -333,9 +333,9 @@ module vec_hold_rows_formal #(
                                    input logic [6:0] lo, input logic [6:0] hi);
     logic [PA-1:0] a_start, a_end, r_start, r_end;
     a_start = block_access ? a - (a % 64) : a;
-    a_end   = block_access ? a_start + 63 : a + PA'((1 << sz) - 1);
+    a_end = block_access ? a_start + 63 : a + PA'((1 << sz) - 1);
     r_start = {p, lo, 5'd0};
-    r_end   = {p, hi, 5'd31};
+    r_end = {p, hi, 5'd31};
     // Raw AGU addresses can wrap modulo 2^PA (e.g. a faulting size-8 access at
     // the top of PA); the touched byte set is then [a_start, max_PA] U [0, a_end].
     seg_hit = v && ((a_start <= a_end) ?

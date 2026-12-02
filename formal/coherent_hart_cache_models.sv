@@ -141,7 +141,7 @@ module coherence_l1d #(
   wire evict = 1'b0;
 `elsif COH_MAINT_FOUR
   logic four_records_q = 0;
-  wire install = four_records_q;
+  wire  install = four_records_q;
 `ifdef COH_MAINT_FREE_COVER
   wire evict = four_records_q && !put_q;
 `else
