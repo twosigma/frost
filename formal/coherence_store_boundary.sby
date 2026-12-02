@@ -89,7 +89,8 @@ bmc_amo_same_fatal: timeout 3000
 bmc_amo_other_fatal: timeout 4800
 bmc_load_same_probe_launch: timeout 3600
 bmc_probe_kept_same: timeout 6900
-probe_parts: timeout 21000
+bmc_probe_kept_other_flow: timeout 21000
+bmc_probe_kept_other_value: timeout 13500
 # The SC handoff BMC takes about 45 minutes; CI runners take up to about 2.2
 # times as long.
 bmc_sc: timeout 6000

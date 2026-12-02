@@ -294,7 +294,8 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_amo_other_fatal` | 4,800 / 80 |
 | `coherence_store_boundary` | `bmc_load_same_probe_launch` | 3,600 / 60 |
 | `coherence_store_boundary` | `bmc_probe_kept_same` | 6,900 / 115 |
-| `coherence_store_boundary` | `bmc_probe_kept_other_flow`, `bmc_probe_kept_other_value` | 21,000 / 350 each (provisional) |
+| `coherence_store_boundary` | `bmc_probe_kept_other_flow` | 21,000 / 350 (provisional) |
+| `coherence_store_boundary` | `bmc_probe_kept_other_value` | 13,500 / 225 |
 | `coherence_store_boundary` | `bmc_sc` | 6,000 / 100 |
 
 Each bounded store-home case has a 15-minute allowance, at least twice
@@ -727,14 +728,19 @@ unnamed assertions. The probe flow group is the complement of `p_load_value`.
 with the original models recorded in
 `tests/fixtures/formal_control_partitions.json`. It elaborates each original
 model, applies the groups' actual Yosys selections, and requires their disjoint
-union to equal all 218 or 23 original assertions. It also checks identical
-assumption and cover sets. Negative checks reject missing or overlapping
-assertions, added assumptions, changed commands and reduced depths.
+union to equal all 218 or 23 original assertions. It pins the original property
+cell identities and checks identical assumption and cover sets. Negative checks
+reject missing or overlapping assertions, added assumptions, changed commands
+and reduced depths.
 
-Fresh per-group measurements are required before the provisional 21,000-second
-limits and measured CI plans can certify a budget. Historical conjunction
-measurements are retained here as context and are not borrowed for their
-successor groups.
+The independent `bmc_probe_kept_other_value` task passed all 80 frames in
+6,126.652 seconds in the pinned container, including runner startup and
+artifact validation, with no reuse or queue pauses. Its 13,500-second limit
+exceeds 2.2 times that result. The 300-minute allowance-sized job charges
+13,500 + 600 = 14,100 seconds, below its 14,400-second policy threshold.
+The remaining groups retain provisional 21,000-second limits and measured
+plans pending completed measurements. Historical conjunction measurements
+are context and are not borrowed for successor groups.
 
 The remaining feasible margin increases retain models, engines, depths and
 properties: hart snapshot residual uses 13,500 seconds; full-line and

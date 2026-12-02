@@ -2091,9 +2091,9 @@ jobs:
               coherence_store_boundary and probe and other and not other_value
             timeout_minutes: 360
           - shard: Store boundary probe launch other value
-            budget_convention: measured
+            budget_convention: allowances
             pytest_filter: coherence_store_boundary_bmc_probe_kept_other_value
-            timeout_minutes: 360
+            timeout_minutes: 300
           - shard: Store boundary probe launch same
             budget_convention: measured
             pytest_filter: >-

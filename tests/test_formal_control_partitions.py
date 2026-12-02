@@ -15,6 +15,7 @@
 """Check independent control proofs against their original prepared models."""
 
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import replace
@@ -114,6 +115,14 @@ def test_control_partition_assertion_union(target: str, tmp_path: Path) -> None:
 
     for kind in kinds:
         assert len(selected("original", kind)) == contract[kind]
+        # Ignore generated numeric suffixes while retaining every source
+        # identity and its multiplicity across elaborated instances.
+        identities = sorted(
+            re.sub(r"\$\d+$", "", cell) for cell in selected("original", kind)
+        )
+        assert identities == contract["property_cells"][kind], (
+            f"original {kind} identities changed"
+        )
     check_union(
         selected("original", "assertions"),
         [selected(name, "assertions") for name in groups],
@@ -128,7 +137,9 @@ def test_control_partition_assertion_union(target: str, tmp_path: Path) -> None:
         }
 
 
-@pytest.mark.parametrize("fault", ["missing", "extra", "overlap", "empty"])
+@pytest.mark.parametrize(
+    "fault", ["missing", "extra", "replacement", "overlap", "empty"]
+)
 def test_control_partition_union_rejects_lost_coverage(fault: str) -> None:
     """Exercise omissions, accidental additions and overlapping selections."""
     original = {"ownership", "grant", "value"}
@@ -136,6 +147,9 @@ def test_control_partition_union_rejects_lost_coverage(fault: str) -> None:
     if fault == "missing":
         groups[0].remove("grant")
     elif fault == "extra":
+        groups[0].add("unrelated")
+    elif fault == "replacement":
+        groups[0].remove("grant")
         groups[0].add("unrelated")
     elif fault == "overlap":
         groups[0].add("value")
