@@ -412,6 +412,7 @@ int main(void)
 
     uart_puts("\r\n=== S-mode interrupt take latency ===\r\n");
     set_trap_handler(&m_trap_handler);
+    csr_set(0x30c, 1ul << 58); /* mstateen0.IMSIC grants S claims through stopei. */
 
     /* Dependent chase through 16 MiB of DDR (more than the L2), one node per
      * 64 KiB + 64 B so consecutive nodes use different sets. */

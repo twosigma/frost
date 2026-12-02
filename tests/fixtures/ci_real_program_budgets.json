@@ -202,6 +202,7 @@
       "spanning_test": 29,
       "sprintf_test": 536,
       "sscofpmf_test": 430,
+      "ssstateen_test": 900,
       "sstc_test": 130,
       "sstvala_fault_test": 319,
       "sstvala_test": 969,
@@ -426,6 +427,7 @@
       "spanning_test": 21,
       "sprintf_test": 930,
       "sscofpmf_test": 255,
+      "ssstateen_test": 1200,
       "sstc_test": 84,
       "sstvala_fault_test": 133,
       "sstvala_test": 329,
@@ -580,6 +582,7 @@
     }
   },
   "projection_notes": {
-    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements."
+    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements.",
+    "ssstateen_test": "Reserve 900 seconds for BRAM and 1200 for DDR for the state-enable CSR matrix. These are conservative planning estimates; replace them with hosted measurements."
   }
 }

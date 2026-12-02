@@ -2436,6 +2436,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Svinval selective sinval.vma forms, batched PTE updates, TVM and U-mode rules"
         ),
     ),
+    "ssstateen_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="ssstateen_test",
+        nic_mac_clocks=False,
+        extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
+        description=(
+            "Smstateen/Ssstateen reset, all CSR forms and WARL bits, M/S/U "
+            "access gates, AIA selectors and denied-access side effects"
+        ),
+    ),
     "imsic_csr_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",

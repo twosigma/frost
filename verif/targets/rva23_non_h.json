@@ -34,7 +34,7 @@
   },
   "device_tree": {
     "source": "linux/buildroot-external/board/frost/frost_boot_image.py",
-    "isa": "rv64imafdcv_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbs_zcb_zcmop_zkt_zvbb_zvbc_zve32f_zve32x_zve64d_zve64f_zve64x_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvl32b_zvl64b_zvl128b_zvl256b_smaia_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc",
+    "isa": "rv64imafdcv_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbs_zcb_zcmop_zkt_zvbb_zvbc_zve32f_zve32x_zve64d_zve64f_zve64x_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc",
     "isa_extensions": [
       "i",
       "m",
@@ -95,11 +95,13 @@
       "zvl128b",
       "zvl256b",
       "smaia",
+      "smstateen",
       "ssaia",
       "ssccptr",
       "sscofpmf",
       "sscounterenw",
       "ssnpm",
+      "ssstateen",
       "sstc",
       "sstvala",
       "sstvecd",
@@ -1493,7 +1495,8 @@
       },
       "advertisement": {
         "isa_tokens": [
-          "ssnpm"
+          "ssnpm",
+          "ssstateen"
         ],
         "discovery": "riscv,isa and riscv,isa-extensions"
       },
@@ -2067,7 +2070,8 @@
       },
       "advertisement": {
         "isa_tokens": [
-          "ssnpm"
+          "ssnpm",
+          "ssstateen"
         ],
         "discovery": "riscv,isa and riscv,isa-extensions"
       },
@@ -2192,11 +2196,11 @@
       "profiles": [
         "RVA23S64"
       ],
-      "status": "pending",
-      "note": "pending (implementation in progress)",
+      "status": "implemented",
+      "note": "Supervisor state-enable CSRs have machine controls; H-mode state is excluded.",
       "enable": {
         "parameters": {},
-        "condition": "Supervisor state-enable CSRs and machine state-enable controls are being implemented. H-mode state is excluded.",
+        "condition": "Always enabled for RV64 M/S/U. Each mstateenN.SE bit independently controls its zero-only sstateenN CSR.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
           "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
@@ -2204,19 +2208,24 @@
         ]
       },
       "advertisement": {
-        "isa_tokens": [],
-        "discovery": "Not advertised as an ISA token."
+        "isa_tokens": [
+          "ssstateen"
+        ],
+        "discovery": "Advertised in both device-tree ISA properties."
       },
       "sail": {
         "path": "extensions.Stateen.Ssstateen.supported",
-        "value": false
+        "value": true
       },
       "tests": {
-        "existing": [],
+        "existing": [
+          "sw/apps/ssstateen_test/main.c",
+          "verif/testrig/traces/ssstateen.S"
+        ],
         "routes": [
           "T6"
         ],
-        "gap": "No executable support tests while unimplemented or excluded."
+        "gap": "The pinned architecture tests have no state-enable suite. CPU tests cover all registers and privileges; Sail comparison excludes AIA, which Sail does not model."
       }
     },
     {
@@ -3269,7 +3278,8 @@
       },
       "advertisement": {
         "isa_tokens": [
-          "smaia"
+          "smaia",
+          "smstateen"
         ],
         "discovery": "riscv,isa and riscv,isa-extensions"
       },
@@ -4247,6 +4257,41 @@
           "T6"
         ],
         "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Smstateen",
+      "category": "machine-support",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Machine controls support Ssstateen and gate implemented environment and AIA state; Smstateen is not an RVA23S64 mandate.",
+      "enable": {
+        "parameters": {},
+        "condition": "Always enabled. mstateen0 mask 0xDC00000000000000; mstateen1-3 mask 0x8000000000000000; all reset to zero.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
+          "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "smstateen"
+        ],
+        "discovery": "Advertised in both device-tree ISA properties; machine firmware can probe the CSRs."
+      },
+      "sail": {
+        "path": "extensions.Stateen.Smstateen.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "sw/apps/ssstateen_test/main.c",
+          "verif/testrig/traces/ssstateen.S"
+        ],
+        "routes": [
+          "T6"
+        ],
+        "gap": "Pinned architecture tests have no state-enable suite. Directed CPU tests cover all registers and privileges; Sail comparison covers the fields it models, excluding AIA."
       }
     }
   ],

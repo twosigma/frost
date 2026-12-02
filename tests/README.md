@@ -47,6 +47,12 @@ checks the original compressed encoding in `mtval` for reserved neighbors.
 The decompressor bench compares all 65,536 inputs with a specification oracle
 and the Python predecode mirror.
 
+The `ssstateen_test` application checks all eight Smstateen/Ssstateen CSRs
+in M, S and U, every WARL bit, reset, all write forms, independent SE gates,
+AIA selector permissions, absent H/high halves and denied-write effects.
+Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
+the Interrupts shard for both memory tiers and in the DDR toggle partition.
+
 ## Fast checks
 
 The [non-H RVA23 target check](../verif/README.md#non-h-rva23-target) compares

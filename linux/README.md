@@ -170,6 +170,12 @@ directly through Sstc (`stimecmp`) instead of an SBI call.
 
 ## Advertised ISA
 
+All configurations advertise `smstateen` and `ssstateen` in both
+`riscv,isa` and `riscv,isa-extensions`, including the default X3 build.
+Smstateen describes the machine controls implemented by FROST; Ssstateen
+is the supervisor component of RVA23S64's Sha aggregate. H and
+Sha are not advertised. See the [state-enable CSR masks](../hw/rtl/cpu_and_mem/cpu/README.md#state-enable-csrs).
+
 The X3 device tree and the opt-in VCU118 vector device tree (`--vector` on
 `frost_boot_image.py` and `load_software.py`, and
 `boards/vcu118/dts/frost_vcu118_vector.dts`) advertise V with Zvbb, Zvbc,

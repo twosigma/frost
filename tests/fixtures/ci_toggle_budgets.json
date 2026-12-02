@@ -427,7 +427,8 @@
             "wfi_mepc_test": 58,
             "wfi_drain_mepc_test": 220,
             "mret_timer_resume_test": 37,
-            "mtimer_stress": 1290
+            "mtimer_stress": 1290,
+            "ssstateen_test": 1800
           }
         },
         {
@@ -506,5 +507,8 @@
         }
       ]
     }
+  },
+  "projection_notes": {
+    "ssstateen_test": "Reserve 1800 seconds in the DDR controller and timer part for the state-enable CSR matrix; this is a planning estimate pending a hosted toggle run."
   }
 }

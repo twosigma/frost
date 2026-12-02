@@ -338,7 +338,9 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
     assert 'mmu-type = "riscv,sv39";' in dts
     for ext in (
         "smaia",
+        "smstateen",
         "ssaia",
+        "ssstateen",
         "sscofpmf",
         "ssnpm",
         "sstc",
