@@ -11,12 +11,15 @@ The ROB's `is_varith` allocation flag is broader: it also excludes vector
 memory and scalar-result operations from two-wide commit, so it is not a
 VIQ-consumer classification.
 
-An allocation fault clears only this queue-consumer flag. It does not clear
-the arithmetic class used for completion. Crypto element groups still need
-head service to deliver their CDB completion, even when dispatch has already
-recorded an illegal-instruction exception. The ROB takes that exception only
-after completion; removing head service would leave the entry unfinished.
-The exception prevents retirement into the VIQ.
+An allocation fault clears only this queue-consumer flag (`head_uses_viq_q`).
+It does not clear the completion path for any `RS_NONE` vector class that can
+fault at allocation: FP scalar-operand arithmetic (`VARITH_F`) and crypto
+element groups (`VARITH_C`) retain head service, and integer or FP scalar
+results (`VTOX`, `VTOF`) retain off-head operand read and CDB completion,
+even when dispatch has already recorded an illegal-instruction exception.
+The ROB takes that exception only after completion; clearing those paths
+would leave the entry unfinished. The recorded exception prevents
+architectural retirement, `vstart` updates and insertion into the VIQ.
 
 A shielded device access is scalar, so its head consumer flag is clear and
 queue pressure does not stop its retirement. When its registered commit

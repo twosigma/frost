@@ -1003,10 +1003,6 @@ bits of architectural `vl` and `vstart` before retirement. The engine reads
 all four elements of each source before writing the group, preserves prestart
 and tail elements, and uses a fixed sequence for a given instruction and
 configuration. Masked carry-less multiply suppresses only the destination write.
-Element groups retain this head-completion path when dispatch records an
-allocation fault. The fault excludes them from the queue-space hold and from
-retirement into the VIQ, while the CDB completion lets the ROB take the
-recorded exception.
 The four scalar moves execute with any `vstart`, where the specification would
 also permit a trap: `vmv.x.s` and `vfmv.f.s` read element zero, and `vmv.s.x`
 and `vfmv.s.f` write element zero when `vstart < vl`, including
@@ -1021,14 +1017,16 @@ for the rest of the vector backend to empty; they retire alone in slot 1
 because `vec_unit` observes only the slot-1 commit bus for `o_vtox_commit`
 (`vtype` legality is checked at dispatch). Only `vcpop.m` and `vfirst.m` take
 extra cycles to mask, count or scan and combine the 64-bit blocks.
-Allocation faults retain the completion path for every vector class using
-`RS_NONE`: FP scalar-operand arithmetic (`VARITH_F`), crypto element groups
-(`VARITH_C`), integer scalar results (`VTOX`) and FP scalar results (`VTOF`).
-The ROB records the allocation exception but waits for CDB completion before
-taking it. The vector unit's operand read or head service supplies that
-completion; the recorded exception prevents architectural retirement and VIQ
-insertion. Integer vector arithmetic completes through its integer reservation
-station even when allocation has already recorded a fault.
+Allocation faults retain the completion path for every `RS_NONE` vector class
+that can fault at allocation: FP scalar-operand arithmetic (`VARITH_F`) and
+crypto element groups (`VARITH_C`) keep head service, and integer and FP
+scalar results (`VTOX`, `VTOF`) keep off-head operand read and CDB completion.
+The ROB records the allocation exception and waits for CDB completion before
+taking it; the fault excludes arithmetic classes from the queue-space hold,
+and the recorded exception prevents architectural retirement, `vstart` updates
+and VIQ insertion. `VARITH` and `VARITH_X` (including vector-vector FP)
+complete through the integer reservation station even when allocation has
+already recorded a fault.
 Scalar integer programs, including CoreMark, do not enter these states.
 Retiring these scalar-result instructions clears
 `vstart`, dirtying VS only if that changes it. Saturation from active,
