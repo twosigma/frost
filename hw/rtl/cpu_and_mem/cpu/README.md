@@ -1505,6 +1505,31 @@ boundary only near one.
 
 ## Verification
 
+`cpu_ooo` checks completion ownership on every active edge after observing
+reset. Every valid ROB entry with stored `done=0` must have a physical owner:
+an RS row or issue register, the FP dispatch buffer, a live FU pipeline or
+result adapter, a load queue, address-translation stage, pending SC, precise
+uncached store or memory completion stage, vector extraction allocation,
+pending or active state, or a vector head-service flag.
+Both registered CDB lanes, direct store completion and branch resolution
+count on the edge that writes done. The exact ROB flush-clear predicate
+also counts, so a partial flush does not excuse a surviving older entry.
+Ordinary stores waiting for retirement, committed stores and commit-only
+vector metadata cannot own a ROB completion. Misaligned assists start from
+an already-completed exceptional head and remove it by flush before executing
+outside the ROB.
+
+The assertion reports the missing tag, current head, head PC and
+exception bit. It is under `ifndef SYNTHESIS`, including its reset arming
+register and combinational masks, and is enabled in simulation and formal
+elaborations. There are no synthesized ports, registers or datapath changes.
+The check establishes retained ownership, not bounded progress: a retained
+owner can still wait indefinitely for an external response or a broken
+scheduler. It also does not check retirement of already-completed entries.
+`vec_alloc_fault_test` exercises the faulted vector classes through the full
+core; removing their completion-class flags makes this check fail as soon
+as the allocated entry has no owner.
+
 The [simulation cover points](../../../../tests/README.md#cover-points)
 of the page-table walker count a walk discarded on the edge that accepts
 or answers its PTE read, and a bus error on an interior PTE read. Those of
