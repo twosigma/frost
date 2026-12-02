@@ -1189,6 +1189,8 @@ def test_advertised_isa_lists_agree() -> None:
         "Sstc",
         "Smaia",
         "Ssaia",
+        "Smstateen",
+        "Ssstateen",
         "Sscofpmf",
         "Sstvala",
         "Svade",

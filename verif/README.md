@@ -18,8 +18,8 @@ configuration: RV64, one hart, VLEN 256, ELEN 64, hardware misalignment in
 1 GiB of coherent cached DDR, and the complete DDR NC/IO alias. It lists every
 RVA23U64 and RVA23S64 extension and option, its implementation status,
 enabling configuration, software advertisement, test sources and acceptance
-route. H and its dependent state are excluded. Ssstateen is pending
-(implementation in progress), including the machine state-enable controls.
+route. Ssstateen, with the Smstateen machine controls, is implemented for
+M/S/U. H and its dependent state remain excluded.
 The checker derives its expected status from the CSR existence map. An
 implemented status records source evidence, not certification.
 
