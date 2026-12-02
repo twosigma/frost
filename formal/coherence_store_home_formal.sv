@@ -86,6 +86,8 @@ module coherence_store_home_formal #(
   logic [55:0] extra_write_data;
   logic mem_req_ready, agent_g_ready, agent_u_ready;
   logic read_ready, cut_admit_ready, cut_inval_done;
+  logic mem_valid, mem_write;
+  logic agent_valid, agent_ready, agent_g_valid, agent_c_valid, agent_c_ready, agent_u_valid;
   if (FREE_SCHEDULE) begin : gen_free_schedule
     // Unrestricted per-cycle primary inputs for schedule, backpressure,
     // masks, and memory response timing/ordering in safety verification.
@@ -200,7 +202,6 @@ module coherence_store_home_formal #(
             (finished_q && (!PRESSURE || (read_done_q && pressure_seen_q && load_grant_q))));
     end
   end
-  logic mem_valid, mem_write;
   logic [ 31:0] mem_addr;
   logic [511:0] mem_data;
   logic [ 63:0] mem_mask;
@@ -260,7 +261,6 @@ module coherence_store_home_formal #(
   coh_c_t agent_completion;
   coh_u_t agent_release;
   logic [5:0] agent_tid_q;
-  logic agent_valid, agent_ready, agent_g_valid, agent_c_valid, agent_c_ready, agent_u_valid;
   logic agent_offer_q;
   wire agent_eligible = !requested_q && !finished_q && (bootstrap ? cycle_q >= 8 :
       PRESSURE ? load_grant_q : acknowledged_q == 2 && !pending);

@@ -258,6 +258,7 @@ module async_fifo #(
   logic f_saw_runtime_rst = 1'b0;
   logic f_saw_wr_first_skew = 1'b0;
   logic f_saw_rd_first_skew = 1'b0;
+  logic f_seen, f_delivered;
   wire  f_i_clk_rose = f_init_done && !f_prev_i_clk && i_clk;
   wire  f_o_clk_rose = f_init_done && !f_prev_o_clk && o_clk;
   wire  f_new_rst = f_init_done && !f_in_rst_ep &&
@@ -342,7 +343,6 @@ module async_fifo #(
   // popped, with its data intact.
   (* anyconst *) logic [PtrBits-1:0] f_watch;
   logic [PtrBits-1:0] f_pushes, f_pops;
-  logic f_seen, f_delivered;
   logic [DATA_WIDTH-1:0] f_data;
   initial begin
     f_pushes = '0;

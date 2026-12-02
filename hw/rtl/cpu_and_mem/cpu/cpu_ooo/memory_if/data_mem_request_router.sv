@@ -951,7 +951,7 @@ module data_mem_request_router #(
           cover_var_uncached_read_enable :
           cover (o_uncached_read_enable && (lq_live_read_accepted || lq_pending_read_accepted));
           cover_var_uncached_write_stop :
-          cover (i_fatal_stop && !i_sq_mem_write_is_cached && i_sq_mem_write_en);
+          cover (i_block_new_requests && !i_sq_mem_write_is_cached && i_sq_mem_write_en);
         end
       end
     end

@@ -103,6 +103,7 @@ module vec_hold_rows_formal #(
   logic [D-1:0][1:0] size_q;
   logic [D-1:0][PA-1:0] addr_c;
   logic [D-1:0][1:0] size_c;
+  logic [D-1:0] s_valid, s_atomic, s_block, s_ak, s_valid_p, s_ak_p, s_ak_pp;
   always_comb
     for (int i = 0; i < D; i++) begin
       addr_c[i] = (s_valid[i] && s_ak[i]) ? addr_q[i] : addr_in[i];
@@ -113,7 +114,6 @@ module vec_hold_rows_formal #(
 
   // Ghost state
   logic [7:0] gseq, gh;
-  logic [D-1:0] s_valid, s_atomic, s_block, s_ak, s_valid_p, s_ak_p, s_ak_pp;
   logic [D-1:0][7:0] s_seq;
   logic [V-1:0] v_live, v_ret, v_known, v_known_p;
   // A table entry the last flush removed, live for its cleanup cycle.

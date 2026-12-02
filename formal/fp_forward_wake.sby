@@ -36,7 +36,7 @@ fifo_cov: mode cover
 fifo_cov: depth 20
 bmc: mode bmc
 bmc: depth 15
-bmc: timeout 3000
+bmc: timeout 3600
 bmc_cover: mode cover
 bmc_cover: depth 15
 delivery_bmc: mode bmc

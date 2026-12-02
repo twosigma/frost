@@ -281,7 +281,7 @@ module line_client_link #(
       cover (resp_valid && !home_write_q[resp_id] && (resp_data != 256'h0));
       cover_nonzero_write_payload :
       cover (d_take && (home_d.opcode == coherence_pkg::DMAWrite) &&
-             (home_d.data != 256'h0) && (home_d.mask != 32'h0) && home_d.non_alloc);
+             (home_d.wdata != 256'h0) && (home_d.mask != 32'h0) && home_d.non_alloc);
       cover_fatal_stop_live : cover (i_fatal_stop && (|owed_q));
     end
   end

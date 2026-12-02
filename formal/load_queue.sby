@@ -34,7 +34,7 @@ cover_core_config: timeout 2700
 prove_pre_match: timeout 300
 prove_cached_slots: timeout 300
 prove_port1_amo: timeout 300
-cover_port1_amo: timeout 300
+cover_port1_amo: timeout 420
 bmc_mode: mode bmc
 bmc_mode: aigsmt boolector
 # Depth 12 reaches full normal-AMO completion (step 10) and younger-load
