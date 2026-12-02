@@ -81,8 +81,10 @@ stored reads, owner reuse and reset, with six covers. Executor checks compare
 dependent chains with SoftFloat across rounding modes, exceptional operands,
 source/destination aliases, scalar forms and NaN boxing, short producers,
 masked/restarted producers and consumers, changed candidate geometry, repeated
-owner reuse and reset. The complete instruction matrix continues to exercise
-all supported geometries at each VLEN and VRF read mode.
+owner reuse and reset. Directed cases also check shrinking same-register writers
+followed by a longer consumer, and two live producers supplying separate consumer
+sources through the VRF refresh and forwarding paths. The complete instruction
+matrix continues to exercise all supported geometries at each VLEN and VRF read mode.
 
 ## Matched executable measurements
 
@@ -138,7 +140,7 @@ Exposed memory admission in GEMV remains 3,328/1,664/832 clocks, and in GEMM
 remains 1,872/936/936 clocks. This change does not claim the separate proposed
 three-clock reduction in memory-command head admission.
 
-The fast-suite history check uses this task's pinned base. At qualification time,
+The fast-suite history check uses this change's base. At qualification time,
 `origin/main` is `39f1f14831f17d66add2d7f3e5d130248d307d4a`; it has separately
 removed SHA-256 exceptions at all three widths. Those unchanged losses remain
 on the pinned base and this candidate. The default history check against that

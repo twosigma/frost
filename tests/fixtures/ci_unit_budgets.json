@@ -462,9 +462,9 @@
       "vec_fd_fma": 55.0,
       "vec_fp_lane": 49.0,
       "vec_fp_contexts": 19.0,
-      "vec_fp_overlap_v128": 81.0,
-      "vec_fp_overlap_v256": 102.0,
-      "vec_fp_overlap_v512": 73.0,
+      "vec_fp_overlap_v128": 60.0,
+      "vec_fp_overlap_v256": 62.0,
+      "vec_fp_overlap_v512": 65.0,
       "vec_fp_vmu_v128": 55.0,
       "vec_fp_vmu_v256": 73.0,
       "vec_fp_vmu_v512": 113.0
@@ -474,7 +474,7 @@
       "verif/cocotb_tests/vector/test_vec_fp_lane.py": "4178ac4a07ecd0bf691ad52f44f7ab02b94baffdb752a56de591dafb4e8a5cc4",
       "verif/cocotb_tests/vector/test_vec_fp_exec.py": "70bb874d3d355f04564f60c6913c41a2a5a8e9c6d5ecee77d3abc6a6d178055d",
       "verif/cocotb_tests/vector/test_vec_fp_contexts.py": "9bdcc429f68c18a0cd2bdac27518be7a3da68ae4dea1b2176105e1da10de5587",
-      "verif/cocotb_tests/vector/test_vec_fp_overlap.py": "cbfcd8bce1a38cd0e08412ea5b2d203e8265755a7251c19b02dbd5f6a68983e3",
+      "verif/cocotb_tests/vector/test_vec_fp_overlap.py": "b62d98b458ddaec59cd5a5328a9757be0276429dff404bcadf3d840e0a4029bc",
       "verif/cocotb_tests/vector/test_vec_fp_vmu.py": "363ff7e305cdcdd4eab51493018f1963eb2a1a5ac704fbf3fda15b15599b5ab7"
     }
   }

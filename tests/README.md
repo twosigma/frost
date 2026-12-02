@@ -1722,7 +1722,10 @@ FP32/64 arithmetic, vector and scalar forms, all rounding modes, exceptional
 values, scalar NaN boxing, source aliases and repeated destination reuse. Prepared candidates
 check first-beat recurrence, rounded return-to-launch distance, replacement,
 changed geometry, withdrawal and intervening writes. Incomplete producers, mismatched element
-widths, and longer, masked or restarted consumers check the dependency fallback. The
+widths, and longer, masked or restarted consumers check the dependency fallback.
+Directed multi-producer cases check shrinking writers to one register followed
+by an intermediate-length consumer, and a consumer reading two live destinations
+through a VRF refresh and rounded forwarding. The
 `vec_fp_vmu_v*` benches check independent progress and conflicting load/store
 masks, plus a scalar read waiting for its FP destination while unrelated FP
 work continues. These composed checks run at VLEN 128, 256 and 512.

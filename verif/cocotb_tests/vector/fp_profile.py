@@ -130,7 +130,7 @@ async def capture(dut: Any, clock: Any, path: str) -> None:
         "vmu_buf_ready_q": vmu.buf_ready_q,
         "fp_context_valid_q": contexts.valid_q,
         "fp_context_finished_q": contexts.finished_q,
-        "fp_context_retiring": contexts.complete,
+        "fp_context_retiring": contexts.retiring,
         "fp_context_head": contexts.head_q,
         "fp_forward_mask": fp.forward_mask,
         "fp_forward_sources_q": fp.forward_sources_q,

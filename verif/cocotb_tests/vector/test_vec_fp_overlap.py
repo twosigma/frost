@@ -15,6 +15,7 @@
 """Two FP instructions sharing lanes, snapshots, writeback and exact flags."""
 
 import random
+import struct
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
@@ -110,6 +111,8 @@ class OverlapBench:
         self.measure_chain = False
         self.first_forward_cycle: int | None = None
         self.return_to_launch: list[int] = []
+        self.observe = False
+        self.observations: list[dict[str, int]] = []
         self.last = Instruction("add").encoded(self.vlen)[0]
 
     async def tick(
@@ -187,8 +190,28 @@ class OverlapBench:
         )
         we, addr = int(dut.o_we.value), int(dut.o_waddr.value)
         data, enable = int(dut.o_wdata.value), int(dut.o_wbe.value)
+        if self.observe:
+            self.observations.append(
+                dict(
+                    accepted=int(accepted),
+                    hazard=int(dut.prefetch_write_hazard.value),
+                    forward_mask=int(dut.forward_mask.value),
+                    write=we,
+                    write_addr=addr,
+                    write_owner=int(dut.stream_context_q.value),
+                    live=int(dut.u_contexts.valid_q.value),
+                    retiring=int(dut.u_contexts.retiring.value),
+                    head=int(dut.u_contexts.head_q.value),
+                    sources=int(dut.forward_sources_q.value),
+                    forward_owner=int(dut.forward_owner_q.value),
+                    operands_ready=int(dut.operands_ready.value),
+                    state=int(dut.state.value),
+                )
+            )
         await RisingEdge(dut.i_clk)
         await Timer(1, unit="ns")
+        if self.observe:
+            self.observations[-1]["state_after"] = int(dut.state.value)
         if we and not reset:
             for byte in range(self.vlen // 8):
                 if enable >> byte & 1:
@@ -519,3 +542,91 @@ async def dependent_rounded_beats(dut: Any) -> None:
         {sew: (min(values), max(values)) for sew, values in gaps.items()},
         len(b.return_to_launch),
     )
+
+
+@cocotb.test()
+async def multi_producer_operands(dut: Any) -> None:
+    """Check preserved producer tails and mixed VRF/forwarded source operands."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    dut.i_rdata.value = 0
+    b = OverlapBench(dut)
+    await b.tick(reset=True)
+    await b.tick(reset=True)
+    await b.tick()
+    for sew in (32, 64):
+        n = b.vlen // sew
+
+        def fill() -> None:
+            for reg in range(32):
+                b.memory[reg] = sum(
+                    int.from_bytes(
+                        struct.pack(
+                            "<f" if sew == 32 else "<d", float(1 + reg + 3 * k)
+                        ),
+                        "little",
+                    )
+                    << (sew * k)
+                    for k in range(n)
+                )
+            b.model.regs = b.memory.copy()
+
+        # A shorter second writer leaves the first writer's upper elements.
+        # The consumer exceeds the second writer's length, so it must read
+        # that combined register image after both writers have drained.
+        fill()
+        short = min(2, n // 2)
+        length = min(4, n)
+        await b.send(Instruction("add", sew=sew, vl=n, vd=16, vs2=8))
+        first_result = b.model.regs[16]
+        await b.send(Instruction("add", sew=sew, vl=short, vd=16, vs2=12))
+        assert len(b.expected) == 2
+        second_owner = int(dut.context_q.value)
+        low = (1 << (short * sew)) - 1
+        assert b.model.regs[16] & ~low == first_result & ~low
+        assert b.model.regs[16] & low != first_result & low
+        b.observations.clear()
+        b.observe = True
+        await b.send(Instruction("add", sew=sew, vl=length, vd=20, vs2=16, vs1=28))
+        admission = b.observations[-1]
+        assert admission["forward_mask"] == 0 and admission["state_after"] == 1
+        assert not admission["live"] >> second_owner & 1 or (
+            admission["retiring"] and admission["head"] == second_owner
+        )
+        assert any(
+            row["hazard"]
+            and row["write"]
+            and row["write_addr"] == 16
+            and row["write_owner"] == second_owner
+            for row in b.observations
+        ), "short writer never invalidated the prepared read"
+        assert len(b.expected) == 1
+        await b.drain()
+        b.observe = False
+
+        # The older destination must cross the VRF read registers while the
+        # younger destination comes from its retained rounded beats.
+        fill()
+        await b.send(Instruction("add", sew=sew, vl=n, vd=8, vs2=4))
+        await b.send(Instruction("add", sew=sew, vl=n, vd=16, vs2=12))
+        assert len(b.expected) == 2
+        second_owner = int(dut.context_q.value)
+        b.observations.clear()
+        b.observe = True
+        await b.send(Instruction("add", sew=sew, vl=n, vd=20, vs2=8, vs1=16))
+        admission = b.observations[-1]
+        assert admission["live"] == 3 and admission["retiring"]
+        assert admission["hazard"] and admission["write_addr"] == 8
+        assert admission["forward_mask"] == 1 << 16
+        assert admission["state_after"] == 1, "older source bypassed its VRF refresh"
+        assert int(dut.forward_sources_q.value) == 2
+        await b.drain()
+        assert any(
+            row["state"] in (8, 15)
+            and row["sources"] == 2
+            and row["forward_owner"] == second_owner
+            and row["operands_ready"]
+            for row in b.observations
+        ), "younger producer did not supply the second source"
+        b.observe = False
+    assert b.completed == 12
+    dut._log.info("Multi-producer FP: both directed cases matched at FP32 and FP64")
