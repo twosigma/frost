@@ -57,16 +57,24 @@
       "old_timeout_minutes": 240,
       "parts": [
         {
-          "overhead_seconds": 1208,
+          "name": "memory and ordering",
+          "overhead_seconds": 2150,
           "case_seconds": {
             "vec_state_test": 680,
             "vec_order_test_v256": 1141,
             "vec_mem_test_v256": 1485,
-            "vec_index_test_v256": 1675,
             "vec_ff_test_v256": 476,
+            "vec_debug_partial": 1169
+          }
+        },
+        {
+          "name": "strides, indexed and interrupts",
+          "overhead_seconds": 2150,
+          "case_seconds": {
+            "vec_index_test_v256": 1675,
             "vec_segment_test_v256": 1810,
             "vec_stride_test_v256": 2300,
-            "vec_debug_partial": 1169
+            "vec_vstart_irq_test_v256": 1200
           }
         }
       ]
@@ -96,7 +104,6 @@
           "case_seconds": {
             "vec_uncached_grant_test_v256": 90,
             "vec_uncached_test_v256": 180,
-            "vec_vstart_irq_test_v256": 1200,
             "vec_vstart_reload_test_v256": 63,
             "vec_vtype_handoff_test_v256": 36,
             "vec_source_eew_test_v256": 42,

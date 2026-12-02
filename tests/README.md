@@ -2713,7 +2713,8 @@ holds the ISA extension, Svnapot, Sstvala, Svpbmt CMO and pointer-masking
 checks; all were split off to keep their parents inside their
 time limits. Runtime benchmarks groups the PAUSE and RAS benchmarks by
 their shared builds. Vector programs, memory and strides holds the vector
-memory ordering, strided, indexed, segment, fault-only-first and debug checks.
+memory ordering, strided, indexed, segment, fault-only-first, mid-run interrupt
+and debug checks.
 Vector crypto interrupts holds the SHA-256 and SHA-512 interrupt and exception sweeps.
 Vector programs, scalar comparisons selects all three performance widths.
 Vector programs selects every remaining registry name that starts

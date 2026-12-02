@@ -229,7 +229,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_state_test] or [vec_order_test_v256] or [vec_mem_test_v256] or "
                 "[vec_index_test_v256] or [vec_ff_test_v256] or "
                 "[vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_debug_partial]"
+                "[vec_vstart_irq_test_v256] or [vec_debug_partial]"
             ),
         },
         {
@@ -240,8 +240,9 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
                 "[vec_mem_test_v256] or [vec_index_test_v256] or [vec_ff_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_debug_partial] or [vec_crypto_irq_test_v128] or "
-                "[vec_crypto_irq_test_v256] or [vec_perf_bench_v)"
+                "[vec_vstart_irq_test_v256] or [vec_debug_partial] or "
+                "[vec_crypto_irq_test_v128] or [vec_crypto_irq_test_v256] or "
+                "[vec_perf_bench_v)"
             ),
         },
         {
