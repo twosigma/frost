@@ -2158,10 +2158,15 @@ jobs:
           # Sized by measured plan (convention b); see formal/README.md.
           - shard: Floating-point and vector memory
             pytest_filter: >-
-              fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
+              (fp_forward_wake and not fp_forward_wake_slot2_) or test_fp_forward_wake_mutations or fp_launch_squash or
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
             timeout_minutes: 210
+          # Slot-two memory: 2,400 seconds of allowances plus 600 seconds of
+          # setup fit below 80% of this job.
+          - shard: Floating-point slot-two memory
+            pytest_filter: fp_forward_wake_slot2_
+            timeout_minutes: 65
           # Packed mask executor assertions and reachability at VLEN 128.
           # Fifteen minutes of task allowances plus ten for setup use 71.4%.
           - shard: Vector mask logic

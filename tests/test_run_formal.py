@@ -417,6 +417,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("imsic", "cover_ids2047"): 900,
     ("fp_forward_wake", "bmc"): 5400,
     ("fp_forward_wake", "delivery_bmc"): 7200,
+    ("fp_forward_wake", "slot2_bmc"): 1800,
+    ("fp_forward_wake", "slot2_cover"): 600,
     ("coherence_array_reset_promote", "bmc"): 600,
     ("coherence_array_reset_promote", "cover"): 600,
     ("rs_issue_tag_banks", "int_equiv"): 600,
@@ -2073,6 +2075,8 @@ FORMAL_TARGETS = [
             "bmc_cover",
             "delivery_bmc",
             "delivery_cover",
+            "slot2_bmc",
+            "slot2_cover",
             "cover",
             "fifo_prove",
             "fifo_cover",
@@ -2708,6 +2712,8 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("slot2_bmc", "Bounded FP forwarding with arbitrary dispatch and slot-two memory"),
+    ("slot2_cover", "Slot-two memory dispatch and three-entry held FP offer witnesses"),
     ("move128_prove", "Off-head scalar move operand independence prove"),
     ("move128_cover", "Off-head scalar move operand independence cover"),
     ("move256_prove", "Off-head scalar move operand independence prove"),
@@ -7369,6 +7375,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence array equivalence four-way",
         "Coherence array equivalence four-way URAM and promote",
         "Coherence array reset promotion",
+        "Floating-point slot-two memory",
         "Coherence store home free",
         "Coherence store home free pressure",
         "Coherence SC write-allocate proofs",
@@ -7561,6 +7568,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence array equivalence four-way": 225,
         "Coherence array equivalence four-way URAM and promote": 270,
         "Coherence array reset promotion": 40,
+        "Floating-point slot-two memory": 65,
         "Coherence store home free": 130,
         "Coherence store home free pressure": 255,
         "Coherence SC write-allocate proofs": 210,
@@ -7597,6 +7605,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence array equivalence four-way",
         "Coherence array equivalence four-way URAM and promote",
         "Coherence array reset promotion",
+        "Floating-point slot-two memory",
         "Coherence store home free",
         "Coherence store home free pressure",
         "Coherence SC write-allocate proofs",
@@ -7683,6 +7692,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("coherence_sc_wa", "sc_wa_general_cover", 601.15),
         ("coherence_store_home", "cover_free_siblings", 727.06),
         ("coherent_hart_cache", "coh_hart_maint_four_free_cover", 1209),
+        ("fp_forward_wake", "slot2_bmc", 375.64),
+        ("fp_forward_wake", "slot2_cover", 155.29),
         ("fp_forward_wake", "bmc", 1443.97),
         ("fp_forward_wake", "delivery_bmc", 2899.37),
         ("rs_payload_twin", "bmc_cdb", 1718.09),
@@ -12977,6 +12988,33 @@ def test_coherence_sc_wa_contract() -> None:
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_cov["[script]"]
     assert "select -assert-count 8 t:$check r:FLAVOR=cover %i" in gen_cov["[script]"]
     assert "abc" not in gen_cov["[script]"]
+
+
+def test_fp_slot2_model_and_witness_contract() -> None:
+    """Keep the memory lane free in the matching safety and reachability models."""
+    pair = [
+        formal_task_config("fp_forward_wake", task)
+        for task in ("slot2_bmc", "slot2_cover")
+    ]
+    reads = [
+        [line for line in cfg["[script]"] if line.startswith("read_slang ")]
+        for cfg in pair
+    ]
+    assert reads[0] == reads[1]
+    assert len(reads[0]) == 1
+    assert "-DFP_FORWARD_SLOT2_MEM" in reads[0][0]
+    assert "-DFP_FORWARD_SLOT2 " in reads[0][0]
+    assert "-DFP_FORWARD_WITNESS" not in reads[0][0]
+    assert "-DFP_FORWARD_DELIVERY" not in reads[0][0]
+    for cfg, depth in zip(pair, ("12", "17")):
+        options = dict(line.split(maxsplit=1) for line in cfg["[options]"])
+        assert options["depth"] == depth
+        script = cfg["[script]"]
+        assert "select -assert-count 0 t:$check r:FLAVOR=assume %i" in script
+        assert "select -assert-count 20 t:$check r:FLAVOR=assert %i" in script
+        assert not any(
+            line.startswith(("connect ", "cutpoint ", "chformal ")) for line in script
+        )
 
 
 def test_array_reset_promotion_model() -> None:
