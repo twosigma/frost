@@ -1628,7 +1628,7 @@ jobs:
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
               coh_hart_maint_owned_prove or coh_hart_maint_free_ or coh_hart_maint_four_free_ or
-              coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
+              coherent_hart_cache_production or coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
               coherence_store_bank or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))
             timeout_minutes: 300
@@ -1638,6 +1638,11 @@ jobs:
           - shard: Coherence hart maintenance free
             pytest_filter: coh_hart_maint_four_free_ or coh_hart_maint_owned_cover
             timeout_minutes: 200
+          # Production caches: 4,200 seconds of task allowances plus 600 for
+          # setup use 76.2% of the 105-minute job.
+          - shard: Coherence hart maintenance production
+            pytest_filter: coherent_hart_cache_production
+            timeout_minutes: 105
           # One-way home control proofs/covers, fill, CMO, writeback, victim and
           # error tasks: 262 minutes of allowances plus ten minutes for setup
           # stay below 80% of the 345-minute job.

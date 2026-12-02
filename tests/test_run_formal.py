@@ -419,6 +419,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fp_forward_wake", "delivery_bmc"): 7200,
     ("fp_forward_wake", "slot2_bmc"): 1800,
     ("fp_forward_wake", "slot2_cover"): 600,
+    ("coherent_hart_cache_production", "bmc_bits0"): 900,
+    ("coherent_hart_cache_production", "bmc_bits1"): 900,
+    ("coherent_hart_cache_production", "bmc_bits2"): 900,
+    ("coherent_hart_cache_production", "bmc_bits3"): 900,
+    ("coherent_hart_cache_production", "cover"): 600,
     ("coherence_array_reset_promote", "bmc"): 600,
     ("coherence_array_reset_promote", "cover"): 600,
     ("rs_issue_tag_banks", "int_equiv"): 600,
@@ -668,6 +673,17 @@ FORMAL_TARGETS = [
         "coherence_store_buffer.sby",
         "Four combining records preserve byte order, bounded contributors, launch credit and acknowledgement.",
         tasks=("prove", "cover", "store_saturation_bmc", "store_saturation_cover"),
+    ),
+    FormalTarget(
+        "coherent_hart_cache_production.sby",
+        "Four committed-store records, fence drain and IF/PTW publication with production caches.",
+        tasks=(
+            "bmc_bits0",
+            "bmc_bits1",
+            "bmc_bits2",
+            "bmc_bits3",
+            "cover",
+        ),
     ),
     FormalTarget(
         "coherent_hart_cache.sby",
@@ -2712,6 +2728,10 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("bmc_bits0", "Production cache maintenance with PTE RSW bits 0"),
+    ("bmc_bits1", "Production cache maintenance with PTE RSW bits 1"),
+    ("bmc_bits2", "Production cache maintenance with PTE RSW bits 2"),
+    ("bmc_bits3", "Production cache maintenance with PTE RSW bits 3"),
     ("slot2_bmc", "Bounded FP forwarding with arbitrary dispatch and slot-two memory"),
     ("slot2_cover", "Slot-two memory dispatch and three-entry held FP offer witnesses"),
     ("move128_prove", "Off-head scalar move operand independence prove"),
@@ -5500,6 +5520,7 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_sc_wa", "sc_wa_general_cover"): 45,
     ("coherence_snapshot", "coh_snapshot_free_cover"): 210,
     ("coherence_array_reset_promote", "cover"): 620,
+    ("coherent_hart_cache_production", "cover"): 185,
     ("coherence_store_home", "cover_free_siblings"): 105,
     ("coherence_store_home", "cover_free_pressure"): 225,
     ("coherent_hart_cache", "coh_hart_maint_owned_cover"): 34,
@@ -7380,6 +7401,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence store home free pressure",
         "Coherence SC write-allocate proofs",
         "Coherence SC write-allocate covers",
+        "Coherence hart maintenance production",
         "Coherence hart maintenance free",
         "Coherence links pressure",
         "Coherence L1D data single-endpoint",
@@ -7561,6 +7583,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Line client links (eight)": 160,
         "Coherence": 260,
         "Coherence harts and CPU": 300,
+        "Coherence hart maintenance production": 105,
         "Coherence hart maintenance free": 200,
         "Coherence home": 345,
         "Coherence home four-way and UltraRAM": 355,
@@ -7598,6 +7621,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Line client links (zero and two)",
         "Line client links (four)",
         "Line client links (eight)",
+        "Coherence hart maintenance production",
         "Coherence hart maintenance free",
         "Coherence home",
         "Coherence home four-way and UltraRAM",
@@ -7687,6 +7711,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert amo_same_limit_s >= 2.2 * measured_s["Store boundary AMO same"]
     # Local task measurements, including the frontend jobs (formal/README.md).
     for target_name, task, result_s in (
+        ("coherent_hart_cache_production", "bmc_bits0", 193.59),
+        ("coherent_hart_cache_production", "bmc_bits1", 205.95),
+        ("coherent_hart_cache_production", "bmc_bits2", 204.55),
+        ("coherent_hart_cache_production", "bmc_bits3", 209.77),
+        ("coherent_hart_cache_production", "cover", 81.27),
         ("coherence_array_reset_promote", "bmc", 13.27),
         ("coherence_array_reset_promote", "cover", 6.30),
         ("coherence_sc_wa", "sc_wa_general_cover", 601.15),
@@ -13015,6 +13044,41 @@ def test_fp_slot2_model_and_witness_contract() -> None:
         assert not any(
             line.startswith(("connect ", "cutpoint ", "chformal ")) for line in script
         )
+
+
+def test_hart_maintenance_production_model() -> None:
+    """Cover every RSW value on concrete caches without dropping obligations."""
+    target = next(
+        t for t in FORMAL_TARGETS if t.name == "coherent_hart_cache_production"
+    )
+    expected = [(f"bmc_bits{bits}", bits, 0) for bits in range(4)] + [("cover", 1, 0)]
+    assert target.tasks == tuple(task for task, _, _ in expected)
+    reads = []
+    for task, bits, competing in expected:
+        cfg = formal_task_config(target.name, task)
+        script = cfg["[script]"]
+        reads.append([line for line in script if line.startswith("read ")])
+        assert f"chparam -set PTE_BITS {bits} coherent_hart_cache_formal" in script
+        assert (
+            f"chparam -set COMPETING_DMA {competing} coherent_hart_cache_formal"
+            in script
+        )
+        assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
+        assert "select -assert-count 96 t:$check r:FLAVOR=assert %i" in script
+        assert not any(line.startswith(("connect ", "cutpoint ")) for line in script)
+        assert all(
+            "-cover -remove" in line for line in script if line.startswith("chformal ")
+        )
+        options = dict(line.split(maxsplit=1) for line in cfg["[options]"])
+        assert options["depth"] == "200"
+        assert options.get("skip") == ("185" if task == "cover" else None)
+        if task == "cover":
+            assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
+    assert all(lines == reads[0] for lines in reads)
+    joined = "\n".join(reads[0])
+    assert "coherent_hart_cache_models.sv" not in joined
+    assert "coherence_l1d.sv" in joined and "frost_cache.sv" in joined
+    assert "-D COH_MAINT_PRODUCTION " in joined
 
 
 def test_array_reset_promotion_model() -> None:
