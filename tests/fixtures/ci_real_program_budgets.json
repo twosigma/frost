@@ -240,9 +240,12 @@
       "vec_mem_source_eew_test_v256": 187,
       "vec_mem_test_v256": 651,
       "vec_order_test_v256": 1037,
-      "vec_perf_bench_v128": 1200,
-      "vec_perf_bench_v256": 1400,
-      "vec_perf_bench_v512": 1800,
+      "vec_perf_bench_shapes_v128": 2700,
+      "vec_perf_bench_shapes_v256": 2760,
+      "vec_perf_bench_shapes_v512": 3240,
+      "vec_perf_bench_v128": 1740,
+      "vec_perf_bench_v256": 2100,
+      "vec_perf_bench_v512": 2640,
       "vec_segment_test_v256": 778,
       "vec_source_eew_test_v256": 14,
       "vec_state_test": 768,
@@ -528,13 +531,16 @@
       "Self-modifying code and fence.i": 299,
       "Store-stream benchmark": 144,
       "Vector programs": 142,
+      "Vector programs, FP software shapes VLEN128": 500,
+      "Vector programs, FP software shapes VLEN256": 500,
+      "Vector programs, FP software shapes VLEN512": 500,
       "Vector programs, memory and strides": 142,
+      "Vector programs, scalar comparisons": 500,
       "Zicboz": 221,
       "Zicboz clearing benchmark": 110,
       "Zicboz eviction": 136,
       "Zicboz large cache": 129,
-      "Zicboz pages": 225,
-      "Vector programs, scalar comparisons": 500
+      "Zicboz pages": 225
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -580,6 +586,15 @@
     }
   },
   "projection_notes": {
-    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements."
+    "vec_perf_bench": "Refreshed 2026-12-01 from complete fixed-start cached-DDR container runs. measured_vector_seconds records the larger main/branch elapsed sample at each width, including compilation. Each case allowance is at least 2.2 times that sample, rounded up to a minute. Original comparisons reserve 6980 seconds including 500 seconds overhead; adding 600 seconds remains below 80% of the 240-minute job limit. The original loadable image is unchanged. Coverage and CSV capture are disabled in CI.",
+    "vec_perf_bench_shapes": "New six-method companion at VLEN128/256/512, with 2966 numerical checks per run. Complete measured_vector_seconds samples include the local simulator build. VLEN128 also captured a bounded diagnostic CSV; CI disables capture. Each width has a separate 240-minute BRAM-axis job, forced into cached DDR with coverage off. Case allowances are at least 2.2 times their observed samples, rounded up to a minute. Each job includes 500 seconds overhead; allowance plus overhead plus 600 seconds remains below 80% of its timeout."
+  },
+  "measured_vector_seconds": {
+    "vec_perf_bench_v128": 786,
+    "vec_perf_bench_shapes_v128": 1222,
+    "vec_perf_bench_v256": 945,
+    "vec_perf_bench_shapes_v256": 1245,
+    "vec_perf_bench_v512": 1191,
+    "vec_perf_bench_shapes_v512": 1461
   }
 }

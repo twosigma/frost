@@ -8,7 +8,7 @@ Run `./scripts/frost.py cocotb vec_perf_bench_v128` (and `_v256`, `_v512`).
 All runs use cached DDR and the same vector-length-agnostic program, built for
 minimum VLEN 128. Use the repository container for comparable measurements.
 
-CI checks every `PAIR` row against [known_slower.json](known_slower.json), keyed
+CI checks every original-program `PAIR` row against [known_slower.json](known_slower.json), keyed
 by kernel and VLEN. An unlisted pair with vector cycles greater than or equal
 to scalar fails. A listed pair that now wins also fails: remove its exception
 in the same change. The integer counts decide the result, even when the printed
@@ -108,3 +108,59 @@ scalar samples, twice the ID plus one for vector samples, and zero otherwise.
 The markers enclose the counter reads and contribute a small number of extra
 trace cycles, excluded from printed kernel cycles and counted per window.
 Stage occupancy can overlap; do not sum raw occupancies as if they were disjoint latency.
+
+## Additional FP software methods
+
+Run `./scripts/frost.py cocotb vec_perf_bench_shapes_v128` (and `_v256`,
+`_v512`) for six additional `PAIR` rows. The companion executable builds
+from this directory's scalar functions and `bench.c`, with the same options,
+warmup, counter reads and completion fence. Its separate image preserves the
+original executable's layout and all 53 original method rows. The two images
+are compared separately against their own same-run scalar references.
+Together they measure 59 methods per width, or 177 pairs across the three widths.
+
+| Method suffix | Kernel | Numerical contract |
+| --- | --- | --- |
+| `_tile4` | `gemm_f32_8x8x8` | Bit-exact against scalar, including arbitrary inputs: retain k=0..7 FMA order for each output. |
+| `_tile4` | `gemv_f32_8x64` | Bit-exact against scalar on the benchmark's dyadic inputs; arbitrary inputs retain the original m1 lane FMA sequence and final ordered lane sum. |
+| `_hoist` | `softmax_poly6_f32_n64` | The same six Horner FMAs per element; five reusable coefficient vectors initialized once. Relative-plus-absolute tolerance `1e-5 * (1 + abs(reference))`. |
+| `_group16` | `softmax_poly6_f32_n64` | Hoisted Horner with 16 logical elements: m4/m2/m1 at VLEN128/256/512. The same `1e-5` output tolerance permits unordered-sum association changes. |
+| `_hoist` | `layernorm_f32_n64` | Hoisted bias, with the result accumulated into x so the bias stays reusable. The same `1e-5` output tolerance. |
+| `_group16` | `layernorm_f32_n64` | Hoisted bias with the same 16-element logical group and `1e-5` output tolerance. |
+
+GEMM reads each B slice once for four rows: 32/16/16 vector loads at the
+three widths, with four consecutive independent FMAs. GEMV reads one x
+strip and four matrix strips per tile: 160/80/40 vector loads, or 2560 input
+bytes. It keeps four accumulators live across k strips, including undisturbed
+tails. Neither method splits a row's recurrence into new partial sums.
+The polynomial uses aligned coefficient groups, x and y in 28 registers at
+m4, plus separate m1 reduction seeds. No second polynomial tile is live.
+
+The fixed-n64 entry points keep loop bounds and division by 64 constant.
+General-length entry points also check empty inputs, short lengths and tails.
+After measuring, the companion checks cancellation, subnormals, signed zeros,
+rounding-sensitive data in all five rounding modes, and NaN/infinity cases.
+GEMV uses an independent scalar lane-order model and the original dot method;
+GEMM uses the existing scalar kernel. Both normalization methods check scalar
+outputs and destination guards, including lengths 0/1/3/17/63/64/65. The
+m1 hoisted methods also check exact agreement with the original methods on
+the benchmark inputs. No exceptional-value throughput claim is made.
+
+[shapes.json](shapes.json) registers the six methods, their scalar reference
+kernels and measured counts at every VLEN. Every new row must strictly beat
+its same-run scalar reference. An original method's exception cannot authorize
+a new losing row, and recording measurements does not add an exception.
+The recorded counts are immutable historical evidence, like the original
+baseline; the gate always compares the actual same-run integer counts. History
+checks retain every method, scalar reference and initial measurement.
+The original method remains measured, with its original exception until that
+row itself wins. See the measurement report for the checkpoint's gate status.
+
+Check the companion policy with
+`./scripts/frost.py run python3 tests/vector_perf_shapes.py check-list --base-ref origin/main`,
+or a saved run with `check-log --vlen 128 <log>`.
+The companion widths run once on the BRAM matrix axis in the separate
+Vector programs, FP software shapes VLEN128/256/512 shards, forced into cached DDR with the
+same fixed memory/start settings and coverage disabled. The simulator limit
+includes the numerical checks. Measured results and CI allowances are recorded
+in [SHAPES.md](SHAPES.md).

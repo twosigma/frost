@@ -222,7 +222,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
         # The VLEN 256 programs share one build, split into two shards to keep
         # regular BRAM runs well inside the four-hour default timeout. Every
         # other registry name starting with vec_ selects the second shard,
-        # except the scalar comparisons in their own BRAM-axis shard.
+        # except paired comparisons in their dedicated BRAM-axis shards.
         {
             "name": "Real Programs (Vector programs, memory and strides)",
             "coverage": ["bram"],
@@ -242,7 +242,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
                 "[vec_mem_test_v256] or [vec_index_test_v256] or [vec_ff_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_debug_partial] or [vec_perf_bench_v)"
+                "[vec_debug_partial] or [vec_perf_bench_)"
             ),
         },
         {
@@ -434,6 +434,18 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "pytest_filter": "[vec_perf_bench_v",
             },
         },
+        *(
+            {
+                "mem_config": "bram",
+                "shard": {
+                    "name": f"Real Programs (Vector programs, FP software shapes VLEN{width})",
+                    "coverage": [],
+                    "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                    "pytest_filter": f"[vec_perf_bench_shapes_v{width}]",
+                },
+            }
+            for width in (128, 256, 512)
+        ),
         # These configurations select their own program layout and DDR
         # geometry. Long runs have their own shards.
         {
