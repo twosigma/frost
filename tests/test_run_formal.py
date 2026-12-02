@@ -123,6 +123,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("predictor_fetch_contract", "prove_slot1_sources"): 480,
     ("predictor_fetch_contract", "prove_slot2_sources"): 480,
     ("predictor_fetch_contract", "prove_targets"): 60,
+    ("fetch_error_ownership", "prove"): 600,
+    ("fetch_error_ownership", "cover"): 600,
+    ("fetch_error_ownership", "prove_direct"): 600,
+    ("fetch_error_ownership", "cover_direct"): 600,
     ("imem_predecode_twin", "imem_predecode_live"): 60,
     ("l0_store_boundary_twin", "boundary_twin"): 60,
     ("coherence_store_bank", "coh_store_bank_class_bmc"): 3600,
@@ -1054,6 +1058,12 @@ FORMAL_TARGETS = [
         "rob_retire_ready.sby",
         "ROB retirement eligibility and head masks match the reference",
         tasks=("prove",),
+    ),
+    FormalTarget(
+        "fetch_error_ownership.sby",
+        "Fetch errors remain owned by the requested physical window and expire "
+        "on accepted steering, recovery, or invalidation in both provider modes",
+        tasks=("prove", "cover", "prove_direct", "cover_direct"),
     ),
     FormalTarget(
         "fetch_shadow_capture.sby",
@@ -6689,6 +6699,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
         "predictor_fetch_contract": ["prove_buffer_source", "prove_slot1_sources"],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
@@ -6778,6 +6789,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     }
     assert len(filters) == len(shards), "Duplicate formal shard names"
     dedicated_shards = {
+        **{
+            f"fetch_error_ownership_{task}": "Fetch error ownership"
+            for task in ("prove", "cover", "prove_direct", "cover_direct")
+        },
         "rob_retire_successor_bmc": "ROB retirement successor",
         "rob_retire_successor_cover": "ROB retirement successor",
         "coherent_hart_cache_coh_hart_maint_prove": "Hart maintenance",
