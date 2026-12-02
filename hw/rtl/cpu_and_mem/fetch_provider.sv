@@ -50,6 +50,9 @@
  * cache, read directly when forming a window. Successful fills remain there
  * until conflict replacement or invalidation; there is no copy/eviction step.
  * The two parity engines still track independent fills and their errors.
+ * Errors expire when their candidate window is abandoned, including accepted
+ * branch steering. An error response for an abandoned line drains without
+ * retaining a fault; an owned error remains visible until recovery or progress.
  */
 module fetch_provider #(
     parameter int unsigned LINE_BYTES = 32,
@@ -169,9 +172,9 @@ module fetch_provider #(
   logic ask_fault0_q, ask_fault0_page_q, ask_fault1_q, ask_fault1_page_q;
   logic ask_after_ok_q;
   // PC movement after an unaccepted cycle is a redirect unless it follows
-  // replay consumption. Leading slot-1 predictions use this detector; an
-  // explicit pulse could abandon their still-owed branch window. Slot-2 and
-  // served-window movements need i_retarget because they can follow acceptance.
+  // replay consumption. Accepted F0 steering instead advances the request
+  // through ask_load. Explicit redirects and F1 resteers need i_retarget
+  // even after acceptance.
   //
   // A faulted leading word can belong to the other provider after a resteer.
   // Re-sync that request when the live PC differs. Also take ownership when
@@ -230,11 +233,15 @@ module fetch_provider #(
 
   // Candidate line per parity, captured with the same physical request.
   logic [1:0][LineAddrBits-1:0] cand_line_q;
+  logic [1:0][LineAddrBits-1:0] load_cand_line;
   logic [LineAddrBits-1:0] load_line0, load_line_next, load_line_after;
   assign load_line0 = i_pa0[riscv_pkg::PhysAddrBits-1:OffsetBits];
   assign load_line_next = load_line0 + 1'b1;
   assign load_line_after = (&i_pa0[OffsetBits-1:2]) ?
       i_pa1[riscv_pkg::PhysAddrBits-1:OffsetBits] : load_line_next;
+  for (genvar p = 0; p < 2; p++) begin : gen_load_candidate
+    assign load_cand_line[p] = (load_line0[0] == 1'(p)) ? load_line0 : load_line_after;
+  end
 
   // Positions are {line parity, word index}. Capture word 1 and the even
   // word's positions with the request for the window muxes.
@@ -271,7 +278,7 @@ module fetch_provider #(
       ask_fault1_page_q <= i_fault1_page;
       ask_after_ok_q    <= i_line_after_ok;
       for (int p = 0; p < 2; p++) begin
-        cand_line_q[p] <= (load_line0[0] == 1'(p)) ? load_line0 : load_line_after;
+        cand_line_q[p] <= load_cand_line[p];
       end
       ask_word1_pos_q <= load_word1_pos;
       ask_even_pos_q  <= load_even_pos;
@@ -294,6 +301,22 @@ module fetch_provider #(
   logic [1:0][LineAddrBits-1:0] slot_line_q;
   logic [1:0][LineBits-1:0] slot_data_q;
   logic [1:0][LineSbBits-1:0] slot_sb_q;
+
+  // A fault belongs to the owed candidate window, including its next line.
+  // Accepted F0 steering can abandon that window without i_retarget. Clear
+  // the record on the same edge that loads the new request, so an immediate
+  // return through cached hits retries memory. These comparisons feed only
+  // registered slot validity; they add nothing to window publication.
+  logic [1:0][LineAddrBits-1:0] fill_line_q;
+  logic [1:0] slot_error_owned, fill_error_owned;
+  for (genvar p = 0; p < 2; p++) begin : gen_error_owner
+    assign slot_error_owned[p] = ask_load ?
+        i_pa_valid && slot_line_q[p] == load_cand_line[p] :
+        ask_pa_valid_q && slot_line_q[p] == cand_line_q[p];
+    assign fill_error_owned[p] = ask_load ?
+        i_pa_valid && fill_line_q[p] == load_cand_line[p] :
+        ask_pa_valid_q && fill_line_q[p] == cand_line_q[p];
+  end
 
   // The window's two word addresses (current word + next word), physical.
   // Inside one physical page, aligned word 1 is aligned word 0 + 4; across a
@@ -623,7 +646,6 @@ module fetch_provider #(
   logic [1:0] fill_busy_q;
   logic [1:0] fill_sent_q;
   logic [1:0] fill_discard_q;
-  logic [1:0][LineAddrBits-1:0] fill_line_q;
   (* keep = "true" *) logic perf_miss_stall_q;
 
   logic [VictimPtrBits-1:0] vs_wr_ptr_q;
@@ -811,7 +833,8 @@ module fetch_provider #(
       for (int p = 0; p < 2; p++) begin
         // A retry after recovery must ask memory again, not replay a cached
         // failure. Successful buffer lines keep the usual retarget behavior.
-        if (retarget_now && slot_error_q[p]) slot_valid_q[p] <= 1'b0;
+        if (slot_error_q[p] && (retarget_now || (ask_load && !slot_error_owned[p])))
+          slot_valid_q[p] <= 1'b0;
         if (!fill_busy_q[p]) begin
           if (want_fill[p]) begin
             fill_sent_q[p] <= 1'b0;
@@ -822,7 +845,11 @@ module fetch_provider #(
           if (resp_for_slot[p]) begin
             fill_sent_q[p] <= 1'b0;
             if (!fill_discard_q[p] && !i_invalidate) begin
-              slot_valid_q[p] <= 1'b1;
+              // An owned demand error still publishes even on a same-edge
+              // retarget. An abandoned error drains without retaining a
+              // fault for a later visit; successful lines remain cacheable.
+              slot_valid_q[p] <= !ENABLE_RESPONSE_ERRORS || !i_line_resp_error ||
+                  fill_error_owned[p];
               slot_error_q[p] <= ENABLE_RESPONSE_ERRORS && i_line_resp_error;
             end
           end
@@ -1330,6 +1357,73 @@ module fetch_provider #(
              f_pair_served_pa0_q == f_pair_recovery_pa0_q &&
              f_pair_served_pa1_q == f_pair_recovery_pa1_q &&
              !o_served_fault0 && !o_served_fault1);
+    end
+  end
+`endif
+
+`ifdef FETCH_ERROR_OWNERSHIP_PROOF
+  // Check the fault record against full physical identities independently of
+  // the per-parity candidate registers used by the implementation.
+  function automatic logic f_error_owner(input logic parity,
+                                         input logic [LineAddrBits-1:0] line_addr);
+    logic [riscv_pkg::PhysAddrBits-1:0] pa0, pa1;
+    logic valid_pa;
+    logic [LineAddrBits-1:0] first_line, other_line;
+    begin
+      pa0 = ask_load ? i_pa0 : ask_pa0_q;
+      pa1 = ask_load ? i_pa1 : ask_pa1_q;
+      valid_pa = ask_load ? i_pa_valid : ask_pa_valid_q;
+      first_line = pa0[riscv_pkg::PhysAddrBits-1:OffsetBits];
+      other_line = (&pa0[OffsetBits-1:2]) ?
+          pa1[riscv_pkg::PhysAddrBits-1:OffsetBits] : first_line + 1'b1;
+      f_error_owner = valid_pa && (line_addr ==
+          (parity == first_line[0] ? first_line : other_line));
+    end
+  endfunction
+  // Evaluate reference identities continuously before sampling them with
+  // $past; a function temporary inside a conditional process is not history.
+  logic [1:0] f_fill_owned, f_slot_owned;
+  logic [1:0][LineAddrBits-1:0] f_held_candidate;
+  for (genvar p = 0; p < 2; p++) begin : gen_error_reference
+    assign f_fill_owned[p] = f_error_owner(1'(p), fill_line_q[p]);
+    assign f_slot_owned[p] = f_error_owner(1'(p), slot_line_q[p]);
+    assign f_held_candidate[p] = (ask_pa0_q[OffsetBits] == 1'(p)) ?
+        ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits] :
+        ((&ask_pa0_q[OffsetBits-1:2]) ? ask_pa1_q[riscv_pkg::PhysAddrBits-1:OffsetBits] :
+         ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits] + 1'b1);
+  end
+  logic f_error_past_valid = 1'b0;
+  always_ff @(posedge i_clk) begin
+    f_error_past_valid <= 1'b1;
+    if (!f_error_past_valid) assume (i_rst);
+    if (!i_rst && i_line_resp_valid) begin
+      assume (i_line_resp_id <= LINE_ID_BITS'(1));
+      assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+    end
+    for (int p = 0; p < 2; p++) begin
+      if (f_error_past_valid) begin
+        assert (cand_line_q[p] == f_held_candidate[p]);
+        if ($past(i_rst || i_invalidate)) assert (!slot_valid_q[p]);
+        if ($past(!i_rst && !i_invalidate && fill_busy_q[p] && resp_for_slot[p] &&
+                  !fill_discard_q[p])) begin
+          assert (slot_valid_q[p] ==
+              !$past(i_line_resp_error && !f_fill_owned[p]));
+          assert (slot_error_q[p] == $past(i_line_resp_error));
+        end
+        if ($past(!i_rst && !i_invalidate && !resp_for_slot[p] && !copy_now[p] &&
+                  slot_error_q[p] && (retarget_now ||
+                    (ask_load && !f_slot_owned[p]))))
+          assert (!slot_valid_q[p]);
+        if ($past(!i_rst && !i_invalidate && !retarget_now && !ask_load &&
+                  !resp_for_slot[p] && !copy_now[p] && slot_valid_q[p] && slot_error_q[p]))
+          assert (slot_valid_q[p] && slot_error_q[p]);
+        cover (!i_rst && !retarget_now && accepted_prev_q && ask_load &&
+               slot_valid_q[p] && slot_error_q[p] && !f_slot_owned[p]);
+        cover (!i_rst && !i_invalidate && retarget_now && resp_for_slot[p] &&
+               i_line_resp_error && f_fill_owned[p]);
+        cover (!i_rst && !i_invalidate && resp_for_slot[p] &&
+               i_line_resp_error && !f_fill_owned[p]);
+      end
     end
   end
 `endif
