@@ -41,6 +41,7 @@ import yaml  # type: ignore[import-untyped]
 import ci_reuse
 import l0_store_boundary
 import sby_config
+import zvkt_vtox_projection
 from formal_predicates import (
     PredicateExemption,
     harness_tokens,
@@ -58,6 +59,56 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("zvkt_vtox", "move128_prove"): 120,
+    ("zvkt_vtox", "move128_cover"): 120,
+    ("zvkt_vtox", "move256_prove"): 120,
+    ("zvkt_vtox", "move256_cover"): 120,
+    ("zvkt_vtox", "move512_prove"): 120,
+    ("zvkt_vtox", "move512_cover"): 120,
+    ("zkt_scalar", "alu_prove"): 120,
+    ("zkt_scalar", "alu_cover"): 120,
+    ("zkt_scalar", "alu_hint_prove"): 120,
+    ("zkt_scalar", "alu_hint_cover"): 120,
+    ("zkt_scalar", "mul_prove"): 180,
+    ("zkt_scalar", "mul_cover"): 120,
+    ("zkt_scalar", "mul_direct_prove"): 120,
+    ("zkt_scalar", "mul_direct_cover"): 120,
+    ("zkt_scalar", "mul_full_prove"): 120,
+    ("zkt_scalar", "mul_full_cover"): 120,
+    ("zkt_scalar", "mul_direct_full_prove"): 120,
+    ("zkt_scalar", "mul_direct_full_cover"): 120,
+    ("zkt_products", "prove"): 60,
+    ("zkt_products", "cover"): 60,
+    ("zvkt_lane", "lane_prove"): 60,
+    ("zvkt_lane", "lane_cover"): 60,
+    ("zvkt_exec", "int128_prove"): 180,
+    ("zvkt_exec", "int128_cover"): 1200,
+    ("zvkt_exec", "int256_prove"): 180,
+    ("zvkt_exec", "int256_cover"): 1200,
+    ("zvkt_exec", "int512_prove"): 180,
+    ("zvkt_exec", "int512_cover"): 1800,
+    ("zvkt_exec", "crypto128_prove"): 180,
+    ("zvkt_exec", "crypto128_cover"): 600,
+    ("zvkt_exec", "crypto256_prove"): 180,
+    ("zvkt_exec", "crypto256_cover"): 600,
+    ("zvkt_exec", "crypto512_prove"): 180,
+    ("zvkt_exec", "crypto512_cover"): 600,
+    ("zvkt_exec", "slide128_prove"): 180,
+    ("zvkt_exec", "slide128_cover"): 600,
+    ("zvkt_exec", "slide256_prove"): 180,
+    ("zvkt_exec", "slide256_cover"): 600,
+    ("zvkt_exec", "slide512_prove"): 180,
+    ("zvkt_exec", "slide512_cover"): 600,
+    ("zvkt_group", "group128_prove"): 600,
+    ("zvkt_group", "group128_cover"): 600,
+    ("zvkt_group", "group256_prove"): 600,
+    ("zvkt_group", "group256_cover"): 600,
+    ("zvkt_group", "group512_prove"): 600,
+    ("zvkt_group", "group512_cover"): 900,
+    ("coherence_l1d_grant", "prove"): 600,
+    ("coherence_l1d_grant", "cover"): 600,
+    ("coherence_l1d_grant", "install_bmc"): 2100,
+    ("coherence_l1d_grant", "prefetch_cover"): 300,
     ("backing_btb", "bmc"): 1500,
     ("backing_btb", "bmc_four_way"): 2100,
     ("backing_btb", "cover"): 60,
@@ -86,6 +137,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("predictor_fetch_contract", "prove_slot1_sources"): 480,
     ("predictor_fetch_contract", "prove_slot2_sources"): 480,
     ("predictor_fetch_contract", "prove_targets"): 60,
+    ("fetch_error_ownership", "prove"): 600,
+    ("fetch_error_ownership", "cover"): 600,
+    ("fetch_error_ownership", "prove_direct"): 600,
+    ("fetch_error_ownership", "cover_direct"): 600,
     ("imem_predecode_twin", "imem_predecode_live"): 60,
     ("l0_store_boundary_twin", "boundary_twin"): 60,
     ("coherence_store_bank", "coh_store_bank_class_bmc"): 3600,
@@ -145,6 +200,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
     ("csr_file", "vector_bmc"): 6300,
+    ("vec_int_exec_mask", "bmc"): 600,
+    ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 3000,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
@@ -325,6 +382,82 @@ class FormalTarget:
 # Registry of formal verification targets.
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
+    FormalTarget(
+        "zkt_scalar.sby",
+        "Scalar ALU and multiply shims plus CDB adapters: two executions with equal controls and independent data have equal completion, busy and pending signals",
+        tasks=(
+            "alu_prove",
+            "alu_cover",
+            "alu_hint_prove",
+            "alu_hint_cover",
+            "mul_prove",
+            "mul_cover",
+            "mul_direct_prove",
+            "mul_direct_cover",
+            "mul_full_prove",
+            "mul_full_cover",
+            "mul_direct_full_prove",
+            "mul_direct_full_cover",
+        ),
+    ),
+    FormalTarget(
+        "zkt_products.sby",
+        "Full-width, word and carry-less multipliers: independent operands preserve product-valid and completion-preview cycles",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "zvkt_lane.sby",
+        "Every integer vector lane operation has a three-cycle valid pipeline independent of both operands and merge-mask data",
+        tasks=("lane_prove", "lane_cover"),
+    ),
+    FormalTarget(
+        "zvkt_exec.sby",
+        "Vector integer, crypto and FP slide-one executors: equal controls and independent data preserve completion and register-file write strobes at VLEN 128, 256 and 512",
+        tasks=(
+            "int128_prove",
+            "int128_cover",
+            "int256_prove",
+            "int256_cover",
+            "int512_prove",
+            "int512_cover",
+            "crypto128_prove",
+            "crypto128_cover",
+            "crypto256_prove",
+            "crypto256_cover",
+            "crypto512_prove",
+            "crypto512_cover",
+            "slide128_prove",
+            "slide128_cover",
+            "slide256_prove",
+            "slide256_cover",
+            "slide512_prove",
+            "slide512_cover",
+        ),
+    ),
+    FormalTarget(
+        "zvkt_group.sby",
+        "Vector group sequencing, dependency tracking and completion ignore scalar and register-file data at every supported vector length",
+        tasks=(
+            "group128_prove",
+            "group128_cover",
+            "group256_prove",
+            "group256_cover",
+            "group512_prove",
+            "group512_cover",
+        ),
+    ),
+    FormalTarget(
+        "zvkt_vtox.sby",
+        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data",
+        tasks=(
+            "move128_prove",
+            "move128_cover",
+            "move256_prove",
+            "move256_cover",
+            "move512_prove",
+            "move512_cover",
+        ),
+    ),
     FormalTarget(
         "coherence_link.sby",
         "Hart and home links: wires at zero stages; order, payload, latency and credits per kind.",
@@ -645,6 +778,16 @@ FORMAL_TARGETS = [
         "coherence_read_stream.sby",
         "Ascending demand streams stay within the look-ahead window and physical page.",
         tasks=("stream_prove", "stream_cover"),
+    ),
+    FormalTarget(
+        "coherence_l1d_grant.sby",
+        "Scalar-stream ownership through non-store grant installation.",
+        tasks=(
+            "prove",
+            "cover",
+            "prefetch_cover",
+            "install_bmc",
+        ),
     ),
     FormalTarget(
         "coherence_l1d.sby",
@@ -1019,6 +1162,12 @@ FORMAL_TARGETS = [
         tasks=("prove",),
     ),
     FormalTarget(
+        "fetch_error_ownership.sby",
+        "Fetch errors remain owned by the requested physical window and expire "
+        "on accepted steering, recovery, or invalidation in both provider modes",
+        tasks=("prove", "cover", "prove_direct", "cover_direct"),
+    ),
+    FormalTarget(
         "fetch_shadow_capture.sby",
         "Fetch shadows and grouped direct-cache writes match qualified captures; "
         "indexed hits match complete tags",
@@ -1372,6 +1521,12 @@ FORMAL_TARGETS = [
         "nonzero-vstart rules. The registered legality and restart classes match "
         "the current queue head whenever it is ready",
         tasks=("bmc", "prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_int_exec_mask.sby",
+        "VLEN-128 packed mask logic matches RVV bit truth tables with prestart and "
+        "tail preservation, every source/destination overlap, and bounded completion",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "vec_vmu.sby",
@@ -2399,6 +2554,51 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("move128_prove", "Off-head scalar move operand independence prove"),
+    ("move128_cover", "Off-head scalar move operand independence cover"),
+    ("move256_prove", "Off-head scalar move operand independence prove"),
+    ("move256_cover", "Off-head scalar move operand independence cover"),
+    ("move512_prove", "Off-head scalar move operand independence prove"),
+    ("move512_cover", "Off-head scalar move operand independence cover"),
+    ("alu_prove", "Prove equal execution handshakes for independent data"),
+    ("alu_cover", "Reach active execution and completion with independent data"),
+    ("alu_hint_prove", "Prove equal execution handshakes for independent data"),
+    ("alu_hint_cover", "Reach active execution and completion with independent data"),
+    ("mul_direct_prove", "Prove equal execution handshakes for independent data"),
+    ("mul_direct_cover", "Reach active execution and completion with independent data"),
+    ("mul_full_prove", "Prove equal execution handshakes for independent data"),
+    ("mul_full_cover", "Reach active execution and completion with independent data"),
+    ("mul_direct_full_prove", "Prove equal execution handshakes for independent data"),
+    (
+        "mul_direct_full_cover",
+        "Reach active execution and completion with independent data",
+    ),
+    ("lane_prove", "Prove equal execution handshakes for independent data"),
+    ("lane_cover", "Reach active execution and completion with independent data"),
+    ("int128_prove", "Prove equal execution handshakes for independent data"),
+    ("int128_cover", "Reach active execution and completion with independent data"),
+    ("int256_prove", "Prove equal execution handshakes for independent data"),
+    ("int256_cover", "Reach active execution and completion with independent data"),
+    ("int512_prove", "Prove equal execution handshakes for independent data"),
+    ("int512_cover", "Reach active execution and completion with independent data"),
+    ("crypto128_prove", "Prove equal execution handshakes for independent data"),
+    ("crypto128_cover", "Reach active execution and completion with independent data"),
+    ("crypto256_prove", "Prove equal execution handshakes for independent data"),
+    ("crypto256_cover", "Reach active execution and completion with independent data"),
+    ("crypto512_prove", "Prove equal execution handshakes for independent data"),
+    ("crypto512_cover", "Reach active execution and completion with independent data"),
+    ("slide128_prove", "Prove equal execution handshakes for independent data"),
+    ("slide128_cover", "Reach active execution and completion with independent data"),
+    ("slide256_prove", "Prove equal execution handshakes for independent data"),
+    ("slide256_cover", "Reach active execution and completion with independent data"),
+    ("slide512_prove", "Prove equal execution handshakes for independent data"),
+    ("slide512_cover", "Reach active execution and completion with independent data"),
+    ("group128_prove", "Prove equal execution handshakes for independent data"),
+    ("group128_cover", "Reach active execution and completion with independent data"),
+    ("group256_prove", "Prove equal execution handshakes for independent data"),
+    ("group256_cover", "Reach active execution and completion with independent data"),
+    ("group512_prove", "Prove equal execution handshakes for independent data"),
+    ("group512_cover", "Reach active execution and completion with independent data"),
     ("retirement_prove", "Check head WFI retirement against a reference flush window"),
     ("retirement_cover", "Reach a ready head WFI in each recovery or flush window"),
     (
@@ -2561,6 +2761,8 @@ SBY_TASKS = [
     ),
     ("limit_bmc", "Bounded proof that the runtime occupancy limit caps the writer."),
     ("limit_cover", "The writer stalls at a runtime limit below the RAM's capacity."),
+    ("install_bmc", "Returned and installed bytes for load, LR, AMO and SC witnesses."),
+    ("prefetch_cover", "A stream prefetch grant completes its installation."),
     (
         "coh_l1d_perf_prove",
         "The L1D counter stream equals the direct serializer delayed once.",
@@ -4807,6 +5009,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
+    ("coherence_l1d_grant", "prefetch_cover"): 64,
     ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 64,
     ("axi_coherent_bridge", "cover_soc"): 60,
     ("coherence_l1d", "coh_l1d_zero_cover"): 48,
@@ -6440,6 +6643,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "vec_int_exec_mask": ["bmc", "cover"],
+        "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
         "predictor_fetch_contract": ["prove_buffer_source", "prove_slot1_sources"],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
@@ -6529,6 +6734,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     }
     assert len(filters) == len(shards), "Duplicate formal shard names"
     dedicated_shards = {
+        **{
+            f"fetch_error_ownership_{task}": "Fetch error ownership"
+            for task in ("prove", "cover", "prove_direct", "cover_direct")
+        },
         "rob_retire_successor_bmc": "ROB retirement successor",
         "rob_retire_successor_cover": "ROB retirement successor",
         "coherent_hart_cache_coh_hart_maint_prove": "Hart maintenance",
@@ -6645,6 +6854,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # remaining catch-all shards group short partitions under hang backstops
     # and may not hold any multi-hour (> 120 minute) task.
     allowance_shards = (set(dedicated_shards.values()) - {"Store boundary"}) | {
+        "Operand independence",
+        "Coherence grant ownership",
+        "Vector mask logic",
         "Fetch queue and walk-past",
         "Fetch provider and backing BTB",
         "Frontend and predictor",
@@ -6765,6 +6977,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     grant_shard_budgets = {
+        "Coherence grant ownership": (4, 90),
         "Coherence L1D multi-endpoint grant": (4, 200),
         "Coherence L1D grant endpoint 1": (1, 330),
     }
@@ -6778,8 +6991,19 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             allowance_s,
             shard_timeouts_s[shard_name],
         )
+    mask_ids = {"vec_int_exec_mask_bmc", "vec_int_exec_mask_cover"}
+    assert {
+        node.split("[", 1)[1].rstrip("]")
+        for node in selected_by_shard["Vector mask logic"]
+    } == mask_ids
+    assert len(selected_limits_s["Vector mask logic"]) == len(mask_ids)
+    mask_allowance_s = sum(selected_limits_s["Vector mask logic"])
+    assert 5 * (mask_allowance_s + FORMAL_SHARD_SETUP_S) < (
+        4 * shard_timeouts_s["Vector mask logic"]
+    )
     # Count every proof and mutation, including fallback runner allowances.
     for shard_name, expected_count in (
+        ("Operand independence", 46),
         ("Fetch queue and walk-past", 5),
         ("Fetch provider and backing BTB", 14),
         ("Frontend and predictor", 15),
@@ -6814,6 +7038,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Block proofs": 184,
         "Payload twin": 304,
         "Floating-point and vector memory": 140,
+        "Vector mask logic": 35,
         "Vector head MMU": 140,
         "Other tasks": 215,
     }
@@ -6921,6 +7146,54 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("predictor_fetch_contract", "prove_slot1_sources", 193.30),
         ("predictor_fetch_contract", "prove_slot2_sources", 206.40),
         ("predictor_fetch_contract", "prove_targets", 20.02),
+        ("zkt_scalar", "alu_prove", 8),
+        ("zkt_scalar", "alu_cover", 10),
+        ("zkt_scalar", "alu_hint_prove", 9),
+        ("zkt_scalar", "alu_hint_cover", 13),
+        ("zkt_scalar", "mul_prove", 39),
+        ("zkt_scalar", "mul_cover", 41),
+        ("zkt_scalar", "mul_direct_prove", 5),
+        ("zkt_scalar", "mul_direct_cover", 8),
+        ("zkt_scalar", "mul_full_prove", 31),
+        ("zkt_scalar", "mul_full_cover", 23),
+        ("zkt_scalar", "mul_direct_full_prove", 5),
+        ("zkt_scalar", "mul_direct_full_cover", 8),
+        ("zvkt_vtox", "move128_prove", 7),
+        ("zvkt_vtox", "move128_cover", 8),
+        ("zvkt_vtox", "move256_prove", 8),
+        ("zvkt_vtox", "move256_cover", 14),
+        ("zvkt_vtox", "move512_prove", 10),
+        ("zvkt_vtox", "move512_cover", 32),
+        ("zkt_products", "prove", 3),
+        ("zkt_products", "cover", 3),
+        ("zvkt_lane", "lane_prove", 3),
+        ("zvkt_lane", "lane_cover", 5),
+        ("zvkt_exec", "int128_prove", 8),
+        ("zvkt_exec", "int128_cover", 376),
+        ("zvkt_exec", "int256_prove", 10),
+        ("zvkt_exec", "int256_cover", 405),
+        ("zvkt_exec", "int512_prove", 12),
+        ("zvkt_exec", "int512_cover", 576),
+        ("zvkt_exec", "crypto128_prove", 13),
+        ("zvkt_exec", "crypto128_cover", 57),
+        ("zvkt_exec", "crypto256_prove", 11),
+        ("zvkt_exec", "crypto256_cover", 54),
+        ("zvkt_exec", "crypto512_prove", 17),
+        ("zvkt_exec", "crypto512_cover", 64),
+        ("zvkt_exec", "slide128_prove", 29),
+        ("zvkt_exec", "slide128_cover", 122),
+        ("zvkt_exec", "slide256_prove", 39),
+        ("zvkt_exec", "slide256_cover", 123),
+        ("zvkt_exec", "slide512_prove", 39),
+        ("zvkt_exec", "slide512_cover", 134),
+        ("zvkt_group", "group128_prove", 53),
+        ("zvkt_group", "group128_cover", 134),
+        ("zvkt_group", "group256_prove", 52),
+        ("zvkt_group", "group256_cover", 223),
+        ("zvkt_group", "group512_prove", 66),
+        ("zvkt_group", "group512_cover", 334),
+        ("vec_int_exec_mask", "bmc", 180),
+        ("vec_int_exec_mask", "cover", 75),
     ):
         limit_s = sby_timeouts[target_name][task]
         assert limit_s == formal_task_timeout_s(target_name, task), (target_name, task)
@@ -6935,6 +7208,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("rs_payload_twin_cover_cmo_request", "Payload twin"),
         ("vec_vmt_vmt_bmc", "Block proofs"),
         ("vec_vmt_cover", "Block proofs"),
+        ("vec_int_exec_mask_bmc", "Vector mask logic"),
+        ("vec_int_exec_mask_cover", "Vector mask logic"),
         ("fp_forward_wake_bmc", "Floating-point and vector memory"),
         ("ptw_bmc", "Page table walker"),
         ("vec_head_mmu_stride_bmc", "Vector head MMU"),
@@ -14326,6 +14601,114 @@ def test_l1d_multi_partitions_complete() -> None:
         assert formal_task_timeout_s("coherence_l1d", name) <= ceiling
 
 
+def test_l1d_grant_induction_contract() -> None:
+    """Keep the grant theorem asserted and its dependencies on the matching model."""
+    proof = formal_task_config("coherence_l1d_grant", "prove")
+    script = proof["[script]"]
+    options = dict(line.split(maxsplit=1) for line in proof["[options]"])
+    assert options["mode"] == "prove"
+    assert proof["[engines]"] == ["smtbmc boolector"]
+    assert all(
+        "GRANT_INSTALL_COVER" not in line and "PREFETCH_HINT_COVER" not in line
+        for line in script
+    )
+    assert (
+        "select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
+    ) in script
+    assumed = [line for line in script if line.startswith("chformal -assert2assume")]
+    assert len(assumed) == 2
+    assert all(
+        "p_grant_keeps_modified" not in line and "p_go_" not in line for line in assumed
+    )
+    assert "chformal -assert2assume c:p_snap_*" in assumed
+    assert not any(line.startswith("cutpoint ") for line in script)
+    assert [line for line in script if line.startswith("connect ")] == [
+        "connect -set i_write_zero 1'b0"
+    ]
+
+    def geometry(lines: list[str]) -> dict[str, str]:
+        result = {}
+        for line in lines:
+            words = line.split()
+            if words[0] == "chparam" and words[-1] == "coherence_l1d":
+                for index, word in enumerate(words):
+                    if word == "-set":
+                        result[words[index + 1]] = words[index + 2]
+        return result
+
+    for dependency in ("coh_l1d_stream_owned_prove", "coh_l1d_stream_snapshot_prove"):
+        reference = l1d_task_config(dependency)["[script]"]
+        assert geometry(script) == geometry(reference)
+        l1d_read = next(line for line in script if line.endswith("coherence_l1d.sv"))
+        reference_read = next(
+            line for line in reference if line.endswith("coherence_l1d.sv")
+        )
+        assert l1d_read.replace(" -D GRANT_OWNER_PROOF", "") == reference_read
+        assert [line for line in reference if line.startswith("connect ")] == [
+            "connect -set i_write_zero 1'b0"
+        ]
+        if dependency == "coh_l1d_stream_owned_prove":
+            kept = next(
+                line
+                for line in reference
+                if line.startswith("chformal -assert -remove")
+            )
+            owned_assumptions = next(line for line in assumed if "c:p_owned_*" in line)
+            assert set(owned_assumptions.split()[2:]) == {
+                token for token in kept.split() if token.startswith("c:")
+            }
+            assert not any(
+                line.startswith("chformal -assert2assume") for line in reference
+            )
+    assert geometry(script) == {
+        "CACHE_BYTES": "64",
+        "WAYS": "1",
+        "TAG_BITS": "2",
+        "MISSES": "8",
+        "STREAM_PREFETCH": "1",
+        "ZERO_LINE": "0",
+        "FULL_LINE": "0",
+    }
+    root = Path(__file__).resolve().parents[1]
+    properties = (root / "formal/coherence_l1d_grant_properties.svh").read_text()
+    assert not re.search(r"\bassume\s*\(", properties)
+    for task, measured_s in (
+        ("prove", 125),
+        ("cover", 266),
+        ("prefetch_cover", 72),
+        ("install_bmc", 900),
+    ):
+        config = formal_task_config("coherence_l1d_grant", task)
+        task_options = dict(line.split(maxsplit=1) for line in config["[options]"])
+        limit_s = formal_task_timeout_s("coherence_l1d_grant", task)
+        assert int(task_options["timeout"]) == limit_s
+        assert limit_s >= 2.2 * measured_s
+
+
+def test_l1d_grant_installation_witness_model() -> None:
+    """The installation covers use the bounded byte check's exact input history."""
+    cover = formal_task_config("coherence_l1d_grant", "cover")
+    bounded = formal_task_config("coherence_l1d_grant", "install_bmc")
+
+    def model(config: dict[str, list[str]]) -> list[str]:
+        return [
+            line
+            for line in config["[script]"]
+            if not assertion_command(line) and line != "delete -output w:*"
+        ]
+
+    assert model(cover) == model(bounded)
+    for config, mode in ((cover, "cover"), (bounded, "bmc")):
+        options = dict(line.split(maxsplit=1) for line in config["[options]"])
+        assert options["mode"] == mode and options["depth"] == "48"
+        assert "skip" not in options
+    assert "select -assert-count 7 t:$check r:FLAVOR=assert %i" in bounded["[script]"]
+    assert "select -assert-count 9 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+    assert not any(
+        line.startswith("chformal -assert2assume") for line in bounded["[script]"]
+    )
+
+
 def test_l1d_grant_cases_complete() -> None:
     """Keep every grant assertion, input history, bound and original cover."""
     control = l1d_task_config("coh_l1d_multi_grant_bmc")
@@ -16028,6 +16411,8 @@ class FormalRunner:
         if not sby_path.exists():
             raise FileNotFoundError(f"SBY file not found: {sby_path}")
 
+        if target.name == "zvkt_vtox":
+            zvkt_vtox_projection.check_projection(self.root_dir)
         checkout_cfg = sby_config.source(sby_path).task(task)
         expanded = checkout_cfg.parsed(sby_path.parent, keep_script_entries=True)
         if (target.name, task) == l0_store_boundary.PAIR:

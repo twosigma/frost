@@ -1827,12 +1827,15 @@ jobs:
           - shard: Coherence L1D turn cover
             pytest_filter: coh_l1d_turn_cover
             timeout_minutes: 40
+          - shard: Coherence grant ownership
+            pytest_filter: coherence_l1d_grant
+            timeout_minutes: 90
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
             pytest_filter: >-
               axi_coherent_bridge or
-              (coherence_l1d and not (_twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
+              (coherence_l1d and not (coherence_l1d_grant or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
               coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or
               coh_l1d_bmc or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
               coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or
@@ -2048,6 +2051,11 @@ jobs:
           - shard: Frontend and predictor
             pytest_filter: predictor_fetch_contract or test_predictor_mutations
             timeout_minutes: 150
+          # Four tasks at 600 seconds plus 600 seconds of setup fit below
+          # 80% of this job's allowance.
+          - shard: Fetch error ownership
+            pytest_filter: fetch_error_ownership
+            timeout_minutes: 75
           # Isolate the wrapper and its registered commit bus from the other
           # block proofs. Both jobs allow at least 2.2 times their measured
           # tasks plus ten minutes of setup, as formal/README.md lists.
@@ -2071,6 +2079,11 @@ jobs:
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
             timeout_minutes: 140
+          # Packed mask executor assertions and reachability at VLEN 128.
+          # Fifteen minutes of task allowances plus ten for setup use 71.4%.
+          - shard: Vector mask logic
+            pytest_filter: vec_int_exec_mask
+            timeout_minutes: 35
           # Vector memory head MMU tasks (strided, indexed, uncached and hold).
           - shard: Vector head MMU
             pytest_filter: vec_head_mmu
@@ -2079,6 +2092,11 @@ jobs:
           - shard: ROB retirement successor
             pytest_filter: rob_retire_successor
             timeout_minutes: 75
+          # Forty-six operand-independence proof/cover tasks. Their allowances
+          # plus ten minutes of setup stay below 80% of this job limit.
+          - shard: Operand independence
+            pytest_filter: zkt_ or zvkt_
+            timeout_minutes: 360
           # Small equivalence proofs and block proofs without a dedicated
           # shard use this job, including wfi_commit_guard prove and cover:
           # sized by measured plan (convention b): measured tasks plus ten
@@ -2086,12 +2104,13 @@ jobs:
           # task's limit at least 2.2 times its measured time.
           - shard: Other tasks
             pytest_filter: >-
-              not (csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
+              not (zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
-              vec_lmul_legality or vec_vmu or vec_vtype_tracker or line_client_link or ptw or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
               if_prediction_walk_past or
-              fetch_parcel_queue or fetch_shadow_capture or backing_btb or predictor_fetch_contract or
+              fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or
+              backing_btb or predictor_fetch_contract or
               test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or
               reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
