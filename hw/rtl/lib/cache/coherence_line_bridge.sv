@@ -251,9 +251,7 @@ module coherence_line_bridge #(
       end
       cover (o_resp_valid && !o_resp_error);
       cover (o_resp_valid && o_resp_error);
-      cover (EARLY_RESPONSE && phase_q == Complete && !i_c_ready && !f_response_debt_q);
-      cover (EARLY_RESPONSE && phase_q == Release && !i_u_valid && !f_response_debt_q);
-      cover (i_fatal_stop && phase_q == Release && !f_response_debt_q);
+      c_d_stall : cover ($past(o_d_valid && !i_d_ready) && o_d_valid);
       if ($past(i_fatal_stop)) assert (!$past(o_req_ready));
     end
     if (f_past_valid && i_rst) begin
@@ -261,6 +259,29 @@ module coherence_line_bridge #(
       cover ($past(phase_q == Grant));
       cover ($past(phase_q == Complete));
       cover ($past(phase_q == Release));
+    end
+  end
+  if (EARLY_RESPONSE) begin : gen_early_resp_covers
+    always_ff @(posedge i_clk) begin
+      if (f_past_valid && !i_rst && !$past(i_rst)) begin
+        cover (phase_q == Complete && !i_c_ready && !f_response_debt_q);
+        cover (phase_q == Release && !i_u_valid && !f_response_debt_q);
+        cover (i_fatal_stop && phase_q == Release && !f_response_debt_q);
+      end
+    end
+  end else begin : gen_late_resp_covers
+    always_ff @(posedge i_clk) begin
+      if (f_past_valid && !i_rst && !$past(i_rst)) begin
+        c_late_c_stall : cover ($past(o_c_valid && !i_c_ready) && o_c_valid);
+        c_late_fatal_release : cover (i_fatal_stop && phase_q == Release && f_response_debt_q);
+        c_late_dma_write_resp :
+        cover (o_resp_valid &&
+               (SOURCE != 2 ||
+                (demand_q.opcode == coherence_pkg::DMAWrite && demand_q.non_alloc)) &&
+               $past(
+            i_u_valid && o_u_ready
+        ));
+      end
     end
   end
 `endif

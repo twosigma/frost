@@ -3987,8 +3987,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_integer_exec_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_integer_exec",
             hdl_toplevel_module="vec_engine",
-            description="Integer, fixed-point, mask and permutation results, and Zvkt operand-independent latency",
-            verilator_extra_args=(f"-GVLEN={vlen}",),
+            description=(
+                "Integer, fixed-point, mask and permutation results, packed mask logic "
+                "with overlap and vstart boundaries, and Zvkt operand-independent latency"
+            ),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
         for vlen in (128, 256, 512)
     },
