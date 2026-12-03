@@ -47,7 +47,8 @@ perf-modeling/
 ├── board_workloads.py           # Loop bodies of the board memory benchmarks behind a board data set
 ├── README.md                    # This document
 ├── docs/
-│   └── rtl_correlation_guide.md # Comprehensive guide for RTL correlation and trace capture
+│   ├── rtl_correlation_guide.md # Comprehensive guide for RTL correlation and trace capture
+│   └── memory_residuals.md     # Six memory residuals, evidence, corrections and before/after errors
 ├── calibration/
 │   ├── trace_schema.json        # JSON Schema for cycle-accurate trace validation
 │   ├── trace_contract.py        # Python validator enforcing the trace contract
@@ -56,6 +57,8 @@ perf-modeling/
 │   ├── run_calibration.py       # Calibration tool: validates traces, compares metrics, generates calibration.json
 │   ├── refresh_baseline.py      # Recaptures CoreMark and rewrites the figures in ci_baseline.json
 │   ├── board_calibration.py     # Runs a board data set's benchmarks and records the model's residuals
+│   ├── capture_home_lookup.py   # Captures shared lookup service from a selected RTL revision
+│   ├── residual_study.py        # Compares sourced constraints and diagnostic controls without fitting
 │   └── sweep_memory.py          # Sweeps cache resources and physical-channel service with explicit configurations
 ├── rtl/
 │   └── frost_perf_probe.sv      # Simulation-only Verilog event monitor mapping RTL handshakes to JSONL
@@ -80,6 +83,8 @@ perf-modeling/
     │   ├── calibration.json                  # Model vs RTL correlation comparison record
     │   ├── model_coremark_output.json        # Model's CoreMark workload run, the calibration's --model-run input
     │   └── findings.md                       # Deep-dive bottleneck analysis and reproduction guide
+    ├── coremark_bram_calibration/            # BRAM instruction replay calibration
+    │   └── preservation.json                 # Exact before/after replay counters and source identities
     ├── tomasulo_perf/                        # Tomasulo microarchitectural benchmark suite results
     │   ├── manifest.json
     │   ├── tomasulo_perf_timed.jsonl         # 21 MB cycle-accurate JSONL execution trace
@@ -94,6 +99,9 @@ perf-modeling/
         ├── manifest.json                     # Board, build, clocks, programs and raw result files
         ├── measurements.json                 # Measured figures with their raw result lines
         ├── model_config.json                 # The platform's model configuration (--config-file form)
+        ├── main_reference.json               # Upstream before results, configuration and source identities
+        ├── home_lookup.json                  # Historical RTL lookup intervals and explicit parameters
+        ├── residual_study.json               # Ten experiments across every measurement, with counters
         └── calibration.json                  # Model figures and residuals from tools/board_calibration.py
 ```
 
@@ -347,7 +355,7 @@ assumptions expressed in core cycles.
 `--config-file`. It overrides capacity only; the remaining settings retain
 the model defaults and do not calibrate the VCU118's memory latency.
 
-Caches reserve a victim way while a fill is pending. Same-line requests share a bounded miss record. The L1D and the L2 write a dirty victim back beside the replacement fill and hold its writeback slot until the lower level acknowledges it, as the L1D's frozen PutM slots and the home's detached victims do. Cache responses are pipelined at one per cycle after their configured latency.
+Caches reserve a victim way while a fill is pending. Same-line requests share a bounded miss record. The coherent L1D sends GetS/GetM first, then freezes a modified victim during grant installation after the acquisition response. Only endpoint 0 reserves writeback credit at acquisition, including upgrades and clean victims. A head store that finds no credit pays only for its initial lookup and sets a pending-miss flag; it yields the controller until a slot frees, allowing younger store look-ahead acquisitions. Nonzero endpoints acquire without that credit and wait for a free slot before starting GrantOp; a dirty victim takes the slot then. PutM retains the victim address and slot until acknowledgement. Endpoint 0 also retains its reserved credit through installation if PutM acknowledges sooner, and releases unused credit at installation. The generic L2 sends its victim writeback beside the replacement fill. Victim selection and invalidation remain early abstractions: an intervening victim access can miss before Freeze records its address, whereas the RTL keeps the old line valid until GrantOp. Cache responses are pipelined at one per cycle after their configured latency.
 
 MEM_RS frees an entry when it issues one load or store per cycle (`reservation_station.sv`), and the LQ frees an entry when its result reaches the CDB stage (`load_queue.sv`). An ordinary store is done at issue and retires without waiting for memory. A committed store keeps its SQ entry until it drains: cached stores launch one at a time, at most every `store_drain_cycles`, into the L1D's store records, and the L1D's acknowledgement a cycle later frees the entry (`store_queue.sv`). The SQ is full while the records are, so SQ depth and the records' installation rate set a store stream's throughput.
 
@@ -358,6 +366,8 @@ One controller still serves one operation at a time: in its Idle priority, a gra
 Stream look-ahead follows `coherence_read_stream.sv`. Three adjacent demand sector misses confirm a stream. Hit-path hits enter a separate two-entry queue, with duplicate tail sectors suppressed; controller reports take priority, overflow drops a hit, and hits advance only a confirmed stream. The cursor runs up to `l1d_lookahead_sectors` sectors past the demand frontier, within a 4 KiB page. Hints use the highest `l1d_lookahead_slots` load endpoints, limited to `l1d_mshrs - 2` so one load endpoint stays demand-only (`PrefetchCount` is 2 for four or more endpoints and 1 for three), and demand may use every load endpoint. A hint waits for its window and an endpoint, takes the controller only when nothing else wants it, and its fill trains the L2 prefetcher like a demand miss. A change of `PrefetchCount` in the RTL is a change of `l1d_lookahead_slots`. The model issues no hints unless `l1d_lookahead_hints` is set. A hint is the lowest Idle priority, and a read is ready on nearly every cycle of a sector-adjacent stream: in full-SoC simulation of the RTL, 133 hints issue for 8192 sequential sectors, and giving hints the highest priority (8000 issued) changes sequential reads by 0.3% and slows 16- and 32-byte strides by 14% to 22%, because the serial lookup bounds the stream. The model's idle controller cycles would credit nearly every sector with a hint, so `l1d_lookahead_hints` is a study option and its results over-state the RTL.
 
 The L2 prefetcher follows the home's data prefetch agent (`coherence_prefetch_agent.sv`, `l2_stream_prefetcher.sv`). Its four-entry stream table trains on every L1D request the L2 accepts, hits included, confirms a stream on two consecutive lines, and requests up to `l2_prefetch_distance` lines after its last line, never past the page. A request loads only while more than a quarter of the L2 miss slots are free and one of `l2_prefetch_inflight` identities is free; the home answers it after one lookup, and its identity returns `coherence_release_cycles` later while any fill continues. The home fills only when two ways of the set are available and, for a valid victim, every writeback slot is free; otherwise, or for a resident or in-flight line, the prefetch does nothing. The instruction prefetch table and the pause beside DMA traffic are not modeled.
+
+`l2_clock_cycles` sets the prefetch agent's home period in CPU cycles (one by default). Training occurs one home period after the acceptance edge, with at most one observation per home edge; request issue and identity release also align to home edges. With `l2_prefetch_room_delay_cycles` enabled, room observes occupancy at home edges and delays publication by the specified CPU cycles. Occupancy changes wholly between edges do not create prefetch credit. The live allocation check protects the reserve; it does not reproduce the RTL's conservative Select-to-Reply allocation register when a fill is freed on that edge.
 
 Replacement follows the tree-PLRU walk in `frost_cache.sv`. An invalid unreserved way takes priority; otherwise the walk avoids reserved subtrees. Hits update the tree. An allocation updates it unless bimodal insertion is enabled and the low five bits of the free-running insertion LFSR are nonzero. The LFSR starts at `0xACE1` and uses the RTL's feedback taps. The model samples it at its allocation decision, not at fill completion. `l1d_bimodal_insert` defaults to true; `l2_bimodal_insert` defaults to false. Tag-stage timing is an abstraction, so the insertion phase is not calibrated cycle by cycle to RTL. The model still uses this tree-PLRU policy with 1-in-32 bimodal insertion for all caches, whereas the coherent L1D RTL (`coherence_array.sv` with `BIMODAL_INSERT && WAYS > 1`) uses 1-bit per-way NRU with 1/128 bimodal insertion.
 
@@ -457,7 +467,7 @@ The `controller` group drives a balanced sequential read stream directly through
 
 ## 12. Model tests and calibration scope
 
-The Fast Python Tests job collects `tests/test_perf_model.py`, `tests/test_perf_memory.py`, `tests/test_perf_workloads.py`, `tests/test_perf_sweep.py`, `tests/test_perf_frontend.py`, and `tests/test_instruction_trace.py`. They cover model invariants, deterministic results, trace contracts, calibration checks, memory channel service, AXI ownership, kernel addresses and dependencies, and controller saturation. The JSON files under `results/` are regression fixtures, not independent RTL validation.
+The Fast Python Tests job collects `tests/test_perf_model.py`, `tests/test_perf_memory.py`, `tests/test_perf_workloads.py`, `tests/test_perf_sweep.py`, `tests/test_perf_frontend.py`, `tests/test_perf_home.py`, and `tests/test_instruction_trace.py`. They cover model invariants, deterministic results, trace contracts, calibration checks, memory channel service, AXI ownership, kernel addresses and dependencies, and controller saturation. The JSON files under `results/` are regression fixtures, not independent RTL validation.
 
 ```bash
 pytest tests/test_perf*.py tests/test_instruction_trace.py -q -p no:cacheprovider
@@ -542,37 +552,52 @@ The CI model workload contains 3,219 cycles and 3,128 retired micro-ops (IPC
 
 ## 13. Board calibration data sets
 
-A board data set records benchmarks measured on hardware, with the platform's model configuration. `tools/board_calibration.py` runs each benchmark's loop body from `board_workloads.py`, starting with every cache full of unrelated lines (modified ones behind store streams), measures the steady state once the body's warm-up share has retired, and writes each figure, the model's, and their residual to the set's `calibration.json`. Points marked `fit` set a configuration latency and match by construction; `--fit` searches those latencies again, and `--set FIELD=JSON` overrides a configuration field for a sensitivity study.
+A board data set records benchmarks measured on hardware, with the platform's model configuration. `tools/board_calibration.py` runs each benchmark's loop body from `board_workloads.py`, starting with every cache full of unrelated lines (modified ones behind store streams), measures the steady state once the body's warm-up share has retired, and writes each figure, the model's, and their residual to the set's `calibration.json`. Points marked `fit` supplied the original latency calibration; their error can drift after implementation corrections. `--fit` searches those latencies again, and `--set FIELD=JSON` overrides a configuration field for a sensitivity study. The residual study never calls the fitter.
 
 ```bash
-python3 perf-modeling/tools/board_calibration.py \
+./scripts/frost.py run python3 perf-modeling/tools/board_calibration.py \
     --data-set perf-modeling/results/vcu118_sync10i \
     --out perf-modeling/results/vcu118_sync10i/calibration.json
 ```
 
-The board data set predates the L1D hit path. Its configuration explicitly disables that path and retains the earlier cached-load timing (`l1d_request_cycles=0`, `l1d_response_cycles=1`, `l1d_return_cycles=0`) for the historical controller-only comparison below; these figures do not calibrate the current hit path.
+The data set predates the L1D hit path. Its configuration explicitly disables that path and retains the earlier cached-load stages (`l1d_request_cycles=0`, `l1d_response_cycles=1`, `l1d_return_cycles=0`) for the controller-only comparison below; these figures do not calibrate the current hit path. The predictions include the corrected post-grant victim writeback order and home-clock prefetch cadence.
 
-`results/vcu118_sync10i/` holds benchmarks measured on 2026-11-08 on a VCU118 FPGA build of upstream `699b7068` with the board series: CPU at 200 MHz, the SoC, L2 home and DDR4 controller at 100 MHz, under Linux. It is an FPGA platform point: the half-rate home and controller set its latencies, so its absolute figures are not ASIC figures. Its configuration states the RTL's eight home fills, doubles the home's tag stage and C-to-U interval for the half-rate home, and fits two latencies: `l2_data_cycles` (39) to the 256 KiB dependent chain and `ddr.latency_cycles` (148) to the dependent DRAM chase. The board takes 0.54 DTLB misses per chase hop and the model has no page walker, so that DDR latency includes the walks.
+`results/vcu118_sync10i/` holds benchmarks measured on 2026-11-08 on a VCU118 FPGA build of upstream `699b7068` with the integration series: CPU at 200 MHz, the SoC, L2 home and DDR4 controller at 100 MHz, under Linux. These are FPGA platform figures. Its configuration states the RTL's eight home fills, uses `l2_clock_cycles=2` for the prefetch agent, and scales the home's tag stage and C-to-U interval by the CPU/home ratio. Two historical fitted latencies remain unchanged: `l2_data_cycles=39` from the 256 KiB dependent chain and `ddr.latency_cycles=148` from the dependent DRAM chase. The capture has 0.54 DTLB misses per chase hop and the model has no page walker, so that DDR latency includes the walks.
 
 | Benchmark | Board | Model | Residual | Role |
 |---|---:|---:|---:|---|
 | Sequential 8-byte read | 132.2 MB/s | 129.7 MB/s | -1.9% | prediction |
 | Strided read, 16 B | 209.4 MB/s | 249.9 MB/s | +19.3% | prediction |
-| Strided read, 32 B | 327.5 MB/s | 464.4 MB/s | +41.8% | prediction |
+| Strided read, 32 B | 327.5 MB/s | 462.3 MB/s | +41.2% | prediction |
 | Strided read, 64 B | 518.1 MB/s | 524.2 MB/s | +1.2% | prediction |
 | Strided read, 128 B | 1108.0 MB/s | 868.2 MB/s | -21.6% | prediction |
-| Sequential 8-byte write | 97.7 MB/s | 104.0 MB/s | +6.4% | prediction |
-| memcpy (int-copy body) | 172.3 MB/s | 93.8 MB/s | -45.6% | prediction |
-| memset (int-write body) | 97.6 MB/s | 104.0 MB/s | +6.5% | prediction |
+| Sequential 8-byte write | 97.7 MB/s | 100.5 MB/s | +2.9% | prediction |
+| memcpy (int-copy body) | 172.3 MB/s | 94.1 MB/s | -45.4% | prediction |
+| memset (int-write body) | 97.6 MB/s | 100.5 MB/s | +3.0% | prediction |
 | Dependent DRAM chase | 818.6 ns | 820.2 ns | +0.2% | fit |
 | 256 KiB dependent chain | 181.9 ns | 182.0 ns | +0.1% | fit |
 
 In this historical configuration, the L1D's one-at-a-time controller sets the rate of the sector-adjacent streams: a sequential sector takes a missing lookup, three loads that attach to its endpoint and look up again after the installation, and the installation (plus look-ahead lookups when `l1d_lookahead_hints` is set). With a lookup every cycle instead, the model reads 249 MB/s sequentially and 397 MB/s at a 16-byte stride. For the same reason, two more look-ahead endpoints add 4% to sequential reads with the home's prefetcher on and 21% with it off (with `l1d_lookahead_hints` set), and an LQ of 16 adds nothing without a wider ROB.
 
-With the home's prefetcher on and no look-ahead hints (the default recorded above), the model's sequential 8-byte reads are within 2% of the board, and its 16- and 32-byte strided reads are 19% and 42% faster. With `--set l1d_lookahead_hints=true`, which does not match the RTL, the three are 18%, 30% and 42% faster (156.5, 272.6 and 464.4 MB/s, and 149.6 MB/s on memcpy). With the prefetcher off, the model reads 16% to 30% slower. The model's prefetcher follows the RTL's agent, so the board's hides less latency for a reason the model omits. Candidates are the home's lookup bandwidth (one service engine at half the CPU clock takes demand requests, prefetch lookups, writebacks and completions in turn, while the model's L2 takes a lookup every CPU cycle), the prefetch pause beside the board's Ethernet DMA, the identity's GrantAck, C and U round trip across the clock boundary, the registered room flag, and the DDR4 controller's bank, refresh and turnaround timing. Strided reads at 128 bytes, which neither mechanism covers, depend on the endpoints' lifetime; a DDR latency near 105 cycles matches them and leaves the chase short by about 90 cycles for each page walk, but makes the store streams 30% to 37% faster than the board, a second open item.
+With the home's prefetcher on and no look-ahead hints, sequential reads are within 2% of the measurements, while the 16- and 32-byte strides are 19% and 41% faster. Hints remain a diagnostic option and do not reproduce the historical RTL. The [residual audit](docs/memory_residuals.md) separates shared lookup capacity, DMA pause, identity lifetime, sampled room, DDR service and memcpy, with all ten errors before and after each experiment. It also records the missing captures required to distinguish their contributions.
+
+The historical home has eight service engines sharing an array. Its uncontended tag port accepts once per five home cycles, verified against `699b7068` by `tools/capture_home_lookup.py`; at the data set's 2:1 CPU/home ratio this is ten CPU cycles. `l2_lookup_interval_cycles` adds this occupancy independently of the fitted hit latency. `l2_prefetch_room_delay_cycles` delays both edges of the fill-room indication sampled on the prefetch agent's home clock. Their defaults remain one and zero; the BRAM replay remains exactly 190,556 cycles. These settings represent minimum port occupancy and sampled admission, with the allocation-register approximation described in section 8; they do not cover all home arbitration or transport.
+
+The before comparison is a fresh run of main revision `536266ca8`, recorded in `main_reference.json` with source identities. The lifecycle and home-clock corrections change sequential-write error from +6.42% to +2.90% and memcpy from -45.58% to -45.36%. The sourced lookup and room experiments use ten and two respectively, retaining `l2_data_cycles=39` and `ddr.latency_cycles=148`. Together they give stride-32 error +26.21%, sequential-write error -2.75%, and memcpy error -46.93%. The [report](docs/memory_residuals.md) compares all ten measurements against main.
+
+The CPU-clock cases are controlled ablations of the current implementation, with the same corrected writeback lifecycle. Room alone changes stride-32 error by 1.58 points at the home cadence. The report also records the remaining 46-cycle L2 PutM acknowledgement abstraction, which includes the fitted read latency despite the RTL's read-free PutM path. No parameter was fitted to recover store agreement.
+
+```bash
+./scripts/frost.py run python3 perf-modeling/tools/residual_study.py \
+    --data-set perf-modeling/results/vcu118_sync10i \
+    --out /tmp/residual_study.json
+./scripts/frost.py run python3 perf-modeling/tools/capture_home_lookup.py \
+    --rtl-commit 699b7068 --expected-interval 5 --out /tmp/home_lookup.json
+```
+
 
 ### Open items
 
-- memcpy reads 46% slower than the board (94 against 172 MB/s) without look-ahead hints, against 13% slower with them. The model's hints supplied a share of the copy's read rate that the RTL does not issue, so the board's memcpy rate has another source that the model omits.
+- The memcpy comparison remains unresolved: 94.1 against 172.3 MB/s, or -45.36%. Shared lookup occupancy and room produce 91.4 MB/s (-46.93%); enabling hints is not an accepted correction. The residual audit specifies the missing executable and paired memory/protocol captures needed to identify the cause.
 - Local BRAM service takes two cycles. CI adds eight cycles outside port occupancy to preserve the measured ten-cycle dependent alias chase; the placement of these intermediate pipeline stages remains approximate.
 - Synthetic workloads retain a one-cycle dependent L0 hit abstraction. Binary-bound BRAM replay uses the measured three-cycle dependent path.

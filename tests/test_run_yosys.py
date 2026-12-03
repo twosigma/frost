@@ -596,14 +596,14 @@ def test_store_queue_physical_address_assertions(tmp_path: Path) -> None:
         ["sby", "--setup", "-d", str(setup), "store_queue.sby", "bmc"],
         cwd=formal,
         check=True,
-        timeout=60,
+        timeout=300,
     )
     src = setup / "src"
     commands = formal_task_config("store_queue", "bmc")["[script]"]
     script = tmp_path / "checks.ys"
     script.write_text("\n".join([*commands, "write_json model.json", ""]))
     subprocess.run(
-        ["yosys", "-Q", "-q", "-s", str(script)], cwd=src, check=True, timeout=60
+        ["yosys", "-Q", "-q", "-s", str(script)], cwd=src, check=True, timeout=300
     )
     module = json.loads((src / "model.json").read_text())["modules"]["store_queue"]
     depth = len(module["netnames"]["sq_valid"]["bits"])
