@@ -721,6 +721,7 @@ of its memory and ALU loop.
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
+| `vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512` | Bounded string-correctness programs; each runs the application once and its cycle ceiling is measured |
 | `sysreset_test` | Its harness reloads the same memories over all three stale markers and checks both reset widths on each load. |
 
 Entries with `nic_mac_clocks=False` run as on a board with no NIC link
@@ -1211,14 +1212,13 @@ Case-local input seeds make a case identical in the combined reference sweep
 and in an independently built piece. `test_string_shards_preserve_every_case`
 runs both forms on Spike and requires an exact partition without duplicates.
 
-The `VT_QUICK` grid keeps all seven memset values, every memmove displacement
+The `VT_QUICK` grid covers all seven memset values, every memmove displacement
 at lengths 63, 64 and 65, and every prefix length, alignment, early match and
 mismatch through 80. Ordinary buffers stay in BRAM; page-crossing and page-end
-buffers stay in cached memory. Setup fills only the bytes the original checks
-read, retaining the complete destination guard ranges. The former monolithic
-`vec_string_v*` registry entries are replaced by these bounded pieces.
+buffers stay in cached memory. Setup initializes every source byte and
+destination guard that its checks read.
 
-The CLI-only dot-product sweeps retain watchdog planning ceilings of at least
+The CLI-only dot-product sweeps have watchdog planning ceilings of at least
 ten times their largest matched-ISA reference instruction count at
 VLEN 128/256/512, rounded up to ten million cycles:
 
@@ -1231,7 +1231,8 @@ These are planning ceilings; string correctness limits use measured RTL
 cycles, and the paired performance program has its separate measured
 six-million-cycle limit.
 
-String ceilings use measured complete-program counts, plus 25% and 20,000 cycles, rounded up to 10,000 cycles.
+String ceilings use the largest measured complete-program count across the
+three widths, plus 25% and 20,000 cycles, rounded up to 10,000 cycles.
 Execution allowances use 1.5 times the largest measured run and build time,
 plus ten seconds, rounded up to 30 seconds; each CI job also reserves 600
 seconds for setup.
@@ -1240,15 +1241,15 @@ seconds for setup.
 
 | Coverage family | Pieces per width | Largest cycle ceiling | Largest allowance (s) |
 |---|---:|---:|---:|
-| memcpy | 2 | 2,480,000 | 990 |
+| memcpy | 2 | 2,490,000 | 990 |
 | Aligned copies | 1 | 510,000 | 240 |
-| memmove | 7 | 2,030,000 | 870 |
-| memset | 1 | 1,770,000 | 690 |
+| memmove | 7 | 2,040,000 | 1200 |
+| memset | 1 | 1,780,000 | 690 |
 | memcmp | 2 | 2,180,000 | 960 |
-| strlen, strchr, strcpy | 2 | 2,570,000 | 1170 |
+| strlen, strchr, strcpy | 2 | 2,580,000 | 1290 |
 | Page-end strings | 1 | 360,000 | 150 |
-| Scalar-prefix boundaries | 421 | 2,570,000 | 900 |
-| Page-crossing destinations | 2 | 2,060,000 | 900 |
+| Scalar-prefix boundaries | 421 | 2,760,000 | 1050 |
+| Page-crossing destinations | 2 | 2,060,000 | 960 |
 
 Every piece runs at VLEN 128, 256 and 512. The job table sums the allowances
 for all three widths; every row reserves another 600 seconds and remains
@@ -1257,146 +1258,41 @@ checks. These are regular jobs with coverage collection disabled.
 
 | CI job | Pieces | All-width case allowance (s) | Startup reserve (s) | Timeout (min) |
 |---|---:|---:|---:|---:|
-| Vector strings 001 | 3 | 9,180 | 600 | 300 |
+| Vector strings 001 | 3 | 9,270 | 600 | 300 |
 | Vector strings 002 | 4 | 9,270 | 600 | 300 |
 | Vector strings 003 | 4 | 9,270 | 600 | 300 |
-| Vector strings 004 | 4 | 9,270 | 600 | 300 |
-| Vector strings 005 | 4 | 9,270 | 600 | 300 |
-| Vector strings 006 | 4 | 9,180 | 600 | 300 |
-| Vector strings 007 | 4 | 9,090 | 600 | 300 |
-| Vector strings 008 | 4 | 9,000 | 600 | 300 |
-| Vector strings 009 | 4 | 9,000 | 600 | 300 |
-| Vector strings 010 | 4 | 8,910 | 600 | 300 |
-| Vector strings 011 | 4 | 8,910 | 600 | 300 |
-| Vector strings 012 | 5 | 9,270 | 600 | 300 |
-| Vector strings 013 | 4 | 8,820 | 600 | 300 |
-| Vector strings 014 | 4 | 8,820 | 600 | 300 |
-| Vector strings 015 | 4 | 8,820 | 600 | 300 |
-| Vector strings 016 | 4 | 8,820 | 600 | 300 |
-| Vector strings 017 | 4 | 8,730 | 600 | 300 |
-| Vector strings 018 | 4 | 8,730 | 600 | 300 |
-| Vector strings 019 | 3 | 8,100 | 600 | 300 |
-| Vector strings 020 | 3 | 8,100 | 600 | 300 |
-| Vector strings 021 | 3 | 8,100 | 600 | 300 |
-| Vector strings 022 | 3 | 8,100 | 600 | 300 |
-| Vector strings 023 | 3 | 8,100 | 600 | 300 |
-| Vector strings 024 | 3 | 8,100 | 600 | 300 |
-| Vector strings 025 | 3 | 8,100 | 600 | 300 |
-| Vector strings 026 | 3 | 8,100 | 600 | 300 |
-| Vector strings 027 | 3 | 8,100 | 600 | 300 |
-| Vector strings 028 | 3 | 8,100 | 600 | 300 |
-| Vector strings 029 | 3 | 8,100 | 600 | 300 |
-| Vector strings 030 | 3 | 8,100 | 600 | 300 |
-| Vector strings 031 | 3 | 8,100 | 600 | 300 |
-| Vector strings 032 | 3 | 8,100 | 600 | 300 |
-| Vector strings 033 | 3 | 8,100 | 600 | 300 |
-| Vector strings 034 | 3 | 8,100 | 600 | 300 |
-| Vector strings 035 | 3 | 8,100 | 600 | 300 |
-| Vector strings 036 | 3 | 8,100 | 600 | 300 |
-| Vector strings 037 | 3 | 8,100 | 600 | 300 |
-| Vector strings 038 | 3 | 8,100 | 600 | 300 |
-| Vector strings 039 | 3 | 8,100 | 600 | 300 |
-| Vector strings 040 | 3 | 8,100 | 600 | 300 |
-| Vector strings 041 | 3 | 8,100 | 600 | 300 |
-| Vector strings 042 | 3 | 8,100 | 600 | 300 |
-| Vector strings 043 | 3 | 8,100 | 600 | 300 |
-| Vector strings 044 | 3 | 8,100 | 600 | 300 |
-| Vector strings 045 | 3 | 8,100 | 600 | 300 |
-| Vector strings 046 | 3 | 8,100 | 600 | 300 |
-| Vector strings 047 | 3 | 8,100 | 600 | 300 |
-| Vector strings 048 | 3 | 8,100 | 600 | 300 |
-| Vector strings 049 | 3 | 8,100 | 600 | 300 |
-| Vector strings 050 | 3 | 8,100 | 600 | 300 |
-| Vector strings 051 | 3 | 8,100 | 600 | 300 |
-| Vector strings 052 | 3 | 8,100 | 600 | 300 |
-| Vector strings 053 | 3 | 8,100 | 600 | 300 |
-| Vector strings 054 | 3 | 8,100 | 600 | 300 |
-| Vector strings 055 | 3 | 8,100 | 600 | 300 |
-| Vector strings 056 | 3 | 8,100 | 600 | 300 |
-| Vector strings 057 | 3 | 8,100 | 600 | 300 |
-| Vector strings 058 | 3 | 8,100 | 600 | 300 |
-| Vector strings 059 | 3 | 8,100 | 600 | 300 |
-| Vector strings 060 | 3 | 8,100 | 600 | 300 |
-| Vector strings 061 | 3 | 8,100 | 600 | 300 |
-| Vector strings 062 | 3 | 8,100 | 600 | 300 |
-| Vector strings 063 | 3 | 8,100 | 600 | 300 |
-| Vector strings 064 | 3 | 8,100 | 600 | 300 |
-| Vector strings 065 | 3 | 8,100 | 600 | 300 |
-| Vector strings 066 | 3 | 8,100 | 600 | 300 |
-| Vector strings 067 | 3 | 8,100 | 600 | 300 |
-| Vector strings 068 | 3 | 8,100 | 600 | 300 |
-| Vector strings 069 | 3 | 8,100 | 600 | 300 |
-| Vector strings 070 | 3 | 8,100 | 600 | 300 |
-| Vector strings 071 | 3 | 8,100 | 600 | 300 |
-| Vector strings 072 | 3 | 8,100 | 600 | 300 |
-| Vector strings 073 | 3 | 8,100 | 600 | 300 |
-| Vector strings 074 | 3 | 8,100 | 600 | 300 |
-| Vector strings 075 | 3 | 8,100 | 600 | 300 |
-| Vector strings 076 | 3 | 8,100 | 600 | 300 |
-| Vector strings 077 | 3 | 8,100 | 600 | 300 |
-| Vector strings 078 | 3 | 8,100 | 600 | 300 |
-| Vector strings 079 | 3 | 8,100 | 600 | 300 |
-| Vector strings 080 | 3 | 8,100 | 600 | 300 |
-| Vector strings 081 | 3 | 8,100 | 600 | 300 |
-| Vector strings 082 | 3 | 8,100 | 600 | 300 |
-| Vector strings 083 | 3 | 8,100 | 600 | 300 |
-| Vector strings 084 | 3 | 8,100 | 600 | 300 |
-| Vector strings 085 | 3 | 8,100 | 600 | 300 |
-| Vector strings 086 | 3 | 8,100 | 600 | 300 |
-| Vector strings 087 | 3 | 8,100 | 600 | 300 |
-| Vector strings 088 | 3 | 8,100 | 600 | 300 |
-| Vector strings 089 | 3 | 8,100 | 600 | 300 |
-| Vector strings 090 | 3 | 8,100 | 600 | 300 |
-| Vector strings 091 | 3 | 8,100 | 600 | 300 |
-| Vector strings 092 | 3 | 8,100 | 600 | 300 |
-| Vector strings 093 | 3 | 8,100 | 600 | 300 |
-| Vector strings 094 | 3 | 8,100 | 600 | 300 |
-| Vector strings 095 | 3 | 8,100 | 600 | 300 |
-| Vector strings 096 | 3 | 8,100 | 600 | 300 |
-| Vector strings 097 | 3 | 8,100 | 600 | 300 |
-| Vector strings 098 | 3 | 8,100 | 600 | 300 |
-| Vector strings 099 | 3 | 8,100 | 600 | 300 |
-| Vector strings 100 | 3 | 8,100 | 600 | 300 |
-| Vector strings 101 | 3 | 8,100 | 600 | 300 |
-| Vector strings 102 | 3 | 8,100 | 600 | 300 |
-| Vector strings 103 | 3 | 8,100 | 600 | 300 |
-| Vector strings 104 | 3 | 8,100 | 600 | 300 |
-| Vector strings 105 | 3 | 8,100 | 600 | 300 |
-| Vector strings 106 | 3 | 8,100 | 600 | 300 |
-| Vector strings 107 | 3 | 8,100 | 600 | 300 |
-| Vector strings 108 | 3 | 8,100 | 600 | 300 |
-| Vector strings 109 | 3 | 8,100 | 600 | 300 |
-| Vector strings 110 | 3 | 8,100 | 600 | 300 |
-| Vector strings 111 | 3 | 8,100 | 600 | 300 |
-| Vector strings 112 | 3 | 8,100 | 600 | 300 |
-| Vector strings 113 | 3 | 8,100 | 600 | 300 |
-| Vector strings 114 | 3 | 8,100 | 600 | 300 |
-| Vector strings 115 | 3 | 8,100 | 600 | 300 |
-| Vector strings 116 | 3 | 8,100 | 600 | 300 |
-| Vector strings 117 | 3 | 8,100 | 600 | 300 |
-| Vector strings 118 | 3 | 8,100 | 600 | 300 |
-| Vector strings 119 | 3 | 8,100 | 600 | 300 |
-| Vector strings 120 | 3 | 8,100 | 600 | 300 |
-| Vector strings 121 | 3 | 8,100 | 600 | 300 |
-| Vector strings 122 | 3 | 8,100 | 600 | 300 |
-| Vector strings 123 | 3 | 8,100 | 600 | 300 |
-| Vector strings 124 | 3 | 8,100 | 600 | 300 |
-| Vector strings 125 | 3 | 8,100 | 600 | 300 |
-| Vector strings 126 | 3 | 8,100 | 600 | 300 |
-| Vector strings 127 | 3 | 8,100 | 600 | 300 |
-| Vector strings 128 | 3 | 8,100 | 600 | 300 |
-| Vector strings 129 | 3 | 8,100 | 600 | 300 |
-| Vector strings 130 | 3 | 8,100 | 600 | 300 |
-| Vector strings 131 | 3 | 8,100 | 600 | 300 |
-| Vector strings 132 | 3 | 8,100 | 600 | 300 |
-| Vector strings 133 | 3 | 8,100 | 600 | 300 |
-| Vector strings 134 | 3 | 8,100 | 600 | 300 |
-| Vector strings 135 | 3 | 8,100 | 600 | 300 |
-| Vector strings 136 | 3 | 8,100 | 600 | 300 |
-| Vector strings 137 | 3 | 8,100 | 600 | 300 |
-| Vector strings 138 | 3 | 8,100 | 600 | 300 |
-| Vector strings 139 | 4 | 8,460 | 600 | 300 |
-| Vector strings 140 | 3 | 4,050 | 600 | 300 |
+| Vector strings 004 | 5 | 9,270 | 600 | 300 |
+| Vector strings 005 | 5 | 9,270 | 600 | 300 |
+| Vector strings 006 | 5 | 9,090 | 600 | 300 |
+| Vector strings 007 | 6 | 9,270 | 600 | 300 |
+| Vector strings 008 | 7 | 9,270 | 600 | 300 |
+| Vector strings 009 | 7 | 9,270 | 600 | 300 |
+| Vector strings 010 | 8 | 9,270 | 600 | 300 |
+| Vector strings 011 | 8 | 9,270 | 600 | 300 |
+| Vector strings 012 | 9 | 9,270 | 600 | 300 |
+| Vector strings 013 | 9 | 9,270 | 600 | 300 |
+| Vector strings 014 | 10 | 9,270 | 600 | 300 |
+| Vector strings 015 | 10 | 9,090 | 600 | 300 |
+| Vector strings 016 | 11 | 9,270 | 600 | 300 |
+| Vector strings 017 | 12 | 9,270 | 600 | 300 |
+| Vector strings 018 | 12 | 9,270 | 600 | 300 |
+| Vector strings 019 | 13 | 9,270 | 600 | 300 |
+| Vector strings 020 | 13 | 9,270 | 600 | 300 |
+| Vector strings 021 | 13 | 9,270 | 600 | 300 |
+| Vector strings 022 | 15 | 9,270 | 600 | 300 |
+| Vector strings 023 | 15 | 9,270 | 600 | 300 |
+| Vector strings 024 | 15 | 9,270 | 600 | 300 |
+| Vector strings 025 | 15 | 9,180 | 600 | 300 |
+| Vector strings 026 | 17 | 9,180 | 600 | 300 |
+| Vector strings 027 | 17 | 9,180 | 600 | 300 |
+| Vector strings 028 | 17 | 9,180 | 600 | 300 |
+| Vector strings 029 | 20 | 9,270 | 600 | 300 |
+| Vector strings 030 | 21 | 9,270 | 600 | 300 |
+| Vector strings 031 | 21 | 9,090 | 600 | 300 |
+| Vector strings 032 | 26 | 9,270 | 600 | 300 |
+| Vector strings 033 | 26 | 9,270 | 600 | 300 |
+| Vector strings 034 | 26 | 9,270 | 600 | 300 |
+| Vector strings 035 | 14 | 3,780 | 600 | 300 |
 
 <!-- /vector-string-ci-table -->
 
