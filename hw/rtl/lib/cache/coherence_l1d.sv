@@ -2820,6 +2820,13 @@ module coherence_l1d #(
   logic f_arr_early_reply;
   logic [WAYS-1:0] f_arr_exclude;
 `endif
+`ifdef GRANT_OWNER_PROOF
+  logic [WAYS*FArrSets*FArrEntryBits-1:0] f_go_copy_tags;
+  logic [WAYS*FArrEntryBits-1:0] f_go_copy_rdata;
+  logic f_go_hp2_valid;
+  logic f_go_init_done;
+  logic [ADDR_WIDTH-1:0] f_go_hp2_addr;
+`endif
   coherence_array #(
       .ADDR_WIDTH(ADDR_WIDTH),
       .LINE_BYTES(32),
@@ -2871,6 +2878,13 @@ module coherence_l1d #(
       .o_f_tag_rdata0(f_arr_tag_rdata0),
       .o_f_early_reply(f_arr_early_reply),
       .o_f_exclude(f_arr_exclude),
+`endif
+`ifdef GRANT_OWNER_PROOF
+      .o_f_copy_tags(f_go_copy_tags),
+      .o_f_copy_rdata(f_go_copy_rdata),
+      .o_f_hp2_valid(f_go_hp2_valid),
+      .o_f_init_done(f_go_init_done),
+      .o_f_hp2_addr(f_go_hp2_addr),
 `endif
       .o_resp_valid(array_valid),
       .i_resp_ready(phase_q == LookupWait),
@@ -6755,5 +6769,8 @@ module coherence_l1d #(
       p_snap_store_buf_4 : assert (f_inv_store_buf[4]);
     end
 `endif
+`endif
+`ifdef GRANT_OWNER_PROOF
+`include "coherence_l1d_grant_properties.svh"
 `endif
 endmodule
