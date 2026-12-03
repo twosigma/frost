@@ -15,9 +15,12 @@
 """Prove Yosys frontend equivalence and vector FP normalization on real RTL."""
 
 import json
+import hashlib
 import os
 import re
+import resource
 import shlex
+import signal
 import subprocess
 import time
 from dataclasses import dataclass
@@ -54,6 +57,9 @@ CASES = {
 ELABORATION_SECONDS = 900
 LOWERING_SECONDS = 180
 PROOF_SECONDS = 420
+FRONTEND_EQUIV_SECONDS = 180
+FRONTEND_SAT_SECONDS = 600
+MEMORY_LIMIT_BYTES = 14_000_000_000
 # These children load simulation images through file tasks or hierarchical writes.
 # Only their port declarations are needed at the proof boundary.
 IMAGE_MODULES = ("axi_behavioral_memory", "imem_predecode", "tdp_bram_dc_byte_en")
@@ -80,25 +86,32 @@ def run_yosys(
     log = directory / f"{name}.log"
     script.write_text("\n".join(commands) + "\n")
     started = time.monotonic()
+
+    def limit_memory() -> None:
+        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
+
     with log.open("wb") as handle:
+        process = subprocess.Popen(
+            ["yosys", "-s", str(script)],
+            cwd=cwd,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            preexec_fn=limit_memory,
+        )
         try:
-            status = subprocess.run(
-                ["yosys", "-s", str(script)],
-                cwd=cwd,
-                stdout=handle,
-                stderr=subprocess.STDOUT,
-                timeout=timeout,
-                check=False,
-            ).returncode
+            status = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
             handle.write(f"\nProcess timed out after {timeout}s\n".encode())
             status = 124
         handle.write(
             f"\nExit {status}, elapsed {time.monotonic() - started:.2f}s\n".encode()
         )
-    with log.open("rb") as handle:
-        handle.seek(max(0, log.stat().st_size - 3600))
-        return status, handle.read().decode(errors="replace")
+    with log.open("rb") as log_reader:
+        log_reader.seek(max(0, log.stat().st_size - 3600))
+        return status, log_reader.read().decode(errors="replace")
 
 
 def cut_commands(directory: Path, cases: list[str]) -> list[str]:
@@ -421,18 +434,27 @@ def paired_transition(gold: Module, gate: Module) -> tuple[int, int, int]:
     return len(pairs), len(gold_free), len(gate_free)
 
 
-def load_cut(directory: Path, work: Path, frontend: str, case: str) -> Module:
-    """Lower the module's memories to explicit state and read the result."""
+def load_cut(
+    directory: Path,
+    work: Path,
+    frontend: str,
+    case: str,
+    module_name: str | None = None,
+    *,
+    map_memories: bool = True,
+) -> Module:
+    """Collect memories, optionally map their state, and read the normalized cut."""
     source = directory / frontend / f"{case}.il"
     derived = source.with_suffix(".module").read_text().strip().lstrip("\\")
     if derived.startswith("$paramod"):
         _, _, derived = derived.partition("\\")
-        module_name = derived.partition("\\")[0]
+        observed_name = derived.partition("\\")[0]
     else:
-        module_name = derived.partition("$")[0]
-    if module_name != case:
+        observed_name = derived.partition("$")[0]
+    expected_name = module_name or case
+    if observed_name != expected_name:
         raise UnsupportedModelError(
-            f"{frontend} instance for {case} has type {module_name}"
+            f"{frontend} instance for {case} has type {observed_name}"
         )
     model = work / f"{frontend}.json"
     status, tail = run_yosys(
@@ -443,7 +465,8 @@ def load_cut(directory: Path, work: Path, frontend: str, case: str) -> Module:
             "opt_clean",
             "check -assert",
             "memory_collect",
-            "memory_map -keepdc",
+            *(["memory_share -nosat -nowiden"] if not map_memories else []),
+            *(["memory_map -keepdc"] if map_memories else []),
             "dffunmap",
             # Memory mapping can leave undriven leaves for out-of-range read addresses.
             "opt_expr -keepdc -undriven",
@@ -457,9 +480,317 @@ def load_cut(directory: Path, work: Path, frontend: str, case: str) -> Module:
     if status:
         pytest.fail(f"{case} {frontend} memory/state lowering exit {status}:\n{tail}")
     cut = json.loads(model.read_text())["modules"]["frost_equiv_cut"]
-    for memory, banks in BANKED_SCALAR_MEMORIES.get(case, {}).items():
-        alias_banked_memory(cut, memory, banks, frontend)
+    if map_memories:
+        for memory, banks in BANKED_SCALAR_MEMORIES.get(expected_name, {}).items():
+            alias_banked_memory(cut, memory, banks, frontend)
     return cut
+
+
+def memory_logic(
+    module: Module, kind: str, lhs: list[Bit], rhs: list[Bit], width: int
+) -> list[Bit]:
+    """Build a small guard that observes only semantically active memory inputs."""
+    bits = [bit for net in module["netnames"].values() for bit in net["bits"]]
+    bits += [
+        bit
+        for cell in module["cells"].values()
+        for connection in cell["connections"].values()
+        for bit in connection
+    ]
+    first = max((bit for bit in bits if isinstance(bit, int)), default=1) + 1
+    output: list[Bit] = list(range(first, first + width))
+    name = f"$frost_memory_guard${first}"
+    connections = {"A": lhs, "Y": output}
+    params = {
+        "A_SIGNED": "0",
+        "A_WIDTH": format(len(lhs), "032b"),
+        "Y_WIDTH": format(width, "032b"),
+    }
+    if kind == "$mux":
+        connections = {"A": ["0"] * width, "B": lhs, "S": rhs, "Y": output}
+        params = {"WIDTH": format(width, "032b")}
+    elif kind == "$and":
+        connections["B"] = rhs
+        params.update(B_SIGNED="0", B_WIDTH=format(len(rhs), "032b"))
+    module["cells"][name] = {
+        "hide_name": 1,
+        "type": kind,
+        "parameters": params,
+        "attributes": {},
+        "port_directions": {
+            port: "output" if port == "Y" else "input" for port in connections
+        },
+        "connections": connections,
+    }
+    return output
+
+
+def memory_observations(module: Module, cell: dict[str, Any]) -> dict[str, list[Bit]]:
+    """Ignore disabled write data/addresses and clocks of asynchronous ports."""
+    connections = {name: list(bits) for name, bits in cell["connections"].items()}
+    params = cell["parameters"]
+    width, abits = (int(params[key], 2) for key in ("WIDTH", "ABITS"))
+    write_en = connections["WR_EN"]
+    if write_en:
+        connections["WR_DATA"] = memory_logic(
+            module, "$and", connections["WR_DATA"], write_en, len(write_en)
+        )
+        addresses = []
+        for port in range(int(params["WR_PORTS"], 2)):
+            enables = write_en[port * width : (port + 1) * width]
+            active = memory_logic(module, "$reduce_or", enables, [], 1)
+            address = connections["WR_ADDR"][port * abits : (port + 1) * abits]
+            addresses += memory_logic(module, "$mux", address, active, abits)
+        connections["WR_ADDR"] = addresses
+    for prefix in ("RD", "WR"):
+        enabled = list(reversed(params[prefix + "_CLK_ENABLE"]))
+        connections[prefix + "_CLK"] = [
+            bit if enabled[port] == "1" else "0"
+            for port, bit in enumerate(connections[prefix + "_CLK"])
+        ]
+    return connections
+
+
+def canonical_memory_ports(
+    gold: Module, gate: Module, ref: dict[str, Any], impl: dict[str, Any]
+) -> None:
+    """Align independent ports by shared address/clock names without changing logic."""
+    cells = (ref, impl)
+    geometry = ("WIDTH", "ABITS", "SIZE", "OFFSET", "RD_PORTS", "WR_PORTS")
+    if any(ref["parameters"][key] != impl["parameters"][key] for key in geometry):
+        return
+    aliases: list[dict[int, tuple[str, int]]] = [{}, {}]
+    for name in sorted(gold["netnames"].keys() & gate["netnames"].keys()):
+        nets = [model["netnames"][name] for model in (gold, gate)]
+        if (
+            any(net["hide_name"] for net in nets)
+            or any(
+                nets[0].get(field, 0) != nets[1].get(field, 0)
+                for field in ("offset", "upto")
+            )
+            or len(nets[0]["bits"]) != len(nets[1]["bits"])
+        ):
+            continue
+        for names, net in zip(aliases, nets, strict=True):
+            for index, bit in enumerate(net["bits"]):
+                if isinstance(bit, int):
+                    names.setdefault(bit, (name, index))
+
+    def keys(
+        cell: dict[str, Any], names: dict[int, tuple[str, int]], prefix: str
+    ) -> list[tuple[Any, ...]] | None:
+        count = int(cell["parameters"][prefix + "_PORTS"], 2)
+        field = prefix + ("_ADDR" if prefix == "RD" else "_CLK")
+        width = int(cell["parameters"]["ABITS"], 2) if prefix == "RD" else 1
+        result = []
+        for port in range(count):
+            signature = []
+            for bit in cell["connections"][field][port * width : (port + 1) * width]:
+                if isinstance(bit, int):
+                    if bit not in names:
+                        return None
+                    signature.append(names[bit])
+                else:
+                    signature.append(("!constant", ord(bit)))
+            result.append(tuple(signature))
+        return result
+
+    for prefix in ("RD", "WR"):
+        relationships = ["RD_TRANSPARENCY_MASK", "RD_COLLISION_X_MASK"]
+        relationships += (
+            ["RD_WIDE_CONTINUATION"]
+            if prefix == "RD"
+            else ["WR_PRIORITY_MASK", "WR_WIDE_CONTINUATION"]
+        )
+        if any(
+            set(cell["parameters"][key]) - {"0"}
+            for cell in cells
+            for key in relationships
+        ):
+            continue
+        labels = [
+            keys(cell, names, prefix)
+            for cell, names in zip(cells, aliases, strict=True)
+        ]
+        if any(label is None for label in labels):
+            continue
+        lhs, rhs = labels
+        assert lhs is not None and rhs is not None
+        if len(set(lhs)) != len(lhs) or set(lhs) != set(rhs):
+            continue
+        for cell, label in zip(cells, (lhs, rhs), strict=True):
+            count = len(label)
+            if not count:
+                continue
+            order = sorted(range(count), key=label.__getitem__)
+            for port, bits in list(cell["connections"].items()):
+                if port.startswith(prefix + "_"):
+                    width, remainder = divmod(len(bits), count)
+                    if remainder:
+                        raise UnsupportedModelError(f"invalid memory connection {port}")
+                    cell["connections"][port] = [
+                        bit
+                        for index in order
+                        for bit in bits[index * width : (index + 1) * width]
+                    ]
+            for parameter, value in list(cell["parameters"].items()):
+                if not parameter.startswith(prefix + "_") or parameter.endswith(
+                    ("_PORTS", "_MASK")
+                ):
+                    continue
+                width, remainder = divmod(len(value), count)
+                if remainder:
+                    raise UnsupportedModelError(f"invalid memory parameter {parameter}")
+                bits = list(reversed(value))
+                reordered = [
+                    bit
+                    for index in order
+                    for bit in bits[index * width : (index + 1) * width]
+                ]
+                cell["parameters"][parameter] = "".join(reversed(reordered))
+
+
+def abstract_memories(gold: Module, gate: Module) -> int:
+    """Prove equal memory transactions without expanding identical array layouts.
+
+    Equal initial contents and identical port semantics establish related
+    memory state. Shared arbitrary read words overapproximate that state;
+    comparing every read address/control and write transaction preserves the
+    relation. Layouts that differ are left for explicit state mapping.
+    """
+    memories = []
+    for module in (gold, gate):
+        found = {
+            cell["parameters"]["MEMID"]: (name, cell)
+            for name, cell in module["cells"].items()
+            if cell["type"] == "$mem_v2"
+        }
+        memories.append(found)
+    count = 0
+    for memid in sorted(memories[0].keys() & memories[1].keys()):
+        (gold_name, ref), (gate_name, impl) = (m[memid] for m in memories)
+        canonical_memory_ports(gold, gate, ref, impl)
+        semantics = [
+            {key: value for key, value in cell["parameters"].items() if key != "INIT"}
+            for cell in (ref, impl)
+        ]
+        if semantics[0] != semantics[1]:
+            continue
+        if ref["parameters"]["INIT"] != impl["parameters"]["INIT"]:
+            raise UnsupportedModelError(f"different initialization of memory {memid}")
+        connections = [cell["connections"] for cell in (ref, impl)]
+        shapes = [{name: len(bits) for name, bits in c.items()} for c in connections]
+        if shapes[0] != shapes[1]:
+            raise UnsupportedModelError(f"different memory port shape: {memid}")
+        prefix = "frost_memory_" + hashlib.sha256(memid.encode()).hexdigest()[:16]
+        for module, cell in zip((gold, gate), (ref, impl), strict=True):
+            connection = memory_observations(module, cell)
+            reads = connection["RD_DATA"]
+            if any(not isinstance(bit, int) for bit in reads) or len(set(reads)) != len(
+                reads
+            ):
+                raise UnsupportedModelError(f"invalid memory read data: {memid}")
+            if reads:
+                add_port(module, prefix + "_read", "input", list(reads))
+            for port, bits in sorted(connection.items()):
+                if port != "RD_DATA" and bits:
+                    add_port(module, prefix + "_" + port, "output", list(bits))
+        del gold["cells"][gold_name]
+        del gate["cells"][gate_name]
+        count += 1
+    return count
+
+
+def lower_remaining_memories(
+    module: Module, work: Path, frontend: str, module_name: str
+) -> Module:
+    """Map remaining layouts under the stage limits and retain state aliases."""
+    if not any(cell["type"] == "$mem_v2" for cell in module["cells"].values()):
+        return module
+    source, result = (
+        work / f"{frontend}_unmapped.json",
+        work / f"{frontend}_mapped.json",
+    )
+    source.write_text(json.dumps({"modules": {"frost_equiv_cut": module}}))
+    status, tail = run_yosys(
+        work,
+        f"memory_{frontend}",
+        [
+            f"read_json {source}",
+            "memory_map -keepdc",
+            "dffunmap",
+            "opt_expr -keepdc -undriven",
+            "opt_clean",
+            "check -assert",
+            f"write_json {result}",
+        ],
+        work,
+        LOWERING_SECONDS,
+    )
+    if status:
+        pytest.fail(f"{module_name}: {frontend} memory mapping exit {status}:\n{tail}")
+    mapped = json.loads(result.read_text())["modules"]["frost_equiv_cut"]
+    for memory, banks in BANKED_SCALAR_MEMORIES.get(module_name, {}).items():
+        alias_banked_memory(mapped, memory, banks, frontend)
+    return mapped
+
+
+def alias_packed_memories(gold: Module, gate: Module) -> None:
+    """Relate mapped ascending unpacked words that slang packs into wider words.
+
+    These aliases propose a state relation, not an assumption about its
+    correctness: initialization and every related next-state bit still prove.
+    Preserve each packed element's bit order while reversing the ascending
+    inner dimension, which slang places most-significant element first.
+    """
+    families = []
+    for model in (gold, gate):
+        groups: dict[str, dict[int, list[Bit]]] = {}
+        for name, net in model["netnames"].items():
+            match = re.fullmatch(r"(.+)\[([0-9]+)\]", name)
+            if match and not net["hide_name"]:
+                groups.setdefault(match[1], {})[int(match[2])] = net["bits"]
+        families.append(groups)
+    states = [flop_bits(model) for model in (gold, gate)]
+    for name in sorted(families[0].keys() & families[1].keys()):
+        packed, flat = (groups[name] for groups in families)
+        if any(set(words) != set(range(len(words))) for words in (packed, flat)):
+            continue
+        width = len(flat[0])
+        entries, remainder = divmod(len(packed[0]), width)
+        if (
+            remainder
+            or entries <= 1
+            or len(flat) != len(packed) * entries
+            or any(len(word) != width for word in flat.values())
+            or any(len(word) != width * entries for word in packed.values())
+        ):
+            continue
+        orders = [
+            [
+                bit
+                for index in range(len(packed))
+                for element in reversed(range(entries))
+                for bit in packed[index][element * width : (element + 1) * width]
+            ],
+            [bit for index in range(len(flat)) for bit in flat[index]],
+        ]
+        if any(
+            len(set(bits)) != len(bits) or any(bit not in state for bit in bits)
+            for bits, state in zip(orders, states, strict=True)
+        ):
+            continue
+        for model, bits in zip((gold, gate), orders, strict=True):
+            alias = "frost_packed_state_" + name
+            if alias in model["netnames"]:
+                raise UnsupportedModelError(
+                    f"memory state alias already exists: {alias}"
+                )
+            model["netnames"][alias] = {
+                "hide_name": 0,
+                "bits": bits,
+                "attributes": {},
+            }
 
 
 def check_interface(gold: Module, gate: Module) -> int:
@@ -499,7 +830,13 @@ def _logged_frontends(log: Path) -> set[str]:
         return {match[1] for line in lines if (match := header.match(line))}
 
 
-def prove(directory: Path, case: str) -> None:
+def prove(
+    directory: Path,
+    case: str,
+    module_name: str | None = None,
+    *,
+    partitioned: bool = False,
+) -> None:
     """Prove port and transition equality for every paired state and input."""
     routes = ("slang", "native")
     for route, expected in zip(routes, ("SLANG", "Verilog-2005"), strict=True):
@@ -513,12 +850,123 @@ def prove(directory: Path, case: str) -> None:
 
     work = directory / case
     work.mkdir()
-    gold, gate = (load_cut(directory, work, route, case) for route in routes)
+    gold, gate = (
+        load_cut(
+            directory, work, route, case, module_name, map_memories=not partitioned
+        )
+        for route in routes
+    )
+    if partitioned:
+        abstract_memories(gold, gate)
+        gold, gate = (
+            lower_remaining_memories(model, work, route, module_name or case)
+            for model, route in zip((gold, gate), routes, strict=True)
+        )
+        alias_packed_memories(gold, gate)
     output_bits = check_interface(gold, gate)
     state_bits, gold_free, gate_free = paired_transition(gold, gate)
+    if partitioned:
+        # Keep the same complete transition assertion, but do not group every
+        # unrelated register into one SAT query in equiv_simple.
+        for model in (gold, gate):
+            data = model["ports"].pop("frost_state_d", None)
+            if data is not None:
+                del model["netnames"]["frost_state_d"]
+                for start in range(0, len(data["bits"]), 32):
+                    add_port(
+                        model,
+                        f"frost_state_d_{start}",
+                        "output",
+                        data["bits"][start : start + 32],
+                    )
     models = work / "transition.json"
     witness = work / "counterexample.json"
     models.write_text(json.dumps({"modules": {"gold": gold, "gate": gate}}))
+    if partitioned:
+        status, tail = run_yosys(
+            work,
+            "prove",
+            [
+                f"read_json {models}",
+                "equiv_make gold gate equiv",
+                "hierarchy -top equiv",
+                "check -assert",
+                "equiv_simple -undef",
+                "equiv_status -assert",
+            ],
+            work,
+            FRONTEND_EQUIV_SECONDS,
+        )
+        if status or "Equivalence successfully proven!" not in tail:
+            if status not in (1, 124) or (status == 1 and "unproven" not in tail):
+                pytest.fail(
+                    f"{case}: transition equivalence exit {status} ({work}):\n{tail}"
+                )
+            # Internal named wires can differ while every observable output
+            # and next-state bit agrees. Check the complete transition miter
+            # directly before rejecting such a case. Avoid Boolean mapping:
+            # word-level SAT retains the small shared arithmetic structure.
+            observations = {}
+            for index, name in enumerate(
+                name
+                for name, port in sorted(gold["ports"].items())
+                if port["direction"] == "output"
+            ):
+                target = f"frost_observe_{index}"
+                observations[target] = name
+                for model in (gold, gate):
+                    port = model["ports"].pop(name)
+                    add_port(model, target, "output", port["bits"])
+            (work / "observations.json").write_text(
+                json.dumps(observations, indent=2) + "\n"
+            )
+            sat_models = work / "sat_models.json"
+            sat_models.write_text(json.dumps({"modules": {"gold": gold, "gate": gate}}))
+            queries = []
+            for target in observations:
+                comparison = "cmp_" + target
+                queries += [
+                    f"select -assert-count 1 miter/w:{comparison}",
+                    f"select -set cone miter/w:{comparison} %ci* "
+                    "miter/t:$assume %u %ci*",
+                    f"sat -verify -prove {comparison} 1 -set-assumes "
+                    f"-show-inputs -show {comparison} -dump_json {witness} @cone",
+                ]
+            fallback_status, fallback_tail = run_yosys(
+                work,
+                "sat_fallback",
+                [
+                    f"read_json {sat_models}",
+                    "miter -equiv -flatten -make_outcmp -ignore_gold_x gold gate miter",
+                    "hierarchy -top miter",
+                    "check -assert",
+                    "select -assert-none t:$assert t:$assume t:$check t:$any*",
+                    "select -assert-none t:$mem* t:$ff t:$*dff* t:$*latch* t:$sr",
+                    "opt_merge -keepdc",
+                    "opt_expr -keepdc",
+                    "opt_clean",
+                    "xprop -required -formal -assume-def-inputs",
+                    "setattr -unset keep",
+                    "opt_expr -keepdc",
+                    "opt_merge -keepdc",
+                    "opt_clean -purge",
+                    *queries,
+                ],
+                work,
+                FRONTEND_SAT_SECONDS,
+            )
+            with (work / "sat_fallback.log").open() as proof_log:
+                successes = sum(
+                    "SAT proof finished - no model found: SUCCESS!" in line
+                    for line in proof_log
+                )
+            if fallback_status or successes != len(observations):
+                pytest.fail(
+                    f"{case}: unproven transition equivalence; SAT exit "
+                    f"{fallback_status} ({work}):\n{fallback_tail}"
+                )
+        print(f"{case}: {output_bits} output bits, {state_bits} paired state bits")
+        return
     status, tail = run_yosys(
         work,
         "prove",

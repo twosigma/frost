@@ -379,6 +379,12 @@ simulations that contribute most to it, cover points included, into one report. 
 its own workflow, so a newer push to `main` does not cancel it.
 The [test guide](tests/README.md#ci-integration) has the details and the commands
 for each suite.
+A separate [frontend equivalence workflow](.github/workflows/yosys-equivalence.yml)
+compares the native Yosys and slang netlists for changed synthesis modules
+and their parameter variants. It follows the `run-ci` label and checks the
+complete generic, PA-width, Xilinx, ASIC and vector inventories weekly. See the
+[comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
+model and resource limits.
 
 In the CI workflow's **Run workflow** menu, enable `toggle_coverage` to run
 only the Cocotb coverage shards with Verilator toggles, the shared image

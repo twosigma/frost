@@ -1,0 +1,119 @@
+{
+  "sources": {
+    "local_sample": {
+      "description": "Representative transition proofs from the complete vector-enabled production hierarchy in the pinned frost image; remaining variants are left to CI.",
+      "base": "3959260273ac69ee05546844497c8cf5fd1c4fb2",
+      "prerequisite": "0a664d971",
+      "yosys": "0.70",
+      "source_view": "SYNTHESIS, YOSYS, VECTOR=1, VLEN=256",
+      "module_variants": 1000,
+      "artifact_root": "tests/sim_build/frontend-release",
+      "proven_module_variants": 14
+    },
+    "pending_vector": {
+      "description": "Full vector executor from the pending mask-cast correction, with actual child interfaces exposed as in the production checker. Corrected passes; reverting the two mask parentheses produces a SAT counterexample.",
+      "corrected_revision": "844c193966d055786137a8c5f55c631a65b2d094",
+      "reverted_revision": "844c193966d055786137a8c5f55c631a65b2d094^",
+      "source_view": "SYNTHESIS, YOSYS, VLEN=256, LANES=2",
+      "artifact_root": "tests/sim_build/pending-vector-release",
+      "corrected_status": "pass",
+      "reverted_status": "SAT counterexample",
+      "reverted_witness": "reverted/vec_fp_exec/counterexample.json"
+    }
+  },
+  "measurements": {
+    "vector_native": {
+      "seconds": 180.25,
+      "phase": "elaboration",
+      "yosys_peak_mb": 3539.56,
+      "source": "local_sample",
+      "artifact": "vector/native/elaborate.log"
+    },
+    "vector_slang": {
+      "seconds": 21.04,
+      "phase": "elaboration",
+      "yosys_peak_mb": 1108.41,
+      "source": "local_sample",
+      "artifact": "vector/slang/elaborate.log"
+    },
+    "largest_extraction": {
+      "seconds": 6.23,
+      "phase": "lowering",
+      "source": "local_sample",
+      "artifact": "vector/native/cut-sdp_block_ram_dc-e2dff27cfd2e8309.log",
+      "yosys_peak_mb": 944.32
+    },
+    "largest_memory_lowering": {
+      "seconds": 5.54,
+      "phase": "lowering",
+      "source": "local_sample",
+      "artifact": "vector/fetch_btb_2w-e329982466675c6e/memory_native.log",
+      "yosys_peak_mb": 623.86
+    },
+    "fma_equivalence": {
+      "seconds": 7.63,
+      "phase": "equivalence",
+      "source": "local_sample",
+      "artifact": "vector/vec_fma-c153f93a122f71a4/prove.log",
+      "yosys_peak_mb": 156.51
+    },
+    "executor_transition_sat": {
+      "seconds": 31.39,
+      "phase": "proof",
+      "source": "local_sample",
+      "artifact": "vector/vec_fp_exec-fd4b04d1a65a88cb/sat_fallback.log",
+      "yosys_peak_mb": 136.95
+    },
+    "pending_executor_sat": {
+      "seconds": 167.17,
+      "phase": "proof",
+      "yosys_peak_mb": 413.45,
+      "source": "pending_vector",
+      "artifact": "corrected/vec_fp_exec/sat_fallback.log"
+    },
+    "pending_reverted_equivalence": {
+      "seconds": 73.92,
+      "phase": "equivalence",
+      "source": "pending_vector",
+      "artifact": "reverted/vec_fp_exec/prove.log"
+    },
+    "nic_descriptor_sat": {
+      "seconds": 78.14,
+      "phase": "proof",
+      "source": "local_sample",
+      "artifact": "vector/nic_desc_fetch-b9d6540e71105e68/sat_fallback.log",
+      "yosys_peak_mb": 214.56
+    },
+    "nic_conversion": {
+      "seconds": 1.629,
+      "phase": "elaboration",
+      "source": "local_sample",
+      "artifact": "vector/conversion.json"
+    },
+    "btb_transition_sat": {
+      "seconds": 60.5,
+      "phase": "proof",
+      "source": "local_sample",
+      "artifact": "vector/fetch_btb_2w-e329982466675c6e/sat_fallback.log",
+      "yosys_peak_mb": 419.64
+    }
+  },
+  "regressions": {
+    "signed_comparison": {
+      "test": "test_frontend_known_misreads[signed_comparison]",
+      "fixed": "pass",
+      "reverted": "SAT counterexample"
+    },
+    "unary_size_cast_16": {
+      "test": "test_frontend_known_misreads[cast_16]",
+      "fixed": "pass",
+      "reverted": "SAT counterexample",
+      "full_executor_receipt": "pending_vector"
+    },
+    "unary_size_cast_xlen": {
+      "test": "test_frontend_known_misreads[cast_xlen]",
+      "fixed": "pass",
+      "reverted": "SAT counterexample"
+    }
+  }
+}

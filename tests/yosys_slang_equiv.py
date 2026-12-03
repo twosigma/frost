@@ -1,0 +1,663 @@
+#!/usr/bin/env python3
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Compare every selected elaborated module in the production synthesis views.
+
+Preparation elaborates each hierarchy with both readers, without running a
+full synthesis. Proof jobs consume those exact designs and expose child ports
+to prove each module separately. Unsupported models and unfinished proofs fail.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import resource
+import shlex
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from slang_frontend import PRIMITIVES, UNROLL_LIMIT, top_cases
+from test_run_yosys import YosysRunner
+from test_run_yosys import module_variants
+from test_yosys_equivalence import (
+    ELABORATION_SECONDS,
+    LOWERING_SECONDS,
+    MEMORY_LIMIT_BYTES,
+    FRONTEND_EQUIV_SECONDS,
+    FRONTEND_SAT_SECONDS,
+    prove,
+    run_yosys,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+TOP = "platform_top"
+CASES_PER_SHARD = 8
+JOB_MINUTES = 360
+SETUP_SECONDS = 600
+# Extraction, collection and optional state mapping for each frontend, followed
+# by ordinary equivalence and, when needed, a direct SAT transition miter.
+CASE_SECONDS = 6 * LOWERING_SECONDS + FRONTEND_EQUIV_SECONDS + FRONTEND_SAT_SECONDS
+
+
+@dataclass(frozen=True)
+class View:
+    """A source view and the parameters of its real integration top."""
+
+    sources: str
+    parameters: tuple[tuple[str, str], ...] = ()
+    defines: tuple[str, ...] = ()
+
+
+VIEWS = {
+    "generic": View("generic"),
+    "pa37": View("generic", defines=("-DFROST_DDR_CAPACITY_LOG2_BYTES=37",)),
+    "xilinx": View(
+        "xilinx", (("ENABLE_CACHED_TIER", "1"), ("USE_BEHAVIORAL_DDR", "0"))
+    ),
+    "asic": View(
+        "sram",
+        (
+            ("ENABLE_CACHED_TIER", "1"),
+            ("USE_BEHAVIORAL_DDR", "0"),
+            ("L2_CACHE_BYTES", "262144"),
+        ),
+    ),
+    # The default synthesis tops disable the vector unit. Include its shipping
+    # width so normalization and vector executor expressions are checked too.
+    "vector": View("generic", (("VECTOR", "1"), ("VLEN", "256"))),
+}
+EMPTY_MONITORS = {"axi_checker", "axil_checker"}
+
+
+def checked_run(
+    directory: Path, name: str, commands: list[str], cwd: Path, seconds: int
+) -> None:
+    """Run a bounded tool step, preserving failures and complete diagnostics."""
+    status, tail = run_yosys(directory, name, commands, cwd, seconds)
+    if status:
+        raise RuntimeError(f"{directory.name}/{name}: exit {status}\n{tail}")
+
+
+def slang_filetask_sources(sources: tuple[str, ...], directory: Path) -> list[str]:
+    """Explicitly convert packed filenames to strings for slang's file-task API.
+
+    This is the implicit conversion of $readmemh's filename argument. Native
+    Yosys requires packed filename parameters; slang's importer requires a
+    string argument. Preserve the initial blocks and all circuit expressions.
+    Line directives keep the source inventory tied to the original files.
+    """
+    filenames = {
+        "tdp_bram_dc_byte_en.sv",
+        "sdp_dist_ram_init.sv",
+        "sdp_block_ram_dc_init.sv",
+    }
+    converted = []
+    for source in sources:
+        path = Path(source)
+        if path.name not in filenames:
+            converted.append(source)
+            continue
+        text = path.read_text()
+        projected, count = re.subn(
+            r"(\$readmemh\(\s*)(INIT_FILE)(\s*,)", r"\1string'(\2)\3", text
+        )
+        if not count:
+            raise ValueError(f"{source}: filename conversion no longer matches")
+        target = directory / path.name
+        target.write_text(f'`line 1 "{source}" 0\n' + projected)
+        converted.append(str(target))
+    return converted
+
+
+def sram_interfaces(directory: Path, root: Path) -> Path:
+    """Use the ASIC flow's Liberty pins, excluding the simulation-only SRAM models."""
+    libraries = sorted((root / "asic/sram/macros").glob("*/*.lib"))
+    if not libraries:
+        raise ValueError("no SRAM Liberty interfaces found")
+    target = directory / "sram_cells.v"
+    checked_run(
+        directory,
+        "sram_interfaces",
+        [
+            *(f"read_liberty -lib {library}" for library in libraries),
+            f"write_verilog -blackboxes -noattr {target}",
+        ],
+        root / "tests",
+        ELABORATION_SECONDS,
+    )
+    by_name = {library.stem: library for library in libraries}
+
+    def source_header(match: re.Match[str]) -> str:
+        library = by_name[match[1]]
+        return f'`line 1 "{library}" 0\n(* blackbox *)\n' + match[0]
+
+    text, count = re.subn(r"(?m)^module\s+([\w$]+)", source_header, target.read_text())
+    if count != len(libraries):
+        raise ValueError("SRAM Liberty cells and exported pin interfaces differ")
+    target.write_text(text)
+    return target
+
+
+def xilinx_boundary_commands() -> list[str]:
+    """Keep parameter-specialized vendor cells opaque after hierarchy elaboration."""
+    names = re.findall(r"\bmodule\s+(\w+)", PRIMITIVES.read_text())
+    selection = " ".join(
+        "=" + pattern for name in names for pattern in module_variants(name).split()
+    )
+    return [f"blackbox {selection}", f"setattr -mod -unset whitebox {selection}"]
+
+
+def read_commands(
+    directory: Path, view: str, runner: YosysRunner
+) -> dict[str, list[str]]:
+    """Use original SystemVerilog for slang and the synthesis conversion for native."""
+    config = VIEWS[view]
+    (unit,) = next(
+        case.units
+        for case in top_cases(runner.root_dir)
+        if case.name == f"synthesis/{config.sources}/{TOP}"
+    )
+    # read_verilog defines YOSYS automatically. Give slang the identical view,
+    # including the memories' synthesis-specific initialization branches.
+    options = [*unit.options, *config.defines, "-DYOSYS"]
+    native_sources = runner.parse_filelist(runner.filelist)
+    slang_sources = list(unit.sources)
+    native_dir = directory / "native"
+    conversion_started = time.monotonic()
+    native_sources = runner.convert_nic_sources(
+        native_sources, native_dir, " ".join(options), ELABORATION_SECONDS
+    )
+    (directory / "conversion.json").write_text(
+        json.dumps({"seconds": round(time.monotonic() - conversion_started, 3)}) + "\n"
+    )
+    if config.sources == "sram":
+        pins = str(sram_interfaces(native_dir, runner.root_dir))
+        native_sources += [
+            p for p in unit.sources if "/asic/sram/" in p and "/macros/" not in p
+        ] + [pins]
+        slang_sources = [p for p in slang_sources if "/asic/sram/macros/" not in p] + [
+            pins
+        ]
+    native = [
+        f"read_verilog -sv -defer {' '.join(options)} {source}"
+        for source in native_sources
+    ]
+    if config.sources == "xilinx":
+        native[:0] = [
+            "read_verilog -lib +/xilinx/cells_sim.v +/xilinx/cells_xtra.v",
+            "blackbox =*",
+            "setattr -mod -unset whitebox =*",
+        ]
+    native += [
+        f"chparam -set {name} {value} {TOP}" for name, value in config.parameters
+    ]
+    args = directory / "slang/read_slang.f"
+    args.write_text(
+        shlex.join(
+            (
+                "--top",
+                TOP,
+                "--no-synthesis-define",
+                "--no-proc",
+                "--best-effort-hierarchy",
+                f"--unroll-limit={UNROLL_LIMIT}",
+                *(f"-G{name}={value}" for name, value in config.parameters),
+                *options,
+                *slang_filetask_sources(tuple(slang_sources), directory / "slang"),
+            )
+        )
+        + "\n"
+    )
+    return {"native": native, "slang": [f"read_slang -f {args}"]}
+
+
+def original_name(name: str, attributes: dict[str, str]) -> str:
+    """Recover the source module name independently of specialization naming."""
+    if "hdlname" in attributes:
+        return attributes["hdlname"].split()[0]
+    if name.startswith("$paramod"):
+        return name.split("\\", 2)[1]
+    return name.split("$")[0]
+
+
+def module_graph(path: Path) -> dict[str, dict[str, Any]]:
+    """Keep source identity, external boundaries and user-module instance edges."""
+    modules = {m["name"]: m for m in json.loads(path.read_text())["modules"]}
+    boundaries = json.loads(path.with_name("boundaries.json").read_text())["modules"]
+    graph = {}
+    for name, module in modules.items():
+        attrs = module.get("attributes", {})
+        children = {
+            cell["name"]: sort["type"]
+            for sort in module.get("cell_sorts", [])
+            if sort["type"] in modules
+            for cell in sort["cells"]
+        }
+        source = attrs.get("src", "").split(":", 1)[0]
+        source_path = Path(source)
+        if source:
+            if not source_path.is_absolute():
+                source_path = ROOT / "tests" / source_path
+            source_path = source_path.resolve()
+            if source_path.is_relative_to(ROOT):
+                source = source_path.relative_to(ROOT).as_posix()
+            elif source_path.parent.name == "xilinx" and source_path.name in (
+                "cells_sim.v",
+                "cells_xtra.v",
+            ):
+                source = "yosys/xilinx/" + source_path.name
+            else:
+                raise ValueError(f"unexpected external source: {source_path}")
+        original = original_name(name, attrs)
+        boundary = boundaries.get(name)
+        if original in EMPTY_MONITORS:
+            if (
+                boundary is None
+                or boundary["cells"]
+                or any(
+                    port["direction"] != "input" for port in boundary["ports"].values()
+                )
+            ):
+                raise ValueError(
+                    f"{name}: synthesis monitor is not empty and input-only"
+                )
+        graph[name] = {
+            "module": original,
+            "source": source,
+            "blackbox": bool(int(attrs.get("blackbox", "0"), 2)),
+            "children": children,
+            "child_parameters": {
+                cell["name"]: cell.get("parameters", {})
+                for sort in module.get("cell_sorts", [])
+                if sort["type"] in modules
+                for cell in sort["cells"]
+            },
+            "parameters": boundary.get("parameter_default_values", {})
+            if boundary
+            else {},
+            "cell_count": sum(
+                len(sort["cells"]) for sort in module.get("cell_sorts", [])
+            ),
+        }
+    return graph
+
+
+def paired_modules(
+    native: dict[str, Any], slang: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Visit every reachable specialization pair and reject structural disagreements."""
+    pairs = []
+    seen: set[tuple[str, str]] = set()
+
+    def visit(lhs: str, rhs: str, instance: str) -> None:
+        if (lhs, rhs) in seen:
+            return
+        seen.add((lhs, rhs))
+        ref, impl = native[lhs], slang[rhs]
+        monitor = ref["module"] in EMPTY_MONITORS
+        if ref["module"] != impl["module"] or (
+            ref["blackbox"] != impl["blackbox"] and not monitor
+        ):
+            raise ValueError(f"{instance}: module identity or blackbox disagreement")
+        if ref["blackbox"] or monitor:
+            # Only external cell libraries may be proof boundaries. User RTL
+            # cannot disappear behind an added blackbox attribute.
+            if not (
+                monitor
+                or ref["source"].startswith("asic/sram/macros/")
+                or ref["source"] == "tests/slang/xilinx_primitives.sv"
+                or ref["source"].startswith("yosys/xilinx/")
+            ):
+                raise ValueError(f"{instance}: unexpected blackbox {ref['module']}")
+            if ref.get("cell_count", 0) or impl.get("cell_count", 0):
+                raise ValueError(f"{instance}: external boundary has circuit cells")
+        elif ref["children"].keys() != impl["children"].keys():
+            raise ValueError(f"{instance}: child instances disagree between readers")
+        ident = hashlib.sha256(f"{lhs}\n{rhs}".encode()).hexdigest()[:16]
+        pairs.append(
+            dict(
+                id=f"{ref['module']}-{ident}",
+                module=ref["module"],
+                source=impl["source"],
+                native=lhs,
+                slang=rhs,
+                instance=instance,
+                boundary=ref["blackbox"] or monitor,
+                monitor=monitor,
+                monitors=[
+                    child
+                    for child, module in ref["children"].items()
+                    if native[module]["module"] in EMPTY_MONITORS
+                ],
+                children=[
+                    f"{native[module]['module']}-"
+                    + hashlib.sha256(
+                        f"{module}\n{impl['children'][child]}".encode()
+                    ).hexdigest()[:16]
+                    for child, module in sorted(ref["children"].items())
+                ],
+            )
+        )
+        for child, module in sorted(ref["children"].items()):
+            peer = impl["children"][child]
+            if (
+                native[module]["blackbox"]
+                and native[module]["module"] not in EMPTY_MONITORS
+            ):
+                defaults = native[module].get("parameters", {})
+                parameter_sets = [
+                    defaults | ref.get("child_parameters", {}).get(child, {}),
+                    defaults | impl.get("child_parameters", {}).get(child, {}),
+                ]
+                normalized = [
+                    {
+                        key: value.lstrip("0") or "0"
+                        if re.fullmatch("[01xz]+", value)
+                        else value
+                        for key, value in values.items()
+                    }
+                    for values in parameter_sets
+                ]
+                if normalized[0] != normalized[1]:
+                    raise ValueError(
+                        f"{instance}/{child}: external cell parameters disagree"
+                    )
+            visit(module, peer, f"{instance}/{child}")
+
+    visit(TOP, TOP, TOP)
+    return pairs
+
+
+def changed_sources(base: str | None) -> set[str] | None:
+    """Use a complete pass for source-list, package, include or checker changes."""
+    if base is None:
+        return None
+    result = subprocess.run(
+        ["git", "diff", "--name-only", base, "HEAD"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    paths = set(result.stdout.splitlines())
+    if any(
+        path.endswith((".f", ".svh", ".vh"))
+        or path.startswith(("asic/", "tests/yosys_slang_equiv", "tests/slang_frontend"))
+        or path in ("Dockerfile", "tests/test_yosys_equivalence.py")
+        or path.endswith("_pkg.sv")
+        or (
+            path.endswith((".sv", ".v"))
+            and (ROOT / path).is_file()
+            and re.search(r"\b(?:package|interface)\s+\w+", (ROOT / path).read_text())
+        )
+        for path in paths
+    ):
+        return None
+    return {path for path in paths if path.endswith((".sv", ".v"))}
+
+
+def select_cases(cases: list[dict[str, Any]], changed: set[str] | None) -> list[str]:
+    """Select touched modules, affected descendants and integration ancestors."""
+    if changed is None:
+        return [case["id"] for case in cases]
+    touched = {case["id"] for case in cases if case["source"] in changed}
+    original = set(touched)
+    # A source without a reachable module can still contain packages, typedefs
+    # or functions used elsewhere. A complete pass is the conservative choice.
+    if changed - {case["source"] for case in cases}:
+        return [case["id"] for case in cases]
+    pending = list(touched)
+    lookup = {case["id"]: case for case in cases}
+    while pending:
+        for child in lookup[pending.pop()]["children"]:
+            if child not in touched:
+                touched.add(child)
+                pending.append(child)
+    parents: dict[str, set[str]] = {}
+    for case in cases:
+        for child in case["children"]:
+            parents.setdefault(child, set()).add(case["id"])
+    pending = list(original)
+    visited = set(original)
+    while pending:
+        for parent in parents.get(pending.pop(), set()):
+            touched.add(parent)
+            if parent not in visited:
+                visited.add(parent)
+                pending.append(parent)
+    return [case["id"] for case in cases if case["id"] in touched]
+
+
+def proof_matrix(selected: list[str]) -> dict[str, Any]:
+    """Page bounded proof jobs without dropping variants at the matrix ceiling."""
+    shards = [
+        {"cases": selected[start : start + CASES_PER_SHARD]}
+        for start in range(0, len(selected), CASES_PER_SHARD)
+    ]
+    pages = [
+        {"page": start // 256, "proofs": {"include": shards[start : start + 256]}}
+        for start in range(0, len(shards), 256)
+    ]
+    if len(pages) > 256:
+        raise ValueError("proof selection exceeds the paged hosted matrix limit")
+    return {"include": pages}
+
+
+def prepare(
+    directory: Path, views: list[str], base: str | None, only: list[str]
+) -> None:
+    """Elaborate the real tops and write a complete inventory and bounded job plan."""
+    changed = changed_sources(base)
+    directory.mkdir(parents=True, exist_ok=True)
+    if changed == set() and not only:
+        (directory / "matrix.json").write_text("{}\n")
+        return
+    runner = YosysRunner()
+    matrices = {}
+    for view in views:
+        work = directory / view
+        work.mkdir(parents=True)
+        for frontend in ("native", "slang"):
+            (work / frontend).mkdir()
+        commands = read_commands(work, view, runner)
+        for frontend, read in commands.items():
+            path = work / frontend
+            checked_run(
+                path,
+                "elaborate",
+                [
+                    *read,
+                    f"hierarchy -check -top {TOP}",
+                    *(
+                        xilinx_boundary_commands()
+                        if frontend == "native" and VIEWS[view].sources == "xilinx"
+                        else []
+                    ),
+                    f"write_jny -no-connections {path / 'hierarchy.json'}",
+                    f"dump -n -o {path / 'parameters.il'}",
+                    f"write_rtlil {path / 'design.il'}",
+                    "select -set boundaries =A:blackbox "
+                    + " ".join(
+                        "=" + pattern
+                        for module in EMPTY_MONITORS
+                        for pattern in module_variants(module).split()
+                    )
+                    + " =axi_checker$* =axil_checker$*",
+                    "setattr -mod -unset blackbox @boundaries",
+                    "proc -norom @boundaries",
+                    "select @boundaries",
+                    f"write_json -selected {path / 'boundaries.json'}",
+                    "select -clear",
+                ],
+                runner.test_dir,
+                ELABORATION_SECONDS,
+            )
+        graphs = [
+            module_graph(work / f / "hierarchy.json") for f in ("native", "slang")
+        ]
+        cases = paired_modules(*graphs)
+        selected = select_cases(cases, changed)
+        if only:
+            selected = [case["id"] for case in cases if case["module"] in only]
+            missing = set(only) - {case["module"] for case in cases}
+            if missing:
+                raise ValueError(f"{view}: requested modules absent: {sorted(missing)}")
+        (work / "inventory.json").write_text(json.dumps(cases, indent=2) + "\n")
+        matrices[view] = proof_matrix(selected)
+        print(
+            f"{view}: {len(cases)} module variants, {len(selected)} selected",
+            flush=True,
+        )
+    (directory / "matrix.json").write_text(json.dumps(matrices) + "\n")
+
+
+def extract(directory: Path, case: dict[str, Any], frontend: str) -> None:
+    """Copy one exact specialization, exposing and comparing every child port."""
+    path = directory / frontend
+    ident = case["id"]
+    (path / f"{ident}.module").write_text(case[frontend] + "\n")
+    checked_run(
+        path,
+        f"cut-{ident}",
+        [
+            f"read_rtlil {path / 'design.il'}",
+            f"copy {case[frontend]} frost_equiv_cut",
+            "setattr -mod -unset blackbox =frost_equiv_cut",
+            *[
+                f"delete frost_equiv_cut/c:{child}"
+                for child in case.get("monitors", [])
+            ],
+            "proc -norom frost_equiv_cut",
+            *(
+                ["select -assert-none frost_equiv_cut/c:* frost_equiv_cut/p:*"]
+                if case["boundary"]
+                else []
+            ),
+            "expose -evert frost_equiv_cut/c:*",
+            "select -assert-none frost_equiv_cut/t:$paramod* "
+            "frost_equiv_cut/t:* frost_equiv_cut/t:$* %d",
+            "select frost_equiv_cut",
+            f"write_rtlil -selected {path / (ident + '.il')}",
+            *(
+                [f"write_json -selected {path / (ident + '.interface.json')}"]
+                if case["boundary"]
+                else []
+            ),
+        ],
+        ROOT / "tests",
+        LOWERING_SECONDS,
+    )
+
+
+def prove_cases(directory: Path, view: str, selected: list[str]) -> None:
+    """Fail the job on a disagreement, timeout, unsupported model or tool error."""
+    work = directory / view
+    inventory = json.loads((work / "inventory.json").read_text())
+    lookup = {case["id"]: case for case in inventory}
+    if (
+        not selected
+        or len(selected) != len(set(selected))
+        or set(selected) - lookup.keys()
+    ):
+        raise ValueError("proof selection must contain distinct inventory entries")
+    results = []
+    failed = False
+    for ident in selected:
+        case = lookup[ident]
+        started = time.monotonic()
+        record: dict[str, Any] = dict(
+            id=ident, module=case["module"], instance=case["instance"]
+        )
+        try:
+            for frontend in ("native", "slang"):
+                extract(work, case, frontend)
+            # An external boundary's interface is still checked by its parents.
+            if not case["boundary"]:
+                prove(work, ident, case["module"], partitioned=True)
+            else:
+                signatures = []
+                for frontend in ("native", "slang"):
+                    model = json.loads(
+                        (work / frontend / f"{ident}.interface.json").read_text()
+                    )["modules"]["frost_equiv_cut"]
+                    signatures.append(
+                        {
+                            name: (port["direction"], len(port["bits"]))
+                            for name, port in model["ports"].items()
+                        }
+                    )
+                if case.get("monitor"):
+                    if any(
+                        direction != "input"
+                        for signature in signatures
+                        for direction, _ in signature.values()
+                    ):
+                        raise ValueError("synthesis monitor has an output")
+                elif signatures[0] != signatures[1]:
+                    raise ValueError("external library interfaces disagree")
+            record["status"] = "pass"
+        except BaseException as error:
+            if isinstance(error, (KeyboardInterrupt, SystemExit)):
+                raise
+            record.update(status="fail", error=str(error))
+            failed = True
+            print(f"{ident}: FAIL: {error}", file=sys.stderr, flush=True)
+        record["seconds"] = round(time.monotonic() - started, 3)
+        results.append(record)
+        (work / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+        print(json.dumps(record), flush=True)
+    if failed:
+        raise RuntimeError(
+            "frontend equivalence failed; see results.json and proof logs"
+        )
+
+
+def main() -> None:
+    """Provide artifact preparation and independently bounded proof commands."""
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    plan = subparsers.add_parser("prepare")
+    plan.add_argument("--directory", type=Path, required=True)
+    plan.add_argument("--view", choices=VIEWS, action="append")
+    plan.add_argument("--base", help="git comparison base; omit for a complete pass")
+    plan.add_argument(
+        "--only", nargs="+", default=[], help="local representative modules"
+    )
+    proof = subparsers.add_parser("prove")
+    proof.add_argument("--directory", type=Path, required=True)
+    proof.add_argument("--view", choices=VIEWS, required=True)
+    proof.add_argument(
+        "--cases", required=True, help="JSON array from the prepared matrix"
+    )
+    args = parser.parse_args()
+    if args.command == "prepare":
+        prepare(
+            args.directory.resolve(), args.view or list(VIEWS), args.base, args.only
+        )
+    else:
+        prove_cases(args.directory.resolve(), args.view, json.loads(args.cases))
+
+
+if __name__ == "__main__":
+    main()
