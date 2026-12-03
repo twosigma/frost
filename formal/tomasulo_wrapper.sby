@@ -174,6 +174,19 @@ cover: chformal -cover -remove c:cover_port0_through_alu2_* c:cover_head_done_re
 cover: select -assert-count 18 t:$check r:FLAVOR=cover %i
 # Safety tasks retain every assertion; cover search needs only the goals.
 cover: chformal -assert -remove
+# Remove output roots so only the unchanged goals and assumptions retain logic.
+# Flattening lets cleanup remove unused cones across module boundaries.
+cover: select -assert-count 56 t:$check r:FLAVOR=assume %i
+cover: delete -output tomasulo_wrapper/w:o_*
+cover: setattr -mod -unset keep_hierarchy *
+cover: setattr -unset keep_hierarchy */c:*
+cover: flatten
+cover: hierarchy -top tomasulo_wrapper
+cover: setattr -unset keep */w:* */c:*
+cover: opt_clean -purge
+cover: select -assert-count 18 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 56 t:$check r:FLAVOR=assume %i
+cover: select -assert-none t:$check r:FLAVOR=assert %i
 # Drop assertions before SBY formalff so cover_alu_issue converges on the concrete wrapper; the bmc tasks prove them.
 cover_alu_issue: chformal -assert -remove
 cover_alu_issue: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_* c:cover_head_done_result_held %u %d

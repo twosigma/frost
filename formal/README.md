@@ -1794,7 +1794,7 @@ reaching port-0 ALU2 redirect (`p_alu_held_result_presents_via_alu2`,
 `p_alu_redirect_port1_idle`, `p_alu_redirect_packet`), held-ALU-result commit
 stalls (`p_commit_waits_for_held_alu_result`,
 `p_commit_2_waits_for_held_alu_result`), and staged faulting loads in
-`mem_wakeup_merge`. `bmc_depth6` checks all 774 station and non-commit-bus
+`mem_wakeup_merge`. `bmc_depth6` checks all 778 station and non-commit-bus
 wrapper assertions with the same 56 assumptions and free `i_fu_complete_*`
 ports. A non-faulting load reaches its staged result at frame 6, so
 `p_int_early_load_matches_mem`, `p_fp_early_load_matches_mem`,
@@ -1842,6 +1842,10 @@ assumptions and depth 6. The ordinary search extends to depth 24 so admission
 can close, wait for the full 16-cycle FP quiet interval, and reopen while an
 integer producer is live. Its goals also retain second-lane admission, with
 a 5,400-second process allowance for the longer search.
+The ordinary cover query removes output roots and flattens the hierarchy so
+cleanup can discard logic outside its goals and assumptions. All 18 goals
+and 56 assumptions remain, with explicit inventory checks before and after
+cleanup; no inputs or internal signals are cut for this reduction.
 Assertions are omitted from these cover searches only; the safety tasks
 retain every assertion. The ALU search has a 9,000-second process allowance
 for the larger memory issue-order model and reaches all three goals at step 5.
