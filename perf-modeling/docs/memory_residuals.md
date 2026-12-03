@@ -1,454 +1,271 @@
 # Memory residual audit
 
-Shared home lookup occupancy has a substantial effect in the published
-workload abstraction. Registered prefetch room has a smaller, schedule-sensitive
-effect when the prefetch agent runs on home clock edges. Both constraints
-are optional and have regression checks; lookup occupancy also has an RTL
-service capture. DMA activity, identity transport, DDR4 service and the
-missing memcpy throughput remain unresolved. The evidence does not establish
-that those four are insignificant.
+The L1D source-overlap mechanism is confirmed, but **U08 is not closed and
+this default change has not passed acceptance**. The model now issues
+registered L1D stream hints and uses circular read-slot arbitration. The
+published copy prediction changes from 94.1 to 137.8 MB/s against
+172.3 MB/s: -45.36% to -20.04%. The sequential-read prediction becomes
+160.0 MB/s (+21.03%), which is a regression.
+Equal-service RTL checks also fail the 5% target for several streams.
+These failures prevent treating the smaller copy residual as a validated
+correction or assigning the remaining discrepancy entirely to memory service.
 
-No parameter was fitted: `l2_data_cycles=39` and `ddr.latency_cycles=148`
-retain their upstream values. The configuration adds the measured CPU/home
-ratio, `l2_clock_cycles=2`. The L1D now sends PutM during grant installation,
-reserves acquisition writeback credit only for endpoint 0, and gates nonzero
-grants on a free slot. A pending head store yields the controller until its
-writeback credit returns. These corrections also affect predictions without
-the optional home constraints. BRAM replay remains exact.
+No latency was fitted. The historical `l2_data_cycles=39` and
+`ddr.latency_cycles=148` are unchanged. The simulation mirror retains its
+previously established RTL quantities, `l2_data_cycles=29` and DDR latency
+plus 24 cycles. Neither comparison searches parameters or changes tolerances.
 
-## Evidence and interpretation
+## What the L1D probe establishes
 
-The published platform evidence consists of **one** data set,
-[`vcu118_sync10i`](../results/vcu118_sync10i/manifest.json): ten measurements,
-raw result excerpts, clock ratios and a model configuration. Its upstream
-revision is `699b7068e8e8f192463ea9727266e0248f4c5fff`, plus an integration series
-whose complete revision is not identified by the manifest. The full logs,
-benchmark sources, executables, linked libc and generated memory-controller
-configuration are absent from this checkout. The three missing originals,
-in the integration repository's `tools/bench/results/`, are:
+The pinned revision is `699b7068e8e8f192463ea9727266e0248f4c5fff`. Separate
+throwaway checkouts run the archived scalar workload with 16 KiB L1D,
+256 KiB L2 and a home sharing the CPU clock. The added observer records
+first demand reports, cursor capture, conflict sampling, Idle selection and
+accepted acquisitions. The kernel addresses identify the steady halves;
+marker loads are not used as window boundaries. The
+[capture manifest](../results/l1d_lookahead/captures.json), summary files
+and the [observer patch](../results/l1d_lookahead/probe.patch) retain the evidence.
+The fresh read/write/chase group uses mask `0x304`, and the copy uses `0x020`;
+these groupings differ from the original latency-80 multi-kernel captures.
+The comparison below keeps the original captures as its reference. The
+latency-160 write stream was absent from that archive and is supplemented
+by this capture; its provenance is marked in `rtl.json`.
 
-- `20261108T090519Z_hpm_sync10i.txt`
-- `20261108T090552Z_stride_sync10i.txt`
-- `20261108T090143Z_sync10i_cpu200_soc100_drv0039.txt`
+The rule in `coherence_read_stream.sv` and `coherence_l1d.sv` is:
 
-The model loop descriptions point to `tools/bench/hpm/stream.c` and
-`tools/bench/membench.c` in that repository. Those files are also absent.
-The excerpts are enough to reproduce the published residuals, but do not
-identify event-by-event causes or establish run-to-run variability.
+1. Three adjacent first-look-up demand misses confirm an ascending stream.
+   Once confirmed, adjacent hits also advance its frontier. A nonadjacent
+   miss, including a return to the preceding sector, replaces the stream.
+2. A one-entry hint buffer consumes the cursor independently of controller
+   availability. A later edge, outside an active hint operation, samples
+   ownership conflicts. A sampled conflict discards the hint even if it disappears before Idle selection.
+3. A hint stays within eight 32-byte sectors of the frontier and within its
+   4 KiB page. With eight endpoints it uses endpoint 7, then 6. Ownership
+   includes live endpoints through U, buffered stores and frozen victims.
+4. Maintenance and atomics cancel hinting. Offered or retained probes and
+   invalidation-cut state suppress it too. Hint selection has the lowest Idle
+   priority. LookupWait and Acquire recheck eligibility. The historical
+   PrefetchOp reads both tags and data: it sets neither early-reply flag.
+   A resident hint then stops without an acquisition or replacement touch.
+   LookupWait selects the endpoint; Acquire retains that choice even if a
+   higher endpoint becomes free. A deferred conflict check needs another
+   edge before Idle selection can consume it.
+5. CPU reads occupy independently captured slots even without the hit port.
+   The lowest free slot is allocated; controller selection is circular.
+   Released attached reads compete with new reads in that slot order.
+   A demand grant with waiters can credit a read turn; a hint grant cannot.
 
-PR #170 introduced the coherent comparison. The no-hint change associated
-with #588 is present as `5e0fcd339`, with refreshed results in `1669fed6a`
-and integration merge #591. Its logged hint experiment is evidence against
-restoring hints as a correction: 133 hints for 8,192 sequential sectors;
-raising priority to issue about 8,000 changed sequential throughput by only
-0.3% and harmed the 16/32-byte strides. The underlying full simulation trace
-for that experiment is not checked in here.
+The original model only implemented the stream detector, endpoint pool and
+an immediate hint lookup. It also coupled historical read admission to an
+idle controller. Correcting the buffer without correcting read arbitration
+left the unwanted sequential-read hint rate essentially unchanged. Circular
+selection explains why a read stream has many more same-page replacements
+than a copy stream. There is no kernel-name or load/store-ratio policy.
 
-[`residual_study.json`](../results/vcu118_sync10i/residual_study.json) contains
-all ten experiments, their configurations, every point's rate, cycles per
-access, IPC, cache and prefetch counters, and SHA-256 input/source identities.
-`tools/residual_study.py` verifies the lookup capture's revision against the
-manifest and derives its CPU interval from the recorded clock ratio. It
-rejects source changes during execution. It never calls the latency fitter.
+| Latency | Kernel, second half | Hint GetS / source sectors | Same-page stream replacements | Next source before destination |
+|---:|---|---:|---:|---:|
+| 80 | copy_steady_h2 | 5,685 / 16,384 | 557 | 95.73% |
+| 80 | read_steady_h2 | 1,233 / 16,384 | 3,942 | N/A |
+| 160 | copy_steady_h2 | 11,900 / 16,384 | 2 | 100.00% |
+| 160 | read_steady_h2 | 12 / 16,384 | 6,128 | N/A |
 
-The before reference is a fresh execution of upstream main revision
-`536266ca83d9ea41d33fe3a492138f7b98a36fc3`. Its model source SHA-256 is
-`eb2894bf643d272596f3976dfd38192670f9f1a03e249cebdfe506927c658d3c`.
-[`main_reference.json`](../results/vcu118_sync10i/main_reference.json) records
-all ten results, counters, the original configuration and source identities.
+The ordering column uses L1D endpoint acceptance; the earlier study measured
+home acceptance. The summaries also retain each hint's Lookup-to-Acquire
+cycle distribution: every successful observed hint takes five cycles from
+Lookup to Acquire, consistent with the full data read. At latency 160, the
+read and copy address windows contain 16,384 and 32,764 captured recall
+probes, respectively, with a four-cycle median from capture to accepted
+reply. Those spans exclude offered-probe waiting and subsequent home work;
+they are not a fixed per-line penalty.
 
-Every error below is `100 * (prediction / measurement - 1)`. Positive
-bandwidth error means too fast; positive chase error means too slow.
-**Main** uses the upstream implementation and configuration. **Current baseline**
-uses the corrected writeback lifecycle and home period two, with lookup
-interval one and no room delay. **Lookup + room** uses interval ten and delay
-two on that same implementation. The current-baseline columns isolate the
-additional effect of each optional constraint from the lifecycle correction.
-Controls illustrate sensitivity, not measured attribution or proposed fits.
-For unresolved mechanisms, current-baseline changes relative to main come
-from the implemented corrections; they do not quantify the missing mechanism.
+Every recorded hint lookup has an eligible preceding Idle selection, and
+every accepted hint uses the permitted endpoints and page/window/ownership
+guards. The summaries also check the register edges from capture through
+conflict sampling and selection, and report zero violations. This establishes
+the hint rule and source overlap; it does not establish whole-model cycle accuracy.
 
-## 1. Shared home lookup capacity
+## Equal-service comparison with RTL
 
-At `699b7068`, `hw/rtl/lib/cache/coherence_home.sv` has `RESULTS=8` and shared
-tag arbitration. `coherence_home_array.sv` accepts in Idle or a consumed
-Reply, with three Tags cycles, Select and Reply. Twelve independent requests
-in the exported historical RTL produced eleven acceptance intervals of
-exactly five home cycles; all twelve responses also took five cycles.
-[`home_lookup.json`](../results/vcu118_sync10i/home_lookup.json) records the
-edges, source hashes and container tool versions. The probe passes
-`CACHE_BYTES=1024`, `ULTRA=1` and `TAG_READ_LATENCY=3` explicitly to the build
-and records the same parameter dictionary. The probe excludes
-same-set claims and update hazards, so this is the **minimum** occupancy.
-At the manifest's CPU/home ratio of two, it gives ten CPU cycles per lookup.
-Fills have `tag_valid[Client]=0`; their installation uses the update port.
+[model_validation.json](../results/l1d_lookahead/model_validation.json)
+records the configurations, source hashes, counters and predictions from
+`tools/lookahead_validation.py`. It retains the original step-1 micro-op
+mirror, rather than claiming an instruction replay. Throughput units are
+cycles per 64-byte line, with copy counted per source line; chases use cycles
+per hop. A positive error is slower than RTL. The target is an absolute
+cycle error no greater than 5% for every row.
 
-`l2_lookup_interval_cycles=10` shares admission among demand, prefetch and
-incoming writeback lookups while retaining the fitted response latencies.
-Relative to the current baseline it reduces stride-32 overprediction by
-14.44 percentage points and slows sequential write from 100.54 to 95.01 MB/s.
-Engine queues, retry lookups, claim hazards and
-arbitration fairness remain abstract; the complete integration sources are
-needed to validate that boundary.
+| DDR latency | Kernel | RTL cycles/unit | Model cycles/unit | Cycle error |
+|---:|---|---:|---:|---:|
+| 80 | copy_steady_h2 | 140.10 | 142.68 | +1.84% |
+| 80 | read_steady_h2 | 88.52 | 75.09 | -15.17% |
+| 80 | write_steady_h2 | 116.89 | 96.72 | -17.26% |
+| 80 | chase_l2 | 53.21 | 53.80 | +1.11% |
+| 80 | chase_dram | 133.04 | 133.51 | +0.36% |
+| 160 | copy_steady_h2 | 204.81 | 190.19 | -7.14% |
+| 160 | read_steady_h2 | 85.39 | 76.34 | -10.60% |
+| 160 | write_steady_h2 | 187.01 | 141.42 | -24.38% |
+| 160 | chase_l2 | 53.46 | 53.93 | +0.89% |
+| 160 | chase_dram | 212.81 | 213.04 | +0.11% |
 
-The L1D lifecycle must be represented as a whole. In `699b7068`,
-`coherence_l1d.sv:2405-2411` reserves a writeback slot at Acquire only for
-endpoint 0 (`wb_reserved_q`). Nonzero endpoints, including store look-ahead,
-acquire without that reservation. `coherence_grant_select.i_other_credit(wb_free)`
-gates their GrantOp selection; a modified victim takes its slot there.
-GrantOp reads the victim and freezes PutM after the acquisition has been
-answered. The put drains independently of installation and holds its original
-address and slot through acknowledgement. Endpoint 0 releases unused credit
-at installation and retains that credit if its PutM acknowledges earlier.
-Shared-to-Modified upgrades follow the same endpoint-0 reservation rule.
+The acceptance result is **failed**. The copy's overlap improves, but its
+prefetch share still differs substantially from RTL. At latency 80, the
+final reconstruction prefetched 42.6% of its copy fills against 14% in
+RTL, and 98.4% of read fills against 86%. The write kernel issues no L1D
+read-stream hints and retains its previous large error. These are not
+independent confirmations of the new default. The model implements the
+registered buffer and read-slot rules, but has no recall-probe input to
+reproduce the RTL's global hint exclusion during probe service. Its hint
+acquisition counts also remain incorrect: 15,682 for the copy
+against 5,685 in the fresh capture, and zero for the read against 1,233.
+The buffer change alone is therefore incomplete.
 
-`coherence_l1d.sv:869-871,2072-2074,2276-2279` also gates a pending head
-miss on endpoint-0 credit. A missing or Shared head that finds both writeback
-slots busy pays for the lookup, then returns to Idle without an Acquire
-cycle. While `pending_miss_q` is set, it cannot repeat that lookup until
-credit returns. The controller can select a younger store's look-ahead
-acquisition in the meantime. The pending indication clears when the head
-pops; `StoreRecord.pending_miss` follows that record's lifetime.
+The generic L2 still omits the RTL's unconditional two-sector victim recalls
+and clean-victim writeback-slot lifetime. Real recalls also consume L1D
+controller service ahead of hints and reads. The RTL can recover prefetch
+coverage through hit-triggered training; a fixed slot hold cannot reproduce
+that recovery. The previous audit records the failure of fixed clean-victim
+holds to reproduce sustained coverage; no such hold is included here.
+Resolving these home/admission and controller-service interactions is still
+required before accepting the stream correction.
 
-`CoherentL1d` follows these rules. Reserving every endpoint's slot early while
-deferring PutM to installation would create starvation that the RTL does not
-have. Tests verify that loads and store look-ahead acquire with both slots
-occupied, wait at grant selection, and proceed when a slot becomes free.
-They also cover clean grants, endpoint-0 upgrades, early acknowledgements,
-and PutM backpressure through installation. Separate missing-line and
-Shared-upgrade cases check that a blocked head occupies only its initial
-lookup, yields to look-ahead at the next idle cycle, and acquires once credit
-returns. Generic L2 victim handling is unchanged.
+## Every published residual
 
-The current sequential-write baseline and combined profile each have
-510 store look-ahead acquisitions, two prefetch-stream allocations and
-zero L2 writeback-backpressure attempts. Adding lookup occupancy slows
-stores. The store-stream regression checks both cases so a lookup constraint
-cannot mask artificial acquisition starvation.
+The before figures are retained in
+[before.json](../results/l1d_lookahead/before.json), from revision `2bd1abc15`.
+The older comparison with `536266ca8` and its detailed lifecycle audit remain
+in [the previous audit](memory_residuals_prior.md). The new
+[residual study](../results/vcu118_sync10i/residual_study.json) and
+[calibration](../results/vcu118_sync10i/calibration.json) were regenerated
+with the repository scripts. Each error is `100 * (prediction / measurement
+- 1)`. Rates are MB/s; the last two rows are ns per load. Positive rate error
+means too fast; positive chase error means too slow.
 
-One remaining coupling is explicit: `CacheLevel._submit()` charges L2-hitting
-PutM the same `l2_tag_cycles + l2_data_cycles + 1 = 46` CPU cycles as a read.
-But `coherence_home.sv:1168-1219` sets `read_valid[Client]=0` for PutM and uses
-PutLookup -> PutUpdate -> PutUpdateWait -> PutAck, without a data read.
-The fitted 39-cycle read component is not an independent PutM acknowledgement
-measurement. With the pending-head gate, the baseline and combined runs have
-248 and 231 failed acquisition lookups, respectively. Each occupies four
-controller cycles, then the head waits without occupying the controller or
-repeating its lookup while both slots remain busy. Total controller occupancy
-is 16,294 and 16,221 cycles, including successful operations. The coupled
-PutM service still affects credit availability, but these counters alone do
-not attribute its contribution to the hardware gap. No new acknowledgement
-latency was fitted; an isolated PutM-hit acceptance-to-WA capture is needed
-first.
+| Kernel | Measured | Before | After | Error before | Error after | Change, points |
+|---|---:|---:|---:|---:|---:|---:|
+| Sequential 8-byte read | 132.2 | 129.7 | 160.0 | -1.93% | +21.03% | +22.96 |
+| Stride 16 B | 209.4 | 249.9 | 261.3 | +19.34% | +24.77% | +5.43 |
+| Stride 32 B | 327.5 | 462.3 | 445.7 | +41.16% | +36.10% | -5.06 |
+| Stride 64 B | 518.1 | 524.2 | 524.2 | +1.18% | +1.18% | +0.00 |
+| Stride 128 B | 1108.0 | 868.2 | 868.2 | -21.64% | -21.64% | +0.00 |
+| Sequential 8-byte write | 97.7 | 100.5 | 100.5 | +2.90% | +2.90% | +0.00 |
+| memcpy | 172.3 | 94.1 | 137.8 | -45.36% | -20.04% | +25.32 |
+| memset | 97.6 | 100.5 | 100.5 | +3.00% | +3.00% | +0.00 |
+| DRAM chase | 818.6 | 820.2 | 820.2 | +0.20% | +0.20% | +0.00 |
+| L2 chain | 181.9 | 182.0 | 184.1 | +0.07% | +1.21% | +1.15 |
 
-Victim selection is also still early: `_allocate_miss` reserves the way and
-clears its valid bit before Freeze records the old address in `_wb_lines`.
-An intervening access to that dirty victim can therefore miss and reach its
-older L2 copy; the RTL keeps the victim valid until GrantOp. The model tracks
-addresses and dependencies, not data values, so this is a remaining reuse and
-ordering abstraction, not evidence of data correctness. It is recorded in
-`rtl_audit()` and requires a victim-reuse capture before broader claims.
+The read and stride-16 regressions are explicit. Independent slot capture
+removes serialization that previously compensated for missing service in
+the abstraction. Disabling hints on the new read path makes sequential read
++27.30%; simply reverting the hint enable does not
+restore the former agreement. The omitted recall/admission behavior and the
+approximate pipeline/workload scheduling must be separated by further
+captures; their quantitative shares are not established here. No latency
+was changed to recover these rows.
 
-| sync10i benchmark | Error on main | Current baseline | With lookup |
+The optional sourced home constraints remain lookup interval ten and room
+delay two, from five home cycles and the historical 2:1 clock ratio. They
+give copy 137.2 MB/s (-20.37%), while materially worsening
+the stride-64 and stride-128 comparisons relative to their former combined
+profile. Every affected row is retained below; this profile is not accepted
+as a replacement calibration either.
+
+| Kernel | Earlier lookup + room | New lookup + room | New hints disabled |
 |---|---:|---:|---:|
-| Sequential read | -1.93% | -1.93% | -1.93% |
-| Stride 16 B | +19.34% | +19.34% | +19.09% |
-| Stride 32 B | +41.80% | +41.16% | +26.72% |
-| Stride 64 B | +1.17% | +1.18% | +1.15% |
-| Stride 128 B | -21.64% | -21.64% | -7.66% |
-| Sequential write | +6.42% | +2.90% | -2.75% |
-| memcpy | -45.58% | -45.36% | -46.93% |
-| memset | +6.51% | +3.00% | -2.67% |
-| DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% |
-| L2 chain (historical fit) | +0.07% | +0.07% | +2.36% |
+| Sequential 8-byte read | -1.93% | +15.12% | +27.30% |
+| Stride 16 B | +19.09% | +16.52% | +29.34% |
+| Stride 32 B | +26.21% | -5.13% | +37.98% |
+| Stride 64 B | +1.16% | -15.92% | +1.18% |
+| Stride 128 B | -7.66% | -22.88% | -21.64% |
+| Sequential 8-byte write | -2.75% | -2.75% | +2.90% |
+| memcpy | -46.93% | -20.37% | -45.86% |
+| memset | -2.67% | -2.67% | +3.00% |
+| DRAM chase | +0.20% | +0.20% | +0.20% |
+| L2 chain | +2.04% | +3.30% | +1.21% |
 
-## 2. Prefetch pause beside Ethernet DMA
+The full JSON also retains lookup-only, room-only, prefetch-disabled,
+release-doubled, hit-path and CPU-clock ablations. `hints_disabled_control`
+now disables the default hints; the earlier `hints_enabled_control` is
+preserved in the before record. Controls demonstrate sensitivity and do not
+attribute an observed residual to a particular missing mechanism.
 
-`hw/rtl/lib/cache/coherence_prefetch_pause.sv` tracks accepted DMA until its
-response and keeps a three-bit quiet counter at seven while DMA is offered
-or outstanding. `coherence_prefetch_agent.sv` gates new endpoint admission
-with `!i_pause`; already occupied identities continue their protocol. Both
-are connected in `hw/rtl/cpu_top/frost_cluster_memory.sv` at the historical
-revision. No DMA requests or pause-duration samples appear in the excerpts.
-A zero-DMA execution has zero pause after reset, but the Linux measurements
-do not establish that condition. A guessed pause duty cycle would be a fit.
+## What remains open
 
-No pause schedule was invented. The diagnostic column disables all home
-prefetching. Its changes show this mechanism could matter, but disabling a
-prefetcher is not equivalent to intermittent DMA and is not a numerical
-bound: even memcpy improves slightly in this control. A paired capture must
-record DMA offer/accept/response, pause and prefetch admission, with network
-traffic quiescent and active while preserving the executable and memory map.
+- **U08 model-side acceptance:** complete valid-victim recall and prefetch
+  admission/recovery, then repeat all streams and chases at both latencies.
+  The L1D rule is established; the 5% cycle target is not met.
+- **U08 memory-side evidence:** the planned hardware capture is still
+  required. Record read and write response distributions separately, victim
+  occupancy, physical source/destination layout, the compiled copy loop and
+  translation activity. Compare the same kernels in RTL and on the measured
+  platform before assigning a DDR parameter. Current full-line stores and
+  the newer `PREFETCH_PORT` hint path also differ from this historical revision and must be modeled for a current
+  write/copy comparison. This missing capture does not excuse the failed
+  equal-service simulation checks.
+- **Home service and ownership:** optional tag-port occupancy and sampled
+  fill room do not implement all home arbitration, recall or retry stages.
+  PutM still uses the read-side L2 response component despite the RTL's
+  read-free acknowledgement path. L1D victim reservation still invalidates
+  early. Both are explicit remaining abstractions. The model also uses a
+  coarse credited-read turn; the RTL conditionally yields to endpoint zero
+  and local traffic. Acquisition ownership checks are evaluated at model
+  stage boundaries, without every simultaneous input-register case.
+- **DMA pause and identity transport:** the RTL pauses new prefetch
+  admissions beside DMA and retains identities through U. There is no
+  measured DMA/pause schedule for sync10i, nor a complete integration capture
+  of source-0 transport. No guessed pause duty or transport delay was added.
+- **DDR4 and translation:** the controller still has fixed service latency,
+  no bank/row state, refresh or bus turnaround, and equal read/write latency.
+  The 148-cycle historical fit contains about 0.54 DTLB misses per chase hop;
+  it cannot identify stream service or write acknowledgements. Recover the
+  generated controller/address map and measure translation-controlled row
+  hits, conflicts, chases and mixed traffic before extending it.
 
-| sync10i benchmark | Error on main | Current baseline | Prefetch-off control |
-|---|---:|---:|---:|
-| Sequential read | -1.93% | -1.93% | -53.23% |
-| Stride 16 B | +19.34% | +19.34% | -41.50% |
-| Stride 32 B | +41.80% | +41.16% | -21.62% |
-| Stride 64 B | +1.17% | +1.18% | -15.92% |
-| Stride 128 B | -21.64% | -21.64% | -21.64% |
-| Sequential write | +6.42% | +2.90% | -24.71% |
-| memcpy | -45.58% | -45.36% | -43.72% |
-| memset | +6.51% | +3.00% | -24.64% |
-| DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% |
-| L2 chain (historical fit) | +0.07% | +0.07% | +0.12% |
+The original sync10i integration revision, full logs, benchmark executables,
+linked libc and generated memory-controller configuration remain absent.
+The one published data set cannot establish variability or close these
+mechanisms. None is classified as insignificant.
 
-## 3. GrantAck/C/U identity lifetime and the clock crossing
+## Other calibrations and checks
 
-`coherence_request_endpoint.sv` retains ownership through WaitG, Grant,
-Done, SendC and WaitU; it frees on U. `coherence_home_endpoint.sv` moves from
-WaitC to SendU after a legal completion when no cancellation remains.
-`coherence_prefetch_agent.sv` returns its stream-table identity on U, not on
-data fill. The model already separates this identity from the fill lifetime.
+The binary-bound BRAM recapture still replays 226,801 instructions in exactly
+190,556 cycles against 200,797 RTL cycles: +5.374273% IPC, inside the retained
+10% tolerance. [bram_calibration.json](../results/l1d_lookahead/bram_calibration.json)
+records the fresh comparator result and source hashes. Its compressed stream
+is `fa56f9eca410ea8324fe830a913c820191a21bb89f3c5d6b0a7b7b7a893968a9`.
+The original baseline stream and ELF identities are retained separately;
+only the checked implementation hashes are refreshed after this comparison.
 
-In the checked-in historical topology, the source-3 prefetch agent, its D/C
-arbiters, and home share `frost_cluster_memory.i_clk`. There is no source-3
-clock crossing there. Source-0 L1D transport is a separate issue. The external
-integration series is needed before attributing extra prefetch lifetime to
-a crossing. The current scalar `coherence_release_cycles=8` also affects L1D
-endpoints, so doubling it is not an isolated prefetch experiment. The
-control below uses 16 only as a diagnostic, leaves the historical default
-unchanged, and does not claim to measure an actual crossing.
+The L1D dependent, two-chain and four-chain spans remain 4,599, 2,296 and
+1,146 cycles, checked by the performance tests. The random-load calibration
+was replayed from its original captured addresses and retains its existing
+-17.7% residual; it is not retuned. The four refreshed cases are in
+[hit_path_comparison.json](../results/l1d_lookahead/hit_path_comparison.json). The older aggregate
+CoreMark comparison remains historical and is not a new measured accuracy
+claim. The default synthetic CoreMark changes from 7,054 to 7,288 cycles;
+its exploration, synthetic sweep, source audit and generated reports were
+regenerated. Synthetic fixture agreement does not waive the RTL failures.
 
-Capture D/G/C/U timestamps and identity reuse separately for source 0 and
-source 3 on both sides of any transport boundary, including clock phase,
-queue occupancy and backpressure. Separate those distributions from data
-fill completion before introducing distinct transport parameters.
+To reproduce the published comparisons in the pinned image:
 
-| sync10i benchmark | Error on main | Current baseline | Release-doubled control |
-|---|---:|---:|---:|
-| Sequential read | -1.93% | -1.93% | -1.93% |
-| Stride 16 B | +19.34% | +19.34% | +19.34% |
-| Stride 32 B | +41.80% | +41.16% | +41.16% |
-| Stride 64 B | +1.17% | +1.18% | -4.98% |
-| Stride 128 B | -21.64% | -21.64% | -21.64% |
-| Sequential write | +6.42% | +2.90% | -1.22% |
-| memcpy | -45.58% | -45.36% | -45.36% |
-| memset | +6.51% | +3.00% | -1.13% |
-| DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% |
-| L2 chain (historical fit) | +0.07% | +0.07% | +0.07% |
+```bash
+./scripts/frost.py run python3 perf-modeling/tools/board_calibration.py \
+    --data-set perf-modeling/results/vcu118_sync10i \
+    --out /tmp/calibration.json
+./scripts/frost.py run python3 perf-modeling/tools/residual_study.py \
+    --data-set perf-modeling/results/vcu118_sync10i \
+    --out /tmp/residual_study.json
+./scripts/frost.py run python3 perf-modeling/tools/lookahead_validation.py \
+    --out /tmp/lookahead_validation.json
+./scripts/frost.py run pytest tests/test_perf*.py tests/test_instruction_trace.py \
+    tests/test_calibration_trace.py -q -p no:cacheprovider
+```
 
-## 4. Registered home room indication
-
-At `699b7068`, `coherence_home.sv:785-803` registers
-`$countones(~fill_live_q) > PREFETCH_RESERVE`. The stream table uses that
-previous-cycle indication. The allocation decision, `prefetch_fill_q`, is
-also registered, on Select -> Reply. No other allocation can occur between
-those phases, so it protects the demand reserve, but it can conservatively
-miss capacity freed on that edge. The generic cache's live allocation check
-preserves the reserve without representing that extra conservative case.
-
-`frost_cluster_memory.sv` clocks the prefetch agent on the 100 MHz home
-clock; `o_accepted` registers its training event for one home cycle.
-`l2_clock_cycles=2` now aligns training, request issue and identity release
-to home edges, with registered training one home period after acceptance
-and at most one observation per edge. Room observation samples occupancy on
-those edges and publishes it after `l2_prefetch_room_delay_cycles=2` CPU
-cycles. A dip wholly between home edges cannot create prefetch credit.
-The end-to-end test uses the real stream prefetcher and holds lower fills;
-it checks training, issue, reset, a between-edge dip and demand-reserve safety.
-
-With home-rate prefetching, the isolated room effect on stride 32 is
-1.58 points (+41.16% -> +39.58%); with lookup occupancy already enabled it is
-0.51 points (+26.72% -> +26.21%). Stride 64 has
-21 prefetch fills and 0 declines with lookup alone, and
-21 fills and 0 declines with lookup plus room.
-
-The CPU-clock cases below are controlled ablations of the same current
-implementation. They deliberately use period one; they are not a hardware
-calibration or a before revision. The lookup-plus-room control yields
-1,311 fills and 704 declines on stride 64, showing why CPU-rate
-room observations are unsuitable for this topology.
-
-The remaining room effect is measurable in this abstraction but phase-sensitive.
-Demand acceptance, fill completion and the full home FSM are not all quantized,
-and the allocation rule above is still approximate. A phase-resolved
-fill-live/room/request capture is required before attributing the remaining
-change to the measured hardware gap.
-
-| sync10i benchmark | Error on main | Current baseline | With registered room |
-|---|---:|---:|---:|
-| Sequential read | -1.93% | -1.93% | -1.93% |
-| Stride 16 B | +19.34% | +19.34% | +19.34% |
-| Stride 32 B | +41.80% | +41.16% | +39.58% |
-| Stride 64 B | +1.17% | +1.18% | +1.18% |
-| Stride 128 B | -21.64% | -21.64% | -21.64% |
-| Sequential write | +6.42% | +2.90% | +2.90% |
-| memcpy | -45.58% | -45.36% | -45.36% |
-| memset | +6.51% | +3.00% | +3.00% |
-| DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% |
-| L2 chain (historical fit) | +0.07% | +0.07% | +0.07% |
-
-## 5. DDR4 banks, refresh and read/write turnaround
-
-`SingleChannelDdrController` in `frost_perf_model.py` schedules transactions
-using fixed latency, optional jitter and ordering; it has no bank/row state,
-refresh schedule or read/write command turnaround. The current
-`fpga/build/vcu118_ddr_bd.tcl` identifies DDR4 IP and a component part, but it
-is not the missing sync10i generated controller or its address map. Using
-current settings to explain that earlier capture would mix configurations.
-
-The fitted 148-cycle latency includes translation work: the chase excerpt
-records 565,399 DTLB misses over 1,048,576 hops (about 0.539 per hop).
-An aggregate rate cannot separate page walks, bank conflicts, refresh and
-bus direction changes. A different constant could absorb a different share of those costs, but
-would not independently identify the controller. No alternative was fitted.
-
-No bank parameters were guessed. Recover the generated controller settings,
-address mapping and physical access sequence; capture AXI AR/AW/W/R/B
-acceptance/completion and, where available, command/refresh activity. Run
-translation-controlled dependent chases, same-row and conflicting-row
-streams, read-only, write-only and alternating read/write streams. A controller
-extension requires checking all of those independently, with translation
-cost outside the DRAM controller. The significance remains undetermined.
-
-| sync10i benchmark | Error on main | Current baseline; no DDR extension |
-|---|---:|---:|
-| Sequential read | -1.93% | -1.93% |
-| Stride 16 B | +19.34% | +19.34% |
-| Stride 32 B | +41.80% | +41.16% |
-| Stride 64 B | +1.17% | +1.18% |
-| Stride 128 B | -21.64% | -21.64% |
-| Sequential write | +6.42% | +2.90% |
-| memcpy | -45.58% | -45.36% |
-| memset | +6.51% | +3.00% |
-| DRAM chase (historical fit) | +0.20% | +0.20% |
-| L2 chain (historical fit) | +0.07% | +0.07% |
-
-## 6. memcpy without look-ahead hints
-
-The model's copy body is four loads, four dependent stores, two pointer
-increments and a branch. It counts 16 bytes per copied dword, matching the
-published convention of read plus write traffic. The quoted libc result is
-172.3 MB/s and the integer-copy result is 171.5 MB/s. Using the latter changes
-the current baseline error from -45.36% to
--45.10%, far too little to explain it. The 128 MiB copy and best 1.558 seconds
-also imply about 172.3 MB/s when both directions are counted; a factor-of-two
-denominator correction is unsupported.
-
-The baseline error changes from main's -45.58% to -45.36% with
-the lifecycle and clock corrections. Lookup plus room gives -46.93%,
-leaving a large unexplained gap. The hint-enabled diagnostic gives
--15.09% but contradicts the prior hint evidence. A separate
-hit-path control gives -45.86%; that path is absent in the historical
-L1D and is not a repair. Missing store overlap, execution order and physical
-source/destination placement cannot be distinguished from the excerpts.
-None is asserted as the cause.
-
-Recover the exact compiler flags, executable, linked libc and disassembly
-of both libc copy and integer copy. Capture their timed instruction stream,
-source/destination physical alignment, retired loads/stores, store-record
-combining, L1D acquisitions, prefetches and home traffic. Check the byte
-accounting and copy correctness, then compare identical bodies and windows.
-Keep hints off while testing any proposed overlap correction.
-
-| sync10i benchmark | Error on main | Current baseline | Lookup + room | Hints-enabled control |
-|---|---:|---:|---:|---:|
-| Sequential read | -1.93% | -1.93% | -1.93% | +18.41% |
-| Stride 16 B | +19.34% | +19.34% | +19.09% | +30.18% |
-| Stride 32 B | +41.80% | +41.16% | +26.21% | +41.16% |
-| Stride 64 B | +1.17% | +1.18% | +1.16% | +1.18% |
-| Stride 128 B | -21.64% | -21.64% | -7.66% | -21.64% |
-| Sequential write | +6.42% | +2.90% | -2.75% | +2.90% |
-| memcpy | -45.58% | -45.36% | -46.93% | -15.09% |
-| memset | +6.51% | +3.00% | -2.67% | +3.00% |
-| DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% | +0.20% |
-| L2 chain (historical fit) | +0.07% | +0.07% | +2.04% | +0.07% |
-
-## Comparison with main and controlled clock ablations
-
-The combined profile remains an opt-in experiment with unchanged fitted
-latencies. It is not promoted as a new platform calibration. All before
-figures below come from the main reference, and all after figures from the
-current implementation.
-
-| sync10i benchmark | Measurement | Prediction on main | Current baseline prediction | Lookup + room prediction | Error on main | Baseline error after | Combined error after |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Sequential read | 132.2 MB/s | 129.7 | 129.7 | 129.7 | -1.93% | -1.93% | -1.93% |
-| Stride 16 B | 209.4 MB/s | 249.9 | 249.9 | 249.4 | +19.34% | +19.34% | +19.09% |
-| Stride 32 B | 327.5 MB/s | 464.4 | 462.3 | 413.3 | +41.80% | +41.16% | +26.21% |
-| Stride 64 B | 518.1 MB/s | 524.2 | 524.2 | 524.1 | +1.17% | +1.18% | +1.16% |
-| Stride 128 B | 1108.0 MB/s | 868.2 | 868.2 | 1023.2 | -21.64% | -21.64% | -7.66% |
-| Sequential write | 97.7 MB/s | 104.0 | 100.5 | 95.0 | +6.42% | +2.90% | -2.75% |
-| memcpy | 172.3 MB/s | 93.8 | 94.1 | 91.4 | -45.58% | -45.36% | -46.93% |
-| memset | 97.6 MB/s | 104.0 | 100.5 | 95.0 | +6.51% | +3.00% | -2.67% |
-| DRAM chase (historical fit) | 818.6 ns per load | 820.2 | 820.2 | 820.2 | +0.20% | +0.20% | +0.20% |
-| L2 chain (historical fit) | 181.9 ns per load | 182.0 | 182.0 | 185.6 | +0.07% | +0.07% | +2.04% |
-
-The following ablations change only `l2_clock_cycles` on the current
-implementation. The first pair has no optional lookup or room constraint;
-the second pair has lookup ten and room two. The CPU-clock variants are
-diagnostics on the current implementation.
-
-| sync10i benchmark | CPU clock control | Home clock baseline | CPU clock, lookup + room | Home clock, lookup + room |
-|---|---:|---:|---:|---:|
-| Sequential read | -1.93% | -1.93% | -3.60% | -1.93% |
-| Stride 16 B | +19.34% | +19.34% | +15.60% | +19.09% |
-| Stride 32 B | +41.80% | +41.16% | +24.26% | +26.21% |
-| Stride 64 B | +1.17% | +1.18% | -1.99% | +1.16% |
-| Stride 128 B | -21.64% | -21.64% | -7.66% | -7.66% |
-| Sequential write | +2.94% | +2.90% | -3.02% | -2.75% |
-| memcpy | -45.28% | -45.36% | -47.63% | -46.93% |
-| memset | +3.03% | +3.00% | -2.94% | -2.67% |
-| DRAM chase (historical fit) | +0.20% | +0.20% | +0.20% | +0.20% |
-| L2 chain (historical fit) | +0.07% | +0.07% | +2.22% | +2.04% |
-
-## Other calibration data and reproduction
-
-The six mechanisms above concern the one published DDR data set. The BRAM
-and L1D calibrations check preservation of the other calibrated paths; the
-aggregate event packages cannot supply additional measured residuals for
-DMA, identity transport, DDR service or copy execution.
-
-| Other calibration data | Error on main | Error after | Evidence |
-|---|---:|---:|---|
-| BRAM CoreMark, IPC vs RTL | +5.374273% | +5.374273% | Replay exactly 190,556 cycles and 226,801 instructions; every replay counter unchanged |
-| L1D dependent chain span | 0.0% | 0.0% | 4,599 cycles |
-| L1D two-chain span | 0.0% | 0.0% | 2,296 cycles |
-| L1D four-chain span | 0.0% | 0.0% | 1,146 cycles |
-| L1D random-load span | -17.7% | -17.7% | 1,090 vs 1,325 cycles; existing residual retained |
-| Archived aggregate CoreMark comparison | +2.6% | +2.6% | Historical comparison retained; synthetic CoreMark cycles and IPC unchanged |
-| Tomasulo and DDR MLP event packages | N/A | N/A | Event evidence has no comparable model IPC; no new accuracy claim |
-
-The default self-test, CoreMark exploration and synthetic sweep were rerun.
-The sweep's baseline cycle changes relative to main are `faas_cold`
-92,896 -> 92,752 and `memory_stress` 20,455 -> 20,454.
-The other baseline workloads are unchanged. The exploration and sweep rankings
-are unchanged. These synthetic changes are not hardware calibration errors;
-the sweep and generated report contain all refreshed results.
-
-[`preservation.json`](../results/coremark_bram_calibration/preservation.json)
-records fresh replays of the same available instruction capture with the
-main source and current source. Its `before_source_sha256` matches the main
-reference above, and all replay counters agree exactly. Its compressed digest
-is `fa56f9eca410ea8324fe830a913c820191a21bb89f3c5d6b0a7b7b7a893968a9`,
-from revision `d6e36f40d967ad03926a4312dd9bc5b06ee244a0`; it has the baseline's
-`sw.bin` digest, 200,797 RTL cycles and 226,801 retired instructions. Its ELF
-digest differs (`7b326d0c...` versus the baseline's `0057d9d3...`); both input
-identities remain recorded separately. The original baseline stream with
-digest `bb0ee652...` was not found locally. Its recorded identity and figures
-were preserved; only the checked implementation hash changes after the exact
-before/after replay. This is an available recapture, not a claim that the
-missing compressed file was recovered.
-
-Reproduction uses the container commands in README section 13. The lookup
-probe exports the selected revision and cleans only its own build directory;
-it reproduces the stored capture byte for byte and leaves `tests/sim_build`
-intact. The residual study runs all ten points for each of ten experiments.
-The performance tests repeat stride-32 calibration, verify source hashes,
-reject incompatible clock ratios and lookup captures, and verify that a
-refused demand does not consume the lookup port. Store-stream regression
-checks preserve look-ahead under writeback pressure. All 220 performance
-and trace tests pass with these fixtures. No synthesizable RTL changed.
-Complete attribution still requires the missing sync10i integration artifacts
-and paired captures for DMA, identity transport, DDR service and copy execution.
-None of these four is classified as insignificant.
-
-To reproduce the before comparison, export `main_reference.json`'s
-`reference_revision` to a separate directory and run that revision's
-`tools/board_calibration.py` with its original `results/vcu118_sync10i`
-configuration in the FROST image. Its `run_kernel` function supplies the
-unrounded rates and counters retained in `main_reference.json`. Replay the
-same BRAM instruction capture with each source and the original baseline;
-compare simulated results after excluding host execution-rate fields and
-the added configuration fields. The source digests identify both inputs.
+The look-ahead comparator exits nonzero when a reference is missing or a
+row fails 5%. Recreate the probe in a checkout at the pinned revision, apply
+`probe.patch` with `git apply --unidiff-zero`, copy `workload.c.txt` and `workload.Makefile.txt` to
+`sw/apps/memprobe/memprobe.c` and `Makefile`, and run the `memprobe_d` entry
+in the image after `make clean` in `tests/`. Use group mask `0x304` for
+streams/chases or `0x020` for copy and `DDR_MODEL_LATENCY=80` or `160`.
+`tools/summarize_l1d_lookahead.py <log> --out <summary>` checks the observer
+log. The source patch changes simulation observers and the test registry;
+no synthesizable RTL change is proposed.

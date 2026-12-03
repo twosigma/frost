@@ -8,7 +8,7 @@ This directory provides a **fast, cycle-approximate architectural performance mo
 
 1. **Simulation Speedup**:
    - Full-system Verilator RTL simulation runs at ~1.7 kHz (simulated cycles per second).
-   - The recorded analytical CoreMark run executes at **65,372 simulated cycles/s**. Instruction replay requires instruction records with dependencies; aggregate calibration events are rejected.
+   - An archived analytical CoreMark run executed at **65,372 simulated cycles/s**. This is an earlier implementation's host rate. Instruction replay requires instruction records with dependencies; aggregate calibration events are rejected.
    - This speed enables broad design space sweeps and bottleneck sensitivity analyses that would be computationally prohibitive in cycle-accurate RTL.
 
 2. **RTL Cycle Correlation**:
@@ -120,6 +120,10 @@ The archived RTL results and model comparison below precede the hit-path extensi
 | **ddr_mlp_test** | Memory-level parallelism & AXI queueing | 94,010 | 30,427 | **0.3237** | Not available | Not compared | PASS |
 
 ### Wall-Time & Simulation Speed Comparison
+
+These host-rate measurements are archived with the earlier implementation.
+The current synthetic CoreMark fixture uses 7,288 cycles; its runtime depends
+on the host and is not an RTL accuracy measurement.
 
 | Benchmark / Model | Simulated Cycles | Wall-Clock Time | Simulated Cycles / Sec | Micro-Ops / Sec | Relative Speedup |
 |---|---:|---:|---:|---:|---:|
@@ -340,7 +344,7 @@ assumptions expressed in core cycles.
 | Cache associativity | 4 ways |
 | L1 / L2 line bytes | 32 / 64 |
 | L1D request endpoints / L2 miss slots | 8 / 8 |
-| L1D stream look-ahead endpoints / window / hints issued | 2 / 8 sectors / off |
+| L1D stream look-ahead endpoints / window / hints issued | 2 / 8 sectors / on (registered, validation incomplete) |
 | L1D store records / read slots | 4 / 8 |
 | L1D / L2 writeback slots | 2 / 2 |
 | L2 waiter seats per miss | 2 |
@@ -361,9 +365,9 @@ MEM_RS frees an entry when it issues one load or store per cycle (`reservation_s
 
 The L1D follows `coherence_l1d.sv` with `l1d_hit_path=true` by default. Eight `l1d_read_slots` accept at most one new load per cycle, independently of the controller. A load is offered once to the hit port in the following cycle; it samples a tag copy and every way's data together, completes a hit's read slot four cycles after arrival, and uses the normal serialized response port. The port refuses a controller data-bank claim, a same-set array update, or a sector held by buffered stores or frozen writebacks. A refused offer falls back to the controller. The path can answer hits while a miss or store occupies the controller. A hit-port replacement touch yields to an array replacement write, even to another set. `l1d_request_cycles=1` covers MEM_RS launch to L1D arrival, `l1d_response_cycles=2` covers a ready slot to the read response, and `l1d_return_cycles=2` covers the response to the CDB. Thus a dependent cached hit takes nine launch-to-launch cycles, including the four-cycle hit path. These stages apply to cached loads only; BRAM and L0 bypass them.
 
-One controller still serves one operation at a time: in its Idle priority, a grant's installation, the head store, a load, a lent store endpoint, then stream look-ahead. A read selected while the hit path holds it, including a stage-3 hit, uses a tags-only shadow lookup: it neither reads data nor touches replacement state, and answers nothing if either path hits. A double miss uses that lookup to enter the miss path; a shadow whose tags alone hit leaves its read pending for a later normal lookup. A lookup holds the controller for `l1_tag_cycles + 3` cycles (Idle, Lookup, the tag read and the reply), a hit for `l1_data_cycles` more, an acquisition for one more, and an installation or store update for `l1_write_cycles + 2` beyond the lookup; a dirty victim adds its data read and the freeze. `l1d_mshrs` request endpoints carry acquisitions: endpoint 0 the head store's GetM, the others load misses, the lowest free one first. A demand grant answers its load in its lookup cycle; loads that attached to the endpoint look up again after the installation, one of them ahead of the next grant. The hit port sees an installed tag/data image on the array write edge, while the way remains reserved through the controller's update wait. Each endpoint stays live until U, `coherence_release_cycles` after installation. Up to four store records hold committed stores; only the youngest unsealed record combines another store to its sector, a record seals at its head's lookup, and every record installs at the head, with one load endpoint lent to a younger record's GetM. A read of a sector with a buffered store waits. `l1d_hit_path=false` selects the earlier controller-only model. Probes, atomics and maintenance are still outside the workload model.
+One controller still serves one operation at a time: in its Idle priority, a grant's installation, the head store, a lent store endpoint, a load, then stream look-ahead, subject to credited read turns. A read selected while the hit path holds it, including a stage-3 hit, uses a tags-only shadow lookup: it neither reads data nor touches replacement state, and answers nothing if either path hits. A double miss uses that lookup to enter the miss path; a shadow whose tags alone hit leaves its read pending for a later normal lookup. A lookup holds the controller for `l1_tag_cycles + 3` cycles (Idle, Lookup, the tag read and the reply), a hit for `l1_data_cycles` more, an acquisition for one more, and an installation or store update for `l1_write_cycles + 2` beyond the lookup; a dirty victim adds its data read and the freeze. `l1d_mshrs` request endpoints carry acquisitions: endpoint 0 the head store's GetM, the others load misses, the lowest free one first. A demand grant answers its load in its lookup cycle; loads that attached to the endpoint look up again after the installation, one of them ahead of the next grant. The hit port sees an installed tag/data image on the array write edge, while the way remains reserved through the controller's update wait. Each endpoint stays live until U, `coherence_release_cycles` after installation. Up to four store records hold committed stores; only the youngest unsealed record combines another store to its sector, a record seals at its head's lookup, and every record installs at the head, with one load endpoint lent to a younger record's GetM. A read of a sector with a buffered store waits. `l1d_hit_path=false` disables the hit port while retaining independent read slots and circular controller selection. Probes, atomics and maintenance are still outside the workload model.
 
-Stream look-ahead follows `coherence_read_stream.sv`. Three adjacent demand sector misses confirm a stream. Hit-path hits enter a separate two-entry queue, with duplicate tail sectors suppressed; controller reports take priority, overflow drops a hit, and hits advance only a confirmed stream. The cursor runs up to `l1d_lookahead_sectors` sectors past the demand frontier, within a 4 KiB page. Hints use the highest `l1d_lookahead_slots` load endpoints, limited to `l1d_mshrs - 2` so one load endpoint stays demand-only (`PrefetchCount` is 2 for four or more endpoints and 1 for three), and demand may use every load endpoint. A hint waits for its window and an endpoint, takes the controller only when nothing else wants it, and its fill trains the L2 prefetcher like a demand miss. A change of `PrefetchCount` in the RTL is a change of `l1d_lookahead_slots`. The model issues no hints unless `l1d_lookahead_hints` is set. A hint is the lowest Idle priority, and a read is ready on nearly every cycle of a sector-adjacent stream: in full-SoC simulation of the RTL, 133 hints issue for 8192 sequential sectors, and giving hints the highest priority (8000 issued) changes sequential reads by 0.3% and slows 16- and 32-byte strides by 14% to 22%, because the serial lookup bounds the stream. The model's idle controller cycles would credit nearly every sector with a hint, so `l1d_lookahead_hints` is a study option and its results over-state the RTL.
+Stream look-ahead follows `coherence_read_stream.sv`. Three adjacent first-lookup demand sector misses confirm a stream; nonadjacent misses replace it. Confirmed streams advance on adjacent hits as well. The cursor stays within eight sectors of the frontier and its 4 KiB page. A registered hint buffer consumes and checks ownership while the controller is busy, then competes at the lowest Idle priority. LookupWait and Acquire recheck eligibility. The historical PrefetchOp reads tags and data before deciding; newer `PREFETCH_PORT` behavior is outside this reconstruction. Hints use the highest `l1d_lookahead_slots` load endpoints (2 with at least four endpoints, 1 with three), with ownership held through U; demands may use every load endpoint. Read slots are captured independently of the hit port and selected in circular order, including released attached reads. The default now enables these hints; `l1d_lookahead_hints=false` is an ablation. The [residual audit](docs/memory_residuals.md) confirms this mechanism with an L1D-side probe at `699b7068`, but also records failed accuracy checks. This default is not an accepted throughput calibration.
 
 The L2 prefetcher follows the home's data prefetch agent (`coherence_prefetch_agent.sv`, `l2_stream_prefetcher.sv`). Its four-entry stream table trains on every L1D request the L2 accepts, hits included, confirms a stream on two consecutive lines, and requests up to `l2_prefetch_distance` lines after its last line, never past the page. A request loads only while more than a quarter of the L2 miss slots are free and one of `l2_prefetch_inflight` identities is free; the home answers it after one lookup, and its identity returns `coherence_release_cycles` later while any fill continues. The home fills only when two ways of the set are available and, for a valid victim, every writeback slot is free; otherwise, or for a resident or in-flight line, the prefetch does nothing. The instruction prefetch table and the pause beside DMA traffic are not modeled.
 
@@ -467,10 +471,11 @@ The `controller` group drives a balanced sequential read stream directly through
 
 ## 12. Model tests and calibration scope
 
-The Fast Python Tests job collects `tests/test_perf_model.py`, `tests/test_perf_memory.py`, `tests/test_perf_workloads.py`, `tests/test_perf_sweep.py`, `tests/test_perf_frontend.py`, `tests/test_perf_home.py`, and `tests/test_instruction_trace.py`. They cover model invariants, deterministic results, trace contracts, calibration checks, memory channel service, AXI ownership, kernel addresses and dependencies, and controller saturation. The JSON files under `results/` are regression fixtures, not independent RTL validation.
+The Fast Python Tests job collects `tests/test_perf*.py`, including the look-ahead observer checks, plus `tests/test_instruction_trace.py` and `tests/test_calibration_trace.py`. They cover model invariants, deterministic results, trace contracts, calibration checks, memory channel service, AXI ownership, kernel addresses and dependencies, and controller saturation. The JSON files under `results/` are regression fixtures, not independent RTL validation.
 
 ```bash
-pytest tests/test_perf*.py tests/test_instruction_trace.py -q -p no:cacheprovider
+./scripts/frost.py run pytest tests/test_perf*.py tests/test_instruction_trace.py \
+    tests/test_calibration_trace.py -q -p no:cacheprovider
 ```
 
 A model change that alters the stored results regenerates the corresponding JSON files with `run`, `explore`, `sweep`, `selftest`, and `audit`. The CoreMark fixture uses seed 11 and the default configuration. The exploration and sweep fixtures use their command defaults. Wall-clock fields are excluded from regression comparisons.
@@ -566,26 +571,20 @@ The data set predates the L1D hit path. Its configuration explicitly disables th
 
 | Benchmark | Board | Model | Residual | Role |
 |---|---:|---:|---:|---|
-| Sequential 8-byte read | 132.2 MB/s | 129.7 MB/s | -1.9% | prediction |
-| Strided read, 16 B | 209.4 MB/s | 249.9 MB/s | +19.3% | prediction |
-| Strided read, 32 B | 327.5 MB/s | 462.3 MB/s | +41.2% | prediction |
-| Strided read, 64 B | 518.1 MB/s | 524.2 MB/s | +1.2% | prediction |
-| Strided read, 128 B | 1108.0 MB/s | 868.2 MB/s | -21.6% | prediction |
-| Sequential 8-byte write | 97.7 MB/s | 100.5 MB/s | +2.9% | prediction |
-| memcpy (int-copy body) | 172.3 MB/s | 94.1 MB/s | -45.4% | prediction |
-| memset (int-write body) | 97.6 MB/s | 100.5 MB/s | +3.0% | prediction |
-| Dependent DRAM chase | 818.6 ns | 820.2 ns | +0.2% | fit |
-| 256 KiB dependent chain | 181.9 ns | 182.0 ns | +0.1% | fit |
+| Sequential 8-byte read | 132.2 MB/s | 160.0 MB/s | +21.03% | prediction |
+| Stride 16 B | 209.4 MB/s | 261.3 MB/s | +24.77% | prediction |
+| Stride 32 B | 327.5 MB/s | 445.7 MB/s | +36.10% | prediction |
+| Stride 64 B | 518.1 MB/s | 524.2 MB/s | +1.18% | prediction |
+| Stride 128 B | 1108.0 MB/s | 868.2 MB/s | -21.64% | prediction |
+| Sequential 8-byte write | 97.7 MB/s | 100.5 MB/s | +2.90% | prediction |
+| memcpy | 172.3 MB/s | 137.8 MB/s | -20.04% | prediction |
+| memset | 97.6 MB/s | 100.5 MB/s | +3.00% | prediction |
+| DRAM chase | 818.6 ns | 820.2 ns | +0.20% | fit |
+| L2 chain | 181.9 ns | 184.1 ns | +1.21% | fit |
 
-In this historical configuration, the L1D's one-at-a-time controller sets the rate of the sector-adjacent streams: a sequential sector takes a missing lookup, three loads that attach to its endpoint and look up again after the installation, and the installation (plus look-ahead lookups when `l1d_lookahead_hints` is set). With a lookup every cycle instead, the model reads 249 MB/s sequentially and 397 MB/s at a 16-byte stride. For the same reason, two more look-ahead endpoints add 4% to sequential reads with the home's prefetcher on and 21% with it off (with `l1d_lookahead_hints` set), and an LQ of 16 adds nothing without a wider ROB.
+The L1D-side probe confirms that hints advance a copy's source stream before its destination acquisitions. The model now represents independent read slots, circular selection, the historical full-array hint lookup and registered hint stages; recall-probe exclusion is still absent. They also expose a regression: sequential read changes from -1.93% to +21.03%, while memcpy improves from -45.36% to -20.04%. Equal-service simulation comparisons still miss the 5% target for several streams. The new default is therefore an incomplete correction, blocked from acceptance; the smaller copy residual is not a validated attribution of the entire gap.
 
-With the home's prefetcher on and no look-ahead hints, sequential reads are within 2% of the measurements, while the 16- and 32-byte strides are 19% and 41% faster. Hints remain a diagnostic option and do not reproduce the historical RTL. The [residual audit](docs/memory_residuals.md) separates shared lookup capacity, DMA pause, identity lifetime, sampled room, DDR service and memcpy, with all ten errors before and after each experiment. It also records the missing captures required to distinguish their contributions.
-
-The historical home has eight service engines sharing an array. Its uncontended tag port accepts once per five home cycles, verified against `699b7068` by `tools/capture_home_lookup.py`; at the data set's 2:1 CPU/home ratio this is ten CPU cycles. `l2_lookup_interval_cycles` adds this occupancy independently of the fitted hit latency. `l2_prefetch_room_delay_cycles` delays both edges of the fill-room indication sampled on the prefetch agent's home clock. Their defaults remain one and zero; the BRAM replay remains exactly 190,556 cycles. These settings represent minimum port occupancy and sampled admission, with the allocation-register approximation described in section 8; they do not cover all home arbitration or transport.
-
-The before comparison is a fresh run of main revision `536266ca8`, recorded in `main_reference.json` with source identities. The lifecycle and home-clock corrections change sequential-write error from +6.42% to +2.90% and memcpy from -45.58% to -45.36%. The sourced lookup and room experiments use ten and two respectively, retaining `l2_data_cycles=39` and `ddr.latency_cycles=148`. Together they give stride-32 error +26.21%, sequential-write error -2.75%, and memcpy error -46.93%. The [report](docs/memory_residuals.md) compares all ten measurements against main.
-
-The CPU-clock cases are controlled ablations of the current implementation, with the same corrected writeback lifecycle. Room alone changes stride-32 error by 1.58 points at the home cadence. The report also records the remaining 46-cycle L2 PutM acknowledgement abstraction, which includes the fitted read latency despite the RTL's read-free PutM path. No parameter was fitted to recover store agreement.
+The historical home accepts an uncontended tag lookup every five home cycles, verified by `tools/capture_home_lookup.py`. At the recorded 2:1 CPU/home ratio this is ten CPU cycles. Optional lookup occupancy ten and sampled-room delay two produce copy 137.2 MB/s (-20.37%). They also worsen stride-64 and stride-128 agreement relative to the earlier combined profile. The [residual audit](docs/memory_residuals.md) reports every kernel before and after, all controls and the missing victim-recall/admission behavior. The fitted L2 and DDR latencies are unchanged, and BRAM CoreMark still replays in 190,556 cycles within its 10% IPC tolerance.
 
 ```bash
 ./scripts/frost.py run python3 perf-modeling/tools/residual_study.py \
@@ -598,6 +597,6 @@ The CPU-clock cases are controlled ablations of the current implementation, with
 
 ### Open items
 
-- The memcpy comparison remains unresolved: 94.1 against 172.3 MB/s, or -45.36%. Shared lookup occupancy and room produce 91.4 MB/s (-46.93%); enabling hints is not an accepted correction. The residual audit specifies the missing executable and paired memory/protocol captures needed to identify the cause.
+- U08 remains open: 137.8 against 172.3 MB/s (-20.04%), with failed equal-service stream checks and a sequential-read regression. The L1D overlap mechanism is confirmed; home recall/admission must still be validated, followed by the planned memory-service capture. See the [residual audit](docs/memory_residuals.md).
 - Local BRAM service takes two cycles. CI adds eight cycles outside port occupancy to preserve the measured ten-cycle dependent alias chase; the placement of these intermediate pipeline stages remains approximate.
 - Synthetic workloads retain a one-cycle dependent L0 hit abstraction. Binary-bound BRAM replay uses the measured three-cycle dependent path.

@@ -52,7 +52,7 @@ def experiments(
         "prefetch_disabled_control": {"l2_prefetch": False},
         "release_doubled_control": {"coherence_release_cycles": 16},
         "hit_path_control": {"l1d_hit_path": True},
-        "hints_enabled_control": {"l1d_lookahead_hints": True},
+        "hints_disabled_control": {"l1d_lookahead_hints": False},
         "cpu_clock_control": {"l2_clock_cycles": 1},
         "cpu_clock_lookup_and_room_control": {
             "l2_clock_cycles": 1,

@@ -40,7 +40,7 @@
     "l1d_bytes": 131072,
     "l1d_hit_path": true,
     "l1d_id_bits": 4,
-    "l1d_lookahead_hints": false,
+    "l1d_lookahead_hints": true,
     "l1d_lookahead_sectors": 8,
     "l1d_lookahead_slots": 2,
     "l1d_mshrs": 8,
@@ -101,10 +101,10 @@
   },
   "cpu_top": {
     "axi_master": {
-      "inflight_cycles": 10240,
+      "inflight_cycles": 10560,
       "max_inflight": 8,
-      "read_beats": 128,
-      "responses": 128
+      "read_beats": 132,
+      "responses": 132
     },
     "l1d": {
       "occupancy": {
@@ -113,29 +113,34 @@
         "writeback_slots": 0
       },
       "stats": {
-        "bimodal_untouched_allocations": 140,
-        "controller_busy_cycles": 5887,
-        "downstream_backpressure": 15,
-        "fills_issued": 176,
-        "hit_path_hits": 835,
-        "hit_path_offers": 1018,
-        "hit_path_refused": 83,
-        "hit_path_stream_reports": 835,
-        "hit_path_takes": 935,
-        "hit_path_touch_drops": 50,
-        "hits": 874,
-        "installations": 176,
-        "misses": 144,
-        "mru_allocations": 4,
-        "mshr_backpressure": 1,
-        "shadow_lookups": 450,
-        "shadow_skips": 417,
-        "store_acquisitions": 29,
+        "bimodal_untouched_allocations": 147,
+        "controller_busy_cycles": 6149,
+        "downstream_backpressure": 31,
+        "fills_issued": 185,
+        "hit_path_hits": 848,
+        "hit_path_offers": 1019,
+        "hit_path_refused": 74,
+        "hit_path_stream_reports": 848,
+        "hit_path_takes": 945,
+        "hit_path_touch_drops": 75,
+        "hits": 903,
+        "installations": 185,
+        "lookahead_attached": 4,
+        "lookahead_conflicts": 3,
+        "lookahead_issued": 37,
+        "lookahead_lookups": 37,
+        "misses": 153,
+        "mru_allocations": 6,
+        "mshr_merges": 4,
+        "shadow_lookups": 419,
+        "shadow_skips": 410,
+        "store_acquisitions": 28,
         "store_hits": 267,
-        "store_lookaheads": 3,
+        "store_lookaheads": 4,
         "store_records": 299,
         "store_records_installed": 299,
-        "store_upgrades": 32
+        "store_upgrades": 32,
+        "useful_lookaheads": 28
       }
     },
     "l1i": {
@@ -151,28 +156,29 @@
         "writeback_slots": 0
       },
       "stats": {
-        "fills_issued": 128,
-        "hits": 138,
-        "input_backpressure": 12,
-        "misses": 128,
-        "mru_allocations": 128,
-        "mshr_backpressure": 3,
-        "mshr_merges": 14,
-        "prefetch_fills": 104,
-        "prefetch_in_flight": 4,
-        "prefetch_resident": 68,
-        "useful_prefetches": 71
+        "fills_issued": 132,
+        "hits": 153,
+        "input_backpressure": 18,
+        "misses": 132,
+        "mru_allocations": 132,
+        "mshr_backpressure": 13,
+        "mshr_merges": 10,
+        "prefetch_fills": 110,
+        "prefetch_in_flight": 7,
+        "prefetch_port_backpressure": 1,
+        "prefetch_resident": 87,
+        "useful_prefetches": 79
       }
     },
     "line_size_adapter": {
-      "backpressure": 15,
-      "requests": 191,
-      "sector_0": 128,
-      "sector_1": 48
+      "backpressure": 31,
+      "requests": 216,
+      "sector_0": 133,
+      "sector_1": 52
     },
     "pipeline": {
       "max_occupancy": {
-        "int_rs": 16,
+        "int_rs": 15,
         "lq": 8,
         "mem_rs": 7,
         "rob": 32,
@@ -181,42 +187,41 @@
       },
       "stats": {
         "branch_mispredicts": 3,
-        "cdb_contention": 3750,
+        "cdb_contention": 3796,
         "completed": 9328,
-        "dispatch_stall_int_rs": 10,
-        "dispatch_stall_lq": 1716,
-        "dispatch_stall_rob": 762,
+        "dispatch_stall_lq": 1509,
+        "dispatch_stall_rob": 1225,
         "dispatched": 9328,
-        "early_load_tokens": 801,
+        "early_load_tokens": 838,
         "frontend_recovery_stall": 6,
-        "l0_fills": 1018,
-        "l0_hits": 2598,
-        "l0_misses": 1018,
+        "l0_fills": 1019,
+        "l0_hits": 2597,
+        "l0_misses": 1019,
         "l0_store_updates": 149,
-        "load_store_disambiguation_stall": 2677,
+        "load_store_disambiguation_stall": 3479,
         "loads_issued": 3616,
-        "retire_head_not_ready": 2573,
+        "retire_head_not_ready": 2787,
         "retired": 9328,
         "stores_drained": 299
       }
     },
     "prefetcher": {
-      "completed": 176,
-      "identity_stall": 92,
-      "issued": 176,
-      "observations": 176,
-      "room_stall": 949,
-      "streams_allocated": 54
+      "completed": 204,
+      "identity_stall": 145,
+      "issued": 204,
+      "observations": 185,
+      "room_stall": 855,
+      "streams_allocated": 72
     }
   },
-  "cycles": 7054,
-  "ipc": 1.3223702863623477,
+  "cycles": 7288,
+  "ipc": 1.2799121844127332,
   "memory": {
     "axi": {
-      "inflight_cycles": 10240,
+      "inflight_cycles": 10560,
       "max_inflight": 8,
-      "read_beats": 128,
-      "responses": 128
+      "read_beats": 132,
+      "responses": 132
     },
     "ddr": {
       "configuration": {
@@ -237,10 +242,10 @@
       "inflight_writes": 0,
       "kind": "frost_single_channel_axi_ddr",
       "stats": {
-        "accepted": 128,
-        "completed": 128,
-        "read_completed": 128,
-        "reads": 128
+        "accepted": 132,
+        "completed": 132,
+        "read_completed": 132,
+        "reads": 132
       }
     },
     "l1d": {
@@ -250,29 +255,34 @@
         "writeback_slots": 0
       },
       "stats": {
-        "bimodal_untouched_allocations": 140,
-        "controller_busy_cycles": 5887,
-        "downstream_backpressure": 15,
-        "fills_issued": 176,
-        "hit_path_hits": 835,
-        "hit_path_offers": 1018,
-        "hit_path_refused": 83,
-        "hit_path_stream_reports": 835,
-        "hit_path_takes": 935,
-        "hit_path_touch_drops": 50,
-        "hits": 874,
-        "installations": 176,
-        "misses": 144,
-        "mru_allocations": 4,
-        "mshr_backpressure": 1,
-        "shadow_lookups": 450,
-        "shadow_skips": 417,
-        "store_acquisitions": 29,
+        "bimodal_untouched_allocations": 147,
+        "controller_busy_cycles": 6149,
+        "downstream_backpressure": 31,
+        "fills_issued": 185,
+        "hit_path_hits": 848,
+        "hit_path_offers": 1019,
+        "hit_path_refused": 74,
+        "hit_path_stream_reports": 848,
+        "hit_path_takes": 945,
+        "hit_path_touch_drops": 75,
+        "hits": 903,
+        "installations": 185,
+        "lookahead_attached": 4,
+        "lookahead_conflicts": 3,
+        "lookahead_issued": 37,
+        "lookahead_lookups": 37,
+        "misses": 153,
+        "mru_allocations": 6,
+        "mshr_merges": 4,
+        "shadow_lookups": 419,
+        "shadow_skips": 410,
+        "store_acquisitions": 28,
         "store_hits": 267,
-        "store_lookaheads": 3,
+        "store_lookaheads": 4,
         "store_records": 299,
         "store_records_installed": 299,
-        "store_upgrades": 32
+        "store_upgrades": 32,
+        "useful_lookaheads": 28
       }
     },
     "l1i": {
@@ -288,32 +298,33 @@
         "writeback_slots": 0
       },
       "stats": {
-        "fills_issued": 128,
-        "hits": 138,
-        "input_backpressure": 12,
-        "misses": 128,
-        "mru_allocations": 128,
-        "mshr_backpressure": 3,
-        "mshr_merges": 14,
-        "prefetch_fills": 104,
-        "prefetch_in_flight": 4,
-        "prefetch_resident": 68,
-        "useful_prefetches": 71
+        "fills_issued": 132,
+        "hits": 153,
+        "input_backpressure": 18,
+        "misses": 132,
+        "mru_allocations": 132,
+        "mshr_backpressure": 13,
+        "mshr_merges": 10,
+        "prefetch_fills": 110,
+        "prefetch_in_flight": 7,
+        "prefetch_port_backpressure": 1,
+        "prefetch_resident": 87,
+        "useful_prefetches": 79
       }
     },
     "line_size_adapter": {
-      "backpressure": 15,
-      "requests": 191,
-      "sector_0": 128,
-      "sector_1": 48
+      "backpressure": 31,
+      "requests": 216,
+      "sector_0": 133,
+      "sector_1": 52
     },
     "prefetcher": {
-      "completed": 176,
-      "identity_stall": 92,
-      "issued": 176,
-      "observations": 176,
-      "room_stall": 949,
-      "streams_allocated": 54
+      "completed": 204,
+      "identity_stall": 145,
+      "issued": 204,
+      "observations": 185,
+      "room_stall": 855,
+      "streams_allocated": 72
     },
     "soc": {
       "configuration": {
@@ -349,24 +360,24 @@
         "inflight_writes": 0,
         "kind": "frost_single_channel_axi_ddr",
         "stats": {
-          "accepted": 128,
-          "completed": 128,
-          "read_completed": 128,
-          "reads": 128
+          "accepted": 132,
+          "completed": 132,
+          "read_completed": 132,
+          "reads": 132
         }
       },
       "kind": "frost_soc_top",
       "stats": {
-        "ddr_reads_forwarded": 128
+        "ddr_reads_forwarded": 132
       }
     }
   },
   "micro_ops": 9328,
-  "micro_ops_per_second": 86851,
+  "micro_ops_per_second": 34636,
   "model_version": "1.0",
   "pipeline": {
     "max_occupancy": {
-      "int_rs": 16,
+      "int_rs": 15,
       "lq": 8,
       "mem_rs": 7,
       "rob": 32,
@@ -375,28 +386,27 @@
     },
     "stats": {
       "branch_mispredicts": 3,
-      "cdb_contention": 3750,
+      "cdb_contention": 3796,
       "completed": 9328,
-      "dispatch_stall_int_rs": 10,
-      "dispatch_stall_lq": 1716,
-      "dispatch_stall_rob": 762,
+      "dispatch_stall_lq": 1509,
+      "dispatch_stall_rob": 1225,
       "dispatched": 9328,
-      "early_load_tokens": 801,
+      "early_load_tokens": 838,
       "frontend_recovery_stall": 6,
-      "l0_fills": 1018,
-      "l0_hits": 2598,
-      "l0_misses": 1018,
+      "l0_fills": 1019,
+      "l0_hits": 2597,
+      "l0_misses": 1019,
       "l0_store_updates": 149,
-      "load_store_disambiguation_stall": 2677,
+      "load_store_disambiguation_stall": 3479,
       "loads_issued": 3616,
-      "retire_head_not_ready": 2573,
+      "retire_head_not_ready": 2787,
       "retired": 9328,
       "stores_drained": 299
     }
   },
   "retired": 9328,
   "seed": 11,
-  "simulated_cycles_per_second": 65678,
+  "simulated_cycles_per_second": 27061,
   "soc_top": {
     "configuration": {
       "bram_base": 0,
@@ -431,17 +441,17 @@
       "inflight_writes": 0,
       "kind": "frost_single_channel_axi_ddr",
       "stats": {
-        "accepted": 128,
-        "completed": 128,
-        "read_completed": 128,
-        "reads": 128
+        "accepted": 132,
+        "completed": 132,
+        "read_completed": 132,
+        "reads": 132
       }
     },
     "kind": "frost_soc_top",
     "stats": {
-      "ddr_reads_forwarded": 128
+      "ddr_reads_forwarded": 132
     }
   },
-  "wall_time_seconds": 0.107402,
+  "wall_time_seconds": 0.269312,
   "workload": "coremark"
 }

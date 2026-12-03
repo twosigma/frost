@@ -221,14 +221,9 @@ class ModelConfig:
     # count. Endpoint 0 serves stores; the others serve load misses, and the
     # highest l1d_lookahead_slots of them may carry stream look-ahead GetS.
     l1d_lookahead_slots: int = 2  # PrefetchCount for eight endpoints
-    # Issue stream hints. The RTL ranks a hint below every read, and a read is
-    # ready on nearly every cycle of a sector-adjacent stream, so the board
-    # issues few hints (133 for 8192 sequential sectors in simulation); serial
-    # lookups, not missing look-ahead, bound the stream, and raising the hint's
-    # priority adds 0.3% to sequential reads and costs 14% to 22% at 16- and
-    # 32-byte strides in full-SoC simulation. The model's idle controller cycles would credit every
-    # sector with a hint, so hints are off unless a study asks for them.
-    l1d_lookahead_hints: bool = False
+    # Registered stream hints compete at the controller's lowest priority.
+    # Disabling them is an ablation, independent of the home's prefetcher.
+    l1d_lookahead_hints: bool = True
     l1d_lookahead_sectors: int = 8  # look-ahead window past the demand frontier
     l1d_store_records: int = 4  # ordered 32-byte store records
     l1d_store_lookahead: bool = True  # one load endpoint lent to a younger store
@@ -1886,10 +1881,11 @@ class StoreRecord:
 
 @dataclass
 class L1dRead:
-    """A CPU read slot and its single offer to the L1D's hit port."""
+    """A CPU read slot and its optional single offer to the L1D's hit port."""
 
     request: Request
     arrival: int
+    slot: int = 0
     path_taken: bool = False
     path_hit: bool = False
 
@@ -1898,8 +1894,8 @@ class CoherentL1d(CacheLevel):
     """The coherent L1D (``coherence_l1d.sv``) behind the load and store queues.
 
     One controller serves one operation at a time, in its Idle priority:
-    a grant's installation, the head store, a load, a store look-ahead, and
-    stream look-ahead last. Each operation holds the controller for its
+    a grant's installation, the head store, store look-ahead, a load, and
+    stream look-ahead last. A credited read turn precedes more grants or stores. Each operation holds the controller for its
     phases (Idle, Lookup, the array's tag and data reads, then Acquire, or
     Update and its array write). The optional hit path reads a tag copy and
     all ways' data independently, completing a hit's slot four cycles after
@@ -1950,6 +1946,7 @@ class CoherentL1d(CacheLevel):
         self.read_slots = config.l1d_read_slots
         self.reads: dict[Any, L1dRead] = {}
         self.pending_reads: deque[L1dRead] = deque()
+        self._read_cursor = 0
         self._last_read_arrival = -1
         self._array_claim_cycle = -1
         self._array_plru_cycles: set[int] = set()
@@ -1979,6 +1976,13 @@ class CoherentL1d(CacheLevel):
             config.l1_line_bytes,
         )
         self.hint: int | None = None
+        self._hint_loaded = -1
+        self._hint_checked = False
+        self._hint_checked_cycle = -1
+        self._hint_eligible = False
+        self._hint_lookup: int | None = None
+        self._hint_busy_until = 0
+        self._endpoint_lines: dict[int, int] = {}
         self.borrowed: int | None = None  # the endpoint lent to a younger store
         self.busy_until = 0
         self.grants: list[MissStatus] = []
@@ -2052,12 +2056,13 @@ class CoherentL1d(CacheLevel):
         """
         if not self._idle() or self.read_turn:
             return
-        if not self._start_grant():
-            self._start_store()
+        if not self._start_grant() and not self._start_store():
+            self._start_store_lookahead()
 
     def step_after_loads(self) -> None:
         """Use an idle controller after this cycle's loads: deferred work, then hints."""
         self._train_path_hits()
+        self._advance_hint()
         if not self._idle():
             return
         self.read_turn = False
@@ -2066,7 +2071,7 @@ class CoherentL1d(CacheLevel):
         self._start_hint()
 
     def submit(self, request: Request) -> bool:
-        """Capture a read slot, or use the old controller-only configuration.
+        """Capture a read slot independently of controller and hit-port service.
 
         New loads get one hit-port offer in the following cycle. The
         controller independently selects pending reads; it owns every miss
@@ -2074,57 +2079,54 @@ class CoherentL1d(CacheLevel):
         """
         if request.is_write:
             raise ValueError("stores enter the coherent L1D through push_store")
-        if self.hit_path:
-            if (
-                len(self.reads) >= self.read_slots
-                or self._last_read_arrival == self.loop.cycle
-            ):
-                self.stats["input_backpressure"] += 1
-                return False
-            self._last_read_arrival = self.loop.cycle
-            complete = request.complete
-
-            def finish(ok: bool) -> None:
-                del self.reads[request.request_id]
-                complete(ok)
-
-            captured = dataclasses.replace(request, complete=finish)
-            read = L1dRead(captured, self.loop.cycle)
-            self.reads[request.request_id] = read
-            self.pending_reads.append(read)
-            self.loop.after(1, lambda: self._offer_path(read))
-            return True
-        if not self._idle():
+        if (
+            len(self.reads) >= self.read_slots
+            or self._last_read_arrival == self.loop.cycle
+        ):
             self.stats["input_backpressure"] += 1
             return False
-        if not self._eligible(request):
-            return False
-        first = request.request_id not in self._looked_up
-        self._looked_up.add(request.request_id)
-        return self._read(request, first)
+        self._last_read_arrival = self.loop.cycle
+        complete = request.complete
+
+        def finish(ok: bool) -> None:
+            del self.reads[request.request_id]
+            complete(ok)
+
+        captured = dataclasses.replace(request, complete=finish)
+        used_slots = {read.slot for read in self.reads.values()}
+        slot = next(slot for slot in range(self.read_slots) if slot not in used_slots)
+        read = L1dRead(captured, self.loop.cycle, slot)
+        self.reads[request.request_id] = read
+        self.pending_reads.append(read)
+        if self.hit_path:
+            self.loop.after(1, lambda: self._offer_path(read))
+        return True
 
     def service_replays(self) -> None:
-        """Look up again, ahead of new loads, a load released by an installation."""
+        """Select a pending or released read in the RTL's circular slot order."""
         if not self._idle():
             return
-        if self.replays:
-            request = self.replays[0]
-            if self._eligible(request):
-                self.replays.popleft()
-                if not self._read(request, False):
-                    self.replays.appendleft(request)
-        if not self._idle():
-            return
-        for read in list(self.pending_reads):
+        replay_ids = {request.request_id for request in self.replays}
+        pending_ids = {read.request.request_id for read in self.pending_reads}
+        candidates = sorted(
+            self.reads.values(),
+            key=lambda read: (read.slot - self._read_cursor) % self.read_slots,
+        )
+        for read in candidates:
             request = read.request
             age = self.loop.cycle - read.arrival
-            if age < 1 or not self._eligible(request):
+            if (
+                request.request_id not in replay_ids | pending_ids
+                or age < 1
+                or not self._eligible(request)
+            ):
                 continue
             # Stage 4 is excluded from selection. A stage-3 hit can still
             # be selected; its first Lookup cycle in stage 4 is a shadow.
             if read.path_hit:
                 if age >= 4:
                     continue
+                self._read_cursor = (read.slot + 1) % self.read_slots
                 self._occupy(self.lookup_cycles, shadow=True)
                 self.stats["shadow_lookups"] += 1
                 self.stats["shadow_skips"] += 1
@@ -2132,10 +2134,18 @@ class CoherentL1d(CacheLevel):
                 self.read_turn = False
                 return
             shadow = read.path_taken and age == 1
-            first = request.request_id not in self._looked_up
+            first = (
+                request.request_id not in replay_ids
+                and request.request_id not in self._looked_up
+            )
             self._looked_up.add(request.request_id)
+            if not self.read_turn:
+                self._read_cursor = (read.slot + 1) % self.read_slots
             if self._read(request, first, shadow=shadow):
-                self.pending_reads.remove(read)
+                if read in self.pending_reads:
+                    self.pending_reads.remove(read)
+                if request in self.replays:
+                    self.replays.remove(request)
             return
 
     def _offer_path(self, read: L1dRead) -> None:
@@ -2233,15 +2243,12 @@ class CoherentL1d(CacheLevel):
         if shadow:
             self.stats["shadow_lookups"] += 1
         if first and not (shadow and hit_way is not None):
-            if self.hit_path:
-                self.loop.after(
-                    self.lookup_cycles
-                    + (self.data_cycles if hit_way is not None else 0)
-                    - 1,
-                    lambda: self._report_demand(request.address, hit_way is None),
-                )
-            else:
-                self._report_demand(request.address, hit_way is None)
+            self.loop.after(
+                self.lookup_cycles
+                + (self.data_cycles if hit_way is not None else 0)
+                - 1,
+                lambda: self._report_demand(request.address, hit_way is None),
+            )
         self.read_turn = False
         if hit_way is not None:
             if shadow:
@@ -2301,6 +2308,7 @@ class CoherentL1d(CacheLevel):
     def _begin_miss(self, status: MissStatus) -> None:
         """Send GetS/GetM before the victim is frozen by GrantOp installation."""
         if self.mshrs.get(status.line_address) is status:
+            self._endpoint_lines[status.slot] = status.line_address
             self._send_fill(status)
 
     def _freeze_writeback(self, status: MissStatus) -> None:
@@ -2408,7 +2416,7 @@ class CoherentL1d(CacheLevel):
         elif status.waiters:
             # Attached loads look up again; one takes a turn before more grants.
             self.replays.extend(status.waiters)
-            self.read_turn = True
+            self.read_turn = status.primary.source == "l1d"
 
     def _writeback_done(self, status: MissStatus) -> None:
         """End the frozen victim's lifetime without releasing zero's grant credit."""
@@ -2431,37 +2439,91 @@ class CoherentL1d(CacheLevel):
     def _release(self, slot: int, source: str) -> None:
         """End an endpoint's acquisition at U."""
         self._used_mshr_slots.remove(slot)
+        self._endpoint_lines.pop(slot, None)
         if source == "store_lookahead":
             self.borrowed = None
 
     # Stream look-ahead.
-    def _start_hint(self) -> None:
+    def _hint_conflict(self, address: int) -> bool:
+        line_address = address // self.line_bytes
+        return (
+            line_address in self.mshrs
+            or line_address in self._endpoint_lines.values()
+            or self._record_holds(line_address)
+            or self._wb_holds(line_address)
+        )
+
+    def _advance_hint(self) -> None:
+        """Clock the cursor and conflict register independently of Idle selection."""
         if not self.lookahead_hints or not self.lookahead_endpoints:
             return
         if self.hint is None:
             self.hint = self.stream.consume()
-        if self.hint is None:
+            self._hint_loaded = self.loop.cycle
+            self._hint_checked = False
             return
-        if not self.stream.in_window(self.hint):
+        if self.hint == self._hint_lookup or not self.stream.in_window(self.hint):
             self.hint = None
-            return
-        line_address, set_index, tag = self._set_and_tag(self.hint)
-        if (
-            line_address in self.mshrs
-            or self._record_holds(line_address)
-            or self._wb_holds(line_address)
-        ):
+        elif self._hint_checked and not self._hint_eligible:
             self.stats["lookahead_conflicts"] += 1
             self.hint = None
+        elif not self._hint_checked and self.loop.cycle >= self._hint_busy_until:
+            self._hint_checked = True
+            self._hint_checked_cycle = self.loop.cycle
+            self._hint_eligible = not self._hint_conflict(self.hint)
+
+    def _start_hint(self) -> None:
+        if (
+            self.hint is None
+            or not self._hint_checked
+            or not self._hint_eligible
+            or self.loop.cycle < self._hint_loaded + 2
+            or self.loop.cycle <= self._hint_checked_cycle
+        ):
+            return
+        if not self.stream.in_window(self.hint):
+            return
+        if not self._free(self.lookahead_endpoints):
+            return
+        address = self.hint
+        self._hint_lookup = address
+        # PrefetchOp sets neither of the array's early-reply flags at the
+        # historical revision, so even a resident hint reads the data bank.
+        cycles = self.lookup_cycles + self.data_cycles
+        self._occupy(cycles)
+        self._hint_busy_until = self.busy_until
+        self.stats["lookahead_lookups"] += 1
+        self.loop.after(cycles - 1, lambda: self._hint_decision(address))
+
+    def _hint_decision(self, address: int) -> None:
+        """Recheck ownership and the window at LookupWait before acquiring GetS."""
+        _line_address, set_index, tag = self._set_and_tag(address)
+        if not self.stream.in_window(address) or self._hint_conflict(address):
+            self._hint_lookup = None
+            self.stats["lookahead_cancelled"] += 1
+            return
+        if self._find(set_index, tag) is not None:
+            # A resident hint needs no acquisition and keeps the line's age.
+            self._hint_lookup = None
+            self.stats["lookahead_resident"] += 1
             return
         free = self._free(self.lookahead_endpoints)
         if not free:
+            self._hint_lookup = None
             return
-        self.hint = None
-        if self._find(set_index, tag) is not None:
-            # A resident hint needs no acquisition and keeps the line's age.
-            self._occupy(self.lookup_cycles)
-            self.stats["lookahead_resident"] += 1
+        self.busy_until += 1
+        self._hint_busy_until = self.busy_until
+        self.stats["controller_busy_cycles"] += 1
+        self.loop.after(1, lambda: self._acquire_hint(address, free[-1]))
+
+    def _acquire_hint(self, address: int, endpoint: int) -> None:
+        """Cancel on new ownership at Acquire before allocating the endpoint."""
+        self._hint_lookup = None
+        if not self.stream.in_window(address) or self._hint_conflict(address):
+            self.stats["lookahead_cancelled"] += 1
+            return
+        line_address, set_index, _tag = self._set_and_tag(address)
+        if endpoint in self._used_mshr_slots:
             return
         victim_way = self._victim(set_index)
         if victim_way is None:
@@ -2474,8 +2536,7 @@ class CoherentL1d(CacheLevel):
             complete=lambda _ok: None,
             bytes_size=self.line_bytes,
         )
-        if self._allocate_miss(request, line_address, set_index, victim_way, free[-1]):
-            self._occupy(self.lookup_cycles + 1)
+        if self._allocate_miss(request, line_address, set_index, victim_way, endpoint):
             self.stats["lookahead_issued"] += 1
 
     # Store records.
@@ -3509,8 +3570,8 @@ class FrostPipeline:
             self._drain_cdb()
             self._retire()
             self._drain_stores()
-            # The L1D controller takes a grant or the head store, then a load,
-            # then deferred work, a lent store endpoint, and look-ahead last.
+            # The L1D controller honors a credited read turn, then grant and
+            # store priority, circular read selection, and stream hints last.
             self.memory.l1d.step()
             self.memory.l1d.service_replays()
             self._issue()
@@ -4510,7 +4571,7 @@ def rtl_audit() -> dict[str, Any]:
                 "source": "hw/rtl/lib/cache/coherence_l1d.sv:1218-1231, 1297-1315, 2233-2238, 2339-2351; hw/rtl/lib/cache/README.md:316, 350-355, 369-372 (ade0de67)",
             },
             {
-                "fact": "Stream look-ahead: three adjacent demand sector misses confirm a stream; the cursor stays within eight sectors past the frontier and within a 4 KiB page; hints, off by default in the model because the RTL issues few, use the highest PrefetchCount load endpoints (2 with four or more endpoints, 1 with three), demand may use every load endpoint, and a hint is the controller's lowest-priority selection.",
+                "fact": "Stream look-ahead: three adjacent demand sector misses confirm a stream; the cursor stays within eight sectors past the frontier and within a 4 KiB page; registered hints use the highest PrefetchCount load endpoints (2 with four or more endpoints, 1 with three), demand may use every load endpoint, and a hint is the controller's lowest-priority selection. Read slots are captured independently of the hit port and selected in circular order, so nonadjacent miss reports replace the stream. Hint capture and conflict checking run while the controller is busy.",
                 "source": "hw/rtl/lib/cache/coherence_read_stream.sv:17-82; hw/rtl/lib/cache/coherence_l1d.sv:550-553, 611-638, 692-713, 2227-2231, 2304-2309 (ade0de67)",
             },
             {
@@ -4715,7 +4776,8 @@ def report_markdown(sweep: dict[str, Any]) -> str:
     """Render a sweep as the configuration study report."""
     aggregate = sweep["aggregate"]
     ranked = sorted(
-        aggregate.items(), key=lambda item: item[1]["geomean_cycle_ratio_to_baseline"]
+        aggregate.items(),
+        key=lambda item: (item[1]["geomean_cycle_ratio_to_baseline"], item[0]),
     )
     recommended, rec = ranked[0]
     recommended_mshrs = (
