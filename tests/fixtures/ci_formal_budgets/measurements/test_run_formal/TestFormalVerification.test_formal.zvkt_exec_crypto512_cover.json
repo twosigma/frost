@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_crypto512_cover]": {
+    "seconds": 64,
+    "source": "recorded-local"
+  }
+}

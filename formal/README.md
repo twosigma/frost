@@ -1027,9 +1027,9 @@ Every formal matrix entry declares `budget_convention: allowances` or
 `budget_convention: measured` in `.github/workflows/ci.yml`. The fast shard
 check collects the workflow's actual test command and checks every selected
 proof, mutation and installed-tool check. The
-[measurement fixture](../tests/fixtures/ci_formal_budgets.json) is the
-machine-readable per-case record, with sources. Every collected case needs a
-record with `seconds` and `source` in the fixture's `measurements` object,
+[measurement fixture](../tests/fixtures/ci_formal_budgets/) contains the
+machine-readable per-case records, with sources. Every collected case needs a
+record with `seconds` and `source` under `measurements/<test-module>/`,
 regardless of its job's convention. Missing declarations, missing measurements,
 stale cases, limits below 2.2 times a recorded measurement, unusable task
 allowances, and equality at the 80% boundary all fail the fast suite. Summed
@@ -1099,7 +1099,7 @@ Every job reserves 600 seconds and stays within 360 minutes. The probe flow
 job also includes the unchanged `cover_probe_kept_other` task. Historical
 conjunction measurements are context and are not borrowed for successor
 groups. Per-task receipts identify the exact SBY source used for each run in
-`tests/fixtures/ci_formal_budgets.json`.
+`tests/fixtures/ci_formal_budgets/sources/`.
 
 The remaining feasible margin increases retain models, engines, depths and
 properties: hart snapshot residual uses 13,500 seconds; full-line and

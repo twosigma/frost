@@ -41,7 +41,7 @@ import yaml  # type: ignore[import-untyped]
 
 import ci_reuse
 from ci_formal import SETUP_SECONDS as FORMAL_SHARD_SETUP_S
-from ci_formal import TaskBudget, check_formal_shard_budgets
+from ci_formal import TaskBudget, check_formal_shard_budgets, load_formal_budgets
 import l0_store_boundary
 import sby_config
 import zvkt_vtox_projection
@@ -8025,7 +8025,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
-    fixture = json.loads((root / "tests/fixtures/ci_formal_budgets.json").read_text())
+    fixture = load_formal_budgets(root / "tests/fixtures/ci_formal_budgets")
     check_formal_shard_budgets(shards, selected_by_shard, task_budgets, fixture)
 
 

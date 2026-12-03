@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_link_value_ram_bmc_free_bin]": {
+    "seconds": 59.23,
+    "source": "ci-46098319719"
+  }
+}

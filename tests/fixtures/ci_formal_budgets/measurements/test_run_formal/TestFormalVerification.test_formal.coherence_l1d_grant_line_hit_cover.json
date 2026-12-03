@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_hit_cover]": {
+    "seconds": 750,
+    "source": "local-grant-line"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[debug_go_pipeline_cover]": {
+    "seconds": 66.33,
+    "source": "ci-46098319719"
+  }
+}

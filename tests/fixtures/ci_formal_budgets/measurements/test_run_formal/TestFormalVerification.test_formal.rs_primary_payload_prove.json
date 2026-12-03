@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_primary_payload_prove]": {
+    "seconds": 44.07,
+    "source": "ci-46098319719"
+  }
+}

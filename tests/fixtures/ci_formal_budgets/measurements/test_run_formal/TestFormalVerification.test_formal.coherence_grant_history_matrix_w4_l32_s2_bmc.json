@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l32_s2_bmc]": {
+    "seconds": 194,
+    "source": "recorded-local-grant-histories"
+  }
+}
