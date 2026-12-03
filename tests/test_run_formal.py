@@ -109,6 +109,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant", "cover"): 600,
     ("coherence_l1d_grant", "install_bmc"): 2100,
     ("coherence_l1d_grant", "prefetch_cover"): 300,
+    ("coherence_l1d_grant_line", "owned_prove"): 600,
+    ("coherence_l1d_grant_line", "snapshot_prove"): 2400,
+    ("coherence_l1d_grant_line", "prove"): 1200,
+    ("coherence_l1d_grant_line", "cover"): 600,
+    ("coherence_l1d_grant_line", "zero_cover"): 600,
+    ("coherence_l1d_grant_line", "hit_cover"): 1800,
     ("coherence_grant_history", "pair_cover"): 600,
     ("coherence_grant_history", "pair_bmc"): 1800,
     ("coherence_grant_history", "upper_zero_cover"): 600,
@@ -1006,6 +1012,18 @@ FORMAL_TARGETS = [
             "cover",
             "prefetch_cover",
             "install_bmc",
+        ),
+    ),
+    FormalTarget(
+        "coherence_l1d_grant_line.sby",
+        "Ownership through non-store grant installation with stream, zero and full-line stores.",
+        tasks=(
+            "owned_prove",
+            "snapshot_prove",
+            "prove",
+            "cover",
+            "zero_cover",
+            "hit_cover",
         ),
     ),
     FormalTarget(
@@ -3229,6 +3247,19 @@ SBY_TASKS = [
     ("limit_bmc", "Bounded proof that the runtime occupancy limit caps the writer."),
     ("limit_cover", "The writer stalls at a runtime limit below the RAM's capacity."),
     ("install_bmc", "Returned and installed bytes for load, LR, AMO and SC witnesses."),
+    (
+        "owned_prove",
+        "Unbounded read, local and owed-twin ownership on the combined grant model.",
+    ),
+    (
+        "snapshot_prove",
+        "Unbounded snapshot, store-record and twin-pair ownership on the combined grant model.",
+    ),
+    ("zero_cover", "Reach a cbo.zero twin installation on the combined grant model."),
+    (
+        "hit_cover",
+        "Reach a non-store grant hitting its sector on the combined grant model.",
+    ),
     ("prefetch_cover", "A stream prefetch grant completes its installation."),
     (
         "coh_l1d_perf_prove",
@@ -7681,6 +7712,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     allowance_shards = (set(dedicated_shards.values()) - {"Store boundary"}) | {
         "Operand independence",
         "Coherence grant ownership",
+        "Coherence grant line ownership",
         "Coherence grant histories",
         "Coherence grant ordering",
         "Coherence grant speculative",
@@ -7830,6 +7862,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
+        "Coherence grant line ownership": (6, 165),
         "Coherence grant histories": (6, 180),
         "Coherence grant ordering": (6, 180),
         "Coherence grant speculative": (6, 210),
@@ -15922,6 +15955,135 @@ def test_l1d_grant_induction_contract() -> None:
         config = formal_task_config("coherence_l1d_grant", task)
         task_options = dict(line.split(maxsplit=1) for line in config["[options]"])
         limit_s = formal_task_timeout_s("coherence_l1d_grant", task)
+        assert int(task_options["timeout"]) == limit_s
+        assert limit_s >= 2.2 * measured_s
+
+
+def test_l1d_grant_line_induction_contract() -> None:
+    """Prove the combined-feature grant theorem from stages on one model."""
+    target = "coherence_l1d_grant_line"
+    proofs = ("owned_prove", "snapshot_prove", "prove")
+    covers = {"cover": 5, "zero_cover": 1, "hit_cover": 1}
+    configs = {task: formal_task_config(target, task) for task in (*proofs, *covers)}
+
+    def geometry(lines: list[str]) -> dict[str, str]:
+        result = {}
+        for line in lines:
+            words = line.split()
+            if words[0] == "chparam" and words[-1] == "coherence_l1d":
+                for index, word in enumerate(words):
+                    if word == "-set":
+                        result[words[index + 1]] = words[index + 2]
+        return result
+
+    def model(lines: list[str]) -> list[str]:
+        return [line for line in lines if not assertion_command(line)]
+
+    reference = model(configs["prove"]["[script]"])
+    for task, config in configs.items():
+        script = config["[script]"]
+        assert geometry(script) == {
+            "CACHE_BYTES": "64",
+            "WAYS": "1",
+            "TAG_BITS": "2",
+            "MISSES": "8",
+            "STREAM_PREFETCH": "1",
+            "ZERO_LINE": "1",
+            "FULL_LINE": "1",
+        }
+        assert not any(line.startswith("cutpoint ") for line in script), task
+        l1d_read = next(line for line in script if line.endswith("coherence_l1d.sv"))
+        assert "-D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF" in l1d_read
+        assert all("COVER" not in line for line in script if line.startswith("read"))
+        if task in proofs:
+            # One model: identical sources, defines, parameters and passes,
+            # with every input free.
+            assert model(script) == reference, task
+        else:
+            # A cover narrows only its witness search: it removes the
+            # assertions and ties public inputs to constants.
+            tied = [line for line in script if line.startswith(("connect ", "delete "))]
+            assert all(
+                re.fullmatch(
+                    r"connect -set i_[a-z_]+ (1'b[01]|8'hff|32'h80000000)", line
+                )
+                or re.fullmatch(r"delete -input( w:i_[a-z_]+)+", line)
+                for line in tied
+            ), tied
+            assert [line for line in model(script) if line not in tied] == reference
+    owned = l1d_task_config("coh_l1d_stream_owned_prove")["[script]"]
+    owned_kept = {
+        token
+        for line in owned
+        if line.startswith("chformal -assert -remove")
+        for token in line.split()
+        if token.startswith("c:")
+    }
+    stages = {
+        "owned_prove": ("8", 50, []),
+        "snapshot_prove": ("3", 79, ["owned"]),
+        "prove": ("2", 26, ["owned", "snapshot"]),
+    }
+    for task, (depth, count, assumed_stages) in stages.items():
+        config = configs[task]
+        script = config["[script]"]
+        options = dict(line.split(maxsplit=1) for line in config["[options]"])
+        assert options["mode"] == "prove" and options["depth"] == depth
+        assert config["[engines]"] == ["smtbmc boolector"]
+        assert f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in script
+        assumed = [
+            line for line in script if line.startswith("chformal -assert2assume")
+        ]
+        assert len(assumed) == len(assumed_stages)
+        assert all(
+            "p_grant_keeps_modified" not in line and "p_go_" not in line
+            for line in assumed
+        )
+        if assumed_stages:
+            # The first stage's facts are the scalar ownership facts plus the
+            # twin facts, whose names fall under c:p_owned_*.
+            assert set(assumed[0].split()[2:]) == owned_kept
+        if "snapshot" in assumed_stages:
+            assert assumed[1].split()[2:] == [
+                "c:p_snapshot_absorbed_clean",
+                "c:p_snapshot_put_owner",
+                "c:p_snap_*",
+                "c:p_store_head_address",
+                "c:p_block_zero_exact",
+            ]
+    assert (
+        "select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
+    ) in configs["prove"]["[script]"]
+    for task, count in covers.items():
+        cover = configs[task]
+        cover_options = dict(line.split(maxsplit=1) for line in cover["[options]"])
+        assert cover_options["mode"] == "cover" and "skip" not in cover_options
+        assert (
+            f"select -assert-count {count} t:$check r:FLAVOR=cover %i"
+            in cover["[script]"]
+        )
+        assert "chformal -assert -remove" in cover["[script]"]
+        assert not any(
+            line.startswith("chformal -assert2assume") for line in cover["[script]"]
+        )
+    root = Path(__file__).resolve().parents[1]
+    for name in (
+        "formal/coherence_l1d_grant_properties.svh",
+        "formal/coherence_l1d_line_properties.svh",
+    ):
+        assert not re.search(r"\bassume\s*\(", (root / name).read_text())
+    for task, measured_s in (
+        ("owned_prove", 227),
+        ("snapshot_prove", 970),
+        ("prove", 469),
+        ("cover", 213),
+        ("zero_cover", 182),
+        ("hit_cover", 698),
+    ):
+        task_options = dict(
+            line.split(maxsplit=1) for line in configs[task]["[options]"]
+        )
+        limit_s = formal_task_timeout_s(target, task)
         assert int(task_options["timeout"]) == limit_s
         assert limit_s >= 2.2 * measured_s
 
