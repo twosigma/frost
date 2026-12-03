@@ -104,40 +104,6 @@ and first/last-search controls remain in the measurement file.
 | `memcmp_first_64` | 31/38 | 31/38 | 31/38 |
 | `memcmp_last_64` | 113/326 | 113/326 | 113/326 |
 
-Short-input measurements
-
-[Short-input counts](short_performance.json) retain the reference and candidate
-rows from the current benchmark build. Each phase uses one frozen executable
-at VLEN 128, 256 and 512 with the same per-width hardware model. The scratch
-rows follow the original application workloads, use the existing scalar and
-vector callbacks and measurement boundary, and keep all 263 original symbol
-addresses and sizes. The library change retains 243 non-string symbols and
-the instruction bytes of 161 non-string functions. The earlier counts above
-remain the record of the original early-exit change.
-
-A seven-byte prefix admitted these inputs to a 120-byte fault-only-first load.
-Word probes and bounded byte comparisons now handle them before vector setup.
-The following cells show vector/scalar cycles. The additional equal-compare
-and first/last-search controls remain in the measurement file.
-
-| Kernel | VLEN 128 | VLEN 256 | VLEN 512 |
-|---|---:|---:|---:|
-| `strlen_16` | 87/104 | 87/100 | 87/100 |
-| `strchr_miss_16` | 97/138 | 97/138 | 97/138 |
-| `strcpy_16` | 101/119 | 101/111 | 101/111 |
-| `memcmp_first_16` | 44/58 | 44/52 | 44/52 |
-| `memcmp_last_16` | 104/122 | 104/122 | 104/122 |
-| `strlen_32` | 95/146 | 95/146 | 95/146 |
-| `strchr_miss_32` | 111/214 | 111/214 | 111/214 |
-| `strcpy_32` | 113/197 | 113/197 | 113/197 |
-| `memcmp_first_32` | 28/47 | 28/47 | 28/47 |
-| `memcmp_last_32` | 116/200 | 119/200 | 116/200 |
-| `strlen_64` | 99/263 | 99/263 | 99/263 |
-| `strchr_miss_64` | 147/324 | 147/324 | 147/324 |
-| `strcpy_64` | 129/329 | 129/329 | 129/329 |
-| `memcmp_first_64` | 31/38 | 31/38 | 31/38 |
-| `memcmp_last_64` | 113/326 | 113/326 | 113/326 |
-
 The additional first-character search control retains main's callback body.
 At 16 bytes it records 49/48, 49/48, 49/48 vector/scalar cycles at the three
 widths; main recorded 49/45. The first-character controls at 32 and 64 bytes
