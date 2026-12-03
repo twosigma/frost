@@ -56,6 +56,14 @@
     },
     "recorded-local-grant-cover-fix": {
       "description": "Successful pinned-container runs recorded in formal/README.md at dced10c3cb1aca2641752c4549d872d0998b395a."
+    },
+    "local-complete-fetch-windows": {
+      "description": "Successful pytest durations in the pinned frost image on 2026-12-03, with at most two active containers. No reuse markers were enabled. Measurements cover the required-width request field, registered word-1 certificate and entry-line guard.",
+      "sby_sha256": {
+        "fetch_shadow_capture": "c4abffdf0a15f707c3b075ba4ea0919fb2d59a75b30409fa47f57824fe8e032d",
+        "pc_tage_events": "9883567739af5dd72dff3fe4d186f2965e6cef53f9107e8518d4e0db024d8bea",
+        "if_prediction_walk_past": "aa75026f7ef307bb6681be1166c921cde788c0a279cc330723cb9786e1bb8ff7"
+      }
     }
   },
   "measurements": {
@@ -3385,52 +3393,52 @@
       "source": "recorded-local"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover]": {
-      "seconds": 15.82,
-      "source": "recorded-local"
+      "seconds": 14.018,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover_direct]": {
-      "seconds": 13.42,
-      "source": "recorded-local"
+      "seconds": 15.057,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover_pair]": {
-      "seconds": 24.0,
-      "source": "recorded-local-main"
+      "seconds": 27.913,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover_pair_direct]": {
-      "seconds": 31.0,
-      "source": "recorded-local-main"
+      "seconds": 54.814,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover_pair_uncached]": {
-      "seconds": 8.0,
-      "source": "recorded-local-main"
+      "seconds": 12.229,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove]": {
-      "seconds": 141.34,
-      "source": "recorded-local"
+      "seconds": 111.477,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_direct]": {
-      "seconds": 84.39,
-      "source": "recorded-local"
+      "seconds": 77.772,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_pair]": {
-      "seconds": 12.0,
-      "source": "recorded-local-main"
+      "seconds": 11.35,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_pair_direct]": {
-      "seconds": 15.0,
-      "source": "recorded-local-main"
+      "seconds": 15.663,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_pair_uncached]": {
-      "seconds": 3.0,
-      "source": "recorded-local-main"
+      "seconds": 6.218,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_victim0]": {
-      "seconds": 89.42,
-      "source": "recorded-local"
+      "seconds": 87.679,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_victim1]": {
-      "seconds": 148.77,
-      "source": "recorded-local"
+      "seconds": 138.982,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_engine_op_class_cover]": {
       "seconds": 1.15,
@@ -3783,6 +3791,14 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_cover]": {
       "seconds": 13.14,
       "source": "recorded-local"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_width_cover]": {
+      "seconds": 23.499,
+      "source": "local-complete-fetch-windows"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_width_prove]": {
+      "seconds": 14.457,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_bmc]": {
       "seconds": 25.01,
@@ -4605,12 +4621,12 @@
       "source": "ci-46098319719"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[pc_tage_events_pc_tage_events_cover]": {
-      "seconds": 1.17,
-      "source": "ci-46098319719"
+      "seconds": 1.252,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[pc_tage_events_pc_tage_events_prove]": {
-      "seconds": 1.25,
-      "source": "ci-46098319719"
+      "seconds": 1.409,
+      "source": "local-complete-fetch-windows"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_backing_redirect_bmc]": {
       "seconds": 20.07,

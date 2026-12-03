@@ -1,9 +1,17 @@
 [tasks]
-bmc
+bmc walk
 continuity
-cover
+cover walk
+width_prove width
+width_cover width
 
 [options]
+width_prove: timeout 240
+width_prove: mode prove
+width_prove: aigsmt boolector
+width_cover: timeout 120
+width_cover: mode cover
+width_cover: depth 12
 bmc: timeout 2700
 continuity: timeout 1200
 cover: timeout 60
@@ -18,11 +26,15 @@ cover: depth 10
 
 [engines]
 cover: smtbmc boolector
-~cover: abc bmc3 -c
+bmc: abc bmc3 -c
+continuity: abc bmc3 -c
+width_prove: abc pdr
+width_cover: smtbmc boolector
 
 [script]
-~continuity: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
+walk: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 continuity: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_WALK_PAST_PROOF -DIF_CONTINUITY_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
+width: read_slang --top if_prediction_walk_past_formal --single-unit -DSYNTHESIS -DIF_FETCH_WIDTH_PROOF riscv_pkg.sv sdp_dist_ram.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv if_stage.sv if_prediction_walk_past_formal.sv
 hierarchy -top if_prediction_walk_past_formal
 script free_undefined.ys
 setattr -unset dont_touch *
@@ -30,9 +42,11 @@ setattr -unset keep *
 setattr -mod -unset keep_hierarchy *
 setundef -undriven -anyseq
 prep -flatten -top if_prediction_walk_past_formal
-~continuity: select -assert-count 9 t:$check r:FLAVOR=assert %i
-~continuity: select -assert-count 4 t:$check r:FLAVOR=cover %i
+walk: select -assert-count 9 t:$check r:FLAVOR=assert %i
+walk: select -assert-count 4 t:$check r:FLAVOR=cover %i
 continuity: select -assert-count 10 t:$check r:FLAVOR=assert %i
+width: select -assert-count 9 t:$check r:FLAVOR=assert %i
+width: select -assert-count 5 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

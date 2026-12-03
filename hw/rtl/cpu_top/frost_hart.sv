@@ -203,6 +203,8 @@ module frost_hart #(
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
   logic instruction_served_high, instruction_pc_metadata_served_high;
   logic fetch_replay_consume, fetch_live_claim, pipeline_stall;
+  logic [1:0] fetch_word1_ready;
+  logic fetch_need_word1;
   logic fence_i_sync_req, fence_i_sync_done, fence_i_flush;
   logic [7:0] high_fetch_pc_metadata_by_parity, bram_fetch_pc_metadata_by_parity;
   logic [3:0] high_fetch_pc_pairability_by_parity, bram_fetch_pc_pairability_by_parity;
@@ -405,6 +407,7 @@ module frost_hart #(
       .i_served_prev_word_high(instruction_served_prev_word_high),
       .i_served_prev_word_valid_high(instruction_served_prev_word_valid_high),
       .i_instr_valid(instruction_valid),
+      .i_instr_word1_ready(fetch_word1_ready[provider_q]),
       .i_instr_fault0(instruction_fault0),
       .i_instr_fault0_page(instruction_fault0_page),
       .i_instr_fault1(instruction_fault1),
@@ -412,6 +415,7 @@ module frost_hart #(
       .i_served_high(instruction_served_high),
       .o_fetch_replay_consume(fetch_replay_consume),
       .o_fetch_live_claim(fetch_live_claim),
+      .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
@@ -600,6 +604,7 @@ module frost_hart #(
       .i_pa0(fetch_pa0),
       .i_pa1(fetch_pa1),
       .i_pa_valid(fetch_pa_valid),
+      .i_need_word1(fetch_need_word1),
       .i_fault0(fetch_fault0),
       .i_fault0_page(fetch_fault0_page),
       .i_fault1(fetch_fault1),
@@ -622,6 +627,7 @@ module frost_hart #(
       .o_served_fault0_page(served_page0[0]),
       .o_served_fault1(served_fault1[0]),
       .o_served_fault1_page(served_page1[0]),
+      .o_instr_word1_ready(fetch_word1_ready[0]),
       .o_instr_valid(fetch_valid[0]),
       .o_instr_valid_next(),
       .i_invalidate(normal_fetch_invalidate),
@@ -652,6 +658,7 @@ module frost_hart #(
       .i_pa0(fetch_pa0),
       .i_pa1(fetch_pa1),
       .i_pa_valid(fetch_pa_valid),
+      .i_need_word1(fetch_need_word1),
       .i_fault0(fetch_fault0),
       .i_fault0_page(fetch_fault0_page),
       .i_fault1(fetch_fault1),
@@ -674,6 +681,7 @@ module frost_hart #(
       .o_served_fault0_page(served_page0[1]),
       .o_served_fault1(served_fault1[1]),
       .o_served_fault1_page(served_page1[1]),
+      .o_instr_word1_ready(fetch_word1_ready[1]),
       .o_instr_valid(fetch_valid[1]),
       .o_instr_valid_next(),
       .i_invalidate(fence_i_flush),
