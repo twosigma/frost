@@ -577,7 +577,7 @@ module vec_unit #(
   logic push, pop, issued_non_grp_q;
   logic non_grp_busy_q;
   logic [31:0] non_grp_wr_mask_q;
-  logic eng_idle, eng_grp_ready;
+  logic eng_idle, eng_grp_ready, eng_fp_ready;
   logic [31:0] eng_wr_mask;
 
   // Active VMU state and register masks (registered on launch, cleared on
@@ -643,9 +643,9 @@ module vec_unit #(
       push_vs1, push_vs1_log2
   ) : 32'd0) | {31'd0, push_rd_v0};
 
-  // Group-ALU instructions overlap active VMU transfers via per-register
-  // masks; multi-cycle auxiliary executors wait on the registered vmu_busy_q
-  // flag and receive pre-decoded per-executor issue pulses.
+  // Group-ALU and FP instructions overlap active VMU transfers via register
+  // masks. Integer and cryptographic auxiliary executors wait on vmu_busy_q.
+  // Each executor receives its own pre-decoded issue pulse.
   logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_non_grp;
   assign push = cpush_valid_q;
   assign pop_grp = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard && !issued_non_grp_q &&
@@ -653,9 +653,10 @@ module vec_unit #(
   assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_busy_q &&
       !issued_non_grp_q && eng_idle;
   assign pop_int_exec = pop_non_grp_base && e_is_extra;
-  assign pop_fp_exec = pop_non_grp_base && e_is_fp;
+  assign pop_fp_exec = count_q != '0 && !vmem_desc_valid_q && !vmu_hazard &&
+      !issued_non_grp_q && eng_fp_ready && e_is_fp;
   assign pop_crypto_exec = pop_non_grp_base && e_is_crypto;
-  assign pop_non_grp = pop_non_grp_base && !e_is_grp_alu;
+  assign pop_non_grp = pop_int_exec || pop_fp_exec || pop_crypto_exec;
   assign pop = pop_grp || pop_non_grp;
   always_ff @(posedge i_clk) begin
     if (push) begin
@@ -664,7 +665,7 @@ module vec_unit #(
       viq_rw_mask_q[tail_q] <= push_rd_mask | push_wr_mask;
       viq_wr_mask_q[tail_q] <= push_wr_mask;
     end
-    if (pop_non_grp) non_grp_wr_mask_q <= e_wr_mask;
+    if (pop_non_grp) non_grp_wr_mask_q <= pop_fp_exec ? 32'd0 : e_wr_mask;
     if (i_rst) begin
       viq_valid_q      <= '0;
       head_q           <= '0;
@@ -713,6 +714,9 @@ module vec_unit #(
       .i_crypto_valid(pop_crypto_exec),
       .o_idle        (eng_idle),
       .o_grp_ready   (eng_grp_ready),
+      .o_fp_ready    (eng_fp_ready),
+      .i_fp_rw_mask  (e_rw_mask),
+      .i_fp_wr_mask  (e_wr_mask),
       .o_wr_mask     (eng_wr_mask),
       .i_insn        (e_insn),
       .i_vsew        (e_vtype[5:3]),

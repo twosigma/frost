@@ -23,7 +23,10 @@ spill are superseded. Retain the corrected historical counts and workload
 coverage when adding future cases. A new workload must pass without adding
 an exception. The baseline stores only the per-width counts consumed by the gate.
 
-The list currently retains 114 pairs: 42, 37 and 35 at the three widths.
+The list currently retains 109 pairs: 42, 35 and 32 at the three widths.
+The FP datapath recovers the half-precision fused dot at VLEN
+512, the widening fused dot at VLEN 256/512, and the explicit widening dot
+at VLEN 256/512. The recovered entries are absent from the list.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
 against 152 scalar cycles and left the list. The single-group SHA-256 transfer
 path also removes `sha256_block_64` at all three widths. The historical
@@ -114,3 +117,24 @@ recording to selected windows, for example `104,105` for SHA-256.
 The markers enclose the counter reads and contribute a small number of extra
 trace cycles, excluded from printed kernel cycles and counted per window.
 Stage occupancy can overlap; do not sum raw occupancies as if they were disjoint latency.
+
+For the FP cycle breakdown, set `FROST_VEC_FP_PROFILE` to a CSV output path.
+This selects the 13 FP pairs and the m1/m8 memory references. It additionally
+captures the two actual `cycle` reads, lane/core valid signals, queue register
+masks and scalar FP operand service. The profiler does not modify the program.
+Use the matching executable disassembly and saved UART output when analyzing
+it; instruction mnemonics from a different build can misclassify control work.
+
+Analyze a saved run with:
+
+```bash
+./scripts/frost.py run python3 tests/analyze_vector_fp.py \
+  --trace fp256.csv --disassembly sw/apps/vec_perf_bench/sw.S \
+  --uart fp256.log --vlen 256 --output fp256.json
+```
+
+The analysis requires all FP pairs and both memory references, both sides of
+each pair, consecutive cycle samples, matched lane/memory handshakes, and
+counter intervals equal to the printed counts. Its disjoint occupancy buckets
+and inclusive overlap counts have different meanings; see the
+[FP profile](../../../docs/vector_fp_profile.md) for the accounting rules.

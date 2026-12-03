@@ -20,7 +20,9 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fd_fma.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv

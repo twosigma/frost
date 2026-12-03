@@ -59,6 +59,9 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_fp_contexts", "bmc"): 300,
+    ("vec_fp_contexts", "prove"): 300,
+    ("vec_fp_contexts", "cover"): 300,
     ("vec_ordered_add", "add32_bmc"): 600,
     ("vec_ordered_add", "add64_bmc"): 3600,
     ("vec_ordered_add", "add32_cover"): 60,
@@ -1775,6 +1778,12 @@ FORMAL_TARGETS = [
         "overrides across both slots and all stage outputs, without and with the vector "
         "floating-point decode",
         tasks=("id_kill_equiv", "id_kill_equiv_vector"),
+    ),
+    FormalTarget(
+        "vec_fp_contexts.sby",
+        "Two FP owners exclude register hazards, preserve ordered flags and completion, "
+        "and account for every reserved write through simultaneous events and reset",
+        tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
         "vec_vtype_tracker.sby",
@@ -19409,7 +19418,7 @@ def test_formal_runner_include_and_artifact_checks(
         assert expected_reason in str(exc_info.value)
 
 
-def test_a5_f1_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
+def test_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
     """Refuse CR, NUL, control, and non-ASCII bytes across .sby, .ys, and [files]."""
     formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
     repo = tmp_path / "repo"
@@ -19418,7 +19427,7 @@ def test_a5_f1_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
     for name in ("rs_issue2_selector.sby", "free_undefined.ys"):
         (repo / "formal" / name).write_bytes((formal / name).read_bytes())
 
-    # Exact F1 demonstration payload: backslash + CR inside a comment line in an
+    # Demonstration payload: backslash + CR inside a comment line in an
     # included .ys file, which Python text-mode splitlines read as a comment
     # continuation while Yosys's fgets executed `tee -q setundef -zero ...`.
     f1_helper = repo / "formal/rs_issue2_selector_extra.ys"
@@ -19487,16 +19496,16 @@ def test_a5_f1_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "case_name,mutator",
     [
-        # F2: mode prep reports PASS without running a solver.
-        ("f2_mode_prep", lambda s: s.replace("bmc: mode bmc", "bmc: mode prep")),
+        # Preparation-only mode reports PASS without running a solver.
+        ("mode_prep", lambda s: s.replace("bmc: mode bmc", "bmc: mode prep")),
         # Cross-mode downgrade: registered bmc task switched to mode cover.
         (
             "mode_mismatch_cover",
             lambda s: s.replace("bmc: mode bmc", "bmc: mode cover"),
         ),
-        # F3: smtc constraint file in [options] and [files].
+        # A separate smtc constraint file in [options] and [files].
         (
-            "f3_smtc_option_and_file",
+            "constraint_smtc_option_and_file",
             lambda s: (
                 s.replace(
                     "bmc: depth 1\n",
@@ -19506,34 +19515,34 @@ def test_a5_f1_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
             ),
         ),
         (
-            "f3_inline_smtc",
+            "constraint_inline_smtc",
             lambda s: s + "\n[file hidden.smtc]\nalways\nassume (= [a] #b0)\n",
         ),
         (
-            "f3_engine_extra_args",
+            "constraint_engine_extra_args",
             lambda s: s.replace(
                 "smtbmc boolector", "smtbmc boolector -- --smtc hidden.smtc"
             ),
         ),
         (
-            "f3_engine_basecase_only",
+            "constraint_engine_basecase_only",
             lambda s: s.replace("smtbmc boolector", "smtbmc --basecase boolector"),
         ),
         (
-            "f3_unpinned_skip_bmc",
+            "constraint_unpinned_skip_bmc",
             lambda s: s.replace("bmc: depth 1\n", "bmc: depth 2\nbmc: skip 1\n"),
         ),
-        # N1: expect PASS,TIMEOUT with timeout 1.
+        # Accepting expect PASS,TIMEOUT with timeout 1.
         (
-            "n1_expect_timeout",
+            "expect_timeout",
             lambda s: s.replace(
                 "bmc: depth 1\n",
                 "bmc: depth 1\nbmc: expect PASS,TIMEOUT\nbmc: timeout 1\n",
             ),
         ),
-        # N3: skip_prep on removes SymbiYosys's setundef -undriven -anyseq.
+        # Setting skip_prep on removes SymbiYosys's setundef -undriven -anyseq.
         (
-            "n3_skip_prep_on",
+            "skip_prep_on",
             lambda s: s.replace("bmc: depth 1\n", "bmc: depth 1\nbmc: skip_prep on\n"),
         ),
         # Unpinned start-frame engine on another target.
@@ -19548,7 +19557,7 @@ def test_a5_f1_byte_rule_and_carriage_return_refused(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_a5_f2_f3_n1_n3_closed_options_engines_and_task_modes(
+def test_closed_options_engines_and_task_modes(
     tmp_path: Path, case_name: str, mutator: Any
 ) -> None:
     """Refuse unlisted options/engines, mode mismatches, smtc, expect, skip_prep, and unpinned skip."""
@@ -19579,8 +19588,8 @@ def test_a5_f2_f3_n1_n3_closed_options_engines_and_task_modes(
         assert sby_undefined_opening_gaps(sby_path)
         assert dont_care_changes(sby_path)[0]
 
-    # Also check the N3 u_on.sby toy directly.
-    if case_name == "n3_skip_prep_on":
+    # Also check the skip_prep example directly.
+    if case_name == "skip_prep_on":
         u_on = work / "u_on.sby"
         u_on.write_text(
             "[options]\nmode bmc\ndepth 1\nskip_prep on\n[engines]\nsmtbmc boolector\n"
@@ -19590,7 +19599,7 @@ def test_a5_f2_f3_n1_n3_closed_options_engines_and_task_modes(
         with pytest.raises(sby_config.ConfigError, match="skip_prep"):
             sby_config.source(u_on)
 
-    # Verify check_for_errors rejects engine-less or non-PASS solver outputs (F2, N1).
+    # Verify check_for_errors rejects engine-less or non-PASS solver outputs with explicit failure cases.
     runner = FormalRunner()
     for bad_out in (
         "SBY 00:00:01 [t] DONE (TIMEOUT, rc=0)\n",
@@ -19605,7 +19614,7 @@ def test_a5_f2_f3_n1_n3_closed_options_engines_and_task_modes(
         assert has_err, bad_out
 
 
-def test_a5_n2_header_trace_neither_satisfiable_nor_breakable(tmp_path: Path) -> None:
+def test_header_trace_neither_satisfiable_nor_breakable(tmp_path: Path) -> None:
     """Header-shaped log -stderr commands fail grammar, and RTL $display cannot spoof or break."""
     for spoofed_log in (
         "log -stderr 7. Executing SETUNDEF pass",

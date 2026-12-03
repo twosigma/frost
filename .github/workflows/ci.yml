@@ -2079,7 +2079,7 @@ jobs:
           # a 50-minute limit); new vector proofs join them.
           - shard: Vector
             pytest_filter: >-
-              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
+              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_fp_contexts
             timeout_minutes: 158
           # The line client link proofs and matching per-configuration covers,
           # sized by summed task allowances plus ten minutes of setup below 80%
@@ -2234,7 +2234,7 @@ jobs:
             pytest_filter: >-
               not (zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
-              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
               if_prediction_walk_past or
               fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or

@@ -340,9 +340,12 @@ async def floating_point_families(dut: Any) -> None:
     """Every instruction form, width, rounding mode, mask, tail and flag result."""
     vlen = len(dut.o_wdata)
     reg_data = int(dut.VRF_REG_DATA.value) == 1
+    lanes = int(dut.LANES.value)
     model = Model(vlen)
     memory = [0] * 32
-    activity = dict(inflight=0, peak=0, streak=0, longest=0, writes=0, launches=0)
+    activity = dict(
+        inflight=0, peak=0, streak=0, longest=0, writes=0, launches=0, parallel=0
+    )
     throughput_checks = 0
     ordered_checks = 0
     masked_ordered_checks = 0
@@ -363,10 +366,12 @@ async def floating_point_families(dut: Any) -> None:
             addr = int(dut.o_waddr.value)
             data = int(dut.o_wdata.value)
             enable = int(dut.o_wbe.value)
-            launch = int(dut.u_lane.i_valid.value) and int(dut.lane_ready.value)
+            launch = int(dut.lane_launch.value).bit_count()
             ordered_launch = int(dut.ordered_launch.value)
             launch += ordered_launch
-            result = int(dut.u_lane.o_valid.value) + int(dut.ordered_valid.value)
+            result = int(dut.lane_returns.value).bit_count() + int(
+                dut.ordered_valid.value
+            )
             if ordered_launch and not int(dut.i_rst.value):
                 ordered_launch_cycles.append(clock_count)
             if int(dut.i_rst.value):
@@ -379,6 +384,7 @@ async def floating_point_families(dut: Any) -> None:
                 activity["longest"] = max(activity["longest"], activity["streak"])
                 activity["writes"] += we
                 activity["launches"] += launch
+                activity["parallel"] = max(activity["parallel"], launch)
             await RisingEdge(dut.i_clk)
             await Timer(1, unit="ns")
             if we:
@@ -395,6 +401,8 @@ async def floating_point_families(dut: Any) -> None:
     Clock(dut.i_clk, 10, unit="ns").start()
     dut.i_rst.value = 1
     dut.i_valid.value = 0
+    dut.i_rw_mask.value = 0xFFFFFFFF
+    dut.i_wr_mask.value = 0xFFFFFFFF
     dut.i_insn.value = 0
     dut.i_sew.value = 1
     dut.i_vl.value = 0
@@ -550,9 +558,33 @@ async def floating_point_families(dut: Any) -> None:
         group = vlen // max(aw, dw)
         first_group = (start + group - 1) // group * group
         if name in {"mul", "macc", "wmacc"} and vm and vl >= first_group + group:
-            assert activity["longest"] >= group, f"{context}: element launch bubbles"
+            assert activity["longest"] >= (group + lanes - 1) // lanes, (
+                f"{context}: element launch bubbles"
+            )
             assert activity["peak"] >= min(group, 4), f"{context}: serialized elements"
+            assert activity["parallel"] == min(lanes, group), (
+                f"{context}: did not launch a complete parallel beat"
+            )
             throughput_checks += 1
+        if not red and name not in {
+            "eq",
+            "ne",
+            "lt",
+            "le",
+            "gt",
+            "ge",
+            "slide1up",
+            "slide1down",
+            "merge",
+            "mv_v_f",
+            "mv_s_f",
+        }:
+            active = [i for i in range(start, vl) if vm or (memory[0] >> i) & 1]
+            assert activity["launches"] == len(active), (
+                f"{context}: inactive lane launch"
+            )
+            beats = {i // lanes for i in active}
+            assert activity["writes"] == len(beats), f"{context}: unpacked or lost beat"
         assert got_flags == expected_flags, (
             f"{context}: flags {got_flags:#x} != {expected_flags:#x}"
         )

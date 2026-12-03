@@ -1361,25 +1361,37 @@ packed destination cursor. Whole-register moves use the encoded register count
 independently of `vl` and LMUL.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements
-through one `vec_fp_lane`, with one launch per cycle for arithmetic and
-conversions. A 32-entry destination FIFO associates results with their element
-indices while reads and writes proceed independently. The instruction retains
-the shared VRF port until every accepted result and write has drained. Decode
+through two `vec_fp_lane` instances. Pipelined arithmetic and conversions accept one
+beat per cycle, with up to two active elements per beat. A 32-entry destination
+FIFO associates each beat with its instruction context, destination format,
+aligned element index and active slots. Returned elements pack into one write
+through the existing VRF port. Two instruction contexts retain register masks,
+pending writes and accumulated flags through ordered completion. A single
+operand producer releases its snapshots after its final launch, so a register-
+independent FP instruction can enter while older results drain. Admission checks
+RAW, WAW and WAR against both contexts. Decode
 and scalar NaN-box preparation use the initial register-read stages. The lane
 registers each accepted operand set before enabling an arithmetic unit; returned
 tags and results pass through another register before write formatting.
+A per-lane metadata calendar selects each fixed-latency result. The executor
+reserves strictly increasing return positions, preserving FIFO order across
+mixed units and formats while equal-latency streams keep one beat per cycle.
 Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
-`vl` and `vstart` bound the byte enables. Masked `vfmerge.vfm`, slides, mask
-comparisons and reductions retain sequential
+`vl` and `vstart` bound the byte enables. A tagged pending broadcast write waits
+behind packed arithmetic writes. The final formatting edge can admit an
+independent instruction while the old payload drains. Masked `vfmerge.vfm`,
+slides, mask comparisons and reductions retain sequential
 service. Reductions reuse each source snapshot and wait for each rounded
 accumulator before launching the next element. Ordered and unordered FP32/FP64
 sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
 steps within each source snapshot launch every four/five clocks; widening
 prepends exact conversion. See [ordered accumulation](vector/README.md).
-`vec_fp_lane` holds `vec_fma`,
-`vec_fp_misc`, `vec_fdivsqrt` and `vec_fp_estimate` for each of FP16, FP32 and
-FP64 and a conversion block for each same-width, widening and narrowing pair
-of widths; a widening operation converts its narrow operands exactly before
+Each `vec_fp_lane` shares one
+seven-stage scalar `fp_fma_pipe` between FP32 and FP64 through `vec_fd_fma`,
+which boxes raw FP32 inputs and strips result boxing. FP16 retains `vec_fma`.
+Each format has its own `vec_fp_misc`, `vec_fdivsqrt` and `vec_fp_estimate`,
+with a conversion block for each same-width, widening and narrowing pair
+of widths. A widening operation converts its narrow operands exactly before
 the wider operation; the two narrow operands convert in parallel, with
 their flags carried alongside the arithmetic result. Divide and estimates
 reserve the input register while an accepted element enters the iterative unit.
@@ -1402,8 +1414,11 @@ Single-width group-ALU instructions stream through the `vec_engine` pipeline
 back to back (stalling on RAW hazards or in-flight mask-destination compares),
 and register-independent group-ALU instructions pop from the VIQ and run in
 `vec_engine` concurrently with an active `vec_vmu` transfer; multi-cycle
-`vec_int_exec`, `vec_fp_exec` and `vec_crypto_exec` instructions wait for
-`vmu_busy_q` and execute in order without overlapping other engine operations.
+`vec_int_exec` and `vec_crypto_exec` instructions wait for `vmu_busy_q` and
+execute in order without overlapping other engine operations. FP instructions
+may enter alongside an active VMU transfer when the existing load/store hazard
+mask is disjoint. New VMU commands still wait for engine idle. Ordered and
+iterative FP instructions remain exclusive among FP contexts.
 Element results write only active body bytes, preserving tails and inactive
 elements, and element-at-a-time mask results merge one bit into the previous
 destination byte. The packed mask logical path writes each 64-bit beat whole and

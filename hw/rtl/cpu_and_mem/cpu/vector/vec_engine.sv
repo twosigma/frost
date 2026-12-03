@@ -62,6 +62,9 @@ module vec_engine #(
     input  logic             i_crypto_valid = 1'b0,
     output logic             o_idle,
     output logic             o_grp_ready,
+    output logic             o_fp_ready,
+    input  logic [     31:0] i_fp_rw_mask = 32'hffffffff,
+    input  logic [     31:0] i_fp_wr_mask = 32'hffffffff,
     output logic [     31:0] o_wr_mask,
     input  logic [     31:0] i_insn,
     input  logic [      2:0] i_vsew,
@@ -149,7 +152,8 @@ module vec_engine #(
       .o_wdata(aux_wdata),
       .o_wbe(aux_wbe)
   );
-  logic fp_idle, fp_we, d_fp;
+  logic fp_idle, fp_we, d_fp, fp_ready;
+  logic [31:0] fp_wr_mask;
   logic [3:0][4:0] fp_raddr;
   logic [4:0] fp_waddr;
   logic [VLEN-1:0] fp_wdata;
@@ -168,6 +172,10 @@ module vec_engine #(
       .i_vstart(i_vstart),
       .i_scalar(i_rs1),
       .i_frm(i_frm),
+      .i_rw_mask(i_fp_rw_mask),
+      .i_wr_mask(i_fp_wr_mask),
+      .o_ready(fp_ready),
+      .o_wr_mask(fp_wr_mask),
       .o_idle(fp_idle),
       .o_flags_valid(o_flags_valid),
       .o_flags(o_flags),
@@ -436,7 +444,7 @@ module vec_engine #(
       end
     end
   end
-  assign o_wr_mask = pipe_wr_mask | cmp_wr_mask |
+  assign o_wr_mask = pipe_wr_mask | cmp_wr_mask | fp_wr_mask |
       ((seq_valid_q && seq_ok_q && !seq_no_body_q) ? seq_wr_mask_q : 32'd0);
 
   // Registered source read addresses for the current sequencer group.
@@ -483,6 +491,7 @@ module vec_engine #(
   assign seq_last_fire = seq_issue_fire && !seq_mask_dest_q && seq_on_last_q;
   assign seq_finishing = seq_valid_q && (!seq_ok_q || seq_no_body_q || seq_last_fire);
 
+  assign o_fp_ready = !seq_valid_q && !grp_pipe_busy && aux_idle && crypto_idle && fp_ready;
   assign o_idle = !seq_valid_q && !grp_pipe_busy && aux_idle && fp_idle && crypto_idle;
   assign o_grp_ready = aux_idle && fp_idle && crypto_idle && !cmp_in_flight &&
       (!seq_valid_q || seq_finishing);
