@@ -120,8 +120,9 @@ package coherence_pkg;
     home_count = coherence_pkg::put_base(harts, fills) + 2 * harts;
   endfunction
   // Lookahead store acquisitions allowed concurrently on nonzero endpoints.
-  // Each borrowed store can hold a home fill until the head store finishes, so
-  // the home needs at least 1 + borrowed_store_limit(misses) fills.
+  // Each borrowed store can hold a home fill and, once granted, a home
+  // completion until the head store finishes, so the home needs at least
+  // 1 + borrowed_store_limit(misses) of each.
   function automatic integer borrowed_store_limit(input integer misses);
     borrowed_store_limit = misses >= 6 ? 3 : misses >= 3 ? 1 : 0;
   endfunction

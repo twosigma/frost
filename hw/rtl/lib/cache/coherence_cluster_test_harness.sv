@@ -24,6 +24,8 @@ module coherence_cluster_test_harness #(
     parameter int unsigned L1D_MISSES = 1,
     parameter int unsigned L1D_CACHE_BYTES = 1024,
     parameter int unsigned L1D_WAYS = 4,
+    // Ordered store records in the L1D: eight in the core, at most eight here.
+    parameter int unsigned L1D_STORE_RECORDS = 8,
     parameter int unsigned HOME_CACHE_BYTES = 512,
     parameter int unsigned HOME_WAYS = 4,
     parameter int unsigned HOME_COMPLETIONS = coherence_pkg::completion_count(1),
@@ -268,12 +270,21 @@ module coherence_cluster_test_harness #(
       end
     end
   end
+  // Records beyond the L1D's own count read as idle.
+  logic [L1D_STORE_RECORDS-1:0] hart_block_valid;
+  logic [L1D_STORE_RECORDS-1:0][ADDR_WIDTH-1:0] hart_block_addr;
+  assign o_block_valid = 8'(hart_block_valid);
+  assign o_block_addr  = (8 * ADDR_WIDTH)'(hart_block_addr);
+  if (L1D_STORE_RECORDS < 1 || L1D_STORE_RECORDS > 8) begin : gen_invalid_records
+    initial $fatal(1, "coherence_cluster_test_harness: L1D_STORE_RECORDS must be 1 to 8");
+  end
   coherence_l1d #(
       .ADDR_WIDTH(ADDR_WIDTH),
       .CACHE_BYTES(L1D_CACHE_BYTES),
       .WAYS(L1D_WAYS),
       .TAG_BITS(TAG_BITS),
       .MISSES(L1D_MISSES),
+      .STORE_RECORDS(L1D_STORE_RECORDS),
       .HOME_CACHE_BYTES(HOME_CACHE_BYTES),
       .HOME_WAYS(HOME_WAYS),
       .HOME_LINE_BYTES(LINE_BYTES),
@@ -311,8 +322,8 @@ module coherence_cluster_test_harness #(
       .o_pending_store(o_pending_store),
       .o_sc_write_pending(o_sc_write_pending),
       .o_atomic_live(o_atomic_live),
-      .o_block_valid(o_block_valid),
-      .o_block_addr(o_block_addr),
+      .o_block_valid(hart_block_valid),
+      .o_block_addr(hart_block_addr),
       .i_atomic_protected(i_atomic_protected),
       .i_sc_valid(i_sc_valid),
       .o_sc_ready(o_sc_ready),

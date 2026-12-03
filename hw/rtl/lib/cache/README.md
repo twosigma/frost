@@ -422,7 +422,10 @@ store completes, so the head store's acquisition needs another fill beyond
 every borrowed store. The home therefore needs at least
 `1 + coherence_pkg::borrowed_store_limit(L1D_NUM_MSHR)` fills (two with three
 to five L1D endpoints, four with six or more); `cpu_top` and the cluster test
-harness reject fewer.
+harness reject fewer. A granted borrowed acquisition also keeps its home
+completion until the head store completes, so the home needs as many
+completions: the full-size home has 24, and the cluster test harness rejects
+a reduced home with fewer.
 Each endpoint owns its grant and completion metadata through U; a popped queue
 record can be reused independently.
 

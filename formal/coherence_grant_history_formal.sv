@@ -930,6 +930,10 @@ module coherence_grant_history_formal #(
       .LINE_BYTES(LINE_BYTES),
       .TAG_BITS(2),
       .L1D_MISSES(8),
+      // The pending history needs a cbo.zero twin that waits for a free
+      // record behind a held head store. Eight records leave room for it
+      // at once, so this history fills four, as the original model did.
+      .L1D_STORE_RECORDS(HISTORY == 6 ? 4 : 8),
       .L1D_CACHE_BYTES(64 * WAYS),
       .L1D_WAYS(WAYS),
       .HOME_CACHE_BYTES(512),
