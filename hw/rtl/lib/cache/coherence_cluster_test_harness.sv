@@ -225,6 +225,17 @@ module coherence_cluster_test_harness #(
           1, "coherence_cluster_test_harness: home fills must exceed the L1D borrowed store limit"
       );
   end
+  // A borrowed store's granted acquisition also keeps its home completion
+  // until the head store completes, so the home needs as many completions.
+  if (HOME_COMPLETIONS < 1 + coherence_pkg::borrowed_store_limit(
+          L1D_MISSES
+      )) begin : gen_invalid_completions
+    initial
+      $fatal(
+          1,
+          "coherence_cluster_test_harness: home completions must exceed the L1D borrowed store limit"
+      );
+  end
 `ifdef COHERENCE_SNAPSHOT_PROOF
   assign o_probe_taken = p_valid && p_ready;
   assign o_probe_opcode = probe.opcode;

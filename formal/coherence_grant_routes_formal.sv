@@ -145,7 +145,10 @@ module coherence_grant_routes_formal #(
       .L1D_WAYS(1),
       .HOME_CACHE_BYTES(512),
       .HOME_WAYS(1),
-      .HOME_COMPLETIONS(2),
+      // Eight endpoints lend up to three lookahead stores; each granted one
+      // keeps a home completion until the head store completes, so the home
+      // needs four completions as well as four fills.
+      .HOME_COMPLETIONS(4),
       .HOME_RESULTS(1),
       // Eight endpoints lend up to three lookahead stores, each of which can
       // hold a home fill until the head store completes, so the home needs
