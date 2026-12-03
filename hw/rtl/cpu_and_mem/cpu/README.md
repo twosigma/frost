@@ -1334,8 +1334,9 @@ the shared VRF port until every accepted result and write has drained. Decode
 and scalar NaN-box preparation use the initial register-read stages. The lane
 registers each accepted operand set before enabling an arithmetic unit; returned
 tags and results pass through another register before write formatting.
-Broadcasts copy a prepared register pattern per transfer; masks, tails and `vstart` bound
-the byte enables. Slides, mask comparisons and reductions retain sequential
+Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
+`vl` and `vstart` bound the byte enables. Masked `vfmerge.vfm`, slides, mask
+comparisons and reductions retain sequential
 service. Reductions reuse each source snapshot and wait for each rounded
 accumulator before launching the next element. `vec_fp_lane` holds `vec_fma`,
 `vec_fp_misc`, `vec_fdivsqrt` and `vec_fp_estimate` for each of FP16, FP32 and
@@ -1344,6 +1345,12 @@ of widths; a widening operation converts its narrow operands exactly before
 the wider operation; the two narrow operands convert in parallel, with
 their flags carried alongside the arithmetic result. Divide and estimates
 reserve the input register while an accepted element enters the iterative unit.
+The standalone broadcast cursor assumes `vstart << log2(EEW/8)` fits in 16 bits.
+The CPU's `vstart` CSR stores only `clog2(VLEN)` bits (at most nine), and dispatch
+rejects nonzero `vstart` for `vfmv.v.f`. Thus the standalone overflow values
+`0x8000`, `0x4000` and `0x2000` for FP16, FP32 and FP64 cannot reach it through
+the CPU. `vec_fp_test` checks CSR truncation and broadcast restart traps at all
+three VLENs, including preserved destinations and flags.
 Both sum reductions use the ordered evaluation, which the unordered form
 permits; the widening reductions accumulate at twice SEW. Compares merge their
 result bit into the destination mask. `vec_fp_estimate` computes `vfrec7` and

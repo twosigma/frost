@@ -1652,11 +1652,24 @@ and none for one that raises none. They also check consecutive element
 launches, register-wide broadcasts without lane transactions, legal widening
 and narrowing aliases, sequential reductions, and reset with live elements
 followed by a new instruction, with both VRF read configurations.
+Each configuration retains 13,260 reference cases and adds 180 directed
+widening cases with either `vs1` or `vs2` occupying the highest registers of
+the destination group: 80,640 cases across all six configurations. The
+original 2,112 initiation-interval checks remain unchanged. The core program
+also checks OPFVF traps for FS Off, VS Off, reserved `frm` and nonzero `vstart`.
+Its implementation-specific broadcast cases write the three standalone cursor
+overflow values to `vstart`, verify truncation to `clog2(VLEN)` bits, and check
+that each nonzero stored restart traps before modifying the destination or
+flags. These cases run at VLEN 128, 256 and 512; Spike omits the CPU-specific
+CSR truncation and restart policy checks.
 The `vec_fp_stream` formal target checks destination and flag ownership in the
 production vector FP executor with arbitrary ordered lane returns. Its unbounded
-proof and seven reachability covers complement the arithmetic reference cases;
+proof and eleven reachability covers run with both VRF read latencies and include
+narrowing conversions, merge and both scalar slides. They complement the arithmetic reference cases;
 the lane abstraction does not replace their rounding, exception or initiation
-interval checks. The formal CI matrix gives these two tasks a dedicated job.
+interval checks. The formal CI matrix gives these four tasks a dedicated
+120-minute job: four 1,200-second task allowances plus 600 seconds for setup
+use 75% of its timeout.
 `vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every
 reciprocal-estimate table index, normal and subnormal exponent boundaries,
 special values, flags and the fixed latency.
@@ -2611,15 +2624,18 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-Splitting the 407 benches across three jobs moves the six `cpu_top_*` cases,
+The initial split of 407 benches across three jobs moved the six `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
 `directed_traps` into C (213 in A, 180 in B, 14 in C), retaining all 407 tests
 exactly once and leaving over 115 minutes of headroom below the 288-minute
-ceiling in every job.
+ceiling in every job at that point. The expanded FP reference benches now put
+`vec_fp_exec_v512` in B and `vec_fp_exec_reg_v512` in C. The current counts are
+211 in A, 181 in B and 15 in C; all 407 benches still run exactly once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
-and each test's largest elapsed time across the three runs, rounded up to
-seconds. Each job also receives ten minutes for setup and coverage uploads,
+and each unchanged test's largest elapsed time across the three runs, rounded up to
+seconds. Its `vec_fp_exec_refresh` entry records the local measurements and
+calibration for the six expanded FP benches. Each job also receives ten minutes for setup and coverage uploads,
 more than the observed overhead in any of the six jobs. This conservative
 plan changes as follows:
 
@@ -2627,10 +2643,36 @@ plan changes as follows:
 | --- | ---: | ---: | ---: |
 | Before moving the five benches | 322.9 | 172.6 | — |
 | Two-way rebalance | 239.4 | 256.1 | — |
-| Current (three-way split) | 164.1 | 169.1 | 172.4 |
+| Three-way split before the expanded FP cases | 164.1 | 169.1 | 172.4 |
+| Current, including the FP refresh and two moves | 217.85 | 208.05 | 212.50 |
+
+The 2026-12-03 FP refresh used the pinned image, 16 build jobs, a clean build
+before each run, and all four CI coverage modes (`FROST_COVERAGE=1` and
+`FROST_COVERAGE_TOGGLE=1`). Measurements are pytest call durations, including
+simulator compilation, matching the hosted fixture; container startup and
+`make clean` are outside that measure. The largest hosted/local ratio among
+four unchanged reference benches is `20 / 8.78` from `fp_shim`, rounded up to
+2.28. The other references are `fp_engine_equiv`, `vec_unit_offhead_v256` and
+`vec_engine_split_v256`; their measurements and hosted maxima are in the fixture.
+Each refreshed allowance is `ceil(local_seconds * 2.28 * 2.2)`.
+
+| Bench | Local pytest seconds | Planned seconds | Job |
+| --- | ---: | ---: | --- |
+| `vec_fp_exec_v128` | 156.99 | 788 | A |
+| `vec_fp_exec_reg_v128` | 163.14 | 819 | A |
+| `vec_fp_exec_v256` | 246.63 | 1,238 | A |
+| `vec_fp_exec_reg_v256` | 256.50 | 1,287 | A |
+| `vec_fp_exec_v512` | 465.90 | 2,337 | B |
+| `vec_fp_exec_reg_v512` | 479.84 | 2,407 | C |
+
+Keeping all six in A would plan 17,815 seconds, exceeding its 17,280-second
+ceiling. After moving the two VLEN-512 benches, the job plans including setup
+are 13,071, 12,483 and 12,750 seconds: 60.51%, 57.79% and 59.03% of their
+360-minute limits, each below 80%.
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
-exactly one selection and a budget for every unit bench, and enforces the 80%
+exactly one selection and a budget for every unit bench, enforces the calibrated
+2.2 multiplier for the refreshed FP cases, and enforces the 80%
 limit. Refresh the per-test measurements when workloads or compilation costs
 change. The unit entries in
 [ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same planned

@@ -390,7 +390,21 @@ async def floating_point_families(dut: Any) -> None:
         and max(geometry(spec[0], w)[:2]) * lm <= 8 * w
     ]
     rng.shuffle(cases)
-    for n, ((name, f6, f3, code), sew, rm, lm, boundary) in enumerate(cases):
+    reference_cases = len(cases)
+    overlaps: list[
+        tuple[tuple[str, int, int, int | None], int, int, float | int, bool, int]
+    ] = [
+        (spec, w, rm, lm, False, source)
+        for spec in SPECS
+        if spec[0] in {"wadd", "wsub", "wmul"} and spec[2] == 1
+        for w in (16, 32)
+        for rm in range(5)
+        for lm in (1, 2, 4)
+        for source in (1, 2)
+    ]
+    for n, ((name, f6, f3, code), sew, rm, lm, boundary, overlap) in enumerate(
+        [(*case, 0) for case in cases] + overlaps
+    ):
         aw, dw, _, red = geometry(name, sew)
         vlmax = int(vlen // sew * lm)
         vl = rng.choice((0, 1, vlmax, rng.randrange(vlmax + 1))) if boundary else vlmax
@@ -404,14 +418,18 @@ async def floating_point_families(dut: Any) -> None:
         if name in {"add", "macc", "slide1down"} and rng.randrange(2):
             vd = vs2
         if not red and dw > aw and lm >= 1 and rng.randrange(2):
-            # A widening destination may overlap the highest registers of a
-            # source group whose EMUL is at least one.
+            # A narrow source with EMUL >= 1 may occupy the highest registers
+            # of its widening destination group.
             vs2 = vd + int(lm)
         if not red and dw > sew and aw == dw and rng.randrange(2):
             vs2 = vd
         if name.startswith("cvt") and aw > dw and rng.randrange(2):
             # A narrowing result may overlap the lowest part of its source.
             vs2 = vd
+        if overlap:
+            # Exercise each vector source separately, with the other disjoint.
+            vs1 = vd + int(lm) if overlap == 1 else 24
+            vs2 = vd + int(lm) if overlap == 2 else 8
         for r in range(32):
             fw = max(16, sew)
             value = sum(fp_value(rng, fw) << (k * fw) for k in range(vlen // fw))
@@ -450,7 +468,8 @@ async def floating_point_families(dut: Any) -> None:
         else:
             raise AssertionError(f"timeout {name}")
         context = (
-            f"{name} f3={f3} sew={sew} lmul={lm} vl={vl} start={start} vm={vm} rm={rm}"
+            f"{name} f3={f3} sew={sew} lmul={lm} vl={vl} start={start} vm={vm} rm={rm} "
+            f"overlap={overlap}"
         )
         assert activity["inflight"] == 0, f"{context}: idle before lane drained"
         if red:
@@ -478,7 +497,11 @@ async def floating_point_families(dut: Any) -> None:
             assert memory[r] == model.regs[r], (
                 f"{context}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
             )
-    dut._log.info("%d FP instruction/width/LMUL/rounding cases matched", len(cases))
+    dut._log.info(
+        "%d FP instruction/width/LMUL/rounding cases and %d directed source overlaps matched",
+        reference_cases,
+        len(overlaps),
+    )
     assert throughput_checks > 0
     dut._log.info(
         "%d independent-element initiation interval checks", throughput_checks

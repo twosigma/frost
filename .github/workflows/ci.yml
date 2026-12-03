@@ -2058,11 +2058,11 @@ jobs:
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
             timeout_minutes: 140
-          # Two 20-minute task allowances plus ten minutes for setup use
-          # 71.4% of this job. Observed proof/cover maxima: 276.9 s and 43.8 s.
+          # Four 20-minute task allowances plus ten minutes for setup use
+          # 75% of this job; both VRF read latencies run prove and cover.
           - shard: Vector floating-point stream
             pytest_filter: vec_fp_stream
-            timeout_minutes: 70
+            timeout_minutes: 120
           # Vector memory head MMU tasks (strided, indexed, uncached and hold).
           - shard: Vector head MMU
             pytest_filter: vec_head_mmu

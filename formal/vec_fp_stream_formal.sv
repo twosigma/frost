@@ -59,12 +59,14 @@ module vec_fp_lane (
   end
 endmodule
 
-module vec_fp_stream_formal (
+module vec_fp_stream_formal #(
+    parameter bit VRF_REG_DATA = 1'b0
+) (
     input logic clk
 );
   logic past_valid = 1'b0;
   (* anyseq *) logic reset, request, choose;
-  (* anyseq *) logic [2:0] family;
+  (* anyseq *) logic [3:0] family;
   (* anyseq *) logic masked;
   (* anyseq *) logic [6:0] length, restart;
   (* anyseq *) logic [1:0] input_width;
@@ -81,6 +83,7 @@ module vec_fp_stream_formal (
   always @(posedge clk) past_valid <= 1'b1;
   always_comb begin
     assume (input_width >= 1 && input_width <= 3);
+    assume (family <= 11);
     insn = {6'h24, !masked, 5'd8, 5'd24, 3'd1, 5'd16, 7'h57};
     sew  = input_width;
     case (family)
@@ -103,12 +106,27 @@ module vec_fp_stream_formal (
       5: insn[31:26] = 3;
       6: insn[31:26] = 6'h20;
       7: insn[31:26] = 6'h18;
+      8: begin
+        insn[31:26] = 6'h12;
+        insn[19:15] = 20;
+        sew = input_width == 3 ? 2 : input_width;
+      end
+      9: begin
+        insn[31:26] = 6'h17;
+        insn[25] = 0;
+        insn[14:12] = 5;
+      end
+      10, 11: begin
+        insn[31:26] = family == 10 ? 6'h0e : 6'h0f;
+        insn[14:12] = 5;
+      end
       default: ;
     endcase
-    assume (length <= (128 >> ((family == 1 || family == 2) ? sew + 1 : sew)));
+    assume (length <= (128 >> ((family == 1 || family == 2 || family == 8) ? sew + 1 : sew)));
   end
   vec_fp_exec #(
-      .VLEN(128)
+      .VLEN(128),
+      .VRF_REG_DATA(VRF_REG_DATA)
   ) dut (
       .i_clk(clk),
       .i_rst(rst),
@@ -235,6 +253,10 @@ module vec_fp_stream_formal (
       c_flags : cover (flags_valid);
       c_zero_flags : cover (idle && instruction_q && !sent_q);
       c_reuse : cover (valid && instruction_q);
+      c_narrow_write : cover (we && dut.f6 == 6'h12 && dut.vs1 == 20);
+      c_merge_write : cover (we && dut.f6 == 6'h17 && !dut.insn_q[25]);
+      c_slide_up_write : cover (we && dut.f6 == 6'h0e);
+      c_slide_down_write : cover (we && dut.f6 == 6'h0f);
     end
     if (past_valid) begin
       c_reset_live : cover (rst && pending_q >= 4);

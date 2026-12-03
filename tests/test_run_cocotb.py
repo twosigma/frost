@@ -7280,6 +7280,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "vec_fma16",
         "vec_fma32",
         "vec_fma64",
+        "vec_fp_exec_v512",
         "vec_fp_misc32",
         "vec_fp_misc64",
         "vec_head_controls_v256",
@@ -7316,6 +7317,7 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "platform_dma_reset_async",
         "platform_ext_ddr_reset",
         "platform_ext_ddr_reset_link",
+        "vec_fp_exec_reg_v512",
     }
 )
 UNIT_TEST_PARAMS = [

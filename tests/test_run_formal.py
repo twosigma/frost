@@ -73,6 +73,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fp_engine_twin", "fp_engine_twin"): 60,
     ("vec_fp_stream", "prove"): 1200,
     ("vec_fp_stream", "cover"): 1200,
+    ("vec_fp_stream", "prove_reg"): 1200,
+    ("vec_fp_stream", "cover_reg"): 1200,
     ("store_queue_twin", "sq_twin"): 120,
     ("store_queue_twin", "sq_twin_cpu"): 120,
     ("id_stage_kill_equiv", "id_kill_equiv"): 120,
@@ -2244,8 +2246,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_stream.sby",
-        "Vector FP destination tags, write data, byte enables and flags remain owned through drain and reset.",
-        tasks=("prove", "cover"),
+        "Vector FP destination tags, write data, byte enables and flags remain owned through drain and reset with both VRF read latencies.",
+        tasks=("prove", "cover", "prove_reg", "cover_reg"),
     ),
     FormalTarget(
         "fp_engine_twin.sby",
@@ -4208,6 +4210,8 @@ SBY_TASKS = [
     ("bmc_32x32", "Line alignment with 32-byte lines and 32 data bytes."),
     ("cover", "Search for reachable cover scenarios"),
     ("prove", "Prove safety assertions without a depth bound"),
+    ("prove_reg", "Vector FP ownership with registered VRF read data"),
+    ("cover_reg", "Vector FP reachability with registered VRF read data"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
         "bmc_no_prepare_busy",
@@ -6554,6 +6558,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_store_boundary_bmc_sc": "Store boundary",
         "vec_fp_stream_prove": "Vector floating-point stream",
         "vec_fp_stream_cover": "Vector floating-point stream",
+        "vec_fp_stream_prove_reg": "Vector floating-point stream",
+        "vec_fp_stream_cover_reg": "Vector floating-point stream",
     }
     # Shards sized directly from their tasks' allowances plus CI setup; the
     # remaining catch-all shards group short partitions under hang backstops
@@ -6675,10 +6681,19 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     stream_shard = "Vector floating-point stream"
-    assert len(selected_by_shard[stream_shard]) == 2
+    assert len(selected_by_shard[stream_shard]) == 4
     stream_limits = sby_timeouts["vec_fp_stream"]
-    assert stream_limits == {"prove": 1200, "cover": 1200}
-    for task, measured in (("prove", 276.9), ("cover", 43.8)):
+    assert stream_limits == dict.fromkeys(
+        ("prove", "cover", "prove_reg", "cover_reg"), 1200
+    )
+    # Keep the earlier unregistered maxima; the expanded local runs took
+    # 196.1/21.7 s, and the new registered runs took 263.4/28.2 s.
+    for task, measured in (
+        ("prove", 276.9),
+        ("cover", 43.8),
+        ("prove_reg", 263.4),
+        ("cover_reg", 28.2),
+    ):
         assert formal_task_timeout_s("vec_fp_stream", task) == stream_limits[task]
         assert stream_limits[task] >= 2.2 * measured
     assert 5 * (sum(stream_limits.values()) + FORMAL_SHARD_SETUP_S) < (

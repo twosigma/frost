@@ -2925,12 +2925,15 @@ static void special_cases(void)
     ILLEGAL(0x00305073); /* csrrwi zero, fcsr, 0 */
     VT_EQ(VT_CSR_READ(mstatus) & VT_MSTATUS_FS, 0, "illegal FP CSR accesses preserve FS Off");
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16));
+    ILLEGAL(OPV(0, 1, 8, 8, 5, 16)); /* FP_RS scalar operand with FS Off. */
     VT_CSR_WRITE(mstatus, status);
     VT_CSR_WRITE(mstatus, status & ~VT_MSTATUS_VS);
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16));
+    ILLEGAL(OPV(0, 1, 8, 8, 5, 16)); /* FP_RS scalar operand with VS Off. */
     VT_CSR_WRITE(mstatus, status);
     VT_CSR_WRITE(frm, 5);
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16));
+    ILLEGAL(OPV(0, 1, 8, 8, 5, 16)); /* Reserved dynamic rounding mode. */
     VT_CSR_WRITE(frm, 0);
     setvl(~0ul, 0);
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16)); /* FP add has no eight-bit format. */
@@ -2952,6 +2955,9 @@ static void special_cases(void)
     VT_CSR_WRITE(vstart, 1);
     ILLEGAL(OPV(0, 1, 8, 24, 1, 16));
     VT_EQ(vt_trap_vstart, 1, "arithmetic nonzero vstart is reserved");
+    VT_CSR_WRITE(vstart, 1);
+    ILLEGAL(OPV(0, 1, 8, 24, 5, 16));
+    VT_EQ(vt_trap_vstart, 1, "scalar FP arithmetic nonzero vstart is reserved");
     setvl(0, 16);
     VT_CSR_WRITE(vstart, 1);
     __asm__ volatile(".word %1\nfmv.x.d %0,f11"
@@ -2963,6 +2969,54 @@ static void special_cases(void)
 #endif
     vt_trap_clear();
 }
+
+#ifndef VT_SPIKE
+/* The executor's 16-bit broadcast byte cursor requires vstart << log2(EEW/8)
+ * to fit. The CPU supplies only clog2(VLEN) CSR bits and rejects nonzero vstart
+ * on broadcasts. Exercise the standalone overflow values through both guards. */
+static void broadcast_restart_bounds(void)
+{
+    const uint64_t sentinel = 0x5555555555555555ull;
+    for (unsigned width = 1; width <= 3; width++) {
+        const unsigned long overflow = 1ul << (16 - width);
+        const uint64_t scalar = width == 1   ? 0xffffffffffff3c00ull
+                                : width == 2 ? 0xffffffff3f800000ull
+                                             : 0x3ff0000000000000ull;
+        const uint64_t expected = width == 1   ? 0x3c003c003c003c00ull
+                                  : width == 2 ? 0x3f8000003f800000ull
+                                               : scalar;
+        setvl(~0ul, width << 3);
+        VT_CSR_WRITE(fflags, 0);
+        VT_CSR_WRITE(vstart, overflow);
+        VT_EQ(VT_CSR_READ(vstart), 0, "broadcast overflow bit is outside vstart WARL width");
+        vt_trap_clear();
+        __asm__ volatile("fmv.d.x f10, %0" : : "r"(scalar) : "f10", "memory");
+        EMIT(OPV(0x17, 1, 0, 10, 5, 16));
+        VT_EQ(vt_trap_count, 0, "broadcast after truncated vstart executes");
+        VT_EQ(VT_CSR_READ(fflags), 0, "broadcast raises no FP flags");
+        setvl(~0ul, 24);
+        for (unsigned word = 0; word < VEC_VLEN / 64; word++)
+            VT_EQ(extract(16), expected, "broadcast uses zero restart after WARL truncation");
+
+        const unsigned long starts[] = {
+            1, VEC_VLEN - 1, overflow | 1, overflow | (VEC_VLEN - 1), ~0ul};
+        for (unsigned k = 0; k < sizeof(starts) / sizeof(starts[0]); k++) {
+            setvl(~0ul, 24);
+            splat(16, sentinel);
+            setvl(~0ul, width << 3);
+            VT_CSR_WRITE(vstart, starts[k]);
+            VT_EQ(VT_CSR_READ(vstart), starts[k] & (VEC_VLEN - 1), "vstart CSR width bound");
+            ILLEGAL(OPV(0x17, 1, 0, 10, 5, 16));
+            VT_EQ(vt_trap_vstart, starts[k] & (VEC_VLEN - 1), "nonzero broadcast restart traps");
+            VT_EQ(VT_CSR_READ(fflags), 0, "trapped broadcast preserves FP flags");
+            setvl(~0ul, 24);
+            for (unsigned word = 0; word < VEC_VLEN / 64; word++)
+                VT_EQ(extract(16), sentinel, "trapped broadcast preserves destination");
+        }
+    }
+    vt_trap_clear();
+}
+#endif
 
 /* An OPFVF consumer must keep the producer's version across younger writes,
  * and a discarded consumer must not publish data or flags. */
@@ -3179,6 +3233,9 @@ int main(void)
         VT_EQ(vt_trap_count, 0, "legal floating point does not trap");
     }
     special_cases();
+#ifndef VT_SPIKE
+    broadcast_restart_bounds();
+#endif
     scalar_dependencies();
     inference_numerics();
     return vt_finish("vec_fp_test");

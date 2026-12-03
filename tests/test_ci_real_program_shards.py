@@ -526,6 +526,24 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     assert all(
         type(seconds) is int and seconds > 0 for seconds in case_seconds.values()
     )
+    refresh = budgets["vec_fp_exec_refresh"]
+    measured = refresh["local_case_seconds"]
+    assert measured.keys() == {
+        name for name in UNIT_TESTS if name.startswith("vec_fp_exec_")
+    }
+    calibration = refresh["local_calibration_seconds"]
+    assert calibration and not (measured.keys() & calibration.keys())
+    assert all(seconds > 0 for seconds in [*measured.values(), *calibration.values()])
+    # Calibrate to the hosted maxima with the slowest reference ratio, then
+    # keep at least 2.2 times that estimate for each expanded FP bench.
+    measured_scale = max(
+        1.0, *(case_seconds[name] / seconds for name, seconds in calibration.items())
+    )
+    scale = refresh["calibration_scale"]
+    margin = refresh["minimum_multiplier"]
+    assert scale >= measured_scale and margin >= 2.2
+    for name, seconds in measured.items():
+        assert case_seconds[name] >= ceil(margin * scale * seconds), name
     overhead = budgets["job_overhead_seconds"]
     assert type(overhead) is int and overhead >= 0
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]

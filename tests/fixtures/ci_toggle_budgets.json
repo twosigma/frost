@@ -342,7 +342,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 9843,
+      "observed_seconds": 13071,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -351,7 +351,7 @@
       ]
     },
     "Unit Tests B": {
-      "observed_seconds": 10146,
+      "observed_seconds": 12483,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -360,7 +360,7 @@
       ]
     },
     "Unit Tests C": {
-      "observed_seconds": 10343,
+      "observed_seconds": 12750,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
