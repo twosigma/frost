@@ -56,8 +56,12 @@ def test_local_retirement_uses_production_gate() -> None:
     """Check protected-head retirement under a pending interrupt/debug drain."""
     source = (ROOT / "hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv").read_text()
     proof = tokens((ROOT / "formal/coherence_store_boundary_formal.sv").read_text())
+    begin = source.index("  logic trap_mret_commit_hold_q;")
+    end = source.index(";", source.index("  assign trap_mret_commit_hold_q =", begin))
+    assert tokens(source[begin : end + 1]) in proof
     start = source.index(
-        "  always_ff @(posedge i_clk) begin\n    if (i_rst || flush_all) trap_mret_commit_hold_q"
+        "  always_ff @(posedge i_clk) begin\n"
+        "    if (i_rst || flush_all) trap_mret_commit_hold_causes_q"
     )
     excerpt = source[start : source.index("\n\n", start)]
     assert tokens(excerpt) in proof
