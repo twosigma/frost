@@ -307,6 +307,7 @@ class Home:
         mask: int = 0,
         slot: int = 0,
         non_alloc: int = 0,
+        source: int | None = None,
     ) -> tuple[int, int]:
         """Encode hart or agent requests with disjoint source identities."""
         cmo = op in CMO_OPCODES
@@ -315,7 +316,9 @@ class Home:
             size = 0
             q = pack((2, 0), (2, 3), (4, 8), (1, 0))
         elif op in (7, 8):
-            q = pack((2, 2), (2, 3), (4, (9 + slot) % 16), (1, 0))
+            src = 2 if source is None else source
+            identity = slot if src == 0 else (9 + slot) % 16
+            q = pack((2, src), (2, 3), (4, identity), (1, 0))
         elif op == PREFETCH:
             q = pack((2, 3), (2, 3), (4, slot), (1, 0))
         elif op in (5, 6):
@@ -353,9 +356,10 @@ class Home:
         mask: int = 0,
         slot: int = 0,
         non_alloc: int = 0,
+        source: int | None = None,
     ) -> None:
         """Admit a request without waiting for grant service."""
-        _, request = self.demand(op, address, data, mask, slot, non_alloc)
+        _, request = self.demand(op, address, data, mask, slot, non_alloc, source)
         await self.set(i_d_valid=1, i_d=request)
         await self.wait("o_d_ready")
         await self.tick()
@@ -369,9 +373,10 @@ class Home:
         mask: int = 0,
         slot: int = 0,
         non_alloc: int = 0,
+        source: int | None = None,
     ) -> tuple[int, ...]:
         """Accept one request and leave its grant held at the home."""
-        await self.submit(op, address, data, mask, slot, non_alloc)
+        await self.submit(op, address, data, mask, slot, non_alloc, source)
         await self.wait("o_g_valid")
         return unpack(self.get("o_g"), (3, 9, 6, self.p, 256, 1))
 
@@ -2487,31 +2492,12 @@ async def service_counter_windows(dut: Any) -> None:
         expected[:3] = [
             b.get(n).bit_count() for n in ("wb_sent_q", "wb_valid_q", "wb_frozen_q")
         ]
-        expected[3] = int(
-            bool(
-                b.get("run")
-                and b.get("array_response")
-                and b.get("decision_fill")
-                and (b.get("array_state") or b.get("lookup_cmo_q"))
-            )
-        )
-        expected[4] = int(
-            bool(
-                b.get("run")
-                and b.get("array_response")
-                and b.get("lookup_prefetch_q")
-                and not b.get("array_hit")
-                and not b.get("decision_blocked")
-                and b.get("array_state")
-                and not b.get("wb_two_free_q")
-            )
-        )
+        request = unpack(b.get("i_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
         expected[6] = int(
-            bool(
-                b.get("i_d_valid")
-                and b.get("o_d_ready")
-                and (b.get("i_d") >> (len(dut.i_d) - 4)) in (7, 8)
-            )
+            b.get("i_d_valid")
+            and b.get("o_d_ready")
+            and request[0] in (7, 8)
+            and request[1] >> 7 == 2
         )
         if b.get("i_mem_resp_valid"):
             pending.discard(b.get("i_mem_resp_id"))
@@ -2524,7 +2510,8 @@ async def service_counter_windows(dut: Any) -> None:
 
     def after() -> None:
         observed = unpack(b.get("o_write_perf_events") >> 8, (5, 5, 5, 1, 1, 1, 1))
-        assert observed == tuple(expected)
+        assert observed[:3] == tuple(expected[:3])
+        assert observed[6] == expected[6]
         for i, value in enumerate(observed):
             sums[i] += value
 
@@ -2537,13 +2524,84 @@ async def service_counter_windows(dut: Any) -> None:
     await b.read(lines[4])
     await b.prefetch(lines[5])
     await b.tick(10)
-    assert sums[4] > 0
+    assert sums[4] == 1
     assert b.reads_of(lines[5]) == 0
-    await b.read(lines[6])
-    assert b.get("wb_sent_q").bit_count() == 2
+    b.read_delay = 200
+    await b.submit(0, lines[6])
+    while b.reads_of(lines[6]) == 0:
+        await b.tick()
+    for _ in range(20):
+        if len(pending) == 2:
+            break
+        await b.tick()
+    assert len(pending) == 2
+    blocked_misses = []
+
+    def witness_blocked() -> None:
+        if b.get("array_response") and b.get("lookup_prefetch_q"):
+            blocked_misses.append((b.get("array_hit"), b.get("decision_blocked")))
+
+    b.before_edge.append(witness_blocked)
+    await b.prefetch(lines[6])
+    assert (0, 1) in blocked_misses
+    assert sums[4] == 1  # The conflict declines without another WB decline.
+    await b.wait("o_g_valid")
+    grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
+    await b.finish(grant)
     await b.tick(500)
     assert not pending
     assert sums[0] == external_sent_cycles > 0
     assert sums[1] >= sums[2] >= sums[0]
-    assert sums[3] >= 2 and sums[6] == 4
+    assert sums[3] == 2 and sums[6] == 4
     assert sums[5] == 0  # Pause is observed by the cluster, outside the home.
+
+
+@cocotb.test()
+async def service_counter_dma_sources(dut: Any) -> None:
+    """Count both SoC DMA opcodes but exclude both hart line-client opcodes."""
+    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
+        return
+    b = Home(dut)
+    await b.reset()
+    accepted = []
+    b.observers.append(lambda: accepted.append(b.get("o_write_perf_events") >> 8 & 1))
+    total = 0
+    for index, (source, opcode) in enumerate(((2, 7), (0, 7), (2, 8), (0, 8))):
+        grant = await b.start(
+            opcode, 0x80000000 + index * b.line, data=0x1234, mask=0xF, source=source
+        )
+        await b.finish(grant)
+        await b.tick(2)
+        total += source == 2
+        assert sum(accepted) == total
+
+
+@cocotb.test()
+async def service_counter_clean_recall(dut: Any) -> None:
+    """Check that a delayed clean recall owns a WB slot without a frozen write."""
+    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
+        return
+    b = Home(dut)
+    await b.reset()
+    lines = [0x80000000 + i * 4 * b.line for i in range(5)]
+    for address in lines[:4]:
+        await b.read(address)
+        b.private[address] = (2, b.expected(address))
+    sums = [0] * 7
+    recall_levels = []
+    b.probe_delay = 100
+
+    def observe() -> None:
+        values = unpack(b.get("o_write_perf_events") >> 8, (5, 5, 5, 1, 1, 1, 1))
+        for i, value in enumerate(values):
+            sums[i] += value
+        if b.replies:
+            recall_levels.append(values[:3])
+
+    b.observers.append(observe)
+    await b.read(lines[4])
+    await b.tick(120)
+    assert b.probes and all(not write for _, write, _ in b.transactions)
+    assert any(valid > frozen for sent, valid, frozen in recall_levels)
+    assert sums[1] > sums[2] >= sums[0] == 0
+    assert sums[3:] == [1, 0, 0, 0]

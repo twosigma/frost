@@ -1,83 +1,126 @@
 {
   "base_commit": "5d65b43b9d3f8cdf828e4b6a920926fcbf397051",
-  "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
-  "method": "Yosys/slang component equivalence with explicit child and memory interfaces; default PERF_COUNTERS=0",
+  "method": "Yosys/slang explicit component and memory interfaces; PERF_COUNTERS=0",
+  "yosys": "Yosys 0.70 (git sha1 28ba3cb92, Release, Clang /opt/llvm/bin/clang++ 23.1.4)",
+  "source_sha256": {
+    "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83",
+    "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+    "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+    "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+    "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371"
+  },
   "checks": [
     {
-      "component": "coherence_home__cpu_top_cluster_memory_gen_coherent_tier_home",
-      "proven": 65316,
-      "unproven": 0,
-      "log_sha256": "eb1162eaebda97d68a86003b370aee63b7f0edfd3384d7427dd4c65d8eaafd4d"
-    },
-    {
       "component": "coherence_home",
+      "configuration": "home",
       "proven": 64965,
       "unproven": 0,
-      "log_sha256": "1a86e38368c92c5fcf7e5734e039cc57847a906d9ab9343694bfda2d9eeb3096"
-    },
-    {
-      "component": "cpu_ooo__cpu_top_hart_cpu_inst",
-      "proven": 37532,
-      "unproven": 0,
-      "log_sha256": "f9e69511d123450d951b5482a0fb1896532242d693277a9f83186953bb147f41"
-    },
-    {
-      "component": "cpu_top",
-      "proven": 8856,
-      "unproven": 0,
-      "log_sha256": "8e217af7d76953b44bb5efafc8c52175873b3c74047443d648fd0083095d9e39"
-    },
-    {
-      "component": "frost_cache__cpu_top_hart_gen_coherent_tier_hart_cache_l1i",
-      "proven": 12266,
-      "unproven": 0,
-      "log_sha256": "8b9302a8179fdf96df5665d4a5c238589a674970757f11af68768145db4d348c"
-    },
-    {
-      "component": "frost_cluster_memory__cpu_top_cluster_memory",
-      "proven": 7890,
-      "unproven": 0,
-      "log_sha256": "b3cda67cca26137e6481e87d5c9bc7a4b42a1cedd37bf43f042d0d828bc2fef1"
+      "log_sha256": "8a207e27d41ff1b847b75380d8dc587bc93d44a514cc02e493cabd664436da14"
     },
     {
       "component": "frost_cluster_memory",
+      "configuration": "cluster",
       "proven": 7890,
       "unproven": 0,
-      "log_sha256": "03362338baa3e049bea2d4f8b75296bd38a39899dc80bb0955d44416e3bfa753"
+      "log_sha256": "9b8dc7b430c36f40bd300b5f7e8bee1e3eacbaa4ba3e73b88e4ae0dbabfd1131"
     },
     {
-      "component": "frost_hart__cpu_top_hart",
+      "component": "frost_cluster_memory",
+      "configuration": "cluster_coherent",
+      "proven": 8908,
+      "unproven": 0,
+      "log_sha256": "728fa3740540cdf468daea870aa1c4c44d02b3ceb9cd9d2e8a111369190b10dd"
+    },
+    {
+      "component": "frost_cache$cpu_top.hart.gen_coherent_tier.hart_cache.l1i",
+      "configuration": "cpu",
+      "proven": 12266,
+      "unproven": 0,
+      "log_sha256": "b5247969a46e0591900659a36ab7e3fe6a517b419118769290d884182c2d327a"
+    },
+    {
+      "component": "coherence_home$cpu_top.cluster_memory.gen_coherent_tier.home",
+      "configuration": "cpu",
+      "proven": 65316,
+      "unproven": 0,
+      "log_sha256": "892778cd12a84f685aebf63c4b91b98e8d9de083e32bd2f3707dfdaae3f37f98"
+    },
+    {
+      "component": "frost_cluster_memory$cpu_top.cluster_memory",
+      "configuration": "cpu",
+      "proven": 7890,
+      "unproven": 0,
+      "log_sha256": "022ec0d372ae54a414729b6f91d372f0abae16d26d91c985bd65a6cd6a13567a"
+    },
+    {
+      "component": "cpu_ooo$cpu_top.hart.cpu_inst",
+      "configuration": "cpu",
+      "proven": 37532,
+      "unproven": 0,
+      "log_sha256": "0c10423df5ae384dabc50d47e165562940e54faedc3dde910b19975f5b50234a"
+    },
+    {
+      "component": "frost_hart$cpu_top.hart",
+      "configuration": "cpu",
       "proven": 7916,
       "unproven": 0,
-      "log_sha256": "d469b3dd40f46ac1a773d51b9d15f21a3818cba1ad580097d720357493f23073"
+      "log_sha256": "42b6a975dbd1b8ebcd7c7d93bbaf39173b04a00d576943c2c217cd908633729a"
+    },
+    {
+      "component": "cpu_top",
+      "configuration": "cpu",
+      "proven": 8856,
+      "unproven": 0,
+      "log_sha256": "7fa1f880c0d52c70a4da516ec1ec2f4690d3870b4759c0b84a0650ea8276d518"
+    },
+    {
+      "component": "frost_cache$cpu_top.hart.gen_coherent_tier.hart_cache.l1i",
+      "configuration": "cpu_coherent",
+      "proven": 12266,
+      "unproven": 0,
+      "log_sha256": "5c325546e174b81e8c51e46db1db0833b10e27d703e2c324dc05ac8820a8a9e6"
+    },
+    {
+      "component": "coherence_home$cpu_top.cluster_memory.gen_coherent_tier.home",
+      "configuration": "cpu_coherent",
+      "proven": 65316,
+      "unproven": 0,
+      "log_sha256": "8443ba04dd0e7dad163a3e5eaf658ebb374dc27434d52d19e1ca5a163007be43"
+    },
+    {
+      "component": "frost_cluster_memory$cpu_top.cluster_memory",
+      "configuration": "cpu_coherent",
+      "proven": 8908,
+      "unproven": 0,
+      "log_sha256": "06e463de255f3d8dd7a4068317ad8fa53a48416b671b9688734f96da843d0b74"
+    },
+    {
+      "component": "cpu_ooo$cpu_top.hart.cpu_inst",
+      "configuration": "cpu_coherent",
+      "proven": 37532,
+      "unproven": 0,
+      "log_sha256": "2820239b7408698b54549da2ed693b26ea6529d7504de384e0a5a428b13405f3"
+    },
+    {
+      "component": "frost_hart$cpu_top.hart",
+      "configuration": "cpu_coherent",
+      "proven": 7916,
+      "unproven": 0,
+      "log_sha256": "783a2f60b6c4412f0479cb40d17ea03dc27c34e2a674dfd9d6e0cae643efec28"
+    },
+    {
+      "component": "cpu_top",
+      "configuration": "cpu_coherent",
+      "proven": 8856,
+      "unproven": 0,
+      "log_sha256": "7c3a1e453d359f3d83e7aec7aa255a3c2f8ca9a53e0844f3253625cfdb247c26"
     }
   ],
   "aggregator_absent": true,
-  "reference_files_identical": 369,
-  "tool_versions": {
-    "yosys": "0.70",
-    "verilator": "5.054 2026-11-01"
-  },
-  "source_sha256": {
-    "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
-    "hw/rtl/lib/cache/coherence_home.sv": "948ae2551c269a15b6d33aba200fd36073e077bdaedb1627bd653dbca70d6793",
-    "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
-    "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
-    "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
-  },
-  "proof_contract": {
-    "child_outputs": "common arbitrary inputs",
-    "child_inputs": "compared outputs",
-    "memories": "all address/data/enable interfaces compared, parameters and initial contents matched",
-    "new_event_bits": "zero on default producers; arbitrary and ignored by default CPU consumers",
-    "check_assert": true,
-    "undriven_net_substitution": false,
-    "induction_steps": 2
-  },
   "unchanged_child_source_premise_checked": true,
   "negative_control": {
     "changed_output": "coherence_home.o_d_ready",
     "expected_failure": true,
-    "log_sha256": "cf81a2be0a2d109eacd709d398628832e2bcfb1abc656fd0955beca3c8b1744a"
+    "log_sha256": "1d8a5c2fea633d917688252d6c6b263b167eddbdd12d370c13123856de3c4b1c"
   }
 }

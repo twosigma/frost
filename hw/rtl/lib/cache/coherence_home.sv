@@ -2455,6 +2455,7 @@ module coherence_home #(
             lookup_prefetch_q && !array_hit && !decision_blocked &&
             array_state != coherence_pkg::Invalid && !wb_two_free_q;
         o_write_perf_events.dma_accepted <= i_d_valid && o_d_ready &&
+            (request_q(i_d) >> 7) == 2 &&
             (request_opcode(i_d) == coherence_pkg::DMARead ||
              request_opcode(i_d) == coherence_pkg::DMAWrite);
       end

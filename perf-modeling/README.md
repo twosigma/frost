@@ -609,10 +609,17 @@ The CPU-clock cases are controlled ablations of the current implementation, with
 `capture_workloads.py` mirrors `sw/apps/copy_pair` and `sw/apps/dram_timing`:
 physical regions, scaling, opaque-zero chase dependencies, unscaled line
 offsets, row permutations and seven-load bank groups. `build_capture` emits
-one window's operations; `build_preparation` emits its untimed priming or
-warm pass. For a second half it includes the first half's preparation and
-operations; run the result on the same hierarchy. Do not substitute a
-checkerboard of dirty cache lines. `dma_schedule` describes each window's
+one window's operations. `build_preparation(ProgramBuilder, name, shift)`
+returns named preparation phases. Execute each phase's `operations` on the
+same hierarchy and drain the store queue, miss records, fills and DDR writes
+before the next phase; retirement alone is insufficient. The L2 chase starts
+with clean priming, then a warm pass. A second half includes priming and the
+first half, each followed by a drain. The executable also reads counters
+between halves; these are separate windows with retained cache contents,
+not a continuous stream. Do not concatenate preparation and measured work
+in one operation list or substitute a checkerboard of dirty cache lines.
+Seven-bank and one-bank groups change rows on every bank access, across all
+scales, while preserving seven distinct L1 sets and unique lines. `dma_schedule` describes each window's
 single-transfer or periodic traffic and mandatory final abort/drain.
 Executing those schedules requires a DMA-capable model; the current model
 cannot predict the DMA cases. The scalar arithmetic is representative;

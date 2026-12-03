@@ -125,7 +125,6 @@ static void dma_end(unsigned mode, capture_result_t *r)
 {
     if (!mode)
         return;
-    __asm__ volatile("csrc mstatus,%0\ncsrc mie,%1" ::"r"(8), "r"(0x80) : "memory");
     set_timer_cmp(UINT64_MAX);
     uint32_t status = dma_engine_status();
     r->dma_busy_end = !!(status & DMA_ENGINE_STATUS_BUSY);
@@ -152,16 +151,16 @@ static void run(const char *first,
                 unsigned mode)
 {
     unsigned halves = second ? 2 : 1;
+    capture_prime(dirty, COPY_PAIR_SHIFT);
     if (kind == Chase && !dirty && src == ADDR(0x9f000000u))
         capture_sink = capture_chase((volatile uint64_t *) src, bytes / 8, SIZE(16384));
-    else
-        capture_prime(dirty, COPY_PAIR_SHIFT);
     for (unsigned half = 0; half < halves; ++half) {
         capture_result_t *r = &result[half];
         if (mode)
             dma_prepare(mode);
-        capture_begin(r);
+        capture_prepare(r);
         dma_begin(mode);
+        capture_begin(r);
         uint64_t start = rdcycle64();
         pair_window_begin();
         uintptr_t s = src + half * bytes, d = dst + half * bytes;
@@ -177,6 +176,10 @@ static void run(const char *first,
             capture_sink =
                 capture_stride((volatile uint64_t *) s, bytes, kind == Stride16 ? 16 : 32);
         pair_window_end();
+        /* Mask before the final cycle read: all handler work belongs to the
+         * measured interval, while status/abort/drain follows the snapshot. */
+        if (mode)
+            __asm__ volatile("csrc mstatus,%0\ncsrc mie,%1" ::"r"(8), "r"(0x80) : "memory");
         r->cycles = rdcycle64() - start;
         capture_end_sample(r);
         dma_end(mode, r);

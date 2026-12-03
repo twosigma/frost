@@ -34,6 +34,7 @@ static uint32_t permutation[2048];
 static uint32_t histogram[512];
 static uint16_t deltas[4096];
 static uint32_t overflows;
+static unsigned failures;
 static capture_result_t result;
 
 /* Bit positions describe bytes within the cached physical window. Scaling
@@ -76,15 +77,16 @@ __attribute__((noipa)) static uint32_t sampled_chase(void)
     return x;
 }
 
-/* Seven destinations use seven 32-byte L1 sets. Different groups use fresh
- * rows; neither configuration can turn its repeated loads into cache hits. */
+/* Seven destinations use seven 32-byte L1 sets. Every group changes the
+ * row in every participating bank. Columns advance on each row-set pass,
+ * keeping all lines fresh while exercising row activation in both cases. */
 __attribute__((noipa)) static uint64_t banks_kernel(unsigned one_bank)
 {
     uint64_t sum = 0;
     for (unsigned group = 0; group < HOPS / 7; ++group) {
         uintptr_t base = ADDR(0x82000000u);
-        unsigned row = group / 128 * 7;
-        unsigned col = group & 127;
+        unsigned row = (group % SIZE(32u)) * 7;
+        unsigned col = group / SIZE(32u);
         uintptr_t a[7];
         for (unsigned lane = 0; lane < 7; ++lane)
             a[lane] = row_address(base, row + lane, (col + lane) & 127, one_bank ? 0 : lane);
@@ -103,6 +105,7 @@ __attribute__((noipa)) static uint64_t banks_kernel(unsigned one_bank)
 static void run(const char *name, unsigned kind)
 {
     capture_prime(kind == 1, DRAM_TIMING_SHIFT);
+    capture_prepare(&result);
     capture_begin(&result);
     uint64_t start = rdcycle64();
     pair_window_begin();
@@ -118,6 +121,7 @@ static void run(const char *name, unsigned kind)
         capture_sink = banks_kernel(kind == 6);
     pair_window_end();
     result.cycles = rdcycle64() - start;
+    failures += !result.cycles;
     capture_end(&result);
     unsigned count = kind < 5 ? HOPS : (HOPS / 7) * 7;
     capture_print(name, count, count * 8, &result);
@@ -159,6 +163,6 @@ int main(void)
         run("seven_banks", 5);
         run("one_bank", 6);
     }
-    uart_printf(result.cycles && !overflows ? "<<PASS>>\n" : "<<FAIL>>\n");
-    return !result.cycles || overflows;
+    uart_printf(!failures && !overflows ? "<<PASS>>\n" : "<<FAIL>>\n");
+    return failures || overflows;
 }

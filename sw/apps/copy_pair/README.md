@@ -30,13 +30,14 @@ write kernels check the group index. Clean priming reads 4 MiB at 0x90000000;
 dirty priming writes 4 MiB at 0x90400000. A separate clean read at 0x90800000
 evicts initialized sources. Every chase uses seed 0x13579bd and an opaque
 AND-to-zero after each load, retaining load dependence without depending on
-initial DDR contents. The L2 chase repeats its 1 MiB sequence before capture.
+initial DDR contents. The L2 chase always starts with clean priming and repeats its 1 MiB sequence before capture, including when groups are combined.
 
 DMA fills begin at 0x88000000 and move 16 MiB, doubled by each increment of
 `COPY_PAIR_DMA_LEN_SHIFT` (0..3). A periodic transfer copies 512 bytes from
 0xB6000000 to 0xB7000000 every 32,768 cycles. All transfers use single 32-byte
-beats. Each window records completed lines and the final busy flag, disables
-interrupts, aborts outstanding DMA, waits for idle and acknowledges it before
+beats. Each window masks interrupts before its final cycle read and counter
+snapshot, then records completed lines and the final busy flag, aborts
+outstanding DMA, waits for idle and acknowledges it before
 another kernel's priming. A zero busy flag invalidates continuous-overlap
 interpretation; retain the result and repeat with a longer transfer.
 `isr_cycles` measures the C interrupt body. Include the executable's register
@@ -46,18 +47,34 @@ invalidates the periodic schedule. Transfer errors stop the program.
 The named RTL captures additionally print `CAPTURE_ISR` observations. Their
 cost spans the last normal retirement before entry through the first normal
 retirement after return, including any adjacent normal stalls. This provides
-a conservative whole-handler bound, including a final interrupt during exit
-bookkeeping. A bound above the limit does not establish the duty gate.
+a conservative whole-handler bound. Interrupts are masked before exit
+bookkeeping begins. A bound above the limit does not establish the duty gate.
 
 Each `PAIR` line reports payload bytes, counted movement, kernel cycles,
 instructions, HPM3..8, DMA observations and every reported profiling counter.
 Copies count both source and destination bytes; strides count the 8-byte loads.
 Chases report hops in `bytes` and eight bytes per hop in `moved`. HPM selectors
 are 3, 4, 21, 20, 7 and 8.
-`pc` is absent when `mperfcount` is zero. The counter windows include snapshot
-readout and bookkeeping; `cycles` brackets only the kernel and its two empty
-marker calls. Half results are retained until both halves finish, so UART
-output and data checks do not disturb the second half.
+`CAPTURE ... framing=2` identifies the measurement boundaries. Instret and
+HPM3..8 are sampled beside the cycle reads. Cache counters pc[106..140] use
+the current and preceding snapshot banks; their readout happens after the
+end snapshot. Legacy counters pc[0..105] lack a preceding bank and remain
+diagnostics that include setup; do not compare them to kernel-only predictions.
+The cycle interval includes the two empty marker calls and interrupt masking.
+
+Before priming returns and before every window, FENCE drains hart stores and
+software polls L1D-miss, L2-fill and L2-writeback-valid occupancy integrals
+(pc[119], pc[120], pc[135]). All three must remain unchanged across snapshots
+separated by at least 256 cycles. A 2^24-cycle timeout fails the program. The
+141-counter build is required. Named RTL runs independently check that no
+writeback remains at `capture_quiescent`, and print `CAPTURE_QUIESCENT` and
+`CAPTURE_WINDOW` retirement observations to check the instruction framing.
+
+Each half has a drained phase boundary. The readout and next preparation
+separate the halves; half 2 retains cache contents but has no outstanding
+work from half 1. Model preparation must drain after each phase on the same
+hierarchy. Half results are retained until both finish, so UART output and
+data checks occur after both halves.
 
 `pair_window_begin` and `pair_window_end` provide instruction-capture symbols.
 Save the executable and disassembly with each capture: compiler changes can
@@ -68,4 +85,8 @@ DMA duty and repeatability limits are analysis gates, separate from data validit
 windows selected by the printed mask and all 141 counters. It preserves raw
 records and sampled deltas and rejects incomplete output. Periodic duty remains
 unset without a complete handler observation. Repetition statistics separate
-the two applications even where they use the same kernel name.
+applications, scale, kernel mask, DMA length and service setting. Use
+`--check-gates --min-runs 5` at session end: exit 1 means a failed gate,
+3 requests more repetitions, 4 means missing whole-handler duty evidence,
+and only 0 accepts the session. Without `--check-gates`, the command only
+validates and records output; it does not accept the analysis gates.

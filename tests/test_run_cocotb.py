@@ -937,6 +937,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_BYTES=268435456",
         ),
         extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
             ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x007"),
             ("COCOTB_MAX_CYCLES", "120000000"),
         ),
@@ -956,6 +957,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_BYTES=268435456",
         ),
         extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
             ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x018"),
             ("COCOTB_MAX_CYCLES", "120000000"),
         ),
@@ -975,6 +977,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_BYTES=268435456",
         ),
         extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
             ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x020"),
             ("COCOTB_MAX_CYCLES", "120000000"),
         ),
@@ -995,6 +998,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         extra_env=(
             ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("FROST_CAPTURE_REQUIRE_DMA", "1"),
             ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x040"),
             ("COCOTB_MAX_CYCLES", "120000000"),
         ),
@@ -1015,6 +1019,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         extra_env=(
             ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("FROST_CAPTURE_REQUIRE_DMA", "1"),
             ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x080"),
             ("COCOTB_MAX_CYCLES", "120000000"),
         ),
@@ -1034,6 +1039,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_BYTES=268435456",
         ),
         extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
             ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x100"),
             ("COCOTB_MAX_CYCLES", "120000000"),
         ),
@@ -1053,6 +1059,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_BYTES=268435456",
         ),
         extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
             ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x003"),
             ("COCOTB_MAX_CYCLES", "120000000"),
         ),
@@ -1072,6 +1079,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_BYTES=268435456",
         ),
         extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
             ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x00c"),
             ("COCOTB_MAX_CYCLES", "120000000"),
         ),
@@ -1091,6 +1099,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_BYTES=268435456",
         ),
         extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
             ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x010"),
             ("COCOTB_MAX_CYCLES", "120000000"),
         ),
@@ -1110,6 +1119,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GDDR_MODEL_BYTES=268435456",
         ),
         extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
             ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x020"),
             ("COCOTB_MAX_CYCLES", "120000000"),
         ),

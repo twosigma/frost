@@ -410,7 +410,7 @@ increment register. Totals and snapshot deltas are unaffected.
 | 137 | 31 | `L2_WB_ALLOC` | event | A fill reserves a writeback slot |
 | 138 | 32 | `L2_PREFETCH_DECLINED_WB` | event | A prefetch miss with `!decision_blocked` finds a valid victim and fewer than two free slots |
 | 139 | 33 | `L2_PREFETCH_PAUSE_CYCLES` | cycle | The registered prefetch pause is asserted |
-| 140 | 34 | `L2_DMA_ACCEPTED` | event | A DMA request is accepted at the home D port |
+| 140 | 34 | `L2_DMA_ACCEPTED` | event | A source-2 coherent DMA read/write is accepted at the home D port; excludes the hart's source-0 line client |
 
 Access accounting is an exact partition:
 

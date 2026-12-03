@@ -859,3 +859,22 @@ async def test_service_counter_sums_and_snapshots(dut: Any) -> None:
         assert await _read_counter(dut, index) == expected
     for index in range(106, 134):
         assert await _read_counter(dut, index) == 0
+
+    # A second capture advances every service counter and retains all seven
+    # preceding values, including level sums greater than a single event.
+    extra = (2, 3, 2, 1, 0, 1, 1)
+    _drive_cache_perf_events(
+        dut, {"l2_" + name: value for name, value in zip(fields, extra)}
+    )
+    await _advance_cycle(dut)
+    await _finish_event_pipeline(dut)
+    await _capture_snapshot(dut)
+    baseline = (3, 5, 3, 2, 2, 2, 2)
+    for index, (before, increment) in enumerate(zip(baseline, extra), 134):
+        assert await _read_counter(dut, index) == before + increment
+    dut.i_perf_cache_previous_select.value = 1
+    for index, expected in enumerate(baseline, 134):
+        assert await _read_counter(dut, index) == expected
+    dut.i_perf_cache_previous_select.value = 0
+    for index, (before, increment) in enumerate(zip(baseline, extra), 134):
+        assert await _read_counter(dut, index) == before + increment

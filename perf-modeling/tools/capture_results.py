@@ -20,6 +20,7 @@ import hashlib
 import json
 import re
 import statistics
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -81,15 +82,21 @@ def read_capture(path: Path) -> dict[str, Any]:
         raise ValueError(f"{path.name}: no final success marker")
     if re.search(r"<<FAIL>>|ERROR word=|trap=", text):
         raise ValueError(f"{path.name}: failed data or trap check")
-    counts = re.findall(r"CAPTURE pc_count=(\d+)", text)
+    counts = re.findall(r"CAPTURE pc_count=(\d+) framing=2$", text, re.M)
     if counts != ["141"]:
-        raise ValueError(f"{path.name}: require one execution with 141 counters")
+        raise ValueError(
+            f"{path.name}: require one framing=2 execution with 141 counters"
+        )
     headers = re.findall(
         r"^(COPY_PAIR|DRAM_TIMING) shift=(\d+) kernels=([0-9a-fA-F]+)\b", text, re.M
     )
     if len(headers) != 1:
         raise ValueError(f"{path.name}: missing or duplicate program header")
     app, shift, mask_text = headers[0]
+    dma_lengths = re.findall(r"^COPY_PAIR .* dma_len_shift=(\d+)$", text, re.M)
+    dma_len_shift = int(dma_lengths[0]) if dma_lengths else 0
+    if dma_len_shift > 3 or len(dma_lengths) > 1:
+        raise ValueError(f"{path.name}: invalid DMA length setting")
     groups = COPY_GROUPS if app == "COPY_PAIR" else DRAM_GROUPS
     mask = int(mask_text, 16)
     if not 0 <= int(shift) <= 3 or not 0 < mask < (1 << len(groups)):
@@ -156,6 +163,22 @@ def read_capture(path: Path) -> dict[str, Any]:
                 and row["handler_duty_upper_bound"] < 0.005
                 and row["refused_starts"] == 0
             )
+    windows = re.findall(r"^CAPTURE_WINDOW window=(\d+) instret=(\d+)$", text, re.M)
+    quiet = re.findall(r"^CAPTURE_QUIESCENT checks=(\d+)$", text, re.M)
+    if windows or quiet:
+        if (
+            [int(row[0]) for row in windows] != list(range(len(records)))
+            or len(quiet) != 1
+            or int(quiet[0]) < len(records)
+        ):
+            raise ValueError(
+                f"{path.name}: incomplete quiescence or retirement observations"
+            )
+        for row, (_, retired) in zip(records, windows):
+            # Allow the short CSR/marker boundary, never a profiling-bank readout.
+            if abs(row["instret"] - int(retired)) > 256:
+                raise ValueError(f"{path.name}: instruction window contains extra work")
+            row["observed_instret"] = int(retired)
     samples = None
     if "refresh_samples" in expected_names:
         hist = re.findall(r"^HIST bins=512 overflow=(\d+) values=([\d,]+)$", text, re.M)
@@ -177,7 +200,8 @@ def read_capture(path: Path) -> dict[str, Any]:
     matched = re.fullmatch(r"(.+)_L(38|80|160)\.log", path.name)
     if matched and matched[1] in GROUPS:
         if (
-            len(records) != GROUPS[matched[1]]
+            not windows
+            or len(records) != GROUPS[matched[1]]
             or mask != MASKS[matched[1]]
             or app.lower() != matched[1].split("_main_")[0]
             or int(shift) != 3
@@ -190,6 +214,9 @@ def read_capture(path: Path) -> dict[str, Any]:
         "application": app.lower(),
         "shift": int(shift),
         "kernel_mask": mask,
+        "dma_len_shift": dma_len_shift,
+        "framing": 2,
+        "quiescent_checks": int(quiet[0]) if quiet else None,
         "records": records,
         "samples": samples,
     }
@@ -197,14 +224,22 @@ def read_capture(path: Path) -> dict[str, Any]:
 
 def summarize(captures: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Compute spread within each kernel and service setting, preserving all runs."""
-    groups: dict[tuple[str, str, int | None], list[int]] = defaultdict(list)
+    groups: dict[tuple[Any, ...], list[int]] = defaultdict(list)
     for capture in captures:
-        for row in capture["records"]:
-            groups[(capture["application"], row["kernel"], capture["latency"])].append(
-                row["cycles"]
+        setting = tuple(
+            capture[key]
+            for key in (
+                "application",
+                "shift",
+                "kernel_mask",
+                "dma_len_shift",
+                "latency",
             )
+        )
+        for row in capture["records"]:
+            groups[(*setting, row["kernel"])].append(row["cycles"])
     result = []
-    for (application, kernel, latency), values in sorted(
+    for (application, shift, mask, dma_len_shift, latency, kernel), values in sorted(
         groups.items(), key=lambda item: str(item[0])
     ):
         median = statistics.median(values)
@@ -212,6 +247,9 @@ def summarize(captures: list[dict[str, Any]]) -> list[dict[str, Any]]:
         result.append(
             {
                 "application": application,
+                "shift": shift,
+                "kernel_mask": mask,
+                "dma_len_shift": dma_len_shift,
                 "kernel": kernel,
                 "latency": latency,
                 "runs": len(values),
@@ -223,13 +261,55 @@ def summarize(captures: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+def assess(captures: list[dict[str, Any]], min_runs: int) -> dict[str, Any]:
+    """Keep failures, repeat requests and missing duty bounds distinct from acceptance."""
+    failed, repeat, unmeasured = [], [], []
+    for capture in captures:
+        for row in capture["records"]:
+            label = f"{capture['log']}:{row['kernel']}"
+            if not row["continuous_overlap_valid"]:
+                failed.append(f"{label}: continuous DMA ended early")
+            if row["refused_starts"]:
+                failed.append(f"{label}: refused DMA start")
+            if row["periodic_duty_valid"] is False:
+                failed.append(
+                    f"{label}: whole-handler duty exceeds limit or no interrupt"
+                )
+            elif row["periodic_duty_valid"] is None:
+                unmeasured.append(f"{label}: whole-handler duty is unmeasured")
+    for row in summarize(captures):
+        label = f"{row['application']}:{row['kernel']}:{row['latency']}"
+        if row["runs"] < min_runs:
+            repeat.append(f"{label}: need at least {min_runs} identical executions")
+        elif row["more_repetitions"]:
+            if row["runs"] < 15:
+                repeat.append(f"{label}: spread exceeds limit; retain 15 executions")
+            else:
+                failed.append(f"{label}: spread exceeds limit after 15 executions")
+    code = 1 if failed else 3 if repeat else 4 if unmeasured else 0
+    return {
+        "exit_code": code,
+        "failed": failed,
+        "repeat": repeat,
+        "unmeasured": unmeasured,
+    }
+
+
 def main() -> None:
     """Write validated records or fail before any calibration consumes them."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--require-matrix", action="store_true")
+    parser.add_argument(
+        "--check-gates",
+        action="store_true",
+        help="exit 1 on failed gates, 3 for repeats, 4 for unmeasured duty",
+    )
+    parser.add_argument("--min-runs", type=int, default=1)
     args = parser.parse_args()
+    if not 1 <= args.min_runs <= 15:
+        parser.error("--min-runs must be between 1 and 15")
     if args.require_matrix:
         required = {
             f"{entry}_L{latency}.log" for entry in GROUPS for latency in (38, 80, 160)
@@ -242,13 +322,22 @@ def main() -> None:
     except ValueError as error:
         parser.error(str(error))
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    gates = assess(captures, args.min_runs)
     args.out.write_text(
-        json.dumps({"captures": captures, "summary": summarize(captures)}, indent=2)
+        json.dumps(
+            {"captures": captures, "summary": summarize(captures), "gates": gates},
+            indent=2,
+        )
         + "\n"
     )
     print(
-        f"Validated {len(captures)} executions, {sum(len(c['records']) for c in captures)} windows"
+        f"Recorded {len(captures)} executions, {sum(len(c['records']) for c in captures)} windows"
     )
+    if args.check_gates:
+        for group in ("failed", "repeat", "unmeasured"):
+            for reason in gates[group]:
+                print(f"{group}: {reason}")
+        sys.exit(gates["exit_code"])
 
 
 if __name__ == "__main__":

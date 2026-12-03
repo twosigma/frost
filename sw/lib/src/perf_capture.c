@@ -44,35 +44,40 @@ void capture_init(void)
         for (;;) {
         }
     }
-    uart_printf("CAPTURE pc_count=%u\n", capture_counter_count);
+    uart_printf("CAPTURE pc_count=%u framing=2\n", capture_counter_count);
 }
 
-static void counters(uint64_t *pc, uint64_t *hpm, uint64_t *instret)
+/* The legacy block has no preceding bank. Read it before the tight
+ * instruction/HPM/cache window; its deltas remain setup-inclusive diagnostics. */
+void capture_prepare(capture_result_t *r)
 {
+    capture_quiesce();
+    r->dma_lines = r->dma_busy_end = r->refused_starts = 0;
+    r->isr_cycles = 0;
     csr_write_imm(CSR_MPERFCTL, 1);
-    *instret = rdinstret64();
-    hpm[0] = csr_read_imm(0xB03);
-    hpm[1] = csr_read_imm(0xB04);
-    hpm[2] = csr_read_imm(0xB05);
-    hpm[3] = csr_read_imm(0xB06);
-    hpm[4] = csr_read_imm(0xB07);
-    hpm[5] = csr_read_imm(0xB08);
-    for (uint32_t i = 0; i < capture_counter_count; ++i) {
+    for (uint32_t i = 0; i < capture_counter_count && i < TOMASULO_PROFILE_LEGACY_COUNTER_COUNT;
+         ++i) {
         csr_write_imm(CSR_MPERFSEL, i);
-        pc[i] = tomasulo_profile_read_selected_counter64();
+        r->pc[i] = tomasulo_profile_read_selected_counter64();
     }
 }
 
 void capture_begin(capture_result_t *r)
 {
-    r->dma_lines = r->dma_busy_end = r->refused_starts = 0;
-    r->isr_cycles = 0;
-    counters(r->pc, r->hpm, &r->instret);
+    /* Refresh the cache baseline after legacy readout and DMA setup. No
+     * counter array is read between this snapshot and the kernel. */
+    csr_write_imm(CSR_MPERFCTL, 1);
+    r->instret = rdinstret64();
+    r->hpm[0] = csr_read_imm(0xB03);
+    r->hpm[1] = csr_read_imm(0xB04);
+    r->hpm[2] = csr_read_imm(0xB05);
+    r->hpm[3] = csr_read_imm(0xB06);
+    r->hpm[4] = csr_read_imm(0xB07);
+    r->hpm[5] = csr_read_imm(0xB08);
 }
 
 void capture_end_sample(capture_result_t *r)
 {
-    csr_write_imm(CSR_MPERFCTL, 1);
     r->instret = rdinstret64() - r->instret;
     r->hpm[0] = csr_read_imm(0xB03) - r->hpm[0];
     r->hpm[1] = csr_read_imm(0xB04) - r->hpm[1];
@@ -80,20 +85,74 @@ void capture_end_sample(capture_result_t *r)
     r->hpm[3] = csr_read_imm(0xB06) - r->hpm[3];
     r->hpm[4] = csr_read_imm(0xB07) - r->hpm[4];
     r->hpm[5] = csr_read_imm(0xB08) - r->hpm[5];
+    csr_write_imm(CSR_MPERFCTL, 1);
 }
 
 void capture_end_read(capture_result_t *r)
 {
     for (unsigned i = 0; i < capture_counter_count; ++i) {
         csr_write_imm(CSR_MPERFSEL, i);
-        r->pc[i] = tomasulo_profile_read_selected_counter64() - r->pc[i];
+        uint64_t end = tomasulo_profile_read_selected_counter64();
+        r->pc[i] = i < TOMASULO_PROFILE_LEGACY_COUNTER_COUNT ? end - r->pc[i] : end;
     }
+    csr_write_imm(CSR_MPERFCTL, 2);
+    for (unsigned i = TOMASULO_PROFILE_LEGACY_COUNTER_COUNT; i < capture_counter_count; ++i) {
+        csr_write_imm(CSR_MPERFSEL, i);
+        r->pc[i] -= tomasulo_profile_read_selected_counter64();
+    }
+    csr_write_imm(CSR_MPERFCTL, 0);
 }
 
 void capture_end(capture_result_t *r)
 {
     capture_end_sample(r);
     capture_end_read(r);
+}
+
+__attribute__((noipa)) void capture_quiescent(void)
+{
+    __asm__ volatile("" ::: "memory");
+}
+
+void capture_quiesce(void)
+{
+    /* FENCE drains the hart's stores, not the home's asynchronous writebacks.
+     * Require unchanged outstanding-slot integrals across a quiet interval.
+     * Include fills so a delayed fill cannot allocate a WB just after exit. */
+    __asm__ volatile("fence rw,rw" ::: "memory");
+    if (capture_counter_count <= TOMASULO_PERF_L2_WB_VALID_CYCLES_SUM) {
+        uart_printf("<<FAIL>> memory-service counters required\n");
+        for (;;) {
+        }
+    }
+    const unsigned selectors[] = {TOMASULO_PERF_L1D_MISS_CYCLES_SUM,
+                                  TOMASULO_PERF_L2_MISS_CYCLES_SUM,
+                                  TOMASULO_PERF_L2_WB_VALID_CYCLES_SUM};
+    uint64_t previous[3], current[3];
+    uint64_t timeout = rdcycle64();
+    unsigned quiet = 0;
+    for (;;) {
+        csr_write_imm(CSR_MPERFCTL, 1);
+        for (unsigned i = 0; i < 3; ++i) {
+            csr_write_imm(CSR_MPERFSEL, selectors[i]);
+            current[i] = tomasulo_profile_read_selected_counter64();
+        }
+        if (quiet && current[0] == previous[0] && current[1] == previous[1] &&
+            current[2] == previous[2])
+            break;
+        for (unsigned i = 0; i < 3; ++i)
+            previous[i] = current[i];
+        quiet = 1;
+        uint64_t start = rdcycle64();
+        while (rdcycle64() - start < 256) {
+        }
+        if (rdcycle64() - timeout > (UINT64_C(1) << 24)) {
+            uart_printf("<<FAIL>> memory-service drain timeout\n");
+            for (;;) {
+            }
+        }
+    }
+    capture_quiescent();
 }
 
 void capture_print(const char *name, uint32_t bytes, uint32_t moved, const capture_result_t *r)
@@ -211,5 +270,5 @@ void capture_prime(unsigned dirty, unsigned shift)
         capture_write((volatile uint64_t *) base, words);
     else
         capture_sink = capture_read((volatile uint64_t *) base, words);
-    __asm__ volatile("fence rw,rw" ::: "memory");
+    capture_quiesce();
 }

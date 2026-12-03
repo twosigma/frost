@@ -18,7 +18,17 @@ The conflict pass uses column `(index + pass) & 127`: all 16,384 lines are
 distinct. Scaling reduces row/hop counts and relocates bases; physical bank
 and column bit positions remain fixed. The bank groups use seven different
 L1 sets, leaving endpoint zero for stores. Group counts round down to complete
-seven-load groups; the exact load count is printed in `bytes`.
+seven-load groups; the exact load count is printed in `bytes`. For group g,
+row = `(g % (32 >> shift)) * 7 + lane`, column =
+`(g / (32 >> shift) + lane) & 127`. The seven-bank variant selects bank lane;
+the control selects bank zero. Every access to each participating bank
+changes the open row; every line is distinct. This exposes activation spacing
+instead of repeatedly hitting seven open rows. Both variants share the row
+sequence and use seven distinct L1 sets.
+
+Both programs use the framing and drain protocol described in
+[copy_pair](../copy_pair/README.md). Any zero-cycle window latches a failure;
+a later successful window cannot restore PASS.
 
 The 8 KiB permutation table, 512 32-bit histogram bins and 4,096 16-bit
 samples stay within the BRAM data budget. Histogram bin 511 includes all

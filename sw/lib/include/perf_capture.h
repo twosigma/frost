@@ -37,6 +37,7 @@ typedef struct {
 extern volatile uint64_t capture_sink;
 extern uint32_t capture_counter_count;
 void capture_init(void);
+void capture_prepare(capture_result_t *result);
 void capture_begin(capture_result_t *result);
 void capture_end(capture_result_t *result);
 void capture_end_sample(capture_result_t *result);
@@ -52,6 +53,8 @@ uint32_t capture_chase(volatile uint64_t *p, uint32_t words, uint32_t hops);
 void capture_pattern(uintptr_t base, uint32_t bytes);
 unsigned capture_check(uintptr_t dst, uintptr_t src, uint32_t bytes, unsigned copy);
 void capture_prime(unsigned dirty, unsigned shift);
+void capture_quiesce(void);
+void capture_quiescent(void);
 
 static inline uint32_t capture_random(uint32_t x)
 {

@@ -6,38 +6,48 @@ The capture applications are opt-in. Each named RTL group uses shift 3,
 contains 30 executions and 114 measured windows. No existing calibration
 parameter changes as a result of this capture.
 
-`default_equivalence.json` records Yosys/slang proofs against the starting
-main commit, including source and log identities. Each component retains its
-own sequential logic. Every child output is an arbitrary common input; every
-child input is a compared output. Memory parameters and initial contents
-match, and all memory interfaces are compared. This avoids treating undefined
-child modules as unconstrained outputs during a flattened proof.
+Revision 2 supersedes every earlier execution: source-2 DMA qualification,
+row changes in every bank group, explicit draining before windows, and the
+preceding cache snapshot bank change the observations. Only framing=2 logs
+with matching source identities enter the revised matrix. Half streams have
+a drained boundary with retained cache contents. Legacy pc[0..105] include
+setup; instret, HPM and cache counters exclude profiling-array readout.
 
-The proof covers both home configurations, both cluster configurations,
-the cache package consumer, the default core, hart and CPU. Newly added event
-outputs are zero in the default producers. Expanded event inputs are arbitrary
-in the consumer proofs, establishing independence from the added fields.
-Child types, parameters and interface geometry match. Only the 19 added event
-bits are normalized. The profiling aggregator is absent in both default CPU
-elaborations. All proofs use `check -assert`, structural/simple equivalence,
-two-step induction and `equiv_status -assert`; no undriven nets are replaced
-with undefined values. The 369 archived reference RTL/frontend files were
-checked against the starting commit. The unchanged-child source premise is
-checked separately. Inverting the home readiness output makes the same proof
-fail with exactly one unproven output, as required by the negative control.
-
-The complete elaborations, proof scripts and logs are retained in the local
-`.capture/equiv/` evidence directory. Directed simulations separately check
-the enabled counter values, writeback occupancy, pause alignment and CSR
-selection. The stored residual study replay is unchanged apart from its
-model-source identity.
-
-Simulation collection: 2/30 executions, 12/114 windows.
-The requested matrix is incomplete. Raw logs, loaded executables,
-disassemblies and source snapshots are retained per group and service setting.
+Simulation collection: 0/30 executions, 0/114 windows.
+The requested matrix is incomplete. Persistent jobs retain raw logs, loaded
+executables, disassemblies and source snapshots per group and service setting.
 Only executions with a final success marker, the exact ordered kernel set,
-all 141 counters and complete refresh samples are eligible for collection.
-DMA overlap and interrupt duty are additional analysis gates; a functional
-success marker alone does not establish them. The periodic interrupt observer
-bounds its full cost between adjacent normal retirements, including entry,
-register saves/restores and return recovery.
+all 141 counters, complete refresh samples, observed quiescence and matching
+instruction windows are eligible for collection. DMA overlap and interrupt
+duty are additional analysis gates; functional success alone is insufficient.
+
+`default_equivalence.json` records 15 Yosys/slang component proofs against the
+starting main commit, with source and log hashes. The tracked reproducer is
+[`check_capture_equivalence.py`](../../tools/check_capture_equivalence.py).
+From a clean checkout, run this in the repository image; choose a fresh output
+directory because the command refuses to overwrite prior evidence:
+
+```sh
+./scripts/frost.py run python3 perf-modeling/tools/check_capture_equivalence.py \
+  --base 5d65b43b9d3f8cdf828e4b6a920926fcbf397051 \
+  --out /tmp/capture-equivalence \
+  --report /tmp/capture-equivalence-report.json
+```
+
+The command archives the reference sources itself and regenerates all inputs,
+elaborations, contracts and logs. PERF_COUNTERS is zero throughout. Both
+ENABLE_COHERENCE=0 and 1 are covered; MEMORY_LINK_STAGES remains at its default
+zero. Each component retains its sequential logic. Child outputs are common
+arbitrary inputs; child inputs are compared outputs. Memory parameters and
+initial contents match and every memory interface is compared. The source
+guard checks the unchanged-child premise and the package's added fields.
+
+The default home, cluster, cache, core, hart and CPU contracts prove all added
+producer bits zero and all added consumer bits irrelevant. The profiling
+aggregator is absent in both default CPU configurations. Checks use
+`check -assert`, structural/simple equivalence, two-step induction and
+`equiv_status -assert`, without undriven-net substitution. Inverting the home
+readiness output must fail the same proof. Directed simulations separately
+check enabled counters, delayed clean recalls, blocked prefetches, both DMA
+opcodes and source identities, and both snapshot banks. No untracked evidence
+directory is required to reproduce these checks.

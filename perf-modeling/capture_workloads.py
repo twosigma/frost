@@ -145,8 +145,8 @@ def load_addresses(name: str, shift: int = 0) -> list[int]:
         return [
             row_address(
                 base,
-                group // 128 * 7 + lane,
-                ((group & 127) + lane) & 127,
+                (group % (32 >> shift)) * 7 + lane,
+                (group // (32 >> shift) + lane) & 127,
                 0 if c.kind == "bank" else lane,
             )
             for group in range(hops // 7)
@@ -243,23 +243,44 @@ def build_capture(builder: Any, name: str, shift: int = 0) -> list[Any]:
     return builder.ops
 
 
-def build_preparation(builder: Any, name: str, shift: int = 0) -> list[Any]:
-    """Emit untimed priming, or the preceding half of a continuous stream.
+@dataclass(frozen=True)
+class PreparationPhase:
+    """Execute these operations, then drain stores, fills and memory writes."""
 
-    Execute this on the same cache hierarchy before the window; do not replace
-    it with a set-parity dirty mask. Initialize copy data with address XOR
-    0x5a5a5a5a5a5a5a5a before the preparation, then evict it at 0x90800000.
+    name: str
+    operations: list[Any]
+    drain_after: bool = True
+
+
+def build_preparation(
+    builder_factory: Any, name: str, shift: int = 0
+) -> list[PreparationPhase]:
+    """Return separate, drained phases; never concatenate them with the window.
+
+    Each phase runs on the same cache hierarchy, preserving dirty/resident lines.
+    After retiring its operations, wait for the SQ, L1 records, outstanding fills
+    and DDR write responses. This represents the explicit quiescence poll and
+    CSR readout between the C program's halves. Retirement alone is insufficient.
+    Initialize copy data with its address XOR pattern before these phases.
     """
     c = CAPTURES[name]
     if c.half:
         first = name[:-1] + "1"
-        build_preparation(builder, first, shift)
-        return build_capture(builder, first, shift)
-    if name == "chase_l2":
-        return build_capture(builder, name, shift)
+        return [
+            *build_preparation(builder_factory, first, shift),
+            PreparationPhase(first, build_capture(builder_factory(), first, shift)),
+        ]
+    builder = builder_factory()
     base = address(0x90400000 if c.dirty else 0x90000000, shift)
     for offset in range(0, (4 << 20) >> shift, 8):
         builder.emit(
             "store" if c.dirty else "load", 0x2000 + (offset % 64), base + offset
         )
-    return builder.ops
+    phases = [
+        PreparationPhase("prime_dirty" if c.dirty else "prime_clean", builder.ops)
+    ]
+    if name == "chase_l2":
+        phases.append(
+            PreparationPhase("warm_l2", build_capture(builder_factory(), name, shift))
+        )
+    return phases

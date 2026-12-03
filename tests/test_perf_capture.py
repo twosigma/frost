@@ -16,6 +16,9 @@
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+import subprocess
+import sys
 
 import pytest
 
@@ -50,6 +53,26 @@ def test_bank_groups_use_seven_sets_and_fresh_lines(shift: int) -> None:
             assert len({a >> 6 & 7 for a in group}) == banks
 
 
+@pytest.mark.parametrize("shift", [0, 1, 2, 3])
+def test_bank_patterns_always_change_the_open_row(shift: int) -> None:
+    """Both variants need a new row on every access to each participating bank."""
+    for name in ("seven_banks", "one_bank"):
+        active_rows: dict[int, int] = {}
+        addresses = capture.load_addresses(name, shift)
+        for address in addresses:
+            bank, row = (address >> 6) & 7, address >> 16
+            assert active_rows.get(bank) != row
+            active_rows[bank] = row
+        assert max(addresses) < capture.address(0x83000000, shift)
+
+
+def test_l2_warm_pass_starts_with_clean_priming() -> None:
+    """A preceding dirty group cannot alter the L2 warm-pass starting state."""
+    phases = capture.build_preparation(model.ProgramBuilder, "chase_l2", 3)
+    assert [phase.name for phase in phases] == ["prime_clean", "warm_l2"]
+    assert all(phase.drain_after for phase in phases)
+
+
 def test_offset_and_chase_dependency() -> None:
     """The offset stays one line and each chase consumes the preceding load."""
     ops = capture.build_capture(model.ProgramBuilder(), "copy_offset_h1", 3)
@@ -75,8 +98,15 @@ def test_dma_schedule_has_bounded_regions_and_drain() -> None:
 
 def test_second_half_preparation_includes_the_initial_victims() -> None:
     """The preceding half must itself start with the specified priming lines."""
-    ops = capture.build_preparation(model.ProgramBuilder(), "read_steady_h2", 3)
-    loads = [op.data_address for op in ops if op.kind == "load"]
+    phases = capture.build_preparation(model.ProgramBuilder, "read_steady_h2", 3)
+    assert [phase.name for phase in phases] == ["prime_clean", "read_steady_h1"]
+    assert all(phase.drain_after for phase in phases)
+    loads = [
+        op.data_address
+        for phase in phases
+        for op in phase.operations
+        if op.kind == "load"
+    ]
     assert loads[0] == capture.address(0x90000000, 3)
     assert loads[-1] == capture.address(0x9E000000, 3) + (4 << 20 >> 3) - 8
 
@@ -116,7 +146,7 @@ def _capture_log(
     names: tuple[str, ...], header: str = "COPY_PAIR shift=3 kernels=1"
 ) -> str:
     """Make a complete capture without duplicating real service observations."""
-    rows = ["CAPTURE pc_count=141", header]
+    rows = ["CAPTURE pc_count=141 framing=2", header]
     for name in names:
         rows.append(
             f"PAIR kernel={name} bytes=65536 moved=131072 cycles=100 instret=80 "
@@ -193,6 +223,9 @@ def test_repetition_spread_keeps_applications_separate() -> None:
         {
             "application": app,
             "latency": 80,
+            "shift": 3,
+            "kernel_mask": 1,
+            "dma_len_shift": 0,
             "records": [{"kernel": "chase_dram", "cycles": cycles}],
         }
         for app, cycles in [("copy_pair", 100), ("dram_timing", 110)]
@@ -200,3 +233,90 @@ def test_repetition_spread_keeps_applications_separate() -> None:
     rows = results.summarize(captures)
     assert len(rows) == 2
     assert all(row["runs"] == 1 and row["spread"] == 0 for row in rows)
+
+
+@pytest.mark.parametrize("setting", ["shift", "kernel_mask", "dma_len_shift"])
+def test_repetition_spread_keeps_build_settings_separate(setting: str) -> None:
+    """A longer DMA transfer or a changed scale starts a separate repeat series."""
+    base: dict[str, Any] = {
+        "application": "copy_pair",
+        "latency": None,
+        "shift": 0,
+        "kernel_mask": 0x1FF,
+        "dma_len_shift": 0,
+        "records": [{"kernel": "copy_dma_h1", "cycles": 100}],
+    }
+    changed = {**base, setting: base[setting] + 1}
+    assert len(results.summarize([base, changed])) == 2
+
+
+@pytest.mark.parametrize(
+    "gate,expected",
+    [
+        ("overlap", 1),
+        ("refused", 1),
+        ("repeat", 3),
+        ("variance", 1),
+        ("unknown", 4),
+        ("valid", 0),
+    ],
+)
+def test_session_gate_exit_codes(tmp_path: Path, gate: str, expected: int) -> None:
+    """The operator's final command cannot report success for an unaccepted session."""
+    periodic = gate == "unknown"
+    names = results.COPY_GROUPS[7 if periodic else 6]
+    text = _capture_log(
+        names, f"COPY_PAIR shift=0 kernels={'80' if periodic else '40'} dma_len_shift=0"
+    )
+    if gate != "overlap":
+        text = text.replace("dma_busy_end=0", "dma_busy_end=1")
+    if gate == "refused":
+        text = text.replace("refused_starts=0", "refused_starts=1", 1)
+    paths = []
+    for run in range(15 if gate == "variance" else 5):
+        path = tmp_path / f"run{run}.log"
+        data = (
+            text.replace("cycles=100", "cycles=120", 1)
+            if run == 0 and gate in {"repeat", "variance"}
+            else text
+        )
+        path.write_text(data)
+        paths.append(str(path))
+    out = tmp_path / "records.json"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            results.__file__,
+            *paths,
+            "--out",
+            str(out),
+            "--check-gates",
+            "--min-runs",
+            "5",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == expected, completed.stdout + completed.stderr
+    assert out.is_file()
+
+
+def test_simulation_requires_observed_window_and_quiescence(tmp_path: Path) -> None:
+    """Reject stale framing and profiling readout inside the instruction count."""
+    path = tmp_path / "copy_pair_main_pairs_L80.log"
+    names = sum(results.COPY_GROUPS[:3], ())
+    text = _capture_log(names, "COPY_PAIR shift=3 kernels=7 dma_len_shift=0")
+    with pytest.raises(ValueError, match="wrong simulation"):
+        path.write_text(text)
+        results.read_capture(path)
+    observations = "CAPTURE_QUIESCENT checks=6\n" + "".join(
+        f"CAPTURE_WINDOW window={i} instret=75\n" for i in range(6)
+    )
+    path.write_text(text + observations)
+    assert results.read_capture(path)["quiescent_checks"] == 6
+    path.write_text(text.replace("instret=80", "instret=1100", 1) + observations)
+    with pytest.raises(ValueError, match="extra work"):
+        results.read_capture(path)
+    path.write_text(text.replace("framing=2", "framing=1") + observations)
+    with pytest.raises(ValueError, match="framing=2"):
+        results.read_capture(path)
