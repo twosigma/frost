@@ -99,6 +99,10 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   window `{W+1, W}` in parallel. A taken fast-BTB hit steers `o_pc` to the
   predicted target immediately on the launching edge (or steps to `W+2` first
   for a 32-bit branch spanning out of the upper halfword of `W+1`).
+  Sequential fetch steps eight bytes, except after the last word of a
+  32-byte fetch line: that window supplies only `W`, then steps four bytes
+  to the next line. An odd-word entry therefore realigns at its first line
+  crossing, and subsequent sequential windows stay within one line.
 - **Validate (`F1`)**: When the 64-bit window arrives with its predecode
   sideband, F1 compares the provider's registered served-word tag against the
   launched request (`f1_req_q.pc`), walks the four halfwords' instruction
@@ -107,6 +111,9 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   size, control-flow opcode class, and fetch faults, and pushes 1 to 4 packed
   halfword parcels plus one window metadata entry into `fetch_parcel_queue`. A
   served-word mismatch or false fast-BTB hit triggers an F1 resteer.
+  A short line-end window pushes only the one or two halfwords remaining in
+  `W`, carries an incomplete instruction from its upper halfword, and vetoes
+  predictions that need `W+1` through the registered `btb_veto` qualifier.
 - **Drain**: Drain views the head four parcels of `fetch_parcel_queue` (bypassing
   directly from F1 with zero added cycles when the queue is empty or holds fewer
   than four halfwords), aligns and pairs slot 1 and slot 2 across window
@@ -136,7 +143,9 @@ FENCE-class flush (FENCE.I, SFENCE.VMA, or a
 PD redirect, F1 validation resteer (served-word tag mismatch or false fast-BTB
 hit), hold when neither an F0 launch nor a collapsed-lead accept fires,
 spanning-branch BTB target completion, F0 or collapsed-lead fast-BTB taken
-prediction, then the sequential next 64-bit window (`{o_pc[XLEN-1:2] + 2, 2'b00}`).
+prediction, then the sequential next window: the current word address plus
+eight bytes, or plus four bytes for a short line-end window. F1's sequential
+resteer uses the same rule.
 
 ### Branch prediction
 
@@ -481,6 +490,13 @@ orders invalidation before CPU acceptance. Next-line prefetches must remain
 executable under the configured PMA. The standalone
 CPU defaults to strict uncached access. The fixed-latency `low_bram_fetch_presenter`
 serves only the positional TestRIG fixture and component tests.
+
+Both `fetch_provider` instances use the front end's 32-byte realignment
+boundary (`FETCH_LINE_BYTES`). A short window needs only word 0's data;
+word 1's payload and sideband are unused. Fault flags retain their ordinary
+meaning, and a failure on the following line is consumed when a later
+window first uses that line. With 32-byte provider lines, every full window
+has both words on one line, so readiness can depend on word 0 alone.
 
 IF tolerates any provider latency. When no valid window arrives, F0 holds `o_pc`
 and F1 retains its launched request (`f1_req_q` and `f1_pred_hold_q`) while the
@@ -1409,8 +1425,11 @@ instruction stream before pushing parcels into `fetch_parcel_queue`:
   entry on the interior halfword of a 32-bit instruction or a non-control
   instruction, F1 clears `btb_predicted_taken` on every pushed parcel, pushes
   all parcels of the window unchanged, restores the window's RAS checkpoint,
-  and triggers an F1 resteer (`arm 5`) to `{f1_req_q.pc[XLEN-1:2] + 2, 2'b00}`
-  (or cancels a pending spanning target if `btb_is_span` was set).
+  and triggers an F1 resteer (`arm 5`) to the next sequential window: plus
+  eight bytes from the current word, or plus four after a short window
+  (or cancels a pending spanning target if `btb_is_span` was set). A short
+  window also rejects positions 2 and 3 and a 32-bit prediction at position 1,
+  since those predictions require the unused second word.
 - **Spanning 32-bit branches**: A predicted-taken 32-bit branch starting at
   halfword 3 (`W+1` upper halfword) flags `btb_is_span`. F0 records its target
   and call/return metadata in `span_btb_pending_q` and steps sequentially to

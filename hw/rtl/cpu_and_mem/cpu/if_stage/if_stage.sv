@@ -18,8 +18,8 @@
  * Instruction fetch (IF), decoupled around a 16-halfword parcel queue with
  * zero-cycle empty and partial bypass.
  *
- * Fetch (F0) runs ahead of decode on o_pc: fetch_pc_decoupled steps by 8 bytes
- * per 64-bit window or steers immediately on a two-bank fast-BTB hit
+ * Fetch (F0) runs ahead of decode on o_pc: fetch_pc_decoupled steps by 8 bytes,
+ * or by 4 after a fetch line's last word, or steers on a two-bank fast-BTB hit
  * (fetch_btb_2w) while fetch_dir_4b, backing_btb, tage_predictor,
  * ittage_predictor, and immu look up the same window in parallel.
  *
@@ -1219,8 +1219,8 @@ module if_stage #(
   // queue, or PD.
   logic f1_fault0_eff;
   assign f1_fault0_eff = i_instr_fault0 || f1_req_q.span_veto;
-  // Short window (registered with the request): word 1 reads as faulted, as a
-  // veto on predictions into it rather than a fetch fault. Named for probes.
+  // Short window (registered with the request): word 1 is unused and btb_veto
+  // rejects predictions into it without changing fetch faults. Named for probes.
   logic f1_short_win;
   assign f1_short_win = f1_req_q.short_win;
   assign hw_fault = {i_instr_fault1, i_instr_fault1, f1_fault0_eff, f1_fault0_eff};
@@ -2883,8 +2883,8 @@ module if_stage #(
     // size/opcode/fault mismatch on an accepted F1 window must trigger
     // f1_false_btb_resteer and suppress btb_taken on every pushed parcel.
     // Checked from the first reset edge on: f1_btb_fault reads btb_veto where
-    // the model's hw_fault reads span_veto, and the two flops agree only once
-    // reset has written them (p_wp_btb_veto_covers_span_veto).
+    // the model's hw_fault reads span_veto. Reset establishes the implication
+    // checked by p_wp_btb_veto_covers_span_veto.
     if (f_wp_past_valid && f1_accept && f1_src_btb_taken && !f1_is_span_tail &&
         (!valid_start[f1_src_btb_pos] ||
          (hw_comp[f1_src_btb_pos] != f1_src_btb_comp) ||
@@ -2901,13 +2901,13 @@ module if_stage #(
       p_false_btb_blocks_f0_launch : assert (!f0_launch);
       p_false_btb_selects_arm5 : assert (npc_sel[5]);
     end
-    // Slot 2 never emits when slot 1 is a bubble, fault, or predicted-taken
-    // (checked after reset once count_ge_q is initialized).
     // btb_veto registers span_veto or the short-window word-1 veto, so it
     // covers span_veto in every cycle after reset.
     if (f_wp_past_valid) begin
       p_wp_btb_veto_covers_span_veto : assert (!f1_req_q.span_veto || f1_req_q.btb_veto);
     end
+    // Slot 2 never emits when slot 1 is a bubble, fault, or predicted-taken
+    // (checked after reset once count_ge_q is initialized).
     if (f_wp_past_valid && !i_pipeline_ctrl.reset) begin
       p_wp_slot2_order :
       assert (!f_wp_s2_real || (f_wp_s1_real && !o_from_if_to_pd.fetch_fault &&
