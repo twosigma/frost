@@ -1600,6 +1600,12 @@ extraction allocation, pending or active state, or a vector head-service flag.
 Both registered CDB lanes, direct store completion and branch resolution
 count on the edge that writes done. The exact ROB flush-clear predicate
 also counts, so a partial flush does not excuse a surviving older entry.
+A completed single step with the registered retirement hold set also owns
+all remaining entries on behalf of the pending debug-entry squash. RS admission
+and issue stop in this state, but younger ROB allocations can still arrive.
+The completed-step request persists until Debug Mode entry flushes them, or
+reset clears them if a fatal stop prevents entry. Debug Mode, halt requests,
+fatal stops and armed steps by themselves do not excuse missing owners.
 Ordinary stores waiting for retirement, committed stores and commit-only
 vector metadata cannot own a ROB completion. Address-less load and SC slots
 also cannot own it: the RS or translation stage must retain that work until
@@ -1620,7 +1626,11 @@ owner can still wait indefinitely for an external response or a broken
 scheduler. It also does not check retirement of already-completed entries.
 `vec_alloc_fault_test` exercises the faulted vector classes through the full
 core; removing their completion-class flags makes this check fail as soon
-as the allocated entry has no owner.
+as the allocated entry has no owner. The negative probes
+`completion_owner_drop_debug` and `completion_owner_drop_step` suppress INT RS
+admission during Debug Mode and before a single step completes. Run
+`pytest tests/test_frost_signal_visibility.py -k completion_owner` through the
+container to require the ownership assertion in both cases.
 
 The [simulation cover points](../../../../tests/README.md#cover-points)
 of the page-table walker count a walk discarded on the edge that accepts
