@@ -23,6 +23,8 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+import yosys_slang_equiv as frontend_equiv
+from slang_frontend import PRIMITIVES
 from test_run_yosys import _hierarchy_command
 from test_yosys_equivalence import (
     ELABORATION_SECONDS,
@@ -40,8 +42,13 @@ from yosys_slang_equiv import (
     JOB_MINUTES,
     SETUP_SECONDS,
     VIEWS,
+    canonical_child_path,
+    module_graph,
+    paired_children,
     paired_modules,
+    prove_cases,
     proof_matrix,
+    read_commands,
     select_cases,
     slang_filetask_sources,
 )
@@ -98,6 +105,176 @@ def test_inventory_rejects_frontend_hierarchy_disagreement(fault: str) -> None:
         native["a"]["blackbox"] = slang["a"]["blackbox"] = True
     with pytest.raises(ValueError, match="disagree|unexpected blackbox"):
         paired_modules(native, slang)
+
+
+def test_anonymous_generate_scopes_preserve_named_and_indexed_paths() -> None:
+    """Normalize conditional wrappers without merging loop elements or leaf names."""
+    assert canonical_child_path("gen_row[0].genblk2.genblk1.gen_macro.u_macro") == (
+        "gen_row[0].gen_macro.u_macro"
+    )
+    assert canonical_child_path("genblk2[1].genblk3.u_macro") == "genblk2[1].u_macro"
+    assert canonical_child_path("genblk_2.genblk3") == "genblk_2.genblk3"
+    assert paired_children(
+        {"genblk1.u": "a", "genblk2.u": "b"},
+        {"genblk1.u": "a", "genblk2.u": "b"},
+        "top",
+    ) == {
+        "genblk1.u": ("genblk1.u", "genblk1.u"),
+        "genblk2.u": ("genblk2.u", "genblk2.u"),
+    }
+
+
+@pytest.mark.parametrize("fault", ["none", "identity", "parameter"])
+def test_generate_path_matching_retains_type_and_parameter_checks(fault: str) -> None:
+    """Only rename child paths; preserve every module and effective parameter check."""
+    native = graph()
+    native["platform_top"]["children"] = {"genblk2.genblk1.gen_macro.u_macro": "a"}
+    native["platform_top"]["child_parameters"] = {
+        "genblk2.genblk1.gen_macro.u_macro": {"INIT": "10010110"}
+    }
+    native["a"].update(module="LUT3", source="yosys/xilinx/cells_sim.v", blackbox=True)
+    slang = deepcopy(native)
+    slang["platform_top"]["children"] = {"gen_macro.u_macro": "a"}
+    slang["platform_top"]["child_parameters"] = {
+        "gen_macro.u_macro": {"INIT": "10010110"}
+    }
+    if fault == "identity":
+        slang["a"]["module"] = "LUT4"
+    elif fault == "parameter":
+        slang["platform_top"]["child_parameters"]["gen_macro.u_macro"]["INIT"] = "0"
+    if fault != "none":
+        with pytest.raises(ValueError, match="disagree|disagreement"):
+            paired_modules(native, slang)
+    else:
+        (parent, _) = paired_modules(native, slang)
+        assert parent["cell_renames"] == {
+            "native": {"genblk2.genblk1.gen_macro.u_macro": "gen_macro.u_macro"},
+            "slang": {},
+        }
+
+
+def test_ambiguous_generate_scope_matches_are_rejected() -> None:
+    """A canonical path must identify exactly one child in each frontend."""
+    with pytest.raises(ValueError, match="ambiguous canonical child path"):
+        paired_children(
+            {"genblk1.u_macro": "a", "genblk2.u_macro": "a"},
+            {"u_macro": "a"},
+            "top",
+        )
+    with pytest.raises(ValueError, match="ambiguous canonical child path"):
+        paired_children(
+            {"u_macro": "a", "genblk2.u_macro": "b"},
+            {"u_macro": "a", "genblk3.u_macro": "b"},
+            "top",
+        )
+
+
+def test_sv2v_receives_production_defines(tmp_path: Path) -> None:
+    """Do not add YOSYS before the production NIC/MAC conversion."""
+
+    class Runner:
+        root_dir = ROOT
+        filelist = ROOT / "hw/rtl/frost.f"
+
+        def parse_filelist(self, path: Path) -> list[str]:
+            return [str(ROOT / "hw/rtl/platform_top.sv")]
+
+        def convert_nic_sources(
+            self, sources: list[str], directory: Path, defines: str, timeout: int
+        ) -> list[str]:
+            assert "-DYOSYS" not in defines.split()
+            assert "-DSYNTHESIS" in defines.split()
+            assert "-DFROST_DDR_CAPACITY_LOG2_BYTES=37" in defines.split()
+            return sources
+
+    (tmp_path / "native").mkdir()
+    (tmp_path / "slang").mkdir()
+    commands = read_commands(tmp_path, "pa37", Runner())  # type: ignore[arg-type]
+    assert "-DYOSYS" in commands["native"][0]
+    assert "-DYOSYS" in (tmp_path / "slang/read_slang.f").read_text()
+
+
+@pytest.mark.synthesis
+@pytest.mark.parametrize("fault", ["none", "connection", "parameter"])
+def test_generate_scope_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """Check chained scopes through both readers and reject changed child semantics."""
+    view = tmp_path / "scope"
+    view.mkdir()
+    shim = tmp_path / "tests/slang/xilinx_primitives.sv"
+    shim.parent.mkdir(parents=True)
+    shim.write_text(PRIMITIVES.read_text())
+    rtl = """module platform_top(input [1:0] i, output [1:0] o);
+for (genvar row=0;row<2;row++) begin: gen_row
+  if (0) begin: gen_macro
+    LUT3 #(.INIT(8'h96)) u_macro(.I0(i[row]),.I1(1'b0),.I2(1'b0),.O(o[row]));
+  end else if (0) begin: gen_macro
+    LUT3 #(.INIT(8'h96)) u_macro(.I0(i[row]),.I1(1'b0),.I2(1'b0),.O(o[row]));
+  end else if (1) begin: gen_macro
+    LUT3 #(.INIT(8'h96)) u_macro(.I0(i[row]),.I1(1'b0),.I2(1'b0),.O(o[row]));
+  end
+end
+endmodule
+"""
+    for route in ("native", "slang"):
+        work = view / route
+        work.mkdir()
+        source = work / "top.sv"
+        text = rtl
+        if route == "native":
+            if fault == "connection":
+                text = text.replace(".I0(i[row])", ".I0(~i[row])")
+            elif fault == "parameter":
+                text = text.replace("8'h96", "8'h69")
+        source.write_text(text)
+        read = (
+            [
+                "read_verilog -lib +/xilinx/cells_sim.v",
+                "blackbox =*",
+                "setattr -mod -unset whitebox =*",
+                f"read_verilog -sv -defer {source}",
+            ]
+            if route == "native"
+            else [f"read_slang --no-proc --top platform_top {shim} {source}"]
+        )
+        status, tail = run_yosys(
+            work,
+            "elaborate",
+            [
+                *read,
+                "hierarchy -check -top platform_top",
+                f"write_jny -no-connections {work / 'hierarchy.json'}",
+                f"write_rtlil {work / 'design.il'}",
+                "select -set boundaries =A:blackbox",
+                "setattr -mod -unset blackbox @boundaries",
+                "proc -norom @boundaries",
+                "select @boundaries",
+                f"write_json -selected {work / 'boundaries.json'}",
+            ],
+            ROOT / "tests",
+            LOWERING_SECONDS,
+        )
+        assert status == 0, tail
+    with monkeypatch.context() as project:
+        project.setattr(frontend_equiv, "ROOT", tmp_path)
+        graphs = [
+            module_graph(view / route / "hierarchy.json")
+            for route in ("native", "slang")
+        ]
+    if fault == "parameter":
+        with pytest.raises(ValueError, match="external cell parameters disagree"):
+            paired_modules(*graphs)
+        return
+    cases = paired_modules(*graphs)
+    assert cases[0]["cell_renames"]["native"]
+    (view / "inventory.json").write_text(json.dumps(cases))
+    if fault == "connection":
+        with pytest.raises(RuntimeError, match="frontend equivalence failed"):
+            prove_cases(tmp_path, "scope", [case["id"] for case in cases])
+        assert (view / cases[0]["id"] / "counterexample.json").exists()
+    else:
+        prove_cases(tmp_path, "scope", [case["id"] for case in cases])
 
 
 def test_touched_parent_selects_a_previously_visited_shared_child() -> None:
@@ -216,6 +393,18 @@ def test_frontend_process_limits_have_measured_margin() -> None:
         "proof": FRONTEND_SAT_SECONDS,
     }
     measurements = fixture["measurements"]
+    for view in VIEWS:
+        sample = fixture["sources"][view + "_sample"]
+        assert sample["view"] == view
+        assert 0 < sample["proven_module_variants"] <= sample["module_variants"]
+        assert (
+            sample["proven_canonicalized_variants"]
+            == sample["canonicalized_module_variants"]
+        )
+        assert {
+            view + "_native_elaboration",
+            view + "_slang_elaboration",
+        } <= measurements.keys()
     assert {
         "vector_native",
         "vector_slang",

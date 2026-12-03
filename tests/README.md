@@ -2183,9 +2183,10 @@ runs always select the complete inventory.
 
 Both readers see `YOSYS`, as native `read_verilog` defines it implicitly.
 The native path uses the production sv2v conversion for the NIC and MAC;
-slang reads their original SystemVerilog. Native Xilinx reads use Yosys's
-primitive library as opaque cells; slang uses the typed interfaces. SRAM
-macro pins come from the ASIC flow's Liberty files for both readers; their
+that conversion receives `SYNTHESIS` and the view's defines, without `YOSYS`.
+Slang reads their original SystemVerilog with `YOSYS` defined. Native Xilinx
+reads use Yosys's primitive library as opaque cells; slang uses the typed
+interfaces. SRAM macro pins come from the ASIC flow's Liberty files for both readers; their
 behavioral simulation models are excluded. Each opaque cell's
 effective parameters, including LUT initialization, must agree on every
 instance. Slang receives an explicit
@@ -2198,8 +2199,15 @@ Preparation saves both complete RTLIL designs, hierarchy metadata and native
 parameter records. It walks both instance graphs together, rejecting added,
 missing or differently typed children, and selects each reachable module
 pair once. Proof jobs copy those exact specializations and expose every
-direct child's ports. Vendor primitive and SRAM library cells are external
-boundaries; their interfaces are compared. The synthesis-empty AXI protocol
+direct child's ports. Exact child paths match first. Differing paths may
+match after removing unindexed anonymous `genblkN` scope components, as
+needed for the readers' different nesting of chained generate `else if`
+branches. Loop indices and instance names remain intact; missing or
+ambiguous matches fail. The inventory records each cell rename, which is
+applied before exposing child ports. Module identities, effective parameters
+and every child connection are still checked. Vendor primitive and SRAM
+library cells are external boundaries; their interfaces are compared.
+The synthesis-empty AXI protocol
 monitors must contain no cells or processes and have only input ports in
 both designs. Their instances are omitted from parent proofs because they
 have no synthesized behavior. Other black boxes fail preparation.
@@ -2273,6 +2281,8 @@ The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
 completed representative stages and peak memory. A fast test requires
 at least 2.2 times every recorded duration in its process limit. Refresh
 these receipts from hosted results as coverage grows.
+The receipts include complete preparation in all five views and sample
+proofs covering every ASIC variant requiring generate-path normalization.
 
 Production inventories, exact proof scripts, logs and result records are
 uploaded as workflow artifacts. Local validation samples modules rather

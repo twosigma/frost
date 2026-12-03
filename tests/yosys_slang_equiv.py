@@ -176,15 +176,17 @@ def read_commands(
         for case in top_cases(runner.root_dir)
         if case.name == f"synthesis/{config.sources}/{TOP}"
     )
+    # Match the production sv2v invocation, which does not define YOSYS.
+    conversion_options = [*unit.options, *config.defines]
     # read_verilog defines YOSYS automatically. Give slang the identical view,
     # including the memories' synthesis-specific initialization branches.
-    options = [*unit.options, *config.defines, "-DYOSYS"]
+    options = [*conversion_options, "-DYOSYS"]
     native_sources = runner.parse_filelist(runner.filelist)
     slang_sources = list(unit.sources)
     native_dir = directory / "native"
     conversion_started = time.monotonic()
     native_sources = runner.convert_nic_sources(
-        native_sources, native_dir, " ".join(options), ELABORATION_SECONDS
+        native_sources, native_dir, " ".join(conversion_options), ELABORATION_SECONDS
     )
     (directory / "conversion.json").write_text(
         json.dumps({"seconds": round(time.monotonic() - conversion_started, 3)}) + "\n"
@@ -301,6 +303,36 @@ def module_graph(path: Path) -> dict[str, dict[str, Any]]:
     return graph
 
 
+def canonical_child_path(path: str) -> str:
+    """Drop unindexed anonymous generate scopes, preserving loop indices and leaves."""
+    *scopes, leaf = path.split(".")
+    return ".".join(
+        [scope for scope in scopes if not re.fullmatch(r"genblk[0-9]+", scope)] + [leaf]
+    )
+
+
+def paired_children(
+    native: dict[str, str], slang: dict[str, str], instance: str
+) -> dict[str, tuple[str, str]]:
+    """Match exact paths first, then unique paths without anonymous if/else levels."""
+    matched = {name: (name, name) for name in sorted(native.keys() & slang.keys())}
+    unmatched = []
+    for children in (native, slang):
+        names = {}
+        for name in sorted(children.keys() - matched.keys()):
+            canonical = canonical_child_path(name)
+            if canonical in names or canonical in matched:
+                raise ValueError(
+                    f"{instance}: ambiguous canonical child path {canonical}"
+                )
+            names[canonical] = name
+        unmatched.append(names)
+    ref, impl = unmatched
+    if ref.keys() != impl.keys():
+        raise ValueError(f"{instance}: child instances disagree between readers")
+    return matched | {name: (ref[name], impl[name]) for name in sorted(ref)}
+
+
 def paired_modules(
     native: dict[str, Any], slang: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -313,6 +345,7 @@ def paired_modules(
             return
         seen.add((lhs, rhs))
         ref, impl = native[lhs], slang[rhs]
+        children = paired_children(ref["children"], impl["children"], instance)
         monitor = ref["module"] in EMPTY_MONITORS
         if ref["module"] != impl["module"] or (
             ref["blackbox"] != impl["blackbox"] and not monitor
@@ -330,8 +363,6 @@ def paired_modules(
                 raise ValueError(f"{instance}: unexpected blackbox {ref['module']}")
             if ref.get("cell_count", 0) or impl.get("cell_count", 0):
                 raise ValueError(f"{instance}: external boundary has circuit cells")
-        elif ref["children"].keys() != impl["children"].keys():
-            raise ValueError(f"{instance}: child instances disagree between readers")
         ident = hashlib.sha256(f"{lhs}\n{rhs}".encode()).hexdigest()[:16]
         pairs.append(
             dict(
@@ -343,30 +374,39 @@ def paired_modules(
                 instance=instance,
                 boundary=ref["blackbox"] or monitor,
                 monitor=monitor,
+                cell_renames={
+                    frontend: {
+                        names[index]: canonical
+                        for canonical, names in children.items()
+                        if names[index] != canonical
+                    }
+                    for index, frontend in enumerate(("native", "slang"))
+                },
                 monitors=[
                     child
-                    for child, module in ref["children"].items()
-                    if native[module]["module"] in EMPTY_MONITORS
+                    for child, (ref_child, _) in children.items()
+                    if native[ref["children"][ref_child]]["module"] in EMPTY_MONITORS
                 ],
                 children=[
-                    f"{native[module]['module']}-"
+                    f"{native[ref['children'][ref_child]]['module']}-"
                     + hashlib.sha256(
-                        f"{module}\n{impl['children'][child]}".encode()
+                        f"{ref['children'][ref_child]}\n{impl['children'][impl_child]}".encode()
                     ).hexdigest()[:16]
-                    for child, module in sorted(ref["children"].items())
+                    for _, (ref_child, impl_child) in sorted(children.items())
                 ],
             )
         )
-        for child, module in sorted(ref["children"].items()):
-            peer = impl["children"][child]
+        for child, (ref_child, impl_child) in sorted(children.items()):
+            module = ref["children"][ref_child]
+            peer = impl["children"][impl_child]
             if (
                 native[module]["blackbox"]
                 and native[module]["module"] not in EMPTY_MONITORS
             ):
                 defaults = native[module].get("parameters", {})
                 parameter_sets = [
-                    defaults | ref.get("child_parameters", {}).get(child, {}),
-                    defaults | impl.get("child_parameters", {}).get(child, {}),
+                    defaults | ref.get("child_parameters", {}).get(ref_child, {}),
+                    defaults | impl.get("child_parameters", {}).get(impl_child, {}),
                 ]
                 normalized = [
                     {
@@ -535,6 +575,7 @@ def extract(directory: Path, case: dict[str, Any], frontend: str) -> None:
     """Copy one exact specialization, exposing and comparing every child port."""
     path = directory / frontend
     ident = case["id"]
+    renames = case.get("cell_renames", {}).get(frontend, {})
     (path / f"{ident}.module").write_text(case[frontend] + "\n")
     checked_run(
         path,
@@ -543,6 +584,15 @@ def extract(directory: Path, case: dict[str, Any], frontend: str) -> None:
             f"read_rtlil {path / 'design.il'}",
             f"copy {case[frontend]} frost_equiv_cut",
             "setattr -mod -unset blackbox =frost_equiv_cut",
+            *(
+                [
+                    "cd frost_equiv_cut",
+                    *(f"rename {old} {new}" for old, new in sorted(renames.items())),
+                    "cd ..",
+                ]
+                if renames
+                else []
+            ),
             *[
                 f"delete frost_equiv_cut/c:{child}"
                 for child in case.get("monitors", [])
