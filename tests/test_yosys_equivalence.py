@@ -40,6 +40,7 @@ CASES = {
     "soc_top": "soc",
     "tage_history": f"{CPU}/u_tage_history",
     "dmmu": f"{BACKEND}/u_dmmu",
+    "branch_jump_unit": f"{CPU}/branch_resolution_inst/u_branch_resolve",
     "axi_mux": "soc/gen_cached_tier.dma_interconnect",
     "fetch_btb_2w": f"{CPU}/if_stage_inst/u_fetch_btb_2w",
     "lq_coherence_port": f"{BACKEND}/u_coherence_port",
