@@ -2012,8 +2012,8 @@ jobs:
             pytest_filter: coh_l1d_turn_cover
             timeout_minutes: 40
           # Store-streaming component proofs, covers and planted-bug checks.
-          # Task limits total 160 minutes, including three ten-minute mutation
-          # checks. Ten minutes of setup uses 77.27% of the 220-minute job.
+          # Task limits total 163 minutes, including three ten-minute mutation
+          # checks. Ten minutes of setup uses 78.64% of the 220-minute job.
           - shard: Coherence L1D stream proofs
             budget_convention: allowances
             pytest_filter: >-

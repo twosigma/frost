@@ -225,7 +225,7 @@ and `coh_l1d_stream_free_data_bmc` (read, grant, probe and hit-path checks,
 145 minutes) partition the depth-32 free-input stream BMC;
 `coh_l1d_stream_bmc` has 120 minutes;
 `coh_l1d_stream_prove` (control, 50 minutes), `coh_l1d_stream_store_prove`
-(store limits and exclusion, 7 minutes) and `coh_l1d_stream_data_prove`
+(store limits and exclusion, 10 minutes) and `coh_l1d_stream_data_prove`
 (grant, read, probe, snapshot and atomic checks, 39 minutes) partition
 the unbounded stream PDR assertions;
 `coh_l1d_local_cover` has 15 minutes and `coh_l1d_turn_cover` 20 minutes;
@@ -287,9 +287,10 @@ allowance gives 2.74 times that measurement. Its job with the look-ahead
 cover and scheduled stream check allows 240 minutes: 180 minutes of task
 allowances plus ten minutes for setup use 79.2% of that limit.
 
-The following task margins use measurements on `a4323572d`. The larger
+The following task margins use measurements on `a4323572d`, with the snapshot
+and store proof rows refreshed on the merged eight-record branch. The larger
 of wrapper, SBY elapsed clock and process time determines the minimum limit.
-The snapshot and store PDR tasks run with the other store-streaming component
+The snapshot proof and store PDR task run with the other store-streaming component
 proofs and covers in a separate 220-minute allowance-sized job. It includes
 all three planted-bug checks at 600 seconds each. The two displaced-repair
 tasks have their own 120-minute job, retaining the runner's 2,400-second
@@ -300,8 +301,8 @@ limits while losing these tasks; their main selections do not grow.
 | --- | ---: | ---: | ---: | ---: |
 | `coh_l1d_store_payload_bmc` | 774.92 | 781 | 1800 | 2.30 |
 | `coh_l1d_stream_free_ep_bmc` | 515.71 | 529 | 1200 | 2.27 |
-| `coh_l1d_stream_snapshot_prove` | 291.00 | 327 | 720 | 2.20 |
-| `coh_l1d_stream_store_prove` | 169.11 | 183 | 420 | 2.30 |
+| `coh_l1d_stream_snapshot_prove` | 259.02 | 292 | 720 | 2.47 |
+| `coh_l1d_stream_store_prove` | 220.76 | 233 | 600 | 2.58 |
 | `coh_l1d_zero_stream_upper_ep1_prefetch_bmc` | 413.29 | 421 | 960 | 2.28 |
 
 These allowance-sized jobs include 600 seconds for setup. The store-home
@@ -322,7 +323,7 @@ for the resized and split jobs.
 | Coherence store home | 13800 | 14400 | 310 | 77.42% |
 | Coherence store home wide | 4200 | 4800 | 105 | 76.19% |
 | Hart maintenance | 14400 | 15000 | 345 | 72.46% |
-| Coherence L1D stream proofs | 9600 | 10200 | 220 | 77.27% |
+| Coherence L1D stream proofs | 9780 | 10380 | 220 | 78.64% |
 | Store address displaced repair | 4800 | 5400 | 120 | 75.00% |
 
 The former monolithic single-endpoint controls allowed 18,000 seconds on
@@ -726,16 +727,16 @@ pair whose lower record occupies slot 7 and whose twin wraps to slot 0.
 These tasks do not train a stream or reach Modified residency during C/U; the
 scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 
-| Task | Measured seconds | Allowance seconds |
-| --- | --- | --- |
-| `owned_prove` | pending | 600 |
-| `match_prove` | 74 | 180 |
-| `snapshot_prove` | pending | 2,400 |
-| `prove` | pending | 1,200 |
-| `cover` | 218 | 600 |
-| `zero_cover` | 181 | 600 |
-| `hit_cover` | 764 | 1,800 |
-| `buffer_cover` | 204 | 1,200 |
+| Task | Measured seconds | Peak GiB | Allowance seconds |
+| --- | --- | --- | --- |
+| `owned_prove` | pending | pending | 600 |
+| `match_prove` | 74 | 0.35 | 180 |
+| `snapshot_prove` | pending | pending | 2,400 |
+| `prove` | pending | pending | 1,200 |
+| `cover` | 218 | 1.22 | 600 |
+| `zero_cover` | 181 | 1.67 | 600 |
+| `hit_cover` | 764 | 1.49 | 1,800 |
+| `buffer_cover` | 204 | 1.00 | 1,200 |
 
 The completed match and cover tasks have more than 2.2 times their measured
 cost available. The three remaining inductions still need measurements on the
@@ -797,7 +798,8 @@ The 200-frame bounded task checks both complete installation images and both
 returned reads against an arbitrary 512-bit memory image and watched dword,
 captured at reset, with no assumptions. All paths must finish by frame 180.
 The paired cover reached completion at step 47. The cover and bounded tasks
-measured 67 and 215 seconds; their allowances are 300 and 600 seconds.
+measured 69 and 272 seconds; their allowances are 300 and 600 seconds.
+Their largest container peak was 3,704,590,336 bytes.
 
 `coherence_home_grant` proves grant classes at the actual home for the six
 private-data L1D request opcodes (`port_class == 0`): `GetS`, `LoadReserved`,

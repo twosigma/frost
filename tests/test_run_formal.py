@@ -17366,7 +17366,7 @@ def test_stream_prove_partitions_complete() -> None:
 
     expected_timeouts = {
         "coh_l1d_stream_prove": "3000",
-        "coh_l1d_stream_store_prove": "420",
+        "coh_l1d_stream_store_prove": "600",
         "coh_l1d_stream_data_prove": "2340",
     }
     models = [
@@ -19608,7 +19608,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_stream_bmc", 7200),
         ("coherence_l1d", "coh_l1d_stream_free_nostore_bmc", 3600),
         ("coherence_l1d", "coh_l1d_stream_prove", 3000),
-        ("coherence_l1d", "coh_l1d_stream_store_prove", 420),
+        ("coherence_l1d", "coh_l1d_stream_store_prove", 600),
         ("coherence_l1d", "coh_l1d_stream_data_prove", 2340),
         ("coherence_l1d", "coh_l1d_stream_outlier_prove", 2400),
         ("coherence_l1d", "coh_l1d_stream_hold_bmc", 3600),
