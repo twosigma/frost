@@ -1318,6 +1318,19 @@ package riscv_pkg;
   localparam bit [11:0] CsrSie = 12'h104;  // Supervisor interrupt enable (mie view)
   localparam bit [11:0] CsrStvec = 12'h105;  // Supervisor trap vector base
   localparam bit [11:0] CsrScounteren = 12'h106;  // U-mode counter enable below S
+  // Smstateen/Ssstateen v1.0, RV64 without H.
+  localparam bit [11:0] CsrMstateen0 = 12'h30C;
+  localparam bit [11:0] CsrMstateen1 = 12'h30D;
+  localparam bit [11:0] CsrMstateen2 = 12'h30E;
+  localparam bit [11:0] CsrMstateen3 = 12'h30F;
+  localparam bit [11:0] CsrSstateen0 = 12'h10C;
+  localparam bit [11:0] CsrSstateen1 = 12'h10D;
+  localparam bit [11:0] CsrSstateen2 = 12'h10E;
+  localparam bit [11:0] CsrSstateen3 = 12'h10F;
+  // SE0, ENVCFG, CSRIND, AIA and IMSIC; other bits are read-only zero.
+  localparam bit [63:0] Mstateen0Mask = 64'hDC00_0000_0000_0000;
+  localparam bit [63:0] MstateenMask = 64'h8000_0000_0000_0000;
+
   localparam bit [11:0] CsrSenvcfg = 12'h10A;  // Supervisor environment configuration
   localparam bit [11:0] CsrSscratch = 12'h140;  // Supervisor scratch register
   localparam bit [11:0] CsrSepc = 12'h141;  // Supervisor exception PC
@@ -2282,9 +2295,9 @@ package riscv_pkg;
   typedef struct packed {
     logic [XLEN-1:0] program_counter;
     instr_t instruction;
-    // Bubble marker: id_stage treats instruction as NOP. Also consumed by
-    // frontend_validity_tracker for slot 1. Separate from instruction data
-    // for timing.
+    // Packet validity: when set, every other field is unspecified. ID selects
+    // NOP and ignores status; PD redirect/history and frontend_validity_tracker
+    // qualify payload with this bit. Only this packet control needs reset.
     logic inject_nop;
     // Original instruction size before RVC decompression.
     logic is_compressed;

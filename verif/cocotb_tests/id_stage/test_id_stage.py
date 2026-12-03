@@ -413,6 +413,11 @@ async def test_inject_nop_masks_non_nop_payload_identically_in_both_slots(
         "program_counter": BASE_PC + 4,
         "instruction": poison,
         "inject_nop": True,
+        "is_compressed": True,
+        "illegal_instruction": True,
+        "fetch_fault": True,
+        "fetch_fault_page": True,
+        "fetch_fault_hi": True,
         "source_reg_1_early": 0,
         "source_reg_2_early": 0,
     }
@@ -428,6 +433,8 @@ async def test_inject_nop_masks_non_nop_payload_identically_in_both_slots(
     assert slot2_packet["instruction_operation"] == ADDI
     assert slot2_packet["is_int_store"] is False
     assert slot2_packet["is_real"] is False
+    assert slot2_packet["is_illegal_instruction"] is False
+    assert slot2_packet["is_fetch_fault"] is False
 
 
 @cocotb.test()

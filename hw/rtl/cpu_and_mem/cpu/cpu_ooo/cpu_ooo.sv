@@ -835,6 +835,7 @@ module cpu_ooo #(
   logic [riscv_pkg::CounterMaskBits-1:0] csr_counter_blocked;
   logic csr_lcof_pending, csr_mideleg_lcof;
   logic csr_stimecmp_blocked;
+  logic [7:0] csr_stateen_blocked;
   logic csr_mireg_illegal, csr_sireg_illegal, csr_stopei_illegal;
   logic csr_sret_illegal, csr_sfence_illegal, csr_wfi_illegal, csr_priv_is_u;
   // Registered translation-invalidate pulse from csr_file: every satp access,
@@ -2383,6 +2384,8 @@ module cpu_ooo #(
   logic csr_start, csr_done_ack;
   logic trap_pending;
   logic trap_mret_commit_hold_q;
+  logic [4:0] trap_mret_commit_hold_causes_q;
+  assign trap_mret_commit_hold_q = |trap_mret_commit_hold_causes_q;
   logic [XLEN-1:0] rob_trap_pc;
   logic rob_head_is_wfi;  // ROB head decodes as WFI (drives the WFI interrupt-resume-PC seed)
   logic rob_head_is_amo;  // ROB head decodes as AMO (drives the trap unit's AMO interrupt shield)
@@ -2638,7 +2641,8 @@ module cpu_ooo #(
 
   if (1'b1) begin : gen_coherent_atomic
     coherent_atomic_guard #(
-        .TAG_BITS(riscv_pkg::ReorderBufferTagWidth)
+        .TAG_BITS(riscv_pkg::ReorderBufferTagWidth),
+        .ENTRY_SOURCES(7)
     ) guard (
         .i_clk(i_clk),
         .i_rst(i_rst),
@@ -2646,8 +2650,8 @@ module cpu_ooo #(
         .i_arm_tag(coherent_arm_tag),
         .i_head_valid(head_valid),
         .i_head_tag(head_tag),
-        .i_entry_wins(flush_all || lq_router_flush_all || trap_taken || xret_taken ||
-            i_fatal_stop || step_done_set || step_done_q),
+        .i_entry_wins({flush_all, lq_router_flush_all, trap_taken, xret_taken,
+            i_fatal_stop, step_done_set, step_done_q}),
         .i_commit_valid(rob_commit_valid_raw),
         .i_commit_tag(head_tag),
         .i_home_live(i_coherent_atomic_live),
@@ -2779,6 +2783,7 @@ module cpu_ooo #(
       .i_counter_blocked(csr_counter_blocked),
       .i_stimecmp_blocked(csr_stimecmp_blocked),
       .i_mireg_illegal(csr_mireg_illegal),
+      .i_stateen_blocked(csr_stateen_blocked),
       .i_sireg_illegal(csr_sireg_illegal),
       .i_stopei_illegal(csr_stopei_illegal),
       .i_sret_illegal(csr_sret_illegal),
@@ -3164,16 +3169,17 @@ module cpu_ooo #(
   );
 
   always_ff @(posedge i_clk) begin
-    if (i_rst || flush_all) trap_mret_commit_hold_q <= 1'b0;
+    if (i_rst || flush_all) trap_mret_commit_hold_causes_q <= '0;
     // A drain holds younger retirement. The protected cached SC retires
     // before its pending write can complete.
     else
-      trap_mret_commit_hold_q <= trap_pending || mret_start ||
-      (trap_drain_wait && !coherent_head_protected) ||
+      // Combine the causes after capture; retirement observes the same edge.
+      trap_mret_commit_hold_causes_q <= {trap_pending, mret_start,
+      (trap_drain_wait && !coherent_head_protected),
       // Single step: after the stepped instruction retires, hold the next
       // head until the debug halt lands (registered: the first retirement
       // decides this cycle, the hold blocks the next one).
-      step_done_set || step_done_q;
+      step_done_set, step_done_q};
   end
 
   // Single-step engine. DRET with dcsr.step arms the step. The first
@@ -4945,6 +4951,7 @@ module cpu_ooo #(
       .o_counter_blocked(csr_counter_blocked),
       .o_stimecmp_blocked(csr_stimecmp_blocked),
       .o_mireg_illegal(csr_mireg_illegal),
+      .o_stateen_blocked(csr_stateen_blocked),
       .o_sireg_illegal(csr_sireg_illegal),
       .o_stopei_illegal(csr_stopei_illegal),
       .o_m_iselect(imsic_select[0]),
@@ -6930,6 +6937,7 @@ module cpu_ooo #(
   completion_owner_mask_t completion_owner_rs, completion_owner_fu;
   completion_owner_mask_t completion_owner_mem, completion_owner_vec;
   completion_owner_mask_t completion_owner_edge, completion_owner_flush;
+  completion_owner_mask_t completion_owner_step_drain;
   completion_owner_mask_t completion_owner_all, completion_owner_missing;
 
   function automatic completion_owner_mask_t completion_packet_owner(
@@ -7090,8 +7098,16 @@ module cpu_ooo #(
     // committed head and the head-relative age comparison across tag wrap.
     assign completion_owner_flush[t] = u_tomasulo.u_rob.gen_valid_next[t].flush_clear;
   end
+  // After a single step completes, RS admission and issue stop, but
+  // the frontend can still allocate younger ROB entries. None may retire:
+  // step_done_q retains the debug-entry request until its full flush (or
+  // reset if a fatal stop prevents entry). That pending squash owns them.
+  // Neither Debug Mode nor an armed, unfinished step excuses a lost owner.
+  assign completion_owner_step_drain =
+      {riscv_pkg::ReorderBufferDepth{step_done_q && trap_mret_commit_hold_q}};
   assign completion_owner_all = completion_owner_rs | completion_owner_fu |
-      completion_owner_mem | completion_owner_vec | completion_owner_edge | completion_owner_flush;
+      completion_owner_mem | completion_owner_vec | completion_owner_edge | completion_owner_flush |
+      completion_owner_step_drain;
   assign completion_owner_missing = u_tomasulo.u_rob.rob_valid &
       ~u_tomasulo.u_rob.rob_done & ~completion_owner_all;
 
