@@ -6933,6 +6933,7 @@ module cpu_ooo #(
   completion_owner_mask_t completion_owner_rs, completion_owner_fu;
   completion_owner_mask_t completion_owner_mem, completion_owner_vec;
   completion_owner_mask_t completion_owner_edge, completion_owner_flush;
+  completion_owner_mask_t completion_owner_step_drain;
   completion_owner_mask_t completion_owner_all, completion_owner_missing;
 
   function automatic completion_owner_mask_t completion_packet_owner(
@@ -7093,8 +7094,16 @@ module cpu_ooo #(
     // committed head and the head-relative age comparison across tag wrap.
     assign completion_owner_flush[t] = u_tomasulo.u_rob.gen_valid_next[t].flush_clear;
   end
+  // After a single step completes, RS admission and issue stop, but
+  // the frontend can still allocate younger ROB entries. None may retire:
+  // step_done_q retains the debug-entry request until its full flush (or
+  // reset if a fatal stop prevents entry). That pending squash owns them.
+  // Neither Debug Mode nor an armed, unfinished step excuses a lost owner.
+  assign completion_owner_step_drain =
+      {riscv_pkg::ReorderBufferDepth{step_done_q && trap_mret_commit_hold_q}};
   assign completion_owner_all = completion_owner_rs | completion_owner_fu |
-      completion_owner_mem | completion_owner_vec | completion_owner_edge | completion_owner_flush;
+      completion_owner_mem | completion_owner_vec | completion_owner_edge | completion_owner_flush |
+      completion_owner_step_drain;
   assign completion_owner_missing = u_tomasulo.u_rob.rob_valid &
       ~u_tomasulo.u_rob.rob_done & ~completion_owner_all;
 
