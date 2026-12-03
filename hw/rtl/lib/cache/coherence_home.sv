@@ -3035,8 +3035,15 @@ module coherence_home #(
 `endif
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
+`ifdef L1D_HOME_PROOF
+    // The connected L1D model discharges the standalone home contracts first.
+    if (!f_past_valid) p_env_home_reset : assert (i_rst);
+    if (f_past_valid && !$past(i_rst) && $past(i_fatal_stop))
+      p_env_home_stop : assert (i_fatal_stop || i_rst);
+`else
     if (!f_past_valid) assume (i_rst);
     if (f_past_valid && !$past(i_rst) && $past(i_fatal_stop)) assume (i_fatal_stop || i_rst);
+`endif
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
       p_refill_read_count :
       assert ((o_perf_events.fill || o_perf_events.fill_prefetch) == $past(
@@ -3049,7 +3056,12 @@ module coherence_home #(
       p_fatal_stops : assert (!(run && o_fatal));
     end
     if (!i_rst && i_w_valid)
+`ifdef L1D_HOME_PROOF
+      p_env_home_put :
+      assert (incoming_put.hart == 0 && incoming_put.epoch == 0 && incoming_put.addr[4:0] == 0);
+`else
       assume (incoming_put.hart == 0 && incoming_put.epoch == 0 && incoming_put.addr[4:0] == 0);
+`endif
     if (i_rst) f_memory_pending_q <= '0;
     else begin
       if (o_mem_req_valid && i_mem_req_ready) begin
@@ -3057,7 +3069,11 @@ module coherence_home #(
         f_memory_pending_q[o_mem_req_id] <= 1'b1;
       end
       if (i_mem_resp_valid) begin
+`ifdef L1D_HOME_PROOF
+        p_env_home_memory : assert (f_memory_pending_q[i_mem_resp_id]);
+`else
         assume (f_memory_pending_q[i_mem_resp_id]);
+`endif
         f_memory_pending_q[i_mem_resp_id] <= 1'b0;
       end
       for (int id = 0; id < 32; id++) begin

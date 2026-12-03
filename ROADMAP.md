@@ -120,20 +120,19 @@ Evaluate optional whole-SoC control-signal toggle coverage using the
 [coverage report](tests/README.md#coverage) before extending its CI use.
 
 The unbounded L1D grant-ownership proofs (`coherence_l1d_grant`,
-`coherence_l1d_grant_line`) now have home-side atomic/probe serialization
-proved by `coherence_home_serial`: no same-address probe after an accepted
-atomic GrantM until release, and a checked SC's read probe keeps its identity.
-The unbounded proof admits all eight L1D request identities on the 64-byte,
-one-way home model with three completions, two engines and two fills; reset
-covers exercise both rules for every identity. The eight-endpoint same-sector
-SC/write-back exclusion, which `coherence_sc_wa` proves for one endpoint only,
-and the composition of these facts through delayed links remain open. Thus
-the L1D-side premises are not yet fully discharged. Four-way replacement and
-32-byte home lines are outside the unbounded grant-ownership proofs
-too. With 32-byte home lines the combined model's snapshot induction fails at
-`p_snap_op_wb_2`, where the look-ahead holds a `cbo.zero` twin record whose
-sector a live write-back holds; a bounded run from reset should decide whether
-that state is reachable before any lemma is added for it.
+`coherence_l1d_grant_line`) have home-side atomic/probe serialization proved
+by `coherence_home_serial` for all eight legal request identities. The
+`coherence_l1d_home` composition also proves the same-sector SC/write-back
+exclusion with eight L1D endpoints, stream prefetching, `cbo.zero` and full-line
+stores enabled together. Its staged induction discharges all sixteen original
+home premises at directly connected L1D inputs and proves the home's own
+four input contracts. It uses one-way caches, 64-byte home lines, three home
+completions, two engines and two fills. Reset covers reach SC grants,
+checked-SC probes, both write-back acknowledgement paths and all eight live
+endpoints. Composition through delayed links remains open, as do CPU-side
+contracts, four-way replacement and 32-byte home lines in the unbounded grant
+proofs. The separate 32-byte look-ahead snapshot issue remains outside this
+composition.
 
 Unbounded proofs of the remaining eight-endpoint L1D control checks,
 including the hit path's slot and answer checks and the prefetch acquisition

@@ -62,6 +62,9 @@
     },
     "local-home-serial": {
       "description": "Successful complete pinned-container runner invocations for coherence_home_serial, without reuse; measured durations and peak memory are recorded in formal/README.md."
+    },
+    "local-l1d-home": {
+      "description": "Successful complete pinned-container runner invocations for the L1D/home composition and its home prerequisites, without reuse; durations and peak memory are recorded in formal/README.md."
     }
   },
   "measurements": {
@@ -1758,8 +1761,8 @@
       "source": "recorded-local-grant-histories"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_boundary64_prove]": {
-      "seconds": 263,
-      "source": "recorded-local-grant-histories"
+      "seconds": 283,
+      "source": "local-l1d-home"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_range32_prove]": {
       "seconds": 19,
@@ -1782,8 +1785,8 @@
       "source": "local-home-serial"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_prove]": {
-      "seconds": 95,
-      "source": "local-home-serial"
+      "seconds": 161,
+      "source": "local-l1d-home"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_twin_home_twin_addr40]": {
       "seconds": 272.17,
@@ -2229,6 +2232,46 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_prove]": {
       "seconds": 125,
       "source": "recorded-local-grant"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_absorbed_cover]": {
+      "seconds": 135,
+      "source": "local-l1d-home"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_atomic_cover]": {
+      "seconds": 116,
+      "source": "local-l1d-home"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_endpoints_cover]": {
+      "seconds": 116,
+      "source": "local-l1d-home"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_env_prove]": {
+      "seconds": 92,
+      "source": "local-l1d-home"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_metadata_prove]": {
+      "seconds": 94,
+      "source": "local-l1d-home"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_ordinary_cover]": {
+      "seconds": 135,
+      "source": "local-l1d-home"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_other_cover]": {
+      "seconds": 128,
+      "source": "local-l1d-home"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_owned_prove]": {
+      "seconds": 619,
+      "source": "local-l1d-home"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_prove]": {
+      "seconds": 2488,
+      "source": "local-l1d-home"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_request_prove]": {
+      "seconds": 106,
+      "source": "local-l1d-home"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_lookup_lookup_multi_prove]": {
       "seconds": 8.69,
