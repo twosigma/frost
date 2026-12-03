@@ -439,6 +439,8 @@ static void arm_instret(unsigned long inh, unsigned long before)
 
 int main(void)
 {
+    /* Grant S access to the extension state exercised below. */
+    csr_write_num(0x30C, 1ul << 59);
     int ok = 1;
     unsigned long v, cause;
 

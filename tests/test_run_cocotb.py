@@ -2517,6 +2517,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Svinval selective sinval.vma forms, batched PTE updates, TVM and U-mode rules"
         ),
     ),
+    "ssstateen_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="ssstateen_test",
+        nic_mac_clocks=False,
+        extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
+        description=(
+            "Smstateen/Ssstateen reset, all CSR forms and WARL bits, M/S/U "
+            "access gates, AIA selectors and denied-access side effects"
+        ),
+    ),
     "imsic_csr_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -4595,7 +4606,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Instruction read faults, same-VA retries, translation replacement and line straddles",
+        description="Instruction read faults, same-VA retries, translation replacement, invalidation progress and line straddles",
         verilator_extra_args=("--assert", "-GENABLE_RESPONSE_ERRORS=1"),
         extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
     ),
@@ -4605,7 +4616,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Uncached 8-byte fetch identity, translation recovery, bus-error retries and replay handoff",
+        description="Uncached 8-byte fetch identity, invalidation progress, translation recovery, bus-error retries and replay handoff",
         extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",
@@ -6053,7 +6064,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Direct fetch physical identity, retries, fault ownership, conflicts and coincident invalidation",
+        description="Direct fetch physical identity, retries, fault ownership, conflicts and invalidation progress",
         extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",
@@ -6069,7 +6080,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="128-line direct fetch physical identity, retries, fault ownership, conflicts and predecode",
+        description="128-line direct fetch physical identity, retries, fault ownership, conflicts, invalidation progress and predecode",
         extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",
@@ -6636,7 +6647,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Cached-DDR fetch windows, physical request identity, translation recovery, line fills and invalidation",
+        description="Cached-DDR fetch windows, physical request identity, translation recovery, line fills and invalidation progress",
         verilator_extra_args=("--assert",),
     ),
     "frontend_validity_tracker": CocotbRunConfig(
@@ -6773,7 +6784,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.if_stage.test_fetch_parcel_queue",
         hdl_toplevel_module="fetch_parcel_queue",
         description="Parcel and metadata FIFO equivalence across bypass, wrap, flush and every drain count",
-        verilator_extra_args=("--assert",),
+        verilator_extra_args=("--assert", "-GPREPARED_DRAIN=1"),
     ),
     "if_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_stage",
@@ -6932,6 +6943,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("COCOTB_PLUSARGS", "+frost_startup_assertion_control=nic_reset"),
         ),
         description="Negative probe: trip nic_engine assertion control under selective visibility",
+        include_in_pytest=False,
+    ),
+    # Completion-owner controls invoked by tests/test_frost_signal_visibility.py.
+    "completion_owner_drop_debug": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_completion_owner",
+        hdl_toplevel_module="frost",
+        app_name="debug_target",
+        verilator_extra_args=("../verif/cocotb_tests/completion_owner.vlt",),
+        extra_env=(("FROST_TEST_COMPLETION_DROP", "debug"),),
+        description="Negative probe: drop INT RS admission during debug execution",
+        include_in_pytest=False,
+    ),
+    "completion_owner_drop_step": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_completion_owner",
+        hdl_toplevel_module="frost",
+        app_name="debug_target",
+        verilator_extra_args=("../verif/cocotb_tests/completion_owner.vlt",),
+        extra_env=(("FROST_TEST_COMPLETION_DROP", "step"),),
+        description="Negative probe: drop INT RS admission during step execution",
         include_in_pytest=False,
     ),
     # Negative probe invoked by tests/test_frost_signal_visibility.py: the

@@ -46,8 +46,8 @@ def check_formal_shard_budgets(
     Convention ``allowances`` sums runner limits, including preprocessing and
     mutation subprocesses. Convention ``measured`` sums recorded task costs.
     Both reserve 600 seconds and stay strictly below 80% of the job timeout.
-    Every recorded measurement, under either convention, needs a 2.2x margin
-    in both the runner and any inner SBY timeout.
+    Every selected task needs a recorded measurement under either convention,
+    with a 2.2x margin in both the runner and any inner SBY timeout.
     """
     errors: list[str] = []
     names = [row["shard"] for row in shards]
@@ -59,6 +59,11 @@ def check_formal_shard_budgets(
     if set(limits) != set(nodes):
         errors.append("every selected formal case needs exactly one task allowance")
     measurements = fixture["measurements"]
+    for node in sorted(set(nodes) - set(measurements)):
+        errors.append(
+            f"{node}: missing measurement; add a record with seconds and source "
+            "to measurements in tests/fixtures/ci_formal_budgets.json"
+        )
     if extra := set(measurements) - set(nodes):
         errors.append(f"stale formal measurements: {sorted(extra)}")
     job_measurements = fixture.get("job_measurements", {})
@@ -119,9 +124,7 @@ def check_formal_shard_budgets(
                 errors.append(f"{name}: {node} allowance plus setup exceeds the job")
             if convention == "allowances":
                 total += limit.runner_s
-            elif node not in measured_s:
-                errors.append(f"{name}: missing measurement for {node}")
-            else:
+            elif node in measured_s:
                 total += measured_s[node]
         if name in job_measurements:
             record = job_measurements[name]

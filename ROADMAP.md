@@ -11,9 +11,8 @@ the RVA23U64 user profile and every RVA23S64 supervisor extension except H.
 status of each extension, and the fast suite checks it against the X3 build,
 its device tree and the test configurations.
 
-Ssstateen, the supervisor state-enable registers with their machine-level
-controls, is the one mandatory extension outside H still to add. After it,
-qualifying the profile needs wider floating-point and vector test coverage,
+All mandatory RVA23 extensions outside H are implemented. Qualifying the
+profile needs wider floating-point and vector test coverage,
 tests of the privilege and profile properties, and whole-core dependent-use
 qualification for Zkt and Zvkt. The [execution-unit proofs](formal/operand_independence.md)
 check operand-independent completion and local scheduling interfaces.
@@ -29,11 +28,11 @@ Svpbmt: a platform with devices that have read side effects outside the physical
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
 
-Vector memory path: planned work adds a filter so vector requests over the
-coherent DMA port skip the L1D probe when the L1D cannot hold the line, prefetch training on
-vector reads, full-line writes from vector stores, and faster sector issue
-in `vec_vmu` beyond the concurrent-context and request-queue work in John
-Goodacre's vector performance study.
+Vector memory path: plan faster sector issue in `vec_vmu`, paired 64-byte
+line transfers, full-line store allocation without fetching old data, a
+read-only L1D probe filter, and prefetch training on vector reads. The
+[design study](docs/vector_memory_next.md) describes the prerequisite context,
+preparation and translation changes and the checks for each step.
 
 ## SMP
 
@@ -119,6 +118,22 @@ Next, extend the proofs and reach the uncovered schedules below.
 Evaluate optional whole-SoC control-signal toggle coverage using the
 [coverage report](tests/README.md#coverage) before extending its CI use.
 
+The unbounded L1D grant-ownership proofs (`coherence_l1d_grant`,
+`coherence_l1d_grant_line`) now have home-side atomic/probe serialization
+proved by `coherence_home_serial`: no same-address probe after an accepted
+atomic GrantM until release, and a checked SC's read probe keeps its identity.
+The unbounded proof admits all eight L1D request identities on the 64-byte,
+one-way home model with three completions, two engines and two fills; reset
+covers exercise both rules for every identity. The eight-endpoint same-sector
+SC/write-back exclusion, which `coherence_sc_wa` proves for one endpoint only,
+and the composition of these facts through delayed links remain open. Thus
+the L1D-side premises are not yet fully discharged. Four-way replacement and
+32-byte home lines are outside the unbounded grant-ownership proofs
+too. With 32-byte home lines the combined model's snapshot induction fails at
+`p_snap_op_wb_2`, where the look-ahead holds a `cbo.zero` twin record whose
+sector a live write-back holds; a bounded run from reset should decide whether
+that state is reachable before any lemma is added for it.
+
 Unbounded proofs of the remaining eight-endpoint L1D control checks,
 including the hit path's slot and answer checks and the prefetch acquisition
 window checks, need more endpoint protocol lemmas, such as that a failing or
@@ -172,8 +187,9 @@ them without `opt`: `coherence_read_capture.sby`) run a plain `memory_map`.
 Planned: `-keepdc` in those files, re-measured.
 `rs_payload_twin.sby` starts both copies from a zero state; `immu_bare.sby`
 runs `opt -purge`; the store-home BMCs run `peepopt`, and both its compact
-covers and `coherence_sc_wa.sby`'s covers run `abc` and
-`opt -keepdc -mux_bool -fine`, which merges equal multiplexer output bits;
+covers, `coherence_sc_wa.sby`'s covers and the grant history's pending cover
+run `abc` and `opt -keepdc -mux_bool -fine`, which merges equal multiplexer
+output bits;
 the load-queue capture checks run `abc` after cutting every flip-flop; and
 the AXI bridge's partitions map their assertions with a file of their own. In
 files named above, the L1D conflict proofs run `opt -full` and `sat` after
@@ -405,8 +421,8 @@ and the two ALUs.
   memory such as UltraRAM so that refresh traffic stays off DDR, with a
   clock-domain crossing from the SoC clock to the pixel clock. It needs a
   board or bridge board with an HDMI output.
-- Enough timing margin at 322.265625 MHz that a single default placement
-  meets timing. Changes held for that work:
+- Preserve implementation margin as the default configuration evolves. Changes
+  held for that work:
   - Revisit the path from the coherence completion endpoint's registered
     phase to the L1 data cache's read-wait flags when working on this
     clock target.
