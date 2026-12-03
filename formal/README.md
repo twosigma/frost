@@ -281,7 +281,7 @@ Measurements include frontend and invocation overhead:
 | --- | ---: | ---: |
 | `slot2_bmc` | 334.63 | 1,800 |
 | `slot2_prefix_cover` | 68.67 | 600 |
-| `slot2_program_bmc` | 631.84 | 1,800 |
+| `slot2_program_bmc` | 899.94 | 2,100 |
 | `slot2_program_cover` | 138.11 | 600 |
 | `slot2_reuse_bmc` | 361.08 | 1,200 |
 | `slot2_reuse_cover` | 85.94 | 600 |

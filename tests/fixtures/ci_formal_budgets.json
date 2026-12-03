@@ -3509,8 +3509,8 @@
       "source": "recorded-local-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_program_bmc]": {
-      "seconds": 631.84,
-      "source": "recorded-local-main"
+      "seconds": 899.94,
+      "source": "local-issue-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_program_cover]": {
       "seconds": 138.11,
@@ -5851,6 +5851,54 @@
     "tests/test_run_formal.py::TestFormalVerification::test_sby_installed": {
       "seconds": 0.13,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_age_order_cover]": {
+      "seconds": 34.71,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_age_payload_prove]": {
+      "seconds": 21.53,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_age_raw_bmc]": {
+      "seconds": 60.7,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_age_raw_export_bmc]": {
+      "seconds": 27.44,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_age_raw_vector_bmc]": {
+      "seconds": 22.79,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_age_wake_bmc]": {
+      "seconds": 22.98,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_age_wake_cover]": {
+      "seconds": 13.26,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_mem_age_order_prove]": {
+      "seconds": 332.21,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_b2b_admission_cover]": {
+      "seconds": 21.43,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_b2b_admission_prove]": {
+      "seconds": 14.83,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_lq_prematch_age_prove]": {
+      "seconds": 52.69,
+      "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_lq_prematch_age_bmc]": {
+      "seconds": 73.38,
+      "source": "local-issue-repair"
     }
   },
   "job_measurements": {

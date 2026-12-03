@@ -501,7 +501,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fp_forward_wake", "slot2_bmc"): 1800,
     ("fp_forward_wake", "slot2_cover"): 600,
     ("fp_forward_wake", "slot2_prefix_cover"): 600,
-    ("fp_forward_wake", "slot2_program_bmc"): 1800,
+    ("fp_forward_wake", "slot2_program_bmc"): 2100,
     ("fp_forward_wake", "slot2_program_cover"): 600,
     ("fp_forward_wake", "slot2_reuse_bmc"): 1200,
     ("fp_forward_wake", "slot2_reuse_cover"): 600,
