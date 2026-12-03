@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Compare the portable Yosys frontend and yosys-slang on real RTL cuts."""
+"""Prove Yosys frontend equivalence and vector FP normalization on real RTL."""
 
 import json
 import os
@@ -593,6 +593,61 @@ def frontend_cuts(
 def test_yosys_frontend_equivalence(frontend_cuts: Path, case: str) -> None:
     """Prove that both frontends implement the same module transition."""
     prove(frontend_cuts, case)
+
+
+@pytest.mark.synthesis
+@pytest.mark.parametrize("exp,frac", [(5, 10), (8, 23), (11, 52)])
+def test_vec_fma_normalizing_shift(tmp_path: Path, exp: int, frac: int) -> None:
+    """Prove the native Yosys shift clamp for every signed head value."""
+    root = Path(__file__).resolve().parent.parent
+    rtl = root / "hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv"
+    head_width = exp + 6
+    limit = 3 * (frac + 1) + 6
+    shift_width = limit.bit_length()
+    reference = tmp_path / "shift_check.sv"
+    reference.write_text(
+        f"""\
+module shift_check (
+    input wire i_clk,
+    input wire signed [{head_width - 1}:0] head,
+    output wire [{shift_width - 1}:0] actual,
+    output reg [{shift_width - 1}:0] expected,
+    output wire ok
+);
+  vec_fma dut (.i_clk(i_clk), .s8_head(head), .s9_ramt(actual));
+  // Use ordinary integer arithmetic as an independent reference.
+  wire signed [31:0] extended_head = head;
+  always @(posedge i_clk)
+    expected <= extended_head < -{limit} ? {limit} : -extended_head;
+  assign ok = actual == expected;
+endmodule
+"""
+    )
+    status, tail = run_yosys(
+        tmp_path,
+        "normalizing_shift",
+        [
+            f"read_verilog -sv {rtl}",
+            f"chparam -set EXP {exp} -set FRAC {frac} vec_fma",
+            "hierarchy -check -top vec_fma",
+            "proc",
+            # Cut only the input register; keep the actual stage-9 logic and flop.
+            "expose -input vec_fma/w:s8_head",
+            "expose vec_fma/w:s9_ramt",
+            "setattr -mod -unset top vec_fma",
+            f"read_verilog -sv {reference}",
+            "prep -top shift_check -flatten",
+            "check -assert",
+            # The original FP16 expression returned 39 for head == 0.
+            "sat -seq 2 -set-at 1 head 0 -prove actual 0 -prove-skip 1 "
+            "-verify -show head -show actual",
+            "sat -seq 2 -prove ok 1 -prove-skip 1 -verify "
+            "-show head -show actual -show expected",
+        ],
+        root,
+        LOWERING_SECONDS,
+    )
+    assert status == 0, tail
 
 
 BANKED_MEMORY_SOURCE = """\
