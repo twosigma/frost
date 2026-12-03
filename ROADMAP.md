@@ -313,10 +313,11 @@ and arithmetic in Linux workloads.
 6. Integer multiply and divide. Use instruction traces to evaluate lower
    latency for dependent operations.
 7. Load queue depth. DDR latency dominates many Linux workloads. The memory
-   reservation station and load queue each have eight entries. A proposed
-   16-entry memory reservation station (`MemRsDepth = 16`) uses a balanced
-   two-level pick, with selection depth growing only with the logarithm of
-   the entry count. Evaluate this design only where workload counters show
+   reservation station and load queue each have eight entries. A 16-entry
+   memory reservation station (`MemRsDepth = 16`) with a balanced two-level
+   pick removed every full-station cycle in CoreMark but made CoreMark
+   slower, so the eight-entry station stays. Revisit a deeper station once
+   that slowdown is explained, and only where workload counters show
    queue-capacity pressure.
 8. Streaming loads. The load queue and the L1D track eight cached loads, so
    their demand requests for a sequential stream of 8-byte loads cover only

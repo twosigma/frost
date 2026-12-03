@@ -59,10 +59,10 @@ def _word_at(addr: int) -> int:
     return (addr * 0x01000193 + 0x5BD1E995) & 0xFFFF_FFFF
 
 
-def _line_at(line_addr: int) -> int:
-    """Build the 256-bit line whose byte address is line_addr."""
+def _line_at(line_addr: int, line_bytes: int = LINE_BYTES) -> int:
+    """Build a patterned line of the requested byte width."""
     value = 0
-    for w in range(LINE_BYTES // 4):
+    for w in range(line_bytes // 4):
         value |= _word_at(line_addr + 4 * w) << (32 * w)
     return value
 
@@ -142,7 +142,9 @@ async def _line_slave(
             pending.remove(entry)
             dut.i_line_resp_valid.value = 1
             dut.i_line_resp_id.value = entry[2]
-            dut.i_line_resp_rdata.value = _line_at(entry[3])
+            dut.i_line_resp_rdata.value = _line_at(
+                entry[3], len(dut.i_line_resp_rdata) // 8
+            )
             dut.i_line_resp_error.value = int(errors is not None and entry[3] in errors)
             if responses is not None:
                 responses.append((entry[2], entry[3]))
@@ -349,34 +351,36 @@ async def test_explicit_redirect_after_accepted_window_retargets(dut: Any) -> No
     _drive_pc(dut, DDR_BASE)
     await _wait_window(dut, DDR_BASE)
 
-    # The accepted window points fetch at a cold address whose translation has
-    # not resolved. This becomes the normal next owed ask and sets
-    # accepted_prev_q, but cannot launch memory traffic.
+    # The accepted window points fetch at a cold, translated address. This
+    # becomes the normal next owed ask and sets accepted_prev_q, but the
+    # missing line prevents immediate publication.
     old_ask = DDR_BASE + 0x1000
     _drive_pc(dut, old_ask)
-    dut.i_pa_valid.value = 0
+    dut.i_pa_valid.value = 1
     await FallingEdge(dut.i_clk)
     assert int(dut.accepted_prev_q.value) == 1
     assert int(dut.ask_q.value) == old_ask
+    assert int(dut.ask_pa_valid_q.value) == 1
     assert int(dut.o_instr_valid.value) == 0
 
     # A recovery lands on the cycle right after that accepted window. PC
     # movement alone counts as flow here, so i_retarget must override it and
-    # replace the unresolved ask at the next edge.
+    # replace the resolved ask at the next edge.
     target = DDR_BASE + 0x2000
     _drive_pc(dut, target)
     dut.i_pa_valid.value = 1
     await Timer(1, unit="ns")
     assert int(dut.retarget_now.value) == 0
+    assert int(dut.ask_d.value) == old_ask
     dut.i_retarget.value = 1
     await Timer(1, unit="ns")
     assert int(dut.retarget_now.value) == 1
+    assert int(dut.ask_d.value) == target
     await FallingEdge(dut.i_clk)
     assert int(dut.ask_q.value) == target
     dut.i_retarget.value = 0
 
     await _wait_window(dut, target)
-    assert old_ask not in reqs
     assert target in reqs
 
 
