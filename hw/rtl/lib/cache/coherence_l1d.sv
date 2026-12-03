@@ -6184,6 +6184,26 @@ module coherence_l1d #(
   coh_d_t f_d0, f_d_ep;
   coh_g_t f_g_ep;
   assign f_d0 = o_d[0];
+  // With full-line stores (64-byte home lines), a write that the store queue
+  // claims for the youngest record's sector takes credit at four records. The
+  // launch flag then follows the claim, and the youngest record still accepts
+  // the write. Without full pairs this term is constant false.
+  localparam bit FPairLine = FULL_LINE && HOME_LINE_BYTES == 64;
+  logic [1:0] f_youngest;
+  logic f_claim_credit;
+  assign f_youngest = f_store_next - 2'd1;
+  assign f_claim_credit = FPairLine && store_count == 3'd4 && f_merge_claim_q &&
+      f_last_scalar_q && !store_twin_pending && !store_sealed[f_youngest] &&
+      !store_zero[f_youngest] && !store_twin[f_youngest] &&
+      store_contributors[f_youngest] < 6'd31;
+  // Endpoint 0 keeps its write-back reservation from acquisition through its
+  // grant's installation, and with twin-line stores through its owed twin.
+  logic f_zero_reserve;
+  assign f_zero_reserve = (|f_ep_phase[0][3:1]) ||
+      (operation_q == GrantOp && grant_ep_q == '0 &&
+       (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
+        phase_q == Update || phase_q == UpdateWait)) ||
+      (twin_owed && twin_ep_q == '0);
   always_comb begin
     f_inv_wb_tag_disjoint = 1'b1;
     f_inv_probe_abs_disjoint = 1'b1;
@@ -6210,7 +6230,7 @@ module coherence_l1d #(
 
     // Store buffer occupancy and active store-endpoint bijection.
     if (store_count > 3'd4) f_inv_store_buf[0] = 1'b0;
-    if (store_launch_ready_q && store_count >= 3'd4) f_inv_store_buf[0] = 1'b0;
+    if (store_launch_ready_q && store_count >= 3'd4 && !f_claim_credit) f_inv_store_buf[0] = 1'b0;
     if (f_store_next != 2'(store_head_index + store_count[1:0])) f_inv_store_buf[0] = 1'b0;
     for (int i = 0; i < 4; i++) begin
       if (store_valid[2'(store_head_index + 2'(i))] != (3'(i) < store_count))
@@ -6228,7 +6248,9 @@ module coherence_l1d #(
         for (int sl = 0; sl < 4; sl++)
           if (store_valid[sl] && store_acquired[sl] && store_ep[sl] == EpBits'(ep))
             f_ep_has_slot = 1'b1;
-        if (!f_ep_has_slot) f_inv_store_buf[3] = 1'b0;
+        // An installed GrantMZero's lower record has popped; its endpoint
+        // waits for the twin.
+        if (!f_ep_has_slot && !(twin_owed && twin_ep_q == EpBits'(ep))) f_inv_store_buf[3] = 1'b0;
       end
     end
     for (int sl = 0; sl < 4; sl++) begin
@@ -6253,9 +6275,12 @@ module coherence_l1d #(
             store_ep[store_head_index] == grant_ep_q))
         f_inv_store_buf[2] = 1'b0;
     end
+    // An owed twin takes Idle ahead of the credited read turn, which still
+    // records its retry.
     if (active && grant_retry_q) begin
       if (!(phase_q == Idle || (operation_q == ReadOp &&
-            (phase_q == Lookup || phase_q == LookupWait || phase_q == Acquire))))
+            (phase_q == Lookup || phase_q == LookupWait || phase_q == Acquire)) ||
+            (TwinLine && operation_q == TwinOp)))
         f_inv_store_buf[2] = 1'b0;
       if (phase_q == Lookup && operation_q == ReadOp &&
           !(first_lookup ? shadow_now : shadow_q) && rd_kind_q[selected_read_q] == ReadAMO)
@@ -6283,16 +6308,8 @@ module coherence_l1d #(
       end
     end
     if (active) begin
-      if (!o_fatal && wb_reserved_q != ((|f_ep_phase[0][3:1]) ||
-          (operation_q == GrantOp && grant_ep_q == '0 &&
-           (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
-            phase_q == Update || phase_q == UpdateWait))))
-        f_inv_ep_meta[2] = 1'b0;
-      if (((|f_ep_phase[0][3:1]) ||
-          (operation_q == GrantOp && grant_ep_q == '0 &&
-           (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
-            phase_q == Update || phase_q == UpdateWait))) && !wb_reserved_q)
-        f_inv_ep_meta[2] = 1'b0;
+      if (!o_fatal && wb_reserved_q != f_zero_reserve) f_inv_ep_meta[2] = 1'b0;
+      if (f_zero_reserve && !wb_reserved_q) f_inv_ep_meta[2] = 1'b0;
       if (operation_q == GrantOp &&
           (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
            phase_q == Update || phase_q == UpdateWait) &&
@@ -6318,10 +6335,13 @@ module coherence_l1d #(
         end
       end
     end
+    // The reserved slot holds a victim only from endpoint 0's grant update; a
+    // GrantMZero's victim stays there while its twin is owed.
     if (wb_reserved_q && wb_live[reserved_wb_q]) begin
       if (!(phase_q == Update && operation_q == GrantOp && grant_ep_q == '0 &&
             freeze_slot_q == reserved_wb_q) &&
-          !(phase_q == UpdateWait && operation_q == GrantOp && grant_ep_q == '0))
+          !(phase_q == UpdateWait && operation_q == GrantOp && grant_ep_q == '0) &&
+          !(twin_owed && twin_ep_q == '0))
         f_inv_ep_meta[4] = 1'b0;
     end
     for (int ep = 1; ep < MISSES; ep++) begin
@@ -6595,11 +6615,13 @@ module coherence_l1d #(
         int'(array_way) >= WAYS)
       f_inv_freeze_cons = 1'b0;
     if (active && phase_q == Freeze) begin
-      if (!(operation_q == GrantOp || operation_q == MaintOp)) f_inv_freeze_cons = 1'b0;
+      if (!(operation_q == GrantOp || operation_q == MaintOp ||
+            (TwinLine && operation_q == TwinOp))) f_inv_freeze_cons = 1'b0;
       if (wb_live[freeze_slot_q]) f_inv_freeze_cons = 1'b0;
       if (operation_q == GrantOp && grant_ep_q == '0) begin
         if (!wb_reserved_q || freeze_slot_q != reserved_wb_q) f_inv_freeze_cons = 1'b0;
-      end else begin
+      end else if (!(TwinLine && operation_q == TwinOp && twin_ep_q == '0)) begin
+        // Endpoint 0's twin may take its own reserved slot.
         if (wb_reserved_q && freeze_slot_q == reserved_wb_q) f_inv_freeze_cons = 1'b0;
       end
       if (operation_q == MaintOp) begin
@@ -6613,12 +6635,22 @@ module coherence_l1d #(
               (state_q == coherence_pkg::Modified) ==
               (!grant_q.error && coherence_pkg::is_grantm(grant_q.opcode))))
           f_inv_freeze_cons = 1'b0;
+      end else if (TwinLine && operation_q == TwinOp) begin
+        if (!(update_addr_q[5+:FArrSetBits] == freeze_addr_q[5+:FArrSetBits] &&
+              update_addr_q[ADDR_WIDTH-1:5] != freeze_addr_q[ADDR_WIDTH-1:5] &&
+              update_addr_q[ADDR_WIDTH-1:5] == pending_addr_q[ADDR_WIDTH-1:5] &&
+              state_q == coherence_pkg::Modified))
+          f_inv_freeze_cons = 1'b0;
       end
     end
     if (active && phase_q == Update && state_q == coherence_pkg::Modified) begin
       if (operation_q == GrantOp) begin
         if (!(!grant_q.error && coherence_pkg::is_grantm(grant_q.opcode) &&
               update_addr_q[ADDR_WIDTH-1:5] == grant_q.addr[ADDR_WIDTH-1:5]))
+          f_inv_freeze_cons = 1'b0;
+      end else if (TwinLine && operation_q == TwinOp) begin
+        // A twin installs its own sector, the store head's, as Modified.
+        if (update_addr_q[ADDR_WIDTH-1:5] != pending_addr_q[ADDR_WIDTH-1:5])
           f_inv_freeze_cons = 1'b0;
       end else if (operation_q == StoreOp || operation_q == AtomicWriteOp ||
                    operation_q == ProbeOp) begin
@@ -6640,7 +6672,8 @@ module coherence_l1d #(
       for (int s = 0; s < 2; s++) begin
         if (wb_live[s] && f_is_mod && f_sec == wb_addr[s][ADDR_WIDTH-1:5]) begin
           if (!(phase_q == Update &&
-                (operation_q == GrantOp || operation_q == MaintOp) &&
+                (operation_q == GrantOp || operation_q == MaintOp ||
+                 (TwinLine && operation_q == TwinOp)) &&
                 freeze_slot_q == 1'(s) &&
                 freeze_addr_q[ADDR_WIDTH-1:5] == f_sec &&
                 (operation_q == MaintOp ?
@@ -6702,9 +6735,12 @@ module coherence_l1d #(
              phase_q == Acquire) &&
             lookup_addr_q[ADDR_WIDTH-1:5] == wb_addr[s][ADDR_WIDTH-1:5])
           f_inv_op_wb_disjoint[0] = 1'b0;
+        // A twin allocates without a write, so its record can postdate the
+        // sample. With 64-byte home lines look-ahead never selects a twin.
         if (phase_q != Update && look_snapshot_valid_q) begin
           for (int sl = 0; sl < 4; sl++)
-            if (store_valid[sl] && store_addr[sl][ADDR_WIDTH-1:5] == wb_addr[s][ADDR_WIDTH-1:5] &&
+            if (store_valid[sl] && !store_twin[sl] &&
+                store_addr[sl][ADDR_WIDTH-1:5] == wb_addr[s][ADDR_WIDTH-1:5] &&
                 !look_owner_conflict_q[sl])
               f_inv_op_wb_disjoint[1] = 1'b0;
         end
@@ -6776,5 +6812,10 @@ module coherence_l1d #(
 `endif
 `ifdef GRANT_OWNER_PROOF
 `include "coherence_l1d_grant_properties.svh"
+`endif
+`ifdef FORMAL
+`ifdef GRANT_LINE_PROOF
+`include "coherence_l1d_line_properties.svh"
+`endif
 `endif
 endmodule
