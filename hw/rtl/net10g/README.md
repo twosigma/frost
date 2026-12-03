@@ -56,7 +56,7 @@ correct FCS alone cannot publish a frame with an invalid termination sequence.
 
 ## Raw interface and clocks
 
-`i_tx_clk` and `i_rx_clk` are independent, nominally 161.1328125 MHz. Each
+`i_tx_clk` and `i_rx_clk` are independent transceiver word clocks. Each
 raw word carries 64 consecutive bits of the 10.3125 Gb/s encoded line. The
 receive clock comes from the transceiver's receive clocking path (on the X3,
 the recovered clock). There is no clock crossing of packet data inside this
@@ -85,8 +85,8 @@ do not declare link loss; the wrapper must report loss through
 
 The MAC/PCS XGMII side transfers eight bytes per enabled clock. At the raw
 clock rate it advances on average 32 of every 33 clocks. Pipeline latency
-and enable gaps are intentional; no clock is gated. A conventional
-156.25 MHz XGMII interface would require a separate clock/rate adapter.
+and enable gaps are intentional; no clock is gated. A fixed-rate continuous
+XGMII interface would require a separate clock/rate adapter.
 The scrambler state advances only with accepted blocks, including idles
 and faults, and is never reset at frame boundaries.
 
@@ -213,7 +213,7 @@ Verilator/cocotb and checks the resulting XML for actual passing tests. See
 coverage, artifact paths, and the extra pinned synthesis frontend.
 
 On X3, the MAC/PCS runs at the transceiver word rate alongside the
-322.265625 MHz CPU and carries Debian's NFS root over fiber. Board transceiver control,
+CPU clock and carries Debian's NFS root over fiber. Board transceiver control,
 packet CDC, DMA, registers, interrupts, and the Linux driver are provided by
 the surrounding NIC and board integration.
 

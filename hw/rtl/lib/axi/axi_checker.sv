@@ -81,7 +81,7 @@ module axi_checker #(
                                        input logic [2:0] size, input logic [1:0] burst);
     logic [15:0] page_end;
     logic [11:0] start;
-    start = addr & ~12'((32'd1 << size) - 32'd1);
+    start = addr & ~(12'((32'd1 << size) - 32'd1));
     page_end = 16'(start) + ((16'(len) + 16'd1) << size);
     legal_burst = (32'(size) <= BusSize) && (burst != 2'b11) &&
         ((burst != 2'b00) || (len <= 8'd15)) &&

@@ -6,8 +6,8 @@ Software sees a 4 KiB register window at `0x4003_0000` and one interrupt
 DDR, which the NIC reads and writes through its AXI4 master and the
 cache hierarchy's coherent DMA port, so the driver needs no cache
 maintenance. Packet FIFOs cross between
-the CPU clock and the MAC's two clocks; on the X3 those are the transceiver's
-161.13 MHz TX and RX clocks. This file is the hardware reference the Linux
+the CPU clock and the MAC's two transceiver user clocks (TX and RX). This file
+is the hardware reference the Linux
 driver ([`frost_net10g`](../../../../linux/frost-net10g/README.md)) follows.
 
 | Module | Domain | Responsibility |
@@ -97,8 +97,8 @@ transceiver, wrapped by `boards/x3/x3_nic_gty.sv`:
 | --- | --- |
 | Channel | Channel 0 of quad 231 (GTYE4_CHANNEL_X0Y28), lane 1 of the DSFP28 cage labelled 2 |
 | Line | Raw 64-bit PMA at 10.3125 Gb/s; the soft PCS does the 64b/66b coding |
-| Clocks | QPLL0 from the card's 161.1328125 MHz Ethernet reference clock. The TX USRCLK2 and the recovered RX USRCLK2 are the MAC clocks |
-| Supervisor | Runs on a free-running 150 MHz clock and controls the transceiver's resets |
+| Clocks | QPLL0 from the card's Ethernet reference clock. The TX USRCLK2 and the recovered RX USRCLK2 are the MAC clocks |
+| Supervisor | Runs on a free-running supervisor clock and controls the transceiver's resets |
 
 A direction's clock-OK means its user clock is running and no reset that
 stops that clock is pending (an RX PCS reset leaves it up); every low

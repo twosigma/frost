@@ -328,7 +328,8 @@ module vec_fma #(
   assign lzx = XW'(s8_lz);
   always_ff @(posedge i_clk) begin
     s9_right <= s8_head < 0;
-    s9_ramt  <= (s8_head < -XW'(S + 2)) ? RW'(S + 2) : RW'(-s8_head);
+    // Negate before sizing, then compare signed operands in every frontend.
+    s9_ramt  <= ($signed(s8_head) < $signed(XW'(-(S + 2)))) ? RW'(S + 2) : RW'(-s8_head);
     if (s8_head < 0) begin
       s9_lamt <= '0;
       s9_exp  <= XW'(Emin);

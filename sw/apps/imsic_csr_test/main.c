@@ -86,6 +86,7 @@ static unsigned long spread(unsigned int bits)
 }
 int main(void)
 {
+    csr_write(0x30c, 0x1c00000000000000ul);
     csr_write(mie, 0ul);
     csr_write(mtvec, (unsigned long) handler);
     csr_write(medeleg, 0ul);

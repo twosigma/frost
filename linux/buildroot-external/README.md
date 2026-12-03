@@ -85,7 +85,7 @@ clock and DDR size:
 ```
 
 It sets `FPGA_CPU_CLK_FREQ` and `FROST_LINUX_MEM_SIZE` (1 GiB on X3). A
-standalone build defaults to 322.265625 MHz and 64 MiB:
+standalone build defaults to the X3 clock setting and 64 MiB:
 
 ```bash
 ./scripts/frost.py run make -C sw/apps/linux_boot

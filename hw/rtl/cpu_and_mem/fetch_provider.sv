@@ -26,7 +26,8 @@
  * Faulted words need no fill. Payload, served tags, and readiness register
  * together; publication requires the served virtual and physical request to
  * match the next owed request. A held window cannot publish across a retarget,
- * even when its VA is unchanged. Invalidation expires the saved translation.
+ * even when its VA is unchanged. Invalidation expires the saved translation
+ * and suppresses publication on the invalidating cycle itself.
  *
  * i_retarget covers explicit redirects, served-window resteers, and trap,
  * xRET, and FENCE-class flushes. It also re-latches an unchanged VA after
@@ -114,7 +115,8 @@ module fetch_provider #(
     output logic o_served_fault1_page,
     output logic o_instr_valid,
     // Next valid value before reset/invalidate clearing. frost_rvfi_platform
-    // applies those clears to its local registered copy on the same edge.
+    // applies those clears to its local registered copy on the same edge,
+    // and masks that copy with the current invalidate as o_instr_valid does.
     output logic o_instr_valid_next,
     // Passive performance observer: the cache supplies a source-registered
     // "demand miss outstanding" level. This block adds the fetch-progress
@@ -527,7 +529,11 @@ module fetch_provider #(
   // Registered stall preserves IF's first-cycle capture, then holds the
   // owed window until release. A mid-stall fill remains available.
   // window_ready_q includes both the tier check and request ownership.
-  assign o_instr_valid = window_ready_q && !pipeline_stall_q;
+  // Invalidation must also suppress the current presentation: otherwise F0
+  // can launch the live PC on the edge that expires its saved translation.
+  // Resampling the advanced PC would then abandon the request still owed to
+  // F1, causing an uncached invalidate-on-resteer loop.
+  assign o_instr_valid = window_ready_q && !pipeline_stall_q && !i_invalidate;
   assign o_instr_valid_next = window_publishable && !i_pipeline_stall;
 
   always_ff @(posedge i_clk) begin

@@ -106,6 +106,8 @@ static void run_s(void (*fn)(void))
 }
 int main(void)
 {
+    /* Grant S access to the extension state exercised below. */
+    csr_write(0x30c, 0x1c00000000000000ul);
     csr_write(mie, 0ul);
     csr_write(mtvec, (unsigned long) m_handler);
     csr_write(stvec, (unsigned long) s_handler);

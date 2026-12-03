@@ -96,7 +96,8 @@ The ROB decides at allocation whether an instruction is illegal and records
 it as an exception with cause `ExcIllegalInstr`. The check covers privilege
 level, counter enables, `mstatus` TVM, TW, and TSR, S-mode `stimecmp` access
 without `menvcfg.STCE` or `mcounteren.TM`, AIA `mireg`/`sireg`/`stopei`
-legality, Debug-only instructions and CSRs, unimplemented CSRs,
+legality, Smstateen gates for supervisor state-enable/environment/AIA CSRs,
+Debug-only instructions and CSRs, unimplemented CSRs,
 writes to read-only CSRs, FP use while `mstatus.FS` is Off, vector CSR
 accesses while `mstatus.VS` is Off (with `VECTOR=1`; without it the vector
 CSRs do not exist), dispatch-time vector legality (`vec_illegal`, covering

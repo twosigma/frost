@@ -170,6 +170,12 @@ directly through Sstc (`stimecmp`) instead of an SBI call.
 
 ## Advertised ISA
 
+All configurations advertise `smstateen` and `ssstateen` in both
+`riscv,isa` and `riscv,isa-extensions`, including the default X3 build.
+Smstateen describes the machine controls implemented by FROST; Ssstateen
+is the supervisor component of RVA23S64's Sha aggregate. H and
+Sha are not advertised. See the [state-enable CSR masks](../hw/rtl/cpu_and_mem/cpu/README.md#state-enable-csrs).
+
 The X3 device tree and the opt-in VCU118 vector device tree (`--vector` on
 `frost_boot_image.py` and `load_software.py`, and
 `boards/vcu118/dts/frost_vcu118_vector.dts`) advertise V with Zvbb, Zvbc,
@@ -196,7 +202,8 @@ VCU118's 2 GiB DDR map has no uncached alias.
 
 The generated DTB declares the
 [implemented extensions and profile properties](../README.md#supported-risc-v-extensions),
-including Sstc, Smaia, Ssaia, Sscofpmf, Sstvala, Svade, Svinval, Svpbmt and Svvptc, 64-byte
+including Sstc, Smaia, Ssaia, Smstateen, Ssstateen, Sscofpmf, Sstvala, Svade,
+Svinval, Svpbmt and Svvptc, 64-byte
 `riscv,cbom-block-size`, `riscv,cboz-block-size` and `riscv,cbop-block-size`,
 and `mmu-type = "riscv,sv39"`. Userspace uses RV64 ELF and the LP64D
 ABI. The ISA list includes Zihintntl, Zimop, Zcb and Zcmop. Svvptc tells Linux that a PTE changed from invalid to valid becomes

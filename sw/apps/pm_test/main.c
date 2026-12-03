@@ -1045,6 +1045,8 @@ static void permission_faults(int pmlen)
 
 int main(void)
 {
+    /* Grant S access to the extension state exercised below. */
+    csr_write(0x30c, 1ul << 62);
     volatile uint64_t bram_page[512] __attribute__((aligned(4096)));
     g_bram_page = bram_page;
     uart_puts("\r\n=== Ssnpm pointer masking test ===\r\n");

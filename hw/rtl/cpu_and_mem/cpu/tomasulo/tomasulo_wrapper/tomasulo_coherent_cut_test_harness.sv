@@ -131,6 +131,7 @@ module tomasulo_coherent_cut_test_harness #(
     input logic [riscv_pkg::CounterMaskBits-1:0] i_counter_blocked,
     input logic i_stimecmp_blocked,
     input logic i_mireg_illegal = 1'b0,
+    input logic [7:0] i_stateen_blocked = '0,
     input logic i_sireg_illegal = 1'b0,
     input logic i_stopei_illegal = 1'b0,
     input logic i_sret_illegal,

@@ -12,8 +12,8 @@ or QSFP1 interface. Its [board guide](../boards/vcu118/README.md#debian-over-nfs
 gives the loader and interface selections. The commands below select X3.
 
 Examples use server `192.0.2.1`, board `192.0.2.2`, and export
-`/srv/nfs/debian`; substitute your own. The loader assumes the 322.265625 MHz
-CPU clock. A divided-clock bitstream boots roughly proportionally slower.
+`/srv/nfs/debian`; substitute your own. The loader uses the board's default CPU
+clock unless `FROST_CPU_CLK_HZ` is set for a divided-clock build.
 
 ## Requirements
 
@@ -219,7 +219,7 @@ FROST_LINUX_INITRD=/srv/nfs/debian/boot/initrd.img-$K \
   ./fpga/load_software/load_software.py x3 linux_boot
 ```
 
-- For a half-rate bitstream, set `FROST_CPU_CLK_HZ=161132812`.
+- For a divided-clock build, set `FROST_CPU_CLK_HZ` to the configured CPU clock in Hz.
 - Give each board its own `FROST_LINUX_MAC`.
 - `FROST_LINUX_IP` takes the kernel's `ip=` syntax; unset means DHCP.
 - Kernel and initramfs paths must be absolute and readable on the loading

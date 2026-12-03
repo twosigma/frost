@@ -124,6 +124,62 @@ async def unresolved_after_accept(dut: Any, target_offset: int) -> None:
 
 
 @cocotb.test()
+async def invalidate_during_resteer_makes_progress(dut: Any) -> None:
+    """Complete a fetch when a resteer invalidates an already valid window.
+
+    Model F0 launching the live PC on a valid cycle and F1 retrying a served
+    tag mismatch. An uncached resteer also invalidates the provider. Leaving
+    validity high on that edge launches a request whose translation is then
+    cleared; resampling the advanced PC loses that request on every retry.
+    """
+    await _setup(dut)
+    dut.i_line_after_ok.value = 0
+    requests: list[int] = []
+    cocotb.start_soon(_line_slave(dut, 5, requests))
+    target = _base(dut) + 0x1100
+    _drive_pc(dut, target + 8)
+    await _wait_window(dut, target + 8)
+
+    pc = target
+    f1_pc: int | None = None
+    collapsed_pc: int | None = None
+    retarget = True
+    retries = 0
+    for _ in range(200):
+        _drive_pc(dut, pc)
+        dut.i_retarget.value = int(retarget)
+        dut.i_invalidate.value = int(retarget)
+        await Timer(1, unit="ns")
+        retarget = False
+        if int(dut.o_instr_valid.value):
+            served = int(dut.o_served_word.value) << 2
+            owed = f1_pc if f1_pc is not None else collapsed_pc
+            if served == owed:
+                assert served == target
+                _check_window(dut, target)
+                return
+            if f1_pc is not None:
+                # F1 redirects to its missing request and clears its slot.
+                pc = f1_pc
+                f1_pc = None
+                collapsed_pc = None
+                retarget = True
+                retries += 1
+            else:
+                # F0 advances while F1 records the request just launched.
+                f1_pc = pc
+                pc += 8
+                collapsed_pc = None
+        elif f1_pc is None:
+            collapsed_pc = pc
+        await FallingEdge(dut.i_clk)
+    raise AssertionError(
+        f"fetch retry loop: target={target:#x}, retries={retries}, "
+        f"last reads={[hex(addr) for addr in requests[-8:]]}"
+    )
+
+
+@cocotb.test()
 async def same_va_translation_retarget(dut: Any) -> None:
     """Replace a filled translated page with Bare bytes at the same virtual PC."""
     await _setup(dut)

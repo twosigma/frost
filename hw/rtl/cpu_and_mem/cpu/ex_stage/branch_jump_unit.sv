@@ -47,7 +47,7 @@ module branch_jump_unit #(
 
   logic [XLEN-1:0] jalr_target;
   logic [XLEN-1:0] target_selected;
-  assign jalr_target = (i_operand_a + XLEN'(signed'(i_immediate_i_type))) & ~XLEN'(1);
+  assign jalr_target = (i_operand_a + XLEN'(signed'(i_immediate_i_type))) & ~(XLEN'(1));
 
   // Share comparisons across branch types.
   logic operands_equal;

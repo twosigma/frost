@@ -374,6 +374,7 @@ int main(void)
     g_cause = CAUSE_ECALL_S;
 #else
     build_tables();
+    csr_set(0x30c, 1ul << 62); /* mstateen0.ENVCFG grants S access to senvcfg. */
     __asm__ volatile("csrw 0x30A, %0" : : "r"(1ul << 7)); /* menvcfg.CBZE */
     __asm__ volatile("csrw satp, %0\n sfence.vma" : : "r"(SATP_SV39 | (PT_ROOT >> 12)));
     /* S never returns: the trap comes back to the continuation, which

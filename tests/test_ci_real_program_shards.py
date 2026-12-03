@@ -28,8 +28,11 @@ import pytest
 from _pytest.mark.expression import Expression
 
 from ci_matrix import WORKFLOW, workflow_jobs
+from ci_sim_models import DOWNLOAD_RETRY_DELAYS, DOWNLOAD_TIMEOUT_SECONDS
+from ci_sim_plan import plan
 from ci_verilator import TOGGLE_BUDGET_FILE, VERILATOR_MATRIX, job_matrix
 from real_program_limits import real_program_cycle_limit
+from rvv_ci import matrix
 from test_run_cocotb import (
     COREMARK_PRO_TESTS,
     DDR_TIER_EXCLUDE,
@@ -461,6 +464,38 @@ def test_cocotb_job_uses_the_checked_selectors_and_timeout() -> None:
         "${{ matrix.shard.timeout_minutes || "
         f"(startsWith(matrix.shard.name, 'Unit Tests') && 360 || {DEFAULT_TIMEOUT_MINUTES}) }}}}"
     )
+
+
+@pytest.mark.parametrize(
+    ("full", "toggle", "event", "campaign"),
+    [
+        (True, False, "push", "rotation"),
+        (True, False, "pull_request", "rotation"),
+        (True, False, "workflow_dispatch", "rotation"),
+        (False, True, "workflow_dispatch", "rotation"),
+        (False, False, "workflow_dispatch", "complete"),
+    ],
+)
+def test_simulator_download_retries_fit_setup_budgets(
+    full: bool, toggle: bool, event: str, campaign: str
+) -> None:
+    """Keep all transfer attempts and backoffs inside existing setup allowances."""
+    _, consumers = plan(full, matrix(campaign, 1, "", 20), toggle=toggle, event=event)
+    jobs = workflow_jobs()
+    per_artifact = DOWNLOAD_TIMEOUT_SECONDS * (len(DOWNLOAD_RETRY_DELAYS) + 1)
+    per_artifact += sum(DOWNLOAD_RETRY_DELAYS)
+    assert DOWNLOAD_TIMEOUT_SECONDS > 0
+    assert DOWNLOAD_RETRY_DELAYS and all(delay > 0 for delay in DOWNLOAD_RETRY_DELAYS)
+    for job, shards in consumers.items():
+        fetch = next(
+            step
+            for step in jobs[job]["steps"]
+            if step.get("uses") == "./.github/actions/sim-models"
+        )
+        allowance = min(600, fetch.get("timeout-minutes", 10) * 60)
+        for label, selection in shards.items():
+            worst_case = len(selection.get("artifacts", [])) * per_artifact
+            assert worst_case < allowance, (job, label, worst_case, allowance)
 
 
 def test_program_shards_fit_wall_time_budgets(

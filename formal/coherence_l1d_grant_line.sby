@@ -1,0 +1,132 @@
+[tasks]
+owned_prove line64 owned
+snapshot_prove line64 snapshot
+prove line64 theorem
+cover line64 covers basic_covers
+zero_cover line64 covers store_inputs twin_covers
+hit_cover line64 covers atomic_inputs hit_covers
+
+[options]
+owned: mode prove
+owned: depth 8
+snapshot: mode prove
+snapshot: depth 3
+theorem: mode prove
+theorem: depth 2
+covers: mode cover
+covers: vcd_sim on
+basic_covers: depth 22
+twin_covers: depth 28
+hit_covers: depth 32
+owned: timeout 600
+snapshot: timeout 2400
+theorem: timeout 1200
+basic_covers: timeout 600
+twin_covers: timeout 600
+hit_covers: timeout 1800
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
+read -formal -sv coherence_request_endpoint.sv
+read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
+read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF coherence_read_payload.sv coherence_l1d.sv
+read -sv -D GRANT_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+# Stream prefetching, cbo.zero writes and full-line stores together, with
+# eight request endpoints. Every input, including i_write_zero, i_write_more
+# and i_next_same, stays free under the interface assumptions.
+chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
+hierarchy -top coherence_l1d
+script free_undefined.ys
+prep -flatten -top coherence_l1d
+# Three proofs on this one model: read and local ownership (owned_prove), then
+# snapshot, store-record and twin ownership using those facts (snapshot_prove),
+# then the per-sector grant ownership and the target using both
+# (prove). Each assumes only facts that an earlier task proves.
+owned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+owned: select -assert-count 50 t:$check r:FLAVOR=assert %i
+snapshot: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* c:p_store_head_address c:p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+theorem: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* c:p_store_head_address c:p_block_zero_exact c:p_go_* c:*p_go_* c:p_grant_keeps_modified c:p_acquire_read_role c:p_prefetch_owner_conflict c:p_request_payload %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+snapshot: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
+theorem: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
+theorem: chformal -assert2assume c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* c:p_store_head_address c:p_block_zero_exact
+snapshot: select -assert-count 79 t:$check r:FLAVOR=assert %i
+snapshot: select -assert-count 24 c:p_snap_line_* t:$check %i r:FLAVOR=assert %i
+owned: select -assert-count 5 c:p_owned_line_* t:$check %i r:FLAVOR=assert %i
+theorem: select -assert-count 26 t:$check r:FLAVOR=assert %i
+theorem: select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i
+~covers: chformal -cover -remove
+covers: chformal -assert -remove
+# Three cover tasks split the witnesses by the inputs they need. A trained
+# stream takes longer than these bounds; the scalar model's prefetch_cover
+# reaches a prefetch installation.
+basic_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_go_load c:c_go_lr c:c_go_amo c:c_go_sc c:c_gl_pair_other %u %u %u %u %d
+basic_covers: select -assert-count 5 t:$check r:FLAVOR=cover %i
+twin_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_gl_twin_install %d
+twin_covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
+hit_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_gl_grant_hit %d
+hit_covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
+# Cover-only public-input profiles: no probes, maintenance or fatal stop, and
+# every consumer ready. The twin witness also issues no reads, atomic writes
+# or SCs. The hit witness uses one address, writes only atomically and has no
+# SCs or write-back acknowledgements: an LR installs the line Shared and an
+# AMO's grant then finds it. A profile narrows only the search for witnesses;
+# each witness is also one of the proofs' unrestricted model. Remove only the
+# tied ports so the backend cannot alias constants to inputs.
+basic_covers: delete -input w:i_fatal_stop w:i_maint_valid w:i_p_valid w:i_read_ready w:i_sc_result_ready w:i_d_ready w:i_c_ready w:i_r_ready w:i_w_ready w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done
+store_inputs: delete -input w:i_read_valid w:i_write_atomic w:i_sc_valid w:i_fatal_stop w:i_maint_valid w:i_p_valid w:i_read_ready w:i_sc_result_ready w:i_d_ready w:i_c_ready w:i_r_ready w:i_w_ready w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done
+atomic_inputs: delete -input w:i_address w:i_sc_valid w:i_sc_commit w:i_wa_valid w:i_write_atomic w:i_write_zero w:i_write_more w:i_next_same w:i_fatal_stop w:i_maint_valid w:i_p_valid w:i_read_ready w:i_sc_result_ready w:i_d_ready w:i_c_ready w:i_r_ready w:i_w_ready w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done
+store_inputs: connect -set i_read_valid 1'b0
+store_inputs: connect -set i_write_atomic 1'b0
+store_inputs: connect -set i_sc_valid 1'b0
+atomic_inputs: connect -set i_address 32'h80000000
+atomic_inputs: connect -set i_sc_valid 1'b0
+atomic_inputs: connect -set i_sc_commit 1'b0
+atomic_inputs: connect -set i_wa_valid 1'b0
+atomic_inputs: connect -set i_write_atomic 1'b1
+atomic_inputs: connect -set i_write_zero 1'b0
+atomic_inputs: connect -set i_write_more 1'b0
+atomic_inputs: connect -set i_next_same 1'b0
+covers: connect -set i_fatal_stop 1'b0
+covers: connect -set i_maint_valid 1'b0
+covers: connect -set i_p_valid 1'b0
+covers: connect -set i_read_ready 1'b1
+covers: connect -set i_sc_result_ready 1'b1
+covers: connect -set i_d_ready 8'hff
+covers: connect -set i_c_ready 8'hff
+covers: connect -set i_r_ready 1'b1
+covers: connect -set i_w_ready 1'b1
+covers: connect -set i_cut_admit_ready 1'b1
+covers: connect -set i_cut_admit_clean 1'b1
+covers: connect -set i_cut_inval_done 1'b1
+memory_map -keepdc
+opt -keepdc
+setundef -anyseq
+opt_clean -purge
+check -assert
+
+[files]
+coherence_l1d_grant_schedule.svh
+coherence_l1d_grant_properties.svh
+coherence_l1d_line_properties.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys
