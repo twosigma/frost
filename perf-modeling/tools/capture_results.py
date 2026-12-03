@@ -101,6 +101,10 @@ def read_capture(path: Path) -> dict[str, Any]:
     mask = int(mask_text, 16)
     if not 0 <= int(shift) <= 3 or not 0 < mask < (1 << len(groups)):
         raise ValueError(f"{path.name}: invalid scale or kernel mask")
+    schedule = re.findall(r"^DMA_PERIODIC period=(\d+) bytes=(\d+)$", text, re.M)
+    periodic = app == "COPY_PAIR" and bool(mask & (1 << 7))
+    if schedule != ([("65536", "1024")] if periodic else []):
+        raise ValueError(f"{path.name}: missing or unsupported periodic schedule")
     expected_names = [
         name for bit, group in enumerate(groups) if mask & (1 << bit) for name in group
     ]
@@ -142,7 +146,11 @@ def read_capture(path: Path) -> dict[str, Any]:
         ) or bool(row["dma_busy_end"])
         # The executable's interrupt save/restore and return cost is additional.
         row["handler_body_duty"] = row["isr_cycles"] / row["cycles"]
-        row["periodic_duty_valid"] = None if "_dmap" in name else True
+        row["periodic_duty_valid"] = (
+            (False if row["handler_body_duty"] >= 0.005 else None)
+            if "_dmap" in name
+            else True
+        )
         records.append(row)
     if [row["kernel"] for row in records] != expected_names:
         raise ValueError(f"{path.name}: missing, unexpected or reordered kernels")
@@ -215,6 +223,8 @@ def read_capture(path: Path) -> dict[str, Any]:
         "shift": int(shift),
         "kernel_mask": mask,
         "dma_len_shift": dma_len_shift,
+        "periodic_period": 65536 if periodic else None,
+        "periodic_bytes": 1024 if periodic else None,
         "framing": 2,
         "quiescent_checks": int(quiet[0]) if quiet else None,
         "records": records,
@@ -236,12 +246,14 @@ def summarize(captures: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "latency",
             )
         )
+        setting += (capture.get("periodic_period"), capture.get("periodic_bytes"))
         for row in capture["records"]:
             groups[(*setting, row["kernel"])].append(row["cycles"])
     result = []
-    for (application, shift, mask, dma_len_shift, latency, kernel), values in sorted(
-        groups.items(), key=lambda item: str(item[0])
-    ):
+    for setting, values in sorted(groups.items(), key=lambda item: str(item[0])):
+        application, shift, mask, dma_len_shift, latency, period, burst, kernel = (
+            setting
+        )
         median = statistics.median(values)
         spread = (max(values) - min(values)) / median
         result.append(
@@ -250,6 +262,8 @@ def summarize(captures: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "shift": shift,
                 "kernel_mask": mask,
                 "dma_len_shift": dma_len_shift,
+                "periodic_period": period,
+                "periodic_bytes": burst,
                 "kernel": kernel,
                 "latency": latency,
                 "runs": len(values),
@@ -273,7 +287,7 @@ def assess(captures: list[dict[str, Any]], min_runs: int) -> dict[str, Any]:
                 failed.append(f"{label}: refused DMA start")
             if row["periodic_duty_valid"] is False:
                 failed.append(
-                    f"{label}: whole-handler duty exceeds limit or no interrupt"
+                    f"{label}: whole-handler duty is not below limit or no interrupt"
                 )
             elif row["periodic_duty_valid"] is None:
                 unmeasured.append(f"{label}: whole-handler duty is unmeasured")

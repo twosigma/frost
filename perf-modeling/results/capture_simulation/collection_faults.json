@@ -1,0 +1,19 @@
+[
+  {
+    "case": "copy_pair_main_steady_L80",
+    "simulation_result": 0,
+    "wrapper_result": 127,
+    "measurements_collectable": false,
+    "reason": "Editing an active wrapper shifted its read offset. A post-simulation shell fragment overwrote the UART log. The simulator XML passed; no PAIR measurements are accepted. A separate replacement execution is required.",
+    "artifacts": {
+      "copy_pair_main_steady_L80.elf": "9f653ad77c2d617c39ffa3b16e0d57a3681b07620776ce93c5f44db20469c38c",
+      "copy_pair_main_steady_L80.log": "9d19c969effe9093dd615bf7a6af211a7147288ccd8600e3f8dd29f004b2b3ff",
+      "results.xml": "370e184d1ed4e2d2eb7ec2776d15af003594597897475d438dbe816bd7a85fb7",
+      "copy_pair_main_steady_L80.rc": "743c7850cccfba5e53a9002663ec1ddd1079315a98bdbfdde10e6044f56abefe",
+      "copy_pair_main_steady_L80.S": "a83fbe4b2543e6e3c6682d3ca83963ca55ae4d7b83e420d72bf5c8ea14620da4",
+      "copy_pair_main_steady_L80.sources.json": "139742158e60b5c9fde7bea27a27593f3122de9dfa11dedc5a4f40a24c3ff569",
+      "copy_pair_main_steady_L80.sha256": "d28dd77f47b09d1748d01e6f565e04a755aa4ed585b8042151ba291ad7cf6940"
+    },
+    "replacement_collected": false
+  }
+]

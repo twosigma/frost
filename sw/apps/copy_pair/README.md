@@ -33,8 +33,8 @@ AND-to-zero after each load, retaining load dependence without depending on
 initial DDR contents. The L2 chase always starts with clean priming and repeats its 1 MiB sequence before capture, including when groups are combined.
 
 DMA fills begin at 0x88000000 and move 16 MiB, doubled by each increment of
-`COPY_PAIR_DMA_LEN_SHIFT` (0..3). A periodic transfer copies 512 bytes from
-0xB6000000 to 0xB7000000 every 32,768 cycles. All transfers use single 32-byte
+`COPY_PAIR_DMA_LEN_SHIFT` (0..3). A periodic transfer copies 1,024 bytes from
+0xB6000000 to 0xB7000000 every 65,536 cycles. All transfers use single 32-byte
 beats. Each window masks interrupts before its final cycle read and counter
 snapshot, then records completed lines and the final busy flag, aborts
 outstanding DMA, waits for idle and acknowledges it before
@@ -49,6 +49,20 @@ cost spans the last normal retirement before entry through the first normal
 retirement after return, including any adjacent normal stalls. This provides
 a conservative whole-handler bound. Interrupts are masked before exit
 bookkeeping begins. A bound above the limit does not establish the duty gate.
+
+The periodic header is `DMA_PERIODIC period=65536 bytes=1024`; the result
+parser requires it whenever group 7 is enabled. This replaces 512 bytes per
+32,768 cycles: both schedules offer 1/64 byte per cycle, but the new schedule
+halves the interrupt rate and doubles each burst. Model comparisons must use
+the new burst shape as well as its average rate. The former period allowed
+only 163.84 interrupt cycles under the unchanged strict 0.5% limit. Its
+measured C body alone used about 130 cycles, before register save/restore,
+MRET commit blocking, flush recovery and front-end bubbles. Store-queue drain
+and adjacent stalls raised the observed bound to 203–307 cycles per interrupt.
+The new period permits 327.68 cycles; each measured window must still pass
+the bound, with at least one interrupt and zero refused starts. Changing the
+period does not assume that every service setting passes. This is a capture
+workload correction, with no change to the processor or observer.
 
 Each `PAIR` line reports payload bytes, counted movement, kernel cycles,
 instructions, HPM3..8, DMA observations and every reported profiling counter.
@@ -83,10 +97,13 @@ DMA duty and repeatability limits are analysis gates, separate from data validit
 
 `perf-modeling/tools/capture_results.py` requires the complete ordered set of
 windows selected by the printed mask and all 141 counters. It preserves raw
-records and sampled deltas and rejects incomplete output. Periodic duty remains
-unset without a complete handler observation. Repetition statistics separate
-applications, scale, kernel mask, DMA length and service setting. Use
+records and sampled deltas and rejects incomplete output. Without a complete
+handler observation, periodic duty remains unmeasured unless its C-body lower
+bound already fails the limit. Repetition statistics separate applications,
+scale, kernel mask, DMA length, periodic schedule and service setting. Use
 `--check-gates --min-runs 5` at session end: exit 1 means a failed gate,
 3 requests more repetitions, 4 means missing whole-handler duty evidence,
-and only 0 accepts the session. Without `--check-gates`, the command only
+and only 0 accepts every analysis gate. Exit 4 can preserve an otherwise valid
+native acquisition, but cannot accept periodic calibration: it has no whole
+interrupt observation. Without `--check-gates`, the command only
 validates and records output; it does not accept the analysis gates.

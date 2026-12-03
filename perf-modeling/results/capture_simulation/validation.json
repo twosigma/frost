@@ -32,8 +32,24 @@
     "log_sha256": "149e983c325e1215d8fe411fd58fb9c0fa38bc5dfa119c4a6a92d44ee61e3e10"
   },
   "instructions": {
-    "result": null,
-    "log_sha256": null
+    "result": 0,
+    "log_sha256": "bfc23fd000d2cdd895bad620f26f92edea97f3c4758711d288bdc8c958337dde",
+    "trace_git_metadata": "unknown",
+    "source_parent": "cf4736435afcb4bbb718c3b8666f2e81b4126686",
+    "verified_source_files": 663,
+    "program_source_equivalence": "Saved ELF loaded bytes and segments match the current source build",
+    "source_inventory_sha256": "868222d430ad2fdff96b79577a1c8de0329f35027fea3e2b190aba51512dc636",
+    "instructions": 43019,
+    "ddr_load_store_instructions": 16384,
+    "payload_bytes": 65536,
+    "source_sha256": "dc49857c88fae2f2bed0e738735943f002f866a497e28a9d2b928ce1d1776e0c",
+    "artifacts": {
+      "copy_pair_instructions.jsonl.gz": "edb8c56fc7a98153cbc3f363365dfb1903f869ec8211ad99ff1f8e9ea80227c6",
+      "copy_pair.jsonl": "e6d7438e291d8f99a75026dba722836263436577f97bfb8fea17c89b0cd61e7b",
+      "copy_pair.elf": "3827d2fd539c081dac71037fdb170a945be9c9c471c80003256025f4f48fe3d2",
+      "copy_pair.S": "e732ae55b9270b46328a4ddeddebc71f2291e4a47e49acf52e387fc13eec9046",
+      "copy_pair.sha256": "db7162f1e1d92d24dda9236e0c3f442f2d0b75b95a3b551695388007b08b828a"
+    }
   },
   "fast-suite": {
     "full_run_exit_code": 1,
@@ -47,5 +63,61 @@
     "result": 0,
     "full_run_log_sha256": "c972b68a7b5ea75dac1e71fd9790cce39accdd2271c8a54301c1c4a7d8bb82dc",
     "rerun_log_sha256": "44091516c6f7d278c9900d796163d45f95d1ad1819370ffeeaf887bc704f2e38"
+  },
+  "revision3": {
+    "targeted": {
+      "result": 0,
+      "log_sha256": "6f34b359ac50015393ded0295c536cbb074d00fd397d3d01659d8a1f75238eac",
+      "passed": 92
+    },
+    "programs": {
+      "result": 0,
+      "log_sha256": "de33516d42d0cc11a753ecb472c75effae4bba2a6bf0b8dfd8f103a667a646bf"
+    },
+    "model-fast": {
+      "result": 0,
+      "log_sha256": "e8b12eb9c14e20ba6d6f42d6a6564099a0106363b2d2c716df325fb3a6e8b6f6",
+      "passed": 2
+    },
+    "lint": {
+      "result": 0,
+      "log_sha256": "a777297748d96cf3ad93c92773584030e5c363652ffea46c473ebec716acc18d"
+    },
+    "fast": {
+      "result": 0,
+      "log_sha256": "56e0a1dba0e521616437df801ae5e0a9a32775261513066bf357a8936c83cf04",
+      "passed": 5101,
+      "history_base": "5d65b43b9d3f8cdf828e4b6a920926fcbf397051"
+    },
+    "procedure": {
+      "result": 0,
+      "log_sha256": "b5049fc0881afc94afa665d40c8e9528941414b2c3e66c44f1306951a367f1e1",
+      "evidence": {
+        "result": 0,
+        "bash_blocks": 5,
+        "mapping_cases": 10,
+        "session_cases": 6,
+        "procedure_sha256": "56950c4dfc9bb3f1ff71e2f227a9598284b57bc7cd77d5130b0eb38e54ff0842"
+      }
+    },
+    "instructions": {
+      "result": 0,
+      "log_sha256": "bfc23fd000d2cdd895bad620f26f92edea97f3c4758711d288bdc8c958337dde"
+    },
+    "periodic-gates": {
+      "result": 0,
+      "log_sha256": "12f4049a5031a23df451ad49052fc38bf4dfb5d50fa93f771203c8315c70dc0a"
+    },
+    "unchanged_default_equivalence": {
+      "result": 0,
+      "contracts": 15,
+      "report_sha256": "5574ddfaf6e8b3e9f098941e512c6bdb113cc949157ab138a2e4584121edaf01",
+      "rtl_unchanged_since": "cf4736435afcb4bbb718c3b8666f2e81b4126686"
+    }
+  },
+  "revision3_initial_formatting": {
+    "result": 1,
+    "log_sha256": "a0cfa390c10065bb693c3d08673f07e17db38de685d39d5782bd122c8c67b374",
+    "resolved_by": "revision3.lint"
   }
 }

@@ -34,6 +34,9 @@ _Static_assert(COPY_PAIR_DMA_LEN_SHIFT >= 0 && COPY_PAIR_DMA_LEN_SHIFT <= 3,
 #define SIZE(n) ((n) >> COPY_PAIR_SHIFT)
 #define ADDR(n) capture_address(n, COPY_PAIR_SHIFT)
 #define ENABLE(bit) (COPY_PAIR_KERNELS & (1u << (bit)))
+#define PERIODIC_CYCLES 65536u
+#define PERIODIC_LINES 32u
+#define PERIODIC_BYTES (PERIODIC_LINES * 32u)
 
 static volatile uint64_t isr_cycles;
 static volatile uint32_t refused_starts, completed_lines, trap_failure, periodic_started;
@@ -64,7 +67,7 @@ __attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void
         __builtin_unreachable();
     }
     uint64_t previous_tick = next_tick;
-    next_tick = previous_tick + 32768;
+    next_tick = previous_tick + PERIODIC_CYCLES;
     if ((next_tick >> 32) == (previous_tick >> 32))
         /* Same high word and increasing low word: one atomic word store
          * advances the compare. Use the full sequence on low-word rollover. */
@@ -79,9 +82,9 @@ __attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void
         ++refused_starts;
     else {
         if (periodic_started)
-            /* Successful, idle fixed-size bursts contain exactly 16 lines.
+            /* Successful, idle bursts contain PERIODIC_LINES lines.
              * The final (possibly partial) burst is read from LINES at exit. */
-            completed_lines += 16;
+            completed_lines += PERIODIC_LINES;
         periodic_started = 1;
         /* START clears DONE and IRQ itself. Check ERROR above before START
          * can clear it; the end-of-window drain still explicitly acknowledges. */
@@ -104,7 +107,8 @@ static void dma_prepare(unsigned mode)
                          0,
                          0);
     else if (mode == 2)
-        dma_engine_setup(ADDR(0xB6000000u), ADDR(0xB7000000u), 512, DMA_ENGINE_MODE_COPY, 0, 0, 0);
+        dma_engine_setup(
+            ADDR(0xB6000000u), ADDR(0xB7000000u), PERIODIC_BYTES, DMA_ENGINE_MODE_COPY, 0, 0, 0);
 }
 
 static void dma_begin(unsigned mode)
@@ -113,7 +117,7 @@ static void dma_begin(unsigned mode)
         dma_engine_start();
 #if COPY_PAIR_KERNELS & (1u << 7)
     if (mode == 2) {
-        next_tick = rdmtime() + 32768;
+        next_tick = rdmtime() + PERIODIC_CYCLES;
         set_timer_cmp(next_tick);
         csr_write_imm(0x305, (uintptr_t) timer_handler);
         __asm__ volatile("csrs mie,%0\ncsrs mstatus,%1" ::"r"(0x80), "r"(8) : "memory");
@@ -215,6 +219,8 @@ int main(void)
                 COPY_PAIR_SHIFT,
                 COPY_PAIR_KERNELS,
                 COPY_PAIR_DMA_LEN_SHIFT);
+    if (ENABLE(7))
+        uart_printf("DMA_PERIODIC period=%u bytes=%u\n", PERIODIC_CYCLES, PERIODIC_BYTES);
     if (ENABLE(0)) {
         capture_pattern(ADDR(0x91000000u), SIZE(512u << 10));
         capture_pattern(ADDR(0x92000000u), SIZE(512u << 10));

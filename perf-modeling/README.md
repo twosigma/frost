@@ -620,7 +620,10 @@ not a continuous stream. Do not concatenate preparation and measured work
 in one operation list or substitute a checkerboard of dirty cache lines.
 Seven-bank and one-bank groups change rows on every bank access, across all
 scales, while preserving seven distinct L1 sets and unique lines. `dma_schedule` describes each window's
-single-transfer or periodic traffic and mandatory final abort/drain.
+single-transfer or periodic traffic and mandatory final abort/drain. Periodic
+traffic uses 1,024-byte bursts every 65,536 cycles, preserving the former
+average byte rate with half as many interrupts; the burst shape is part of
+the workload, not a fitted service parameter.
 Executing those schedules requires a DMA-capable model; the current model
 cannot predict the DMA cases. The scalar arithmetic is representative;
 replay the captured executable for instruction-exact comparisons.

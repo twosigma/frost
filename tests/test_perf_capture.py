@@ -92,7 +92,9 @@ def test_dma_schedule_has_bounded_regions_and_drain() -> None:
     continuous = capture.dma_schedule("copy_dma_h1", 3, 3)
     assert continuous["dst"] + continuous["bytes"] <= capture.address(0x90000000, 3)
     periodic = capture.dma_schedule("stride16_dmap", 3)
-    assert periodic["period"] == 32768 and periodic["bytes"] == 512
+    assert periodic["period"] == periodic["start"] == 65536
+    assert periodic["bytes"] == 1024
+    assert periodic["bytes"] * 32768 == periodic["period"] * 512
     assert periodic["abort_at_window_end"] and continuous["abort_at_window_end"]
 
 
@@ -147,6 +149,8 @@ def _capture_log(
 ) -> str:
     """Make a complete capture without duplicating real service observations."""
     rows = ["CAPTURE pc_count=141 framing=2", header]
+    if any("_dmap" in name for name in names):
+        rows.append("DMA_PERIODIC period=65536 bytes=1024")
     for name in names:
         rows.append(
             f"PAIR kernel={name} bytes=65536 moved=131072 cycles=100 instret=80 "
@@ -208,7 +212,7 @@ def test_interrupt_gate_uses_the_complete_handler_bound(tmp_path: Path) -> None:
         r["periodic_duty_valid"] is None for r in results.read_capture(path)["records"]
     )
     observations = "\n".join(
-        f"CAPTURE_ISR window={i} interrupts=3 cycles={600 if i == 0 else 400}"
+        f"CAPTURE_ISR window={i} interrupts=3 cycles={500 if i == 0 else 499}"
         for i in range(len(names))
     )
     path.write_text(text + observations + "\n")
@@ -235,7 +239,10 @@ def test_repetition_spread_keeps_applications_separate() -> None:
     assert all(row["runs"] == 1 and row["spread"] == 0 for row in rows)
 
 
-@pytest.mark.parametrize("setting", ["shift", "kernel_mask", "dma_len_shift"])
+@pytest.mark.parametrize(
+    "setting",
+    ["shift", "kernel_mask", "dma_len_shift", "periodic_period", "periodic_bytes"],
+)
 def test_repetition_spread_keeps_build_settings_separate(setting: str) -> None:
     """A longer DMA transfer or a changed scale starts a separate repeat series."""
     base: dict[str, Any] = {
@@ -244,6 +251,8 @@ def test_repetition_spread_keeps_build_settings_separate(setting: str) -> None:
         "shift": 0,
         "kernel_mask": 0x1FF,
         "dma_len_shift": 0,
+        "periodic_period": 65536,
+        "periodic_bytes": 1024,
         "records": [{"kernel": "copy_dma_h1", "cycles": 100}],
     }
     changed = {**base, setting: base[setting] + 1}
@@ -299,6 +308,36 @@ def test_session_gate_exit_codes(tmp_path: Path, gate: str, expected: int) -> No
     )
     assert completed.returncode == expected, completed.stdout + completed.stderr
     assert out.is_file()
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    ["", "DMA_PERIODIC period=32768 bytes=512", "DMA_PERIODIC period=65536 bytes=512"],
+)
+def test_periodic_capture_requires_the_revised_schedule(
+    tmp_path: Path, schedule: str
+) -> None:
+    """Old and mixed schedules cannot silently enter the revised result set."""
+    path = tmp_path / "capture.log"
+    text = _capture_log(results.COPY_GROUPS[7], "COPY_PAIR shift=3 kernels=80")
+    path.write_text(text.replace("DMA_PERIODIC period=65536 bytes=1024", schedule))
+    with pytest.raises(ValueError, match="periodic schedule"):
+        results.read_capture(path)
+
+
+@pytest.mark.parametrize("body,expected", [(49, 4), (50, 1), (51, 1)])
+def test_native_periodic_body_can_disprove_the_duty_gate(
+    tmp_path: Path, body: int, expected: int
+) -> None:
+    """Missing whole-handler evidence cannot hide an already excessive lower bound."""
+    path = tmp_path / "capture.log"
+    text = _capture_log(results.COPY_GROUPS[7], "COPY_PAIR shift=3 kernels=80")
+    path.write_text(
+        text.replace("cycles=100", "cycles=10000").replace(
+            "isr_cycles=0", f"isr_cycles={body}"
+        )
+    )
+    assert results.assess([results.read_capture(path)], 1)["exit_code"] == expected
 
 
 def test_simulation_requires_observed_window_and_quiescence(tmp_path: Path) -> None:
