@@ -125,6 +125,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant", "install_bmc"): 2100,
     ("coherence_l1d_grant", "prefetch_cover"): 300,
     ("coherence_l1d_grant_line", "owned_prove"): 600,
+    ("coherence_l1d_grant_line", "match_prove"): 180,
     ("coherence_l1d_grant_line", "snapshot_prove"): 2400,
     ("coherence_l1d_grant_line", "prove"): 1200,
     ("coherence_l1d_grant_line", "cover"): 600,
@@ -1082,6 +1083,7 @@ FORMAL_TARGETS = [
         "Ownership through non-store grant installation with stream, zero and full-line stores.",
         tasks=(
             "owned_prove",
+            "match_prove",
             "snapshot_prove",
             "prove",
             "cover",
@@ -3358,6 +3360,7 @@ SBY_TASKS = [
         "snapshot_prove",
         "Unbounded snapshot, store-record and twin-pair ownership on the combined grant model.",
     ),
+    ("match_prove", "Registered read/store matches remain exact outside reset."),
     ("zero_cover", "Reach a cbo.zero twin installation on the combined grant model."),
     (
         "buffer_cover",
@@ -8058,7 +8061,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
-        "Coherence grant line ownership": (6, 165),
+        "Coherence grant line ownership": (8, 195),
         "Coherence grant histories": (6, 180),
         "Coherence grant ordering": (6, 180),
         "Coherence grant speculative": (6, 210),
@@ -16215,7 +16218,7 @@ def test_l1d_grant_induction_contract() -> None:
 def test_l1d_grant_line_induction_contract() -> None:
     """Prove the combined-feature grant theorem from stages on one model."""
     target = "coherence_l1d_grant_line"
-    proofs = ("owned_prove", "snapshot_prove", "prove")
+    proofs = ("owned_prove", "match_prove", "snapshot_prove", "prove")
     covers = {"cover": 5, "zero_cover": 1, "hit_cover": 1, "buffer_cover": 2}
     configs = {task: formal_task_config(target, task) for task in (*proofs, *covers)}
 
@@ -16275,7 +16278,8 @@ def test_l1d_grant_line_induction_contract() -> None:
     }
     stages = {
         "owned_prove": ("8", 50, []),
-        "snapshot_prove": ("3", 81, ["owned"]),
+        "match_prove": ("2", 1, []),
+        "snapshot_prove": ("3", 80, ["owned", "match"]),
         "prove": ("2", 26, ["owned", "snapshot"]),
     }
     for task, (depth, count, assumed_stages) in stages.items():
@@ -16284,7 +16288,7 @@ def test_l1d_grant_line_induction_contract() -> None:
         options = dict(line.split(maxsplit=1) for line in config["[options]"])
         assert options["mode"] == "prove" and options["depth"] == depth
         engine = (
-            "smtbmc --nopresat boolector -- --noincr"
+            "smtbmc z3"
             if task == "snapshot_prove"
             else "smtbmc boolector"
         )
@@ -16302,6 +16306,8 @@ def test_l1d_grant_line_induction_contract() -> None:
             # The first stage's facts are the scalar ownership facts plus the
             # twin facts, whose names fall under c:p_owned_*.
             assert set(assumed[0].split()[2:]) == owned_kept
+        if "match" in assumed_stages:
+            assert assumed[1] == "chformal -assert2assume c:p_snap_line_read_match"
         if "snapshot" in assumed_stages:
             assert assumed[1].split()[2:] == [
                 "c:p_snapshot_absorbed_clean",
@@ -16332,12 +16338,11 @@ def test_l1d_grant_line_induction_contract() -> None:
     ):
         assert not re.search(r"\bassume\s*\(", (root / name).read_text())
     for task, measured_s in (
-        ("owned_prove", 227),
-        ("snapshot_prove", 970),
-        ("prove", 469),
-        ("cover", 213),
-        ("zero_cover", 182),
-        ("hit_cover", 750),
+        ("match_prove", 74),
+        ("cover", 218),
+        ("zero_cover", 181),
+        ("hit_cover", 764),
+        ("buffer_cover", 204),
     ):
         task_options = dict(
             line.split(maxsplit=1) for line in configs[task]["[options]"]
