@@ -1761,6 +1761,8 @@ in 635.33 seconds with the registered admission and load selection changes.
 The SC cover completed in 847.92 seconds. Both inner allowances are 2,100
 seconds; the runner retains 2,400 seconds. The depth, engines, assumptions,
 assertions and four goals in each cover are unchanged.
+The matching SC bounded check completed in 1,127.03 seconds. Its inner and
+runner allowances are 3,000 seconds, retaining the same 100-cycle bound.
 
 ### Reservation stations and the Tomasulo wrapper
 

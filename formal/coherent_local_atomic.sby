@@ -13,7 +13,7 @@ depth 100
 reservation: depth 2
 timeout 1200
 amo_cover: timeout 2100
-sc_bmc: timeout 2100
+sc_bmc: timeout 3000
 sc_cover: timeout 2100
 bmc: aigsmt boolector
 

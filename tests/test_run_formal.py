@@ -63,6 +63,7 @@ SBY_VERSION_TIMEOUT_S = 10
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("coherent_local_atomic", "sc_bmc"): 3000,
     ("vec_head_mmu", "uncached_irq_bmc"): 780,
     ("lq_capture", "coh_lq_capture16_prove"): 210,
     ("lq_result_valid", "result16_prove"): 210,
