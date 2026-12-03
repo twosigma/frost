@@ -2270,3 +2270,12 @@ Yosys supports a subset of SystemVerilog Assertions:
 - Use `$past(signal)` for sequential properties.
 - No hierarchical references (`u_sub.signal`): assertions must sit inside the
   module they check.
+
+The registered early-lane admission target `rs_b2b_admission` proves both lane
+copies equal raw producer validity qualified by the guard sampled on the same
+edge, with no environment assumptions. Its covers reach closed admission,
+reopening on a resident producer, and a port-1 refill. The existing wakeup
+checks retain their scope. The memory-order proof also checks that its winner
+is one-hot. `rs_lq_prematch:age_bmc` and `age_prove` compose the allocation-order
+station with the LQ's direct one-hot reduction, including no-winner fallback
+and translation, without assumptions; the original index-priority tasks remain.

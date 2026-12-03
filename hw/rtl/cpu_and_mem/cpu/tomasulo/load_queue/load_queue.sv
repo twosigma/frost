@@ -35,6 +35,8 @@ module load_queue #(
     // With PREISSUE_CANDIDATES, select matches from MEM_RS ready vectors and
     // entry tags, or the direct MMU tag. This equals comparing candidate tags.
     parameter bit PREISSUE_READY_PICK = 1'b0,
+    // The provider has already reduced each candidate to at most one winner.
+    parameter bit PREISSUE_READY_ONEHOT = 1'b0,
     parameter int unsigned PREISSUE_RS_DEPTH = riscv_pkg::MemRsDepth,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
     parameter bit PREPARE_LOAD_WHILE_BUSY = riscv_pkg::PrepareLoadWhileBusy,
@@ -1333,7 +1335,17 @@ module load_queue #(
         wire [PREISSUE_RS_DEPTH-1:0] ready =
             i_pre_issue_ready[candidate*PREISSUE_RS_DEPTH +: PREISSUE_RS_DEPTH];
         logic [DEPTH-1:0] picked;
-        if (PREISSUE_RS_DEPTH == 8) begin : gen_pick8
+        if (PREISSUE_READY_ONEHOT) begin : gen_pick_onehot
+          for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
+            assign picked[entry] = (|(pre_tag_eq[entry] & ready)) ||
+                (!(|ready) && pre_tag_eq[entry][0]);
+          end
+`ifndef SYNTHESIS
+          always @(posedge i_clk) begin
+            if (reset_seen_q && i_rst_n) p_preissue_onehot : assert ($onehot0(ready));
+          end
+`endif
+        end else if (PREISSUE_RS_DEPTH == 8) begin : gen_pick8
           // Prefer the lowest ready entry in the low half, then the high half.
           // With none ready, use entry 0.
           wire any_low = |ready[3:0];

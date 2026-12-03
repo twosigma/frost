@@ -147,6 +147,9 @@ module reservation_station #(
     // CAPTURE_PRIMARY_EFFECTIVE_OPERANDS, DUAL_ISSUE and
     // TRACK_INT_WRITEBACK_HINT. Both forms require HAS_SRC3 and FWD_WAKE off.
     parameter bit B2B_WAKEUP = 1'b0,
+    // Register admission with the producer packet using next cycle's guard.
+    // External lanes receive the producer's already-qualified register copies.
+    parameter bit B2B_REGISTER_ADMISSION = 1'b0,
     // With B2B_WAKEUP: read INT_RS's lanes from i_b2b_lane_valid and
     // i_b2b_lane_tag, register copies INT_RS exports (MEM_RS and MUL_RS).
     // Requires DUAL_ISSUE off.
@@ -165,6 +168,7 @@ module reservation_station #(
     input logic i_clk,
     input logic i_rst_n,
     input logic i_b2b_allow = 1'b1,
+    input logic i_b2b_allow_next = 1'b1,
     input logic i_oldest_ready = 1'b0,
 
     // =========================================================================
@@ -250,9 +254,11 @@ module reservation_station #(
     input  logic                 [                 riscv_pkg::FLEN-1:0] i_b2b_value_2 = '0,
     // B2B_EXTERNAL_LANES only: INT_RS's lanes, lane k at index k.
     input  logic                 [                                 1:0] i_b2b_lane_valid = '0,
+    input logic [1:0] i_b2b_lane_admitted = '0,
     input  logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_b2b_lane_tag = '0,
     // B2B_LANE_EXPORTS: copy c of the lanes at index c, lane k at index k.
     output logic [(B2B_LANE_EXPORTS > 0 ? B2B_LANE_EXPORTS : 1)-1:0][1:0] o_b2b_lane_valid,
+    output logic [(B2B_LANE_EXPORTS > 0 ? B2B_LANE_EXPORTS : 1)-1:0][1:0] o_b2b_lane_admitted,
     output logic [(B2B_LANE_EXPORTS > 0 ? B2B_LANE_EXPORTS : 1)-1:0][1:0]
                  [riscv_pkg::ReorderBufferTagWidth-1:0] o_b2b_lane_tag,
     output logic                                                        o_issue_writes_cdb_hint,
@@ -918,12 +924,13 @@ module reservation_station #(
       end
     end
   end
-  // Form the age masks from registered state before combining ready entries.
-  // In index order the masks are empty, so all ready entries remain eligible.
+  // Include index priority in the masks when allocation order is disabled.
+  // AGE_ISSUE then produces at most one winner in either mode.
   (* keep = "true" *) logic [DEPTH-1:0] issue_age_mask[DEPTH];
   for (genvar row = 0; row < DEPTH; row++) begin : gen_issue_age_row
     for (genvar other = 0; other < DEPTH; other++) begin : gen_issue_age_other
-      assign issue_age_mask[row][other] = AGE_ISSUE && i_oldest_ready && age_before[other][row];
+      assign issue_age_mask[row][other] =
+          AGE_ISSUE && (i_oldest_ready ? age_before[other][row] : (other < row));
     end
   end
   function automatic logic [DEPTH-1:0] prioritize_age(input logic [DEPTH-1:0] ready);
@@ -945,6 +952,7 @@ module reservation_station #(
   // issues; and stage2b's accept and flush terms.
   logic [3:0] issue2_b2b_sel;
   logic stage2b_accept_any;
+  logic b2b_lane_1_next_hint;
   logic stage2b_flush_any;
   logic stage2b_head_query_match;
   logic [(2**$clog2(DEPTH))-1:0] issue_sel_2_ohread;
@@ -1773,27 +1781,79 @@ module reservation_station #(
   logic [B2bCopies-1:0] b2b_valid_bank_0, b2b_valid_bank_1;
   (* keep = "true", equivalent_register_removal = "no" *)
   logic [B2bCopies-1:0][ReorderBufferTagWidth-1:0] b2b_tag_bank_0, b2b_tag_bank_1;
+  (* keep = "true", equivalent_register_removal = "no" *)
+  logic [B2bCopies-1:0] b2b_admitted_bank_0, b2b_admitted_bank_1;
   for (genvar c = 0; c < (B2B_LANE_EXPORTS > 0 ? B2B_LANE_EXPORTS : 1); c++) begin : gen_b2b_export
     if (c < B2B_LANE_EXPORTS) begin : gen_copy
       assign o_b2b_lane_valid[c] = {
         b2b_valid_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_valid_bank_0[ISSUE_CDB_TAG_BANKS+c]
+      };
+      assign o_b2b_lane_admitted[c] = {
+        b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS+c],
+        b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
       assign o_b2b_lane_tag[c] = {
         b2b_tag_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_tag_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
     end else begin : gen_none
       assign o_b2b_lane_valid[c] = '0;
+      assign o_b2b_lane_admitted[c] = '0;
       assign o_b2b_lane_tag[c] = '0;
     end
   end
-  // Qualify each bank's lane validity before the source-tag comparisons.
-  // The exported lanes and registered source capture keep their original validity.
-  (* keep = "true" *)
-  logic [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_0, b2b_match_valid_1;
-  for (genvar bank = 0; bank < ISSUE_CDB_TAG_BANKS; bank++) begin : gen_b2b_admission
-    assign b2b_match_valid_0[bank] = b2b_valid_bank_0[bank] && i_b2b_allow;
-    assign b2b_match_valid_1[bank] = b2b_valid_bank_1[bank] && i_b2b_allow;
+  // Admission is a separate copy of the producer validity. Qualifying its
+  // next value at the edge preserves the current guard's exact cycle while
+  // keeping that guard out of the consumer selection cone. Raw exports keep
+  // their original meaning for producer observation and operand capture.
+  if (B2B_WAKEUP && B2B_REGISTER_ADMISSION) begin : gen_b2b_registered_admission
+    if (B2B_EXTERNAL_LANES) begin : gen_external
+      assign b2b_admitted_bank_0 = {B2bCopies{i_b2b_lane_admitted[0]}};
+      assign b2b_admitted_bank_1 = {B2bCopies{i_b2b_lane_admitted[1]}};
+    end else begin : gen_internal
+      for (genvar bank = 0; bank < B2bCopies; bank++) begin : gen_bank
+        always_ff @(posedge i_clk) begin
+          if (!i_rst_n || stage2_should_flush) b2b_admitted_bank_0[bank] <= 1'b0;
+          else b2b_admitted_bank_0[bank] <= i_b2b_allow_next &&
+              (issue_fire ? (TRACK_INT_WRITEBACK_HINT && primary_issue_hint) :
+               (!stage2_accept && b2b_valid_bank_0[bank]));
+          if (!i_rst_n || stage2b_flush_any) b2b_admitted_bank_1[bank] <= 1'b0;
+          else b2b_admitted_bank_1[bank] <= i_b2b_allow_next &&
+              (issue_fire_2 ? (TRACK_INT_WRITEBACK_HINT &&
+               b2b_lane_1_next_hint) :
+               (!stage2b_accept_any && b2b_valid_bank_1[bank]));
+        end
+      end
+`ifndef SYNTHESIS
+      logic allow_reference_q;
+      logic admission_initialized = 1'b0;
+      always_ff @(posedge i_clk) begin
+        allow_reference_q <= i_b2b_allow_next;
+        if (!i_rst_n) admission_initialized <= 1'b1;
+      end
+      always @(posedge i_clk) begin
+        if (admission_initialized && i_rst_n) begin
+          p_b2b_admission_0 : assert (b2b_admitted_bank_0 ==
+              (b2b_valid_bank_0 & {B2bCopies{allow_reference_q}}));
+          p_b2b_admission_1 : assert (b2b_admitted_bank_1 ==
+              (b2b_valid_bank_1 & {B2bCopies{allow_reference_q}}));
+`ifdef FORMAL
+          c_b2b_admission_closed : cover (|b2b_valid_bank_0 && !allow_reference_q);
+          c_b2b_admission_reopen : cover ($past(!allow_reference_q && |b2b_valid_bank_0) &&
+              allow_reference_q && |b2b_admitted_bank_0);
+          c_b2b_admission_lane1 : cover (|b2b_admitted_bank_1 && $past(issue_fire_2));
+`endif
+        end
+      end
+`endif
+    end
+  end else begin : gen_b2b_combinational_admission
+    assign b2b_admitted_bank_0 = b2b_valid_bank_0 & {B2bCopies{i_b2b_allow}};
+    assign b2b_admitted_bank_1 = b2b_valid_bank_1 & {B2bCopies{i_b2b_allow}};
   end
+  wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_0 =
+      b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS-1:0];
+  wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_1 =
+      b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS-1:0];
   logic [DEPTH-1:0] src1_b2b_0, src1_b2b_1, src2_b2b_0, src2_b2b_1;
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_b2b_match
     localparam int unsigned Bank = entry * ISSUE_CDB_TAG_BANKS / DEPTH;
@@ -1927,7 +1987,10 @@ module reservation_station #(
     issue_idx_scan = '0;
     any_ready = 1'b0;
     for (int i = 0; i < DEPTH; i++) begin
-      if (entry_ready[i] && !any_ready) begin
+      if (AGE_ISSUE) begin
+        issue_idx_scan |= $clog2(DEPTH)'(i) & {$clog2(DEPTH){entry_ready[i]}};
+        any_ready |= entry_ready[i];
+      end else if (entry_ready[i] && !any_ready) begin
         issue_idx_scan = $clog2(DEPTH)'(i);
         any_ready = 1'b1;
       end
@@ -2451,7 +2514,10 @@ module reservation_station #(
         index = '0;
         found = 1'b0;
         for (int entry = 0; entry < DEPTH; entry++) begin
-          if (ready[entry] && !found) begin
+          if (AGE_ISSUE) begin
+            index |= $clog2(DEPTH)'(entry) & {$clog2(DEPTH){ready[entry]}};
+            found |= ready[entry];
+          end else if (ready[entry] && !found) begin
             index = $clog2(DEPTH)'(entry);
             found = 1'b1;
           end
@@ -2498,6 +2564,8 @@ module reservation_station #(
       end
       for (genvar c = 0; c < NumCandidates; c++) begin : gen_f_candidate
         always_comb begin
+          if (AGE_ISSUE)
+          assert ($onehot0(o_pre_issue_ready[c*DEPTH+:DEPTH]));
           assert (o_pre_issue_entry_tags[f_first[c]*ReorderBufferTagWidth +:
                                          ReorderBufferTagWidth] ==
                   o_pre_issue_rob_tags[c*ReorderBufferTagWidth +: ReorderBufferTagWidth]);
@@ -2556,7 +2624,7 @@ module reservation_station #(
     wire [PayloadDepth-1:0] select_load;
     wire needs_lq;
     for (genvar entry = 0; entry < int'(PayloadDepth); entry++) begin : gen_select
-      if (entry == 0) begin : gen_zero
+      if ((entry == 0) || (AGE_ISSUE && entry < DEPTH)) begin : gen_onehot
         assign select_load[entry] = entry_ready[entry];
       end else if (entry < int'(DEPTH)) begin : gen_entry
         assign select_load[entry] = entry_ready[entry] && !(|entry_ready[entry-1:0]);
@@ -3151,6 +3219,8 @@ module reservation_station #(
         |(src1_b2b_1 & issue_sel_2),
         |(src1_b2b_0 & issue_sel_2)
       };
+      assign b2b_lane_1_next_hint = PREPARE_ISSUE_CONTROLS ?
+          coherent_issue2_writes_cdb_hint : issue2_writes_cdb_hint_selected;
       assign stage2b_accept_any = stage2b_accept;
       assign stage2b_flush_any = stage2b_should_flush;
 
@@ -3591,6 +3661,7 @@ module reservation_station #(
         assign b2b_tag_bank_1 = '0;
       end
       assign issue2_b2b_sel = '0;
+      assign b2b_lane_1_next_hint = 1'b0;
       assign stage2b_accept_any = 1'b0;
       assign stage2b_flush_any = 1'b0;
       logic unused_fu_ready_2;
@@ -4781,6 +4852,7 @@ module reservation_station #(
       end
       if (!i_oldest_ready) f_winner = f_index_winner;
       if (f_reset_seen && i_rst_n) begin
+        p_mem_age_onehot : assert ($onehot0(entry_ready));
         p_mem_age_count : assert (int'(f_order_count) <= DEPTH);
         p_mem_age_state_count : assert (f_order_count == count);
         p_mem_age_pair_order : assert (f_pair_order);

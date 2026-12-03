@@ -26,7 +26,9 @@
 // candidate match equals the CAM of the candidate tag the wrapper's mux
 // drives, and that the registered selected match equals the registered CAM
 // of the wrapper's look-ahead tag qualified by needs-LQ.
-module rs_lq_prematch_equiv (
+module rs_lq_prematch_equiv #(
+    parameter bit AGE_ISSUE = 1'b0
+) (
     input logic i_clk
 );
   localparam int unsigned W = riscv_pkg::ReorderBufferTagWidth;
@@ -34,6 +36,7 @@ module rs_lq_prematch_equiv (
   (* anyseq *) riscv_pkg::fu_complete_t early_load;
   (* anyseq *) riscv_pkg::cdb_broadcast_t registered_0, registered_1;
   (* anyseq *) logic enable;
+  (* anyseq *) logic oldest_ready;
   (* anyseq *) logic translation_active;
   (* anyseq *) logic [W-1:0] dmmu_pre_rob_tag;
   (* anyseq *) logic dmmu_pre_needs_lq;
@@ -60,6 +63,7 @@ module rs_lq_prematch_equiv (
   logic [RsDepth*W-1:0] rs_pre_entry_tags;
   reservation_station #(
       .DEPTH(RsDepth),
+      .AGE_ISSUE(AGE_ISSUE),
       .PREISSUE_VALID_COFACTOR(1'b1),
       .PREISSUE_RAW_WAKEUP(1'b1),
       .PREISSUE_READY_EXPORT(1'b1),
@@ -75,6 +79,7 @@ module rs_lq_prematch_equiv (
       .B2B_EXTERNAL_LANES(1'b1)
   ) station (
       .i_clk(i_clk),
+      .i_oldest_ready(oldest_ready),
       .i_cdb(merged_0),
       .i_cdb_2(merged_1),
       .i_b2b_lane_valid(b2b_lane_valid),
@@ -104,6 +109,7 @@ module rs_lq_prematch_equiv (
       .PREISSUE_CANDIDATES(1'b1),
       .PREISSUE_SEL_WIDTH(3),
       .PREISSUE_READY_PICK(1'b1),
+      .PREISSUE_READY_ONEHOT(AGE_ISSUE),
       .PREISSUE_RS_DEPTH(RsDepth),
       .ENABLE_SQ_FORWARD_FAST_PATH(1'b1)
   ) lq (

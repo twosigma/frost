@@ -3002,6 +3002,7 @@ module tomasulo_wrapper #(
   wire fp_all_idle = o_fp_rs_empty && !fp_rs_issue_raw.valid &&
       !fp_busy && !fp_pipe_active &&
       !fp_adapter_result_pending && !fp_pipe_adapter_result_pending;
+  wire int_b2b_allow_next = fp_all_idle && (&fp_idle_count_q);
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
       fp_idle_count_q <= '1;
@@ -3009,7 +3010,7 @@ module tomasulo_wrapper #(
     end else begin
       if (!fp_all_idle) fp_idle_count_q <= '0;
       else if (!(&fp_idle_count_q)) fp_idle_count_q <= fp_idle_count_q + 1'b1;
-      int_b2b_allow_q <= fp_all_idle && (&fp_idle_count_q);
+      int_b2b_allow_q <= int_b2b_allow_next;
     end
   end
   // INT_RS's register copies of its back-to-back lanes: copy MemB2bCopy for
@@ -3020,7 +3021,7 @@ module tomasulo_wrapper #(
   localparam int unsigned IntB2bExportsWidth = (IntB2bExports > 0) ? IntB2bExports : 1;
   localparam int unsigned MemB2bCopy = 0;
   localparam int unsigned MulB2bCopy = (MemB2b && MulB2b) ? 1 : 0;
-  logic [IntB2bExportsWidth-1:0][1:0] int_b2b_lane_valid;
+  logic [IntB2bExportsWidth-1:0][1:0] int_b2b_lane_valid, int_b2b_lane_admitted;
   logic [IntB2bExportsWidth-1:0][1:0][riscv_pkg::ReorderBufferTagWidth-1:0] int_b2b_lane_tag;
   (* keep = "true", equivalent_register_removal = "no", max_fanout = 24 *)
   logic [IntRsTagBanks-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] int_rs_issue_cdb_tag_bank;
@@ -3071,6 +3072,10 @@ module tomasulo_wrapper #(
   always @(posedge i_clk) begin
 `endif
     if (i_rst_n && sc_check_armed) begin
+      for (int c = 0; c < int'(IntB2bExportsWidth); c++) begin
+        assert (int_b2b_lane_admitted[c] ==
+            (int_b2b_lane_valid[c] & {2{int_b2b_allow_q}}));
+      end
       p_int_rs_issue_cdb_lane0_anchor_phase_identity :
       assert (
         int_rs_issue_cdb_valid == cdb_bus_int_rs_valid &&
@@ -3128,6 +3133,7 @@ module tomasulo_wrapper #(
       // results, so a dependent operation issues in the next cycle. Export
       // the lanes to MEM_RS and MUL_RS.
       .B2B_WAKEUP(INT_B2B_WAKEUP),
+      .B2B_REGISTER_ADMISSION(1'b1),
       .B2B_LANE_EXPORTS(IntB2bExports),
       // Keep the branch PC, link address, and predicted target in a ROB-tag-indexed
       // side RAM, read with port 0's stage2 tag, to reduce resident payload width.
@@ -3141,6 +3147,7 @@ module tomasulo_wrapper #(
       .i_clk  (i_clk),
       .i_rst_n(i_rst_n),
       .i_b2b_allow(int_b2b_allow_q),
+      .i_b2b_allow_next(int_b2b_allow_next),
 
       // Dispatch
       .i_dispatch  (int_rs_dispatch),
@@ -3185,6 +3192,7 @@ module tomasulo_wrapper #(
       .i_b2b_value(alu_shim_out.value),
       .i_b2b_value_2(alu2_shim_out.value),
       .o_b2b_lane_valid(int_b2b_lane_valid),
+      .o_b2b_lane_admitted(int_b2b_lane_admitted),
       .o_b2b_lane_tag(int_b2b_lane_tag),
       .o_issue_writes_cdb_hint(int_rs_issue_writes_cdb_hint),
       .o_branch_predicate_tag(int_rs_branch_predicate_tag),
@@ -3262,6 +3270,7 @@ module tomasulo_wrapper #(
       .DIVIDE_ISSUE_GATE(1'b1),
       // Wake from INT_RS's stage-2 registers and capture the ALU results.
       .B2B_WAKEUP(MulB2b),
+      .B2B_REGISTER_ADMISSION(1'b1),
       .B2B_EXTERNAL_LANES(1'b1)
   ) u_mul_rs (
       .i_clk(i_clk),
@@ -3302,8 +3311,10 @@ module tomasulo_wrapper #(
       .i_b2b_value(alu_shim_out.value),
       .i_b2b_value_2(alu2_shim_out.value),
       .i_b2b_lane_valid(MulB2b ? int_b2b_lane_valid[MulB2bCopy] : 2'b00),
+      .i_b2b_lane_admitted(MulB2b ? int_b2b_lane_admitted[MulB2bCopy] : 2'b00),
       .i_b2b_lane_tag(int_b2b_lane_tag[MulB2bCopy]),
       .o_b2b_lane_valid(),
+        .o_b2b_lane_admitted(),
       .o_b2b_lane_tag(),
       .o_issue_writes_cdb_hint(),
       .o_branch_predicate_tag(),
@@ -3574,6 +3585,7 @@ module tomasulo_wrapper #(
       .TRUST_DISPATCH_VALID(1'b1),
       // Wake from INT_RS's stage-2 registers and capture the ALU results.
       .B2B_WAKEUP(MemB2b),
+      .B2B_REGISTER_ADMISSION(1'b1),
       .B2B_EXTERNAL_LANES(1'b1)
   ) u_mem_rs (
       .i_clk(i_clk),
@@ -3617,8 +3629,10 @@ module tomasulo_wrapper #(
       .i_b2b_value(alu_shim_out.value),
       .i_b2b_value_2(alu2_shim_out.value),
       .i_b2b_lane_valid(MemB2b ? int_b2b_lane_valid[MemB2bCopy] : 2'b00),
+      .i_b2b_lane_admitted(MemB2b ? int_b2b_lane_admitted[MemB2bCopy] : 2'b00),
       .i_b2b_lane_tag(int_b2b_lane_tag[MemB2bCopy]),
       .o_b2b_lane_valid(),
+        .o_b2b_lane_admitted(),
       .o_b2b_lane_tag(),
       .o_issue_writes_cdb_hint(),
       .o_branch_predicate_tag(),
@@ -3924,6 +3938,7 @@ module tomasulo_wrapper #(
       .i_fwd_wake_tag             (fp_fwd_wake_tag),
       .i_fwd_value                (fp_fwd_value),
       .o_b2b_lane_valid           (),
+        .o_b2b_lane_admitted(),
       .o_b2b_lane_tag             (),
       .o_issue_writes_cdb_hint    (),
       .o_branch_predicate_tag     (),
@@ -4434,6 +4449,7 @@ module tomasulo_wrapper #(
       .PREISSUE_CANDIDATES(EARLY_LOAD_WAKEUP),
       .PREISSUE_SEL_WIDTH(3),
       .PREISSUE_READY_PICK(EARLY_LOAD_WAKEUP),
+      .PREISSUE_READY_ONEHOT(1'b1),
       .PREISSUE_RS_DEPTH(riscv_pkg::MemRsDepth),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),

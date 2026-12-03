@@ -543,7 +543,11 @@ This also keeps short gaps between FP operations from changing memory issue
 order. Reset starts with admission enabled, so integer-only work does not
 wait through an initial idle interval. The `tomasulo_b2b_wakeup` regression
 checks CDB delivery while admission is closed, all 16 idle cycles, and
-consecutive dependent issue after admission reopens.
+consecutive dependent issue after admission reopens. INT_RS registers
+admitted-valid copies alongside raw producer validity using the next guard.
+The stations compare source tags against those copies, so the separate
+admission register does not feed their ready selection. Assertions compare
+the admitted exports with raw validity qualified by the reference guard.
 
 In simulation the wrapper checks, for every ROB tag, that each consumer of a
 producer, in any of the three stations, takes the same word, that the
@@ -557,7 +561,9 @@ than two free slots, a registered mode selects the oldest ready allocation.
 It stays active until the SQ empties or the registered FP admission guard
 closes. The mode preserves memory issue order through low-row reuse during
 an SQ pressure episode; unready older operations do not block ready younger
-ones. The LQ's pre-issue candidates use the same selection policy.
+ones. The LQ's pre-issue candidates use the same selection policy. The station
+exports a one-hot winner for each candidate in either mode; the LQ reduces
+the matching row directly and retains entry-zero fallback for an empty mask.
 
 ## Performance counters
 

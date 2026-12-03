@@ -118,7 +118,8 @@ oldest ready allocation. A bit per pair of rows records their allocation order;
 slot 1 precedes a simultaneous slot 2, and reused rows follow resident rows.
 Flushes remove entries without changing the survivors' order. Each row's age
 mask includes the issue mode before combining with readiness, so the other
-ready rows are checked in parallel. In index mode the masks are empty. This
+ready rows are checked in parallel. In index mode each mask names lower-index rows. The result is a one-hot
+winner in both modes, so the payload encoder and LQ avoid another priority scan. This
 option requires the generic single-issue selector (`DUAL_ISSUE`,
 `PREPARE_ISSUE_CONTROLS` and `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` are off).
 
@@ -290,7 +291,13 @@ that reorder memory issues around FP stores. The admission input defaults to
 one and changes neither resident source capture nor the exported producer
 lanes. After FP activity, early wakeup resumes once the FP station, pipeline,
 engine, and result adapters have all been idle for 16 consecutive cycles.
-Reset starts with admission enabled.
+Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
+registers a separate admitted-valid copy using `i_b2b_allow_next` and the
+producer validity for that edge. Held packets are qualified again every
+cycle, including guard closure and reopening. MEM_RS and MUL_RS read the
+admitted copies on `i_b2b_lane_admitted`; raw lane exports stay available.
+The wrapper supplies the same next guard to these copies and its reference
+admission register, preserving the original issue cycles.
 
 A CDB broadcast reaches the stations in the cycle after its unit produces
 the result, so a consumer woken by the CDB issues two cycles after its
@@ -437,6 +444,7 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `PREPARE_ISSUE_CONTROLS` | 0 | 1 on INT, MUL | Compute issue controls, count and full flags from prepared outcomes; use prefix eligibility, arithmetic selection and per-entry shift values for port 1 |
 | `HAS_SRC3` | 1 | 1 on FP, 0 elsewhere | Third source operand, for FMA |
 | `DUAL_ISSUE` | 0 | 1 on INT | Second issue port |
+| `B2B_REGISTER_ADMISSION` | 0 | 1 on INT/MEM/MUL | Qualify producer validity at its register edge; external consumers use admitted lane copies |
 | `AGE_ISSUE` | 0 | 1 on MEM | Select the oldest ready allocation while `i_oldest_ready` is high; requires the generic single-issue selector |
 | `ISSUE2_WINDOW` | 0 (all entries) | 8 on INT | Port 1 considers only entries below this index |
 | `LANE1_ISSUE_BYPASS` | 1 | Default everywhere | CDB lane 1 feeds the same-cycle issue bypass; off, a lane-1 result wakes consumers a cycle later |

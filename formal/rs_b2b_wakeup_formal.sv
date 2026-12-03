@@ -26,7 +26,8 @@
 module rs_b2b_wakeup_formal #(
     parameter int unsigned DEPTH = 8,
     parameter int unsigned STATION = 0,
-    parameter bit AGE_ISSUE = 1'b0
+    parameter bit AGE_ISSUE = 1'b0,
+    parameter bit REGISTER_ADMISSION = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -85,6 +86,7 @@ module rs_b2b_wakeup_formal #(
         .TRUST_DISPATCH_VALID(1'b1),
         .DUAL_ISSUE(1'b1),
         .B2B_WAKEUP(1'b1),
+        .B2B_REGISTER_ADMISSION(REGISTER_ADMISSION),
         .B2B_LANE_EXPORTS(2),
         .TAG_INDEXED_BRANCH_PAYLOAD(1'b1),
         .FORMAL_STANDALONE_ENV(1'b1)
@@ -92,6 +94,7 @@ module rs_b2b_wakeup_formal #(
         .i_clk(i_clk),
         .i_rst_n(i_rst_n),
         .i_b2b_allow(i_b2b_allow),
+        .i_b2b_allow_next(i_b2b_allow),
         .i_oldest_ready(i_oldest_ready),
         .i_dispatch(i_dispatch),
         .i_dispatch_2(i_dispatch_2),
@@ -133,6 +136,7 @@ module rs_b2b_wakeup_formal #(
         .i_b2b_value(alu_out.value),
         .i_b2b_value_2(alu2_out.value),
         .o_b2b_lane_valid(),
+        .o_b2b_lane_admitted(),
         .o_b2b_lane_tag(),
         .o_issue_writes_cdb_hint(hint),
         .o_branch_predicate_tag(),
@@ -257,6 +261,7 @@ module rs_b2b_wakeup_formal #(
         .i_b2b_lane_valid(i_lane_valid),
         .i_b2b_lane_tag(i_lane_tag),
         .o_b2b_lane_valid(),
+        .o_b2b_lane_admitted(),
         .o_b2b_lane_tag(),
         .o_issue_writes_cdb_hint(),
         .o_branch_predicate_tag(),
