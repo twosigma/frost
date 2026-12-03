@@ -1135,6 +1135,8 @@ invariant. Every original assertion and bounded depth is retained.
 | `if_prediction_walk_past` | `prove_queue_source` | 225.00 | 540 |
 | `if_prediction_walk_past` | `continuity` | 564.00 | 1,320 |
 | `if_prediction_walk_past` | `cover` | 22.00 | 60 |
+| `if_prediction_walk_past` | `width_prove` | 14.46 | 240 |
+| `if_prediction_walk_past` | `width_cover` | 23.50 | 120 |
 | `predictor_fetch_contract` | `bmc` | 75.00 | 180 |
 | `predictor_fetch_contract` | `cover` | 62.00 | 180 |
 | `predictor_fetch_contract` | `cover_backing` | 388.71 | 900 |
@@ -1423,6 +1425,14 @@ its registered commit bus run in `Tomasulo wrapper`.
 Grouped by area; `--list-targets` shows each target's tasks.
 
 ### Fetch and branch prediction
+
+The complete-window follow-up measured the two width tasks above in the pinned
+image. The provider pair tasks measured 11.35/27.91 seconds (proof/cover),
+15.66/54.81 seconds in direct mode, and 6.22/12.23 seconds uncached. Their
+proof allowances remain 60 seconds; cover allowances are 90, 150 and 60
+seconds respectively. `tests/fixtures/ci_formal_budgets.json` records these
+measurements and source hashes; the fetch CI selectors include the new
+width tasks. Every allowance exceeds 2.2 times its measured duration.
 
 The `predictor_fetch_contract` and `if_prediction_walk_past` harnesses give
 IF arbitrary instruction-MMU addresses, valid bits, and faults. They hold
