@@ -1125,7 +1125,7 @@ Proof depths, engines, properties and assumptions are unchanged.
 | `fetch_shadow_capture` | `cover` | 15.82 | 60 |
 | `fetch_shadow_capture` | `cover_direct` | 13.42 | 60 |
 | `fetch_shadow_capture` | `prove` | 141.34 | 360 |
-| `fetch_shadow_capture` | `prove_direct` | 84.39 | 240 |
+| `fetch_shadow_capture` | `prove_direct` | 84.39 | 300 |
 | `fetch_shadow_capture` | `prove_victim0` | 89.42 | 240 |
 | `fetch_shadow_capture` | `prove_victim1` | 148.77 | 360 |
 | `fetch_shadow_capture` | `prove_pair` | 12.00 | 60 |
@@ -1138,14 +1138,29 @@ Proof depths, engines, properties and assumptions are unchanged.
 | `if_prediction_walk_past` | `continuity` | 506.65 | 1,200 |
 | `if_prediction_walk_past` | `cover` | 13.14 | 60 |
 | `predictor_fetch_contract` | `bmc` | 64.78 | 180 |
-| `predictor_fetch_contract` | `cover` | 54.15 | 120 |
+| `predictor_fetch_contract` | `cover` | 54.15 | 180 |
 | `predictor_fetch_contract` | `cover_backing` | 388.71 | 900 |
 | `predictor_fetch_contract` | `prove_addresses` | 31.08 | 120 |
-| `predictor_fetch_contract` | `prove_buffer_source` | 59.33 | 180 |
+| `predictor_fetch_contract` | `prove_buffer_source` | 59.33 | 240 |
 | `predictor_fetch_contract` | `prove_order` | 45.63 | 120 |
 | `predictor_fetch_contract` | `prove_slot1_sources` | 193.30 | 480 |
 | `predictor_fetch_contract` | `prove_slot2_sources` | 206.40 | 480 |
 | `predictor_fetch_contract` | `prove_targets` | 20.02 | 60 |
+
+The dispatch and operand-selection regression sweep on 2026-12-03 completed
+the following checks with the pinned container. Limits include at least 2.2
+times the complete invocation duration. Only wall-clock allowances changed;
+engines, depths, properties and assumptions remain unchanged.
+
+| Target | Task | Measured maximum (s) | Allowance (s) |
+| --- | --- | ---: | ---: |
+| `predictor_fetch_contract` | `cover` | 60.08 | 180 |
+| `lq_result_valid` | `result16_prove` | 75.80 | 210 |
+| `lq_capture` | `coh_lq_capture16_prove` | 81.44 | 210 |
+| `store_queue_twin` | `sq_twin` | 63.14 | 180 |
+| `store_queue_twin` | `sq_twin_cpu` | 64.23 | 180 |
+| `predictor_fetch_contract` | `prove_buffer_source` | 91.86 | 240 |
+| `fetch_shadow_capture` | `prove_direct` | 116.71 | 300 |
 
 The six predictor mutation tests retain their 180-second limits and contribute
 1,080 seconds to the predictor job. The shard guard counts all selected tests,

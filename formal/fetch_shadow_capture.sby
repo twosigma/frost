@@ -22,7 +22,7 @@ cover_pair_uncached: timeout 60
 cover: timeout 60
 cover_direct: timeout 60
 prove: timeout 360
-prove_direct: timeout 240
+prove_direct: timeout 300
 prove_victim0: timeout 240
 prove_victim1: timeout 360
 proof: mode prove

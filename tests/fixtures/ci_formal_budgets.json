@@ -59,6 +59,9 @@
     },
     "recorded-local-grant-cover-fix": {
       "description": "Successful pinned-container runs recorded in formal/README.md at dced10c3cb1aca2641752c4549d872d0998b395a."
+    },
+    "local-dispatch-repair": {
+      "description": "Successful complete runner invocations in the pinned frost image on 2026-12-03 after the dispatch and operand-selection changes, including process startup. These observations retain the larger prior successful measurement."
     }
   },
   "measurements": {
@@ -3412,8 +3415,8 @@
       "source": "recorded-local"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_direct]": {
-      "seconds": 84.39,
-      "source": "recorded-local"
+      "seconds": 116.71,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_pair]": {
       "seconds": 12.0,
@@ -4228,8 +4231,8 @@
       "source": "ci-46098319719"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture16_prove]": {
-      "seconds": 39.74,
-      "source": "ci-46098319719"
+      "seconds": 81.44,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture4_prove]": {
       "seconds": 5.73,
@@ -4440,8 +4443,8 @@
       "source": "ci-46098319719"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result16_prove]": {
-      "seconds": 36.51,
-      "source": "ci-46098319719"
+      "seconds": 75.8,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result4_prove]": {
       "seconds": 4.69,
@@ -4696,8 +4699,8 @@
       "source": "recorded-local"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover]": {
-      "seconds": 54.15,
-      "source": "recorded-local"
+      "seconds": 60.08,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover_backing]": {
       "seconds": 388.71,
@@ -4708,8 +4711,8 @@
       "source": "recorded-local"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_buffer_source]": {
-      "seconds": 59.33,
-      "source": "recorded-local"
+      "seconds": 91.86,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_order]": {
       "seconds": 45.63,
@@ -5332,12 +5335,12 @@
       "source": "ci-46807564232"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[store_queue_twin_sq_twin]": {
-      "seconds": 37.6,
-      "source": "ci-46749865194"
+      "seconds": 63.14,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[store_queue_twin_sq_twin_cpu]": {
-      "seconds": 40.48,
-      "source": "ci-46749865194"
+      "seconds": 64.23,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[sync_dist_ram_fifo_bmc]": {
       "seconds": 24.06,
