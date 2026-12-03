@@ -40,6 +40,7 @@ from test_run_cocotb import (
     UNIT_TESTS_IN_JOB_B,
     UNIT_TESTS_IN_JOB_C,
     UNIT_TESTS_IN_JOB_D,
+    UNIT_TESTS_IN_JOB_E,
 )
 
 
@@ -545,12 +546,18 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests B",
         "Unit Tests C",
         "Unit Tests D",
+        "Unit Tests E",
     ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
     assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
     assert not UNIT_TESTS_IN_JOB_D - set(UNIT_TESTS), "stale job D entries"
+    assert not UNIT_TESTS_IN_JOB_E - set(UNIT_TESTS), "stale job E entries"
     assert not (UNIT_TESTS_IN_JOB_B & UNIT_TESTS_IN_JOB_C), "overlap between B and C"
     assert not (UNIT_TESTS_IN_JOB_D & (UNIT_TESTS_IN_JOB_B | UNIT_TESTS_IN_JOB_C))
+    assert not (
+        UNIT_TESTS_IN_JOB_E
+        & (UNIT_TESTS_IN_JOB_B | UNIT_TESTS_IN_JOB_C | UNIT_TESTS_IN_JOB_D)
+    )
     assert len(UNIT_TEST_PARAMS) == len(UNIT_TESTS)
     selected: dict[str, list[str]] = {}
     for param in UNIT_TEST_PARAMS:

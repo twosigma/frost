@@ -389,19 +389,19 @@
     "vec_fp_estimate16": 28,
     "vec_fp_estimate32": 35,
     "vec_fp_estimate64": 55,
-    "vec_fp_exec_reg_v128": 1324,
-    "vec_fp_exec_reg_v256": 2257,
-    "vec_fp_exec_reg_v512": 3697,
-    "vec_fp_exec_v128": 1391,
-    "vec_fp_exec_v256": 2154,
-    "vec_fp_exec_v512": 3629,
+    "vec_fp_exec_reg_v128": 2469,
+    "vec_fp_exec_reg_v256": 6209,
+    "vec_fp_exec_reg_v512": 10386,
+    "vec_fp_exec_v128": 2616,
+    "vec_fp_exec_v256": 4278,
+    "vec_fp_exec_v512": 7862,
     "vec_fp_lane": 105,
     "vec_fp_misc16": 18,
     "vec_fp_misc32": 19,
     "vec_fp_misc64": 19,
     "vec_fp_overlap_v128": 103,
-    "vec_fp_overlap_v256": 113,
-    "vec_fp_overlap_v512": 98,
+    "vec_fp_overlap_v256": 117,
+    "vec_fp_overlap_v512": 150,
     "vec_fp_vmu_v128": 165,
     "vec_fp_vmu_v256": 148,
     "vec_fp_vmu_v512": 181,
@@ -511,10 +511,34 @@
         "vec_engine_split_v512": 49.313
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "25a02d6ceb38a61e24084b4ac5e420c78c347604",
+      "description": "Clean container runs with FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1, FROST_VERILATOR_THREADS=1 and the registered RTL assertions; measured seconds are complete container wall times; planned seconds include a 2.2x allowance, and the FP executor sweeps also cover 2.2 times the calibrated pytest call time.",
+      "measured_seconds": {
+        "vec_fp_exec_v128": 606.555,
+        "vec_fp_exec_v256": 990.249,
+        "vec_fp_exec_v512": 1817.377,
+        "vec_fp_exec_reg_v128": 572.687,
+        "vec_fp_exec_reg_v256": 1436.295,
+        "vec_fp_exec_reg_v512": 2400.298,
+        "vec_fd_fma": 41.788,
+        "vec_fp_lane": 42.951,
+        "vec_fp_contexts": 15.843,
+        "vec_fp_overlap_v128": 38.88,
+        "vec_fp_overlap_v256": 53.124,
+        "vec_fp_overlap_v512": 67.797,
+        "vec_fp_vmu_v128": 37.517,
+        "vec_fp_vmu_v256": 60.053,
+        "vec_fp_vmu_v512": 56.555,
+        "vec_ordered_add32": 18.985,
+        "vec_ordered_add64": 16.111
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "vec_fp_exec_refresh": {
-    "base_revision": "434b3934036322885c8ed7b3682aeaa2971ae660",
+    "base_revision": "25a02d6ceb38a61e24084b4ac5e420c78c347604",
     "date_utc": "2026-12-03",
     "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
     "build_jobs": 16,
@@ -524,28 +548,26 @@
       "cover-point",
       "toggle"
     ],
-    "measurement": "pytest call duration, including compilation, as in the hosted source fixture",
-    "calibration_scale": 2.28,
+    "measurement": "pytest call duration, including compilation, in the CI coverage configuration recorded under coverage_measurements",
+    "calibration_scale": 1.97,
     "minimum_multiplier": 2.2,
     "local_case_seconds": {
-      "vec_fp_exec_v128": 156.99,
-      "vec_fp_exec_reg_v128": 163.14,
-      "vec_fp_exec_v256": 246.63,
-      "vec_fp_exec_reg_v256": 256.5,
-      "vec_fp_exec_v512": 465.9,
-      "vec_fp_exec_reg_v512": 479.84
+      "vec_fp_exec_v128": 603.41,
+      "vec_fp_exec_v256": 986.89,
+      "vec_fp_exec_v512": 1813.94,
+      "vec_fp_exec_reg_v128": 569.56,
+      "vec_fp_exec_reg_v256": 1432.59,
+      "vec_fp_exec_reg_v512": 2396.38
     },
     "local_calibration_seconds": {
-      "fp_shim": 8.78,
-      "fp_engine_equiv": 63.79,
-      "vec_unit_offhead_v256": 26.34,
-      "vec_engine_split_v256": 27.14
+      "fp_shim": 10.16,
+      "fp_engine_equiv": 74.12,
+      "vec_unit_offhead_v256": 34.11
     },
     "hosted_calibration_seconds": {
       "fp_shim": 20,
       "fp_engine_equiv": 97,
-      "vec_unit_offhead_v256": 55,
-      "vec_engine_split_v256": 53
+      "vec_unit_offhead_v256": 55
     },
     "reference_cases_per_configuration": 13260,
     "additional_overlap_cases_per_configuration": 180
@@ -559,26 +581,29 @@
     },
     "provenance": "Clean local container runs, including build, simulation and coverage output",
     "case_seconds": {
-      "vec_fp_exec_v128": 632.0093975067139,
-      "vec_fp_exec_v256": 978.8833050727844,
-      "vec_fp_exec_v512": 1649.3107903003693,
-      "vec_fp_exec_reg_v128": 601.683155298233,
-      "vec_fp_exec_reg_v256": 1025.848488330841,
-      "vec_fp_exec_reg_v512": 1680.2772510051727,
-      "vec_fd_fma": 68.07589960098267,
-      "vec_fp_lane": 47.45042562484741,
-      "vec_fp_contexts": 23.440650701522827,
-      "vec_fp_overlap_v128": 46.75623941421509,
-      "vec_fp_overlap_v256": 50.976855993270874,
-      "vec_fp_overlap_v512": 44.44774913787842,
-      "vec_fp_vmu_v128": 74.88328719139099,
-      "vec_fp_vmu_v256": 67.07962322235107,
-      "vec_fp_vmu_v512": 82.11399793624878
+      "vec_fp_exec_v128": 606.555,
+      "vec_fp_exec_v256": 990.249,
+      "vec_fp_exec_v512": 1817.377,
+      "vec_fp_exec_reg_v128": 572.687,
+      "vec_fp_exec_reg_v256": 1436.295,
+      "vec_fp_exec_reg_v512": 2400.298,
+      "vec_fd_fma": 41.788,
+      "vec_fp_lane": 42.951,
+      "vec_fp_contexts": 15.843,
+      "vec_fp_overlap_v128": 38.88,
+      "vec_fp_overlap_v256": 53.124,
+      "vec_fp_overlap_v512": 67.797,
+      "vec_fp_vmu_v128": 37.517,
+      "vec_fp_vmu_v256": 60.053,
+      "vec_fp_vmu_v512": 56.555
     },
     "source_sha256": {
       "verif/cocotb_tests/vector/test_vec_fd_fma.py": "4ea335017248ff921fec9b37dceae3e60aa899fafc6ddea885b7ce8ae2369263",
       "verif/cocotb_tests/vector/test_vec_fp_lane.py": "4178ac4a07ecd0bf691ad52f44f7ab02b94baffdb752a56de591dafb4e8a5cc4",
-      "verif/cocotb_tests/vector/test_vec_fp_exec.py": "139b502fa854b719a7752e7944d900332283293c948ecf50cfefd751180c6fb7"
+      "verif/cocotb_tests/vector/test_vec_fp_exec.py": "9f72689267f0776d5cde7dab0b2ea4f964aaea81429826b9c2b657da4b994c86",
+      "verif/cocotb_tests/vector/test_vec_fp_contexts.py": "1855f3c78b0e494d64a965f62e1ae1853cd8d317b5231f19c2db6b119135346e",
+      "verif/cocotb_tests/vector/test_vec_fp_overlap.py": "b678ac614986a3ad9c9d09729058233a763c26b851385f4d50041a615e08f939",
+      "verif/cocotb_tests/vector/test_vec_fp_vmu.py": "363ff7e305cdcdd4eab51493018f1963eb2a1a5ac704fbf3fda15b15599b5ab7"
     }
   }
 }

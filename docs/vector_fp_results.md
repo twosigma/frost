@@ -276,7 +276,7 @@ measured duration. All four WFI commit-guard proof/cover tasks pass under SBY.
 
 The six executor and nine support benches are measured using the CI coverage,
 toggle and assertion configuration. Allowances include at least 2.2 times each
-complete wall measurement. The four unit jobs remain below 80% of their
+complete wall measurement. The unit jobs remain below 80% of their
 360-minute timeouts, including 600 seconds of setup each. The
 [unit plan](../tests/README.md) and both allowance fixtures record the same
 totals. Production RTL is unchanged by these verification and CI corrections.

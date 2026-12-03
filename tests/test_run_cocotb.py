@@ -7300,8 +7300,8 @@ UNIT_TESTS = [
     if config.app_name is None and config.include_in_pytest
 ]
 # CI runs the unit benches in jobs A through D.
-# The benches below carry cocotb_unit_b, cocotb_unit_c or cocotb_unit_d; every other bench
-# carries cocotb_unit_a. The fast shard check charges each bench against
+# The benches below carry cocotb_unit_b, cocotb_unit_c, cocotb_unit_d or cocotb_unit_e;
+# every other bench carries cocotb_unit_a. The fast shard check charges each bench against
 # fixtures/ci_unit_budgets.json and requires every job to stay below 288
 # minutes, including setup and uploads. New benches join A; add their budget
 # and move benches to another shard when needed.
@@ -7517,9 +7517,10 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "platform_ext_ddr_reset_link",
     }
 )
-UNIT_TESTS_IN_JOB_D = frozenset(
-    f"vec_fp_exec{variant}_v{width}" for variant in ("", "_reg") for width in (256, 512)
-)
+# The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter
+# sweep in each.
+UNIT_TESTS_IN_JOB_D = frozenset({"vec_fp_exec_v512", "vec_fp_exec_reg_v256"})
+UNIT_TESTS_IN_JOB_E = frozenset({"vec_fp_exec_reg_v512", "vec_fp_exec_v256"})
 UNIT_TEST_PARAMS = [
     pytest.param(
         name,
@@ -7532,6 +7533,8 @@ UNIT_TEST_PARAMS = [
             if name in UNIT_TESTS_IN_JOB_C
             else pytest.mark.cocotb_unit_d
             if name in UNIT_TESTS_IN_JOB_D
+            else pytest.mark.cocotb_unit_e
+            if name in UNIT_TESTS_IN_JOB_E
             else pytest.mark.cocotb_unit_a,
         ],
     )
