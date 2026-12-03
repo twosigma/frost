@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_cap_proof_rejects_mutation[ldst-ystore_tag = ctag && a.c && (a.sl || meta[YMetaG]);-ystore_tag = ctag && a.c;-p_store_tag]": {
+    "seconds": 0.28,
+    "source": "local-rvy-formal"
+  }
+}

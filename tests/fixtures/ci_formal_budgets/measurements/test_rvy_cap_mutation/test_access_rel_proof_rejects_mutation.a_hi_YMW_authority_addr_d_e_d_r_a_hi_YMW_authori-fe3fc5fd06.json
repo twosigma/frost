@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_rel_proof_rejects_mutation[a_hi = (YMW'(authority.addr >> d.e) < d.r);-a_hi = (YMW'(authority.addr >> d.e) <= d.r);-rel_old_data_bmc]": {
+    "seconds": 0.53,
+    "source": "local-rvy-formal"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_pcc_proof_rejects_mutation[source_file4-jalr_chk = riscv_pkg::ypcc_chk(i_jalr_target, jalr_pcc);-jalr_chk = riscv_pkg::ypcc_chk(addr_q, jalr_pcc);-p_chk_matches_pcc]": {
+    "seconds": 24.88,
+    "source": "local-rvy-formal"
+  }
+}

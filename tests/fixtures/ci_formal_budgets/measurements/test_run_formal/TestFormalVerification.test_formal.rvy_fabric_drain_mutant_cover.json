@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_fabric_drain_mutant_cover]": {
+    "seconds": 42.0,
+    "source": "local-rvy-formal"
+  }
+}

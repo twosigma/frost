@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_lq_parked_fault_proof_rejects_mutation[cdb_stage_data.exception <= misalign_bypass_data_sel;-cdb_stage_data.exception <= 1'b0;-p_parked_fault_completes_with_exception-prove]": {
+    "seconds": 15.13,
+    "source": "local-rvy-formal"
+  }
+}

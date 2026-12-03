@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_inf_proof_rejects_mutation[assign e_max = (d.e == 6'(riscv_pkg::YMaxE));-assign e_max = (d.e >= 6'd51);]": {
+    "seconds": 0.47,
+    "source": "local-rvy-formal"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_rel_proof_rejects_mutation[va_ok  = sv39_va_canonical(ea) && end_le && sv39_va_canonical(s1);-va_ok  = sv39_va_canonical(ea) && end_le;-rel_data_bmc]": {
+    "seconds": 1.0,
+    "source": "local-rvy-formal"
+  }
+}

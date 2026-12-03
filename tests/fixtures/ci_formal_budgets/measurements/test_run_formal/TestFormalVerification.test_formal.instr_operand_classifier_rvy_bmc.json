@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[instr_operand_classifier_rvy_bmc]": {
+    "seconds": 1.15,
+    "source": "local-rvy-formal"
+  }
+}

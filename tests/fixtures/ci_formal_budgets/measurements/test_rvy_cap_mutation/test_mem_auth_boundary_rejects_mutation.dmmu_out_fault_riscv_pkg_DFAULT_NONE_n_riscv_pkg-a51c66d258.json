@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[(dmmu_out_fault == riscv_pkg::DFAULT_NONE) &&\\n      !(riscv_pkg::RVY && dmmu_out_cap_pma_fault);-!(riscv_pkg::RVY && dmmu_out_cap_pma_fault);-p_refused_translated_store_not_ok]": {
+    "seconds": 0.27,
+    "source": "local-rvy-formal"
+  }
+}

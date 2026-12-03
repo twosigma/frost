@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_lq_parked_fault_proof_rejects_mutation[(riscv_pkg::data_fault_kind_e'(sq_check_fault_kind_q) == riscv_pkg::DFAULT_NONE);-1'b1;-p_parked_fault_reads_nothing-prove_probe_launch]": {
+    "seconds": 12.38,
+    "source": "local-rvy-formal"
+  }
+}

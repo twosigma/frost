@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_cap_equiv_rep_set_e7_13]": {
+    "seconds": 2.69,
+    "source": "local-rvy-formal"
+  }
+}

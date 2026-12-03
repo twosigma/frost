@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_rel_proof_rejects_mutation[nl_le = (nl <= tsh);-nl_le = (nl < tsh);-rel_data_bmc]": {
+    "seconds": 0.58,
+    "source": "local-rvy-formal"
+  }
+}

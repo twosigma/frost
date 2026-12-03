@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_rel_proof_rejects_mutation[top_gt_base = (!dTB[6] && (dTB != '0)) || ((dTB == '0) && (t > b));-top_gt_base = (!dTB[6] && (dTB != '0)) || ((dTB == '0) && (t >= b));-rel_cbo_bmc]": {
+    "seconds": 0.68,
+    "source": "local-rvy-formal"
+  }
+}

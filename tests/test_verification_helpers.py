@@ -655,10 +655,22 @@ class _Signal:
         self.value = 0
 
 
+class _PackedPort:
+    """Stand-in for a packed output port, which a driver only measures."""
+
+    def __init__(self, width: int) -> None:
+        self.width = width
+
+    def __len__(self) -> int:
+        return self.width
+
+
 class _RatLookupDut:
     """Signal subset used by the RAT source-lookup setters."""
 
     def __init__(self) -> None:
+        # RATInterface checks this port's width against the value carrier.
+        self.o_int_src1 = _PackedPort(rat_interface.RAT_LOOKUP_WIDTH)
         self.i_int_src1_addr = _Signal()
         self.i_int_src2_addr = _Signal()
         self.i_int_src1_addr_2 = _Signal()

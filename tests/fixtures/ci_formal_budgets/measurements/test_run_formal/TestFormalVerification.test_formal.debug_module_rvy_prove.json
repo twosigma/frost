@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[debug_module_rvy_prove]": {
+    "seconds": 0.67,
+    "source": "local-rvy-formal"
+  }
+}

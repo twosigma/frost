@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_csr_caps_proof_rejects_mutation[riscv_pkg::CsrDrootc: read_cap = riscv_pkg::YPccRoot;-riscv_pkg::CsrDrootc: read_cap = riscv_pkg::YPccNull;-p_drootc_reads_root]": {
+    "seconds": 0.93,
+    "source": "local-rvy-formal"
+  }
+}

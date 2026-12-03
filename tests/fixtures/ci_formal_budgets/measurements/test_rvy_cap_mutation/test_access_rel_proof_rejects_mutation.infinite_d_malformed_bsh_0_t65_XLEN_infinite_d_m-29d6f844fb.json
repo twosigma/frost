@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_rel_proof_rejects_mutation[infinite = !d.malformed && (bsh == '0) && t65[XLEN];-infinite = !d.malformed && t65[XLEN];-rel_data_bmc]": {
+    "seconds": 0.53,
+    "source": "local-rvy-formal"
+  }
+}

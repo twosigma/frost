@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_fabric_drain_bmc]": {
+    "seconds": 211.0,
+    "source": "local-rvy-formal"
+  }
+}

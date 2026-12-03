@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_pcc_proof_rejects_mutation[source_file5-else if (chk_pend_q) chk_q <= riscv_pkg::ypcc_chk(addr_q, pcc_q);-else if (1'b0) chk_q <= riscv_pkg::ypcc_chk(addr_q, pcc_q);-p_chk_is_pcc_decode]": {
+    "seconds": 2.14,
+    "source": "local-rvy-formal"
+  }
+}

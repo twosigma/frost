@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_proof_rejects_mutation[yaccess_block_ok = c.ok && (!need_read || c.r) && c.w &&-yaccess_block_ok = c.ok && (!need_read || c.r) && (!need_read || c.w) &&-p_cbo_block]": {
+    "seconds": 0.52,
+    "source": "local-rvy-formal"
+  }
+}

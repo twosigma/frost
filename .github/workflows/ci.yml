@@ -2307,7 +2307,17 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               not (
-              test_coherence_l1d_lemma_mutations
+              rvy
+              or ycap
+              or read_cap_capture
+              or cache_tag_merge
+              or bram_window_tags
+              or axi_master_tags
+              or lq_parked_fault
+              or mem_auth_boundary
+              or tag_controller
+              or reorder_buffer_csr_head
+              or test_coherence_l1d_lemma_mutations
               or test_coherence_l1d_path_mutations
               or test_coherence_l1d_progress_mutations
               or test_formal[aplic_
@@ -2450,6 +2460,7 @@ jobs:
             budget_convention: measured
             timeout_minutes: 360
             pytest_filter: >-
+              (
               test_formal[coherence_store_boundary_bmc_amo_same_fatal]
               or test_formal[coherence_store_boundary_bmc_envelope_amo]
               or test_formal[coherence_store_boundary_bmc_envelope_four]
@@ -2470,6 +2481,7 @@ jobs:
               or test_formal[coherence_store_buffer_
               or test_formal[coherence_store_byte_
               or test_formal[coherence_store_home_cover_free_pressure]
+              ) and not (rvy or read_cap_capture or lq_parked_fault)
           - shard: Coherence L1D 8
             memory_index: 7
             workers: 2
@@ -2700,6 +2712,7 @@ jobs:
             budget_convention: measured
             timeout_minutes: 360
             pytest_filter: >-
+              (
               test_formal[coherence_home_array_
               or test_formal[coherence_home_coh_home_control64_
               or test_formal[coherence_home_coh_home_control_
@@ -2712,6 +2725,7 @@ jobs:
               or test_formal[coherence_home_coh_home_wb_
               or test_formal[coherence_store_boundary_bmc_four_value_2_w3]
               or test_formal[coherence_store_home_bmc_free_siblings]
+              ) and not (rvy or read_cap_capture or lq_parked_fault)
           - shard: Coherence L1D 4
             memory_index: 3
             workers: 2
@@ -2890,6 +2904,7 @@ jobs:
             budget_convention: measured
             timeout_minutes: 360
             pytest_filter: >-
+              (
               test_formal[coherence_home_completions_
               or test_formal[coherence_home_engine_
               or test_formal[coherence_home_fast_
@@ -2906,6 +2921,7 @@ jobs:
               or test_formal[coherence_replay_
               or test_formal[coherence_store_boundary_bmc_four_value_0_w2]
               or test_formal[coherence_store_home_bmc_free_pressure]
+              ) and not (rvy or read_cap_capture or lq_parked_fault)
           - shard: Coherence system serial 4
             memory_index: 53
             workers: 2
@@ -2945,6 +2961,7 @@ jobs:
             budget_convention: measured
             timeout_minutes: 360
             pytest_filter: >-
+              (
               test_formal[axi_coherent_
               or test_formal[coherence_array_coh_array4_bmc]
               or test_formal[coherence_array_coh_array4_port_cover]
@@ -2952,6 +2969,7 @@ jobs:
               or test_formal[coherence_array_coh_array4_uram_
               or test_formal[coherence_array_coh_array_
               or test_formal[coherence_store_boundary_bmc_probe_kept_other_value]
+              ) and not (rvy or read_cap_capture or lq_parked_fault)
           - shard: Scheduling and commit 2
             memory_index: 27
             workers: 2
@@ -3019,6 +3037,7 @@ jobs:
             budget_convention: measured
             timeout_minutes: 360
             pytest_filter: >-
+              (
               test_formal[load_queue_amo_
               or test_formal[lq_
               or test_formal[mmio_
@@ -3037,6 +3056,7 @@ jobs:
               or test_formal[tomasulo_wbuf_wbuf_cover]
               or test_formal[tomasulo_wbuf_wbuf_cover_
               or test_lq_port1_amo_mutations
+              ) and not (rvy or read_cap_capture or lq_parked_fault)
           - shard: Coherence system 4
             memory_index: 15
             workers: 2
@@ -3062,6 +3082,7 @@ jobs:
             budget_convention: measured
             timeout_minutes: 360
             pytest_filter: >-
+              (
               test_formal[backing_
               or test_formal[branch_
               or test_formal[btb_
@@ -3100,6 +3121,7 @@ jobs:
               or test_formal[rvc_predecode_bmc]
               or test_formal[tage_
               or test_predictor_mutations
+              ) and not (rvy or read_cap_capture or lq_parked_fault)
           - shard: Coherence system serial 6
             memory_index: 55
             workers: 2
@@ -3514,6 +3536,23 @@ jobs:
               test_formal[csr_file_bmc_perf_off]
               or test_formal[vec_unit_prepare_store_walk_cover]
               or test_formal[vec_unit_prepare_store_walk_serial_bmc]
+          - shard: RVY memory and coherence
+            memory_index: 79
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 170
+            pytest_filter: >-
+              (rvy or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary)
+              and (coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma)
+              and not test_rvy_cap_mutation
+          - shard: RVY capability core
+            memory_index: 80
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 205
+            pytest_filter: >-
+              (rvy or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary or tag_controller or reorder_buffer_csr_head)
+              and not (tag_controller or hybrid or ((coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma) and not test_rvy_cap_mutation))
     # A task whose key has a pass marker is skipped; one in twenty of those
     # is proved again as a canary. The markers are cached per job: a main run
     # reads only main's cache, a pull request also its own.

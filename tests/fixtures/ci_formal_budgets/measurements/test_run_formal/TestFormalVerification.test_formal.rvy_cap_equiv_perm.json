@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_cap_equiv_perm]": {
+    "seconds": 0.46,
+    "source": "local-rvy-formal"
+  }
+}

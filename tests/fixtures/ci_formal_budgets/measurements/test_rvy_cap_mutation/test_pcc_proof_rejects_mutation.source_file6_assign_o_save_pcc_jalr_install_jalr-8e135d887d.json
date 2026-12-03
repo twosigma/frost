@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_pcc_proof_rejects_mutation[source_file6-assign o_save_pcc      = jalr_install ? jalr_pcc : pcc_q;-assign o_save_pcc      = pcc_q;-p_save_is_jalr_pcc]": {
+    "seconds": 1.02,
+    "source": "local-rvy-formal-first-run"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_pcc_proof_rejects_mutation[source_file3-yjalr_tag = ctag && !meta[YMetaCT] && !d.malformed && yrep_set(addr, target, d);-yjalr_tag = ctag && !d.malformed && yrep_set(addr, target, d);-p_jalr_installs_target]": {
+    "seconds": 17.43,
+    "source": "local-rvy-formal"
+  }
+}

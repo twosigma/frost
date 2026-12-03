@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_sail_ref_sail_cu_g3_prove]": {
+    "seconds": 546.46,
+    "source": "local-rvy-formal"
+  }
+}

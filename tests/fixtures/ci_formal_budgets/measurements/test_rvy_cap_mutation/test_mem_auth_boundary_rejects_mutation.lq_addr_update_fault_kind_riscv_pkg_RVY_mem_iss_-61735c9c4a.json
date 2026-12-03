@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[lq_addr_update.fault_kind = (riscv_pkg::RVY && mem_iss_refused) ?-lq_addr_update.fault_kind = (1'b0) ?-p_refused_load_parks]": {
+    "seconds": 0.28,
+    "source": "local-rvy-formal"
+  }
+}

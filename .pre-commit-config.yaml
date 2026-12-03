@@ -150,6 +150,9 @@ repos:
             tests/test_rvy_cap_mutation\.py|
             tests/test_rvy_options\.py|
             tests/test_mem_auth_boundary\.py|
+            tests/test_rvy_directed\.py|
+            tests/test_(fpga_rvy_build|device_tree_variants)\.py|
+            boards/vcu118/dts/gen_device_tree\.py|
             verif/models/rvy_cap_model\.py|
             verif/testrig/compressed_mops\.py|
             verif/testrig/fp_ext\.py|
@@ -166,7 +169,14 @@ repos:
             verif/cocotb_tests/mmu/test_(ptw_walk_cache|l2tlb)\.py|
             verif/cocotb_tests/ex_stage/test_fp_fma_pipe\.py|
             fpga/flash/(make_flash_image|program_flash)\.py|
+            formal/sailref/(extract_clauses|fix_globals)\.py|
+            hw/sim/native/(flash_boot|uboot_boot)\.py|
+            sw/apps/rvy_directed/compare_console\.py|
+            verif/cocotb_tests/axi/test_soc_bram_tags\.py|
+            verif/cocotb_tests/cache/(frost_tag_model|tag_controller_watch|test_frost_tag_controller)\.py|
             verif/cocotb_tests/mmu/cap_device_watch\.py|
+            verif/cocotb_tests/debug/test_debug_rvy\.py|
+            verif/cocotb_tests/spi_flash_model\.py|
             verif/cocotb_tests/tomasulo/store_queue/test_store_wbuf\.py
           )$
         args:
@@ -217,7 +227,12 @@ repos:
             sw/apps/(bootrom/bootrom|fsbl/fsbl)\.c|
             linux/frost-net10g/.*|
             linux/frost-memerr/.*|
-            sw/uboot/.*
+            sw/uboot/.*|
+            hw/sim/native/spi_flash_peer\.h|
+            sw/apps/cap_test/cap_test\.c|
+            sw/apps/rvy_directed/(rvy_test|tests/purecap/svyrg)\.h|
+            sw/lib/include/(pointer|ptr_asm|purecap)\.h|
+            sw/lib/src/purecap\.c
           )$
         args:
           - --license-filepath=.license-header.txt
@@ -247,9 +262,16 @@ repos:
             hw/rtl/lib/cache/coherence_cmo_agent\.sv|
             hw/rtl/peripherals/nic/nic_pause_(rx|tx)\.sv|
             perf-modeling/rtl/frost_perf_probe\.sv|
+            asic/sram/macros/.*|
+            formal/(cache_tag_merge_formal|cache_tag_merge_mutant|frost_tag_decide_mutant|frost_tag_ram_formal)\.sv|
+            formal/rvy_(cap_unit_sail_formal|sail_(bounds|perms|setbounds|subset)_miter|tag_table_pma)\.sv|
+            formal/sailref/rvy_sail_prims\.sv|
             formal/sailref/generated/.*\.sv|
             asic/sram/macros/.*|
-            hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf\.sv
+            hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf\.sv|
+            hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps\.sv|
+            hw/rtl/lib/cache/(cache_tag_merge|frost_tag_controller|frost_tag_decide)\.sv|
+            hw/rtl/soc_top/bram_window_tags\.sv
           )$
         args:
           - --license-filepath=.license-header.txt
@@ -258,7 +280,7 @@ repos:
       - id: insert-license
         name: insert-license (Tcl/Makefile/Shell)
         files: (\.tcl$|Makefile$|\.mk$|\.sh$)
-        exclude: ^(linux/frost-(net10g|memerr)/|sw/apps/pa_(width|vm_fetch|dma|nic_mmio|nic_packet)_test/Makefile$|sw/apps/sum_toggle_test/Makefile$|sw/apps/nic_(rate|sg_loopback)/Makefile$|sw/apps/l2_capacity_chase/Makefile$|sw/apps/(fencei_bench|fencei_jit_bench|smc_predict_test|smc_stale_test|smc_torture|sscofpmf_test|cbo_zero_test|cbo_zero_bench|cbo_zero_pages|store_fill_bench|full_line_test|cbo_mgmt_test|sstvala_test|sysreset_test|l1i_set_test)/Makefile$|sw/apps/(zicbop_test|zawrs_test|zihpm_test|ddr_hpm_refill_test)/Makefile$|sw/apps/(sum_toggle_test|asid_test)/Makefile$|sw/apps/irq_take_latency/Makefile$|sw/apps/(svpbmt_test|svpbmt_cmo_test|pm_test|svnapot_test)/Makefile$|sw/apps/(bootrom|fsbl)/Makefile$|sw/apps/fplat_probe/Makefile$|sw/apps/node_reuse_test/Makefile$|sw/apps/(alulat_probe|ldlat_probe)/Makefile$|sw/apps/fetch_align_probe/Makefile$|sw/apps/(fefuzz|mispen_probe|pd_itt_slot2)/Makefile$|sw/apps/hpm_perf_event_test/Makefile$|hw/sim/rvy_options\.mk$|sw/uboot/Makefile$)
+        exclude: ^(linux/frost-(net10g|memerr)/|sw/apps/pa_(width|vm_fetch|dma|nic_mmio|nic_packet)_test/Makefile$|sw/apps/sum_toggle_test/Makefile$|sw/apps/nic_(rate|sg_loopback)/Makefile$|sw/apps/l2_capacity_chase/Makefile$|sw/apps/(fencei_bench|fencei_jit_bench|smc_predict_test|smc_stale_test|smc_torture|sscofpmf_test|cbo_zero_test|cbo_zero_bench|cbo_zero_pages|store_fill_bench|full_line_test|cbo_mgmt_test|sstvala_test|sysreset_test|l1i_set_test)/Makefile$|sw/apps/(zicbop_test|zawrs_test|zihpm_test|ddr_hpm_refill_test)/Makefile$|sw/apps/(sum_toggle_test|asid_test)/Makefile$|sw/apps/irq_take_latency/Makefile$|sw/apps/(svpbmt_test|svpbmt_cmo_test|pm_test|svnapot_test)/Makefile$|sw/apps/(bootrom|fsbl)/Makefile$|sw/apps/fplat_probe/Makefile$|sw/apps/node_reuse_test/Makefile$|sw/apps/(alulat_probe|ldlat_probe)/Makefile$|sw/apps/fetch_align_probe/Makefile$|sw/apps/(fefuzz|mispen_probe|pd_itt_slot2)/Makefile$|sw/apps/hpm_perf_event_test/Makefile$|hw/sim/rvy_options\.mk$|sw/uboot/Makefile$|sw/uboot/purecap\.mk$|formal/sailref/(fix_sailref|gen_sailref|make_sailref)\.sh$|sw/apps/(cap_test|fsbl_standin_opensbi|fsbl_standin_uboot|rvy_directed|rvy_hybrid_stress)/Makefile$|sw/common/(purecap|standalone_asm_purecap)\.mk$)
         args:
           - --license-filepath=.license-header.txt
           - --comment-style=#

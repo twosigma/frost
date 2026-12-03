@@ -225,6 +225,8 @@ streamstorelimit: timeout 600
 covermode: mode cover
 covermode: depth 80
 covermode: timeout 600
+# The capability-tag local cover measured 276 s; 660 s is at least 2.2 times that.
+coh_l1d_ycap_local_cover: timeout 660
 # The stream witnesses include the eight-endpoint state and need time to
 # serialize after the cover queries complete.
 streamcovers: timeout 1260

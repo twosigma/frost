@@ -48,6 +48,10 @@ mode prove
 depth 16
 aigsmt boolector
 timeout 2400
+# Measured 1,195 s, 1,501 s and 1,277 s; each limit is at least 2.2 times that.
+tagctl_open_wide_e2e_prove: timeout 2640
+tagctl_open_r8_e2e_prove: timeout 3360
+tagctl_open_full_prove: timeout 2820
 
 [engines]
 ic3: aiger rIC3

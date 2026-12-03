@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_pcc_proof_rejects_mutation[source_file0-xret_pcc.meta[riscv_pkg::YMetaCT] = 1'b0;-xret_pcc.meta[riscv_pkg::YMetaCT] = xret_pcc.meta[riscv_pkg::YMetaCT];-p_xret_unseals]": {
+    "seconds": 1.49,
+    "source": "local-rvy-formal"
+  }
+}

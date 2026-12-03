@@ -646,7 +646,12 @@
     "x3_nic_gty": 78,
     "x3_nic_gty_mac": 112,
     "x3_nic_gty_supervisor": 13,
-    "x3_wave1_combo": 344
+    "x3_wave1_combo": 344,
+    "cpu_axi_master_tag_clear": 7,
+    "frost_tag_controller": 20,
+    "frost_tag_controller_1g": 25,
+    "frost_tag_controller_2g": 27,
+    "frost_tag_controller_reduced": 16
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3001,6 +3006,18 @@
         "bf16_scalar_boxes": 623902720,
         "vec_bf16_mac": 728550605,
         "vec_bf16_widths": 724670874
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "a795c992dc14",
+      "description": "RVY unit benches built with FROST_RVY=1 in the project image, wall-clock seconds of the lane including its Verilator build; planned seconds include a 2.2x allowance.",
+      "measured_seconds": {
+        "frost_tag_controller": 9,
+        "frost_tag_controller_reduced": 7,
+        "frost_tag_controller_1g": 11,
+        "frost_tag_controller_2g": 12,
+        "cpu_axi_master_tag_clear": 3
       },
       "allowance_multiplier": 2.2
     }
@@ -6001,6 +6018,10 @@
     "x3_nic_gty_supervisor": {
       "bytes": 1200000000,
       "source": "measured"
+    },
+    "frost_tag_controller": {
+      "bytes": 1500000000,
+      "source": "assumed"
     }
   }
 }

@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_rel_proof_rejects_mutation[blk_lt_t = (el[XLEN-1:CboBlockLog2] < tsh[XLEN-1:CboBlockLog2]);-blk_lt_t = (el[XLEN-1:CboBlockLog2] <= tsh[XLEN-1:CboBlockLog2]);-rel_cbo_bmc]": {
+    "seconds": 0.57,
+    "source": "local-rvy-formal"
+  }
+}

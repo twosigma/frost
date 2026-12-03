@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_proof_rejects_mutation[range_ok = (c.cand.a_hi ? in1 : in0)-range_ok = (c.cand.a_hi ? in0 : in1)-p_data_access]": {
+    "seconds": 0.48,
+    "source": "local-rvy-formal"
+  }
+}

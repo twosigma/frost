@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_pcc_proof_rejects_mutation[source_file2-jalr_rd_q <= jalr_ram[i_head_tag];-jalr_rd_q <= jalr_ram[i_jalr_wr_tag];-p_side_ram_read]": {
+    "seconds": 2.14,
+    "source": "local-rvy-formal"
+  }
+}

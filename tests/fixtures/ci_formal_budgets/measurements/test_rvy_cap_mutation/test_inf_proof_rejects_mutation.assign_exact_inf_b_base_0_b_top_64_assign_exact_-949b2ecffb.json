@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_inf_proof_rejects_mutation[assign exact_inf = (b.base == '0) && b.top[64];-assign exact_inf = b.top[64];]": {
+    "seconds": 0.33,
+    "source": "local-rvy-formal"
+  }
+}

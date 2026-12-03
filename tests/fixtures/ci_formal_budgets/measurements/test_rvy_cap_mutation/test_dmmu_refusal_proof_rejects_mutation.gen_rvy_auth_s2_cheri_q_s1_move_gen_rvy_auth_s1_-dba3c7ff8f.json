@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_dmmu_refusal_proof_rejects_mutation[gen_rvy_auth.s2_cheri_q <= s1_move && gen_rvy_auth.s1_cheri_q;-gen_rvy_auth.s2_cheri_q <= 1'b0;-p_rvy_refusal_follows_op]": {
+    "seconds": 1.74,
+    "source": "local-rvy-formal"
+  }
+}

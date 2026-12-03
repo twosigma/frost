@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_csr_file_rvy_proof_rejects_mutation[source_file0-(XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit) |\\n      (XLEN'(riscv_pkg::RVY) << riscv_pkg::EnvcfgYBit);-(XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit);-p_rvy_envcfg_y]": {
+    "seconds": 11.42,
+    "source": "local-rvy-formal"
+  }
+}

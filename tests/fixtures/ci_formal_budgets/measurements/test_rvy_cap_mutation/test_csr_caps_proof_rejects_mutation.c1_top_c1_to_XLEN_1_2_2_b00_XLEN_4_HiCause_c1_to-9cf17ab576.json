@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_csr_caps_proof_rejects_mutation[c1_top = {c1_to[XLEN-1:2], 2'b00} + XLEN'(4 * HiCause);-c1_top = {c1_to[XLEN-1:2], 2'b00} + XLEN'(44);-p_mtvec_vector_range]": {
+    "seconds": 4.48,
+    "source": "local-rvy-formal"
+  }
+}

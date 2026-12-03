@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_cap_proof_rejects_mutation[rep_inc_e7_13-carry_e = ((a[YMaxE-4:0] & lo_mask) > (~inc[YMaxE-4:0] & lo_mask));-carry_e = ((a[YMaxE-4:0] & lo_mask) >= (~inc[YMaxE-4:0] & lo_mask));-p_add_representable]": {
+    "seconds": 0.37,
+    "source": "local-rvy-formal"
+  }
+}

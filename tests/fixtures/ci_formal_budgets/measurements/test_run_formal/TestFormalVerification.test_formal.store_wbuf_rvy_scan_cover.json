@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_rvy_scan_cover]": {
+    "seconds": 10,
+    "source": "local-rvy-write-buffer-granules"
+  }
+}

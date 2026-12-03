@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_tag_merge_bmc]": {
+    "seconds": 0.44,
+    "source": "local-rvy-formal"
+  }
+}

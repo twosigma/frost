@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_lq_parked_fault_proof_rejects_mutation[        !coh_launch_hold_q && !coherent_address_fault && !sq_no_older_store &&-        !coh_launch_hold_q && !sq_no_older_store &&-p_parked_fault_reads_nothing-prove_forward]": {
+    "seconds": 9.91,
+    "source": "local-rvy-formal"
+  }
+}

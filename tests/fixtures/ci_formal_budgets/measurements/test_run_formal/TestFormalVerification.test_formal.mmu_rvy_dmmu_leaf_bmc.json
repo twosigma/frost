@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mmu_rvy_dmmu_leaf_bmc]": {
+    "seconds": 5.46,
+    "source": "local-rvy-formal"
+  }
+}

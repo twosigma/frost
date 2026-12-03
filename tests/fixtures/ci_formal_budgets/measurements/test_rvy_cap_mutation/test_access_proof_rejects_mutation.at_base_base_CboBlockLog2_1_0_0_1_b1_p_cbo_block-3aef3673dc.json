@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_proof_rejects_mutation[(!at_base || (base[CboBlockLog2-1:0] == '0))-1'b1-p_cbo_block]": {
+    "seconds": 0.52,
+    "source": "local-rvy-formal"
+  }
+}

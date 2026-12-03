@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cpu_axi_master_tags_mutant_cover]": {
+    "seconds": 0.91,
+    "source": "local-rvy-formal"
+  }
+}
