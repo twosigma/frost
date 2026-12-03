@@ -1604,65 +1604,126 @@ jobs:
           # endpoints and the remaining coherent CPU interface tasks; the hart
           # caches, CPU interface, DMA ingress and home completion tasks run
           # in the next job.
+          # Sized by measured plan (convention b); see formal/README.md.
           - shard: Coherence
             pytest_filter: >-
               ((coherence_ or coherent_) and not
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
-              coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or
+              coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
               coherence_store_bank or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx) or
               coherent_hart_cache or coherent_cpu or coherence_dma_ingress or
               coherence_home_completions)) or
               (coherent_local_atomic and amo_cover)
-            timeout_minutes: 230
+            timeout_minutes: 260
           # The hart cache covers and induction, CPU interface, DMA ingress and
-          # home completion tasks: about 120 minutes of tasks.
+          # home completion tasks; the directed four-record hart maintenance covers and
+          # the owned-lemma cover run in their own job below.
+          # Sized by measured plan (convention b); see formal/README.md.
           - shard: Coherence harts and CPU
             pytest_filter: >-
               (coherent_hart_cache or coherent_cpu or coherence_dma_ingress or
               coherence_home_completions) and not
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
-              coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or
+              coh_hart_maint_owned_prove or coh_hart_maint_free_ or coh_hart_maint_four_free_ or
+              coherent_hart_cache_production or coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
               coherence_store_bank or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))
-            timeout_minutes: 240
-          # Home task limits total 339 minutes plus twenty minutes for image setup.
+            timeout_minutes: 300
+          # Four-record hart maintenance extended-cover BMC/cover and the
+          # owned-lemma cover: 145 minutes of allowances plus ten minutes for
+          # setup stay below 80% of the 200-minute job.
+          - shard: Coherence hart maintenance free
+            pytest_filter: coh_hart_maint_four_free_ or coh_hart_maint_owned_cover
+            timeout_minutes: 200
+          # Production caches: 4,200 seconds of task allowances plus 600 for
+          # setup use 76.2% of the 105-minute job.
+          - shard: Coherence hart maintenance production
+            pytest_filter: coherent_hart_cache_production
+            timeout_minutes: 105
+          # One-way home control proofs/covers, fill, CMO, writeback, victim and
+          # error tasks: 262 minutes of allowances plus ten minutes for setup
+          # stay below 80% of the 345-minute job.
           - shard: Coherence home
-            pytest_filter: coherence_home_coh_home_ and not fast
-            timeout_minutes: 359
-          # Direct-tag-launch home task limits total 150 minutes plus twenty
-          # minutes for image setup.
+            pytest_filter: >-
+              coherence_home_coh_home_ and not
+              (fast or control4 or ways4 or ultra or prefetch or dispatch)
+            timeout_minutes: 345
+          # Four-way and UltraRAM home control proofs, BMCs and covers plus
+          # prefetch and dispatch covers: 270 minutes of allowances plus ten
+          # minutes for setup stay below 80% of the 355-minute job.
+          - shard: Coherence home four-way and UltraRAM
+            pytest_filter: >-
+              coherence_home_coh_home_ and not fast and
+              (control4 or ways4 or ultra or prefetch or dispatch)
+            timeout_minutes: 355
+          # Direct-tag-launch home task limits total 215 minutes; with ten
+          # minutes for setup they stay below 80% of the 290-minute job.
           - shard: Coherence home fast
             pytest_filter: coherence_home_coh_home_ and fast
-            timeout_minutes: 170
+            timeout_minutes: 290
           - shard: Coherence store lookup banks
             pytest_filter: coherence_array_progress or coherence_store_bank
             timeout_minutes: 152
-          # The coherent array's equivalence with its reference array: the
-          # one-way, UltraRAM and hit-port tasks with the cover, and the
-          # four-way tasks, each about an hour of BMC tasks.
+          # The coherent array's equivalence with its reference array: one-way
+          # and hit-port tasks in a 180-minute job; four-way block-RAM tasks
+          # (165 minutes of allowances) in a 225-minute job; four-way UltraRAM
+          # and bimodal-promotion tasks (200 minutes of allowances) in a
+          # 270-minute job.
           - shard: Coherence array equivalence
             pytest_filter: coherence_array_equiv and not coh_array_equiv4
             timeout_minutes: 180
           - shard: Coherence array equivalence four-way
-            pytest_filter: coh_array_equiv4
-            timeout_minutes: 160
+            pytest_filter: coh_array_equiv4 and not (uram or bimodal_promote)
+            timeout_minutes: 225
+          - shard: Coherence array equivalence four-way URAM and promote
+            pytest_filter: coh_array_equiv4 and (uram or bimodal_promote)
+            timeout_minutes: 270
+          # Production-reset promotion: 1,200 seconds of allowances and
+          # 600 seconds of setup fit below 80% of this job.
+          - shard: Coherence array reset promotion
+            pytest_filter: coherence_array_reset_promote
+            timeout_minutes: 40
           # Each bounded store-home schedule checks both watched-byte choices
           # at its full depth, with 15 minutes allowed for each case.
+          # Sized by measured plan (convention b); see formal/README.md.
           - shard: Coherence store home
-            pytest_filter: coherence_store_home and not coherence_store_home_link
+            pytest_filter: >-
+              coherence_store_home and not (coherence_store_home_link or _free_)
             timeout_minutes: 240
+          # Directed staggered-ready store-home sibling and pressure checks:
+          # 90 and 190 minutes of allowances, each plus ten minutes for setup,
+          # stay below 80% of their 130- and 255-minute jobs.
+          - shard: Coherence store home free
+            pytest_filter: coherence_store_home and _free_siblings
+            timeout_minutes: 130
+          - shard: Coherence store home free pressure
+            pytest_filter: coherence_store_home and _free_pressure
+            timeout_minutes: 255
           # The link proofs, and the store-home composition with one register
           # stage between the L1D and the home. The sibling BMC's two
           # watched-byte cases (15 minutes each) share a job with the cover;
           # the pressure BMC's two cases have their own job.
+          # Sized by measured plan (convention b); see formal/README.md.
           - shard: Coherence links
             pytest_filter: >-
-              coherence_link or coherence_sc_wa or
+              coherence_link or
               (coherence_store_home_link and not coherence_store_home_link_bmc_pressure)
             timeout_minutes: 200
+          # Composed SC write-allocate induction proofs (four link depths) and
+          # bounded depth-56 general-input BMC/cover: 155 minutes of allowances
+          # plus ten minutes for setup stay below 80% of the 210-minute job.
+          - shard: Coherence SC write-allocate proofs
+            pytest_filter: coherence_sc_wa and (prove or general)
+            timeout_minutes: 210
+          # Composed SC write-allocate covers across four link depths: 190
+          # minutes of allowances plus ten minutes for setup stay below 80% of
+          # the 260-minute job.
+          - shard: Coherence SC write-allocate covers
+            pytest_filter: coherence_sc_wa and cover and not general
+            timeout_minutes: 260
           - shard: Coherence links pressure
             pytest_filter: coherence_store_home_link_bmc_pressure
             timeout_minutes: 180
@@ -1827,12 +1888,15 @@ jobs:
           - shard: Coherence L1D turn cover
             pytest_filter: coh_l1d_turn_cover
             timeout_minutes: 40
+          - shard: Coherence grant ownership
+            pytest_filter: coherence_l1d_grant
+            timeout_minutes: 90
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
             pytest_filter: >-
               axi_coherent_bridge or
-              (coherence_l1d and not (_twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
+              (coherence_l1d and not (coherence_l1d_grant or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
               coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or
               coh_l1d_bmc or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
               coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or
@@ -1993,50 +2057,75 @@ jobs:
             pytest_filter: >-
               csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
             timeout_minutes: 158
-          # The line client link proofs, in two jobs: the zero-stage BMC, the
-          # two-identity one-stage BMC and the cover take about an hour; the
-          # four- and eight-identity BMCs about forty minutes.
+          # The line client link proofs and matching per-configuration covers,
+          # sized by summed task allowances plus ten minutes of setup below 80%
+          # of each job limit: 218 minutes in 290, 80 minutes in 120, and 115
+          # minutes in 160.
           - shard: Line client links (zero and two)
-            pytest_filter: line_link0_bmc or line_link1_bmc or line_link1_cover
-            timeout_minutes: 98
-          - shard: Line client links (four and eight)
-            pytest_filter: line_link1_four_bmc or line_link1_eight_bmc
-            timeout_minutes: 80
-          # Page table walker (all 18 ptw and ptw_pbmt_alias tasks): sized by
-          # summed task allowances (convention a): four 60-minute depth-64 BMCs,
-          # 10 minutes for bmc_replace, five 3-minute covers/bmc_nopwc and eight
-          # 1-minute alias checks sum to 273 minutes; with ten minutes of setup
-          # they use 78.6% of the 360-minute job.
+            pytest_filter: >-
+              line_link0_bmc or line_link0_cover or line_link1_bmc or
+              line_link1_two_cover or line_link1_cover
+            timeout_minutes: 290
+          - shard: Line client links (four)
+            pytest_filter: line_link1_four_bmc or line_link1_four_cover
+            timeout_minutes: 120
+          - shard: Line client links (eight)
+            pytest_filter: line_link1_eight_bmc or line_link1_eight_cover
+            timeout_minutes: 160
+          # Page table walker tasks split across two jobs sized by summed task
+          # allowances plus ten minutes of setup below 80% of each limit:
+          # 210 minutes in 280 for the default/wide/2g/alias tasks, and 126
+          # minutes in 180 for the external-fault and response-error pairs.
           - shard: Page table walker
             pytest_filter: >-
-              ptw and not (coherence_ or coherent_ or _twin)
-            timeout_minutes: 360
-          # TLBs, instruction and data MMUs, and the interrupt controllers
-          # (56 tasks): sized by measured plan (convention b): measured tasks
-          # plus ten minutes of setup stay below 80% of the 120-minute limit.
+              ptw and not (coherence_ or coherent_ or _twin or external or resp_errors)
+            timeout_minutes: 280
+          - shard: Page table walker external and errors
+            pytest_filter: >-
+              ptw and (external or resp_errors) and not (coherence_ or coherent_ or _twin)
+            timeout_minutes: 180
+          # IMSIC 2047-ID bounded check, compositional unbounded induction chain
+          # and depth-6 cover: 125 minutes of allowances plus ten minutes for
+          # setup stay below 80% of the 175-minute job.
+          - shard: IMSIC 2047
+            pytest_filter: imsic and ids2047
+            timeout_minutes: 175
+          # TLBs, instruction and data MMUs, and the remaining interrupt
+          # controller tasks: sized by measured plan (convention b): measured
+          # tasks plus ten minutes of setup stay below 80% of the 120-minute limit.
           - shard: Memory management
             pytest_filter: >-
               (tlb or imsic or aplic or immu or dmmu) and not
-              (coherence_ or coherent_ or _twin)
+              (ids2047 or coherence_ or coherent_ or _twin)
             timeout_minutes: 120
-          # The load queue's own proofs and port-1 AMO mutation checks: their
-          # SBY allowances (formal/load_queue.sby) plus setup and mutation
-          # headroom.
+          # The load queue's own proofs and port-1 AMO mutation checks, split
+          # into two jobs sized by summed task allowances plus ten minutes of
+          # setup below 80% of each limit (202 minutes including mutations in
+          # 275, and 185 minutes in 250 for core-config, probe-launch and
+          # age-order).
           - shard: Load queue
             pytest_filter: >-
-              (load_queue_ and not load_queue_amo and not
+              (load_queue_ and not
+              (load_queue_amo or bmc_core_config or cover_core_config or
+              bmc_probe_launch or bmc_age_order) and not
               (coherence_ or coherent_ or _twin)) or test_lq_port1_amo_mutations
-            timeout_minutes: 170
+            timeout_minutes: 275
+          - shard: Load queue core and age
+            pytest_filter: >-
+              load_queue_ and
+              (bmc_core_config or cover_core_config or bmc_probe_launch or bmc_age_order) and not
+              (coherence_ or coherent_ or _twin)
+            timeout_minutes: 250
           # The load queue's helper blocks, its AMO datapath and the range
           # holds at its address-update port: sized by measured plan
           # (convention b): measured tasks plus ten minutes of setup stay below
-          # 80% of the 95-minute limit, with each task's limit at least 2.2
+          # 80% of the 105-minute limit, with each task's limit at least 2.2
           # times its measured time.
           - shard: Load queue blocks
             pytest_filter: >-
               (load_queue_amo or lq_) and not
               (coherence_ or coherent_ or _twin or test_lq_port1_amo_mutations)
-            timeout_minutes: 95
+            timeout_minutes: 105
           # Sum every task allowance plus ten minutes of setup below 80% of
           # each job limit; formal/README.md lists the measured task budgets.
           - shard: Fetch queue and walk-past
@@ -2048,6 +2137,11 @@ jobs:
           - shard: Frontend and predictor
             pytest_filter: predictor_fetch_contract or test_predictor_mutations
             timeout_minutes: 165
+          # Four tasks at 600 seconds plus 600 seconds of setup fit below
+          # 80% of this job's allowance.
+          - shard: Fetch error ownership
+            pytest_filter: fetch_error_ownership
+            timeout_minutes: 75
           # Isolate the wrapper and its registered commit bus from the other
           # block proofs. Both jobs allow at least 2.2 times their measured
           # tasks plus ten minutes of setup, as formal/README.md lists.
@@ -2056,21 +2150,33 @@ jobs:
             timeout_minutes: 234
           # Flash-valid cache bits, the vector memory tracker, issue and rename
           # blocks, payload-twin operands and the home's seat logic.
+          # Sized by measured plan (convention b); see formal/README.md.
           - shard: Block proofs
             pytest_filter: >-
               cache_flash_valid or vec_vmt or reservation_station_bmc or
               reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               rs_payload_twin_bmc_operands
-            timeout_minutes: 184
+            timeout_minutes: 210
           # Scalar floating-point forward-wake, shim, engine-op and mutation
           # proofs alongside the store-queue vector hold proofs.
+          # Sized by measured plan (convention b); see formal/README.md.
           - shard: Floating-point and vector memory
             pytest_filter: >-
-              fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
+              (fp_forward_wake and not fp_forward_wake_slot2_) or test_fp_forward_wake_mutations or fp_launch_squash or
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
-            timeout_minutes: 140
+            timeout_minutes: 210
+          # Slot-two memory: 7,200 seconds of allowances plus 600 seconds of
+          # setup fit below 80% of this job.
+          - shard: Floating-point slot-two memory
+            pytest_filter: fp_forward_wake_slot2_
+            timeout_minutes: 165
+          # Packed mask executor assertions and reachability at VLEN 128.
+          # Fifteen minutes of task allowances plus ten for setup use 71.4%.
+          - shard: Vector mask logic
+            pytest_filter: vec_int_exec_mask
+            timeout_minutes: 35
           # Vector memory head MMU tasks (strided, indexed, uncached and hold).
           - shard: Vector head MMU
             pytest_filter: vec_head_mmu
@@ -2079,19 +2185,25 @@ jobs:
           - shard: ROB retirement successor
             pytest_filter: rob_retire_successor
             timeout_minutes: 75
+          # Forty-six operand-independence proof/cover tasks. Their allowances
+          # plus ten minutes of setup stay below 80% of this job limit.
+          - shard: Operand independence
+            pytest_filter: zkt_ or zvkt_
+            timeout_minutes: 360
           # Small equivalence proofs and block proofs without a dedicated
           # shard use this job, including wfi_commit_guard prove and cover:
           # sized by measured plan (convention b): measured tasks plus ten
-          # minutes of setup stay below 80% of the 215-minute limit, with each
+          # minutes of setup stay below 80% of the 230-minute limit, with each
           # task's limit at least 2.2 times its measured time.
           - shard: Other tasks
             pytest_filter: >-
-              not (csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
+              not (zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
-              vec_lmul_legality or vec_vmu or vec_vtype_tracker or line_client_link or ptw or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or
               if_prediction_walk_past or
-              fetch_parcel_queue or fetch_shadow_capture or backing_btb or predictor_fetch_contract or
+              fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or
+              backing_btb or predictor_fetch_contract or
               test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or
               reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
@@ -2099,7 +2211,7 @@ jobs:
               fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or
               tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or
               test_lq_port1_amo_mutations)
-            timeout_minutes: 215
+            timeout_minutes: 230
     # A task whose key has a pass marker is skipped; one in twenty of those
     # is proved again as a canary. The markers are cached per job: a main run
     # reads only main's cache, a pull request also its own.

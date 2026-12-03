@@ -1335,6 +1335,42 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
         include_in_pytest=False,
     ),
+    "rva23_priv_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="rva23_priv_test",
+        nic_mac_clocks=False,
+        description=(
+            "RVA23 T6/T8: Sstvecd BASE and trap dispatch, Sstvala exact values, "
+            "Ssu64xl execution, Sscounterenw writes and access gates"
+        ),
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+    ),
+    "rva23_vm_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="rva23_vm_test",
+        nic_mac_clocks=False,
+        description=(
+            "RVA23 T4/T6/T7: Ssccptr cached PTEs at all Sv39 levels, "
+            "Svade A/D matrix, Sstvala page faults and Svinval DTLB/ITLB ordering"
+        ),
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+    ),
     "sstvala_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -1874,6 +1910,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
         include_in_pytest=False,
     ),
+    **{
+        f"vec_alloc_fault_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_alloc_fault_test",
+            nic_mac_clocks=False,
+            description=(
+                f"Full-core vector allocation-fault completion at VLEN {vlen}: "
+                "arithmetic, crypto, FP scalar operands and scalar results trap "
+                "under vill, nonzero vstart, reserved SEW and frm"
+            ),
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(
+                ("EXTRA_CFLAGS", f"-DVEC_VLEN={vlen}"),
+                ("COCOTB_MAX_CYCLES", "100000"),
+            ),
+            include_in_pytest=(vlen == 256),
+        )
+        for vlen in (128, 256, 512)
+    },
     "vec_vtype_handoff_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -3967,8 +4023,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_integer_exec_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_integer_exec",
             hdl_toplevel_module="vec_engine",
-            description="Integer, fixed-point, mask and permutation results, and Zvkt operand-independent latency",
-            verilator_extra_args=(f"-GVLEN={vlen}",),
+            description=(
+                "Integer, fixed-point, mask and permutation results, packed mask logic "
+                "with overlap and vstart boundaries, and Zvkt operand-independent latency"
+            ),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
         for vlen in (128, 256, 512)
     },
@@ -4510,15 +4569,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("-GENABLE_RESPONSE_ERRORS=1", "-GSIM_FAST_MAINT=1"),
     ),
     "fetch_provider_errors": CocotbRunConfig(
-        python_test_module="cocotb_tests.predecode.test_fetch_provider_errors",
+        python_test_module=(
+            "cocotb_tests.predecode.test_fetch_provider_errors,"
+            "cocotb_tests.predecode.test_fetch_provider_pair"
+        ),
         hdl_toplevel_module="fetch_provider",
-        description="Instruction read faults, line straddles, and recovery without poisoned victims",
+        description="Instruction read faults, same-VA retries, translation replacement and line straddles",
         verilator_extra_args=("--assert", "-GENABLE_RESPONSE_ERRORS=1"),
+        extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
     ),
     "fetch_provider_uncached": CocotbRunConfig(
-        python_test_module="cocotb_tests.predecode.test_fetch_provider_uncached",
+        python_test_module=(
+            "cocotb_tests.predecode.test_fetch_provider_uncached,"
+            "cocotb_tests.predecode.test_fetch_provider_pair"
+        ),
         hdl_toplevel_module="fetch_provider",
-        description="Replay handoff from cached fetch to uncached instructions or page faults",
+        description="Uncached 8-byte fetch identity, translation recovery, bus-error retries and replay handoff",
+        extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",
             "-GLINE_BYTES=8",
@@ -5961,14 +6028,32 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "fetch_provider_direct": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.predecode.test_fetch_provider_errors,"
-            "cocotb_tests.predecode.test_fetch_provider_direct"
+            "cocotb_tests.predecode.test_fetch_provider_direct,"
+            "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Direct instruction-cache hits, conflicts, errors and coincident response/reset/invalidation",
+        description="Direct fetch physical identity, retries, fault ownership, conflicts and coincident invalidation",
+        extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",
             "-GDIRECT_LOOKUP=1",
             "-GVICTIM_LINES=64",
+            "-GENABLE_RESPONSE_ERRORS=1",
+        ),
+    ),
+    "fetch_provider_direct128": CocotbRunConfig(
+        python_test_module=(
+            "cocotb_tests.predecode.test_fetch_provider_errors,"
+            "cocotb_tests.predecode.test_fetch_provider_direct,"
+            "cocotb_tests.predecode.test_fetch_provider_pair"
+        ),
+        hdl_toplevel_module="fetch_provider",
+        description="128-line direct fetch physical identity, retries, fault ownership, conflicts and predecode",
+        extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
+        verilator_extra_args=(
+            "--assert",
+            "-GDIRECT_LOOKUP=1",
+            "-GVICTIM_LINES=128",
             "-GENABLE_RESPONSE_ERRORS=1",
         ),
     ),
@@ -6525,9 +6610,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "fetch_provider": CocotbRunConfig(
-        python_test_module="cocotb_tests.predecode.test_fetch_provider",
+        python_test_module=(
+            "cocotb_tests.predecode.test_fetch_provider,"
+            "cocotb_tests.predecode.test_fetch_provider_pair"
+        ),
         hdl_toplevel_module="fetch_provider",
-        description="Cached-DDR fetch windows, line fills, redirects, and invalidation",
+        description="Cached-DDR fetch windows, physical request identity, translation recovery, line fills and invalidation",
         verilator_extra_args=("--assert",),
     ),
     "frontend_validity_tracker": CocotbRunConfig(
@@ -7240,6 +7328,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "early_misprediction_recovery",
         "ex_comb_synthesizer",
         "fetch_provider_direct",
+        "fetch_provider_direct128",
         "frost_cache_concurrency",
         "frost_cache_concurrency_16x4",
         "frost_cache_concurrency_reorder",

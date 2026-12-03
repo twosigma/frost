@@ -6573,7 +6573,7 @@ module cpu_ooo #(
     end
     localparam int unsigned VecVmtIdxW = $clog2(riscv_pkg::VmtDepth);
     localparam int unsigned VecSegW = 1 + riscv_pkg::VmtPpnBits + 14;
-    logic vec_alloc, vec_eff_valid, vec_alloc_fault;
+    logic vec_alloc, vec_eff_valid;
     logic vec_alloc_is_varith, vec_alloc_is_vtox, vec_alloc_is_vmem;
     logic vec_alloc_is_vload, vec_alloc_is_vcfg;
     logic [VecVmtIdxW-1:0] vec_vmt_alloc_idx;
@@ -6583,9 +6583,6 @@ module cpu_ooo #(
 
     assign vec_alloc = rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready;
     assign vec_eff_valid = !from_id_to_ex.is_fetch_fault && !from_id_to_ex.is_illegal_instruction;
-    assign vec_alloc_fault = rob_alloc_req.vec_illegal ||
-        (rob_alloc_req.is_fp_instruction && csr_mstatus_fs_off) ||
-        (rob_alloc_req.fp_dyn_rm && (frm_csr > riscv_pkg::FRM_RMM));
     // Vector arithmetic, including FP and cryptographic groups, runs in the engine after it retires;
     // vector-to-scalar moves (vmv.x.s, vcpop.m, vfirst.m, vfmv.f.s) execute
     // off the ROB head once older vector writes and vl updates clear
@@ -6654,7 +6651,7 @@ module cpu_ooo #(
         .i_alloc(vec_alloc),
         .i_alloc_tag(rob_alloc_resp.alloc_tag),
         .i_alloc_is_varith(vec_alloc_is_varith),
-        .i_alloc_is_vtox(vec_alloc_is_vtox && !vec_alloc_fault),
+        .i_alloc_is_vtox(vec_alloc_is_vtox),
         .i_alloc_is_vmem(vec_alloc_is_vmem),
         .i_alloc_is_vload(vec_alloc_is_vload),
         .i_alloc_is_vcfg(vec_alloc_is_vcfg),
@@ -6924,5 +6921,194 @@ module cpu_ooo #(
     logic unused_no_vec;
     assign unused_no_vec = &{1'b0, vec_walk_req_ready, vec_walk_resp_valid, vec_lc_req_ready};
   end
+`ifndef SYNTHESIS
+  // Completion ownership is checked from physical state, without a timeout or
+  // a shadow allocation scoreboard. An exception still needs a completion.
+  // Sample before the edge: a producer handing off on this edge, the receiving
+  // register on the next edge, and the ROB's actual completion inputs all count.
+  // A partial flush excuses only the entries whose valid bits it clears.
+  logic completion_owner_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (i_rst) completion_owner_reset_seen_q <= 1'b1;
+
+  typedef logic [riscv_pkg::ReorderBufferDepth-1:0] completion_owner_mask_t;
+  completion_owner_mask_t completion_owner_rs, completion_owner_fu;
+  completion_owner_mask_t completion_owner_mem, completion_owner_vec;
+  completion_owner_mask_t completion_owner_edge, completion_owner_flush;
+  completion_owner_mask_t completion_owner_all, completion_owner_missing;
+
+  function automatic completion_owner_mask_t completion_packet_owner(
+      input riscv_pkg::fu_complete_t packet);
+    completion_packet_owner = '0;
+    if (packet.valid) completion_packet_owner[packet.tag] = 1'b1;
+  endfunction
+
+  always_comb begin
+    completion_owner_rs = '0;
+    for (int r = 0; r < u_tomasulo.u_int_rs.DEPTH; r++)
+      if (u_tomasulo.u_int_rs.rs_valid[r])
+        completion_owner_rs[u_tomasulo.u_int_rs.rs_rob_tag[r]] = 1'b1;
+    if (u_tomasulo.u_int_rs.stage2_valid)
+      completion_owner_rs[u_tomasulo.u_int_rs.stage2_rob_tag] = 1'b1;
+    for (int r = 0; r < u_tomasulo.u_mul_rs.DEPTH; r++)
+      if (u_tomasulo.u_mul_rs.rs_valid[r])
+        completion_owner_rs[u_tomasulo.u_mul_rs.rs_rob_tag[r]] = 1'b1;
+    if (u_tomasulo.u_mul_rs.stage2_valid)
+      completion_owner_rs[u_tomasulo.u_mul_rs.stage2_rob_tag] = 1'b1;
+    for (int r = 0; r < u_tomasulo.u_mem_rs.DEPTH; r++)
+      if (u_tomasulo.u_mem_rs.rs_valid[r])
+        completion_owner_rs[u_tomasulo.u_mem_rs.rs_rob_tag[r]] = 1'b1;
+    if (u_tomasulo.u_mem_rs.stage2_valid)
+      completion_owner_rs[u_tomasulo.u_mem_rs.stage2_rob_tag] = 1'b1;
+    for (int r = 0; r < u_tomasulo.u_fp_rs.DEPTH; r++)
+      if (u_tomasulo.u_fp_rs.rs_valid[r])
+        completion_owner_rs[u_tomasulo.u_fp_rs.rs_rob_tag[r]] = 1'b1;
+    if (u_tomasulo.u_fp_rs.stage2_valid)
+      completion_owner_rs[u_tomasulo.u_fp_rs.stage2_rob_tag] = 1'b1;
+    if (u_tomasulo.int_rs_issue_2_staged)
+      completion_owner_rs[u_tomasulo.int_rs_issue_2_raw.rob_tag] = 1'b1;
+    if (u_tomasulo.fp_dispatch_pending_valid)
+      completion_owner_rs[u_tomasulo.fp_dispatch_pending.rob_tag] = 1'b1;
+  end
+
+  always_comb begin
+    completion_owner_fu = '0;
+    // The core uses direct MUL completion: the tracker owns every pipeline
+    // slot through its output cycle; there is no MUL result FIFO here.
+    for (int p = 0; p < riscv_pkg::MulPipeDepth; p++)
+      if (u_tomasulo.u_muldiv_shim.mul_trk_valid[p] &&
+          !u_tomasulo.u_muldiv_shim.mul_trk_flushed[p])
+        completion_owner_fu[u_tomasulo.u_muldiv_shim.mul_trk_tag[p]] = 1'b1;
+    if (!u_tomasulo.u_muldiv_shim.div_idle)
+      completion_owner_fu[u_tomasulo.u_muldiv_shim.div_tag_q] = 1'b1;
+    if (!u_tomasulo.u_fp_shim.eng_idle && !u_tomasulo.u_fp_shim.squash_q)
+      completion_owner_fu[u_tomasulo.u_fp_shim.tag_q] = 1'b1;
+    for (int p = 0; p < u_tomasulo.u_fp_shim.PipeDepth; p++)
+      if (u_tomasulo.u_fp_shim.g_pipe.trk_valid[p] &&
+          !u_tomasulo.u_fp_shim.g_pipe.trk_flushed[p])
+        completion_owner_fu[u_tomasulo.u_fp_shim.g_pipe.trk_tag[p]] = 1'b1;
+    // This existing mask includes only occupied, unflushed FP FIFO slots.
+    completion_owner_fu |= u_tomasulo.u_fp_shim.g_pipe.forward_resident;
+    // Include both sides of each adapter. A registered-output adapter can
+    // accept a result before it presents that result to the arbiter.
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.alu_shim_out);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.alu2_shim_out);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.mul_shim_out);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.div_shim_out);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.vcfg_shim_out);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.fp_shim_out);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.fp_pipe_out);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.alu_adapter_to_arbiter);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.alu2_adapter_to_arbiter);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.mul_adapter_to_arbiter);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.div_adapter_to_arbiter);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.vcfg_adapter_to_arbiter);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.fp_adapter_to_arbiter);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.fp_pipe_adapter_to_arbiter);
+    completion_owner_fu |= completion_packet_owner(u_tomasulo.mem_adapter_to_arbiter);
+  end
+
+  always_comb begin
+    completion_owner_mem = '0;
+    // An address-less allocation cannot complete. The RS or translation
+    // stage owns the entry until the address handoff reaches this queue.
+    for (int q = 0; q < u_tomasulo.u_lq.DEPTH; q++)
+      if (u_tomasulo.u_lq.lq_valid[q] && u_tomasulo.u_lq.lq_addr_valid[q])
+        completion_owner_mem[u_tomasulo.u_lq.lq_rob_tag[q]] = 1'b1;
+    // Stores retain their address/translation work here until its direct done
+    // or fault transfer. A plain SQ entry waiting for commit cannot complete
+    // the ROB and must not conceal a lost address-stage completion.
+    if (u_tomasulo.u_dmmu.s0_valid_q)
+      completion_owner_mem[u_tomasulo.u_dmmu.s0_q.tag] = 1'b1;
+    if (u_tomasulo.u_dmmu.s1_valid_q)
+      completion_owner_mem[u_tomasulo.u_dmmu.s1_q.tag] = 1'b1;
+    if (u_tomasulo.u_dmmu.s2_valid_q)
+      completion_owner_mem[u_tomasulo.u_dmmu.s2_tag_q] = 1'b1;
+    // Only precise uncached stores with both operands can complete through
+    // the SQ response path. An SC also needs its success permit or a request
+    // already sent; a failed SC completes through its separate result path.
+    // Committed stores may survive ROB tag reuse and cannot own the new entry.
+    for (int q = 0; q < u_tomasulo.u_sq.DEPTH; q++)
+      if (u_tomasulo.u_sq.PRECISE_UNCACHED && u_tomasulo.u_sq.sq_valid[q] &&
+          !u_tomasulo.u_sq.sq_committed[q] && u_tomasulo.u_sq.sq_addr_valid[q] &&
+          u_tomasulo.u_sq.sq_data_valid[q] && u_tomasulo.u_sq.sq_precise_class[q] &&
+          !u_tomasulo.u_sq.sq_is_cmo[q] &&
+          (!u_tomasulo.u_sq.sq_is_sc[q] || u_tomasulo.u_sq.sq_sent[q] ||
+              (u_tomasulo.u_sq.uncached_sc_permit_q &&
+                  u_tomasulo.u_sq.uncached_sc_tag_q == u_tomasulo.u_sq.sq_rob_tag[q])))
+        completion_owner_mem[u_tomasulo.u_sq.sq_rob_tag[q]] = 1'b1;
+    // Translated SCs wait in the address stages until their PA arrives.
+    // Faulting SCs instead hand off to the held fault completion below.
+    for (int q = 0; q < u_tomasulo.sc_pending_unit_inst.ScTableDepth; q++)
+      if (u_tomasulo.sc_pending_unit_inst.sct_valid[q] &&
+          u_tomasulo.sc_pending_unit_inst.sct_addr_valid[q])
+        completion_owner_mem[u_tomasulo.sc_pending_unit_inst.sct_tag[q]] = 1'b1;
+    // LQ output valid pauses during any partial flush, including one younger
+    // than this result. The retained stage still owns its surviving tag.
+    if (u_tomasulo.u_lq.cdb_stage_valid)
+      completion_owner_mem[u_tomasulo.u_lq.cdb_stage_data.tag] = 1'b1;
+    completion_owner_mem |= completion_packet_owner(u_tomasulo.store_misalign_fu_complete_reg);
+    completion_owner_mem |= completion_packet_owner(u_tomasulo.sc_fu_complete_reg);
+    completion_owner_mem |= completion_packet_owner(u_tomasulo.uncached_store_complete);
+    completion_owner_mem |= completion_packet_owner(u_tomasulo.mem_filtered_to_adapter);
+    // A misaligned assist starts only after an exceptional ROB completion;
+    // its trap flush removes that entry before the engine runs independently.
+  end
+
+  if (VECTOR) begin : gen_completion_owner_vector
+    always_comb begin
+      // Head-service flags are consumed by completion. Commit-only vector
+      // metadata is deliberately absent: it cannot produce a ROB completion.
+      completion_owner_vec = gen_vector_unit.u_vec_unit.head_xs_q |
+          gen_vector_unit.u_vec_unit.is_vmem_q | gen_vector_unit.u_vec_unit.ov_pend_q;
+      // Only an allocation stage carrying the extraction class can create
+      // ov_pend_q. A generic allocation-valid bit would hide a lost class.
+      if (gen_vector_unit.u_vec_unit.alloc_q_valid &&
+          gen_vector_unit.u_vec_unit.alloc_q_is_vtox)
+        completion_owner_vec[gen_vector_unit.u_vec_unit.alloc_q_tag] = 1'b1;
+      if (gen_vector_unit.u_vec_unit.ov_state_q != gen_vector_unit.u_vec_unit.OV_IDLE &&
+          !gen_vector_unit.u_vec_unit.flush_spec_d1_q &&
+          !gen_vector_unit.u_vec_unit.ov_partial_killed)
+        completion_owner_vec[gen_vector_unit.u_vec_unit.ov_tag_q] = 1'b1;
+      if (gen_vector_unit.u_vec_unit.xs != gen_vector_unit.u_vec_unit.X_IDLE)
+        completion_owner_vec[gen_vector_unit.u_vec_unit.vtox_tag_q] = 1'b1;
+      completion_owner_vec |= completion_packet_owner(vec_vtox_complete);
+    end
+  end else begin : gen_completion_owner_no_vector
+    assign completion_owner_vec = '0;
+  end
+
+  always_comb begin
+    completion_owner_edge = '0;
+    if (u_tomasulo.u_rob.i_cdb_write.valid)
+      completion_owner_edge[u_tomasulo.u_rob.i_cdb_write.tag] = 1'b1;
+    if (u_tomasulo.u_rob.i_cdb_write_2.valid)
+      completion_owner_edge[u_tomasulo.u_rob.i_cdb_write_2.tag] = 1'b1;
+    if (u_tomasulo.u_rob.i_store_complete_valid)
+      completion_owner_edge[u_tomasulo.u_rob.i_store_complete_tag] = 1'b1;
+    if (u_tomasulo.u_rob.i_branch_update.valid)
+      completion_owner_edge[u_tomasulo.u_rob.i_branch_update.tag] = 1'b1;
+  end
+
+  for (genvar t = 0; t < riscv_pkg::ReorderBufferDepth; t++) begin : gen_completion_owner_flush
+    // Reuse the exact ROB removal predicate, including recovery after a
+    // committed head and the head-relative age comparison across tag wrap.
+    assign completion_owner_flush[t] = u_tomasulo.u_rob.gen_valid_next[t].flush_clear;
+  end
+  assign completion_owner_all = completion_owner_rs | completion_owner_fu |
+      completion_owner_mem | completion_owner_vec | completion_owner_edge | completion_owner_flush;
+  assign completion_owner_missing = u_tomasulo.u_rob.rob_valid &
+      ~u_tomasulo.u_rob.rob_done & ~completion_owner_all;
+
+  for (genvar t = 0; t < riscv_pkg::ReorderBufferDepth; t++) begin : gen_completion_owner_check
+    always @(posedge i_clk) begin
+      if (completion_owner_reset_seen_q && !i_rst) begin
+        p_live_incomplete_has_owner : assert (!completion_owner_missing[t])
+        else
+          $error("cpu_ooo: completion owner missing tag=%0d head=%0d head_pc=%016x exception=%0b",
+                 t, head_tag, rob_trap_pc, u_tomasulo.u_rob.rob_exception[t]);
+      end
+    end
+  end
+`endif
 
 endmodule : cpu_ooo

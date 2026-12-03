@@ -14,8 +14,9 @@ its device tree and the test configurations.
 Ssstateen, the supervisor state-enable registers with their machine-level
 controls, is the one mandatory extension outside H still to add. After it,
 qualifying the profile needs wider floating-point and vector test coverage,
-tests of the privilege and profile properties, and evidence that the Zkt and
-Zvkt instructions take the same time for all data.
+tests of the privilege and profile properties, and whole-core dependent-use
+qualification for Zkt and Zvkt. The [execution-unit proofs](formal/operand_independence.md)
+check operand-independent completion and local scheduling interfaces.
 
 Next, improve the vector memory path before adding the second hart.
 
@@ -284,12 +285,15 @@ and arithmetic in Linux workloads.
 
 1. Stores. Taking ownership of a single 32-byte sector without fetching its
    64-byte home line would still need per-sector L2 validity tracking.
-   Hiding store-miss latency is still open. A first version checked the
+   Hiding store-miss latency is not planned. A first version checked the
    next store record's sector on the hit port while the head record
    installed, and gave a record that would miss the look-ahead turn first.
-   It gained much less than estimated and made the target clock harder to
-   meet, so it was not merged; a lighter version may still be worth
-   building.
+   A lighter version reserved one extra look-ahead turn only when an
+   ordinary head store completed with another record waiting. Neither gave
+   a consistent gain on the store benchmarks, the lighter one changed no
+   cycle count on the current set, and both made the target clock harder
+   to meet. Revisit only if a workload spends a large share of its time
+   waiting on store misses.
 2. Data translation. On a miss in both the DTLB and the S1 4 KiB translation
    cache, the shared 2,048-entry second-level TLB waits for
    S1 to report the miss; starting that lookup on the bypass miss whenever the
@@ -312,10 +316,11 @@ and arithmetic in Linux workloads.
 6. Integer multiply and divide. Use instruction traces to evaluate lower
    latency for dependent operations.
 7. Load queue depth. DDR latency dominates many Linux workloads. The memory
-   reservation station and load queue each have eight entries. A proposed
-   16-entry memory reservation station (`MemRsDepth = 16`) uses a balanced
-   two-level pick, with selection depth growing only with the logarithm of
-   the entry count. Evaluate this design only where workload counters show
+   reservation station and load queue each have eight entries. A 16-entry
+   memory reservation station (`MemRsDepth = 16`) with a balanced two-level
+   pick removed every full-station cycle in CoreMark but made CoreMark
+   slower, so the eight-entry station stays. Revisit a deeper station once
+   that slowdown is explained, and only where workload counters show
    queue-capacity pressure.
 8. Streaming loads. The load queue and the L1D track eight cached loads, so
    their demand requests for a sequential stream of 8-byte loads cover only

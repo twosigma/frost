@@ -1,10 +1,13 @@
 [tasks]
 bmc
+prove
 cover
 
 [options]
 bmc: mode bmc
 bmc: depth 6
+prove: mode prove
+prove: depth 3
 cover: mode cover
 cover: depth 16
 
@@ -12,14 +15,15 @@ cover: depth 16
 smtbmc boolector
 
 [script]
-read -formal -sv riscv_pkg.sv
-read -formal -sv sdp_dist_ram.sv
-read -formal -sv register_alias_table.sv
+read_slang --top register_alias_table --single-unit --no-synthesis-define -DFORMAL riscv_pkg.sv sdp_dist_ram.sv register_alias_table.sv
 hierarchy -top register_alias_table
 script free_undefined.ys
-prep -top register_alias_table
-select -assert-count 20 t:$check r:FLAVOR=assert %i
-select -assert-count 5 t:$check r:FLAVOR=cover %i
+prep -top register_alias_table -flatten
+memory_map -keepdc
+opt -keepdc
+opt_clean -purge
+select -assert-count 22 t:$check r:FLAVOR=assert %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

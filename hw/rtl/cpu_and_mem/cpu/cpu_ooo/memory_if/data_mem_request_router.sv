@@ -944,6 +944,18 @@ module data_mem_request_router #(
              !i_sq_committed_empty && write_port_busy);
     end
   end
+  generate
+    if (VARIABLE_UNCACHED) begin : gen_var_uncached_formal_covers
+      always @(posedge i_clk) begin
+        if (!i_rst) begin
+          cover_var_uncached_read_enable :
+          cover (o_uncached_read_enable && (lq_live_read_accepted || lq_pending_read_accepted));
+          cover_var_uncached_write_stop :
+          cover (i_block_new_requests && !i_sq_mem_write_is_cached && i_sq_mem_write_en);
+        end
+      end
+    end
+  endgenerate
 `endif  // FORMAL
 
 `ifndef SYNTHESIS

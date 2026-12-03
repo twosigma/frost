@@ -49,6 +49,15 @@ and the Python predecode mirror.
 
 ## Fast checks
 
+The "RVA23 privilege properties" CI selection runs `rva23_priv_test` and
+`rva23_vm_test` in both memory tiers with the declared non-H architectural
+parameters. Their exact outcomes and coverage routes are recorded in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
+Run each program with `./scripts/frost.py cocotb <name>`; select DDR with
+`FROST_COCOTB_MEM_CONFIG=ddr`. The CSR/trap cases cover Sstvecd, Sstvala,
+Ssu64xl and Sscounterenw. The translation cases cover Ssccptr, Svade,
+Sstvala and Svinval ordering, using cached DDR page tables in both tiers.
+
 The [non-H RVA23 target check](../verif/README.md#non-h-rva23-target) compares
 the extension inventory, build defaults, device tree and verification
 configurations. Its known coverage gaps remain explicit even when the
@@ -1777,6 +1786,16 @@ operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
 LMUL and rounding modes.
 
+Mask-register logical instructions process 64 packed bits per cycle. The
+engine benches check all eight operations and the `vmmv`, `vmclr`, `vmset`
+and `vmnot` aliases against a bitwise truth-table model at every VLEN. They
+cover source/destination overlap (including `v0`), every bit as a restart
+and end boundary, empty bodies, partial bytes, and random intervals and
+operands. For nonempty bodies, completion cycles must equal the number of
+body beats plus a fixed overhead. Bits before `vstart` and tail bits are
+retained. Keeping tail bits is permitted under the mask destination's
+always-tail-agnostic policy, regardless of `vta`.
+
 The `vec_fp_test_v128`, `vec_fp_test_v256` and `vec_fp_test_v512` entries
 execute every floating-point instruction form through the core at SEW 16, 32
 and 64, reading register images through scalar moves and `fflags` after each
@@ -1795,6 +1814,15 @@ and none for one that raises none.
 `vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every
 reciprocal-estimate table index, normal and subnormal exponent boundaries,
 special values, flags and the fixed latency.
+
+The `vec_alloc_fault_test_v128/v256/v512` programs exercise vector allocation
+exceptions through the full core on BRAM or DDR. Sixteen cases cover integer,
+crypto and FP arithmetic, `vmv.x.s`, `vcpop.m`, `vfirst.m` and `vfmv.f.s` under
+reset `vill`, nonzero `vstart`, SEW 8 and reserved `frm=5`. Every case checks
+its setup and exactly one illegal-instruction trap, including `mcause=2`,
+`mtval`, `mepc` and entry `vstart`. The program requires all 132 checks.
+BRAM runs again after reset; DDR runs once because its memory persists across
+reset. VLEN 256 belongs to the vector-program CI shard.
 
 The `vec_crypto_exec_test_v*` programs run the crypto forms through the core.
 They transfer register images through cached memory and check known answers,
@@ -2138,6 +2166,13 @@ The `backing_btb_twin` target covers held and shifted reads and all five RAM int
 The `predictor_fetch_contract` target checks the real fetch stage’s packet and
 registered PC outputs. The PD comparison reads those same packet and restore
 assertions from `predictor_fetch_contract.sv` and uses them as input assumptions.
+The `vec_int_exec_mask` target checks the production executor's packed mask
+logical instructions at VLEN 128 against independent bit truth tables. Its
+depth-12 BMC includes restart and empty-body cases, tail preservation and
+arbitrary register overlap; 24 covers require all eight operations and four
+aliases, a positive restart and a partial beat to complete. Both tasks run in
+the dedicated Vector mask logic job, with measured task allowances and setup
+strictly below 80% of the job limit (see the formal guide).
 
 ```bash
 ./scripts/frost.py formal                          # every task of every target
@@ -2151,7 +2186,7 @@ Each target and task is a separate pytest case. Fast checks compare every SBY
 task list with the runner registration; selecting no matching task is an error.
 The Tomasulo wrapper job contains all ten wrapper tasks and both registered
 commit-bus tasks and allows 234 minutes. The remaining 29 Block proofs tasks
-keep a separate job, which allows 184 minutes. Fast checks require disjoint, exhaustive placement
+keep a separate job, which allows 210 minutes. Fast checks require disjoint, exhaustive placement
 and enforce at least 2.2 times the measured runtime, as documented in the formal guide.
 The Payload twin job runs `rs_payload_twin:cover_cmo_request` to require a
 simultaneous CMO request from both copies at the second commit comparison’s depth.
@@ -2795,7 +2830,7 @@ vector coverage; the added benches alone do not explain the increase.
 The three jobs contain 409 benches and keep the six `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
 `directed_traps` in C (215 in A, 180 in B, 14 in C), retaining all 409 tests
-exactly once and leaving over 108 minutes of headroom below the 288-minute
+exactly once and leaving at least 93 minutes of headroom below the 288-minute
 ceiling in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -2805,14 +2840,17 @@ measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases. Each job also receives
 ten minutes for setup and coverage uploads, more than the observed overhead in
 any of the six jobs. The new `fetch_parcel_queue` bench has an initial
-allowance of 60 seconds, pending hosted measurements. This conservative
+allowance of 60 seconds, pending hosted measurements. The
+`vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
+seconds) are at least 2.2 times their local times with packed mask logic, also
+pending hosted measurements. This conservative
 plan changes as follows:
 
 | Assignment | A planned minutes | B planned minutes | C planned minutes |
 | --- | ---: | ---: | ---: |
 | Before moving the five benches | 322.9 | 172.6 | — |
 | Two-way rebalance | 239.4 | 256.1 | — |
-| Current (three-way split) | 179.0 | 169.1 | 172.4 |
+| Current (three-way split) | 186.4 | 194.0 | 172.4 |
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces the 80%
@@ -2845,7 +2883,9 @@ computes a key for each one, a SHA-256 over:
   The `coh_home_cmo_cover` and `coh_home_cmo_fast_cover` keys also include
   their Python replay helper. Both
   `store_completion_cofactor` keys include their source projection helper.
-  Private proof fixtures copy these helpers into their `tests/` directory;
+  All six `zvkt_vtox` keys include `tests/zvkt_vtox_projection.py` and the
+  production `hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv` that it reads.
+  Private proof fixtures copy these helpers and their source inputs;
 - `tests/conftest.py`, the pytest settings in `pyproject.toml`, other pytest
   configuration files (present or absent), and `scripts/frost.py`;
 - the identity of the tool image (a digest of its layers and environment,

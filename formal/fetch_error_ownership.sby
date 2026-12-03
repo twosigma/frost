@@ -1,0 +1,32 @@
+[tasks]
+prove proof
+cover reach
+prove_direct proof direct
+cover_direct reach direct
+
+[options]
+proof: mode prove
+proof: depth 8
+reach: mode cover
+reach: depth 24
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv riscv_pkg.sv imem_predecode_line.sv
+read_verilog -formal -D SYNTHESIS -D FETCH_ERROR_OWNERSHIP_PROOF -sv fetch_provider.sv
+chparam -set ENABLE_RESPONSE_ERRORS 1 fetch_provider
+direct: chparam -set DIRECT_LOOKUP 1 -set VICTIM_LINES 4 fetch_provider
+hierarchy -top fetch_provider
+script free_undefined.ys
+prep -top fetch_provider
+select -assert-count 12 t:$check r:FLAVOR=assert %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/imem_predecode_line.sv
+../hw/rtl/cpu_and_mem/fetch_provider.sv
+free_undefined.ys

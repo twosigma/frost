@@ -53,6 +53,62 @@ legacy vector signatures at VLEN 128. The ten acceptance routes retain the
 production tests needed beyond those subsets. Full RVA23S64 includes H, so this target
 does not claim complete RVA23S64 conformance.
 
+The [Zkt/Zvkt formal inventory](../formal/operand_independence.md) records
+execution-unit operand-independence proofs, including scalar multiply and
+vector integer, crypto, FP slide-one and off-head VMV.X.S paths. Whole-core dependent-use
+qualification remains a separate part of route T10.
+
+The `directed_profile_tests` records in the test selection describe the
+bare-metal `rva23_priv_test` (T6/T8) and `rva23_vm_test` (T4/T6/T7) cases,
+including their exact expected outcomes and measured allowances. CI's
+"RVA23 privilege properties" selection runs both programs in BRAM and DDR
+with VLEN 256, vector advertisement, hardware misalignment and coherent
+cached DDR enabled. BRAM relocates the program only; all page tables and
+tested data/code frames remain in cached DDR in both tiers.
+
+These cases cover every `stvec.BASE` bit, Direct/Vectored trap entry,
+supervisor trap values, UXL write attempts followed by U-mode RV64 arithmetic,
+and counter-enable writes made in S-mode. The translation program checks
+all A/D combinations for S/U loads, stores and instruction fetches, retaining
+exact PTEs and failed-store data, then publishes dirty cached PTE edits at
+each Sv39 level using the Svinval ordering sequence. Both subsequent loads
+and production instruction fetches must use the new mappings. Existing
+bus-fault, fetch-straddle, selective invalidation and dirty-walker tests
+remain complementary coverage; this finite single-hart selection does not
+establish region-wide or multi-hart memory properties.
+
+The qualification passes with the separately merged fetch request identity
+correction: both programs in BRAM and DDR at latencies 38, 40, 44, 80 and
+160, with jitter 31 and reordering 1. Each BRAM case passes twice across
+reset with the recorded initialization seed. Four additional DDR cases use
+two independent job seeds, and a source rebuild also passes the original
+160/0/0 configuration. The JSON records all 35 completed program runs,
+launch arguments, source hashes and measured allowances. Each wall allowance
+exceeds 2.2 times a full simulator build plus the slowest case for that
+program and memory tier.
+
+The first qualification exposed a fetch-pair assertion in the DDR remap
+phase; the separate correction resolves it. The historical
+measurements in the test-selection JSON retain their actual settings:
+latency 160 for the seeded cases, jitter 0 and reordering 0. Bare
+`DDR_MODEL_LATENCY_JITTER` and `DDR_MODEL_REORDER` environment variables were
+ignored in those runs.
+
+Pin all three DDR parameters through `FROST_VERILATOR_EXTRA_ARGS` for a
+qualification run (substitute each of 38, 40, 44, 80 and 160 for latency,
+and run each program in BRAM and DDR):
+
+```bash
+FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 \
+FROST_RANDOM_START_SEED=rva23priv-qualification \
+FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=31 -GDDR_MODEL_REORDER=1" \
+./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
+```
+
+Ordinary CI runs both programs with the job's own `FROST_DDR_MODEL_SEED`,
+without the qualification pins. Fast checks verify that the registry keeps
+all three settings available to that job's draw.
+
 ## Architecture
 
 ```mermaid
