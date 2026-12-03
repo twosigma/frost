@@ -1,0 +1,382 @@
+{
+  "sources": {
+    "local_sample": {
+      "description": "Representative transition proofs from the complete vector-enabled production hierarchy in the pinned frost image; remaining variants are left to CI.",
+      "base": "3959260273ac69ee05546844497c8cf5fd1c4fb2",
+      "prerequisite": "0a664d971",
+      "yosys": "0.70",
+      "source_view": "SYNTHESIS, YOSYS, VECTOR=1, VLEN=256",
+      "module_variants": 1000,
+      "artifact_root": "tests/sim_build/frontend-release",
+      "proven_module_variants": 14
+    },
+    "pending_vector": {
+      "description": "Full vector executor from the pending mask-cast correction, with actual child interfaces exposed as in the production checker. Corrected passes; reverting the two mask parentheses produces a SAT counterexample.",
+      "corrected_revision": "844c193966d055786137a8c5f55c631a65b2d094",
+      "reverted_revision": "844c193966d055786137a8c5f55c631a65b2d094^",
+      "source_view": "SYNTHESIS, YOSYS, VLEN=256, LANES=2",
+      "artifact_root": "tests/sim_build/pending-vector-release",
+      "corrected_status": "pass",
+      "reverted_status": "SAT counterexample",
+      "reverted_witness": "reverted/vec_fp_exec/counterexample.json"
+    },
+    "generic_sample": {
+      "description": "Complete production hierarchy preparation and representative proofs, including every variant whose child paths require normalization.",
+      "base": "052f18beb24af61e639e5667b96a814c0dc2062a",
+      "view": "generic",
+      "yosys": "0.70",
+      "module_variants": 927,
+      "proven_module_variants": 16,
+      "canonicalized_module_variants": 0,
+      "proven_canonicalized_variants": 0,
+      "artifact_root": "tests/sim_build/frontend-r3/generic-prepare"
+    },
+    "pa37_sample": {
+      "description": "Complete production hierarchy preparation and representative proofs, including every variant whose child paths require normalization.",
+      "base": "052f18beb24af61e639e5667b96a814c0dc2062a",
+      "view": "pa37",
+      "yosys": "0.70",
+      "module_variants": 927,
+      "proven_module_variants": 16,
+      "canonicalized_module_variants": 0,
+      "proven_canonicalized_variants": 0,
+      "artifact_root": "tests/sim_build/frontend-r3/pa37-prepare"
+    },
+    "xilinx_sample": {
+      "description": "Complete production hierarchy preparation and representative proofs, including every variant whose child paths require normalization.",
+      "base": "052f18beb24af61e639e5667b96a814c0dc2062a",
+      "view": "xilinx",
+      "yosys": "0.70",
+      "module_variants": 935,
+      "proven_module_variants": 18,
+      "canonicalized_module_variants": 0,
+      "proven_canonicalized_variants": 0,
+      "artifact_root": "tests/sim_build/frontend-r3/xilinx-prepare"
+    },
+    "asic_sample": {
+      "description": "Complete production hierarchy preparation and representative proofs, including every variant whose child paths require normalization.",
+      "base": "052f18beb24af61e639e5667b96a814c0dc2062a",
+      "view": "asic",
+      "yosys": "0.70",
+      "module_variants": 984,
+      "proven_module_variants": 77,
+      "canonicalized_module_variants": 33,
+      "proven_canonicalized_variants": 33,
+      "artifact_root": "tests/sim_build/frontend-r3/asic-prepare"
+    },
+    "vector_sample": {
+      "description": "Complete production hierarchy preparation and representative proofs, including every variant whose child paths require normalization.",
+      "base": "052f18beb24af61e639e5667b96a814c0dc2062a",
+      "view": "vector",
+      "yosys": "0.70",
+      "module_variants": 1000,
+      "proven_module_variants": 19,
+      "canonicalized_module_variants": 0,
+      "proven_canonicalized_variants": 0,
+      "artifact_root": "tests/sim_build/frontend-r3/vector-prepare"
+    }
+  },
+  "measurements": {
+    "vector_native": {
+      "seconds": 180.25,
+      "phase": "elaboration",
+      "yosys_peak_mb": 3539.56,
+      "source": "local_sample",
+      "artifact": "vector/native/elaborate.log"
+    },
+    "vector_slang": {
+      "seconds": 21.04,
+      "phase": "elaboration",
+      "yosys_peak_mb": 1108.41,
+      "source": "local_sample",
+      "artifact": "vector/slang/elaborate.log"
+    },
+    "largest_extraction": {
+      "seconds": 6.23,
+      "phase": "lowering",
+      "source": "local_sample",
+      "artifact": "vector/native/cut-sdp_block_ram_dc-e2dff27cfd2e8309.log",
+      "yosys_peak_mb": 944.32
+    },
+    "largest_memory_lowering": {
+      "seconds": 5.54,
+      "phase": "lowering",
+      "source": "local_sample",
+      "artifact": "vector/fetch_btb_2w-e329982466675c6e/memory_native.log",
+      "yosys_peak_mb": 623.86
+    },
+    "fma_equivalence": {
+      "seconds": 7.63,
+      "phase": "equivalence",
+      "source": "local_sample",
+      "artifact": "vector/vec_fma-c153f93a122f71a4/prove.log",
+      "yosys_peak_mb": 156.51
+    },
+    "executor_transition_sat": {
+      "seconds": 31.39,
+      "phase": "proof",
+      "source": "local_sample",
+      "artifact": "vector/vec_fp_exec-fd4b04d1a65a88cb/sat_fallback.log",
+      "yosys_peak_mb": 136.95
+    },
+    "pending_executor_sat": {
+      "seconds": 167.17,
+      "phase": "proof",
+      "yosys_peak_mb": 413.45,
+      "source": "pending_vector",
+      "artifact": "corrected/vec_fp_exec/sat_fallback.log"
+    },
+    "pending_reverted_equivalence": {
+      "seconds": 73.92,
+      "phase": "equivalence",
+      "source": "pending_vector",
+      "artifact": "reverted/vec_fp_exec/prove.log"
+    },
+    "nic_descriptor_sat": {
+      "seconds": 78.14,
+      "phase": "proof",
+      "source": "local_sample",
+      "artifact": "vector/nic_desc_fetch-b9d6540e71105e68/sat_fallback.log",
+      "yosys_peak_mb": 214.56
+    },
+    "nic_conversion": {
+      "seconds": 1.629,
+      "phase": "elaboration",
+      "source": "local_sample",
+      "artifact": "vector/conversion.json"
+    },
+    "btb_transition_sat": {
+      "seconds": 60.5,
+      "phase": "proof",
+      "source": "local_sample",
+      "artifact": "vector/fetch_btb_2w-e329982466675c6e/sat_fallback.log",
+      "yosys_peak_mb": 419.64
+    },
+    "generic_native_elaboration": {
+      "seconds": 111.73,
+      "phase": "elaboration",
+      "source": "generic_sample",
+      "artifact": "generic/native/elaborate.log",
+      "yosys_peak_mb": 3186.64
+    },
+    "generic_slang_elaboration": {
+      "seconds": 14.85,
+      "phase": "elaboration",
+      "source": "generic_sample",
+      "artifact": "generic/slang/elaborate.log",
+      "yosys_peak_mb": 1027.6
+    },
+    "generic_largest_extraction": {
+      "seconds": 4.43,
+      "phase": "lowering",
+      "source": "generic_sample",
+      "artifact": "generic/native/cut-sdp_block_ram_dc_init-b6f7bb73789c284c.log",
+      "yosys_peak_mb": 703.24
+    },
+    "generic_largest_lowering": {
+      "seconds": 0.04,
+      "phase": "lowering",
+      "source": "generic_sample",
+      "artifact": "generic/sdp_block_ram_dc_init-4cb7efc50196d842/map_native.log",
+      "yosys_peak_mb": 28.01
+    },
+    "generic_largest_equivalence": {
+      "seconds": 0.17,
+      "phase": "equivalence",
+      "source": "generic_sample",
+      "artifact": "generic/sdp_block_ram_dc_init-b6f7bb73789c284c/prove.log"
+    },
+    "generic_largest_sat": {
+      "seconds": 0.22,
+      "phase": "proof",
+      "source": "generic_sample",
+      "artifact": "generic/sdp_block_ram_dc_init-b6f7bb73789c284c/sat_fallback.log",
+      "yosys_peak_mb": 27.9
+    },
+    "pa37_native_elaboration": {
+      "seconds": 162.42,
+      "phase": "elaboration",
+      "source": "pa37_sample",
+      "artifact": "pa37/native/elaborate.log",
+      "yosys_peak_mb": 3200.45
+    },
+    "pa37_slang_elaboration": {
+      "seconds": 24.51,
+      "phase": "elaboration",
+      "source": "pa37_sample",
+      "artifact": "pa37/slang/elaborate.log",
+      "yosys_peak_mb": 1047.18
+    },
+    "pa37_largest_extraction": {
+      "seconds": 6.05,
+      "phase": "lowering",
+      "source": "pa37_sample",
+      "artifact": "pa37/native/cut-sdp_block_ram_dc_init-a0aba65b2cfc0eeb.log",
+      "yosys_peak_mb": 707.4
+    },
+    "pa37_largest_lowering": {
+      "seconds": 0.04,
+      "phase": "lowering",
+      "source": "pa37_sample",
+      "artifact": "pa37/sdp_block_ram_dc_init-4cb7efc50196d842/map_native.log",
+      "yosys_peak_mb": 28.54
+    },
+    "pa37_largest_equivalence": {
+      "seconds": 0.22,
+      "phase": "equivalence",
+      "source": "pa37_sample",
+      "artifact": "pa37/branch_jump_unit-27356df2df51b1a0/prove.log",
+      "yosys_peak_mb": 27.58
+    },
+    "pa37_largest_sat": {
+      "seconds": 0.32,
+      "phase": "proof",
+      "source": "pa37_sample",
+      "artifact": "pa37/sdp_block_ram_dc_init-b6f7bb73789c284c/sat_fallback.log",
+      "yosys_peak_mb": 28.3
+    },
+    "xilinx_native_elaboration": {
+      "seconds": 137.58,
+      "phase": "elaboration",
+      "source": "xilinx_sample",
+      "artifact": "xilinx/native/elaborate.log",
+      "yosys_peak_mb": 3220.73
+    },
+    "xilinx_slang_elaboration": {
+      "seconds": 19.01,
+      "phase": "elaboration",
+      "source": "xilinx_sample",
+      "artifact": "xilinx/slang/elaborate.log",
+      "yosys_peak_mb": 1125.83
+    },
+    "xilinx_largest_extraction": {
+      "seconds": 5.1,
+      "phase": "lowering",
+      "source": "xilinx_sample",
+      "artifact": "xilinx/native/cut-sdp_block_ram_dc_init-85c0ed51283b01d1.log",
+      "yosys_peak_mb": 710.42
+    },
+    "xilinx_largest_lowering": {
+      "seconds": 0.04,
+      "phase": "lowering",
+      "source": "xilinx_sample",
+      "artifact": "xilinx/sdp_block_ram_dc_init-1b2958ebb3a500bc/map_native.log",
+      "yosys_peak_mb": 29.07
+    },
+    "xilinx_largest_equivalence": {
+      "seconds": 0.12,
+      "phase": "equivalence",
+      "source": "xilinx_sample",
+      "artifact": "xilinx/sdp_block_ram_dc_init-4cb7efc50196d842/prove.log"
+    },
+    "xilinx_largest_sat": {
+      "seconds": 0.17,
+      "phase": "proof",
+      "source": "xilinx_sample",
+      "artifact": "xilinx/sdp_block_ram_dc_init-4cb7efc50196d842/sat_fallback.log",
+      "yosys_peak_mb": 29.64
+    },
+    "asic_native_elaboration": {
+      "seconds": 95.4,
+      "phase": "elaboration",
+      "source": "asic_sample",
+      "artifact": "asic/native/elaborate.log",
+      "yosys_peak_mb": 3282.11
+    },
+    "asic_slang_elaboration": {
+      "seconds": 14.8,
+      "phase": "elaboration",
+      "source": "asic_sample",
+      "artifact": "asic/slang/elaborate.log",
+      "yosys_peak_mb": 921.42
+    },
+    "asic_largest_extraction": {
+      "seconds": 8.52,
+      "phase": "lowering",
+      "source": "asic_sample",
+      "artifact": "asic/native/cut-frost_sram_1w1r-f2e70150e6169030.log",
+      "yosys_peak_mb": 625.98
+    },
+    "asic_largest_lowering": {
+      "seconds": 0.07,
+      "phase": "lowering",
+      "source": "asic_sample",
+      "artifact": "asic/frost_sram_1w1r-f2e70150e6169030/map_native.log",
+      "yosys_peak_mb": 28.44
+    },
+    "asic_largest_equivalence": {
+      "seconds": 6.69,
+      "phase": "equivalence",
+      "source": "asic_sample",
+      "artifact": "asic/frost_sram_1w1r-f2e70150e6169030/prove.log",
+      "yosys_peak_mb": 208.37
+    },
+    "asic_largest_sat": {
+      "seconds": 0.47,
+      "phase": "proof",
+      "source": "asic_sample",
+      "artifact": "asic/frost_sram_1w1r-b54989eef5d7f019/sat_fallback.log",
+      "yosys_peak_mb": 35.05
+    },
+    "vector_native_elaboration": {
+      "seconds": 137.66,
+      "phase": "elaboration",
+      "source": "vector_sample",
+      "artifact": "vector/native/elaborate.log",
+      "yosys_peak_mb": 3541.52
+    },
+    "vector_slang_elaboration": {
+      "seconds": 19.31,
+      "phase": "elaboration",
+      "source": "vector_sample",
+      "artifact": "vector/slang/elaborate.log",
+      "yosys_peak_mb": 1102.91
+    },
+    "vector_largest_extraction": {
+      "seconds": 5.83,
+      "phase": "lowering",
+      "source": "vector_sample",
+      "artifact": "vector/native/cut-sdp_block_ram_dc_init-f3c0bd78f989cb99.log",
+      "yosys_peak_mb": 803.99
+    },
+    "vector_largest_lowering": {
+      "seconds": 0.22,
+      "phase": "lowering",
+      "source": "vector_sample",
+      "artifact": "vector/vec_fma-c153f93a122f71a4/map_native.log",
+      "yosys_peak_mb": 33.77
+    },
+    "vector_largest_equivalence": {
+      "seconds": 10.45,
+      "phase": "equivalence",
+      "source": "vector_sample",
+      "artifact": "vector/vec_fma-c153f93a122f71a4/prove.log",
+      "yosys_peak_mb": 156.79
+    },
+    "vector_largest_sat": {
+      "seconds": 0.27,
+      "phase": "proof",
+      "source": "vector_sample",
+      "artifact": "vector/sdp_block_ram_dc_init-b6f7bb73789c284c/sat_fallback.log",
+      "yosys_peak_mb": 39.24
+    }
+  },
+  "regressions": {
+    "signed_comparison": {
+      "test": "test_frontend_known_misreads[signed_comparison]",
+      "fixed": "pass",
+      "reverted": "SAT counterexample"
+    },
+    "unary_size_cast_16": {
+      "test": "test_frontend_known_misreads[cast_16]",
+      "fixed": "pass",
+      "reverted": "SAT counterexample",
+      "full_executor_receipt": "pending_vector"
+    },
+    "unary_size_cast_xlen": {
+      "test": "test_frontend_known_misreads[cast_xlen]",
+      "fixed": "pass",
+      "reverted": "SAT counterexample"
+    }
+  }
+}
