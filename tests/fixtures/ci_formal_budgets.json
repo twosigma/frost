@@ -3056,8 +3056,8 @@
       "source": "ci-46749865194"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_amo_cover]": {
-      "seconds": 627.92,
-      "source": "local-admission-reader"
+      "seconds": 635.33,
+      "source": "local-complete-reader"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_reservation_prove]": {
       "seconds": 3.33,
@@ -3068,8 +3068,8 @@
       "source": "ci-46749865194"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_sc_cover]": {
-      "seconds": 617.41,
-      "source": "ci-46749865194"
+      "seconds": 847.92,
+      "source": "local-complete-reader"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_owners_cover]": {
       "seconds": 1.12,
