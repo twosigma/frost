@@ -111,6 +111,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_group", "group256_cover"): 600,
     ("zvkt_group", "group512_prove"): 600,
     ("zvkt_group", "group512_cover"): 900,
+    ("rs_int_equiv", "prove"): 1800,
+    ("rs_int_equiv", "cover"): 900,
     ("coherence_l1d_grant", "prove"): 600,
     ("coherence_l1d_grant", "cover"): 600,
     ("coherence_l1d_grant", "install_bmc"): 2100,
@@ -824,8 +826,18 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "rs_int_equiv.sby",
+        "Complete same-cycle INT station output and state equality with the frozen "
+        "reference: 16 rows, window 8, four tag banks, two lane exports, internal "
+        "back-to-back wakeup and dual issue; row opcode/hint and lane invariants "
+        "are assertions proved from reset, with lifetime and collision covers.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "coherent_rs_control.sby",
-        "Coherent allocation masks, issue metadata and controls, shift and count equality.",
+        "Coherent allocation masks, issue metadata and controls, shift and count equality; "
+        "the INT hint equality holds while every valid nonbranch window row has its hint "
+        "set, a relation rs_int_equiv proves from reset.",
         tasks=(
             "coh_rs_control_prove",
             "coh_rs_control_int_prove",
@@ -5882,6 +5894,7 @@ ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
     "axi_coherent_bridge": frozenset(
         {"free_undefined.ys", "axi_coherent_bridge_groups.ys"}
     ),
+    "rs_int_equiv": frozenset({"free_undefined.ys", "rs_int_equiv_observe.ys"}),
 }
 
 
@@ -7491,6 +7504,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "rs_int_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
         "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
         "predictor_fetch_contract": ["prove_buffer_source", "prove_slot1_sources"],
@@ -7843,6 +7857,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # Count every proof and mutation, including fallback runner allowances.
     for shard_name, expected_count in (
         ("Operand independence", 46),
+        ("Integer issue equivalence", 2),
         ("Fetch queue and walk-past", 5),
         ("Fetch provider and backing BTB", 20),
         ("Frontend and predictor", 15),
@@ -9950,6 +9965,11 @@ def formal_input_requirements(
     commands = [" ".join(cmd.args) for cmd in parsed]
     if (target, task) in PREDICTOR_ASSERTION_TASKS:
         check_predictor_assertion_task(target, task, directory, cfg, commands)
+        return False, entries
+    if target == "rs_int_equiv" and task in ("prove", "cover"):
+        from rs_int_equiv_check import check_config
+
+        check_config(task, directory, cfg, commands)
         return False, entries
     declaration = TWIN_COMPARISONS.get((target, task))
     if declaration is None:
@@ -17689,6 +17709,16 @@ class FormalRunner:
                 check_twin_interfaces(
                     src_dir / "twin_ports.json", TWIN_COMPARISONS[pair]
                 )
+            if target_name == "rs_int_equiv":
+                from rs_int_equiv_check import check_model
+
+                check_model(src_dir / "rs_int_pair.json")
+                from rs_int_equiv_check import ASSERTION_SOURCES
+
+                for name in ASSERTION_SOURCES:
+                    checkout = sby_path.parent / checkout_cfg.files[name]
+                    if (src_dir / name).read_bytes() != checkout.read_bytes():
+                        fail(f"staged integer assertion source differs: {name}")
             if pair == l0_store_boundary.PAIR:
                 l0_store_boundary.check_model(src_dir / "twin_ports.json")
             if pair in PREDICTOR_ASSERTION_TASKS:
