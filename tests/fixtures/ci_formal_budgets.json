@@ -38,6 +38,12 @@
     },
     "recorded-local-main": {
       "description": "Successful pinned-container results retained in formal/README.md, formal/operand_independence.md and tests/test_run_formal.py on main at c623d50f2d5009fdfe91ee871d4303d720a713c3 (PRs #643, #645 and #647)."
+    },
+    "recorded-local-grant": {
+      "description": "Successful pinned-container runner durations retained in formal/README.md and tests/test_run_formal.py (test_l1d_grant_cases_complete and test_l1d_grant_induction_contract) on main at c623d50f2d5009fdfe91ee871d4303d720a713c3, keeping the slower completed repeat where available."
+    },
+    "local-current-main": {
+      "description": "Successful pytest call durations from single-task invocations in the pinned frost image (frost:toolchain-linux) on 2026-12-03, using the merged proof models at 79787e6877063a8c1a66c9d1bca7daae79f4f837 (unchanged from main c623d50f2d5009fdfe91ee871d4303d720a713c3). No reuse markers were enabled; at most two tasks ran concurrently across separate containers."
     }
   },
   "measurements": {
@@ -644,6 +650,14 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv4_uram_bmc]": {
       "seconds": 203.12,
       "source": "ci-46749865194"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv4_uram_cover]": {
+      "seconds": 458.06,
+      "source": "local-current-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv4_uram_data0_bmc]": {
+      "seconds": 730.9,
+      "source": "local-current-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv_bmc]": {
       "seconds": 380.17,
@@ -1353,13 +1367,25 @@
       "seconds": 639.45,
       "source": "ci-46807564232"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_depth_cover]": {
+      "seconds": 256.91,
+      "source": "local-current-main"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_bmc]": {
       "seconds": 366.36,
       "source": "ci-46807564232"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_cover]": {
+      "seconds": 566.9,
+      "source": "local-current-main"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_fast_bmc]": {
       "seconds": 477.35,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_fast_cover]": {
+      "seconds": 539.97,
+      "source": "local-current-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_fast_prove]": {
       "seconds": 426,
@@ -1368,6 +1394,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_prove]": {
       "seconds": 433,
       "source": "local-proof-additions"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control64_cover]": {
+      "seconds": 210.07,
+      "source": "local-current-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control64_fast_prove]": {
       "seconds": 373.67,
@@ -1381,6 +1411,10 @@
       "seconds": 174.17,
       "source": "ci-46098319719"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_partition_cover]": {
+      "seconds": 16.51,
+      "source": "local-current-main"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_partition_fast_prove]": {
       "seconds": 142.96,
       "source": "ci-46098319719"
@@ -1393,6 +1427,10 @@
       "seconds": 154.11,
       "source": "ci-46807564232"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_ultra_cover]": {
+      "seconds": 509.73,
+      "source": "local-current-main"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_ultra_fast_prove]": {
       "seconds": 131.14,
       "source": "ci-46098319719"
@@ -1400,6 +1438,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_ultra_prove]": {
       "seconds": 124.3,
       "source": "ci-46807564232"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_ways4_cover]": {
+      "seconds": 38.28,
+      "source": "local-current-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_dispatch_cover]": {
       "seconds": 52.51,
@@ -1424,6 +1466,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_victim_cover]": {
       "seconds": 54.9,
       "source": "ci-46807564232"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_wb_cover]": {
+      "seconds": 195.44,
+      "source": "local-current-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_wb_prove]": {
       "seconds": 63.54,
@@ -1715,24 +1761,24 @@
       "source": "ci-46749865194"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_grant_bmc]": {
-      "seconds": 141.86,
-      "source": "ci-46749865194"
+      "seconds": 286,
+      "source": "recorded-local-grant"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_grant_ep0_bmc]": {
-      "seconds": 400.04,
-      "source": "ci-46807564232"
+      "seconds": 845,
+      "source": "recorded-local-grant"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_grant_ep1_bmc]": {
-      "seconds": 3022.29,
-      "source": "ci-46749865194"
+      "seconds": 6692,
+      "source": "recorded-local-grant"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_grant_ep2_bmc]": {
-      "seconds": 1374.34,
-      "source": "ci-46807564232"
+      "seconds": 2731,
+      "source": "recorded-local-grant"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_grant_ep3_bmc]": {
-      "seconds": 24.56,
-      "source": "ci-46807564232"
+      "seconds": 38,
+      "source": "recorded-local-grant"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_hold_bmc]": {
       "seconds": 1460.36,
@@ -1933,6 +1979,22 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep2_bmc]": {
       "seconds": 644.08,
       "source": "ci-46807564232"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_cover]": {
+      "seconds": 266,
+      "source": "recorded-local-grant"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_install_bmc]": {
+      "seconds": 900,
+      "source": "recorded-local-grant"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_prefetch_cover]": {
+      "seconds": 72,
+      "source": "recorded-local-grant"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_prove]": {
+      "seconds": 125,
+      "source": "recorded-local-grant"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_lookup_lookup_multi_prove]": {
       "seconds": 8.69,
@@ -2678,6 +2740,10 @@
       "seconds": 6059.69,
       "source": "ci-46749865194"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_coh_hart_maint_owned_cover]": {
+      "seconds": 459.6,
+      "source": "local-current-main"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_coh_hart_maint_owned_prove]": {
       "seconds": 101.2,
       "source": "ci-46807564232"
@@ -3097,6 +3163,22 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[early_redirect_completion_prove]": {
       "seconds": 0.95,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_error_ownership_cover]": {
+      "seconds": 11.43,
+      "source": "local-current-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_error_ownership_cover_direct]": {
+      "seconds": 11.78,
+      "source": "local-current-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_error_ownership_prove]": {
+      "seconds": 9.2,
+      "source": "local-current-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_error_ownership_prove_direct]": {
+      "seconds": 9.82,
+      "source": "local-current-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_queue_bmc]": {
       "seconds": 1146.43,
@@ -3602,6 +3684,10 @@
       "seconds": 179.51,
       "source": "ci-46807564232"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_cover_ids2047]": {
+      "seconds": 160.19,
+      "source": "local-current-main"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_file_cover]": {
       "seconds": 3.86,
       "source": "ci-46807564232"
@@ -3617,6 +3703,26 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_harts3]": {
       "seconds": 259.75,
       "source": "ci-46807564232"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_ids2047_bits]": {
+      "seconds": 94.02,
+      "source": "local-current-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_ids2047_cases]": {
+      "seconds": 174.44,
+      "source": "local-current-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_ids2047_ctl]": {
+      "seconds": 215.58,
+      "source": "local-current-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_ids2047_prio_oh]": {
+      "seconds": 119.54,
+      "source": "local-current-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_ids2047_prio_top]": {
+      "seconds": 191.93,
+      "source": "local-current-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_ids511]": {
       "seconds": 398.22,
@@ -3821,6 +3927,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_age_order]": {
       "seconds": 380.35,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_core_config]": {
+      "seconds": 699.51,
+      "source": "local-current-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_no_prepare_busy]": {
       "seconds": 536.77,
