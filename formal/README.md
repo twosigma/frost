@@ -350,16 +350,142 @@ job reserves 3,600 seconds for these tasks and 600 for setup: 4,200 seconds,
 below its 4,320-second budget at 80%. Fast tests pin that budget, the retained
 target assertion, the dependency models and the paired installation schedules.
 
-This result has a limited configuration and environment. It does not establish
-the combined stream/zero/full-line theorem, four-way replacement, both home-line
-sizes, withdrawn absorbed writes, link delays, all home grant routes, or the
-requested dirty/probe/writeback byte histories. The existing standalone
-environment still supplies legal grant classes, atomic/probe serialization and
+The scalar unbounded result has a limited configuration and environment.
+It does not generalize to combined stream/zero/full-line operation, four-way
+replacement, both home-line sizes or link delays. The composed tasks below
+check directed dirty/probe/writeback and home-route histories separately. The
+existing standalone environment still supplies legal grant classes, atomic/probe
+serialization and
 the same-sector SC/writeback premise, along with CPU credit, serialization and
 reservation contracts. The actual endpoints enforce response identity and address. The
 narrow `coherence_sc_wa` composition does not generalize those premises to this
 eight-endpoint stream configuration. No universal production-configuration or
 complete boundary proof is claimed here.
+
+`coherence_grant_history` composes the production L1D, home, store buffer,
+arrays, endpoints and links for directed grant histories. The L1D has eight
+endpoints, stream prefetching, zero stores and full-line stores enabled together.
+The default model has one way, two 32-byte L1D sets and 64-byte home lines.
+All these compositions contain one L1D hart.
+The harness drives legal public CPU requests and memory replies; it does not
+assume an ownership invariant or any other assertion. These directed models
+compile the production logic without the component unit-proof assumptions.
+Tests check that the repeated grant predicate matches the RTL assertion. Each
+history has a separate reachability task and a bounded task that checks returned read bytes,
+complete installation images and the original non-store-grant/Modified
+predicate. The basic histories check 400 frames and require completion by
+frame 380 for every symbolic choice. Replacement variants check 800 frames
+and require completion by frame 780.
+
+The histories exercise a borrowed full pair replacing a dirty upper-sector
+victim, an upper-sector demand preceding a zero store, a zero arriving on the
+prefetch decision edge, a zero twin still pending in the store buffer, a demand
+attaching to a prefetch, snapshot retention followed by clean/flush/regrant,
+and same-sector writeback exclusion alongside a different-sector load. LR and
+AMO histories check the old returned value, installed sector and subsequent
+local read; the AMO also checks its write. The SC history combines a retained
+snapshot, a dirty eviction and probe absorption. Both absorbed-W settings
+require an actually presented, unaccepted W offer; the two-stage link variant
+also requires its withdrawal. That variant stalls W ingress until the probe
+absorbs the offered record, before an empty link can accept it. The test
+harness otherwise leaves this optional stall disabled. Successful SC installation,
+atomic write and readback all have byte checks.
+
+The borrowed-pair history runs the Cartesian product of one/four L1D ways,
+32/64-byte home lines and zero/two link stages. Every upper way is dirtied with
+a distinct pattern before replacement. The home has one way and a 512-byte
+capacity; these tasks do not claim all home geometries. Fixed cover values
+are a subset of the bounded task's choices. Two arbitrary byte bases and an
+arbitrary watched dword are captured at reset. Written dwords expand their base into distinct byte lanes;
+this is not arbitrary independent data in every lane. Memory stores the exact
+base/zero representation and asserts that every writeback fits it. The pair
+history also records the accepted public stores independently for its expected
+image.
+
+`coherence_grant_routes` sends two private reads to the lower and upper sectors
+of one cold 64-byte home line. Memory replies wait until the second request
+takes a non-primary fill seat. Completion requires the primary to forward and
+the waiter to wake, dispatch again and return through a resident home engine.
+The 200-frame bounded task checks both complete installation images and both
+returned reads against an arbitrary 512-bit memory image and watched dword,
+captured at reset, with no assumptions. All paths must finish by frame 180.
+The paired cover reached completion at step 47. The cover and bounded tasks
+measured 67 and 215 seconds; their allowances are 300 and 600 seconds.
+
+`coherence_home_grant` checks successful grant classes at the actual home
+with three completions, two engines, two fills, one way and two resident lines,
+for both 32- and 64-byte lines, full addresses and arbitrary channel and memory
+data. For each line size, `range*_prove` establishes twelve buffer and way-index
+bounds without
+assuming other assertions. The matched `boundary*_prove` uses exactly those
+bounds, keeps all original home assertions, and proves the five grant-class
+checks together with four completion-selector bounds. No grant-class or
+ownership assertion becomes a premise. The home retains its original reset,
+fatal-stop, Put-alignment and pending-memory-response environment contracts.
+Separate covers drive load, LR, AMO, successful SC and zero-store grants; the
+SC cover also requires a checked probe followed by a read probe with the same
+identity. This does not prove atomic/probe serialization, the same-sector
+SC/writeback premise at eight L1D endpoints, or the delayed-link composition
+of those premises.
+
+All six home tasks pass through the repository runner. Both cover tasks reach
+zero, load, LR, AMO and successful SC grants at steps 12, 14, 14, 28 and 29.
+
+| Home task | Measured seconds | Allowance seconds |
+| --- | --- | --- |
+| `range32_prove` | 19 | 180 |
+| `range64_prove` | 36 | 180 |
+| `boundary32_prove` | 94 | 1,200 |
+| `boundary64_prove` | 263 | 1,200 |
+| `boundary32_cover` | 25 | 300 |
+| `boundary64_cover` | 42 | 300 |
+
+Each allowance exceeds 2.2 times its measurement. These tasks and the two
+route tasks share a 150-minute CI job: 4,260 seconds of allowances plus 600
+for setup, below the 7,200-second budget at 80%.
+
+The eighteen composed history pairs pass through the repository runner.
+All durations and allowances below are in seconds.
+
+| History prefix | Cover step | Cover seconds | BMC seconds | Cover / BMC allowances |
+| --- | --- | --- | --- | --- |
+| `pair` | 192 | 151 | 194 | 600 / 1,800 |
+| `upper_zero` | 102 | 75 | 139 | 600 / 1,800 |
+| `arrival` | 223 | 154 | 137 | 600 / 1,800 |
+| `attached` | 129 | 145 | 219 | 600 / 1,800 |
+| `snapshot` | 185 | 181 | 232 | 600 / 1,800 |
+| `writeback` | 159 | 172 | 229 | 600 / 1,800 |
+| `pending` | 254 | 589 | 443 | 1,800 / 1,800 |
+| `lr` | 46 | 72 | 223 | 600 / 1,800 |
+| `amo` | 76 | 83 | 205 | 600 / 1,800 |
+| `withdraw_s0` | 196 | 339 | 293 | 1,200 / 1,800 |
+| `withdraw_s2` | 232 | 298 | 253 | 1,200 / 1,800 |
+| `matrix_w1_l32_s0` | 205 | 89 | 198 | 1,800 / 1,800 |
+| `matrix_w1_l32_s2` | 246 | 96 | 226 | 1,800 / 1,800 |
+| `matrix_w1_l64_s2` | 232 | 196 | 346 | 1,800 / 1,800 |
+| `matrix_w4_l32_s0` | 328 | 148 | 194 | 1,800 / 1,800 |
+| `matrix_w4_l32_s2` | 393 | 180 | 194 | 1,800 / 1,800 |
+| `matrix_w4_l64_s0` | 315 | 260 | 332 | 1,800 / 1,800 |
+| `matrix_w4_l64_s2` | 379 | 358 | 342 | 1,800 / 1,800 |
+
+Every cover reaches its complete history, and every paired byte check passes.
+The allowances exceed 2.2 times the measured runner durations.
+
+| CI job | Tasks | Allowances + setup seconds | 80% job budget seconds |
+| --- | --- | --- | --- |
+| Grant histories | 6 | 7,800 | 8,640 |
+| Grant ordering | 6 | 7,800 | 8,640 |
+| Grant speculative | 6 | 9,000 | 10,080 |
+| Grant withdrawal | 4 | 6,600 | 7,200 |
+| Grant one-way geometry | 6 | 11,400 | 11,520 |
+| Grant four-way 32 | 4 | 7,800 | 8,640 |
+| Grant four-way 64 | 4 | 7,800 | 8,640 |
+
+The composed histories and home contracts do not generalize the scalar
+unbounded theorem to all feature combinations or discharge every standalone
+home premise. Combined ownership, atomic/probe serialization, the eight-endpoint
+SC/writeback premise and their delayed-link composition remain open proof
+obligations.
 
 The grant family keeps thirteen original assertions together and checks
 `p_grant_keeps_modified` in four cases, `coh_l1d_multi_grant_ep0_bmc` through
@@ -507,11 +633,14 @@ preceding misses, and covers dropping that hint followed by checking and
 acquiring its absent successor. It retains exactly one cover at depth 160
 with a 1,200-second allowance in the 350-minute L1D and bridges job.
 The standalone L1D assumption that an accepted StoreConditional `GrantM`
-has no live same-sector `wb_live` slot is discharged as an unbounded
-assumption-free proof in `coherence_sc_wa`, composing production
-`coherence_l1d`, production `coherence_home`, a legal DMA requester, a
-free-latency memory responder, and all eight real `coherence_link`
-channels for `LINK_STAGES` 0, 1, 2, and 3.
+has no live same-sector `wb_live` slot is discharged for the one-endpoint,
+scalar-store configuration in `coherence_sc_wa`. This unbounded proof has
+zero assumptions and composes production `coherence_l1d`, production
+`coherence_home`, a legal DMA requester, a free-latency memory responder,
+and all eight real `coherence_link` channels for `LINK_STAGES` 0, 1, 2, and 3.
+It uses an eight-bit request-address domain, disables stream prefetching,
+zero stores and full-line stores, and issues no ordinary reads. It does not
+establish the eight-endpoint combined-feature premise.
 Fast tests pin the complete contracts, source
 specialization, registration, shard membership and allowances.
 
@@ -1282,7 +1411,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherence_control` (`coh_arbiter_prove`, `coh_arbiter24_prove`, `coh_arbiter_held_prove`, `coh_arbiter_bypass_prove`) | Captured payloads equal the selected input at each valid presentation. Selection matches circular priority at three and twenty-four inputs, including held-valid (`HOLD_VALID=1`) and idle pass-through (`BYPASS_IDLE=1`) modes. Assumes initial reset and held input payloads until acceptance |
 | `coherence_prefetch_agent` | Unbounded ownership proofs at 32- and 64-byte line sizes with the default three data identities and the instruction identity, plus one- and two-identity data tables beside it and a four-identity data table without it. Checks D and C stability, address and identity matching, Error completion, pause behavior, each table's identity bounds against its endpoints, free-slot admission against an occupancy count, no two live identities on one line, and identity retention until U. Successor detection and page-offset prediction are checked against full-width addition. Only initial reset is assumed; G/U inputs, training, room, pause and backpressure are arbitrary. Composed arbiters assert their producer hold contracts. Covers through 40 cycles reach four live identities, errors, dropped duplicates from both tables, release and reset. Fill semantics and full-home progress are checked by the integration benches |
 | `coherence_link` | A link between the hart and the cluster memory. With no stages every output equals its input. Always-taken, one-credit and mirrored links at one and two stages, unbounded: the k-th message the receiver takes is the k-th the sender handed over, with its payload (an arbitrary k); an always-taken message appears exactly `STAGES` cycles after the sender's handshake; a mirrored sender's handshake follows the receiver's by exactly `STAGES` cycles, on the payload taken, and no copy is taken twice; the one-credit link holds at most one message. Credit links with three and five credits check the same order and payload and the credit count to 28 frames. Assumes initial reset, a sender that holds each offer until its handshake, and an always-taken link's receiver taking each message. Covers deliver four messages |
-| `coherence_sc_wa` | Composed unbounded proof (`sc_wa_s0_prove` through `sc_wa_s3_prove`, depth-2 k-induction with zero assumptions, 600-second limit) discharging the standalone `coherence_l1d` environment assumption that a StoreConditional receiving `GrantM` (`!error`) has no live same-sector `wb_live` slot, across `LINK_STAGES = 0, 1, 2, 3` (covering `gen_wires`, `gen_one_stage`, `gen_stages`, and `gen_middle` in `coherence_link`, with `WITHDRAW_ABSORBED_W = (LINK_STAGES != 0)`). Instantiates production `coherence_l1d` (`L1D_MISSES = 1`), production `coherence_home` (with its real `coherence_home_array`, `coherence_home_engine`, `coherence_home_completions`, `coherence_seat_select`, PutM/PutAck FSM, FillRecall/FillInstall FSM, writeback slot, forward path, and arbiters), a legal DMA requester, a free-latency memory responder, and all eight real `coherence_link` channels. In production `coherence_home`, `put_live[put] = put_busy_q[put] && !array_token_onehot[RESULTS+FILLS+put]` excludes self-blocking only on a put's own `PutDecision` lookup; on every engine decision `array_token_onehot[RESULTS+FILLS+put]` is zero (proven by `p_engine_put_token_excl`), so same-sector engine decisions remain blocked by `put_blocks` until `PutAck` hands `WA` to `o_wa`, and `p_inv_sc_no_put_busy` proves no same-sector put is busy while a StoreConditional `GrantM` is produced or in flight. `L1D_MISSES = 1` and a single hart with DMA suffice: in `coherence_l1d`, only endpoint 0 issues `StoreConditional`, `atomic_sc_selected` gates home SC acquisition on `!any_live && wb_free`, and `load_block` keeps load endpoints 1 through 7 idle while an SC is live, so any dirty victim evicted earlier by a load endpoint produces the same `wb_live`/`link_w`/`home` state already explored via endpoint-0 store evictions; a second hart's requests only add completions serialization, probes (modeled by DMA), or arbitration latency, and hart 0's `link_wa` and `link_g` are fixed-latency always-taken channels of equal depth `LINK_STAGES`. Also asserts no fatal errors and that every always-taken link receiver (`WA`, `G`, `U`, `R`) takes every valid packet. Matching cover tasks (`sc_wa_s0_cover` through `sc_wa_s3_cover`, depth 200, `vcd_sim on`, 1,200-second limit for `s0`–`s2` and 1,500-second limit for `s3`, primary-input-only `COVER_MODE = 1` with zero assumptions) reach all 12 witnesses: StoreConditional `GrantM` and `GrantFail`, ordinary and absorbed `PutM` writeback acknowledgements, same-sector ordinary and absorbed `WA` before StoreConditional `GrantM`, other-sector `wb_live` beside StoreConditional `GrantM`, dirty `ProbeSnapshot` replies before StoreConditional `GrantM`, a same-sector put holding `array_token` (`!put_live`) while SC is live at home, an SC engine decision blocked by `put_blocks`, a StoreConditional `GrantM` on the cycle a different-sector put holds `array_token`, and a dirty-victim `FillRecall` before StoreConditional `GrantM` |
+| `coherence_sc_wa` | Composed unbounded proof (`sc_wa_s0_prove` through `sc_wa_s3_prove`, depth-2 k-induction with zero assumptions, 600-second limit) checking, for this one-endpoint composition, the standalone `coherence_l1d` environment assumption that a StoreConditional receiving `GrantM` (`!error`) has no live same-sector `wb_live` slot, across `LINK_STAGES = 0, 1, 2, 3` (covering `gen_wires`, `gen_one_stage`, `gen_stages`, and `gen_middle` in `coherence_link`, with `WITHDRAW_ABSORBED_W = (LINK_STAGES != 0)`). Instantiates production `coherence_l1d` (`L1D_MISSES = 1`), production `coherence_home` (with its real `coherence_home_array`, `coherence_home_engine`, `coherence_home_completions`, `coherence_seat_select`, PutM/PutAck FSM, FillRecall/FillInstall FSM, writeback slot, forward path, and arbiters), a legal DMA requester, a free-latency memory responder, and all eight real `coherence_link` channels. In production `coherence_home`, `put_live[put] = put_busy_q[put] && !array_token_onehot[RESULTS+FILLS+put]` excludes self-blocking only on a put's own `PutDecision` lookup; on every engine decision `array_token_onehot[RESULTS+FILLS+put]` is zero (proven by `p_engine_put_token_excl`), so same-sector engine decisions remain blocked by `put_blocks` until `PutAck` hands `WA` to `o_wa`, and `p_inv_sc_no_put_busy` proves no same-sector put is busy while a StoreConditional `GrantM` is produced or in flight. The checked composition has one L1D endpoint and one hart with DMA, an eight-bit request-address domain, scalar stores, and no ordinary read requests. Stream prefetching, zero stores and full-line stores are disabled. Endpoint 0 also issues SC in the larger L1D, but that fact does not establish that eight-endpoint stream, zero-store and full-line histories refine this one-endpoint model. Generalizing its same-sector writeback guarantee requires a separate composition proof. A second hart likewise requires a new protocol proof before it is enabled. Also asserts no fatal errors and that every always-taken link receiver (`WA`, `G`, `U`, `R`) takes every valid packet. Matching cover tasks (`sc_wa_s0_cover` through `sc_wa_s3_cover`, depth 200, `vcd_sim on`, 1,200-second limit for `s0`–`s2` and 1,500-second limit for `s3`, primary-input-only `COVER_MODE = 1` with zero assumptions) reach all 12 witnesses: StoreConditional `GrantM` and `GrantFail`, ordinary and absorbed `PutM` writeback acknowledgements, same-sector ordinary and absorbed `WA` before StoreConditional `GrantM`, other-sector `wb_live` beside StoreConditional `GrantM`, dirty `ProbeSnapshot` replies before StoreConditional `GrantM`, a same-sector put holding `array_token` (`!put_live`) while SC is live at home, an SC engine decision blocked by `put_blocks`, a StoreConditional `GrantM` on the cycle a different-sector put holds `array_token`, and a dirty-victim `FillRecall` before StoreConditional `GrantM` |
 | `coherence_prefetch_pause` | An independent bitmap of eight DMA identities and a seven-cycle activity history check the admission pause. Assumes responses name live identities and admissions use free identities or simultaneous release. Covers reach eight outstanding lines, simultaneous identity reuse and return to idle |
 | `coherence_endpoints` | Unbounded held-payload, identity lifetime, completion ordering, keyed cancellation, and fatal-data retention properties for the request, home, PutM, and queue endpoints. Assumes initial reset, held service results under backpressure, and masked ordinary W selection after absorption. Cover tasks reach ordinary completion and absorbed cancellation. `layout32` and `layout56` check channel layout and active slot-1 put release to depth 10 alongside `layout32_cover` and `layout56_cover` (`c_put1_active_release`), and `put_slot1_prove`/`put_slot1_cover` prove and witness slot 1 directly. The wide home task uses 56-bit addresses and 16 fill identities. The pending-mask tasks prove equality with an admission-clear reference and an empty mask in Idle and SendU at both address widths, assuming only an initial reset. Their cover reaches release after an absorption. The request phase tasks compare encoded and local phase updates against an independent encoded reference under arbitrary binary inputs after initial reset. Equality includes all outputs during invalid and reset cycles, payload registers and phase occupancy. They prove one-hot occupancy for data slots 0 and 7 and PTW slot 0 at 32/56 bits, excluding internal state corruption, and cover a complete request lifecycle. These are endpoint safety proofs, not a proof of a cache coherence sequencer or arbitration progress |
 | `coherence_control` (`coh_c_payload_prove`, `coh_c_payload_wide_prove`) | Completion payload equality outside reset at 50 and 74 bits with arbitrary phase selections and payloads. No one-hot or peer assumption is imposed. Endpoint tasks separately check phase-selection and channel-valid qualification |
