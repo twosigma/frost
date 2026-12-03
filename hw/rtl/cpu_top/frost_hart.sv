@@ -203,6 +203,7 @@ module frost_hart #(
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
   logic instruction_served_high, instruction_pc_metadata_served_high;
   logic fetch_replay_consume, fetch_live_claim, pipeline_stall;
+  logic provider_q;
   logic [1:0] fetch_word1_ready;
   logic fetch_need_word1;
   logic fence_i_sync_req, fence_i_sync_done, fence_i_flush;
@@ -548,7 +549,6 @@ module frost_hart #(
   logic [1:0] fetch_bank, fetch_valid;
   logic [1:0][riscv_pkg::XLEN-3:0] served_word, served_last, served_prev;
   logic [1:0] served_prev_valid, served_fault0, served_fault1, served_page0, served_page1;
-  logic provider_q;
   // Independent select copies keep drain and BTB validation input muxes local.
   (* max_fanout = 16, keep = "true" *)logic provider_ctl_q;
   (* max_fanout = 16, keep = "true" *)logic provider_btb_q;
