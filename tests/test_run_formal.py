@@ -125,6 +125,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "prove_direct"): 240,
     ("fetch_shadow_capture", "prove_victim0"): 240,
     ("fetch_shadow_capture", "prove_victim1"): 360,
+    ("fetch_shadow_capture", "prove_pair"): 60,
+    ("fetch_shadow_capture", "prove_pair_direct"): 60,
+    ("fetch_shadow_capture", "cover_pair"): 60,
+    ("fetch_shadow_capture", "cover_pair_direct"): 90,
+    ("fetch_shadow_capture", "prove_pair_uncached"): 60,
+    ("fetch_shadow_capture", "cover_pair_uncached"): 60,
     ("if_prediction_walk_past", "bmc"): 2700,
     ("if_prediction_walk_past", "continuity"): 1200,
     ("if_prediction_walk_past", "cover"): 60,
@@ -1287,7 +1293,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "fetch_shadow_capture.sby",
         "Fetch shadows and grouped direct-cache writes match qualified captures; "
-        "indexed hits match complete tags",
+        "indexed hits match complete tags; publication preserves physical requests and faults",
         tasks=(
             "prove",
             "cover",
@@ -1295,6 +1301,12 @@ FORMAL_TARGETS = [
             "prove_victim1",
             "prove_direct",
             "cover_direct",
+            "prove_pair",
+            "cover_pair",
+            "prove_pair_direct",
+            "cover_pair_direct",
+            "prove_pair_uncached",
+            "cover_pair_uncached",
         ),
     ),
     FormalTarget(
@@ -4318,6 +4330,21 @@ SBY_TASKS = [
         "Unbounded fetch-shadow equivalence with the victim store disabled",
     ),
     ("prove_victim1", "Unbounded fetch-shadow equivalence with one victim entry"),
+    ("prove_pair", "Unbounded fetch physical request, validity and fault identity"),
+    ("cover_pair", "Cached unresolved steering, translation recovery and error retry"),
+    (
+        "prove_pair_direct",
+        "Unbounded direct-fetch physical request, validity and fault identity",
+    ),
+    (
+        "cover_pair_direct",
+        "Direct-fetch unresolved steering, translation recovery and error retry",
+    ),
+    ("prove_pair_uncached", "Unbounded uncached physical request and fault identity"),
+    (
+        "cover_pair_uncached",
+        "Uncached unresolved steering, translation recovery and error retry",
+    ),
     ("prove_direct", "Unbounded grouped direct-fetch payload equivalence"),
     ("cover_direct", "Direct-fetch responses coincident with clears and errors"),
     ("bmc_repair", "Bounded equivalence with insertion-time repair enabled"),
@@ -7509,7 +7536,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for shard_name, expected_count in (
         ("Operand independence", 46),
         ("Fetch queue and walk-past", 5),
-        ("Fetch provider and backing BTB", 14),
+        ("Fetch provider and backing BTB", 20),
         ("Frontend and predictor", 15),
     ):
         assert len(selected_by_shard[shard_name]) == expected_count
@@ -7693,6 +7720,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("fetch_shadow_capture", "prove_direct", 84.39),
         ("fetch_shadow_capture", "prove_victim0", 89.42),
         ("fetch_shadow_capture", "prove_victim1", 148.77),
+        ("fetch_shadow_capture", "prove_pair", 12.00),
+        ("fetch_shadow_capture", "prove_pair_direct", 15.00),
+        ("fetch_shadow_capture", "cover_pair", 24.00),
+        ("fetch_shadow_capture", "cover_pair_direct", 31.00),
+        ("fetch_shadow_capture", "prove_pair_uncached", 3.00),
+        ("fetch_shadow_capture", "cover_pair_uncached", 8.00),
         ("if_prediction_walk_past", "bmc", 1162.25),
         ("if_prediction_walk_past", "continuity", 506.65),
         ("if_prediction_walk_past", "cover", 13.14),
