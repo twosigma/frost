@@ -2024,29 +2024,12 @@ module reservation_station #(
   logic [FLEN-1:0] issue_src1_resident, issue_src2_resident;
   logic [FLEN-1:0] src1_resident[DEPTH];
   logic [FLEN-1:0] src2_resident[DEPTH];
-  // Resolve forwarding priority before the winner is selected. Both CDB
-  // bits remain independent, preserving the existing OR when they coincide.
-  function automatic logic [4:0] operand_source_select(
-      input logic cdb0, input logic cdb1, input logic lane0, input logic lane1);
-    operand_source_select = {
-      !lane0 && lane1, lane0,
-      !lane0 && !lane1 && cdb1,
-      !lane0 && !lane1 && cdb0,
-      !lane0 && !lane1 && !cdb0 && !cdb1
-    };
-  endfunction
-  logic [4:0] src1_value_select[DEPTH], src2_value_select[DEPTH];
-  logic [4:0] issue_src1_value_select, issue_src2_value_select;
   always_comb begin
     for (int i = 0; i < DEPTH; i++) begin
       src1_resident[i] = (src1_repair_sel[i] != 3'd0) ? repair_value_for_sel(src1_repair_sel[i]) :
           rs_src1_value[i];
       src2_resident[i] = (src2_repair_sel[i] != 3'd0) ? repair_value_for_sel(src2_repair_sel[i]) :
           rs_src2_value[i];
-      src1_value_select[i] = operand_source_select(
-          src1_cdb_bypass[i], src1_cdb_bypass_l1[i], src1_b2b_0[i], src1_b2b_1[i]);
-      src2_value_select[i] = operand_source_select(
-          src2_cdb_bypass[i], src2_cdb_bypass_l1[i], src2_b2b_0[i], src2_b2b_1[i]);
     end
   end
   if (CAPTURE_PRIMARY_EFFECTIVE_OPERANDS) begin : gen_issue_group_select
@@ -2063,8 +2046,6 @@ module reservation_station #(
     (* keep = "true" *) logic [FLEN-1:0] group_src2_resident[NumGroupSlots];
     (* keep = "true" *) logic [3:0] group_bypass[NumGroupSlots];
     (* keep = "true" *) logic [3:0] group_b2b[NumGroupSlots];
-    (* keep = "true" *) logic [4:0] group_src1_value_select[NumGroupSlots];
-    (* keep = "true" *) logic [4:0] group_src2_value_select[NumGroupSlots];
     (* keep = "true" *) logic [ReorderBufferTagWidth+2:0] group_metadata[NumGroupSlots];
     assign payload_group_idx = PayloadGroupIdxWidth'(group_idx);
     for (genvar g = 0; g < int'(PayloadGroups); g++) begin : gen_payload_pick
@@ -2103,8 +2084,6 @@ module reservation_station #(
         group_src2_resident[g] = '0;
         group_bypass[g] = '0;
         group_b2b[g] = '0;
-        group_src1_value_select[g] = '0;
-        group_src2_value_select[g] = '0;
         group_metadata[g] = '0;
         for (int j = 0; j < 4; j++) begin
           group_ready[g][j] = ((4 * g + j) < int'(DEPTH)) ? entry_ready[4*g+j] : 1'b0;
@@ -2119,8 +2098,6 @@ module reservation_station #(
             };
             group_src1_resident[g] = src1_resident[4*g+j];
             group_src2_resident[g] = src2_resident[4*g+j];
-            group_src1_value_select[g] = src1_value_select[4*g+j];
-            group_src2_value_select[g] = src2_value_select[4*g+j];
             group_bypass[g] = {
               src2_cdb_bypass_l1[4*g+j],
               src2_cdb_bypass[4*g+j],
@@ -2145,8 +2122,6 @@ module reservation_station #(
         group_metadata[group_idx];
     assign issue_src1_resident = group_src1_resident[group_idx];
     assign issue_src2_resident = group_src2_resident[group_idx];
-    assign issue_src1_value_select = group_src1_value_select[group_idx];
-    assign issue_src2_value_select = group_src2_value_select[group_idx];
     assign {src2_bypass_l1, src2_bypass, src1_bypass_l1, src1_bypass} = group_bypass[group_idx];
     assign issue_src1_bypass = src1_bypass;
     assign issue_src1_bypass_l1 = src1_bypass_l1;
@@ -2168,8 +2143,6 @@ module reservation_station #(
     assign issue_src2_bypass_l1 = src2_cdb_bypass_l1[issue_idx];
     assign issue_src1_resident = src1_resident[issue_idx];
     assign issue_src2_resident = src2_resident[issue_idx];
-    assign issue_src1_value_select = src1_value_select[issue_idx];
-    assign issue_src2_value_select = src2_value_select[issue_idx];
     assign {issue_src2_b2b_1, issue_src2_b2b_0, issue_src1_b2b_1, issue_src1_b2b_0} = {
       src2_b2b_1[issue_idx], src2_b2b_0[issue_idx], src1_b2b_1[issue_idx], src1_b2b_0[issue_idx]
     };
@@ -2178,18 +2151,14 @@ module reservation_station #(
   // CDB values, or an ALU result for a back-to-back wake. Issue-only inputs
   // supply valid and tag; full CDB packets supply data.
   logic [FLEN-1:0] issue_src1_final, issue_src2_final;
-  assign issue_src1_final =
-      (issue_src1_resident & {FLEN{issue_src1_value_select[0]}}) |
-      (i_cdb.value & {FLEN{issue_src1_value_select[1]}}) |
-      (i_cdb_2.value & {FLEN{issue_src1_value_select[2]}}) |
-      (i_b2b_value & {FLEN{issue_src1_value_select[3]}}) |
-      (i_b2b_value_2 & {FLEN{issue_src1_value_select[4]}});
-  assign issue_src2_final =
-      (issue_src2_resident & {FLEN{issue_src2_value_select[0]}}) |
-      (i_cdb.value & {FLEN{issue_src2_value_select[1]}}) |
-      (i_cdb_2.value & {FLEN{issue_src2_value_select[2]}}) |
-      (i_b2b_value & {FLEN{issue_src2_value_select[3]}}) |
-      (i_b2b_value_2 & {FLEN{issue_src2_value_select[4]}});
+  assign issue_src1_final = issue_src1_b2b_0 ? i_b2b_value : issue_src1_b2b_1 ? i_b2b_value_2 :
+      ((issue_src1_resident & {FLEN{!issue_src1_bypass && !issue_src1_bypass_l1}}) |
+       (i_cdb.value & {FLEN{issue_src1_bypass}}) |
+       (i_cdb_2.value & {FLEN{issue_src1_bypass_l1}}));
+  assign issue_src2_final = issue_src2_b2b_0 ? i_b2b_value : issue_src2_b2b_1 ? i_b2b_value_2 :
+      ((issue_src2_resident & {FLEN{!issue_src2_bypass && !issue_src2_bypass_l1}}) |
+       (i_cdb.value & {FLEN{issue_src2_bypass}}) |
+       (i_cdb_2.value & {FLEN{issue_src2_bypass_l1}}));
 `ifndef SYNTHESIS
 `ifdef FORMAL
   always_comb begin
@@ -2217,13 +2186,7 @@ module reservation_station #(
       assert (issue_src1_bypass == src1_cdb_bypass[issue_idx] &&
               issue_src1_bypass_l1 == src1_cdb_bypass_l1[issue_idx] &&
               issue_src2_bypass == src2_cdb_bypass[issue_idx] &&
-              issue_src2_bypass_l1 == src2_cdb_bypass_l1[issue_idx] &&
-              issue_src1_value_select == operand_source_select(
-                  src1_cdb_bypass[issue_idx], src1_cdb_bypass_l1[issue_idx],
-                  src1_b2b_0[issue_idx], src1_b2b_1[issue_idx]) &&
-              issue_src2_value_select == operand_source_select(
-                  src2_cdb_bypass[issue_idx], src2_cdb_bypass_l1[issue_idx],
-                  src2_b2b_0[issue_idx], src2_b2b_1[issue_idx]));
+              issue_src2_bypass_l1 == src2_cdb_bypass_l1[issue_idx]);
       // Case equality permits an unknown resident value when CDB supplies the
       // operand. Check only grouped selection; the indexed mode is identical.
       if (CAPTURE_PRIMARY_EFFECTIVE_OPERANDS) begin
