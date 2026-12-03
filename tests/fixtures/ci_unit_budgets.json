@@ -387,12 +387,12 @@
     "vec_fp_estimate16": 28,
     "vec_fp_estimate32": 35,
     "vec_fp_estimate64": 55,
-    "vec_fp_exec_reg_v128": 83,
-    "vec_fp_exec_reg_v256": 137,
-    "vec_fp_exec_reg_v512": 237,
-    "vec_fp_exec_v128": 81,
-    "vec_fp_exec_v256": 134,
-    "vec_fp_exec_v512": 232,
+    "vec_fp_exec_reg_v128": 819,
+    "vec_fp_exec_reg_v256": 1287,
+    "vec_fp_exec_reg_v512": 2407,
+    "vec_fp_exec_v128": 788,
+    "vec_fp_exec_v256": 1238,
+    "vec_fp_exec_v512": 2337,
     "vec_fp_misc16": 18,
     "vec_fp_misc32": 19,
     "vec_fp_misc64": 19,
@@ -501,5 +501,42 @@
       },
       "allowance_multiplier": 2.2
     }
-  ]
+  ],
+  "vec_fp_exec_refresh": {
+    "base_revision": "434b3934036322885c8ed7b3682aeaa2971ae660",
+    "date_utc": "2026-12-03",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "build_jobs": 16,
+    "coverage": [
+      "line",
+      "branch",
+      "cover-point",
+      "toggle"
+    ],
+    "measurement": "pytest call duration, including compilation, as in the hosted source fixture",
+    "calibration_scale": 2.28,
+    "minimum_multiplier": 2.2,
+    "local_case_seconds": {
+      "vec_fp_exec_v128": 156.99,
+      "vec_fp_exec_reg_v128": 163.14,
+      "vec_fp_exec_v256": 246.63,
+      "vec_fp_exec_reg_v256": 256.5,
+      "vec_fp_exec_v512": 465.9,
+      "vec_fp_exec_reg_v512": 479.84
+    },
+    "local_calibration_seconds": {
+      "fp_shim": 8.78,
+      "fp_engine_equiv": 63.79,
+      "vec_unit_offhead_v256": 26.34,
+      "vec_engine_split_v256": 27.14
+    },
+    "hosted_calibration_seconds": {
+      "fp_shim": 20,
+      "fp_engine_equiv": 97,
+      "vec_unit_offhead_v256": 55,
+      "vec_engine_split_v256": 53
+    },
+    "reference_cases_per_configuration": 13260,
+    "additional_overlap_cases_per_configuration": 180
+  }
 }

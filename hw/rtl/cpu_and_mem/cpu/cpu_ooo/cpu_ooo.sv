@@ -6670,8 +6670,8 @@ module cpu_ooo #(
         .i_frm(frm_csr),
         .o_fp_flags_valid(vec_fp_flags_valid),
         .o_fp_flags(vec_fp_flags),
-        .i_alloc_is_vfscalar(vec_eff_valid &&
-                             (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F)),
+        // OPFVF supplies its scalar in the ordinary FP_RS completion value.
+        .i_alloc_is_vfscalar(1'b0),
         .i_fp_read_data(ma_extra_fp_read_data),
         .i_head_tag(head_tag),
         .i_rob_empty(rob_empty),

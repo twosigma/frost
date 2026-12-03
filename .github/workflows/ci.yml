@@ -2201,6 +2201,11 @@ jobs:
           - shard: Vector mask logic
             pytest_filter: vec_int_exec_mask
             timeout_minutes: 35
+          # Four 20-minute task allowances plus ten minutes for setup use
+          # 75% of this job; both VRF read latencies run prove and cover.
+          - shard: Vector floating-point stream
+            pytest_filter: vec_fp_stream
+            timeout_minutes: 120
           # Vector memory head MMU tasks (strided, indexed, uncached and hold).
           - shard: Vector head MMU
             pytest_filter: vec_head_mmu
@@ -2232,7 +2237,7 @@ jobs:
               reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
-              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or
+              fp_shim or fp_engine_op_class or vec_fp_stream or vec_head_mmu or vec_hold_rows or
               tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or
               test_lq_port1_amo_mutations)
             timeout_minutes: 230

@@ -27,7 +27,8 @@
       VTOF: vfmv.f.s, NaN-boxed) completing on CDB slot 6 once older in-flight
       vector writes to vs2 (and v0 if masked) and older vl updates have
       drained, without waiting for the ROB head or the whole backend to drain.
-    - Head-executed scalar-FP operand fetch for OPFVF (VARITH_F) and OP-VE
+    - Optional head scalar-FP operand service for standalone callers; cpu_ooo
+      supplies OPFVF operands through FP_RS and the commit value instead. OP-VE
       element-group alignment checks of architectural vl and vstart.
     - Head-executed legality and translation for vector loads and stores
       (vec_head_mmu) completing on CDB slot 6, paired with the sector memory
@@ -79,8 +80,8 @@ module vec_unit #(
     input  logic                    [                       2:0] i_frm,
     output logic                                                 o_fp_flags_valid,
     output logic                    [                       4:0] o_fp_flags,
-    // An instruction with an f-register scalar operand (OPFVF): read at the
-    // ROB head through the register files' extra read port (o_rf_read_addr)
+    // Optional standalone OPFVF scalar service (cpu_ooo ties this request low):
+    // read at the ROB head through the register files' extra read port (o_rf_read_addr)
     input  logic                                                 i_alloc_is_vfscalar,
     input  logic                    [                      63:0] i_fp_read_data,
     // ROB head & ordering inputs

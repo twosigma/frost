@@ -1475,7 +1475,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             nic_mac_clocks=False,
             description=(
                 f"FP arithmetic, reductions, masks and conversions at VLEN {vlen}, "
-                "including FP scalar operands, ordered flag readback and FS on FP CSR accesses"
+                "including scalar dependencies and discards, bounded inference numerics, "
+                "ordered flag readback and FS on FP CSR accesses"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
@@ -3731,8 +3732,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                f"FP instruction sequencing, mixed widths, masks, reductions and one "
-                f"flags pulse per flag-raising instruction at VLEN {vlen}"
+                f"FP element streaming, register broadcasts, aliases, restart, mixed "
+                f"widths and precise reduction/flag completion at VLEN {vlen}"
             ),
             verilator_extra_args=(f"-GVLEN={vlen}",),
         )
@@ -3743,7 +3744,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",
             hdl_toplevel_module="vec_fp_exec",
             description=(
-                f"FP instruction sequencing with VRF_REG_DATA=1 at VLEN {vlen}"
+                f"FP element streaming and restart with VRF_REG_DATA=1 at VLEN {vlen}"
             ),
             verilator_extra_args=(f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -7418,6 +7419,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "vec_fma16",
         "vec_fma32",
         "vec_fma64",
+        "vec_fp_exec_v512",
         "vec_fp_misc32",
         "vec_fp_misc64",
         "vec_head_controls_v256",
@@ -7454,6 +7456,7 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "platform_dma_reset_async",
         "platform_ext_ddr_reset",
         "platform_ext_ddr_reset_link",
+        "vec_fp_exec_reg_v512",
     }
 )
 UNIT_TEST_PARAMS = [

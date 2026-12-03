@@ -223,7 +223,7 @@ module instr_operand_classifier #(
         raw_class.rs_type = riscv_pkg::RS_NONE;
       end else if (VECTOR && (i_instr.funct3 == 1 || i_instr.funct3 == 5)) begin
         // Vector FP, with the vector unit. vfmv.f.s writes its f register
-        // and the .vf forms read theirs at the ROB head. Every vector FP
+        // and the .vf forms carry their scalar through FP_RS. Every vector FP
         // completion carries zero flags, so retirement dirties FS only by
         // vfmv.f.s's register write; the committed engine sends the flags
         // its active elements raise, and only nonzero flags dirty FS.
@@ -231,7 +231,10 @@ module instr_operand_classifier #(
         if (i_instr.funct3 == 1 && i_instr.funct7[6:1] == 6'h10) begin
           raw_class.has_fp_dest = 1'b1;
           raw_class.rs_type = riscv_pkg::RS_NONE;
-        end else if (i_instr.funct3 == 5) raw_class.rs_type = riscv_pkg::RS_NONE;
+        end else if (i_instr.funct3 == 5) begin
+          raw_class.uses_fp_rs1 = 1'b1;
+          raw_class.rs_type = riscv_pkg::RS_FP;
+        end
       end else begin
         raw_class.uses_int_rs1 = (i_instr.funct3 == 3'b100) || (i_instr.funct3 == 3'b110);
       end

@@ -942,7 +942,7 @@ The vector integer and floating-point instructions listed for `vec_engine`
 below also execute. ID decodes them as `VARITH` (or `VARITH_X` with an
 x-register scalar operand), which dispatch sends to INT_RS only to hand the
 scalar operand to the ROB, or as `VARITH_F` with an f-register scalar operand,
-which goes to no reservation station; `vfmv.f.s` is `VTOF`. OP-VE element
+which uses FP_RS to capture its scalar operand; `vfmv.f.s` is `VTOF`. OP-VE element
 groups are `VARITH_C` and take no scalar reservation station. Legality
 that depends on `vtype` (vill, register-group alignment, mask-destination
 overlap, a masked write of v0) is decided at allocation from the `vtype` in
@@ -1039,10 +1039,11 @@ Floating-point arithmetic uses the same queue. A vector FP instruction is an FP
 instruction for `mstatus.FS` (Off makes it illegal, at ID and again at
 allocation) and uses `frm`: a reserved rounding mode makes every vector FP
 instruction illegal at allocation, including moves and compares, which the
-specification permits. A `VARITH_F` instruction reads its f-register operand
-at the ROB head, once the unit is idle and the older instructions have
-retired, through the register files' extra read port, and completes on CDB
-slot 6 with that value, which retirement hands to the queue. `vfmv.f.s`
+specification permits. A `VARITH_F` instruction obtains its f-register operand
+through FP_RS, including ordinary producer dependencies and flush handling. The FP engine
+returns the raw scalar bits on CDB slot 4 with zero flags; retirement carries
+that value into the committed vector queue. The vector lane applies NaN boxing
+and raises flags only for active elements. `vfmv.f.s`
 executes off the ROB head like `vmv.x.s` and returns element zero on CDB slot 6,
 NaN-boxed when SEW is 16 or 32; it writes the f register when it retires and
 clears `vstart`. The engine collects the exception flags of an instruction's
@@ -1359,13 +1360,31 @@ visits every source element, including unselected elements, and advances a
 packed destination cursor. Whole-register moves use the encoded register count
 independently of `vl` and LMUL.
 
-`vec_fp_exec` executes the floating-point instructions one element at a time:
-it reads the source registers, extracts the elements, runs `vec_fp_lane` and
-writes the result, each step registered. `vec_fp_lane` holds `vec_fma`,
+`vec_fp_exec` snapshots operand registers and streams independent elements
+through one `vec_fp_lane`, with one launch per cycle for arithmetic and
+conversions. A 32-entry destination FIFO associates results with their element
+indices while reads and writes proceed independently. The instruction retains
+the shared VRF port until every accepted result and write has drained. Decode
+and scalar NaN-box preparation use the initial register-read stages. The lane
+registers each accepted operand set before enabling an arithmetic unit; returned
+tags and results pass through another register before write formatting.
+Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
+`vl` and `vstart` bound the byte enables. Masked `vfmerge.vfm`, slides, mask
+comparisons and reductions retain sequential
+service. Reductions reuse each source snapshot and wait for each rounded
+accumulator before launching the next element. `vec_fp_lane` holds `vec_fma`,
 `vec_fp_misc`, `vec_fdivsqrt` and `vec_fp_estimate` for each of FP16, FP32 and
 FP64 and a conversion block for each same-width, widening and narrowing pair
 of widths; a widening operation converts its narrow operands exactly before
-the wider operation.
+the wider operation; the two narrow operands convert in parallel, with
+their flags carried alongside the arithmetic result. Divide and estimates
+reserve the input register while an accepted element enters the iterative unit.
+The standalone broadcast cursor assumes `vstart << log2(EEW/8)` fits in 16 bits.
+The CPU's `vstart` CSR stores only `clog2(VLEN)` bits (at most nine), and dispatch
+rejects nonzero `vstart` for `vfmv.v.f`. Thus the standalone overflow values
+`0x8000`, `0x4000` and `0x2000` for FP16, FP32 and FP64 cannot reach it through
+the CPU. `vec_fp_test` checks CSR truncation and broadcast restart traps at all
+three VLENs, including preserved destinations and flags.
 Both sum reductions use the ordered evaluation, which the unordered form
 permits; the widening reductions accumulate at twice SEW. Compares merge their
 result bit into the destination mask. `vec_fp_estimate` computes `vfrec7` and

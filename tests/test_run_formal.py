@@ -204,6 +204,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file_twin", "csr_twin"): 60,
     ("csr_file_twin", "csr_twin_vector"): 60,
     ("fp_engine_twin", "fp_engine_twin"): 60,
+    ("vec_fp_stream", "prove"): 1200,
+    ("vec_fp_stream", "cover"): 1200,
+    ("vec_fp_stream", "prove_reg"): 1200,
+    ("vec_fp_stream", "cover_reg"): 1200,
     ("store_queue_twin", "sq_twin"): 120,
     ("store_queue_twin", "sq_twin_cpu"): 120,
     ("id_stage_kill_equiv", "id_kill_equiv"): 120,
@@ -2744,6 +2748,11 @@ FORMAL_TARGETS = [
         tasks=("csr_twin", "csr_twin_vector"),
     ),
     FormalTarget(
+        "vec_fp_stream.sby",
+        "Vector FP destination tags, write data, byte enables and flags remain owned through drain and reset with both VRF read latencies.",
+        tasks=("prove", "cover", "prove_reg", "cover_reg"),
+    ),
+    FormalTarget(
         "fp_engine_twin.sby",
         "FP engine: primitive and portable forms are equivalent.",
         tasks=("fp_engine_twin",),
@@ -4974,6 +4983,8 @@ SBY_TASKS = [
         "Search for reachable cover scenarios in the MUL station configuration",
     ),
     ("prove", "Prove safety assertions without a depth bound"),
+    ("prove_reg", "Vector FP ownership with registered VRF read data"),
+    ("cover_reg", "Vector FP reachability with registered VRF read data"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
         "bmc_no_prepare_busy",
@@ -7674,6 +7685,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "Store boundary AMO other home"
         ),
         "coherence_store_boundary_bmc_sc": "Store boundary",
+        "vec_fp_stream_prove": "Vector floating-point stream",
+        "vec_fp_stream_cover": "Vector floating-point stream",
+        "vec_fp_stream_prove_reg": "Vector floating-point stream",
+        "vec_fp_stream_cover_reg": "Vector floating-point stream",
     }
     # Shards sized directly from their tasks' allowances plus CI setup; the
     # remaining catch-all shards group short partitions under hang backstops
@@ -7828,6 +7843,25 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if any(f"[coherence_l1d_{prefix}" in node for prefix in data_prefixes):
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
+    stream_shard = "Vector floating-point stream"
+    assert len(selected_by_shard[stream_shard]) == 4
+    stream_limits = sby_timeouts["vec_fp_stream"]
+    assert stream_limits == dict.fromkeys(
+        ("prove", "cover", "prove_reg", "cover_reg"), 1200
+    )
+    # Keep the earlier unregistered maxima; the expanded local runs took
+    # 196.1/21.7 s, and the new registered runs took 263.4/28.2 s.
+    for task, measured in (
+        ("prove", 276.9),
+        ("cover", 43.8),
+        ("prove_reg", 263.4),
+        ("cover_reg", 28.2),
+    ):
+        assert formal_task_timeout_s("vec_fp_stream", task) == stream_limits[task]
+        assert stream_limits[task] >= 2.2 * measured
+    assert 5 * (sum(stream_limits.values()) + FORMAL_SHARD_SETUP_S) < (
+        4 * shard_timeouts_s[stream_shard]
+    )
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
         "Coherence grant histories": (6, 180),
@@ -9792,8 +9826,8 @@ TWIN_COMPARISONS = {
         registers=2,
         clock="i_clk",
         paired_free=1032,
-        gold_only_free=198,
-        gate_only_free=198,
+        gold_only_free=210,
+        gate_only_free=210,
         name_free=True,
         hide_wires=ID_KILL_HIDE_WIRES,
         clean_hidden=True,
@@ -9810,8 +9844,8 @@ TWIN_COMPARISONS = {
         registers=2,
         clock="i_clk",
         paired_free=1126,
-        gold_only_free=226,
-        gate_only_free=226,
+        gold_only_free=256,
+        gate_only_free=256,
         name_free=True,
         hide_wires=ID_KILL_HIDE_WIRES,
         clean_hidden=True,
