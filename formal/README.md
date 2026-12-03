@@ -958,7 +958,7 @@ Proof depths, engines, properties and assumptions are unchanged.
 | `backing_btb` | `size_select` | 2.88 | 60 |
 | `backing_btb` | `size_select_four_way` | 4.50 | 60 |
 | `fetch_parcel_queue` | `bmc` | 2557.68 | 5,700 |
-| `fetch_parcel_queue` | `cover` | 14.68 | 60 |
+| `fetch_parcel_queue` | `cover` | 27.30 | 90 |
 | `fetch_shadow_capture` | `cover` | 15.82 | 60 |
 | `fetch_shadow_capture` | `cover_direct` | 13.42 | 60 |
 | `fetch_shadow_capture` | `prove` | 141.34 | 360 |
@@ -991,7 +991,7 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Fetch queue and walk-past | 5 | 9,720 + 600 = 10,320 | 10,560 | 220 |
+| Fetch queue and walk-past | 5 | 9,750 + 600 = 10,350 | 10,560 | 220 |
 | Fetch provider and backing BTB | 20 | 5,850 + 600 = 6,450 | 7,200 | 150 |
 | Frontend and predictor | 15 | 3,720 + 600 = 4,320 | 7,200 | 150 |
 

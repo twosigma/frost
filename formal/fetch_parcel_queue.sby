@@ -4,7 +4,7 @@ cover
 
 [options]
 bmc: timeout 5700
-cover: timeout 60
+cover: timeout 90
 bmc: mode bmc
 bmc: depth 8
 cover: mode cover

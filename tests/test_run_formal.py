@@ -168,7 +168,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("backing_btb", "size_select"): 60,
     ("backing_btb", "size_select_four_way"): 60,
     ("fetch_parcel_queue", "bmc"): 5700,
-    ("fetch_parcel_queue", "cover"): 60,
+    ("fetch_parcel_queue", "cover"): 90,
     ("fetch_shadow_capture", "cover"): 60,
     ("fetch_shadow_capture", "cover_direct"): 60,
     ("fetch_shadow_capture", "prove"): 360,
