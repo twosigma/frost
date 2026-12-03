@@ -6735,11 +6735,12 @@ module coherence_l1d #(
              phase_q == Acquire) &&
             lookup_addr_q[ADDR_WIDTH-1:5] == wb_addr[s][ADDR_WIDTH-1:5])
           f_inv_op_wb_disjoint[0] = 1'b0;
-        // A twin allocates without a write, so its record can postdate the
-        // sample. With 64-byte home lines look-ahead never selects a twin.
+        // With 64-byte home lines a twin allocates without invalidating the
+        // sample because look-ahead never selects a twin; with 32-byte home
+        // lines twin allocation invalidates the sample, so twins are covered.
         if (phase_q != Update && look_snapshot_valid_q) begin
           for (int sl = 0; sl < 4; sl++)
-            if (store_valid[sl] && !store_twin[sl] &&
+            if (store_valid[sl] && !(HOME_LINE_BYTES == 64 && store_twin[sl]) &&
                 store_addr[sl][ADDR_WIDTH-1:5] == wb_addr[s][ADDR_WIDTH-1:5] &&
                 !look_owner_conflict_q[sl])
               f_inv_op_wb_disjoint[1] = 1'b0;
