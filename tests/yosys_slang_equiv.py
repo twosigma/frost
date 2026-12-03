@@ -316,12 +316,13 @@ def paired_children(
 ) -> dict[str, tuple[str, str]]:
     """Match exact paths first, then unique paths without anonymous if/else levels."""
     matched = {name: (name, name) for name in sorted(native.keys() & slang.keys())}
+    matched_canonical = {canonical_child_path(name) for name in matched}
     unmatched = []
     for children in (native, slang):
         names = {}
         for name in sorted(children.keys() - matched.keys()):
             canonical = canonical_child_path(name)
-            if canonical in names or canonical in matched:
+            if canonical in names or canonical in matched_canonical:
                 raise ValueError(
                     f"{instance}: ambiguous canonical child path {canonical}"
                 )

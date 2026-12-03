@@ -22,58 +22,58 @@
     },
     "generic_sample": {
       "description": "Complete production hierarchy preparation and representative proofs, including every variant whose child paths require normalization.",
-      "base": "61f82ce2dae2bc6a4ef84258253544f0b2a03957",
+      "base": "052f18beb24af61e639e5667b96a814c0dc2062a",
       "view": "generic",
       "yosys": "0.70",
       "module_variants": 927,
       "proven_module_variants": 16,
       "canonicalized_module_variants": 0,
       "proven_canonicalized_variants": 0,
-      "artifact_root": "tests/sim_build/frontend-r2/generic-prepare"
+      "artifact_root": "tests/sim_build/frontend-r3/generic-prepare"
     },
     "pa37_sample": {
       "description": "Complete production hierarchy preparation and representative proofs, including every variant whose child paths require normalization.",
-      "base": "61f82ce2dae2bc6a4ef84258253544f0b2a03957",
+      "base": "052f18beb24af61e639e5667b96a814c0dc2062a",
       "view": "pa37",
       "yosys": "0.70",
       "module_variants": 927,
       "proven_module_variants": 16,
       "canonicalized_module_variants": 0,
       "proven_canonicalized_variants": 0,
-      "artifact_root": "tests/sim_build/frontend-r2/pa37-prepare"
+      "artifact_root": "tests/sim_build/frontend-r3/pa37-prepare"
     },
     "xilinx_sample": {
       "description": "Complete production hierarchy preparation and representative proofs, including every variant whose child paths require normalization.",
-      "base": "61f82ce2dae2bc6a4ef84258253544f0b2a03957",
+      "base": "052f18beb24af61e639e5667b96a814c0dc2062a",
       "view": "xilinx",
       "yosys": "0.70",
       "module_variants": 935,
       "proven_module_variants": 18,
       "canonicalized_module_variants": 0,
       "proven_canonicalized_variants": 0,
-      "artifact_root": "tests/sim_build/frontend-r2/xilinx-prepare"
+      "artifact_root": "tests/sim_build/frontend-r3/xilinx-prepare"
     },
     "asic_sample": {
       "description": "Complete production hierarchy preparation and representative proofs, including every variant whose child paths require normalization.",
-      "base": "61f82ce2dae2bc6a4ef84258253544f0b2a03957",
+      "base": "052f18beb24af61e639e5667b96a814c0dc2062a",
       "view": "asic",
       "yosys": "0.70",
       "module_variants": 984,
       "proven_module_variants": 77,
       "canonicalized_module_variants": 33,
       "proven_canonicalized_variants": 33,
-      "artifact_root": "tests/sim_build/frontend-r2/asic-prepare"
+      "artifact_root": "tests/sim_build/frontend-r3/asic-prepare"
     },
     "vector_sample": {
       "description": "Complete production hierarchy preparation and representative proofs, including every variant whose child paths require normalization.",
-      "base": "61f82ce2dae2bc6a4ef84258253544f0b2a03957",
+      "base": "052f18beb24af61e639e5667b96a814c0dc2062a",
       "view": "vector",
       "yosys": "0.70",
       "module_variants": 1000,
       "proven_module_variants": 19,
       "canonicalized_module_variants": 0,
       "proven_canonicalized_variants": 0,
-      "artifact_root": "tests/sim_build/frontend-r2/vector-prepare"
+      "artifact_root": "tests/sim_build/frontend-r3/vector-prepare"
     }
   },
   "measurements": {
@@ -153,211 +153,212 @@
       "yosys_peak_mb": 419.64
     },
     "generic_native_elaboration": {
-      "seconds": 142.35,
+      "seconds": 111.73,
       "phase": "elaboration",
       "source": "generic_sample",
       "artifact": "generic/native/elaborate.log",
-      "yosys_peak_mb": 3187.2
+      "yosys_peak_mb": 3186.64
     },
     "generic_slang_elaboration": {
-      "seconds": 17.71,
+      "seconds": 14.85,
       "phase": "elaboration",
       "source": "generic_sample",
       "artifact": "generic/slang/elaborate.log",
-      "yosys_peak_mb": 1025.29
+      "yosys_peak_mb": 1027.6
     },
     "generic_largest_extraction": {
-      "seconds": 5.95,
+      "seconds": 4.43,
       "phase": "lowering",
       "source": "generic_sample",
-      "artifact": "generic/native/cut-sdp_block_ram_dc_init-85c0ed51283b01d1.log",
-      "yosys_peak_mb": 703.98
+      "artifact": "generic/native/cut-sdp_block_ram_dc_init-b6f7bb73789c284c.log",
+      "yosys_peak_mb": 703.24
     },
     "generic_largest_lowering": {
       "seconds": 0.04,
       "phase": "lowering",
       "source": "generic_sample",
       "artifact": "generic/sdp_block_ram_dc_init-4cb7efc50196d842/map_native.log",
-      "yosys_peak_mb": 28.43
+      "yosys_peak_mb": 28.01
     },
     "generic_largest_equivalence": {
-      "seconds": 0.22,
+      "seconds": 0.17,
       "phase": "equivalence",
       "source": "generic_sample",
       "artifact": "generic/sdp_block_ram_dc_init-b6f7bb73789c284c/prove.log"
     },
     "generic_largest_sat": {
-      "seconds": 0.27,
+      "seconds": 0.22,
       "phase": "proof",
       "source": "generic_sample",
       "artifact": "generic/sdp_block_ram_dc_init-b6f7bb73789c284c/sat_fallback.log",
-      "yosys_peak_mb": 28.32
+      "yosys_peak_mb": 27.9
     },
     "pa37_native_elaboration": {
-      "seconds": 170.92,
+      "seconds": 162.42,
       "phase": "elaboration",
       "source": "pa37_sample",
       "artifact": "pa37/native/elaborate.log",
-      "yosys_peak_mb": 3195.74
+      "yosys_peak_mb": 3200.45
     },
     "pa37_slang_elaboration": {
-      "seconds": 20.15,
+      "seconds": 24.51,
       "phase": "elaboration",
       "source": "pa37_sample",
       "artifact": "pa37/slang/elaborate.log",
-      "yosys_peak_mb": 1044.29
+      "yosys_peak_mb": 1047.18
     },
     "pa37_largest_extraction": {
-      "seconds": 5.54,
+      "seconds": 6.05,
       "phase": "lowering",
       "source": "pa37_sample",
-      "artifact": "pa37/native/cut-sdp_block_ram_dc_init-b6f7bb73789c284c.log",
-      "yosys_peak_mb": 706.8
+      "artifact": "pa37/native/cut-sdp_block_ram_dc_init-a0aba65b2cfc0eeb.log",
+      "yosys_peak_mb": 707.4
     },
     "pa37_largest_lowering": {
       "seconds": 0.04,
       "phase": "lowering",
       "source": "pa37_sample",
       "artifact": "pa37/sdp_block_ram_dc_init-4cb7efc50196d842/map_native.log",
-      "yosys_peak_mb": 28.52
+      "yosys_peak_mb": 28.54
     },
     "pa37_largest_equivalence": {
-      "seconds": 0.17,
+      "seconds": 0.22,
       "phase": "equivalence",
       "source": "pa37_sample",
-      "artifact": "pa37/sdp_block_ram_dc_init-b6f7bb73789c284c/prove.log"
+      "artifact": "pa37/branch_jump_unit-27356df2df51b1a0/prove.log",
+      "yosys_peak_mb": 27.58
     },
     "pa37_largest_sat": {
       "seconds": 0.32,
       "phase": "proof",
       "source": "pa37_sample",
       "artifact": "pa37/sdp_block_ram_dc_init-b6f7bb73789c284c/sat_fallback.log",
-      "yosys_peak_mb": 28.41
+      "yosys_peak_mb": 28.3
     },
     "xilinx_native_elaboration": {
-      "seconds": 189.3,
+      "seconds": 137.58,
       "phase": "elaboration",
       "source": "xilinx_sample",
       "artifact": "xilinx/native/elaborate.log",
-      "yosys_peak_mb": 3220.52
+      "yosys_peak_mb": 3220.73
     },
     "xilinx_slang_elaboration": {
-      "seconds": 20.32,
+      "seconds": 19.01,
       "phase": "elaboration",
       "source": "xilinx_sample",
       "artifact": "xilinx/slang/elaborate.log",
-      "yosys_peak_mb": 1127.71
+      "yosys_peak_mb": 1125.83
     },
     "xilinx_largest_extraction": {
-      "seconds": 6.31,
+      "seconds": 5.1,
       "phase": "lowering",
       "source": "xilinx_sample",
-      "artifact": "xilinx/native/cut-sdp_block_ram_dc_init-f3faf3eb254efb87.log",
-      "yosys_peak_mb": 711.5
+      "artifact": "xilinx/native/cut-sdp_block_ram_dc_init-85c0ed51283b01d1.log",
+      "yosys_peak_mb": 710.42
     },
     "xilinx_largest_lowering": {
       "seconds": 0.04,
       "phase": "lowering",
       "source": "xilinx_sample",
-      "artifact": "xilinx/sdp_block_ram_dc_init-06032036179bfb61/map_native.log",
-      "yosys_peak_mb": 28.2
+      "artifact": "xilinx/sdp_block_ram_dc_init-1b2958ebb3a500bc/map_native.log",
+      "yosys_peak_mb": 29.07
     },
     "xilinx_largest_equivalence": {
       "seconds": 0.12,
       "phase": "equivalence",
       "source": "xilinx_sample",
-      "artifact": "xilinx/sdp_block_ram_dc_init-b6f7bb73789c284c/prove.log"
+      "artifact": "xilinx/sdp_block_ram_dc_init-4cb7efc50196d842/prove.log"
     },
     "xilinx_largest_sat": {
-      "seconds": 0.37,
+      "seconds": 0.17,
       "phase": "proof",
       "source": "xilinx_sample",
-      "artifact": "xilinx/sdp_block_ram_dc_init-b6f7bb73789c284c/sat_fallback.log",
-      "yosys_peak_mb": 28.86
+      "artifact": "xilinx/sdp_block_ram_dc_init-4cb7efc50196d842/sat_fallback.log",
+      "yosys_peak_mb": 29.64
     },
     "asic_native_elaboration": {
-      "seconds": 99.78,
+      "seconds": 95.4,
       "phase": "elaboration",
       "source": "asic_sample",
       "artifact": "asic/native/elaborate.log",
-      "yosys_peak_mb": 3280.05
+      "yosys_peak_mb": 3282.11
     },
     "asic_slang_elaboration": {
-      "seconds": 16.15,
+      "seconds": 14.8,
       "phase": "elaboration",
       "source": "asic_sample",
       "artifact": "asic/slang/elaborate.log",
-      "yosys_peak_mb": 920.37
+      "yosys_peak_mb": 921.42
     },
     "asic_largest_extraction": {
-      "seconds": 6.73,
+      "seconds": 8.52,
       "phase": "lowering",
       "source": "asic_sample",
-      "artifact": "asic/native/cut-frost_sram_1w1r-a5750838fdb95bee.log",
-      "yosys_peak_mb": 624.65
+      "artifact": "asic/native/cut-frost_sram_1w1r-f2e70150e6169030.log",
+      "yosys_peak_mb": 625.98
     },
     "asic_largest_lowering": {
       "seconds": 0.07,
       "phase": "lowering",
       "source": "asic_sample",
       "artifact": "asic/frost_sram_1w1r-f2e70150e6169030/map_native.log",
-      "yosys_peak_mb": 28.91
+      "yosys_peak_mb": 28.44
     },
     "asic_largest_equivalence": {
-      "seconds": 8.74,
+      "seconds": 6.69,
       "phase": "equivalence",
       "source": "asic_sample",
-      "artifact": "asic/frost_sram_1w1r-febd223bcddb7355/prove.log",
-      "yosys_peak_mb": 116.52
+      "artifact": "asic/frost_sram_1w1r-f2e70150e6169030/prove.log",
+      "yosys_peak_mb": 208.37
     },
     "asic_largest_sat": {
-      "seconds": 0.87,
+      "seconds": 0.47,
       "phase": "proof",
       "source": "asic_sample",
       "artifact": "asic/frost_sram_1w1r-b54989eef5d7f019/sat_fallback.log",
-      "yosys_peak_mb": 36.15
+      "yosys_peak_mb": 35.05
     },
     "vector_native_elaboration": {
-      "seconds": 175.09,
+      "seconds": 137.66,
       "phase": "elaboration",
       "source": "vector_sample",
       "artifact": "vector/native/elaborate.log",
-      "yosys_peak_mb": 3540.96
+      "yosys_peak_mb": 3541.52
     },
     "vector_slang_elaboration": {
-      "seconds": 20.83,
+      "seconds": 19.31,
       "phase": "elaboration",
       "source": "vector_sample",
       "artifact": "vector/slang/elaborate.log",
-      "yosys_peak_mb": 1107.54
+      "yosys_peak_mb": 1102.91
     },
     "vector_largest_extraction": {
-      "seconds": 7.56,
+      "seconds": 5.83,
       "phase": "lowering",
       "source": "vector_sample",
-      "artifact": "vector/native/cut-sdp_block_ram_dc_init-f3faf3eb254efb87.log",
-      "yosys_peak_mb": 803.29
+      "artifact": "vector/native/cut-sdp_block_ram_dc_init-f3c0bd78f989cb99.log",
+      "yosys_peak_mb": 803.99
     },
     "vector_largest_lowering": {
       "seconds": 0.22,
       "phase": "lowering",
       "source": "vector_sample",
-      "artifact": "vector/vec_fma-c153f93a122f71a4/map_slang.log",
-      "yosys_peak_mb": 34.22
+      "artifact": "vector/vec_fma-c153f93a122f71a4/map_native.log",
+      "yosys_peak_mb": 33.77
     },
     "vector_largest_equivalence": {
-      "seconds": 10.14,
+      "seconds": 10.45,
       "phase": "equivalence",
       "source": "vector_sample",
       "artifact": "vector/vec_fma-c153f93a122f71a4/prove.log",
-      "yosys_peak_mb": 154.46
+      "yosys_peak_mb": 156.79
     },
     "vector_largest_sat": {
       "seconds": 0.27,
       "phase": "proof",
       "source": "vector_sample",
       "artifact": "vector/sdp_block_ram_dc_init-b6f7bb73789c284c/sat_fallback.log",
-      "yosys_peak_mb": 39.26
+      "yosys_peak_mb": 39.24
     }
   },
   "regressions": {

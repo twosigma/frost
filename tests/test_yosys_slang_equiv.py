@@ -122,6 +122,15 @@ def test_anonymous_generate_scopes_preserve_named_and_indexed_paths() -> None:
         "genblk1.u": ("genblk1.u", "genblk1.u"),
         "genblk2.u": ("genblk2.u", "genblk2.u"),
     }
+    assert paired_children(
+        {"genblk1.u": "a", "genblk2.u": "b", "genblk3.v": "a"},
+        {"genblk1.u": "a", "genblk2.u": "b", "genblk4.v": "a"},
+        "top",
+    ) == {
+        "genblk1.u": ("genblk1.u", "genblk1.u"),
+        "genblk2.u": ("genblk2.u", "genblk2.u"),
+        "v": ("genblk3.v", "genblk4.v"),
+    }
 
 
 @pytest.mark.parametrize("fault", ["none", "identity", "parameter"])
@@ -153,20 +162,58 @@ def test_generate_path_matching_retains_type_and_parameter_checks(fault: str) ->
         }
 
 
-def test_ambiguous_generate_scope_matches_are_rejected() -> None:
-    """A canonical path must identify exactly one child in each frontend."""
-    with pytest.raises(ValueError, match="ambiguous canonical child path"):
-        paired_children(
+@pytest.mark.parametrize(
+    ("native", "slang"),
+    [
+        pytest.param(
             {"genblk1.u_macro": "a", "genblk2.u_macro": "a"},
             {"u_macro": "a"},
-            "top",
-        )
-    with pytest.raises(ValueError, match="ambiguous canonical child path"):
-        paired_children(
+            id="unmatched-collapse",
+        ),
+        pytest.param(
             {"u_macro": "a", "genblk2.u_macro": "b"},
             {"u_macro": "a", "genblk3.u_macro": "b"},
-            "top",
-        )
+            id="plain-exact-sibling",
+        ),
+        pytest.param(
+            {"genblk1.u": "a", "genblk2.u": "b"},
+            {"genblk2.u": "a", "genblk3.u": "b"},
+            id="shifted-siblings",
+        ),
+        pytest.param(
+            {"genblk1.u": "a", "genblk2.u": "b"},
+            {"genblk1.u": "a", "genblk3.u": "b"},
+            id="anonymous-exact-sibling",
+        ),
+        pytest.param(
+            {"genblk1.u": "a", "genblk2.u": "b"},
+            {"genblk1.u": "a", "u": "b"},
+            id="anonymous-and-plain-sibling",
+        ),
+        pytest.param(
+            {"genblk1.u": "a", "genblk2.u": "b"},
+            {"genblk3.u": "a", "genblk4.u": "b"},
+            id="both-unmatched-collapse",
+        ),
+        pytest.param(
+            {"row[0].genblk1.genblk2.u": "a", "row[0].genblk3.u": "b"},
+            {"row[0].genblk1.genblk2.u": "a", "row[0].genblk4.u": "b"},
+            id="nested-scopes",
+        ),
+    ],
+)
+def test_ambiguous_generate_scope_matches_are_rejected(
+    native: dict[str, str], slang: dict[str, str]
+) -> None:
+    """A canonical path must identify exactly one child in each frontend."""
+    for ref, impl in ((native, slang), (slang, native)):
+        with pytest.raises(ValueError, match="ambiguous canonical child path"):
+            paired_children(ref, impl, "top")
+        ref_graph, impl_graph = graph(), graph()
+        ref_graph["platform_top"]["children"] = ref
+        impl_graph["platform_top"]["children"] = impl
+        with pytest.raises(ValueError, match="ambiguous canonical child path"):
+            paired_modules(ref_graph, impl_graph)
 
 
 def test_sv2v_receives_production_defines(tmp_path: Path) -> None:

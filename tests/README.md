@@ -2203,10 +2203,11 @@ direct child's ports. Exact child paths match first. Differing paths may
 match after removing unindexed anonymous `genblkN` scope components, as
 needed for the readers' different nesting of chained generate `else if`
 branches. Loop indices and instance names remain intact; missing or
-ambiguous matches fail. The inventory records each cell rename, which is
-applied before exposing child ports. Module identities, effective parameters
-and every child connection are still checked. Vendor primitive and SRAM
-library cells are external boundaries; their interfaces are compared.
+ambiguous matches fail. Normalized paths must also avoid the canonical
+paths of siblings already matched by exact path. The inventory records each
+cell rename, which is applied before exposing child ports. Module identities,
+effective parameters and every child connection are still checked. Vendor
+primitive and SRAM library cells are external boundaries; their interfaces are compared.
 The synthesis-empty AXI protocol
 monitors must contain no cells or processes and have only input ports in
 both designs. Their instances are omitted from parent proofs because they
