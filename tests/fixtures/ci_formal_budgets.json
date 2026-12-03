@@ -44,6 +44,9 @@
     },
     "local-current-main": {
       "description": "Successful pytest call durations from single-task invocations in the pinned frost image (frost:toolchain-linux) on 2026-12-03, using the merged proof models at 79787e6877063a8c1a66c9d1bca7daae79f4f837 (unchanged from main c623d50f2d5009fdfe91ee871d4303d720a713c3). No reuse markers were enabled; at most two tasks ran concurrently across separate containers."
+    },
+    "recorded-local-grant-histories": {
+      "description": "Successful pinned-container runner durations retained in formal/README.md and tests/test_run_formal.py on main at dbefa4ee2d246134985ef178c66a45b583cd9591 (PR #648)."
     }
   },
   "measurements": {
@@ -1055,6 +1058,158 @@
       "seconds": 14.66,
       "source": "ci-46098319719"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_amo_bmc]": {
+      "seconds": 205,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_amo_cover]": {
+      "seconds": 83,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_arrival_bmc]": {
+      "seconds": 137,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_arrival_cover]": {
+      "seconds": 154,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_attached_bmc]": {
+      "seconds": 219,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_attached_cover]": {
+      "seconds": 145,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_lr_bmc]": {
+      "seconds": 223,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_lr_cover]": {
+      "seconds": 72,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w1_l32_s0_bmc]": {
+      "seconds": 198,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w1_l32_s0_cover]": {
+      "seconds": 89,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w1_l32_s2_bmc]": {
+      "seconds": 226,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w1_l32_s2_cover]": {
+      "seconds": 96,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w1_l64_s2_bmc]": {
+      "seconds": 346,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w1_l64_s2_cover]": {
+      "seconds": 196,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l32_s0_bmc]": {
+      "seconds": 194,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l32_s0_cover]": {
+      "seconds": 148,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l32_s2_bmc]": {
+      "seconds": 194,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l32_s2_cover]": {
+      "seconds": 180,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l64_s0_bmc]": {
+      "seconds": 332,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l64_s0_cover]": {
+      "seconds": 260,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l64_s2_bmc]": {
+      "seconds": 342,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l64_s2_cover]": {
+      "seconds": 358,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_pair_bmc]": {
+      "seconds": 194,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_pair_cover]": {
+      "seconds": 151,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_pending_bmc]": {
+      "seconds": 443,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_pending_cover]": {
+      "seconds": 589,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_snapshot_bmc]": {
+      "seconds": 232,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_snapshot_cover]": {
+      "seconds": 181,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_upper_zero_bmc]": {
+      "seconds": 139,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_upper_zero_cover]": {
+      "seconds": 75,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_withdraw_s0_bmc]": {
+      "seconds": 293,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_withdraw_s0_cover]": {
+      "seconds": 339,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_withdraw_s2_bmc]": {
+      "seconds": 253,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_withdraw_s2_cover]": {
+      "seconds": 298,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_writeback_bmc]": {
+      "seconds": 229,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_writeback_cover]": {
+      "seconds": 172,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_routes_bmc]": {
+      "seconds": 215,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_routes_cover]": {
+      "seconds": 67,
+      "source": "recorded-local-grant-histories"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_array_coh_home_array_cover]": {
       "seconds": 2.74,
       "source": "ci-46098319719"
@@ -1566,6 +1721,30 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_forward_pins_coh_home_forward8_xilinx_prove]": {
       "seconds": 1.24,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_boundary32_cover]": {
+      "seconds": 25,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_boundary32_prove]": {
+      "seconds": 94,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_boundary64_cover]": {
+      "seconds": 42,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_boundary64_prove]": {
+      "seconds": 263,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_range32_prove]": {
+      "seconds": 19,
+      "source": "recorded-local-grant-histories"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_range64_prove]": {
+      "seconds": 36,
+      "source": "recorded-local-grant-histories"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_select_coh_seat_select_prove]": {
       "seconds": 1.34,

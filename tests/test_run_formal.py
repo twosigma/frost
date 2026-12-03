@@ -115,6 +115,50 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant", "cover"): 600,
     ("coherence_l1d_grant", "install_bmc"): 2100,
     ("coherence_l1d_grant", "prefetch_cover"): 300,
+    ("coherence_grant_history", "pair_cover"): 600,
+    ("coherence_grant_history", "pair_bmc"): 1800,
+    ("coherence_grant_history", "upper_zero_cover"): 600,
+    ("coherence_grant_history", "upper_zero_bmc"): 1800,
+    ("coherence_grant_history", "arrival_cover"): 600,
+    ("coherence_grant_history", "arrival_bmc"): 1800,
+    ("coherence_grant_history", "attached_cover"): 600,
+    ("coherence_grant_history", "attached_bmc"): 1800,
+    ("coherence_grant_history", "snapshot_cover"): 600,
+    ("coherence_grant_history", "snapshot_bmc"): 1800,
+    ("coherence_grant_history", "writeback_cover"): 600,
+    ("coherence_grant_history", "writeback_bmc"): 1800,
+    ("coherence_grant_history", "pending_cover"): 1800,
+    ("coherence_grant_history", "pending_bmc"): 1800,
+    ("coherence_grant_history", "lr_cover"): 600,
+    ("coherence_grant_history", "lr_bmc"): 1800,
+    ("coherence_grant_history", "amo_cover"): 600,
+    ("coherence_grant_history", "amo_bmc"): 1800,
+    ("coherence_grant_history", "withdraw_s0_cover"): 1200,
+    ("coherence_grant_history", "withdraw_s0_bmc"): 1800,
+    ("coherence_grant_history", "withdraw_s2_cover"): 1200,
+    ("coherence_grant_history", "withdraw_s2_bmc"): 1800,
+    ("coherence_grant_history", "matrix_w1_l32_s0_cover"): 1800,
+    ("coherence_grant_history", "matrix_w1_l32_s0_bmc"): 1800,
+    ("coherence_grant_history", "matrix_w1_l32_s2_cover"): 1800,
+    ("coherence_grant_history", "matrix_w1_l32_s2_bmc"): 1800,
+    ("coherence_grant_history", "matrix_w1_l64_s2_cover"): 1800,
+    ("coherence_grant_history", "matrix_w1_l64_s2_bmc"): 1800,
+    ("coherence_grant_history", "matrix_w4_l32_s0_cover"): 1800,
+    ("coherence_grant_history", "matrix_w4_l32_s0_bmc"): 1800,
+    ("coherence_grant_history", "matrix_w4_l32_s2_cover"): 1800,
+    ("coherence_grant_history", "matrix_w4_l32_s2_bmc"): 1800,
+    ("coherence_grant_history", "matrix_w4_l64_s0_cover"): 1800,
+    ("coherence_grant_history", "matrix_w4_l64_s0_bmc"): 1800,
+    ("coherence_grant_history", "matrix_w4_l64_s2_cover"): 1800,
+    ("coherence_grant_history", "matrix_w4_l64_s2_bmc"): 1800,
+    ("coherence_home_grant", "range32_prove"): 180,
+    ("coherence_home_grant", "range64_prove"): 180,
+    ("coherence_home_grant", "boundary32_prove"): 1200,
+    ("coherence_home_grant", "boundary64_prove"): 1200,
+    ("coherence_home_grant", "boundary32_cover"): 300,
+    ("coherence_home_grant", "boundary64_cover"): 300,
+    ("coherence_grant_routes", "cover"): 300,
+    ("coherence_grant_routes", "bmc"): 600,
     ("backing_btb", "bmc"): 1500,
     ("backing_btb", "bmc_four_way"): 2100,
     ("backing_btb", "cover"): 60,
@@ -571,7 +615,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_sc_wa.sby",
-        "Composed L1D, home engine, completions, arbiters and links prove SC GrantM writeback exclusion.",
+        "A one-endpoint L1D composed with the home and links proves SC GrantM writeback exclusion.",
         tasks=(
             "sc_wa_s0_prove",
             "sc_wa_s1_prove",
@@ -906,6 +950,65 @@ FORMAL_TARGETS = [
         "coherence_read_stream.sby",
         "Ascending demand streams stay within the look-ahead window and physical page.",
         tasks=("stream_prove", "stream_cover"),
+    ),
+    FormalTarget(
+        "coherence_grant_history.sby",
+        "Directed bounded grant histories check returned bytes, installations and withdrawal.",
+        tasks=(
+            "pair_cover",
+            "pair_bmc",
+            "upper_zero_cover",
+            "upper_zero_bmc",
+            "arrival_cover",
+            "arrival_bmc",
+            "attached_cover",
+            "attached_bmc",
+            "snapshot_cover",
+            "snapshot_bmc",
+            "writeback_cover",
+            "writeback_bmc",
+            "pending_cover",
+            "pending_bmc",
+            "lr_cover",
+            "lr_bmc",
+            "amo_cover",
+            "amo_bmc",
+            "withdraw_s0_cover",
+            "withdraw_s0_bmc",
+            "withdraw_s2_cover",
+            "withdraw_s2_bmc",
+            "matrix_w1_l32_s0_cover",
+            "matrix_w1_l32_s0_bmc",
+            "matrix_w1_l32_s2_cover",
+            "matrix_w1_l32_s2_bmc",
+            "matrix_w1_l64_s2_cover",
+            "matrix_w1_l64_s2_bmc",
+            "matrix_w4_l32_s0_cover",
+            "matrix_w4_l32_s0_bmc",
+            "matrix_w4_l32_s2_cover",
+            "matrix_w4_l32_s2_bmc",
+            "matrix_w4_l64_s0_cover",
+            "matrix_w4_l64_s0_bmc",
+            "matrix_w4_l64_s2_cover",
+            "matrix_w4_l64_s2_bmc",
+        ),
+    ),
+    FormalTarget(
+        "coherence_grant_routes.sby",
+        "Directed bounded checks of forwarded and redispatched resident grant bytes.",
+        tasks=("cover", "bmc"),
+    ),
+    FormalTarget(
+        "coherence_home_grant.sby",
+        "Grant classes at the home boundary with separately checked index bounds.",
+        tasks=(
+            "range32_prove",
+            "range64_prove",
+            "boundary32_prove",
+            "boundary64_prove",
+            "boundary32_cover",
+            "boundary64_cover",
+        ),
     ),
     FormalTarget(
         "coherence_l1d_grant.sby",
@@ -2766,6 +2869,154 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("pending_cover", "Reach a pending zero twin excluding a prefetch."),
+    (
+        "pending_bmc",
+        "Check returned and installed bytes for a pending zero twin excluding a prefetch.",
+    ),
+    ("lr_cover", "Reach a reserved load and local readback."),
+    (
+        "lr_bmc",
+        "Check returned and installed bytes for a reserved load and local readback.",
+    ),
+    (
+        "withdraw_s0_cover",
+        "Reach an absorbed dirty offer and successful SC with 0 link stages.",
+    ),
+    (
+        "withdraw_s0_bmc",
+        "Check bytes for an absorbed dirty offer and successful SC with 0 link stages.",
+    ),
+    (
+        "withdraw_s2_cover",
+        "Reach an absorbed dirty offer and successful SC with 2 link stages.",
+    ),
+    (
+        "withdraw_s2_bmc",
+        "Check bytes for an absorbed dirty offer and successful SC with 2 link stages.",
+    ),
+    (
+        "matrix_w1_l32_s0_cover",
+        "Reach borrowed-pair replacement with 1 way, 32-byte home lines and 0 link stages.",
+    ),
+    (
+        "matrix_w1_l32_s0_bmc",
+        "Check bytes for borrowed-pair replacement with 1 way, 32-byte home lines and 0 link stages.",
+    ),
+    (
+        "matrix_w1_l32_s2_cover",
+        "Reach borrowed-pair replacement with 1 way, 32-byte home lines and 2 link stages.",
+    ),
+    (
+        "matrix_w1_l32_s2_bmc",
+        "Check bytes for borrowed-pair replacement with 1 way, 32-byte home lines and 2 link stages.",
+    ),
+    (
+        "matrix_w1_l64_s2_cover",
+        "Reach borrowed-pair replacement with 1 way, 64-byte home lines and 2 link stages.",
+    ),
+    (
+        "matrix_w1_l64_s2_bmc",
+        "Check bytes for borrowed-pair replacement with 1 way, 64-byte home lines and 2 link stages.",
+    ),
+    (
+        "matrix_w4_l32_s0_cover",
+        "Reach borrowed-pair replacement with 4 ways, 32-byte home lines and 0 link stages.",
+    ),
+    (
+        "matrix_w4_l32_s0_bmc",
+        "Check bytes for borrowed-pair replacement with 4 ways, 32-byte home lines and 0 link stages.",
+    ),
+    (
+        "matrix_w4_l32_s2_cover",
+        "Reach borrowed-pair replacement with 4 ways, 32-byte home lines and 2 link stages.",
+    ),
+    (
+        "matrix_w4_l32_s2_bmc",
+        "Check bytes for borrowed-pair replacement with 4 ways, 32-byte home lines and 2 link stages.",
+    ),
+    (
+        "matrix_w4_l64_s0_cover",
+        "Reach borrowed-pair replacement with 4 ways, 64-byte home lines and 0 link stages.",
+    ),
+    (
+        "matrix_w4_l64_s0_bmc",
+        "Check bytes for borrowed-pair replacement with 4 ways, 64-byte home lines and 0 link stages.",
+    ),
+    (
+        "matrix_w4_l64_s2_cover",
+        "Reach borrowed-pair replacement with 4 ways, 64-byte home lines and 2 link stages.",
+    ),
+    (
+        "matrix_w4_l64_s2_bmc",
+        "Check bytes for borrowed-pair replacement with 4 ways, 64-byte home lines and 2 link stages.",
+    ),
+    (
+        "range32_prove",
+        "Prove the buffer and way-index interface with 32-byte home lines.",
+    ),
+    (
+        "range64_prove",
+        "Prove the buffer and way-index interface with 64-byte home lines.",
+    ),
+    (
+        "boundary32_prove",
+        "Prove grant classes using the checked index interface with 32-byte home lines.",
+    ),
+    (
+        "boundary32_cover",
+        "Reach load, LR, AMO, successful SC and zero grants with 32-byte home lines.",
+    ),
+    (
+        "boundary64_prove",
+        "Prove grant classes using the checked index interface with 64-byte home lines.",
+    ),
+    (
+        "boundary64_cover",
+        "Reach load, LR, AMO, successful SC and zero grants with 64-byte home lines.",
+    ),
+    (
+        "attached_cover",
+        "Reach a demand attached to a prefetch before grant installation.",
+    ),
+    ("attached_bmc", "Check attached-demand bytes and the installed prefetch sector."),
+    (
+        "snapshot_cover",
+        "Reach retained Modified data, downgrade, invalidation and regrant.",
+    ),
+    (
+        "snapshot_bmc",
+        "Check snapshot exclusion and the returned and installed regrant bytes.",
+    ),
+    (
+        "writeback_cover",
+        "Reach different-sector completion beside a blocked same-sector load.",
+    ),
+    (
+        "writeback_bmc",
+        "Check writeback ordering and the returned and installed sector bytes.",
+    ),
+    (
+        "pair_cover",
+        "Reach borrowed full-pair completion with dirty victims and readback.",
+    ),
+    ("pair_bmc", "Check full-pair installation and victim readback bytes."),
+    (
+        "upper_zero_cover",
+        "Reach an upper-sector demand followed by zero fallback and readback.",
+    ),
+    (
+        "upper_zero_bmc",
+        "Check the older demand and both zero sectors through installation and readback.",
+    ),
+    (
+        "arrival_cover",
+        "Reach zero arrival during prefetch selection and complete zero readback.",
+    ),
+    (
+        "arrival_bmc",
+        "Check prefetch refusal, zero installation and returned bytes at zero arrival.",
+    ),
     ("bmc_bits0", "Production cache maintenance with PTE RSW bits 0"),
     ("bmc_bits1", "Production cache maintenance with PTE RSW bits 1"),
     ("bmc_bits2", "Production cache maintenance with PTE RSW bits 2"),
@@ -2939,35 +3190,35 @@ SBY_TASKS = [
     ),
     (
         "sc_wa_s0_prove",
-        "Production L1D, home and links (0 stages): SC GrantM has no same-sector wb_live slot.",
+        "One-endpoint L1D, home and links (0 stages): SC GrantM has no same-sector wb_live slot.",
     ),
     (
         "sc_wa_s1_prove",
-        "Production L1D, home and links (1 stage): SC GrantM has no same-sector wb_live slot.",
+        "One-endpoint L1D, home and links (1 stage): SC GrantM has no same-sector wb_live slot.",
     ),
     (
         "sc_wa_s2_prove",
-        "Production L1D, home and links (2 stages): SC GrantM has no same-sector wb_live slot.",
+        "One-endpoint L1D, home and links (2 stages): SC GrantM has no same-sector wb_live slot.",
     ),
     (
         "sc_wa_s3_prove",
-        "Production L1D, home and links (3 stages): SC GrantM has no same-sector wb_live slot.",
+        "One-endpoint L1D, home and links (3 stages): SC GrantM has no same-sector wb_live slot.",
     ),
     (
         "sc_wa_s0_cover",
-        "Production L1D, home and links (0 stages): cover SC GrantM, PutM token, put_blocks, ProbeSnapshot and FillRecall.",
+        "One-endpoint L1D, home and links (0 stages): cover SC GrantM, PutM token, put_blocks, ProbeSnapshot and FillRecall.",
     ),
     (
         "sc_wa_s1_cover",
-        "Production L1D, home and links (1 stage): cover SC GrantM, PutM token, put_blocks, ProbeSnapshot and FillRecall.",
+        "One-endpoint L1D, home and links (1 stage): cover SC GrantM, PutM token, put_blocks, ProbeSnapshot and FillRecall.",
     ),
     (
         "sc_wa_s2_cover",
-        "Production L1D, home and links (2 stages): cover SC GrantM, PutM token, put_blocks, ProbeSnapshot and FillRecall.",
+        "One-endpoint L1D, home and links (2 stages): cover SC GrantM, PutM token, put_blocks, ProbeSnapshot and FillRecall.",
     ),
     (
         "sc_wa_s3_cover",
-        "Production L1D, home and links (3 stages): cover SC GrantM, PutM token, put_blocks, ProbeSnapshot and FillRecall.",
+        "One-endpoint L1D, home and links (3 stages): cover SC GrantM, PutM token, put_blocks, ProbeSnapshot and FillRecall.",
     ),
     ("link_credit1_cover", "A credit link delivers four messages."),
     ("link_mirror1_cover", "A mirrored link completes four handshakes."),
@@ -3092,9 +3343,9 @@ SBY_TASKS = [
         "reservation_prove",
         "Successful SC clears at installation; failed SC clears and discards.",
     ),
-    ("amo_bmc", "Local AMO dependency safety and bounded progress."),
+    ("amo_bmc", "AMO safety and bounded completion for the selected model."),
     ("sc_bmc", "Local SC dependency safety and bounded progress."),
-    ("amo_cover", "Local AMO release and pending control-entry stages."),
+    ("amo_cover", "Reach AMO release or readback in the selected model."),
     ("sc_cover", "Local SC retirement and pending control-entry stages."),
     (
         "coh_l1d_local_prove",
@@ -7558,6 +7809,14 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
+        "Coherence grant histories": (6, 180),
+        "Coherence grant ordering": (6, 180),
+        "Coherence grant speculative": (6, 210),
+        "Coherence grant withdrawal": (4, 150),
+        "Coherence grant one-way geometry": (6, 240),
+        "Coherence grant four-way 32": (4, 180),
+        "Coherence grant four-way 64": (4, 180),
+        "Coherence home grant contract": (8, 150),
         "Coherence L1D multi-endpoint grant": (4, 200),
         "Coherence L1D grant endpoint 1": (1, 330),
     }
@@ -15430,6 +15689,344 @@ def test_l1d_grant_installation_witness_model() -> None:
     assert not any(
         line.startswith("chformal -assert2assume") for line in bounded["[script]"]
     )
+
+
+def test_composed_grant_history_contracts() -> None:
+    """Keep real components, symbolic byte checks and matching reachable histories."""
+    root = Path(__file__).resolve().parents[1]
+    harness = (root / "formal/coherence_grant_history_formal.sv").read_text()
+    compact_harness = " ".join(harness.split())
+    controller = (root / "hw/rtl/lib/cache/coherence_l1d.sv").read_text()
+    for kind, members in (
+        (
+            "phase_t",
+            "Idle Lookup LookupWait Acquire Freeze Update UpdateWait ProbeAbsorb "
+            "ProbeReply LocalCheck LocalReadReady LocalWaitWrite LocalMerge "
+            "LocalRelease LocalFail",
+        ),
+        (
+            "operation_t",
+            "ReadOp StoreOp GrantOp ProbeOp MaintOp AtomicWriteOp SCOp PrefetchOp "
+            "LookaheadOp TwinOp",
+        ),
+    ):
+        declaration = re.search(
+            rf"typedef enum logic \[3:0\] \{{([^{{}}]+)\}} {kind};", controller
+        )
+        assert declaration is not None, kind
+        assert declaration.group(1).replace(",", " ").split() == members.split()
+    assert "PhaseLookupWait = 2, PhaseFreeze = 4, PhaseUpdate = 5;" in harness
+    assert "OpGrant = 2, OpLookahead = 8, OpTwin = 9;" in harness
+    assert "logic past_q = 0;" in harness and "rst = !past_q;" in harness
+    assert "past_q <= 1;" in compact_harness
+    assert (
+        "if (cluster.hart.active && cluster.hart.phase_q == PhaseLookupWait && "
+        "cluster.hart.array_valid && cluster.hart.operation_q == OpGrant && "
+        "!cluster.hart.selected_grant_store && cluster.hart.array_hit) "
+        "p_history_grant_keeps_modified : "
+        "assert (cluster.hart.array_state != coherence_pkg::Modified);"
+    ) in compact_harness
+    assert not re.search(r"\bassume\s*\(", harness)
+    assert "anyseq" not in harness
+    assert "anyconst" not in harness
+    for choice in ("warm", "pair", "word"):
+        assert f"{choice}_choice <= i_{choice}_choice;" in harness
+    for name in (
+        "p_history_grant_keeps_modified",
+        "p_history_response_bytes",
+        "p_history_install_state",
+        "p_history_pair_mask",
+        "p_history_zero_bytes",
+        "p_history_complete",
+        "p_history_memory_owner",
+        "p_history_choices_stable",
+        "p_history_attached_state",
+        "p_history_snapshot_exclusion",
+        "p_history_probe_install_bytes",
+        "p_history_writeback_exclusion",
+        "p_history_writeback_install_bytes",
+        "p_history_pending_conflict",
+        "p_history_pending_exclusion",
+        "p_history_sc_success",
+        "p_history_sc_grant_bytes",
+        "p_history_sc_install_bytes",
+        "p_history_atomic_grant_bytes",
+        "p_history_atomic_write_bytes",
+        "p_history_atomic_readback_local",
+    ):
+        assert re.search(rf"\b{name}\s*:\s*assert\s*\(", harness), name
+    assert re.search(r"parameter int unsigned CHECK_CYCLE = 380", harness)
+    for name in ("L1D_MISSES(8)", "L1D_STREAM_PREFETCH(1)", "L1D_FULL_LINE(1)"):
+        assert name in harness
+    cluster = (root / "hw/rtl/lib/cache/coherence_cluster_test_harness.sv").read_text()
+    assert "parameter bit ZERO_LINE = 1'b1" in controller
+    assert ".ZERO_LINE(" not in cluster
+    assert ".WITHDRAW_ABSORBED_W(LINK_STAGES != 0)" in cluster
+
+    assert (
+        "held_offer_pending_q[outgoing_write.put_id] <= !cluster.hart.i_w_ready;"
+    ) in harness
+    assert "held_offer_pending_q[cluster.hart.wb_select_q]" in harness
+    assert ".i_hold_write(HISTORY == 7 && LINK_STAGES != 0 && !absorbed_q)" in harness
+    assert "input logic i_hold_write = 1'b0" in cluster
+    for gate in (
+        "assign w_valid = l1d_w_valid && !i_hold_write;",
+        "assign l1d_w_ready = w_ready && !i_hold_write;",
+        "assign l1d_w_ready = write_ingress_ready && !i_hold_write;",
+        ".i_valid  (l1d_w_valid && !i_hold_write)",
+        ".o_ready  (write_ingress_ready)",
+    ):
+        assert gate in cluster
+    cases: list[tuple[int, str, int, dict[str, int]]] = [
+        (history, name, 400, {})
+        for history, name in enumerate(
+            (
+                "pair",
+                "upper_zero",
+                "arrival",
+                "attached",
+                "snapshot",
+                "writeback",
+                "pending",
+            )
+        )
+    ]
+    cases.extend(
+        (8, name, 400, {"READ_KIND": kind}) for name, kind in (("lr", 1), ("amo", 2))
+    )
+    cases.extend(
+        (7, f"withdraw_s{stages}", 400, {"LINK_STAGES": stages}) for stages in (0, 2)
+    )
+    cases.extend(
+        (
+            0,
+            f"matrix_w{ways}_l{line}_s{stages}",
+            800,
+            {
+                "WAYS": ways,
+                "LINE_BYTES": line,
+                "LINK_STAGES": stages,
+                "CHECK_CYCLE": 780,
+            },
+        )
+        for ways in (1, 4)
+        for line in (32, 64)
+        for stages in (0, 2)
+        if (ways, line, stages) != (1, 64, 0)
+    )
+    target = next(
+        target for target in FORMAL_TARGETS if target.name == "coherence_grant_history"
+    )
+    assert set(target.tasks) == {
+        name + suffix for _, name, _, _ in cases for suffix in ("_cover", "_bmc")
+    }
+    for history, name, depth, parameters in cases:
+        cover = formal_task_config("coherence_grant_history", name + "_cover")
+        bounded = formal_task_config("coherence_grant_history", name + "_bmc")
+        reads = []
+        for config, mode in ((cover, "cover"), (bounded, "bmc")):
+            options = dict(line.split(maxsplit=1) for line in config["[options]"])
+            assert options["mode"] == mode and options["depth"] == str(depth)
+            assert "skip" not in options
+            script = config["[script]"]
+            assert not any(
+                line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
+                for line in script
+            )
+            read = next(line for line in script if line.startswith("read_slang "))
+            assert f"-GHISTORY={history}" in read
+            for parameter, value in parameters.items():
+                assert f"-G{parameter}={value}" in read.split()
+            for source in (
+                "coherence_l1d.sv",
+                "coherence_array.sv",
+                "coherence_home.sv",
+                "coherence_link.sv",
+                "coherence_store_buffer.sv",
+            ):
+                assert source in read.split()
+            reads.append(read.replace("-GCOVER_MODE=1", "-GCOVER_MODE=0"))
+        assert reads[0] == reads[1]
+        assert "chformal -assert -remove" not in bounded["[script]"]
+        for name in (
+            "p_history_grant_keeps_modified",
+            "p_history_response_bytes",
+            "p_history_complete",
+        ):
+            assert (
+                f"select -assert-count 1 c:{name} t:$check %i r:FLAVOR=assert %i"
+            ) in bounded["[script]"]
+
+
+def test_composed_grant_routes_contract() -> None:
+    """Keep actual fill, waiter and resident paths with arbitrary image checks."""
+    root = Path(__file__).resolve().parents[1]
+    harness = (root / "formal/coherence_grant_routes_formal.sv").read_text()
+    compact = " ".join(harness.split())
+    assert not re.search(r"\bassume\s*\(|\banyconst\b|\banyseq\b", harness)
+    assert "image_q <= i_image;" in harness and "word_q <= i_word;" in harness
+    assert "input logic [511:0] i_image" in compact
+    assert "logic past_q = 0;" in compact and "wire rst = !past_q;" in compact
+    assert "past_q <= 1;" in compact and "if (cycle_q == 180)" in compact
+    assert (
+        "if (cluster.hart.active && cluster.hart.phase_q == 2 && cluster.hart.array_valid && "
+        "cluster.hart.operation_q == 2 && !cluster.hart.selected_grant_store && "
+        "cluster.hart.array_hit) p_routes_grant_keeps_modified : "
+        "assert (cluster.hart.array_state != coherence_pkg::Modified);"
+    ) in compact
+    for name in ("response_bytes", "install_bytes", "grant_keeps_modified", "complete"):
+        assert re.search(rf"\bp_routes_{name}\s*:\s*assert\s*\(", harness)
+    for observation in (
+        "fill_seats_q",
+        "fill_primary_q",
+        "waiting_addr",
+        "wake",
+        "work_valid",
+        "work_tid",
+        "forward_accept",
+        "result_valid",
+        "result_ready",
+    ):
+        assert "cluster.home." + observation in harness
+    assert (
+        "p_routes_complete : assert (&received_q && &installed_q && seated_q && woken_q && redispatched_q && forwarded_q && resident_q);"
+        in compact
+    )
+    assert (
+        "c_routes_complete : cover (&received_q && &installed_q && seated_q && woken_q && redispatched_q && forwarded_q && resident_q);"
+        in compact
+    )
+    cover = formal_task_config("coherence_grant_routes", "cover")
+    bounded = formal_task_config("coherence_grant_routes", "bmc")
+    reads = []
+    for config, mode in ((cover, "cover"), (bounded, "bmc")):
+        options = dict(line.split(maxsplit=1) for line in config["[options]"])
+        assert options["mode"] == mode and options["depth"] == "200"
+        assert "skip" not in options
+        script = config["[script]"]
+        assert not any(
+            line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
+            for line in script
+        )
+        reads.append(
+            next(line for line in script if line.startswith("read_slang ")).replace(
+                "-GCOVER_MODE=1", "-GCOVER_MODE=0"
+            )
+        )
+    assert reads[0] == reads[1]
+    assert "chformal -assert -remove" not in bounded["[script]"]
+    assert "select -assert-count 11 t:$check r:FLAVOR=assert %i" in bounded["[script]"]
+    assert (
+        "select -assert-count 1 c:p_routes_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
+        in bounded["[script]"]
+    )
+    assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+
+
+def test_home_grant_contract_model() -> None:
+    """Match the checked index interface to both grant-class consumers and covers."""
+    root = Path(__file__).resolve().parents[1]
+    harness = (root / "formal/coherence_home_grant_formal.sv").read_text()
+    compact = " ".join(harness.split())
+    for name in ("buffer", "result", "grant"):
+        assert re.search(rf"\bp_contract_{name}\s*:\s*assert\s*\(", harness)
+    assert "coherence_home #(" in harness
+    assert "coherence_home_control_harness" not in harness
+    assert "AddressBits" not in harness
+    for parameter in ("COMPLETIONS(3)", "RESULTS(2)", "FILLS(FILLS)", "WAYS(WAYS)"):
+        assert parameter in harness
+    for channel in ("d", "r", "w", "c"):
+        assert f".i_{channel}(i_{channel})" in harness
+    assert ".i_mem_resp_data(i_mem_data)" in harness
+    assert not re.search(r"\bassume\s*\(", harness.split("if (COVER_MODE)")[0])
+    for name in ("load", "lr", "amo", "sc", "zero"):
+        assert re.search(rf"\bc_contract_{name}\s*:\s*cover\s*\(", harness)
+    assert "for (genvar slot = 0; slot < 3; slot++)" in compact
+    assert "for (genvar index = 0; index < 2; index++)" in compact
+    assert "parameter int unsigned WAYS = 1" in compact
+    assert "parameter int unsigned FILLS = 2" in compact
+    for name, signal, bound in (
+        ("buffer_range", "completions.buffer_index_q[slot]", "3"),
+        ("resp_way", "array.o_resp_way", "WAYS"),
+        ("read_way", "row_request.way", "WAYS"),
+        ("update_way", "update_request.way", "WAYS"),
+        ("engine_way", "engine_way[index]", "WAYS"),
+        ("put_way", "put_way_q[index]", "WAYS"),
+        ("fill_way", "fill_way_q[index]", "WAYS"),
+    ):
+        assert (
+            f"p_interface_{name} : assert (int'(home.{signal}) < {bound});"
+        ) in compact
+    for name in ("grant_next", "grant_slot", "grant_buffer", "work_slot"):
+        assert re.search(rf"\bp_joint_{name}\s*:\s*assert\s*\(", harness)
+    for line_bytes in (32, 64):
+        leaf = formal_task_config("coherence_home_grant", f"range{line_bytes}_prove")
+        prove = formal_task_config(
+            "coherence_home_grant", f"boundary{line_bytes}_prove"
+        )
+        cover = formal_task_config(
+            "coherence_home_grant", f"boundary{line_bytes}_cover"
+        )
+        reads = []
+        for config, mode, depth in (
+            (leaf, "prove", "3"),
+            (prove, "prove", "4"),
+            (cover, "cover", "60"),
+        ):
+            options = dict(line.split(maxsplit=1) for line in config["[options]"])
+            assert options["mode"] == mode and options["depth"] == depth
+            assert "skip" not in options
+            script = config["[script]"]
+            assert not any(
+                line.startswith(("cutpoint ", "connect ")) for line in script
+            )
+            read = next(line for line in script if line.startswith("read_slang "))
+            assert f"-GLINE_BYTES={line_bytes}" in read.split()
+            assert "-DCOHERENCE_HOME_CONTROL" in read.split()
+            assert "coherence_home.sv" in read.split()
+            assert "coherence_home_control_harness.sv" not in read.split()
+            reads.append(read.replace(" -GCOVER_MODE=1", ""))
+            assert config["[files]"] == prove["[files]"]
+        assert reads[0] == reads[1] == reads[2]
+        for config in (leaf, cover):
+            assert not any(
+                line.startswith("chformal -assert2assume")
+                for line in config["[script]"]
+            )
+        assert [
+            line
+            for line in leaf["[script]"]
+            if line.startswith("chformal -assert -remove")
+        ] == [
+            "chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_interface_* %d"
+        ]
+        assert "select -assert-count 12 t:$check r:FLAVOR=assert %i" in leaf["[script]"]
+        assert [
+            line
+            for line in prove["[script]"]
+            if line.startswith("chformal -assert2assume")
+        ] == ["chformal -assert2assume c:*p_interface_*"]
+        assert not any(
+            line.startswith("chformal -assert -remove") for line in prove["[script]"]
+        )
+        for config in (leaf, prove):
+            assert (
+                "select -assert-count 4 t:$check r:FLAVOR=assume %i"
+                in config["[script]"]
+            )
+        assert (
+            "select -assert-count 16 t:$check r:FLAVOR=assume %i" in prove["[script]"]
+        )
+        assert "select -assert-min 700 t:$check r:FLAVOR=assert %i" in prove["[script]"]
+        assert (
+            "select -assert-count 12 c:*p_interface_* t:$check %i r:FLAVOR=assert %i"
+            in prove["[script]"]
+        )
+        assert (
+            "select -assert-count 5 c:*p_contract_* t:$check %i r:FLAVOR=assert %i"
+            in prove["[script]"]
+        )
+        assert "select -assert-count 5 t:$check r:FLAVOR=cover %i" in cover["[script]"]
 
 
 def test_l1d_grant_cases_complete() -> None:
