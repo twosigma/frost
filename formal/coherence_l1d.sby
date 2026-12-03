@@ -217,9 +217,9 @@ control_single: timeout 10800
 # Independent assertion groups on the original depth-40 model.
 coh_l1d_control_ownership_bmc: timeout 17520
 coh_l1d_control_grants_bmc: timeout 12120
-coh_l1d_control_probes_bmc: timeout 21000
-coh_l1d_control_stores_bmc: timeout 21000
-coh_l1d_control_paths_bmc: timeout 21000
+coh_l1d_control_probes_bmc: timeout 4860
+coh_l1d_control_stores_bmc: timeout 7380
+coh_l1d_control_paths_bmc: timeout 11460
 control_multi: timeout 18000
 # The seven assertion groups have no cross-partition assumptions. The grant
 # group is subdivided below without restricting histories. Other measured

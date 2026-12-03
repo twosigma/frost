@@ -1742,7 +1742,7 @@ jobs:
             pytest_filter: coherence_store_home_link_bmc_pressure
             timeout_minutes: 180
           # Independent assertion groups on the original depth-40 model.
-          # Each job uses its recorded plan; no group assumes another group.
+          # Each job declares its convention; no group assumes another group.
           - shard: Coherence L1D control ownership
             budget_convention: measured
             pytest_filter: coh_l1d_control_ownership_bmc
@@ -1752,17 +1752,17 @@ jobs:
             pytest_filter: coh_l1d_control_grants_bmc
             timeout_minutes: 270
           - shard: Coherence L1D control probes
-            budget_convention: measured
+            budget_convention: allowances
             pytest_filter: coh_l1d_control_probes_bmc
-            timeout_minutes: 360
+            timeout_minutes: 115
           - shard: Coherence L1D control stores
-            budget_convention: measured
+            budget_convention: allowances
             pytest_filter: coh_l1d_control_stores_bmc
-            timeout_minutes: 360
+            timeout_minutes: 170
           - shard: Coherence L1D control paths
-            budget_convention: measured
+            budget_convention: allowances
             pytest_filter: coh_l1d_control_paths_bmc
-            timeout_minutes: 360
+            timeout_minutes: 255
           # The three-endpoint control assertions have six non-grant groups
           # and the grant family below, all at the original depth.
           - shard: Coherence L1D multi-endpoint
@@ -2086,14 +2086,14 @@ jobs:
           # The other-sector depth-80 probe model has independent flow and
           # load-value tasks. The matching cover retains its original model.
           - shard: Store boundary probe launch other
-            budget_convention: measured
+            budget_convention: allowances
             pytest_filter: >-
               coherence_store_boundary and probe and other and not other_value
-            timeout_minutes: 360
+            timeout_minutes: 140
           - shard: Store boundary probe launch other value
             budget_convention: allowances
             pytest_filter: coherence_store_boundary_bmc_probe_kept_other_value
-            timeout_minutes: 300
+            timeout_minutes: 295
           - shard: Store boundary probe launch same
             budget_convention: measured
             pytest_filter: >-
