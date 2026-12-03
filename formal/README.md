@@ -370,7 +370,8 @@ while `bmc_intervening_other_flow`, `bmc_intervening_same_value` and
 
 The L1D control assertions run in five independent jobs for ownership,
 grants, probes, stores and paths, all at the original depth 40. Their
-provisional job limits are 360 minutes pending measurements. The three-endpoint control assertions
+completed measurements and limits are listed below; unmeasured groups retain
+360-minute jobs. The three-endpoint control assertions
 run across eight dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
 minutes, 79 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 42
 assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
@@ -738,7 +739,11 @@ The independent `bmc_probe_kept_other_value` task passed all 80 frames in
 artifact validation, with no reuse or queue pauses. Its 13,500-second limit
 exceeds 2.2 times that result. The 300-minute allowance-sized job charges
 13,500 + 600 = 14,100 seconds, below its 14,400-second policy threshold.
-The remaining groups retain provisional 21,000-second limits and measured
+The ownership and grants groups completed in 7,962.192 and 5,505.607 seconds.
+These totals conservatively include 2,106.009 and 4,479.927 seconds paused
+for host load. Their limits are 17,520 and 12,120 seconds. Ownership uses a
+305-minute measured-plan job; grants uses a 270-minute allowance-sized job.
+The remaining four groups retain provisional 21,000-second limits and measured
 plans pending completed measurements. Historical conjunction measurements
 are context and are not borrowed for successor groups.
 

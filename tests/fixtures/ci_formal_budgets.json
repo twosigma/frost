@@ -27,6 +27,13 @@
     "local-probe-value": {
       "description": "Successful complete runner invocation in the pinned frost image for the independent depth-80 p_load_value partition introduced by 185ec7ca2. No reuse or queue pauses. Elapsed seconds include invocation startup and artifact validation.",
       "sby_sha256": "38a32eba979c88679c9e9d7bbccbf79332efe4e069331f88e8f28ac5e84892dc"
+    },
+    "local-l1d-control": {
+      "description": "Successful complete runner invocations in the pinned frost image for independent depth-40 control partitions introduced by 185ec7ca2. No reuse. Elapsed includes startup, artifact validation and required host-load pauses; pauses remain charged conservatively.",
+      "sby_sha256": {
+        "coh_l1d_control_ownership_bmc": "26c0ae6c42ad0a83c52c514073a085fe539376110799bc31952c527d81e2696c",
+        "coh_l1d_control_grants_bmc": "26c0ae6c42ad0a83c52c514073a085fe539376110799bc31952c527d81e2696c"
+      }
     }
   },
   "measurements": {
@@ -1541,6 +1548,16 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_conflict_stream_prove]": {
       "seconds": 15.59,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_control_grants_bmc]": {
+      "seconds": 5505.607,
+      "source": "local-l1d-control",
+      "queue_paused_seconds": 4479.927
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_control_ownership_bmc]": {
+      "seconds": 7962.192,
+      "source": "local-l1d-control",
+      "queue_paused_seconds": 2106.009
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_cover]": {
       "seconds": 390.71,

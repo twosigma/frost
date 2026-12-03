@@ -1746,11 +1746,11 @@ jobs:
           - shard: Coherence L1D control ownership
             budget_convention: measured
             pytest_filter: coh_l1d_control_ownership_bmc
-            timeout_minutes: 360
+            timeout_minutes: 305
           - shard: Coherence L1D control grants
-            budget_convention: measured
+            budget_convention: allowances
             pytest_filter: coh_l1d_control_grants_bmc
-            timeout_minutes: 360
+            timeout_minutes: 270
           - shard: Coherence L1D control probes
             budget_convention: measured
             pytest_filter: coh_l1d_control_probes_bmc
