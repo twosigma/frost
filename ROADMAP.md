@@ -11,9 +11,8 @@ the RVA23U64 user profile and every RVA23S64 supervisor extension except H.
 status of each extension, and the fast suite checks it against the X3 build,
 its device tree and the test configurations.
 
-Ssstateen, the supervisor state-enable registers with their machine-level
-controls, is the one mandatory extension outside H still to add. After it,
-qualifying the profile needs wider floating-point and vector test coverage,
+All mandatory RVA23 extensions outside H are implemented. Qualifying the
+profile needs wider floating-point and vector test coverage,
 tests of the privilege and profile properties, and whole-core dependent-use
 qualification for Zkt and Zvkt. The [execution-unit proofs](formal/operand_independence.md)
 check operand-independent completion and local scheduling interfaces.
