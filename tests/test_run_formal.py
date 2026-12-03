@@ -6840,11 +6840,11 @@ def test_engine_guard_allows_complete_checking_options() -> None:
     assert not sby_engine_checking_gaps(texts)
 
 
-@pytest.mark.parametrize("bad_frame", [None, 0, 1, 2, 3, 4])
+@pytest.mark.parametrize("bad_frame", [None, 0, 1, 2, 3, 4, 5])
 def test_smtbmc_five_frame_batch_checks_every_base_frame(
     tmp_path: Path, bad_frame: int | None
 ) -> None:
-    """Keep all reset checks when batching the induction search."""
+    """Keep every base check and require induction beyond the reset window."""
     if shutil.which("sby") is None or shutil.which("boolector") is None:
         pytest.skip("SymbiYosys and Boolector are required")
     prop = "counter <= 3'd7" if bad_frame is None else f"counter != 3'd{bad_frame}"
@@ -6873,8 +6873,11 @@ def test_smtbmc_five_frame_batch_checks_every_base_frame(
     assert "Checking assertions in steps 0 to 4" in output, output
     if bad_frame is None:
         assert result.returncode == 0 and "DONE (PASS," in output, output
-    else:
+    elif bad_frame < 5:
         assert result.returncode != 0 and "DONE (FAIL," in output, output
+    else:
+        assert "Status returned by engine for basecase: pass" in output, output
+        assert result.returncode != 0 and "DONE (UNKNOWN," in output, output
 
 
 @pytest.mark.parametrize("target,task", sorted(FATAL_START_FRAME_TASKS))

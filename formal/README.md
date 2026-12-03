@@ -228,7 +228,7 @@ and `coh_l1d_stream_free_data_bmc` (read, grant, probe and hit-path checks,
 (store limits and exclusion, 10 minutes) and `coh_l1d_stream_data_prove`
 (grant, read, probe, snapshot and atomic checks, 39 minutes) partition
 the unbounded stream PDR assertions;
-`coh_l1d_local_cover` has 15 minutes and `coh_l1d_turn_cover` 20 minutes;
+`coh_l1d_local_cover` has 11 minutes and `coh_l1d_turn_cover` 20 minutes;
 `coh_l1d_stream_hold_bmc`, `coh_l1d_stream_free_nostore_bmc` and
 `coh_l1d_stream_free_nostore_hold_bmc` have 60 minutes each.
 The allowances of the zero stream tasks are at least 2.2 times, and those of
@@ -1063,7 +1063,7 @@ additions). The control BMCs and unbounded control proofs
 include the absorbed-PutM ownership, snapshot-image control and held-reply
 checks; the 163 unbounded PDR checks split without cross-partition
 assumptions into `coh_l1d_stream_store_prove` (4 store-limit and exclusion
-assertions, 7 minutes), `coh_l1d_stream_data_prove` (21 grant, read, probe,
+assertions, 10 minutes), `coh_l1d_stream_data_prove` (21 grant, read, probe,
 snapshot and atomic assertions, 39 minutes), and
 `coh_l1d_stream_prove` (138 remaining control assertions, 50 minutes);
 `coh_l1d_stream_snapshot_prove` proves the absorbed-PutM ownership
