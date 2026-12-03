@@ -57,13 +57,22 @@ async def test_parcels_metadata_and_backpressure(dut: Any) -> None:
         dut.i_rst.value = reset
         dut.i_flush.value = flush
         dut.i_push_valid.value = push
-        dut.i_push_count.value = push_count
+        dut.i_push_count.value = rng.randrange(8)
         dut.i_push_shift.value = shift
         dut.i_push_parcels.value = sum(
             v << (k * parcel_width) for k, v in enumerate(raw)
         )
         dut.i_push_meta.value = meta
-        dut.i_pop_count.value = pop
+        # Production uses both prepared interfaces. Poison the raw counts and
+        # vary the unused shape, including the zero taken shape, independently.
+        taken = bool(cycle & 1)
+        unused_shape = cycle % 8
+        dut.i_pop_count.value = rng.randrange(8)
+        dut.i_push_count_notaken.value = unused_shape if taken else push_count
+        dut.i_push_count_taken.value = push_count if taken else unused_shape
+        dut.i_push_taken.value = taken
+        dut.i_drain_hot_np.value = 1 << (rng.randrange(5) if push else pop)
+        dut.i_drain_hot_p.value = 1 << (pop if push else rng.randrange(5))
         await Timer(5, unit="ns")
         if cycle:
             assert int(dut.o_avail.value) == len(view), f"availability at {cycle}"
@@ -79,6 +88,15 @@ async def test_parcels_metadata_and_backpressure(dut: Any) -> None:
                     f"parcel {k} at {cycle}"
                 )
                 assert bool(last & (1 << k)) == is_last, f"last {k} at {cycle}"
+                expected_ctl = (
+                    (int((data & 3) != 3) << 3)
+                    | (((data >> 2) & 1) << 2)
+                    | (3 if (data >> 3) & 1 else 0)
+                )
+                assert (int(dut.o_view_ctl.value) >> (4 * k)) & 15 == expected_ctl
+            for k in range(4):
+                if k >= len(parcels):
+                    assert (int(dut.o_head_ctl.value) >> (4 * k)) & 15 == 0
             for k, (_, is_last) in enumerate(list(parcels)[:2]):
                 assert bool(int(dut.o_ring_last.value) & (1 << k)) == is_last
             assert int(dut.o_meta0.value) == (metadata[0] if metadata else meta)
