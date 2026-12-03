@@ -28,25 +28,33 @@ result bits and flags leave. Widths remain fixed until completion. An exact
 nine-register `vec_f2f` conversion precedes a widening add and its NV flag
 follows the result. This gives thirteen/fourteen registers through the
 widening unit before executor state overhead. Same-width operations bypass
-conversion. FP16 ordinary reductions and other arithmetic continue through
+conversion. FP16 sums, the other reductions and all other arithmetic use
 `vec_fp_lane`.
 
 `vec_fp_exec` selects this unit for `vfredosum` and `vfredusum` at FP32/FP64,
-and for `vfwredosum` and `vfwredusum`. Both unordered forms retain the same
-sequential evaluation and rounding as before. It forwards each rounded result
+and for `vfwredosum` and `vfwredusum`. The unordered forms use the same
+sequential evaluation and rounding as the ordered forms. It forwards each rounded result
 directly to the next same-width step within the current source-register snapshot.
 At register boundaries it
 returns to the existing read sequence. The next source and continuation
-decision are registered while the current add is in flight. Masked elements
+decision are registered while the current add is in flight, which needs at
+least two adder clocks; the adder has four or five (thirteen or fourteen
+when widening). Masked elements
 retain the previous accumulator and contribute no flags. Operand and result
 selection use the stable width and continuation state; result valid qualifies
-the next launch. Widening steps use the existing serial
-launch sequence. No reduction step moves ahead of its predecessor.
+the next launch. Widening steps use the serial launch sequence. No reduction
+step moves ahead of its predecessor. A sum occupies the executor exclusively:
+it starts after older FP instructions complete their writes, and younger FP
+instructions wait for its single write, so the two parallel lanes never run
+beside it.
 
-The cocotb `vec_ordered_add32/64` benches compare both arithmetic paths with
-SoftFloat, including odd-LSB halfway ties, both alignment operand orders and
+The cocotb `vec_ordered_add32/64` benches compare the dedicated adder and the
+reference `vec_fma` add operation with SoftFloat, including odd-LSB halfway ties, both alignment operand orders and
 both cancellation sign orders. `vec_fp_exec_v*` and `vec_fp_exec_reg_v*` check
 instruction semantics, masked and unmasked dependent launch intervals, and
-reset during ordered and unordered accumulation. `formal/vec_ordered_add.sby`
-compares the arithmetic and valid schedule with the existing add path over all operand
-encodings and legal rounding modes within its stated bound.
+reset during ordered and unordered accumulation; `vec_fp_overlap_v*` checks
+that sums stay exclusive among FP contexts. `formal/vec_ordered_add.sby`
+compares the arithmetic and valid schedule with the reference `vec_fma` add
+operation over all operand encodings and legal rounding modes within its stated
+bound, and `formal/vec_fp_stream.sby` proves that the executor keeps one sum
+addition in flight and feeds it the previous active element's rounded result.

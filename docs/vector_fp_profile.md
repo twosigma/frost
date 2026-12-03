@@ -220,8 +220,8 @@ loop estimate.
 ## Ranked changes and conditional ratio projections
 
 These are the historical profile scenarios. The accepted next sequence is
-[shared arithmetic, then instruction overlap](vector_fp_next.md). The separate
-ordered-reduction adder targets four or five stages and a four-to-five-cycle
+[shared arithmetic, then instruction overlap](vector_fp_next.md). The dedicated
+ordered-reduction adder uses four or five stages and a four-to-five-cycle
 recurrence; the three-stage ordered-addition scenario is the original estimate.
 
 The columns below change one measured component at a time. They are planning

@@ -54,7 +54,8 @@ The two-lane checkpoint first expands independent element arithmetic and
 conversions. Keep the existing serial path for ordered reductions, comparisons
 that update packed mask bytes, scalar moves, merges and slides. Ordered sums
 retain the exact accumulator dependency, rounding sequence and seed behavior;
-their adder is outside this change.
+FP32/FP64 sums use the dedicated ordered adder described in the
+[ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
 
 A future full-width checkpoint would extend unordered reductions to the lane bank.
 Use a fixed tree of adjacent element positions within each beat, followed by

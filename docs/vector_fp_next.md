@@ -26,10 +26,12 @@ lane flags still accumulate once into their owning instruction; masked slots
 never launch. Reset discards all valid markers.
 
 The executor's ordered reduction controller and rounding sequence remain
-unchanged. Its F/D additions also use the replacement core, so their recurrence
-gets shorter without reassociation. A dedicated ordered-reduction adder is
-separate work, targeting four or five stages and a four-to-five-cycle recurrence.
-The profile's three-stage ordered-addition column is a historical estimate.
+unchanged by this sequence. FP32/FP64 sums use the dedicated ordered adder,
+with four or five stages and a four-to-five-cycle recurrence (see the
+[ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md));
+FP16 sums and the min/max reductions use lane 0's arithmetic, including the
+replacement core. The profile's three-stage ordered-addition column is a
+historical estimate.
 
 Check the new adapter directly against SoftFloat at both widths, including
 mixed formats, signs, rounding modes, bubbles and reset, in addition to the
