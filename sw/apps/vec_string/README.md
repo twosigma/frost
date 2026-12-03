@@ -35,3 +35,28 @@ entries through the repository container. The quick selection retains directed
 first-byte, unsigned-character, alignment, strip-boundary, zero-length, and
 callable-entry checks. The Spike reference suite also runs each build at its
 own VLEN and the VLEN-128 executable at both wider widths.
+
+Recorded comparisons
+
+The [recorded counts](performance.json) retain all 53 benchmark rows and all
+15 string/memory pairs at VLEN 128, 256, and 512. One frozen executable per
+phase runs unchanged at all widths. Every original non-string address and
+size matches the reference image, and the checked non-string kernel bodies retain
+their instruction bytes. No longer string/memory vector count increases, and
+no other row becomes a loss or a tie after a strict reference win.
+
+The shared control image contains both implementations, shared buffers and
+scalar references, and the original measurement function. Each case and
+version boots separately and receives its selection over UART. Callbacks and
+assembly entries use 64-byte alignment for both versions. All scalar controls
+match exactly, and every candidate vector count is at most its reference
+count. Unchanged memory routines share one callback pointer.
+
+The recovered rows below show vector/scalar cycles. These nine pairs leave
+the exception list, reducing it from 114 to 105.
+
+| Kernel | VLEN 128 | VLEN 256 | VLEN 512 |
+|---|---:|---:|---:|
+| `memcmp_first_256` | 40/49 | 40/49 | 40/49 |
+| `strlen_empty` | 40/44 | 40/44 | 40/44 |
+| `strcpy_empty` | 33/42 | 33/42 | 33/42 |
