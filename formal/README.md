@@ -1715,6 +1715,11 @@ and that the announced next shadow value (`i_shadow_next`) arrives on the next
 cycle; simulation asserts the last three. The split shadow select that
 `cpu_ooo` enables (`SPLIT_SHADOW_STALL`) is checked in simulation only.
 
+The integrated local AMO cover (`coherent_local_atomic:amo_cover`) completed
+in 627.92 seconds with the registered admission and load selection changes.
+Its inner allowance is 2,100 seconds; the runner retains 2,400 seconds. The
+depth, engine, assumptions, assertions and four cover goals are unchanged.
+
 ### Reservation stations and the Tomasulo wrapper
 
 | Target | Checks |

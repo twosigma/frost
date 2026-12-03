@@ -71,6 +71,9 @@
     },
     "local-fetch-queue-redesign": {
       "description": "Successful pytest call durations from fresh single-task invocations in the pinned frost image (frost:toolchain-linux) with no reuse, at most two concurrent tasks across separate containers, each capped at 14 GiB (all six tasks peaked below 0.6 GiB)."
+    },
+    "local-admission-reader": {
+      "description": "Successful complete pinned-container reader invocation after the registered admission and load selection changes, including startup."
     }
   },
   "measurements": {
@@ -811,8 +814,8 @@
       "source": "ci-46098319719"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_guard_sources_prove]": {
-      "seconds": 2.92,
-      "source": "local-fetch-queue-redesign"
+      "seconds": 4.4,
+      "source": "local-issue-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_pair_prove]": {
       "seconds": 1.04,
@@ -3036,8 +3039,8 @@
       "source": "ci-46749865194"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_amo_cover]": {
-      "seconds": 493.23,
-      "source": "ci-46098319719"
+      "seconds": 627.92,
+      "source": "local-admission-reader"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_reservation_prove]": {
       "seconds": 3.33,
@@ -5957,10 +5960,6 @@
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_lq_prematch_age_bmc]": {
       "seconds": 73.38,
-      "source": "local-issue-repair"
-    },
-    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_guard_sources_prove]": {
-      "seconds": 4.4,
       "source": "local-issue-repair"
     }
   },
