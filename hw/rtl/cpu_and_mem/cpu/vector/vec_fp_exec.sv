@@ -78,6 +78,8 @@ module vec_fp_exec #(
     WRITE,
     ADVANCE,
     STREAM,
+    // DRAIN and BCAST_WRITE are never entered. DRAIN holds BCAST_FORMAT at
+    // the value 17 that the formal harnesses name.
     DRAIN,
     BCAST_FORMAT,
     BCAST_WRITE
@@ -142,7 +144,7 @@ module vec_fp_exec #(
   logic [15:0] broadcast_byte_q, broadcast_limit_q;
   // Two physical lanes share one register snapshot and one packed write port.
   // The aligned first beat masks off slots before vstart.
-  assign beat_idx = idx_q & ~16'(LANES - 1);
+  assign beat_idx = idx_q & ~(16'(LANES - 1));
   assign following_idx = stream_q ? beat_idx + 16'(LANES) : idx_q + 16'd1;
   assign group_end = ((following_idx << group_width) & 16'(Bytes - 1)) == 0;
   assign lane_ready = &(lane_readies | ~stream_active_q);
@@ -222,7 +224,7 @@ module vec_fp_exec #(
   assign incoming_overlap = incoming_broadcast || (incoming_stream &&
       i_insn[31:26] != 6'h20 && i_insn[31:26] != 6'h21 &&
       !(i_insn[31:26] == 6'h13 && i_insn[19:15] != 16));
-  assign broadcast_next = (broadcast_byte_q & ~16'(Bytes - 1)) + 16'(Bytes);
+  assign broadcast_next = (broadcast_byte_q & ~(16'(Bytes - 1))) + 16'(Bytes);
   assign broadcast_last = broadcast_next >= broadcast_limit_q;
   assign broadcast_grant = broadcast_pending_q && !stream_we_q;
   assign broadcast_enqueue = state == BCAST_FORMAT && broadcast_byte_q < broadcast_limit_q &&

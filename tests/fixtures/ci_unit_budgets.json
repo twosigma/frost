@@ -570,6 +570,7 @@
       "vec_unit_offhead_v256": 55
     },
     "reference_cases_per_configuration": 13260,
+    "additional_sum_cases_per_configuration": 900,
     "additional_overlap_cases_per_configuration": 180
   },
   "coverage_measurements": {

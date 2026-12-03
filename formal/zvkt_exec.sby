@@ -28,6 +28,8 @@ cover: timeout 600
 int128_cover: timeout 1200
 int256_cover: timeout 1200
 int512_cover: timeout 1800
+slide128_prove: timeout 240
+slide256_prove: timeout 240
 slide512_prove: timeout 240
 
 [engines]

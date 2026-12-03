@@ -2823,7 +2823,7 @@ selection. If the ceiling prevents the 1.8 multiplier, the recorded plan caps
 the selection's total cost.
 
 The other job families have a ceiling of 360 minutes, which is also the
-default for jobs without a configured timeout. In regular CI only the three cocotb
+default for jobs without a configured timeout. In regular CI only the five cocotb
 unit jobs use 360-minute limits.
 
 Give each program that boots OpenSBI its own BRAM-only shard with coverage,
@@ -2849,7 +2849,7 @@ The pytest markers:
 | --- | --- |
 | `cocotb` | Simulation targets |
 | `cocotb_unit` | Unit benches |
-| `cocotb_unit_a`, `cocotb_unit_b`, `cocotb_unit_c` | The unit benches of CI's first, second and third unit-test job |
+| `cocotb_unit_a` to `cocotb_unit_e` | The unit benches of CI's five unit-test jobs, A to E |
 | `cocotb_real_program` | Application tests |
 | `coremark_pro` | CoreMark-PRO workloads |
 | `synthesis` | Yosys checks |
@@ -2865,7 +2865,7 @@ Unit Tests A, B, C, D and E each run once on the BRAM axis with line, branch, co
 and toggle coverage, in regular CI and manual toggle runs. Their job limit is
 360 minutes. Keep each planned job below 288 minutes (80% of that limit),
 including setup and coverage uploads. Tests are assigned in
-`UNIT_TESTS_IN_JOB_B`, `UNIT_TESTS_IN_JOB_C` and `UNIT_TESTS_IN_JOB_D` in
+`UNIT_TESTS_IN_JOB_B`, `UNIT_TESTS_IN_JOB_C`, `UNIT_TESTS_IN_JOB_D` and `UNIT_TESTS_IN_JOB_E` in
 [test_run_cocotb.py](test_run_cocotb.py);
 every other collected unit bench joins A. Budget new benches before adding them
 to CI and move work to a lighter job when needed.

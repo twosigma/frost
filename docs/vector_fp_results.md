@@ -143,7 +143,7 @@ queues are empty, with head/tail positions 13 versus 11. Warm-up and fences
 drain work without resetting that position.
 
 At marker +119, shared arithmetic's normal address update to SQ slot 4 uses bank 0 and its
-early update to slot 8 uses bank 2; both succeed. instruction overlap instead uses slots 2 and 6,
+early update to slot 8 uses bank 2; both succeed. Instruction overlap instead uses slots 2 and 6,
 both in bank 0. Normal issue wins, leaving slot 6's address unknown until +130.
 At +126 the first input-byte load sees unknown-older-address mask zero versus
 `0x40`; at +128 only shared arithmetic permits and settles the load probe. Its first `lbu`

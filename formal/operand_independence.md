@@ -177,18 +177,18 @@ Covers are separate bounded reachability checks.
 | `zkt_scalar` `mul_direct_full` | 5 | 8 | 120 / 120 |
 | `zkt_products` | 3 | 3 | 60 / 60 |
 | `zvkt_lane` `lane` | 3 | 5 | 60 / 60 |
-| `zvkt_exec` `crypto128` | 8 | 57 | 180 / 600 |
-| `zvkt_exec` `crypto256` | 8 | 54 | 180 / 600 |
-| `zvkt_exec` `crypto512` | 11 | 64 | 180 / 600 |
-| `zvkt_exec` `int128` | 6 | 376 | 180 / 1200 |
+| `zvkt_exec` `crypto128` | 9 | 57 | 180 / 600 |
+| `zvkt_exec` `crypto256` | 10 | 54 | 180 / 600 |
+| `zvkt_exec` `crypto512` | 12 | 64 | 180 / 600 |
+| `zvkt_exec` `int128` | 7 | 376 | 180 / 1200 |
 | `zvkt_exec` `int256` | 11 | 405 | 180 / 1200 |
 | `zvkt_exec` `int512` | 13 | 678 | 180 / 1800 |
-| `zvkt_exec` `slide128` | 71 | 23 | 180 / 600 |
-| `zvkt_exec` `slide256` | 75 | 21 | 180 / 600 |
-| `zvkt_exec` `slide512` | 80 | 30 | 240 / 600 |
-| `zvkt_group` `group128` | 58 | 22 | 600 / 600 |
-| `zvkt_group` `group256` | 62 | 36 | 600 / 600 |
-| `zvkt_group` `group512` | 94 | 111 | 600 / 900 |
+| `zvkt_exec` `slide128` | 81 | 38 | 240 / 600 |
+| `zvkt_exec` `slide256` | 89 | 35 | 240 / 600 |
+| `zvkt_exec` `slide512` | 84 | 49 | 240 / 600 |
+| `zvkt_group` `group128` | 104 | 27 | 600 / 600 |
+| `zvkt_group` `group256` | 124 | 47 | 600 / 600 |
+| `zvkt_group` `group512` | 102 | 121 | 600 / 900 |
 | `zvkt_vtox` `move128` | 7 | 8 | 120 / 120 |
 | `zvkt_vtox` `move256` | 8 | 14 | 120 / 120 |
 | `zvkt_vtox` `move512` | 10 | 32 | 120 / 120 |
@@ -197,12 +197,14 @@ The `int512_cover` remeasurement took 678 seconds through the registered
 runner; its 1,800-second allowance provides 2.655 times that measurement.
 The FP slide and group rows, and the integer and crypto proofs, come from
 runs with the two-lane FP executor; the slide and group covers use the idle
-FP stand-ins. The smallest ratio of allowance to measurement across all
-tasks is 2.40 (`zvkt_exec:slide256_prove`, 75 seconds against 180 seconds).
+FP stand-ins. The slide and group rows keep the longest of several runs on
+a loaded host, the slide proofs including an independent rerun. The
+smallest ratio of allowance to measurement across all tasks is 2.65
+(`zvkt_exec:int512_cover`, 678 seconds against 1800 seconds).
 
 The `Operand independence` CI shard selects exactly 46 cases. The sum of
-all task allowances is 264 minutes; adding ten minutes for setup gives
-274 minutes (76.1%) of the 360-minute job limit, below its 80% cap. Fast tests
+all task allowances is 266 minutes; adding ten minutes for setup gives
+276 minutes (76.7%) of the 360-minute job limit, below its 80% cap. Fast tests
 enforce that selection, matching SBY/runner limits, and the per-task
 2.2-times margin.
 

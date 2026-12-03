@@ -7299,7 +7299,7 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in jobs A through D.
+# CI runs the unit benches in jobs A through E.
 # The benches below carry cocotb_unit_b, cocotb_unit_c, cocotb_unit_d or cocotb_unit_e;
 # every other bench carries cocotb_unit_a. The fast shard check charges each bench against
 # fixtures/ci_unit_budgets.json and requires every job to stay below 288
