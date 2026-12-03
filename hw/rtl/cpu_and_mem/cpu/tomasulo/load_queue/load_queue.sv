@@ -1416,8 +1416,8 @@ module load_queue #(
     always_ff @(posedge i_clk) begin
       select_q <= i_pre_issue_sel;
     end
-    // The select arrives early, so the named candidate's match is chosen
-    // before the edge and registered; reset and full flush zero it.
+    // Capture the selected match in each half and the final half-select
+    // together. Reset and full flush zero both captured matches.
     if (1'b1) begin : gen_coherent_candidate_select
       wire [DEPTH*NumCandidates-1:0] candidates_flat;
       for (genvar candidate = 0; candidate < NumCandidates; candidate++) begin : gen_flat

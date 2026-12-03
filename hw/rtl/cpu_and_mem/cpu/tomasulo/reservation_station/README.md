@@ -133,6 +133,11 @@ Index is not age: allocation reuses the lowest free entry, so a younger
 instruction can sit below an older one. INT_RS finds that entry in two
 levels, the lowest ready entry in each group of four and then the lowest
 group that has one, which gives the same index as a serial priority encoder.
+Each entry resolves its operand-source priority before this selection: lane 0,
+then lane 1, then CDB or resident/repair data. The same group winner selects
+those source enables and the resident value. The final data bus combines the
+enabled sources without another forwarding-priority decision after selection.
+Coincident CDB matches retain the existing bitwise OR of their values.
 
 An entry issues when it is ready, `i_fu_ready` is high, and the stage-2
 register is empty or being emptied this cycle. At the clock edge the entry
