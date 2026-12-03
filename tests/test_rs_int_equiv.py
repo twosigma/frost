@@ -94,7 +94,7 @@ def test_rs_int_equiv_configuration_and_commands() -> None:
 
 @pytest.mark.parametrize(
     ("task", "measured_s", "allowance_s"),
-    [("prove", 762, 1800), ("cover", 265, 900)],
+    [("prove", 381, 1800), ("cover", 161, 900)],
 )
 def test_rs_int_equiv_measured_limits(
     task: str, measured_s: int, allowance_s: int
