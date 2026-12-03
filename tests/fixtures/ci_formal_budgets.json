@@ -80,6 +80,9 @@
     },
     "local-admission-cover-partitions": {
       "description": "Successful complete registered pytest invocations in the pinned frost image after separating the concrete admission-reopening cover. Includes startup and artifact qualification; all original assumptions and free inputs remain."
+    },
+    "local-complete-reader": {
+      "description": "Successful complete registered pytest invocation in the pinned frost image after the admission and fetch changes, including startup and artifact qualification. Larger prior measurements are retained."
     }
   },
   "measurements": {
@@ -2901,8 +2904,8 @@
       "source": "local-proof-additions"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_selector16_prove]": {
-      "seconds": 99.28,
-      "source": "ci-46749865194"
+      "seconds": 160.39,
+      "source": "local-complete-reader"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_selector4_prove]": {
       "seconds": 2.17,
