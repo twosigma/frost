@@ -575,9 +575,11 @@ module if_stage #(
   assign f0_btb_valid = f0_pred_en && btb_taken_raw;
   // Keep the entry line complete. Later crossings also request word 1 for
   // a launched prediction beyond word 0, avoiding a cancellation and replay.
-  assign o_fetch_need_word1 = (&pc[$clog2(FETCH_LINE_BYTES)-1:2]) &&
+  assign o_fetch_need_word1 = (&pc[$clog2(
+      FETCH_LINE_BYTES
+  )-1:2]) &&
       (!pc_realign_allowed || (f0_btb_valid && !btb_is_span &&
-      (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed))));
+                               (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed))));
   assign f0_btb_steer_now = f0_pred_en && btb_steer_raw;
 
   // Precompute word+1, word+2, and per-word candidate link addresses and
@@ -1694,7 +1696,8 @@ module if_stage #(
       f1_req_q.span_veto <= f0_span_fault_veto;
       f1_req_q.btb_veto <= f0_span_fault_veto || (&pc[$clog2(
           FETCH_LINE_BYTES
-      )-1:2] && pc_realign_allowed && (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed)));
+      )-1:2] && pc_realign_allowed &&
+          (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed)));
       f1_req_q.span_tail <= i_instr_valid && f0_span_btb_fire;
       f1_req_q.btb_taken <= f0_btb_valid;
       f1_req_q.btb_is_span <= f0_btb_valid && btb_is_span;

@@ -2605,7 +2605,14 @@ FORMAL_TARGETS = [
         "if_prediction_walk_past.sby",
         "Decoupled fetch stage enforces response width, false-BTB resteer, slot-2 ordering, drain-availability exactness and emitted PC continuity; "
         "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region",
-        tasks=("bmc", "prove_queue_source", "continuity", "cover", "width_prove", "width_cover"),
+        tasks=(
+            "bmc",
+            "prove_queue_source",
+            "continuity",
+            "cover",
+            "width_prove",
+            "width_cover",
+        ),
     ),
     FormalTarget(
         "fetch_parcel_queue.sby",
@@ -7534,7 +7541,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "prove_slot1_sources",
         ],
         "if_prediction_walk_past": [
-            "prove_queue_source", "bmc", "width_prove", "width_cover"
+            "prove_queue_source",
+            "bmc",
+            "width_prove",
+            "width_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],

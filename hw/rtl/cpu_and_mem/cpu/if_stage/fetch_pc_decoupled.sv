@@ -305,9 +305,9 @@ module fetch_pc_decoupled #(
       o_fetch_cached_retarget <= 1'b0;
     end else begin
       if (pc_update_en) begin
-        pc_q              <= next_pc_load;
+        pc_q <= next_pc_load;
         if (!npc_sel[13]) o_realign_allowed <= 1'b0;
-        else if (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES/4 - 2))
+        else if (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2))
           o_realign_allowed <= 1'b1;
         pc_tage_lookup_q  <= next_pc_load[riscv_pkg::TageLookupHiBit:2];
         pc_even_btb_idx_q <= next_even_btb_idx;
