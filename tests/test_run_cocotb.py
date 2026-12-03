@@ -6913,6 +6913,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Negative probe: trip nic_engine assertion control under selective visibility",
         include_in_pytest=False,
     ),
+    # Completion-owner controls invoked by tests/test_frost_signal_visibility.py.
+    "completion_owner_drop_debug": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_completion_owner",
+        hdl_toplevel_module="frost",
+        app_name="debug_target",
+        verilator_extra_args=("../verif/cocotb_tests/completion_owner.vlt",),
+        extra_env=(("FROST_TEST_COMPLETION_DROP", "debug"),),
+        description="Negative probe: drop INT RS admission during debug execution",
+        include_in_pytest=False,
+    ),
+    "completion_owner_drop_step": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_completion_owner",
+        hdl_toplevel_module="frost",
+        app_name="debug_target",
+        verilator_extra_args=("../verif/cocotb_tests/completion_owner.vlt",),
+        extra_env=(("FROST_TEST_COMPLETION_DROP", "step"),),
+        description="Negative probe: drop INT RS admission during step execution",
+        include_in_pytest=False,
+    ),
     # Negative probe invoked by tests/test_frost_signal_visibility.py: the
     # bench never answers the external AXI4-Lite window, so a device store
     # there holds the interrupt shield after the cached stores ahead of it
