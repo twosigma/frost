@@ -418,8 +418,8 @@ and the two ALUs.
   memory such as UltraRAM so that refresh traffic stays off DDR, with a
   clock-domain crossing from the SoC clock to the pixel clock. It needs a
   board or bridge board with an HDMI output.
-- Enough timing margin at 322.265625 MHz that a single default placement
-  meets timing. Changes held for that work:
+- Preserve implementation margin as the default configuration evolves. Changes
+  held for that work:
   - Revisit the path from the coherence completion endpoint's registered
     phase to the L1 data cache's read-wait flags when working on this
     clock target.
