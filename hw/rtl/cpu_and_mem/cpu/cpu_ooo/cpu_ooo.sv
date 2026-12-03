@@ -1194,6 +1194,7 @@ module cpu_ooo #(
   // vec_lmul_legality's classes of the dispatch slot-1 instruction, and
   // slot 2's vector-encoding flag for dispatch's slot-2 interlock
   logic [3:0] dispatch_vec_lmul_illegal;
+  logic [2:0] dispatch_vec_exception_checks;
   logic [3:0] dispatch_slot1_rs_select;
   logic dispatch_slot2_is_vector;
   // Vector arithmetic may dispatch: the vtype is known and, with the unit,
@@ -1406,6 +1407,20 @@ module cpu_ooo #(
       // flag beside the shadow slice, from each producer copy's own packet
       logic [3:0] producer_vlc, producer_vlc_next, producer_vlc_next_go, producer_vlc_next_hold;
       logic [3:0] queue_vlc, queue_vlc_next;
+      logic [2:0] producer_vec_exc, producer_vec_exc_next;
+      logic [2:0] producer_vec_exc_next_go, producer_vec_exc_next_hold;
+      logic [2:0] queue_vec_exc;
+      /* verilator lint_off UNUSEDSIGNAL */
+      logic [2:0] queue_vec_exc_next;
+      /* verilator lint_on UNUSEDSIGNAL */
+      assign producer_vec_exc = riscv_pkg::vector_exception_checks(decoded_packet, VECTOR);
+      assign producer_vec_exc_next = riscv_pkg::vector_exception_checks(
+          decoded_packet_next, VECTOR);
+      assign producer_vec_exc_next_go = riscv_pkg::vector_exception_checks(
+          decoded_packet_next_go, VECTOR);
+      assign producer_vec_exc_next_hold = riscv_pkg::vector_exception_checks(
+          decoded_packet_next_hold, VECTOR);
+      assign dispatch_vec_exception_checks = queue_vec_exc;
       logic producer_s2_vec, producer_s2_vec_next;
       logic producer_s2_vec_next_go, producer_s2_vec_next_hold;
       /* verilator lint_off UNUSEDSIGNAL */
@@ -1693,7 +1708,7 @@ module cpu_ooo #(
       decoded_bundle_queue #(
           .DEPTH(DECODED_QUEUE_DEPTH),
           .WIDTH(2 * $bits(decoded_packet)),
-          .SHADOW_WIDTH(2 * $bits(producer_ctrl) + $bits(producer_vlc) + 1),
+          .SHADOW_WIDTH(2 * $bits(producer_ctrl) + $bits(producer_vlc) + 4),
           .SPLIT_SHADOW_STALL(1'b1),
           .STALL_LATE_COPIES(riscv_pkg::FetchPaHoldCopies)
       ) u_queue (
@@ -1703,17 +1718,22 @@ module cpu_ooo #(
           .i_advance(!pipeline_ctrl.stall),
           .i_valid(pd_valid_q && (decoded_packet.is_real || decoded_packet_2.is_real)),
           .i_packet({decoded_packet_2, decoded_packet}),
-          .i_shadow({producer_s2_vec, producer_vlc, producer_ctrl_2, producer_ctrl}),
+          .i_shadow({
+            producer_vec_exc, producer_s2_vec, producer_vlc, producer_ctrl_2, producer_ctrl
+          }),
           .i_shadow_next({
-            producer_s2_vec_next, producer_vlc_next, producer_ctrl_next_2, producer_ctrl_next
+            producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
+            producer_ctrl_next_2, producer_ctrl_next
           }),
           .i_shadow_next_go({
+            producer_vec_exc_next_go,
             producer_s2_vec_next_go,
             producer_vlc_next_go,
             producer_ctrl_next_go_2,
             producer_ctrl_next_go
           }),
           .i_shadow_next_hold({
+            producer_vec_exc_next_hold,
             producer_s2_vec_next_hold,
             producer_vlc_next_hold,
             producer_ctrl_next_hold_2,
@@ -1727,8 +1747,11 @@ module cpu_ooo #(
           .o_full(decoded_queue_full),
           .o_valid(queue_valid),
           .o_packet({queue_packet_2, queue_packet}),
-          .o_shadow({queue_s2_vec, queue_vlc, queue_ctrl_2, queue_ctrl}),
-          .o_shadow_next({queue_s2_vec_next, queue_vlc_next, queue_ctrl_next_2, queue_ctrl_next}),
+          .o_shadow({queue_vec_exc, queue_s2_vec, queue_vlc, queue_ctrl_2, queue_ctrl}),
+          .o_shadow_next({
+            queue_vec_exc_next, queue_s2_vec_next, queue_vlc_next,
+            queue_ctrl_next_2, queue_ctrl_next
+          }),
           .o_indirect_pending(decoded_queue_indirect_pending)
       );
 `ifndef SYNTHESIS
@@ -1797,6 +1820,12 @@ module cpu_ooo #(
         assign dispatch_slot1_rs_select = '0;
       end
 `ifndef SYNTHESIS
+      always_ff @(posedge i_clk) begin
+        if (reset_seen_q && !i_rst && queue_valid) begin
+          p_queue_exception_classes_exact :
+          assert (queue_vec_exc == riscv_pkg::vector_exception_checks(queue_packet, VECTOR));
+        end
+      end
       // The shadow moves whole words, so its legality and slot-2 vector bits
       // stay those of its own instructions once reset has loaded it.
       logic [3:0] queue_vlc_check;
@@ -1992,6 +2021,7 @@ module cpu_ooo #(
       assign decoded_queue_indirect_pending = 1'b0;
       assign decoded_queue_valid = 1'b0;
       assign dispatch_slot1_rs_select = '0;
+      assign dispatch_vec_exception_checks = '0;
       assign from_id_to_ex = decoded_packet;
       assign from_id_to_ex_2 = decoded_packet_2;
       vec_lmul_legality u_vlc (
@@ -3254,6 +3284,7 @@ module cpu_ooo #(
       .VECTOR(VECTOR),
       .SLOT2_VALID_FROM_BUNDLE(DECODED_QUEUE_DEPTH > 0),
       .REGISTERED_QUEUE_CLASSES(VECTOR && DECODED_QUEUE_DEPTH > 0),
+      .QUEUED_EXCEPTION_CLASSES(DECODED_QUEUE_DEPTH > 0),
       // The int_rf_dispatch_* reads below also feed the RAT's regfile-data
       // inputs, which is the contract RAW_INT_RF_VALUES needs.
       .RAW_INT_RF_VALUES(1'b1)
@@ -3263,6 +3294,7 @@ module cpu_ooo #(
       .i_vec_restart_ok(vec_restart_ok),
       .i_slot1_rs_select(dispatch_slot1_rs_select),
       .i_vec_lmul_illegal(dispatch_vec_lmul_illegal),
+      .i_vec_exception_checks(dispatch_vec_exception_checks),
       .i_vec_vstart_nonzero(vec_vstart_nonzero),
       .i_slot2_is_vector(dispatch_slot2_is_vector),
       .i_clk,
