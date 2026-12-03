@@ -1131,22 +1131,22 @@ predictor and ownership tasks.
 | `fetch_shadow_capture` | `cover_pair_direct` | 54.82 | 150 |
 | `fetch_shadow_capture` | `prove_pair_uncached` | 6.22 | 60 |
 | `fetch_shadow_capture` | `cover_pair_uncached` | 12.23 | 60 |
-| `if_prediction_walk_past` | `bmc` | 278.00 | 660 |
-| `if_prediction_walk_past` | `prove_queue_source` | 225.00 | 540 |
-| `if_prediction_walk_past` | `continuity` | 564.00 | 1,320 |
-| `if_prediction_walk_past` | `cover` | 22.00 | 60 |
-| `if_prediction_walk_past` | `width_prove` | 14.46 | 240 |
-| `if_prediction_walk_past` | `width_cover` | 23.50 | 120 |
-| `predictor_fetch_contract` | `bmc` | 75.00 | 180 |
-| `predictor_fetch_contract` | `cover` | 62.00 | 180 |
-| `predictor_fetch_contract` | `cover_backing` | 388.71 | 900 |
-| `predictor_fetch_contract` | `prove_addresses` | 32.00 | 120 |
-| `predictor_fetch_contract` | `prove_buffer_source` | 481.00 | 1,200 |
-| `predictor_fetch_contract` | `prove_order` | 50.00 | 120 |
-| `predictor_fetch_contract` | `prove_queue_sideband` | 798.00 | 1,800 |
-| `predictor_fetch_contract` | `prove_slot1_sources` | 52.00 | 480 |
-| `predictor_fetch_contract` | `prove_slot2_sources` | 63.00 | 480 |
-| `predictor_fetch_contract` | `prove_targets` | 22.00 | 60 |
+| `if_prediction_walk_past` | `bmc` | 539.96 | 1,200 |
+| `if_prediction_walk_past` | `prove_queue_source` | 368.20 | 840 |
+| `if_prediction_walk_past` | `continuity` | 466.82 | 1,320 |
+| `if_prediction_walk_past` | `cover` | 14.72 | 60 |
+| `if_prediction_walk_past` | `width_prove` | 13.31 | 240 |
+| `if_prediction_walk_past` | `width_cover` | 34.63 | 120 |
+| `predictor_fetch_contract` | `bmc` | 39.41 | 180 |
+| `predictor_fetch_contract` | `cover` | 34.42 | 180 |
+| `predictor_fetch_contract` | `cover_backing` | 233.92 | 900 |
+| `predictor_fetch_contract` | `prove_addresses` | 22.62 | 120 |
+| `predictor_fetch_contract` | `prove_buffer_source` | 336.57 | 1,200 |
+| `predictor_fetch_contract` | `prove_order` | 22.53 | 120 |
+| `predictor_fetch_contract` | `prove_queue_sideband` | 469.90 | 1,800 |
+| `predictor_fetch_contract` | `prove_slot1_sources` | 30.88 | 480 |
+| `predictor_fetch_contract` | `prove_slot2_sources` | 36.59 | 480 |
+| `predictor_fetch_contract` | `prove_targets` | 15.26 | 60 |
 
 The six predictor mutation tests retain their 180-second limits and contribute
 1,080 seconds to the predictor job. The shard guard counts all selected tests,
@@ -1155,7 +1155,7 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Fetch queue and walk-past | 10 | 11,340 + 600 = 11,940 | 12,240 | 255 |
+| Fetch queue and walk-past | 10 | 12,180 + 600 = 12,780 | 12,960 | 270 |
 | Fetch provider and backing BTB | 20 | 5,940 + 600 = 6,540 | 7,200 | 150 |
 | Frontend and predictor | 16 | 6,600 + 600 = 7,200 | 7,920 | 165 |
 

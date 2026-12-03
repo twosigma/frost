@@ -13,10 +13,10 @@ width_prove: aigsmt boolector
 width_cover: timeout 120
 width_cover: mode cover
 width_cover: depth 12
-prove_queue_source: timeout 540
+prove_queue_source: timeout 840
 prove_queue_source: mode prove
 prove_queue_source: aigsmt boolector
-bmc: timeout 660
+bmc: timeout 1200
 continuity: timeout 1320
 cover: timeout 60
 bmc: mode bmc
