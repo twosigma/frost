@@ -1709,7 +1709,8 @@
       "tests": {
         "existing": [
           "sw/apps/vm_test/main.c",
-          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py"
+          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
+          "sw/apps/rva23_vm_test/main.c"
         ],
         "routes": [
           "T7"
@@ -1748,7 +1749,8 @@
         "existing": [
           "sw/apps/ptw_coherence_test/main.c",
           "sw/apps/ptw_bus_fault_test/main.c",
-          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py"
+          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
+          "sw/apps/rva23_vm_test/main.c"
         ],
         "routes": [
           "T7",
@@ -1785,7 +1787,8 @@
       "tests": {
         "existing": [
           "sw/apps/smode_test/main.c",
-          "verif/cocotb_tests/control/test_trap_unit.py"
+          "verif/cocotb_tests/control/test_trap_unit.py",
+          "sw/apps/rva23_priv_test/main.c"
         ],
         "routes": [
           "T6"
@@ -1823,7 +1826,9 @@
           "sw/apps/sstvala_test/main.c",
           "sw/apps/sstvala_fault_test/main.c",
           "verif/testrig/traces/sstvala_illegal.S",
-          "verif/testrig/traces/access_fault_tval.S"
+          "verif/testrig/traces/access_fault_tval.S",
+          "sw/apps/rva23_priv_test/main.c",
+          "sw/apps/rva23_vm_test/main.c"
         ],
         "routes": [
           "T6",
@@ -1861,7 +1866,8 @@
         "existing": [
           "sw/apps/zihpm_test/main.c",
           "sw/apps/sscofpmf_test/main.c",
-          "verif/testrig/traces/hpm_counters.S"
+          "verif/testrig/traces/hpm_counters.S",
+          "sw/apps/rva23_priv_test/main.c"
         ],
         "routes": [
           "T8"
@@ -1942,7 +1948,8 @@
       "tests": {
         "existing": [
           "sw/apps/svinval_test/main.c",
-          "verif/testrig/traces/svinval_sstc.S"
+          "verif/testrig/traces/svinval_sstc.S",
+          "sw/apps/rva23_vm_test/main.c"
         ],
         "routes": [
           "T7"
@@ -2126,7 +2133,8 @@
       "tests": {
         "existing": [
           "verif/testrig/traces/ssu64xl_uxl.S",
-          "sw/apps/umode_test/main.c"
+          "sw/apps/umode_test/main.c",
+          "sw/apps/rva23_priv_test/main.c"
         ],
         "routes": [
           "T6"

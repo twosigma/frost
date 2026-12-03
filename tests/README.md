@@ -49,6 +49,15 @@ and the Python predecode mirror.
 
 ## Fast checks
 
+The "RVA23 privilege properties" CI selection runs `rva23_priv_test` and
+`rva23_vm_test` in both memory tiers with the declared non-H architectural
+parameters. Their exact outcomes and coverage routes are recorded in
+[`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json).
+Run each program with `./scripts/frost.py cocotb <name>`; select DDR with
+`FROST_COCOTB_MEM_CONFIG=ddr`. The CSR/trap cases cover Sstvecd, Sstvala,
+Ssu64xl and Sscounterenw. The translation cases cover Ssccptr, Svade,
+Sstvala and Svinval ordering, using cached DDR page tables in both tiers.
+
 The [non-H RVA23 target check](../verif/README.md#non-h-rva23-target) compares
 the extension inventory, build defaults, device tree and verification
 configurations. Its known coverage gaps remain explicit even when the
