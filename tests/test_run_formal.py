@@ -8377,9 +8377,9 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         },
     ),
     "coherence_grant_history": (
-        "cover-only compaction of the pending history: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; the bounded tasks and the other covers stay in DONT_CARE_SAFE",
+        "cover-only compaction of the pending, absorbed-withdrawal and four-way 64-byte-line histories: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; the bounded tasks and the other covers stay in DONT_CARE_SAFE",
         {
-            "pending_cover": [
+            "pending_cover withdraw_s2_cover matrix_w4_l64_s0_cover matrix_w4_l64_s2_cover": [
                 "abc",
                 "opt -keepdc -mux_bool -fine",
             ],
