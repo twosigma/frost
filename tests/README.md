@@ -2297,8 +2297,10 @@ ownership and residual jobs run the free-state PDR ownership and visibility
 checks separately. Their task limits are 120 and 225 minutes in jobs of 170
 and 300 minutes. Every formal job declares a budget convention, enforced by
 `test_atomic_proof_pairs_and_formal_shards` against the per-case records in
-`fixtures/ci_formal_budgets.json`. The former oversized L1D control and other-sector probe proofs use independent
-assertion groups at their original depths. `test_formal_control_partitions.py`
+`fixtures/ci_formal_budgets.json`. Every collected case needs a measurement record,
+including cases in jobs that sum allowances. The former oversized L1D control
+and other-sector probe proofs use independent assertion groups at their
+original depths. `test_formal_control_partitions.py`
 checks their actual elaborated assertion unions against the original models,
 including identical assumptions and covers. See the formal guide for the
 per-group measurements and budgets.
