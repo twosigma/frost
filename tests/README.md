@@ -1349,23 +1349,27 @@ six-million-cycle limit.
 
 String ceilings use the largest measured complete-program count across the
 three widths, plus 25% and 20,000 cycles, rounded up to 10,000 cycles.
-Execution allowances use 1.5 times the largest measured run and build time,
-plus ten seconds, rounded up to 30 seconds; each CI job also reserves 600
-seconds for setup.
+Each execution allowance covers one case in CI from a cold start: the program
+build, a full simulator build at that width and the simulation. It is 2.2
+times the largest such time across the three widths, rounded up to 30 seconds.
+The simulator build is the measured cold time with four build jobs (165, 208
+and 273 seconds at VLEN 128, 256 and 512), and each case is charged a full
+build because consecutive cases at different widths rebuild. Each CI job also
+reserves 600 seconds for setup.
 
 <!-- vector-string-ci-table -->
 
 | Coverage family | Pieces per width | Largest cycle ceiling | Largest allowance (s) |
 |---|---:|---:|---:|
-| memcpy | 2 | 2,490,000 | 990 |
-| Aligned copies | 1 | 510,000 | 240 |
-| memmove | 7 | 2,040,000 | 1200 |
-| memset | 1 | 1,780,000 | 690 |
-| memcmp | 2 | 2,180,000 | 960 |
-| strlen, strchr, strcpy | 2 | 2,580,000 | 1290 |
-| Page-end strings | 1 | 360,000 | 150 |
-| Scalar-prefix boundaries | 421 | 2,760,000 | 1050 |
-| Page-crossing destinations | 2 | 2,060,000 | 960 |
+| memcpy | 2 | 2,490,000 | 2040 |
+| Aligned copies | 1 | 510,000 | 930 |
+| memmove | 7 | 2,040,000 | 2100 |
+| memset | 1 | 1,780,000 | 1620 |
+| memcmp | 2 | 2,180,000 | 2010 |
+| strlen, strchr, strcpy | 2 | 2,580,000 | 2310 |
+| Page-end strings | 1 | 360,000 | 810 |
+| Scalar-prefix boundaries | 421 | 2,760,000 | 1890 |
+| Page-crossing destinations | 2 | 2,060,000 | 1920 |
 
 Every piece runs at VLEN 128, 256 and 512. The job table sums the allowances
 for all three widths; every row reserves another 600 seconds and remains
@@ -1374,41 +1378,143 @@ checks. These are regular jobs with coverage collection disabled.
 
 | CI job | Pieces | All-width case allowance (s) | Startup reserve (s) | Timeout (min) |
 |---|---:|---:|---:|---:|
-| Vector strings 001 | 3 | 9,270 | 600 | 300 |
-| Vector strings 002 | 4 | 9,270 | 600 | 300 |
-| Vector strings 003 | 4 | 9,270 | 600 | 300 |
-| Vector strings 004 | 5 | 9,270 | 600 | 300 |
-| Vector strings 005 | 5 | 9,270 | 600 | 300 |
-| Vector strings 006 | 5 | 9,090 | 600 | 300 |
-| Vector strings 007 | 6 | 9,270 | 600 | 300 |
-| Vector strings 008 | 7 | 9,270 | 600 | 300 |
-| Vector strings 009 | 7 | 9,270 | 600 | 300 |
-| Vector strings 010 | 8 | 9,270 | 600 | 300 |
-| Vector strings 011 | 8 | 9,270 | 600 | 300 |
-| Vector strings 012 | 9 | 9,270 | 600 | 300 |
-| Vector strings 013 | 9 | 9,270 | 600 | 300 |
-| Vector strings 014 | 10 | 9,270 | 600 | 300 |
-| Vector strings 015 | 10 | 9,090 | 600 | 300 |
-| Vector strings 016 | 11 | 9,270 | 600 | 300 |
-| Vector strings 017 | 12 | 9,270 | 600 | 300 |
-| Vector strings 018 | 12 | 9,270 | 600 | 300 |
-| Vector strings 019 | 13 | 9,270 | 600 | 300 |
-| Vector strings 020 | 13 | 9,270 | 600 | 300 |
-| Vector strings 021 | 13 | 9,270 | 600 | 300 |
-| Vector strings 022 | 15 | 9,270 | 600 | 300 |
-| Vector strings 023 | 15 | 9,270 | 600 | 300 |
-| Vector strings 024 | 15 | 9,270 | 600 | 300 |
-| Vector strings 025 | 15 | 9,180 | 600 | 300 |
-| Vector strings 026 | 17 | 9,180 | 600 | 300 |
-| Vector strings 027 | 17 | 9,180 | 600 | 300 |
-| Vector strings 028 | 17 | 9,180 | 600 | 300 |
-| Vector strings 029 | 20 | 9,270 | 600 | 300 |
-| Vector strings 030 | 21 | 9,270 | 600 | 300 |
-| Vector strings 031 | 21 | 9,090 | 600 | 300 |
-| Vector strings 032 | 26 | 9,270 | 600 | 300 |
-| Vector strings 033 | 26 | 9,270 | 600 | 300 |
-| Vector strings 034 | 26 | 9,270 | 600 | 300 |
-| Vector strings 035 | 14 | 3,780 | 600 | 300 |
+| Vector strings 001 | 2 | 9,270 | 600 | 300 |
+| Vector strings 002 | 2 | 9,270 | 600 | 300 |
+| Vector strings 003 | 2 | 9,270 | 600 | 300 |
+| Vector strings 004 | 2 | 9,270 | 600 | 300 |
+| Vector strings 005 | 2 | 9,270 | 600 | 300 |
+| Vector strings 006 | 2 | 9,270 | 600 | 300 |
+| Vector strings 007 | 2 | 9,270 | 600 | 300 |
+| Vector strings 008 | 2 | 9,270 | 600 | 300 |
+| Vector strings 009 | 2 | 9,180 | 600 | 300 |
+| Vector strings 010 | 2 | 9,000 | 600 | 300 |
+| Vector strings 011 | 2 | 8,820 | 600 | 300 |
+| Vector strings 012 | 2 | 8,460 | 600 | 300 |
+| Vector strings 013 | 2 | 8,010 | 600 | 300 |
+| Vector strings 014 | 2 | 7,740 | 600 | 300 |
+| Vector strings 015 | 2 | 7,560 | 600 | 300 |
+| Vector strings 016 | 2 | 7,380 | 600 | 300 |
+| Vector strings 017 | 2 | 7,380 | 600 | 300 |
+| Vector strings 018 | 3 | 9,270 | 600 | 300 |
+| Vector strings 019 | 3 | 9,270 | 600 | 300 |
+| Vector strings 020 | 3 | 9,270 | 600 | 300 |
+| Vector strings 021 | 3 | 9,270 | 600 | 300 |
+| Vector strings 022 | 3 | 9,270 | 600 | 300 |
+| Vector strings 023 | 3 | 9,270 | 600 | 300 |
+| Vector strings 024 | 3 | 9,270 | 600 | 300 |
+| Vector strings 025 | 3 | 9,270 | 600 | 300 |
+| Vector strings 026 | 3 | 9,270 | 600 | 300 |
+| Vector strings 027 | 3 | 9,270 | 600 | 300 |
+| Vector strings 028 | 3 | 9,180 | 600 | 300 |
+| Vector strings 029 | 3 | 9,180 | 600 | 300 |
+| Vector strings 030 | 3 | 9,180 | 600 | 300 |
+| Vector strings 031 | 3 | 9,180 | 600 | 300 |
+| Vector strings 032 | 3 | 8,910 | 600 | 300 |
+| Vector strings 033 | 3 | 8,730 | 600 | 300 |
+| Vector strings 034 | 3 | 8,640 | 600 | 300 |
+| Vector strings 035 | 3 | 8,640 | 600 | 300 |
+| Vector strings 036 | 3 | 8,640 | 600 | 300 |
+| Vector strings 037 | 3 | 8,640 | 600 | 300 |
+| Vector strings 038 | 3 | 8,640 | 600 | 300 |
+| Vector strings 039 | 3 | 8,640 | 600 | 300 |
+| Vector strings 040 | 3 | 8,460 | 600 | 300 |
+| Vector strings 041 | 3 | 8,370 | 600 | 300 |
+| Vector strings 042 | 3 | 8,370 | 600 | 300 |
+| Vector strings 043 | 3 | 8,370 | 600 | 300 |
+| Vector strings 044 | 3 | 8,190 | 600 | 300 |
+| Vector strings 045 | 3 | 8,100 | 600 | 300 |
+| Vector strings 046 | 3 | 8,100 | 600 | 300 |
+| Vector strings 047 | 3 | 8,100 | 600 | 300 |
+| Vector strings 048 | 3 | 8,100 | 600 | 300 |
+| Vector strings 049 | 3 | 8,100 | 600 | 300 |
+| Vector strings 050 | 3 | 8,100 | 600 | 300 |
+| Vector strings 051 | 3 | 7,830 | 600 | 300 |
+| Vector strings 052 | 3 | 7,830 | 600 | 300 |
+| Vector strings 053 | 3 | 7,830 | 600 | 300 |
+| Vector strings 054 | 3 | 7,830 | 600 | 300 |
+| Vector strings 055 | 3 | 7,830 | 600 | 300 |
+| Vector strings 056 | 3 | 7,830 | 600 | 300 |
+| Vector strings 057 | 3 | 7,830 | 600 | 300 |
+| Vector strings 058 | 3 | 7,830 | 600 | 300 |
+| Vector strings 059 | 3 | 7,650 | 600 | 300 |
+| Vector strings 060 | 3 | 7,560 | 600 | 300 |
+| Vector strings 061 | 3 | 7,560 | 600 | 300 |
+| Vector strings 062 | 3 | 7,560 | 600 | 300 |
+| Vector strings 063 | 3 | 7,560 | 600 | 300 |
+| Vector strings 064 | 3 | 7,560 | 600 | 300 |
+| Vector strings 065 | 3 | 7,560 | 600 | 300 |
+| Vector strings 066 | 3 | 7,560 | 600 | 300 |
+| Vector strings 067 | 3 | 7,560 | 600 | 300 |
+| Vector strings 068 | 3 | 7,560 | 600 | 300 |
+| Vector strings 069 | 3 | 7,560 | 600 | 300 |
+| Vector strings 070 | 3 | 7,560 | 600 | 300 |
+| Vector strings 071 | 3 | 7,560 | 600 | 300 |
+| Vector strings 072 | 3 | 7,380 | 600 | 300 |
+| Vector strings 073 | 3 | 7,290 | 600 | 300 |
+| Vector strings 074 | 3 | 7,290 | 600 | 300 |
+| Vector strings 075 | 3 | 7,290 | 600 | 300 |
+| Vector strings 076 | 3 | 7,290 | 600 | 300 |
+| Vector strings 077 | 3 | 7,290 | 600 | 300 |
+| Vector strings 078 | 3 | 7,290 | 600 | 300 |
+| Vector strings 079 | 3 | 7,290 | 600 | 300 |
+| Vector strings 080 | 3 | 7,290 | 600 | 300 |
+| Vector strings 081 | 3 | 7,290 | 600 | 300 |
+| Vector strings 082 | 3 | 7,290 | 600 | 300 |
+| Vector strings 083 | 3 | 7,290 | 600 | 300 |
+| Vector strings 084 | 3 | 7,290 | 600 | 300 |
+| Vector strings 085 | 3 | 7,290 | 600 | 300 |
+| Vector strings 086 | 3 | 7,290 | 600 | 300 |
+| Vector strings 087 | 3 | 7,290 | 600 | 300 |
+| Vector strings 088 | 3 | 7,290 | 600 | 300 |
+| Vector strings 089 | 3 | 7,290 | 600 | 300 |
+| Vector strings 090 | 4 | 9,270 | 600 | 300 |
+| Vector strings 091 | 4 | 9,270 | 600 | 300 |
+| Vector strings 092 | 4 | 9,270 | 600 | 300 |
+| Vector strings 093 | 4 | 9,270 | 600 | 300 |
+| Vector strings 094 | 4 | 9,270 | 600 | 300 |
+| Vector strings 095 | 4 | 9,270 | 600 | 300 |
+| Vector strings 096 | 4 | 9,270 | 600 | 300 |
+| Vector strings 097 | 4 | 9,270 | 600 | 300 |
+| Vector strings 098 | 4 | 9,270 | 600 | 300 |
+| Vector strings 099 | 4 | 9,270 | 600 | 300 |
+| Vector strings 100 | 4 | 9,270 | 600 | 300 |
+| Vector strings 101 | 4 | 9,270 | 600 | 300 |
+| Vector strings 102 | 4 | 9,270 | 600 | 300 |
+| Vector strings 103 | 4 | 9,270 | 600 | 300 |
+| Vector strings 104 | 4 | 9,270 | 600 | 300 |
+| Vector strings 105 | 4 | 9,270 | 600 | 300 |
+| Vector strings 106 | 4 | 9,270 | 600 | 300 |
+| Vector strings 107 | 4 | 9,270 | 600 | 300 |
+| Vector strings 108 | 4 | 9,270 | 600 | 300 |
+| Vector strings 109 | 4 | 9,270 | 600 | 300 |
+| Vector strings 110 | 4 | 9,180 | 600 | 300 |
+| Vector strings 111 | 4 | 9,000 | 600 | 300 |
+| Vector strings 112 | 4 | 9,000 | 600 | 300 |
+| Vector strings 113 | 4 | 9,000 | 600 | 300 |
+| Vector strings 114 | 4 | 9,000 | 600 | 300 |
+| Vector strings 115 | 4 | 9,000 | 600 | 300 |
+| Vector strings 116 | 4 | 9,000 | 600 | 300 |
+| Vector strings 117 | 4 | 9,000 | 600 | 300 |
+| Vector strings 118 | 4 | 9,000 | 600 | 300 |
+| Vector strings 119 | 4 | 9,000 | 600 | 300 |
+| Vector strings 120 | 4 | 9,000 | 600 | 300 |
+| Vector strings 121 | 4 | 9,000 | 600 | 300 |
+| Vector strings 122 | 4 | 9,000 | 600 | 300 |
+| Vector strings 123 | 4 | 9,000 | 600 | 300 |
+| Vector strings 124 | 4 | 8,640 | 600 | 300 |
+| Vector strings 125 | 4 | 8,640 | 600 | 300 |
+| Vector strings 126 | 4 | 8,640 | 600 | 300 |
+| Vector strings 127 | 4 | 8,640 | 600 | 300 |
+| Vector strings 128 | 4 | 8,640 | 600 | 300 |
+| Vector strings 129 | 4 | 8,640 | 600 | 300 |
+| Vector strings 130 | 4 | 8,640 | 600 | 300 |
+| Vector strings 131 | 4 | 8,640 | 600 | 300 |
+| Vector strings 132 | 4 | 8,640 | 600 | 300 |
+| Vector strings 133 | 4 | 8,640 | 600 | 300 |
+| Vector strings 134 | 4 | 8,640 | 600 | 300 |
+| Vector strings 135 | 4 | 8,640 | 600 | 300 |
+| Vector strings 136 | 4 | 8,640 | 600 | 300 |
+| Vector strings 137 | 1 | 2,070 | 600 | 300 |
 
 <!-- /vector-string-ci-table -->
 
