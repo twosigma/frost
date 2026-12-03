@@ -259,8 +259,11 @@ Readiness and selection are computed for all four CDB-valid
 combinations before the live valid bits select the result.
 The primary port computes each four-entry group's payload index from these
 same readiness combinations. Live CDB validity selects the prepared index.
-Each combination also selects the immediate-use bit, ROB tag and writeback
-hint before live CDB validity.
+Each combination also selects the immediate-use bit and ROB tag before live
+CDB validity. In the INT form with internal lanes, every valid nonbranch row
+has its writeback hint set, so port 1 uses each combination's presence result
+as its selected hint, which is zero when nothing is selected. Other station
+configurations select the hint with the winner mask.
 The secondary clear mask applies port permission to the winner mask. A zero
 winner mask clears no entry.
 
@@ -329,10 +332,13 @@ entry on a lane wake (see [dual issue](#dual-issue-int_rs)).
   register copies of each lane's valid bit (stage-2 valid with the CDB-write
   hint) and ROB tag, and keeps `B2B_LANE_EXPORTS` more copies for the other
   stations, on `o_b2b_lane_valid` and `o_b2b_lane_tag`. The copies load with
-  the terms of the stage-2 registers they copy. MEM_RS and MUL_RS read their
-  copy on `i_b2b_lane_valid` and `i_b2b_lane_tag` (`B2B_EXTERNAL_LANES`).
-- Each bank qualifies its lane valid bits with `i_b2b_allow` before the
-  source-tag comparisons. Raw exported lanes and CDB capture are unchanged.
+  the terms of the stage-2 registers they copy. Every packet port 1 issues
+  writes the CDB, so each lane-1 valid copy equals port 1's stage-2 valid bit
+  and has a flat next state: it holds while port 1's unit is not ready, takes
+  the current winner's presence when it is ready and no flush blocks issue,
+  and clears on reset or when the held packet is flushed. The tag copies keep
+  their load on every ready cycle, including idle ones. MEM_RS and MUL_RS read
+  their copy on `i_b2b_lane_valid` and `i_b2b_lane_tag` (`B2B_EXTERNAL_LANES`).
 - MEM_RS and MUL_RS store the ALU result in the stage-2 operand register that
   otherwise holds the resident or repair value, with no CDB bypass mask, so
   the operand mux after stage 2 is unchanged. MEM_RS's pre-issue look-ahead
@@ -503,6 +509,12 @@ station does:
   tags, candidate tags and selector agree on every cycle. Covers follow a
   surplus dispatch write to a free row through allocation and issue, flushes
   and dual dispatch.
+- `rs_int_equiv` compares every output and all stored state with the frozen
+  original INT station at its full 16-row, four-bank, two-export configuration.
+  The opcode/hint and lane-valid relations are assertions proved from reset,
+  with no issue delay or validity masking of idle output payloads. Its covers
+  include lane consumers, stalls, deferred delivery, both flush kinds, full
+  windows and row reuse. See the formal guide for the reset and dispatch contract.
 - `rs_b2b_wakeup` (formal) builds INT_RS with back-to-back wakeup and the two
   ALU shims that compute its forwarded results, with four entries for the
   bounded check and eight for the covers. It checks the lane copies, the

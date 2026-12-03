@@ -74,6 +74,65 @@ setup total 1,500 seconds, strictly below its 1,680-second 80% threshold
 (71.4% of the job timeout). Fast checks enforce exclusive task selection,
 matching limits, the measured allowance multiplier and this budget sum.
 
+`rs_int_equiv` compares the complete integer reservation station with the
+[frozen reference](rs_int_reference/README.md), using the wrapper's 16 rows,
+eight-row second-port window, four issue-tag banks, two external lane exports,
+internal back-to-back wakeup and dual issue. All 76 input/output ports retain
+their real widths. Every output is compared in the same cycle, including idle
+payload, status, branch observations, pre-issue arrays, head queries and
+performance events. The entire mapped register and payload-memory state is
+also compared: 392 registers containing 21,793 bits in each copy. The runner
+checks these observations against the compiled model before accepting a pass.
+
+The initial edge resets control while both FU-ready inputs are low, leaving
+arbitrary paired payload state intact. Subsequent resets, flushes, FU readiness,
+CDB metadata and values, repairs and dispatch payload are free. Dispatch obeys
+capacity and intent admission rules; blocked intents can still write free rows
+speculatively. Partial recovery cancels dispatch validity but may retain intent;
+full flushes may coincide with stale packets. There is
+no assumed row, opcode, hint, selector or lane invariant. Assertions prove
+valid-row opcode/class/hint consistency, all four selected-hint/presence
+relations, every lane-1 copy's equality to stage-2 validity, ready vectors,
+issue masks, occupancy transitions and all output/state equalities together
+by induction from reset. Neither design cuts readiness, payload, selection
+or lane feedback.
+An asserted harness-start relation records that the first edge has occurred,
+so induction can use the prior state without an extra unrolling step.
+Separate register-word equalities repeat the full state relation, exposing
+paired words for solver substitution. Preparation flattens the comparison
+hierarchy after the runner's compiled-model audit snapshot is written.
+The proof starts a fresh solver for each query so the equalities can be
+simplified again; cover uses incremental solving.
+Cover retains machine-readable witnesses while suppressing optional VCD
+dumps, whose internal-signal evaluation is expensive in the flattened model.
+
+The covers include consumers of either lane, simultaneous source wakes, a
+held producer, port-1 issue while port 0 is blocked, branches below a candidate,
+empty/full windows and a full station, deferred delivery, partial flushes with
+retained dispatch intent, full flushes with stale packets, concurrent issue and
+allocation, and reuse of a removed row.
+The existing ALU-connected `rs_b2b_wakeup` tasks retain their integration checks.
+The dedicated **Integer issue equivalence** job allows 1,800 seconds for
+`prove` and 900 seconds for `cover`; these allowances plus 600 seconds of
+setup total 3,300 seconds, below 80% of its 4,500-second limit.
+Successful Docker runs on 2026-12-03 measured the following elapsed times,
+rounded up to whole seconds. The proof includes model preparation and the
+runner's compiled-model audit. Fast checks enforce at least 2.2 times each
+measurement and the job's summed allowance plus setup budget.
+
+| Task | Measured seconds | Allowance seconds |
+| --- | ---: | ---: |
+| `prove` | 381 | 1800 |
+| `cover` | 161 | 900 |
+
+The script adds output observations with `add -output` and connects them to
+existing nets without replacing any functional driver. The runner pins both
+assertion sources, the complete elaboration and observation commands, task
+options and the reference bytes. It also checks that the two compiled copies
+share every input and that their state observations cover every register bit.
+Before flattening, explicit guards require all 159 assertions, seven input or
+initial-state assumptions and 15 covers in the compiled comparison.
+
 Run through the pinned Docker image:
 
 ```bash
@@ -97,19 +156,22 @@ run. The runner's default timeout is 40 minutes;
 `bmc_commit_2` has 190 minutes. `csr_file:bmc` has 115 minutes,
 `csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 105 minutes,
 and `reorder_buffer:bmc` has 110 minutes.
-The 75-minute ROB retirement successor job allows 10 minutes for setup,
-60 minutes for `rob_retire_successor:bmc` and 5 minutes for its cover.
+The 75-minute ROB retirement successor job uses its measured plan plus
+10 minutes for setup. `rob_retire_successor:bmc` has a 60-minute runner
+allowance; its cover has a 40-minute runner allowance and a 5-minute SBY limit.
 `coherent_hart_cache:coh_hart_maint_prove`, `coh_hart_maint_free_owned_prove`,
-`coh_hart_maint_free_prove`, `coh_hart_maint_four_bmc`, and
-`coherence_store_boundary:cover_four` have 120 minutes.
+`coh_hart_maint_four_bmc`, and `coherence_store_boundary:cover_four` have
+120 minutes. `coh_hart_maint_free_prove` has 225 minutes against a
+6,059.69-second fresh CI measurement.
 The `coherence_store_boundary` four-record and intervening-load partitions
-each stay at or under 264 minutes (15,840 seconds), as listed in the table
-below. `coherence_l1d:coh_l1d_bmc` has 240 minutes at depth 40. The
+each stay at or under 270 minutes (16,200 seconds), as listed in the table
+below. The five `coherence_l1d:coh_l1d_control_*_bmc` tasks partition the
+original single-endpoint control assertions at depth 40. The
 three-endpoint control assertions run in eleven BMC tasks at depth 40: the
 hold, complement, acquire, store, atomic and path groups, the thirteen-check
 grant control task, and four endpoint cases of Modified-line preservation.
 Their individual allowances are listed below.
-`coh_l1d_full_bmc` and `coh_l1d_withdraw_full_bmc` have 180 minutes each;
+`coh_l1d_full_bmc` and `coh_l1d_withdraw_full_bmc` have 250 and 220 minutes;
 `coh_l1d_zero_bmc` and `coh_l1d_withdraw_zero_bmc` have 275 minutes, all at
 depth 40 on the Glucose backend. Earlier runs took 55 to 72 minutes (the
 default engine did not finish the full-line task's last frame in 180 minutes).
@@ -162,7 +224,7 @@ minutes (all four BMCs preserve undefined bits with `memory_map -keepdc` and
 `line_link1_four_cover` have 10 minutes each, `line_link1_eight_cover` has 15
 minutes, and `line_link1_cover` has 40 minutes.
 `coherence_array:coh_array_port_bmc` and `coh_array4_uram_bmc` have 55 minutes
-each, and `coh_array4_port_bmc` has 125 minutes at depth 24. The L1D, store and
+each, and `coh_array4_port_bmc` has 150 minutes at depth 24. The L1D, store and
 hit-port allowances match in the SBY configurations and the runner.
 Individual SBY tasks can set shorter limits.
 
@@ -314,16 +376,16 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_multi_path_bmc` | 15,120 / 252 |
 | `coherence_l1d` | `coh_l1d_zero_bmc` | 16,500 / 275 |
 | `coherence_l1d` | `coh_l1d_zero_buffer_prove`, `coh_l1d_zero_buffer_cover` | 60 / 1 each |
-| `coherence_l1d` | `coh_l1d_data_bmc`, `coh_l1d_data1_bmc`, `coh_l1d_data2_bmc`, `coh_l1d_data3_bmc` | 3,900 / 65 each |
+| `coherence_l1d` | `coh_l1d_data_bmc`, `coh_l1d_data1_bmc`, `coh_l1d_data2_bmc`, `coh_l1d_data3_bmc` | 5,100 / 85 each |
 | `coherence_l1d` | `coh_l1d_multi_data0_bmc` through `coh_l1d_multi_data3_bmc` | 9,300 / 155 each |
-| `coherence_l1d` | `coh_l1d_store_payload_bmc` | 1,080 / 18 |
+| `coherence_l1d` | `coh_l1d_store_payload_bmc` | 1,260 / 21 |
 | `coherence_l1d` | `coh_l1d_store_grant_bmc` | 3,600 / 60 |
-| `coherence_l1d` | `coh_l1d_store_multi_payload_bmc` | 1,800 / 30 |
+| `coherence_l1d` | `coh_l1d_store_multi_payload_bmc` | 2,100 / 35 |
 | `coherence_l1d` | `coh_l1d_store_multi_grant_bmc` | 9,600 / 160 |
 | `coherence_l1d` | `coh_l1d_ways_data_bmc` | 15,000 / 250 |
 | `coherence_l1d` | `coh_l1d_local_control_bmc` | 3,600 / 60 |
 | `coherence_store_boundary` | `bmc_four_control` | 3,900 / 65 |
-| `coherence_store_boundary` | `bmc_four_value_3` | 3,600 / 60 |
+| `coherence_store_boundary` | `bmc_four_value_3` | 3,900 / 65 |
 | `coherence_store_boundary` | `bmc_four_value_0_w0` | 6,300 / 105 |
 | `coherence_store_boundary` | `bmc_four_value_0_w1` | 6,000 / 100 |
 | `coherence_store_boundary` | `bmc_four_value_0_w2` | 14,400 / 240 |
@@ -331,22 +393,23 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_four_value_1` | 15,000 / 250 |
 | `coherence_store_boundary` | `bmc_four_value_2` | 8,400 / 140 |
 | `coherence_store_boundary` | `bmc_intervening_fatal` | 1,200 / 20 |
-| `coherence_store_boundary` | `bmc_intervening_same_flow` | 8,400 / 140 |
+| `coherence_store_boundary` | `bmc_intervening_same_flow` | 9,000 / 150 |
 | `coherence_store_boundary` | `bmc_intervening_other_flow` | 13,200 / 220 |
 | `coherence_store_boundary` | `bmc_intervening_same_value` | 10,800 / 180 |
-| `coherence_store_boundary` | `bmc_intervening_other_value` | 15,840 / 264 |
+| `coherence_store_boundary` | `bmc_intervening_other_value` | 16,200 / 270 |
 | `coherence_store_boundary` | `bmc_load_same` | 3,300 / 55 |
 | `coherence_store_boundary` | `bmc_amo_same` | 12,600 / 210 |
 | `coherence_store_boundary` | `bmc_amo_other` | 6,900 / 115 |
 | `coherence_store_boundary` | `bmc_amo_other_c2b` | 6,900 / 115 |
-| `coherence_store_boundary` | `bmc_amo_other_home_state` | 660 / 11 |
+| `coherence_store_boundary` | `bmc_amo_other_home_state` | 780 / 13 |
 | `coherence_store_boundary` | `bmc_amo_other_home_id` | 14,700 / 245 |
 | `coherence_store_boundary` | `bmc_amo_same_owner` | 3,300 / 55 |
 | `coherence_store_boundary` | `bmc_amo_same_fatal` | 3,000 / 50 |
 | `coherence_store_boundary` | `bmc_amo_other_fatal` | 4,800 / 80 |
 | `coherence_store_boundary` | `bmc_load_same_probe_launch` | 3,600 / 60 |
 | `coherence_store_boundary` | `bmc_probe_kept_same` | 6,900 / 115 |
-| `coherence_store_boundary` | `bmc_probe_kept_other` | 10,500 / 175 |
+| `coherence_store_boundary` | `bmc_probe_kept_other_flow` | 3,480 / 58 |
+| `coherence_store_boundary` | `bmc_probe_kept_other_value` | 13,500 / 225 |
 | `coherence_store_boundary` | `bmc_sc` | 6,000 / 100 |
 
 Each bounded store-home case has a 15-minute allowance, at least twice
@@ -393,19 +456,21 @@ eight-endpoint L1D stream control BMC and its independent unbounded payload
 proof share a job with a 335-minute limit. Their 240 minutes of allowances
 plus ten minutes for setup use 74.6% of that limit. The scripted L1D stream
 control BMC has its own 165-minute job.
-Hart snapshot ownership runs two additional PDR tasks on the same
-free-state model. The first proves all 286 ownership facts without
+Hart snapshot ownership and Hart snapshot residual run two additional
+PDR tasks on the same free-state model. The first proves all 286 ownership facts without
 assumptions. The read-request fact pairs each IF or PTW bridge with its
 home entry from D acceptance to U release. It checks their request key,
 address and phases across G and C. The second task uses the ownership
 facts to prove the other 89 assertions.
-Their two 120-minute task limits and ten minutes for setup fit the
-250-minute job.
+The ownership task has 120 minutes in a 170-minute job. The residual task
+has 225 minutes in a 300-minute job, exceeding 2.2 times its 6,059.69-second
+CI measurement. Each task allowance plus 600 seconds stays below 80% of its
+job limit.
 The free-input stream BMC with stores passed in 5,908.8 seconds; its
 15,000-second allowance gives 2.54 times that measurement. It runs alone
 in a 330-minute job. The four-way hit-port array BMC has its own
-170-minute job. Their 250- and 125-minute allowances, each with ten
-minutes for setup, use 78.79% and 79.41% of their job limits.
+205-minute job. Their 250- and 150-minute allowances, each with ten
+minutes for setup, use 78.79% and 78.05% of their job limits.
 The four-record boundary checks run in six jobs:
 `bmc_four_control` (22 assertions) and `bmc_four_value_3` share a 140-minute
 job, `bmc_four_value_0_w0` and `bmc_four_value_0_w1` share a 225-minute job,
@@ -417,9 +482,10 @@ checks also run in four jobs: `bmc_intervening_same_flow` (17 assertions),
 while `bmc_intervening_other_flow`, `bmc_intervening_same_value` and
 `bmc_intervening_other_value` run in dedicated 240-, 200- and 284-minute jobs.
 
-The L1D control job runs `coh_l1d_bmc` alone with a 260-minute limit (240-minute
-allowance plus setup), and the three-endpoint control assertions run across eight
-dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
+The L1D control assertions run in five independent jobs for ownership,
+grants, probes, stores and paths, all at the original depth 40. Their measured
+plans and job limits are listed below. The three-endpoint control assertions
+run across eight dedicated jobs without cross-partition assumptions: `coh_l1d_multi_hold_bmc` (90
 minutes, 79 assertions), `coh_l1d_multi_bmc` (150 minutes, the remaining 42
 assertions), `coh_l1d_multi_acquire_bmc` (155 minutes, 8 assertions),
 `coh_l1d_multi_store_bmc` (170 minutes, 15 assertions), the grant family
@@ -686,7 +752,7 @@ grant history from which to justify a smaller bound.
 The zero-line control job runs `coh_l1d_zero_bmc`, its independent
 `coh_l1d_zero_buffer_prove` dependency and the matching component cover
 with a 360-minute limit. The full-line control job runs `coh_l1d_full_bmc`
-alone with a 200-minute limit; the zero-line and full-line
+alone with a 330-minute limit; the zero-line and full-line
 multi-endpoint jobs run `coh_l1d_zero_multi_bmc` and `coh_l1d_full_multi_bmc`
 alone with 330-minute limits, and the zero cover job runs `coh_l1d_zero_cover`
 alone with a 260-minute limit. `coh_l1d_zero_payload_bmc`,
@@ -702,19 +768,19 @@ job (35 minutes of allowances); `coh_l1d_full_payload_bmc` runs in
 a 120-minute job; `coh_l1d_full_cover`, `coh_l1d_full_lookahead_cover` and
 `coh_l1d_withdraw_full_cover` share a 340-minute job (326 minutes of
 allowances); and three withdrawn-put jobs
-(`WITHDRAW_ABSORBED_W=1`) run `coh_l1d_withdraw_full_bmc` (200 minutes),
+(`WITHDRAW_ABSORBED_W=1`) run `coh_l1d_withdraw_full_bmc` (300 minutes),
 `coh_l1d_withdraw_zero_bmc` (360 minutes), and both withdrawn-put payload BMCs
 (320 minutes). Five Coherence L1D data jobs run the four single-endpoint word tasks
 (330 minutes), the multi-endpoint word tasks two to a job (330 minutes each),
-the payload and grant tasks (350 minutes), and the four-way data task
-(270 minutes). Their task allowances sum to 260, 310, 310, 268 and 250
+the payload and grant tasks (360 minutes), and the four-way data task
+(270 minutes). Their task allowances sum to 340, 310, 310, 276 and 250
 minutes, respectively.
 The L1D and bridges job runs the remaining L1D tasks and AXI bridge targets
 with a 350-minute limit. The scheduled local real-array checks run in
 three parallel jobs: `coh_l1d_local_data_bmc` checks arbitrary-byte
-preservation and deferred probe data in a 30-minute job;
+preservation and deferred probe data in a 50-minute job;
 `coh_l1d_local_hold_bmc` checks the grant multiplexer, local image, load
-payload and reply holds in a 30-minute job; and `coh_l1d_local_control_bmc`
+payload and reply holds in a 50-minute job; and `coh_l1d_local_control_bmc`
 checks every remaining assertion in an 80-minute job (60-minute allowance
 plus 20 minutes for image setup). Each uses ABC BMC3, checks depth 80, and
 assumes nothing from the other partitions; data and hold have 1,200-second
@@ -841,8 +907,8 @@ The remaining jobs split by proof family: Vector mask logic (both
 tasks, `vec_vtype_tracker`, `vec_lmul_legality_equiv` and `vec_vmu`, 158
 minutes, sized by its measured plan plus setup under 80%), three Line client
 links jobs (290, 120 and 160 minutes, covering all nine BMCs and covers under
-80% of each limit), two Page table walker jobs (Page table walker at 280
-minutes for 210 minutes of allowances across the default, wide, 2g and alias
+80% of each limit), two Page table walker jobs (Page table walker at 294
+minutes for 225 minutes of allowances across the default, wide, 2g and alias
 tasks, and Page table walker external and errors at 180 minutes for 126
 minutes of allowances across `bmc_external`/`cover_external` and
 `bmc_resp_errors`/`cover_resp_errors`), IMSIC 2047 (all seven 2047-ID `imsic`
@@ -874,6 +940,94 @@ block proofs go there unless they belong to one of the named areas; the fast
 test that requires exactly one job per task checks the placement.
 Job limits include image setup.
 
+Every formal matrix entry declares `budget_convention: allowances` or
+`budget_convention: measured` in `.github/workflows/ci.yml`. The fast shard
+check collects the workflow's actual test command and checks every selected
+proof, mutation and installed-tool check. The
+[measurement fixture](../tests/fixtures/ci_formal_budgets.json) is the
+machine-readable per-case record, with sources. Every collected case needs a
+record with `seconds` and `source` in the fixture's `measurements` object,
+regardless of its job's convention. Missing declarations, missing measurements,
+stale cases, limits below 2.2 times a recorded measurement, unusable task
+allowances, and equality at the 80% boundary all fail the fast suite. Summed
+plans charge the runner allowance, including its fallback, even when an
+inner SBY timeout is shorter. The margin check uses
+the smaller of the runner and SBY limits. A timed-out measurement is a lower
+bound and cannot certify a completed plan.
+
+The recorded plans combine fresh CI call durations with successful local
+container receipts for newly added proofs. Pre-partition measurements of
+`coh_l1d_multi_bmc` and `vec_head_mmu` are excluded from their successor
+partitions. Recorded successful local measurements remain available for
+allowance-sized jobs as well. Larger previously recorded group measurements
+remain floors on the summed per-task plans; they never replace missing case
+measurements. Both conventions reserve exactly 600 seconds, and every job is
+capped at 360 minutes.
+
+The former single-endpoint control conjunction (`coh_l1d_bmc`, 11,942.61
+seconds in CI) and other-sector kept-probe conjunction (`bmc_probe_kept_other`,
+a 10,503-second timeout) cannot fit the six-hour ceiling at 2.2 times those
+observations. They now have independent assertion partitions on their
+identical original prepared models:
+
+| Original proof | Independent tasks | Assertions | Depth |
+| --- | --- | --- | --- |
+| `coh_l1d_bmc` | `coh_l1d_control_ownership_bmc` | 37 | 40 |
+| `coh_l1d_bmc` | `coh_l1d_control_grants_bmc` | 41 | 40 |
+| `coh_l1d_bmc` | `coh_l1d_control_probes_bmc` | 9 | 40 |
+| `coh_l1d_bmc` | `coh_l1d_control_stores_bmc` | 52 | 40 |
+| `coh_l1d_bmc` | `coh_l1d_control_paths_bmc` | 79 | 40 |
+| `bmc_probe_kept_other` | `bmc_probe_kept_other_flow` | 22 | 80 |
+| `bmc_probe_kept_other` | `bmc_probe_kept_other_value` (`p_load_value`) | 1 | 80 |
+
+Each group proves its own assertions and assumes none of another group's.
+The L1D groups retain all 33 original assumptions, including the independently
+proved prefetch-conflict fact; the probe groups have no assumptions. Covers,
+engines, input parameters and all model-building commands are unchanged.
+The paths group is the complement of the other four L1D groups, including
+unnamed assertions. The probe flow group is the complement of `p_load_value`.
+
+`tests/test_formal_control_partitions.py` compares the resolved configurations
+with the original models recorded in
+`tests/fixtures/formal_control_partitions.json`. It elaborates each original
+model, applies the groups' actual Yosys selections, and requires their disjoint
+union to equal all 218 or 23 original assertions. It pins the original property
+cell identities and checks identical assumption and cover sets. Negative checks
+reject missing or overlapping assertions, added assumptions, changed commands
+and reduced depths.
+
+Each independent group completed in the pinned container through the real
+formal runner, with no reuse. Measurements include startup, artifact
+validation and any pauses required by host load. Recorded pauses remain
+charged in these conservative plans; no result relies on deducting them.
+Task limits round up to whole minutes at or above 2.2 times the measurement.
+
+| Independent task | Measured seconds | Limit seconds | Job minutes | Convention |
+| --- | ---: | ---: | ---: | --- |
+| `coh_l1d_control_ownership_bmc` | 7,962.192 | 17,520 | 305 | measured |
+| `coh_l1d_control_grants_bmc` | 5,505.607 | 12,120 | 270 | allowances |
+| `coh_l1d_control_probes_bmc` | 2,183.548 | 4,860 | 115 | allowances |
+| `coh_l1d_control_stores_bmc` | 3,340.621 | 7,380 | 170 | allowances |
+| `coh_l1d_control_paths_bmc` | 5,187.760 | 11,460 | 255 | allowances |
+| `bmc_probe_kept_other_flow` | 1,571.843 | 3,480 | 140 | allowances |
+| `bmc_probe_kept_other_value` | 6,126.652 | 13,500 | 295 | allowances |
+
+Every job reserves 600 seconds and stays within 360 minutes. The probe flow
+job also includes the unchanged `cover_probe_kept_other` task. Historical
+conjunction measurements are context and are not borrowed for successor
+groups. Per-task receipts identify the exact SBY source used for each run in
+`tests/fixtures/ci_formal_budgets.json`.
+
+The remaining feasible margin increases retain models, engines, depths and
+properties: hart snapshot residual uses 13,500 seconds; full-line and
+withdrawn-full L1D control use 15,000 and 13,200; L1D stream induction uses
+3,000 and local cover 660; single-endpoint data words use 5,100 each; store
+payloads use 1,260 and 2,100; the array hit-port BMC uses 9,000; boundary
+value-3, same-flow, other-value and home-state use 3,900, 9,000, 16,200 and
+780; and PTW replacement uses 1,500. The four `coherence_store_buffer` tasks
+retain 2,400-second limits against recorded successful measurements of at
+most 23.55 seconds, already exceeding the required margin.
+
 The following table summarizes the allowance-sized CI jobs introduced or
 updated alongside the vacuity-audit additions. These jobs use convention (a):
 summed task allowances plus 600 seconds of setup stay strictly below 80% of
@@ -894,7 +1048,7 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout, seconds | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Page table walker | 16 | 12,600 + 600 = 13,200 | 13,440 | 280 |
+| Page table walker | 16 | 13,500 + 600 = 14,100 | 14,112 | 294 |
 | Page table walker external and errors | 4 | 7,560 + 600 = 8,160 | 8,640 | 180 |
 | IMSIC 2047 | 7 | 7,500 + 600 = 8,100 | 8,400 | 175 |
 | Load queue | 16 | 12,240 + 600 = 12,840 | 13,200 | 275 |
@@ -918,22 +1072,23 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 
 The changed jobs sized by measured plan use the following recorded budgets.
 These combine per-task call records from completed main runs
-[46098319719](https://github.com/twosigma/frost/actions/runs/46098319719) and
-[46749865194](https://github.com/twosigma/frost/actions/runs/46749865194) with
+[46098319719](https://github.com/twosigma/frost/actions/runs/46098319719),
+[46749865194](https://github.com/twosigma/frost/actions/runs/46749865194) and
+[46807564232](https://github.com/twosigma/frost/actions/runs/46807564232) with
 applicable local container measurements. Each task uses the larger hosted
 or local value; Block proofs retains its larger previously documented plan.
 The totals include 600 seconds of setup and are rounded up to seconds.
-Every measured task retains at least 2.2 times its recorded runtime in its
+Every task in these jobs retains at least 2.2 times its recorded runtime in its
 own allowance, including the mutation checks' subprocess limits. These are
 convention (b) budgets; their hang backstops are not summed as a job plan.
 
 | Job | Tests | Measured plan plus setup, seconds | 80% of job timeout, seconds | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
 | Coherence | 239 | 10,565 | 12,480 | 260 |
-| Coherence harts and CPU | 65 | 8,759 | 14,400 | 300 |
-| Coherence store home | 12 | 2,437 | 11,520 | 240 |
-| Coherence links | 14 | 1,226 | 9,600 | 200 |
-| Memory management | 59 | 2,956 | 5,760 | 120 |
+| Coherence harts and CPU | 65 | 9,465 | 14,400 | 300 |
+| Coherence store home | 12 | 2,452 | 11,520 | 240 |
+| Coherence links | 14 | 1,419 | 9,600 | 200 |
+| Memory management | 59 | 3,115 | 5,760 | 120 |
 | Load queue blocks | 78 | 2,690 | 5,040 | 105 |
 | Block proofs | 29 | 7,900 | 14,400 | 300 |
 | Floating-point and vector memory | 65 | 8,853 | 10,080 | 210 |
@@ -1773,7 +1928,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `cache_mshr_payload` | Per-entry MSHR data and byte strobes equal the reference indexed fill and store merge, including fills that coincide with stores, on every byte that can be read, in a 256-byte cache with 8-byte lines |
 | `coherence_store_buffer` | Four ordered combining records conserve accepted scalar stores, byte masks and acknowledgements under address-independent delayed launch credit and `i_next_same` combining credit at three and four records. Unbounded induction checks a watched byte, sealed payload stability (including data twins sealed by `i_acquire_pair`), registered `o_full` and `o_upper` flags, and the 32-contributor limit; covers full occupancy, claimed combining at four records, and simultaneous acceptance, pair sealing and installation. A 48-cycle case checks 33 writes to one younger byte behind a delayed head, saturation, successor allocation and complete ordered drain. A cbo.zero write's lower record and its twin hold the block's zeros, sealed: the twin follows its lower record, readiness stays low while it waits for a record, and the write's done follows its allocation; covers reach a twin waiting on a full buffer, a twin allocated beside a pop and a twin at the head. These proofs assume an interface contract of the buffer's controller (credit before a push, claims, pops, seals and acquisitions; a pair acquisition's record shapes, only together with an acquisition, as the controller holds its pair flag afterwards); `coherence_l1d:coh_l1d_buffer_contract_bmc` checks the same conditions as assertions on the L1D that drives the buffer |
 | `coherence_read_stream` | Inductive three-miss confirmation, cancellation and cursor bounds at 56-bit physical addresses, with demands and second-input hits arbitrary; covers concurrent advance/consume, a second-input advance and page-end saturation |
-| `coherence_store_boundary` | Reduced ordered stores, loads and atomics with production SQ, router, LQ and L1D; two LQ entries, eight L0 words, core preissue/forwarding controls and an externally supplied SC reservation. Checks acknowledgement routing, launch credit, drain and complete load values through 80 cycles, intervening-load values through 140 cycles, and atomic exclusion through retirement and release through 140 cycles. The four-record configuration uses three request endpoints and checks completion identities through 114 cycles, split without cross-partition assumptions into `bmc_four_control` (22 assertions over all four watched stores), `bmc_four_value_0_w0` through `bmc_four_value_0_w3` (`p_load_value` for `WATCHED_STORE=0` across four disjoint, exhaustive post-reset normal-load issue windows with identical frame-0 reset behavior and zero assumptions), and `bmc_four_value_1` through `bmc_four_value_3` (`p_load_value` for `WATCHED_STORE` cases 1..3); its depth-120 covers require a younger store grant before the head grant, followed by load completion or store and endpoint drain. The depth-140 intervening-load checks split without cross-partition assumptions into same- and other-sector flow tasks (`bmc_intervening_{same,other}_flow`, 17 assertions each), same- and other-sector load-value tasks (`bmc_intervening_{same,other}_value`, `p_load_value`), and the combined frame-139 fatal check (`bmc_intervening_fatal`) paired with `prove_intervening_fatal_sticky`. Same-sector AMO checks require four tasks without cross-partition assumptions: flow, ownership, fatal persistence induction and a fatal-status check at frame 139. Different-sector AMOs require four flow tasks (`bmc_amo_other`, `bmc_amo_other_c2b`, `bmc_amo_other_home_state` and `bmc_amo_other_home_id`, 14, 2, 1 and 1 assertions) together with fatal persistence and frame-139 tasks. The model resets once and has no environment assumptions. An earlier fatal sample persists to the final checked sample. Run the fatal checks through `test_run_formal.py`, which requires a completed frame-139 evaluation. Fast tests require all partition obligations in the registry, exact union coverage, and one CI shard per formal case. The same-sector prefix installs Modified data and covers local AMO release; it cannot reach the home write lookup without a probe or replacement. The different-sector prefix permits the second older store on either sector, covering both a resident target and a home acquisition. Its home cover reaches the AtomicWriteOp lookup and release. Covers also reach load staging at capture, acknowledgement, promotion and drain; the fence target checks maintenance ordering. The harness also wires C2b `l1_write_busy = l1_write_inflight && !l1_write_done` (asserting `p_c2b_write_busy_atomic` and `p_c2b_store_ack_unbusy`) and runs `PROBE_LAUNCH=1` composed tasks: `bmc_load_same_probe_launch` (dropped probe launches beside an overlapping store), `bmc_probe_kept_other` and `bmc_probe_kept_same` (load reads store 0 while store 1 targets another sector or another dword in the same sector), and `cover_probe_kept_{other,same}` (witnessing kept probe-cycle launch, verdict keep, kept-read completion, `store_ack`-cycle probe launch, and `push_prev_q` sector hold on `store_ack`) |
+| `coherence_store_boundary` | Reduced ordered stores, loads and atomics with production SQ, router, LQ and L1D; two LQ entries, eight L0 words, core preissue/forwarding controls and an externally supplied SC reservation. Checks acknowledgement routing, launch credit, drain and complete load values through 80 cycles, intervening-load values through 140 cycles, and atomic exclusion through retirement and release through 140 cycles. The four-record configuration uses three request endpoints and checks completion identities through 114 cycles, split without cross-partition assumptions into `bmc_four_control` (22 assertions over all four watched stores), `bmc_four_value_0_w0` through `bmc_four_value_0_w3` (`p_load_value` for `WATCHED_STORE=0` across four disjoint, exhaustive post-reset normal-load issue windows with identical frame-0 reset behavior and zero assumptions), and `bmc_four_value_1` through `bmc_four_value_3` (`p_load_value` for `WATCHED_STORE` cases 1..3); its depth-120 covers require a younger store grant before the head grant, followed by load completion or store and endpoint drain. The depth-140 intervening-load checks split without cross-partition assumptions into same- and other-sector flow tasks (`bmc_intervening_{same,other}_flow`, 17 assertions each), same- and other-sector load-value tasks (`bmc_intervening_{same,other}_value`, `p_load_value`), and the combined frame-139 fatal check (`bmc_intervening_fatal`) paired with `prove_intervening_fatal_sticky`. Same-sector AMO checks require four tasks without cross-partition assumptions: flow, ownership, fatal persistence induction and a fatal-status check at frame 139. Different-sector AMOs require four flow tasks (`bmc_amo_other`, `bmc_amo_other_c2b`, `bmc_amo_other_home_state` and `bmc_amo_other_home_id`, 14, 2, 1 and 1 assertions) together with fatal persistence and frame-139 tasks. The model resets once and has no environment assumptions. An earlier fatal sample persists to the final checked sample. Run the fatal checks through `test_run_formal.py`, which requires a completed frame-139 evaluation. Fast tests require all partition obligations in the registry, exact union coverage, and one CI shard per formal case. The same-sector prefix installs Modified data and covers local AMO release; it cannot reach the home write lookup without a probe or replacement. The different-sector prefix permits the second older store on either sector, covering both a resident target and a home acquisition. Its home cover reaches the AtomicWriteOp lookup and release. Covers also reach load staging at capture, acknowledgement, promotion and drain; the fence target checks maintenance ordering. The harness also wires C2b `l1_write_busy = l1_write_inflight && !l1_write_done` (asserting `p_c2b_write_busy_atomic` and `p_c2b_store_ack_unbusy`) and runs `PROBE_LAUNCH=1` composed tasks: `bmc_load_same_probe_launch` (dropped probe launches beside an overlapping store), `bmc_probe_kept_other_flow` and `bmc_probe_kept_other_value` (independent flow and load-value assertions on the other-sector model), and `bmc_probe_kept_same` (load reads store 0 while store 1 targets another dword in the same sector), and `cover_probe_kept_{other,same}` (witnessing kept probe-cycle launch, verdict keep, kept-read completion, `store_ack`-cycle probe launch, and `push_prev_q` sector hold on `store_ack`) |
 | `coherent_local_atomic` | Reduced production SQ, router, LQ, L1D, atomic guard and MEM completion path check local installation, reservation lifetime and bounded service through 100 cycles. LR creates the SC reservation; SC installation clears it. An unrelated same-set grant and invalidating probe compete with the local owner while a control-entry request is pending. The reduced program supplies translated, nonfaulting operands, ready prefix-store home channels and up to eight finite competing MEM completions, with no reset or fatal stop. Retirement eligibility is modeled with production hold equations; this is not a whole-CPU liveness proof. Covers local release, SC retirement before installation and control requests in each phase. Retirement and completion excerpts have source-equality checks |
 | `coherent_local_owners` | Abstract two-owner contract proves exclusive Modified permission, installation before peer observation, and invalidation cuts for reservations and observations surviving private eviction. Assumes the shared home routes cuts to all CPU holders before conflicting permission; it does not instantiate a second hart or its routing |
 | `coherence_l1d_grant` | Phase-qualified per-sector ownership closes the unchanged `p_grant_keeps_modified` assertion by unbounded two-step induction, with eight endpoints, one way, stream prefetching enabled and zero/full-line stores disabled. The model uses `HOME_LINE_BYTES=64`, `PREFETCH_PORT=1`, `GRANT_LAUNCH=1`, `WITHDRAW_ABSORBED_W=0` and `TAG_BITS=2`. It holds `i_write_zero` at 0 because `ZERO_LINE=0` removes the store buffer's `cbo.zero` path and requires a configuration that issues no zero writes, although the controller still inspects the input. It consumes the matching independently proved read/local ownership and snapshot facts, with the actual array and endpoints connected. A paired finite schedule checks returned and installed bytes for load, LR, AMO and SC; a separate cover reaches prefetch installation. Directed four-way/home-line/link/withdrawal and dirty/probe/writeback histories are checked separately by `coherence_grant_history`, home grant routes by `coherence_grant_routes`, and private-data home grant classes by `coherence_home_grant`. The unbounded combined-feature theorem, atomic/probe serialization, eight-endpoint SC/writeback exclusion and delayed-link boundary composition remain open. |
@@ -1820,7 +1975,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherence_read_capture` | The eight read-data registers' next values equal the controller's procedural source priority for arbitrary binary register state and inputs, with one or eight endpoints and the registered endpoint-zero install class equal to the controller decode. A separate induction proves that class after reset with all inputs free. The capture check takes the registered array response indication and the per-slot read kinds as inputs; the two inductions at the end of this row tie them to the allocation fields and to the phase and early-reply decode. The operation register's next value, reset included, and the phase that an active Idle cycle takes equal a reference in the controller's procedural assignment order, under the same conditions, and the controller's last phase assignment for a found read or a ready store head applies on no other cycle. After each active Idle cycle without reset the phase register holds that cycle's reference phase, by three-step induction from any binary state with all inputs free, so a wrong phase fails in the base case with a trace from the initial state. Per-slot read kinds equal their buffered allocation fields after reset by unbounded induction. The registered array response indication equals the phase and early-reply decode after a reset, by unbounded induction with one or four ways at block-RAM and UltraRAM latencies. Reset and request inputs are arbitrary. These checks cover capture, Idle selection and response control, not the surrounding coherence protocol or unknown-state semantics |
 | `coherence_read_payload` | Unbounded equality of every read-slot payload and all buffered-write exports with independent reference storage, using eight slots with 42-bit and 74-bit payload vectors. The harness assumes first-edge reset. Later resets, allocation inputs and payloads are arbitrary, including consecutive same-slot writes and payload changes without allocation. Stored slots use the reference buffer's prior mask and payload. Field packing is outside this check |
 | `coherent_debug_request_count` | Unbounded binary request-count equality at eight and four bits, including reset, holds and modulo wrap. Assumes initial reset. Writer request wiring and completion synchronization are outside this helper proof |
-| `coherent_rs_control` | Combinational equality of allocation and repair target masks, the selected ready vectors with and without the back-to-back lanes, primary opcode mask, second-issue outputs and the ready vector whose lowest entry port 1 excludes, immediate-use, ROB-tag and writeback-hint selection, clear mask, shift amount, next count and active flush count with direct reservation-station expressions. The configurations use eight entries with three sources and lane-1 bypass disabled, sixteen integer entries with an eight-entry window and back-to-back wakeup, eight entries with a five-entry window, five entries with a partial primary group, and four multiply-station entries with back-to-back wakeup from free lanes. Local state is arbitrary without environment assumptions. Sequential station lifetime and X/Z equivalence are outside this check |
+| `coherent_rs_control` | Combinational equality of allocation and repair target masks, the selected ready vectors with and without the back-to-back lanes, primary opcode mask, second-issue outputs and the ready vector whose lowest entry port 1 excludes, immediate-use, ROB-tag and writeback-hint selection, clear mask, shift amount, next count and active flush count with direct reservation-station expressions. The configurations use eight entries with three sources and lane-1 bypass disabled, sixteen integer entries with an eight-entry window and back-to-back wakeup, eight entries with a five-entry window, five entries with a partial primary group, and four multiply-station entries with back-to-back wakeup from free lanes. Local state is arbitrary without environment assumptions. In the integer configuration the second port takes its hint from presence, so the hint equality is checked whenever every valid nonbranch row in the window has its hint set; `rs_int_equiv` proves that row relation from reset against the frozen source. Sequential station lifetime and X/Z equivalence are outside this check |
 | `coherent_rs_issue2_selector` | Unrestricted valid, index and one-hot equality against tree and serial selection at two, three, five, eight and sixteen entries, and at eight and sixteen with a separate exclusion vector (`LOWER_READY`), where the tree and the serial scan take it too. Ready and branch inputs are arbitrary. Reservation-station readiness decoding is outside the helper proof |
 | `coherent_rs_payload` | Unbounded binary payload equality with two-write banked storage for every row at four, eight and sixteen entries, with seven-bit data and a 125-bit sixteen-entry case. Writes are arbitrary, including same-row write collisions. Storage has zero initial contents. The station's winner-mask contract and general X/Z equivalence are outside the helper proof |
 | `coherent_rs_capacity` | Unrestricted count and full-flag equality against modular issue/dispatch arithmetic at four, eight and sixteen entries. Counts, issue bits, dispatch bits and flush counts are arbitrary. Reservation-station event decoding is outside the helper proof |
