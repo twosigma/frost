@@ -93,6 +93,7 @@ OPTION_SPECS: dict[str, re.Pattern[str]] = {
 ENGINE_FORMS: dict[tuple[str, ...], frozenset[str]] = {
     ("smtbmc", "boolector"): frozenset({"bmc", "prove", "cover"}),
     ("smtbmc", "z3"): frozenset({"bmc", "prove", "cover"}),
+    ("smtbmc", "boolector", "--", "-t", "0:5:5"): frozenset({"prove"}),
     ("smtbmc", "--nopresat", "boolector"): frozenset({"bmc"}),
     ("smtbmc", "--nopresat", "boolector", "--", "--noincr"): frozenset({"prove"}),
     ("btor", "btormc"): frozenset({"bmc", "cover"}),

@@ -27,6 +27,7 @@ import hashlib
 import importlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -6593,6 +6594,15 @@ def engine_checking_gaps(
                 reject("<missing solver>", "btor requires btormc")
             if arguments and arguments[0] == "--":
                 arguments.pop(0)
+                if (
+                    kind == "smtbmc"
+                    and cfg.options.get("mode") == "prove"
+                    and arguments == ["-t", "0:5:5"]
+                ):
+                    # Batch every base frame, with zero skipped frames. SBY's
+                    # later -t supplies the depth and preserves this batch size.
+                    # Induction tests hypotheses in groups of five transitions.
+                    continue
                 flags(arguments, SMTBMC_SOLVER_FLAGS if kind == "smtbmc" else {})
             else:
                 # SBY forwards extra positional solver arguments with -S.
@@ -6768,6 +6778,9 @@ def test_engine_guard_rejects_checking_shortcuts(layout: str) -> None:
             ("abc bmc3 --future-shortcut", "bmc", "--future-shortcut"),
             ("smtbmc boolector -- --future-shortcut", "bmc", "--future-shortcut"),
             ("smtbmc z3 -- -- -t 1", "bmc", "-t"),
+            ("smtbmc boolector -- -t 1:5:5", "prove", "-t"),
+            ("smtbmc boolector -- -t 0:5:4", "prove", "-t"),
+            ("smtbmc boolector -- -t 0:5:5", "cover", "-t"),
         ]
     )
     texts = {
@@ -6825,6 +6838,43 @@ def test_engine_guard_allows_complete_checking_options() -> None:
         for index, (engine, mode) in enumerate(cases)
     }
     assert not sby_engine_checking_gaps(texts)
+
+
+@pytest.mark.parametrize("bad_frame", [None, 0, 1, 2, 3, 4])
+def test_smtbmc_five_frame_batch_checks_every_base_frame(
+    tmp_path: Path, bad_frame: int | None
+) -> None:
+    """Keep all reset checks when batching the induction search."""
+    if shutil.which("sby") is None or shutil.which("boolector") is None:
+        pytest.skip("SymbiYosys and Boolector are required")
+    prop = "counter <= 3'd7" if bad_frame is None else f"counter != 3'd{bad_frame}"
+    (tmp_path / "top.sv").write_text(
+        "module top(input logic i_clk);\n"
+        "logic [2:0] counter = 0;\n"
+        "always_ff @(posedge i_clk) counter <= counter + 3'd1;\n"
+        f"always_comb assert ({prop});\n"
+        "endmodule\n"
+    )
+    (tmp_path / "batch.sby").write_text(
+        "[options]\nmode prove\ndepth 5\ntimeout 30\n"
+        "[engines]\nsmtbmc boolector -- -t 0:5:5\n"
+        "[script]\nread -formal -sv top.sv\nprep -top top\n"
+        "[files]\ntop.sv\n"
+    )
+    result = subprocess.run(
+        ["sby", "-f", "batch.sby"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=45,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert "Checking assertions in steps 0 to 4" in output, output
+    if bad_frame is None:
+        assert result.returncode == 0 and "DONE (PASS," in output, output
+    else:
+        assert result.returncode != 0 and "DONE (FAIL," in output, output
 
 
 @pytest.mark.parametrize("target,task", sorted(FATAL_START_FRAME_TASKS))
@@ -16287,7 +16337,12 @@ def test_l1d_grant_line_induction_contract() -> None:
         script = config["[script]"]
         options = dict(line.split(maxsplit=1) for line in config["[options]"])
         assert options["mode"] == "prove" and options["depth"] == depth
-        assert config["[engines]"] == ["smtbmc boolector"]
+        engine = (
+            "smtbmc boolector -- -t 0:5:5"
+            if task == "snapshot_prove"
+            else "smtbmc boolector"
+        )
+        assert config["[engines]"] == [engine]
         assert f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in script
         assumed = [
             line for line in script if line.startswith("chformal -assert2assume")

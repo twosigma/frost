@@ -33,7 +33,9 @@ hit_covers: timeout 1800
 buffer_covers: timeout 1200
 
 [engines]
-smtbmc boolector
+~snapshot: smtbmc boolector
+# Check every base frame together and try the full induction window directly.
+snapshot: smtbmc boolector -- -t 0:5:5
 
 [script]
 read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
