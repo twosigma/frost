@@ -1,11 +1,12 @@
 [tasks]
-bmc prepared
+bmc prepared prepared_bmc
 cover prepared
 bmc_raw bmc raw
 cover_raw cover raw
 
 [options]
-bmc: timeout 3000
+prepared_bmc: timeout 3660
+bmc_raw: timeout 4620
 cover: timeout 60
 bmc: mode bmc
 bmc: depth 8

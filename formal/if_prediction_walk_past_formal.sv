@@ -330,6 +330,9 @@ module if_prediction_walk_past_formal (
   );
 
 `ifdef PREDICTOR_FETCH_CONTRACT
+  `define FETCH_QUEUE_SOURCE_CHECKS
+`endif
+`ifdef FETCH_QUEUE_SOURCE_CHECKS
   // Relate the parcel bytes and their predecode sideband fields across every
   // occupied entry of the decoupled parcel queue.
   localparam int unsigned FParcelBits =
@@ -452,6 +455,7 @@ module if_prediction_walk_past_formal (
   end
 `endif
 
+  `undef FETCH_QUEUE_SOURCE_CHECKS
 endmodule : if_prediction_walk_past_formal
 
 // verilog_lint: waive module-filename

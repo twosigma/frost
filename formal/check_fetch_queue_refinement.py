@@ -119,7 +119,17 @@ def elaborate(
                 "if (added && !removed) prepared_value.bank_count[b]",
                 "if (added) prepared_value.bank_count[b]",
             ),
+            "arrival_wrap": (
+                "i_push_parcels[2'(2'(k)+{1'b0, i_push_shift})]",
+                "i_push_parcels[2'(k)+{1'b0, i_push_shift}]",
+            ),
+            "row_wrap": (
+                "ring_q[b][RowBits'(rd_row_q[b]+RowBits'(1))]",
+                "ring_q[b][rd_row_q[b]+RowBits'(1)]",
+            ),
         }
+        if mutation in ("arrival_wrap", "row_wrap"):
+            assert native, "index-width mutations exercise native lowering"
         before, after = substitutions[mutation]
         assert source.count(before) == 1, (mutation, source.count(before))
         source = source.replace(before, after)
@@ -658,10 +668,6 @@ endmodule
             cmds.append(sat + f"-prove proof_step 1 -dump_json {witness} refinement")
     rc, tail = run_yosys(work, "prove", cmds, ROOT, 21600)
     proved = rc == 0 and "SUCCESS!" in tail and not witness.exists()
-    if mutation:
-        assert not proved and witness.exists(), tail
-    else:
-        assert proved, tail
     record = dict(
         name=name,
         reference=REFERENCE,
@@ -678,6 +684,9 @@ endmodule
             else "all represented queue states and input data under explicit queue protocol"
         ),
         proof_queries=273,
+        completed_queries=(work / "prove.log").read_text().count("SUCCESS!"),
+        exit_code=rc,
+        counterexample=str(witness) if witness.exists() else None,
         source_sha256={
             p: hashlib.sha256((work / source).read_bytes()).hexdigest()
             for p, source in [(QUEUE, "gate_queue.sv")]
@@ -690,6 +699,10 @@ endmodule
     )
     (work / "result.json").write_text(json.dumps(record, indent=2) + "\n")
     print(json.dumps(record), flush=True)
+    if mutation:
+        assert not proved and witness.exists(), tail
+    else:
+        assert proved, tail
 
 
 if __name__ == "__main__":
@@ -703,7 +716,15 @@ if __name__ == "__main__":
     p.add_argument("--raw", action="store_true")
     p.add_argument("--native", action="store_true")
     p.add_argument(
-        "--mutation", choices=["thermometer", "head_refill", "metadata", "bank_cancel"]
+        "--mutation",
+        choices=[
+            "thermometer",
+            "head_refill",
+            "metadata",
+            "bank_cancel",
+            "arrival_wrap",
+            "row_wrap",
+        ],
     )
     a = p.parse_args()
     prove(

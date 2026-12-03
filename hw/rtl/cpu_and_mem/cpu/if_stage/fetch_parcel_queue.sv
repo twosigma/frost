@@ -197,7 +197,7 @@ module fetch_parcel_queue #(
   for (genvar b = 0; b < 4; b++) begin : gen_bank
     logic [1:0] offset, push_idx;
     assign bank_rd[b] = ring_q[b][rd_row_q[b]];
-    assign bank_ctl_next_row[b] = project_ctl(ring_q[b][rd_row_q[b]+RowBits'(1)]);
+    assign bank_ctl_next_row[b] = project_ctl(ring_q[b][RowBits'(rd_row_q[b]+RowBits'(1))]);
     assign offset = 2'(b) - tail_q[1:0];
     assign push_idx = offset + {1'b0, i_push_shift};
     assign bank_we[b] = bank_free_q[b];
@@ -218,7 +218,7 @@ module fetch_parcel_queue #(
     assign old_ctl[k+4] = bank_ctl_next_row[src_bank] & {5{q_thermo_q[k+4]}};
     assign push_is_last[k] = push_count == 3'(k + 1);
     assign incoming_ctl[k] = project_ctl(
-        {push_is_last[k], i_push_parcels[2'(k)+{1'b0, i_push_shift}]}
+        {push_is_last[k], i_push_parcels[2'(2'(k)+{1'b0, i_push_shift})]}
     );
     // The first bypass never needs a count subtract. The second only needs
     // the one-parcel flag. Wide views 2 and 3 retain binary four-way muxes.

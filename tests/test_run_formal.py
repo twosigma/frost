@@ -66,9 +66,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("backing_btb", "prove_four_way"): 180,
     ("backing_btb", "size_select"): 60,
     ("backing_btb", "size_select_four_way"): 60,
-    ("fetch_parcel_queue", "bmc"): 3000,
+    ("fetch_parcel_queue", "bmc"): 3660,
     ("fetch_parcel_queue", "cover"): 60,
-    ("fetch_parcel_queue", "bmc_raw"): 3000,
+    ("fetch_parcel_queue", "bmc_raw"): 4620,
     ("fetch_parcel_queue", "cover_raw"): 60,
     ("fetch_shadow_capture", "cover"): 60,
     ("fetch_shadow_capture", "cover_direct"): 60,
@@ -76,14 +76,16 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "prove_direct"): 240,
     ("fetch_shadow_capture", "prove_victim0"): 240,
     ("fetch_shadow_capture", "prove_victim1"): 360,
-    ("if_prediction_walk_past", "bmc"): 2700,
-    ("if_prediction_walk_past", "continuity"): 1200,
+    ("if_prediction_walk_past", "bmc"): 660,
+    ("if_prediction_walk_past", "prove_queue_source"): 540,
+    ("if_prediction_walk_past", "continuity"): 1320,
     ("if_prediction_walk_past", "cover"): 60,
     ("predictor_fetch_contract", "bmc"): 180,
-    ("predictor_fetch_contract", "cover"): 120,
+    ("predictor_fetch_contract", "cover"): 180,
     ("predictor_fetch_contract", "cover_backing"): 900,
     ("predictor_fetch_contract", "prove_addresses"): 120,
     ("predictor_fetch_contract", "prove_buffer_source"): 1200,
+    ("predictor_fetch_contract", "prove_queue_sideband"): 1800,
     ("predictor_fetch_contract", "prove_order"): 120,
     ("predictor_fetch_contract", "prove_slot1_sources"): 480,
     ("predictor_fetch_contract", "prove_slot2_sources"): 480,
@@ -1990,6 +1992,7 @@ FORMAL_TARGETS = [
             "prove_order",
             "prove_addresses",
             "prove_buffer_source",
+            "prove_queue_sideband",
             "prove_slot1_sources",
             "prove_slot2_sources",
             "prove_targets",
@@ -2131,7 +2134,7 @@ FORMAL_TARGETS = [
         "if_prediction_walk_past.sby",
         "Decoupled fetch stage enforces false-BTB resteer, slot-2 ordering, drain-availability exactness, and emitted PC continuity; "
         "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region",
-        tasks=("bmc", "continuity", "cover"),
+        tasks=("bmc", "prove_queue_source", "continuity", "cover"),
     ),
     FormalTarget(
         "fetch_parcel_queue.sby",
@@ -2418,11 +2421,16 @@ SBY_TASKS = [
     ),
     (
         "prove_buffer_source",
-        "Prove a live buffered first slot reads a paired instruction and sideband",
+        "Prove queue occupancy, initialized parcel reads and matching head controls",
     ),
     (
         "prove_slot1_sources",
-        "Prove first-slot expansion and source fields with the buffer source lemma",
+        "Prove first-slot expansion and source fields using both queue lemmas",
+    ),
+    ("prove_queue_sideband", "Prove stored parcel sidebands independently"),
+    (
+        "prove_queue_source",
+        "Prove queue representation under arbitrary walk-past inputs",
     ),
     ("prove_slot2_sources", "Prove second-slot expansion, class and source fields"),
     ("prove_targets", "Prove the target sums and high selectors used by fetch"),
@@ -6444,7 +6452,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
-        "predictor_fetch_contract": ["prove_buffer_source", "prove_slot1_sources"],
+        "predictor_fetch_contract": [
+            "prove_buffer_source",
+            "prove_queue_sideband",
+            "prove_slot1_sources",
+        ],
+        "if_prediction_walk_past": ["prove_queue_source", "bmc"],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
@@ -6784,9 +6797,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         )
     # Count every proof and mutation, including fallback runner allowances.
     for shard_name, expected_count in (
-        ("Fetch queue and walk-past", 7),
+        ("Fetch queue and walk-past", 8),
         ("Fetch provider and backing BTB", 14),
-        ("Frontend and predictor", 15),
+        ("Frontend and predictor", 16),
     ):
         assert len(selected_by_shard[shard_name]) == expected_count
         assert len(selected_limits_s[shard_name]) == expected_count
@@ -6811,8 +6824,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     split_shard_limits_minutes = {
         "Page table walker": 360,
         "Memory management": 120,
-        "Frontend and predictor": 150,
-        "Fetch queue and walk-past": 240,
+        "Frontend and predictor": 165,
+        "Fetch queue and walk-past": 255,
         "Fetch provider and backing BTB": 150,
         "Tomasulo wrapper": 234,
         "Block proofs": 184,
@@ -6905,26 +6918,30 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("backing_btb", "prove_four_way", 62.31),
         ("backing_btb", "size_select", 2.88),
         ("backing_btb", "size_select_four_way", 4.50),
-        ("fetch_parcel_queue", "bmc", 1146.43),
-        ("fetch_parcel_queue", "cover", 12.31),
+        ("fetch_parcel_queue", "bmc", 1624.00),
+        ("fetch_parcel_queue", "bmc_raw", 2030.00),
+        ("fetch_parcel_queue", "cover_raw", 22.00),
+        ("fetch_parcel_queue", "cover", 20.00),
         ("fetch_shadow_capture", "cover", 15.82),
         ("fetch_shadow_capture", "cover_direct", 13.42),
         ("fetch_shadow_capture", "prove", 141.34),
         ("fetch_shadow_capture", "prove_direct", 84.39),
         ("fetch_shadow_capture", "prove_victim0", 89.42),
         ("fetch_shadow_capture", "prove_victim1", 148.77),
-        ("if_prediction_walk_past", "bmc", 1162.25),
-        ("if_prediction_walk_past", "continuity", 506.65),
-        ("if_prediction_walk_past", "cover", 13.14),
-        ("predictor_fetch_contract", "bmc", 64.78),
-        ("predictor_fetch_contract", "cover", 54.15),
+        ("if_prediction_walk_past", "bmc", 278.00),
+        ("if_prediction_walk_past", "prove_queue_source", 225.00),
+        ("if_prediction_walk_past", "continuity", 564.00),
+        ("if_prediction_walk_past", "cover", 22.00),
+        ("predictor_fetch_contract", "bmc", 75.00),
+        ("predictor_fetch_contract", "cover", 62.00),
         ("predictor_fetch_contract", "cover_backing", 388.71),
-        ("predictor_fetch_contract", "prove_addresses", 31.08),
+        ("predictor_fetch_contract", "prove_addresses", 32.00),
         ("predictor_fetch_contract", "prove_buffer_source", 481.00),
-        ("predictor_fetch_contract", "prove_order", 45.63),
-        ("predictor_fetch_contract", "prove_slot1_sources", 193.30),
-        ("predictor_fetch_contract", "prove_slot2_sources", 206.40),
-        ("predictor_fetch_contract", "prove_targets", 20.02),
+        ("predictor_fetch_contract", "prove_order", 50.00),
+        ("predictor_fetch_contract", "prove_slot1_sources", 52.00),
+        ("predictor_fetch_contract", "prove_queue_sideband", 798.00),
+        ("predictor_fetch_contract", "prove_slot2_sources", 63.00),
+        ("predictor_fetch_contract", "prove_targets", 22.00),
     ):
         limit_s = sby_timeouts[target_name][task]
         assert limit_s == formal_task_timeout_s(target_name, task), (target_name, task)
