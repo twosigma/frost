@@ -267,7 +267,9 @@
       "zicbop_test": 252,
       "zihpm_test": 108,
       "vec_crypto_irq_test_v128": 4517,
-      "vec_alloc_fault_test_v256": 800
+      "vec_alloc_fault_test_v256": 800,
+      "rva23_priv_test": 3000,
+      "rva23_vm_test": 3000
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -489,7 +491,9 @@
       "zicbop_test": 90,
       "zihpm_test": 36,
       "vec_crypto_irq_test_v128": 2981,
-      "vec_alloc_fault_test_v256": 600
+      "vec_alloc_fault_test_v256": 600,
+      "rva23_priv_test": 3000,
+      "rva23_vm_test": 3000
     }
   },
   "job_overhead_seconds": {
@@ -539,7 +543,8 @@
       "Zicboz large cache": 129,
       "Zicboz pages": 225,
       "Vector crypto interrupts": 600,
-      "Vector programs, scalar comparisons": 500
+      "Vector programs, scalar comparisons": 500,
+      "RVA23 privilege properties": 600
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -576,7 +581,8 @@
       "Zicboz": 152,
       "Zicboz eviction": 136,
       "Zicboz pages": 154,
-      "Vector crypto interrupts": 600
+      "Vector crypto interrupts": 600,
+      "RVA23 privilege properties": 600
     }
   },
   "capped_plan_seconds": {
@@ -649,6 +655,7 @@
     }
   ],
   "projection_notes": {
-    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements."
+    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements.",
+    "RVA23 privilege properties": "Both programs use unpinned job-seeded DDR settings in ordinary CI. Each per-program/tier allowance is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs."
   }
 }
