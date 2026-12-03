@@ -21,8 +21,8 @@
  * receive their predecode sideband through imem_predecode_line.
  *
  * The owed request uses the virtual PC as its identity and holds the physical
- * word pair, faults, and prefetch permission. An unresolved request starts no
- * fill and re-samples the live PC together with its translation result.
+ * word pair, required width, faults, and prefetch permission. An unresolved
+ * request starts no fill and re-samples the live PC with its translation result.
  * Faulted words need no fill. Payload, served tags, and readiness register
  * together; publication requires the served virtual and physical request to
  * match the next owed request. A held window cannot publish across a retarget,
@@ -36,9 +36,10 @@
  *
  * Each slot has one fill engine. The window's two lines can fill concurrently;
  * a non-straddling window may prefetch the following line. A straddling
- * window is short: it is ready on word 0 alone (word 1 unused), and the
- * front end steps +4 after it to the next line's word 0, so
- * a straight-line stream realigns and never waits on two lines. Retargeted fills
+ * window can publish on word 0 alone when the request permits realignment.
+ * Complete entry or predicted windows require word 1 as well. The registered
+ * word-1 certificate lets F1 retain a complete prediction when both words
+ * are present. Sequential streams realign after their entry line. Retargeted fills
  * complete into their slots because the line port cannot abort. Invalidation
  * discards pending fills so pre-fence.i data cannot revalidate a slot.
  *
@@ -73,7 +74,8 @@ module fetch_provider #(
     parameter int unsigned VICTIM_LINES = 6,
     parameter bit DIRECT_LOOKUP = 1'b0,
     // The front end's realign boundary: a window at the last word of such a
-    // line is short (word 0 only). Must match fetch_pc_decoupled and if_stage.
+    // line may publish word 0 alone unless i_need_word1 is set. Must match
+    // fetch_pc_decoupled and if_stage.
     parameter int unsigned FETCH_LINE_BYTES = 32
 ) (
     input logic i_clk,
@@ -98,6 +100,10 @@ module fetch_provider #(
     input logic i_retarget,
     // Optional replay-consume qualifier (tied low by the decoupled front end).
     input logic i_fetch_replay_consume,
+    // Request both words even at the fetch-line boundary. Capture this with
+    // the VA, physical pair and translation flags; live hints cannot change
+    // the width of a held request.
+    input logic i_need_word1 = 1'b0,
     // Optional pipeline-stall gate (tied low by the decoupled front end, which
     // absorbs back-end stalls in its parcel queue). When asserted, registered
     // stall gates publication without gating fill addresses.
@@ -114,13 +120,17 @@ module fetch_provider #(
     output logic [riscv_pkg::XLEN-3:0] o_served_last_word,
     output logic [riscv_pkg::XLEN-3:0] o_served_prev_word,
     output logic o_served_prev_word_valid,
-    // Per-word fault flags of the served window ({fault, page kind}). Word 1
-    // of a short window (last word of a FETCH_LINE_BYTES line) is unused by
-    // the front end; its payload may be undefined.
+    // Per-word fault flags of the served window ({fault, page kind}). A
+    // line-end response can omit word 1 when it was not required; consumers
+    // must check o_instr_word1_ready before using that word.
     output logic o_served_fault0,
     output logic o_served_fault0_page,
     output logic o_served_fault1,
     output logic o_served_fault1_page,
+    // Registered with the payload and served identity. A set bit certifies
+    // resident word-1 bytes or a word-1 fault for this response. It is only
+    // consumed with o_instr_valid; a fault is never a usable instruction.
+    output logic o_instr_word1_ready,
     output logic o_instr_valid,
     // Next valid value before reset/invalidate clearing. frost_rvfi_platform
     // applies those clears to its local registered copy on the same edge,
@@ -181,6 +191,9 @@ module fetch_provider #(
   logic ask_pa_valid_q;
   logic ask_fault0_q, ask_fault0_page_q, ask_fault1_q, ask_fault1_page_q;
   logic ask_after_ok_q;
+  logic ask_need_word1_q;
+  logic fetch_need_word1;
+  assign fetch_need_word1 = o_instr_valid ? i_need_word1 : ask_need_word1_q;
   // PC movement after an unaccepted cycle is a redirect unless it follows
   // replay consumption. Accepted F0 steering instead advances the request
   // through ask_load. Explicit redirects and F1 resteers need i_retarget
@@ -273,6 +286,7 @@ module fetch_provider #(
       ask_fault1_q      <= 1'b0;
       ask_fault1_page_q <= 1'b0;
       ask_after_ok_q    <= 1'b1;
+      ask_need_word1_q  <= 1'b0;
       cand_line_q[0]    <= '0;
       cand_line_q[1]    <= LineAddrBits'(1);
       ask_word1_pos_q   <= WordPosBits'(1);
@@ -287,6 +301,7 @@ module fetch_provider #(
       ask_fault1_q      <= i_fault1;
       ask_fault1_page_q <= i_fault1_page;
       ask_after_ok_q    <= i_line_after_ok;
+      ask_need_word1_q  <= i_need_word1;
       for (int p = 0; p < 2; p++) begin
         cand_line_q[p] <= load_cand_line[p];
       end
@@ -506,13 +521,12 @@ module fetch_provider #(
   // A faulted word needs no line (its bytes are never used); an unresolved
   // pair forms no window at all.
   //
-  // A window at the last word of a FETCH_LINE_BYTES line is short: the front
-  // end steps +4 after it and never uses its word 1 (if_stage vetoes any
-  // fast-BTB prediction into it), so it needs word 0 only; word 1's payload is
-  // then undefined. With LINE_BYTES == FETCH_LINE_BYTES that is exactly a straddling
-  // window, and every other window's word 1 shares word 0's line, so readiness
-  // reduces to word 0. Prefetch selection is unchanged: a straddle still fills
-  // word 1's line, which the next (line-aligned) window needs.
+  // Sequential realignment can consume only word 0 at a fetch-line boundary.
+  // A request that needs word 1 waits for its bytes or fault as well. The
+  // requirement follows the same live/held selection as both physical words.
+  // Independently report word-1 availability with the response so IF can
+  // retain a predicted window when both words are already resident.
+  // Prefetch still requests the next line for a straddling window.
   localparam int unsigned RealignOffsetBits = $clog2(FETCH_LINE_BYTES);
   logic window_ready;
   logic window_fault0, window_fault1;
@@ -521,10 +535,12 @@ module fetch_provider #(
   assign window_fault0 = fetch_fault0 || error_present0;
   assign window_fault1 = fetch_fault1 || error_present1;
   if (LINE_BYTES == FETCH_LINE_BYTES) begin : gen_ready_line_aligned
-    assign window_ready = fetch_high && fetch_pa_valid && (window_fault0 || present0);
+    assign window_ready = fetch_high && fetch_pa_valid &&
+        (window_fault0 || (present0 && (!fetch_need_word1 || window_fault1 || present1)));
   end else begin : gen_ready_pair
     assign window_ready = fetch_high && fetch_pa_valid &&
-        (window_fault0 || (present0 && (window_short || window_fault1 || present1)));
+        (window_fault0 ||
+         (present0 && ((window_short && !fetch_need_word1) || window_fault1 || present1)));
   end
 
 `ifndef SYNTHESIS
@@ -587,6 +603,7 @@ module fetch_provider #(
     served_last_word_q <= fetch_addr[riscv_pkg::XLEN-1:2] + 1'b1;
     served_prev_word_q <= fetch_addr[riscv_pkg::XLEN-1:2] - 1'b1;
     served_prev_word_valid_q <= |fetch_addr[riscv_pkg::XLEN-1:2];
+    o_instr_word1_ready <= fetch_pa_valid && (window_fault1 || present1);
     served_fault0_q <= window_fault0;
     served_fault0_page_q <= fetch_fault0_page;
     served_fault1_q <= window_fault1;
@@ -1283,8 +1300,9 @@ module fetch_provider #(
   logic f_pair_served_valid_q;
   logic [3:0] f_pair_served_translation_q;
   logic [1:0] f_pair_error_q, f_pair_data_q;
-  // A short window (last word of a fetch line) is ready on word 0 alone.
+  // A boundary window may omit word 1 only when its held request permits it.
   logic f_pair_short_q;
+  logic f_pair_owed_need1_q, f_pair_served_need1_q;
   wire f_pair_raw_error0 = slot_valid_q[win_line0[0]] && slot_error_q[win_line0[0]] &&
       slot_line_q[win_line0[0]] == win_line0;
   wire f_pair_raw_error1 = slot_valid_q[win_line1[0]] && slot_error_q[win_line1[0]] &&
@@ -1320,9 +1338,15 @@ module fetch_provider #(
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
     end
-    if (i_rst) f_pair_pa_pc_q <= '0;
-    else if (ask_load) f_pair_pa_pc_q <= i_pc;
+    if (i_rst) begin
+      f_pair_pa_pc_q <= '0;
+      f_pair_owed_need1_q <= 1'b0;
+    end else if (ask_load) begin
+      f_pair_pa_pc_q <= i_pc;
+      f_pair_owed_need1_q <= i_need_word1;
+    end
     f_pair_served_pc_q <= o_instr_valid ? i_pc : f_pair_pa_pc_q;
+    f_pair_served_need1_q <= o_instr_valid ? i_need_word1 : f_pair_owed_need1_q;
     f_pair_served_pa0_q <= fetch_pa0;
     f_pair_served_pa1_q <= fetch_pa1;
     f_pair_served_valid_q <= fetch_pa_valid;
@@ -1361,6 +1385,9 @@ module fetch_provider #(
 
     if (f_pair_past_valid && !i_rst) begin
       p_pair_owed_identity : assert (ask_q == f_pair_pa_pc_q);
+      p_pair_owed_width : assert (ask_need_word1_q == f_pair_owed_need1_q);
+      p_pair_selected_width :
+      assert (fetch_need_word1 == (o_instr_valid ? i_need_word1 : f_pair_owed_need1_q));
       p_pair_selected_identity : assert (fetch_addr == (o_instr_valid ? i_pc : f_pair_pa_pc_q));
       p_pair_page_offset : assert (fetch_addr[11:0] == fetch_pa0[11:0]);
       p_pair_adjacent_words :
@@ -1376,6 +1403,7 @@ module fetch_provider #(
         p_pair_published_physical :
         assert ({f_pair_served_pa0_q, f_pair_served_pa1_q} == {ask_pa0_q, ask_pa1_q});
         p_pair_published_validity : assert (ask_pa_valid_q && f_pair_served_valid_q);
+        p_pair_published_width : assert (f_pair_served_need1_q == ask_need_word1_q);
         p_pair_published_translation :
         assert (f_pair_served_translation_q == {
           ask_fault0_q, ask_fault0_page_q, ask_fault1_q, ask_fault1_page_q
@@ -1387,7 +1415,13 @@ module fetch_provider #(
         });
         p_pair_published_payload :
         assert ((o_served_fault0 || f_pair_data_q[0]) &&
-                (o_served_fault0 || o_served_fault1 || f_pair_short_q || f_pair_data_q[1]));
+                (o_served_fault0 || o_served_fault1 ||
+                 (f_pair_short_q && !f_pair_served_need1_q) || f_pair_data_q[1]));
+        p_pair_word1_certificate :
+        assert (o_instr_word1_ready ==
+                (f_pair_served_valid_q && (o_served_fault1 || f_pair_data_q[1])));
+        p_pair_required_word1 :
+        assert (!f_pair_served_need1_q || o_served_fault0 || o_instr_word1_ready);
       end
       if ($past(i_invalidate))
         p_pair_invalidate_expires : assert (!ask_pa_valid_q);
@@ -1405,6 +1439,13 @@ module fetch_provider #(
              o_served_word == f_pair_refresh_pc_q[riscv_pkg::XLEN-1:2] &&
              !o_served_fault0 && !o_served_fault1);
       cover (f_pair_replace);
+      cover (o_instr_valid && f_pair_short_q && f_pair_served_need1_q &&
+             o_instr_word1_ready && !o_served_fault0 && !o_served_fault1);
+      cover (o_instr_valid && f_pair_short_q && f_pair_served_need1_q &&
+             !o_served_fault0 && o_served_fault1);
+      cover (o_instr_valid && f_pair_short_q && !f_pair_served_need1_q &&
+             !o_served_fault0 && !o_instr_word1_ready);
+      cover (f_pair_same_va && ask_need_word1_q != i_need_word1);
       cover (f_pair_fault_retry);
       cover (f_pair_error_retry && !o_instr_valid);
       cover (f_pair_error_retry && o_instr_valid);

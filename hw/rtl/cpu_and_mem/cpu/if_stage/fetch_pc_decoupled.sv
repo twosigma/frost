@@ -88,6 +88,8 @@ module fetch_pc_decoupled #(
 
     // Registered fetch PC and dedicated lookup address copies
     output logic [XLEN-1:0] o_pc,
+    // A redirect begins a new run; allow realignment after its first line.
+    output logic o_realign_allowed,
     output logic [riscv_pkg::TageLookupHiBit:2] o_pc_tage_lookup,
     output logic [BTB_INDEX_BITS-2:0] o_pc_even_btb_idx,
     output logic [BIM_BITS-3:0] o_pc_even_dir_idx,
@@ -120,14 +122,14 @@ module fetch_pc_decoupled #(
   (* keep = "true", max_fanout = 48 *) logic [EvenBtbBits-1:0] pc_even_btb_idx_q;
   (* max_fanout = 32 *) logic [EvenDirBits-1:0] pc_even_dir_idx_q;
 
-  // Sequential windows realign at the fetch line boundary: the window at the
-  // line's last word is short (word 0 only) and steps +4 to the next line's
-  // word 0; every other window steps +8. An odd-word entry therefore becomes
-  // 8-byte aligned at its first line crossing, and no later window straddles
-  // two lines. Bit 2 is one LUT; the adder is unchanged.
+  // Preserve complete windows through the first line of a new control-flow
+  // run. Subsequent sequential crossings use word 0 only and step +4 from
+  // the last word, making the stream 8-byte aligned. Ordinary windows step
+  // +8. The run state holds across a stalled request and resets on redirects
+  // and predicted transfers, including a transfer back to the same PC.
   localparam int unsigned LineOffsetBits = $clog2(FETCH_LINE_BYTES);
   logic pc_short_window;
-  assign pc_short_window = &pc_q[LineOffsetBits-1:2];
+  assign pc_short_window = (&pc_q[LineOffsetBits-1:2]) && o_realign_allowed;
   logic [XLEN-1:0] seq_next_pc;
   assign seq_next_pc = {pc_q[XLEN-1:3] + (XLEN - 3)'(1), pc_q[2] & !pc_short_window, 2'b00};
 
@@ -293,6 +295,7 @@ module fetch_pc_decoupled #(
   always_ff @(posedge i_clk) begin
     if (i_reset) begin
       pc_q                    <= i_boot_addr;
+      o_realign_allowed       <= 1'b0;
       pc_tage_lookup_q        <= i_boot_addr[riscv_pkg::TageLookupHiBit:2];
       pc_even_btb_idx_q       <= boot_even_btb_idx;
       pc_even_dir_idx_q       <= boot_even_dir_idx;
@@ -303,6 +306,9 @@ module fetch_pc_decoupled #(
     end else begin
       if (pc_update_en) begin
         pc_q              <= next_pc_load;
+        if (!npc_sel[13]) o_realign_allowed <= 1'b0;
+        else if (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES/4 - 2))
+          o_realign_allowed <= 1'b1;
         pc_tage_lookup_q  <= next_pc_load[riscv_pkg::TageLookupHiBit:2];
         pc_even_btb_idx_q <= next_even_btb_idx;
         pc_even_dir_idx_q <= next_even_dir_idx;

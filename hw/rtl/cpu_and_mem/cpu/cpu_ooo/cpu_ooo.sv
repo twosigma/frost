@@ -177,6 +177,7 @@ module cpu_ooo #(
     input logic i_served_prev_word_valid_high,
     // Fetch window valid (see if_stage). Low BRAM may withhold it for a
     // metadata fallback miss or a captured-response publication hold.
+    input logic i_instr_word1_ready = 1'b0,
     input logic i_instr_valid,
     // Served window's per-word fault flags and its provider (see if_stage).
     input logic i_instr_fault0,
@@ -191,6 +192,7 @@ module cpu_ooo #(
     // Live provider response consumed or captured by IF this cycle. Slow low-
     // BRAM responses use this to distinguish publication from a squash.
     output logic o_fetch_live_claim,
+    output logic o_fetch_need_word1,
     // Front-end stall (pipeline_ctrl.stall) for the fetch providers. The
     // low-BRAM path holds publication on a registered copy, because IF
     // captures the live window on the first stall cycle and replays it once.
@@ -930,6 +932,7 @@ module cpu_ooo #(
       .i_served_prev_word_high,
       .i_served_prev_word_valid_high,
       .i_instr_valid,
+      .i_instr_word1_ready,
       .i_instr_fault0,
       .i_instr_fault0_page,
       .i_instr_fault1,
@@ -937,6 +940,7 @@ module cpu_ooo #(
       .i_served_high,
       .o_fetch_replay_consume,
       .o_fetch_live_claim,
+      .o_fetch_need_word1,
       .o_fetch_pa0,
       .o_fetch_pa1,
       .o_fetch_pa_valid,

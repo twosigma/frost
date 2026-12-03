@@ -57,6 +57,7 @@ module if_prediction_walk_past_formal (
   (* anyseq *) logic [1:0][XLEN-3:0] served_word;
   (* anyseq *) logic provider_q;
   (* anyseq *) logic raw_instr_valid;
+  (* anyseq *) logic i_instr_word1_ready;
   (* anyseq *) logic i_instr_fault0;
   (* anyseq *) logic i_instr_fault0_page;
   (* anyseq *) logic i_instr_fault1;
@@ -240,6 +241,7 @@ module if_prediction_walk_past_formal (
       .i_served_prev_word_high(served_word[1] - 1'b1),
       .i_served_prev_word_valid_high(|served_word[1]),
       .i_instr_valid,
+      .i_instr_word1_ready,
       .i_instr_fault0,
       .i_instr_fault0_page,
       .i_instr_fault1,

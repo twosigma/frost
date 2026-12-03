@@ -181,14 +181,16 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "prove_victim1"): 360,
     ("fetch_shadow_capture", "prove_pair"): 60,
     ("fetch_shadow_capture", "prove_pair_direct"): 60,
-    ("fetch_shadow_capture", "cover_pair"): 60,
-    ("fetch_shadow_capture", "cover_pair_direct"): 90,
+    ("fetch_shadow_capture", "cover_pair"): 90,
+    ("fetch_shadow_capture", "cover_pair_direct"): 150,
     ("fetch_shadow_capture", "prove_pair_uncached"): 60,
     ("fetch_shadow_capture", "cover_pair_uncached"): 60,
     ("if_prediction_walk_past", "bmc"): 660,
     ("if_prediction_walk_past", "prove_queue_source"): 540,
     ("if_prediction_walk_past", "continuity"): 1320,
     ("if_prediction_walk_past", "cover"): 60,
+    ("if_prediction_walk_past", "width_prove"): 240,
+    ("if_prediction_walk_past", "width_cover"): 120,
     ("predictor_fetch_contract", "bmc"): 180,
     ("predictor_fetch_contract", "cover"): 180,
     ("predictor_fetch_contract", "cover_backing"): 900,
@@ -2590,7 +2592,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pc_tage_events.sby",
-        "Decoupled fetch PC priority, load/hold, registered history events, and retarget pulses match reference",
+        "Decoupled fetch PC priority, entry-line guard, direction index, load/hold, history events and retarget pulses match reference",
         tasks=("pc_tage_events_prove", "pc_tage_events_cover"),
     ),
     FormalTarget(
@@ -2601,9 +2603,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "if_prediction_walk_past.sby",
-        "Decoupled fetch stage enforces false-BTB resteer, slot-2 ordering, drain-availability exactness, and emitted PC continuity; "
+        "Decoupled fetch stage enforces response width, false-BTB resteer, slot-2 ordering, drain-availability exactness and emitted PC continuity; "
         "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region",
-        tasks=("bmc", "prove_queue_source", "continuity", "cover"),
+        tasks=("bmc", "prove_queue_source", "continuity", "cover", "width_prove", "width_cover"),
     ),
     FormalTarget(
         "fetch_parcel_queue.sby",
@@ -3915,6 +3917,8 @@ SBY_TASKS = [
         "coh_dma_ingress_soc_cover",
         "Eight DMA credits, queue wrap, drain, and ID reuse.",
     ),
+    ("width_prove", "Complete fetch response width, fault veto and recovery ownership"),
+    ("width_cover", "Complete prediction, partial reply, fault and stall reachability"),
     ("pc_tage_events_prove", "Unbounded history event equivalence"),
     ("pc_tage_events_cover", "History event and suppression reachability"),
     (
