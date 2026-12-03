@@ -1788,11 +1788,16 @@ as the CPU does, and assume the repair channels carry the pending FP
 instruction's source readiness and tags.
 `cover_alu_issue` holds the three ALU-issue covers (port 0's result passing
 through the ALU2 adapter, granted or held, and a done head waiting for the
-link the ALU adapter holds), and `cover` the others. The ALU-issue search
-maps memory state to registers before the solver runs, preserving undefined
-values with `-keepdc`. All three covers remain, with the same free inputs,
-assumptions and depth 6. Its 9,000-second process allowance covers the larger
-memory issue-order model; the mapped search reaches all three at step 5.
+link the ALU adapter holds), and `cover` the other 18 goals. Both searches
+map memory state to registers before the solver runs, preserving undefined
+values with `-keepdc`. The ALU search retains its three goals, free inputs,
+assumptions and depth 6. The ordinary search extends to depth 24 so admission
+can close, wait for the full 16-cycle FP quiet interval, and reopen while an
+integer producer is live. Its goals also retain second-lane admission, with
+a 5,400-second process allowance for the longer search.
+Assertions are omitted from these cover searches only; the safety tasks
+retain every assertion. The ALU search has a 9,000-second process allowance
+for the larger memory issue-order model and reaches all three goals at step 5.
 The abstract functional unit completion search (`cover_fu_depth6`) also maps
 memory state while preserving undefined values. Its three covers, 57
 assumptions and depth 8 stay unchanged; the multiplier covers reach step 6

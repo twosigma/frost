@@ -314,6 +314,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("reorder_buffer", "bmc"): 6600,
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
+    ("tomasulo_wrapper", "cover"): 5400,
     ("tomasulo_wrapper", "bmc_depth6"): 2500,
     ("tomasulo_wrapper", "fp_repair_bmc_depth6"): 2800,
     ("tomasulo_wrapper", "cover_alu_issue"): 9000,

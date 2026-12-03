@@ -14,7 +14,8 @@ cover_fu_depth6 depth6 depth6_cover depth6_wakeup
 bmc: mode bmc
 bmc: depth 4
 cover: mode cover
-cover: depth 6
+cover: depth 24
+cover: timeout 5400
 cover: vcd off
 cover_alu_issue: mode cover
 cover_alu_issue: depth 6
@@ -153,6 +154,8 @@ depth6_cover: select -assert-none t:$check r:FLAVOR=assert %i
 depth6: setattr -unset keep */w:* */c:*
 depth6: opt_clean -purge
 prep -top tomasulo_wrapper
+cover: memory_map -keepdc
+cover: opt -fast -keepdc
 cover_alu_issue: memory_map -keepdc
 cover_alu_issue: opt -fast -keepdc
 cover_fu_depth6: memory_map -keepdc
@@ -163,12 +166,14 @@ depth6_bmc: techmap
 depth6_bmc: opt -fast -keepdc
 depth6_bmc: setundef -anyseq
 depth6_bmc: opt_clean
-# cover_alu_issue keeps only the three ALU-issue covers and cover the others.
-# Map memory state for this search while preserving undefined values. The
-# three covers need step 5; the others are reached by step 3.
+# Keep all 21 concrete goals across the two searches. Admission reopening
+# needs the full 16-cycle FP quiet interval, so cover extends beyond the
+# ALU-issue search. Both map memory state while preserving undefined values.
 cover: select -assert-count 3 t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_* c:cover_head_done_result_held %u %i
 cover: chformal -cover -remove c:cover_port0_through_alu2_* c:cover_head_done_result_held %u
 cover: select -assert-count 18 t:$check r:FLAVOR=cover %i
+# Safety tasks retain every assertion; cover search needs only the goals.
+cover: chformal -assert -remove
 # Drop assertions before SBY formalff so cover_alu_issue converges on the concrete wrapper; the bmc tasks prove them.
 cover_alu_issue: chformal -assert -remove
 cover_alu_issue: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_* c:cover_head_done_result_held %u %d
