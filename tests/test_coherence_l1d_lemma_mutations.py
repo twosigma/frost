@@ -33,7 +33,7 @@ from sby_config import stage_proof
 ROOT = Path(__file__).resolve().parents[1]
 PROOF = ROOT / "formal/coherence_l1d.sby"
 RTL = "hw/rtl/lib/cache/coherence_store_buffer.sv"
-TIMEOUT_S = 600
+MUTATION_TIMEOUT_S = 600
 
 
 def _run_mutant(
@@ -59,7 +59,7 @@ def _run_mutant(
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=TIMEOUT_S,
+            timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

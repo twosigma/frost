@@ -24,6 +24,8 @@ import pytest
 
 from sby_config import stage_proof
 
+MUTATION_TIMEOUT_S = 240
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # Concrete legal schedules that are subsets of fp_forward_wake_formal's
@@ -522,7 +524,7 @@ def test_fp_forward_wake_rejects_fault(tmp_path: Path, case: str) -> None:
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=240,
+            timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

@@ -23,6 +23,8 @@ import pytest
 
 from sby_config import stage_proof
 
+MUTATION_TIMEOUT_S = 120
+
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = Path("hw/rtl/lib/cache/line_port_axi_bridge.sv")
 PROOF = ROOT / "formal/line_port_axi_bridge.sby"
@@ -57,7 +59,7 @@ def test_wide_bridge_rejects_32_bit_offset(
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=120,
+            timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
     assert result.returncode != 0, "truncated address escaped the formal check"

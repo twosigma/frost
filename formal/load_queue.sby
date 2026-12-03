@@ -22,7 +22,7 @@ cover_port1_amo port1_amo smt_mode
 bmc: timeout 2400
 bmc_no_prepare_busy: timeout 2100
 bmc_probe_launch: timeout 3000
-bmc_core_config: timeout 3000
+bmc_core_config: timeout 3600
 bmc_age_order: timeout 3000
 cover: timeout 1200
 cover_depth14: timeout 1500

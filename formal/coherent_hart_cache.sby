@@ -53,6 +53,7 @@ bounded: timeout 2400
 fourbmc: timeout 7200
 retained: depth 220
 bounded: aigsmt boolector
+coh_hart_maint_free_prove: timeout 13500
 
 [engines]
 proof: abc pdr -r
