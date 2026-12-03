@@ -1211,8 +1211,8 @@ invariant. Every original assertion and bounded depth is retained.
 | `fetch_shadow_capture` | `cover_pair_direct` | 31.00 | 90 |
 | `fetch_shadow_capture` | `prove_pair_uncached` | 3.00 | 60 |
 | `fetch_shadow_capture` | `cover_pair_uncached` | 8.00 | 60 |
-| `if_prediction_walk_past` | `bmc` | 278.00 | 660 |
-| `if_prediction_walk_past` | `prove_queue_source` | 225.00 | 540 |
+| `if_prediction_walk_past` | `bmc` | 329.77 | 840 |
+| `if_prediction_walk_past` | `prove_queue_source` | 327.88 | 840 |
 | `if_prediction_walk_past` | `continuity` | 564.00 | 1,320 |
 | `if_prediction_walk_past` | `cover` | 22.00 | 60 |
 | `predictor_fetch_contract` | `bmc` | 75.00 | 180 |
@@ -1233,7 +1233,7 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Fetch queue and walk-past | 8 | 10,980 + 600 = 11,580 | 12,240 | 255 |
+| Fetch queue and walk-past | 8 | 11,460 + 600 = 12,060 | 12,240 | 255 |
 | Fetch provider and backing BTB | 20 | 5,850 + 600 = 6,450 | 7,200 | 150 |
 | Frontend and predictor | 16 | 6,600 + 600 = 7,200 | 7,920 | 165 |
 

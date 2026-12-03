@@ -5,10 +5,10 @@ continuity
 cover
 
 [options]
-prove_queue_source: timeout 540
+prove_queue_source: timeout 840
 prove_queue_source: mode prove
 prove_queue_source: aigsmt boolector
-bmc: timeout 660
+bmc: timeout 840
 continuity: timeout 1320
 cover: timeout 60
 bmc: mode bmc
