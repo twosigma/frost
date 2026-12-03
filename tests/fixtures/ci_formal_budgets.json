@@ -53,6 +53,9 @@
     },
     "recorded-local-rs-int-equiv": {
       "description": "Successful pinned-container runs recorded in formal/README.md and tests/test_rs_int_equiv.py at 59e56214fde838e27f8f1f7872865ec8fbf4a72a."
+    },
+    "recorded-local-grant-cover-fix": {
+      "description": "Successful pinned-container runs recorded in formal/README.md at dced10c3cb1aca2641752c4549d872d0998b395a."
     }
   },
   "measurements": {
@@ -1165,8 +1168,8 @@
       "source": "recorded-local-grant-histories"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_pending_cover]": {
-      "seconds": 589,
-      "source": "recorded-local-grant-histories"
+      "seconds": 155,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_snapshot_bmc]": {
       "seconds": 232,
@@ -2662,16 +2665,16 @@
       "source": "ci-46749865194"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_free_pressure]": {
-      "seconds": 1560,
-      "source": "local-proof-additions"
+      "seconds": 830,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_free_pressure_hi]": {
-      "seconds": 1570,
-      "source": "local-proof-additions"
+      "seconds": 839,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_free_siblings]": {
-      "seconds": 1575,
-      "source": "local-proof-additions"
+      "seconds": 927,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_pressure]": {
       "seconds": 199.46,
