@@ -1619,7 +1619,7 @@ jobs:
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
               coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
-              coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_grant_routes or
+              coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_home_serial or coherence_grant_routes or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx) or
               coherent_hart_cache or coherent_cpu or coherence_dma_ingress or
               coherence_home_completions)) or
@@ -2009,6 +2009,10 @@ jobs:
             budget_convention: allowances
             pytest_filter: coherence_home_grant or coherence_grant_routes
             timeout_minutes: 150
+          - shard: Coherence home atomic serialization
+            budget_convention: allowances
+            pytest_filter: coherence_home_serial
+            timeout_minutes: 40
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges

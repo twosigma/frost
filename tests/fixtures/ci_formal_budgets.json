@@ -74,6 +74,9 @@
     },
     "local-admission-reader": {
       "description": "Successful complete pinned-container reader invocation after the registered admission and load selection changes, including startup."
+    },
+    "local-home-serial": {
+      "description": "Successful complete pinned-container runner invocations for coherence_home_serial, without reuse; measured durations and peak memory are recorded in formal/README.md."
     }
   },
   "measurements": {
@@ -1792,6 +1795,14 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_select_coh_work_select_prove]": {
       "seconds": 1.79,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_cover]": {
+      "seconds": 69,
+      "source": "local-home-serial"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_prove]": {
+      "seconds": 95,
+      "source": "local-home-serial"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_twin_home_twin_addr40]": {
       "seconds": 272.17,
