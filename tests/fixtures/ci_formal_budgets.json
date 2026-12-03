@@ -88,6 +88,10 @@
         "if_slot2_precompute": "3bf837a991b06461160f8c79fec4d846420a68773f9956e063d2902d1e102094",
         "if_fault_ras_veto": "f0d0daac0314a06434b182889294dbd06df6a0cef8457c23aafe4386c30c14db"
       }
+    },
+    "local-inherited-entry-guard": {
+      "description": "Successful unbounded entry-source guard proof in the pinned frost image on 2026-12-03; records the previously missing inherited task measurement.",
+      "sby_sha256": "6ca40c8525935846400ee227242b101c9cf54f6e4de151f3b05b9e88836c130b"
     }
   },
   "measurements": {
@@ -826,6 +830,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_guard_prove]": {
       "seconds": 1.1,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_guard_sources_prove]": {
+      "seconds": 3.69,
+      "source": "local-inherited-entry-guard"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_pair_prove]": {
       "seconds": 1.04,
