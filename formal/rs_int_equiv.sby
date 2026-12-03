@@ -27,7 +27,7 @@ dffunmap
 opt_clean
 rename -top reservation_station
 script rs_int_equiv_observe.ys
-rename -top gold
+rename -top gold_inner
 design -stash gold
 design -reset
 read_verilog -sv -D SYNTHESIS riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv coherent_rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_payload_store.sv reservation_station.sv
@@ -45,13 +45,16 @@ rename -top gate
 design -stash gate
 design -reset
 read_verilog -sv rs_int_equiv_models.sv
-design -copy-from gold -as gold gold
+design -copy-from gold -as gold_inner gold_inner
 design -copy-from gate -as gate gate
 read_verilog -sv riscv_pkg.sv
 read_verilog -formal -sv rs_int_equiv_harness.sv
 hierarchy -check -top rs_int_equiv_harness
+cd gold
+flatten
+cd ..
 script free_undefined.ys
-select -assert-count 159 t:$check r:FLAVOR=assert %i
+select -assert-count 160 t:$check r:FLAVOR=assert %i
 select -assert-count 7 t:$check r:FLAVOR=assume %i
 select -assert-count 15 t:$check r:FLAVOR=cover %i
 select -clear

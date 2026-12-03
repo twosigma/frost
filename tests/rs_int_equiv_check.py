@@ -45,6 +45,17 @@ def check_model(path: Path) -> None:
                 harness["cells"]["u_gold"]["connections"][name]
                 == (harness["cells"]["u_gate"]["connections"][name])
             ), name
+    defaults = {
+        "i_b2b_allow": ["1"],
+        "i_b2b_allow_next": ["1"],
+        "i_b2b_lane_admitted": ["0", "0"],
+        "i_oldest_ready": ["0"],
+    }
+    for name, bits in defaults.items():
+        assert harness["netnames"][name]["bits"] == bits, name
+    assert gold["ports"]["o_b2b_lane_admitted"]["bits"] == (
+        gold["ports"]["o_b2b_lane_valid"]["bits"]
+    )
     for model in (gold, gate):
         cells = model["cells"].values()
         flops = [cell for cell in cells if cell["type"] == "$dff"]
@@ -65,7 +76,7 @@ def check_model(path: Path) -> None:
 
 
 ASSERTION_SOURCES = ("rs_int_equiv_harness.sv", "rs_int_equiv_models.sv")
-ASSERTION_IDENTITY = "f95589e7aa9be74cb2a895b1ff5d347f9d0fb462f8b9c64b74e0771a7301d502"
+ASSERTION_IDENTITY = "509b0c48d7fe1e6fa5dd583022372c2adf5b3afb6fa873ecd4252921cb8db011"
 
 
 def check_config(

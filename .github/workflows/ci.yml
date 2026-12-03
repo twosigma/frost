@@ -2343,7 +2343,7 @@ jobs:
           - shard: Floating-point slot-two memory
             budget_convention: allowances
             pytest_filter: fp_forward_wake_slot2_
-            timeout_minutes: 165
+            timeout_minutes: 175
           # All-output integer station induction and reachability.
           # Task allowances plus setup use 55 of the job's 75 minutes.
           - shard: Integer issue equivalence

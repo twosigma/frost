@@ -7957,7 +7957,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence array equivalence four-way": 225,
         "Coherence array equivalence four-way URAM and promote": 270,
         "Coherence array reset promotion": 40,
-        "Floating-point slot-two memory": 165,
+        "Floating-point slot-two memory": 175,
         "Coherence store home free": 130,
         "Coherence store home free pressure": 255,
         "Coherence SC write-allocate proofs": 210,

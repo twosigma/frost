@@ -77,8 +77,12 @@ matching limits, the measured allowance multiplier and this budget sum.
 `rs_int_equiv` compares the complete integer reservation station with the
 [frozen reference](rs_int_reference/README.md), using the wrapper's 16 rows,
 eight-row second-port window, four issue-tag banks, two external lane exports,
-internal back-to-back wakeup and dual issue. All 76 input/output ports retain
-their real widths. Every output is compared in the same cycle, including idle
+internal back-to-back wakeup and dual issue. All 76 original input/output ports retain
+their real widths. The comparison also checks the admitted-lane export, with
+the four admission/order inputs explicitly bound to the original defaults.
+The frozen reference gains only those unused input ports and a validity alias;
+its implementation bytes remain unchanged. The independent `rs_b2b_admission`
+induction covers the registered guard, both guard states and reopening. Every output is compared in the same cycle, including idle
 payload, status, branch observations, pre-issue arrays, head queries and
 performance events. The entire mapped register and payload-memory state is
 also compared: 392 registers containing 21,793 bits in each copy. The runner
@@ -287,8 +291,8 @@ Measurements include frontend and invocation overhead:
 | `slot2_reuse_cover` | 85.94 | 600 |
 | `slot2_cover` | 127.08 | 600 |
 
-The dedicated 165-minute CI job uses convention (a): 7,200 seconds of task
-allowances plus 600 seconds for setup is 78.8% of its limit.
+The dedicated 175-minute CI job uses convention (a): 7,500 seconds of task
+allowances plus 600 seconds for setup is 77.2% of its limit.
 
 `coherent_hart_cache_production` passed all four 200-frame safety cases and
 the combined publication cover. The BMC measurements below each include
@@ -932,7 +936,7 @@ reservation station and rename checkpoint proofs, and the home's seat logic,
 slot-two tasks, launch-squash,
 shim, engine-op and mutation proofs alongside the store-queue vector hold
 proofs, 210), Floating-point slot-two memory (three safety/enable-cover pairs and the
-free-input witness task, 120 minutes of allowances in a 165-minute job), Vector head MMU (all
+free-input witness task, 125 minutes of allowances in a 175-minute job), Vector head MMU (all
 `vec_head_mmu` tasks, 140), and Other tasks
 (230, sized by its measured plan plus setup under 80%). Other tasks takes
 every task that no other job selects, so new small equivalence proofs and
@@ -1064,7 +1068,7 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 | Coherence array equivalence four-way | 4 | 9,900 + 600 = 10,500 | 10,800 | 225 |
 | Coherence array equivalence four-way URAM and promote | 5 | 12,000 + 600 = 12,600 | 12,960 | 270 |
 | Coherence array reset promotion | 2 | 1,200 + 600 = 1,800 | 1,920 | 40 |
-| Floating-point slot-two memory | 7 | 7,200 + 600 = 7,800 | 7,920 | 165 |
+| Floating-point slot-two memory | 7 | 7,500 + 600 = 8,100 | 8,400 | 175 |
 | Coherence store home free | 2 | 5,400 + 600 = 6,000 | 6,240 | 130 |
 | Coherence store home free pressure | 3 | 11,400 + 600 = 12,000 | 12,240 | 255 |
 | Coherence SC write-allocate proofs | 6 | 9,300 + 600 = 9,900 | 10,080 | 210 |

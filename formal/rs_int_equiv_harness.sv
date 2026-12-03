@@ -65,6 +65,13 @@ module rs_int_equiv_harness (
     input wire [ 83:0] i_cdb,
     input wire [ 83:0] i_cdb_2
 );
+  // This comparison retains the original always-admitted INT configuration.
+  // The separate admission induction checks both guard states and reopening.
+  wire i_b2b_allow = 1'b1;
+  wire i_b2b_allow_next = 1'b1;
+  wire [1:0] i_b2b_lane_admitted = 2'b00;
+  wire i_oldest_ready = 1'b0;
+  wire [3:0] g_o_b2b_lane_admitted, c_o_b2b_lane_admitted;
   wire riscv_pkg::rs_dispatch_t d0 = i_dispatch;
   wire riscv_pkg::rs_dispatch_t d1 = i_dispatch_2;
   wire [0:0] g_o_full, c_o_full;
@@ -560,6 +567,11 @@ module rs_int_equiv_harness (
       .i_cdb_2(i_cdb_2),
       .o_full(g_o_full),
       .o_full_for_2(g_o_full_for_2),
+      .i_b2b_allow(i_b2b_allow),
+      .i_b2b_allow_next(i_b2b_allow_next),
+      .i_b2b_lane_admitted(i_b2b_lane_admitted),
+      .i_oldest_ready(i_oldest_ready),
+      .o_b2b_lane_admitted(g_o_b2b_lane_admitted),
       .o_b2b_lane_valid(g_o_b2b_lane_valid),
       .o_b2b_lane_tag(g_o_b2b_lane_tag),
       .o_issue_writes_cdb_hint(g_o_issue_writes_cdb_hint),
@@ -657,6 +669,11 @@ module rs_int_equiv_harness (
       .i_cdb_2(i_cdb_2),
       .o_full(c_o_full),
       .o_full_for_2(c_o_full_for_2),
+      .i_b2b_allow(i_b2b_allow),
+      .i_b2b_allow_next(i_b2b_allow_next),
+      .i_b2b_lane_admitted(i_b2b_lane_admitted),
+      .i_oldest_ready(i_oldest_ready),
+      .o_b2b_lane_admitted(c_o_b2b_lane_admitted),
       .o_b2b_lane_valid(c_o_b2b_lane_valid),
       .o_b2b_lane_tag(c_o_b2b_lane_tag),
       .o_issue_writes_cdb_hint(c_o_issue_writes_cdb_hint),
@@ -749,6 +766,7 @@ module rs_int_equiv_harness (
       p_o_full : assert (g_o_full == c_o_full);
       p_o_full_for_2 : assert (g_o_full_for_2 == c_o_full_for_2);
       p_o_b2b_lane_valid : assert (g_o_b2b_lane_valid == c_o_b2b_lane_valid);
+      p_o_b2b_lane_admitted : assert (g_o_b2b_lane_admitted == c_o_b2b_lane_admitted);
       p_o_b2b_lane_tag : assert (g_o_b2b_lane_tag == c_o_b2b_lane_tag);
       p_o_issue_writes_cdb_hint : assert (g_o_issue_writes_cdb_hint == c_o_issue_writes_cdb_hint);
       p_o_branch_predicate_tag : assert (g_o_branch_predicate_tag == c_o_branch_predicate_tag);
