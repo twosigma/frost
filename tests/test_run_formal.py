@@ -8206,6 +8206,15 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
             ],
         },
     ),
+    "coherence_grant_history": (
+        "cover-only compaction of the pending history: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; the bounded tasks and the other covers stay in DONT_CARE_SAFE",
+        {
+            "pending_cover": [
+                "abc",
+                "opt -keepdc -mux_bool -fine",
+            ],
+        },
+    ),
     "coherence_home": (
         "not converted: memory_map and opt without -keepdc; no setundef",
         {
@@ -13472,7 +13481,7 @@ def test_store_home_cover_budgets() -> None:
             "aigsmt": "boolector",
         }
         assert formal_task_timeout_s(target.name, task) == timeout
-        assert bounded["[engines]"] == ["abc bmc3 -g"]
+        assert bounded["[engines]"] == ["abc dc2; bmc3 -g"]
         script = bounded["[script]"]
         assert "hierarchy -top coherence_store_home_free_cover_wrapper" in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
