@@ -835,6 +835,7 @@ module cpu_ooo #(
   logic [riscv_pkg::CounterMaskBits-1:0] csr_counter_blocked;
   logic csr_lcof_pending, csr_mideleg_lcof;
   logic csr_stimecmp_blocked;
+  logic [7:0] csr_stateen_blocked;
   logic csr_mireg_illegal, csr_sireg_illegal, csr_stopei_illegal;
   logic csr_sret_illegal, csr_sfence_illegal, csr_wfi_illegal, csr_priv_is_u;
   // Registered translation-invalidate pulse from csr_file: every satp access,
@@ -2782,6 +2783,7 @@ module cpu_ooo #(
       .i_counter_blocked(csr_counter_blocked),
       .i_stimecmp_blocked(csr_stimecmp_blocked),
       .i_mireg_illegal(csr_mireg_illegal),
+      .i_stateen_blocked(csr_stateen_blocked),
       .i_sireg_illegal(csr_sireg_illegal),
       .i_stopei_illegal(csr_stopei_illegal),
       .i_sret_illegal(csr_sret_illegal),
@@ -4949,6 +4951,7 @@ module cpu_ooo #(
       .o_counter_blocked(csr_counter_blocked),
       .o_stimecmp_blocked(csr_stimecmp_blocked),
       .o_mireg_illegal(csr_mireg_illegal),
+      .o_stateen_blocked(csr_stateen_blocked),
       .o_sireg_illegal(csr_sireg_illegal),
       .o_stopei_illegal(csr_stopei_illegal),
       .o_m_iselect(imsic_select[0]),

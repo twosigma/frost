@@ -1969,8 +1969,14 @@ jobs:
             timeout_minutes: 40
           - shard: Coherence grant ownership
             budget_convention: allowances
-            pytest_filter: coherence_l1d_grant
+            pytest_filter: coherence_l1d_grant and not coherence_l1d_grant_line
             timeout_minutes: 90
+          # The combined-feature grant theorem: three dependent inductions and
+          # three covers on one model.
+          - shard: Coherence grant line ownership
+            budget_convention: allowances
+            pytest_filter: coherence_l1d_grant_line
+            timeout_minutes: 165
           - shard: Coherence grant histories
             budget_convention: allowances
             pytest_filter: coherence_grant_history and (pair_ or upper_zero_ or arrival_)

@@ -243,6 +243,7 @@ module reorder_buffer #(
     // Sstc: S-mode stimecmp access with menvcfg.STCE=0 or mcounteren.TM=0 is illegal.
     input logic i_stimecmp_blocked,
     input logic i_mireg_illegal = 1'b0,
+    input logic [7:0] i_stateen_blocked = '0,
     input logic i_sireg_illegal = 1'b0,
     input logic i_stopei_illegal = 1'b0,
     input logic i_sret_illegal,
@@ -480,6 +481,10 @@ module reorder_buffer #(
       riscv_pkg::CsrScounteren, riscv_pkg::CsrSenvcfg, riscv_pkg::CsrSscratch,
       riscv_pkg::CsrSepc, riscv_pkg::CsrScause, riscv_pkg::CsrStval,
       riscv_pkg::CsrSip, riscv_pkg::CsrSatp, riscv_pkg::CsrStimecmp,
+      riscv_pkg::CsrSstateen0, riscv_pkg::CsrSstateen1,
+      riscv_pkg::CsrSstateen2, riscv_pkg::CsrSstateen3,
+      riscv_pkg::CsrMstateen0, riscv_pkg::CsrMstateen1,
+      riscv_pkg::CsrMstateen2, riscv_pkg::CsrMstateen3,
       // AIA CSRs
       riscv_pkg::CsrMiselect,
       riscv_pkg::CsrMireg,
@@ -566,6 +571,11 @@ module reorder_buffer #(
           (needs_m_priv && (i_priv != riscv_pkg::PrivM)) ||
           (needs_s_priv && i_priv_is_u) ||
           (is_stimecmp_csr && i_stimecmp_blocked) ||
+          (req.is_csr && (req.csr_addr[11:2] == riscv_pkg::CsrSstateen0[11:2]) &&
+           i_stateen_blocked[{1'b1, req.csr_addr[1:0]}]) ||
+          (req.is_csr && (req.csr_addr == riscv_pkg::CsrSenvcfg) && i_stateen_blocked[3]) ||
+          (req.is_csr && (req.csr_addr == riscv_pkg::CsrSiselect) && i_stateen_blocked[2]) ||
+          (req.is_csr && (req.csr_addr == riscv_pkg::CsrStopi) && i_stateen_blocked[1]) ||
           (req.is_csr && (req.csr_addr == riscv_pkg::CsrMireg) && i_mireg_illegal) ||
           (req.is_csr && (req.csr_addr == riscv_pkg::CsrSireg) && i_sireg_illegal) ||
           (req.is_csr && (req.csr_addr == riscv_pkg::CsrStopei) && i_stopei_illegal) ||

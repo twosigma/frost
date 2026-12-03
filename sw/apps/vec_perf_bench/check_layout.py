@@ -1,0 +1,136 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Compare a benchmark image with its unmodified reference image.
+
+Run in the frost image:
+    python3 sw/apps/vec_perf_bench/check_layout.py main.elf candidate.elf
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+STRINGS = {
+    "memcmp_rvv",
+    "strlen_rvv",
+    "strchr_rvv",
+    "strcpy_rvv",
+    "compare_v",
+    "strlen_v",
+    "strchr_v",
+    "strcpy_v",
+}
+
+
+def symbols(path: Path) -> dict[str, list[tuple[int, int, str]]]:
+    """Read addresses and sizes, including local callbacks and data objects."""
+    output = subprocess.check_output(
+        ["riscv64-linux-nm", "-S", "-P", "--defined-only", str(path)], text=True
+    )
+    result = defaultdict(list)
+    for line in output.splitlines():
+        name, kind, address, *size = line.split()
+        result[name].append((int(address, 16), int(size[0], 16) if size else 0, kind))
+    return dict(result)
+
+
+def sections(path: Path) -> dict[str, tuple[int, int, int]]:
+    """Read each section's address, file offset, and size with objdump."""
+    output = subprocess.check_output(
+        ["riscv64-linux-objdump", "-h", str(path)], text=True
+    )
+    result = {}
+    for line in output.splitlines():
+        match = re.match(
+            r"\s*\d+ (\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)",
+            line,
+        )
+        if match:
+            name, size, address, offset = match.groups()
+            result[name] = int(address, 16), int(offset, 16), int(size, 16)
+    return result
+
+
+def contents(
+    blob: bytes, table: dict[str, tuple[int, int, int]], address: int, length: int
+) -> bytes:
+    """Read an allocated symbol from the section containing its entire body."""
+    for start, offset, size in table.values():
+        if start <= address and address + length <= start + size:
+            begin = offset + address - start
+            return blob[begin : begin + length]
+    raise ValueError(f"symbol outside image sections: {address:#x}+{length}")
+
+
+def check(reference: Path, candidate: Path) -> dict:
+    """Require unchanged addresses and unchanged non-string kernel bodies."""
+    old, new = symbols(reference), symbols(candidate)
+    failures = []
+    for name, values in old.items():
+        if name not in STRINGS and [(a, s) for a, s, _ in values] != [
+            (a, s) for a, s, _ in new.get(name, [])
+        ]:
+            failures.append(f"address or size changed: {name}")
+    before, after = reference.read_bytes(), candidate.read_bytes()
+    old_sections, new_sections = sections(reference), sections(candidate)
+    start, _, size = new_sections[".text.vstr_early"]
+    for name in STRINGS:
+        address = new[name][0][0]
+        if not start <= address < start + size:
+            failures.append(f"string entry outside appended section: {name}")
+        if new.get(name + "_layout", [(None,)])[0][0] != old[name][0][0]:
+            failures.append(f"original string slot moved: {name}")
+    unchanged = 0
+    for name, values in old.items():
+        if name in STRINGS or name == "bench_workloads":
+            continue
+        for address, length, kind in values:
+            if kind.lower() not in {"t", "w"} or not length:
+                continue
+            if contents(before, old_sections, address, length) != contents(
+                after, new_sections, address, length
+            ):
+                failures.append(f"kernel instructions changed: {name}")
+            unchanged += 1
+    if failures:
+        raise ValueError("\n".join(failures))
+    return {
+        "reference_sha256": hashlib.sha256(before).hexdigest(),
+        "candidate_sha256": hashlib.sha256(after).hexdigest(),
+        "unchanged_non_string_symbols": len(old) - len(STRINGS),
+        "unchanged_function_bodies": unchanged,
+        "string_section_address": hex(start),
+        "string_section_bytes": size,
+        "failures": [],
+    }
+
+
+def main() -> None:
+    """Print the verified layout as JSON."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("candidate", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(check(args.reference, args.candidate), indent=2))
+
+
+if __name__ == "__main__":
+    main()

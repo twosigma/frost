@@ -62,6 +62,9 @@
     },
     "local-dispatch-repair": {
       "description": "Successful complete runner invocations in the pinned frost image on 2026-12-03 after the dispatch and operand-selection changes, including process startup. These observations retain the larger prior successful measurement."
+    },
+    "local-grant-line": {
+      "description": "Successful pinned-container SBY elapsed seconds for the coherence_l1d_grant_line tasks introduced by 8ed2cb9e074381aa83e64b944884c19170929050, recorded in formal/README.md and test_l1d_grant_line_induction_contract. Where a task ran more than once with the same model and input profile, the slowest completed run is kept."
     }
   },
   "measurements": {
@@ -2189,6 +2192,30 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_install_bmc]": {
       "seconds": 900,
       "source": "recorded-local-grant"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_cover]": {
+      "seconds": 213,
+      "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_hit_cover]": {
+      "seconds": 750,
+      "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_owned_prove]": {
+      "seconds": 227,
+      "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_prove]": {
+      "seconds": 469,
+      "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_snapshot_prove]": {
+      "seconds": 970,
+      "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_zero_cover]": {
+      "seconds": 182,
+      "source": "local-grant-line"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_prefetch_cover]": {
       "seconds": 72,

@@ -47,6 +47,12 @@ checks the original compressed encoding in `mtval` for reserved neighbors.
 The decompressor bench compares all 65,536 inputs with a specification oracle
 and the Python predecode mirror.
 
+The `ssstateen_test` application checks all eight Smstateen/Ssstateen CSRs
+in M, S and U, every WARL bit, reset, all write forms, independent SE gates,
+AIA selector permissions, absent H/high halves and denied-write effects.
+Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
+the Interrupts shard for both memory tiers and in the DDR toggle partition.
+
 ## Fast checks
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test` and
@@ -1843,6 +1849,11 @@ The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
 and none for one that raises none.
+The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
+netlist's stage-9 right-shift amount against signed integer arithmetic for
+FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
+for every head value, including the negative saturation boundary. Run it with
+`./scripts/frost.py run pytest tests/test_yosys_equivalence.py -k vec_fma_normalizing_shift -v`.
 `vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every
 reciprocal-estimate table index, normal and subnormal exponent boundaries,
 special values, flags and the fixed latency.
@@ -2660,6 +2671,12 @@ arguments, coverage and toggle modes, visibility, retirement-trace and thread
 settings, random-start mode, clock selection and memory geometry. Jobs that use
 the same set of small benches download those executables together. A
 configuration used once builds in its test job.
+
+Simulator downloads make up to three attempts per artifact, each limited to
+40 seconds, with 5- and 10-second backoffs after transfer errors or timeouts.
+Each attempt extracts into a fresh temporary directory; only a completed
+download is copied into the model store. Retry allowances fit within the
+existing job setup budgets, including the vector job's five-minute fetch step.
 
 Cocotb consumers verify the run, checkout, Docker image, compiler arguments,
 source contents and checksums of the executable and its Verilator build
