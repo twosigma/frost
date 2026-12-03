@@ -68,7 +68,7 @@ def check_model(path: Path) -> None:
 
 
 ASSERTION_SOURCES = ("dmmu_ppn_equiv_harness.sv", "dmmu_ppn_equiv_models.sv")
-ASSERTION_IDENTITY = "09672d34f79fde50049dcb2217a9d75d5e56db07a93aa55d8866382d9500ed63"
+ASSERTION_IDENTITY = "33bd03c35f59aa20b096c8e0b9e3d844c6bb4de336909463cae23036e849b61d"
 
 
 def check_config(
@@ -80,6 +80,8 @@ def check_config(
     """Pin the full sequential comparison instead of accepting a cut-state twin."""
     depth, timeout = {"prove": (2, 1800), "cover": (20, 900)}[task]
     expected = {"mode": task, "depth": str(depth), "timeout": str(timeout)}
+    if task == "cover":
+        expected["vcd"] = "off"
     if cfg.options != expected:
         raise sby_config.ConfigError("data address comparison options changed")
     engine = (

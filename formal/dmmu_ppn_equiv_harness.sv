@@ -1038,11 +1038,13 @@ module dmmu_ppn_equiv_harness (
     if (past_valid && i_rst_n && installed && g_o_iss_out_valid) begin
       c_bypass_load :
       cover ($past(
-          i_rst_n && g_f_bypass && !i_iss_needs_sq && !i_iss_store_perms
+          i_rst_n && g_f_bypass && !i_iss_needs_sq && !i_iss_store_perms &&
+          !i_iss_atomic && !i_iss_is_sc && !i_iss_is_cmo
       ) && !g_o_iss_out_needs_sq && g_o_iss_out_fault == 0 && g_o_iss_out_addr != 0);
       c_bypass_store :
       cover ($past(
-          i_rst_n && g_f_bypass && i_iss_needs_sq && i_iss_store_perms
+          i_rst_n && g_f_bypass && i_iss_needs_sq && i_iss_store_perms &&
+          !i_iss_atomic && !i_iss_is_sc && !i_iss_is_cmo
       ) && g_o_iss_out_needs_sq && g_o_iss_out_fault == 0 && g_o_iss_out_addr != 0);
       c_s1_load :
       cover ($past(i_rst_n && g_f_s1_move) && !g_o_iss_out_needs_sq && g_o_iss_out_fault == 0);
