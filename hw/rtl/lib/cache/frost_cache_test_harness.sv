@@ -260,6 +260,8 @@ module frost_cache_test_harness #(
   logic [2:0] axi_awsize, axi_arsize;
   logic [1:0] axi_awburst, axi_arburst, axi_bresp, axi_rresp;
   logic [L2_LINE_BYTES*8-1:0] axi_wdata, axi_rdata;
+  // RVY: a line's tags, bit g for the granule at byte 16g, from the bridge to the memory and back.
+  logic [(L2_LINE_BYTES >= 16 ? L2_LINE_BYTES / 16 : 1)-1:0] axi_wuser, axi_ruser;
   logic [L2_LINE_BYTES-1:0] axi_wstrb;
   logic axi_wlast;
   logic [L2_DOWN_ID_BITS-1:0] axi_awid, axi_arid, axi_bid, axi_rid;
@@ -323,7 +325,12 @@ module frost_cache_test_harness #(
       .o_rd_err_id(),
       .o_wr_err_valid(),
       .o_wr_err_resp(),
-      .o_wr_err_id()
+      .o_wr_err_id(),
+      // RVY: tags go to the memory on WUSER and come back on RUSER; no test reads
+      // the response tags.
+      .o_resp_ctag(),
+      .o_axi_wuser(axi_wuser),
+      .i_axi_ruser(axi_ruser)
   );
 
   axi_behavioral_memory #(
@@ -362,7 +369,10 @@ module frost_cache_test_harness #(
       .o_axi_rid(axi_rid),
       .o_axi_rdata(axi_rdata),
       .o_axi_rresp(axi_rresp),
-      .o_axi_rlast(axi_rlast)
+      .o_axi_rlast(axi_rlast),
+      // RVY: the memory keeps the bridge's write tags and returns them on R.
+      .o_axi_ruser(axi_ruser),
+      .i_axi_wuser(axi_wuser)
   );
 
 endmodule : frost_cache_test_harness

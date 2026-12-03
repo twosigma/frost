@@ -879,9 +879,16 @@ module frost_hart #(
         .i_read_ready(data_memory_cached_read_ready),
         .o_read_id(data_memory_cached_resp_id),
         .o_read_data(data_memory_cached_read_data),
+        // RVY: capability loads and stores are not connected to the cache
+        // yet; every cached store is a data store.
+        .o_read_hi(),
+        .o_read_ctag(),
         .o_read_error(data_memory_cached_read_error),
         .i_write_mask(data_memory_cached_byte_write_enable),
         .i_write_data(data_memory_cached_write_data),
+        .i_write_cap(1'b0),
+        .i_write_hi(64'd0),
+        .i_write_ctag(1'b0),
         .i_write_atomic(coherent_write_atomic),
         .i_write_sc(coherent_write_sc),
         .i_write_zero(coherent_write_zero),
@@ -1053,6 +1060,9 @@ module frost_hart #(
         .i_req_mask(line_req_wstrb),
         .i_req_id(line_req_id),
         .i_req_non_alloc(1'b0),
+        // RVY: misaligned and vector stores are data stores; every granule
+        // they write takes tag 0.
+        .i_req_wctag(2'b00),
         .o_resp_valid(line_resp_valid),
         .o_resp_data(line_resp_rdata),
         .o_resp_id(line_resp_id),
@@ -1068,7 +1078,10 @@ module frost_hart #(
         .o_c(o_line_c),
         .i_u_valid(i_line_u_valid),
         .o_u_ready(line_u_ready),
-        .i_u(i_line_u)
+        .i_u(i_line_u),
+        // RVY: this client carries vector and misaligned accesses, which are data only,
+        // so a response tag has no reader.
+        .o_resp_ctag()
     );
   end else begin : gen_no_line_client
     assign line_req_ready = 1'b0;

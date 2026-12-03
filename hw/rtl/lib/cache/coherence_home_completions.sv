@@ -66,6 +66,9 @@ module coherence_home_completions #(
     // i_result_select) is one of the taken results, the one an idle grant
     // register loads directly.
     parameter bit RESULT_BY_ENGINE = 1'b0,
+    // RVY: whether a data grant to a DMA requester or a hart's line client
+    // carries the line's tags (coherence_home's DMA_READ_TAGS).
+    parameter bit DMA_READ_TAGS = 1'b0,
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned SlotBits = SLOTS > 1 ? $clog2(SLOTS) : 1,
     localparam int unsigned ResultBits = RESULT_SLOTS > 1 ? $clog2(RESULT_SLOTS) : 1,
@@ -120,6 +123,8 @@ module coherence_home_completions #(
     // One-hot form of o_image_index, all zero when no result awaits G.
     output logic [RESULT_SLOTS:0] o_image_select,
     input logic [255:0] i_image_data,
+    // RVY: the tags of i_image_data's sector.
+    input logic [1:0] i_image_ctag = '0,
     // The primary named by one-hot i_forward_slots takes the forward buffer,
     // a completion pin on i_forward_way, and i_forward together. i_forward
     // supplies G metadata with the slot's q, tid and address. Demand grants
@@ -325,6 +330,21 @@ module coherence_home_completions #(
   function automatic logic [2:0] grant_opcode(input coh_g_t packet);
     grant_opcode = packet.opcode;
   endfunction
+  function automatic logic grant_error(input coh_g_t packet);
+    grant_error = packet.error;
+  endfunction
+  // RVY: whether a grant may carry the tags of its data. Only a data grant
+  // without an error does, and only to a hart's data class, or with
+  // DMA_READ_TAGS to a DMA requester or a hart's line client. A fetch or
+  // page-table walk grant never does, nor GrantAck or GrantFail.
+  function automatic logic grant_takes_tags(input coh_g_t packet);
+    grant_takes_tags = !packet.error && (packet.opcode == coherence_pkg::GrantS ||
+        packet.opcode == coherence_pkg::GrantE || packet.opcode == coherence_pkg::GrantM ||
+        packet.opcode == coherence_pkg::GrantData ||
+        packet.opcode == coherence_pkg::GrantMZero) &&
+        ((packet.q.src < 2 && packet.q.port_class == 0) ||
+         (DMA_READ_TAGS && (packet.q.src == 2 || packet.q.port_class == 3)));
+  endfunction
   function automatic logic [ADDR_WIDTH+15:0] result_identity(input coh_g_t packet);
     result_identity = {packet.q, packet.tid, packet.addr, packet.error};
   endfunction
@@ -340,7 +360,12 @@ module coherence_home_completions #(
   // A result as its buffer keeps it (no data), and whether its grant
   // carries zero data.
   function automatic logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] buffered(input coh_g_t packet);
-    buffered = {packet.opcode, packet.q, packet.tid, packet.addr, 256'b0, packet.error};
+    buffered = {
+      packet.opcode, packet.q, packet.tid, packet.addr, 256'b0, packet.error
+`ifdef FROST_RVY
+      , 2'b00
+`endif
+    };
   endfunction
   function automatic logic zero_grant(input coh_g_t packet);
     zero_grant = packet.error || packet.opcode == coherence_pkg::GrantAck;
@@ -1031,6 +1056,7 @@ module coherence_home_completions #(
   always_comb begin
     forward_result = i_forward;
     forward_result.data = '0;
+    `FROST_COH_RVY_ONLY(forward_result.ctag = '0;)
   end
 
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_endpoint
@@ -1356,6 +1382,9 @@ module coherence_home_completions #(
           grant_q <= grant_found ? grant_payload : result;
           grant_q.data <= grant_found ? (grant_zero ? 256'b0 : i_image_data) :
               (zero_grant(result) ? 256'b0 : result.data);
+          `FROST_COH_RVY_ONLY(grant_q.ctag <= grant_found ?
+              (!grant_zero && grant_takes_tags(grant_payload) ? i_image_ctag : 2'b00) :
+              (grant_takes_tags(result) ? result.ctag : 2'b00);)
         end
         if (accept_grant) begin
           grant_selected_q <= 1'b0;
@@ -1458,6 +1487,9 @@ module coherence_home_completions #(
           grant_q <= grant_found ? grant_payload : result;
           grant_q.data <= grant_found ? (grant_zero ? 256'b0 : i_image_data) :
               (zero_grant(result) ? 256'b0 : result.data);
+          `FROST_COH_RVY_ONLY(grant_q.ctag <= grant_found ?
+              (!grant_zero && grant_takes_tags(grant_payload) ? i_image_ctag : 2'b00) :
+              (grant_takes_tags(result) ? result.ctag : 2'b00);)
         end
         if (accept_grant) begin
           grant_selected_q <= 1'b0;
@@ -1653,10 +1685,18 @@ module coherence_home_completions #(
       for (int index = 0; index < Buffers; index++) begin
         assert (buffer_later_q[index] == (index >= int'(grant_next_q)));
         assert (buffer_ready_q[index] == reference_buffer_ready[index]);
+        // Without FROST_RVY the error flag is the buffered result's bit 0, read
+        // as before RVY so that build is unchanged; with it the tags follow.
         if (buffer_ready_q[index])
+`ifdef FROST_RVY
+          assert (buffer_zero_q[index] == (grant_error(buffer_q[index]) || grant_opcode(
+              buffer_q[index]
+          ) == coherence_pkg::GrantAck));
+`else
           assert (buffer_zero_q[index] == (buffer_q[index][0] || grant_opcode(
               buffer_q[index]
           ) == coherence_pkg::GrantAck));
+`endif
       end
       assert (grant_found == (|result_valid_q));
       if (grant_found) begin
@@ -2314,6 +2354,21 @@ always @(posedge i_clk) if (f_past_valid && !i_rst && !$past(i_rst))
         p_capture_selected_park :
         assert (work_parked_q ==
             (ParkGroups'(f_capture_parked_q[f_capture_slot_q]) << (f_capture_slot_q >> 1)));
+    end
+  end
+`endif
+`ifndef SYNTHESIS
+  // M2 and M3: a grant to instruction fetch or the page-table walker never
+  // carries a tag; nor, without DMA_READ_TAGS, one to a DMA requester or a
+  // hart's line client; nor an errored grant, GrantAck or GrantFail.
+  if (coherence_pkg::Rvy) begin : gen_f_grant_ctag
+    always_ff @(posedge i_clk) begin
+      if (sim_reset_seen_q && !i_rst && o_g_valid) begin
+        p_grant_ctag_gated : assert (`FROST_COH_CTAG_OF(grant_q) == 2'b00 ||
+            grant_takes_tags(grant_q));
+        p_grant_ctag_fetch_walk : assert (`FROST_COH_CTAG_OF(grant_q) == 2'b00 ||
+            !(grant_q.q.port_class == 1 || grant_q.q.port_class == 2));
+      end
     end
   end
 `endif

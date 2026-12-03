@@ -19,7 +19,11 @@ module coherence_home_engine #(
     parameter int unsigned ADDR_WIDTH = 32,
     parameter int unsigned LINE_BYTES = 64,
     parameter int unsigned WAYS = 4,
-    localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1
+    // RVY: the engine carries a capability tag for each 16-byte granule of
+    // its image (coherence_types.svh). It must equal coherence_pkg::Rvy.
+    parameter bit RVY = coherence_pkg::Rvy,
+    localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
+    localparam int unsigned Granules = LINE_BYTES / 16
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -53,6 +57,8 @@ module coherence_home_engine #(
     output logic [WayBits-1:0] o_way,
     input logic i_data_valid,
     input logic [8*LINE_BYTES-1:0] i_data,
+    // RVY: the row's tags, with i_data.
+    input logic [Granules-1:0] i_data_ctag = '0,
     output logic o_p_valid,
     input logic i_p_ready,
     output logic [ADDR_WIDTH+coherence_pkg::ChPBits-1:0] o_p,
@@ -66,11 +72,16 @@ module coherence_home_engine #(
     input logic i_update_ready,
     output logic [LINE_BYTES-1:0] o_update_mask,
     output logic [8*LINE_BYTES-1:0] o_update_data,
+    // RVY: the image's tags. The array writes a granule's tag exactly when
+    // o_update_mask writes a byte of it.
+    output logic [Granules-1:0] o_update_ctag,
     input logic i_updated,
     output logic o_result_valid,
     input logic i_result_ready,
     output logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] o_result,
     output logic [255:0] o_image,
+    // RVY: the tags of o_image's sector.
+    output logic [1:0] o_image_ctag,
 `ifdef COHERENCE_HOME_CONTROL
     output logic o_tag_owner,
     output logic o_unpinned_owner,
@@ -300,6 +311,8 @@ module coherence_home_engine #(
     // alone selects the arriving sector, and the data valid reaches only
     // the offer.
     result.data = phase_q == Service ? i_data[(upper ? 256 : 0)+:256] : o_image;
+    `FROST_COH_RVY_ONLY(result.ctag = phase_q == Service ?
+                       i_data_ctag[(upper ? 2 : 0)+:2] : o_image_ctag;)
     case (request_q.opcode)
       coherence_pkg::GetS, coherence_pkg::LoadReserved: result.opcode = coherence_pkg::GrantS;
       coherence_pkg::GetM, coherence_pkg::Atomic: result.opcode = coherence_pkg::GrantM;
@@ -313,6 +326,7 @@ module coherence_home_engine #(
       coherence_pkg::DMAWrite, coherence_pkg::Prefetch: begin
         result.opcode = coherence_pkg::GrantAck;
         result.data   = '0;
+        `FROST_COH_RVY_ONLY(result.ctag = '0;)
       end
       default: begin
       end
@@ -451,6 +465,47 @@ module coherence_home_engine #(
   always_ff @(posedge i_clk) begin
     if (i_rst) result_taken_q <= 1'b0;
     else if (run) result_taken_q <= o_result_valid && i_result_ready;
+  end
+  // RVY capability tags of the image, one per 16-byte granule, following
+  // the bytes: a row read loads them under the same guard, a probe reply's
+  // data replaces its sector's, and a DMAWrite takes the M4 rule (a wholly
+  // written granule takes the request's write tag, any other written granule
+  // takes 0, an unwritten granule keeps its tag).
+  if (RVY) begin : gen_ctag
+    logic [Granules-1:0] image_ctag_q, ctag_next;
+    logic [1:0] request_wtag, dma_wtag, dma_merged, ctag_next_before_dma;
+    assign request_wtag = `FROST_COH_CTAG_OF(request_q);
+    if (!coherence_pkg::Rvy) begin : gen_rvy_mismatch
+      initial $fatal(1, "coherence_home_engine: RVY needs FROST_RVY=1");
+    end
+    for (genvar g = 0; g < 2; g++) begin : gen_dma_wtag
+      assign dma_wtag[g] = request_wtag[g] && &request_q.mask[16*g+:16];
+    end
+    cache_tag_merge #(
+        .LINE_BYTES(32)
+    ) dma_merge (
+        .i_old(ctag_next_before_dma),
+        .i_wtag(dma_wtag),
+        .i_wstrb(request_q.mask),
+        .o_touched(),
+        .o_merged(dma_merged)
+    );
+    always_comb begin
+      ctag_next = image_ctag_q;
+      if (i_data_valid)
+        for (int sector = 0; sector < LINE_BYTES / 32; sector++)
+        if (!dirty_q || (sector != int'(upper))) ctag_next[2*sector+:2] = i_data_ctag[2*sector+:2];
+      if (reply_fire && reply.data_valid) ctag_next[(upper ? 2 : 0)+:2] = `FROST_COH_CTAG_OF(reply);
+      ctag_next_before_dma = ctag_next[(upper ? 2 : 0)+:2];
+      if (service_complete && request_q.opcode == coherence_pkg::DMAWrite && !service_error)
+        ctag_next[(upper ? 2 : 0)+:2] = dma_merged;
+    end
+    always_ff @(posedge i_clk) if (!i_rst && run) image_ctag_q <= ctag_next;
+    assign o_update_ctag = image_ctag_q;
+    assign o_image_ctag  = image_ctag_q[(upper ? 2 : 0)+:2];
+  end else begin : gen_no_ctag
+    assign o_update_ctag = '0;
+    assign o_image_ctag  = '0;
   end
   // A resident decision sets quick_q for a service without a probe; new work
   // clears it.

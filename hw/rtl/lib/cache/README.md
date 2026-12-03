@@ -104,12 +104,17 @@ and every payload bit during a stall. Addresses name aligned 32-byte sectors.
 | --- | --- | --- | --- |
 | D | Requester to home | opcode 4, q 9, addr P, offset 5, size 3, mask 32, aq 1, non_alloc 1, maintenance 1, wdata 256 | P + 312 |
 | P | Home to hart | opcode 2, tid 6, epoch 1, addr P, requester 2, reason 2, check_q 9, offset 5, size 3 | P + 30 |
-| R | Hart to home | opcode 2, tid 6, epoch 1, hart 1, addr P, state 2, clear 1, data_valid 1, data 256, absorbed 1, put_id 1, put_epoch 1, sc_valid 1, error 1 | P + 275 |
-| W | Hart to home | hart 1, put_id 1, epoch 1, addr P, data 256, maintenance 1 | P + 260 |
+| R | Hart to home | opcode 2, tid 6, epoch 1, hart 1, addr P, state 2, clear 1, data_valid 1, data 256, absorbed 1, put_id 1, put_epoch 1, sc_valid 1, error 1, [ctag 2] | P + 275 [+ 2] |
+| W | Hart to home | hart 1, put_id 1, epoch 1, addr P, data 256, maintenance 1, [ctag 2] | P + 260 [+ 2] |
 | WA | Home to hart | hart 1, put_id 1, epoch 1, addr P, absorbed 1, tid 6, error 1 | P + 11 |
-| G | Home to requester | opcode 3, q 9, tid 6, addr P, data 256, error 1 | P + 275 |
+| G | Home to requester | opcode 3, q 9, tid 6, addr P, data 256, error 1, [ctag 2] | P + 275 [+ 2] |
 | C | Requester to home | q 9, tid 6, addr P, status 2, write_done 1 | P + 18 |
 | U | Home to requester | q 9, tid 6, addr P | P + 15 |
+
+Bracketed fields exist only in an RVY build (`FROST_RVY=1`): `ctag` bit g is
+the capability tag of the 16-byte granule at bytes 16g to 16g+15 of the
+sector's data. `coherence_types.svh` selects the member by macro and
+`coherence_pkg` sizes the payloads (`ChRBits`, `ChWBits`, `ChGBits`).
 
 Request identity q contains src 2, port_class 2, id 4, and epoch 1. Sources
 0 and 1 name harts, 2 names DMA, and 3 names prefetch. Classes 0, 1, 2, and 3

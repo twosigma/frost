@@ -21,6 +21,7 @@ import cocotb
 
 from cocotb_tests.cache.test_coherence_cluster_stress import (
     BASE,
+    CTAG_BITS,
     STALL_CYCLES,
     ClusterStress,
     DmaRequest,
@@ -136,6 +137,7 @@ class FillCycle(ClusterStress):
                 (1, 0),
                 (1, 0),
                 (256, 0),
+                (CTAG_BITS, 0),
             )
 
         c_valid = int(comp_id is not None)
@@ -155,7 +157,7 @@ class FillCycle(ClusterStress):
         grant_data = 0
         grant_tid = 0
         if self.get("o_agent_g_valid"):
-            grant = unpack(self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1))
+            grant = unpack(self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
             grant_req = wait_grant.get(grant[1])
             if grant_req is None or grant[5]:
                 self.fail(f"bad DMA grant {grant}")

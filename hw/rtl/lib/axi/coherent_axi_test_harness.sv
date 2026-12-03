@@ -144,6 +144,8 @@ module coherent_axi_test_harness #(
       .o_c(o_c),
       .i_u_valid(i_u_valid),
       .o_u_ready(o_u_ready),
-      .i_u(i_u)
+      .i_u(i_u),
+      // RVY: the AXI bridge moves data only, so a response tag has no reader.
+      .o_resp_ctag()
   );
 endmodule

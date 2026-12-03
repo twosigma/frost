@@ -25,6 +25,11 @@ from cocotb.triggers import Timer
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 @dataclass
 class Request:
@@ -91,6 +96,7 @@ class Ingress:
                 (1, r.non_alloc),
                 (1, 0),
                 (256, r.data),
+                (CTAG_BITS, 0),
             )
             assert self.get("o_d") == expected, r
             if self.get("i_d_ready"):
@@ -141,7 +147,7 @@ class Ingress:
                 self.completions.append(c)
                 r.completed = True
         if self.get("i_g_valid") and self.get("o_g_ready"):
-            g = unpack(self.get("i_g"), (3, 9, 6, self.p, 256, 1))
+            g = unpack(self.get("i_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
             r = self.live[g[1] >> 1 & 15]
             assert r.sent and r.grant is None
             assert g == (
@@ -151,6 +157,7 @@ class Ingress:
                 r.address,
                 r.result,
                 r.error,
+                0,
             )
             r.grant = self.edge
 
@@ -245,6 +252,7 @@ class Ingress:
             (self.p, r.address),
             (256, r.result),
             (1, error),
+            (CTAG_BITS, 0),
         )
 
     def release_packet(self, ident: int) -> int:
@@ -257,8 +265,10 @@ class Ingress:
         r = self.live[ident]
         grant = self.grant_packet(ident, error)
         # A wrong ID or epoch names no slot. G and U match by identity; the
-        # address is the home's contract, checked by the RTL's assertion.
-        for bit in (self.p + 257 + 6 + 1, self.p + 257 + 6):
+        # address is the home's contract, checked by the RTL's assertion. The
+        # q field sits above the trailing tag, error, data, address and tid.
+        q_lsb = CTAG_BITS + 1 + 256 + self.p + 6
+        for bit in (q_lsb + 1, q_lsb):
             await self.set(i_g_valid=1, i_g=grant ^ (1 << bit))
             assert not self.get("o_g_ready")
             await self.tick()

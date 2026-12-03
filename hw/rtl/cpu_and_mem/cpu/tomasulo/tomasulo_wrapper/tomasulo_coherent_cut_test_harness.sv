@@ -477,6 +477,12 @@ module tomasulo_coherent_cut_test_harness #(
       // configuration commits.
       .i_mstatus_vs_off(1'b1),
       .o_vcfg_commit(),
+      // No PCC in this harness: the system-register permission is never
+      // denied and a link carries no bits above XLEN. Both are bound here
+      // because the wildcard below needs a like-named signal for every port
+      // left to it, a defaulted one included.
+      .i_rvy_asr_denied(1'b0),
+      .i_rvy_link_hi('0),
       // The head memory instruction's fields serve only cpu_ooo's
       // misaligned-access engine.
       .o_head_mem_funct3(),
@@ -583,6 +589,10 @@ module tomasulo_coherent_cut_test_harness #(
       .o_probe_filter_events(),
       .o_perf_events(),
       .o_fatal(o_cache_fatal),
-      .o_fatal_addr()
+      .o_fatal_addr(),
+      // RVY: the wrapper here reads 64-bit data; a capability read's upper
+      // half and tag have no reader.
+      .o_read_hi(),
+      .o_read_ctag()
   );
 endmodule

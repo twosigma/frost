@@ -28,7 +28,7 @@ from cocotb_tests.integration.test_cpu_top import (
     trap_program,
 )
 from cocotb_tests.cache.l2_index import l2_alias, l2_set
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
 
 
 class System(MemorySystem):
@@ -1417,7 +1417,7 @@ async def _amo_mp_dma(
         if int(h.work_valid.value) and int(h.run.value):
             # Preserve dispatch order too, including any retries.
             op, ident, addr, _ = unpack(
-                int(h.work.value), (4, 9, len(h.work_addr_out), 299)
+                int(h.work.value), (4, 9, len(h.work_addr_out), 299 + CTAG_BITS)
             )
             t.log(f"dispatch op={op} q={ident:x} {addr:x}")
         if (

@@ -1719,7 +1719,8 @@ package riscv_pkg;
 `ifdef FROST_CPU_CONFIG
   `include `FROST_CPU_CONFIG
 `endif
-  // RVY is on exactly when FROST_RVY is defined, as 1.
+  // RVY is on exactly when FROST_RVY is defined, as 1 (coherence_types.svh
+  // derives FROST_RVY_ON with the same text; cpu_top rejects other values).
 `ifdef FROST_RVY
   `define FROST_RVY_ON 1
 `else
@@ -2214,7 +2215,8 @@ package riscv_pkg;
   // An RVY build offers neither: it has no pointer masking, so senvcfg.PMM
   // is read-only zero there (the RVY pointer-masking chapter is experimental
   // and changes the base capability instructions).
-  localparam bit SsnpmPmlen7 = (`FROST_RVY_ON == 0) && (PmaAddressLimit <= (64'(1) << (XLEN - 7 - 2)));
+  localparam bit SsnpmPmlen7  = (`FROST_RVY_ON == 0) &&
+      (PmaAddressLimit <= (64'(1) << (XLEN - 7 - 2)));
   localparam bit SsnpmPmlen16 = (`FROST_RVY_ON == 0) &&
       (PmaAddressLimit <= (64'(1) << (XLEN - 16 - 2)));
 
@@ -3337,6 +3339,12 @@ package riscv_pkg;
   // selects capability-valued integer registers. The static CPU configuration
   // above supplies the setting.
   localparam bit RVY = (`FROST_RVY_ON != 0);
+  // FROST_RVY's own value when it is defined, which cpu_top requires to be 1.
+`ifdef FROST_RVY
+  localparam int RvyDefine = `FROST_RVY;
+`else
+  localparam int RvyDefine = 1;
+`endif
 
   // An RV64Y integer register value: the 64-bit address, the 64 metadata bits
   // of the in-memory capability format, and the capability tag (ctag, the
@@ -3344,7 +3352,7 @@ package riscv_pkg;
   // bits decoded from the metadata, kept beside it so that consumers do not
   // decode again: ydrv_t below itemises them. It is stored XORed with the
   // decode of zero metadata, so an all-zero value is the NULL capability.
-  localparam int unsigned YDrvW = 25;
+  localparam int unsigned YDrvW  = 25;
   localparam int unsigned YMetaW = 64;
   typedef struct packed {
     logic [YDrvW-1:0]  drv_x;

@@ -21,6 +21,11 @@ import cocotb
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import FILL_TID_BASE, Home, unpack
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 # The harness's data identities (PREFETCH_INFLIGHT) and the instruction
 # table's identity after them.
 DATA_IDS = 3
@@ -99,7 +104,8 @@ class PrefetchHome(Home):
                     self.installed[self.fill_address(slot)] = self.cycle
             if self.get("i_r_valid") and self.get("o_r_ready"):
                 reply = unpack(
-                    self.get("i_r"), (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
+                    self.get("i_r"),
+                    (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
                 )
                 slot = reply[1] - FILL_TID_BASE
                 if (
@@ -119,7 +125,7 @@ class PrefetchHome(Home):
                 )
             if self.get("pf_d_valid") and self.get("d_ready") & 2:
                 fields = unpack(
-                    self.get("pf_d"), (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256)
+                    self.get("pf_d"), (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
                 )
                 op, q, address = fields[:3]
                 assert op == 9 and q >> 5 == 15
@@ -131,7 +137,9 @@ class PrefetchHome(Home):
                 self.live[q] = (address, "D")
                 self.pf.append((self.cycle, "D", (q, 0, address)))
             if self.get("home_g_valid"):
-                fields = unpack(self.get("home_g"), (3, 9, 6, self.p, 256, 1))
+                fields = unpack(
+                    self.get("home_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS)
+                )
                 if fields[1] >> 5 == 15:
                     q, address = fields[1], fields[3]
                     assert self.live[q] == (address, "D")
@@ -179,7 +187,7 @@ class PrefetchHome(Home):
     async def vector_read(self, address: int, slot: int) -> None:
         """Check the hart line client's data, including dirty private bytes."""
         grant = await self.start(DMA_READ, address, slot=slot, source=0)
-        assert grant[3:] == (address, self.value(address), 0)
+        assert grant[3:6] == (address, self.value(address), 0)
         await self.finish(grant)
 
     async def until(self, condition: Any, limit: int = 4000) -> None:
@@ -285,7 +293,7 @@ async def vector_fill_window(dut: Any) -> None:
     for _ in range(2):
         grant = await b.take_grant()
         demands.remove(grant[3])
-        assert grant[4:] == (b.expected(grant[3]), 0)
+        assert grant[4:6] == (b.expected(grant[3]), 0)
         await b.complete(grant)
     await b.drain()
     assert b.lines("D") == [base + i * b.line for i in range(2, 10)]
@@ -381,7 +389,7 @@ async def vector_and_scalar_streams_during_dma(dut: Any) -> None:
     # masked bytes while DMA still holds back new prefetches until after U.
     await b.submit(DMA_READ, target, slot=7, source=0)
     read = await b.take_grant()
-    assert read[3:] == (target, b.value(target), 0)
+    assert read[3:6] == (target, b.value(target), 0)
     assert read[4] & 0xFFFF == 0x1234
     await b.tick(20)
     assert b.get("dma_pause") and not b.pf
@@ -517,7 +525,15 @@ async def dirty_victim_put_and_streaming_dma(dut: Any) -> None:
     b.frozen[0] = (put_address, put_data)
     await b.set(
         i_w_valid=1,
-        i_w=pack((1, 0), (1, 0), (1, 0), (b.p, put_address), (256, put_data), (1, 0)),
+        i_w=pack(
+            (1, 0),
+            (1, 0),
+            (1, 0),
+            (b.p, put_address),
+            (256, put_data),
+            (1, 0),
+            (CTAG_BITS, 0),
+        ),
     )
     for index in range(4):
         address = base + 0x2000 + index * 4 * b.line
@@ -571,7 +587,15 @@ async def put_passes_live_prefetches_of_its_line(dut: Any) -> None:
         b.frozen[slot] = (address, data)
         await b.set(
             i_w_valid=1,
-            i_w=pack((1, 0), (1, slot), (1, 0), (b.p, address), (256, data), (1, 0)),
+            i_w=pack(
+                (1, 0),
+                (1, slot),
+                (1, 0),
+                (b.p, address),
+                (256, data),
+                (1, 0),
+                (CTAG_BITS, 0),
+            ),
         )
         await b.until(lambda: slot in b.accepted_puts or slot not in b.frozen, 200)
         await b.until(lambda: slot not in b.frozen, 200)
@@ -768,7 +792,15 @@ async def full_completion_queue_progress(dut: Any) -> None:
         b.frozen[slot] = (address, data)
         await b.set(
             i_w_valid=1,
-            i_w=pack((1, 0), (1, slot), (1, 0), (b.p, address), (256, data), (1, 0)),
+            i_w=pack(
+                (1, 0),
+                (1, slot),
+                (1, 0),
+                (b.p, address),
+                (256, data),
+                (1, 0),
+                (CTAG_BITS, 0),
+            ),
         )
         await b.wait("o_w_ready")
         await b.tick()

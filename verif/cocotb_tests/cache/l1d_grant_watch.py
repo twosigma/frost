@@ -18,7 +18,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
 
 
 class Turn(NamedTuple):
@@ -118,16 +118,16 @@ class GrantWatch:
             sent ^= 1 << ep
             assert self.allocated & (1 << ep)
             self.allocated ^= 1 << ep
-            width = self.p + 312
+            width = self.p + 312 + CTAG_BITS
             bits = (g("o_d") >> (ep * width)) & ((1 << width) - 1)
-            d = unpack(bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256))
+            d = unpack(bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
             assert d[1] == ep << 1 and ep not in self.demands
             self.demands[ep] = d[0], d[2]
         if g("i_g_valid") and g("o_g_ready"):
-            grant = unpack(g("i_g"), (3, 9, 6, self.p, 256, 1))
+            grant = unpack(g("i_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
             ep = grant[1] >> 1
             opcode, address = self.demands.pop(ep)
-            assert not grant[-1] and grant[3] == address
+            assert not grant[5] and grant[3] == address
             assert grant[0] == {0: 0, 1: 2, 2: 0, 10: 6}[opcode]
             self.grants.append((self.cycle, address))
             self.to_complete[ep] = (grant[1], grant[2], address)
@@ -167,8 +167,10 @@ class GrantWatch:
             assert self.probe is None
             self.probe = unpack(g("i_p"), (2, 6, 1, self.p, 2, 2, 9, 5, 3))
         if g("o_r_valid") and g("i_r_ready"):
-            r = unpack(g("o_r"), (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
-            assert self.probe is not None and not r[-1]
+            r = unpack(
+                g("o_r"), (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+            )
+            assert self.probe is not None and not r[13]
             assert (r[1], r[2], r[4]) == self.probe[1:4]
             self.probe = None
             self.replies.append(self.cycle)
@@ -178,7 +180,7 @@ class GrantWatch:
         """Check every frozen payload through its matching acknowledgement."""
         g = self.get
         assert g("wb_live") == sum(1 << slot for slot in self.frozen)
-        width = self.p + 260
+        width = self.p + 260 + CTAG_BITS
         for slot, bits in self.frozen.items():
             assert (g("wb") >> (width * slot)) & ((1 << width) - 1) == bits
         if self.held is not None:
@@ -186,8 +188,8 @@ class GrantWatch:
         if g("o_w_valid"):
             self.held = g("o_w")
             if g("i_w_ready"):
-                put = unpack(self.held, (1, 1, 1, self.p, 256, 1))
-                assert self.held == self.frozen[put[1]] and not put[-1]
+                put = unpack(self.held, (1, 1, 1, self.p, 256, 1, CTAG_BITS))
+                assert self.held == self.frozen[put[1]] and not put[5]
                 self.puts.append(put)
                 self.held = None
         if g("i_wa_valid") and g("o_wa_ready"):

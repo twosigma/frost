@@ -2883,6 +2883,8 @@ FORMAL_TARGETS = [
             "coh_completions_fast_cover",
             "coh_completions_fast_late_cover",
             "coh_if_pair_cover",
+            "coh_completions_rvy_prove",
+            "coh_completions_rvy_cover",
         ),
     ),
     FormalTarget(
@@ -9340,6 +9342,8 @@ SBY_TASKS = [
         "coh_if_pair_cover",
         "Two IF identities coexist, complete out of order and are reused after U.",
     ),
+    ("coh_completions_rvy_prove", "RVY: fetch, walk and gated grants carry no tag."),
+    ("coh_completions_rvy_cover", "RVY: the completions covers with tags built."),
     (
         "coh_reader_prove",
         "IF response at grant and identity ownership through release.",
@@ -24253,11 +24257,11 @@ def test_l1d_multi_partitions_complete() -> None:
     assert (
         "a:src=*coherence_read_payload.sv:* "
         "c:$assert$coherence_l1d.sv:8* "
-        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* "
-        "c:$assert$coherence_l1d.sv:2[124567]* c:$assert$coherence_l1d.sv:205* %u"
+        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10[01]* %u c:$assert$coherence_l1d.sv:10[234]* "
+        "c:$assert$coherence_l1d.sv:2[12345678]* c:$assert$coherence_l1d.sv:208* %u"
     ) in parts["coh_l1d_multi_hold_bmc"][2]
     assert (
-        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:600* %u"
+        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:60* %u"
         in parts["coh_l1d_multi_read_bmc"][2]
     )
 
@@ -24269,8 +24273,8 @@ def test_l1d_multi_partitions_complete() -> None:
     assert other[2] == (
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d "
         "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* "
-        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* c:$assert$coherence_l1d.sv:2[124567]* c:$assert$coherence_l1d.sv:205* %u "
-        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:600* %u %u %u %u %u %u %i"
+        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10[01]* %u c:$assert$coherence_l1d.sv:10[234]* c:$assert$coherence_l1d.sv:2[12345678]* c:$assert$coherence_l1d.sv:208* %u "
+        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:60* %u %u %u %u %u %u %i"
     )
     assert other[3] == "select -assert-count 38 t:$check r:FLAVOR=assert %i"
     assert kept_total + len(proved_path_checks) + 38 == 212

@@ -288,6 +288,13 @@ module cpu_top #(
       $fatal(1, "cpu_top: configured physical address width exceeds the Sv39 PTE format");
     if (L2_LINE_BYTES != 32 && L2_LINE_BYTES != 64)
       $fatal(1, "cpu_top: supported L2/AXI beat sizes are 32 and 64 bytes");
+    // The channel types read FROST_RVY where coherence_types.svh is first
+    // read; a configuration header read later by riscv_pkg must not differ.
+    if (coherence_pkg::Rvy != riscv_pkg::RVY)
+      $fatal(1, "cpu_top: FROST_RVY differs between the coherence channels and riscv_pkg");
+    // RVY is on when FROST_RVY is defined, so a defined 0 would build RVY.
+    if (riscv_pkg::RvyDefine != 1)
+      $fatal(1, "cpu_top: define FROST_RVY as 1 for RVY, or leave it undefined");
     // Each borrowed lookahead store can have a reader seated in its home fill
     // until the head store completes, so the home needs one fill per borrowed
     // store plus one for the head store.

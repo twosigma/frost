@@ -39,7 +39,7 @@ from typing import Any
 from cocotb.triggers import FallingEdge
 
 from cocotb_tests.cache.home_order import HomeOrder, Transaction
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
 
 # coherence_l1d operation_t: StoreOp 1, LookaheadOp 8, TwinOp 9.
 STORE_OP = 1
@@ -256,13 +256,13 @@ class FullLineWatch:
         if int(home.i_r_valid.value) and int(home.o_r_ready.value):
             reply = unpack(
                 int(home.i_r.value),
-                (2, 6, 1, 1, self.addr_bits, 2, 1, 1, 256, 1, 1, 1, 1, 1),
+                (2, 6, 1, 1, self.addr_bits, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
             )
             for op in self.dma.values():
                 t = op.request
                 if t is not None and t.u is None and t.tid == reply[1]:
                     assert op.probe is not None and op.reply is None
-                    assert reply[2:5] == (0, 0, op.address) and not reply[-1]
+                    assert reply[2:5] == (0, 0, op.address) and not reply[13]
                     if op.pair:
                         assert reply[5] == (3 if op.modified else 0), (op, reply)
                         assert reply[0] == reply[7] == int(op.first), (op, reply)

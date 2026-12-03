@@ -20,6 +20,11 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 def pack(*fields: tuple[int, int]) -> int:
     """Pack fields in wire order, most significant field first."""
@@ -36,7 +41,7 @@ class Bench:
     def __init__(self, dut: Any) -> None:
         """Record the elaborated address width and deterministic data source."""
         self.dut = dut
-        self.p = len(dut.i_req_request) - 312
+        self.p = len(dut.i_req_request) - 312 - CTAG_BITS
         self.addr = (1 << (self.p - 1)) + 0x100
         self.rng = random.Random(20261025)
 
@@ -79,6 +84,7 @@ class Bench:
             (1, 0),
             (1, 0),
             (256, 0),
+            (CTAG_BITS, 0),
         )
 
     def g(self, q: int = 0, tid: int = 0, op: int = 0, error: int = 0) -> int:
@@ -90,6 +96,7 @@ class Bench:
             (self.p, self.addr),
             (256, self.rng.getrandbits(256)),
             (1, error),
+            (CTAG_BITS, 0),
         )
 
     def c(self, q: int = 0, tid: int = 0, status: int = 0, written: int = 0) -> int:
@@ -109,6 +116,7 @@ class Bench:
             (self.p, self.addr),
             (256, self.rng.getrandbits(256)),
             (1, 1),
+            (CTAG_BITS, 0),
         )
 
     def wa(
@@ -148,6 +156,7 @@ class Bench:
             (1, 0),
             (1, 0),
             (1, 0),
+            (CTAG_BITS, 0),
         )
 
     async def held(self, valid: str, payload: str, value: int, count: int = 7) -> None:
@@ -163,7 +172,19 @@ async def widths_and_independent_queues(dut: Any) -> None:
     """Check every channel width and independent demand and probe storage."""
     b = Bench(dut)
     await b.reset()
-    expected = [b.p + n for n in (312, 30, 275, 260, 11, 275, 18, 15)]
+    expected = [
+        b.p + n
+        for n in (
+            312 + CTAG_BITS,
+            30,
+            275 + CTAG_BITS,
+            260 + CTAG_BITS,
+            11,
+            275 + CTAG_BITS,
+            18,
+            15,
+        )
+    ]
     assert b.get("o_widths") == pack(*[(32, n) for n in expected])
     layout = b.get("o_layout")
     completions, fills, puts, count = [
@@ -184,7 +205,7 @@ async def widths_and_independent_queues(dut: Any) -> None:
     await b.tick()
     assert b.get("o_req_d_valid") == 1
     assert b.get("o_ptw_d_valid") == 0
-    for name, width in (("probe", b.p + 30), ("reply", b.p + 275)):
+    for name, width in (("probe", b.p + 30), ("reply", b.p + 275 + CTAG_BITS)):
         payload = b.rng.getrandbits(width)
         await b.set(**{f"i_{name}_valid": 1, f"i_{name}_payload": payload})
         assert b.get(f"o_{name}_ready") == 1

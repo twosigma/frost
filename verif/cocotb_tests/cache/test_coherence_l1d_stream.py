@@ -36,6 +36,11 @@ from cocotb_tests.cache.test_coherence_l1d_store_stream import (
     fill_write_back_slots,
 )
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 class StreamPrivate(Private):
     """Record accepted requests and responses without completing endpoints implicitly."""
@@ -110,7 +115,9 @@ class StreamPrivate(Private):
         self.reserved[ep] = tid
         self.owners[ep] = op
         self.history.append(op)
-        self.requests.append((ep, unpack(bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256))))
+        self.requests.append(
+            (ep, unpack(bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)))
+        )
 
     def peer_edge(self) -> None:
         """Observe even manually interleaved G, C and U handshakes."""
@@ -142,7 +149,7 @@ class StreamPrivate(Private):
                 else:
                     self.held_c[ep] = bits
         if self.get("i_g_valid") and self.get("o_g_ready"):
-            g = unpack(self.get("i_g"), (3, 9, 6, self.p, 256, 1))
+            g = unpack(self.get("i_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
             ep = g[1] >> 1
             op = self.owners[ep]
             assert g[2] == self.tid(ep)
@@ -150,7 +157,7 @@ class StreamPrivate(Private):
             op.tid = self.tid(ep)
         for ep in range(self.endpoints):
             valid = self.get("o_d_valid") >> ep & 1
-            width = self.p + 312
+            width = self.p + 312 + CTAG_BITS
             bits = self.get("o_d") >> (width * ep) & ((1 << width) - 1)
             if ep in self.held_d:
                 assert valid and bits == self.held_d[ep]
@@ -323,6 +330,7 @@ class StreamPrivate(Private):
                 (self.p, request[2]),
                 (256, data),
                 (1, int(error)),
+                (CTAG_BITS, 0),
             ),
         )
         await self.wait("o_g_ready")
@@ -416,7 +424,8 @@ class StreamPrivate(Private):
                 requester=request[1] >> 7,
             )
             reply = unpack(
-                self.get("o_r"), (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
+                self.get("o_r"),
+                (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
             )
             assert reply[0] == 2 and reply[1] == self.tid(ep) and reply[4] == request[2]
             assert reply[12] and not reply[13]
@@ -425,7 +434,8 @@ class StreamPrivate(Private):
             await self.set(i_r_ready=0)
             await self.probe(request[2], tid=self.tid(ep), requester=request[1] >> 7)
             reply = unpack(
-                self.get("o_r"), (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
+                self.get("o_r"),
+                (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
             )
             assert reply[1] == self.tid(ep) and reply[4] == request[2] and not reply[13]
             await self.set(i_r_ready=1)
@@ -658,6 +668,7 @@ class AttachedMemory(StreamPrivate):
                 (self.p, request[2]),
                 (256, 0 if error else self.image(request[2], 32, home=True)),
                 (1, int(error)),
+                (CTAG_BITS, 0),
             ),
         )
         await self.wait("o_g_ready")
@@ -717,9 +728,10 @@ class AttachedMemory(StreamPrivate):
         await self.set(i_cut_admit_ready=1, i_cut_admit_clean=1, i_cut_inval_done=1)
         await self.probe(address, opcode=1)
         reply = unpack(
-            self.get("o_r"), (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
+            self.get("o_r"),
+            (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
         )
-        assert reply[4] == address and reply[5] == 0 and not reply[-1]
+        assert reply[4] == address and reply[5] == 0 and not reply[13]
         await self.set(i_r_ready=1)
         await self.tick()
         await self.set(i_r_ready=0)
@@ -748,8 +760,10 @@ async def failed_sc_miss_cycles(dut: Any) -> None:
     assert ep == 0 and request[0] == 4 and request[2] == address
     await b.set(i_reservation_valid=0)
     await b.probe(address, opcode=2, check_q=request[1], tid=b.tid(ep), requester=0)
-    reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
-    assert reply[0] == 2 and reply[12:] == (0, 0)  # CheckAck, no reservation or error
+    reply = unpack(
+        b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+    )
+    assert reply[0] == 2 and reply[12:14] == (0, 0)  # CheckAck, no reservation or error
     await b.set(i_r_ready=1)
     await b.tick()
     await b.send_grant(0, opcode=5)  # GrantFail
@@ -1136,6 +1150,7 @@ async def demand_payloads_in_every_load_endpoint(dut: Any) -> None:
                 address & ~31,
                 address & 31,
                 size,
+                0,
                 0,
                 0,
                 0,
@@ -2010,7 +2025,9 @@ async def _serve_sc_request(b: Stream, demand: tuple[int, ...]) -> None:
         await b.tick()
         await b.set(i_p_valid=0)
         await b.wait("o_r_valid")
-        reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+        reply = unpack(
+            b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+        )
         assert reply[:2] == (opcode, tid) and reply[4] == addr and not reply[13], reply
         if opcode == 2:
             assert reply[12], "CheckSC rejected the reservation"
@@ -2384,7 +2401,7 @@ async def answered_read_id_reuse_during_installation(dut: Any) -> None:
         assert b.get("rd_valid_q") & 1 and not b.get("rd_ready_q") & 1
         if dirty:
             await b.wait("o_w_valid")
-            put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+            put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
             way = (put[3] - base) // 0x200 - 1
             assert put[3] == base + 0x200 * (way + 1) and way in range(ways)
             # The frozen victim holds its store over the grant that filled it.
@@ -2877,7 +2894,9 @@ async def atomic_admission_with_attached_loads(dut: Any) -> None:
                 tid=b.tid(ep),
                 requester=request[1] >> 7,
             )
-            reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+            reply = unpack(
+                b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+            )
             assert reply[0] == 2 and reply[12] == success and not reply[13]
             await b.set(i_r_ready=1)
             await b.tick()
@@ -3315,7 +3334,7 @@ async def _drive_sustained_grant_contention(
 
         # 2. Capture any dirty writeback PutM and queue its WA.
         if b.get("o_w_valid"):
-            put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+            put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
             b.write(put[3], put[4], 0xFFFFFFFF, home=True)
             pending_wa.append(put)
 
@@ -3393,6 +3412,7 @@ async def _drive_sustained_grant_contention(
                     (b.p, req[2]),
                     (256, b.image(req[2], 32, home=True)),
                     (1, 0),
+                    (CTAG_BITS, 0),
                 ),
             )
             g_sent = bool(b.get("o_g_ready"))
@@ -5059,7 +5079,7 @@ class GrantBench(AttachedMemory):
                 w.sample()
                 assert not self.get("prefetch_accept")
                 if self.get("o_w_valid") and self.get("i_w_ready"):
-                    _, _, _, address, data, _ = w.puts[-1]
+                    _, _, _, address, data, _, _ = w.puts[-1]
                     assert data == self.image(address, 32), (
                         f"Wrong PutM at {address:#x}"
                     )
@@ -5841,8 +5861,10 @@ async def held_d_same_sector_across_invalidate(dut: Any) -> None:
             await b.tick()
             await b.set(i_cut_inval_done=0, i_r_ready=1)
             await b.wait("o_r_valid")
-            reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
-            assert reply[1] == 17 and reply[4] == x and not reply[-1]
+            reply = unpack(
+                b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+            )
+            assert reply[1] == 17 and reply[4] == x and not reply[13]
             await b.tick()
             assert b.get("o_cut_release") and not b.get("o_cut_hold")
             release = b.cycles
@@ -6109,6 +6131,7 @@ async def waiting_miss_continuous_alias_holds(dut: Any) -> None:
                         (b.p, w_req[2]),
                         (256, b.image(w_req[2], 32, home=True)),
                         (1, 0),
+                        (CTAG_BITS, 0),
                     )
                     await b.set(i_g_valid=1, i_g=g_pkt)
                 if b.get("o_g_ready"):
@@ -6774,7 +6797,7 @@ async def upper_sector_load_before_zero_done(dut: Any) -> None:
                 c0_transfer_cycle = b.cycles
 
             if b.get("o_w_valid"):
-                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
                 b.write(put[3], put[4], 0xFFFFFFFF, home=True)
                 putms.append((put[3], put[4]))
                 await b.set(i_w_ready=1)
@@ -6959,7 +6982,7 @@ async def upper_sector_store_before_zero_done(dut: Any) -> None:
                 c0_transfer_cycle = b.cycles
 
             if b.get("o_w_valid"):
-                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
                 b.write(put[3], put[4], 0xFFFFFFFF, home=True)
                 putms.append((put[3], put[4]))
                 await b.set(i_w_ready=1)
@@ -7036,7 +7059,7 @@ async def upper_sector_store_before_zero_done(dut: Any) -> None:
         # Drain pending store installation and read back X, X+32 (all 4 dwords) and X+96.
         for _ in range(256):
             if b.get("o_w_valid"):
-                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
                 b.write(put[3], put[4], 0xFFFFFFFF, home=True)
                 await b.set(i_w_ready=1)
                 await b.tick()
@@ -7061,7 +7084,7 @@ async def upper_sector_store_before_zero_done(dut: Any) -> None:
         readback_handled = set(handled)
         for _ in range(512):
             if b.get("o_w_valid"):
-                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+                put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
                 b.write(put[3], put[4], 0xFFFFFFFF, home=True)
                 await b.set(i_w_ready=1)
                 await b.tick()

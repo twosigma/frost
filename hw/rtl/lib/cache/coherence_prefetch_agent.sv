@@ -488,16 +488,16 @@ module coherence_prefetch_agent #(
       assert (!shared_line);
       for (int s = 0; s < Slots; s++) begin
         if (f_owned_q[s]) begin
-          assert (ep_d[s][ADDR_WIDTH+299+:9] == {2'd3, 2'd3, 4'(s), 1'b0});
-          assert (ep_d[s][ADDR_WIDTH+308+:4] == coherence_pkg::Prefetch);
-          assert (!ep_d[s][257]);
+          assert (ep_d[s][coherence_pkg::CtagBits+ADDR_WIDTH+299+:9] == {2'd3, 2'd3, 4'(s), 1'b0});
+          assert (ep_d[s][coherence_pkg::CtagBits+ADDR_WIDTH+308+:4] == coherence_pkg::Prefetch);
+          assert (!ep_d[s][coherence_pkg::CtagBits+257]);
           assert (f_addr_q[s][$clog2(L2_LINE_BYTES)-1:0] == '0);
           assert (f_d_q[s] == (f_phase[s] >= 2));
           assert (f_g_q[s] == (f_phase[s] >= 3));
           assert (f_c_q[s] == (f_phase[s] == 6));
           if (f_g_q[s]) begin
-            assert (ep_grant[s][0] == f_error_q[s]);
-            assert (ep_grant[s][ADDR_WIDTH+257+:6] == f_tid_q[s]);
+            assert (ep_grant[s][coherence_pkg::CtagBits] == f_error_q[s]);
+            assert (ep_grant[s][coherence_pkg::CtagBits+ADDR_WIDTH+257+:6] == f_tid_q[s]);
           end
         end
         if (ep_c_valid[s]) begin
@@ -515,7 +515,7 @@ module coherence_prefetch_agent #(
           f_c_q[s] <= 1'b0;
           f_addr_q[s] <= DataLanes[s] ? pf_req_addr : if_req_addr;
         end
-        if (f_owned_q[s]) assert (ep_d[s][299+:ADDR_WIDTH] == f_addr_q[s]);
+        if (f_owned_q[s]) assert (ep_d[s][coherence_pkg::CtagBits+299+:ADDR_WIDTH] == f_addr_q[s]);
         if (f_d_fire && f_d.q.id == 4'(s)) begin
           assert (f_owned_q[s] && !f_d_q[s]);
           assert (f_d.q == {2'd3, 2'd3, 4'(s), 1'b0});

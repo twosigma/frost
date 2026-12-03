@@ -46,9 +46,14 @@ module coherence_l1d #(
     input logic i_read_ready,
     output logic [2:0] o_read_id,
     output logic [63:0] o_read_data,
+    output logic [63:0] o_read_hi,
+    output logic o_read_ctag,
     output logic o_read_error,
     input logic [7:0] i_write_mask,
     input logic [63:0] i_write_data,
+    input logic i_write_cap,
+    input logic [63:0] i_write_hi,
+    input logic i_write_ctag,
     input logic i_write_atomic,
     input logic i_write_sc,
     // The hart-cache harness drives no cbo.zero writes and no full-line
@@ -270,6 +275,8 @@ module coherence_l1d #(
   assign o_read_valid = 0;
   assign o_read_id = 0;
   assign o_read_data = 0;
+  assign o_read_hi = 0;
+  assign o_read_ctag = 0;
   assign o_read_error = 0;
   assign o_sc_ready = 0;
   assign o_sc_result_valid = 0;

@@ -250,8 +250,8 @@ def test_csr_caps_proof_rejects_mutation(
         # Pointer masking offered to an RVY build.
         (
             PKG,
-            "localparam bit SsnpmPmlen7  = (`FROST_RVY == 0) &&",
-            "localparam bit SsnpmPmlen7  = (`FROST_RVY == 1) &&",
+            "localparam bit SsnpmPmlen7  = (`FROST_RVY_ON == 0) &&",
+            "localparam bit SsnpmPmlen7  = (`FROST_RVY_ON == 1) &&",
             "p_rvy_pmm_zero",
         ),
     ),

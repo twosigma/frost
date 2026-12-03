@@ -21,7 +21,7 @@ import cocotb
 
 from cocotb_tests.cache.test_coherence_cbo_mgmt import FLUSH, CmoCluster, word
 from cocotb_tests.cache.test_coherence_cluster import Cluster
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
 
 
 @cocotb.test()
@@ -126,8 +126,8 @@ class Pressure(CmoCluster):
                         (self.cycle, self.get("o_read_id"), self.get("o_read_data"))
                     )
                 if self.get("o_agent_g_valid") and self.get("i_agent_g_ready"):
-                    _, q, tid, addr, _, error = unpack(
-                        self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1)
+                    _, q, tid, addr, _, error, _ = unpack(
+                        self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS)
                     )
                     assert not error
                     self.grants.append((q, tid, addr))

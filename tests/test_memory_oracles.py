@@ -31,7 +31,7 @@ oracle = importlib.import_module("cocotb_tests.cache.coherence_oracle")
 def test_wrong_dma_grant(field: int, bad: int) -> None:
     """Data zero cannot make an Ack, swapped ID, wrong line or error acceptable."""
     op = oracle.Demand(7, 10, 32, 0, 5, 0, 0)
-    g = [3, 10, 6, 32, 0, 0]
+    g = [3, 10, 6, 32, 0, 0, 0]
     op.check_grant(tuple(g), 64)
     g[field] = bad
     with pytest.raises(AssertionError):
@@ -41,7 +41,7 @@ def test_wrong_dma_grant(field: int, bad: int) -> None:
 def test_completion_and_release_have_one_owner() -> None:
     """Check a grant tid independently from q through both return channels."""
     op = oracle.Demand(8, 10, 32, 0, 5, 1, 5)
-    op.check_grant((4, 10, 6, 32, 0, 0), 64)
+    op.check_grant((4, 10, 6, 32, 0, 0, 0), 64)
     op.tid = 6
     with pytest.raises(AssertionError):
         op.complete((10, 5, 32, 0, 0), False)

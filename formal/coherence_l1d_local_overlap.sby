@@ -70,4 +70,5 @@ coherence_l1d_boundary.svh
 ../hw/rtl/lib/cache/coherence_read_payload.sv
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
 ../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/cache/cache_tag_merge.sv
 free_undefined.ys

@@ -32,6 +32,11 @@ from cocotb_tests.cache.coherence_oracle import (
     unpack as unpack,
 )
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 # The first fill TID, coherence_pkg::fill_base(1): one per completion slot
 # (12 per hart, 8 DMA credits and 4 prefetch identities) comes first.
 FILL_TID_BASE = 24
@@ -55,7 +60,7 @@ class Home:
     def __init__(self, dut: Any) -> None:
         """Track data ownership and every external handshake."""
         self.dut = dut
-        self.p = len(dut.i_d) - 312
+        self.p = len(dut.i_d) - 312 - CTAG_BITS
         self.line = len(dut.i_mem_resp_data) // 8
         self.set_bits = len(dut.array.set_q)
         self.way_bits = (len(dut.array_exclude)).bit_length() - 1
@@ -285,8 +290,8 @@ class Home:
             # W wins a simultaneous claim. A later P cannot absorb that slot.
             accepted = self.get("i_w_valid") and self.get("o_w_ready")
             if accepted:
-                hart, put_slot, epoch, address, data, _ = unpack(
-                    self.get("i_w"), (1, 1, 1, self.p, 256, 1)
+                hart, put_slot, epoch, address, data, _, _ = unpack(
+                    self.get("i_w"), (1, 1, 1, self.p, 256, 1, CTAG_BITS)
                 )
                 assert (hart, epoch) == (0, 0) and put_slot not in self.put_keys
                 assert self.frozen[put_slot] == (address, data)
@@ -325,7 +330,8 @@ class Home:
                 )
             if reply and self.get("o_r_ready"):
                 tid = unpack(
-                    reply[1], (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
+                    reply[1],
+                    (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
                 )[1]
                 self.arrivals.append((self.cycle, "reply", tid))
                 self.replies.pop(0)
@@ -394,6 +400,7 @@ class Home:
                     (1, epoch),
                     (1, int(sc_valid)),
                     (1, int(address in self.probe_errors)),
+                    (CTAG_BITS, 0),
                 )
                 self.replies.append((self.cycle + 1 + self.probe_delay, response))
             if self.get("o_wa_valid") and self.get("i_wa_ready"):
@@ -410,6 +417,7 @@ class Home:
                             (self.p, address),
                             (256, data),
                             (1, 0),
+                            (CTAG_BITS, 0),
                         )
                     else:
                         drop_put = True
@@ -446,7 +454,7 @@ class Home:
                 and self.get("i_mem_req_ready")
                 and not self.get("o_mem_req_write")
             )
-            grant = unpack(self.get("o_g"), (3, 9, 6, self.p, 256, 1))
+            grant = unpack(self.get("o_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
             prefetch_grant = bool(self.get("o_g_valid")) and grant[1] >> 7 == 3
             held_ready = self.get("i_g_ready")
             if prefetch_grant:
@@ -511,6 +519,7 @@ class Home:
             (1, non_alloc),
             (1, int(cmo)),
             (256, data),
+            (CTAG_BITS, 0),
         )
 
     async def wait(self, signal: str, limit: int = 2000) -> None:
@@ -553,7 +562,7 @@ class Home:
         """Accept one request and leave its grant held at the home."""
         await self.submit(op, address, data, mask, slot, non_alloc, source)
         await self.wait("o_g_valid")
-        return unpack(self.get("o_g"), (3, 9, 6, self.p, 256, 1))
+        return unpack(self.get("o_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
 
     async def take_grant(self) -> tuple[int, ...]:
         """Consume one grant while keeping its completion outstanding.
@@ -561,7 +570,7 @@ class Home:
         Grants for source 3 are taken by tick() and never returned here.
         """
         for _ in range(2000):
-            grant = unpack(self.get("o_g"), (3, 9, 6, self.p, 256, 1))
+            grant = unpack(self.get("o_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
             if self.get("o_g_valid") and grant[1] >> 7 != 3:
                 break
             await self.tick()
@@ -830,11 +839,15 @@ async def home_overwrite_while_victim_write_unaccepted(dut: Any) -> None:
         assert b.cycle < deadline, (edges, transfers)
         assert not b.get("o_fatal") and not b.get("o_wa_valid")
         if b.get("i_d_valid") and b.get("o_d_ready"):
-            d = unpack(b.get("i_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+            d = unpack(b.get("i_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
             transfers.append((b.cycle, "D", d[1:3]))
         if b.get("o_g_valid") and b.get("i_g_ready"):
             transfers.append(
-                (b.cycle, "G", unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))[1:4])
+                (
+                    b.cycle,
+                    "G",
+                    unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1, CTAG_BITS))[1:4],
+                )
             )
         if b.get("i_c_valid") and b.get("o_c_ready"):
             transfers.append(
@@ -1339,7 +1352,9 @@ async def put_before_dma_service(dut: Any) -> None:
     b.frozen[0] = (address, dirty)
     await b.set(
         i_w_valid=1,
-        i_w=pack((1, 0), (1, 0), (1, 0), (b.p, address), (256, dirty), (1, 0)),
+        i_w=pack(
+            (1, 0), (1, 0), (1, 0), (b.p, address), (256, dirty), (1, 0), (CTAG_BITS, 0)
+        ),
         i_wa_ready=0,
     )
     await b.submit(7, address)
@@ -1353,7 +1368,7 @@ async def put_before_dma_service(dut: Any) -> None:
     await b.tick()
     assert len(b.acks) == 1 and b.acks[0][3:5] == (address, 0)
     grant = await b.take_grant()
-    assert grant[3:] == (address, dirty, 0)
+    assert grant[3:6] == (address, dirty, 0)
     await b.complete(grant)
 
 
@@ -1374,7 +1389,15 @@ async def absorbed_put_cancellation_and_sc_entitlement(dut: Any) -> None:
     assert int(dut.completions.issued_q.value)
     await b.set(
         i_w_valid=1,
-        i_w=pack((1, 0), (1, 1), (1, 0), (b.p, address), (256, 0x9876543210), (1, 0)),
+        i_w=pack(
+            (1, 0),
+            (1, 1),
+            (1, 0),
+            (b.p, address),
+            (256, 0x9876543210),
+            (1, 0),
+            (CTAG_BITS, 0),
+        ),
         i_wa_ready=0,
     )
     await b.wait("o_wa_valid")
@@ -1387,7 +1410,7 @@ async def absorbed_put_cancellation_and_sc_entitlement(dut: Any) -> None:
     await b.tick()
     assert b.acks[0][3:5] == (address, 1)
     await b.wait("o_g_valid")
-    grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
+    grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1, CTAG_BITS))
     assert grant[4] == 0x9876543210
     # The other PutM drains while this grant waits for its requester.
     for _ in range(100):
@@ -1505,7 +1528,7 @@ async def completion_pins_retry_without_blocking_unrelated_work(dut: Any) -> Non
 
     async def take_grant(slot: int) -> tuple[int, ...]:
         await b.wait("o_g_valid")
-        grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
+        grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1, CTAG_BITS))
         assert grant[1] == slot << 1 and not grant[5]
         await b.set(i_g_ready=1)
         await b.tick()
@@ -1554,7 +1577,15 @@ async def missing_put_destination_preserves_dirty_ownership(dut: Any) -> None:
     await b.reset()
     address = 0x80000000
     b.frozen[0] = (address, 0xDEADBEEF)
-    payload = pack((1, 0), (1, 0), (1, 0), (b.p, address), (256, 0xDEADBEEF), (1, 0))
+    payload = pack(
+        (1, 0),
+        (1, 0),
+        (1, 0),
+        (b.p, address),
+        (256, 0xDEADBEEF),
+        (1, 0),
+        (CTAG_BITS, 0),
+    )
     await b.set(i_w_valid=1, i_w=payload)
     await b.wait("o_w_ready")
     await b.tick()
@@ -1598,7 +1629,15 @@ async def full_result_pool_keeps_both_put_slots_moving(dut: Any) -> None:
     for slot, (address, data) in enumerate(puts):
         await b.set(
             i_w_valid=1,
-            i_w=pack((1, 0), (1, slot), (1, 0), (b.p, address), (256, data), (1, 0)),
+            i_w=pack(
+                (1, 0),
+                (1, slot),
+                (1, 0),
+                (b.p, address),
+                (256, data),
+                (1, 0),
+                (CTAG_BITS, 0),
+            ),
         )
         await b.wait("o_w_ready")
         await b.tick()
@@ -1734,7 +1773,7 @@ async def fatal_stop_in_engine_done_cycle_allows_idle_slot_drain(dut: Any) -> No
     await b.tick()
     assert not b.get("run") and b.get("o_g_valid")
     assert int(dut.engine_idle.value) != (1 << len(dut.engine_idle)) - 1
-    grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
+    grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1, CTAG_BITS))
     await b.finish(grant)
     _, other = b.demand(7, base + b.line)
     await b.set(i_d_valid=0, i_d=other)
@@ -2011,7 +2050,9 @@ async def put_at_selection(b: Home, target: int, victim: int, data: int) -> None
     del b.private[victim]
     await b.set(
         i_w_valid=1,
-        i_w=pack((1, 0), (1, 0), (1, 0), (b.p, victim), (256, data), (1, 0)),
+        i_w=pack(
+            (1, 0), (1, 0), (1, 0), (b.p, victim), (256, data), (1, 0), (CTAG_BITS, 0)
+        ),
     )
     await b.tick()
     assert int(dut.array.selecting.value) and b.get("o_w_ready")
@@ -2100,7 +2141,15 @@ async def victim_claim_and_ordinary_put_are_exclusive(dut: Any) -> None:
         b.frozen[0] = (address, changed)
         await b.set(
             i_w_valid=1,
-            i_w=pack((1, 0), (1, 0), (1, 0), (b.p, address), (256, changed), (1, 0)),
+            i_w=pack(
+                (1, 0),
+                (1, 0),
+                (1, 0),
+                (b.p, address),
+                (256, changed),
+                (1, 0),
+                (CTAG_BITS, 0),
+            ),
         )
         # Capture the W key before the array's claim edge.
         await b.tick()
@@ -2500,7 +2549,9 @@ async def put_proceeds_beside_live_prefetches_of_its_sector(dut: Any) -> None:
         held.append(await b.prefetch_grant(address, slot))
     await b.set(
         i_w_valid=1,
-        i_w=pack((1, 0), (1, 0), (1, 0), (b.p, address), (256, data), (1, 0)),
+        i_w=pack(
+            (1, 0), (1, 0), (1, 0), (b.p, address), (256, data), (1, 0), (CTAG_BITS, 0)
+        ),
     )
     await b.wait("o_w_ready")
     await b.tick()
@@ -2903,7 +2954,13 @@ async def data_updates_meet_parallel_reads_of_their_set(dut: Any) -> None:
                     await b.submit(0, fresh, slot=1)
                 else:
                     put = pack(
-                        (1, 0), (1, 0), (1, 0), (b.p, other), (256, changed), (1, 0)
+                        (1, 0),
+                        (1, 0),
+                        (1, 0),
+                        (b.p, other),
+                        (256, changed),
+                        (1, 0),
+                        (CTAG_BITS, 0),
                     )
                     b.frozen[0] = (other, changed)
                     await b.set(i_w_valid=1, i_w=put)
@@ -3070,7 +3127,9 @@ async def fast_tag_launch_cuts_hit_round_trip_by_two_cycles(dut: Any) -> None:
     await b.read(other)
     await b.tick(4)
     dirty_val = int.from_bytes(bytes((i * 13 + 5) & 255 for i in range(32)), "little")
-    put = pack((1, 0), (1, 0), (1, 0), (b.p, other), (256, dirty_val), (1, 0))
+    put = pack(
+        (1, 0), (1, 0), (1, 0), (b.p, other), (256, dirty_val), (1, 0), (CTAG_BITS, 0)
+    )
     b.frozen[0] = (other, dirty_val)
     await b.set(i_w_valid=1, i_w=put)
     await b.submit(0, base, slot=1)
@@ -3212,7 +3271,7 @@ async def service_counter_windows(dut: Any) -> None:
         expected[:3] = [
             b.get(n).bit_count() for n in ("wb_sent_q", "wb_valid_q", "wb_frozen_q")
         ]
-        request = unpack(b.get("i_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+        request = unpack(b.get("i_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
         expected[6] = int(
             b.get("i_d_valid")
             and b.get("o_d_ready")
@@ -3265,7 +3324,7 @@ async def service_counter_windows(dut: Any) -> None:
     assert (0, 1) in blocked_misses
     assert sums[4] == 1  # The conflict declines without another WB decline.
     await b.wait("o_g_valid")
-    grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
+    grant = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1, CTAG_BITS))
     await b.finish(grant)
     await b.tick(500)
     assert not pending
@@ -3364,7 +3423,7 @@ async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
         await b.submit(7, addr, slot=slot)
         g = await b.take_grant()
         assert g[1] == b.demand(7, addr, slot=slot)[0]
-        assert g[3:] == (addr, b.expected(addr), 0)
+        assert g[3:6] == (addr, b.expected(addr), 0)
         granted_at[slot] = b.cycle
         return g
 
@@ -3376,7 +3435,7 @@ async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
     assert b.set_index(control) == b.set_index(base)
     await b.submit(7, control, slot=3)
     grant = await b.take_grant()
-    assert grant[3:] == (control, b.expected(control), 0)
+    assert grant[3:6] == (control, b.expected(control), 0)
     assert b.allocations[-1][0] == control and b.allocations[-1][1] != 0
     await b.complete(grant)
 
@@ -3401,7 +3460,7 @@ async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
     waiting = await b.take_grant()
     assert len(set(retries)) == 1 and not b.get("o_fatal")
     assert waiting[1] == b.demand(7, target, slot=2, non_alloc=1)[0]
-    assert waiting[2] == retries[0] and waiting[3:] == (target, b.expected(target), 0)
+    assert waiting[2] == retries[0] and waiting[3:6] == (target, b.expected(target), 0)
     restricted = (1 << len(dut.streaming_exclude)) - 2
     assert masks == [restricted] * len(retries) + [0 if turns else restricted]
     assert len(b.allocations) == 3 and len(fills) == 1

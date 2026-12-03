@@ -418,7 +418,11 @@ module coherence_cluster_test_harness #(
       .o_probe_filter_events(),
       .o_perf_events(o_l1d_perf),
       .o_fatal(hart_fatal),
-      .o_fatal_addr(hart_fatal_addr)
+      .o_fatal_addr(hart_fatal_addr),
+      // RVY: the harness answers 64-bit reads; the capability read's upper half and
+      // tag have no reader here.
+      .o_read_hi(),
+      .o_read_ctag()
   );
   if (LINK_STAGES == 0) begin : gen_direct
     // The L1D's endpoints meet the home's arbiters directly.
@@ -680,7 +684,9 @@ module coherence_cluster_test_harness #(
       .o_c(line_c),
       .i_u_valid(line_u_valid),
       .o_u_ready(line_u_ready),
-      .i_u(line_u)
+      .i_u(line_u),
+      // RVY: no test reads the line client's response tags.
+      .o_resp_ctag()
   );
   coherence_link #(
       .WIDTH (ADDR_WIDTH + coherence_pkg::ChDBits),
@@ -941,6 +947,7 @@ module coherence_cluster_test_harness #(
       .o_mem_req_data(o_mem_req_data),
       .o_mem_req_mask(o_mem_req_mask),
       .o_mem_req_id(o_mem_req_id),
+      .o_mem_req_ctag(),
       .i_mem_resp_valid(i_mem_resp_valid),
       .i_mem_resp_id(i_mem_resp_id),
       .i_mem_resp_data(i_mem_resp_data),

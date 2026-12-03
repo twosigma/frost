@@ -19,7 +19,7 @@ from typing import Any
 import cocotb
 
 from cocotb_tests.cache.l2_index import l2_alias, l2_set
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
 from cocotb_tests.integration.lrsc_progress import (
     BASE,
     COLD,
@@ -955,7 +955,7 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 if int(l1d.o_r_valid.value) and int(l1d.i_r_ready.value):
                     reply = unpack(
                         int(l1d.o_r.value),
-                        (2, 6, 1, 1, addr_bits, 2, 1, 1, 256, 1, 1, 1, 1, 1),
+                        (2, 6, 1, 1, addr_bits, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
                     )
                     if (
                         reply[4] == address

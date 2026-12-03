@@ -23,6 +23,11 @@ from cocotb.triggers import FallingEdge
 from cocotb_tests import test_real_program as program
 from cocotb_tests.cache.test_coherence_home import unpack
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 class ReaderMonitor:
     """Separate the line-response debt from D/G/C/U ownership."""
@@ -127,7 +132,7 @@ class ReaderMonitor:
             if v("i_fence_sync") and debt:
                 self.counts["old_fill_at_fence"] += 1
             if v("i_g_valid") and v("o_g_ready"):
-                g = unpack(v("i_g"), (3, 9, 6, 32, 256, 1))
+                g = unpack(v("i_g"), (3, 9, 6, 32, 256, 1, CTAG_BITS))
                 if g[1] in (0x20, 0x22, 0x40, 0x42):
                     r = live[g[1]]
                     assert not r["granted"] and r["addr"] == g[3]
@@ -150,7 +155,9 @@ class ReaderMonitor:
                     assert (release[1], release[2]) == (r["tid"], r["addr"])
                     self.counts["reader_release"] += 1
             if v("o_r_valid") and v("i_r_ready"):
-                reply = unpack(v("o_r"), (2, 6, 1, 1, 32, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+                reply = unpack(
+                    v("o_r"), (2, 6, 1, 1, 32, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+                )
                 if reply[7] and any(
                     r["addr"] == reply[4]
                     for q, r in live.items()

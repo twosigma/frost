@@ -98,6 +98,8 @@ module coherence_readers_test_harness (
       .o_read_valid(),
       .i_read_ready('0),
       .o_read_id(),
+      .o_read_hi(),
+      .o_read_ctag(),
       .o_read_data(),
       .o_read_error(),
       .i_write_mask('0),

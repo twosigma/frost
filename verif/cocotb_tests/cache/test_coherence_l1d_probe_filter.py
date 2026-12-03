@@ -31,6 +31,11 @@ from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.cache.test_coherence_l1d import Private, put_ack, store
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 MODE = int(os.environ.get("PROBE_FILTER_MODE", "2"))
 # Only the saturation entry narrows the counts; the others never approach the
 # default width's limit.
@@ -226,7 +231,8 @@ class Filter(Private):
     def reply(self) -> tuple[int, ...]:
         """Decode the held R payload."""
         return unpack(
-            self.get("o_r"), (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
+            self.get("o_r"),
+            (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
         )
 
     async def probe(
@@ -327,10 +333,10 @@ class Filter(Private):
         else:
             raise AssertionError("No D request")
         ep = (valid & -valid).bit_length() - 1
-        width = self.p + 312
+        width = self.p + 312 + CTAG_BITS
         demand = unpack(
             self.get("o_d") >> (width * ep) & ((1 << width) - 1),
-            (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256),
+            (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS),
         )
         assert demand[1] >> 1 == ep, (ep, demand)
         await self.set(i_d_ready=1 << ep)
@@ -383,6 +389,7 @@ class Filter(Private):
                 (self.p, line),
                 (256, self.line_data(line)),
                 (1, 0),
+                (CTAG_BITS, 0),
             ),
         )
         await self.wait("o_g_ready")
@@ -417,7 +424,13 @@ class Filter(Private):
         await self.set(
             i_g_valid=1,
             i_g=pack(
-                (3, 2), (9, demand[1]), (6, 0), (self.p, line), (256, data), (1, 0)
+                (3, 2),
+                (9, demand[1]),
+                (6, 0),
+                (self.p, line),
+                (256, data),
+                (1, 0),
+                (CTAG_BITS, 0),
             ),
         )
         await self.wait("o_g_ready")
@@ -809,7 +822,7 @@ async def write_back_slot_forces_its_page(dut: Any) -> None:
     for slot, page in enumerate(b.bucket_pages(fill_bucket, 8)):
         await b.fill(page, slot)
         if b.get("o_w_valid"):
-            put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+            put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
             break
     assert put is not None and put[3] == victim and put[4] == dirty, put
     b.evict(victim)
@@ -963,6 +976,7 @@ async def exclusions_force_full_path(dut: Any) -> None:
             (b.p, address),
             (256, b.line_data(address)),
             (1, 0),
+            (CTAG_BITS, 0),
         ),
     )
     await b.wait("o_g_ready")

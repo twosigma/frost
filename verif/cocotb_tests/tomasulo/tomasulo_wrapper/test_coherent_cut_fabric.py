@@ -36,6 +36,11 @@ from cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper import (
 )
 from cocotb_tests.tomasulo.tomasulo_wrapper.tomasulo_interface import TomasuloInterface
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 class Fabric:
     """Drive a real private probe slot and the CPU's independent read responses."""
@@ -72,12 +77,20 @@ class Fabric:
         await b.step()
         d.i_seed_mask.value = 0
         await self.wait("o_cache_d_valid")
-        demand = unpack(self.get("o_cache_d"), (4, 9, 32, 5, 3, 32, 1, 1, 1, 256))
+        demand = unpack(
+            self.get("o_cache_d"), (4, 9, 32, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
+        )
         d.i_cache_d_ready.value = 1
         await b.step()
         d.i_cache_d_ready.value = 0
         d.i_cache_g.value = pack(
-            (3, 2), (9, demand[1]), (6, 0), (32, LINE), (256, pattern), (1, 0)
+            (3, 2),
+            (9, demand[1]),
+            (6, 0),
+            (32, LINE),
+            (256, pattern),
+            (1, 0),
+            (CTAG_BITS, 0),
         )
         d.i_cache_g_valid.value = 1
         await self.wait("o_cache_g_ready")
@@ -181,8 +194,10 @@ class Fabric:
         assert returned == (response is not None)
         assert int(d.core.u_rob.rob_replay.value) & replay_mask == replay_mask
         payload = self.get("o_reply")
-        fields = unpack(payload, (2, 6, 1, 1, 32, 2, 1, 1, 256, 1, 1, 1, 1, 1))
-        assert fields[1] == self.tid and fields[4] == address and not fields[-1]
+        fields = unpack(
+            payload, (2, 6, 1, 1, 32, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+        )
+        assert fields[1] == self.tid and fields[4] == address and not fields[13]
         for _ in range(8):
             assert self.get("o_reply_valid") and self.get("o_reply") == payload
             assert not self.get("o_probe_ready") and not self.get("o_probe_cut_release")

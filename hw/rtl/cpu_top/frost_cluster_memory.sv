@@ -302,6 +302,9 @@ module frost_cluster_memory #(
           .i_req_mask(i_coherent_req_wstrb),
           .i_req_id(i_coherent_req_id),
           .i_req_non_alloc(i_coherent_req_non_alloc),
+          // RVY: the SoC DMA port moves data only, so its writes supply no
+          // capability tag and every written granule's tag is cleared.
+          .i_req_wctag(2'b00),
           .o_resp_valid(dma_resp_valid),
           .o_resp_id(dma_resp_id),
           .o_resp_data(dma_resp_rdata),
@@ -317,7 +320,9 @@ module frost_cluster_memory #(
           .o_c(dma_c),
           .i_u_valid(u_valid && release_message.q.src == 2),
           .o_u_ready(dma_u_ready),
-          .i_u(release_message)
+          .i_u(release_message),
+          // RVY: the SoC DMA port moves data only, so its read tags have no reader.
+          .o_resp_ctag()
       );
     end else begin : gen_no_dma_ingress
       assign dma_req_ready = 1'b0;
@@ -570,6 +575,7 @@ module frost_cluster_memory #(
         .o_mem_req_data(down_req_wdata),
         .o_mem_req_mask(down_req_wstrb),
         .o_mem_req_id(down_req_id),
+        .o_mem_req_ctag(),
         .i_mem_resp_valid(down_resp_valid),
         .i_mem_resp_id(down_resp_id),
         .i_mem_resp_data(down_resp_rdata),

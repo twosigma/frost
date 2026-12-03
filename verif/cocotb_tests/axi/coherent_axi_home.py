@@ -24,7 +24,7 @@ from cocotb.triggers import FallingEdge, ReadOnly
 
 from cocotb_tests.axi.axi_models import LineIngress
 from cocotb_tests.axi.bridge_scoreboard import check_offer
-from cocotb_tests.cache.test_coherence_endpoints import pack
+from cocotb_tests.cache.test_coherence_endpoints import CTAG_BITS, pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
 
@@ -196,6 +196,7 @@ class CoherentHome(LineIngress):
                     (width, req.address),
                     (256, req.data),
                     (1, req.error),
+                    (CTAG_BITS, 0),
                 )
             dut.i_u_valid.value = int(not reset and release_slot is not None)
             dut.i_u.value = 0
@@ -263,8 +264,21 @@ class CoherentHome(LineIngress):
                 assert len(self.outstanding) <= self.slots
             self._check_response()
             if int(dut.o_d_valid.value) and int(dut.i_d_ready.value):
-                op, q, addr, offset, size, mask, aq, non_alloc, maintenance, value = (
-                    unpack(int(dut.o_d.value), (4, 9, width, 5, 3, 32, 1, 1, 1, 256))
+                (
+                    op,
+                    q,
+                    addr,
+                    offset,
+                    size,
+                    mask,
+                    aq,
+                    non_alloc,
+                    maintenance,
+                    value,
+                    _,
+                ) = unpack(
+                    int(dut.o_d.value),
+                    (4, 9, width, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS),
                 )
                 rid = (q >> 1) & 15
                 assert q >> 5 == 0b1011 and q & 1 == 0 and rid not in self.pending

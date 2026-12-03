@@ -25,6 +25,11 @@ from cocotb_tests.axi.write_responses import WriteEdge, check_single_write
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.coherence_oracle import Demand, unpack
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 GET_S = 0
 DMA_READ = 7
 DMA_WRITE = 8
@@ -133,6 +138,7 @@ class ClusterMemoryBench:
             (1, 0),
             (1, 0),
             (256, wdata),
+            (CTAG_BITS, 0),
         )
         return q, pkt
 
@@ -158,6 +164,7 @@ class ClusterMemoryBench:
             (1, 0),
             (1, 0),
             (256, wdata),
+            (CTAG_BITS, 0),
         )
         return q, pkt
 
@@ -216,7 +223,7 @@ class ClusterMemoryBench:
                     continue
                 packet = self.get(f"o_{client}_{channel}")
                 if channel == "g":
-                    grant = unpack(packet, (3, 9, 6, self.p, 256, 1))
+                    grant = unpack(packet, (3, 9, 6, self.p, 256, 1, CTAG_BITS))
                     op = self.requests[grant[1]]
                     assert op.q >> 5 == (3 if client == "line" else 0)
                     op.check_grant(grant, self.line)
@@ -392,11 +399,14 @@ class ClusterMemoryBench:
                     (1, 0),
                     (1, 0),
                     (1, 0),
+                    (CTAG_BITS, 0),
                 )
                 self._r_replies.append((self.cycle + self.probe_delay, resp))
 
             if self.get("o_coherent_g_valid") and self.get("i_coherent_g_ready"):
-                grant = unpack(self.get("o_coherent_g"), (3, 9, 6, self.p, 256, 1))
+                grant = unpack(
+                    self.get("o_coherent_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS)
+                )
                 self.hart_grants.append(grant)
                 if self.auto_complete_hart:
                     self._hart_c_queue.append(self.c_packet(grant))
@@ -409,7 +419,9 @@ class ClusterMemoryBench:
                 # The line client's G and U and the DMA response have no ready,
                 # and their valids are arbitrary until the first reset edge.
                 if self.get("o_line_g_valid"):
-                    grant = unpack(self.get("o_line_g"), (3, 9, 6, self.p, 256, 1))
+                    grant = unpack(
+                        self.get("o_line_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS)
+                    )
                     self.line_grants.append(grant)
                     if self.auto_complete_line:
                         self._line_c_queue.append(
@@ -434,7 +446,7 @@ class ClusterMemoryBench:
                 ):
                     pkt = unpack(
                         int(self.tier.home_fast_d.value),
-                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256),
+                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS),
                     )
                     self.fast_admits.append((self.cycle, pkt[0], pkt[2]))
                 if int(self.tier.home_d_valid.value) and int(
@@ -442,13 +454,13 @@ class ClusterMemoryBench:
                 ):
                     pkt = unpack(
                         int(self.tier.home_d.value),
-                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256),
+                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS),
                     )
                     self.d_admits.append((self.cycle, pkt[0], pkt[2]))
                 if int(self.tier.pf_d_valid.value) and int(self.tier.pf_d_ready.value):
                     pkt = unpack(
                         int(self.tier.pf_d.value),
-                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256),
+                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS),
                     )
                     self.pf_offers.append((self.cycle, pkt[2]))
                 if self.get("i_coherent_d_valid") and self.get("o_coherent_d_ready"):
@@ -577,7 +589,7 @@ async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
     op = DMA_WRITE if write else DMA_READ
     edges: dict[str, int] = {}
     tid = arid = -1
-    d_widths = (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256)
+    d_widths = (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
 
     def record(event: str) -> None:
         assert event not in edges, (event, edges)
@@ -598,7 +610,7 @@ async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
             packet = unpack(int(dma.o_d.value), d_widths)
             assert packet[:3] == (op, q, addr)
             assert packet[5] == (full if write else 0)
-            assert packet[-1] == (data if write else 0)
+            assert packet[9] == (data if write else 0)
             if int(dma.i_d_ready.value):
                 record("DMA D")
         if int(tier.home_d_valid.value):
@@ -622,7 +634,7 @@ async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
         if b.get("i_coherent_r_valid") and b.get("o_coherent_r_ready"):
             record("R")
         if int(dma.i_g_valid.value) and int(dma.o_g_ready.value):
-            grant = unpack(int(dma.i_g.value), (3, 9, 6, b.p, 256, 1))
+            grant = unpack(int(dma.i_g.value), (3, 9, 6, b.p, 256, 1, CTAG_BITS))
             assert grant[0] == (GRANT_ACK if write else GRANT_DATA)
             assert grant[1:4] == (q, tid, addr) and not grant[5]
             assert write or grant[4] == b.expected_sector(addr)

@@ -240,6 +240,9 @@ module coherence_home_endpoint #(
         demand_q.aq <= demand_in.aq;
         demand_q.non_alloc <= demand_in.non_alloc;
         demand_q.maintenance <= demand_in.maintenance;
+        // RVY: a DMA write's tags come with its header: the D source holds
+        // the whole payload, tags included, on the accepting edge.
+        `FROST_COH_RVY_ONLY(demand_q.ctag <= demand_in.ctag;)
       end
       for (int part = 0; part < int'(MaskCopies); part++)
       if (data_load_q[DataCopies+part])

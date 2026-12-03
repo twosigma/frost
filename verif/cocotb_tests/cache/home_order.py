@@ -17,7 +17,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
 
 
 @dataclass
@@ -61,7 +61,7 @@ class HomeOrder:
         if normal or fast:
             assert not (normal and fast)
             bits = int(h.i_fast_d.value) if fast else int(h.i_d.value)
-            op, q, addr, *_ = unpack(bits, (4, 9, w, 5, 3, 32, 1, 1, 1, 256))
+            op, q, addr, *_ = unpack(bits, (4, 9, w, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
             if q >> 7 != 3:
                 assert not any(t.q == q for t in self.live.values()), (edge, q)
                 tid = next(i for i in range(20) if i not in self.live)
@@ -76,8 +76,8 @@ class HomeOrder:
                 if t.decision is None:
                     t.decision = edge
         if int(h.o_g_valid.value) and int(h.i_g_ready.value):
-            kind, q, tid, addr, data, error = unpack(
-                int(h.o_g.value), (3, 9, 6, w, 256, 1)
+            kind, q, tid, addr, data, error, _ = unpack(
+                int(h.o_g.value), (3, 9, 6, w, 256, 1, CTAG_BITS)
             )
             if q >> 7 != 3:
                 t = self.live[tid]

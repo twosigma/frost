@@ -24,6 +24,11 @@ from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_l1d import collect_modified, put_ack, store
 from cocotb_tests.cache.test_coherence_l1d_stream import AttachedMemory, StreamPrivate
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 # Four different sets, on separate home lines.
 A, B, C, D = 0x80000000, 0x80001020, 0x80002040, 0x80003060
 MASKED = 0xAA00BB00CC00DD00
@@ -272,9 +277,11 @@ async def overlap_probe_preemption_exact_edges(dut: Any) -> None:
         await b.tick()
         await b.set(i_p_valid=0)
         await b.wait("o_r_valid")
-        reply = unpack(g("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+        reply = unpack(
+            g("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+        )
         assert reply[:6] == (1, 17, 0, 0, target, 0 if opcode else 2)
-        assert reply[7:10] == (1, b.image(target, 32), 0) and not reply[-1]
+        assert reply[7:10] == (1, b.image(target, 32), 0) and not reply[13]
         await b.set(i_r_ready=1)
         await b.tick()
         await b.set(i_r_ready=0)
@@ -294,7 +301,7 @@ class FailedLoad(Demand):
         # StreamPrivate checks the reserved transaction ID on this edge.
         assert self.opcode == 0 and self.tid is None and self.error
         assert grant[2] in range(20)
-        assert grant == (5, self.q, grant[2], self.address, self.error_payload, 1)
+        assert grant[:6] == (5, self.q, grant[2], self.address, self.error_payload, 1)
 
 
 async def _failed_grant(b: StreamPrivate, index: int) -> None:
@@ -312,6 +319,7 @@ async def _failed_grant(b: StreamPrivate, index: int) -> None:
             (b.p, req[2]),
             (256, owner.error_payload),
             (1, 1),
+            (CTAG_BITS, 0),
         ),
     )
     assert b.get("o_g_ready")
@@ -344,7 +352,7 @@ async def _last_credit(b: Races, *, second: bool) -> int:
 
 async def _return_credit(b: Races) -> None:
     await b.wait("o_w_valid")
-    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
     assert put[4] == b.image(put[3], 32)
     await b.set(i_w_ready=1)
     await b.tick()

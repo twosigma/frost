@@ -287,6 +287,7 @@ module coherence_prefetch_test_harness #(
       .o_mem_req_data,
       .o_mem_req_mask,
       .o_mem_req_id,
+      .o_mem_req_ctag(),
       .i_mem_resp_valid,
       .i_mem_resp_id,
       .i_mem_resp_data,

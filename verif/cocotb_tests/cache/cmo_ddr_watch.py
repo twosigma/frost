@@ -35,7 +35,7 @@ import cocotb
 from cocotb.triggers import RisingEdge
 from cocotb.utils import get_sim_time
 
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
 
 from cocotb_tests.cache.l2_index import l2_alias
 
@@ -383,7 +383,7 @@ class CmoDdrWatch:
 
     def grant(self, packet: tuple[int, ...], now: int) -> None:
         """Check the home grant and require completed DDR writes by its offer."""
-        code, q, tid, address, payload, error = packet
+        code, q, tid, address, payload, error, _ = packet
         assert self.current is not None and self.home_request == (q, address)
         assert code == 4 and 0 <= tid < 20 and payload == error == 0, packet
         assert self.home_lines == self.current.required(self.width)
@@ -397,7 +397,8 @@ class CmoDdrWatch:
         assert op is not None
         if cluster.i_coherent_d_valid.value and cluster.o_coherent_d_ready.value:
             code, q, addr, *_ = unpack(
-                int(cluster.i_coherent_d.value), (4, 9, pa_bits, 5, 3, 32, 1, 1, 1, 256)
+                int(cluster.i_coherent_d.value),
+                (4, 9, pa_bits, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS),
             )
             if code in (11, 12, 13):
                 assert op.kind is not None and (addr & ~63) == op.line
@@ -418,7 +419,9 @@ class CmoDdrWatch:
             and cluster.o_coherent_g_valid.value
             and cluster.i_coherent_g_ready.value
         ):
-            packet = unpack(int(cluster.o_coherent_g.value), (3, 9, 6, pa_bits, 256, 1))
+            packet = unpack(
+                int(cluster.o_coherent_g.value), (3, 9, 6, pa_bits, 256, 1, CTAG_BITS)
+            )
             if packet[1] == self.home_request[0]:
                 self.grant(packet, now)
 
@@ -429,7 +432,7 @@ class CmoDdrWatch:
         cache = cpu.hart.gen_coherent_tier.hart_cache
         cluster = cpu.cluster_memory
         home = cluster.gen_coherent_tier.home
-        pa_bits = len(cluster.i_coherent_d) - 312
+        pa_bits = len(cluster.i_coherent_d) - 312 - CTAG_BITS
         while True:
             await RisingEdge(clock)
             if int(cache.i_rst.value):

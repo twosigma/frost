@@ -32,7 +32,7 @@ from cocotb_tests.cache.home_progress import (
 from cocotb_tests.cache.test_coherence_cluster_fill_cycle import FillCycle
 from cocotb_tests.cache.test_coherence_cluster_stress import BASE
 from cocotb_tests.cache.test_coherence_endpoints import pack
-from cocotb_tests.cache.test_coherence_home import Home, unpack
+from cocotb_tests.cache.test_coherence_home import CTAG_BITS, Home, unpack
 
 X, Y, A, B, EXTRA, V, Z = (BASE + n for n in (0, 64, 128, 192, 256, 1024, 1088))
 
@@ -69,8 +69,8 @@ class ProgressBench(FillCycle):
             if offer and self.get("o_agent_c_ready"):
                 self.completions.popleft()
             if self.get("o_agent_g_valid"):
-                _, q, tid, addr, data, error = unpack(
-                    self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1)
+                _, q, tid, addr, data, error, _ = unpack(
+                    self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS)
                 )
                 assert not error and data == self.port.expected(addr)
                 self.completions.append(
@@ -86,7 +86,7 @@ class ProgressBench(FillCycle):
             if h.retry_valid.value and h.lookup_cmo_q.value and not h.retry_park.value:
                 self.cmo_retries += 1
             if self.get("w_valid") and self.get("w_ready"):
-                put = unpack(self.get("put"), (1, 1, 1, self.p, 256, 1))
+                put = unpack(self.get("put"), (1, 1, 1, self.p, 256, 1, CTAG_BITS))
                 self.evictions.append((put[3], put[4]))
                 if put[3] == X:
                     assert h.put_busy.value and not h.put_issued.value
@@ -184,8 +184,8 @@ async def clean_with_waiters(dut: Any, both: bool, *, hold_write: bool = False) 
         if hold_write:
             assert b.hget("wb_live").bit_count() == slot - 1
     if hold_write:
-        frozen = unpack(b.hget("wb"), (b.p + 260, b.p + 260))
-        assert {unpack(w, (1, 1, 1, b.p, 256, 1))[3:5] for w in frozen} == {
+        frozen = unpack(b.hget("wb"), (b.p + 260 + CTAG_BITS, b.p + 260 + CTAG_BITS))
+        assert {unpack(w, (1, 1, 1, b.p, 256, 1, CTAG_BITS))[3:5] for w in frozen} == {
             (X, 0x11),
             (Y, 0x22),
         }

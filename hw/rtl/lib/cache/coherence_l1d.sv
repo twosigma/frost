@@ -81,6 +81,9 @@ module coherence_l1d #(
     // 2**PROBE_FILTER_COUNT_BITS saturates the bucket. Eight bits count one
     // fully resident 4 KiB page (128 sectors) exactly.
     parameter int unsigned PROBE_FILTER_COUNT_BITS = 8,
+    // RVY: the L1D keeps a capability tag for each 16-byte granule of its
+    // sectors (coherence_types.svh). It must equal coherence_pkg::Rvy.
+    parameter bit RVY = coherence_pkg::Rvy,
     localparam int unsigned StoreIdxBits = $clog2(STORE_RECORDS),
     localparam int unsigned StoreCountBits = $clog2(STORE_RECORDS + 1),
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
@@ -109,9 +112,20 @@ module coherence_l1d #(
     input logic i_read_ready,
     output logic [2:0] o_read_id,
     output logic [63:0] o_read_data,
+    // RVY: a capability load's other dword and tag. Not carried yet: both are
+    // zero (a load sees every granule untagged).
+    output logic [63:0] o_read_hi,
+    output logic o_read_ctag,
     output logic o_read_error,
     input logic [7:0] i_write_mask,
     input logic [63:0] i_write_data,
+    // RVY: a capability store, one write of the aligned 16-byte granule at
+    // i_address: i_write_data is its low dword, i_write_hi its high dword and
+    // i_write_ctag its tag (i_write_mask all ones). Any other write clears
+    // the tag of every granule it writes.
+    input logic i_write_cap = 1'b0,
+    input logic [63:0] i_write_hi = '0,
+    input logic i_write_ctag = 1'b0,
     input logic i_write_atomic,
     input logic i_write_sc,
     // The write is a cbo.zero of the 64-byte block at i_address, one
@@ -463,6 +477,11 @@ module coherence_l1d #(
   (* max_fanout = 32 *) logic wb_select_q;
   logic [ADDR_WIDTH-1:0] lookup_addr_q;
   logic [255:0] image_q;
+  // RVY tag state, unused without RVY: the image's tags, the frozen victim's,
+  // the array row's, the head store record's, and the merged installs.
+  logic [1:0] image_ctag_q, freeze_ctag_q, array_ctag, pending_ctag_q;
+  logic [1:0] grant_store_ctag, atomic_ctag_merged;
+  logic [STORE_RECORDS-1:0][1:0] store_ctag;
   logic [1:0] state_q;
   logic [WayBits-1:0] way_q;
   logic [ADDR_WIDTH-1:0] update_addr_q, freeze_addr_q;
@@ -1494,7 +1513,8 @@ module coherence_l1d #(
       .TAG_BITS(TAG_BITS),
       .EP_BITS(EpBits),
       .ZERO_LINE(ZERO_LINE),
-      .FULL_LINE(FULL_LINE && HOME_LINE_BYTES == 64)
+      .FULL_LINE(FULL_LINE && HOME_LINE_BYTES == 64),
+      .RVY(RVY)
   ) store_buffer (
       .i_clk,
       .i_rst,
@@ -1504,6 +1524,9 @@ module coherence_l1d #(
       .i_data(i_write_data),
       .i_mask(i_write_mask),
       .i_zero(i_write_zero),
+      .i_cap(i_write_cap),
+      .i_data_hi(i_write_hi),
+      .i_ctag(i_write_ctag),
       .i_tag(i_write_tag),
       .i_pop(store_pop),
       .i_seal(store_seal),
@@ -1528,8 +1551,7 @@ module coherence_l1d #(
       .o_head_data(store_head_data),
       .o_head_mask(store_head_mask),
       .o_read_mask(store_read_mask),
-      // RVY capability tags, which this controller does not carry yet.
-      .o_ctag(),
+      .o_ctag(store_ctag),
       .o_head_tag(store_head_tag),
       .o_contributors(store_contributors),
       .o_ep(store_ep),
@@ -1578,6 +1600,7 @@ module coherence_l1d #(
 `endif
   assign pending_data_q = store_head_data;
   assign pending_mask_q = store_head_mask;
+  assign pending_ctag_q = store_ctag[store_head_index];
   assign pending_tag = store_head_tag;
   assign tail_addr = store_addr[store_next_index];
   assign o_pending_store = pending_q;
@@ -2746,7 +2769,12 @@ module coherence_l1d #(
 `undef FROST_L1D_PUT_SELECT_CHECK
 `endif
   assign o_wa_ready = |wb_wa_ready;
-  assign freeze = {1'b0, freeze_slot_q, 1'b0, freeze_addr_q, freeze_data_q, freeze_maintenance_q};
+  assign freeze = {1'b0, freeze_slot_q, 1'b0, freeze_addr_q, freeze_data_q,
+                  freeze_maintenance_q
+`ifdef FROST_RVY
+                  , freeze_ctag_q
+`endif
+                  };
   // The victim bytes and replacement image are already captured on entry to
   // Freeze. The store buffer already registers whether all bytes are masked.
   // A full store with no live read slots installs on the edge
@@ -3613,6 +3641,46 @@ module coherence_l1d #(
   logic f_go_init_done;
   logic [ADDR_WIDTH-1:0] f_go_hp2_addr;
 `endif
+  // RVY: a grant installing the head store record takes the record's tag
+  // for each granule the record writes and the grant's tag for the rest; a
+  // grant with an error carries none. An atomic's write is data (capability
+  // atomics are not carried yet), so it clears the tag of each granule it
+  // writes. The write merges into the row its own lookup returns
+  // (AtomicWriteOp, LookupWait) or into the held image (LocalMerge), as its
+  // data does. A Modified-hit store and a twin present the record's tags and
+  // the array applies them under the record's mask.
+  if (RVY) begin : gen_ctag
+    if (!coherence_pkg::Rvy) begin : gen_rvy_mismatch
+      initial $fatal(1, "coherence_l1d: RVY needs FROST_RVY=1");
+    end
+    logic [1:0] grant_ctag;
+    assign grant_ctag = grant_q.error ? 2'b00 : `FROST_COH_CTAG_OF(grant_q);
+    logic [1:0] grant_merged;
+    cache_tag_merge #(
+        .LINE_BYTES(32)
+    ) grant_merge (
+        .i_old(grant_ctag),
+        .i_wtag(pending_ctag_q),
+        .i_wstrb(pending_mask_q),
+        .o_touched(),
+        .o_merged(grant_merged)
+    );
+    assign grant_store_ctag = selected_grant_store ? grant_merged : grant_ctag;
+    cache_tag_merge #(
+        .LINE_BYTES(32)
+    ) atomic_merge (
+        .i_old(phase_q == LookupWait ? array_ctag : image_ctag_q),
+        .i_wtag(2'b00),
+        .i_wstrb(atomic_mask_q),
+        .o_touched(),
+        .o_merged(atomic_ctag_merged)
+    );
+  end else begin : gen_no_ctag
+    assign grant_store_ctag = '0;
+    assign atomic_ctag_merged = '0;
+  end
+  assign o_read_hi = '0;
+  assign o_read_ctag = 1'b0;
   // Skip a fast Lookup. Include Idle launches and all three write successors.
   logic array_req_valid;
   assign array_req_valid =
@@ -3626,7 +3694,8 @@ module coherence_l1d #(
       .BIMODAL_INSERT(1'b1),
       .SIM_FAST_MAINT(SIM_FAST_MAINT),
       .HIT_PORT(1'b1),
-      .WRITE_OVERLAP(Overlap)
+      .WRITE_OVERLAP(Overlap),
+      .RVY(RVY)
   ) array (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -3702,6 +3771,7 @@ module coherence_l1d #(
       .i_update_touch(grant_touch_q),
       .i_update_mask(update_mask_q),
       .i_update_data(image_q),
+      .i_update_ctag(image_ctag_q),
       .i_hp_valid(path_offer || hint_port_offer),
       .i_hp_addr(PrefetchPort && !path_req_q ? hint_addr_q : path_addr_q),
       .i_hp_no_touch(PrefetchPort && !path_req_q),
@@ -3709,8 +3779,9 @@ module coherence_l1d #(
       .o_hp_hit(path_hit),
       .o_hp_dword(path_dword),
       .o_hp_data(path_data),
-      // RVY capability tags, which this controller does not carry yet.
-      .o_resp_ctag(),
+      .o_resp_ctag(array_ctag),
+      // RVY: the hit path's capability answer, not used until loads carry
+      // tags.
       .o_hp_hi(),
       .o_hp_ctag(),
       .o_tag_init(arr_tag_init),
@@ -4931,6 +5002,8 @@ module coherence_l1d #(
       reserved_wb_q <= 1'b0;
       wb_reserved_q <= 1'b0;
       store_selected_q <= '0;
+      `FROST_COH_RVY_ONLY(image_ctag_q <= '0;)
+      `FROST_COH_RVY_ONLY(freeze_ctag_q <= '0;)
       image_q <= '0;
 `ifdef STORE_BANK_PROOF
       f_image_tainted <= 1'b0;
@@ -5175,6 +5248,7 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
             f_image_tainted <= f_row_tainted;
 `endif
+            `FROST_COH_RVY_ONLY(image_ctag_q <= array_ctag;)
             state_q <= array_state;
             update_mask_q <= operation_q == ProbeOp ? '0 : '1;
             case (operation_q)
@@ -5187,6 +5261,7 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
                 f_reply_tainted <= !probe_absorbed_q && f_row_tainted;
 `endif
+                `FROST_COH_RVY_ONLY(reply_q.ctag <= probe_absorbed_q ? probe_put.ctag : array_ctag;)
                 reply_q.absorbed <= probe_absorbed_q;
                 reply_q.put_id <= probe_put_q;
                 reply_q.put_epoch <= probe_q.epoch;
@@ -5209,6 +5284,7 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
                   f_image_tainted <= 1'b0;
 `endif
+                  `FROST_COH_RVY_ONLY(image_ctag_q <= grant_store_ctag;)
                   state_q <= coherence_pkg::is_grantm(grant_q.opcode) ?
                       coherence_pkg::Modified : coherence_pkg::Shared;
                   if (selected_grant_store) begin
@@ -5222,6 +5298,7 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
                     p_store_taint_grant_freeze : assert (!f_row_tainted);
 `endif
+                    `FROST_COH_RVY_ONLY(freeze_ctag_q <= array_ctag;)
                     freeze_maintenance_q <= 1'b0;
 `ifndef FROST_XILINX_PRIMS
                     phase_q <= Freeze;
@@ -5241,6 +5318,7 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
                   f_image_tainted <= 1'b0;
 `endif
+                  `FROST_COH_RVY_ONLY(image_ctag_q <= pending_ctag_q;)
                   update_mask_q <= pending_mask_q;
 `ifndef FROST_XILINX_PRIMS
                   phase_q <= Update;
@@ -5268,6 +5346,7 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
                 f_image_tainted <= 1'b0;
 `endif
+                `FROST_COH_RVY_ONLY(image_ctag_q <= pending_ctag_q;)
                 state_q <= coherence_pkg::Modified;
                 if (victim_dirty) begin
                   freeze_slot_q <= twin_wb_slot;
@@ -5276,6 +5355,7 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
                   p_store_taint_twin_freeze : assert (!f_row_tainted);
 `endif
+                  `FROST_COH_RVY_ONLY(freeze_ctag_q <= array_ctag;)
                   freeze_maintenance_q <= 1'b0;
 `ifndef FROST_XILINX_PRIMS
                   phase_q <= Freeze;
@@ -5301,6 +5381,7 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
                 if (atomic_mask_q[f_store_lane]) f_image_tainted <= 1'b0;
 `endif
+                  `FROST_COH_RVY_ONLY(image_ctag_q <= atomic_ctag_merged;)
 `ifndef FROST_XILINX_PRIMS
                   phase_q <= Update;
 `endif
@@ -5314,6 +5395,7 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
                   p_store_taint_maint_freeze : assert (!f_row_tainted);
 `endif
+                  `FROST_COH_RVY_ONLY(freeze_ctag_q <= array_ctag;)
                   freeze_maintenance_q <= 1'b1;
                   state_q <= coherence_pkg::Shared;
 `ifndef FROST_XILINX_PRIMS
@@ -5449,6 +5531,7 @@ module coherence_l1d #(
 `ifdef STORE_BANK_PROOF
             if (atomic_mask_q[f_store_lane]) f_image_tainted <= 1'b0;
 `endif
+              `FROST_COH_RVY_ONLY(image_ctag_q <= atomic_ctag_merged;)
 `ifndef FROST_XILINX_PRIMS
               phase_q <= Update;
 `endif
