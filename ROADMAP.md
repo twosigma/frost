@@ -28,11 +28,11 @@ Svpbmt: a platform with devices that have read side effects outside the physical
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
 
-Vector memory path: planned work adds a filter so vector requests over the
-coherent DMA port skip the L1D probe when the L1D cannot hold the line, prefetch training on
-vector reads, full-line writes from vector stores, and faster sector issue
-in `vec_vmu` beyond the concurrent-context and request-queue work in John
-Goodacre's vector performance study.
+Vector memory path: plan faster sector issue in `vec_vmu`, paired 64-byte
+line transfers, full-line store allocation without fetching old data, a
+read-only L1D probe filter, and prefetch training on vector reads. The
+[design study](docs/vector_memory_next.md) describes the prerequisite context,
+preparation and translation changes and the checks for each step.
 
 ## SMP
 
@@ -417,8 +417,8 @@ and the two ALUs.
   memory such as UltraRAM so that refresh traffic stays off DDR, with a
   clock-domain crossing from the SoC clock to the pixel clock. It needs a
   board or bridge board with an HDMI output.
-- Enough timing margin at 322.265625 MHz that a single default placement
-  meets timing. Changes held for that work:
+- Preserve implementation margin as the default configuration evolves. Changes
+  held for that work:
   - Revisit the path from the coherence completion endpoint's registered
     phase to the L1 data cache's read-wait flags when working on this
     clock target.

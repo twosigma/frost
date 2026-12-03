@@ -4585,7 +4585,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Instruction read faults, same-VA retries, translation replacement and line straddles",
+        description="Instruction read faults, same-VA retries, translation replacement, invalidation progress and line straddles",
         verilator_extra_args=("--assert", "-GENABLE_RESPONSE_ERRORS=1"),
         extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
     ),
@@ -4595,7 +4595,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Uncached 8-byte fetch identity, translation recovery, bus-error retries and replay handoff",
+        description="Uncached 8-byte fetch identity, invalidation progress, translation recovery, bus-error retries and replay handoff",
         extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",
@@ -6043,7 +6043,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Direct fetch physical identity, retries, fault ownership, conflicts and coincident invalidation",
+        description="Direct fetch physical identity, retries, fault ownership, conflicts and invalidation progress",
         extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",
@@ -6059,7 +6059,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="128-line direct fetch physical identity, retries, fault ownership, conflicts and predecode",
+        description="128-line direct fetch physical identity, retries, fault ownership, conflicts, invalidation progress and predecode",
         extra_env=(("FROST_FETCH_RESPONSE_ERRORS", "1"),),
         verilator_extra_args=(
             "--assert",
@@ -6626,7 +6626,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Cached-DDR fetch windows, physical request identity, translation recovery, line fills and invalidation",
+        description="Cached-DDR fetch windows, physical request identity, translation recovery, line fills and invalidation progress",
         verilator_extra_args=("--assert",),
     ),
     "frontend_validity_tracker": CocotbRunConfig(
