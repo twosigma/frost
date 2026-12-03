@@ -696,7 +696,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_grant_history.sby",
-        "Composed grant histories with returned bytes, installation images and withdrawal witnesses.",
+        "Directed bounded grant histories check returned bytes, installations and withdrawal.",
         tasks=(
             "pair_cover",
             "pair_bmc",
@@ -738,7 +738,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_grant_routes.sby",
-        "Forwarded primary and redispatched resident grants preserve arbitrary bytes.",
+        "Directed bounded checks of forwarded and redispatched resident grant bytes.",
         tasks=("cover", "bmc"),
     ),
     FormalTarget(
@@ -2544,27 +2544,27 @@ SBY_TASKS = [
     ),
     (
         "matrix_w1_l32_s0_cover",
-        "Reach borrowed-pair replacement with 1 ways, 32-byte home lines and 0 link stages.",
+        "Reach borrowed-pair replacement with 1 way, 32-byte home lines and 0 link stages.",
     ),
     (
         "matrix_w1_l32_s0_bmc",
-        "Check bytes for borrowed-pair replacement with 1 ways, 32-byte home lines and 0 link stages.",
+        "Check bytes for borrowed-pair replacement with 1 way, 32-byte home lines and 0 link stages.",
     ),
     (
         "matrix_w1_l32_s2_cover",
-        "Reach borrowed-pair replacement with 1 ways, 32-byte home lines and 2 link stages.",
+        "Reach borrowed-pair replacement with 1 way, 32-byte home lines and 2 link stages.",
     ),
     (
         "matrix_w1_l32_s2_bmc",
-        "Check bytes for borrowed-pair replacement with 1 ways, 32-byte home lines and 2 link stages.",
+        "Check bytes for borrowed-pair replacement with 1 way, 32-byte home lines and 2 link stages.",
     ),
     (
         "matrix_w1_l64_s2_cover",
-        "Reach borrowed-pair replacement with 1 ways, 64-byte home lines and 2 link stages.",
+        "Reach borrowed-pair replacement with 1 way, 64-byte home lines and 2 link stages.",
     ),
     (
         "matrix_w1_l64_s2_bmc",
-        "Check bytes for borrowed-pair replacement with 1 ways, 64-byte home lines and 2 link stages.",
+        "Check bytes for borrowed-pair replacement with 1 way, 64-byte home lines and 2 link stages.",
     ),
     (
         "matrix_w4_l32_s0_cover",
