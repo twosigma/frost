@@ -74,6 +74,65 @@ setup total 1,500 seconds, strictly below its 1,680-second 80% threshold
 (71.4% of the job timeout). Fast checks enforce exclusive task selection,
 matching limits, the measured allowance multiplier and this budget sum.
 
+`rs_int_equiv` compares the complete integer reservation station with the
+[frozen reference](rs_int_reference/README.md), using the wrapper's 16 rows,
+eight-row second-port window, four issue-tag banks, two external lane exports,
+internal back-to-back wakeup and dual issue. All 76 input/output ports retain
+their real widths. Every output is compared in the same cycle, including idle
+payload, status, branch observations, pre-issue arrays, head queries and
+performance events. The entire mapped register and payload-memory state is
+also compared: 392 registers containing 21,793 bits in each copy. The runner
+checks these observations against the compiled model before accepting a pass.
+
+The initial edge resets control while both FU-ready inputs are low, leaving
+arbitrary paired payload state intact. Subsequent resets, flushes, FU readiness,
+CDB metadata and values, repairs and dispatch payload are free. Dispatch obeys
+capacity and intent admission rules; blocked intents can still write free rows
+speculatively. Partial recovery cancels dispatch validity but may retain intent;
+full flushes may coincide with stale packets. There is
+no assumed row, opcode, hint, selector or lane invariant. Assertions prove
+valid-row opcode/class/hint consistency, all four selected-hint/presence
+relations, every lane-1 copy's equality to stage-2 validity, ready vectors,
+issue masks, occupancy transitions and all output/state equalities together
+by induction from reset. Neither design cuts readiness, payload, selection
+or lane feedback.
+An asserted harness-start relation records that the first edge has occurred,
+so induction can use the prior state without an extra unrolling step.
+Separate register-word equalities repeat the full state relation, exposing
+paired words for solver substitution. Preparation flattens the comparison
+hierarchy after the runner's compiled-model audit snapshot is written.
+The proof starts a fresh solver for each query so the equalities can be
+simplified again; cover uses incremental solving.
+Cover retains machine-readable witnesses while suppressing optional VCD
+dumps, whose internal-signal evaluation is expensive in the flattened model.
+
+The covers include consumers of either lane, simultaneous source wakes, a
+held producer, port-1 issue while port 0 is blocked, branches below a candidate,
+empty/full windows and a full station, deferred delivery, partial flushes with
+retained dispatch intent, full flushes with stale packets, concurrent issue and
+allocation, and reuse of a removed row.
+The existing ALU-connected `rs_b2b_wakeup` tasks retain their integration checks.
+The dedicated **Integer issue equivalence** job allows 1,800 seconds for
+`prove` and 900 seconds for `cover`; these allowances plus 600 seconds of
+setup total 3,300 seconds, below 80% of its 4,500-second limit.
+Successful Docker runs on 2026-12-03 measured the following elapsed times,
+rounded up to whole seconds. The proof includes model preparation and the
+runner's compiled-model audit. Fast checks enforce at least 2.2 times each
+measurement and the job's summed allowance plus setup budget.
+
+| Task | Measured seconds | Allowance seconds |
+| --- | ---: | ---: |
+| `prove` | 381 | 1800 |
+| `cover` | 161 | 900 |
+
+The script adds output observations with `add -output` and connects them to
+existing nets without replacing any functional driver. The runner pins both
+assertion sources, the complete elaboration and observation commands, task
+options and the reference bytes. It also checks that the two compiled copies
+share every input and that their state observations cover every register bit.
+Before flattening, explicit guards require all 159 assertions, seven input or
+initial-state assumptions and 15 covers in the compiled comparison.
+
 Run through the pinned Docker image:
 
 ```bash
@@ -1847,7 +1906,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherence_read_capture` | The eight read-data registers' next values equal the controller's procedural source priority for arbitrary binary register state and inputs, with one or eight endpoints and the registered endpoint-zero install class equal to the controller decode. A separate induction proves that class after reset with all inputs free. The capture check takes the registered array response indication and the per-slot read kinds as inputs; the two inductions at the end of this row tie them to the allocation fields and to the phase and early-reply decode. The operation register's next value, reset included, and the phase that an active Idle cycle takes equal a reference in the controller's procedural assignment order, under the same conditions, and the controller's last phase assignment for a found read or a ready store head applies on no other cycle. After each active Idle cycle without reset the phase register holds that cycle's reference phase, by three-step induction from any binary state with all inputs free, so a wrong phase fails in the base case with a trace from the initial state. Per-slot read kinds equal their buffered allocation fields after reset by unbounded induction. The registered array response indication equals the phase and early-reply decode after a reset, by unbounded induction with one or four ways at block-RAM and UltraRAM latencies. Reset and request inputs are arbitrary. These checks cover capture, Idle selection and response control, not the surrounding coherence protocol or unknown-state semantics |
 | `coherence_read_payload` | Unbounded equality of every read-slot payload and all buffered-write exports with independent reference storage, using eight slots with 42-bit and 74-bit payload vectors. The harness assumes first-edge reset. Later resets, allocation inputs and payloads are arbitrary, including consecutive same-slot writes and payload changes without allocation. Stored slots use the reference buffer's prior mask and payload. Field packing is outside this check |
 | `coherent_debug_request_count` | Unbounded binary request-count equality at eight and four bits, including reset, holds and modulo wrap. Assumes initial reset. Writer request wiring and completion synchronization are outside this helper proof |
-| `coherent_rs_control` | Combinational equality of allocation and repair target masks, the selected ready vectors with and without the back-to-back lanes, primary opcode mask, second-issue outputs and the ready vector whose lowest entry port 1 excludes, immediate-use, ROB-tag and writeback-hint selection, clear mask, shift amount, next count and active flush count with direct reservation-station expressions. The configurations use eight entries with three sources and lane-1 bypass disabled, sixteen integer entries with an eight-entry window and back-to-back wakeup, eight entries with a five-entry window, five entries with a partial primary group, and four multiply-station entries with back-to-back wakeup from free lanes. Local state is arbitrary without environment assumptions. Sequential station lifetime and X/Z equivalence are outside this check |
+| `coherent_rs_control` | Combinational equality of allocation and repair target masks, the selected ready vectors with and without the back-to-back lanes, primary opcode mask, second-issue outputs and the ready vector whose lowest entry port 1 excludes, immediate-use, ROB-tag and writeback-hint selection, clear mask, shift amount, next count and active flush count with direct reservation-station expressions. The configurations use eight entries with three sources and lane-1 bypass disabled, sixteen integer entries with an eight-entry window and back-to-back wakeup, eight entries with a five-entry window, five entries with a partial primary group, and four multiply-station entries with back-to-back wakeup from free lanes. Local state is arbitrary without environment assumptions. In the integer configuration the second port takes its hint from presence, so the hint equality is checked whenever every valid nonbranch row in the window has its hint set; `rs_int_equiv` proves that row relation from reset against the frozen source. Sequential station lifetime and X/Z equivalence are outside this check |
 | `coherent_rs_issue2_selector` | Unrestricted valid, index and one-hot equality against tree and serial selection at two, three, five, eight and sixteen entries, and at eight and sixteen with a separate exclusion vector (`LOWER_READY`), where the tree and the serial scan take it too. Ready and branch inputs are arbitrary. Reservation-station readiness decoding is outside the helper proof |
 | `coherent_rs_payload` | Unbounded binary payload equality with two-write banked storage for every row at four, eight and sixteen entries, with seven-bit data and a 125-bit sixteen-entry case. Writes are arbitrary, including same-row write collisions. Storage has zero initial contents. The station's winner-mask contract and general X/Z equivalence are outside the helper proof |
 | `coherent_rs_capacity` | Unrestricted count and full-flag equality against modular issue/dispatch arithmetic at four, eight and sixteen entries. Counts, issue bits, dispatch bits and flush counts are arbitrary. Reservation-station event decoding is outside the helper proof |
