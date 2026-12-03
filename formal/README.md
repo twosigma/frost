@@ -885,11 +885,13 @@ Every formal matrix entry declares `budget_convention: allowances` or
 check collects the workflow's actual test command and checks every selected
 proof, mutation and installed-tool check. The
 [measurement fixture](../tests/fixtures/ci_formal_budgets.json) is the
-machine-readable per-case record, with sources. Missing declarations, missing
-measurements in measured jobs, stale cases, limits below 2.2 times a recorded
-measurement, unusable task allowances, and equality at the 80% boundary all
-fail the fast suite. Summed plans charge the runner allowance, including its
-fallback, even when an inner SBY timeout is shorter. The margin check uses
+machine-readable per-case record, with sources. Every collected case needs a
+record with `seconds` and `source` in the fixture's `measurements` object,
+regardless of its job's convention. Missing declarations, missing measurements,
+stale cases, limits below 2.2 times a recorded measurement, unusable task
+allowances, and equality at the 80% boundary all fail the fast suite. Summed
+plans charge the runner allowance, including its fallback, even when an
+inner SBY timeout is shorter. The margin check uses
 the smaller of the runner and SBY limits. A timed-out measurement is a lower
 bound and cannot certify a completed plan.
 
