@@ -446,7 +446,11 @@ module ittage_predictor #(
   // A training writes each table at most once: the provider is never a
   // candidate above itself, and the allocation and usefulness clears are
   // exclusive per table.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     for (int t = 0; t < Tables; t++) begin
       p_itt_one_write_per_table :
       assert (!train_valid_q || ($countones(

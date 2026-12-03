@@ -1,0 +1,79 @@
+[tasks]
+int128_prove int128 prove
+int128_cover int128 cover
+int256_prove int256 prove
+int256_cover int256 cover
+int512_prove int512 prove
+int512_cover int512 cover
+crypto128_prove crypto128 prove
+crypto128_cover crypto128 cover
+crypto256_prove crypto256 prove
+crypto256_cover crypto256 cover
+crypto512_prove crypto512 prove
+crypto512_cover crypto512 cover
+slide128_prove slide128 prove
+slide128_cover slide128 cover
+slide256_prove slide256 prove
+slide256_cover slide256 cover
+slide512_prove slide512 prove
+slide512_cover slide512 cover
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 90
+prove: timeout 180
+cover: timeout 600
+int128_cover: timeout 1200
+int256_cover: timeout 1200
+int512_cover: timeout 1800
+
+[engines]
+prove: smtbmc boolector
+cover: smtbmc boolector
+
+[script]
+int128: read_slang --single-unit --top zvkt_exec_formal -GKIND=0 -GVLEN=128 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_crypto_exec.sv vec_fma.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fp_lane.sv vec_fp_exec.sv zvkt_exec_formal.sv
+int256: read_slang --single-unit --top zvkt_exec_formal -GKIND=0 -GVLEN=256 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_crypto_exec.sv vec_fma.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fp_lane.sv vec_fp_exec.sv zvkt_exec_formal.sv
+int512: read_slang --single-unit --top zvkt_exec_formal -GKIND=0 -GVLEN=512 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_crypto_exec.sv vec_fma.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fp_lane.sv vec_fp_exec.sv zvkt_exec_formal.sv
+crypto128: read_slang --single-unit --top zvkt_exec_formal -GKIND=1 -GVLEN=128 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_crypto_exec.sv vec_fma.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fp_lane.sv vec_fp_exec.sv zvkt_exec_formal.sv
+crypto256: read_slang --single-unit --top zvkt_exec_formal -GKIND=1 -GVLEN=256 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_crypto_exec.sv vec_fma.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fp_lane.sv vec_fp_exec.sv zvkt_exec_formal.sv
+crypto512: read_slang --single-unit --top zvkt_exec_formal -GKIND=1 -GVLEN=512 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_crypto_exec.sv vec_fma.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fp_lane.sv vec_fp_exec.sv zvkt_exec_formal.sv
+slide128: read_slang --single-unit --top zvkt_exec_formal -GKIND=2 -GVLEN=128 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_crypto_exec.sv vec_fma.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fp_lane.sv vec_fp_exec.sv zvkt_exec_formal.sv
+slide256: read_slang --single-unit --top zvkt_exec_formal -GKIND=2 -GVLEN=256 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_crypto_exec.sv vec_fma.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fp_lane.sv vec_fp_exec.sv zvkt_exec_formal.sv
+slide512: read_slang --single-unit --top zvkt_exec_formal -GKIND=2 -GVLEN=512 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_int_exec.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_group.sv vec_crypto_exec.sv vec_fma.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fp_lane.sv vec_fp_exec.sv zvkt_exec_formal.sv
+hierarchy -top zvkt_exec_formal
+script free_undefined.ys
+prep -top zvkt_exec_formal -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mul_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_red_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_clmul_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_aes_group.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_sha2_group.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ghash_group.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+zvkt_exec_formal.sv
+free_undefined.ys

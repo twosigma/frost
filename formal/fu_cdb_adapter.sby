@@ -65,17 +65,17 @@ cover_always_granted: select -assert-count 25 t:$check r:FLAVOR=assert %i
 # In cover_precomputed, a_no_input_while_pending forbids result_pending && i_fu_result.valid.
 cover_precomputed: chformal -cover -remove c:cover_back_to_back c:cover_watch_squashed_refill
 # In cover_always_granted, result_pending is hardwired 0 and a_always_granted forces i_grant=1.
-cover_always_granted: chformal -cover -remove c:cover_passthrough_not_granted c:cover_grant_clears c:cover_back_to_back c:cover_flush_pending c:cover_partial_flush_pending c:cover_reset_while_pending c:cover_partial_flush_held_offered c:cover_watch_squashed_held c:cover_watch_squashed_refill c:cover_multi_cycle_pending
-bmc: select -assert-count 13 t:$check r:FLAVOR=cover %i
-cover: select -assert-count 13 t:$check r:FLAVOR=cover %i
-bmc_no_refill: select -assert-count 13 t:$check r:FLAVOR=cover %i
-cover_no_refill: select -assert-count 13 t:$check r:FLAVOR=cover %i
-bmc_registered: select -assert-count 14 t:$check r:FLAVOR=cover %i
-cover_registered: select -assert-count 14 t:$check r:FLAVOR=cover %i
-bmc_precomputed: select -assert-count 13 t:$check r:FLAVOR=cover %i
-cover_precomputed: select -assert-count 11 t:$check r:FLAVOR=cover %i
-bmc_always_granted: select -assert-count 16 t:$check r:FLAVOR=cover %i
-cover_always_granted: select -assert-count 6 t:$check r:FLAVOR=cover %i
+cover_always_granted: chformal -cover -remove c:cover_passthrough_not_granted c:cover_grant_clears c:cover_back_to_back c:cover_flush_pending c:cover_coincident_full_and_partial_flush c:cover_partial_flush_pending c:cover_reset_while_pending c:cover_partial_flush_held_offered c:cover_watch_squashed_held c:cover_watch_squashed_refill c:cover_multi_cycle_pending
+bmc: select -assert-count 15 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 15 t:$check r:FLAVOR=cover %i
+bmc_no_refill: select -assert-count 15 t:$check r:FLAVOR=cover %i
+cover_no_refill: select -assert-count 15 t:$check r:FLAVOR=cover %i
+bmc_registered: select -assert-count 16 t:$check r:FLAVOR=cover %i
+cover_registered: select -assert-count 16 t:$check r:FLAVOR=cover %i
+bmc_precomputed: select -assert-count 16 t:$check r:FLAVOR=cover %i
+cover_precomputed: select -assert-count 14 t:$check r:FLAVOR=cover %i
+bmc_always_granted: select -assert-count 19 t:$check r:FLAVOR=cover %i
+cover_always_granted: select -assert-count 8 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

@@ -114,6 +114,11 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   slot 2 from the predecode sideband, computes PD's split target candidates, and
   advances the queue by 1 to 4 halfwords when PD accepts the bundle.
 
+The parcel banks register their pointers, occupancy flags and write permissions.
+Each arrival and drain combination has precomputed pointer, row and flag values,
+selected by the final push and pop counts. This preserves empty and partial bypass
+without adding a fetch cycle.
+
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2
 from the RV64C expansion, PD does the same for slot 1 and extracts source
@@ -1012,6 +1017,15 @@ for the rest of the vector backend to empty; they retire alone in slot 1
 because `vec_unit` observes only the slot-1 commit bus for `o_vtox_commit`
 (`vtype` legality is checked at dispatch). Only `vcpop.m` and `vfirst.m` take
 extra cycles to mask, count or scan and combine the 64-bit blocks.
+Allocation faults retain the completion path for the `RS_NONE` vector classes
+that can fault at allocation: FP scalar-operand arithmetic (`VARITH_F`), crypto
+element groups (`VARITH_C`), integer scalar results (`VTOX`) and FP scalar
+results (`VTOF`). The ROB records the allocation exception but waits for CDB
+completion before taking it. The vector unit's operand read or head service
+supplies that completion; the recorded exception prevents architectural
+retirement and VIQ insertion. `VARITH` and `VARITH_X` (including vector-vector
+FP) complete through the integer reservation station even when allocation has
+already recorded a fault.
 Scalar integer programs, including CoreMark, do not enter these states.
 Retiring these scalar-result instructions clears
 `vstart`, dirtying VS only if that changes it. Saturation from active,
@@ -1270,6 +1284,17 @@ InvMixColumns in three fixed cycles, so the timing does not depend on the data.
 four 32-bit (SHA-256) or 64-bit (SHA-512) words: each round's sums use
 carry-save adders and one carry adder, and the two rounds, like the message
 schedule's two dependent word pairs, take four fixed cycles.
+`vec_crypto_exec` captures each AES, SHA-2 or GHASH operand group from a
+registered VRF read and publishes the result with one group byte-enable
+write. SHA-512 at VLEN 128 takes two 128-bit transfers in each direction,
+capturing both source halves before either destination half is written.
+Group selection and result formatting are registered separately from the
+arithmetic pipelines. Restart and tail boundaries remain four elements;
+carry-less multiplication retains its masked 64-bit element transfers.
+A single SHA-256 group (`vl=4`, `vstart=0`) uses the initial registered VRF
+read directly and registers its fixed first-group write from the SHA result.
+It releases the executor when that write completes. Other group geometries
+retain the general read, selection and write sequence.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
 physical one. Every write port has its own storage copy for every read port,
@@ -1316,9 +1341,17 @@ with per-register RAW hazard stalls, skipping register groups outside
 multiply-accumulate through one shared 64-bit multiply lane in pipelined 64-bit
 beats (skipping register groups and upper beats outside `vstart..vl`), streams
 integer and widening-sum reductions one 64-bit lane per cycle through the
-pipelined reduction tree, and executes one element at a time for divide, carry
-and borrow, widening and narrowing add and shift, extension, fixed point, masks
-and permutations. `vec_fixed_lane` separates arithmetic, shifts, rounding and
+pipelined reduction tree, runs the mask logical instructions (`vmand.mm`
+through `vmxnor.mm` and their `vmmv`, `vmclr`, `vmset` and `vmnot` aliases) on
+64 packed mask bits per beat, and executes one element at a time for divide,
+carry and borrow, widening and narrowing add and shift, extension, fixed point,
+the mask scans (`vmsbf`, `vmsif`, `vmsof`, `viota` and `vid`) and permutations.
+The VLEN-128 `vec_int_exec_mask` formal target compares the packed mask path
+with per-bit truth tables, checking restart and tail preservation, empty
+bodies and source/destination overlap; its covers require every logical
+opcode and assembler alias to complete (see the
+[formal guide](../../../../formal/README.md)).
+`vec_fixed_lane` separates arithmetic, shifts, rounding and
 saturation into registered stages; `vec_div_lane` uses 64 restoring steps. The
 multiply, mask and reduction units supply their respective results. Gathers and
 slides read the selected source element in a separate registered step. Compress
@@ -1348,8 +1381,10 @@ and register-independent group-ALU instructions pop from the VIQ and run in
 `vec_engine` concurrently with an active `vec_vmu` transfer; multi-cycle
 `vec_int_exec`, `vec_fp_exec` and `vec_crypto_exec` instructions wait for
 `vmu_busy_q` and execute in order without overlapping other engine operations.
-Only active body bytes are written, preserving tails and inactive elements.
-Mask results merge one bit into the previous destination byte. Widening and
+Element results write only active body bytes, preserving tails and inactive
+elements, and element-at-a-time mask results merge one bit into the previous
+destination byte. The packed mask logical path writes each 64-bit beat whole and
+puts the previous destination bits back outside `vstart..vl`. Widening and
 narrowing operations permit the overlaps specified by their source and destination EEWs; reductions read
 their seed before writing their scalar result. Each operand value follows the
 same sequence of states for its instruction and configuration. A registered
@@ -1479,6 +1514,37 @@ Conditional branches (offsets up to ±4 KiB) and JALs (up to ±1 MiB) cross a
 boundary only near one.
 
 ## Verification
+
+`cpu_ooo` checks completion ownership on every active edge after observing
+reset. Every valid ROB entry with stored `done=0` must have a physical owner:
+an RS row or issue register, the FP dispatch buffer, a live FU pipeline or
+result adapter, an addressed load queue, address-translation stage, addressed
+pending SC, precise uncached store or memory completion stage, vector
+extraction allocation, pending or active state, or a vector head-service flag.
+Both registered CDB lanes, direct store completion and branch resolution
+count on the edge that writes done. The exact ROB flush-clear predicate
+also counts, so a partial flush does not excuse a surviving older entry.
+Ordinary stores waiting for retirement, committed stores and commit-only
+vector metadata cannot own a ROB completion. Address-less load and SC slots
+also cannot own it: the RS or translation stage must retain that work until
+the address arrives. A precise uncached SQ entry needs both address and data;
+an SC additionally needs its success permit or an already-sent request.
+Misaligned assists start from an already-completed exceptional head and remove
+it by flush before executing outside the ROB.
+
+The assertion reports the missing tag, current head, head PC and
+exception bit. It is under `ifndef SYNTHESIS`, including its reset arming
+register and combinational masks. Checked simulation builds enable it with
+`--assert`, which is the default for `TOPLEVEL=frost` and the native simulator.
+`-DSYNTHESIS` excludes it, including in `formal/wfi_commit_guard.sby`;
+no current formal target checks this assertion. There are no synthesized
+ports, registers or datapath changes.
+The check establishes retained ownership, not bounded progress: a retained
+owner can still wait indefinitely for an external response or a broken
+scheduler. It also does not check retirement of already-completed entries.
+`vec_alloc_fault_test` exercises the faulted vector classes through the full
+core; removing their completion-class flags makes this check fail as soon
+as the allocated entry has no owner.
 
 The [simulation cover points](../../../../tests/README.md#cover-points)
 of the page-table walker count a walk discarded on the edge that accepts

@@ -37,8 +37,10 @@ The frozen [baseline](baseline.json) covers 53 workloads at each width,
 measured with one shared compiled boundary.
 It records 118 initial losses (43/38/37). The original
 [known-slower list](known_slower.json) only shrinks from those entries, including
-against the immediate predecessor. The current list has 104 entries
-(39/33/32 by VLEN). Recoveries leave in the same change.
+against the immediate predecessor. The current list has 101 entries
+(38/32/31 by VLEN); `sha256_block_64` left it at all three widths with the
+single-group SHA-256 transfer path, and `memset_256` at VLEN 512 left it when
+it measured below scalar. Recoveries leave in the same change.
 
 [added_pairs.json](added_pairs.json) retains the additional workload coverage
 and historical measurements. It authorizes no exceptions. The separate added
@@ -189,9 +191,13 @@ displacements, and destination guard bytes. Fill tests include zero, 0xff,
 correctness checks; they do not establish translated-memory throughput.
 
 For service analysis set `FROST_VEC_PERF_TRACE` to a CSV output path. The
-recorder binds named signals in the vector unit, engine, integer/FP executors,
-head MMU, VMU, ROB and scalar queues. `sscratch` contains twice the row ID for
-scalar samples, twice the ID plus one for vector samples, and zero otherwise.
+recorder binds named signals in the vector unit, engine, integer/FP/crypto
+executors, head MMU, VMU, ROB and scalar queues. Both retirement slots and the
+crypto operand, arithmetic and writeback states are recorded. `sscratch`
+contains twice the row ID for scalar samples, twice the ID plus one for vector
+samples, and zero otherwise.
+Set `FROST_VEC_PERF_TRACE_MARKERS` to a comma-separated list to restrict the
+recording to selected windows, for example `104,105` for SHA-256.
 The markers enclose the counter reads and contribute a small number of extra
 trace cycles, excluded from printed kernel cycles and counted per window.
 Stage occupancy can overlap; do not sum raw occupancies as if they were disjoint latency.

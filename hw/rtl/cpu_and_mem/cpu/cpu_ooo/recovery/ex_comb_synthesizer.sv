@@ -30,6 +30,12 @@
 module ex_comb_synthesizer #(
     parameter int unsigned XLEN = riscv_pkg::XLEN
 ) (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // Sample consistency checks at the consuming edge; formal checks every valuation.
+    input logic i_clk,
+`endif
+`endif
     // Early-misprediction recovery path.
     input logic                             i_early_mispredict_active,
     input logic [                 XLEN-1:0] i_early_mispredict_redirect_pc,
@@ -239,7 +245,11 @@ module ex_comb_synthesizer #(
 `ifndef SYNTHESIS
   // The selected bus must equal the late transaction without early recovery;
   // during early recovery, its BTB fields must match the early payload.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!early_mispredict_active && !$isunknown({from_ex_comb_synth, late_from_ex_comb})) begin
       p_non_early_transaction_is_late : assert (from_ex_comb_synth == late_from_ex_comb);
     end

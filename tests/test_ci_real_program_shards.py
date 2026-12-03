@@ -47,6 +47,7 @@ VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
     {
         "Vector programs",
         "Vector programs, memory and strides",
+        "Vector crypto interrupts",
         "Vector programs, scalar comparisons",
     }
 )
@@ -321,6 +322,7 @@ def test_toggle_job_timeouts_fit_budgeted_work() -> None:
             timeout = emitted[tier, child_name]["timeout_minutes"]
             assert timeout == min(360, ceil(1.8 * wall / 60))
             assert timeout > 40, (tier, name, part)
+            assert sum(part["case_seconds"].values()) + 600 < timeout * 60 * 80 // 100
             planned += wall
         assert planned >= observed, (tier, name)
 
@@ -380,6 +382,29 @@ def test_registered_programs_have_one_ci_shard(
                 "debug_fatal_stop_with_engine",
             ) and matches != ["Debug and UART"]:
                 errors.append((name, tier, matches, ["Debug and UART"]))
+            if name in (
+                "vec_crypto_irq_test_v128",
+                "vec_crypto_irq_test_v256",
+            ) and matches != ["Vector crypto interrupts"]:
+                errors.append((name, tier, matches, ["Vector crypto interrupts"]))
+            if (
+                name not in ("vec_crypto_irq_test_v128", "vec_crypto_irq_test_v256")
+                and "Vector crypto interrupts" in matches
+            ):
+                errors.append(
+                    (name, tier, matches, "outside the crypto interrupt shard")
+                )
+            if name.startswith("vec_perf_bench_v") and matches != (
+                ["Vector programs, scalar comparisons"] if expected else []
+            ):
+                errors.append((name, tier, matches, "scalar comparison shard"))
+            if (
+                not name.startswith("vec_perf_bench_v")
+                and "Vector programs, scalar comparisons" in matches
+            ):
+                errors.append(
+                    (name, tier, matches, "outside the scalar comparison shard")
+                )
             if (
                 name.startswith("vec_")
                 and expected
@@ -528,6 +553,10 @@ def test_program_shards_fit_wall_time_budgets(
                 plan_limit = capped[shard.name]
             planned = overhead[shard.name] + sum(
                 case_seconds[name] for name in shard.cases
+            )
+            assert (
+                sum(case_seconds[name] for name in shard.cases) + 600
+                < timeout * 80 // 100
             )
             if planned > plan_limit:
                 failures.append(

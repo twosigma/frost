@@ -1968,7 +1968,11 @@ module dispatch #(
 `ifndef SYNTHESIS
   // Reject memory ops that fall through to the default word size. Queue
   // needs qualify this check because FENCE and other sizeless ops use no slot.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (reset_seen_q && dispatch_valid && rs_type == riscv_pkg::RS_MEM &&
         (need_lq || need_sq) && !$isunknown(
             op
@@ -1999,7 +2003,11 @@ module dispatch #(
   // i_valid and i_valid_2 arrive before flush qualification, so the direct
   // i_flush gate must suppress every combinational allocation side effect and
   // must never feed a recovery pulse back as dispatch backpressure.
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(
             {
               i_flush,

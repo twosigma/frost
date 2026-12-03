@@ -1,12 +1,18 @@
 [tasks]
 bmc
 cover
+bmc_var_uncached var_uncached
+cover_var_uncached var_uncached
 
 [options]
 bmc: mode bmc
-bmc: depth 12
+bmc: depth 16
 cover: mode cover
 cover: depth 16
+bmc_var_uncached: mode bmc
+bmc_var_uncached: depth 16
+cover_var_uncached: mode cover
+cover_var_uncached: depth 16
 
 [engines]
 smtbmc boolector
@@ -14,11 +20,13 @@ smtbmc boolector
 [script]
 read -formal -sv riscv_pkg.sv
 read -formal -sv data_mem_request_router.sv
+var_uncached: chparam -set VARIABLE_UNCACHED 1 data_mem_request_router
 hierarchy -top data_mem_request_router
 script free_undefined.ys
 prep -top data_mem_request_router
 select -assert-count 45 t:$check r:FLAVOR=assert %i
-select -assert-count 9 t:$check r:FLAVOR=cover %i
+~var_uncached: select -assert-count 9 t:$check r:FLAVOR=cover %i
+var_uncached: select -assert-count 11 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

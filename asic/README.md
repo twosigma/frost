@@ -53,9 +53,11 @@ counts RAM, not swap.
 
 `--memory-limit` sets the RAM that the ORFS container may hold, in GiB or
 as a percentage of the host's RAM, at least 6 MiB, Docker's smallest. Past
-it, the container keeps the rest of what the flow needs in the host's swap
-space; when that is full too, the kernel stops the flow, and `run` reports
-that the flow ran out of memory. The container's processes have the highest
+it, the container can use swap already enabled on the host. Docker's
+`--memory-swap=-1` permits that swap; it does not create any. Without host
+swap, the RAM limit is a hard ceiling. When the RAM limit and available
+swap are exhausted, the kernel stops the flow, and `run` reports that the
+flow ran out of memory. The container's processes have the highest
 out-of-memory score, so that when the host runs out of memory, the kernel's
 choice of a process to stop favors them over every process with a lower
 score. While the flow runs, `run` logs a line every minute with the RAM and
@@ -257,12 +259,13 @@ stalls, wraparound, rotated frames, and reset. Their clocks exercise the
 macro models' falling-edge writes and delayed reads.
 
 `tests/test_asic_macro_placement.py`, which CI's fast Python job runs,
-elaborates `platform_top` as the flow does and checks, in about 90 seconds
-and before any flow step, that no RAM wrapper's memory of more than 4,096
-bits falls back to an array unless the test lists it (the BTB's two
-512-row payload images and its update memory, whose widths have no macro), that each macro has the instance count of the table above,
-and that `macro_placement.tcl` places what elaboration found. A memory that
-no macro matches, such as a tag that gains a bit, fails there by name.
+elaborates `platform_top` as the flow does and checks, before any flow step,
+that no RAM wrapper's memory of more than 4,096 bits falls back to an array
+unless the test lists it (the BTB's two 512-row payload images and its update
+memory, whose widths have no macro), that each macro has the instance count
+of the table above, and that `macro_placement.tcl` places what elaboration
+found. Allow a few minutes for this check. A memory that no macro matches,
+such as a tag that gains a bit, fails there by name.
 `macro_placement.tcl` itself stops with the name of a group that has no
 macros, such as "no L1D tag macros".
 
@@ -280,22 +283,21 @@ environment of the Python packages that
 fetched at the commit that `OPENRAM_COMMIT` names, from its dev branch. The
 last release, 1.2.48 from January 2024, connects an array's cells to the
 supply nets in quadratic time and caps the slew at the address pins at
-0.04 ns; on a 512 by 64 macro with a read-write port and a read port it had
-not finished routing the supply ring after 41 minutes, where the dev branch
-builds the same macro in 8 minutes. OpenRAM characterizes the macros with
-its analytical delay model at the Nangate45 library's corner, typical
-process at 1.1 V and 25 C, so no SPICE simulator is needed. Its tables reach
+0.04 ns; the pinned development version improves supply-net routing.
+OpenRAM characterizes the macros with its analytical delay model at the
+Nangate45 library's corner, typical process at 1.1 V and 25 C, so no SPICE
+simulator is needed. Its tables reach
 53.5 fF of load and 0.5 ns of input slew (`LOAD_SCALES` and `SLEW_SCALES`);
 with OpenRAM's defaults, which stop at 0.84 fF, the read data's maximum
 capacitance would be below a single Nangate45 gate's input, so the flow
 could not buffer it. OpenRAM sets the minimum period to 3.7 times the read
 delay at the largest load. It skips DRC and LVS, which need Magic and
 Netgen. Each macro has a supply ring on metal3 and metal4 and its pins on
-its edges. The 4,096 by 64 macros take about half an hour and 3.5 GB each,
-on one thread, the 8,192 by 28 macro about 25 minutes, and the others less
-than ten minutes; all of them at once take 34 minutes. OpenRAM could not
-route the pins of a 512 by 128 macro to its edges, so the L1s' data uses
-64-bit macros, four to a way's 256-bit line. A macro holds at most 8,192
+its edges. The 4,096 by 64 macros can take over an hour to generate and
+need several gigabytes of memory each, on one thread. Generating all shapes
+concurrently increases memory pressure; use `--jobs` to limit concurrency.
+OpenRAM could not route the pins of a 512 by 128 macro to its edges, so the
+L1s' data uses 64-bit macros, four to a way's 256-bit line. A macro holds at most 8,192
 words, 512 rows of 16, so each of the instruction memory's 16,384-word
 banks takes two rows of macros.
 
@@ -844,18 +846,43 @@ workflow, [`.github/workflows/asic.yml`](../.github/workflows/asic.yml):
 `./asic/orfs.py run --target floorplan --memory-limit 75%`. A pull request's
 run checks the commit that merges its head into `main`. The job's step
 summary shows `summary.md`, and its `asic-flow-results` artifact holds the
-logs, reports, and summary. The job takes two to three hours, most of it in
-Yosys, which runs on one thread and peaks at about 10 GiB, so a push to
+logs, reports, and summary. Recent passing run steps took up to 3 h 20 m,
+most of it in Yosys, which runs on one thread. A push to
 `main` does not cancel a run in progress: the run finishes and the most
 recently queued run waits behind it (GitHub keeps one pending run, so an
 older pending run is canceled). A pull request keeps one run, on purpose:
 adding the label again cancels the run in progress and starts a new one. To
 run the job again after a later push, remove the label and add it again, or
-start a manual run on the branch. Each step has a time limit of its own: the
-setup steps' are at least three times the longest that each took in four
-earlier runs, the run step's, 265 minutes, is about one and a half times its
-longest, and the job's limit is the sum of the steps' and four minutes for
-the runner's own setup and completion. The run step starts `orfs.py` with
+start a manual run on the branch.
+
+Yosys's recent peaks, in date order, approach the container's RAM limit:
+
+| Commit | Result | Peak RAM (KiB) |
+| --- | --- | ---: |
+| `db0428f7d` | Passed | 11,824,352 |
+| `aa49f0aeb` | Passed | 11,741,444 |
+| `31ac54a1d` | Passed | 11,862,748 |
+| `e9bd53603` | Passed | 11,956,032 |
+| `e7efd1594` | Stopped for lack of memory | 12,009,324 |
+
+The failed runner had no swap, while the last two passing runners had
+3 GiB. The job now creates and enables an 8 GiB swap file at
+`/mnt/frost-asic.swap` after freeing disk space; those passing jobs still
+had 91 GiB of disk free after the flow. This adds room for growth beyond
+the roughly 11.5 GiB RAM limit. Keeping `--memory-limit 75%` reserves about
+3.8 GiB of the measured runner's 15.3 GiB for its own processes; raising
+the limit would reduce that reserve for little growth margin. Swap setup
+must succeed before the flow runs, and its step shows the active swap,
+memory, and disk space.
+
+Each step has a time limit of its own. The existing setup steps' limits
+remain at least three times their earlier measured maxima, and swap setup
+has a separate five-minute limit. The run step keeps its 265-minute limit.
+The longest of the recent passing steps, job `142624736508`, took
+200 m 25 s, leaving 64 m 35 s (about 32%) for swapping and other growth.
+This allowance has not been measured under heavier swapping. The job's
+320-minute limit is the sum of the steps' limits and four minutes for the
+runner's own setup and completion. The run step starts `orfs.py` with
 `exec`, so that the signals with which the runner stops a step at its time
 limit or on a cancellation reach it. The runner kills the step ten seconds
 after its first signal, which leaves the flow's container if Docker has not

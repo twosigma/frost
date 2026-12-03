@@ -558,6 +558,11 @@ module coherence_l1d #(
        array_data[64*rd_addr_q[selected_read_q][4:3]+:64]);
 
   coherence_read_flags read_flags (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
       .i_valid(rd_valid_q),
       .i_miss(rd_miss_q),
       .i_ready(rd_ready_q),
@@ -1752,6 +1757,11 @@ module coherence_l1d #(
   coherence_grant_select #(
       .SLOTS(EpSlots)
   ) grant_select (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_clk(i_clk),
+`endif
+`endif
       .i_offer(grant_offer),
       .i_failure(ep_read_fail),
       .i_owner_store(ep_store),
@@ -2204,8 +2214,13 @@ module coherence_l1d #(
     end
 `endif
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q && !i_rst && grant_valid) begin
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst && grant_valid) begin
+`endif
       assert (pick_onehot == EpSlots'(1) << grant_pick);
       assert (failure_read_slot == (grant_pick == '0 ? acquisition_read_q : ld_read_q[grant_pick]));
     end
@@ -2805,6 +2820,13 @@ module coherence_l1d #(
   logic f_arr_early_reply;
   logic [WAYS-1:0] f_arr_exclude;
 `endif
+`ifdef GRANT_OWNER_PROOF
+  logic [WAYS*FArrSets*FArrEntryBits-1:0] f_go_copy_tags;
+  logic [WAYS*FArrEntryBits-1:0] f_go_copy_rdata;
+  logic f_go_hp2_valid;
+  logic f_go_init_done;
+  logic [ADDR_WIDTH-1:0] f_go_hp2_addr;
+`endif
   coherence_array #(
       .ADDR_WIDTH(ADDR_WIDTH),
       .LINE_BYTES(32),
@@ -2856,6 +2878,13 @@ module coherence_l1d #(
       .o_f_tag_rdata0(f_arr_tag_rdata0),
       .o_f_early_reply(f_arr_early_reply),
       .o_f_exclude(f_arr_exclude),
+`endif
+`ifdef GRANT_OWNER_PROOF
+      .o_f_copy_tags(f_go_copy_tags),
+      .o_f_copy_rdata(f_go_copy_rdata),
+      .o_f_hp2_valid(f_go_hp2_valid),
+      .o_f_init_done(f_go_init_done),
+      .o_f_hp2_addr(f_go_hp2_addr),
 `endif
       .o_resp_valid(array_valid),
       .i_resp_ready(phase_q == LookupWait),
@@ -4217,7 +4246,11 @@ module coherence_l1d #(
     p_grant_live : assert (!grant_valid || live[grant_pick]);
     p_grant_sc_exclusive : assert (!(grant_valid && o_sc_ready));
   end
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     reference_valid_next = rd_valid_q;
     reference_miss_next  = rd_miss_q;
     reference_ready_next = rd_ready_q;
@@ -6736,5 +6769,8 @@ module coherence_l1d #(
       p_snap_store_buf_4 : assert (f_inv_store_buf[4]);
     end
 `endif
+`endif
+`ifdef GRANT_OWNER_PROOF
+`include "coherence_l1d_grant_properties.svh"
 `endif
 endmodule

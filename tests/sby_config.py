@@ -1636,12 +1636,23 @@ def store_completion_cone_helper(path: Path) -> Path | None:
     return None
 
 
+def zvkt_vtox_projection_inputs(path: Path) -> tuple[Path, ...]:
+    """Locate the off-head projection checker and the source it reads."""
+    if path.name != "zvkt_vtox.sby":
+        return ()
+    root = path.parent.parent
+    return (
+        root / "tests/zvkt_vtox_projection.py",
+        root / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv",
+    )
+
+
 def stage_proof(path: Path, root: Path, fixture: Path) -> Path:
     """Copy a proof and all its inputs into a private checkout layout.
 
     SymbiYosys stages every external input from [files], including sources
     read by nested Yosys scripts. Inline [file] bodies travel with the proof.
-    The source projection and witness replay travel in the tests directory.
+    Source projection checks and witness replays travel with their inputs.
     """
     root = Path(os.path.abspath(root))
     sources = proof_inputs(path)
@@ -1649,6 +1660,7 @@ def stage_proof(path: Path, root: Path, fixture: Path) -> Path:
         sources.append(replay)
     if projection := store_completion_cone_helper(path):
         sources.append(projection)
+    sources.extend(zvkt_vtox_projection_inputs(path))
     destinations = [
         fixture / Path(os.path.abspath(source_file)).relative_to(root)
         for source_file in sources
