@@ -19,9 +19,10 @@
 // through one shared 64-bit multiply lane in pipelined 64-bit beats, skipping
 // register groups and upper beats outside vstart..vl. Integer and
 // widening-sum reductions stream one 64-bit lane per cycle through the
-// pipelined reduction tree. Fixed-point, carry/borrow, widening/narrowing
-// add/shift, divide, mask and permutation instructions execute one element at
-// a time. Register-file read addresses, read data (two-cycle read latency via
+// pipelined reduction tree. Mask-register logical operations write 64 packed
+// bits per cycle. Fixed-point, carry/borrow, widening/narrowing add/shift,
+// divide, mask scans and permutation instructions execute one element at a
+// time. Register-file read addresses, read data (two-cycle read latency via
 // vec_engine's registered VRF output) and write outputs are registered;
 // inactive bytes are held.
 module vec_int_exec #(
@@ -81,7 +82,8 @@ module vec_int_exec #(
     GM_WAIT,
     GR_RD,
     GR_FEED,
-    GR_WAIT
+    GR_WAIT,
+    ML_WRITE
   } state_e;
   state_e state;
   logic [31:0] insn_q;
@@ -114,6 +116,36 @@ module vec_int_exec #(
   logic [6:0] red_lane_q, red_last_lane_q;
   logic [5:0] red_last_sr_q;
   logic [Bytes-1:0] red_wbe_q;
+
+  // Mask logic uses a snapshot of both sources and the old destination so
+  // either source may alias vd. Retaining tail bits is a permitted choice
+  // for mask destinations, which are tail-agnostic regardless of vta.
+  logic [LaneBits-1:0] ml_beat_q, ml_first_beat_q, ml_last_beat_q;
+  logic [5:0] ml_last_bit_q;
+  logic [63:0] ml_a, ml_b, ml_old, ml_logic, ml_active, ml_merged;
+  logic [15:0] ml_last;
+  assign ml_last = vl_q - 16'd1;
+  assign ml_a = mask2_q[64*int'(ml_beat_q)+:64];
+  assign ml_b = mask1_q[64*int'(ml_beat_q)+:64];
+  assign ml_old = regs_q[2][64*int'(ml_beat_q)+:64];
+  always_comb begin
+    case (insn_q[28:26])
+      3'd0: ml_logic = ml_a & ~ml_b;
+      3'd1: ml_logic = ml_a & ml_b;
+      3'd2: ml_logic = ml_a | ml_b;
+      3'd3: ml_logic = ml_a ^ ml_b;
+      3'd4: ml_logic = ml_a | ~ml_b;
+      3'd5: ml_logic = ~(ml_a & ml_b);
+      3'd6: ml_logic = ~(ml_a | ml_b);
+      default: ml_logic = ~(ml_a ^ ml_b);
+    endcase
+    for (int bit_idx = 0; bit_idx < 64; bit_idx++) begin
+      ml_active[bit_idx] =
+          ((ml_beat_q != ml_first_beat_q) || (6'(bit_idx) >= vstart_q[5:0])) &&
+          ((ml_beat_q != ml_last_beat_q) || (6'(bit_idx) <= ml_last_bit_q));
+    end
+    ml_merged = (ml_logic & ml_active) | (ml_old & ~ml_active);
+  end
 
   // Latched decode flags for writeback/extraction paths (captured in PRE).
   logic wide_mul_q, wide_mac_q, mask_dest_q, compress_q;
@@ -614,6 +646,8 @@ module vec_int_exec #(
             else state <= (first_g_raw == 16'd0) ? GM_RD1 : GM_RD0;
           end else if (reduce_op) begin
             state <= (vstart_q >= vl_q) ? IDLE : GR_RD;
+          end else if (mask_logic && (vstart_q >= vl_q)) begin
+            state <= IDLE;
           end else begin
             state <= PRE_RD;
           end
@@ -642,7 +676,11 @@ module vec_int_exec #(
           end
         end
         PRE_RD: state <= SNAP;
-        SNAP: state <= ADDRESS;
+        SNAP: state <= mask_logic ? ML_WRITE : ADDRESS;
+        ML_WRITE: begin
+          we_q <= 1'b1;
+          if (ml_beat_q == ml_last_beat_q) state <= IDLE;
+        end
         ADDRESS: state <= (idx_q >= limit_q) ? IDLE : READ;
         READ: state <= READ2;
         READ2: state <= CAPTURE;
@@ -708,11 +746,15 @@ module vec_int_exec #(
         raddr_q[3] <= 5'd0;
       end
       PRE: begin
-        wide_mul_q  <= wide_mul;
-        wide_mac_q  <= wide_mac;
-        mask_dest_q <= mask_dest;
-        compress_q  <= compress;
-        dw_q        <= dw;
+        wide_mul_q      <= wide_mul;
+        wide_mac_q      <= wide_mac;
+        mask_dest_q     <= mask_dest;
+        compress_q      <= compress;
+        dw_q            <= dw;
+        ml_beat_q       <= LaneBits'(vstart_q >> 6);
+        ml_first_beat_q <= LaneBits'(vstart_q >> 6);
+        ml_last_beat_q  <= LaneBits'(ml_last >> 6);
+        ml_last_bit_q   <= ml_last[5:0];
         if (grp_mul_op && !no_body) begin
           g_q <= first_g_raw[3:0];
           last_g_q <= eff_last_g;
@@ -796,11 +838,18 @@ module vec_int_exec #(
         mask2_q <= i_rdata[0];
         mask1_q <= i_rdata[1];
         mask0_q <= i_rdata[3];
+        if (mask_logic) regs_q[2] <= i_rdata[2];
         if (whole) limit_q <= (16'(Bytes) * (16'(vs1) + 1)) >> sew_q;
         else if (scalar_move) begin
           limit_q <= (idx_q < vl_q) ? 16'd1 : 16'd0;
           idx_q   <= 0;
         end
+      end
+      ML_WRITE: begin
+        waddr_q <= vd;
+        wdata_q <= {Lanes{ml_merged}};
+        wbe_q <= Bytes'(8'hff) << {ml_beat_q, 3'b000};
+        ml_beat_q <= ml_beat_q + LaneBits'(1);
       end
       ADDRESS: begin
         source_idx_q <= idx_q;

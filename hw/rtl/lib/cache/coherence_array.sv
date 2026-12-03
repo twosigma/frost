@@ -93,6 +93,13 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     output logic o_f_early_reply,
     output logic [WAYS-1:0] o_f_exclude,
 `endif
+`ifdef GRANT_OWNER_PROOF
+    output logic [WAYS*Sets*(ADDR_WIDTH-SetBits-OffsetBits+3)-1:0] o_f_copy_tags,
+    output logic [WAYS*(ADDR_WIDTH-SetBits-OffsetBits+3)-1:0] o_f_copy_rdata,
+    output logic o_f_hp2_valid,
+    output logic o_f_init_done,
+    output logic [ADDR_WIDTH-1:0] o_f_hp2_addr,
+`endif
     output logic o_resp_valid,
     input logic i_resp_ready,
     output logic o_resp_hit,
@@ -463,6 +470,14 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   logic [DwordBits-1:0] hp2_dword_q, hp3_dword_q;
   logic [WAYS-1:0] hp_ways, hp3_ways_q;
   logic [63:0] hp_dword;
+`ifdef GRANT_OWNER_PROOF
+  assign o_f_hp2_valid = hp2_valid_q;
+  assign o_f_init_done = init_done_q;
+  assign o_f_hp2_addr  = {hp2_tag_q, hp2_set_q, {OffsetBits{1'b0}}};
+  for (genvar way = 0; way < WAYS; way++) begin : gen_grant_copy
+    assign o_f_copy_rdata[way*TagEntryBits+:TagEntryBits] = copy_rdata[way];
+  end
+`endif
   if (HIT_PORT) begin : gen_hit_port
     // A copy of the tags, written with them and read only by the hit port.
     for (genvar way = 0; way < WAYS; way++) begin : gen_copy
@@ -478,12 +493,24 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
           .i_read_address(hp_set),
           .i_write_data(tag_wdata),
 `ifdef SNAPSHOT_OWNER_PROOF
+`ifdef GRANT_OWNER_PROOF
+          .o_f_ram(o_f_copy_tags[way*Sets*TagEntryBits+:Sets*TagEntryBits]),
+`else
           .o_f_ram(),
+`endif
 `endif
           .o_read_data(copy_rdata[way])
       );
+`ifdef GRANT_OWNER_PROOF
+`ifndef SNAPSHOT_OWNER_PROOF
+      assign o_f_copy_tags[way*Sets*TagEntryBits+:Sets*TagEntryBits] = '0;
+`endif
+`endif
     end
   end else begin : gen_no_hit_port
+`ifdef GRANT_OWNER_PROOF
+    assign o_f_copy_tags = '0;
+`endif
     for (genvar way = 0; way < WAYS; way++) begin : gen_copy
       assign copy_rdata[way] = '0;
     end
@@ -629,7 +656,17 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
       nru_q <= '0;
       nru_clear_q <= 1'b0;
       plru_hit_q <= 1'b0;
+`ifdef FORMAL
+`ifdef COHERENCE_ARRAY_BIMODAL_PROMOTE
+      // Reachable state on the real 16'hACE1 LFSR orbit (cycle 604, ten cycles
+      // before the first insert_lfsr_q[6:0] == 7'd0 promotion at cycle 614).
+      insert_lfsr_q <= 16'h77A1;
+`else
       insert_lfsr_q <= 16'hACE1;
+`endif
+`else
+      insert_lfsr_q <= 16'hACE1;
+`endif
       o_resp_hit <= 1'b0;
       o_resp_available <= 1'b0;
       o_resp_way <= '0;
@@ -774,6 +811,32 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     initial $fatal(1, "coherence_array: invalid parameters");
   end
 `ifdef FORMAL
+`ifdef COHERENCE_ARRAY_RESET_PROMOTE
+  // Witness an LFSR-selected insertion and a later read of its replacement bit.
+  // This observer leaves the production reset seed and all state updates intact.
+  if (BIMODAL_INSERT && WAYS > 1) begin : gen_reset_promote
+    logic promoted_q;
+    logic [WayBits-1:0] way_q;
+    logic [SetBits-1:0] set_q_saved;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        promoted_q <= 1'b0;
+        way_q <= '0;
+        set_q_saved <= '0;
+      end else begin
+        if (update_fire && i_update_insert && !o_resp_hit && !i_update_touch &&
+            insert_lfsr_q[6:0] == 7'd0 && ctrl_nru_we[i_update_way] && !nru_q[i_update_way]) begin
+          promoted_q <= 1'b1;
+          way_q <= i_update_way;
+          set_q_saved <= set_q;
+        end
+        c_reset_promote_read :
+        cover (promoted_q && select_valid && hit && selected == way_q &&
+            set_q == set_q_saved && select_nru[selected]);
+      end
+    end
+  end
+`endif
 `ifdef F_COH_ARRAY_PLRU_PROOF
   logic [PlruBits-1:0] f_plru_state[Sets];
   logic [WAYS-1:0] f_nru_state[Sets];

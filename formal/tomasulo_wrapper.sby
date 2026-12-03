@@ -117,8 +117,9 @@ bmc_wakeup_depth6: chformal -assert -remove t:$check r:FLAVOR=assert %i *mem_wak
 depth6: setattr -mod -unset keep_hierarchy *
 depth6: setattr -unset keep_hierarchy */c:*
 depth6: flatten
-# Production cpu_ooo ties i_fu_complete_0..7 to zero; tying those
-# test-injection ports prevents synthetic duplicate-tag CDB collisions against
+# Scalar cpu_ooo ties i_fu_complete_0..7 to zero; vector configurations use
+# slot 6 for vector completions. This scalar subset ties the injection ports
+# to zero to prevent synthetic duplicate-tag CDB collisions against
 # live loads in mem_wakeup_merge and guarantees cover_fu_depth6 reaches the
 # CDB through the abstracted FU adapters.
 depth6_wakeup: connect -nomap -set i_fu_complete_0 81'b0

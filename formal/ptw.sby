@@ -1,14 +1,16 @@
 [tasks]
-bmc bmc_mode base
-cover cover_mode base
-bmc_nopwc bmc_mode base
-bmc_replace bmc_mode base
+bmc bmc_mode base std_cover
+cover cover_mode base std_cover
+bmc_nopwc bmc_mode base std_cover
+bmc_replace bmc_mode base std_cover
+bmc_resp_errors bmc_mode base resp_errors
+cover_resp_errors cover_mode base resp_errors
 bmc_wide bmc_mode wide
 cover_wide cover_mode wide
-bmc_2g bmc_mode noalias
-cover_2g cover_mode noalias
-bmc_external bmc_mode external
-cover_external cover_mode external
+bmc_2g bmc_mode noalias std_cover
+cover_2g cover_mode noalias std_cover
+bmc_external bmc_mode external std_cover
+cover_external cover_mode external std_cover
 
 [options]
 bmc_mode: mode bmc
@@ -21,7 +23,11 @@ cover: timeout 180
 bmc_nopwc: depth 16
 bmc_nopwc: timeout 180
 bmc_replace: depth 40
-bmc_replace: timeout 600
+bmc_replace: timeout 1500
+bmc_resp_errors: depth 64
+bmc_resp_errors: timeout 3600
+cover_resp_errors: depth 64
+cover_resp_errors: timeout 180
 bmc_wide: depth 64
 bmc_wide: timeout 3600
 cover_wide: depth 64
@@ -56,6 +62,7 @@ bmc: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
 cover: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
 bmc_nopwc: chparam -set PWC_L1_ENTRIES 0 -set PWC_ROOT_ENTRIES 0 ptw
 bmc_replace: chparam -set PWC_L1_ENTRIES 1 -set PWC_ROOT_ENTRIES 1 ptw
+resp_errors: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 -set ENABLE_RESPONSE_ERRORS 1 ptw
 wide: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
 noalias: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
 external: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
@@ -70,9 +77,11 @@ bmc_2g: select -assert-count 41 t:$check r:FLAVOR=assert %i
 cover_2g: select -assert-count 41 t:$check r:FLAVOR=assert %i
 bmc_external: select -assert-count 41 t:$check r:FLAVOR=assert %i
 cover_external: select -assert-count 41 t:$check r:FLAVOR=assert %i
-~wide: select -assert-count 19 t:$check r:FLAVOR=cover %i
 bmc_nopwc: select -assert-count 39 t:$check r:FLAVOR=assert %i
 bmc_replace: select -assert-count 39 t:$check r:FLAVOR=assert %i
+resp_errors: select -assert-count 42 t:$check r:FLAVOR=assert %i
+resp_errors: select -assert-count 21 t:$check r:FLAVOR=cover %i
+std_cover: select -assert-count 19 t:$check r:FLAVOR=cover %i
 wide: select -assert-count 21 t:$check r:FLAVOR=cover %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc

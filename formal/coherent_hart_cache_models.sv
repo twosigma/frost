@@ -136,13 +136,18 @@ module coherence_l1d #(
   logic f_seq_ever_pop = 0, f_seq_final = 0;
   logic [2:0] f_seq_pushed = 0, f_seq_popped = 0;
 `endif
+  logic put_q, put_accepted_q, reply_valid_q;
 `ifdef COH_MAINT_RETAINED
   wire install = 1'b1;
   wire evict = 1'b0;
 `elsif COH_MAINT_FOUR
   logic four_records_q = 0;
   wire  install = four_records_q;
-  wire  evict = 1'b0;
+`ifdef COH_MAINT_FREE_COVER
+  wire evict = four_records_q && !put_q;
+`else
+  wire evict = 1'b0;
+`endif
   always_ff @(posedge i_clk) begin
     if (i_rst) four_records_q <= 0;
     else if (record_count == 4) four_records_q <= 1;
@@ -159,12 +164,13 @@ module coherence_l1d #(
   logic [3:0][31:0] record_mask;
   logic [7:0] mask_q;
   logic resident_q, shared_q, home_current_q, reply_snapshot_q;
-  logic put_q, put_accepted_q, reply_valid_q;
   // The unbounded schedule may keep or evict a snapshot owner. The older
   // directed schedules discard the copy to exercise their PutM histories.
 `ifdef COH_MAINT_RETAINED
   wire keep_snapshot = 1'b1;
 `elsif COH_MAINT_OWNED
+  wire keep_snapshot = !evict;
+`elsif COH_MAINT_FREE_COVER
   wire keep_snapshot = !evict;
 `else
   wire keep_snapshot = 1'b0;

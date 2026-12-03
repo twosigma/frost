@@ -89,11 +89,6 @@ module cdc_mailbox_formal #(
       // Core-synchronous reset source changes only on i_src_clk rising edges.
       assume (i_arst == prev_arst);
     end
-    // Documented cdc_mailbox caller contract (cdc_mailbox.sv:18):
-    // overlapping resets complete without new source traffic.
-    if (src_rst || dst_rst) begin
-      assume (!i_src_valid);
-    end
   end
 
   logic             o_src_ready;
@@ -170,8 +165,10 @@ module cdc_mailbox_formal #(
       p_reset_pair_async_assert : assert (src_rst && dst_rst);
     end
 
-    if (f_init_done && !src_rst && !dst_rst) begin
+    if (f_init_done && !src_rst) begin
       // At most one message is in flight; destination never leads source.
+      // Holds during staggered release (!src_rst && dst_rst) because
+      // cdc_reset_pair ensures the destination has already clocked reset.
       p_at_most_one_inflight : assert ((src_sent_cnt - dst_rcvd_cnt) <= 4'd1);
 
       // Source never reports idle while an unconsumed transfer is in flight.
@@ -185,9 +182,11 @@ module cdc_mailbox_formal #(
         p_valid_implies_inflight : assert ((src_sent_cnt - dst_rcvd_cnt) == 4'd1);
         p_valid_payload_intact : assert (o_dst_data == last_sent_data);
       end
+    end
 
+    if (f_init_done && !dst_rst) begin
       // Destination valid and data hold steady across non-edge ticks and
-      // unready destination clock edges.
+      // unready destination clock edges, including skewed source reset.
       if (!prev_dst_rst && prev_dst_valid && !(dst_clk_rose && prev_dst_ready)) begin
         p_dst_hold_until_ready : assert (o_dst_valid && (o_dst_data == prev_dst_data));
       end
@@ -210,6 +209,14 @@ module cdc_mailbox_formal #(
       // Reach skewed-reset post-traffic reset recovery and a fresh post-reset round trip.
       c_skew_post_traffic_reset_recovery :
       cover (use_nic_rst_skew && saw_post_traffic_rst && (dst_rcvd_cnt == 4'd1) && o_src_ready);
+    end
+    if (f_init_done) begin
+      // Reach a source submission while source reset has released and destination reset is still asserted.
+      c_staggered_reset_src_send : cover (!src_rst && dst_rst && i_src_valid && o_src_ready);
+      // Reach destination hold during the 1-cycle skewed source reset window.
+      c_skew_dst_hold_during_src_rst :
+      cover (use_nic_rst_skew && src_rst && !dst_rst && !prev_dst_rst && prev_dst_valid &&
+             !(dst_clk_rose && prev_dst_ready));
     end
   end
 

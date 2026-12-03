@@ -46,6 +46,7 @@ module coherence_sc_wa_formal #(
     input logic [ADDR_BITS-1:0] i_res_addr,
     input logic [2:0] i_res_size,
     input logic i_cut_admit_ready,
+    input logic i_cut_admit_clean,
     input logic i_cut_inval_done,
     input logic i_dma_req,
     input logic i_dma_write,
@@ -106,7 +107,7 @@ module coherence_sc_wa_formal #(
   logic [7:0] c_store_mask, c_atomic_write_mask;
   logic c_atomic_protected_extra;
   logic [2:0] c_sc_size, c_res_size;
-  logic c_sc_result_ready, c_cut_admit_ready, c_cut_inval_done;
+  logic c_sc_result_ready, c_cut_admit_ready, c_cut_admit_clean, c_cut_inval_done;
   logic c_dma_req, c_dma_write, c_dma_g_ready, c_dma_c_valid, c_dma_u_ready;
   logic [ADDR_BITS-1:5] c_dma_sector;
   logic c_mem_req_ready, c_mem_resp_valid, c_mem_resp_write;
@@ -128,6 +129,7 @@ module coherence_sc_wa_formal #(
     assign c_res_valid = i_res_valid;
     assign c_res_size = i_res_size;
     assign c_cut_admit_ready = i_cut_admit_ready;
+    assign c_cut_admit_clean = i_cut_admit_clean;
     assign c_cut_inval_done = i_cut_inval_done;
     assign c_dma_req = i_dma_req;
     assign c_dma_write = i_dma_write;
@@ -188,6 +190,15 @@ module coherence_sc_wa_formal #(
               default: ;
             endcase
           end
+          3'd5: begin
+            cover_wait_q <= cover_wait_q + 6'd1;
+            case (cover_step_q)
+              4'd0: if (ordinary_store_ok) cover_step_q <= 4'd1;
+              4'd1: if (dma_phase_q == DmaHoldC && cover_idle) cover_step_q <= 4'd2;
+              4'd2: if (sc_fire) cover_step_q <= 4'd3;
+              default: ;
+            endcase
+          end
           default: begin
             case (cover_step_q)
               4'd0: if (ordinary_store_ok) cover_step_q <= 4'd1;
@@ -216,6 +227,7 @@ module coherence_sc_wa_formal #(
       c_res_valid = 1'b0;
       c_res_size = 3'd3;
       c_cut_admit_ready = 1'b1;
+      c_cut_admit_clean = 1'b0;
       c_cut_inval_done = 1'b1;
       c_dma_req = 1'b0;
       c_dma_write = 1'b0;
@@ -283,6 +295,36 @@ module coherence_sc_wa_formal #(
               if (cover_case_q == 3'd1) c_dma_c_valid = cover_wait_q >= case1_rel;
               else if (cover_case_q == 3'd2) c_dma_c_valid = cover_wait_q >= case2_rel;
               else c_dma_c_valid = cover_wait_q >= case3_rel;
+            end
+          endcase
+        end
+        3'd5: begin
+          c_mem_req_ready = !cover_wait_q[0];
+          c_dma_g_ready = !cover_wait_q[0];
+          c_dma_u_ready = !cover_wait_q[0];
+          c_sc_result_ready = !cover_wait_q[0];
+          case (cover_step_q)
+            4'd0: begin
+              c_store_req = cover_idle;
+              c_cpu_addr  = 8'h40;
+            end
+            4'd1: begin
+              c_dma_req = cover_idle && dma_phase_q == DmaIdle;
+              c_dma_write = 1'b1;
+              c_dma_sector = 3'd2;
+              c_dma_c_valid = 1'b0;
+            end
+            4'd2: begin
+              c_dma_c_valid = 1'b0;
+              c_sc_req = o_sc_ready;
+              c_sc_addr = 8'h00;
+              c_res_valid = 1'b1;
+              c_res_addr = 8'h00;
+            end
+            default: begin
+              c_dma_c_valid = 1'b0;
+              c_res_valid = 1'b1;
+              c_res_addr = 8'h00;
             end
           endcase
         end
@@ -493,7 +535,7 @@ module coherence_sc_wa_formal #(
       .o_cut_hold(),
       .o_cut_admit_valid(),
       .i_cut_admit_ready(c_cut_admit_ready),
-      .i_cut_admit_clean(1'b0),
+      .i_cut_admit_clean(c_cut_admit_clean),
       .o_cut_address(),
       .o_cut_inval_valid(),
       .i_cut_inval_done(c_cut_inval_done),
@@ -860,6 +902,9 @@ module coherence_sc_wa_formal #(
       home_r_valid && home.fill_r_ready[0] && !home_r_obs.error && home_r_obs.data_valid;
 
   logic sc_wa_ordinary_seen_q, sc_wa_absorbed_seen_q, snapshot_probe_seen_q;
+  logic dma_write_probe_seen_q, backpressure_seen_q;
+  coh_p_t l1d_p_pkt;
+  assign l1d_p_pkt = l1d_p;
   logic sc_same_put_token_seen_q, sc_put_blocked_seen_q, fill_recall_seen_q;
 
   wire ep0_send_d = hart.gen_request[0].request.send_d_phase;
@@ -2141,9 +2186,17 @@ module coherence_sc_wa_formal #(
     if (rst) begin
       snapshot_probe_seen_q <= 1'b0;
       fill_recall_seen_q <= 1'b0;
+      dma_write_probe_seen_q <= 1'b0;
+      backpressure_seen_q <= 1'b0;
     end else begin
       if (snapshot_probe_dirty) snapshot_probe_seen_q <= 1'b1;
       if (fill_recall_dirty_fire) fill_recall_seen_q <= 1'b1;
+      if (l1d_p_valid && l1d_p_ready &&
+          l1d_p_pkt.opcode == coherence_pkg::ProbeInvalidate)
+        dma_write_probe_seen_q <= 1'b1;
+      if ((mem_req_valid && !c_mem_req_ready) ||
+          (dma_g_hit && dma_phase_q == DmaWaitG && !c_dma_g_ready))
+        backpressure_seen_q <= 1'b1;
     end
     if (rst || !ep0_sc_live) begin
       sc_wa_ordinary_seen_q <= 1'b0;
@@ -2628,6 +2681,11 @@ module coherence_sc_wa_formal #(
       c_sc_grantm_other_put_token :
       cover ((home_g_is_sc_grantm || sc_ep0_grantm) && any_put_holds_token);
       c_fill_recall_before_sc : cover (sc_ep0_grantm && fill_recall_seen_q);
+      c_sc_grantm_after_dma_write_probe :
+      cover (sc_ep0_grantm && dma_phase_q != DmaIdle &&
+             dma_d_q.opcode == coherence_pkg::DMAWrite);
+      c_sc_grantm_with_backpressure :
+      cover (sc_ep0_grantm && backpressure_seen_q && dma_write_probe_seen_q);
     end
   end
 
