@@ -63,6 +63,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "fpga/common"))
 from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    VCU118_CPU_CLOCK_HZ_CHOICES,
     fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
@@ -1306,13 +1307,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("x3 vector length is fixed at 256 bits")
     args.vlen = 256 if args.vlen is None else args.vlen
     if args.board == "vcu118":
-        clock = VCU118_VECTOR_CLK_HZ if args.vector else VCU118_CLK_HZ
+        clocks = (VCU118_VECTOR_CLK_HZ,) if args.vector else VCU118_CPU_CLOCK_HZ_CHOICES
         if args.clk is None:
-            args.clk = clock
-        elif args.clk != clock and not args.simulation:
+            args.clk = clocks[-1]
+        elif args.clk not in clocks and not args.simulation:
             profile = "vector" if args.vector else "scalar"
             parser.error(
-                f"VCU118 {profile} requires a CPU clock of {clock} Hz (got {args.clk})"
+                f"VCU118 {profile} requires a CPU clock of "
+                f"{' or '.join(str(clock) for clock in clocks)} Hz (got {args.clk})"
             )
     elif args.clk is None:
         args.clk = X3_CLK_HZ

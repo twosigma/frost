@@ -156,10 +156,30 @@ $(BUILD_DIR)/fw_jump.bin: $(OPENSBI_SOURCE)/.frost-source ../../linux/opensbi_fr
 	cp "$(OPENSBI_OUTPUT)/platform/generic/firmware/fw_jump.elf" "$(BUILD_DIR)/fw_jump.elf"
 	cp "$(OPENSBI_OUTPUT)/platform/generic/firmware/fw_jump.bin" "$@"
 
+# The tree names the CPU clock (timebase, UART, NIC and SPI clocks). At the
+# rated 200 MHz it is the committed tree; a bitstream built with build.py
+# --cpu-clock-hz runs slower, and FPGA_CPU_CLK_FREQ=<Hz> on this make then
+# writes that clock's tree. The boot ROM and FSBL take the same variable. A
+# stamp holding the clock rebuilds the tree when the clock changes.
+FPGA_CPU_CLK_FREQ ?= 200000000
+DTB_CLOCK_STAMP := $(BUILD_DIR)/.frost-dtb-clock
+ifneq ($(MAKECMDGOALS),clean)
+$(shell mkdir -p "$(BUILD_DIR)" && { echo "$(strip $(FPGA_CPU_CLK_FREQ))" | \
+  cmp -s - "$(DTB_CLOCK_STAMP)" || echo "$(strip $(FPGA_CPU_CLK_FREQ))" > "$(DTB_CLOCK_STAMP)"; })
+endif
+
 dtb: $(BUILD_DIR)/frost.dtb
-$(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/frost_vcu118_purecap.dts ../../boards/vcu118/dts/frost_vcu118.dts
+ifeq ($(strip $(FPGA_CPU_CLK_FREQ)),200000000)
+$(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/frost_vcu118_purecap.dts ../../boards/vcu118/dts/frost_vcu118.dts $(DTB_CLOCK_STAMP)
 	mkdir -p "$(BUILD_DIR)"
 	dtc -I dts -O dtb -o "$@" "$<"
+else
+$(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/gen_device_tree.py ../../boards/vcu118/dts/frost_vcu118.dts $(DTB_CLOCK_STAMP)
+	mkdir -p "$(BUILD_DIR)"
+	python3 ../../boards/vcu118/dts/gen_device_tree.py --variant purecap \
+	  --cpu-clock-hz $(strip $(FPGA_CPU_CLK_FREQ)) -o "$(BUILD_DIR)/frost_vcu118_purecap_clocked.dts"
+	dtc -I dts -O dtb -o "$@" "$(BUILD_DIR)/frost_vcu118_purecap_clocked.dts"
+endif
 
 firmware: all opensbi dtb
 	$(MAKE) -C ../apps/bootrom $(PURECAP_APP_ARGS)
@@ -172,4 +192,5 @@ clean:
 	$(RM) -r "$(UBOOT_OUTPUT)" "$(OPENSBI_OUTPUT)"
 	$(RM) "$(BUILD_DIR)/u-boot.bin" "$(BUILD_DIR)/u-boot.elf" "$(BUILD_DIR)/fw_jump.bin" \
 	  "$(BUILD_DIR)/fw_jump.elf" "$(BUILD_DIR)/frost.dtb" "$(BUILD_DIR)/frost_defconfig" \
-	  "$(BUILD_DIR)/bootrom.bin" "$(BUILD_DIR)/fsbl.bin"
+	  "$(BUILD_DIR)/bootrom.bin" "$(BUILD_DIR)/fsbl.bin" "$(DTB_CLOCK_STAMP)" \
+	  "$(BUILD_DIR)/frost_vcu118_purecap_clocked.dts"

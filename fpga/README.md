@@ -295,6 +295,32 @@ nonzero stage count and the split. See the
 split has been checked on netlist models only. Vivado has not yet run on this
 layout.
 
+
+## RVY design
+
+`--rvy` builds the RVY (CHERI capability) design: synthesis defines
+`FROST_RVY=1`, and the program that initialises the BRAM (the boot ROM on the
+VCU118, `hello_world` on the X3) is its purecap build, which needs the RVY LLVM
+(`FROST_RVY_LLVM`). The predecode
+images of the instruction memory are written for the same design: `common.mk`
+passes `--rvy` to `generate_imem_predecode_init.py`, so 16-bit instructions
+are expanded in RV64Y capability mode as the core expands them. An RVY hart
+runs purecap code only, and a hart without RVY has no capability instructions,
+so the two are paired by the build: `--bram-program integer|purecap` states the
+program explicitly and the wrong pairing is refused, as is a `FROST_RVY` or
+`FROST_PURECAP` in the environment that disagrees with the command line. Both
+settings are fixed at synthesis.
+
+The RVY design does not yet close timing at the VCU118's 200 MHz. On that
+board `--cpu-clock-hz 100000000` builds the scalar design for the MMCM's slower
+setting (the board top's `CPU_CLK_HZ`, the block design's CPU and JTAG clock
+rates, and the boot ROM's UART and timer constants); run the board with
+`FROST_CPU_CLK_HZ=100000000`. The netlist record and the bitstream metadata name
+the clock, and a build started from a checkpoint keeps it. The option is refused
+with `--vector`, whose 162.5 MHz clock is fixed.
+An RVY build, or one at a clock other than the rated one, does not update the
+utilization table in the root README.
+
 ## Profiling counters
 
 `--perf-counters` includes the `mperf*` profiling counters. They are left out

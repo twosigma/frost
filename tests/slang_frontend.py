@@ -240,6 +240,25 @@ def x3_board_cases(root: Path = ROOT) -> list[SlangCase]:
     ]
 
 
+def rvy_board_cases(root: Path = ROOT) -> list[SlangCase]:
+    """Return the X3 FROST instance of an RVY build: FROST_RVY=1, no vector unit."""
+    x3 = vector_cases(root)[0]
+    parameters = tuple(
+        (name, "0" if name == "VECTOR" else value) for name, value in x3.parameters
+    )
+    return [
+        replace(
+            x3,
+            name="synthesis/xilinx/rvy-x3/frost",
+            units=tuple(
+                replace(unit, options=(*unit.options, "-DFROST_RVY=1"))
+                for unit in x3.units
+            ),
+            parameters=parameters,
+        )
+    ]
+
+
 # Additional simulation roots alongside the complete CPU/platform views.
 SIMULATION_MODULES = (
     "misprediction_flush_controller",
@@ -691,7 +710,7 @@ def check(
     if top is not None:
         cases = profile_top_cases(top)
     else:
-        cases = top_cases() + vector_cases() + x3_board_cases()
+        cases = top_cases() + vector_cases() + x3_board_cases() + rvy_board_cases()
         cases += simulation_module_cases() + formal_cases()
         cases += [
             replace(c, name=c.name.replace("synthesis/", "lower/"), ast_only=False)

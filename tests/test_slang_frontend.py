@@ -96,6 +96,15 @@ def test_x3_board_view_reads_the_scalar_build() -> None:
     assert "-generic VECTOR=0 -generic VECTOR_ADVERTISE=0" in tcl
 
 
+def test_rvy_board_view_is_the_x3_view_with_rvy_and_without_vector() -> None:
+    """The X3 RVY view differs from the X3 vector view only in FROST_RVY and VECTOR."""
+    (x3,) = (c for c in slang.vector_cases() if c.name.endswith("vector-x3/frost"))
+    (rvy,) = slang.rvy_board_cases()
+    assert rvy.name.startswith("synthesis/")
+    assert rvy.units[0].options == (*x3.units[0].options, "-DFROST_RVY=1")
+    assert dict(rvy.parameters) == {**dict(x3.parameters), "VECTOR": "0"}
+
+
 def test_formal_read_sets_preserve_task_defines_and_parameters(tmp_path: Path) -> None:
     """Task tags and per-read implicit defines retain the proof source view."""
     formal = tmp_path / "formal"

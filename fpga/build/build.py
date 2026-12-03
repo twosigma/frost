@@ -76,6 +76,7 @@ from build_reports import (  # noqa: E402
 )
 from riscv_toolchain import default_riscv_prefix  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    VCU118_CPU_CLOCK_HZ_CHOICES,
     VCU118_MEMORY_LINK_STAGES,
     VCU118_NETLIST_CONFIG_NAME,
     VCU118_SCALAR_CLOCK_FREQ,
@@ -409,6 +410,42 @@ def resolve_x3_route_sweep_directives(requested: list[str] | None) -> list[str]:
 X3_FUNCTIONAL_PLACE_DIRECTIVE = "RuntimeOptimized"
 X3_FUNCTIONAL_ROUTE_DIRECTIVE = "RuntimeOptimized"
 CPU_CLOCK_DIV_CHOICES = (1, 2, 3, 4)
+
+# The VCU118 CPU clock is a setting of the board MMCM (vcu118_clock.sv, the
+# board top's CPU_CLK_HZ generic). The scalar build is rated at 200 MHz; a
+# design that does not close timing there (the RVY design) can be built for a
+# slower setting with --cpu-clock-hz. The choices (VCU118_CPU_CLOCK_HZ_CHOICES
+# in vcu118_metadata.py) are the MMCM settings at or below the rated clock other
+# than the vector build's fixed VCU118_VECTOR_CLOCK_FREQ, which --cpu-clock-hz
+# does not change.
+# build.py exports a slower clock as FROST_VCU118_CPU_CLK_HZ, which
+# build_step.tcl passes to synthesis as CPU_CLK_HZ and vcu118_ddr_bd.tcl gives
+# the block design's CPU clock port; at the rated clock the variable is unset
+# and neither step changes. The netlist record keeps the clock, and a build that
+# starts from a checkpoint takes it from there.
+VCU118_CPU_CLOCK_ENV = "FROST_VCU118_CPU_CLK_HZ"
+
+
+def resolve_vcu118_cpu_clock(
+    requested: int | None, rated: int, environment: Mapping[str, str]
+) -> int:
+    """Return the VCU118 CPU clock for ``--cpu-clock-hz``.
+
+    ``requested`` is the option (None: the rated clock, the scalar build's
+    200 MHz or the vector build's fixed clock). An inherited
+    FROST_VCU118_CPU_CLK_HZ that names a different clock is refused, not
+    overridden, because it names a different netlist.
+    """
+    clock = rated if requested is None else requested
+    if clock != rated and clock not in VCU118_CPU_CLOCK_HZ_CHOICES:
+        raise ValueError(f"unsupported VCU118 CPU clock: {clock} Hz")
+    inherited = environment.get(VCU118_CPU_CLOCK_ENV, "")
+    if inherited and inherited != str(clock):
+        raise ValueError(
+            f"{VCU118_CPU_CLOCK_ENV}={inherited} in the environment conflicts with "
+            f"a {clock} Hz build; unset it or pass --cpu-clock-hz {inherited}"
+        )
+    return clock
 
 
 @dataclass(frozen=True)
@@ -762,13 +799,89 @@ def extract_timing_from_report(timing_rpt_path: Path) -> TimingSummary:
     return parse_timing(timing_rpt_path.read_text())
 
 
+# The program that initialises the BRAM (the boot ROM on vcu118, hello_world
+# on x3) is built for the design it runs on. An RVY design is purecap only:
+# its reset PCC and trap vectors are capabilities and an integer program
+# faults at its first jump, so it takes the purecap build (FROST_PURECAP=1,
+# sw/common/purecap.mk). A design without RVY has no capability instructions
+# and takes the integer build.
+BRAM_PROGRAM_BUILDS = ("integer", "purecap")
+# The RVY LLVM that builds purecap programs: FROST_RVY_LLVM names its install
+# prefix (sw/apps/compile_app.py).
+RVY_LLVM_VARIABLE = "FROST_RVY_LLVM"
+
+
+def resolve_bram_program_build(
+    rvy: bool, requested: str | None, environment: Mapping[str, str]
+) -> str:
+    """Return the BRAM program's build for a design, "integer" or "purecap".
+
+    ``rvy`` is ``--rvy`` and ``requested`` is ``--bram-program`` (None takes
+    the design's build). A request for the other build is an error, and so is
+    an inherited FROST_RVY or FROST_PURECAP that names a different design or
+    program than the command line: neither variable may change what a build
+    produces. Empty and "0" mean off, as in the software makefiles.
+    """
+    build = "purecap" if rvy else "integer"
+    if requested is not None and requested != build:
+        design = "an RVY design (--rvy)" if rvy else "a design without RVY"
+        raise ValueError(
+            f"--bram-program {requested} does not match {design}, which runs "
+            f"{build} code only; an RVY bitstream takes the purecap program and "
+            "any other the integer program"
+        )
+    for name, enabled, option in (
+        ("FROST_RVY", rvy, "--rvy"),
+        ("FROST_PURECAP", build == "purecap", "--bram-program"),
+    ):
+        inherited = environment.get(name, "")
+        if inherited not in ("", "0", "1"):
+            raise ValueError(f"{name} must be 0 or 1 (got {inherited!r})")
+        if (inherited == "1") != enabled and inherited != "":
+            raise ValueError(
+                f"{name}={inherited} in the environment conflicts with the "
+                f"command line, which selects {name}={int(enabled)}; unset it "
+                f"or change {option}"
+            )
+    return build
+
+
+# The generator of the instruction memory's predecode images, and the option
+# that makes it expand 16-bit instructions as an RVY design does (RV64Y
+# capability mode). common.mk passes the option when FROST_RVY=1.
+IMEM_INIT_SCRIPT = "sw/common/generate_imem_predecode_init.py"
+IMEM_INIT_RVY_OPTION = "--rvy"
+
+
+def imem_generator_has_rvy_mode(project_root: Path) -> bool:
+    """Return whether the predecode image generator can write RV64Y images."""
+    try:
+        text = (project_root / IMEM_INIT_SCRIPT).read_text()
+    except OSError:
+        return False
+    return f'"{IMEM_INIT_RVY_OPTION}"' in text
+
+
+def rvy_llvm_prefix(project_root: Path, environment: Mapping[str, str]) -> str | None:
+    """Return the RVY LLVM install prefix, or None when there is no compiler."""
+    candidate = environment.get(RVY_LLVM_VARIABLE, "")
+    if candidate and os.access(Path(candidate) / "bin" / "clang", os.X_OK):
+        return candidate
+    return None
+
+
 def compile_hello_world(
     project_root: Path,
     output_dir: Path,
     clock_freq: int,
     app_name: str = "hello_world",
 ) -> bool:
-    """Compile initial BRAM application (hello_world or bootrom) for synthesis."""
+    """Compile initial BRAM application (hello_world or bootrom) for synthesis.
+
+    FROST_RVY=1 and FROST_PURECAP=1 in the environment, which main() sets
+    together from the design, select the RV64Y predecode images and the RVY
+    purecap build of the application; one without the other is refused.
+    """
     app_dir = project_root / "sw" / "apps" / app_name
 
     if not app_dir.exists():
@@ -815,9 +928,49 @@ def compile_hello_world(
     env["FPGA_CPU_CLK_FREQ"] = str(clock_freq)
     # Synthesis initializes only BRAM, even when the board has DDR.
     env["MEM_CONFIG"] = "bram"
+    purecap = env.get("FROST_PURECAP") == "1"
+    rvy = env.get("FROST_RVY") == "1"
+    if rvy != purecap:
+        print(
+            f"Error: FROST_RVY={int(rvy)} with FROST_PURECAP={int(purecap)}: an RVY "
+            "design takes the purecap program with RV64Y predecode images, and "
+            "any other the integer program with RV64C images",
+            file=sys.stderr,
+        )
+        return False
+    # The makefile reads both from the environment (common.mk): FROST_PURECAP
+    # selects the program's build, and FROST_RVY the predecode images of the
+    # instruction memory (IMEM_INIT_RVY_FLAG, the generator's --rvy).
+    env["FROST_PURECAP"] = "1" if purecap else "0"
+    env["FROST_RVY"] = "1" if rvy else "0"
+    # The generator would otherwise take its mode from a simulation's
+    # FROST_VERILATOR_EXTRA_ARGS; a bitstream's images follow its own design.
+    env.pop("FROST_VERILATOR_EXTRA_ARGS", None)
+    if rvy and not imem_generator_has_rvy_mode(project_root):
+        print(
+            f"Error: {IMEM_INIT_SCRIPT} has no {IMEM_INIT_RVY_OPTION} option, so "
+            "it writes RV64C predecode images only; an RVY design cannot boot "
+            "on them",
+            file=sys.stderr,
+        )
+        return False
+    if purecap:
+        llvm_prefix = rvy_llvm_prefix(project_root, env)
+        if llvm_prefix is None:
+            print(
+                f"Error: the purecap build of {app_name} needs the RVY LLVM: set "
+                f"{RVY_LLVM_VARIABLE} to its install prefix",
+                file=sys.stderr,
+            )
+            return False
+        env[RVY_LLVM_VARIABLE] = llvm_prefix
+        # The image is still converted by GNU objcopy (purecap.mk); use the
+        # integer toolchain's.
+        env.setdefault("FROST_PURECAP_OBJCOPY", f"{env['RISCV_PREFIX']}objcopy")
 
     try:
-        print(f"Compiling {app_name} with FPGA_CPU_CLK_FREQ={clock_freq}...")
+        build = "purecap" if purecap else "integer"
+        print(f"Compiling {app_name} ({build}) with FPGA_CPU_CLK_FREQ={clock_freq}...")
         make_args = [
             "make",
             "MEM_CONFIG=bram",
@@ -1519,6 +1672,7 @@ def require_x3_netlist_configuration(
     vector: bool = True,
     fp_switches: Mapping[str, int] | None = None,
     gty_rx_eq: str | None = None,
+    rvy: bool = False,
 ) -> dict[str, Any] | None:
     """Return the synthesis settings if they match all requested resume options."""
     if fp_switches is None:
@@ -1530,6 +1684,7 @@ def require_x3_netlist_configuration(
             or config["cpu_clock_div"] != cpu_clock_div
             or config["ddr_capacity_log2_bytes"] != ddr_capacity_log2_bytes
             or config["normal_fetch_lines"] != normal_fetch_lines
+            or config["rvy"] != int(rvy)
         ):
             raise ValueError("checkpoint configuration differs from the X3 build")
         if perf_counters is not None and config["perf_counters"] != perf_counters:
@@ -1696,7 +1851,14 @@ def copy_results_to_main_work(
         vector = os.environ.get("FROST_VECTOR", "1") != "0"
         perf_counters = int(os.environ.get("FROST_PERF_COUNTERS", "0") == "1")
         fp_switches = selected_fp_switches(os.environ, vector=vector, vlen=256)
+        # An RVY netlist records rvy=1; the design without RVY writes no key,
+        # so its configuration file is unchanged.
+        rvy_config = {"rvy": 1} if os.environ.get("FROST_RVY") == "1" else {}
+        # A Zyhybrid netlist also records rvy_hybrid=1.
+        if os.environ.get("FROST_RVY_HYBRID") == "1":
+            rvy_config["rvy_hybrid"] = 1
         payload: dict[str, Any] = {
+            **rvy_config,
             "schema": X3_NETLIST_SCHEMA,
             "perf_counters": perf_counters,
             "vector": vector,
@@ -3269,7 +3431,10 @@ def run_step(
             vlen=int(os.environ["FROST_VLEN"]),
             cpu_clock_hz=VCU118_VECTOR_CLOCK_FREQ
             if vector
-            else BOARD_CONFIG[board_name]["clock_freq"],
+            else int(
+                os.environ.get(VCU118_CPU_CLOCK_ENV)
+                or BOARD_CONFIG[board_name]["clock_freq"]
+            ),
             misaligned_hw=os.environ["FROST_MISALIGNED_HW"] == "1",
             perf_counters=int(os.environ.get("FROST_PERF_COUNTERS", "0")),
             ddr_capacity_log2_bytes=int(os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"]),
@@ -3941,6 +4106,18 @@ Examples:
         "FROST_CPU_CLK_HZ to the divided frequency.",
     )
     parser.add_argument(
+        "--cpu-clock-hz",
+        type=int,
+        choices=VCU118_CPU_CLOCK_HZ_CHOICES,
+        default=None,
+        metavar="HZ",
+        help="VCU118 CPU clock, one of "
+        + ", ".join(str(hz) for hz in VCU118_CPU_CLOCK_HZ_CHOICES)
+        + " (default: the rated 200000000; not with --vector, whose clock is "
+        "fixed). It sets the board MMCM and the boot ROM's clock. When running "
+        "the board, set FROST_CPU_CLK_HZ to it.",
+    )
+    parser.add_argument(
         "--perf-counters",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -4004,6 +4181,21 @@ Examples:
         help="Boards with GTY IP: NIC receive equalizer mode (LPM or DFE; "
         f"default: {GTY_RX_EQ_ENV} or {GTY_RX_EQ_DEFAULT}). Must match "
         f"{GTY_RX_EQ_ENV} if both are set and match the checkpoint on resume.",
+    )
+    parser.add_argument(
+        "--rvy",
+        action="store_true",
+        help="Build the RVY (CHERI capability) design: synthesis defines "
+        "FROST_RVY=1, and the BRAM program is its purecap build, which needs the "
+        "RVY LLVM (FROST_RVY_LLVM) (default: off)",
+    )
+    parser.add_argument(
+        "--bram-program",
+        choices=BRAM_PROGRAM_BUILDS,
+        default=None,
+        help="Build of the program that initialises the BRAM (bootrom on vcu118, "
+        "hello_world on x3). Default: purecap with --rvy, integer otherwise; the "
+        "other pairing is refused",
     )
     parser.add_argument(
         "--physopt-directive",
@@ -4107,6 +4299,14 @@ Examples:
                 f"cannot resume VCU118: {error}. "
                 "Use the checkpoint's configuration or restart synthesis."
             )
+        if not netlist_cfg["vector"]:
+            if args.cpu_clock_hz not in (None, netlist_cfg["cpu_clock_hz"]):
+                parser.error(
+                    f"--cpu-clock-hz {args.cpu_clock_hz} conflicts with the "
+                    "synthesized VCU118 checkpoint, which has "
+                    f"{netlist_cfg['cpu_clock_hz']}"
+                )
+            args.cpu_clock_hz = netlist_cfg["cpu_clock_hz"]
         args.vector = netlist_cfg["vector"]
         args.vlen = netlist_cfg["vlen"] or None
         args.misaligned_hw = netlist_cfg["misaligned_hw"]
@@ -4119,6 +4319,14 @@ Examples:
     os.environ["FROST_CPU_CLK_DIV"] = str(args.cpu_clock_div)
     os.environ["FROST_JOBS"] = str(args.jobs)
     vcu118_vector = board_name == "vcu118" and bool(args.vector)
+    # The vector unit has no capability rules yet: an RVY design has none, so
+    # on x3 --rvy selects --no-vector.
+    if args.rvy and args.vector:
+        parser.error(
+            "--rvy cannot be combined with --vector: an RVY design has no vector unit"
+        )
+    if args.rvy and board_name == "x3":
+        args.vector = False
     if board_name == "vcu118":
         os.environ["FROST_MISALIGNED_HW"] = "1" if args.misaligned_hw else "0"
         os.environ["FROST_VECTOR"] = "1" if vcu118_vector else "0"
@@ -4242,6 +4450,7 @@ Examples:
             vector=args.vector is not False,
             fp_switches=fp_switches,
             gty_rx_eq=gty_rx_eq,
+            rvy=args.rvy,
         )
         if config is None:
             sys.exit(1)
@@ -4251,6 +4460,31 @@ Examples:
         args.perf_counters = bool(config["perf_counters"])
     os.environ["FROST_DEBUG_ILA"] = "1" if args.debug_ila else "0"
     os.environ["FROST_PERF_COUNTERS"] = "1" if args.perf_counters else "0"
+
+    if args.cpu_clock_hz is not None and board_name != "vcu118":
+        parser.error("--cpu-clock-hz is only supported for vcu118")
+    if board_name == "vcu118":
+        if vcu118_vector and args.cpu_clock_hz is not None:
+            parser.error(
+                "--cpu-clock-hz is for the scalar build; the vector build's CPU "
+                f"clock is fixed at {VCU118_VECTOR_CLOCK_FREQ} Hz"
+            )
+        # The CLI, or the netlist record it starts from, is authoritative: at
+        # the rated clock the variable is unset, so synthesis, the block design
+        # and the final clock check are exactly the rated build's.
+        vcu118_rated_freq = (
+            VCU118_VECTOR_CLOCK_FREQ if vcu118_vector else VCU118_SCALAR_CLOCK_FREQ
+        )
+        try:
+            vcu118_clock_freq = resolve_vcu118_cpu_clock(
+                args.cpu_clock_hz, vcu118_rated_freq, os.environ
+            )
+        except ValueError as error:
+            parser.error(str(error))
+        if vcu118_clock_freq == vcu118_rated_freq:
+            os.environ.pop(VCU118_CPU_CLOCK_ENV, None)
+        else:
+            os.environ[VCU118_CPU_CLOCK_ENV] = str(vcu118_clock_freq)
 
     build_options = {"build_dir": args.build_dir} if args.build_dir is not None else {}
     if args.start_at == "bitstream":
@@ -4291,6 +4525,9 @@ Examples:
         perf_counters=args.perf_counters,
     )
     clock_freq = functional_policy.clock_freq
+    rated_clock_freq = clock_freq
+    if board_name == "vcu118":
+        clock_freq = vcu118_clock_freq
     place_sweep_directives = functional_policy.place_directives
     place_uncertainty_count = functional_policy.place_uncertainty_count
     place_setup_uncertainties_ns = make_x3_place_setup_uncertainties_ns(
@@ -4306,6 +4543,23 @@ Examples:
             for name in ("FROST_PLACE_CELL_BLOAT", "FROST_PLACE_CELL_BLOAT_CELLS")
         )
     )
+    # The CLI is authoritative for RVY and for the BRAM program built for it:
+    # synthesis reads FROST_RVY and the software build reads FROST_PURECAP, and
+    # an inherited value that disagrees is refused, not overridden, because it
+    # names a different design.
+    try:
+        bram_program = resolve_bram_program_build(
+            args.rvy, args.bram_program, os.environ
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    if args.rvy:
+        os.environ["FROST_RVY"] = "1"
+    else:
+        # build_step.tcl defines FROST_RVY only for the value 1; the design
+        # is RVY whenever the macro is defined at all.
+        os.environ.pop("FROST_RVY", None)
+    os.environ["FROST_PURECAP"] = "1" if bram_program == "purecap" else "0"
     if functional_policy.cpu_clock_div != 1:
         # The Vivado steps (synthesis generic, block-design clock rates) and
         # the quick-route probe count read the environment.
@@ -4352,6 +4606,11 @@ Examples:
             f"{functional_policy.cpu_clock_div} (CPU_CLK_DIV generic); run the "
             f"board with FROST_CPU_CLK_HZ={clock_freq}"
         )
+    if clock_freq != rated_clock_freq and board_name == "vcu118":
+        print(
+            f"# VCU118 CPU clock below the rated {rated_clock_freq:,} Hz (CPU_CLK_HZ "
+            f"generic); run the board with FROST_CPU_CLK_HZ={clock_freq}"
+        )
     if functional_policy.perf_counters:
         print("# Profiling counters included (PERF_COUNTERS generic)")
     if board_name == "x3" and args.vector is False:
@@ -4367,6 +4626,17 @@ Examples:
         )
     if gty_rx_eq is not None and gty_rx_eq != GTY_RX_EQ_DEFAULT:
         print(f"# GTY RX equalization: {gty_rx_eq} ({GTY_RX_EQ_ENV})")
+    if "synth" not in steps_to_run:
+        if args.rvy or args.bram_program is not None:
+            print(
+                "# Note: RVY and the BRAM program follow the checkpoint's "
+                "netlist; --rvy and --bram-program take effect at synthesis"
+            )
+    elif args.rvy:
+        print(
+            f"# RVY design (FROST_RVY=1 define); BRAM program: {bram_program}, "
+            "RV64Y predecode images"
+        )
     if os.environ["FROST_DEBUG_ILA"] == "1":
         print("# Fetch ILA: FROST_DEBUG_FETCH_ILA mirrors + one ILA on main_clock")
     if vcu118_vector:
@@ -4591,6 +4861,11 @@ Examples:
     )
 
     reference_netlist = board_name == "x3" and is_reference_x3_netlist(main_work)
+    # The table records the reference design: an RVY design or a VCU118 clock
+    # below the rated one is not it.
+    reference_netlist = (
+        reference_netlist and not args.rvy and clock_freq == rated_clock_freq
+    )
     if functional_policy.update_readme and args.build_dir is None and reference_netlist:
         all_util = collect_all_board_utilization(
             script_dir,

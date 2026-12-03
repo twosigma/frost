@@ -1555,9 +1555,10 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
     "argv, expected",
     [
         ([], 200_000_000),
+        (["--clk", "100000000"], 100_000_000),
         (["--clk", "2000000", "--simulation"], 2_000_000),
-        (["--clk", "2000000"], "200000000 Hz (got 2000000)"),
-        (["--vector", "--clk", "2000000"], "162500000 Hz (got 2000000)"),
+        (["--clk", "2000000"], "100000000 or 200000000 Hz (got 2000000)"),
+        (["--vector", "--clk", "100000000"], "162500000 Hz (got 100000000)"),
     ],
 )
 def test_packer_vcu118_clock(

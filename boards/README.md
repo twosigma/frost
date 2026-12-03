@@ -224,6 +224,13 @@ image load, and `frost` synchronizes reset into both clock domains. The timer
 counts CPU/4 edges, so reset cannot end while the clocks are stopped. The
 [SoC](../hw/rtl/soc_top/README.md) needs its clocks to run through reset.
 
+The DDR master writes memory directly, past the caches. In an RVY build it
+also bypasses the capability tags: a write leaves the tags of the bytes it
+changes as they were. The loader is safe because the reset that ends each load
+clears the caches and every tag. Do not write DDR through this master by hand
+while the CPU runs. Old tags would then make the new bytes valid capabilities,
+and cached copies would be stale. Write from the CPU, or reset it afterwards.
+
 ## RISC-V debug over BSCAN (OpenOCD)
 
 Debug shares the FPGA's own TAP. BSCANE2 USER3 carries `dtmcs`, USER4 carries

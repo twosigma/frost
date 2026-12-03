@@ -49,6 +49,7 @@ from debian_kernel import kernel_image  # noqa: E402
 from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    VCU118_CPU_CLOCK_HZ_CHOICES,
     VCU118_DEFAULT_VECTOR_VLEN,
     Vcu118Target,
     read_vcu118_bitstream_metadata,
@@ -257,7 +258,9 @@ VCU118_VECTOR_CLOCK_FREQ = VCU118_VECTOR_CLK_HZ
 # A divided-clock bitstream (build.py --cpu-clock-div) runs the CPU below the
 # board's rated clock. FROST_CPU_CLK_HZ gives that clock so the application
 # build (FPGA_CPU_CLK_FREQ: UART divisor, timer constants, the Linux device
-# tree) matches the programmed bitstream.
+# tree) matches the programmed bitstream. A scalar VCU118 bitstream built
+# with build.py --cpu-clock-hz runs at one of that option's clocks (the same
+# list); the vector build's clock is VCU118_VECTOR_CLOCK_FREQ.
 CPU_CLK_ENV = "FROST_CPU_CLK_HZ"
 DEBUG_UNSUPPORTED = {
     "linux_boot": "Linux kernel debugging is not available in this extension.",
@@ -320,11 +323,17 @@ def board_clock_freq(
         ) from exc
     if override <= 0:
         raise ValueError(f"{CPU_CLK_ENV} must be positive, got {override}")
-    if board == "vcu118" and override != rated:
-        profile = "vector" if vector else "scalar"
-        raise ValueError(
-            f"VCU118 {profile} builds use a fixed CPU clock of {rated} Hz; unset {CPU_CLK_ENV}"
-        )
+    if board == "vcu118":
+        if vector and override != rated:
+            raise ValueError(
+                f"VCU118 vector builds use a fixed CPU clock of {rated} Hz; unset {CPU_CLK_ENV}"
+            )
+        if not vector and override not in VCU118_CPU_CLOCK_HZ_CHOICES:
+            raise ValueError(
+                f"VCU118 uses a fixed CPU clock, or one of the slower settings of "
+                f"build.py --cpu-clock-hz: unset {CPU_CLK_ENV} or set it to one of "
+                + ", ".join(str(hz) for hz in VCU118_CPU_CLOCK_HZ_CHOICES)
+            )
     return override, True
 
 

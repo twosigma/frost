@@ -256,6 +256,18 @@ IMEM_SCALAR_INIT_FILES := \
 	$(IMEM_EVEN_PAIRABLE_NATIVE_HI_FILE) $(IMEM_ODD_PAIRABLE_NATIVE_HI_FILE) \
 	$(IMEM_EVEN_SLOT2_START_VALID_LO_FILE) $(IMEM_ODD_SLOT2_START_VALID_LO_FILE)
 IMEM_INIT_SCRIPT        := ../../common/generate_imem_predecode_init.py
+# The predecode images follow the design they initialise: an RVY design
+# expands 16-bit instructions in RV64Y capability mode, any other in RV64C.
+# FROST_RVY=1, which fpga/build/build.py exports for an RVY bitstream, selects
+# the RV64Y images; this is the one place the generator is told. Such images
+# are of purecap code only.
+IMEM_INIT_RVY_FLAG :=
+ifeq ($(FROST_RVY),1)
+ifneq ($(FROST_PURECAP),1)
+$(error FROST_RVY=1 writes the memory images of an RVY design, which runs purecap code only: set FROST_PURECAP=1)
+endif
+IMEM_INIT_RVY_FLAG := --rvy
+endif
 # Build bookkeeping. The .bin and .o suffixes match .gitignore patterns, so
 # these files stay out of git status.
 BUILD_CONFIG_FILE       := .frost-build-config.bin
@@ -273,7 +285,7 @@ endif
 
 # Rewrite the build-config stamp only when this string changes. Its mtime
 # triggers a rebuild, including when returning to a previous configuration.
-EFFECTIVE_BUILD_CONFIG = MEM_CONFIG=$(MEM_CONFIG)|FROST_DEBUG=$(FROST_DEBUG)|FPGA_CPU_CLK_FREQ=$(strip $(FPGA_CPU_CLK_FREQ))|FROST_DEBUG_FLAGS=$(FROST_DEBUG_FLAGS)|CC=$(CC)|OBJCOPY=$(OBJCOPY)|OBJDUMP=$(OBJDUMP)|CFLAGS=$(CFLAGS)|LDFLAGS=$(LDFLAGS)|APP_TUNE_FLAGS=$(APP_TUNE_FLAGS)|LINKER_SCRIPT=$(LINKER_SCRIPT)|DDR_BOOT_STUB=$(DDR_BOOT_STUB)|ASSEMBLY_STARTUP_FILE=$(ASSEMBLY_STARTUP_FILE)|EXTRA_ASM_SRC=$(EXTRA_ASM_SRC)|SRC_C=$(SRC_C)|DDR_SPLIT_SECTIONS=$(DDR_SPLIT_SECTIONS)
+EFFECTIVE_BUILD_CONFIG = MEM_CONFIG=$(MEM_CONFIG)|FROST_DEBUG=$(FROST_DEBUG)|FPGA_CPU_CLK_FREQ=$(strip $(FPGA_CPU_CLK_FREQ))|FROST_DEBUG_FLAGS=$(FROST_DEBUG_FLAGS)|CC=$(CC)|OBJCOPY=$(OBJCOPY)|OBJDUMP=$(OBJDUMP)|CFLAGS=$(CFLAGS)|LDFLAGS=$(LDFLAGS)|APP_TUNE_FLAGS=$(APP_TUNE_FLAGS)|LINKER_SCRIPT=$(LINKER_SCRIPT)|DDR_BOOT_STUB=$(DDR_BOOT_STUB)|ASSEMBLY_STARTUP_FILE=$(ASSEMBLY_STARTUP_FILE)|EXTRA_ASM_SRC=$(EXTRA_ASM_SRC)|SRC_C=$(SRC_C)|DDR_SPLIT_SECTIONS=$(DDR_SPLIT_SECTIONS)|IMEM_INIT_RVY_FLAG=$(IMEM_INIT_RVY_FLAG)
 
 # Quote a single-line make value; CFLAGS contains literal single quotes.
 shell_quote = '$(subst ','"'"',$(1))'
@@ -428,7 +440,7 @@ $(IMEM_EVEN_FRONTEND_HOT_INIT_FILE) $(IMEM_ODD_FRONTEND_HOT_INIT_FILE) \
 $(IMEM_EVEN_SIDEBAND_FILE) $(IMEM_ODD_SIDEBAND_FILE) \
 $(IMEM_EVEN_COMPRESSED_FILE) $(IMEM_ODD_COMPRESSED_FILE) \
 $(IMEM_SCALAR_INIT_FILES): $(VERILOG_HEX_FILE) $(IMEM_INIT_SCRIPT)
-	python3 $(IMEM_INIT_SCRIPT) $(VERILOG_HEX_FILE) \
+	python3 $(IMEM_INIT_SCRIPT) $(VERILOG_HEX_FILE) $(IMEM_INIT_RVY_FLAG) \
 		--depth-words 32768 \
 		--image-words 65536 \
 		--even-cold $(IMEM_EVEN_COLD_INIT_FILE) \

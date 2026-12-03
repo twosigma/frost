@@ -29,6 +29,9 @@ from typing import Any
 VCU118_VECTOR_VLENS = (128, 256, 512)
 VCU118_DEFAULT_VECTOR_VLEN = 256
 VCU118_SCALAR_CLOCK_FREQ = 200_000_000
+# The clocks of a scalar build (build.py --cpu-clock-hz): the rated one and the
+# slower MMCM setting.
+VCU118_CPU_CLOCK_HZ_CHOICES = (100_000_000, VCU118_SCALAR_CLOCK_FREQ)
 VCU118_VECTOR_CLOCK_FREQ = 162_500_000
 # Register stages on the cluster-memory links. The SLR1 cluster-memory floorplan
 # needs one register on each side of the SLR boundary.
@@ -116,8 +119,8 @@ def validate_vcu118_metadata(
     elif vlen != 0:
         raise ValueError(f"VCU118 scalar metadata must have vlen=0, got {vlen}")
     clock = data.get("cpu_clock_hz")
-    expected_clock = VCU118_VECTOR_CLOCK_FREQ if vector else VCU118_SCALAR_CLOCK_FREQ
-    if type(clock) is not int or clock != expected_clock:
+    clocks = (VCU118_VECTOR_CLOCK_FREQ,) if vector else VCU118_CPU_CLOCK_HZ_CHOICES
+    if type(clock) is not int or clock not in clocks:
         raise ValueError(f"VCU118 metadata has invalid cpu_clock_hz {clock!r}")
     if schema == VCU118_NETLIST_SCHEMA or "misaligned_hw" in data:
         if not isinstance(data.get("misaligned_hw"), bool):

@@ -32,6 +32,18 @@ proc create_vcu118_ddr_bd {} {
     error "FROST_VECTOR must be 0 or 1 (got '$frost_vector')"
   }
   set cpu_clk_hz [expr {$frost_vector eq "1" ? 162500000 : 200000000}]
+  # A scalar build below the rated 200 MHz: the slower MMCM setting
+  # build.py --cpu-clock-hz exports (the board top's CPU_CLK_HZ). The vector
+  # build's clock is fixed. The JTAG clock is the CPU/4 clock.
+  if {[info exists ::env(FROST_VCU118_CPU_CLK_HZ)] && $::env(FROST_VCU118_CPU_CLK_HZ) ne ""} {
+    if {$frost_vector eq "1"} {
+      error "FROST_VCU118_CPU_CLK_HZ is for the scalar build; the vector build's CPU clock is fixed"
+    }
+    set cpu_clk_hz $::env(FROST_VCU118_CPU_CLK_HZ)
+    if {![string is integer -strict $cpu_clk_hz] || $cpu_clk_hz % 4 != 0} {
+      error "FROST_VCU118_CPU_CLK_HZ must be a whole number of Hz divisible by 4 (got '$cpu_clk_hz')"
+    }
+  }
   set cpu_clk [create_bd_port -dir I -type clk -freq_hz $cpu_clk_hz cpu_clk]
   set jtag_clk [create_bd_port -dir I -type clk -freq_hz [expr {$cpu_clk_hz / 4}] jtag_clk]
 

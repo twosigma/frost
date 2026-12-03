@@ -115,7 +115,15 @@ proc require_final_clocks {board} {
         set cpu_pin [get_pins -quiet u_clock_gen/u_mmcm/CLKOUT0]
         if {[llength $cpu_pin] != 1} {error "Expected a single VCU118 CPU clock pin"}
         set cpu [get_clocks -quiet -of_objects $cpu_pin]
-        set expected [expr {[vcu118_vector_enabled] ? 3.333 * 24 / 13 : 3.333 * 6 / 4}]
+        if {[vcu118_vector_enabled]} {
+            set expected [expr {3.333 * 24 / 13}]
+        } else {
+            # 200 MHz, or the slower clock of build.py --cpu-clock-hz.
+            set hz [getenv_default FROST_VCU118_CPU_CLK_HZ ""]
+            if {$hz eq ""} {set hz 200000000}
+            if {![string is integer -strict $hz] || $hz <= 0} {error "Invalid VCU118 CPU clock '$hz'"}
+            set expected [expr {3.333 * 6 / 4 * 200000000.0 / $hz}]
+        }
     }
     if {[llength $cpu] != 1 || abs([get_property PERIOD $cpu] - $expected) > 0.001} {
         error "Expected a single $board CPU clock with period $expected ns"

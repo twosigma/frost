@@ -110,3 +110,34 @@ def test_design_refuses_mov_load_steer_with_rvy(
         assert "FROST_RVY=1 cannot be built with MOV_LOAD_STEER=1" in output
     else:
         assert result.returncode == 0, output[-2000:]
+
+
+@pytest.mark.parametrize(
+    ("rvy", "present", "refused"),
+    [
+        ("1", "", False),
+        ("0", "FROST_MOV_LOAD_STEER=1", False),
+        ("1", "FROST_MOV_LOAD_STEER=0", False),
+        ("1", "FROST_MOV_LOAD_STEER=1", True),
+        ("1", "FROST_MOV_LOAD_STEER", True),
+    ],
+)
+def test_synthesis_refuses_mov_load_steer_with_rvy(
+    rvy: str, present: str, refused: bool, tmp_path: Path
+) -> None:
+    """Refuse a FROST_MOV_LOAD_STEER define that the Vivado fileset already has."""
+    tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
+    start = tcl.index("    set rvy [getenv_default FROST_RVY 0]\n")
+    block = tcl[start : tcl.index("    # build.py --", start)]
+    harness = tmp_path / "rvy.tcl"
+    harness.write_text(
+        f"proc getenv_default {{name default}} {{return {rvy}}}\n"
+        f"set current_verilog_defines [list {present}]\n{block}puts accepted\n"
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness)], text=True, capture_output=True, timeout=30
+    )
+    if refused:
+        assert result.returncode != 0 and STEER_MESSAGE in result.stderr
+    else:
+        assert result.returncode == 0 and "accepted" in result.stdout, result.stderr

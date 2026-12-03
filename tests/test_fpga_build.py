@@ -3303,6 +3303,69 @@ def test_vcu118_vector_selection(
 
 
 @pytest.mark.parametrize(
+    "options, clock, exported",
+    [
+        ([], 200_000_000, None),
+        (["--cpu-clock-hz", "100000000"], 100_000_000, "100000000"),
+    ],
+)
+def test_vcu118_records_the_clock_it_built(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    clock: int,
+    exported: str | None,
+) -> None:
+    """The netlist record, a resume and the bitstream metadata have one clock."""
+    monkeypatch.setenv("FROST_VCU118_CPU_CLK_HZ", "")
+    monkeypatch.setattr(fpga_build, "compile_hello_world", lambda *args, **kwargs: True)
+    monkeypatch.setitem(
+        sys.modules, "extract_timing_and_util_summary", timing_util_summary
+    )
+    steps: list[str] = []
+
+    def run_vivado(command: list[str], work: Path) -> int:
+        step = command[command.index("-tclargs") + 2]
+        steps.append(step)
+        # Synthesis and the final clock check both take the clock from here.
+        assert os.environ.get("FROST_VCU118_CPU_CLK_HZ") == exported
+        if step == "bitstream":
+            _image_reports(work)
+            (work / "vcu118_frost.bit").write_bytes(b"bitstream fixture")
+        else:
+            prefix = fpga_build._TCL_REPORT_PREFIX[step]
+            (work / f"{prefix}.dcp").write_text(prefix)
+            _write_stage_utilization(work, prefix, 42)
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", run_vivado)
+    base = ["build.py", "vcu118", "--build-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", [*base, "--stop-after", "synth", *options])
+    fpga_build.main()
+    work = tmp_path / "work"
+    record = json.loads((work / fpga_build.VCU118_NETLIST_CONFIG_NAME).read_text())
+    assert record["cpu_clock_hz"] == clock
+
+    # A later start names no clock: it follows the netlist's.
+    _qualify_chain(work, "vcu118", "post_second_route_physopt", final=True)
+    monkeypatch.setenv("FROST_VCU118_CPU_CLK_HZ", "")
+    monkeypatch.setattr(sys, "argv", [*base, "--start-at", "bitstream"])
+    fpga_build.main()
+    assert steps == ["synth", "bitstream"]
+    metadata = json.loads((work / "vcu118_frost.bit.json").read_text())
+    assert metadata["cpu_clock_hz"] == clock
+
+    other = 300_000_000 - clock
+    monkeypatch.setattr(
+        sys, "argv", [*base, "--start-at", "opt", "--cpu-clock-hz", str(other)]
+    )
+    with pytest.raises(SystemExit):
+        fpga_build.main()
+    assert f"--cpu-clock-hz {other} conflicts" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
     "changes, options, reason",
     [
         ({"perf_counters": 0}, ["--perf-counters"], "setting conflicts"),
@@ -3314,6 +3377,7 @@ def test_vcu118_vector_selection(
         ({"ddr_capacity_log2_bytes": 31.0}, [], "ddr_capacity_log2_bytes"),
         ({"ddr_capacity_log2_bytes": None}, [], "ddr_capacity_log2_bytes"),
         ({"cpu_clock_hz": fpga_build.VCU118_VECTOR_CLOCK_FREQ}, [], "cpu_clock_hz"),
+        ({"cpu_clock_hz": 150_000_000}, [], "cpu_clock_hz"),
         ({"misaligned_hw": 1}, [], "misaligned_hw"),
         ({"misaligned_hw": False}, ["--misaligned-hw"], "setting conflicts"),
         ({"vlen": 128}, [], "scalar metadata"),

@@ -386,6 +386,8 @@ def test_x3_final_clocks(
     [
         "passing",
         "vector",
+        "slow_clock",
+        "wrong_slow_clock",
         "coverage_gaps",
         "missing_clock_pin",
         "setup",
@@ -399,7 +401,14 @@ def test_x3_final_clocks(
 def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
     """Missing constraints warn independently, while actual violations still stop."""
     output = _run_final_step(tmp_path, "vcu118", case)
-    passed = case in {"passing", "vector", "coverage_gaps", "missing_clock_pin"}
+    passed = case in {
+        "passing",
+        "vector",
+        "slow_clock",
+        "wrong_slow_clock",
+        "coverage_gaps",
+        "missing_clock_pin",
+    }
     assert f"RESULT failed={int(not passed)} image={int(passed)}" in output
     if case == "coverage_gaps":
         assert (
@@ -419,6 +428,13 @@ def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
         assert (
             "WARNING: VCU118 require_final_clocks failed: Expected a single VCU118 CPU clock pin"
             in output
+        )
+        assert output.count("WARNING: VCU118") == 1
+    elif case == "wrong_slow_clock":
+        # build.py --cpu-clock-hz 100000000 on a 200 MHz netlist.
+        assert (
+            "WARNING: VCU118 require_final_clocks failed: "
+            "Expected a single vcu118 CPU clock with period 9.99" in output
         )
         assert output.count("WARNING: VCU118") == 1
     else:
@@ -456,7 +472,7 @@ def _run_final_step(
             f"nic_1g_mac/u_cdc/g_events[{i}].u_count/sync_gray"
             for i in (0, 1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20)
         ]
-        period = "6.153" if case == "vector" else "5.000"
+        period = {"vector": "6.153", "slow_clock": "9.999"}.get(case, "5.000")
     for i, dest in enumerate(crossings, 3):
         if case in ("omitted", "coverage_gaps") and i == 4:
             continue
@@ -479,6 +495,7 @@ def _run_final_step(
         MODEL_TCK_PERIOD=str(tck_period),
         FROST_CPU_CLK_DIV=str(divider),
         FROST_VECTOR=str(int(case == "vector")),
+        FROST_VCU118_CPU_CLK_HZ="100000000" if "slow_clock" in case else "",
         FROST_DEBUG_ILA=str(
             int(case in {"debug_probes", "missing_debug_probes", "missing_fetch_core"})
         ),

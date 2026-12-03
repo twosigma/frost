@@ -1,0 +1,749 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""An RVY bitstream takes the purecap BRAM program, any other the integer one.
+
+A VCU118 bitstream can also be built for a CPU clock below the rated one
+(--cpu-clock-hz), for a design that does not close timing there.
+"""
+
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+# Read before the fixture below clears it for the tests.
+RVY_LLVM = os.environ.get("FROST_RVY_LLVM", "")
+
+
+def _load_fpga_build() -> Any:
+    """Load the standalone build script without adding it to mypy's graph."""
+    module_path = REPO_ROOT / "fpga/build/build.py"
+    spec = importlib.util.spec_from_file_location("frost_fpga_rvy_build", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"could not load {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+fpga_build: Any = _load_fpga_build()
+
+
+@pytest.fixture(autouse=True)
+def _restore_build_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start without the build's variables; main() writes them to os.environ."""
+    for name in ("FROST_RVY", "FROST_PURECAP", "FROST_RVY_LLVM"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    for name in (
+        "FROST_PERF_COUNTERS",
+        "FROST_DDR_CAPACITY_LOG2_BYTES",
+        "FROST_VCU118_CPU_CLK_HZ",
+        "FROST_VECTOR",
+        "FROST_VLEN",
+        "FROST_MISALIGNED_HW",
+    ):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+
+@pytest.mark.parametrize(
+    "rvy,requested,environment,expected",
+    (
+        (False, None, {}, "integer"),
+        (False, "integer", {}, "integer"),
+        (True, None, {}, "purecap"),
+        (True, "purecap", {}, "purecap"),
+        (False, None, {"FROST_RVY": "0", "FROST_PURECAP": "0"}, "integer"),
+        (False, None, {"FROST_RVY": "", "FROST_PURECAP": ""}, "integer"),
+        (True, None, {"FROST_RVY": "1", "FROST_PURECAP": "1"}, "purecap"),
+    ),
+)
+def test_bram_program_follows_the_design(
+    rvy: bool, requested: str | None, environment: dict[str, str], expected: str
+) -> None:
+    """The BRAM program is purecap exactly when the design is RVY."""
+    build = fpga_build.resolve_bram_program_build(rvy, requested, environment)
+    assert build == expected
+
+
+@pytest.mark.parametrize(
+    "rvy,requested,environment,message",
+    (
+        (True, "integer", {}, "--bram-program integer does not match an RVY design"),
+        (False, "purecap", {}, "--bram-program purecap does not match a design"),
+        (False, None, {"FROST_RVY": "1"}, "FROST_RVY=1 in the environment conflicts"),
+        (True, None, {"FROST_RVY": "0"}, "FROST_RVY=0 in the environment conflicts"),
+        (False, None, {"FROST_PURECAP": "1"}, "FROST_PURECAP=1 in the environment"),
+        (True, None, {"FROST_PURECAP": "0"}, "FROST_PURECAP=0 in the environment"),
+        (True, None, {"FROST_RVY": "2"}, "FROST_RVY must be 0 or 1"),
+        (False, None, {"FROST_PURECAP": "yes"}, "FROST_PURECAP must be 0 or 1"),
+    ),
+)
+def test_mismatched_design_and_bram_program_are_refused(
+    rvy: bool, requested: str | None, environment: dict[str, str], message: str
+) -> None:
+    """Neither an option nor an inherited variable may pair the wrong program."""
+    with pytest.raises(ValueError, match=message):
+        fpga_build.resolve_bram_program_build(rvy, requested, environment)
+
+
+@pytest.mark.parametrize(
+    "board,app,options,purecap,rvy",
+    (
+        ("vcu118", "bootrom", [], "0", None),
+        ("vcu118", "bootrom", ["--bram-program", "integer"], "0", None),
+        ("vcu118", "bootrom", ["--rvy"], "1", "1"),
+        ("vcu118", "bootrom", ["--rvy", "--bram-program", "purecap"], "1", "1"),
+        ("x3", "hello_world", [], "0", None),
+        ("x3", "hello_world", ["--rvy"], "1", "1"),
+    ),
+)
+def test_build_exports_the_design_and_its_bram_program(
+    board: str,
+    app: str,
+    options: list[str],
+    purecap: str,
+    rvy: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """main() hands synthesis FROST_RVY and the software build FROST_PURECAP."""
+    monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
+    monkeypatch.setattr(
+        sys, "argv", ["build.py", board, "--stop-after", "synth", *options]
+    )
+    observed = []
+
+    def compile_firmware(
+        _root: Path, _output: Path, _clock: int, app_name: str = "hello_world"
+    ) -> bool:
+        environment = fpga_build.os.environ
+        observed.append(
+            (app_name, environment["FROST_PURECAP"], environment.get("FROST_RVY"))
+        )
+        return False
+
+    monkeypatch.setattr(fpga_build, "compile_hello_world", compile_firmware)
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 1
+    assert observed == [(app, purecap, rvy)]
+
+
+@pytest.mark.parametrize("board", ("vcu118", "x3"))
+def test_rvy_with_vector_is_refused(
+    board: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An RVY design has no vector unit, on either board."""
+    monkeypatch.setattr(
+        sys, "argv", ["build.py", board, "--stop-after", "synth", "--rvy", "--vector"]
+    )
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 2
+    assert "--rvy cannot be combined with --vector" in capsys.readouterr().err
+
+
+def test_x3_netlist_configuration_records_rvy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An RVY X3 checkpoint resumes only as RVY and is never the reference netlist."""
+    source, dest = tmp_path / "source", tmp_path / "dest"
+    source.mkdir()
+    dest.mkdir()
+    for name, value in (
+        ("FROST_PERF_COUNTERS", "0"),
+        ("FROST_CPU_CLK_DIV", "1"),
+        ("FROST_DDR_CAPACITY_LOG2_BYTES", "30"),
+        ("FROST_NORMAL_FETCH_LINES", "256"),
+    ):
+        monkeypatch.setenv(name, value)
+    for rvy in (False, True):
+        if rvy:
+            monkeypatch.setenv("FROST_RVY", "1")
+        else:
+            monkeypatch.delenv("FROST_RVY", raising=False)
+        for suffix in (".dcp", *fpga_build.STAGE_REPORTS):
+            (source / f"post_synth{suffix}").write_bytes(b"stage output")
+        fpga_build.copy_results_to_main_work(
+            source, dest, "post_synth.dcp", "post_synth"
+        )
+        config = json.loads((dest / fpga_build.X3_NETLIST_CONFIG_NAME).read_text())
+        assert config.get("rvy", 0) == int(rvy)
+        assert fpga_build.is_reference_x3_netlist(dest) == (not rvy)
+        assert fpga_build.require_x3_netlist_configuration(dest, 1, 30, 256, rvy=rvy)
+        assert not fpga_build.require_x3_netlist_configuration(
+            dest, 1, 30, 256, rvy=not rvy
+        )
+
+
+@pytest.mark.parametrize(
+    "options,environment,message",
+    (
+        (["--rvy", "--bram-program", "integer"], {}, "does not match an RVY design"),
+        (["--bram-program", "purecap"], {}, "does not match a design without RVY"),
+        ([], {"FROST_RVY": "1"}, "FROST_RVY=1 in the environment conflicts"),
+        ([], {"FROST_PURECAP": "1"}, "FROST_PURECAP=1 in the environment conflicts"),
+        (["--rvy"], {"FROST_PURECAP": "0"}, "FROST_PURECAP=0 in the environment"),
+    ),
+)
+def test_build_refuses_a_mismatched_pair_before_compiling(
+    options: list[str],
+    environment: dict[str, str],
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A mismatch stops the build as a usage error; nothing is compiled."""
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        sys, "argv", ["build.py", "vcu118", "--stop-after", "synth", *options]
+    )
+
+    def compile_firmware(*_args: Any, **_kwargs: Any) -> bool:
+        raise AssertionError("the BRAM program was compiled")
+
+    monkeypatch.setattr(fpga_build, "compile_hello_world", compile_firmware)
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def _write_generator(root: Path, *, rvy_mode: bool) -> None:
+    """Write a stand-in predecode image generator, with or without --rvy."""
+    script = root / fpga_build.IMEM_INIT_SCRIPT
+    script.parent.mkdir(parents=True, exist_ok=True)
+    option = 'parser.add_argument("--rvy", action="store_true")\n' if rvy_mode else ""
+    script.write_text(f"import argparse\nparser = argparse.ArgumentParser()\n{option}")
+
+
+@pytest.mark.parametrize("purecap", (False, True))
+def test_bram_program_compile_selects_the_build(
+    purecap: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Make is told the build, and a purecap build gets the RVY LLVM."""
+    (tmp_path / "sw/apps/bootrom").mkdir(parents=True)
+    _write_generator(tmp_path, rvy_mode=True)
+    llvm = tmp_path / "rvy-llvm"
+    (llvm / "bin").mkdir(parents=True)
+    (llvm / "bin/clang").write_text("#!/bin/sh\n")
+    (llvm / "bin/clang").chmod(0o755)
+    monkeypatch.setenv("RISCV_PREFIX", "riscv-none-elf-")
+    monkeypatch.setenv("FROST_PURECAP", "1" if purecap else "0")
+    monkeypatch.setenv("FROST_RVY", "1" if purecap else "0")
+    monkeypatch.setenv("FROST_RVY_LLVM", str(llvm))
+    # A simulation's setting must not reach the generator of a bitstream's images.
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1")
+    calls = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        calls.append((command, kwargs["env"], kwargs["cwd"]))
+        for assignment in command[2:]:
+            _name, value = assignment.split("=", maxsplit=1)
+            if "/" in value:  # an output file, not a setting such as MEM_CONFIG
+                Path(value).write_text("generated\n")
+        return fpga_build.subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(fpga_build.subprocess, "run", fake_run)
+    output = tmp_path / "work/hello_world"
+    assert fpga_build.compile_hello_world(tmp_path, output, 200_000_000, "bootrom")
+    ((command, environment, directory),) = calls
+    assert directory == tmp_path / "sw/apps/bootrom"
+    assert command[0] == "make" and "FPGA_CPU_CLK_FREQ=200000000" in command
+    assert environment["FROST_PURECAP"] == str(int(purecap))
+    assert environment["FROST_RVY"] == str(int(purecap))
+    assert "FROST_VERILATOR_EXTRA_ARGS" not in environment
+    assert f"VERILOG_HEX_FILE={output / 'sw.mem'}" in command
+    if purecap:
+        assert environment["FROST_RVY_LLVM"] == str(llvm)
+        assert environment["FROST_PURECAP_OBJCOPY"] == "riscv-none-elf-objcopy"
+    else:
+        assert "FROST_PURECAP_OBJCOPY" not in environment
+
+
+def test_purecap_bram_program_needs_the_rvy_llvm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without the RVY LLVM the purecap build fails; it never falls back."""
+    (tmp_path / "sw/apps/bootrom").mkdir(parents=True)
+    _write_generator(tmp_path, rvy_mode=True)
+    monkeypatch.setenv("RISCV_PREFIX", "riscv-none-elf-")
+    monkeypatch.setenv("FROST_PURECAP", "1")
+    monkeypatch.setenv("FROST_RVY", "1")
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("make ran without the RVY LLVM")
+
+    monkeypatch.setattr(fpga_build.subprocess, "run", fake_run)
+    assert not fpga_build.compile_hello_world(
+        tmp_path, tmp_path / "work", 200_000_000, "bootrom"
+    )
+    assert "needs the RVY LLVM" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("rvy,purecap", (("1", "0"), ("0", "1"), ("1", ""), ("", "1")))
+def test_predecode_images_and_program_of_different_designs_are_refused(
+    rvy: str,
+    purecap: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """RV64Y images of an integer program, or the reverse, are never built."""
+    (tmp_path / "sw/apps/bootrom").mkdir(parents=True)
+    _write_generator(tmp_path, rvy_mode=True)
+    monkeypatch.setenv("RISCV_PREFIX", "riscv-none-elf-")
+    monkeypatch.setenv("FROST_RVY", rvy)
+    monkeypatch.setenv("FROST_PURECAP", purecap)
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("make ran for a mismatched pair")
+
+    monkeypatch.setattr(fpga_build.subprocess, "run", fake_run)
+    assert not fpga_build.compile_hello_world(
+        tmp_path, tmp_path / "work", 200_000_000, "bootrom"
+    )
+    assert "RV64Y predecode images" in capsys.readouterr().err
+
+
+def test_rvy_build_needs_a_generator_with_the_rvy_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A generator that writes RV64C images only cannot serve an RVY design."""
+    (tmp_path / "sw/apps/bootrom").mkdir(parents=True)
+    _write_generator(tmp_path, rvy_mode=False)
+    monkeypatch.setenv("RISCV_PREFIX", "riscv-none-elf-")
+    monkeypatch.setenv("FROST_RVY", "1")
+    monkeypatch.setenv("FROST_PURECAP", "1")
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("make ran without an RV64Y image generator")
+
+    monkeypatch.setattr(fpga_build.subprocess, "run", fake_run)
+    assert not fpga_build.imem_generator_has_rvy_mode(tmp_path)
+    assert not fpga_build.compile_hello_world(
+        tmp_path, tmp_path / "work", 200_000_000, "bootrom"
+    )
+    assert "writes RV64C predecode images only" in capsys.readouterr().err
+    _write_generator(tmp_path, rvy_mode=True)
+    assert fpga_build.imem_generator_has_rvy_mode(tmp_path)
+
+
+def test_predecode_images_take_the_design_through_one_make_variable() -> None:
+    """common.mk hands the generator --rvy for FROST_RVY=1 and nothing otherwise."""
+    common_mk = (REPO_ROOT / "sw/common/common.mk").read_text()
+    assert fpga_build.IMEM_INIT_SCRIPT == "sw/common/generate_imem_predecode_init.py"
+    assert (
+        "IMEM_INIT_RVY_FLAG :=\nifeq ($(FROST_RVY),1)\nifneq ($(FROST_PURECAP),1)\n"
+        "$(error FROST_RVY=1 writes the memory images of an RVY design" in common_mk
+    )
+    assert (
+        f"IMEM_INIT_RVY_FLAG := {fpga_build.IMEM_INIT_RVY_OPTION}\nendif" in common_mk
+    )
+    assert (
+        "python3 $(IMEM_INIT_SCRIPT) $(VERILOG_HEX_FILE) $(IMEM_INIT_RVY_FLAG) \\"
+        in common_mk
+    )
+    # One generator call writes every instruction-memory image, and a change
+    # of design rebuilds them.
+    assert common_mk.count("python3 $(IMEM_INIT_SCRIPT)") == 1
+    assert common_mk.count("IMEM_INIT_RVY_FLAG := --rvy") == 1
+    assert "|IMEM_INIT_RVY_FLAG=$(IMEM_INIT_RVY_FLAG)" in common_mk
+    # Whether this checkout's generator has the mode decides whether an RVY
+    # bitstream can be built from it at all.
+    generator = (REPO_ROOT / fpga_build.IMEM_INIT_SCRIPT).read_text()
+    assert fpga_build.imem_generator_has_rvy_mode(REPO_ROOT) == ('"--rvy"' in generator)
+
+
+def test_rvy_reaches_synthesis_as_a_define_of_one() -> None:
+    """Synthesis defines FROST_RVY=1 for --rvy and nothing otherwise."""
+    step_tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
+    assert "set rvy [getenv_default FROST_RVY 0]" in step_tcl
+    assert "lappend current_verilog_defines FROST_RVY=1" in step_tcl
+    # The design is RVY whenever the macro is defined, so 0 is never defined,
+    # and the board keeps the internal tag setup.
+    assert "FROST_RVY=0" not in step_tcl
+    assert "FROST_RVY=$" not in step_tcl
+    assert "lappend current_verilog_defines FROST_RVY_EXTERNAL_TAGS" not in step_tcl
+    package = (REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv").read_text()
+    assert "`ifdef FROST_RVY\n  `define FROST_RVY_ON 1" in package
+    top = (REPO_ROOT / "hw/rtl/cpu_top/cpu_top.sv").read_text()
+    assert "define FROST_RVY as 1 for RVY, or leave it undefined" in top
+    # The software switch the BRAM program build reads.
+    common_mk = (REPO_ROOT / "sw/common/common.mk").read_text()
+    assert "ifeq ($(FROST_PURECAP),1)" in common_mk
+    # The purecap linker scripts of the two BRAM programs.
+    assert (REPO_ROOT / "sw/apps/bootrom/link_purecap.ld").is_file()
+    assert (REPO_ROOT / "sw/common/link_purecap.ld").is_file()
+
+
+def test_vcu118_clock_choices_are_the_board_mmcm_settings_up_to_the_rated_clock() -> (
+    None
+):
+    """--cpu-clock-hz offers the scalar MMCM settings at or below 200 MHz.
+
+    The vector build's fixed clock is its own setting, not a scalar choice.
+    """
+    clock_rtl = (REPO_ROOT / "boards/vcu118/vcu118_clock.sv").read_text()
+    case = re.search(r"case \(CPU_CLK_HZ\)\s*\n\s*([0-9_, ]+):", clock_rtl)
+    assert case is not None
+    settings = {int(value.replace("_", "")) for value in case[1].split(",")}
+    rated = fpga_build.BOARD_CONFIG["vcu118"]["clock_freq"]
+    choices = fpga_build.VCU118_CPU_CLOCK_HZ_CHOICES
+    vector = fpga_build.VCU118_VECTOR_CLOCK_FREQ
+    assert vector in settings
+    assert set(choices) == {hz for hz in settings if hz <= rated} - {vector}
+    # The loader accepts the same clocks for FROST_CPU_CLK_HZ.
+    assert _load_loader().VCU118_CPU_CLOCK_HZ_CHOICES == choices
+
+
+@pytest.mark.parametrize(
+    "options,environment,clock,exported",
+    (
+        ([], {}, 200_000_000, None),
+        ([], {"FROST_VCU118_CPU_CLK_HZ": ""}, 200_000_000, None),
+        (["--cpu-clock-hz", "200000000"], {}, 200_000_000, None),
+        (["--cpu-clock-hz", "100000000"], {}, 100_000_000, "100000000"),
+        (["--rvy", "--cpu-clock-hz", "100000000"], {}, 100_000_000, "100000000"),
+        (
+            ["--cpu-clock-hz", "100000000"],
+            {"FROST_VCU118_CPU_CLK_HZ": "100000000"},
+            100_000_000,
+            "100000000",
+        ),
+        # The vector build keeps its fixed clock and exports nothing.
+        (["--vector"], {}, 162_500_000, None),
+        (
+            ["--vector"],
+            {"FROST_VCU118_CPU_CLK_HZ": "162500000"},
+            162_500_000,
+            None,
+        ),
+    ),
+)
+def test_vcu118_cpu_clock_reaches_the_boot_rom_and_synthesis(
+    options: list[str],
+    environment: dict[str, str],
+    clock: int,
+    exported: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slower clock is exported for synthesis; the rated clock exports nothing."""
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
+    monkeypatch.setattr(
+        sys, "argv", ["build.py", "vcu118", "--stop-after", "synth", *options]
+    )
+    observed = []
+
+    def compile_firmware(
+        _root: Path, _output: Path, clock_hz: int, app_name: str = "hello_world"
+    ) -> bool:
+        observed.append(
+            (app_name, clock_hz, fpga_build.os.environ.get("FROST_VCU118_CPU_CLK_HZ"))
+        )
+        return False
+
+    monkeypatch.setattr(fpga_build, "compile_hello_world", compile_firmware)
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 1
+    assert observed == [("bootrom", clock, exported)]
+
+
+@pytest.mark.parametrize(
+    "board,options,environment,message",
+    (
+        ("x3", ["--cpu-clock-hz", "100000000"], {}, "only supported for vcu118"),
+        (
+            "vcu118",
+            [],
+            {"FROST_VCU118_CPU_CLK_HZ": "100000000"},
+            "FROST_VCU118_CPU_CLK_HZ=100000000 in the environment conflicts",
+        ),
+        ("vcu118", ["--cpu-clock-hz", "150000000"], {}, "invalid choice"),
+        ("vcu118", ["--cpu-clock-hz", "162500000"], {}, "invalid choice"),
+        (
+            "vcu118",
+            ["--vector", "--cpu-clock-hz", "100000000"],
+            {},
+            "--cpu-clock-hz is for the scalar build",
+        ),
+        (
+            "vcu118",
+            ["--vector", "--cpu-clock-hz", "200000000"],
+            {},
+            "--cpu-clock-hz is for the scalar build",
+        ),
+        (
+            "vcu118",
+            ["--vector"],
+            {"FROST_VCU118_CPU_CLK_HZ": "100000000"},
+            "FROST_VCU118_CPU_CLK_HZ=100000000 in the environment conflicts",
+        ),
+    ),
+)
+def test_vcu118_cpu_clock_refuses_other_boards_clocks_and_conflicts(
+    board: str,
+    options: list[str],
+    environment: dict[str, str],
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Nothing is compiled when the clock request cannot be built."""
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        sys, "argv", ["build.py", board, "--stop-after", "synth", *options]
+    )
+
+    def compile_firmware(*_args: Any, **_kwargs: Any) -> bool:
+        raise AssertionError("the BRAM program was compiled")
+
+    monkeypatch.setattr(fpga_build, "compile_hello_world", compile_firmware)
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_vcu118_cpu_clock_reaches_vivado_only_when_slower() -> None:
+    """Synthesis and the block design change only when the variable is set."""
+    step_tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
+    assert 'set vcu118_cpu_clk_hz [getenv_default FROST_VCU118_CPU_CLK_HZ ""]' in (
+        step_tcl
+    )
+    guarded = step_tcl.index('if {$vcu118_cpu_clk_hz ne ""} {')
+    generic = step_tcl.index(
+        "lappend synth_args -generic CPU_CLK_HZ=$vcu118_cpu_clk_hz"
+    )
+    assert guarded < generic
+    assert step_tcl.count("-generic CPU_CLK_HZ=$vcu118_cpu_clk_hz") == 1
+    # The vector build's own fixed CPU_CLK_HZ is the only other one.
+    assert step_tcl.count("-generic CPU_CLK_HZ=") == 2
+    assert step_tcl.count("-generic CPU_CLK_HZ=162500000 ") == 1
+    vector_refused = step_tcl.index("the vector build's CPU clock is fixed", guarded)
+    assert guarded < vector_refused < generic
+    bd_tcl = (REPO_ROOT / "fpga/build/vcu118_ddr_bd.tcl").read_text()
+    assert (
+        'set cpu_clk_hz [expr {$frost_vector eq "1" ? 162500000 : 200000000}]\n'
+        in bd_tcl
+    )
+    assert "set cpu_clk_hz $::env(FROST_VCU118_CPU_CLK_HZ)" in bd_tcl
+    top = (REPO_ROOT / "boards/vcu118/vcu118_frost.sv").read_text()
+    assert "parameter int unsigned CPU_CLK_HZ = 200_000_000," in top
+
+
+_BD_HARNESS = r"""
+proc create_bd_port {args} {
+    set index [lsearch -exact $args -freq_hz]
+    if {$index >= 0} {puts "CLOCK [lindex $args end] [lindex $args [expr {$index+1}]]"}
+    return [lindex $args end]
+}
+# The interface limits the design checks after validation.
+proc get_property {prop args} {expr {[string match CONFIG.NUM_READ_* $prop] ? 16 : 8}}
+proc unknown {cmd args} {
+    switch -- $cmd {
+        create_bd_design - create_bd_cell - create_bd_intf_port -
+        get_bd_ports - get_bd_pins - get_bd_intf_ports - get_bd_intf_pins -
+        get_bd_addr_spaces - get_bd_addr_segs {return [lindex $args end]}
+        set_property - connect_bd_net - connect_bd_intf_net - assign_bd_address -
+        exclude_bd_addr_seg - validate_bd_design - save_bd_design {return}
+        default {error "Unexpected command $cmd $args"}
+    }
+}
+source [lindex $argv 0]
+create_vcu118_ddr_bd
+"""
+
+
+@pytest.mark.parametrize(
+    "vector,clock_env,expected",
+    (
+        (None, None, 200_000_000),
+        ("0", None, 200_000_000),
+        ("1", None, 162_500_000),
+        (None, "100000000", 100_000_000),
+        ("0", "100000000", 100_000_000),
+        ("1", "100000000", "the vector build's CPU clock is fixed"),
+        ("1", "162500000", "the vector build's CPU clock is fixed"),
+        (None, "100000001", "divisible by 4"),
+    ),
+)
+def test_vcu118_block_design_takes_the_scalar_cpu_clock(
+    tmp_path: Path, vector: str | None, clock_env: str | None, expected: int | str
+) -> None:
+    """The block design's CPU and JTAG clocks follow a slower scalar clock only."""
+    harness = tmp_path / "bd.tcl"
+    harness.write_text(_BD_HARNESS)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("FROST_CPU_CLK_DIV", "FROST_VECTOR", "FROST_VCU118_CPU_CLK_HZ")
+    }
+    if vector is not None:
+        env["FROST_VECTOR"] = vector
+    if clock_env is not None:
+        env["FROST_VCU118_CPU_CLK_HZ"] = clock_env
+    result = subprocess.run(
+        ["tclsh", str(harness), str(REPO_ROOT / "fpga/build/vcu118_ddr_bd.tcl")],
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    if isinstance(expected, str):
+        assert result.returncode != 0
+        assert expected in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    assert f"CLOCK cpu_clk {expected}\n" in result.stdout
+    assert f"CLOCK jtag_clk {expected // 4}\n" in result.stdout
+
+
+def _load_loader() -> Any:
+    """Load the software loader without leaving its import paths installed."""
+    module_path = REPO_ROOT / "fpga/load_software/load_software.py"
+    spec = importlib.util.spec_from_file_location("frost_rvy_loader", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"could not load {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    original = sys.path.copy()
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = original
+    return module
+
+
+@pytest.mark.parametrize(
+    "vector,clock,accepted",
+    (
+        (None, "100000000", True),
+        (False, "100000000", True),
+        (True, "100000000", False),
+        (None, "200000000", True),
+        (False, "200000000", True),
+        (True, "200000000", False),
+        # The vector build's clock with --vector (no flag is the scalar build).
+        (None, "162500000", False),
+        (True, "162500000", True),
+        (False, "162500000", False),
+        (None, "150000000", False),
+        (False, "150000000", False),
+    ),
+)
+def test_loader_takes_the_scalar_clocks_and_the_fixed_vector_clock(
+    vector: bool | None, clock: str, accepted: bool
+) -> None:
+    """FROST_CPU_CLK_HZ names a scalar --cpu-clock-hz clock or the vector one."""
+    loader = _load_loader()
+    environment = {"FROST_CPU_CLK_HZ": clock}
+    if accepted:
+        assert loader.board_clock_freq("vcu118", environment, vector=vector) == (
+            int(clock),
+            True,
+        )
+    else:
+        with pytest.raises(ValueError, match="fixed CPU clock"):
+            loader.board_clock_freq("vcu118", environment, vector=vector)
+
+
+# The programs that this repository ports to purecap code: the boot stages and
+# the test programs. A later change to one of them can break that build alone.
+PURECAP_PROGRAMS = (
+    *("bootrom", "fsbl", "fsbl_standin_opensbi", "fsbl_standin_uboot"),
+    *("cap_test", "csr_rmw_test", "csr_test", "ddr_test", "fpu_test"),
+    *("hello_world", "imsic_csr_test", "isa_test", "l2_capacity_chase"),
+    *("memory_test", "rv64_amo_test", "smode_test", "sscofpmf_test", "sstc_test"),
+    *("sstvala_fault_test", "sstvala_test", "tomasulo_perf", "tomasulo_test"),
+    *("umode_test", "vec_mem_test", "zihpm_test"),
+)
+
+
+@pytest.mark.skipif(not RVY_LLVM, reason="FROST_RVY_LLVM is not set")
+@pytest.mark.parametrize("app", PURECAP_PROGRAMS)
+def test_purecap_programs_compile(app: str, tmp_path: Path) -> None:
+    """The ported programs build as purecap code."""
+    for part in ("common", "lib", f"apps/{app}"):
+        shutil.copytree(REPO_ROOT / "sw" / part, tmp_path / "sw" / part)
+    if app == "tomasulo_perf":
+        shutil.copytree(
+            REPO_ROOT / "sw/apps/tomasulo_test", tmp_path / "sw/apps/tomasulo_test"
+        )
+    objcopy = f"{fpga_build.default_riscv_prefix(REPO_ROOT)}objcopy"
+    result = subprocess.run(
+        ["make", "FROST_PURECAP=1", f"FROST_PURECAP_OBJCOPY={objcopy}", "sw.elf"],
+        cwd=tmp_path / "sw/apps" / app,
+        env=os.environ | {"FROST_RVY_LLVM": RVY_LLVM, "GENERATE_IMEM_INIT": "0"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert (tmp_path / "sw/apps" / app / "sw.elf").is_file()
+
+
+def test_no_program_gives_a_pointer_to_an_integer_operand() -> None:
+    """A purecap compiler refuses a pointer in an inline-assembly "r" operand.
+
+    PTR_ASM_REG (sw/lib/include/ptr_asm.h) is the operand for both builds. This
+    needs no RVY compiler, which CI does not have.
+    """
+    wrong = re.compile(r'"r"\s*\(\s*frost_ptr\s*\(')
+    found = [
+        str(path.relative_to(REPO_ROOT))
+        for path in (REPO_ROOT / "sw").rglob("*.[ch]")
+        if "arch_test" not in path.parts
+        and wrong.search(path.read_text(encoding="utf-8", errors="replace"))
+    ]
+    assert not found
+
+
+def test_purecap_firmware_tree_follows_the_cpu_clock() -> None:
+    """The purecap firmware's tree is the committed one at the rated clock only."""
+    purecap_mk = (REPO_ROOT / "sw/uboot/purecap.mk").read_text()
+    assert "FPGA_CPU_CLK_FREQ ?= 200000000" in purecap_mk
+    assert "ifeq ($(strip $(FPGA_CPU_CLK_FREQ)),200000000)" in purecap_mk
+    assert "--cpu-clock-hz $(strip $(FPGA_CPU_CLK_FREQ))" in purecap_mk

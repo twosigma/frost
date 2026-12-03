@@ -1255,6 +1255,35 @@ if {$step eq "synth"} {
             lappend current_verilog_defines $capacity_define
         }
     }
+    # build.py --rvy exports FROST_RVY=1 for the RVY design and leaves it unset
+    # otherwise. The design is RVY whenever the macro is defined, so it is
+    # defined only as 1 and never as 0. The board uses the internal tag setup
+    # (the tag controller), so FROST_RVY_EXTERNAL_TAGS is never defined here.
+    set rvy [getenv_default FROST_RVY 0]
+    if {$rvy ne "0" && $rvy ne "1"} {
+        error "FROST_RVY must be 1 or unset (got '$rvy')"
+    }
+    foreach existing_define $current_verilog_defines {
+        if {[string match FROST_RVY=* $existing_define] || $existing_define eq "FROST_RVY"} {
+            if {$rvy ne "1" || $existing_define ne "FROST_RVY=1"} {
+                error "Vivado already has a conflicting FROST_RVY define"
+            }
+        }
+    }
+    if {$rvy eq "1"} {
+        if {[lsearch -exact $current_verilog_defines FROST_RVY=1] < 0} {
+            lappend current_verilog_defines FROST_RVY=1
+        }
+        puts "RVY design (define FROST_RVY=1)"
+    }
+    # The design refuses this option with RVY (cpu_ooo). No build option sets it,
+    # but the fileset may already have it.
+    foreach existing_define $current_verilog_defines {
+        if {$rvy eq "1" && [regexp {^FROST_MOV_LOAD_STEER($|=)} $existing_define] &&
+            $existing_define ne "FROST_MOV_LOAD_STEER=0"} {
+            error "FROST_RVY=1 cannot be built with FROST_MOV_LOAD_STEER=1"
+        }
+    }
     # build.py --debug-ila compiles the fetch ILA mirrors in.
     if {[getenv_default FROST_DEBUG_ILA 0] eq "1" &&
         [lsearch -exact $current_verilog_defines FROST_DEBUG_FETCH_ILA] < 0} {
@@ -1335,10 +1364,34 @@ if {$step eq "synth"} {
             puts "X3 vector unit omitted (VECTOR=0, VECTOR_ADVERTISE=0)"
         }
     }
+    # The vector unit has no capability rules yet (cpu_top refuses RVY with
+    # VECTOR=1), so an RVY design is built without it: build.py --rvy exports
+    # FROST_VECTOR=0 on the X3 and is refused with --vector on the VCU118.
+    if {[getenv_default FROST_RVY 0] eq "1"} {
+        if {($board_name eq "x3" && $x3_vector ne "0") ||
+            ($board_name eq "vcu118" && [vcu118_vector_enabled] eq "1")} {
+            error "FROST_RVY=1 cannot be built with the vector unit (set FROST_VECTOR=0)"
+        }
+    }
     set cpu_clk_div [getenv_default FROST_CPU_CLK_DIV 1]
     if {$cpu_clk_div ne "1"} {
         lappend synth_args -generic CPU_CLK_DIV=$cpu_clk_div
         puts "CPU clock divider $cpu_clk_div (generic CPU_CLK_DIV)"
+    }
+    # build.py --cpu-clock-hz exports FROST_VCU118_CPU_CLK_HZ for a scalar
+    # VCU118 CPU clock below the rated one and leaves it unset otherwise; the
+    # board top takes it as CPU_CLK_HZ, which sets the MMCM and the UART and
+    # timer rates. The vector build sets its own fixed CPU_CLK_HZ below.
+    set vcu118_cpu_clk_hz [getenv_default FROST_VCU118_CPU_CLK_HZ ""]
+    if {$vcu118_cpu_clk_hz ne ""} {
+        if {$board_name ne "vcu118" || ![string is integer -strict $vcu118_cpu_clk_hz]} {
+            error "FROST_VCU118_CPU_CLK_HZ is a VCU118 clock in Hz (got '$vcu118_cpu_clk_hz' for $board_name)"
+        }
+        if {[vcu118_vector_enabled] eq "1"} {
+            error "FROST_VCU118_CPU_CLK_HZ is for the scalar build; the vector build's CPU clock is fixed"
+        }
+        lappend synth_args -generic CPU_CLK_HZ=$vcu118_cpu_clk_hz
+        puts "VCU118 CPU clock $vcu118_cpu_clk_hz Hz (generic CPU_CLK_HZ)"
     }
     # Profiling counters are a build option: build.py --perf-counters exports
     # FROST_PERF_COUNTERS and the board top takes it as PERF_COUNTERS.

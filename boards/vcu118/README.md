@@ -34,7 +34,13 @@ to use the board's cache geometry for the tests.
 
 `vcu118_clock.sv` generates the CPU and CPU/4 clocks with an MMCM driven by
 `SYSCLK1_300`. The default scalar build and the opt-in vector build each use a
-fixed clock configuration selected at synthesis.
+fixed clock configuration selected at synthesis: 200 MHz scalar, 162.5 MHz
+vector. A scalar design that does not close timing at 200 MHz can be built with
+`build.py vcu118 --cpu-clock-hz 100000000`, the MMCM's slower scalar setting;
+the board is then run with `FROST_CPU_CLK_HZ=100000000`, which the loader
+passes to the application build, and the purecap firmware is built with
+`FPGA_CPU_CLK_FREQ=100000000`, which also sets the device tree's clocks
+(`dts/gen_device_tree.py --cpu-clock-hz`). The vector build's clock is fixed.
 The DDR controller uses its independent reference input. The optional GTY
 CPU clock wrapper is outside the active board file list.
 The networking build generates the GTY and SGMII PCS/PMA cores.
@@ -417,6 +423,12 @@ built with that switch, remove both names from `riscv,isa` and
 `riscv,isa-extensions` in a copy of the vector DTS, compile the copy with
 `dtc -I dts -O dtb`, and pass the result to `make_flash_image.py --vector` as
 `--dtb`.
+
+`dts/frost_vcu118.dts` is also the description every other build's tree is
+generated from. `dts/gen_device_tree.py` holds what differs for each build
+(the extensions advertised, the memory size, the model string) and writes
+`dts/frost_vcu118_purecap.dts` for the RVY purecap build; after changing
+either, run `python3 boards/vcu118/dts/gen_device_tree.py --write`.
 
 Remove `--prepare-only` to program the selected VCU118 configuration flash.
 Use `--target-exact` and `--hw-server-url` to select a cable and server.
