@@ -551,8 +551,8 @@ target assertion, the dependency models and the paired installation schedules.
 
 The scalar unbounded result has a limited configuration and environment.
 `coherence_l1d_grant_line` below extends it to stream, zero and full-line
-stores together; neither covers four-way replacement, 32-byte home lines or
-link delays. The composed tasks below
+stores together for both 64-byte and 32-byte home lines; neither covers
+four-way replacement or link delays. The composed tasks below
 check directed dirty/probe/writeback and home-route histories separately. The
 existing standalone environment still supplies legal grant classes, atomic/probe
 serialization and the same-sector SC/writeback premise, along with CPU credit,
@@ -564,15 +564,17 @@ complete boundary proof is claimed here.
 
 `coherence_l1d_grant_line` proves the unchanged `p_grant_keeps_modified`
 assertion by unbounded induction with stream prefetching, `cbo.zero` writes
-and full-line stores enabled together (`ZERO_LINE=1`, `FULL_LINE=1`). The
-model is the scalar one otherwise: eight request endpoints, eight read slots,
-four store records, two write-back slots, one way, two 32-byte sets, 32-bit
-addresses, `TAG_BITS=2`, `HOME_LINE_BYTES=64`, `PREFETCH_PORT=1`,
-`GRANT_LAUNCH=1` and `WITHDRAW_ABSORBED_W=0`. Every input, including
-`i_write_zero`, `i_write_more` and `i_next_same`, is free under the same
-standalone interface assumptions, with the actual array, store buffer and
-endpoints connected and no cutpoints. Three proofs read one model, and each
-assumes only facts that an earlier one proves:
+and full-line stores enabled together (`ZERO_LINE=1`, `FULL_LINE=1`), for both
+`HOME_LINE_BYTES=64` (default) and `HOME_LINE_BYTES=32`. The model is the
+scalar one otherwise: eight request endpoints, eight read slots, four store
+records, two write-back slots, one way, two 32-byte sets, 32-bit addresses,
+`TAG_BITS=2`, `PREFETCH_PORT=1`, `GRANT_LAUNCH=1` and
+`WITHDRAW_ABSORBED_W=0`. Every input, including `i_write_zero`, `i_write_more`
+and `i_next_same`, is free under the same standalone interface assumptions,
+with the actual array, store buffer and endpoints connected and no cutpoints.
+For each home-line width (`owned_prove`/`snapshot_prove`/`prove` for 64 bytes
+and `owned_prove_32`/`snapshot_prove_32`/`prove_32` for 32 bytes), three
+proofs read one model, and each assumes only facts that an earlier one proves:
 
 - `owned_prove` (8-step induction) proves the 45 read and local ownership
   facts of `coh_l1d_stream_owned_prove` and five twin facts: only an owed twin
@@ -586,7 +588,9 @@ assumes only facts that an earlier one proves:
   the store buffer's own invariants on the outputs the controller reads (zero,
   twin, upper and full shapes, the last scalar's sector and a waiting twin).
   The twin lemmas place an owed twin at the head with its GetMZero endpoint in
-  Done, fix its lookup address, exclude a live PutM of its sector and keep a
+  Done (and restrict `twin_owed` to `HOME_LINE_BYTES == 64`, since owed twins
+  come only from `GrantMZero`, which the home issues only for 64-byte lines),
+  fix its lookup address, exclude a live PutM of its sector and keep a
   usable write-back slot. The pair lemmas show that a GetMZero endpoint holds
   its block's upper sector alone from acceptance until its twin installs: no
   other live endpoint holds that sector, no acquisition in progress or
@@ -606,9 +610,11 @@ Eight snapshot checks name the twin-line paths explicitly:
 `p_snap_ep_meta_2` and `p_snap_ep_meta_4` (endpoint 0's write-back
 reservation and its victim while its twin is owed), `p_snap_freeze_cons` and
 `p_snap_wb_tag` (a twin's victim freeze and Modified update) and
-`p_snap_op_wb_1` (a twin's record allocated after the look-ahead sample). With
-zero and full-line stores disabled each added term is constant, so the scalar
-tasks check the same assertions as before.
+`p_snap_op_wb_1` (for 64-byte home lines, a twin's record allocated after the
+look-ahead sample; for 32-byte home lines, twin allocation invalidates the
+sample so twins are checked too). With zero and full-line stores disabled each
+added term is constant, so the scalar tasks check the same assertions as
+before.
 
 Three cover tasks start the same model from reset. Each removes the
 assertions and ties some public inputs to constants: no probes, maintenance
@@ -629,18 +635,36 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 | `owned_prove` | 227 | 600 |
 | `snapshot_prove` | 970 | 2,400 |
 | `prove` | 469 | 1,200 |
+| `owned_prove_32` | 290 | 900 |
+| `snapshot_prove_32` | 732 | 2,400 |
+| `prove_32` | 297 | 1,200 |
 | `cover` | 213 | 600 |
 | `zero_cover` | 182 | 600 |
 | `hit_cover` | 750 | 1,800 |
 
-Each allowance exceeds 2.2 times its measurement. The dedicated 165-minute CI
-job reserves 7,200 seconds for these tasks and 600 for setup: 7,800 seconds,
-below its 7,920-second budget at 80%.
+Each allowance exceeds 2.2 times its measurement. The dedicated 165-minute
+64-byte CI job (`Coherence grant line ownership`) reserves 7,200 seconds for
+its six tasks and 600 for setup: 7,800 seconds, below its 7,920-second budget
+at 80%. The 110-minute 32-byte CI job (`Coherence grant line ownership 32`)
+reserves 4,500 seconds for its three proofs and 600 for setup: 5,100 seconds,
+below its 5,280-second budget at 80%.
 
-With `HOME_LINE_BYTES=32` the snapshot induction fails at `p_snap_op_wb_2`:
-in its counterexample the look-ahead holds a `cbo.zero` twin record as its
-candidate while a live write-back holds that sector. Whether a run from reset
-reaches that state is not known, so 32-byte home lines remain open.
+The earlier `HOME_LINE_BYTES=32` snapshot induction failure at
+`p_snap_op_wb_2` was a reset-reachable coherence bug: `coherence_l1d` did not
+invalidate `look_snapshot_valid_q` or `look_valid_q` on `store_twin_alloc`, so
+a `cbo.zero` twin allocated into a reused slot could look ahead with stale
+conflict bits while a dirty write-back for that sector remained live in
+`wb_live`, issue `GetMZero`, install zeros Modified alongside the live `PutM`,
+and later return stale data on probe absorption. Gating both valid registers
+with `!(HOME_LINE_BYTES != 64 && store_twin_alloc)` fixes the 32-byte
+configuration while keeping the 64-byte configuration cycle-identical (where
+twins are blocked from look-ahead). The closed-cluster regression
+`cbo_zero_twin_waits_for_live_writeback` in
+`verif/cocotb_tests/cache/test_coherence_cbo_zero.py` exercises the race
+directly, and `owned_prove_32`, `snapshot_prove_32` and `prove_32` now close
+the 32-byte unbounded induction chain on the same standalone one-way,
+eight-endpoint geometry; four-way replacement, delayed links and home
+composition remain outside these proofs.
 
 `coherence_grant_history` composes the production L1D, home, store buffer,
 arrays, endpoints and links for directed grant histories. The L1D has eight
@@ -2030,7 +2054,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherent_local_atomic` | Reduced production SQ, router, LQ, L1D, atomic guard and MEM completion path check local installation, reservation lifetime and bounded service through 100 cycles. LR creates the SC reservation; SC installation clears it. An unrelated same-set grant and invalidating probe compete with the local owner while a control-entry request is pending. The reduced program supplies translated, nonfaulting operands, ready prefix-store home channels and up to eight finite competing MEM completions, with no reset or fatal stop. Retirement eligibility is modeled with production hold equations; this is not a whole-CPU liveness proof. Covers local release, SC retirement before installation and control requests in each phase. Retirement and completion excerpts have source-equality checks |
 | `coherent_local_owners` | Abstract two-owner contract proves exclusive Modified permission, installation before peer observation, and invalidation cuts for reservations and observations surviving private eviction. Assumes the shared home routes cuts to all CPU holders before conflicting permission; it does not instantiate a second hart or its routing |
 | `coherence_l1d_grant` | Phase-qualified per-sector ownership closes the unchanged `p_grant_keeps_modified` assertion by unbounded two-step induction, with eight endpoints, one way, stream prefetching enabled and zero/full-line stores disabled. The model uses `HOME_LINE_BYTES=64`, `PREFETCH_PORT=1`, `GRANT_LAUNCH=1`, `WITHDRAW_ABSORBED_W=0` and `TAG_BITS=2`. It holds `i_write_zero` at 0 because `ZERO_LINE=0` removes the store buffer's `cbo.zero` path and requires a configuration that issues no zero writes, although the controller still inspects the input. It consumes the matching independently proved read/local ownership and snapshot facts, with the actual array and endpoints connected. A paired finite schedule checks returned and installed bytes for load, LR, AMO and SC; a separate cover reaches prefetch installation. Directed four-way/home-line/link/withdrawal and dirty/probe/writeback histories are checked separately by `coherence_grant_history`, home grant routes by `coherence_grant_routes`, and private-data home grant classes by `coherence_home_grant`. `coherence_l1d_grant_line` proves the same assertion with stream, zero and full-line stores together. Home-side atomic/probe serialization is proved by `coherence_home_serial`; eight-endpoint SC/writeback exclusion and delayed-link boundary composition remain open. |
-| `coherence_l1d_grant_line` | The unchanged `p_grant_keeps_modified` assertion holds by unbounded induction with stream prefetching, `cbo.zero` writes and full-line stores enabled together, on the scalar grant proof's geometry (eight endpoints, one way, two 32-byte sets, `TAG_BITS=2`) with `HOME_LINE_BYTES=64`, `PREFETCH_PORT=1`, `GRANT_LAUNCH=1` and `WITHDRAW_ABSORBED_W=0`. Every input, including the zero write and the store queue's hints, is free under the standalone interface assumptions; the array, store buffer and endpoints are the production modules, with no cutpoints. Three inductions on one model each assume only earlier results: `owned_prove` (8 steps) proves the 45 read and local ownership facts and five owed-twin facts, `snapshot_prove` (3 steps) proves 79 snapshot, store-record, twin and GetMZero pair-ownership facts, and `prove` (2 steps) proves the scalar proof's 26 grant-ownership assertions, including the target. Three cover tasks reach, from reset, the scalar load, LR, AMO and SC installations, a pending GetMZero pair beside another live endpoint, a twin installation and a non-store grant hitting its sector. Four-way replacement, 32-byte home lines, link delays and the standalone premises (grant classes, atomic/probe serialization, the SC/writeback premise, CPU contracts) are outside this proof. |
+| `coherence_l1d_grant_line` | The unchanged `p_grant_keeps_modified` assertion holds by unbounded induction with stream prefetching, `cbo.zero` writes and full-line stores enabled together, on the scalar grant proof's geometry (eight endpoints, one way, two 32-byte sets, `TAG_BITS=2`) with both `HOME_LINE_BYTES=64` and `HOME_LINE_BYTES=32`, `PREFETCH_PORT=1`, `GRANT_LAUNCH=1` and `WITHDRAW_ABSORBED_W=0`. Every input, including the zero write and the store queue's hints, is free under the standalone interface assumptions; the array, store buffer and endpoints are the production modules, with no cutpoints. For each home-line width, three inductions on one model each assume only earlier results: `owned_prove` / `owned_prove_32` (8 steps) prove the 45 read and local ownership facts and five owed-twin facts, `snapshot_prove` / `snapshot_prove_32` (3 steps) prove 79 snapshot, store-record, twin and GetMZero pair-ownership facts, and `prove` / `prove_32` (2 steps) prove the scalar proof's 26 grant-ownership assertions, including the target. Three 64-byte cover tasks reach, from reset, the scalar load, LR, AMO and SC installations, a pending GetMZero pair beside another live endpoint, a twin installation and a non-store grant hitting its sector. Four-way replacement, link delays and the standalone premises (grant classes, atomic/probe serialization, the SC/writeback premise, CPU contracts) are outside this proof. |
 | `coherence_grant_history` | Eighteen directed cover/BMC pairs compose the actual L1D, home, store buffer, arrays, endpoints and links with eight L1D endpoints and stream, zero and full-line stores enabled together. They check returned bytes, complete installation images and the original non-store-grant/Modified predicate without assumptions. Histories cover borrowed-pair completion under dirty-victim pressure, zero-store arrival and pending-record conflicts, older upper-sector demand, attached prefetch demand, snapshot/clean/flush/regrant, writeback ordering, LR/AMO and absorbed-write SC, including withdrawal. The borrowed-pair matrix spans one/four L1D ways, 32/64-byte home lines and zero/two link stages; the home has one way and 512 bytes. Basic histories check 400 frames with completion required by 380; replacement variants check 800 with completion by 780. Byte values come from two arbitrary bases and an arbitrary watched dword, not independent arbitrary values in every lane. These bounded histories do not generalize the scalar unbounded theorem |
 | `coherence_grant_routes` | A directed 200-frame cover/BMC pair checks primary-fill forwarding, non-primary waiter wakeup, redispatch and a resident home-engine grant for two private reads to one cold 64-byte home line. The real L1D has eight endpoints, one way and stream, zero and full-line stores enabled; the home has one way and 512 bytes, with no link stages. Checks both returned reads, both complete installation images and the non-store-grant/Modified predicate against an arbitrary 512-bit memory image and watched dword, with zero assumptions. Requires all paths to complete by frame 180; this is bounded coverage of the scheduled history |
 | `coherence_home_grant` | Unbounded grant-class proofs for the six private-data L1D request opcodes (`port_class == 0`): `GetS`, `LoadReserved`, `GetM`, `Atomic`, `GetMZero` and `StoreConditional`, on non-error results and grants. Other opcodes are outside `p_contract_*` because `allowed()` accepts them by default; the original home assertions remain active. Uses 32/64-byte home lines, three completions, two engines, two fills, one way and two resident lines, with full addresses and arbitrary data; `ULTRA = 0`, `PREFETCH_SLOTS = 0` and `FAST_TAG_LAUNCH = 0`. Separate three-step proofs establish twelve buffer/way-index bounds under the original reset, fatal-stop, Put-alignment and pending-memory-response assumptions. Four-step consumers assume only those proved bounds and retain all original home assertions while checking grant classes and four completion-selector bounds. Five covers per line size reach load, LR, AMO, successful SC and zero-store grants; they have no dedicated `GetM` or `GrantFail` witness. Home-side atomic/probe serialization is proved by `coherence_home_serial`; eight-endpoint SC/writeback exclusion and delayed-link boundary composition remain open |
