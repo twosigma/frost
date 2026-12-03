@@ -372,11 +372,12 @@ async def test_split_rs_slot2_same_family_allocates_second_entry(dut: Any) -> No
 
 @cocotb.test()
 async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -> None:
-    """Mixed fence/store pairs keep all eight entries and a contiguous store burst."""
+    """Mixed fence/store pairs retain every packet at memory-station capacity."""
     dut_if = await setup_test(dut)
     dut_if.set_commit_hold(True)
     producer = await dut_if.dispatch(AllocationRequest(pc=0x2000))
     stores = []
+    packets_in_order = []
 
     async def enqueue(*ops: str) -> None:
         packets = []
@@ -391,6 +392,7 @@ async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -
                 )
             )
             packets.append((op, tag))
+            packets_in_order.append((instr_op_value(op), tag))
             if op == "STORE":
                 stores.append(tag)
         for lane, (op, tag) in enumerate(packets):
@@ -413,10 +415,10 @@ async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -
                 mem_size=3,
             )
         await step_and_clear_dispatch(dut_if)
-        assert_rs_counts(dut_if, {RS_MEM: len(stores)})
+        assert_rs_counts(dut_if, {RS_MEM: len(packets_in_order)})
         assert dut_if.sq_count == len(stores)
 
-    for _ in range(3):
+    for _ in range(2):
         await enqueue("STORE", "STORE")
     await enqueue("FENCE", "STORE")
     await enqueue("STORE", "FENCE_I")
@@ -433,20 +435,20 @@ async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -
         issue = dut_if.read_rs_issue_for(RS_MEM)
         if issue["valid"]:
             tag = issue["rob_tag"]
-            assert issue["op"] == OP_SW
-            assert issue["src1_value"] == 0x2400
+            if issue["op"] == OP_SW:
+                assert issue["src1_value"] == 0x2400
             assert issue["src2_value"] == 0xB000 + tag
             assert issue["imm"] == 8 * tag
-            issued.append(tag)
+            issued.append((issue["op"], tag))
             issue_cycles.append(cycle)
-    assert issued == stores
+    assert issued == packets_in_order
     assert issue_cycles == list(range(issue_cycles[0], issue_cycles[0] + 8))
     assert_rs_counts(dut_if, {})
 
 
 @cocotb.test()
 async def test_split_fences_retain_retirement_ordering(dut: Any) -> None:
-    """Removing fences from split MEM_RS dispatch preserves serialization."""
+    """Split fence issue preserves store draining and instruction synchronization."""
     dut_if = await setup_test(dut)
     await check_fence_retirement(dut_if, split=True)
 

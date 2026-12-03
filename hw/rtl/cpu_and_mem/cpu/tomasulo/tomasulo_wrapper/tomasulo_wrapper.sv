@@ -3544,18 +3544,15 @@ module tomasulo_wrapper #(
   end
 `endif
 
-  // FENCE and FENCE.I complete at ROB allocation. The serializer handles
-  // their store drain and instruction synchronization, so they need no
-  // memory issue slot. SFENCE.VMA still delivers its address and ASID
-  // operands through this station.
+  // Preserve the dispatcher's memory class and allocation intent for both
+  // slots. FENCE and FENCE.I may occupy an ordinary issue slot; their ROB
+  // completion, store drain and synchronization remain serializer duties.
   always_comb begin
     mem_rs_dispatch         = SPLIT_RS_DISPATCH ? i_mem_rs_dispatch : i_rs_dispatch;
-    mem_rs_dispatch.valid   = mem_rs_dispatch_valid &&
-        mem_rs_dispatch.op != riscv_pkg::FENCE && mem_rs_dispatch.op != riscv_pkg::FENCE_I;
+    mem_rs_dispatch.valid   = mem_rs_dispatch_valid;
 
     mem_rs_dispatch_2       = SPLIT_RS_DISPATCH ? i_mem_rs_dispatch_2 : '0;
-    mem_rs_dispatch_2.valid = mem_rs_dispatch_valid_2 &&
-        mem_rs_dispatch_2.op != riscv_pkg::FENCE && mem_rs_dispatch_2.op != riscv_pkg::FENCE_I;
+    mem_rs_dispatch_2.valid = mem_rs_dispatch_valid_2;
   end
 
   // Once the SQ has fewer than two free slots, keep ready memory operations
@@ -3594,9 +3591,7 @@ module tomasulo_wrapper #(
       .i_oldest_ready(mem_oldest_ready_q),
       .i_dispatch(mem_rs_dispatch),
       .i_dispatch_2(mem_rs_dispatch_2),
-      .i_intent_1(mem_rs_intent_1 &&
-                  mem_rs_dispatch.op != riscv_pkg::FENCE &&
-                  mem_rs_dispatch.op != riscv_pkg::FENCE_I),
+      .i_intent_1(mem_rs_intent_1),
       .o_full(mem_rs_full_w),
       .o_full_for_2(mem_rs_full_for_2_w),
       .i_cdb(mem_rs_cdb_0),

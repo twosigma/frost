@@ -23,7 +23,7 @@ from .tomasulo_interface import RS_MEM, TomasuloInterface, instr_op_value
 
 
 async def check_fence_retirement(dut_if: TomasuloInterface, *, split: bool) -> None:
-    """Fences bypass MEM_RS while preserving store drain and cache sync."""
+    """Fence issue does not complete store drain or instruction synchronization."""
     dut = dut_if.dut
     for instruction_fence in (False, True):
         await dut_if.reset_dut()
@@ -50,16 +50,26 @@ async def check_fence_retirement(dut_if: TomasuloInterface, *, split: bool) -> N
         await dut_if.step()
         dut_if.clear_rs_dispatch()
         dut_if.clear_split_rs_dispatch()
-        assert dut_if.rs_count_for(RS_MEM) == 0
+        assert dut_if.rs_count_for(RS_MEM) == 1
         assert dut_if.rob_count == 1
 
         dut_if.set_fu_ready(RS_MEM, True)
         dut_if.set_commit_hold(False)
+        fence_issues = []
         for _ in range(8):
             await dut_if.step()
             assert not dut_if.commit_valid, "fence committed before stores drained"
-            assert not dut_if.rs_issue_valid_for(RS_MEM)
+            issue = dut_if.read_rs_issue_for(RS_MEM)
+            if issue["valid"]:
+                assert issue["rob_tag"] == tag
+                assert issue["op"] == instr_op_value(
+                    "FENCE_I" if instruction_fence else "FENCE"
+                )
+                fence_issues.append(issue)
             assert not dut.o_fence_i_sync_req.value
+        assert len(fence_issues) == 1
+        assert dut_if.rs_count_for(RS_MEM) == 0
+        assert dut_if.sq_count == 0
 
         dut.i_coherent_store_pending.value = 0
         if instruction_fence:

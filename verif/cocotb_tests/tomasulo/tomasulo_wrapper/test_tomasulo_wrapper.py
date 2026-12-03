@@ -8491,6 +8491,6 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
 
 @cocotb.test()
 async def test_fences_retain_retirement_ordering(dut: Any) -> None:
-    """Fences bypass shared MEM_RS dispatch but still drain stores and sync."""
+    """Shared fence issue preserves store draining and instruction synchronization."""
     dut_if, _ = await setup_test(dut)
     await check_fence_retirement(dut_if, split=False)

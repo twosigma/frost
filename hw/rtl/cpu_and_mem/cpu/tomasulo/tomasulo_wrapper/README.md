@@ -84,12 +84,12 @@ station reports full and full-for-2 status to dispatch; for FP_RS the
 wrapper adds its one-entry dispatch buffer to that count. The LQ and SQ
 allocate from the MEM_RS packets of both slots, slot 1 first.
 
-The wrapper removes `FENCE` and `FENCE.I` from MEM_RS dispatch and its slot-1
-allocation intent. These instructions are complete at ROB allocation; the
-ROB serializer performs their store drain and instruction synchronization.
-They consume neither a memory station entry nor an issue slot, including
-when fetched speculatively past a branch. `SFENCE.VMA` still enters MEM_RS
-to deliver its address and ASID operands to the ROB.
+The wrapper preserves the dispatcher's memory class and slot-1 allocation
+intent, including `FENCE` and `FENCE.I`. Each fence consumes a memory station
+entry and an issue slot, but no LQ or SQ entry. These instructions are complete
+at ROB allocation; the ROB serializer performs their store drain and
+instruction synchronization. `SFENCE.VMA` delivers its address and ASID
+operands through MEM_RS to the ROB.
 The shared and split dispatch tests check store draining, instruction sync,
 SFENCE operand capture, and mixed fence/store pairs at MEM_RS capacity.
 
