@@ -119,6 +119,18 @@ Next, extend the proofs and reach the uncovered schedules below.
 Evaluate optional whole-SoC control-signal toggle coverage using the
 [coverage report](tests/README.md#coverage) before extending its CI use.
 
+The unbounded L1D grant-ownership proofs (`coherence_l1d_grant`,
+`coherence_l1d_grant_line`) still rest on standalone interface premises that
+no composition discharges for eight endpoints: atomic/probe serialization (no
+same-address probe while a home atomic is granted, and a checked SC's read
+probe keeping its identity), the same-sector SC/write-back exclusion, which
+`coherence_sc_wa` proves for one endpoint only, and their composition through
+delayed links. Four-way replacement and 32-byte home lines are outside them
+too. With 32-byte home lines the combined model's snapshot induction fails at
+`p_snap_op_wb_2`, where the look-ahead holds a `cbo.zero` twin record whose
+sector a live write-back holds; a bounded run from reset should decide whether
+that state is reachable before any lemma is added for it.
+
 Unbounded proofs of the remaining eight-endpoint L1D control checks,
 including the hit path's slot and answer checks and the prefetch acquisition
 window checks, need more endpoint protocol lemmas, such as that a failing or
@@ -172,8 +184,9 @@ them without `opt`: `coherence_read_capture.sby`) run a plain `memory_map`.
 Planned: `-keepdc` in those files, re-measured.
 `rs_payload_twin.sby` starts both copies from a zero state; `immu_bare.sby`
 runs `opt -purge`; the store-home BMCs run `peepopt`, and both its compact
-covers and `coherence_sc_wa.sby`'s covers run `abc` and
-`opt -keepdc -mux_bool -fine`, which merges equal multiplexer output bits;
+covers, `coherence_sc_wa.sby`'s covers and the grant history's pending cover
+run `abc` and `opt -keepdc -mux_bool -fine`, which merges equal multiplexer
+output bits;
 the load-queue capture checks run `abc` after cutting every flip-flop; and
 the AXI bridge's partitions map their assertions with a file of their own. In
 files named above, the L1D conflict proofs run `opt -full` and `sat` after

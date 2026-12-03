@@ -53,6 +53,12 @@
     },
     "recorded-local-rs-int-equiv": {
       "description": "Successful pinned-container runs recorded in formal/README.md and tests/test_rs_int_equiv.py at 59e56214fde838e27f8f1f7872865ec8fbf4a72a."
+    },
+    "recorded-local-grant-cover-fix": {
+      "description": "Successful pinned-container runs recorded in formal/README.md at dced10c3cb1aca2641752c4549d872d0998b395a."
+    },
+    "local-grant-line": {
+      "description": "Successful pinned-container SBY elapsed seconds for the coherence_l1d_grant_line tasks introduced by 8ed2cb9e074381aa83e64b944884c19170929050, recorded in formal/README.md and test_l1d_grant_line_induction_contract. Where a task ran more than once with the same model and input profile, the slowest completed run is kept."
     }
   },
   "measurements": {
@@ -1165,8 +1171,8 @@
       "source": "recorded-local-grant-histories"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_pending_cover]": {
-      "seconds": 589,
-      "source": "recorded-local-grant-histories"
+      "seconds": 155,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_snapshot_bmc]": {
       "seconds": 232,
@@ -2181,6 +2187,30 @@
       "seconds": 900,
       "source": "recorded-local-grant"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_cover]": {
+      "seconds": 213,
+      "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_hit_cover]": {
+      "seconds": 750,
+      "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_owned_prove]": {
+      "seconds": 227,
+      "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_prove]": {
+      "seconds": 469,
+      "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_snapshot_prove]": {
+      "seconds": 970,
+      "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_zero_cover]": {
+      "seconds": 182,
+      "source": "local-grant-line"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_prefetch_cover]": {
       "seconds": 72,
       "source": "recorded-local-grant"
@@ -2662,16 +2692,16 @@
       "source": "ci-46749865194"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_free_pressure]": {
-      "seconds": 1560,
-      "source": "local-proof-additions"
+      "seconds": 830,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_free_pressure_hi]": {
-      "seconds": 1570,
-      "source": "local-proof-additions"
+      "seconds": 839,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_free_siblings]": {
-      "seconds": 1575,
-      "source": "local-proof-additions"
+      "seconds": 927,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_pressure]": {
       "seconds": 199.46,
