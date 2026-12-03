@@ -47,6 +47,12 @@ checks the original compressed encoding in `mtval` for reserved neighbors.
 The decompressor bench compares all 65,536 inputs with a specification oracle
 and the Python predecode mirror.
 
+The `ssstateen_test` application checks all eight Smstateen/Ssstateen CSRs
+in M, S and U, every WARL bit, reset, all write forms, independent SE gates,
+AIA selector permissions, absent H/high halves and denied-write effects.
+Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
+the Interrupts shard for both memory tiers and in the DDR toggle partition.
+
 ## Fast checks
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test` and
@@ -2114,7 +2120,7 @@ The Generic and checks synthesis shard compares the portable flow
 the generic `SYNTHESIS` view of `hw/rtl/frost.f`. Both elaborate the
 default `platform_top`. Before loading the cuts, each case checks both
 elaboration logs for their respective Verilog-2005 and SLANG frontend
-execution headers. The cases cover `soc_top`, `tage_history`, `dmmu`,
+execution headers. The cases cover `soc_top`, `tage_history`, `dmmu`, `branch_jump_unit`,
 `axi_mux`, `fetch_btb_2w`, `lq_coherence_port`, `store_queue`,
 `coherence_home_completions`, `cpu_ooo`, `coherence_l1d`, `load_queue`, and
 `coherence_home`. Each case selects an instance from that hierarchy to

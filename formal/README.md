@@ -1383,8 +1383,8 @@ cycle followed by a legal input protocol. The tables note the assumptions and
 limits most likely to matter; the module's `ifdef FORMAL` block states its
 full environment.
 
-Equivalence targets check logic that is written in a restructured form to
-meet the 322 MHz CPU clock: computed ahead for each value of a late signal,
+Equivalence targets check logic that is written in a restructured form:
+computed ahead for each value of a late signal,
 split into parallel scans, or built from Xilinx LUT primitives. The proof
 keeps a plain reference expression beside the fast one, under a proof define
 in the module (for example `SQ_LIVE_COUNT_LOCAL_PROOF`) or in a harness here,

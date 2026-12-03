@@ -1361,9 +1361,10 @@ module frost_rvfi_platform #(
     logic cached_fetch_fault1, cached_fetch_fault1_page;
     logic cached_fetch_valid;
     logic cached_fetch_valid_next;
-    // Local copy of fetch_provider's publish-valid register, for timing.
-    // It captures the same value on the same edge.
+    // Local copy of fetch_provider's registered readiness. Publication also
+    // observes the current invalidation, before the register clears.
     (* keep = "true", max_fanout = 16 *)logic cached_fetch_valid_local_q;
+    logic cached_fetch_valid_local;
     logic low_bram_response_valid;
     logic low_bram_pipeline_stall_q;
 
@@ -1376,6 +1377,7 @@ module frost_rvfi_platform #(
       if (rst_core || fence_i_flush) cached_fetch_valid_local_q <= 1'b0;
       else cached_fetch_valid_local_q <= cached_fetch_valid_next;
     end
+    assign cached_fetch_valid_local = cached_fetch_valid_local_q && !fence_i_flush;
 
     // The low address pins (PA bits [15:0], retargeted only by
     // i_address_retarget) may finish a held low request on a low-to-high
@@ -1444,7 +1446,7 @@ module frost_rvfi_platform #(
     // payload selects switch together; served tags remain provider-local.
     assign fetch_high_transition = fetch_high_valid_q ^ fetch_pa0_is_cached;
     assign instruction_valid = fetch_high_transition ? 1'b0 :
-                               (fetch_high_valid_q ? cached_fetch_valid_local_q :
+                               (fetch_high_valid_q ? cached_fetch_valid_local :
                                 low_bram_response_valid);
     assign instruction_fault0 = fetch_high_valid_q ? cached_fetch_fault0 : bram_fetch_fault0_q;
     assign instruction_fault0_page = fetch_high_valid_q ? cached_fetch_fault0_page :
@@ -1478,7 +1480,7 @@ module frost_rvfi_platform #(
     always_ff @(posedge i_clk) begin
       if (reset_seen_q && !rst_core) begin
         p_cached_fetch_valid_timing_twin_exact :
-        assert (cached_fetch_valid_local_q == cached_fetch_valid);
+        assert (cached_fetch_valid_local == cached_fetch_valid);
         p_fetch_high_pc_metadata_select_aligned :
         assert (fetch_high_pc_metadata_q == fetch_high_valid_q);
       end
