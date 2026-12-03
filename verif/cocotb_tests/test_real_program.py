@@ -5920,6 +5920,13 @@ async def test_real_program(dut: Any) -> None:
         vector_watch = VectorMemoryWatch(dut)
         cocotb.start_soon(vector_watch.run())
 
+    crypto_watch = None
+    if app_name == "vec_crypto_irq_test":
+        from cocotb_tests.vector.crypto_irq_watch import CryptoIrqWatch
+
+        crypto_watch = CryptoIrqWatch(dut)
+        cocotb.start_soon(crypto_watch.run())
+
     # The architecture-test runner names the low-BRAM bytes that hold the
     # signature once the program passes, as "address:length" in hex, and the
     # file to write them to (tests/test_arch_compliance.py).
@@ -6042,6 +6049,8 @@ async def test_real_program(dut: Any) -> None:
             full_line_watch.verify(cocotb.log)
         if vector_watch is not None:
             vector_watch.verify()
+        if crypto_watch is not None:
+            crypto_watch.verify()
         if cmo_watch is not None:
             cmo_watch.verify()
 

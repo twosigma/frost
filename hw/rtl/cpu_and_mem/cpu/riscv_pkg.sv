@@ -3359,7 +3359,7 @@ package riscv_pkg;
     logic slot2_pred_taken;  // Slot-2 BTB predicted-taken accepted (the 1-bubble redirect)
   } if_width_events_t;
 
-  // Integer arithmetic served by the element sequencer in vec_int_exec.
+  // Instruction forms served by the auxiliary integer executor, vec_int_exec.
   // Width, register-group, overlap and vstart rules are checked separately.
   function automatic logic vector_int_extra_ok(input logic [31:0] insn);
     logic [5:0] f6;
@@ -3807,8 +3807,8 @@ package riscv_pkg;
 
       // Instructions that don't need RS (dispatch directly to Reorder Buffer).
       // SRET and DRET ride the MRET machinery.
-      // VTOX, VTOF, VARITH_F, VARITH_C, VLOAD and VSTORE complete from the vector unit at
-      // the ROB head.
+      // VARITH_F, VARITH_C, VLOAD and VSTORE complete from the vector unit at
+      // the ROB head; VTOX and VTOF complete in its off-head path.
       JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_F, VARITH_C, VLOAD, VSTORE:
       get_rs_type = RS_NONE;
 

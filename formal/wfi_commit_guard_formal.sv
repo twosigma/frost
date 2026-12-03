@@ -22,13 +22,27 @@ module wfi_commit_guard_formal (
     input logic i_head_stored_ready,
     input logic i_slot1_ready,
     input logic i_unrelated_commit_hold,
+    input logic i_csr_commit_fire,
+    input logic i_trap_mret_commit_hold_q,
+    input logic i_trap_pending,
+    input logic i_mret_start,
+    input logic i_trap_drain_wait,
+    input logic i_coherent_head_protected,
+    input logic i_step_done_set,
+    input logic i_step_done_q,
+    input logic i_step_armed_q,
+    input logic i_coherent_retire_hold,
+    input logic i_fatal_stop,
     input logic i_jal_mispredict_retired,
     input logic i_commit_recovery,
     input logic i_full_flush,
 
-    input logic i_debug_allows_seed,
-    input logic i_higher_arm_d,
-    input logic i_wfi_arm_q,
+    input logic        i_debug_allows_seed,
+    input logic        i_higher_arm_d,
+    input logic        i_wfi_resume_seed,
+    input logic        i_wfi_arm_q,
+    input logic [63:0] i_rob_trap_pc,
+    input logic [63:0] i_interrupt_resume_pc,
 
     input logic i_valid_wfi_head,
     input logic i_slot1_retires,
@@ -41,6 +55,9 @@ module wfi_commit_guard_formal (
     input logic i_early_flush_request
 );
   logic reset_seen = 1'b0;
+  logic hold_from_trap_mret_q = 1'b0;
+  logic hold_from_step_q = 1'b0;
+  logic hold_from_drain_q = 1'b0;
 
   typedef enum logic [1:0] {
     RetirementOpen,
@@ -60,15 +77,36 @@ module wfi_commit_guard_formal (
     else reference_window <= RetirementOpen;
   end
 
+  // Decompose cpu_ooo's registered trap_mret_commit_hold_q by its three
+  // disjoint source classes using the same clear condition (i_rst || flush_all).
+  always_ff @(posedge i_clk) begin
+    if (i_rst || i_full_flush) begin
+      hold_from_trap_mret_q <= 1'b0;
+      hold_from_step_q      <= 1'b0;
+      hold_from_drain_q     <= 1'b0;
+    end else begin
+      hold_from_trap_mret_q <= i_trap_pending || i_mret_start;
+      hold_from_step_q      <= i_step_done_set || i_step_done_q;
+      hold_from_drain_q     <= i_trap_drain_wait && !i_coherent_head_protected;
+    end
+  end
+
   // The early redirect closes retirement in its own cycle, before the
   // registered backend flush takes over.
   wire registered_window_open = reference_window == RetirementOpen;
   wire reference_open = registered_window_open && !i_early_redirect;
   wire flush_pending = i_commit_recovery || i_full_flush || i_partial_flush;
   wire early_recovery_idle = !i_early_recovery_hold && !i_early_flush_request;
+  wire early_backend_flush = i_partial_flush && !i_commit_recovery && !i_full_flush;
   wire jal_redirect = i_commit_redirect && i_jal_mispredict_retired;
   wire wfi_otherwise_ready = i_legal_head_wfi && i_head_stored_ready && i_serializer_ready &&
       !i_unrelated_commit_hold;
+  // Retirement holds that preserve a waiting legal WFI at the ROB head:
+  // interrupt/store drain wait, younger-branch early recovery/flush, post-SC
+  // coherence retirement hold, and fatal stop. Seeding WFI PC+4 while these
+  // hold retirement is intentional so a subsequent trap takeover saves PC+4.
+  wire wfi_preserved_hold = hold_from_drain_q || i_early_recovery_hold || early_backend_flush ||
+      i_coherent_retire_hold || i_fatal_stop;
 
   always_ff @(posedge i_clk) begin
     if (reset_seen && !i_rst) begin
@@ -95,16 +133,52 @@ module wfi_commit_guard_formal (
 
   always_ff @(posedge i_clk) begin
     if (i_rst) reset_seen <= 1'b1;
-    // The mux selects a registered arm. Use the ROB gate from the edge
-    // that captured this arm and its head.
-    if (reset_seen && i_wfi_arm_q) p_wfi_arm_passes_slot1_gate : assert ($past(i_slot1_ready));
+
+    // Inductive invariants on cpu_ooo's real hold and single-step registers.
+    if (reset_seen) begin
+      p_wfi_hold_decomp :
+      assert (i_trap_mret_commit_hold_q ==
+              (hold_from_trap_mret_q || hold_from_step_q || hold_from_drain_q));
+      p_wfi_step_done_implies_armed : assert (!i_step_done_q || i_step_armed_q);
+      p_wfi_step_hold_implies_armed_or_flush :
+      assert (!hold_from_step_q || i_step_armed_q || i_full_flush);
+
+      // Higher-priority resume arms (trap/xRET, slot-2, slot-1 commit) always
+      // suppress the WFI arm on the next cycle.
+      if ($past(i_higher_arm_d)) p_wfi_higher_arm_blocks_wfi_arm : assert (!i_wfi_arm_q);
+    end
+
+    // The mux selects a registered arm. Use the ROB gate from the edge that
+    // captured this arm and its head: outside holds that intentionally preserve
+    // a waiting head WFI, slot 1 was ready; unconditionally, the seeded head
+    // was a legal non-discarded WFI and interrupt_resume_pc carries its PC+4.
+    if (reset_seen && i_wfi_arm_q) begin
+      if (!$past(wfi_preserved_hold)) p_wfi_arm_passes_slot1_gate : assert ($past(i_slot1_ready));
+      p_wfi_arm_legal_not_discarded :
+      assert ($past(
+          i_legal_head_wfi && !i_full_flush && !i_commit_recovery && i_debug_allows_seed &&
+          !i_higher_arm_d
+      ));
+      p_wfi_arm_saves_successor : assert (i_interrupt_resume_pc == $past(i_rob_trap_pc) + 64'd4);
+    end
 
     if (reset_seen && !i_rst) begin
-      // Isolate the recovery and full-flush retirement gates.
-      a_other_commit_causes_idle : assume (!i_unrelated_commit_hold && early_recovery_idle);
-      // A legal WFI completes at allocation and has no held result. The
-      // serializer can still wait for an interrupt.
+      // Surrounding contracts of blackboxed dispatch/commit_actions/trap_unit:
+      // 1. CSR dispatch serialization prevents a following WFI from occupying
+      //    the ROB head during csr_commit_fire.
+      a_csr_serializes_wfi : assume (!(i_csr_commit_fire && i_legal_head_wfi));
+      // 2. An exceptional head or xRET stays pinned at the ROB head until
+      //    flush_all discards younger entries, so trap_pending, mret_start, and
+      //    their registered hold never coincide with a legal head WFI.
+      a_trap_mret_owns_head :
+      assume (!((i_trap_pending || i_mret_start || hold_from_trap_mret_q) && i_legal_head_wfi));
+      // 3. A legal WFI completes at allocation and has no held result. The
+      //    serializer can still wait for an interrupt.
       if (i_legal_head_wfi) a_wfi_complete : assume (i_head_stored_ready);
+
+      // Illegal, flushed, commit-recovering, or debug/stepped heads never seed.
+      if (!i_legal_head_wfi || i_full_flush || i_commit_recovery || !i_debug_allows_seed)
+        p_wfi_discarded_or_illegal_no_seed : assert (!i_wfi_resume_seed);
 
       c_wfi_arm : cover (i_wfi_arm_q);
       // Cover each blocked head with the higher-priority arms idle.
@@ -113,6 +187,19 @@ module wfi_commit_guard_formal (
         cover (i_commit_recovery && !i_full_flush && $past(i_jal_mispredict_retired));
         c_wfi_head_in_full_flush : cover (i_full_flush && !i_commit_recovery);
       end
+      // Witness preserved-WFI holds that intentionally allow seeding while
+      // blocking retirement, plus free CSR commits, illegal WFI, and step hold.
+      c_wfi_arm_during_drain_hold :
+      cover (i_wfi_arm_q && $past(hold_from_drain_q) && !$past(i_slot1_ready));
+      c_wfi_arm_during_early_recovery :
+      cover (i_wfi_arm_q && $past(i_early_recovery_hold) && !$past(i_slot1_ready));
+      c_wfi_arm_during_early_flush :
+      cover (i_wfi_arm_q && $past(early_backend_flush) && !$past(i_slot1_ready));
+      c_wfi_csr_commit_fire_active : cover (i_csr_commit_fire);
+      c_wfi_illegal_head_no_seed :
+      cover (i_valid_wfi_head && !i_legal_head_wfi && !i_wfi_resume_seed);
+      c_wfi_step_hold_blocks_seed :
+      cover (i_legal_head_wfi && hold_from_step_q && !i_wfi_resume_seed);
     end
   end
 endmodule
@@ -125,14 +212,28 @@ bind cpu_ooo wfi_commit_guard_formal wfi_guard (
     .i_slot1_ready(u_tomasulo.u_rob.commit_ready_early),
     .i_unrelated_commit_hold(i_fatal_stop || csr_commit_fire || trap_mret_commit_hold_q ||
                             coherent_retire_hold || vec_commit_hold),
+    .i_csr_commit_fire(csr_commit_fire),
+    .i_trap_mret_commit_hold_q(trap_mret_commit_hold_q),
+    .i_trap_pending(trap_pending),
+    .i_mret_start(mret_start),
+    .i_trap_drain_wait(trap_drain_wait),
+    .i_coherent_head_protected(coherent_head_protected),
+    .i_step_done_set(step_done_set),
+    .i_step_done_q(step_done_q),
+    .i_step_armed_q(step_armed_q),
+    .i_coherent_retire_hold(coherent_retire_hold),
+    .i_fatal_stop(i_fatal_stop),
     .i_jal_mispredict_retired(rob_commit_misprediction_raw && rob_commit_comb.is_jal &&
                               !rob_commit_comb.is_wfi),
     .i_commit_recovery(mispredict_recovery_pending),
     .i_full_flush(flush_all),
     .i_debug_allows_seed(!csr_debug_mode && !step_armed_q),
     .i_higher_arm_d(trap_or_xret_taken || rob_commit_2_valid_raw || rob_commit_valid_raw),
+    .i_wfi_resume_seed(wfi_resume_seed),
     // Use the registered selects in interrupt_resume_pc's priority order.
     .i_wfi_arm_q(resume_wfi_q && !(resume_take_q || resume_commit_2_q || resume_commit_q)),
+    .i_rob_trap_pc(rob_trap_pc),
+    .i_interrupt_resume_pc(interrupt_resume_pc),
     .i_valid_wfi_head(head_valid && rob_head_is_wfi),
     .i_slot1_retires(rob_commit_valid_raw),
     .i_serializer_ready(!u_tomasulo.u_rob.commit_stall_for_retire),
