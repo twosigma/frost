@@ -1335,6 +1335,42 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
         include_in_pytest=False,
     ),
+    "rva23_priv_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="rva23_priv_test",
+        nic_mac_clocks=False,
+        description=(
+            "RVA23 T6/T8: Sstvecd BASE and trap dispatch, Sstvala exact values, "
+            "Ssu64xl execution, Sscounterenw writes and access gates"
+        ),
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+    ),
+    "rva23_vm_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="rva23_vm_test",
+        nic_mac_clocks=False,
+        description=(
+            "RVA23 T4/T6/T7: Ssccptr cached PTEs at all Sv39 levels, "
+            "Svade A/D matrix, Sstvala page faults and Svinval DTLB/ITLB ordering"
+        ),
+        verilator_extra_args=(
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+        ),
+        extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+    ),
     "sstvala_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
