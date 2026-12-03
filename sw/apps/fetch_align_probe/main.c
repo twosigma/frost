@@ -1,11 +1,12 @@
 /*
  * Copyright (c) 2026 John Goodacre.
  *
- * Fetch-alignment probe. The decoupled front end steps sequential fetch by
- * 8 bytes; an odd-word entry used to keep odd windows, one in four straddling
+ * Fetch-alignment probe. With fixed 8-byte sequential steps, an odd-word
+ * entry used to keep odd windows, one in four straddling
  * two lines and waiting for both. With realignment at the line boundary, every
  * entry streams at the even-entry rate once it reaches the next line.
- * Each stream runs twice and the second (L1I-warm) run is timed.
+ * Each stream runs twice and reports the second run. fa_time issues fence.i
+ * before each run, so the instruction cache is invalidated before measurement.
  * FETCH_ALIGN_LIMITS turns the cached-DDR comparison into a pass/fail check:
  * each entry within 1/16 + 48 cycles of the even entry.
  */

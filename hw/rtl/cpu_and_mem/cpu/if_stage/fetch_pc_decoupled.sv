@@ -31,9 +31,9 @@
  *   arm 6: keep PC when neither F0 launch nor collapsed accept fires
  *   arm 7: spanning-branch BTB target completion
  *   arm 8: F0 fast-BTB taken prediction
- *   arm 13: sequential next window: o_pc + 8, or o_pc + 4 from the last word
- *           of a FETCH_LINE_BYTES line (a short window), so windows realign
- *           to 8 bytes at the line boundary
+ *   arm 13: sequential next window: the word-aligned PC + 8, or + 4 from
+ *           the last word of a FETCH_LINE_BYTES line (a short window), so
+ *           windows realign to 8 bytes at the line boundary
  *
  * Reset loads o_pc from i_boot_addr at the flop only.
  */
