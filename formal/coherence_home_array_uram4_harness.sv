@@ -153,7 +153,7 @@ module coherence_home_array_uram4_harness #(
 `endif
   logic f_known_q = 1'b0;
   logic [7:0] f_value_q;
-  logic [DATA_READ_LATENCY:0] f_check_q, f_open_q;
+  logic [DATA_READ_LATENCY:0] f_check_q, f_open_q, f_was_spec_q;
   logic [7:0] f_expected_q[DATA_READ_LATENCY+1];
   wire [SetBits-1:0] f_set = f_row[SetBits-1:0];
   wire [WayBits-1:0] f_way = WayBits'(f_row >> SetBits);
@@ -216,9 +216,10 @@ module coherence_home_array_uram4_harness #(
     end
 
     if (i_rst) begin
-      f_known_q <= 1'b0;
-      f_check_q <= '0;
-      f_open_q  <= '0;
+      f_known_q    <= 1'b0;
+      f_check_q    <= '0;
+      f_open_q     <= '0;
+      f_was_spec_q <= '0;
     end else begin
       if (dut.update_fire && dut.write_row == f_row && i_update_mask[f_byte]) begin
         f_known_q <= 1'b1;
@@ -227,11 +228,13 @@ module coherence_home_array_uram4_harness #(
       f_check_q[0] <= f_known_q &&
           ((dut.read_fire && dut.read_row == f_row) || (dut.spec_fire && dut.tag_raddr == f_set));
       f_open_q[0] <= dut.spec_fire;
+      f_was_spec_q[0] <= dut.spec_fire;
       f_expected_q[0] <= f_value_q;
       for (int stage = 1; stage <= DATA_READ_LATENCY; stage++) begin
         f_check_q[stage] <= f_check_q[stage-1] && !(f_open_q[stage-1] && dut.resolve &&
             !(i_resp_keep && o_resp_way == f_way));
         f_open_q[stage] <= f_open_q[stage-1] && !dut.resolve;
+        f_was_spec_q[stage] <= f_was_spec_q[stage-1];
         f_expected_q[stage] <= f_expected_q[stage-1];
       end
       if (f_known_q && dut.resolve && o_resp_spec && dut.set_q == f_set)
@@ -243,6 +246,14 @@ module coherence_home_array_uram4_harness #(
         p_uram4_read_valid : assert (o_read_valid);
         p_uram4_read_byte : assert (o_read_data[8*f_byte+:8] == f_expected_q[DATA_READ_LATENCY]);
       end
+      c_uram4_watched_byte_returned :
+      cover (f_check_q[DATA_READ_LATENCY] && !f_open_q[DATA_READ_LATENCY] &&
+             !f_was_spec_q[DATA_READ_LATENCY] && o_read_valid &&
+             f_expected_q[DATA_READ_LATENCY] != 8'h00);
+      c_uram4_kept_spec_byte_returned :
+      cover (f_check_q[DATA_READ_LATENCY] && !f_open_q[DATA_READ_LATENCY] &&
+             f_was_spec_q[DATA_READ_LATENCY] && o_read_valid &&
+             f_expected_q[DATA_READ_LATENCY] != 8'h00);
     end
 
     if (i_rst || !o_init_done || !dut.row_contended || i_update_tag ||
@@ -256,6 +267,8 @@ module coherence_home_array_uram4_harness #(
       f_write_wait_q <= dut.update_fire ? '0 : f_write_wait_q + 1'b1;
       p_uram4_read_wait : assert (int'(f_read_wait_q) < ServiceBound);
       p_uram4_write_wait : assert (int'(f_write_wait_q) < ServiceBound);
+      c_uram4_contended_read_wait : cover (f_read_wait_q != '0);
+      c_uram4_contended_write_wait : cover (f_write_wait_q != '0);
     end
 
     if (i_rst || !o_init_done || !i_update_valid || !i_update_tag ||
@@ -267,6 +280,7 @@ module coherence_home_array_uram4_harness #(
     else begin
       f_tag_wait_q <= dut.update_fire ? '0 : f_tag_wait_q + 1'b1;
       p_uram4_tag_wait : assert (int'(f_tag_wait_q) < TagServiceBound);
+      c_uram4_tag_update_wait : cover (f_tag_wait_q != '0);
     end
 
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
@@ -278,6 +292,7 @@ module coherence_home_array_uram4_harness #(
             {o_resp_token, o_resp_hit, o_resp_available, o_resp_two_available, o_resp_way,
              o_resp_addr, o_resp_state}
         ));
+        c_uram4_resp_stalled_held : cover (o_resp_valid);
       end
     end
   end

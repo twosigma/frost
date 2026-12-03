@@ -289,7 +289,8 @@ def formal_task_key(
     The key holds the .sby text (with its [files] lines in sorted order),
     the path and content of every [files] entry, and the task's declared
     define inputs. An entry must be one path to a regular file inside the
-    repository. A task that replays its witnesses also keys its Python runner.
+    repository. Witness replays and projection checks also key their helpers
+    and any production sources read outside the SBY file list.
     """
     if not tools_id:
         raise ReuseKeyError("no tool image identity given")
@@ -320,6 +321,17 @@ def formal_task_key(
             raise ReuseKeyError(f"missing formal source projection: {projection_name}")
         runner = canonical_digest(
             {"main": runner, "projection": {projection_name: projection_digest}}
+        )
+    if projection_inputs := sby_config.zvkt_vtox_projection_inputs(sby_path):
+        projection_digests = {}
+        for projection_input in projection_inputs:
+            input_name = relative(projection_input, root)
+            input_digest = cache.digest(projection_input)
+            if input_digest is None:
+                raise ReuseKeyError(f"missing formal projection input: {input_name}")
+            projection_digests[input_name] = input_digest
+        runner = canonical_digest(
+            {"main": runner, "projection_inputs": projection_digests}
         )
     try:
         sections = dict(sby_config.source(sby_path).sections)

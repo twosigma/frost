@@ -1010,7 +1010,7 @@
         "RVA23S64"
       ],
       "status": "implemented",
-      "note": "Structural implementation; complete latency attestation remains open.",
+      "note": "Execution-unit and CDB-interface relational proofs; whole-core dependent-use qualification remains open.",
       "enable": {
         "parameters": {},
         "condition": "Always present in the selected core.",
@@ -1032,12 +1032,14 @@
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/tomasulo/fu_shims/test_int_muldiv_shim.py"
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_muldiv_shim.py",
+          "formal/zkt_scalar.sby",
+          "formal/zkt_products.sby"
         ],
         "routes": [
           "T10"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "Execution-unit results and assumptions are documented in formal/operand_independence.md; whole-core retirement/dependent-use noninterference remains open."
       }
     },
     {
@@ -1177,7 +1179,7 @@
         "RVA23S64"
       ],
       "status": "implemented",
-      "note": "Local paired-latency evidence; complete core acceptance remains open.",
+      "note": "Relational integer, crypto, FP slide-one, off-head VMV.X.S and group-scheduling proofs; whole-core dependent-use qualification remains open.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -1188,7 +1190,10 @@
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_int_lane.sv",
           "hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv",
-          "hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv"
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv"
         ]
       },
       "advertisement": {
@@ -1204,12 +1209,17 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/vector/test_vec_integer_exec.py",
-          "verif/cocotb_tests/vector/test_vec_crypto_exec.py"
+          "verif/cocotb_tests/vector/test_vec_crypto_exec.py",
+          "formal/zvkt_lane.sby",
+          "formal/zvkt_exec.sby",
+          "formal/zvkt_group.sby",
+          "formal/zvkt_vtox.sby",
+          "tests/test_zvkt_vtox_projection.py"
         ],
         "routes": [
           "T10"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "Execution-unit results and architectural control exemptions are documented in formal/operand_independence.md; whole-core retirement/dependent-use noninterference remains open."
       }
     },
     {
@@ -1701,7 +1711,8 @@
       "tests": {
         "existing": [
           "sw/apps/vm_test/main.c",
-          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py"
+          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
+          "sw/apps/rva23_vm_test/main.c"
         ],
         "routes": [
           "T7"
@@ -1740,7 +1751,8 @@
         "existing": [
           "sw/apps/ptw_coherence_test/main.c",
           "sw/apps/ptw_bus_fault_test/main.c",
-          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py"
+          "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
+          "sw/apps/rva23_vm_test/main.c"
         ],
         "routes": [
           "T7",
@@ -1777,7 +1789,8 @@
       "tests": {
         "existing": [
           "sw/apps/smode_test/main.c",
-          "verif/cocotb_tests/control/test_trap_unit.py"
+          "verif/cocotb_tests/control/test_trap_unit.py",
+          "sw/apps/rva23_priv_test/main.c"
         ],
         "routes": [
           "T6"
@@ -1815,7 +1828,9 @@
           "sw/apps/sstvala_test/main.c",
           "sw/apps/sstvala_fault_test/main.c",
           "verif/testrig/traces/sstvala_illegal.S",
-          "verif/testrig/traces/access_fault_tval.S"
+          "verif/testrig/traces/access_fault_tval.S",
+          "sw/apps/rva23_priv_test/main.c",
+          "sw/apps/rva23_vm_test/main.c"
         ],
         "routes": [
           "T6",
@@ -1853,7 +1868,8 @@
         "existing": [
           "sw/apps/zihpm_test/main.c",
           "sw/apps/sscofpmf_test/main.c",
-          "verif/testrig/traces/hpm_counters.S"
+          "verif/testrig/traces/hpm_counters.S",
+          "sw/apps/rva23_priv_test/main.c"
         ],
         "routes": [
           "T8"
@@ -1934,7 +1950,8 @@
       "tests": {
         "existing": [
           "sw/apps/svinval_test/main.c",
-          "verif/testrig/traces/svinval_sstc.S"
+          "verif/testrig/traces/svinval_sstc.S",
+          "sw/apps/rva23_vm_test/main.c"
         ],
         "routes": [
           "T7"
@@ -2118,7 +2135,8 @@
       "tests": {
         "existing": [
           "verif/testrig/traces/ssu64xl_uxl.S",
-          "sw/apps/umode_test/main.c"
+          "sw/apps/umode_test/main.c",
+          "sw/apps/rva23_priv_test/main.c"
         ],
         "routes": [
           "T6"
