@@ -107,10 +107,14 @@ module zvkt_group_formal #(
   if (!IDLE_FP_UNITS) begin : gen_fp_lanes_empty
     always_ff @(posedge i_clk) begin
       if (started && !rst) begin
-        assert (!gen_copy[0].dut.u_fp_exec.u_lane.entry_valid_q && gen_copy[0].dut.u_fp_exec.u_lane.select_valid_q == 0);
-        assert (!gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.entry_valid_q && gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0);
-        assert (!gen_copy[1].dut.u_fp_exec.u_lane.entry_valid_q && gen_copy[1].dut.u_fp_exec.u_lane.select_valid_q == 0);
-        assert (!gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.entry_valid_q && gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0);
+        assert (!gen_copy[0].dut.u_fp_exec.u_lane.entry_valid_q &&
+                gen_copy[0].dut.u_fp_exec.u_lane.select_valid_q == 0);
+        assert (!gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.entry_valid_q &&
+                gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0);
+        assert (!gen_copy[1].dut.u_fp_exec.u_lane.entry_valid_q &&
+                gen_copy[1].dut.u_fp_exec.u_lane.select_valid_q == 0);
+        assert (!gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.entry_valid_q &&
+                gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0);
       end
     end
   end
@@ -126,14 +130,19 @@ module zvkt_group_formal #(
       assert (gen_copy[1].dut.u_int_exec.we_q == 0);
       assert (gen_copy[1].dut.u_fp_exec.state == 0);
       assert (gen_copy[1].dut.u_fp_exec.o_flags_valid == 0);
-      // The idle FP executor keeps no context, beat or pending write (and,
-      // below, no lane element), so its embedded checks and outputs stay quiet.
+      // The idle FP executor keeps no context, beat or pending write (and, in
+      // the block above, no lane element), so its embedded checks and outputs
+      // stay quiet.
       assert (gen_copy[0].dut.u_fp_exec.u_contexts.valid_q == 0);
       assert (gen_copy[0].dut.u_fp_exec.tag_count_q == 0);
-      assert (!gen_copy[0].dut.u_fp_exec.return_valid_q && !gen_copy[0].dut.u_fp_exec.stream_we_q && !gen_copy[0].dut.u_fp_exec.broadcast_pending_q);
+      assert (!gen_copy[0].dut.u_fp_exec.return_valid_q &&
+              !gen_copy[0].dut.u_fp_exec.stream_we_q &&
+              !gen_copy[0].dut.u_fp_exec.broadcast_pending_q);
       assert (gen_copy[1].dut.u_fp_exec.u_contexts.valid_q == 0);
       assert (gen_copy[1].dut.u_fp_exec.tag_count_q == 0);
-      assert (!gen_copy[1].dut.u_fp_exec.return_valid_q && !gen_copy[1].dut.u_fp_exec.stream_we_q && !gen_copy[1].dut.u_fp_exec.broadcast_pending_q);
+      assert (!gen_copy[1].dut.u_fp_exec.return_valid_q &&
+              !gen_copy[1].dut.u_fp_exec.stream_we_q &&
+              !gen_copy[1].dut.u_fp_exec.broadcast_pending_q);
       assert (gen_copy[1].dut.u_crypto_exec.state == 0);
       assert (gen_copy[0].dut.seq_valid_q == gen_copy[1].dut.seq_valid_q);
       assert (gen_copy[0].dut.seq_started_q == gen_copy[1].dut.seq_started_q);

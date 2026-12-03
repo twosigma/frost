@@ -3810,8 +3810,7 @@ package riscv_pkg;
       // VARITH_C, VLOAD and VSTORE complete from the vector unit at the ROB
       // head; VTOX and VTOF complete in its off-head path. VARITH_F captures
       // its scalar operand through FP_RS (above).
-      JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_C, VLOAD, VSTORE:
-      get_rs_type = RS_NONE;
+      JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_C, VLOAD, VSTORE: get_rs_type = RS_NONE;
 
       default: get_rs_type = RS_INT;  // Default fallback
     endcase

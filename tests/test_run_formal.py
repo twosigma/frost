@@ -2771,7 +2771,14 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_fp_stream.sby",
         "Vector FP destination tags, write data, byte enables and flags remain owned through drain and reset with both VRF read latencies.",
-        tasks=("prove", "cover", "prove_reg", "cover_reg", "ring_cover", "ring_cover_reg"),
+        tasks=(
+            "prove",
+            "cover",
+            "prove_reg",
+            "cover_reg",
+            "ring_cover",
+            "ring_cover_reg",
+        ),
     ),
     FormalTarget(
         "fp_engine_twin.sby",
@@ -5016,7 +5023,10 @@ SBY_TASKS = [
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
-    ("ring_cover", "Vector FP full destination ring, searched from just below its depth"),
+    (
+        "ring_cover",
+        "Vector FP full destination ring, searched from just below its depth",
+    ),
     ("ring_cover_reg", "Vector FP full destination ring with registered VRF read data"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
