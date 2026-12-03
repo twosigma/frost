@@ -3133,6 +3133,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("COCOTB_MAX_CYCLES", "3000000"),
         ),
     ),
+    "fetch_align_probe": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="fetch_align_probe",
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        description=(
+            "Straight-line 32-bit streams from cached DDR entered at word 1, word 7 and "
+            "halfwords 28 and 30 run at the even-entry rate (fetch realigns at the line)"
+        ),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DFETCH_ALIGN_LIMITS"),
+            ("COCOTB_MAX_CYCLES", "3000000"),
+        ),
+    ),
     "ptw_coherence_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
