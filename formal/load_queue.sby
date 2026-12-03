@@ -18,20 +18,20 @@ cover_port1_amo port1_amo smt_mode
 
 [options]
 # Allowances are about 2.2 times each task's time on a development host
-# (formal/README.md); the Load queue CI job holds their sum.
-bmc: timeout 1800
+# (formal/README.md); the two Load queue CI jobs hold their sum.
+bmc: timeout 2400
 bmc_no_prepare_busy: timeout 2100
 bmc_probe_launch: timeout 3000
-bmc_core_config: timeout 2400
+bmc_core_config: timeout 3000
 bmc_age_order: timeout 3000
-cover: timeout 600
+cover: timeout 1200
 cover_depth14: timeout 1500
-cover_no_prepare_busy: timeout 600
+cover_no_prepare_busy: timeout 1200
 cover_no_prepare_busy_depth14: timeout 1500
-cover_probe_launch: timeout 600
+cover_probe_launch: timeout 2100
 cover_probe_launch_depth14: timeout 1500
 cover_core_config: timeout 2700
-prove_pre_match: timeout 300
+prove_pre_match: timeout 420
 prove_cached_slots: timeout 300
 prove_port1_amo: timeout 300
 cover_port1_amo: timeout 420
@@ -62,7 +62,14 @@ cover_port1_amo: mode cover
 cover_port1_amo: depth 14
 
 [engines]
-bmc_mode: abc bmc3 -g
+# In the core configuration, eight holders make the registered sector-hold
+# checks (p_sector_hold_exact, p_sector_hold_covers) too hard for Glucose from
+# frame 4 on; CaDiCaL proves all 12 frames of the same model, assertions and
+# depth.
+bmc: abc bmc3 -g
+bmc_no_prepare_busy: abc bmc3 -g
+bmc_probe_launch: abc bmc3 -g
+bmc_core_config: abc bmc3 -c
 d14_cover: btor btormc
 smt_mode: smtbmc boolector
 
@@ -122,6 +129,12 @@ bmc_mode: techmap
 bmc_mode: opt -fast -keepdc
 bmc_mode: setundef -anyseq
 bmc_mode: opt_clean
+# vcd_sim replays each cover witness with Yosys sim, which never settles when
+# two write ports of one memory write a word with different data on the same
+# clock edge, as mwp_dist_ram's live-value table does when its highest port
+# wins. With memories mapped to registers, that priority is logic that the
+# replay evaluates once per cycle.
+d14_cover: memory_map -keepdc
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
