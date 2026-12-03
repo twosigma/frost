@@ -47,6 +47,9 @@
     },
     "recorded-local-grant-histories": {
       "description": "Successful pinned-container runner durations retained in formal/README.md and tests/test_run_formal.py on main at dbefa4ee2d246134985ef178c66a45b583cd9591 (PR #648)."
+    },
+    "local-current-main-649": {
+      "description": "Successful pytest call durations from single-task sequential invocations (each run alone) in the pinned frost image (frost:toolchain-linux) on 2026-12-03, using the merged proof models at bea9a23112b2152aa84f4b0451889307e9b1e519 (matching main 6d8b088c5ffbc43fd0db256f3288e5bef6649828 after PR #649). No reuse markers were enabled."
     }
   },
   "measurements": {
@@ -1526,6 +1529,10 @@
       "seconds": 256.91,
       "source": "local-current-main"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_prove]": {
+      "seconds": 192.21,
+      "source": "local-current-main-649"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_bmc]": {
       "seconds": 366.36,
       "source": "ci-46807564232"
@@ -1597,6 +1604,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_ways4_cover]": {
       "seconds": 38.28,
       "source": "local-current-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_ways4_prove]": {
+      "seconds": 197.89,
+      "source": "local-current-main-649"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_dispatch_cover]": {
       "seconds": 52.51,
