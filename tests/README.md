@@ -1818,17 +1818,34 @@ active elements only, and one flags pulse per instruction that raises a flag
 and none for one that raises none. They also check consecutive element
 launches, register-wide broadcasts without lane transactions, legal widening
 and narrowing aliases, sequential reductions, and reset with live elements
-followed by a new instruction, with both VRF read configurations.
-Each configuration retains 13,260 reference cases and adds 180 directed
-widening cases with either `vs1` or `vs2` occupying the highest registers of
-the destination group: 80,640 cases across all six configurations. The
-original 2,112 initiation-interval checks remain unchanged. The core program
-also checks OPFVF traps for FS Off, VS Off, reserved `frm` and nonzero `vstart`.
+followed by a new instruction, with both VRF read configurations. FP32/FP64
+ordered and unordered sums additionally check four/five clocks between dependent
+launches within each captured register group, including masked reductions.
+Directed sum cases cover all rounding modes, signed special values, cancellation,
+alignment, ties, subnormals, overflow, and all-inactive signaling-NaN seeds.
+Reset during each ordered and unordered sum form cancels a pending third addition
+after earlier results have accumulated flags; a fresh reduction checks that no
+partial result or flag survives. Widening sums retain exact
+conversion and sequential rounding; inactive elements preserve the accumulator
+and raise no flags.
+Each configuration retains 13,260 reference cases and adds 900 directed sum
+cases and 180 directed widening cases with either `vs1` or `vs2` occupying the
+highest registers of the destination group: 86,040 cases across all six
+configurations. The original 2,112 initiation-interval checks remain unchanged.
+The core program also checks OPFVF traps for FS Off, VS Off, reserved `frm` and
+nonzero `vstart`.
 Its implementation-specific broadcast cases write the three standalone cursor
 overflow values to `vstart`, verify truncation to `clog2(VLEN)` bits, and check
 that each nonzero stored restart traps before modifying the destination or
 flags. These cases run at VLEN 128, 256 and 512; Spike omits the CPU-specific
 CSR truncation and restart policy checks.
+`vec_ordered_add32` and `vec_ordered_add64` compare the dedicated add pipeline
+and the existing FMA add operation against SoftFloat. Directed signed special
+values, all five rounding modes, every relevant alignment distance, rounding
+ties with even and odd retained LSBs, both alignment operand orders, both
+cancellation sign orders and the finite-to-infinite rounding boundary complement
+60,000 random pairs per format. The bench
+checks valid on every clock, including bubbles and reset with pending results.
 The `vec_fp_stream` formal target checks destination and flag ownership in the
 production vector FP executor with arbitrary ordered lane returns. Its unbounded
 proof and eleven reachability covers run with both VRF read latencies and include
@@ -2853,12 +2870,12 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The three jobs contain 410 benches and keep the six `cpu_top_*` cases,
+The three jobs contain 412 benches and keep the six `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases and
 `directed_traps` in C. The expanded FP reference benches put
 `vec_fp_exec_v512` in B and `vec_fp_exec_reg_v512` in C. The current counts are
-213 in A, 182 in B and 15 in C; all 410 benches run exactly once, leaving at
-least 47 minutes of headroom below the 288-minute ceiling in every job.
+215 in A, 182 in B and 15 in C; all 412 benches run exactly once, leaving at
+least 45 minutes of headroom below the 288-minute ceiling in every job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each unchanged test's largest elapsed time across the three runs, rounded
@@ -2879,7 +2896,7 @@ plan changes as follows:
 | Before moving the five benches | 322.9 | 172.6 | — |
 | Two-way rebalance | 239.4 | 256.1 | — |
 | Three-way split before the expanded FP cases | 186.4 | 194.0 | 172.4 |
-| Current, including the FP refresh and two moves | 240.23 | 232.98 | 212.50 |
+| Current, including the FP refresh and two moves | 242.73 | 232.98 | 212.50 |
 
 The 2026-12-03 FP refresh used the pinned image, 16 build jobs, a clean build
 before each run, and all four CI coverage modes (`FROST_COVERAGE=1` and
@@ -2900,9 +2917,9 @@ Each refreshed allowance is `ceil(local_seconds * 2.28 * 2.2)`.
 | `vec_fp_exec_v512` | 465.90 | 2,337 | B |
 | `vec_fp_exec_reg_v512` | 479.84 | 2,407 | C |
 
-Keeping all six in A would plan 19,158 seconds, exceeding its 17,280-second
+Keeping all six in A would plan 19,308 seconds, exceeding its 17,280-second
 ceiling. After moving the two VLEN-512 benches, the job plans including setup
-are 14,414, 13,979 and 12,750 seconds: 66.73%, 64.72% and 59.03% of their
+are 14,564, 13,979 and 12,750 seconds: 67.43%, 64.72% and 59.03% of their
 360-minute limits, each below 80%.
 
 The fast shard check evaluates the actual mark and keyword selectors, requires

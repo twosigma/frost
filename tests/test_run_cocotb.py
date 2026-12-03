@@ -3861,6 +3861,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for width, exp, frac in ((16, 5, 10), (32, 8, 23), (64, 11, 52))
     },
+    **{
+        f"vec_ordered_add{width}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_ordered_add",
+            hdl_toplevel_module="vec_ordered_add_equiv_harness",
+            description=(
+                f"Ordered FP{width} addition against SoftFloat and the existing FMA add path, "
+                "all rounding modes, special values, cancellation, bubbles and reset"
+            ),
+            verilator_extra_args=(f"-GEXP={exp}", f"-GFRAC={frac}"),
+        )
+        for width, exp, frac in ((32, 8, 23), (64, 11, 52))
+    },
     "vec_fma16": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",

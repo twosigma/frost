@@ -867,13 +867,21 @@ shim, engine-op and mutation proofs alongside the store-queue vector hold
 proofs, 210), Floating-point slot-two memory (three safety/enable-cover pairs and the
 free-input witness task, 120 minutes of allowances in a 165-minute job), Vector floating-point
 stream (`vec_fp_stream` prove and cover with both VRF read latencies, 120: four
-20-minute allowances plus ten minutes for setup use 75% of the job), Vector head MMU (all
+20-minute allowances plus ten minutes for setup use 75% of the job), Ordered FP add
+(all `vec_ordered_add` tasks, 105), Vector head MMU (all
 `vec_head_mmu` tasks, 140), and Other tasks
 (230, sized by its measured plan plus setup under 80%). Other tasks takes
 every task that no other job selects, so new small equivalence proofs and
 block proofs go there unless they belong to one of the named areas; the fast
 test that requires exactly one job per task checks the placement.
 Job limits include image setup.
+
+The ordered-add comparison measured maxima of 247 s for FP32 and 1,611 s
+for FP64; the covers took at most 16 s and 31 s. Their respective task and
+runner allowances are 600, 3,600, 60 and 90 s, each above 2.2 times its
+measured run. Their dedicated CI job allows 105 minutes: 4,350 s of task
+allowances plus 600 s overhead is below 80% of 6,300 s. The comparison
+depth and symbolic inputs are unchanged.
 
 The following table summarizes the allowance-sized CI jobs introduced or
 updated alongside the vacuity-audit additions. These jobs use convention (a):
@@ -1651,6 +1659,7 @@ count.
 | `coherent_store_pma_twin` | The store page decoder's primitive form (the LUT6s that test seven groups of upper base bits for all zeros and all ones, and the final LUT5) equals its portable form at the 1 GiB and 2 GiB DDR sizes, where its bounded-map form holds those primitives. Both forms open undefined values, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
 | `cdb_arbiter` | The two-lane grant tree equals a reference priority scan. Grants are one-hot per lane, disjoint, at most two, and only to valid requesters, and a kill clears both CDB valid bits and the visible grants. Assumes the ALU value-source rule: a live value belongs to a valid completion and equals its value, and otherwise the fallback value does |
 | `divider` | Results equal RISC-V division and remainder at 8 bits, including signed, unsigned, divide by zero, overflow and W forms (`bmc_width8`). At 64 bits, `prove_width64` proves setup and recurrence control, held completion and cancellation, unbounded. Arithmetic values and a global latency bound at 64 bits are outside that proof. See below |
+| `vec_ordered_add` | FP32/FP64 results, all five flags and the delayed valid schedule equal the existing `vec_fma` add path at depth 20 (`add32_bmc`, `add64_bmc`). Every operand bit, all five legal rounding modes, input-valid gaps and reset are symbolic; neither arithmetic datapath is abstracted. Only the first reset is forced. `add32_cover` and `add64_cover` reach a result, NV, OF and negative zero under the same environment. The four/five-register result is delayed to match the existing fifteen-register path. This checks a bounded pipeline history, not an unbounded induction result. |
 | `fp_shim` | Busy exactly while the engine holds an operation, results only while busy and with the tag of the latest operation, a kill frees the engine on the next cycle, and no later result for an operation a flush squashed (a result in the flush cycle itself is the CDB adapter's to drop). `bmc`/`cover` and `bmc_launch_squash`/`cover_launch_squash` abstract the engine with arbitrary latency, results and flags; `real_bmc` and `real_cover` instantiate the real `fp_engine` and `fp_div_sqrt` sub-blocks. Assumes FP_RS issues only while the shim is not busy |
 | `fp_shim_pipe` | Unbounded tracker and FIFO control (`prove`/`cover`) plus bounded real-pipeline checks (`real_bmc`/`real_cover`) with the production pipeline and delayed launch squash. A forward wake names the next tail tag. A squashed tag cannot complete or wake before reuse, a live tag completes at most once, and total occupancy stays within 16. Assumes a free engine, a pipeline credit and a fresh live tag for their respective issues, and the station's bubble after a squashed engine launch. Arithmetic results are arbitrary. |
 | `vec_fp_stream` | At VLEN 128, with all three FP input widths and aligned register groups, representative streaming arithmetic, widening and narrowing conversions, broadcast, merge, both scalar slides, ordered reduction, divide and mask-comparison encodings check that the production vector FP executor retains accepted elements until tagged writes and accumulates exactly the active element flags. `prove`/`cover` use `VRF_REG_DATA=0`; `prove_reg`/`cover_reg` use the production `VRF_REG_DATA=1`, including PRE2/READ2. Fourteen assertions cover FIFO invariants, a nondeterministically selected element's exact destination/data/byte enables, drained completion, one flag notification, and reset cancellation. Eleven covers reach concurrent elements, a full 32-entry ring, tagged writeback, nonzero and zero flags, instruction reuse, reset with live work, and writes from narrowing, merge and both slides. The lane abstraction returns accepted elements in order with arbitrary data, flags and latency; it does not prove arithmetic or VRF data latency. The separate differential suite checks both read latencies, arithmetic and ordered rounding. Both proofs are unbounded; cover depth is 100. Each task has 1,200 s. The budget check retains the earlier 276.9/43.8 s proof/cover maxima and uses the new registered runs at 263.4/28.2 s; every limit exceeds 2.2 times its measured duration. The dedicated 120-minute CI job budgets 4,800 s plus 600 s for setup, using 75% of its timeout. |

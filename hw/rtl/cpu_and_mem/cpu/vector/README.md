@@ -1,0 +1,52 @@
+# Ordered floating-point accumulation
+
+`vec_ordered_add` adds one pair of raw FP32 or FP64 values with one rounding.
+FP32 uses four registers: magnitude sorting, alignment and addition,
+normalization, and rounding/packing. FP64 separates alignment from addition
+for five registers. A dependent operation may consume the output on the next
+edge, giving four/five clocks per step. Independent pairs can arrive each
+clock. Reset clears the valid pipeline; consumers ignore invalid data.
+Magnitude ordering selects the significands, sign and maximum exponent.
+FP64 registers both directional exponent distances, each saturated to the
+alignment width, alongside the magnitude ordering. Its alignment stage chooses
+the registered distance, so subtraction precedes that choice. FP32 selects its
+distance before the first register.
+
+The arithmetic keeps a precision-wide significand plus guard, round and
+sticky bits. Opposite-sign cancellation with exponent distance zero or one
+has exact alignment. Larger distances permit at most one normalizing left
+shift, keeping the jammed bit below the guard. Normalization stops at the
+smallest normal exponent. Addition of same-format finite operands cannot
+produce an inexact subnormal: both inputs are integer multiples of the least
+subnormal. Thus UF and DZ are always clear, while NV, OF and NX follow the
+RISC-V rules. Results use the canonical NaN; exact cancellation and signed
+zero honor the rounding mode.
+
+`vec_ordered_sum` is the integration boundary: request valid, source width,
+accumulator width, rounding mode, source and accumulator enter; result valid,
+result bits and flags leave. Widths remain fixed until completion. An exact
+nine-register `vec_f2f` conversion precedes a widening add and its NV flag
+follows the result. This gives thirteen/fourteen registers through the
+widening unit before executor state overhead. Same-width operations bypass
+conversion. FP16 ordinary reductions and other arithmetic continue through
+`vec_fp_lane`.
+
+`vec_fp_exec` selects this unit for `vfredosum` and `vfredusum` at FP32/FP64,
+and for `vfwredosum` and `vfwredusum`. Both unordered forms retain the same
+sequential evaluation and rounding as before. It forwards each rounded result
+directly to the next same-width step within the current source-register snapshot.
+At register boundaries it
+returns to the existing read sequence. The next source and continuation
+decision are registered while the current add is in flight. Masked elements
+retain the previous accumulator and contribute no flags. Operand and result
+selection use the stable width and continuation state; result valid qualifies
+the next launch. Widening steps use the existing serial
+launch sequence. No reduction step moves ahead of its predecessor.
+
+The cocotb `vec_ordered_add32/64` benches compare both arithmetic paths with
+SoftFloat, including odd-LSB halfway ties, both alignment operand orders and
+both cancellation sign orders. `vec_fp_exec_v*` and `vec_fp_exec_reg_v*` check
+instruction semantics, masked and unmasked dependent launch intervals, and
+reset during ordered and unordered accumulation. `formal/vec_ordered_add.sby`
+compares the arithmetic and valid schedule with the existing add path over all operand
+encodings and legal rounding modes within its stated bound.

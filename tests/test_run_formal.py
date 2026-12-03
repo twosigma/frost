@@ -59,6 +59,10 @@ SBY_TASK_TIMEOUT_S = 2400
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_ordered_add", "add32_bmc"): 600,
+    ("vec_ordered_add", "add64_bmc"): 3600,
+    ("vec_ordered_add", "add32_cover"): 60,
+    ("vec_ordered_add", "add64_cover"): 90,
     ("zvkt_vtox", "move128_prove"): 120,
     ("zvkt_vtox", "move128_cover"): 120,
     ("zvkt_vtox", "move256_prove"): 120,
@@ -1830,6 +1834,12 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "vec_ordered_add.sby",
+        "FP32 and FP64 ordered add results, flags and valid schedule against the existing "
+        "vector FMA add path, with arbitrary operands, legal rounding modes and reset",
+        tasks=("add32_bmc", "add64_bmc", "add32_cover", "add64_cover"),
+    ),
+    FormalTarget(
         "vec_hold_rows.sby",
         "Vector range holds: an older live vector memory table entry holds an "
         "atomic scalar entry or one with an unknown address, unknown vector range, "
@@ -2862,6 +2872,16 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    (
+        "add32_bmc",
+        "Compare every FP32 operand pair and rounding mode with the FMA add path",
+    ),
+    (
+        "add64_bmc",
+        "Compare every FP64 operand pair and rounding mode with the FMA add path",
+    ),
+    ("add32_cover", "Reach FP32 ordered results, invalid, overflow and negative zero"),
+    ("add64_cover", "Reach FP64 ordered results, invalid, overflow and negative zero"),
     ("pending_cover", "Reach a pending zero twin excluding a prefetch."),
     (
         "pending_bmc",
@@ -7861,6 +7881,28 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         assert stream_limits[task] >= 2.2 * measured
     assert 5 * (sum(stream_limits.values()) + FORMAL_SHARD_SETUP_S) < (
         4 * shard_timeouts_s[stream_shard]
+    )
+    ordered_tasks = {"add32_bmc", "add64_bmc", "add32_cover", "add64_cover"}
+    assert {
+        node.split("[", 1)[1].rstrip("]")
+        for node in selected_by_shard["Ordered FP add"]
+    } == {f"vec_ordered_add_{task}" for task in ordered_tasks}
+    ordered_limits = [sby_timeouts["vec_ordered_add"][task] for task in ordered_tasks]
+    for task in ordered_tasks:
+        assert sby_timeouts["vec_ordered_add"][task] == formal_task_timeout_s(
+            "vec_ordered_add", task
+        )
+    ordered_measured = {
+        "add32_bmc": 247,
+        "add64_bmc": 1611,
+        "add32_cover": 16,
+        "add64_cover": 31,
+    }
+    for task, measured in ordered_measured.items():
+        assert sby_timeouts["vec_ordered_add"][task] >= 2.2 * measured
+    assert (
+        5 * (sum(ordered_limits) + FORMAL_SHARD_SETUP_S)
+        < 4 * shard_timeouts_s["Ordered FP add"]
     )
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),

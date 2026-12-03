@@ -418,6 +418,8 @@
     "vec_mask_unit": 18,
     "vec_mul_lane": 18,
     "vec_operand_widths": 17,
+    "vec_ordered_add32": 60,
+    "vec_ordered_add64": 90,
     "vec_red_unit": 18,
     "vec_sha2_group": 18,
     "vec_source_eew": 17,

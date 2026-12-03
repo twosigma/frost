@@ -22,7 +22,9 @@
 // Independent elements stream from register snapshots into one lane. A FIFO
 // carries their destination indices until writeback; the instruction remains
 // busy until every result and write has drained. Reductions retain sequential
-// evaluation. Decode and scalar preparation precede element launch. A returned
+// evaluation. FP32/FP64 ordered sums use a dedicated adder, with the rounded
+// result forwarded to the next element within a captured register group.
+// Widening sums convert each source exactly before adding. Decode and scalar preparation precede element launch. A returned
 // tag and result enter a register before write formatting. Broadcasts copy a
 // prepared register pattern one register at a time. The accumulated flags
 // leave in one registered pulse after the last element, sent only if one is
@@ -121,6 +123,7 @@ module vec_fp_exec #(
   logic [5:0] f6;
   logic [4:0] vd, vs1, vs2;
   logic scalar_form, reduce_op, conversion, mask_dest;
+  logic ordered_sum_q;
   logic scalar_move, merge_op, slide_op;
   logic scalar_form_d, reduce_op_d, wide_d, conversion_d, narrowing_d, mask_dest_d;
   logic scalar_move_d, merge_op_d, slide_op_d;
@@ -174,6 +177,37 @@ module vec_fp_exec #(
   logic lane_valid;
   logic [63:0] lane_result;
   logic [4:0] lane_flags;
+  logic regular_valid, ordered_valid, ordered_launch, ordered_continue, serial_start;
+  logic ordered_feedback;
+  logic [63:0] regular_result, ordered_result, ordered_next_a_q;
+  logic [4:0] regular_flags, ordered_flags;
+  logic ordered_next_active_q, ordered_more_q;
+  assign ordered_feedback = state == WAIT_RESULT && ordered_more_q;
+  assign ordered_continue = ordered_feedback && ordered_valid;
+  assign ordered_launch = ordered_sum_q && (state == LAUNCH || ordered_continue);
+  assign lane_valid = ordered_sum_q ? ordered_valid : regular_valid;
+  assign lane_result = ordered_sum_q ? ordered_result : regular_result;
+  assign lane_flags = ordered_sum_q ? ordered_flags : regular_flags;
+  vec_ordered_sum u_ordered_sum (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_valid(ordered_launch),
+      .i_aw(aw),
+      .i_dw(dw),
+      .i_rm(lane_rm_q),
+      .i_a(ordered_feedback ? ordered_next_a_q : a_q),
+      .i_acc(ordered_feedback && active_q ? ordered_result : acc_q),
+      .o_valid(ordered_valid),
+      .o_result(ordered_result),
+      .o_flags(ordered_flags)
+  );
+  always_ff @(posedge i_clk) begin
+    if (state == WAIT_RESULT) begin
+      ordered_more_q <= ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
+      ordered_next_a_q <= cut(64'(regs_q[0] >> (8 * int'(following_abyte[ByteBits-1:0]))), aw);
+      ordered_next_active_q <= insn_q[25] || mask_q[MaskBits'(following_idx)];
+    end
+  end
   assign lane_a = dest_a_q ? c_q : swap_ab_q ? b_q : a_q;
   assign lane_b = swap_ab_q ? a_q : reduce_op ? acc_q : b_q;
   assign lane_c = dest_a_q ? a_q : c_q;
@@ -237,10 +271,11 @@ module vec_fp_exec #(
       end
     end
   end
+  assign serial_start = state == LAUNCH && !ordered_sum_q && !scalar_move && !merge_op && !slide_op;
   vec_fp_lane u_lane (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid(stream_launch || (state == LAUNCH && !scalar_move && !merge_op && !slide_op)),
+      .i_valid(stream_launch || serial_start),
       .i_kind(lane_kind_q),
       .i_op(lane_op_q),
       .i_aw(aw),
@@ -254,9 +289,9 @@ module vec_fp_exec #(
       .i_b(lane_b),
       .i_c(lane_c),
       .o_ready(lane_ready),
-      .o_valid(lane_valid),
-      .o_result(lane_result),
-      .o_flags(lane_flags)
+      .o_valid(regular_valid),
+      .o_result(regular_result),
+      .o_flags(regular_flags)
   );
   assign o_idle = (state == IDLE) && !o_flags_valid;
   assign o_we   = stream_q ? stream_we_q : ((state == WRITE && write_q) || state == BCAST_WRITE);
@@ -289,7 +324,8 @@ module vec_fp_exec #(
         OPERANDS: state <= stream_q ? STREAM : LAUNCH;
         LAUNCH: state <= (scalar_move || merge_op || slide_op) ? FORMAT : WAIT_RESULT;
         WAIT_RESULT:
-        if (lane_valid) state <= reduce_op && following_idx < limit_q ? ADVANCE : FORMAT;
+        if (lane_valid && !ordered_continue)
+          state <= reduce_op && following_idx < limit_q ? ADVANCE : FORMAT;
         FORMAT: state <= WRITE;
         WRITE: state <= ADVANCE;
         ADVANCE: state <= reduce_op && !group_end && following_idx < limit_q ? EXTRACT : ADDRESS;
@@ -370,6 +406,8 @@ module vec_fp_exec #(
       PRE: begin
         scalar_form <= scalar_form_d;
         reduce_op <= reduce_op_d;
+        ordered_sum_q <= reduce_op_d && dw_d >= 2 &&
+            (f6 == 1 || f6 == 3 || f6 == 6'h31 || f6 == 6'h33);
         conversion <= conversion_d;
         mask_dest <= mask_dest_d;
         scalar_move <= scalar_move_d;
@@ -439,6 +477,13 @@ module vec_fp_exec #(
       end
       WAIT_RESULT:
       if (lane_valid) begin
+        if (ordered_continue) begin
+          idx_q <= following_idx;
+          source_idx_q <= following_idx;
+          a_q <= ordered_next_a_q;
+          active_q <= ordered_next_active_q;
+          write_q <= following_idx + 16'd1 == limit_q;
+        end
         result_q <= reduce_op && !active_q ? acc_q : lane_result;
         if (mask_dest && f6 == 6'h1c) result_q <= lane_result ^ 64'd1;
         if (reduce_op && active_q) acc_q <= lane_result;
