@@ -32,8 +32,8 @@
  *   arm 7: spanning-branch BTB target completion
  *   arm 8: F0 fast-BTB taken prediction
  *   arm 13: sequential next window: the word-aligned PC + 8, or + 4 from
- *           the last word of a FETCH_LINE_BYTES line (a short window), so
- *           windows realign to 8 bytes at the line boundary
+ *           the last word of a FETCH_LINE_BYTES line after the entry line,
+ *           so subsequent windows realign to 8 bytes
  *
  * Reset loads o_pc from i_boot_addr at the flop only.
  */

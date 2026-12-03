@@ -18,9 +18,9 @@
  * Instruction fetch (IF), decoupled around a 16-halfword parcel queue with
  * zero-cycle empty and partial bypass.
  *
- * Fetch (F0) runs ahead of decode on o_pc: fetch_pc_decoupled advances from
- * the current word by 8 bytes, or by 4 after a fetch line's last word, or
- * steers on a two-bank fast-BTB hit
+ * Fetch (F0) runs ahead of decode on o_pc: fetch_pc_decoupled advances the
+ * word address by 8 bytes through the entry line. Later line-end windows
+ * can step by 4 bytes to realign, or steer on a two-bank fast-BTB hit
  * (fetch_btb_2w) while fetch_dir_4b, backing_btb, tage_predictor,
  * ittage_predictor, and immu look up the same window in parallel.
  *
@@ -222,7 +222,8 @@ module if_stage #(
   typedef struct packed {
     logic [XLEN-1:0] pc;
     logic [riscv_pkg::BpDirIdxBits-3:0] even_dir_idx;
-    // Short window: the request is the last word of a fetch line (word 0 only).
+    // Permit word-0-only consumption at a boundary after the entry line.
+    // A certified prediction can expand this request to a complete window.
     logic short_win;
     // span_veto, or a short window's fast-BTB prediction into word 1.
     logic btb_veto;
