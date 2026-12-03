@@ -2610,6 +2610,14 @@ module reservation_station #(
 
   assign o_issue_writes_cdb_hint = stage2_writes_cdb_hint;
 
+  // INT port 1 with tracked hints and internal lanes. int_rs_writes_cdb is
+  // false only for conditional branches, which are branch class, and port 1
+  // selects only valid nonbranch rows. Its selected hint is therefore its
+  // winner's presence, and each lane-1 copy equals stage2b_valid.
+  // rs_int_equiv proves the row relation from reset rather than assuming it.
+  localparam bit Port1HintIsPresence = PREPARE_ISSUE_CONTROLS && DUAL_ISSUE &&
+      TRACK_INT_WRITEBACK_HINT && B2B_WAKEUP && !B2B_EXTERNAL_LANES;
+
   // ===========================================================================
   // Second Issue Port (DUAL_ISSUE): select, payload copy, stage2b, o_issue_2
   // ===========================================================================
@@ -2643,7 +2651,9 @@ module reservation_station #(
           assign ready_choice[valids] = issue_ready_choice[valids][Issue2Window-1:0];
           assign lower_choice[valids] = issue_ready_choice_b2b[valids][Issue2Window-1:0];
           assign use_imm_choice[valids] = |(rs_use_imm[Issue2Window-1:0] & onehot_choice[valids]);
-          assign hint_choice[valids] =
+          // With Port1HintIsPresence the selected hint is the selector's
+          // presence output, which is also zero when nothing is selected.
+          assign hint_choice[valids] = Port1HintIsPresence ? valid_choice[valids] :
               |(rs_writes_cdb_hint[Issue2Window-1:0] & onehot_choice[valids]);
           always_comb begin
             tag_choice[valids] = '0;
@@ -3051,8 +3061,13 @@ module reservation_station #(
       always_comb begin
         p_coherent_use_imm_exact : assert (coherent_issue2_use_imm == issue2_use_imm_selected);
         p_coherent_tag_exact : assert (coherent_issue2_rob_tag == issue2_rob_tag_selected);
+        // Local state is arbitrary here. With Port1HintIsPresence the hints
+        // agree whenever every valid nonbranch row in the window writes the
+        // CDB, the relation rs_int_equiv proves from reset.
         p_coherent_hint_exact :
-        assert (coherent_issue2_writes_cdb_hint == issue2_writes_cdb_hint_selected);
+        assert (coherent_issue2_writes_cdb_hint == issue2_writes_cdb_hint_selected ||
+            (Port1HintIsPresence && |(rs_valid[Issue2Window-1:0] &
+                ~rs_is_branch_class[Issue2Window-1:0] & ~rs_writes_cdb_hint[Issue2Window-1:0])));
         p_coherent_clear_mask_exact :
         assert (coherent_issue2_clear_mask == ({DEPTH{issue_fire_2}} & issue_sel_2));
       end
@@ -3102,12 +3117,25 @@ module reservation_station #(
       if (B2B_WAKEUP && !B2B_EXTERNAL_LANES) begin : gen_b2b_lane_1
         always_ff @(posedge i_clk) begin
           for (int bank = 0; bank < int'(B2bCopies); bank++) begin
-            if (!i_rst_n || stage2b_should_flush) b2b_valid_bank_1[bank] <= 1'b0;
-            else if (issue_fire_2)
-              b2b_valid_bank_1[bank] <= TRACK_INT_WRITEBACK_HINT &&
-                  (PREPARE_ISSUE_CONTROLS ? coherent_issue2_writes_cdb_hint :
-                   issue2_writes_cdb_hint_selected);
-            else if (stage2b_accept) b2b_valid_bank_1[bank] <= 1'b0;
+            if (Port1HintIsPresence) begin
+              // Every packet port 1 issues writes the CDB, so each copy equals
+              // stage2b_valid. Without FU readiness nothing issues or leaves,
+              // so the copy holds. With it, stage2b is free to load, and the
+              // copy takes the winner's presence unless a flush blocks issue.
+              // A flush of the held packet clears the copy.
+              if (!i_rst_n) b2b_valid_bank_1[bank] <= 1'b0;
+              else
+                b2b_valid_bank_1[bank] <= !stage2b_should_flush &&
+                    ((i_fu_ready_2 && !i_flush_all && !i_flush_en && any_ready_2) ||
+                     (!i_fu_ready_2 && b2b_valid_bank_1[bank]));
+            end else begin
+              if (!i_rst_n || stage2b_should_flush) b2b_valid_bank_1[bank] <= 1'b0;
+              else if (issue_fire_2)
+                b2b_valid_bank_1[bank] <= TRACK_INT_WRITEBACK_HINT &&
+                    (PREPARE_ISSUE_CONTROLS ? coherent_issue2_writes_cdb_hint :
+                     issue2_writes_cdb_hint_selected);
+              else if (stage2b_accept) b2b_valid_bank_1[bank] <= 1'b0;
+            end
             if (i_fu_ready_2)
               b2b_tag_bank_1[bank] <= PREPARE_ISSUE_CONTROLS ?
                   coherent_issue2_rob_tag : issue2_rob_tag_selected;

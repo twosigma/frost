@@ -620,6 +620,15 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         log_kind="none",
     ),
     CommandForm(
+        "add_output",
+        "add",
+        opt_args=(("-output", (IDENT, POS_INT)),),
+        required_opts=frozenset({"-output"}),
+        safe_reason="adds an undriven observation port without replacing logic or state",
+        transition="passive",
+        log_kind="none",
+    ),
+    CommandForm(
         "connect_set",
         "connect",
         flags=frozenset({"-nounset", "-nomap"}),

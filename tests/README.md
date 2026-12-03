@@ -2283,7 +2283,7 @@ jobs (140, 225, 260, 270, 270 and 160 minutes, with task allowances from 60 to
 frame 92; restoring the BMC to depth 120 is an open
 [verification item](../ROADMAP.md#verification). The intervening-load BMC
 keeps depth 140 as five BMC tasks and a sticky-fatal induction across four jobs
-(182, 240, 200 and 284 minutes, with BMC allowances from 20 to 264 minutes).
+(182, 240, 200 and 284 minutes, with BMC allowances from 20 to 270 minutes).
 The same-sector AMO flow BMC has its own job; the non-fatal different-sector
 AMO assertions run as four tasks in three jobs (the flow BMC, the C2b
 write-busy and home grant-state BMCs, and the home completion-identity BMC);
@@ -2297,9 +2297,15 @@ other CI job limits. `--verbose` prints solver output.
 
 The independent `coherent_hart_cache:coh_hart_maint_owned_prove` induction
 has a 20-minute timeout in both SBY and the runner. The Hart snapshot
-ownership job runs the free-state PDR ownership and visibility checks.
-Each has a two-hour task limit. The 250-minute job includes ten minutes
-for setup.
+ownership and residual jobs run the free-state PDR ownership and visibility
+checks separately. Their task limits are 120 and 225 minutes in jobs of 170
+and 300 minutes. Every formal job declares a budget convention, enforced by
+`test_atomic_proof_pairs_and_formal_shards` against the per-case records in
+`fixtures/ci_formal_budgets.json`. The former oversized L1D control and other-sector probe proofs use independent
+assertion groups at their original depths. `test_formal_control_partitions.py`
+checks their actual elaborated assertion unions against the original models,
+including identical assumptions and covers. See the formal guide for the
+per-group measurements and budgets.
 
 ## Environment and output
 
@@ -2744,7 +2750,11 @@ The fast budget check adds the job overhead and the cost of every selected
 program in that memory tier. The wall-time inputs come from hosted job elapsed
 times and pytest call durations, with estimates for configurations that lack
 a complete measurement. Record each program's cost for the tiers where it
-runs in `tests/fixtures/ci_real_program_budgets.json`. Include any extra model
+runs in `tests/fixtures/ci_real_program_budgets.json`. The node-reuse plan uses
+successful hosted maxima of 1,149 seconds for BRAM and 658 seconds for DDR,
+including setup conservatively, with 2.2-times allowances rounded up to
+2,528 and 1,448 seconds. The fixture records the source jobs, and fast tests
+check the multiplier for every recorded local and hosted measurement. Include any extra model
 build in the cost. Refresh the inputs when a complete hosted run measures the
 selection. If the ceiling prevents the 1.8 multiplier, the recorded plan caps
 the selection's total cost.
