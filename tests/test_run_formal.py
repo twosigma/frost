@@ -8099,7 +8099,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("coherence_grant_history", "snapshot_bmc", 232),
         ("coherence_grant_history", "writeback_cover", 172),
         ("coherence_grant_history", "writeback_bmc", 229),
-        ("coherence_grant_history", "pending_cover", 589),
+        ("coherence_grant_history", "pending_cover", 155),
         ("coherence_grant_history", "pending_bmc", 443),
         ("coherence_grant_history", "lr_cover", 72),
         ("coherence_grant_history", "lr_bmc", 223),
@@ -8427,6 +8427,15 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
             "coh_dma_ingress_prove coh_dma_ingress_cover coh_dma_ingress_soc_prove coh_dma_ingress_soc_cover coh_line_client_prove coh_line_client_eight_prove coh_line_client_cover coh_line_client_eight_cover": [
                 "memory_map",
                 "opt",
+            ],
+        },
+    ),
+    "coherence_grant_history": (
+        "cover-only compaction of the pending history: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; the bounded tasks and the other covers stay in DONT_CARE_SAFE",
+        {
+            "pending_cover": [
+                "abc",
+                "opt -keepdc -mux_bool -fine",
             ],
         },
     ),
@@ -13679,7 +13688,7 @@ def test_store_home_cover_budgets() -> None:
             "aigsmt": "boolector",
         }
         assert formal_task_timeout_s(target.name, task) == timeout
-        assert bounded["[engines]"] == ["abc bmc3 -g"]
+        assert bounded["[engines]"] == ["abc dc2; bmc3 -g"]
         script = bounded["[script]"]
         assert "hierarchy -top coherence_store_home_free_cover_wrapper" in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script

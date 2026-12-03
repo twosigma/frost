@@ -69,16 +69,18 @@ external: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
 hierarchy -top ptw
 script free_undefined.ys
 prep -top ptw
-bmc: select -assert-count 41 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 41 t:$check r:FLAVOR=assert %i
-bmc_wide: select -assert-count 41 t:$check r:FLAVOR=assert %i
-cover_wide: select -assert-count 41 t:$check r:FLAVOR=assert %i
-bmc_2g: select -assert-count 41 t:$check r:FLAVOR=assert %i
-cover_2g: select -assert-count 41 t:$check r:FLAVOR=assert %i
-bmc_external: select -assert-count 41 t:$check r:FLAVOR=assert %i
-cover_external: select -assert-count 41 t:$check r:FLAVOR=assert %i
-bmc_nopwc: select -assert-count 39 t:$check r:FLAVOR=assert %i
-bmc_replace: select -assert-count 39 t:$check r:FLAVOR=assert %i
+# Every configuration builds p_line_resp_error_access, which checks only
+# with response errors enabled.
+bmc: select -assert-count 42 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 42 t:$check r:FLAVOR=assert %i
+bmc_wide: select -assert-count 42 t:$check r:FLAVOR=assert %i
+cover_wide: select -assert-count 42 t:$check r:FLAVOR=assert %i
+bmc_2g: select -assert-count 42 t:$check r:FLAVOR=assert %i
+cover_2g: select -assert-count 42 t:$check r:FLAVOR=assert %i
+bmc_external: select -assert-count 42 t:$check r:FLAVOR=assert %i
+cover_external: select -assert-count 42 t:$check r:FLAVOR=assert %i
+bmc_nopwc: select -assert-count 40 t:$check r:FLAVOR=assert %i
+bmc_replace: select -assert-count 40 t:$check r:FLAVOR=assert %i
 resp_errors: select -assert-count 42 t:$check r:FLAVOR=assert %i
 resp_errors: select -assert-count 21 t:$check r:FLAVOR=cover %i
 std_cover: select -assert-count 19 t:$check r:FLAVOR=cover %i
