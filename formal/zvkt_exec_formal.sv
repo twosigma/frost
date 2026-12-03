@@ -61,6 +61,34 @@ module zvkt_exec_formal #(
   end else begin : gen_no_carry_witness
     assign carry_mask_different = 1'b0;
   end
+  if (KIND == 0) begin : gen_packed_mask_witness
+    logic seen, multibeat, different_sources;
+    // ML_WRITE consumes this initialized 64-bit slice of the SNAP operands.
+    // Differences must overlap active bits in both sources of the operation.
+    wire different_active_sources =
+        (|((gen_copy[0].gen_int.dut.ml_a ^ gen_copy[1].gen_int.dut.ml_a) &
+            gen_copy[0].gen_int.dut.ml_active)) &&
+        (|((gen_copy[0].gen_int.dut.ml_b ^ gen_copy[1].gen_int.dut.ml_b) &
+            gen_copy[0].gen_int.dut.ml_active));
+    always_ff @(posedge i_clk) begin
+      if (rst || (valid && idle[0])) begin
+        seen <= 1'b0;
+        multibeat <= 1'b0;
+        different_sources <= 1'b0;
+      end else if (gen_copy[0].gen_int.dut.state == 29) begin
+        seen <= 1'b1;
+        multibeat <= multibeat || seen;
+        different_sources <= different_sources || different_active_sources;
+      end
+      if (started && !rst) begin
+        for (int mask_op = 24; mask_op < 32; mask_op++) begin
+          cover (legal_q && issued && idle[0] && wrote && multibeat && different_sources &&
+              running_insn[14:12] == 2 && running_insn[31:26] == 6'(mask_op) &&
+              running_start[5:0] != 0 && running_vl[5:0] != 0);
+        end
+      end
+    end
+  end
   if (KIND == 1) begin : gen_crypto_witness
     assign crypto_split = gen_copy[0].gen_crypto.dut.split_group;
     // Only the consumed slice is initialized by this operation. Upper bits
@@ -198,9 +226,15 @@ module zvkt_exec_formal #(
         assert (gen_copy[0].gen_int.dut.u_mul.pv[1] == gen_copy[1].gen_int.dut.u_mul.pv[1]);
         assert (gen_copy[0].gen_int.dut.u_mul.pv[2] == gen_copy[1].gen_int.dut.u_mul.pv[2]);
         assert (!gen_copy[0].gen_int.dut.u_div.busy_q && !gen_copy[1].gen_int.dut.u_div.busy_q);
-        // States 22..25 are grouped multiply; 26..28 are excluded reductions.
-        assert (gen_copy[0].gen_int.dut.state <= 25);
-        if (gen_copy[0].gen_int.dut.state >= 22) assert (gen_copy[0].gen_int.dut.grp_mul_op);
+        // States 22..25 are grouped multiply, 26..28 are excluded reductions,
+        // and 29 is ML_WRITE. Packed masks have their own beat controls.
+        assert (gen_copy[0].gen_int.dut.state <= 25 ||
+            gen_copy[0].gen_int.dut.state == 29);
+        if (gen_copy[0].gen_int.dut.state >= 22 &&
+            gen_copy[0].gen_int.dut.state <= 25)
+          assert (gen_copy[0].gen_int.dut.grp_mul_op);
+        if (gen_copy[0].gen_int.dut.state == 29)
+          assert (gen_copy[0].gen_int.dut.mask_logic);
         if (issued) begin
           assert (gen_copy[0].gen_int.dut.insn_q == gen_copy[1].gen_int.dut.insn_q);
           assert (gen_copy[0].gen_int.dut.sew_q == gen_copy[1].gen_int.dut.sew_q);
@@ -218,7 +252,8 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_int.dut.lmul_q == gen_copy[1].gen_int.dut.lmul_q);
           assert (gen_copy[0].gen_int.dut.vstart_q == gen_copy[1].gen_int.dut.vstart_q);
           assert (gen_copy[0].gen_int.dut.vlmax_q == gen_copy[1].gen_int.dut.vlmax_q);
-          if (gen_copy[0].gen_int.dut.state >= 22) begin
+          if (gen_copy[0].gen_int.dut.state >= 22 &&
+              gen_copy[0].gen_int.dut.state <= 25) begin
             assert (gen_copy[0].gen_int.dut.g_q == gen_copy[1].gen_int.dut.g_q);
             assert (gen_copy[0].gen_int.dut.last_g_q == gen_copy[1].gen_int.dut.last_g_q);
             assert (gen_copy[0].gen_int.dut.gm_beat_q == gen_copy[1].gen_int.dut.gm_beat_q);
@@ -227,6 +262,20 @@ module zvkt_exec_formal #(
                 == gen_copy[1].gen_int.dut.gm_last_beat_q
             );
             assert (gen_copy[0].gen_int.dut.gm_wr_beat_q == gen_copy[1].gen_int.dut.gm_wr_beat_q);
+          end
+          if (gen_copy[0].gen_int.dut.state == 2 ||
+              gen_copy[0].gen_int.dut.state == 3 ||
+              gen_copy[0].gen_int.dut.state == 29) begin
+            assert (gen_copy[0].gen_int.dut.ml_beat_q == gen_copy[1].gen_int.dut.ml_beat_q);
+            assert (
+                gen_copy[0].gen_int.dut.ml_first_beat_q
+                == gen_copy[1].gen_int.dut.ml_first_beat_q
+            );
+            assert (
+                gen_copy[0].gen_int.dut.ml_last_beat_q
+                == gen_copy[1].gen_int.dut.ml_last_beat_q
+            );
+            assert (gen_copy[0].gen_int.dut.ml_last_bit_q == gen_copy[1].gen_int.dut.ml_last_bit_q);
           end
           if (gen_copy[0].gen_int.dut.state >= 9 && gen_copy[0].gen_int.dut.state <= 21) begin
             // INDEX through ADVANCE: active and write enables are initialized.
