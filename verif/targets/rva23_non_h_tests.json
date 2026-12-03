@@ -118,5 +118,707 @@
       "--production-pma"
     ]
   },
-  "coverage_policy": "These commands run development subsets with production architectural parameters and PMAs. Injected fetch, emulated devices and pinned ACT coverage are explicitly incomplete; no command is a full conformance gate."
+  "coverage_policy": "These commands run development subsets with production architectural parameters and PMAs. Injected fetch, emulated devices and pinned ACT coverage are explicitly incomplete; no command is a full conformance gate.",
+  "directed_profile_tests": [
+    {
+      "test": "rva23_priv_test",
+      "source": "sw/apps/rva23_priv_test/main.c",
+      "requirements": [
+        "Sstvecd",
+        "Sstvala",
+        "Ssu64xl",
+        "Sscounterenw"
+      ],
+      "routes": [
+        "T6",
+        "T8"
+      ],
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "ci_shard": "RVA23 privilege properties",
+      "expected_outcomes": [
+        "All 248 walking-one/zero BASE patterns preserve stvec bits 63:2 and MODE 0/1 through M and S writes.",
+        "Synchronous delegated traps enter BASE in both modes; SSIP enters BASE in Direct and BASE+4 in Vectored, with scause=0x8000000000000001 and stval=0.",
+        "Illegal native/compressed instructions report stval=0xfedcba8b/0x001c; U ECALL reports 0; EBREAK/C.EBREAK report their PC as a FROST-specific extra check; misaligned LR.D/AMOADD.D report 0x81010001 with causes 4/6. Each synchronous sepc is the faulting PC.",
+        "All UXL writes 0/1/2/3 through mstatus and S-mode sstatus retain UXL=2; U-mode 64-bit addition returns 0x1234567987654321.",
+        "M/S walking-one/zero scounteren writes read value & 0x7ff; CY/TM/IR/HPM3..10 U reads require both enables, S reads require mcounteren alone, blocked reads trap with cause=2 and the exact CSR instruction/PC. Inhibited counter shadows agree across S/U; time is checked for access legality."
+      ]
+    },
+    {
+      "test": "rva23_vm_test",
+      "source": "sw/apps/rva23_vm_test/main.c",
+      "requirements": [
+        "Ssccptr",
+        "Svade",
+        "Sstvala",
+        "Svinval"
+      ],
+      "routes": [
+        "T4",
+        "T6",
+        "T7"
+      ],
+      "memory_configs": [
+        "bram",
+        "ddr"
+      ],
+      "ci_shard": "RVA23 privilege properties",
+      "expected_outcomes": [
+        "24 Svade cases: S/U loads and fetches fault iff A=0, stores fault iff A=0 or D=0, for all four A/D combinations. Causes are 13/12/15; stval is the exact VA, sepc is the faulting instruction, all walked PTEs remain unchanged, failed stores preserve memory.",
+        "12 S/U permission/noncanonical cases produce load/store/instruction page faults 13/15/12 with the exact VA and PC; the VA differs from the physical frame.",
+        "12 ordered remaps (four at each Sv39 level) observe data 0x1234567887654321 and instruction tag 0x31 before PTE stores, then data 0xfedcba9876543210 and tag 0x32 after SFENCE.W.INVAL, selective SINVAL.VMA for both pages, SFENCE.INVAL.IR.",
+        "All root/pointer/leaf page tables reside in coherent cacheable DDR. PTE stores publish without CBO operations; both DTLB and production ITLB walks must observe the new mappings. This is directed single-hart coverage, not a region-wide or multi-hart coherence proof."
+      ]
+    }
+  ],
+  "existing_complementary_tests": {
+    "Sstvala": [
+      "sstvala_test",
+      "sstvala_fault_test"
+    ],
+    "Ssccptr": [
+      "ptw_coherence_test",
+      "ptw_bus_fault_test"
+    ],
+    "Svinval": [
+      "svinval_test"
+    ]
+  },
+  "previous_directed_profile_qualification": {
+    "status": "blocked",
+    "date_utc": "2026-12-02",
+    "rtl_reference": "2c162d85ef7d04c591f8a1238ab6e58685209bc7",
+    "image": "frost:toolchain-linux",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "verilator_version": "5.054",
+    "seeded_configuration": {
+      "random_start_seed": "rva23priv-qualification",
+      "verilator_seed": 658909111,
+      "verilator_threads": 1,
+      "ddr_model_latency": 160,
+      "ddr_model_latency_jitter": 0,
+      "ddr_model_reorder": 0
+    },
+    "measurements": {
+      "priv-bram": {
+        "status": "passed",
+        "cycles_per_completed_run": [
+          171529,
+          172512
+        ],
+        "elapsed_seconds": 396
+      },
+      "priv-ddr-q": {
+        "status": "passed",
+        "cycles_per_completed_run": [
+          118595
+        ],
+        "elapsed_seconds": 270
+      },
+      "vm-bram-q": {
+        "status": "passed",
+        "cycles_per_completed_run": [
+          57218,
+          56931
+        ],
+        "elapsed_seconds": 350
+      },
+      "vm-ddr-q": {
+        "status": "failed",
+        "cycles_per_completed_run": [],
+        "elapsed_seconds": 332
+      }
+    },
+    "measurement_notes": "priv-bram is the default-initialization/default-DDR baseline; the other measurements use seeded_configuration. Wall measurements include clean, application build, simulator build and simulation. The seeded CSR BRAM run was cancelled after the DDR VM failure. Correction: bare DDR_MODEL_LATENCY_JITTER=31 and DDR_MODEL_REORDER=1 were ignored. All these runs actually used jitter 0 and reorder 0. Only latency 160 was applied for the seeded runs.",
+    "allowances": {
+      "minimum_factor": 2.2,
+      "max_cycles_per_run": 2000000,
+      "ci_case_seconds_per_tier": 3000,
+      "note": "Both allowances exceed 2.2 times every completed measurement; the failing DDR VM run is not a passing qualification."
+    },
+    "blocker": {
+      "test": "rva23_vm_test",
+      "memory_config": "ddr",
+      "assertion": "p_window_pair_offset_contract",
+      "source": "hw/rtl/cpu_and_mem/fetch_provider.sv",
+      "line": 424,
+      "simulation_time_ns": 163596,
+      "phase": "ordering_test, after the 24 A/D and 12 permission/noncanonical cases passed; the exact level/repetition was not logged",
+      "preceding_warnings": [
+        "LQ captured DEAD tag=17 via issue path (idx=5)",
+        "stale CDB lane1 tag=29 fu_type=3 (0 cyc after last flush)"
+      ],
+      "program_sha256": "9758450b9e4831ad4b70cdda81f6453581acf4f5fa1f99ce113795c977a10f34",
+      "elf_sha256": "4e2bda95392bdff96b378ade5ac64530d276f2ddac5ca7d112d6ee389dc8280d",
+      "interpretation": "RTL fetch-pair contract assertion failure; no architectural outcome comparison completed for the ordering phase. Further simulations stopped and RTL was not changed.",
+      "resolution_commit": "3dd22e549050f40fadc763a9d15495cba423cbba"
+    }
+  },
+  "directed_profile_qualification": {
+    "status": "passed",
+    "fetch_fix": "3dd22e549050f40fadc763a9d15495cba423cbba",
+    "fetch_fix_merge": "2ec0b0360835893fd9d9b2fab7cb89e480c02e15",
+    "latencies": [
+      38,
+      40,
+      44,
+      80,
+      160
+    ],
+    "latency_jitter": 31,
+    "reorder": 1,
+    "parameter_selection": "All three DDR settings are supplied through FROST_VERILATOR_EXTRA_ARGS as decimal -G arguments; the runner passes them to the DDR model as runtime plusargs.",
+    "ci_parameter_selection": "The ordinary CI entries leave DDR settings unpinned and consume each job FROST_DDR_MODEL_SEED draw.",
+    "date_utc": "2026-12-02",
+    "source_commit": "1cc81e8f22c67344a6d7c48604b7753e46f2ee9b",
+    "image": "frost:toolchain-linux",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+    "verilator_version": "5.054",
+    "random_start_seed": "rva23priv-qualification",
+    "verilator_seed": 658909111,
+    "verilator_threads": 1,
+    "ddr_capacity_log2_bytes": 30,
+    "backing_model_bytes": 67108864,
+    "pinned_configurations": 20,
+    "job_seed_configurations": 4,
+    "completed_runs": 35,
+    "original_failure_replay": {
+      "program": "rva23_vm_test",
+      "memory_config": "ddr",
+      "ddr_parameters": {
+        "DDR_MODEL_LATENCY": 160,
+        "DDR_MODEL_LATENCY_JITTER": 0,
+        "DDR_MODEL_REORDER": 0
+      },
+      "ddr_seed": null,
+      "cycles_per_run": [
+        70619
+      ],
+      "elapsed_seconds": 36.373,
+      "runtime_arguments": [
+        "-GDDR_MODEL_LATENCY=160",
+        "-GDDR_MODEL_LATENCY_JITTER=0",
+        "-GDDR_MODEL_REORDER=0"
+      ],
+      "elf_sha256": "78369cbb1ef49cdd8573708ac6dad10f9cb600aa72eb993ed851d192cf0314c4",
+      "replay_kind": "Rebuild of unchanged source at the original DDR settings; instruction disassembly matches the first-round program.",
+      "instruction_disassembly_matches_previous": true,
+      "previous_elf_sha256": "4e2bda95392bdff96b378ade5ac64530d276f2ddac5ca7d112d6ee389dc8280d"
+    },
+    "minimum_allowance_factor": 2.2,
+    "max_cycles_per_run": 2000000,
+    "model_build_seconds": {
+      "a": 334.764,
+      "b": 327.03
+    },
+    "measurement_notes": "Each case cleans tests/ and restores the simulator through the repository compatibility and checksum checks. Runtime launch arguments are verified against the requested DDR settings. Wall allowances include a full measured simulator build in addition to the slowest case, rather than relying on a cached build.",
+    "program_sha256": {
+      "sw/apps/rva23_priv_test/main.c": "b8047255d684a1d30a3c9bf093dbcfb95309d8be366561ece3f8ac12e8feb321",
+      "sw/apps/rva23_vm_test/main.c": "9758450b9e4831ad4b70cdda81f6453581acf4f5fa1f99ce113795c977a10f34"
+    },
+    "measurements": [
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "bram",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 38,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=38",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          171485,
+          172583
+        ],
+        "elapsed_seconds": 141.562
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "bram",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 40,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=40",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          171485,
+          172583
+        ],
+        "elapsed_seconds": 151.354
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "bram",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 44,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=44",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          171485,
+          172583
+        ],
+        "elapsed_seconds": 181.411
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "bram",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 80,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=80",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          171485,
+          172583
+        ],
+        "elapsed_seconds": 146.382
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "bram",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 160,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=160",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          171485,
+          172583
+        ],
+        "elapsed_seconds": 158.545
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 38,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=38",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          116916
+        ],
+        "elapsed_seconds": 64.135
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 40,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=40",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          116936
+        ],
+        "elapsed_seconds": 53.529
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 44,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=44",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          116997
+        ],
+        "elapsed_seconds": 59.172
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 80,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=80",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          117607
+        ],
+        "elapsed_seconds": 53.318
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 160,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=160",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          118899
+        ],
+        "elapsed_seconds": 67.546
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 93,
+          "DDR_MODEL_LATENCY_JITTER": 7,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": "rva23-profile-job-1",
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=93",
+          "-GDDR_MODEL_LATENCY_JITTER=7",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          117586
+        ],
+        "elapsed_seconds": 66.151
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 3,
+          "DDR_MODEL_LATENCY_JITTER": 3,
+          "DDR_MODEL_REORDER": 0
+        },
+        "ddr_seed": "rva23-profile-job-2",
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=3",
+          "-GDDR_MODEL_LATENCY_JITTER=3",
+          "-GDDR_MODEL_REORDER=0"
+        ],
+        "cycles_per_run": [
+          116192
+        ],
+        "elapsed_seconds": 61.838
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "bram",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 38,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=38",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          56787,
+          56504
+        ],
+        "elapsed_seconds": 75.643
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "bram",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 40,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=40",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          56801,
+          56563
+        ],
+        "elapsed_seconds": 63.401
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "bram",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 44,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=44",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          56793,
+          56567
+        ],
+        "elapsed_seconds": 60.154
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "bram",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 80,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=80",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          56965,
+          56728
+        ],
+        "elapsed_seconds": 64.264
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "bram",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 160,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=160",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          57299,
+          57016
+        ],
+        "elapsed_seconds": 58.186
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 38,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=38",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          68551
+        ],
+        "elapsed_seconds": 37.054
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 40,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=40",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          68633
+        ],
+        "elapsed_seconds": 37.401
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 44,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=44",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          68654
+        ],
+        "elapsed_seconds": 37.369
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 80,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=80",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          69430
+        ],
+        "elapsed_seconds": 35.918
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 160,
+          "DDR_MODEL_LATENCY_JITTER": 31,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": null,
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=160",
+          "-GDDR_MODEL_LATENCY_JITTER=31",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          71391
+        ],
+        "elapsed_seconds": 48.873
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 93,
+          "DDR_MODEL_LATENCY_JITTER": 7,
+          "DDR_MODEL_REORDER": 1
+        },
+        "ddr_seed": "rva23-profile-job-1",
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=93",
+          "-GDDR_MODEL_LATENCY_JITTER=7",
+          "-GDDR_MODEL_REORDER=1"
+        ],
+        "cycles_per_run": [
+          69577
+        ],
+        "elapsed_seconds": 35.269
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "ddr",
+        "ddr_parameters": {
+          "DDR_MODEL_LATENCY": 3,
+          "DDR_MODEL_LATENCY_JITTER": 3,
+          "DDR_MODEL_REORDER": 0
+        },
+        "ddr_seed": "rva23-profile-job-2",
+        "runtime_arguments": [
+          "-GDDR_MODEL_LATENCY=3",
+          "-GDDR_MODEL_LATENCY_JITTER=3",
+          "-GDDR_MODEL_REORDER=0"
+        ],
+        "cycles_per_run": [
+          67497
+        ],
+        "elapsed_seconds": 51.852
+      }
+    ],
+    "allowance_checks": [
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "bram",
+        "max_case_seconds": 181.411,
+        "full_build_plus_case_seconds": 516.175,
+        "max_cycles": 172583,
+        "ci_allowance_seconds": 3000
+      },
+      {
+        "program": "rva23_priv_test",
+        "memory_config": "ddr",
+        "max_case_seconds": 67.546,
+        "full_build_plus_case_seconds": 402.311,
+        "max_cycles": 118899,
+        "ci_allowance_seconds": 3000
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "bram",
+        "max_case_seconds": 75.643,
+        "full_build_plus_case_seconds": 410.408,
+        "max_cycles": 57299,
+        "ci_allowance_seconds": 3000
+      },
+      {
+        "program": "rva23_vm_test",
+        "memory_config": "ddr",
+        "max_case_seconds": 51.852,
+        "full_build_plus_case_seconds": 386.617,
+        "max_cycles": 71391,
+        "ci_allowance_seconds": 3000
+      }
+    ]
+  }
 }

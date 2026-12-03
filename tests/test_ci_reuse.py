@@ -363,6 +363,48 @@ def test_store_completion_projection_staging_and_keys(tmp_path: Path) -> None:
     assert formal_key(root) == trap_key
 
 
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "tests/zvkt_vtox_projection.py",
+        "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv",
+    ],
+)
+def test_vtox_projection_staging_and_keys(tmp_path: Path, changed: str) -> None:
+    """Every move task keys both external inputs and rejects either missing one."""
+    root = formal_tree(tmp_path / "repo")
+    staged = sby_config.stage_proof(ROOT / "formal/zvkt_vtox.sby", ROOT, root)
+    inputs = sby_config.zvkt_vtox_projection_inputs(staged)
+    assert {p.relative_to(root).as_posix() for p in inputs} == {
+        "tests/zvkt_vtox_projection.py",
+        "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv",
+    }
+    for path in inputs:
+        assert path.read_bytes() == (ROOT / path.relative_to(root)).read_bytes()
+    tasks = tuple(
+        f"zvkt_vtox_move{vlen}_{mode}"
+        for vlen in (128, 256, 512)
+        for mode in ("prove", "cover")
+    )
+    before = {task: formal_key(root, task) for task in tasks}
+    trap_key = formal_key(root)
+    path = root / changed
+    with path.open("a") as stream:
+        stream.write(
+            "\n# changed checker\n" if path.suffix == ".py" else "\n// changed source\n"
+        )
+    for task in tasks:
+        assert formal_key(root, task) != before[task]
+    assert formal_key(root) == trap_key
+    path.unlink()
+    for task in tasks:
+        with pytest.raises(
+            ci_reuse.ReuseKeyError, match="missing formal projection input"
+        ):
+            formal_key(root, task)
+    assert formal_key(root) == trap_key
+
+
 def test_formal_key_file_list_is_order_independent() -> None:
     """The [files] entries enter the key sorted by path."""
     preimages: list[Any] = []

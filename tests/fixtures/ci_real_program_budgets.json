@@ -156,7 +156,7 @@
       "nic_loopback_sram_macros": 1246,
       "nic_rate": 494,
       "nic_sg_loopback": 1657,
-      "node_reuse_test": 3805,
+      "node_reuse_test": 2528,
       "ns16550_irq_console_test": 13,
       "ns16550_test": 41,
       "odd_halfword_pred_test": 180,
@@ -267,8 +267,9 @@
       "zicbop_test": 252,
       "zihpm_test": 108,
       "vec_crypto_irq_test_v128": 4517,
-      "vec_csr_order_test_v256": 2400,
-      "vec_alloc_fault_test_v256": 800
+      "vec_alloc_fault_test_v256": 800,
+      "rva23_priv_test": 3000,
+      "rva23_vm_test": 3000
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -389,7 +390,7 @@
       "nic_loopback": 381,
       "nic_rate": 111,
       "nic_sg_loopback": 624,
-      "node_reuse_test": 2326,
+      "node_reuse_test": 1448,
       "ns16550_irq_console_test": 12,
       "ns16550_test": 29,
       "odd_halfword_pred_test": 120,
@@ -490,8 +491,9 @@
       "zicbop_test": 90,
       "zihpm_test": 36,
       "vec_crypto_irq_test_v128": 2981,
-      "vec_csr_order_test_v256": 1800,
-      "vec_alloc_fault_test_v256": 650
+      "vec_alloc_fault_test_v256": 600,
+      "rva23_priv_test": 3000,
+      "rva23_vm_test": 3000
     }
   },
   "job_overhead_seconds": {
@@ -542,7 +544,7 @@
       "Zicboz pages": 225,
       "Vector crypto interrupts": 600,
       "Vector programs, scalar comparisons": 500,
-      "Vector programs, CSR ordering": 142
+      "RVA23 privilege properties": 600
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -580,7 +582,7 @@
       "Zicboz eviction": 136,
       "Zicboz pages": 154,
       "Vector crypto interrupts": 600,
-      "Vector programs, CSR ordering": 150
+      "RVA23 privilege properties": 600
     }
   },
   "capped_plan_seconds": {
@@ -650,35 +652,25 @@
         "ddr": 242.259
       },
       "allowance_multiplier": 2.2
-    },
-    {
-      "commit": "dc548db4c64bf0f06be18a8e0402168f1efebfa1",
-      "test_source_sha256": {
-        "sw/apps/vec_alloc_fault_test/main.c": "8335df1b97bcfd8b9485337f96f3cb8c19acab6ed90923ddd11e094de73af37b"
-      },
-      "description": "Complete container run including the simulator build; BRAM runs twice after reset and DDR runs once. Planned seconds retain at least a 2.2x allowance.",
-      "program": "vec_alloc_fault_test_v256",
-      "measured_seconds": {
-        "bram": 325,
-        "ddr": 292
-      },
-      "allowance_multiplier": 2.2
-    },
-    {
-      "commit": "dc548db4c64bf0f06be18a8e0402168f1efebfa1",
-      "test_source_sha256": {
-        "sw/apps/vec_csr_order_test/main.c": "0aff23f4e9ec94d62736d7542983c38741d7e6c2fd8ffca76c87d042c65ed356"
-      },
-      "description": "Complete container runs including simulator builds, one execution on each memory tier. Planned seconds retain at least a 2.2x allowance.",
-      "program": "vec_csr_order_test_v256",
-      "measured_seconds": {
-        "bram": 1081,
-        "ddr": 818
-      },
-      "allowance_multiplier": 2.2
     }
   ],
   "projection_notes": {
-    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements."
-  }
+    "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements.",
+    "RVA23 privilege properties": "Both programs use unpinned job-seeded DDR settings in ordinary CI. Each per-program/tier allowance is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs."
+  },
+  "hosted_measurements": [
+    {
+      "program": "node_reuse_test",
+      "description": "Maximum successful whole-job durations from six main runs, including setup, retained conservatively as program measurements. Planned seconds round up a 2.2x allowance.",
+      "measured_seconds": {
+        "bram": 1149,
+        "ddr": 658
+      },
+      "allowance_multiplier": 2.2,
+      "source_jobs": {
+        "bram": "https://github.com/twosigma/frost/actions/runs/46250641013/job/141666753050",
+        "ddr": "https://github.com/twosigma/frost/actions/runs/46467959797/job/142052077131"
+      }
+    }
+  ]
 }
