@@ -55,7 +55,11 @@ direct_bmc: abc bmc3
 linked_bmc: abc bmc3 -c
 link_bmc_pressure: abc bmc3
 link_bmc_pressure_second: abc bmc3
-free_bmc: abc bmc3 -g
+# The staggered-ready BMCs optimize the combinational AIG with dc2 before
+# BMC3. The transition relation, inputs, assertions and depth are unchanged.
+# Unoptimized, the 260-frame sibling run peaked at 20.5 GB, above a hosted
+# runner's 16 GB; optimized, the three runs peak at 10.0 to 12.7 GB.
+free_bmc: abc dc2; bmc3 -g
 covers: btor btormc
 free_covers: btor btormc
 
