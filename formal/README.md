@@ -1403,12 +1403,13 @@ its properties compiled out or reclassified as assumptions.
 
 ### Primitive twins
 
-The operand-source selection update leaves 157 unconstrained cells in each
-indexed RS model and 273 in each issue-tag-bank model after opening undefined
-values. The combined counts are 326 and 561. The guards now require at least
-33,208 indexed comparison points, 45,858 portable bank points and 50,498
-primitive bank points. Register, initializer, port and free-state checks remain
-intact; no comparison point or assumption is removed.
+The grouped operand-selection models leave 156 unconstrained cells in each
+indexed RS model and 272 in each issue-tag-bank model after opening undefined
+values. The combined counts are 324 and 559. Removing the intermediate
+operand-source masks leaves 33,102 indexed comparison points, 45,652 portable
+bank points and 50,292 primitive bank points. The guards retain these complete
+model counts. Register, initializer, port and free-state checks remain intact;
+no architectural output, state register or assumption is excluded.
 
 
 The FPGA build defines `FROST_XILINX_PRIMS`, which swaps portable logic for Xilinx
