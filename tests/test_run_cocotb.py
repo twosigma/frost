@@ -3754,7 +3754,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_fp_overlap_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_overlap",
             hdl_toplevel_module="vec_fp_exec",
-            description=f"Independent FP instructions, register hazards, mixed returns, flags and reset at VLEN {vlen}",
+            description=f"Independent FP instructions, register hazards, mixed returns, exclusive sums, flags and reset at VLEN {vlen}",
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
         for vlen in (128, 256, 512)
@@ -3884,7 +3884,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_ordered_add",
             hdl_toplevel_module="vec_ordered_add_equiv_harness",
             description=(
-                f"Ordered FP{width} addition against SoftFloat and the existing FMA add path, "
+                f"Ordered FP{width} addition against SoftFloat and the reference FMA add operation, "
                 "all rounding modes, special values, cancellation, bubbles and reset"
             ),
             verilator_extra_args=(f"-GEXP={exp}", f"-GFRAC={frac}"),

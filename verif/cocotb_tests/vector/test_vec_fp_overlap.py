@@ -288,6 +288,37 @@ async def overlapping_instructions(dut: Any) -> None:
         )
     await b.drain()
 
+    # FP32/FP64 sums use the dedicated ordered adder and remain exclusive: a
+    # sum admits only after independent older FP work completes, and younger
+    # independent work waits for the sum. SoftFloat checks sequential rounding.
+    sums = 0
+    for name, sew in (
+        ("redosum", 32),
+        ("redusum", 64),
+        ("wredosum", 16),
+        ("wredusum", 32),
+    ):
+        for rm in range(5):
+            vl = rm * b.vlen // sew + 3
+            await b.send(
+                Instruction("macc", sew=sew, vl=b.vlen // sew, vd=16, vs2=17, vs1=18)
+            )
+            await b.send(
+                Instruction(name, sew=sew, vl=vl, vd=5, vs2=8, vs1=3, vm=rm % 2, rm=rm)
+            )
+            assert [i.name for _, i in b.expected] == [name], (
+                f"{name}: admitted beside older FP work"
+            )
+            await b.send(
+                Instruction("add", vl=b.vlen // 32, vd=28, vs2=29, vs1=30, rm=rm)
+            )
+            assert [i.name for _, i in b.expected] == ["add"], (
+                f"{name}: younger work admitted before the sum completed"
+            )
+            sums += 1
+        await b.drain()
+    assert sums == 20
+
     # Clear two live instruction owners, their return metadata and pending writes.
     await b.send(Instruction("wmacc", sew=16, vl=n))
     await b.send(Instruction("mv_v_f", vd=4, vl=2 * b.vlen // 32, vs2=0))

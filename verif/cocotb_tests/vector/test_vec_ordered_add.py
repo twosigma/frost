@@ -145,7 +145,7 @@ async def test_ordered_add(dut: Any) -> None:
     assert flags_seen == 0b10101, "NV, OF and NX must all be exercised"
     assert checked > 60000 and old_checked > 60000
     dut._log.info(
-        "FP%d: %d new and %d existing-path pairs match SoftFloat; latency %d",
+        "FP%d: %d new and %d reference-path pairs match SoftFloat; latency %d",
         width,
         checked,
         old_checked,
