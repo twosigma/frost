@@ -13,7 +13,7 @@
 #    limitations under the License.
 
 # Vector memcpy, memmove, memset, memcmp, strlen, strchr and strcpy in the style C libraries use.
-# Vector-length agnostic: it reads vlenb at run time. VLEN selects the
+# Vector-length agnostic. VLEN selects the
 # -march vector length floor (128, 256 or 512); the program runs on any
 # hardware vector length at or above it.
 VLEN ?= 128

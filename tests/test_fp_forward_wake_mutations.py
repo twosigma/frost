@@ -55,7 +55,11 @@ _DELIVERY_EXTRA_ZERO: tuple[tuple[str, str], ...] = (
     ("(* anyseq *) logic use_stale_done;", "wire use_stale_done = 0;"),
     ("(* anyseq *) logic recovery_hold;", "wire recovery_hold = 0;"),
     ("(* anyseq *) logic flush_after_head_any;", "wire flush_after_head_any = 0;"),
-    ("(* anyseq *) logic [1:0] slot2_kind;", "wire [1:0] slot2_kind = 0;"),
+    # Include the next delivery input to distinguish the slot-two declaration.
+    (
+        "(* anyseq *) logic [1:0] slot2_kind;\n  (* anyseq *) logic br_resolve_go;",
+        "wire [1:0] slot2_kind = 0;\n  (* anyseq *) logic br_resolve_go;",
+    ),
     ("(* anyseq *) logic br_resolve_go;", "wire br_resolve_go = 0;"),
     ("(* anyseq *) logic br_taken;", "wire br_taken = 0;"),
     ("(* anyseq *) logic br_mispred;", "wire br_mispred = 0;"),

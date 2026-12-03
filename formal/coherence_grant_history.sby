@@ -128,6 +128,14 @@ memory_map -keepdc
 opt -keepdc
 safety: techmap
 safety: opt -fast -keepdc
+# The pending history's witness is at step 254. Its word-level BTOR model
+# needs about 16 GB by bound 200 in btormc, the memory of a hosted CI
+# runner. A Boolean optimization of the same model before BTOR export keeps
+# the run below 7 GB.
+pending_cover: techmap
+pending_cover: opt -fast -keepdc
+pending_cover: abc
+pending_cover: opt -keepdc -mux_bool -fine
 setundef -undriven -anyseq
 setundef -anyseq
 opt_clean -purge

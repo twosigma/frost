@@ -54,14 +54,28 @@ def test_formal_budget_accepts_both_conventions(convention: str) -> None:
 
 
 @pytest.mark.parametrize("convention", ["allowances", "measured"])
+@pytest.mark.parametrize("node", ["proof", "mutation", "tool"])
+def test_formal_budget_requires_every_task_measurement(
+    convention: str, node: str
+) -> None:
+    """Require each task's record and explain how to add a missing one."""
+    shards, selected, limits, fixture = plan(convention)
+    fixture["measurements"].pop(node)
+    with pytest.raises(AssertionError, match=f"{node}: missing measurement") as error:
+        check_formal_shard_budgets(shards, selected, limits, fixture)
+    message = str(error.value)
+    assert "tests/fixtures/ci_formal_budgets.json" in message
+    assert "seconds" in message and "source" in message
+
+
+@pytest.mark.parametrize("convention", ["allowances", "measured"])
 def test_formal_budget_rejects_equality_at_eighty_percent(convention: str) -> None:
     """Reject equality at the strict policy boundary for both conventions."""
     shards, selected, limits, fixture = plan(convention)
     selected["New job"] = ["proof"]
     limits = {"proof": TaskBudget(4200 if convention == "allowances" else 9300)}
-    fixture["measurements"] = {"proof": {"seconds": 4200, "source": "receipt"}}
-    if convention == "allowances":
-        fixture["measurements"] = {}
+    seconds = 1000 if convention == "allowances" else 4200
+    fixture["measurements"] = {"proof": {"seconds": seconds, "source": "receipt"}}
     with pytest.raises(AssertionError, match="must be below 4800s"):
         check_formal_shard_budgets(shards, selected, limits, fixture)
 

@@ -59,6 +59,18 @@
     },
     "local-batch68-a4323572d": {
       "description": "Successful pinned-container runner invocations of the store streaming proofs at a4323572d, formerly pinned in tests/test_run_formal.py: the larger of the wrapper, SBY elapsed clock and SBY process seconds."
+    },
+    "recorded-local-grant-cover-fix": {
+      "description": "Successful pinned-container runs recorded in formal/README.md at dced10c3cb1aca2641752c4549d872d0998b395a."
+    },
+    "local-eight-record-merge": {
+      "description": "Successful runner invocations (tests/test_run_formal.py --target <target> --task <task>) in the pinned frost image (frost:toolchain-linux) on 2026-12-03 on the batch 68 merge at 57fa75fca; proof inputs unchanged since. Each value is the larger of the whole-invocation wall, SBY elapsed clock and SBY process seconds."
+    },
+    "recorded-batch68-sby": {
+      "description": "Batch 68 runs before its first main merge, recorded in formal/coherence_l1d.sby (free stream stores and data partitions); the L1D proof inputs are unchanged since."
+    },
+    "local-batch68-psmerge3": {
+      "description": "Successful pinned-container SBY run on the batch 68 merge at 1c8c7fba2 (SBY process seconds); the L1D proof inputs are unchanged since."
     }
   },
   "measurements": {
@@ -1171,8 +1183,8 @@
       "source": "recorded-local-grant-histories"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_pending_cover]": {
-      "seconds": 589,
-      "source": "recorded-local-grant-histories"
+      "seconds": 155,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_snapshot_bmc]": {
       "seconds": 232,
@@ -1794,6 +1806,18 @@
       "seconds": 256.47,
       "source": "ci-46749865194"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_buffer_lemma_prove]": {
+      "seconds": 35,
+      "source": "local-eight-record-merge"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_buffer_lemma_stream_prove]": {
+      "seconds": 45,
+      "source": "local-eight-record-merge"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_buffer_lemma_withdraw_prove]": {
+      "seconds": 38,
+      "source": "local-eight-record-merge"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_conflict_multi_prove]": {
       "seconds": 11.92,
       "source": "ci-46098319719"
@@ -2003,6 +2027,18 @@
       "seconds": 16.52,
       "source": "ci-46098319719"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_rd_match_multi_prove]": {
+      "seconds": 29,
+      "source": "local-eight-record-merge"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_rd_match_prove]": {
+      "seconds": 22,
+      "source": "local-eight-record-merge"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_rd_match_stream_prove]": {
+      "seconds": 51,
+      "source": "local-eight-record-merge"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_snapshot_cover]": {
       "seconds": 59.61,
       "source": "ci-46807564232"
@@ -2035,9 +2071,17 @@
       "seconds": 330.3,
       "source": "ci-46098319719"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_data_prove]": {
+      "seconds": 523,
+      "source": "local-eight-record-merge"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_bmc]": {
       "seconds": 4679.14,
       "source": "ci-46749865194"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_data_bmc]": {
+      "seconds": 3923,
+      "source": "recorded-batch68-sby"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_ep_bmc]": {
       "seconds": 529,
@@ -2050,6 +2094,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_nostore_hold_bmc]": {
       "seconds": 272.93,
       "source": "ci-46807564232"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_store_bmc]": {
+      "seconds": 4666,
+      "source": "recorded-batch68-sby"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_hold_bmc]": {
       "seconds": 476.98,
@@ -2091,6 +2139,10 @@
       "seconds": 4975.45,
       "source": "ci-46749865194"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_wide_cover]": {
+      "seconds": 216,
+      "source": "local-eight-record-merge"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_withdraw_full_bmc]": {
       "seconds": 5957.65,
       "source": "ci-46749865194"
@@ -2126,6 +2178,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_cover]": {
       "seconds": 1980.93,
       "source": "ci-46807564232"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_grants_bmc]": {
+      "seconds": 505,
+      "source": "local-batch68-psmerge3"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_lookahead_cover]": {
       "seconds": 187.18,
@@ -2676,16 +2732,16 @@
       "source": "ci-46749865194"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_free_pressure]": {
-      "seconds": 1560,
-      "source": "local-proof-additions"
+      "seconds": 830,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_free_pressure_hi]": {
-      "seconds": 1570,
-      "source": "local-proof-additions"
+      "seconds": 839,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_free_siblings]": {
-      "seconds": 1575,
-      "source": "local-proof-additions"
+      "seconds": 927,
+      "source": "recorded-local-grant-cover-fix"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_pressure]": {
       "seconds": 199.46,
@@ -2711,6 +2767,14 @@
       "seconds": 146.46,
       "source": "ci-46749865194"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_wide]": {
+      "seconds": 463,
+      "source": "local-eight-record-merge"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_wide_second]": {
+      "seconds": 438,
+      "source": "local-eight-record-merge"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_cover_conflict]": {
       "seconds": 151.02,
       "source": "ci-46098319719"
@@ -2734,6 +2798,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_cover_siblings]": {
       "seconds": 101.47,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_cover_wide]": {
+      "seconds": 766,
+      "source": "local-eight-record-merge"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_link_bmc_pressure]": {
       "seconds": 269.95,
@@ -5258,6 +5326,14 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_committed_empty_bmc]": {
       "seconds": 2.2,
       "source": "ci-46807564232"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_displaced_repair_cover]": {
+      "seconds": 8.09,
+      "source": "local-eight-record-merge"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_displaced_repair_prove]": {
+      "seconds": 10.03,
+      "source": "local-eight-record-merge"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_early_sq_copy_cover]": {
       "seconds": 3.98,
