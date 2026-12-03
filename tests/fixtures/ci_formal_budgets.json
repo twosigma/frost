@@ -77,6 +77,9 @@
     },
     "local-r4-eight-record": {
       "description": "Successful runner invocations (tests/test_run_formal.py --target <target> --task <task>) and pytest call durations in the pinned frost image (frost:toolchain-linux) on 2026-12-03, on the batch 68 merge at b44b02652 with four home fills and completions in the grant proofs; proof inputs unchanged by the later merge of main 2fd83d38b. Each container was capped at 14 GiB of memory, so every recorded task peaked below it. Each proof value is the larger of the whole-invocation wall, SBY elapsed clock and SBY process seconds."
+    },
+    "local-zero-stores-cadical": {
+      "description": "Successful pinned-container zero-store BMC on 2026-12-03 with ABC dc2 and BMC3 using CaDiCaL. The model, 42 assertions and 40-frame depth match the runner task. Seconds are the maximum of elapsed clock, process and whole invocation; peak_bytes is the container memory.peak value."
     }
   },
   "measurements": {
@@ -2246,8 +2249,9 @@
       "source": "ci-46807564232"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_stores_bmc]": {
-      "seconds": 9990.0,
-      "source": "local-r4-eight-record"
+      "seconds": 2452.0,
+      "peak_bytes": 1093001216,
+      "source": "local-zero-stores-cadical"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_stream_bmc]": {
       "seconds": 149.3,

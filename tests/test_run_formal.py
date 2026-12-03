@@ -130,6 +130,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "cover"): 600,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
     ("coherence_l1d_grant_line", "hit_cover"): 1800,
+    ("coherence_l1d_grant_line", "buffer_cover"): 1200,
     ("coherence_grant_history", "pair_cover"): 600,
     ("coherence_grant_history", "pair_bmc"): 1800,
     ("coherence_grant_history", "upper_zero_cover"): 600,
@@ -1075,6 +1076,7 @@ FORMAL_TARGETS = [
             "cover",
             "zero_cover",
             "hit_cover",
+            "buffer_cover",
         ),
     ),
     FormalTarget(
@@ -3338,6 +3340,10 @@ SBY_TASKS = [
         "Unbounded snapshot, store-record and twin-pair ownership on the combined grant model.",
     ),
     ("zero_cover", "Reach a cbo.zero twin installation on the combined grant model."),
+    (
+        "buffer_cover",
+        "Reach all eight occupied store records and a zero pair spanning slots 7 and 0.",
+    ),
     (
         "hit_cover",
         "Reach a non-store grant hitting its sector on the combined grant model.",
@@ -16048,8 +16054,12 @@ def test_l1d_store_control_partitions_complete(base: str) -> None:
         models = []
         for role, cfg in parts.items():
             assert cfg.keys() == parts["rest"].keys()
-            for section in cfg.keys() - {"[script]"}:
+            for section in cfg.keys() - {"[script]", "[engines]"}:
                 assert cfg[section] == parts["rest"][section]
+            optimized = base == "coh_l1d_zero_bmc"
+            solver = "-c" if optimized and role == "stores" else "-g"
+            engine = "abc dc2; bmc3" if optimized else "abc bmc3"
+            assert cfg["[engines]"] == [f"{engine} {solver}"]
             opts = dict(line.split(maxsplit=1) for line in cfg["[options]"])
             assert opts["mode"] == "bmc"
             assert opts["depth"] == "40"
@@ -16177,7 +16187,7 @@ def test_l1d_grant_line_induction_contract() -> None:
     """Prove the combined-feature grant theorem from stages on one model."""
     target = "coherence_l1d_grant_line"
     proofs = ("owned_prove", "snapshot_prove", "prove")
-    covers = {"cover": 5, "zero_cover": 1, "hit_cover": 1}
+    covers = {"cover": 5, "zero_cover": 1, "hit_cover": 1, "buffer_cover": 2}
     configs = {task: formal_task_config(target, task) for task in (*proofs, *covers)}
 
     def geometry(lines: list[str]) -> dict[str, str]:
@@ -16201,6 +16211,7 @@ def test_l1d_grant_line_induction_contract() -> None:
             "WAYS": "1",
             "TAG_BITS": "2",
             "MISSES": "8",
+            "STORE_RECORDS": "8",
             "STREAM_PREFETCH": "1",
             "ZERO_LINE": "1",
             "FULL_LINE": "1",
@@ -16235,7 +16246,7 @@ def test_l1d_grant_line_induction_contract() -> None:
     }
     stages = {
         "owned_prove": ("8", 50, []),
-        "snapshot_prove": ("3", 79, ["owned"]),
+        "snapshot_prove": ("3", 81, ["owned"]),
         "prove": ("2", 26, ["owned", "snapshot"]),
     }
     for task, (depth, count, assumed_stages) in stages.items():

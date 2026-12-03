@@ -19,42 +19,42 @@
 // Store-record and twin lemmas for the grant proof with cbo.zero and
 // full-line stores enabled (GRANT_LINE_PROOF). The record-shape lemmas restate
 // the store buffer's own invariants on the outputs the controller reads.
-logic [3:0] f_gl_lower, f_gl_twin, f_gl_upper, f_gl_shape;
+logic [STORE_RECORDS-1:0] f_gl_lower, f_gl_twin, f_gl_upper, f_gl_shape;
 always_comb
-  for (int slot = 0; slot < 4; slot++) begin
+  for (int slot = 0; slot < STORE_RECORDS; slot++) begin
     // A lower zero record is the youngest with its twin waiting, or its twin
     // follows it.
     f_gl_lower[slot] = !(store_valid[slot] && store_zero[slot] && !store_twin[slot]) ||
-        (2'(slot) == f_youngest ? store_twin_pending :
-         store_valid[2'(2'(slot) + 2'd1)] && store_twin[2'(2'(slot) + 2'd1)] &&
-         store_addr[2'(2'(slot) + 2'd1)][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6]);
+        (StoreIdxBits'(slot) == f_youngest ? store_twin_pending :
+         store_valid[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))] && store_twin[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))] &&
+         store_addr[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6]);
     // A twin follows its lower record, unless that record has popped: a zero
     // twin a lower zero record, a data twin its full pair's acquired lower
     // record.
     f_gl_twin[slot] = !(store_valid[slot] && store_twin[slot]) ||
-        2'(slot) == store_head_index ||
-        (store_valid[2'(2'(slot) - 2'd1)] && !store_twin[2'(2'(slot) - 2'd1)] &&
+        StoreIdxBits'(slot) == store_head_index ||
+        (store_valid[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] && !store_twin[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] &&
          store_upper[slot] &&
-         store_addr[2'(2'(slot) - 2'd1)][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6] &&
-         (store_zero[slot] ? store_zero[2'(2'(slot) - 2'd1)] :
-          !store_zero[2'(2'(slot) - 2'd1)] && store_full[2'(2'(slot) - 2'd1)] &&
-          store_acquired[2'(2'(slot) - 2'd1)]));
+         store_addr[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6] &&
+         (store_zero[slot] ? store_zero[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] :
+          !store_zero[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] && store_full[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] &&
+          store_acquired[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))]));
     // An upper record's predecessor is valid, older, and holds the same
     // block's lower sector.
     f_gl_upper[slot] = !store_upper[slot] ||
-        (store_valid[slot] && 2'(slot) != store_head_index &&
-         store_valid[2'(2'(slot) - 2'd1)] && !store_addr[2'(2'(slot) - 2'd1)][5] &&
+        (store_valid[slot] && StoreIdxBits'(slot) != store_head_index &&
+         store_valid[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] && !store_addr[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))][5] &&
          store_addr[slot][5] &&
-         store_addr[2'(2'(slot) - 2'd1)][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6]);
+         store_addr[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6]);
     // Zero records are sealed, fully masked block sectors; a twin is an upper
     // sector, zero or a sealed full data twin; full means fully masked.
     f_gl_shape[slot] = store_addr[slot][4:0] == 0 && (!store_valid[slot] ||
-        ((!store_zero[slot] || (store_sealed[slot] && store_mask[slot] == '1 &&
+        ((!store_zero[slot] || (store_sealed[slot] && f_gl_mask[slot] == '1 &&
           store_addr[slot][5] == store_twin[slot] && store_addr[slot][4:0] == 0)) &&
          (!store_twin[slot] || (store_addr[slot][5] &&
           (store_zero[slot] || (FPairLine && store_sealed[slot] && store_full[slot])) &&
-          (HOME_LINE_BYTES == 32 || 2'(slot) == store_head_index || !store_acquired[slot]))) &&
-         store_full[slot] == &store_mask[slot]));
+          (HOME_LINE_BYTES == 32 || StoreIdxBits'(slot) == store_head_index || !store_acquired[slot]))) &&
+         store_full[slot] == &f_gl_mask[slot]));
   end
 // Read-ownership stage: facts the 8-step ownership induction proves with the
 // read ownership lemmas.
@@ -139,13 +139,13 @@ always_comb begin
           {f_gl_sector[ep][ADDR_WIDTH-6:1], 1'b1})
       f_gl_path = 1'b0;
   // A GetMZero record's upper sector is held by no record older than its twin.
-  for (int slot = 0; slot < 4; slot++)
+  for (int slot = 0; slot < STORE_RECORDS; slot++)
   if (HOME_LINE_BYTES == 64 && store_valid[slot] && store_acquired[slot] &&
         int'(store_ep[slot]) < MISSES && f_gl_zero_request[store_ep[slot]])
-    for (int other = 0; other < 4; other++)
-    if (store_valid[other] && 2'(other) != 2'(2'(slot) + 2'd1) &&
+    for (int other = 0; other < STORE_RECORDS; other++)
+    if (store_valid[other] && StoreIdxBits'(other) != StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1)) &&
             store_addr[other][ADDR_WIDTH-1:5] == {store_addr[slot][ADDR_WIDTH-1:6], 1'b1} &&
-            2'(2'(other) - store_head_index) <= 2'(2'(slot) + 2'd1 - store_head_index))
+            StoreIdxBits'(StoreIdxBits'(other) - store_head_index) <= StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1) - store_head_index))
       f_gl_order = 1'b0;
   for (int ep = 0; ep < MISSES; ep++) begin
     // A GetMZero is accepted only while no live endpoint holds its upper
@@ -171,9 +171,9 @@ always_comb begin
   if ((operation_q == StoreOp || operation_q == LookaheadOp) &&
       (phase_q == LookupWait || phase_q == Acquire) &&
       !zero_sibling_conflict_q[store_selected_q]) begin
-    for (int older = 0; older < 4; older++)
+    for (int older = 0; older < STORE_RECORDS; older++)
     if (store_valid[older] &&
-          2'(2'(older) - store_head_index) < 2'(store_selected_q - store_head_index) &&
+          StoreIdxBits'(StoreIdxBits'(older) - store_head_index) < StoreIdxBits'(store_selected_q - store_head_index) &&
           store_addr[older][ADDR_WIDTH-1:5] ==
               {store_addr[store_selected_q][ADDR_WIDTH-1:6], 1'b1})
       f_gl_pair_sample = 1'b0;
@@ -184,14 +184,14 @@ always_comb begin
   end
   // An acquired record holds its endpoint's sector, and a GetMZero record's
   // twin follows it.
-  for (int slot = 0; slot < 4; slot++)
+  for (int slot = 0; slot < STORE_RECORDS; slot++)
   if (store_valid[slot] && store_acquired[slot]) begin
     if (int'(store_ep[slot]) >= MISSES) f_gl_records = 1'b0;
     else begin
       if (store_addr[slot][ADDR_WIDTH-1:5] != f_gl_sector[store_ep[slot]]) f_gl_records = 1'b0;
       if (HOME_LINE_BYTES == 64 && f_gl_zero_request[store_ep[slot]] &&
-            !(store_valid[2'(2'(slot) + 2'd1)] && store_twin[2'(2'(slot) + 2'd1)] &&
-              store_upper[2'(2'(slot) + 2'd1)]))
+            !(store_valid[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))] && store_twin[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))] &&
+              store_upper[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))]))
         f_gl_records = 1'b0;
     end
   end
@@ -245,15 +245,15 @@ always_ff @(posedge i_clk)
             store_valid[store_selected_q] && store_full[store_selected_q] &&
             !store_zero[store_selected_q] && !store_twin[store_selected_q] &&
             !store_addr[store_selected_q][5] &&
-            store_upper[2'(store_selected_q + 2'd1)] && store_full[2'(store_selected_q + 2'd1)] &&
-            !store_zero[2'(store_selected_q + 2'd1)] &&
-            !store_acquired[2'(store_selected_q + 2'd1)]);
+            store_upper[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))] && store_full[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))] &&
+            !store_zero[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))] &&
+            !store_acquired[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))]);
       if (zero_acquire_q && HOME_LINE_BYTES == 64)
         p_snap_line_acquire_zero :
         assert (store_valid[store_selected_q] &&
             !store_twin[store_selected_q] && !store_addr[store_selected_q][5] &&
-            store_valid[2'(store_selected_q + 2'd1)] && store_upper[2'(store_selected_q + 2'd1)] &&
-            ((store_zero[store_selected_q] && store_twin[2'(store_selected_q + 2'd1)]) ||
+            store_valid[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))] && store_upper[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))] &&
+            ((store_zero[store_selected_q] && store_twin[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))]) ||
              pair_acquire_q) && !zero_sibling_conflict_q[store_selected_q]);
     end
     if ((operation_q == StoreOp || operation_q == LookaheadOp) &&
@@ -295,6 +295,12 @@ always_ff @(posedge i_clk)
     p_snap_line_twin : assert (&f_gl_twin);
     p_snap_line_upper : assert (&f_gl_upper);
     p_snap_line_shape : assert (&f_gl_shape);
+    // Combining uses cached fields of the youngest record. Their agreement
+    // with the record RAM is proved here, together with occupancy and shape.
+    p_snap_line_cache : assert (f_gl_youngest_match);
+    // Read selection uses registered record matches. A matching twin must
+    // block its upper sector before the read can enter the lookup path.
+    p_snap_line_read_match : assert (f_rd_store_match_ok);
   end
 // Reachability of the twin-line paths these lemmas constrain, on the proof's
 // own model from reset.
@@ -315,4 +321,9 @@ always_ff @(posedge i_clk)
     c_gl_grant_hit :
     cover (phase_q == LookupWait && array_valid && operation_q == GrantOp &&
         !selected_grant_store && array_hit);
+    c_gl_full_buffer : cover (store_count == StoreCountBits'(STORE_RECORDS));
+    // The lower record occupies the last slot and its twin wraps to slot 0.
+    c_gl_wrap_pair :
+    cover (store_valid[STORE_RECORDS-1] && store_zero[STORE_RECORDS-1] &&
+        !store_twin[STORE_RECORDS-1] && store_valid[0] && store_twin[0] && store_upper[0]);
   end

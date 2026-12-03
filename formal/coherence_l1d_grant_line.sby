@@ -5,6 +5,7 @@ prove line64 theorem
 cover line64 covers basic_covers
 zero_cover line64 covers store_inputs twin_covers
 hit_cover line64 covers atomic_inputs hit_covers
+buffer_cover line64 covers store_inputs buffer_covers
 
 [options]
 owned: mode prove
@@ -18,12 +19,14 @@ covers: vcd_sim on
 basic_covers: depth 22
 twin_covers: depth 28
 hit_covers: depth 32
+buffer_covers: depth 40
 owned: timeout 600
 snapshot: timeout 2400
 theorem: timeout 1200
 basic_covers: timeout 600
 twin_covers: timeout 600
 hit_covers: timeout 1800
+buffer_covers: timeout 1200
 
 [engines]
 smtbmc boolector
@@ -33,11 +36,11 @@ read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
 read -formal -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
 read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF coherence_read_payload.sv coherence_l1d.sv
-read -sv -D GRANT_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+read -sv -D GRANT_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_LINE_PROOF coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 # Stream prefetching, cbo.zero writes and full-line stores together, with
 # eight request endpoints. Every input, including i_write_zero, i_write_more
 # and i_next_same, stays free under the interface assumptions.
-chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
+chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STORE_RECORDS 8 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
 hierarchy -top coherence_l1d
 script free_undefined.ys
 prep -flatten -top coherence_l1d
@@ -52,14 +55,14 @@ theorem: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_o
 snapshot: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
 theorem: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
 theorem: chformal -assert2assume c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* c:p_store_head_address c:p_block_zero_exact
-snapshot: select -assert-count 79 t:$check r:FLAVOR=assert %i
-snapshot: select -assert-count 24 c:p_snap_line_* t:$check %i r:FLAVOR=assert %i
+snapshot: select -assert-count 81 t:$check r:FLAVOR=assert %i
+snapshot: select -assert-count 26 c:p_snap_line_* t:$check %i r:FLAVOR=assert %i
 owned: select -assert-count 5 c:p_owned_line_* t:$check %i r:FLAVOR=assert %i
 theorem: select -assert-count 26 t:$check r:FLAVOR=assert %i
 theorem: select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i
 ~covers: chformal -cover -remove
 covers: chformal -assert -remove
-# Three cover tasks split the witnesses by the inputs they need. A trained
+# Cover tasks split the witnesses by the inputs they need. A trained
 # stream takes longer than these bounds; the scalar model's prefetch_cover
 # reaches a prefetch installation.
 basic_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_go_load c:c_go_lr c:c_go_amo c:c_go_sc c:c_gl_pair_other %u %u %u %u %d
@@ -68,6 +71,8 @@ twin_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_gl_twin_inst
 twin_covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
 hit_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_gl_grant_hit %d
 hit_covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
+buffer_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_gl_full_buffer c:c_gl_wrap_pair %u %d
+buffer_covers: select -assert-count 2 t:$check r:FLAVOR=cover %i
 # Cover-only public-input profiles: no probes, maintenance or fatal stop, and
 # every consumer ready. The twin witness also issues no reads, atomic writes
 # or SCs. The hit witness uses one address, writes only atomically and has no

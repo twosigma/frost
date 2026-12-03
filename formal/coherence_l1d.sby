@@ -380,12 +380,13 @@ bufprove: abc pdr
 bufcover: smtbmc boolector
 perfretime: smtbmc boolector
 singleparts: abc bmc3 -g
-# With zero writes and full-line stores in the model, Glucose finishes the
-# single-endpoint control BMCs in about half the default engine's time.
+# With zero writes and full-line stores in the model, Glucose finishes most
+# single-endpoint control BMCs faster than the default engine. The zero-store
+# partition uses CaDiCaL, which finishes its full 40 frames faster than Glucose.
 # Optimize the combinational AIG before the zero and grant BMCs. The
 # transition relation, inputs, assertions and depth remain unchanged.
 coh_l1d_zero_bmc: abc dc2; bmc3 -g
-coh_l1d_zero_stores_bmc: abc dc2; bmc3 -g
+coh_l1d_zero_stores_bmc: abc dc2; bmc3 -c
 coh_l1d_zero_grants_bmc: abc dc2; bmc3 -g
 coh_l1d_full_bmc: abc bmc3 -g
 coh_l1d_full_stores_bmc: abc bmc3 -g

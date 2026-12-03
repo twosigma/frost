@@ -1293,6 +1293,10 @@ module coherence_l1d #(
 `ifdef SNAPSHOT_OWNER_PROOF
   logic [StoreIdxBits-1:0] f_store_next;
 `endif
+`ifdef GRANT_LINE_PROOF
+  logic [STORE_RECORDS-1:0][31:0] f_gl_mask;
+  logic f_gl_youngest_match;
+`endif
   coherence_store_buffer #(
       .RECORDS(STORE_RECORDS),
       .ADDR_WIDTH(ADDR_WIDTH),
@@ -1343,6 +1347,10 @@ module coherence_l1d #(
       .o_twin_index(store_twin_index),
 `ifdef SNAPSHOT_OWNER_PROOF
       .o_f_next(f_store_next),
+`endif
+`ifdef GRANT_LINE_PROOF
+      .o_f_mask(f_gl_mask),
+      .o_f_youngest_match(f_gl_youngest_match),
 `endif
       .o_twin_addr(store_twin_addr)
   );

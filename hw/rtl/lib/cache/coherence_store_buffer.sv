@@ -101,6 +101,11 @@ module coherence_store_buffer #(
 `ifdef COH_MAINT_OWNED
     output logic [RECORDS-1:0][255:0] o_f_data,
     output logic [RECORDS-1:0][31:0] o_f_mask,
+`elsif GRANT_LINE_PROOF
+    output logic [RECORDS-1:0][31:0] o_f_mask,
+`endif
+`ifdef GRANT_LINE_PROOF
+    output logic o_f_youngest_match,
 `endif
     output logic [ADDR_WIDTH-1:0] o_twin_addr
 );
@@ -215,6 +220,17 @@ module coherence_store_buffer #(
   for (genvar row = 0; row < RECORDS; row++) begin : gen_maint_mask
     assign o_f_mask[row] = mask_ram[row];
   end
+`elsif GRANT_LINE_PROOF
+  for (genvar row = 0; row < RECORDS; row++) begin : gen_grant_mask
+    assign o_f_mask[row] = mask_ram[row];
+  end
+`endif
+`ifdef GRANT_LINE_PROOF
+  // The controller proves this identity with the record ownership facts.
+  assign o_f_youngest_match = o_count == '0 ||
+      (youngest_addr_q == sector_q[youngest] &&
+       youngest_mask_q == mask_ram[youngest] &&
+       youngest_contributors_q == o_contributors[youngest]);
 `endif
 
   // Distributed RAM for store tags (read at head).
