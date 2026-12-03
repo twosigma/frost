@@ -16,13 +16,25 @@ link_bmc_siblings_second bmc siblings linked ordinary_link second_watch linked_b
 link_bmc_pressure bmc pressure deep_link linked first_watch
 link_bmc_pressure_second bmc pressure deep_link linked second_watch
 link_cover_pressure covers pressure deep_link linked compact_covers
+bmc_free_siblings free_bmc free_sched siblings free_ordinary free_siblings
+cover_free_siblings free_covers free_sched siblings free_ordinary free_siblings
+bmc_free_pressure free_bmc free_sched free_deep free_pressure free_pressure_lo
+bmc_free_pressure_hi free_bmc free_sched free_deep free_pressure free_pressure_hi
+cover_free_pressure free_covers free_sched free_deep free_pressure_cov
 
 [options]
 bmc: mode bmc
+free_bmc: mode bmc
 covers: mode cover
+free_covers: mode cover
 covers: vcd_sim on
+free_covers: vcd_sim on
 ordinary: depth 240
+free_ordinary: depth 260
+cover_free_siblings: skip 105
 deep: depth 360
+free_deep: depth 380
+cover_free_pressure: skip 225
 ordinary_link: depth 300
 deep_link: depth 420
 cover_conflict: depth 233
@@ -30,15 +42,22 @@ cover_pressure: depth 235
 link_cover_pressure: depth 250
 timeout 2400
 compact_covers: timeout 900
+cover_free_siblings: timeout 1800
+cover_free_pressure: timeout 4200
 bmc: timeout 900
+bmc_free_siblings: timeout 3600
+free_pressure: timeout 3600
 bmc: aigsmt boolector
+free_bmc: aigsmt boolector
 
 [engines]
 direct_bmc: abc bmc3
 linked_bmc: abc bmc3 -c
 link_bmc_pressure: abc bmc3
 link_bmc_pressure_second: abc bmc3
+free_bmc: abc bmc3 -g
 covers: btor btormc
+free_covers: btor btormc
 
 [script]
 read -sv coherence_read_stream.sv
@@ -51,11 +70,16 @@ read -formal -sv coherence_store_home_formal.sv
 rows: chparam -set SECTOR_CASE 1 coherence_store_home_formal
 conflict: chparam -set SECTOR_CASE 2 coherence_store_home_formal
 pressure: chparam -set PRESSURE 1 coherence_store_home_formal
+free_deep: chparam -set PRESSURE 1 coherence_store_home_free_cover_wrapper
+free_pressure: chparam -set FIXED_ORDER 1 coherence_store_home_free_cover_wrapper
+free_pressure_hi: chparam -set ORDER_VAL 1 coherence_store_home_free_cover_wrapper
 covers: chparam -set COVER_MODE 1 coherence_store_home_formal
 linked: chparam -set LINK_STAGES 1 coherence_store_home_formal
-hierarchy -top coherence_store_home_formal
+~free_sched: hierarchy -top coherence_store_home_formal
+free_sched: hierarchy -top coherence_store_home_free_cover_wrapper
 script free_undefined.ys
-prep -flatten -top coherence_store_home_formal
+~free_sched: prep -flatten -top coherence_store_home_formal
+free_sched: prep -flatten -top coherence_store_home_free_cover_wrapper
 check -assert
 # Partition only the one-bit constant watch choice; both byte values stay arbitrary.
 bmc: select -module coherence_store_home_formal
@@ -78,6 +102,22 @@ bmc: opt -fast -keepdc
 bmc: select -assert-none t:$check r:FLAVOR=assume %i
 bmc: select -assert-none t:$assume
 bmc: select -clear
+free_bmc: techmap
+free_bmc: opt -fast -keepdc
+free_bmc: select -assert-none t:$check r:FLAVOR=assume %i
+free_bmc: select -assert-none t:$assume
+free_bmc: select -assert-count 15 t:$check r:FLAVOR=assert %i
+free_sched: select -assert-count 1 t:$check r:FLAVOR=cover %i
+free_bmc: select -clear
+free_covers: select -assert-none t:$check r:FLAVOR=assume %i
+free_covers: select -assert-none t:$assume
+free_covers: select -assert-count 15 t:$check r:FLAVOR=assert %i
+free_covers: chformal -assert -remove
+free_covers: setattr -unset keep
+free_covers: techmap
+free_covers: opt -fast -keepdc
+free_covers: setundef -undriven -anyseq
+free_covers: select -clear
 bmc_siblings: select -assert-count 16 t:$check r:FLAVOR=assert %i
 bmc_siblings_second: select -assert-count 16 t:$check r:FLAVOR=assert %i
 bmc_rows: select -assert-count 16 t:$check r:FLAVOR=assert %i

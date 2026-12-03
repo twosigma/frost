@@ -5,8 +5,20 @@ prove_victim0 proof shadow zero
 prove_victim1 proof shadow one
 prove_direct proof direct
 cover_direct reach direct
+prove_pair proof pair paircached
+cover_pair reach pair paircached
+prove_pair_direct proof pair pairdirect
+cover_pair_direct reach pair pairdirect
+prove_pair_uncached proof pair pairuncached
+cover_pair_uncached reach pair pairuncached
 
 [options]
+prove_pair: timeout 60
+prove_pair_direct: timeout 60
+cover_pair: timeout 60
+cover_pair_direct: timeout 90
+prove_pair_uncached: timeout 60
+cover_pair_uncached: timeout 60
 cover: timeout 60
 cover_direct: timeout 60
 prove: timeout 360
@@ -28,6 +40,10 @@ direct: read_verilog -formal -D SYNTHESIS -D FETCH_DIRECT_CAPTURE_PROOF -sv fetc
 direct: chparam -set DIRECT_LOOKUP 1 -set VICTIM_LINES 4 -set ENABLE_RESPONSE_ERRORS 1 fetch_provider
 zero: chparam -set VICTIM_LINES 0 fetch_provider
 one: chparam -set VICTIM_LINES 1 fetch_provider
+pair: read_verilog -formal -D SYNTHESIS -D FETCH_PAIR_PROOF -sv fetch_provider.sv
+pair: chparam -set VICTIM_LINES 2 -set ENABLE_RESPONSE_ERRORS 1 fetch_provider
+pairdirect: chparam -set DIRECT_LOOKUP 1 -set VICTIM_LINES 4 fetch_provider
+pairuncached: chparam -set CACHED_PROVIDER 0 -set LINE_BYTES 8 -set LINE_ID_BITS 1 -set VICTIM_LINES 0 fetch_provider
 hierarchy -top fetch_provider
 script free_undefined.ys
 prep -top fetch_provider
@@ -35,6 +51,14 @@ shadow: select -assert-count 10 t:$check r:FLAVOR=assert %i
 shadow: select -assert-count 3 t:$check r:FLAVOR=cover %i
 direct: select -assert-count 18 t:$check r:FLAVOR=assert %i
 direct: select -assert-count 5 t:$check r:FLAVOR=cover %i
+
+paircached: select -assert-count 12 t:$check r:FLAVOR=assert %i
+pairdirect: select -assert-count 16 t:$check r:FLAVOR=assert %i
+pairuncached: select -assert-count 12 t:$check r:FLAVOR=assert %i
+paircached: select -assert-count 5 t:$check r:FLAVOR=assume %i
+pairdirect: select -assert-count 5 t:$check r:FLAVOR=assume %i
+pairuncached: select -assert-count 5 t:$check r:FLAVOR=assume %i
+pair: select -assert-count 8 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
