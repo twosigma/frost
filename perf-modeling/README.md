@@ -601,3 +601,23 @@ The CPU-clock cases are controlled ablations of the current implementation, with
 - The memcpy comparison remains unresolved: 94.1 against 172.3 MB/s, or -45.36%. Shared lookup occupancy and room produce 91.4 MB/s (-46.93%); enabling hints is not an accepted correction. The residual audit specifies the missing executable and paired memory/protocol captures needed to identify the cause.
 - Local BRAM service takes two cycles. CI adds eight cycles outside port occupancy to preserve the measured ten-cycle dependent alias chase; the placement of these intermediate pipeline stages remains approximate.
 - Synthetic workloads retain a one-cycle dependent L0 hit abstraction. Binary-bound BRAM replay uses the measured three-cycle dependent path.
+
+### Memory capture kernels
+
+`capture_workloads.py` mirrors `sw/apps/copy_pair` and `sw/apps/dram_timing`:
+physical regions, scaling, opaque-zero chase dependencies, unscaled line
+offsets, row permutations and seven-load bank groups. `build_capture` emits
+one window's operations; `build_preparation` emits its untimed priming or
+warm pass. For a second half, first run the preparation of the first half,
+then the first half itself on the same hierarchy. Do not substitute a
+checkerboard of dirty cache lines. `dma_schedule` describes each window's
+single-transfer or periodic traffic and mandatory final abort/drain.
+Executing those schedules requires a DMA-capable model; the current model
+cannot predict the DMA cases. The scalar arithmetic is representative;
+replay the captured executable for instruction-exact comparisons.
+
+`DdrConfig.write_latency_cycles` independently selects the behavioral
+controller's write-response service. `None`, the default, uses
+`latency_cycles` and preserves existing configurations. Neither field is
+fitted by these workload generators. Full-line-store and DMA mechanisms must
+be validated separately before interpreting write/copy and DMA predictions.

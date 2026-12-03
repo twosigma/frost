@@ -104,6 +104,7 @@ class DdrConfig:
     id_bits: int = 5  # riscv_pkg::DdrAxiIdBits (o_ddr_axi_arid / o_ddr_axi_awid)
     num_slots: int = 8  # queue slots per direction; behavioral DDR applies a floor
     latency_cycles: int = 80  # DDR_MODEL_LATENCY default in soc_top.sv / frost.sv
+    write_latency_cycles: int | None = None
     latency_jitter: int = 0  # DDR_MODEL_LATENCY_JITTER default in soc_top.sv
     reorder: bool = False  # DDR_MODEL_REORDER default in soc_top.sv
     jitter_seed: int = 0xACE1  # JITTER_SEED default in axi_behavioral_memory.sv
@@ -122,6 +123,8 @@ class DdrConfig:
             )
         if self.latency_cycles < 0 or self.latency_jitter < 0 or self.id_bits < 1:
             raise ValueError("invalid DDR latency or ID width")
+        if self.write_latency_cycles is not None and self.write_latency_cycles < 0:
+            raise ValueError("write latency must be nonnegative")
         if self.line_bytes < 1 or self.interleave_bytes % self.line_bytes:
             raise ValueError("DDR interleave must contain whole lines")
         if self.interleave_bytes < self.line_bytes:
@@ -1084,7 +1087,7 @@ class SingleChannelDdrController:
             self._lfsr = ((self._lfsr << 1) & 0xFFFF) | feedback
             self._lfsr_cycle += 1
 
-    def _sample_latency(self) -> int:
+    def _sample_latency(self, is_write: bool = False) -> int:
         self._advance_lfsr_to(self.loop.cycle)
         jitter = (
             (self._lfsr % (self.config.latency_jitter + 1))
@@ -1092,7 +1095,10 @@ class SingleChannelDdrController:
             else 0
         )
         reorder_spread = ((self._lfsr >> 13) & 0x7) if self.config.reorder else 0
-        return max(1, self.config.latency_cycles + jitter + reorder_spread)
+        latency = self.config.latency_cycles
+        if is_write and self.config.write_latency_cycles is not None:
+            latency = self.config.write_latency_cycles
+        return max(1, latency + jitter + reorder_spread)
 
     def submit(self, transaction: AxiTransaction) -> bool:
         """Queue a transaction to complete after a sampled latency.
@@ -1118,7 +1124,7 @@ class SingleChannelDdrController:
             if transaction.axi_id in self._inflight_wr_ids:
                 self.stats["duplicate_id_backpressure"] += 1
                 return False
-            ready_cycle = self.loop.cycle + self._sample_latency()
+            ready_cycle = self.loop.cycle + self._sample_latency(is_write=True)
             self._wr_seq += 1
             self._wr_queue.append((ready_cycle, self._wr_seq, transaction))
             self._inflight_wr_ids.add(transaction.axi_id)
@@ -1274,7 +1280,7 @@ class InterleavedDdrController:
         self.sequence += 1
         queue.append(
             (
-                self.loop.cycle + self._latency._sample_latency(),
+                self.loop.cycle + self._latency._sample_latency(transaction.is_write),
                 self.sequence,
                 transaction,
             )

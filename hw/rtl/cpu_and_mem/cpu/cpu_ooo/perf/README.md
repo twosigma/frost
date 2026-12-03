@@ -57,7 +57,7 @@ scores only between runs built with the same setting and snapshot placement.
 | `mperfctl` | `0x7C1` | W | Bit 0 = take a snapshot; bit 1 = read the preceding cache snapshot (reads as 0) |
 | `mperfdata` | `0xFC0` | R | Selected counter, low 32 bits |
 | `mperfdatah` | `0xFC1` | R | Selected counter, high 32 bits |
-| `mperfcount` | `0xFC2` | R | Number of counters (134; 0 without `PERF_COUNTERS`) |
+| `mperfcount` | `0xFC2` | R | Number of counters (141; 0 without `PERF_COUNTERS`) |
 
 Every counter is 64 bits wide and free-running, and only reset clears it.
 Each cycle a counter adds 0 or 1, except a `sum` counter, which adds a value
@@ -77,7 +77,7 @@ Reads return a snapshot, never a live value, so take a snapshot first:
 The cache block also keeps the snapshot before the current one: each capture
 moves the cache block's current snapshot into a preceding bank. Every
 `mperfctl` write sets the bank select from bit 1, and a read leaves it
-unchanged. While it is set, indices 106–133 read the preceding bank; indices
+unchanged. While it is set, indices 106–140 read the preceding bank; indices
 0–105 are unaffected. Bit 1 alone does not take a snapshot. Software can
 therefore snapshot both ends of a timed region and read both sets of cache
 counters afterward.
@@ -94,7 +94,7 @@ and `mperfdatah` (`UsePerfCsrHalf`). The pick must use the raw commit address
 that the commit bus registers on the same edge; any other copy of the address
 returns the wrong half.
 
-The counters decode only the low 8 bits of `mperfsel`: indices 134–255 read 0,
+The counters decode only the low 8 bits of `mperfsel`: indices 141–255 read 0,
 and larger values wrap.
 
 ## Numbering contract
@@ -105,7 +105,7 @@ The global index space is three blocks placed end to end:
 |-------|----------------|------------|-------------|
 | Top level | 0–41, `[0, PerfTopCounterCount)` | `perf_counter_aggregator.sv` | Same as global |
 | Back end (wrapper) | 42–105, `[PerfWrapperBase, PerfCacheBase)` | `tomasulo_perf_counters.sv` | Global − 42 |
-| Cache | 106–133, `[PerfCacheBase, PerfCounterCount)` | `perf_counter_aggregator.sv` | Global − 106 |
+| Cache | 106–140, `[PerfCacheBase, PerfCounterCount)` | `perf_counter_aggregator.sv` | Global − 106 |
 
 `PerfWrapperBase = PerfTopCounterCount` = 42 and
 `PerfCacheBase = PerfTopCounterCount + PerfWrapperCounterCount` = 106.
@@ -364,7 +364,7 @@ and done, and they partition the hazard-blocked gap:
 | 104 | 62 | (reserved) | n/a | Reads 0 |
 | 105 | 63 | `HEAD_LOAD_BBS_CAPTURE_GAP` | cycle | `HEAD_LOAD_BB_STAGING`, and staging is free: the head load has not been captured yet (a selector or capture-recycle bubble) |
 
-### Cache hierarchy 106–133: cache traffic, fetch stalls, miss occupancy, concurrency, L2 write costs
+### Cache hierarchy 106–140: cache traffic, fetch stalls, miss occupancy, concurrency, L2 write costs
 
 L1I events come from `frost_cache`, L1D events from `coherence_l1d`, and L2
 events and write costs from `coherence_home`. The fetch-miss stall comes from
@@ -402,6 +402,13 @@ increment register. Totals and snapshot deltas are unaffected.
 | 131 | 25 | `L2_WRITE_FILL_CYCLES_SUM` | sum | The number of L2 fills held by those DMA write misses this cycle (a subset of 120) |
 | 132 | 26 | `L2_WRITE_READ_WAIT` | event | Not implemented by the L2 coherence home; reads 0 |
 | 133 | 27 | `L2_WRITE_READ_WAIT_CYCLES` | cycle | Not implemented by the L2 coherence home; reads 0 |
+| 134 | 28 | `L2_WB_SENT_CYCLES_SUM` | sum | Slots waiting for a memory write response (`wb_sent_q`); divide by 117 for mean response cycles |
+| 135 | 29 | `L2_WB_VALID_CYCLES_SUM` | sum | Valid writeback slots, including recall and detach |
+| 136 | 30 | `L2_WB_FROZEN_CYCLES_SUM` | sum | Frozen dirty victims awaiting write completion |
+| 137 | 31 | `L2_WB_ALLOC` | event | A fill reserves a writeback slot |
+| 138 | 32 | `L2_PREFETCH_DECLINED_WB` | event | A prefetch miss with `!decision_blocked` finds a valid victim and fewer than two free slots |
+| 139 | 33 | `L2_PREFETCH_PAUSE_CYCLES` | cycle | The registered prefetch pause is asserted |
+| 140 | 34 | `L2_DMA_ACCEPTED` | event | A DMA request is accepted at the home D port |
 
 Access accounting is an exact partition:
 
@@ -513,7 +520,7 @@ after the starting snapshot and before the ending snapshot, as `ddr_bench`
 does. Its instruction and profiling-counter deltas still span the snapshots.
 
 `tomasulo_profile_read_cache_pair()` reads the current (end) and preceding
-(start) cache snapshots into the two bound 28-entry arrays. It reads only the
+(start) cache snapshots into the two bound 35-entry arrays. It reads only the
 counters `mperfcount` reports and zeroes the rest, and the report prints "n/a"
 for counters that do not exist. Call it after the end snapshot and before the
 next one, which advances both cache banks.

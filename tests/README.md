@@ -2980,3 +2980,20 @@ mask modes and all four fixed-point rounding modes run. Use `--resume` to retain
 an existing prepared corpus and completed results. Clean `tests/` before the RTL
 run and set `FROST_VERILATOR_EXTRA_ARGS` to `-GVECTOR=1 -GVLEN=256` (or the chosen
 length), as for the main generated-suite runner.
+
+### Explicit memory capture groups
+
+The `copy_pair_main_{pairs,steady,chases,dma_cont,dma_periodic,strides}` and
+`dram_timing_main_{chases,rows,refresh,banks}` entries run only when named.
+They use profiling, 16 KiB private caches, a 256 KiB L2, a 256 MiB DDR model,
+a scale shift of 3 and a 120-million-cycle ceiling. Each runs once, without
+reset repetition. Clean `tests/` before every invocation, including latency
+sweeps. Pin `DDR_MODEL_LATENCY`, `DDR_MODEL_LATENCY_JITTER=0` and
+`DDR_MODEL_REORDER=0` for reproducible service comparisons. The program
+READMEs describe the output contract and compile-time group masks.
+
+`coherence_home_service_counters` explicitly enables service events and
+checks write-response occupancy against independent memory handshakes.
+The aggregator bench checks all seven appended counter increments and the
+original indices. The prefetch pause belongs to the cluster event bundle;
+the standalone home reports zero for that field.

@@ -817,3 +817,7 @@ public_flat_rd -module "vec_vmu" -var "o_lc_req_addr"
 public_flat_rd -module "vec_vmu" -var "o_lc_req_id"
 public_flat_rd -module "vec_vmu" -var "o_lc_req_valid"
 public_flat_rd -module "vec_vmu" -var "o_lc_req_write"
+
+// Optional memory-capture pause observation.
+public_flat_rd -module "frost_cluster_memory" -var "pf_pause"
+public_flat_rd -module "frost_cluster_memory" -var "o_l2_write_perf_events"

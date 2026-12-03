@@ -85,6 +85,7 @@ class Home:
         self.prefetch_grants: list[tuple[int, ...]] = []
         # Called after each clock edge with the registered state updated.
         self.observers: list[Callable[[], None]] = []
+        self.before_edge: list[Callable[[], None]] = []
 
     def set_modified(self, address: int, data: int) -> None:
         """Install private bytes and mark them owed to the home."""
@@ -280,6 +281,8 @@ class Home:
             if prefetch_grant:
                 self.prefetch_grants.append(grant)
                 await self.set(i_g_ready=1)
+            for observer in self.before_edge:
+                observer()
             await self.set(i_clk=1)
             await self.set(i_clk=0)
             if prefetch_grant:
@@ -2463,3 +2466,84 @@ async def dma_write_and_cmo_skip_parallel_way_read(dut: Any) -> None:
             (r["spec_cycle"] or r["spec_fire"]) and r["query"] == target_block
             for r in rows
         )
+
+
+@cocotb.test()
+async def service_counter_windows(dut: Any) -> None:
+    """Count delayed writes, recall ownership, admission and blocked prefetches."""
+    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
+        return
+    b = Home(dut)
+    await b.reset()
+    sums = [0] * 7
+    pending: set[int] = set()
+    external_sent_cycles = 0
+    expected = [0] * 7
+
+    def before() -> None:
+        nonlocal external_sent_cycles
+        # The integral starts after acceptance and includes the response edge.
+        external_sent_cycles += len(pending)
+        expected[:3] = [
+            b.get(n).bit_count() for n in ("wb_sent_q", "wb_valid_q", "wb_frozen_q")
+        ]
+        expected[3] = int(
+            bool(
+                b.get("run")
+                and b.get("array_response")
+                and b.get("decision_fill")
+                and (b.get("array_state") or b.get("lookup_cmo_q"))
+            )
+        )
+        expected[4] = int(
+            bool(
+                b.get("run")
+                and b.get("array_response")
+                and b.get("lookup_prefetch_q")
+                and not b.get("array_hit")
+                and not b.get("decision_blocked")
+                and b.get("array_state")
+                and not b.get("wb_two_free_q")
+            )
+        )
+        expected[6] = int(
+            bool(
+                b.get("i_d_valid")
+                and b.get("o_d_ready")
+                and (b.get("i_d") >> (len(dut.i_d) - 4)) in (7, 8)
+            )
+        )
+        if b.get("i_mem_resp_valid"):
+            pending.discard(b.get("i_mem_resp_id"))
+        if (
+            b.get("o_mem_req_valid")
+            and b.get("i_mem_req_ready")
+            and b.get("o_mem_req_write")
+        ):
+            pending.add(b.get("o_mem_req_id"))
+
+    def after() -> None:
+        observed = unpack(b.get("o_write_perf_events") >> 8, (5, 5, 5, 1, 1, 1, 1))
+        assert observed == tuple(expected)
+        for i, value in enumerate(observed):
+            sums[i] += value
+
+    b.before_edge.append(before)
+    b.observers.append(after)
+    b.write_delay = 400
+    lines = [0x80000000 + i * 4 * b.line for i in range(8)]
+    for address in lines[:4]:
+        await b.finish(await b.start(8, address, 0x1234, 0xF))
+    await b.read(lines[4])
+    await b.prefetch(lines[5])
+    await b.tick(10)
+    assert sums[4] > 0
+    assert b.reads_of(lines[5]) == 0
+    await b.read(lines[6])
+    assert b.get("wb_sent_q").bit_count() == 2
+    await b.tick(500)
+    assert not pending
+    assert sums[0] == external_sent_cycles > 0
+    assert sums[1] >= sums[2] >= sums[0]
+    assert sums[3] >= 2 and sums[6] == 4
+    assert sums[5] == 0  # Pause is observed by the cluster, outside the home.
