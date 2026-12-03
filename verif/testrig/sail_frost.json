@@ -446,6 +446,25 @@
     // cbo.zero, and fetch access faults) are outside what this configuration
     // describes.
     "Svpbmt": {"supported": true},
-    "Stateen": {"Smstateen": {"supported": false}, "Ssstateen": {"supported": false}}
+    "Stateen": {
+      "Smstateen": {"supported": true},
+      "Ssstateen": {"supported": true},
+      "mstateen0": {
+        "SE0": "CSRBit_Writable",
+        "ENVCFG": "CSRBit_Writable",
+        "CONTEXT": "CSRBit_ReadOnlyZero",
+        "P1P13": "CSRBit_ReadOnlyZero",
+        "SRMCFG": "CSRBit_ReadOnlyZero",
+        "FCSR": "CSRBit_ReadOnlyZero",
+        "C": "CSRBit_ReadOnlyZero"
+      },
+      "mstateen1": {"SE1": "CSRBit_Writable"},
+      "mstateen2": {"SE2": "CSRBit_Writable"},
+      "mstateen3": {"SE3": "CSRBit_Writable"},
+      "sstateen0": {
+        "FCSR": "CSRBit_ReadOnlyZero",
+        "C": "CSRBit_ReadOnlyZero"
+      }
+    }
   }
 }

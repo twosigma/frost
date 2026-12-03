@@ -182,8 +182,11 @@ decides privilege: in a CSR file with writable `mvien`, setting `mvien` bit 9
 makes S-mode accesses to `stopei`, or to `sireg` with any select from `0x70` to
 `0xFF` (reserved selects included), raise an illegal-instruction exception;
 FROST's `csr_file.sv` hardwires `mvien` to read-only zero, so `mvien` never
-blocks S-mode file accesses (`o_stopei_illegal` is tied low, while
-`o_sireg_illegal` still traps illegal selects).
+blocks S-mode file accesses. Smstateen separately requires
+`mstateen0.IMSIC` for S-mode `stopei` and indirect interrupt-file access,
+and `mstateen0.CSRIND` for `siselect`/`sireg`. Both enables reset to zero;
+machine firmware grants access before entering S. Illegal selectors
+trap. See the [state-enable CSR rules](../../cpu_and_mem/cpu/README.md#state-enable-csrs).
 
 ## Registers of an interrupt file
 
