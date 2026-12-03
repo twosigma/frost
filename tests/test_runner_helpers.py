@@ -1133,7 +1133,9 @@ def test_single_run_entries_are_the_ones_tests_readme_lists() -> None:
     }
     assert set(re.findall(r"`([a-z0-9_]+)`", table)) == single
     # The bounded string programs are one family, named by pattern in the table.
-    strings = {name for name in test_run_cocotb.TEST_REGISTRY if name.startswith("vec_string_")}
+    strings = {
+        name for name in test_run_cocotb.TEST_REGISTRY if name.startswith("vec_string_")
+    }
     assert strings == {
         part.test_name(vlen)
         for part in test_run_cocotb.STRING_SHARDS
@@ -1142,7 +1144,10 @@ def test_single_run_entries_are_the_ones_tests_readme_lists() -> None:
     assert all(
         not test_run_cocotb.TEST_REGISTRY[name].rerun_after_reset for name in strings
     )
-    assert "`vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512`" in table
+    assert (
+        "`vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512`"
+        in table
+    )
 
 
 @pytest.mark.parametrize("clock_override", (None, "0", "1"))
