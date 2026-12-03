@@ -104,7 +104,10 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   window at the last word of a 32-byte fetch line can supply only `W` and step
   four bytes to the next line. This retains complete windows in short branch
   blocks while long odd-entry streams realign at the second crossing. The
-  guard clears on every taken transfer, including a same-PC target.
+  guard clears on every taken transfer, including a same-PC target; when a
+  collapsed-lead transfer clears it onto a fetch-line boundary,
+  `o_fetch_cached_retarget` pulses so `fetch_provider` immediately reloads its
+  word-1 requirement.
 - **Validate (`F1`)**: When the 64-bit window arrives with its predecode
   sideband, F1 compares the provider's registered served-word tag against the
   launched request (`f1_req_q.pc`), walks the four halfwords' instruction
@@ -112,7 +115,10 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   validates any F0 fast-BTB prediction against real instruction boundaries,
   size, control-flow opcode class, and fetch faults, and pushes 1 to 4 packed
   halfword parcels plus one window metadata entry into `fetch_parcel_queue`. A
-  served-word mismatch or false fast-BTB hit triggers an F1 resteer.
+  served-word mismatch, an uncertified complete boundary response (lacking
+  both `i_instr_word1_ready` and `i_instr_fault0`), or a false fast-BTB hit
+  triggers an F1 resteer (or rejects a collapsed-lead response and launches F0
+  so the provider reloads word 1).
   A short line-end window pushes only the one or two halfwords remaining in
   `W`, carries an incomplete instruction from its upper halfword, and vetoes
   predictions that need `W+1` through the registered `btb_veto` qualifier.

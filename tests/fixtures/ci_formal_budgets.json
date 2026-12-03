@@ -60,9 +60,16 @@
     "local-complete-fetch-windows": {
       "description": "Successful pytest durations in the pinned frost image on 2026-12-03, with at most two active containers. No reuse markers were enabled. Measurements cover the required-width request field, registered word-1 certificate and entry-line guard.",
       "sby_sha256": {
-        "fetch_shadow_capture": "c4abffdf0a15f707c3b075ba4ea0919fb2d59a75b30409fa47f57824fe8e032d",
-        "pc_tage_events": "9883567739af5dd72dff3fe4d186f2965e6cef53f9107e8518d4e0db024d8bea",
-        "if_prediction_walk_past": "aa75026f7ef307bb6681be1166c921cde788c0a279cc330723cb9786e1bb8ff7"
+        "fetch_shadow_capture": "c4abffdf0a15f707c3b075ba4ea0919fb2d59a75b30409fa47f57824fe8e032d"
+      }
+    },
+    "local-complete-fetch-windows-r2": {
+      "description": "Successful pytest call durations in the pinned frost image on 2026-12-03, with at most two active containers and no reuse markers. Covers the boundary word-1 certification check, collapsed-boundary cached-retarget reload, f1_resteer_even_dir_idx assertion, and mirrored fetch_provider held-request word-1 contract. All seven updated tasks also re-passed after the timeout-only allowance bump; the slower completed repeat is retained.",
+      "sby_sha256": {
+        "pc_tage_events": "170b4d092a02cd3347cb6aba7520cda1d05c71f1338c5fa7da16a40c245c191f",
+        "btb_invalidate_hold": "f7a35dd10fef8bb9eb58c44912dc273898ea24440f80df3bb28d0c5f036e6d0b",
+        "if_prediction_walk_past": "ec4c5ec09446543828e503e99f76c1e4d14ddbaa40ade9a1d712d4ffd70f47fc",
+        "predictor_fetch_contract": "7a99dba6e437164111c2698323752ee0ca6b91d6cfe99a35f730f6c6815cf964"
       }
     }
   },
@@ -500,12 +507,12 @@
       "source": "ci-46098319719"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[btb_invalidate_hold_cover]": {
-      "seconds": 2.1,
-      "source": "ci-46098319719"
+      "seconds": 3.106,
+      "source": "local-complete-fetch-windows-r2"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[btb_invalidate_hold_prove]": {
-      "seconds": 1.62,
-      "source": "ci-46098319719"
+      "seconds": 2.551,
+      "source": "local-complete-fetch-windows-r2"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_flash_valid_bmc_fast]": {
       "seconds": 336.52,
@@ -3793,12 +3800,12 @@
       "source": "recorded-local"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_width_cover]": {
-      "seconds": 23.499,
-      "source": "local-complete-fetch-windows"
+      "seconds": 48.835,
+      "source": "local-complete-fetch-windows-r2"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_width_prove]": {
-      "seconds": 14.457,
-      "source": "local-complete-fetch-windows"
+      "seconds": 116.185,
+      "source": "local-complete-fetch-windows-r2"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_bmc]": {
       "seconds": 25.01,
@@ -4621,12 +4628,12 @@
       "source": "ci-46098319719"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[pc_tage_events_pc_tage_events_cover]": {
-      "seconds": 1.252,
-      "source": "local-complete-fetch-windows"
+      "seconds": 1.979,
+      "source": "local-complete-fetch-windows-r2"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[pc_tage_events_pc_tage_events_prove]": {
-      "seconds": 1.409,
-      "source": "local-complete-fetch-windows"
+      "seconds": 1.809,
+      "source": "local-complete-fetch-windows-r2"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_backing_redirect_bmc]": {
       "seconds": 20.07,
@@ -4709,8 +4716,8 @@
       "source": "recorded-local"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover]": {
-      "seconds": 54.15,
-      "source": "recorded-local"
+      "seconds": 55.172,
+      "source": "local-complete-fetch-windows-r2"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover_backing]": {
       "seconds": 388.71,

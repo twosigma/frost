@@ -6,10 +6,10 @@ width_prove width
 width_cover width
 
 [options]
-width_prove: timeout 240
+width_prove: timeout 300
 width_prove: mode prove
 width_prove: aigsmt boolector
-width_cover: timeout 120
+width_cover: timeout 180
 width_cover: mode cover
 width_cover: depth 12
 bmc: timeout 2700
@@ -45,8 +45,9 @@ prep -flatten -top if_prediction_walk_past_formal
 walk: select -assert-count 9 t:$check r:FLAVOR=assert %i
 walk: select -assert-count 4 t:$check r:FLAVOR=cover %i
 continuity: select -assert-count 10 t:$check r:FLAVOR=assert %i
-width: select -assert-count 9 t:$check r:FLAVOR=assert %i
-width: select -assert-count 5 t:$check r:FLAVOR=cover %i
+width: select -assert-count 12 t:$check r:FLAVOR=assert %i
+width: select -assert-count 1 t:$check r:FLAVOR=assume %i
+width: select -assert-count 11 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

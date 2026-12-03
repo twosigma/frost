@@ -1146,19 +1146,28 @@ module if_stage #(
   end
   // Reduce each provider's 4-bit tag group independently of i_instr_valid,
   // then select by provider once so i_instr_valid enters at the final gate.
+  // A complete boundary window also requires a certified word 1 or a word-0
+  // fault; an uncertified boundary reply never accepts and falls back to F1
+  // resteer or collapsed F0 launch so the provider reloads need_word1.
   logic f1_tag_match_low;
   logic f1_tag_match_high;
   logic f1_tag_match;
+  logic f1_word1_ok;
+  logic f1_resp_match;
   assign f1_tag_match_low = &f1_tag_low_group;
   assign f1_tag_match_high = &f1_tag_high_group;
   assign f1_tag_match = i_instr_pc_metadata_served_high ? f1_tag_match_high : f1_tag_match_low;
+  assign f1_word1_ok = !(&f1_req_q.pc[$clog2(
+      FETCH_LINE_BYTES
+  )-1:2]) || f1_req_q.short_win || i_instr_word1_ready || i_instr_fault0;
+  assign f1_resp_match = f1_tag_match && f1_word1_ok;
 
-  assign f1_accept_raw = f1_req_valid_q && i_instr_valid && f1_tag_match;
+  assign f1_accept_raw = f1_req_valid_q && i_instr_valid && f1_resp_match;
   // collapsed_armed_q is only set after fetch_pa_valid was observed for this
   // PC, so keep live u_immu translation valid off the F1 accept cone.
   assign f1_collapsed_accept_raw = !f1_req_valid_q && collapsed_armed_q && !f0_stop_fetch &&
-      i_instr_valid && f1_tag_match;
-  assign f1_tag_resteer_raw = f1_req_valid_q && i_instr_valid && !f1_tag_match;
+      i_instr_valid && f1_resp_match;
+  assign f1_tag_resteer_raw = f1_req_valid_q && i_instr_valid && !f1_resp_match;
 
   assign f1_accept = !any_redirect && f1_accept_raw;
   assign f1_tag_resteer = !any_redirect && f1_tag_resteer_raw;
@@ -1365,7 +1374,7 @@ module if_stage #(
   assign f1_false_btb_resteer_cond =
       !f1_req_q.span_tail && f1_req_q.btb_taken && !f1_req_q.btb_is_span && !f1_btb_ok;
   assign f1_resteer_raw = f1_req_valid_q && i_instr_valid &&
-      (!f1_tag_match || f1_false_btb_resteer_cond);
+      (!f1_resp_match || f1_false_btb_resteer_cond);
   assign f1_resteer = !any_redirect && f1_resteer_raw;
   // Recover after the bytes consumed by F1: +4 for a short response, +8
   // for a complete one, including a certified predicted window. A short
@@ -1381,11 +1390,11 @@ module if_stage #(
 
   // F0 launches a new fetch when memory is valid, translation is ready, the
   // parcel queue has headroom, and no redirect, resteer, or collapsed accept
-  // is taking this cycle. Express directly in terms of f1_tag_match and
+  // is taking this cycle. Express directly in terms of f1_resp_match and
   // i_instr_valid to avoid chaining through f1_resteer_raw and collapsed accept.
   assign f0_launch_raw = i_instr_valid && fetch_pa_valid && !f0_stop_fetch &&
-      (f1_req_valid_q ? (f1_tag_match && !f1_false_btb_resteer_cond) :
-                        !(collapsed_armed_q && f1_tag_match));
+      (f1_req_valid_q ? (f1_resp_match && !f1_false_btb_resteer_cond) :
+                        !(collapsed_armed_q && f1_resp_match));
   assign f0_launch = !any_redirect && f0_launch_raw;
 
   // Next f1_carry_hi_q after an accepted window: set when a non-taken (or
@@ -1537,7 +1546,7 @@ module if_stage #(
   logic [2:0] f1_push_count_notaken;
   // Pass redirect-free push valid to u_parcel_queue; u_parcel_queue resets
   // pointers and counts synchronously when i_flush (pqueue_flush) fires.
-  assign f1_push_valid = i_instr_valid && f1_tag_match &&
+  assign f1_push_valid = i_instr_valid && f1_resp_match &&
       (f1_req_valid_q || (collapsed_armed_q && !f0_stop_fetch));
   // When f1_btb_taken_raw holds, f1_src_btb_comp matches hw_comp[f1_btb_pos],
   // so both candidate push counts depend only on registered F1 state.
@@ -2587,6 +2596,10 @@ module if_stage #(
                 (sim_served_word == f1_req_q.pc[XLEN-1:2]) &&
                 (f1_push_meta.word0_pc == sim_served_word) &&
                 (f1_req_valid_q || (collapsed_armed_q && !f0_stop_fetch)));
+        p_if_complete_boundary_word1_certified :
+        assert (!(&f1_req_q.pc[$clog2(
+            FETCH_LINE_BYTES
+        )-1:2]) || f1_short_win || i_instr_word1_ready || i_instr_fault0);
       end
 
       // 3) A bare-mode fetch outside executable PMA carries a fetch fault at
@@ -2888,7 +2901,8 @@ module if_stage #(
 `ifdef IF_FETCH_WIDTH_PROOF
   // The provider proves its registered word-1 certificate and request width
   // beside the physical pair. Check how the real queue and prediction path
-  // consume that certificate, including faults and a request paused in F1.
+  // consume that certificate, including uncertified boundary rejection,
+  // faults, precomputed resteer direction indices, and a paused F1 request.
   logic f_width_past_valid = 1'b0;
   always_ff @(posedge i_clk) begin
     f_width_past_valid <= 1'b1;
@@ -2896,11 +2910,19 @@ module if_stage #(
       if (f1_push_valid && !any_redirect) begin
         p_width_push_range : assert (f1_push_count > 0 && f1_push_count <= (f1_start_off ? 3 : 4));
         p_width_short_excludes_word1 :
-        assert (!f1_req_q.short_win || i_instr_word1_ready ||
-                f1_push_count <= (f1_start_off ? 1 : 2));
-        p_width_expansion_owned :
-        assert (!f1_full_pred || (f1_req_valid_q && i_instr_word1_ready && !f1_req_q.btb_is_span));
-        p_width_expansion_is_complete : assert (!f1_full_pred || !f1_short_win);
+        assert (!f1_short_win || f1_push_count <= (f1_start_off ? 1 : 2));
+        p_width_boundary_complete_certified :
+        assert (!(&f1_req_q.pc[$clog2(
+            FETCH_LINE_BYTES
+        )-1:2]) || f1_short_win || i_instr_word1_ready || i_instr_fault0);
+      end
+      if (!any_redirect && i_instr_valid && f1_tag_match && (&f1_req_q.pc[$clog2(
+              FETCH_LINE_BYTES
+          )-1:2]) && !f1_req_q.short_win && !i_instr_word1_ready && !i_instr_fault0) begin
+        p_width_uncertified_boundary_rejected :
+        assert (!f1_accept && !f1_collapsed_accept && !f1_push_valid &&
+                (!f1_req_valid_q || (f1_resteer && !f0_launch &&
+                                     f1_resteer_target == f1_req_q.pc)));
       end
       if (f1_accept && f1_full_pred && f1_btb_ok) begin
         p_width_valid_prediction_kept :
@@ -2915,12 +2937,18 @@ module if_stage #(
                 {f1_req_q.pc[XLEN-1:2], 2'b00} + (f1_short_win ? XLEN'(4) : XLEN'(8)));
         p_width_recovery_blocks_launch : assert (!f0_launch && !f1_valid_btb_taken);
       end
+      if (f1_resteer && !any_redirect) begin
+        p_width_resteer_even_dir_idx :
+        assert (f1_resteer_even_dir_idx ==
+                (f1_resteer_target[riscv_pkg::BpDirIdxBits:3] +
+                 (riscv_pkg::BpDirIdxBits - 2)'(f1_resteer_target[2])));
+      end
       if ($past(!i_pipeline_ctrl.reset && !any_redirect && f1_req_valid_q && !i_instr_valid)) begin
         p_width_pending_request_kept :
-        assert ({f1_req_q.pc, f1_req_q.short_win, f1_req_q.btb_taken,
+        assert ({f1_req_q.pc, f1_req_q.even_dir_idx, f1_req_q.short_win, f1_req_q.btb_taken,
                  f1_req_q.btb_pos, f1_req_q.ras_ckpt_cnt} ==
                 $past(
-            {f1_req_q.pc, f1_req_q.short_win, f1_req_q.btb_taken,
+            {f1_req_q.pc, f1_req_q.even_dir_idx, f1_req_q.short_win, f1_req_q.btb_taken,
                        f1_req_q.btb_pos, f1_req_q.ras_ckpt_cnt}
         ));
       end
@@ -2932,6 +2960,24 @@ module if_stage #(
              f1_false_btb_resteer);
       cover (f1_push_valid && f1_req_q.short_win && !i_instr_word1_ready);
       cover (f1_push_valid && f1_full_pred && i_pipeline_ctrl.stall);
+      c_width_uncertified_f1_resteer :
+      cover (!any_redirect && f1_req_valid_q && i_instr_valid && f1_tag_match &&
+             (&f1_req_q.pc[$clog2(
+          FETCH_LINE_BYTES
+      )-1:2]) && !f1_req_q.short_win && !i_instr_word1_ready && !i_instr_fault0 && f1_resteer);
+      c_width_uncertified_collapsed_reject :
+      cover (!any_redirect && !f1_req_valid_q && collapsed_armed_q && !f0_stop_fetch &&
+             i_instr_valid && f1_tag_match &&
+             (&f1_req_q.pc[$clog2(
+          FETCH_LINE_BYTES
+      )-1:2]) && !f1_req_q.short_win && !i_instr_word1_ready && !i_instr_fault0 &&
+          !f1_collapsed_accept);
+      c_width_resteer_even_dir_short :
+      cover (f1_false_btb_resteer && !any_redirect && f1_short_win);
+      c_width_resteer_even_dir_complete :
+      cover (f1_false_btb_resteer && !any_redirect && !f1_short_win && (&f1_req_q.pc[$clog2(
+          FETCH_LINE_BYTES
+      )-1:2]));
     end
   end
 `endif

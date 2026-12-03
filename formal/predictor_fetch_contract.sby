@@ -11,7 +11,7 @@ cover_backing covers
 
 [options]
 bmc: timeout 180
-cover: timeout 120
+cover: timeout 180
 cover_backing: timeout 900
 prove_addresses: timeout 120
 prove_buffer_source: timeout 180
