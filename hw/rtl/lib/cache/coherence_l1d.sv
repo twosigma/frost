@@ -2518,8 +2518,11 @@ module coherence_l1d #(
     end else begin
       look_owner_conflict_q <= look_owner_conflict;
       // A write that combines into the youngest record changes no record's
-      // address, so with full-line stores it keeps the sample.
-      look_snapshot_valid_q <= !store_pop && !(store_push && !(FULL_LINE && store_combined));
+      // address, so with full-line stores it keeps the sample. With 32-byte
+      // home lines look-ahead can select a twin, so a twin allocation also
+      // invalidates the sample; with 64-byte home lines twins are blocked.
+      look_snapshot_valid_q <= !store_pop && !(store_push && !(FULL_LINE && store_combined)) &&
+          !(HOME_LINE_BYTES != 64 && store_twin_alloc);
       for (int slot = 0; slot < 4; slot++) begin
         look_other_row_q[slot] <= store_addr[slot][ADDR_WIDTH-1:HomeOffset] !=
             pending_addr_q[ADDR_WIDTH-1:HomeOffset];
@@ -2707,7 +2710,8 @@ module coherence_l1d #(
       look_priority_index_q <= '0;
       store_checked_q <= '0;
     end else begin
-      look_valid_q <= look_found && !store_pop && !(store_push && !(FULL_LINE && store_combined));
+      look_valid_q <= look_found && !store_pop && !(store_push && !(FULL_LINE && store_combined)) &&
+          !(HOME_LINE_BYTES != 64 && store_twin_alloc);
       look_index_q <= look_index;
       look_addr_q <= store_addr[look_index];
       if (look_priority_q && (!store_valid[look_priority_index_q] ||

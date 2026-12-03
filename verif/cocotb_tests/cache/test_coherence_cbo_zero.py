@@ -306,3 +306,99 @@ async def cbo_zero_with_dma_traffic_on_both_sectors(dut: Any) -> None:
             else {}
         )
         await b.check_block(block, expect)
+
+
+@cocotb.test()
+async def cbo_zero_twin_waits_for_live_writeback(dut: Any) -> None:
+    """Keep a cbo.zero twin from looking ahead past a live write-back of its sector.
+
+    With 32-byte home lines, look-ahead may acquire a cbo.zero twin once its
+    conflict snapshot is valid. Hold a dirty eviction of the upper sector in
+    wb_live, warm all four store-buffer slots with an unrelated address, stall
+    the head store on an endpoint, and push cbo.zero. The twin allocation must
+    not reuse the slot's previous conflict bits to launch GetMZero beside the
+    live write-back.
+    """
+    b = ZeroCluster(dut)
+    await b.reset()
+    block = 0x80003000
+    upper = block + 32
+    stale = 0xDEADBEEF_CAFEBABE
+    # Fill three ways of upper's L1D set with clean lines first, then install
+    # upper as the fourth way (Modified) so upper is the youngest in the home
+    # while clean lines sit ahead of it for non-inclusive home replacement.
+    for k in range(1, 4):
+        await b.read(upper + 0x100 * k)
+    await b.store(upper, stale)
+    await b.wait("o_pending_store", 0)
+    # Re-touch the three clean lines in the L1D so upper becomes the L1D victim.
+    for k in range(1, 4):
+        await b.read(upper + 0x100 * k)
+
+    # Hold W acceptance so evicting the dirty upper sector freezes it in wb_live.
+    await b.set(i_hold_write=1)
+    upper_in_wb = False
+    for k in range(4, 12):
+        await b.read(upper + 0x100 * k)
+        wb_live = int(b.dut.hart.wb_live.value)
+        wb_addr = int(b.dut.hart.wb_addr.value)
+        for slot in range(2):
+            if (wb_live & (1 << slot)) and (
+                ((wb_addr >> (b.p * slot)) & ((1 << b.p) - 1)) == upper
+            ):
+                upper_in_wb = True
+                break
+        if upper_in_wb:
+            break
+    assert upper_in_wb, "dirty upper sector was not frozen in wb_live"
+    await b.wait("o_pending_store", 0)
+    await b.wait("o_write_inflight", 0)
+
+    # Overwrite every store-buffer slot's address with an unrelated sector in a
+    # different home set so stale snapshot bits would report no conflict.
+    unrelated = 0x800030C0
+    for _ in range(4):
+        await b.store(unrelated, 0x11112222_33334444)
+        await b.wait("o_pending_store", 0)
+        await b.wait("o_write_inflight", 0)
+
+    # Stall the head store on endpoint 0, then queue cbo.zero for block.
+    saved_delay = b.read_delay
+    b.read_delay = 50
+    try:
+        head_addr = 0x80003500
+        await b.store(head_addr, 0x55556666_77778888)
+        for _ in range(40):
+            if int(b.dut.hart.store_acquired.value) != 0:
+                break
+            await b.tick()
+        assert int(b.dut.hart.store_acquired.value) != 0
+        await b.cbo_zero(block)
+
+        # While the write-back of upper stays frozen in wb_live, look-ahead must
+        # not select upper or acquire it on a nonzero store endpoint.
+        for _ in range(80):
+            wb_live = int(b.dut.hart.wb_live.value)
+            wb_addr = int(b.dut.hart.wb_addr.value)
+            wb_holds_upper = any(
+                (wb_live & (1 << slot))
+                and (((wb_addr >> (b.p * slot)) & ((1 << b.p) - 1)) == upper)
+                for slot in range(2)
+            )
+            assert wb_holds_upper, "write-back drained while i_hold_write was asserted"
+            phase_q = int(b.dut.hart.phase_q.value)
+            if (
+                phase_q not in (5, 6)
+                and int(b.dut.hart.look_valid_q.value)
+                and (int(b.dut.hart.look_addr_q.value) >> 5) == (upper >> 5)
+            ):
+                raise AssertionError(
+                    "look-ahead selected twin sector while its write-back was live"
+                )
+            await b.tick()
+    finally:
+        b.read_delay = saved_delay
+        await b.set(i_hold_write=0)
+
+    await b.wait("o_pending_store", 0)
+    await b.check_block(block)
