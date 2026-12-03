@@ -271,7 +271,7 @@ module vec_fp_exec #(
   logic ordered_next_active_q, ordered_more_q;
   assign ordered_feedback = state == WAIT_RESULT && ordered_more_q;
   assign ordered_continue = ordered_feedback && ordered_valid;
-  assign ordered_launch = ordered_sum_q && (state == LAUNCH || ordered_continue);
+  assign ordered_launch   = ordered_sum_q && (state == LAUNCH || ordered_continue);
   vec_ordered_sum u_ordered_sum (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -528,6 +528,20 @@ module vec_fp_exec #(
     end
   end
 
+  // Lane operands {a, b, c} of element ei after the operand swaps, and whether
+  // element ei is active and not below first. The per-lane loops below call
+  // these rather than declare loop variables, which read_verilog rejects.
+  function automatic logic [191:0] lane_operands(input logic [15:0] ei);
+    logic [63:0] a, b, c;
+    a = cut(64'(regs_q[0] >> (8 * int'(ByteBits'(ei << aw)))), aw);
+    b = scalar_form ? scalar_element_q : cut(64'(regs_q[1] >> (8 * int'(ByteBits'(ei << bw)))), bw);
+    c = cut(64'(regs_q[2] >> (8 * int'(ByteBits'(ei << dw)))), dw);
+    lane_operands = {dest_a_q ? c : swap_ab_q ? b : a, swap_ab_q ? a : b, dest_a_q ? a : c};
+  endfunction
+  function automatic logic lane_active(input logic [15:0] ei, input logic [15:0] first);
+    lane_active = ei >= first && ei < limit_q && (insn_q[25] || mask_q[MaskBits'(ei)]);
+  endfunction
+
   // Reset-free datapath registers (no i_rst fanout on wide datapath flops).
   always_ff @(posedge i_clk) begin
     case (state)
@@ -587,19 +601,8 @@ module vec_fp_exec #(
         active_q <= scalar_move || merge_op || insn_q[25] || mask_q[MaskBits'(idx_q)];
         flags_q  <= '0;
         for (int l = 0; l < LANES; l++) begin
-          automatic logic [15:0] ei = beat_idx + 16'(l);
-          automatic logic [63:0] a = cut(64'(regs_q[0] >> (8 * int'(ByteBits'(ei << aw)))), aw);
-          automatic
-          logic [63:0]
-          b = scalar_form ? scalar_element_q : cut(
-              64'(regs_q[1] >> (8 * int'(ByteBits'(ei << bw)))), bw
-          );
-          automatic logic [63:0] c = cut(64'(regs_q[2] >> (8 * int'(ByteBits'(ei << dw)))), dw);
-          stream_a_q[l] <= dest_a_q ? c : swap_ab_q ? b : a;
-          stream_b_q[l] <= swap_ab_q ? a : b;
-          stream_c_q[l] <= dest_a_q ? a : c;
-          stream_active_q[l] <= ei >= idx_q && ei < limit_q &&
-              (insn_q[25] || mask_q[MaskBits'(ei)]);
+          {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(beat_idx + 16'(l));
+          stream_active_q[l] <= lane_active(beat_idx + 16'(l), idx_q);
         end
       end
       OPERANDS: write_q <= reduce_op ? idx_q + 1 == limit_q : active_q;
@@ -642,18 +645,8 @@ module vec_fp_exec #(
       if (stream_step) begin
         idx_q <= following_idx;
         for (int l = 0; l < LANES; l++) begin
-          automatic logic [15:0] ei = following_idx + 16'(l);
-          automatic logic [63:0] a = cut(64'(regs_q[0] >> (8 * int'(ByteBits'(ei << aw)))), aw);
-          automatic
-          logic [63:0]
-          b = scalar_form ? scalar_element_q : cut(
-              64'(regs_q[1] >> (8 * int'(ByteBits'(ei << bw)))), bw
-          );
-          automatic logic [63:0] c = cut(64'(regs_q[2] >> (8 * int'(ByteBits'(ei << dw)))), dw);
-          stream_a_q[l] <= dest_a_q ? c : swap_ab_q ? b : a;
-          stream_b_q[l] <= swap_ab_q ? a : b;
-          stream_c_q[l] <= dest_a_q ? a : c;
-          stream_active_q[l] <= ei < limit_q && (insn_q[25] || mask_q[MaskBits'(ei)]);
+          {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(following_idx + 16'(l));
+          stream_active_q[l] <= lane_active(following_idx + 16'(l), 16'd0);
         end
       end
       BCAST_FORMAT:

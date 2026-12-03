@@ -85,7 +85,10 @@ module vec_fp_lane (
     logic [2:0] kind;
     logic [1:0] aw,   dw;
   } result_meta_t;
-  result_meta_t select_q[MetaDepth];
+  // read_verilog cannot select members of struct array elements, so entries
+  // are plain vectors and the head is read through the struct type.
+  result_meta_t select_head;
+  logic [$bits(select_head)-1:0] select_q[MetaDepth];
   logic [MetaDepth-1:0] select_valid_q;
   logic [4:0] accept_depth;
   logic [2:0] result_kind;
@@ -108,9 +111,10 @@ module vec_fp_lane (
   assign o_latency = i_kind == 2 || i_kind == 6 ? 5'd0 : unit_depth(
       i_kind, i_aw, i_bw, i_dw
   ) + 5'd2;
-  assign result_kind = select_valid_q[0] ? select_q[0].kind : kind_q;
-  assign result_aw = select_valid_q[0] ? select_q[0].aw : aw_q;
-  assign result_dw = select_valid_q[0] ? select_q[0].dw : dw_q;
+  assign select_head = select_q[0];
+  assign result_kind = select_valid_q[0] ? select_head.kind : kind_q;
+  assign result_aw = select_valid_q[0] ? select_head.aw : aw_q;
+  assign result_dw = select_valid_q[0] ? select_head.dw : dw_q;
 
   // Reserve only selector bits. Returned operands retain the existing unit mux
   // and output register; internal widening conversions have no external slot.
