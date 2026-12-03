@@ -1016,7 +1016,7 @@ and walk-past (parcel queue in both drain modes, the queue-source lemma and
 fetch continuity checks, 300), Fetch provider and backing BTB (shadow and direct
 captures, physical request and fault identity, plus backing lookup checks, 150),
 Frontend and predictor (predictor fetch contract, the stored-sideband lemma and
-predictor mutations, 165), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
+predictor mutations, 165), Tomasulo wrapper (all eleven `tomasulo_wrapper` tasks
 and both `tomasulo_wrapper_commit_bus` tasks, 360 minutes; commit-bus BMC and cover process limits are 180 and 420 seconds), Block proofs (the flash-valid
 cache bits, the vector memory tracker, the payload-twin operand comparisons, the
 reservation station and rename checkpoint proofs, and the home's seat logic,
@@ -1837,17 +1837,21 @@ as the CPU does, and assume the repair channels carry the pending FP
 instruction's source readiness and tags.
 `cover_alu_issue` holds the three ALU-issue covers (port 0's result passing
 through the ALU2 adapter, granted or held, and a done head waiting for the
-link the ALU adapter holds), and `cover` the other 18 goals. Both searches
+link the ALU adapter holds), `cover` holds 17 ordinary goals, and
+`cover_b2b_reopen` holds the admission-reopening goal. All three searches
 map memory state to registers before the solver runs, preserving undefined
 values with `-keepdc`. The ALU search retains its three goals, free inputs,
-assumptions and depth 6. The ordinary search extends to depth 24 so admission
-can close, wait for the full 16-cycle FP quiet interval, and reopen while an
-integer producer is live. Its goals also retain second-lane admission, with
-a 5,400-second process allowance for the longer search.
-The ordinary cover query removes output roots and flattens the hierarchy so
-cleanup can discard logic outside its goals and assumptions. All 18 goals
-and 56 assumptions remain, with explicit inventory checks before and after
-cleanup; no inputs or internal signals are cut for this reduction.
+assumptions and depth 6. The other searches extend to depth 24. Reopening
+needs admission to close, the full 16-cycle FP quiet interval to expire,
+and an integer producer to remain live. Its queries start at frame 20,
+with every transition from reset retained; no input or internal value is
+constrained to select a witness. Both depth-24 tasks have a 5,400-second
+process allowance.
+The two depth-24 queries remove output roots and flatten the hierarchy so
+cleanup can discard logic outside their goals and assumptions. Explicit
+inventory checks preserve the 18 goals before partitioning, the 17 plus one
+after partitioning, and all 56 assumptions before and after cleanup. No
+inputs or internal signals are cut for this reduction.
 Assertions are omitted from these cover searches only; the safety tasks
 retain every assertion. The ALU search has a 9,000-second process allowance
 for the larger memory issue-order model and reaches all three goals at step 5.

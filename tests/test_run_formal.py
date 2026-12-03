@@ -319,6 +319,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rob_retire_successor", "bmc"): 3600,
     ("tomasulo_wrapper_commit_bus", "bmc"): 180,
     ("tomasulo_wrapper", "cover"): 5400,
+    ("tomasulo_wrapper", "cover_b2b_reopen"): 5400,
     ("tomasulo_wrapper", "bmc_depth6"): 2500,
     ("tomasulo_wrapper", "fp_repair_bmc_depth6"): 2800,
     ("tomasulo_wrapper", "cover_alu_issue"): 9000,
@@ -2758,6 +2759,7 @@ FORMAL_TARGETS = [
         tasks=(
             "bmc",
             "cover",
+            "cover_b2b_reopen",
             "cover_alu_issue",
             "fp_repair_bmc",
             "bmc_depth6",
@@ -5259,6 +5261,10 @@ SBY_TASKS = [
         "cover_alu_issue",
         "Cover search for the ALU-issue scenarios, split from the other covers",
     ),
+    (
+        "cover_b2b_reopen",
+        "Cover admission reopening after the complete FP quiet interval with an integer producer live",
+    ),
     # INT reservation-station features at eight-entry component capacity;
     # the wrapper target checks the production sixteen-entry station.
     (
@@ -5954,6 +5960,8 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
+    # Preserve the reset prefix and query after the 16-cycle FP quiet interval.
+    ("tomasulo_wrapper", "cover_b2b_reopen"): 20,
     ("coherence_l1d_grant", "prefetch_cover"): 64,
     ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 64,
     ("axi_coherent_bridge", "cover_soc"): 60,
