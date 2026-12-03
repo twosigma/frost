@@ -811,6 +811,32 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     initial $fatal(1, "coherence_array: invalid parameters");
   end
 `ifdef FORMAL
+`ifdef COHERENCE_ARRAY_RESET_PROMOTE
+  // Witness an LFSR-selected insertion and a later read of its replacement bit.
+  // This observer leaves the production reset seed and all state updates intact.
+  if (BIMODAL_INSERT && WAYS > 1) begin : gen_reset_promote
+    logic promoted_q;
+    logic [WayBits-1:0] way_q;
+    logic [SetBits-1:0] set_q_saved;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        promoted_q <= 1'b0;
+        way_q <= '0;
+        set_q_saved <= '0;
+      end else begin
+        if (update_fire && i_update_insert && !o_resp_hit && !i_update_touch &&
+            insert_lfsr_q[6:0] == 7'd0 && ctrl_nru_we[i_update_way] && !nru_q[i_update_way]) begin
+          promoted_q <= 1'b1;
+          way_q <= i_update_way;
+          set_q_saved <= set_q;
+        end
+        c_reset_promote_read :
+        cover (promoted_q && select_valid && hit && selected == way_q &&
+            set_q == set_q_saved && select_nru[selected]);
+      end
+    end
+  end
+`endif
 `ifdef F_COH_ARRAY_PLRU_PROOF
   logic [PlruBits-1:0] f_plru_state[Sets];
   logic [WAYS-1:0] f_nru_state[Sets];

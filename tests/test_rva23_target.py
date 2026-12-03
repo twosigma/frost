@@ -32,6 +32,146 @@ def test_target_agrees_with_build_and_verification() -> None:
     assert target.check() == []
 
 
+def test_directed_profile_cases_use_the_declared_architecture() -> None:
+    """Profile-property evidence must run on the declared architectural build."""
+    runner = importlib.import_module("test_run_cocotb")
+    config = target.load_json(target.ROOT / target.TEST_CONFIG)
+    manifest = target.load_json(target.ROOT / target.MANIFEST)
+    covered: set[str] = set()
+    for case in config["directed_profile_tests"]:
+        entry = runner.TEST_REGISTRY[case["test"]]
+        assert entry.include_in_pytest
+        assert entry.hdl_toplevel_module == "frost"
+        assert case["source"] == f"sw/apps/{entry.app_name}/main.c"
+        assert (target.ROOT / case["source"]).is_file()
+        assert case["memory_configs"] == ["bram", "ddr"]
+        assert case["test"] not in runner.DDR_TIER_EXCLUDE
+        assert case["expected_outcomes"]
+        assert set(case["routes"]) <= {"T4", "T6", "T7", "T8"}
+        for parameter, value in manifest["build"]["parameters"].items():
+            assert f"-G{parameter}={value}" in entry.verilator_extra_args
+        covered.update(case["requirements"])
+    assert covered == {
+        "Ssccptr",
+        "Sstvecd",
+        "Sstvala",
+        "Ssu64xl",
+        "Svade",
+        "Svinval",
+        "Sscounterenw",
+    }
+
+
+@pytest.mark.parametrize("name", ["rva23_priv_test", "rva23_vm_test"])
+@pytest.mark.parametrize("seed", ["rva23-profile-job-1", "rva23-profile-job-2"])
+def test_profile_programs_use_the_ci_jobs_ddr_seed(
+    monkeypatch: pytest.MonkeyPatch, name: str, seed: str
+) -> None:
+    """Qualification pins must not replace the DDR draw in ordinary CI jobs."""
+    runner = importlib.import_module("test_run_cocotb")
+    matrix = importlib.import_module("ci_matrix")
+    jobs = matrix.workflow_jobs()
+    job_env = next(
+        step["env"]
+        for step in jobs["test-verilator"]["steps"]
+        if "PYTEST_MARK" in step.get("env", {})
+    )
+    assert "strategy.job-index" in job_env["FROST_DDR_MODEL_SEED"]
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "ddr")
+    monkeypatch.setenv("FROST_DDR_MODEL_SEED", seed)
+    for key in (
+        "DDR_MODEL_LATENCY",
+        "DDR_MODEL_LATENCY_JITTER",
+        "DDR_MODEL_REORDER",
+        "FROST_VERILATOR_EXTRA_ARGS",
+        "FROST_SIM_MODELS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    case = runner.CocotbRunner.for_test(name)
+    try:
+        environment = case.setup_environment()
+        actual = {
+            arg.removeprefix("-G").split("=", 1)[0]: int(arg.split("=", 1)[1])
+            for arg in environment["FROST_DDR_TIMING_ARGS"].split()
+        }
+        assert actual == runner.ddr_model_timing(seed)
+        assert case.mem_config == "ddr"
+    finally:
+        case.restore_environment()
+
+
+def test_profile_measurements_cover_the_matrix_and_ci_allowances() -> None:
+    """Published measurements retain the complete matrix and measured headroom."""
+    import hashlib
+    import math
+
+    runner = importlib.import_module("test_run_cocotb")
+    limits = importlib.import_module("real_program_limits")
+    config = target.load_json(target.ROOT / target.TEST_CONFIG)
+    qualification = config["directed_profile_qualification"]
+    assert qualification["status"] == "passed"
+    factor = qualification["minimum_allowance_factor"]
+    assert factor >= 2.2
+    measurements = qualification["measurements"]
+    programs = {entry["test"] for entry in config["directed_profile_tests"]}
+    pinned = [entry for entry in measurements if entry["ddr_seed"] is None]
+    assert len(pinned) == 20
+    assert {
+        (
+            entry["program"],
+            entry["memory_config"],
+            entry["ddr_parameters"]["DDR_MODEL_LATENCY"],
+        )
+        for entry in pinned
+    } == {
+        (program, tier, latency)
+        for program in programs
+        for tier in ("bram", "ddr")
+        for latency in (38, 40, 44, 80, 160)
+    }
+    for entry in pinned:
+        assert entry["ddr_parameters"]["DDR_MODEL_LATENCY_JITTER"] == 31
+        assert entry["ddr_parameters"]["DDR_MODEL_REORDER"] == 1
+    assert {
+        (entry["program"], entry["ddr_seed"])
+        for entry in measurements
+        if entry["ddr_seed"] is not None
+    } == {(program, f"rva23-profile-job-{i}") for program in programs for i in (1, 2)}
+    budgets = target.load_json(
+        target.ROOT / "tests/fixtures/ci_real_program_budgets.json"
+    )
+    replay = qualification["original_failure_replay"]
+    assert replay["ddr_parameters"] == {
+        "DDR_MODEL_LATENCY": 160,
+        "DDR_MODEL_LATENCY_JITTER": 0,
+        "DDR_MODEL_REORDER": 0,
+    }
+    assert qualification["completed_runs"] == 35
+    for entry in [*measurements, replay]:
+        case = runner.TEST_REGISTRY[entry["program"]]
+        cycle_limit = limits.real_program_cycle_limit(
+            case.app_name, dict(case.extra_env)
+        )
+        assert len(entry["cycles_per_run"]) == (
+            2 if entry["memory_config"] == "bram" else 1
+        )
+        assert cycle_limit >= math.ceil(factor * max(entry["cycles_per_run"]))
+        wall = entry["elapsed_seconds"] + max(
+            qualification["model_build_seconds"].values()
+        )
+        assert budgets["case_seconds"][entry["memory_config"]][
+            entry["program"]
+        ] >= math.ceil(factor * wall)
+        assert entry["runtime_arguments"] == [
+            f"-G{name}={value}" for name, value in entry["ddr_parameters"].items()
+        ]
+        if entry["ddr_seed"] is not None:
+            assert entry["ddr_parameters"] == runner.ddr_model_timing(entry["ddr_seed"])
+            assert entry["memory_config"] == "ddr"
+    for source, digest in qualification["program_sha256"].items():
+        assert hashlib.sha256((target.ROOT / source).read_bytes()).hexdigest() == digest
+
+
 @pytest.mark.parametrize(
     ("file", "path", "value", "diagnostic"),
     [

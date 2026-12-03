@@ -35,6 +35,9 @@
         "bmc_probe_kept_other_flow": "f4458c5bd49392fb1e0c6b6a54e5d6bdf4590911ecde0e0194a9950edbe7aa52",
         "bmc_probe_kept_other_value": "38a32eba979c88679c9e9d7bbccbf79332efe4e069331f88e8f28ac5e84892dc"
       }
+    },
+    "recorded-local-main": {
+      "description": "Successful pinned-container results retained in formal/README.md, formal/operand_independence.md and tests/test_run_formal.py on main at c623d50f2d5009fdfe91ee871d4303d720a713c3 (PRs #643, #645 and #647)."
     }
   },
   "measurements": {
@@ -721,6 +724,14 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_progress_coh_progress_prove]": {
       "seconds": 4.79,
       "source": "ci-46807564232"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_reset_promote_bmc]": {
+      "seconds": 13.27,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_reset_promote_cover]": {
+      "seconds": 6.3,
+      "source": "recorded-local-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_arbiter24_cover]": {
       "seconds": 1.35,
@@ -2687,6 +2698,26 @@
       "seconds": 16.68,
       "source": "ci-46749865194"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_production_bmc_bits0]": {
+      "seconds": 193.59,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_production_bmc_bits1]": {
+      "seconds": 205.95,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_production_bmc_bits2]": {
+      "seconds": 204.55,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_production_bmc_bits3]": {
+      "seconds": 209.77,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_hart_cache_production_cover]": {
+      "seconds": 81.27,
+      "source": "recorded-local-main"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_l0_coh_l0_flags256_prove]": {
       "seconds": 22.14,
       "source": "ci-46098319719"
@@ -3083,6 +3114,18 @@
       "seconds": 13.42,
       "source": "recorded-local"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover_pair]": {
+      "seconds": 24.0,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover_pair_direct]": {
+      "seconds": 31.0,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover_pair_uncached]": {
+      "seconds": 8.0,
+      "source": "recorded-local-main"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove]": {
       "seconds": 141.34,
       "source": "recorded-local"
@@ -3090,6 +3133,18 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_direct]": {
       "seconds": 84.39,
       "source": "recorded-local"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_pair]": {
+      "seconds": 12.0,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_pair_direct]": {
+      "seconds": 15.0,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_pair_uncached]": {
+      "seconds": 3.0,
+      "source": "recorded-local-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_victim0]": {
       "seconds": 89.42,
@@ -3162,6 +3217,34 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_service_prove]": {
       "seconds": 1.58,
       "source": "ci-46749865194"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_bmc]": {
+      "seconds": 334.63,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_cover]": {
+      "seconds": 127.08,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_prefix_cover]": {
+      "seconds": 68.67,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_program_bmc]": {
+      "seconds": 631.84,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_program_cover]": {
+      "seconds": 138.11,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_reuse_bmc]": {
+      "seconds": 361.08,
+      "source": "recorded-local-main"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_reuse_cover]": {
+      "seconds": 85.94,
+      "source": "recorded-local-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_launch_squash_cover]": {
       "seconds": 6.87,
@@ -5352,8 +5435,8 @@
       "source": "recorded-local"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_int128_prove]": {
-      "seconds": 8,
-      "source": "recorded-local"
+      "seconds": 10,
+      "source": "recorded-local-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_int256_cover]": {
       "seconds": 405,
@@ -5364,8 +5447,8 @@
       "source": "recorded-local"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_int512_cover]": {
-      "seconds": 576,
-      "source": "recorded-local"
+      "seconds": 678,
+      "source": "recorded-local-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_int512_prove]": {
       "seconds": 12,

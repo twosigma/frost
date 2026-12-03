@@ -1618,7 +1618,7 @@ jobs:
               ((coherence_ or coherent_) and not
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
-              coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or
+              coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
               coherence_store_bank or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx) or
               coherent_hart_cache or coherent_cpu or coherence_dma_ingress or
@@ -1637,7 +1637,7 @@ jobs:
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
               coh_hart_maint_owned_prove or coh_hart_maint_free_ or coh_hart_maint_four_free_ or
-              coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or
+              coherent_hart_cache_production or coh_hart_maint_owned_cover or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
               coherence_store_bank or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx))
             timeout_minutes: 300
@@ -1648,6 +1648,12 @@ jobs:
             budget_convention: allowances
             pytest_filter: coh_hart_maint_four_free_ or coh_hart_maint_owned_cover
             timeout_minutes: 200
+          # Production caches: 4,200 seconds of task allowances plus 600 for
+          # setup use 76.2% of the 105-minute job.
+          - shard: Coherence hart maintenance production
+            budget_convention: allowances
+            pytest_filter: coherent_hart_cache_production
+            timeout_minutes: 105
           # One-way home control proofs/covers, fill, CMO, writeback, victim and
           # error tasks: 262 minutes of allowances plus ten minutes for setup
           # stay below 80% of the 345-minute job.
@@ -1693,6 +1699,12 @@ jobs:
             budget_convention: allowances
             pytest_filter: coh_array_equiv4 and (uram or bimodal_promote)
             timeout_minutes: 270
+          # Production-reset promotion: 1,200 seconds of allowances and
+          # 600 seconds of setup fit below 80% of this job.
+          - shard: Coherence array reset promotion
+            budget_convention: allowances
+            pytest_filter: coherence_array_reset_promote
+            timeout_minutes: 40
           # Each bounded store-home schedule checks both watched-byte choices
           # at its full depth, with 15 minutes allowed for each case.
           # Sized by measured plan (convention b); see formal/README.md.
@@ -2284,10 +2296,16 @@ jobs:
           - shard: Floating-point and vector memory
             budget_convention: measured
             pytest_filter: >-
-              fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
+              (fp_forward_wake and not fp_forward_wake_slot2_) or test_fp_forward_wake_mutations or fp_launch_squash or
               fp_shim or fp_engine_op_class or
               (vec_hold_rows and not lq_)
             timeout_minutes: 210
+          # Slot-two memory: 7,200 seconds of allowances plus 600 seconds of
+          # setup fit below 80% of this job.
+          - shard: Floating-point slot-two memory
+            budget_convention: allowances
+            pytest_filter: fp_forward_wake_slot2_
+            timeout_minutes: 165
           # Packed mask executor assertions and reachability at VLEN 128.
           # Fifteen minutes of task allowances plus ten for setup use 71.4%.
           - shard: Vector mask logic

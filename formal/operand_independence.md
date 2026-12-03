@@ -76,6 +76,19 @@ counters to support induction; none assumes equality of internal DUT state.
 Production `FORMAL` assumptions are disabled, and the normal undefined-value
 handling is retained. No arithmetic module is replaced by a latency stub.
 
+The integer executor's packed mask-logical path uses `ML_WRITE` (state 29),
+after the grouped multiply states 22..25 and excluded reduction states 26..28.
+The older harness rejected every state above 25 and classified every state
+at or above 22 as grouped multiply. On the packed executor, its induction
+trace for VMXOR.MM (`0x6e48abd7`) reached state 29 in both copies, with equal
+idle and write strobes; those two auxiliary state assertions failed.
+This was a harness mismatch, not a data-dependent handshake difference.
+The corrected state classification admits packed mask writes only for mask
+logic and still excludes reductions. New assertions prove equality of the
+current, first and last beat controls and the last active bit after PRE has
+initialized them. Completion, write-strobe and state equality remain
+unchanged, with no new assumptions or operand restrictions.
+
 ## Scalar instruction inventory
 
 Every implemented member of the Zkt list reaches one of the paths below.
@@ -120,7 +133,7 @@ functional tests.
 | VMV.X.S | `zvkt_vtox:move*`, including signed element-zero extraction at every SEW |
 | VSEXT.VF{2,4,8}, VZEXT.VF{2,4,8} | `int*` |
 | VAND, VOR, VXOR in .VV/.VX/.VI forms | `zvkt_lane`, `zvkt_group` |
-| VMAND.MM, VMNAND.MM, VMANDN.MM, VMXOR.MM, VMOR.MM, VMNOR.MM, VMORN.MM, VMXNOR.MM | `int*`, with independent mask-register operands |
+| VMAND.MM, VMNAND.MM, VMANDN.MM, VMXOR.MM, VMOR.MM, VMNOR.MM, VMORN.MM, VMXNOR.MM | `int*`, including packed 64-bit mask writes with independent mask-register operands |
 | VMUL, VMULH, VMULHU, VMULHSU, VWMUL, VWMULU, VWMULSU in .VV/.VX forms | `int*`, including the production multiply lane |
 | VMACC, VMADD, VNMSAC, VNMSUB, VWMACC, VWMACCU, VWMACCSU in .VV/.VX forms; VWMACCUS.VX | `int*`, including independent accumulator operands |
 | VMERGE.{VVM,VXM,VIM} | `zvkt_lane`, `zvkt_group` |
@@ -141,6 +154,10 @@ On 2026-12-02, all 23 unbounded proof tasks and all 23 cover tasks passed
 through the registered formal runner in the pinned image. No operand-dependent
 completion or handshake was found for the covered instructions. No production
 RTL was changed.
+The 18 `zvkt_exec` tasks were subsequently rerun against the packed mask
+executor. Their table entries retain the larger of the prior and new
+measurements; other entries are from the preceding all-target run. The new
+integer cover runs took 319, 398 and 678 seconds at VLEN 128, 256 and 512.
 
 Elapsed wall seconds below include elaboration. They use the larger of the
 registered runner's wall measurement and SymbiYosys's elapsed report, rounded
@@ -163,9 +180,9 @@ Covers are separate bounded reachability checks.
 | `zvkt_exec` `crypto128` | 13 | 57 | 180 / 600 |
 | `zvkt_exec` `crypto256` | 11 | 54 | 180 / 600 |
 | `zvkt_exec` `crypto512` | 17 | 64 | 180 / 600 |
-| `zvkt_exec` `int128` | 8 | 376 | 180 / 1200 |
+| `zvkt_exec` `int128` | 10 | 376 | 180 / 1200 |
 | `zvkt_exec` `int256` | 10 | 405 | 180 / 1200 |
-| `zvkt_exec` `int512` | 12 | 576 | 180 / 1800 |
+| `zvkt_exec` `int512` | 12 | 678 | 180 / 1800 |
 | `zvkt_exec` `slide128` | 29 | 122 | 180 / 600 |
 | `zvkt_exec` `slide256` | 39 | 123 | 180 / 600 |
 | `zvkt_exec` `slide512` | 39 | 134 | 180 / 600 |
@@ -176,12 +193,12 @@ Covers are separate bounded reachability checks.
 | `zvkt_vtox` `move256` | 8 | 14 | 120 / 120 |
 | `zvkt_vtox` `move512` | 10 | 32 | 120 / 120 |
 
-The `int512_cover` remeasurement took 576 seconds through the registered
-runner; its 1,800-second allowance provides 3.125 times that measurement.
-The stronger `group512_cover` took 334 seconds. Its allowance was raised to
-900 seconds, and a repeat passed in 325 seconds; the table retains 334.
-The smallest ratio of allowance to measurement across all tasks is 2.69
-(`zvkt_group:group256_cover`, 223 seconds against 600 seconds).
+The `int512_cover` remeasurement took 678 seconds through the registered
+runner; its 1,800-second allowance provides 2.655 times that measurement.
+The preceding all-target run measured `group512_cover` at 334 seconds and
+325 seconds in a repeat with the 900-second allowance; the table retains 334.
+The smallest ratio of allowance to measurement across all tasks is 2.65
+(`zvkt_exec:int512_cover`, 678 seconds against 1800 seconds).
 
 The `Operand independence` CI shard selects exactly 46 cases. The sum of
 all task allowances is 263 minutes; adding ten minutes for setup gives
@@ -239,6 +256,13 @@ markers. The product and lane witnesses qualify pipeline data with valid
 outputs after filling the pipeline. Off-head witnesses observe the fully
 assigned scalar result after capture. The scalar buffer witness now discards
 its association when a later input overwrites the held result.
+
+At each of VLEN 128, 256 and 512, every packed mask-logical opcode has a
+completed witness with at least two 64-bit writes, a nonzero start within
+the first beat and a partial final beat.
+Both captured source operands must differ in active bits of a consumed beat;
+unused scalar inputs, inactive bits and reset-free dead state cannot satisfy
+these witnesses.
 
 These proofs cover execution-unit completion and the stated local scheduling
 interfaces under equal public control streams. They do not establish a

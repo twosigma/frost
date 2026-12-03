@@ -14,8 +14,21 @@
  *    limitations under the License.
  */
 `include "coherence_types.svh"
+// The behavioural cache replaces every word; production stores address word zero.
+// Both references compare the complete line, including untouched words.
+`ifdef COH_MAINT_PRODUCTION
+`define FROST_MAINT_IMAGE(pte) {{3{64'h200000cf}}, pte}
+`else
+`define FROST_MAINT_IMAGE(pte) {4{pte}}
+`endif
 module coherent_hart_cache_formal #(
+`ifdef COH_MAINT_PRODUCTION
+    parameter bit COVER_MODE = 0,
+    parameter logic [1:0] PTE_BITS = 2'd1,
+    parameter bit COMPETING_DMA = 0
+`else
     parameter bit COVER_MODE = 0
+`endif
 ) (
     input logic i_clk
 );
@@ -70,6 +83,8 @@ module coherent_hart_cache_formal #(
   logic dirty_snapshot_q, persisted_snapshot_q, installed_before_update_q;
   logic [255:0] snapshot_image_q;
   wire  [  1:0] stored_bits = arbitrary_stored_bits;
+`elsif COH_MAINT_PRODUCTION
+  wire [1:0] stored_bits = PTE_BITS;
 `elsif COH_MAINT_FREE_COVER
   wire [1:0] stored_bits = arbitrary_stored_bits;
 `else
@@ -77,7 +92,15 @@ module coherent_hart_cache_formal #(
 `endif
   (* anyconst *) logic stored_global, two_stores, four_stores;
 `ifdef COH_MAINT_FOUR
+`ifdef COH_MAINT_PRODUCTION
+  // Three records of 32 contributors plus one scalar occupy all four records.
+  wire [6:0] store_goal = 7'd97;
+`else
   wire [6:0] store_goal = 7'd67;
+`endif
+`ifdef COH_MAINT_PRODUCTION
+  logic published_if_q = 0, published_walk_q = 0;
+`endif
   logic four_records_seen_q = 0;
   always_ff @(posedge i_clk) if (!rst && &store_holds) four_records_seen_q <= 1;
 `elsif COH_MAINT_RETAINED
@@ -140,7 +163,9 @@ module coherent_hart_cache_formal #(
       read_error = cover_scenario[0];
       discard = (cover_scenario[0] && line_resp && line_error);
 `else
+`ifndef COH_MAINT_PRODUCTION
       assume (cover_scenario == 0);
+`endif
       imem_done = 1;
       accept_put = 0;
       finish_put = 1;
@@ -148,7 +173,12 @@ module coherent_hart_cache_formal #(
       permit_data = 1;
       permit_update = 1;
       permit_c = 1;
+`ifdef COH_MAINT_PRODUCTION
+      // Delay the real home grant while committed stores fill all four records.
+      permit_g = four_records_seen_q;
+`else
       permit_g = 1;
+`endif
       permit_u = 1;
       start_store = cover_cycle_q >= 3;
       request_fence = !fence_seen_q;
@@ -461,6 +491,8 @@ module coherent_hart_cache_formal #(
       logic sent_q = 0;
 `ifdef COH_MAINT_RETAINED
       assign request = 0;
+`elsif COH_MAINT_PRODUCTION
+      assign request = COMPETING_DMA && !sent_q;
 `else
       assign request = cover_scenario == 3 && !sent_q;
 `endif
@@ -828,30 +860,46 @@ module coherent_hart_cache_formal #(
       if (pending && r_valid && r_ready && reply.absorbed) store_absorbed_q <= 1;
       if (update_valid && update_ready && address == 32'h80000000) begin
         home_prefix_q <= 1;
-        if (update_data == {4{stored_pte}}) home_published_q <= 1;
+        if (update_data == `FROST_MAINT_IMAGE(stored_pte)) home_published_q <= 1;
       end else if (put_pending_q && finish_put) begin
         home_prefix_q <= 1;
-        if (pending_put_q.data == {4{stored_pte}}) home_published_q <= 1;
+        if (pending_put_q.data == `FROST_MAINT_IMAGE(stored_pte)) home_published_q <= 1;
       end
       if (home_prefix_q)
 `ifdef COH_MAINT_OWNED
         p_maint_fact_prefix :
-        assert (home_data_q == {4{first_pte}} || home_data_q == {4{stored_pte}});
+        assert (home_data_q ==
+        `FROST_MAINT_IMAGE(first_pte)
+        || home_data_q ==
+        `FROST_MAINT_IMAGE(stored_pte)
+        );
 `else
-        assert (home_data_q == {4{first_pte}} || home_data_q == {4{stored_pte}});
+        assert (home_data_q ==
+        `FROST_MAINT_IMAGE(first_pte)
+        || home_data_q ==
+        `FROST_MAINT_IMAGE(stored_pte)
+        );
 `endif
       if (home_published_q)
 `ifdef COH_MAINT_OWNED
-        p_maint_fact_published : assert (home_data_q == {4{stored_pte}});
+        p_maint_fact_published : assert (home_data_q == `FROST_MAINT_IMAGE(stored_pte));
 `else
-        assert (home_data_q == {4{stored_pte}});
+        assert (home_data_q == `FROST_MAINT_IMAGE(stored_pte));
 `endif
       if (update_valid && address == 32'h80000000)
 `ifdef COH_MAINT_OWNED
         p_maint_fact_update :
-        assert (update_data == {4{first_pte}} || update_data == {4{stored_pte}});
+        assert (update_data ==
+        `FROST_MAINT_IMAGE(first_pte)
+        || update_data ==
+        `FROST_MAINT_IMAGE(stored_pte)
+        );
 `else
-        assert (update_data == {4{first_pte}} || update_data == {4{stored_pte}});
+        assert (update_data ==
+        `FROST_MAINT_IMAGE(first_pte)
+        || update_data ==
+        `FROST_MAINT_IMAGE(stored_pte)
+        );
 `endif
       if (p_valid && p_ready)
         probe_needs_fresh_q <= address == 32'h80000000 &&
@@ -995,17 +1043,36 @@ module coherent_hart_cache_formal #(
         fence_seen_q <= 1;
         assert (store_sent_q && !pending && !(|store_mask));
 `ifdef COH_MAINT_FOUR
+`ifdef COH_MAINT_PRODUCTION
+        assert (four_records_seen_q && stores_launched_q == 97);
+`else
         assert (four_records_seen_q && stores_launched_q == 67);
+`endif
 `endif
       end
 `ifdef COH_MAINT_FOUR
       p_four_records_full : cover (&store_holds && !fence_seen_q);
       p_four_records_fence : cover (four_records_seen_q && fence_done);
+`ifdef COH_MAINT_PRODUCTION
+      if (four_records_seen_q && fence_seen_q && stored_bits == 1) begin
+        if (if_resp && if_after_q[0] && !if_error) published_if_q <= 1;
+        if (walk_resp && translation.fault_kind == riscv_pkg::DFAULT_NONE) published_walk_q <= 1;
+      end
+      c_production_publication :
+      cover (four_records_seen_q && fence_seen_q && published_if_q && published_walk_q);
+      p_four_records_if :
+      cover (four_records_seen_q && fence_seen_q && if_resp && if_after_q[0] && !if_error &&
+          stored_bits == 1);
+      p_four_records_walk :
+      cover (four_records_seen_q && fence_seen_q && walk_resp &&
+          translation.fault_kind == riscv_pkg::DFAULT_NONE && stored_bits == 1);
+`else
       p_four_records_if :
       cover (four_records_seen_q && fence_seen_q && if_resp && if_after_q[0] && !if_error);
       p_four_records_walk :
       cover (four_records_seen_q && fence_seen_q &&
           walk_resp && translation.fault_kind == riscv_pkg::DFAULT_NONE);
+`endif
 `ifdef COH_MAINT_FREE_COVER
       c_four_records_with_error_or_put :
       cover (!rst && four_records_seen_q && (put_pending_q || (line_resp && line_error)));
@@ -1432,7 +1499,11 @@ module coherent_hart_cache_formal #(
         p_maint_seq_published : assert (f_seq_final && f_cache_installed == stored_pte);
       if (update_valid && address == 32'h80000000)
         p_maint_seq_update :
-        assert (update_data == {4{first_pte}} || update_data == {4{stored_pte}});
+        assert (update_data ==
+        `FROST_MAINT_IMAGE(first_pte)
+        || update_data ==
+        `FROST_MAINT_IMAGE(stored_pte)
+        );
     end
 `endif
 `ifdef COH_MAINT_OWNED
@@ -1448,13 +1519,19 @@ module coherent_hart_cache_formal #(
             put_pending_q);
       if (home_prefix_q)
         p_maint_seq_prefix_copy :
-        assert (home_data_q == {4{first_pte}} || home_data_q == {4{stored_pte}});
-      if (home_published_q) p_maint_seq_final_copy : assert (home_data_q == {4{stored_pte}});
+        assert (home_data_q ==
+        `FROST_MAINT_IMAGE(first_pte)
+        || home_data_q ==
+        `FROST_MAINT_IMAGE(stored_pte)
+        );
+      if (home_published_q)
+        p_maint_seq_final_copy : assert (home_data_q == `FROST_MAINT_IMAGE(stored_pte));
       if (probe_needs_fresh_q && r_valid)
         p_maint_seq_fresh_context :
         assert (f_seq_final && !home_published_q && address == 32'h80000000);
       if (r_valid && address == 32'h80000000 && f_seq_final && !home_published_q)
-        p_maint_seq_latest_reply : assert (reply.data_valid && reply.data == {4{stored_pte}});
+        p_maint_seq_latest_reply :
+        assert (reply.data_valid && reply.data == `FROST_MAINT_IMAGE(stored_pte));
       if (probe_needs_fresh_q && r_valid)
         p_maint_seq_fresh_reply : assert (reply.data_valid && reply.data[9:8] == stored_bits);
       if (fence_seen_q || fence_done) p_maint_seq_fenced : assert (f_seq_final);
@@ -1656,3 +1733,4 @@ module coherent_hart_cache_formal #(
     end
 `endif
 endmodule
+`undef FROST_MAINT_IMAGE
