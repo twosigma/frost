@@ -23,10 +23,11 @@ spill are superseded. Retain the corrected historical counts and workload
 coverage when adding future cases. A new workload must pass without adding
 an exception. The baseline stores only the per-width counts consumed by the gate.
 
-The list currently retains 109 pairs: 42, 35 and 32 at the three widths.
+The list currently retains 108 pairs: 42, 35 and 31 at the three widths.
 The FP datapath recovers the half-precision fused dot at VLEN
-512, the widening fused dot at VLEN 256/512, and the explicit widening dot
-at VLEN 256/512. The recovered entries are absent from the list.
+512, the widening fused dot at VLEN 256/512, the explicit widening dot
+at VLEN 256/512 and the softmax kernel at VLEN 512. The recovered entries are
+absent from the list.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
 against 152 scalar cycles and left the list. The single-group SHA-256 transfer
 path also removes `sha256_block_64` at all three widths. The historical
