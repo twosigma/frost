@@ -77,16 +77,33 @@ def seq_read(b, base, nbytes):
     ptr = b.emit("alu", C)
     acc = [b.emit("alu", C + 4) for _ in range(4)]
     for off in range(0, nbytes, 128):
+        # The compiled body at d94 loads twelve words, interleaves the
+        # first accumulation group with four more loads, then advances the
+        # pointer before the final accumulation group (memprobe_a_sw.S).
         loads = [
             b.emit("load", C + 16 + 4 * k, base + off + 8 * k, (ptr,))
-            for k in range(16)
+            for k in range(12)
         ]
-        for k in range(16):
-            acc[k % 4] = b.emit(
-                "alu", C + 80 + 4 * k, depends_on=(loads[k], acc[k % 4])
+        for k in range(2):
+            acc[k] = b.emit("alu", C + 64 + 4 * k, depends_on=(loads[k], acc[k]))
+        loads.append(b.emit("load", C + 72, base + off + 96, (ptr,)))
+        acc[2] = b.emit("alu", C + 76, depends_on=(loads[2], acc[2]))
+        loads.append(b.emit("load", C + 80, base + off + 104, (ptr,)))
+        acc[3] = b.emit("alu", C + 84, depends_on=(loads[3], acc[3]))
+        for k in (14, 15):
+            loads.append(
+                b.emit("load", C + 88 + 4 * (k - 14), base + off + 8 * k, (ptr,))
             )
-        ptr = b.emit("alu", C + 150, depends_on=(ptr,))
-        b.emit("branch", C + 154, depends_on=(ptr,))
+        for k in range(4, 12):
+            acc[k % 4] = b.emit(
+                "alu", C + 96 + 4 * (k - 4), depends_on=(loads[k], acc[k % 4])
+            )
+        ptr = b.emit("alu", C + 128, depends_on=(ptr,))
+        for k in range(12, 16):
+            acc[k % 4] = b.emit(
+                "alu", C + 132 + 4 * (k - 12), depends_on=(loads[k], acc[k % 4])
+            )
+        b.emit("branch", C + 148, depends_on=(ptr,))
 
 
 def copy(b, dst, src, nbytes):
@@ -169,7 +186,7 @@ class Measured(calibration.MeasuredPipeline):
 
 
 def run_body(config, build, dirty, warm_ops_fn=None):
-    """Run an unchanged kernel and measure after its warm-up has retired."""
+    """Run a scalar loop mirror and measure after its warm-up has retired."""
     b = model.ProgramBuilder()
     marks = build(b)
     ops = b.ops
@@ -186,6 +203,8 @@ def run_body(config, build, dirty, warm_ops_fn=None):
     l2.subtract(p.snap_l2)
     l1d = Counter(res["memory"]["l1d"]["stats"])
     l1d.subtract(p.snap_l1d)
+    prefetcher = Counter(res["memory"]["prefetcher"])
+    prefetcher.subtract(p.snap_pf)
     pf = l2.get("prefetch_fills", 0)
     fills = l2.get("fills_issued", 0)
     return dict(
@@ -201,6 +220,8 @@ def run_body(config, build, dirty, warm_ops_fn=None):
         store_lookaheads=l1d.get("store_lookaheads", 0),
         store_records=l1d.get("store_records", 0),
         l1d=dict(l1d),
+        l2=dict(l2),
+        prefetcher=dict(prefetcher),
     )
 
 
@@ -308,6 +329,16 @@ def main() -> int:
     )
     args = parser.parse_args()
     reference = json.loads(args.rtl.read_text()) if args.rtl.exists() else {}
+    sources = [
+        Path(__file__),
+        calibration.PERF / "frost_perf_model.py",
+        calibration.PERF / "tools/board_calibration.py",
+        calibration.PERF / "results/vcu118_sync10i/model_config.json",
+    ]
+    hashes = {
+        str(p.relative_to(calibration.PERF)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sources
+    }
     rows = []
     for latency in args.latencies:
         cfg = config(latency)
@@ -326,12 +357,11 @@ def main() -> int:
             }
             rows.append(row)
             print(json.dumps(row), flush=True)
-    sources = [
-        Path(__file__),
-        calibration.PERF / "frost_perf_model.py",
-        calibration.PERF / "tools/board_calibration.py",
-        calibration.PERF / "results/vcu118_sync10i/model_config.json",
-    ]
+    if any(
+        hashlib.sha256((calibration.PERF / name).read_bytes()).hexdigest() != digest
+        for name, digest in hashes.items()
+    ):
+        raise RuntimeError("validation sources changed during execution")
     record = {
         "rtl_revision": "699b7068e8e8f192463ea9727266e0248f4c5fff",
         "tolerance": 0.05,
@@ -344,12 +374,7 @@ def main() -> int:
             str(latency): dataclasses.asdict(config(latency))
             for latency in args.latencies
         },
-        "sources": {
-            str(p.relative_to(calibration.PERF)): hashlib.sha256(
-                p.read_bytes()
-            ).hexdigest()
-            for p in sources
-        },
+        "sources": hashes,
         "points": rows,
         "passed": all(
             row["residual"] is not None and abs(row["residual"]) <= 0.05 for row in rows

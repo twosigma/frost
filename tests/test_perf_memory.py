@@ -960,9 +960,9 @@ def test_hint_endpoint_choice_survives_a_later_release() -> None:
     assert l1d.mshrs[(base + 96) // 32].slot == 6
 
 
-@pytest.mark.parametrize("arrival,decision", [(3, 7), (8, 8)])
+@pytest.mark.parametrize("arrival,decision", [(3, 7), (7, 8)])
 def test_hint_lookup_rechecks_new_store_ownership(arrival: int, decision: int) -> None:
-    """A store arriving after hint selection suppresses its acquisition."""
+    """A store sampled before LookupWait or Acquire suppresses the hint."""
     l1d, loop, lower = coherent_l1d(l1d_hit_path=False)
     base = 0x80000000
     for sector in range(3):
