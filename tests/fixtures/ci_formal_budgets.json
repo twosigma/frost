@@ -55,7 +55,7 @@
       "description": "Successful pinned-container runs recorded in formal/README.md and tests/test_rs_int_equiv.py at 59e56214fde838e27f8f1f7872865ec8fbf4a72a."
     },
     "local-grant-line": {
-      "description": "Successful pinned-container SBY elapsed seconds for the coherence_l1d_grant_line tasks introduced by 8ed2cb9e074381aa83e64b944884c19170929050, recorded in formal/README.md and test_l1d_grant_line_induction_contract. For zero_cover and hit_cover, the slower of two completed runs with the same model and input profile is kept."
+      "description": "Successful pinned-container SBY elapsed seconds for the coherence_l1d_grant_line tasks introduced by 8ed2cb9e074381aa83e64b944884c19170929050, recorded in formal/README.md and test_l1d_grant_line_induction_contract. Where a task ran more than once with the same model and input profile, the slowest completed run is kept."
     }
   },
   "measurements": {
@@ -2189,7 +2189,7 @@
       "source": "local-grant-line"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_hit_cover]": {
-      "seconds": 698,
+      "seconds": 750,
       "source": "local-grant-line"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_owned_prove]": {

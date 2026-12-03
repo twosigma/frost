@@ -15838,7 +15838,7 @@ def test_l1d_grant_line_induction_contract() -> None:
         ("prove", 469),
         ("cover", 213),
         ("zero_cover", 182),
-        ("hit_cover", 698),
+        ("hit_cover", 750),
     ):
         task_options = dict(
             line.split(maxsplit=1) for line in configs[task]["[options]"]

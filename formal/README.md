@@ -631,7 +631,7 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 | `prove` | 469 | 1,200 |
 | `cover` | 213 | 600 |
 | `zero_cover` | 182 | 600 |
-| `hit_cover` | 698 | 1,800 |
+| `hit_cover` | 750 | 1,800 |
 
 Each allowance exceeds 2.2 times its measurement. The dedicated 165-minute CI
 job reserves 7,200 seconds for these tasks and 600 for setup: 7,800 seconds,
