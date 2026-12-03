@@ -953,6 +953,7 @@ module reservation_station #(
   logic [3:0] issue2_b2b_sel;
   logic stage2b_accept_any;
   logic b2b_lane_1_next_hint;
+  logic primary_issue_use_imm, primary_issue_hint, primary_issue_divide;
   logic stage2b_flush_any;
   logic stage2b_head_query_match;
   logic [(2**$clog2(DEPTH))-1:0] issue_sel_2_ohread;
@@ -2005,7 +2006,6 @@ module reservation_station #(
   // B2B_WAKEUP: the primary winner's sources woken by lane 0 or lane 1.
   logic issue_src1_b2b_0, issue_src1_b2b_1, issue_src2_b2b_0, issue_src2_b2b_1;
   logic [ReorderBufferTagWidth-1:0] primary_issue_tag;
-  logic primary_issue_use_imm, primary_issue_hint, primary_issue_divide;
   logic [FLEN-1:0] issue_src1_resident, issue_src2_resident;
   logic [FLEN-1:0] src1_resident[DEPTH];
   logic [FLEN-1:0] src2_resident[DEPTH];
