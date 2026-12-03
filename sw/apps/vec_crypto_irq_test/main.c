@@ -38,12 +38,18 @@
  * element at a time. The three SHA-512 forms use e64/m2 and vl=4, crossing
  * two registers at VLEN 128. They also run with a younger ECALL and with an
  * immediate scalar read of v17. The three SHA-256 forms use e32/m2 and vl=4,
- * followed by a younger ECALL or an immediate scalar read of v16. The
+ * followed by a younger ECALL or an immediate scalar read of v16. An older
+ * WFI also gates an ECALL behind each SHA form until both are in the ROB;
+ * the bench wakes WFI with a globally masked software interrupt. The
  * simulation monitor requires interrupts between both SHA-512 beats and an
  * interrupt, exception and flush during every SHA form at both widths.
  */
 #include "../vec_common/vec_test.h"
 #include "mmio.h"
+
+#ifndef CRYPTO_IRQ_GATES_ONLY
+#define CRYPTO_IRQ_GATES_ONLY 0
+#endif
 
 /* Two-register images in the cached DDR scratch region. */
 #define IMAGES_BASE 0x83008400ul
@@ -233,6 +239,46 @@ static unsigned g_words;
 #define FAULT_NOW(word)                                                                            \
     __asm__ volatile("lla %0, 1f\n.word %1\n1: ecall" : "=&r"(pc) : "i"(word) : "memory")
 
+/* WFI holds retirement until the bench has observed the younger ECALL's
+ * completion in the ROB. FENCE drains older stores before WFI; crypto
+ * itself completes its operand/legality work
+ * at the head. Four ready NOPs put acceptance inside the executor
+ * after waking WFI, independently of instruction fetch latency. */
+#define FAULT_GATED(name, word)                                                                    \
+    __asm__ volatile(".option push\n.option norvc\nfence rw, rw\n"                                 \
+                     "lla %0, 2f\n"                                                                \
+                     "crypto_ecall_" #name ": wfi\n"                                               \
+                     ".word %1\n.rept 4\nnop\n.endr\n2: ecall\n"                                   \
+                     ".option pop\n"                                                               \
+                     : "=&r"(pc)                                                                   \
+                     : "i"(word)                                                                   \
+                     : "memory")
+
+static uint64_t rdmtime(void);
+static void arm(uint64_t when);
+
+__attribute__((noinline)) static unsigned long gated_fault(unsigned c)
+{
+    unsigned long pc;
+    /* Allow standalone execution; the bench requires an earlier software wake. */
+    arm(rdmtime() + 1000000);
+    __asm__ volatile("csrc mstatus, %0\ncsrs mie, %1" ::"r"(8ul), "r"(1ul << 3) : "memory");
+    switch (c % 3) {
+        case 0:
+            FAULT_GATED(ms, VSHA2(0x2d));
+            break;
+        case 1:
+            FAULT_GATED(ch, VSHA2(0x2e));
+            break;
+        default:
+            FAULT_GATED(cl, VSHA2(0x2f));
+            break;
+    }
+    __asm__ volatile("csrc mie, %0" ::"r"(1ul << 3) : "memory");
+    MTIMECMP_HI = ~0u;
+    return pc;
+}
+
 #define READ_SHA(word)                                                                             \
     do {                                                                                           \
         if (c >= 6)                                                                                \
@@ -249,7 +295,23 @@ static unsigned g_words;
             FAULT_NOW(word);                                                                       \
     } while (0)
 
-static void probe_younger(unsigned c, unsigned long vt)
+static void check_younger(unsigned long pc, uint64_t before, unsigned long vt)
+{
+    store_registers(IMG_RESULT);
+    VT_EQ(g_exceptions, before + 1, "one younger exception");
+    VT_EQ(g_mcause, 11, "machine ECALL");
+    VT_EQ(g_mepc, pc, "younger exception PC");
+    VT_EQ(g_vstart, 0, "exception handler vstart");
+    VT_EQ(g_vl, 4, "exception handler vl");
+    VT_EQ(g_vtype, vt, "exception handler vtype");
+    for (unsigned w = 0; w < g_words; w++) {
+        VT_EQ(IMG(IMG_SNAP)[w], IMG(IMG_REFERENCE)[w], "exception snapshot");
+        VT_EQ(IMG(IMG_RESULT)[w], IMG(IMG_REFERENCE)[w], "exception result");
+        VT_EQ(IMG(IMG_KEY_AFTER)[w], IMG(IMG_KEY)[w], "exception source");
+    }
+}
+
+static void probe_younger_sweep(unsigned c, unsigned long vt)
 {
     unsigned long value;
     load_registers();
@@ -285,19 +347,20 @@ static void probe_younger(unsigned c, unsigned long vt)
                 FAULT_SHA(VSHA2(0x2f));
                 break;
         }
-        store_registers(IMG_RESULT);
-        VT_EQ(g_exceptions, before + 1, "one younger exception");
-        VT_EQ(g_mcause, 11, "machine ECALL");
-        VT_EQ(g_mepc, pc, "younger exception PC");
-        VT_EQ(g_vstart, 0, "exception handler vstart");
-        VT_EQ(g_vl, 4, "exception handler vl");
-        VT_EQ(g_vtype, vt, "exception handler vtype");
-        for (unsigned w = 0; w < g_words; w++) {
-            VT_EQ(IMG(IMG_SNAP)[w], IMG(IMG_REFERENCE)[w], "exception snapshot");
-            VT_EQ(IMG(IMG_RESULT)[w], IMG(IMG_REFERENCE)[w], "exception result");
-            VT_EQ(IMG(IMG_KEY_AFTER)[w], IMG(IMG_KEY)[w], "exception source");
-        }
+        check_younger(pc, before, vt);
     }
+}
+
+static void probe_younger(unsigned c, unsigned long vt)
+{
+    if (!CRYPTO_IRQ_GATES_ONLY)
+        probe_younger_sweep(c, vt);
+    load_registers();
+    setvl(4, vt);
+    (void) VT_CSR_READ(vl);
+    uint64_t before = g_exceptions;
+    unsigned long pc = gated_fault(c);
+    check_younger(pc, before, vt);
 }
 
 static uint64_t rdmtime(void)
@@ -396,6 +459,8 @@ static int probe_irq(unsigned c,
 /* AES uses two e32 groups; multiply and both SHA widths use four elements. */
 static void run_case(unsigned c)
 {
+    if (CRYPTO_IRQ_GATES_ONLY && c < 3)
+        return;
     const unsigned long vt =
         c >= 2 && c < 6 ? VT_VTYPE(VT_E64, VT_M2, 0) : VT_VTYPE(VT_E32, VT_M2, 0);
     const unsigned long avl = c >= 2 ? 4 : 8;
@@ -428,6 +493,11 @@ static void run_case(unsigned c)
                 e >= start && e < vl ? initial ^ element32(IMG(IMG_KEY), e % 4) : initial;
             VT_EQ(element32(IMG(IMG_REFERENCE), e), want, "round-zero reference");
         }
+    }
+
+    if (CRYPTO_IRQ_GATES_ONLY) {
+        probe_younger(c, vt);
+        return;
     }
 
     /* Locate the offset where mepc crosses the crypto instruction: probe k = 0
@@ -564,7 +634,7 @@ int main(void)
     for (unsigned c = 0; c < 9; c++)
         run_case(c);
     __asm__ volatile("csrc mie, %0" ::"r"(1ul << 7));
-    VT_EQ(g_exceptions, 150, "only the expected younger exceptions");
+    VT_EQ(g_exceptions, CRYPTO_IRQ_GATES_ONLY ? 6 : 156, "only the expected younger exceptions");
     vt_puts("interrupts before ");
     vt_dec(g_before);
     vt_puts(", at ");

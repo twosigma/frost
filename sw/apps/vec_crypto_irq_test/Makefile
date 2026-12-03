@@ -13,6 +13,7 @@
 #    limitations under the License.
 
 # Machine-timer interrupts swept across a crypto instruction at the ROB head
-# and in the vector engine, including SHA-512 beat gaps and younger ECALLs.
+# and in the vector engine, including SHA-512 beat gaps, swept younger ECALLs,
+# and exceptions released from an older WFI.
 SRC_C := ../../lib/src/uart.c main.c
 include ../../common/common.mk
