@@ -175,9 +175,10 @@ module cpu_ooo #(
     input logic [riscv_pkg::XLEN-3:0] i_served_last_word_high,
     input logic [riscv_pkg::XLEN-3:0] i_served_prev_word_high,
     input logic i_served_prev_word_valid_high,
+    // Word-1 bytes or fault, certified with the registered served identity.
+    input logic i_instr_word1_ready = 1'b0,
     // Fetch window valid (see if_stage). Low BRAM may withhold it for a
     // metadata fallback miss or a captured-response publication hold.
-    input logic i_instr_word1_ready = 1'b0,
     input logic i_instr_valid,
     // Served window's per-word fault flags and its provider (see if_stage).
     input logic i_instr_fault0,
@@ -192,6 +193,7 @@ module cpu_ooo #(
     // Live provider response consumed or captured by IF this cycle. Slow low-
     // BRAM responses use this to distinguish publication from a squash.
     output logic o_fetch_live_claim,
+    // Require both words at a boundary; captured with the physical request.
     output logic o_fetch_need_word1,
     // Front-end stall (pipeline_ctrl.stall) for the fetch providers. The
     // low-BRAM path holds publication on a registered copy, because IF
