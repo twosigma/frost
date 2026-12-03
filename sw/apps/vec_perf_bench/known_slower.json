@@ -25,7 +25,6 @@
     "gemv_f32_8x64",
     "layernorm_f32_n64",
     "max_i32_n64",
-    "memcmp_first_256",
     "memcpy_256",
     "memcpy_8",
     "memcpy_m1_word_256",
@@ -37,10 +36,8 @@
     "strchr_last_255",
     "strchr_miss_255",
     "strcpy_255",
-    "strcpy_empty",
     "stride2_i32_n64",
     "strlen_255",
-    "strlen_empty",
     "sum_i32_n64"
   ],
   "256": [
@@ -65,7 +62,6 @@
     "gemv_f32_8x64",
     "layernorm_f32_n64",
     "max_i32_n64",
-    "memcmp_first_256",
     "memcpy_256",
     "memcpy_8",
     "memcpy_m1_word_256",
@@ -76,10 +72,8 @@
     "strchr_last_255",
     "strchr_miss_255",
     "strcpy_255",
-    "strcpy_empty",
     "stride2_i32_n64",
     "strlen_255",
-    "strlen_empty",
     "sum_i32_n64"
   ],
   "512": [
@@ -103,7 +97,6 @@
     "gemv_f32_8x64",
     "layernorm_f32_n64",
     "max_i32_n64",
-    "memcmp_first_256",
     "memcpy_256",
     "memcpy_8",
     "memcpy_m1_word_256",
@@ -113,10 +106,8 @@
     "strchr_last_255",
     "strchr_miss_255",
     "strcpy_255",
-    "strcpy_empty",
     "stride2_i32_n64",
     "strlen_255",
-    "strlen_empty",
     "sum_i32_n64"
   ]
 }

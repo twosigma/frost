@@ -14,7 +14,7 @@
 
 # Engine probes and paired application kernels; see README.md.
 # One vector-length-agnostic executable is used at all three widths.
-SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c bench.c workloads.c crypto_bench.c
+SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c bench.c workloads.c crypto_bench.c string_wrappers.c
 EXTRA_ASM_SRC := kernels.S ../vec_string/string_rvv.S ../vec_dot_int/dot_rvv.S \
                  ../vec_dot_fp/dot_fp_rvv.S ../vec_crypto/crypto_rvv.S
 INCLUDE_DIR := ../vec_common
@@ -22,4 +22,13 @@ FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zba_zbb_zbs_zicond_zfhmi
 OPT_LEVEL := -O2
 UNROLL_LOOPS :=
 APP_TUNE_FLAGS := -fno-tree-vectorize -fno-tree-loop-distribute-patterns -ffp-contract=off -fno-math-errno
+ifeq ($(MEM_CONFIG),ddr)
+LINKER_SCRIPT := link_ddr.ld
+endif
+override EXTRA_CFLAGS += -DVSTR_STABLE_LAYOUT
+override EXTRA_LDFLAGS += -Wl,-u,compare_v_layout,-u,strlen_v_layout,-u,strchr_v_layout,-u,strcpy_v_layout
 include ../../common/common.mk
+ifeq ($(MEM_CONFIG),ddr)
+DDR_SPLIT_SECTIONS += .text.vstr_early
+$(EXECUTABLE_ELF_FILE): ../../common/link_ddr.ld
+endif
