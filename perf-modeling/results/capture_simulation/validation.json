@@ -7,7 +7,7 @@
     "result": 0,
     "log_sha256": "5c120c151335493f626dbe227fa08e5c3f25d29d40ba94ce8706150b54142411"
   },
-  "proof-v1": {
+  "proof-audit": {
     "result": 0,
     "log_sha256": "7a4f45d15baa90fe6c7b53b92e2d9c47f06534bd2f82843500afe770829521d7"
   },
@@ -15,20 +15,37 @@
     "result": 0,
     "log_sha256": "de0483331b60d8c30b71a087b5888f125d4c68b9e5373dc1aabe6c955b75ea21"
   },
-  "lint-v2": {
+  "lint-final": {
     "result": 0,
-    "log_sha256": "f2101161b0496ff0393cbb62fe3f6783ed27509473dcf59e346b05568b71294e"
+    "log_sha256": "08f16619fa9e7c0a22327f6f66c4eaa4c24fbb95c5d07a555697310e00598015"
   },
   "builds-v1": {
     "result": 0,
     "log_sha256": "b25b930cdc57735d7859186e5d216fe81788397f2d3d3b346f81175b550d5c21"
   },
-  "fast-v1": {
+  "ratchet-final": {
+    "result": 0,
+    "log_sha256": "44091516c6f7d278c9900d796163d45f95d1ad1819370ffeeaf887bc704f2e38"
+  },
+  "model-fast-final": {
+    "result": 0,
+    "log_sha256": "149e983c325e1215d8fe411fd58fb9c0fa38bc5dfa119c4a6a92d44ee61e3e10"
+  },
+  "instructions": {
     "result": null,
     "log_sha256": null
   },
-  "model-fast-v1": {
-    "result": null,
-    "log_sha256": null
+  "fast-suite": {
+    "full_run_exit_code": 1,
+    "full_run_passed": 5092,
+    "skipped": 3,
+    "resolved_test": "tests/test_vector_perf.py::test_checked_in_exceptions_only_shrink",
+    "base_commit": "5d65b43b9d3f8cdf828e4b6a920926fcbf397051",
+    "unchanged_policy_verified": true,
+    "rerun_exit_code": 0,
+    "unresolved_failures": 0,
+    "result": 0,
+    "full_run_log_sha256": "c972b68a7b5ea75dac1e71fd9790cce39accdd2271c8a54301c1c4a7d8bb82dc",
+    "rerun_log_sha256": "44091516c6f7d278c9900d796163d45f95d1ad1819370ffeeaf887bc704f2e38"
   }
 }
