@@ -36,7 +36,21 @@ module rs_primary_payload_equiv #(
   logic [DW-1:0] original_data;
   logic [RamWidth-1:0] group_data[Groups];
   logic [riscv_pkg::InstrOpWidth-1:0] opcode;
+  logic copied_bit;
   localparam int unsigned Rows = 1 << AW;
+  // A single-bit copy uses the same write arbitration as the full payload.
+  // Free write data makes bit zero representative of any copied field bit.
+  coherent_rs_payload_store #(
+      .ADDR_WIDTH(AW),
+      .DATA_WIDTH(1)
+  ) bit_store (
+      .i_clk(clk),
+      .i_write_enable(we),
+      .i_write_address(wa),
+      .i_write_data({wd[1][0], wd[0][0]}),
+      .i_read_onehot(Rows'(1) << watched_address),
+      .o_read_data(copied_bit)
+  );
   coherent_rs_payload_store #(
       .ADDR_WIDTH(AW),
       .DATA_WIDTH(riscv_pkg::InstrOpWidth)
@@ -76,4 +90,5 @@ module rs_primary_payload_equiv #(
     );
   end
   always_comb assert (original_data == {opcode, group_data[read_group]});
+  always_comb assert (original_data[0] == copied_bit);
 endmodule
