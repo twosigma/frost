@@ -19,6 +19,13 @@
 // Store-record and twin lemmas for the grant proof with cbo.zero and
 // full-line stores enabled (GRANT_LINE_PROOF). The record-shape lemmas restate
 // the store buffer's own invariants on the outputs the controller reads.
+// Ring indices are unsigned and truncate after each adjacent-slot operation.
+function automatic logic [StoreIdxBits-1:0] f_gl_next(input logic [StoreIdxBits-1:0] slot);
+  f_gl_next = slot + StoreIdxBits'(1'b1);
+endfunction
+function automatic logic [StoreIdxBits-1:0] f_gl_prev(input logic [StoreIdxBits-1:0] slot);
+  f_gl_prev = slot - StoreIdxBits'(1'b1);
+endfunction
 logic [STORE_RECORDS-1:0] f_gl_lower, f_gl_twin, f_gl_upper, f_gl_shape;
 always_comb
   for (int slot = 0; slot < STORE_RECORDS; slot++) begin
@@ -26,26 +33,33 @@ always_comb
     // follows it.
     f_gl_lower[slot] = !(store_valid[slot] && store_zero[slot] && !store_twin[slot]) ||
         (StoreIdxBits'(slot) == f_youngest ? store_twin_pending :
-         store_valid[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))] && store_twin[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))] &&
-         store_addr[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6]);
+         store_valid[f_gl_next(StoreIdxBits'(slot))]
+            && store_twin[f_gl_next(StoreIdxBits'(slot))] &&
+         store_addr[f_gl_next(StoreIdxBits'(slot))][ADDR_WIDTH-1:6]
+            == store_addr[slot][ADDR_WIDTH-1:6]);
     // A twin follows its lower record, unless that record has popped: a zero
     // twin a lower zero record, a data twin its full pair's acquired lower
     // record.
     f_gl_twin[slot] = !(store_valid[slot] && store_twin[slot]) ||
         StoreIdxBits'(slot) == store_head_index ||
-        (store_valid[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] && !store_twin[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] &&
+        (store_valid[f_gl_prev(StoreIdxBits'(slot))]
+            && !store_twin[f_gl_prev(StoreIdxBits'(slot))] &&
          store_upper[slot] &&
-         store_addr[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6] &&
-         (store_zero[slot] ? store_zero[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] :
-          !store_zero[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] && store_full[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] &&
-          store_acquired[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))]));
+         store_addr[f_gl_prev(StoreIdxBits'(slot))][ADDR_WIDTH-1:6]
+            == store_addr[slot][ADDR_WIDTH-1:6] &&
+         (store_zero[slot] ? store_zero[f_gl_prev(StoreIdxBits'(slot))] :
+          !store_zero[f_gl_prev(StoreIdxBits'(slot))]
+            && store_full[f_gl_prev(StoreIdxBits'(slot))] &&
+          store_acquired[f_gl_prev(StoreIdxBits'(slot))]));
     // An upper record's predecessor is valid, older, and holds the same
     // block's lower sector.
     f_gl_upper[slot] = !store_upper[slot] ||
         (store_valid[slot] && StoreIdxBits'(slot) != store_head_index &&
-         store_valid[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))] && !store_addr[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))][5] &&
+         store_valid[f_gl_prev(StoreIdxBits'(slot))]
+            && !store_addr[f_gl_prev(StoreIdxBits'(slot))][5] &&
          store_addr[slot][5] &&
-         store_addr[StoreIdxBits'(StoreIdxBits'(slot) - StoreIdxBits'(1'b1))][ADDR_WIDTH-1:6] == store_addr[slot][ADDR_WIDTH-1:6]);
+         store_addr[f_gl_prev(StoreIdxBits'(slot))][ADDR_WIDTH-1:6]
+            == store_addr[slot][ADDR_WIDTH-1:6]);
     // Zero records are sealed, fully masked block sectors; a twin is an upper
     // sector, zero or a sealed full data twin; full means fully masked.
     f_gl_shape[slot] = store_addr[slot][4:0] == 0 && (!store_valid[slot] ||
@@ -53,7 +67,8 @@ always_comb
           store_addr[slot][5] == store_twin[slot] && store_addr[slot][4:0] == 0)) &&
          (!store_twin[slot] || (store_addr[slot][5] &&
           (store_zero[slot] || (FPairLine && store_sealed[slot] && store_full[slot])) &&
-          (HOME_LINE_BYTES == 32 || StoreIdxBits'(slot) == store_head_index || !store_acquired[slot]))) &&
+          (HOME_LINE_BYTES == 32 || StoreIdxBits'(slot) == store_head_index
+            || !store_acquired[slot]))) &&
          store_full[slot] == &f_gl_mask[slot]));
   end
 // Read-ownership stage: facts the 8-step ownership induction proves with the
@@ -143,9 +158,10 @@ always_comb begin
   if (HOME_LINE_BYTES == 64 && store_valid[slot] && store_acquired[slot] &&
         int'(store_ep[slot]) < MISSES && f_gl_zero_request[store_ep[slot]])
     for (int other = 0; other < STORE_RECORDS; other++)
-    if (store_valid[other] && StoreIdxBits'(other) != StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1)) &&
+    if (store_valid[other] && StoreIdxBits'(other) != f_gl_next(StoreIdxBits'(slot)) &&
             store_addr[other][ADDR_WIDTH-1:5] == {store_addr[slot][ADDR_WIDTH-1:6], 1'b1} &&
-            StoreIdxBits'(StoreIdxBits'(other) - store_head_index) <= StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1) - store_head_index))
+            StoreIdxBits'(StoreIdxBits'(other) - store_head_index)
+            <= StoreIdxBits'(f_gl_next(StoreIdxBits'(slot)) - store_head_index))
       f_gl_order = 1'b0;
   for (int ep = 0; ep < MISSES; ep++) begin
     // A GetMZero is accepted only while no live endpoint holds its upper
@@ -173,7 +189,8 @@ always_comb begin
       !zero_sibling_conflict_q[store_selected_q]) begin
     for (int older = 0; older < STORE_RECORDS; older++)
     if (store_valid[older] &&
-          StoreIdxBits'(StoreIdxBits'(older) - store_head_index) < StoreIdxBits'(store_selected_q - store_head_index) &&
+          StoreIdxBits'(StoreIdxBits'(older) - store_head_index)
+            < StoreIdxBits'(store_selected_q - store_head_index) &&
           store_addr[older][ADDR_WIDTH-1:5] ==
               {store_addr[store_selected_q][ADDR_WIDTH-1:6], 1'b1})
       f_gl_pair_sample = 1'b0;
@@ -190,8 +207,9 @@ always_comb begin
     else begin
       if (store_addr[slot][ADDR_WIDTH-1:5] != f_gl_sector[store_ep[slot]]) f_gl_records = 1'b0;
       if (HOME_LINE_BYTES == 64 && f_gl_zero_request[store_ep[slot]] &&
-            !(store_valid[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))] && store_twin[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))] &&
-              store_upper[StoreIdxBits'(StoreIdxBits'(slot) + StoreIdxBits'(1'b1))]))
+            !(store_valid[f_gl_next(StoreIdxBits'(slot))]
+            && store_twin[f_gl_next(StoreIdxBits'(slot))] &&
+              store_upper[f_gl_next(StoreIdxBits'(slot))]))
         f_gl_records = 1'b0;
     end
   end
@@ -245,15 +263,15 @@ always_ff @(posedge i_clk)
             store_valid[store_selected_q] && store_full[store_selected_q] &&
             !store_zero[store_selected_q] && !store_twin[store_selected_q] &&
             !store_addr[store_selected_q][5] &&
-            store_upper[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))] && store_full[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))] &&
-            !store_zero[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))] &&
-            !store_acquired[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))]);
+            store_upper[f_gl_next(store_selected_q)] && store_full[f_gl_next(store_selected_q)] &&
+            !store_zero[f_gl_next(store_selected_q)] &&
+            !store_acquired[f_gl_next(store_selected_q)]);
       if (zero_acquire_q && HOME_LINE_BYTES == 64)
         p_snap_line_acquire_zero :
         assert (store_valid[store_selected_q] &&
             !store_twin[store_selected_q] && !store_addr[store_selected_q][5] &&
-            store_valid[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))] && store_upper[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))] &&
-            ((store_zero[store_selected_q] && store_twin[StoreIdxBits'(store_selected_q + StoreIdxBits'(1'b1))]) ||
+            store_valid[f_gl_next(store_selected_q)] && store_upper[f_gl_next(store_selected_q)] &&
+            ((store_zero[store_selected_q] && store_twin[f_gl_next(store_selected_q)]) ||
              pair_acquire_q) && !zero_sibling_conflict_q[store_selected_q]);
     end
     if ((operation_q == StoreOp || operation_q == LookaheadOp) &&
@@ -301,8 +319,7 @@ always_ff @(posedge i_clk)
   end
 // The match registers remain exact during a fatal stop as well as active
 // operation. Keeping that identity across the stop also closes induction.
-always_ff @(posedge i_clk)
-  if (!i_rst) p_snap_line_read_match : assert (f_rd_store_match_ok);
+always_ff @(posedge i_clk) if (!i_rst) p_snap_line_read_match : assert (f_rd_store_match_ok);
 // Reachability of the twin-line paths these lemmas constrain, on the proof's
 // own model from reset.
 logic [MISSES-1:0] f_gl_other_live;

@@ -16216,7 +16216,7 @@ def test_l1d_grant_induction_contract() -> None:
 
 
 def test_l1d_grant_line_induction_contract() -> None:
-    """Prove the combined-feature grant theorem from stages on one model."""
+    """Require the combined-feature grant stages to share one model."""
     target = "coherence_l1d_grant_line"
     proofs = ("owned_prove", "match_prove", "snapshot_prove", "prove")
     covers = {"cover": 5, "zero_cover": 1, "hit_cover": 1, "buffer_cover": 2}
@@ -16279,7 +16279,7 @@ def test_l1d_grant_line_induction_contract() -> None:
     stages = {
         "owned_prove": ("8", 50, []),
         "match_prove": ("2", 1, []),
-        "snapshot_prove": ("3", 80, ["owned", "match"]),
+        "snapshot_prove": ("5", 80, ["owned", "match"]),
         "prove": ("2", 26, ["owned", "snapshot"]),
     }
     for task, (depth, count, assumed_stages) in stages.items():
@@ -16287,12 +16287,7 @@ def test_l1d_grant_line_induction_contract() -> None:
         script = config["[script]"]
         options = dict(line.split(maxsplit=1) for line in config["[options]"])
         assert options["mode"] == "prove" and options["depth"] == depth
-        engine = (
-            "smtbmc z3"
-            if task == "snapshot_prove"
-            else "smtbmc boolector"
-        )
-        assert config["[engines]"] == [engine]
+        assert config["[engines]"] == ["smtbmc boolector"]
         assert f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in script
         assumed = [
             line for line in script if line.startswith("chformal -assert2assume")

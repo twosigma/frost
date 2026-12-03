@@ -677,7 +677,7 @@ assumes only facts that an earlier one proves:
 - `match_prove` (2-step induction) independently proves the registered
   read/store sector-match identity on every cycle outside reset, including
   during a fatal stop. It assumes no result from another proof.
-- `snapshot_prove` (3-step induction) assumes those 51 facts and proves 80:
+- `snapshot_prove` (5-step induction) assumes those 51 facts and checks 80:
   the 53 snapshot and absorbed-PutM assertions, the head-address and holder-zero
   identities and 25 store-record and twin lemmas. The record lemmas restate
   the store buffer's own invariants on the outputs the controller reads (zero,

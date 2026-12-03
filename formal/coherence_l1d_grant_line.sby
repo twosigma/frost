@@ -15,7 +15,7 @@ matches: timeout 180
 owned: mode prove
 owned: depth 8
 snapshot: mode prove
-snapshot: depth 3
+snapshot: depth 5
 theorem: mode prove
 theorem: depth 2
 covers: mode cover
@@ -33,8 +33,7 @@ hit_covers: timeout 1800
 buffer_covers: timeout 1200
 
 [engines]
-~snapshot: smtbmc boolector
-snapshot: smtbmc z3
+smtbmc boolector
 
 [script]
 read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
