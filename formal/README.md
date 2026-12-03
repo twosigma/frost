@@ -1281,10 +1281,11 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 | Fetch provider and backing BTB | 20 | 5,880 + 600 = 6,480 | 7,200 | 150 |
 | Frontend and predictor | 16 | 6,600 + 600 = 7,200 | 7,920 | 165 |
 
-The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper
-and 29 in Block proofs. The newest completed main measurements before the
-16-entry store queue and vector engine updates give these task-duration sums
-(seconds, excluding setup):
+The original split of the former 41-task Block proofs job put 12 tasks in
+Tomasulo wrapper and 29 in Block proofs. The current wrapper job adds the
+separate admission-reopening cover. The newest completed main measurements
+before the 16-entry store queue and vector engine updates give these historical
+task-duration sums (seconds, excluding setup):
 
 | Main run and job | Tomasulo wrapper (12 tasks) | Block proofs (29 tasks) |
 | --- | ---: | ---: |
