@@ -1611,7 +1611,7 @@ jobs:
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
               coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
-              coherence_store_bank or
+              coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_grant_routes or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx) or
               coherent_hart_cache or coherent_cpu or coherence_dma_ingress or
               coherence_home_completions)) or
@@ -1891,6 +1891,30 @@ jobs:
           - shard: Coherence grant ownership
             pytest_filter: coherence_l1d_grant
             timeout_minutes: 90
+          - shard: Coherence grant histories
+            pytest_filter: coherence_grant_history and (pair_ or upper_zero_ or arrival_)
+            timeout_minutes: 180
+          - shard: Coherence grant ordering
+            pytest_filter: coherence_grant_history and (attached_ or snapshot_ or writeback_)
+            timeout_minutes: 180
+          - shard: Coherence grant speculative
+            pytest_filter: coherence_grant_history and (pending_ or lr_ or amo_)
+            timeout_minutes: 210
+          - shard: Coherence grant withdrawal
+            pytest_filter: coherence_grant_history and withdraw_
+            timeout_minutes: 150
+          - shard: Coherence grant one-way geometry
+            pytest_filter: coherence_grant_history and matrix_w1_
+            timeout_minutes: 240
+          - shard: Coherence grant four-way 32
+            pytest_filter: coherence_grant_history and matrix_w4_l32_
+            timeout_minutes: 180
+          - shard: Coherence grant four-way 64
+            pytest_filter: coherence_grant_history and matrix_w4_l64_
+            timeout_minutes: 180
+          - shard: Coherence home grant contract
+            pytest_filter: coherence_home_grant or coherence_grant_routes
+            timeout_minutes: 150
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
