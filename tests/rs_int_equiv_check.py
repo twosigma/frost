@@ -53,8 +53,9 @@ def check_model(path: Path) -> None:
     }
     for name, bits in defaults.items():
         assert harness["netnames"][name]["bits"] == bits, name
-    assert gold["ports"]["o_b2b_lane_admitted"]["bits"] == (
-        gold["ports"]["o_b2b_lane_valid"]["bits"]
+    assert (
+        gold["ports"]["o_b2b_lane_admitted"]["bits"]
+        == (gold["ports"]["o_b2b_lane_valid"]["bits"])
     )
     for model in (gold, gate):
         cells = model["cells"].values()
