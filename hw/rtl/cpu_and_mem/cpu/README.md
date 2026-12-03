@@ -114,6 +114,8 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   A short line-end window pushes only the one or two halfwords remaining in
   `W`, carries an incomplete instruction from its upper halfword, and vetoes
   predictions that need `W+1` through the registered `btb_veto` qualifier.
+  The prepared queue drain uses those same one- or two-halfword availability
+  classes, so it cannot emit or pop parcels beyond the short window.
 - **Drain**: Drain views the head four parcels of `fetch_parcel_queue` (bypassing
   directly from F1 with zero added cycles when the queue is empty or holds fewer
   than four halfwords), aligns and pairs slot 1 and slot 2 across window

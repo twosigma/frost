@@ -2105,12 +2105,11 @@ module if_stage #(
 
   // Independent drain masks use only the four narrow head controls. The
   // possible second starts (+2 and +4) are classified in parallel.
+  // The push candidate shares the short-window availability classes above:
+  // a line-end window contributes only one or two halfwords.
   logic [3:0] q_have_p;
-  assign q_have_p[0] = 1'b1;
-  assign q_have_p[1] = f1_is_span_tail ? q_count_ge[0] : 1'b1;
-  assign q_have_p[2] = f1_is_span_tail ? q_count_ge[1] : 1'b1;
-  assign q_have_p[3] = q_count_ge[3] ||
-      (f1_is_span_tail ? q_count_ge[2] : (q_count_ge[0] || !f1_start_off));
+  assign q_have_p[0]   = 1'b1;
+  assign q_have_p[3:1] = q_count_ge[3:1] | f1_drain_more;
 
   function automatic delivery_t prepare_delivery(input logic [3:0][3:0] ctl, input logic [3:0] have,
                                                  input logic stall, input logic trap_hold);

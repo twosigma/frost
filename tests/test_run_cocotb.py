@@ -6772,7 +6772,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "if_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_stage",
         hdl_toplevel_module="if_stage",
-        description="Instruction-fetch stage integration",
+        description=(
+            "Instruction-fetch stage integration, including short line-end "
+            "windows and native instructions spanning the line boundary"
+        ),
         verilator_extra_args=("--assert",),
     ),
     "pd_stage": CocotbRunConfig(
