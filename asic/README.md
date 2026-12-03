@@ -403,11 +403,11 @@ configuration:
 
 | Clock | Port | Period | Source |
 | --- | --- | --- | --- |
-| `core_clk` | `i_clk` | 3.103 ns (322.265625 MHz), or `--clock-period` | The X3 CPU clock |
-| `core_clk_div4` | `i_clk_div4` | Four core periods, 12.412 ns | The program-loading port's clock, a quarter of the CPU clock |
-| `nic_tx_clk` | `i_nic_tx_clk` | 6.206 ns (161.1328125 MHz) | The X3 transceiver's TX user clock |
-| `nic_rx_clk` | `i_nic_rx_clk` | 6.206 ns | The X3 transceiver's recovered RX user clock |
-| `jtag_tck` | `i_jtag_tck` | 100 ns (10 MHz) | The JTAG TAP inside `platform_top` (`DEBUG_JTAG_TAP=1`) |
+| `core_clk` | `i_clk` | `constraint.sdc` default, or `--clock-period` | The X3 CPU clock |
+| `core_clk_div4` | `i_clk_div4` | Four core periods | The program-loading port's clock, a quarter of the CPU clock |
+| `nic_tx_clk` | `i_nic_tx_clk` | `constraint.sdc` TX period | The X3 transceiver's TX user clock |
+| `nic_rx_clk` | `i_nic_rx_clk` | `constraint.sdc` RX period | The X3 transceiver's recovered RX user clock |
+| `jtag_tck` | `i_jtag_tck` | `constraint.sdc` JTAG period | The JTAG TAP inside `platform_top` (`DEBUG_JTAG_TAP=1`) |
 
 `--cpu-clock-period NS` enables `ASYNC_CPU_CLOCK` and creates `cpu_clk`
 on `i_cpu_clk`. In that configuration, `core_clk` names the SoC clock on
@@ -577,7 +577,7 @@ voltage is `1.012 V` on a `1.10 V` supply (average drop `0.495 mV` on VDD,
 These measurements predate the larger ingress FIFO and current floorplan;
 their recorded die dimensions are retained below.
 
-The 256 KiB L2 column uses the default 3.103 ns core clock and 16 threads,
+The 256 KiB L2 column uses the default `constraint.sdc` core clock and 16 threads,
 with `PLACE_DENSITY_LB_ADDON=0.20` from an earlier `config.mk` rather than
 the [Design](#design) table's 0.10.
 The 2 MiB L2 column uses the X3's L2 size, with the instruction memory and
@@ -594,13 +594,6 @@ clock at its port.
 | Standard cells, final | 752,118, 1.46 mm^2 | 1,045,105, 1.78 mm^2 | 988,462, 1.83 mm^2 |
 | Hold buffers from clock tree synthesis | 11,347 | 22,495 | 642 |
 | Routed wire | 20.1 m | 68.6 m | 48.5 m |
-| Core clock latency, final | about 1 ns | 2.94 to 3.65 ns | 1.93 and 2.44 ns on the most-skewed path |
-| Clock skew, final | 0.15 ns | 0.55 ns | 0.51 ns |
-| Core clock setup WNS, final | 0.375 ns | -0.955 ns | -0.350 ns |
-| Worst core path between registers, final | met | -0.955 ns | -0.350 ns |
-| Core clock fmax estimate, final | | 199.5 MHz | 263.0 MHz |
-| `core_clk_div4` setup WNS, final | 1.774 ns | 0.057 ns | 0.459 ns |
-| Core clock hold WNS, final | 0.025 ns | -0.119 ns | -0.055 ns |
 | Detailed-route DRC errors | 0 | 0 | 0 |
 | Worst IR drop on VDD | 49 mV | 193 mV | 88 mV |
 
@@ -608,30 +601,7 @@ The macros occupy 17.1 mm^2 of the 31.3 mm^2 die. The L2's eight data
 macros take 5.1 mm^2, the instruction memory's twelve take 3.5 mm^2, and
 the MAC's nine frame and packet macros take 1.55 mm^2. The logic fills the
 band between the top macros and the instruction memory's row and the room
-around the macros. The routed wire totals 48.5 m. On the path with the most
-setup skew, the core clock reaches the launching register 2.44 ns after its
-pin and the capturing register 1.93 ns after it, 0.51 ns apart.
-
-Between registers, the paths from the L1D's tag macros to its read-way
-selection registers fail worst, by up to 0.350 ns. The data memory's macros
-to `soc_top`'s local response register (`local_resp_data`) fail by up to
-0.280 ns, the instruction memory's macros to that register by 0.231 ns,
-and the BTB's payload tables to the PC controller by 0.079 ns. A macro
-drives its read data 0.3 to 0.6 ns after the clock's falling edge, leaving
-about 1 ns of the 3.103 ns cycle, less the clock skew, for the path to a
-register. The worst path launches at 1.5515 ns and captures at 3.103 ns.
-Its -0.349602125 ns slack gives a minimum period of 3.802204250 ns and an
-estimated fmax of 263.0 MHz, using the saved final path report's unrounded
-TSV slack. The L2 data macros' paths to their read registers meet setup
-with at least 0.054 ns to spare.
-
-The NIC TX clock has 1.061 ns of setup slack and 0.040 ns of hold slack;
-RX has 2.252 ns and 0.018 ns. The quarter-rate and JTAG clocks and all I/O
-clock copies also meet setup and hold. Clock tree synthesis inserts 642
-hold buffers. The final design has 513 setup violations and 33 hold
-violations, all on the core clock, with the worst hold slack at -0.055 ns.
-The flow skips repairs after global routing, and the final design has
-223 maximum-slew and 2,376 maximum-capacitance violations. Detailed routing
+around the macros. The routed wire totals 48.5 m. Detailed routing
 has no DRC errors. The worst IR drop is 88 mV on VDD and 65 mV on VSS.
 
 ## Finding the fmax
@@ -691,151 +661,10 @@ global placement, and finish timing repair at clock tree synthesis.
 
 ### Results
 
-These runs predate the SRAM macros: they used the RTL of commit `e6eb7a47`
-with every memory over 4,096 bits mocked, I/O delays counted from the clock
-at its port rather than from an I/O copy, eight threads each, and ORFS's
-default repair settings, including the repairs after global routing, which
-took 12 minutes at 1.6 ns; the 1.6 ns run took 2.7 hours through global
-routing. The core
-WNS, TNS, and failing endpoints are those of the core clock's endpoints, and
-the fmax is that of the worst path between registers. A met target bounds the
-fmax from below, since the repairs stop once a path meets it.
-
-| Core period | Stage | Core WNS (ns) | Core TNS (ns) | Failing core endpoints | fmax (MHz) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 1.6 ns | Detailed placement | -0.620 | -94.4 | 982 | 450.3 |
-| 1.6 ns | Clock tree synthesis | -0.510 | -54.3 | 2,231 | 474.0 |
-| 1.6 ns | Global routing | -0.527 | -15.6 | 217 | 470.1 |
-| 2.2 ns | Detailed placement | -0.227 | -23.7 | 130 | 448.3 |
-| 2.2 ns | Clock tree synthesis | 0.005 | 0 | 0 | at least 455.6 |
-| 2.2 ns | Global routing | 0.001 | 0 | 0 | at least 454.8 |
-| 3.103 ns | Global routing | 0.453 | 0 | 0 | at least 377.3 |
-
-The 2.2 ns run's worst core endpoint after placement is the program-loading
-port's input to the data memory; its worst path between registers has -0.031
-ns. Both over-constrained runs fail on the same path after placement, with
-fmax estimates 2 MHz apart, and the 2.2 ns run meets its target after clock
-tree synthesis, and after global routing with 0.001 ns to spare on that path.
-
-| Stage | 3.103 ns cells | 3.103 ns area (um^2) | 2.2 ns cells | 2.2 ns area (um^2) | 1.6 ns cells | 1.6 ns area (um^2) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Synthesis | 704,111 | 1,357,860 | 704,111 | 1,357,860 | 704,111 | 1,357,860 |
-| Detailed placement | 672,470 | 1,337,590 | 675,543 | 1,341,860 | 692,830 | 1,368,670 |
-| Clock tree synthesis | 711,783 | 1,379,050 | 717,028 | 1,385,060 | 736,807 | 1,415,490 |
-| Global routing | 712,593 | 1,380,190 | 717,615 | 1,385,960 | 737,252 | 1,416,420 |
-
-Asking for 1.6 ns costs 3.5% more cells and 2.6% more area after global
-routing than the default target, and 2.2 ns costs 0.7% and 0.4%.
-
-### What limits the fmax
-
-At 1.6 ns the worst path after every stage runs through the integer ALU's bit
-count, Zbb's `cpop`: from the INT RS issue register that holds the operand,
-through the population count and the result multiplexers, into the ALU
-adapter's result register. Yosys merges the RTL's tree of small adders
-(`cpop32` in `riscv_pkg.sv`) into a carry-save sum, and ORFS maps adders onto
-the library's full-adder and half-adder cells before ABC runs (the platform's
-`ADDER_MAP_FILE`), so ABC cannot restructure them. After global routing the
-path passes through 14 of those cells, which take 1.43 ns of its 1.95 ns
-between the registers. Both integer ALUs have it. Synthesized alone, the
-64-bit count takes 1.21 ns through the full-adder cells and 0.82 ns when ABC
-maps the same logic, which costs 15% more area.
-
-The table gives the time each family needs, the core period less the slack of
-its worst path, after global routing. These mocked-memory paths have a full
-core cycle. The 3.103 ns run repairs a path only until it meets 3.103 ns, so
-its column shows how each family comes out of synthesis and placement, and
-the 1.6 ns column what the repairs reach.
-
-| Family | Worst path | Cells at 1.6 ns | 3.103 ns run (ns) | 1.6 ns run (ns) |
-| --- | --- | ---: | ---: | ---: |
-| ALU bit count | INT RS operand to ALU adapter result | 26 | 2.42 | 2.13 |
-| Multiplier, first stage | Multiplier operands to the 27 x 35 tile products | 32 | 2.26 | 1.86 |
-| ROB to reservation stations | ROB head pointer to the INT RS dispatch-full flag | 28 | 2.35 | 1.67 |
-| PC and fetch prediction loop | `fetch_pc_decoupled` PC to PC | 32 | 2.04 | 1.63 |
-| Store queue early address repair | Repair immediate to `sq_address` | 31 | 2.00 | 1.59 |
-| Wakeup to MEM RS payload | CDB valid to the MEM RS issue registers | - | 2.65 | 1.60 or less |
-| Decoded queue to INT RS | RAT source address to INT RS source values | 24 | 2.16 | 1.54 |
-| INT RS wakeup to MUL RS | CDB tag to MUL RS issue registers | 21 | 1.97 | 1.38 |
-| L2 response to L1 MSHR | L2 MSHR response to L1 MSHR state | 19 | 1.40 | 1.32 |
-| Data memory read to load queue | Data memory read register to LQ data | 14 | 1.07 | 0.97 |
-
-One family holds the fmax back. The multiplier's first stage comes next:
-`dsp_tiled_multiplier_unsigned` splits the product into 27 x 35 tiles that
-the X3 maps to DSP48E2 slices, and here each tile is a gate-level multiplier.
-After those two, the rest of the core comes within 0.07 ns of the 1.6 ns
-target: after global routing, 217 core endpoints fail, 96 of them in the ALU
-adapters and the multiplier, and the worst path between registers among the
-rest needs 1.67 ns. That says the pipeline stages are close to one another
-apart from the arithmetic; it does not say the rest of the core tops out near
-600 MHz, since the repairs stop working on a path once it meets the target.
-The worst path at the default target, from the CDB through the MEM RS's
-wakeup and select to its payload read, needs 2.65 ns there and meets 1.6 ns
-here, so sizing and buffering fix it; the bit count needs 2.42 ns at the
-default target and comes down only to 2.13 ns. The worst 200 paths between
-registers after global routing have a median of 34 cells, 7 of them buffers
-or inverters.
-
-The full-adder cells decide the bit count's place at the top. A third 1.6 ns
-run with the platform's adder map turned off (`ADDER_MAP_FILE` empty in
-`config.mk`, so that ABC maps the adders too), taken through clock tree
-synthesis, reaches 505.8 MHz there instead of 474.0, and its bit count needs
-1.61 ns instead of 2.11. The multiplier's first stage limits that build at
-1.98 ns, and the FP shim, the store queue's early address repair, pre-decode
-to decode, and the NIC's MAC follow within 0.15 ns, each about 0.2 ns slower
-than with the full-adder cells; 2,692 core endpoints fail after clock tree
-synthesis instead of 2,231. That build has 1.2% more cells after synthesis
-and 0.6% less area. Without the full-adder cells, then, no single family
-stands out, but the families behind the multiplier are slower.
-
-### What the mocked memories hide
-
-Each mocked memory is one row of flip-flops, so these timings leave out what
-the memories cost. A synchronous read in these runs is a flip-flop feeding
-the read register, where an SRAM macro puts its output; the paths after
-those read registers had room at 1.6 ns: 0.63 ns from the data memory's read
-register to the load queue, and 0.99 ns from the L1 data array's. With the
-SRAM macros, the paths from the L1D's tags to its read-way selection
-registers fail worst at the X3's clock, and with the X3's 2 MiB L2, those
-from the L2 data
-([Results with the SRAM macros](#results-with-the-sram-macros)).
-
-The shallow arrays that the threshold also catches are distributed RAMs,
-read without a clock, which the X3 builds from LUTs: the BTB and TAGE tables,
-the ROB's allocation banks, the INT RS's branch payload banks, the decoded
-queue, and the load queue's L0 data. Mocking removes their read multiplexers
-and the address paths into them; the ROB's value banks and the other arrays
-of 4,096 bits or less keep theirs. In this library, a 256 x 55 flip-flop
-array like a BTB tag table takes 0.48 ns from its read address to its data
-before wiring, and a 512 x 14 TAGE table 0.50 ns. The PC loop reads the BTB
-and TAGE tables, so this flow understates the X3's worst family: here the path
-from the BTB update table's row to the PC needs 1.40 ns, and a real table adds
-its read in front.
-
-The paths that end at a mocked row are timed (the worst, a write to the L0
-data RAM, has 0.12 ns of slack at 1.6 ns), but not the write decoders, banking,
-and ports that real memories add, and real memories would change placement
-and congestion around them. The worst port path at 1.6 ns, a register to
-`o_fifo0_wr_en` with its 0.32 ns output delay, misses by 0.11 ns, and the
-paths that cross to or from `core_clk_div4` have at least 0.29 ns of slack.
-All of these numbers use the typical corner without derating or clock
-uncertainty, and global routing's parasitics.
-
-### Compared with the X3
-
-The X3's critical families are the PC and fetch prediction loop, INT RS
-wakeup to the MUL RS, the data memory read to the load queue, the ROB's values
-to the reservation stations, the store queue's early address repair, the
-decoded queue to the INT RS, and the L2 response to the L1 MSHR, all in the
-table above.
-Here the repairs bring five of them to between 1.32 and 1.67 ns: the ROB to
-the reservation stations, the early address repair, the decoded queue (whose
-four-entry packet array is mocked, leaving out a small read multiplexer),
-INT RS wakeup, and the L2 response. The two families that set the ASIC fmax
-are arithmetic, which the X3 builds from carry chains and DSP slices, so the
-results are consistent with FPGA-shaped arithmetic becoming expensive in this
-mapping. The PC loop reads the BTB and TAGE tables, which the flow still
-mocks, so it cannot rank that family until real arrays replace the mocks.
+Retain revision-specific area and cell-count results separately from
+implementation-frequency studies, and evaluate mapping choices on a matching
+netlist with representative memory structures alongside each run's
+configuration.
 
 ## CI
 
