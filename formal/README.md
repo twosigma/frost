@@ -1885,7 +1885,8 @@ needs admission to close, the full 16-cycle FP quiet interval to expire,
 and an integer producer to remain live. Its queries start at frame 20,
 with every transition from reset retained; no input or internal value is
 constrained to select a witness. Both depth-24 tasks have a 5,400-second
-process allowance.
+process allowance. The registered reopening invocation completes in
+1711.42 seconds, leaving 3.16 times its measured duration.
 The two depth-24 queries remove output roots and flatten the hierarchy so
 cleanup can discard logic outside their goals and assumptions. Explicit
 inventory checks preserve the 18 goals before partitioning, the 17 plus one
