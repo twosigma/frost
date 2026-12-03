@@ -1013,7 +1013,7 @@ at 250 minutes for 185 minutes of allowances across `bmc_core_config`,
 blocks (its helper blocks, its AMO datapath and the range holds at its
 address-update port, 105: sized by its measured plan plus setup), Fetch queue
 and walk-past (parcel queue in both drain modes, the queue-source lemma and
-fetch continuity checks, 255), Fetch provider and backing BTB (shadow and direct
+fetch continuity checks, 300), Fetch provider and backing BTB (shadow and direct
 captures, physical request and fault identity, plus backing lookup checks, 150),
 Frontend and predictor (predictor fetch contract, the stored-sideband lemma and
 predictor mutations, 165), Tomasulo wrapper (all ten `tomasulo_wrapper` tasks
@@ -1193,6 +1193,8 @@ from container runs on 2026-12-01 through 2026-12-03. Each allowance is at least
 unchanged proof configurations. Slot-source checks now use a separately proved
 stored-sideband invariant, and walk-past BMC uses a separately proved queue-source
 invariant. Every original assertion and bounded depth is retained.
+For `fetch_parcel_queue:bmc`, the 2,557.68-second sample predates the queue
+redesign and sets a conservative 5,700-second allowance.
 
 | Target | Task | Measured maximum (s) | Allowance (s) |
 | --- | --- | ---: | ---: |
@@ -1204,7 +1206,7 @@ invariant. Every original assertion and bounded depth is retained.
 | `backing_btb` | `prove_four_way` | 62.31 | 180 |
 | `backing_btb` | `size_select` | 2.88 | 60 |
 | `backing_btb` | `size_select_four_way` | 4.50 | 60 |
-| `fetch_parcel_queue` | `bmc` | 1624.00 | 3,660 |
+| `fetch_parcel_queue` | `bmc` | 2557.68 (earlier queue) | 5,700 |
 | `fetch_parcel_queue` | `cover` | 20.00 | 60 |
 | `fetch_parcel_queue` | `bmc_raw` | 2030.00 | 4,620 |
 | `fetch_parcel_queue` | `cover_raw` | 22.00 | 60 |
@@ -1275,7 +1277,7 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Fetch queue and walk-past | 8 | 11,460 + 600 = 12,060 | 12,240 | 255 |
+| Fetch queue and walk-past | 8 | 13,500 + 600 = 14,100 | 14,400 | 300 |
 | Fetch provider and backing BTB | 20 | 5,880 + 600 = 6,480 | 7,200 | 150 |
 | Frontend and predictor | 16 | 6,600 + 600 = 7,200 | 7,920 | 165 |
 

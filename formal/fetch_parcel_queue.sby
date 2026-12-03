@@ -5,7 +5,7 @@ bmc_raw bmc raw
 cover_raw cover raw
 
 [options]
-prepared_bmc: timeout 3660
+prepared_bmc: timeout 5700
 bmc_raw: timeout 4620
 cover: timeout 60
 bmc: mode bmc

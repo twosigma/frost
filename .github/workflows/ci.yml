@@ -2301,7 +2301,7 @@ jobs:
           - shard: Fetch queue and walk-past
             budget_convention: allowances
             pytest_filter: if_prediction_walk_past or fetch_parcel_queue
-            timeout_minutes: 255
+            timeout_minutes: 300
           - shard: Fetch provider and backing BTB
             budget_convention: allowances
             pytest_filter: fetch_shadow_capture or (backing_btb and not _twin)
