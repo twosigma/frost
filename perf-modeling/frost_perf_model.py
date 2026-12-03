@@ -69,10 +69,19 @@ RTL_COMMIT = "410aa8f3e866fffb078fc8f7fd3672866d83d131"
 MODEL_VERSION = "1.0"
 
 
+def configuration_record(value: Any) -> dict[str, Any]:
+    """Keep default result records stable when optional write service is absent."""
+    record = dataclasses.asdict(value)
+    ddr = record.get("ddr", record)
+    if ddr.get("write_latency_cycles") is None:
+        ddr.pop("write_latency_cycles", None)
+    return record
+
+
 def json_default(value: Any) -> Any:
     """Return a JSON-serializable form of a dataclass, Counter, or Path."""
     if dataclasses.is_dataclass(value):
-        return dataclasses.asdict(value)
+        return configuration_record(value)
     if isinstance(value, Counter):
         return dict(value)
     if isinstance(value, Path):
@@ -1124,7 +1133,11 @@ class SingleChannelDdrController:
             if transaction.axi_id in self._inflight_wr_ids:
                 self.stats["duplicate_id_backpressure"] += 1
                 return False
-            ready_cycle = self.loop.cycle + self._sample_latency(is_write=True)
+            ready_cycle = self.loop.cycle + (
+                self._sample_latency()
+                if self.config.write_latency_cycles is None
+                else self._sample_latency(is_write=True)
+            )
             self._wr_seq += 1
             self._wr_queue.append((ready_cycle, self._wr_seq, transaction))
             self._inflight_wr_ids.add(transaction.axi_id)
@@ -1217,7 +1230,7 @@ class SingleChannelDdrController:
         """Return the configuration, slot count, statistics, and queued transactions."""
         return {
             "kind": "frost_single_channel_axi_ddr",
-            "configuration": dataclasses.asdict(self.config),
+            "configuration": configuration_record(self.config),
             "effective_slots": self.effective_slots,
             "stats": dict(self.stats),
             "inflight_reads": len(self._rd_queue),
@@ -1280,7 +1293,13 @@ class InterleavedDdrController:
         self.sequence += 1
         queue.append(
             (
-                self.loop.cycle + self._latency._sample_latency(transaction.is_write),
+                self.loop.cycle
+                + (
+                    self._latency._sample_latency()
+                    if not transaction.is_write
+                    or self.config.write_latency_cycles is None
+                    else self._latency._sample_latency(is_write=True)
+                ),
                 self.sequence,
                 transaction,
             )
@@ -1338,7 +1357,7 @@ class InterleavedDdrController:
         self._account()
         return {
             "kind": "interleaved_axi_ddr",
-            "configuration": dataclasses.asdict(self.config),
+            "configuration": configuration_record(self.config),
             "effective_slots": self.config.num_slots,
             "stats": dict(self.stats),
             "channels": [dict(stats) for stats in self.channel_stats],
@@ -3536,7 +3555,7 @@ class FrostPipeline:
         mem_summary = self.memory.summary()
         result = {
             "model_version": MODEL_VERSION,
-            "configuration": dataclasses.asdict(self.config),
+            "configuration": configuration_record(self.config),
             "cycles": self.loop.cycle,
             "retired": self.retired,
             "ipc": self.retired / max(1, self.loop.cycle),

@@ -220,8 +220,8 @@ print_cache_report_and_diagnostic_header(const tomasulo_profile_snapshot_t *star
     uint64_t l2_write_read_wait_cycles;
 
     /*
-     * The deltas require the full bank. Print n/a if counters are absent
-     * or the bank is incomplete.
+     * The original traffic deltas require indices 106 through 133. Print
+     * n/a if that prefix is incomplete; service observations are optional.
      */
     if (start->counter_count == 0U || end->counter_count == 0U ||
         cache_bank_counter_count() < 28U) {

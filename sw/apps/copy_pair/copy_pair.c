@@ -36,38 +36,64 @@ _Static_assert(COPY_PAIR_DMA_LEN_SHIFT >= 0 && COPY_PAIR_DMA_LEN_SHIFT <= 3,
 #define ENABLE(bit) (COPY_PAIR_KERNELS & (1u << (bit)))
 
 static volatile uint64_t isr_cycles;
-static volatile uint32_t refused_starts, completed_lines, trap_failure;
+static volatile uint32_t refused_starts, completed_lines, trap_failure, periodic_started;
+#if COPY_PAIR_KERNELS & (1u << 7)
 static uint64_t next_tick;
+#endif
 static capture_result_t result[2];
 static unsigned failures;
 
 enum { Copy, Write, Read, Chase, Stride16, Stride32 };
+
+#if COPY_PAIR_KERNELS & (1u << 7)
+__attribute__((noreturn, noipa, used)) static void copy_pair_trap_failure(void)
+{
+    uart_printf("<<FAIL>> trap=%lx\n", (unsigned long) csr_read_imm(0x342));
+    for (;;) {
+    }
+}
 
 __attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void)
 {
     uint64_t start = rdcycle64();
     uint64_t cause = csr_read_imm(0x342);
     if (cause != (UINT64_C(1) << 63 | 7)) {
-        trap_failure = 1;
-        uart_printf("<<FAIL>> trap=%lx\n", (unsigned long) cause);
-        for (;;) {
-        }
+        /* This path cannot return, so it needs no interrupted caller state.
+         * An ordinary C call here makes every tick save the FP call registers. */
+        __asm__ volatile("j copy_pair_trap_failure" ::: "memory");
+        __builtin_unreachable();
     }
-    next_tick += 32768;
-    set_timer_cmp(next_tick);
-    if (dma_engine_status() & DMA_ENGINE_STATUS_BUSY)
+    uint64_t previous_tick = next_tick;
+    next_tick = previous_tick + 32768;
+    if ((next_tick >> 32) == (previous_tick >> 32))
+        /* Same high word and increasing low word: one atomic word store
+         * advances the compare. Use the full sequence on low-word rollover. */
+        MTIMECMP_LO = (uint32_t) next_tick;
+    else
+        set_timer_cmp(next_tick);
+    uint32_t status = dma_engine_status();
+    if (status & DMA_ENGINE_STATUS_ERROR) {
+        trap_failure = 1;
+        set_timer_cmp(UINT64_MAX);
+    } else if (status & DMA_ENGINE_STATUS_BUSY)
         ++refused_starts;
     else {
-        completed_lines += dma_engine_read(DMA_ENGINE_LINES);
-        dma_engine_ack();
+        if (periodic_started)
+            /* Successful, idle fixed-size bursts contain exactly 16 lines.
+             * The final (possibly partial) burst is read from LINES at exit. */
+            completed_lines += 16;
+        periodic_started = 1;
+        /* START clears DONE and IRQ itself. Check ERROR above before START
+         * can clear it; the end-of-window drain still explicitly acknowledges. */
         dma_engine_start();
     }
     isr_cycles += rdcycle64() - start;
 }
+#endif
 
 static void dma_prepare(unsigned mode)
 {
-    isr_cycles = refused_starts = completed_lines = 0;
+    isr_cycles = refused_starts = completed_lines = periodic_started = 0;
     dma_engine_ack();
     if (mode == 1)
         dma_engine_setup(0,
@@ -85,12 +111,14 @@ static void dma_begin(unsigned mode)
 {
     if (mode == 1)
         dma_engine_start();
+#if COPY_PAIR_KERNELS & (1u << 7)
     if (mode == 2) {
         next_tick = rdmtime() + 32768;
         set_timer_cmp(next_tick);
         csr_write_imm(0x305, (uintptr_t) timer_handler);
         __asm__ volatile("csrs mie,%0\ncsrs mstatus,%1" ::"r"(0x80), "r"(8) : "memory");
     }
+#endif
 }
 
 static void dma_end(unsigned mode, capture_result_t *r)
@@ -101,7 +129,8 @@ static void dma_end(unsigned mode, capture_result_t *r)
     set_timer_cmp(UINT64_MAX);
     uint32_t status = dma_engine_status();
     r->dma_busy_end = !!(status & DMA_ENGINE_STATUS_BUSY);
-    r->dma_lines = completed_lines + dma_engine_read(DMA_ENGINE_LINES);
+    r->dma_lines =
+        completed_lines + ((mode == 1 || periodic_started) ? dma_engine_read(DMA_ENGINE_LINES) : 0);
     r->isr_cycles = isr_cycles;
     r->refused_starts = refused_starts;
     if (status & DMA_ENGINE_STATUS_ERROR)
@@ -161,9 +190,18 @@ static void run(const char *first,
                          : kind == Stride16 ? bytes / 2
                          : kind == Stride32 ? bytes / 4
                                             : payload;
+#if COPY_PAIR_KERNELS & (1u << 5)
+        if (kind == Chase)
+            moved = payload * 8;
+#endif
         capture_print(half ? second : first, payload, moved, &result[half]);
         if (kind == Copy || kind == Write)
             failures += capture_check(dst + half * bytes, src + half * bytes, bytes, kind == Copy);
+    }
+    if (failures || trap_failure) {
+        uart_printf("<<FAIL>>\n");
+        for (;;) {
+        }
     }
 }
 

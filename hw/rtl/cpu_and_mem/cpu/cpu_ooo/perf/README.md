@@ -53,7 +53,7 @@ scores only between runs built with the same setting and snapshot placement.
 
 | CSR | Address | Access | Purpose |
 |-----|---------|--------|---------|
-| `mperfsel` | `0x7C0` | RW | Global counter index to read (0–133) |
+| `mperfsel` | `0x7C0` | RW | Global counter index to read (0–140) |
 | `mperfctl` | `0x7C1` | W | Bit 0 = take a snapshot; bit 1 = read the preceding cache snapshot (reads as 0) |
 | `mperfdata` | `0xFC0` | R | Selected counter, low 32 bits |
 | `mperfdatah` | `0xFC1` | R | Selected counter, high 32 bits |
@@ -133,6 +133,8 @@ and must change together:
    by global index, and `LOAD_WAIT_INDICES`, the load window's indices)
 7. `fpga/debug/cache_counters.tcl` (the first cache index and the load window's
    indices)
+8. `perf-modeling/tools/capture_results.py` (the capture's required counter
+   count), and the CSR/debug cocotb checks that select the final index
 
 ## Counter reference
 

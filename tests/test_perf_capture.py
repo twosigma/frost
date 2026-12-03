@@ -14,6 +14,9 @@
 
 """Capture invariants: physical geometry, dependency chains and optional service."""
 
+from collections.abc import Callable
+from pathlib import Path
+
 import pytest
 
 from test_perf_model import _load, model
@@ -21,6 +24,7 @@ from test_perf_workloads import memory_ancestors
 from test_perf_memory import advance, transaction
 
 capture = _load("capture_workloads.py", "frost_capture_workloads_test")
+results = _load("tools/capture_results.py", "frost_capture_results_test")
 
 
 @pytest.mark.parametrize("shift", [0, 3])
@@ -69,6 +73,14 @@ def test_dma_schedule_has_bounded_regions_and_drain() -> None:
     assert periodic["abort_at_window_end"] and continuous["abort_at_window_end"]
 
 
+def test_second_half_preparation_includes_the_initial_victims() -> None:
+    """The preceding half must itself start with the specified priming lines."""
+    ops = capture.build_preparation(model.ProgramBuilder(), "read_steady_h2", 3)
+    loads = [op.data_address for op in ops if op.kind == "load"]
+    assert loads[0] == capture.address(0x90000000, 3)
+    assert loads[-1] == capture.address(0x9E000000, 3) + (4 << 20 >> 3) - 8
+
+
 @pytest.mark.parametrize("write_latency,expected", [(None, 80), (7, 7), (160, 160)])
 def test_write_response_service_is_independent(
     write_latency: int | None, expected: int
@@ -98,3 +110,93 @@ def test_capture_registry_is_opt_in() -> None:
     assert all(
         not entry.include_in_pytest and not entry.rerun_after_reset for entry in entries
     )
+
+
+def _capture_log(
+    names: tuple[str, ...], header: str = "COPY_PAIR shift=3 kernels=1"
+) -> str:
+    """Make a complete capture without duplicating real service observations."""
+    rows = ["CAPTURE pc_count=141", header]
+    for name in names:
+        rows.append(
+            f"PAIR kernel={name} bytes=65536 moved=131072 cycles=100 instret=80 "
+            "hpm3=1 hpm4=0 hpm5=2 hpm6=3 hpm7=4 hpm8=5 dma_lines=0 "
+            "dma_busy_end=0 isr_cycles=0 refused_starts=0 pc=" + ",".join(["0"] * 141)
+        )
+    return "\n".join([*rows, "<<PASS>>", ""])
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda text: text.replace("141", "134", 1),
+        lambda text: text.replace("copy_dirty", "wrong_kernel"),
+        lambda text: text.replace("cycles=100", "cycles=0", 1),
+        lambda text: text.replace("<<PASS>>", "<<FAIL>>"),
+        lambda text: "\n".join(
+            line for line in text.splitlines() if "copy_dirty" not in line
+        ),
+        lambda text: text.replace("pc=0,0,", "pc=", 1),
+        lambda text: text.replace(" hpm8=5", "", 1),
+    ],
+)
+def test_capture_rejects_partial_or_mismatched_results(
+    tmp_path: Path, damage: Callable[[str], str]
+) -> None:
+    """A success marker alone cannot admit incomplete or misidentified data."""
+    path = tmp_path / "capture.log"
+    complete = _capture_log(("copy_clean", "copy_dirty"))
+    path.write_text(complete)
+    assert len(results.read_capture(path)["records"]) == 2
+    path.write_text(damage(complete))
+    with pytest.raises(ValueError):
+        results.read_capture(path)
+
+
+def test_refresh_capture_requires_complete_samples(tmp_path: Path) -> None:
+    """Keep the tail observations in the artifact and reject truncated samples."""
+    path = tmp_path / "capture.log"
+    text = _capture_log(("refresh_samples",), "DRAM_TIMING shift=3 kernels=10")
+    hist = "HIST bins=512 overflow=0 values=" + ",".join(["2048", *["0"] * 511])
+    samples = "DELTAS count=2048 values=" + ",".join(["0"] * 2048)
+    path.write_text(text + hist + "\n" + samples + "\n")
+    assert len(results.read_capture(path)["samples"]["deltas"]) == 2048
+    path.write_text(text + hist + "\n")
+    with pytest.raises(ValueError, match="missing samples"):
+        results.read_capture(path)
+
+
+def test_interrupt_gate_uses_the_complete_handler_bound(tmp_path: Path) -> None:
+    """A small body count cannot hide expensive interrupt entry and return."""
+    path = tmp_path / "capture.log"
+    names = results.COPY_GROUPS[7]
+    text = _capture_log(names, "COPY_PAIR shift=3 kernels=80").replace(
+        "cycles=100", "cycles=100000"
+    )
+    path.write_text(text)
+    assert all(
+        r["periodic_duty_valid"] is None for r in results.read_capture(path)["records"]
+    )
+    observations = "\n".join(
+        f"CAPTURE_ISR window={i} interrupts=3 cycles={600 if i == 0 else 400}"
+        for i in range(len(names))
+    )
+    path.write_text(text + observations + "\n")
+    rows = results.read_capture(path)["records"]
+    assert rows[0]["periodic_duty_valid"] is False
+    assert all(row["periodic_duty_valid"] for row in rows[1:])
+
+
+def test_repetition_spread_keeps_applications_separate() -> None:
+    """Identically named chases in different executables are separate series."""
+    captures = [
+        {
+            "application": app,
+            "latency": 80,
+            "records": [{"kernel": "chase_dram", "cycles": cycles}],
+        }
+        for app, cycles in [("copy_pair", 100), ("dram_timing", 110)]
+    ]
+    rows = results.summarize(captures)
+    assert len(rows) == 2
+    assert all(row["runs"] == 1 and row["spread"] == 0 for row in rows)

@@ -33,8 +33,9 @@ This directory provides a **fast, cycle-approximate architectural performance mo
      generic line caches, so DDR forecasts need calibration against the
      coherent path.
 
-4. **Zero RTL Modifications**:
-   - Strictly modeling software. All synthesizable RTL in `hw/rtl/` remains 100% untouched.
+4. **Optional RTL Observations**:
+   - The model runs independently of RTL. Memory captures add seven observations
+     under `PERF_COUNTERS`; default elaborations preserve the existing behavior.
 
 ---
 
@@ -45,6 +46,7 @@ perf-modeling/
 ├── frost_perf_model.py          # Unified architectural model (CLI: run, memory-run, replay, explore, sweep, audit, selftest, report)
 ├── memory_workloads.py          # Address and dependency generators for the DDR benchmark kernels
 ├── board_workloads.py           # Loop bodies of the board memory benchmarks behind a board data set
+├── capture_workloads.py         # Paired streams, dependent chases and row/bank access patterns
 ├── README.md                    # This document
 ├── docs/
 │   ├── rtl_correlation_guide.md # Comprehensive guide for RTL correlation and trace capture
@@ -608,8 +610,8 @@ The CPU-clock cases are controlled ablations of the current implementation, with
 physical regions, scaling, opaque-zero chase dependencies, unscaled line
 offsets, row permutations and seven-load bank groups. `build_capture` emits
 one window's operations; `build_preparation` emits its untimed priming or
-warm pass. For a second half, first run the preparation of the first half,
-then the first half itself on the same hierarchy. Do not substitute a
+warm pass. For a second half it includes the first half's preparation and
+operations; run the result on the same hierarchy. Do not substitute a
 checkerboard of dirty cache lines. `dma_schedule` describes each window's
 single-transfer or periodic traffic and mandatory final abort/drain.
 Executing those schedules requires a DMA-capable model; the current model

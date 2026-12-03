@@ -37,6 +37,41 @@ GROUPS = {
     "dram_timing_main_refresh": 1,
     "dram_timing_main_banks": 2,
 }
+MASKS = dict(zip(GROUPS, (0x7, 0x18, 0x20, 0x40, 0x80, 0x100, 0x3, 0xC, 0x10, 0x20)))
+
+COPY_GROUPS = (
+    ("copy_clean", "copy_dirty"),
+    ("write_clean", "write_dirty"),
+    ("read_clean", "read_dirty"),
+    ("copy_steady_h1", "copy_steady_h2", "copy_offset_h1", "copy_offset_h2"),
+    ("write_steady_h1", "write_steady_h2", "read_steady_h1", "read_steady_h2"),
+    ("chase_l2", "chase_dram", "chase_dram_dirty"),
+    (
+        "copy_dma_h1",
+        "copy_dma_h2",
+        "read_dma_h1",
+        "read_dma_h2",
+        "stride16_dma",
+        "stride32_dma",
+    ),
+    (
+        "copy_dmap_h1",
+        "copy_dmap_h2",
+        "read_dmap_h1",
+        "read_dmap_h2",
+        "stride16_dmap",
+        "stride32_dmap",
+    ),
+    ("stride16", "stride32"),
+)
+DRAM_GROUPS = (
+    ("chase_dram",),
+    ("chase_dram_dirty",),
+    ("row_hits",),
+    ("row_conflicts",),
+    ("refresh_samples",),
+    ("seven_banks", "one_bank"),
+)
 
 
 def read_capture(path: Path) -> dict[str, Any]:
@@ -47,8 +82,21 @@ def read_capture(path: Path) -> dict[str, Any]:
     if re.search(r"<<FAIL>>|ERROR word=|trap=", text):
         raise ValueError(f"{path.name}: failed data or trap check")
     counts = re.findall(r"CAPTURE pc_count=(\d+)", text)
-    if len(counts) != 1:
-        raise ValueError(f"{path.name}: expected exactly one program execution")
+    if counts != ["141"]:
+        raise ValueError(f"{path.name}: require one execution with 141 counters")
+    headers = re.findall(
+        r"^(COPY_PAIR|DRAM_TIMING) shift=(\d+) kernels=([0-9a-fA-F]+)\b", text, re.M
+    )
+    if len(headers) != 1:
+        raise ValueError(f"{path.name}: missing or duplicate program header")
+    app, shift, mask_text = headers[0]
+    groups = COPY_GROUPS if app == "COPY_PAIR" else DRAM_GROUPS
+    mask = int(mask_text, 16)
+    if not 0 <= int(shift) <= 3 or not 0 < mask < (1 << len(groups)):
+        raise ValueError(f"{path.name}: invalid scale or kernel mask")
+    expected_names = [
+        name for bit, group in enumerate(groups) if mask & (1 << bit) for name in group
+    ]
     records = []
     names = set()
     for raw in re.findall(r"^PAIR [^\n]+", text, re.M):
@@ -61,43 +109,109 @@ def read_capture(path: Path) -> dict[str, Any]:
         if len(pc) != int(counts[0]):
             raise ValueError(f"{path.name}: truncated profiling counters")
         row: dict[str, Any] = {key: int(value) for key, value in fields.items()}
-        if not row.get("cycles") or not row.get("bytes"):
+        required = {
+            "bytes",
+            "moved",
+            "cycles",
+            "instret",
+            "hpm3",
+            "hpm4",
+            "hpm5",
+            "hpm6",
+            "hpm7",
+            "hpm8",
+            "dma_lines",
+            "dma_busy_end",
+            "isr_cycles",
+            "refused_starts",
+        }
+        if row.keys() != required or any(value < 0 for value in row.values()):
+            raise ValueError(f"{path.name}: incomplete or invalid numeric fields")
+        if not row["cycles"] or not row["bytes"]:
             raise ValueError(f"{path.name}: zero-length window")
         row.update(kernel=name, pc=pc, raw=raw)
         row["continuous_overlap_valid"] = not (
             "_dma" in name and "_dmap" not in name
         ) or bool(row["dma_busy_end"])
-        row["periodic_duty_valid"] = (
-            row["refused_starts"] == 0 and row["isr_cycles"] / row["cycles"] < 0.005
-        )
+        # The executable's interrupt save/restore and return cost is additional.
+        row["handler_body_duty"] = row["isr_cycles"] / row["cycles"]
+        row["periodic_duty_valid"] = None if "_dmap" in name else True
         records.append(row)
-    if not records:
-        raise ValueError(f"{path.name}: no PAIR records")
+    if [row["kernel"] for row in records] != expected_names:
+        raise ValueError(f"{path.name}: missing, unexpected or reordered kernels")
+    interrupts = re.findall(
+        r"^CAPTURE_ISR window=(\d+) interrupts=(\d+) cycles=(\d+)$", text, re.M
+    )
+    if interrupts:
+        if [int(row[0]) for row in interrupts] != list(range(len(records))):
+            raise ValueError(f"{path.name}: incomplete interrupt observations")
+        for row, (_, count, elapsed) in zip(records, interrupts):
+            if "_dmap" not in row["kernel"] or int(elapsed) < row["isr_cycles"]:
+                raise ValueError(f"{path.name}: inconsistent interrupt observation")
+            row["interrupts"] = int(count)
+            row["handler_cycles_upper_bound"] = int(elapsed)
+            row["handler_duty_upper_bound"] = int(elapsed) / row["cycles"]
+            row["periodic_duty_valid"] = (
+                int(count) > 0
+                and row["handler_duty_upper_bound"] < 0.005
+                and row["refused_starts"] == 0
+            )
+    samples = None
+    if "refresh_samples" in expected_names:
+        hist = re.findall(r"^HIST bins=512 overflow=(\d+) values=([\d,]+)$", text, re.M)
+        delta = re.findall(r"^DELTAS count=(\d+) values=([\d,]+)$", text, re.M)
+        if len(hist) != 1 or len(delta) != 1 or int(hist[0][0]):
+            raise ValueError(f"{path.name}: missing samples or sample overflow")
+        bins = [int(n) for n in hist[0][1].split(",")]
+        values = [int(n) for n in delta[0][1].split(",")]
+        hops = 16384 >> int(shift)
+        if (
+            len(bins) != 512
+            or sum(bins) != hops
+            or int(delta[0][0]) != min(hops, 4096)
+            or len(values) != min(hops, 4096)
+            or any(n > 65535 for n in values)
+        ):
+            raise ValueError(f"{path.name}: incomplete histogram or delta sequence")
+        samples = {"histogram": bins, "deltas": values}
     matched = re.fullmatch(r"(.+)_L(38|80|160)\.log", path.name)
-    if matched and matched[1] in GROUPS and len(records) != GROUPS[matched[1]]:
-        raise ValueError(f"{path.name}: missing kernel records")
+    if matched and matched[1] in GROUPS:
+        if (
+            len(records) != GROUPS[matched[1]]
+            or mask != MASKS[matched[1]]
+            or app.lower() != matched[1].split("_main_")[0]
+            or int(shift) != 3
+        ):
+            raise ValueError(f"{path.name}: wrong simulation group or scale")
     return {
         "log": path.name,
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "latency": int(matched[2]) if matched else None,
+        "application": app.lower(),
+        "shift": int(shift),
+        "kernel_mask": mask,
         "records": records,
+        "samples": samples,
     }
 
 
 def summarize(captures: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Compute spread within each kernel and service setting, preserving all runs."""
-    groups: dict[tuple[str, int | None], list[int]] = defaultdict(list)
+    groups: dict[tuple[str, str, int | None], list[int]] = defaultdict(list)
     for capture in captures:
         for row in capture["records"]:
-            groups[(row["kernel"], capture["latency"])].append(row["cycles"])
+            groups[(capture["application"], row["kernel"], capture["latency"])].append(
+                row["cycles"]
+            )
     result = []
-    for (kernel, latency), values in sorted(
+    for (application, kernel, latency), values in sorted(
         groups.items(), key=lambda item: str(item[0])
     ):
         median = statistics.median(values)
         spread = (max(values) - min(values)) / median
         result.append(
             {
+                "application": application,
                 "kernel": kernel,
                 "latency": latency,
                 "runs": len(values),

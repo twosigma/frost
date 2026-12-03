@@ -252,7 +252,9 @@ def build_preparation(builder: Any, name: str, shift: int = 0) -> list[Any]:
     """
     c = CAPTURES[name]
     if c.half:
-        return build_capture(builder, name[:-1] + "1", shift)
+        first = name[:-1] + "1"
+        build_preparation(builder, first, shift)
+        return build_capture(builder, first, shift)
     if name == "chase_l2":
         return build_capture(builder, name, shift)
     base = address(0x90400000 if c.dirty else 0x90000000, shift)

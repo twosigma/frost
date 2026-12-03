@@ -3197,7 +3197,7 @@ async def run_until_complete(
     # The performance model's calibration trace (calibration_trace.py), None
     # unless FROST_CALIBRATION_TRACE_PATH asks for this run.
     capture_service = (
-        CaptureServiceMonitor(dut)
+        CaptureServiceMonitor(dut, app_name, _load_symbol_machine_code)
         if os.environ.get("FROST_CAPTURE_SERVICE_CHECK") == "1"
         else None
     )
@@ -5036,7 +5036,7 @@ async def run_until_complete(
                     )
 
         if capture_service is not None:
-            capture_service.sample()
+            capture_service.sample(cycle)
         if calibration is not None:
             calibration.sample(cycle)
 

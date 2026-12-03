@@ -39,11 +39,21 @@ beats. Each window records completed lines and the final busy flag, disables
 interrupts, aborts outstanding DMA, waits for idle and acknowledges it before
 another kernel's priming. A zero busy flag invalidates continuous-overlap
 interpretation; retain the result and repeat with a longer transfer.
+`isr_cycles` measures the C interrupt body. Include the executable's register
+save/restore and return overhead before applying the 0.5% handler duty limit;
+the body measurement alone cannot establish that limit. Any refused start
+invalidates the periodic schedule. Transfer errors stop the program.
+The named RTL captures additionally print `CAPTURE_ISR` observations. Their
+cost spans the last normal retirement before entry through the first normal
+retirement after return, including any adjacent normal stalls. This provides
+a conservative whole-handler bound, including a final interrupt during exit
+bookkeeping. A bound above the limit does not establish the duty gate.
 
 Each `PAIR` line reports payload bytes, counted movement, kernel cycles,
 instructions, HPM3..8, DMA observations and every reported profiling counter.
 Copies count both source and destination bytes; strides count the 8-byte loads.
-Chases report hops in `bytes`. HPM selectors are 3, 4, 21, 20, 7 and 8.
+Chases report hops in `bytes` and eight bytes per hop in `moved`. HPM selectors
+are 3, 4, 21, 20, 7 and 8.
 `pc` is absent when `mperfcount` is zero. The counter windows include snapshot
 readout and bookkeeping; `cycles` brackets only the kernel and its two empty
 marker calls. Half results are retained until both halves finish, so UART
@@ -53,3 +63,9 @@ output and data checks do not disturb the second half.
 Save the executable and disassembly with each capture: compiler changes can
 change the loop. `<<PASS>>` requires data checks and nonzero cycle windows;
 DMA duty and repeatability limits are analysis gates, separate from data validity.
+
+`perf-modeling/tools/capture_results.py` requires the complete ordered set of
+windows selected by the printed mask and all 141 counters. It preserves raw
+records and sampled deltas and rejects incomplete output. Periodic duty remains
+unset without a complete handler observation. Repetition statistics separate
+the two applications even where they use the same kernel name.
