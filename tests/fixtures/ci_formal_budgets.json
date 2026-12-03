@@ -65,6 +65,9 @@
     },
     "local-grant-line": {
       "description": "Successful pinned-container SBY elapsed seconds for the coherence_l1d_grant_line tasks introduced by 8ed2cb9e074381aa83e64b944884c19170929050, recorded in formal/README.md and test_l1d_grant_line_induction_contract. Where a task ran more than once with the same model and input profile, the slowest completed run is kept."
+    },
+    "local-fetch-pair-cover": {
+      "description": "Successful complete pinned-container invocation of the fetch shadow pair cover, including startup."
     }
   },
   "measurements": {
@@ -3426,8 +3429,8 @@
       "source": "recorded-local"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover_pair]": {
-      "seconds": 24.0,
-      "source": "recorded-local-main"
+      "seconds": 28.13,
+      "source": "local-fetch-pair-cover"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover_pair_direct]": {
       "seconds": 31.0,

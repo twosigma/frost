@@ -1214,7 +1214,7 @@ Proof depths, engines, properties and assumptions are unchanged.
 | `fetch_shadow_capture` | `prove_victim1` | 148.77 | 360 |
 | `fetch_shadow_capture` | `prove_pair` | 12.00 | 60 |
 | `fetch_shadow_capture` | `prove_pair_direct` | 15.00 | 60 |
-| `fetch_shadow_capture` | `cover_pair` | 24.00 | 60 |
+| `fetch_shadow_capture` | `cover_pair` | 28.13 | 90 |
 | `fetch_shadow_capture` | `cover_pair_direct` | 31.00 | 90 |
 | `fetch_shadow_capture` | `prove_pair_uncached` | 3.00 | 60 |
 | `fetch_shadow_capture` | `cover_pair_uncached` | 8.00 | 60 |
@@ -1272,7 +1272,7 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
 | Fetch queue and walk-past | 5 | 9,750 + 600 = 10,350 | 10,560 | 220 |
-| Fetch provider and backing BTB | 20 | 5,850 + 600 = 6,450 | 7,200 | 150 |
+| Fetch provider and backing BTB | 20 | 5,880 + 600 = 6,480 | 7,200 | 150 |
 | Frontend and predictor | 15 | 3,720 + 600 = 4,320 | 7,200 | 150 |
 
 The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper
