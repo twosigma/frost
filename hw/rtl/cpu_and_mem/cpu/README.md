@@ -114,39 +114,25 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   slot 2 from the predecode sideband, computes PD's split target candidates, and
   advances the queue by 1 to 4 halfwords when PD accepts the bundle.
 
-PD registers only `inject_nop` with reset/invalidation. Both slots' payload
-loads on advance and holds on stall, including a reset during a stall. Invalid
-payload has no defined value. The consumers qualify it as follows:
+The parcel banks retain the four-bank payload ring and registered row addresses.
+A four-entry logical head register holds only raw compression, fault, pairing,
+and end-of-window controls; refills beyond that head read each bank's next row.
+Every unused head-control entry is masked by occupancy. Compression comes from
+the raw halfword, including faulted arrivals, rather than its predecode sideband.
 
-| Consumer | Payload qualifier |
-| --- | --- |
-| ID instruction/operand decode | `inject_nop` selects NOP; fault and illegal status is ignored for bubbles |
-| ID output and dispatch | `is_real = !inject_nop`; `frontend_validity_tracker` qualifies bundle and slot validity |
-| PD redirects and history | `pd_reg_live` qualifies redirects and `o_q_cf`; direction payload is used only with that control-flow bit |
-| RAS link and backing refresh | Their push/refresh enable qualifies the associated payload |
-| Frontend control detection | `pd_effective_opcode` selects OP-IMM for an injected NOP |
+A 16-bit thermometer and four low-count one-hot flags describe parcel occupancy.
+Each bank has its own occupancy and write permission. IF prepares separate
+one-hot drains for no arrival and an arriving window. The two registered F1
+arrival shapes index completed updates before those drains select them; one
+final selection chooses no arrival, an untaken arrival, or a taken arrival.
+Metadata keeps its two-bank RAM, address mirrors, and bypasses. Parcel backpressure
+uses the occupancy after draining, while metadata backpressure includes the
+arrival before retirement. Empty and partial bypass still add no fetch cycle.
 
-`formal/check_pd_payload_equivalence.py` proves the composed PD/ID transition
-with changed PD payload and all ID payload independent while invalid. It
-compares next payload under next validity, preserves every other state bit,
-and checks valid PD packets, all ID output views, and enabled redirect/history
-outputs. The scalar and vector decoders pass; payload, validity and missing
-qualification mutations must fail. Debug probes can sample invalid payload;
-those samples carry no instruction meaning.
-
-The parcel banks register their pointers, occupancy flags and write permissions.
-Each arrival and drain combination has precomputed pointer, row, flag and
-metadata updates. IF computes independent drain counts for absent and present
-arrivals. It also supplies the full and branch-truncated arrival counts before
-selecting between them. The queue prepares parcel updates for both counts,
-including occupancy comparisons, before the drain count and branch decision
-select completed updates. Backpressure prepares each complete parcel-and-metadata
-stop decision before selecting counts, branch truncation and arrival validity.
-Metadata retirement
-also selects completed head, count and write-permission updates. Scoped `keep`
-aliases preserve the used constant-count choices and arrival-selected updates
-while allowing other count encodings to be optimized. Empty and partial bypass retain their original
-cycle behavior.
+PD resets or clears packet validity (`inject_nop`) at the register. Its payload
+loads on an unstalled edge and otherwise holds. ID substitutes the invalid
+instruction and qualifies exception fields with validity before decode; later
+consumers qualify decoded payload with `is_real`.
 
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2

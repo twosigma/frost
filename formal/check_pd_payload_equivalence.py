@@ -32,7 +32,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 TASK = ROOT / "sim_build/pd_payload_equivalence"
-REFERENCE = "6c714fb4c167afd8e08c0a016741c6964f08dd5e"
+REFERENCE = "2c162d85ef7d04c591f8a1238ab6e58685209bc7"
 PD = "hw/rtl/cpu_and_mem/cpu/pd_stage/pd_stage.sv"
 ID = "hw/rtl/cpu_and_mem/cpu/id_stage/id_stage.sv"
 sys.path.insert(0, str(ROOT / "tests"))

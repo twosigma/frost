@@ -697,37 +697,35 @@ scalar and vector decode, including valid payload and qualification mutations.
 The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
 flags and registered backpressure against a FIFO model. It checks every legal
 push/pop count pair, empty and partial bypass, shifted arrivals, pointer wrap,
-full queues, and reset or flush with live entries. The `if_stage` bench covers
-the same queue integrated with fetch validation and instruction pairing.
+full queues, and reset or flush with live entries. It instantiates the production
+prepared-drain interface, independently varies the unused arrival and drain
+cases, and checks raw control projections and masking of empty head entries.
+The registered formal target also checks the default scalar-drain interface
+with `bmc_raw` and `cover_raw`. The `if_stage` bench covers the same queue
+integrated with fetch validation and instruction pairing.
 
-The fetch instance enables `PRECOMPUTED_POP_COUNT`: `i_pop_without_push` and
-`i_pop_with_push` describe the two arrival cases before `i_push_valid` selects
-the completed state update. The default interface still uses `i_pop_count`.
-It also enables `PRECOMPUTED_PUSH_COUNT`: `i_push_count_notaken` and
-`i_push_count_taken` prepare full and branch-truncated parcel updates before
-`i_push_taken` selects a completed update. The default interface uses
-`i_push_count`. The selected arrival and drain counts retain every encoding;
-neither optional interface adds queue state or a pipeline cycle.
-Metadata candidates resolve arrival count before drain count, preserving the
-same empty/partial bypass, flush behavior, and cycle-by-cycle queue state.
-`keep` aliases cover used arrival/drain pairs and arrival-selected candidates;
-the other count encodings retain their complete expressions. Backpressure
-combines parcel and metadata thresholds in each prepared case before the late
-drain, branch and arrival selections.
+The fetch instance uses `PREPARED_DRAIN`: separate one-hot drains describe
+no arrival and an arriving window. Registered arrival shapes select completed
+parcel updates before the drain and arrival choices. The default scalar
+interface uses `i_pop_count`. Both retain zero-cycle empty and partial bypass.
 
-Run the source-to-source transition check with:
+Run the queue representation and integrated IF checks with:
 
 ```bash
-./scripts/frost.py run python3 formal/check_fetch_queue_equivalence.py
+./scripts/frost.py run python3 formal/check_fetch_queue_refinement.py --actual --name actual
+./scripts/frost.py run python3 formal/check_fetch_queue_refinement.py --integrated --name integrated
 ```
 
-It extracts the actual queue instance from `if_stage`, also checks default and
-reduced payload widths in both interface modes, and requires zero unmatched
-state bits. Separate all-input checks compare the IF drain and arrival-count
-expressions with the reference. Planted pointer, drain-selector and
-arrival-selector and stop-decision mutations must fail. Scripts,
-source hashes, proofs, and counterexamples are saved under
-`sim_build/fetch_queue_equivalence/`.
+These relate every stored bit, check reset and an arbitrary transition for
+each represented occupancy and ring head, and retain source snapshots and
+counterexamples under `sim_build/fetch_queue_refinement/`. Queue occupancies
+range from 0 through 16 and metadata occupancies from 0 through 8; unreachable
+overflow encodings are outside this relation. The integrated check also proves
+caller headroom and compares IF outputs and paired next state. Raw and native
+frontend modes, the selected arrival-shape proof, and negative controls are
+described in `formal/README.md`. A supplied queue snapshot with the same state
+encoding can additionally be compared over all states and inputs using
+`formal/check_fetch_queue_transition.py`.
 
 Applications run from low BRAM by default. To run them from cached DDR:
 
