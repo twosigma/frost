@@ -953,6 +953,7 @@ FORMAL_TARGETS = [
             "coh_reader_late_prove",
             "coh_ingress_prove",
             "coh_atomic_guard_prove",
+            "coh_atomic_guard_sources_prove",
             "coh_atomic_select_prove",
             "coh_atomic_select_wide_prove",
             "coh_atomic_pair_prove",
@@ -3824,6 +3825,10 @@ SBY_TASKS = [
     ("coh_reader_late_prove", "Default reader response follows release."),
     ("coh_ingress_prove", "DMA identities survive through release."),
     ("coh_atomic_guard_prove", "Atomic protection covers retirement and release."),
+    (
+        "coh_atomic_guard_sources_prove",
+        "Atomic protection combines seven independently captured entry causes.",
+    ),
     ("coh_atomic_select_prove", "Atomic source qualification at five tag bits."),
     ("coh_atomic_select_wide_prove", "Atomic source qualification at nine tag bits."),
     (
