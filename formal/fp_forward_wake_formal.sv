@@ -23,11 +23,14 @@ module fp_forward_wake_formal (
 );
   localparam int TagWidth = riscv_pkg::ReorderBufferTagWidth;
   typedef logic [TagWidth-1:0] tag_t;
-  // The delivery task includes every witness schedule. Only program inputs
-  // are scheduled. The DUT allocates tags, issues, arbitrates and squashes.
+  // The delivery and slot-two program profiles share the witness dispatch
+  // sequence. The slot-two profile can also issue a second initial load.
+  // The DUT allocates tags, issues, arbitrates and squashes.
 `ifdef FP_FORWARD_WITNESS
   `define FP_FORWARD_PROGRAM_PROOF
 `elsif FP_FORWARD_DELIVERY
+  `define FP_FORWARD_PROGRAM_PROOF
+`elsif FP_FORWARD_SLOT2_PROGRAM
   `define FP_FORWARD_PROGRAM_PROOF
 `endif
 `ifdef FP_FORWARD_PROGRAM_PROOF
@@ -42,8 +45,13 @@ module fp_forward_wake_formal (
   wire dual = cycle == producer_at;
 `else
   (* anyseq *) logic extra_dual_at_consumer;
-  wire dual = (cycle == producer_at) ||
+`ifdef FP_FORWARD_SLOT2_PROGRAM
+  (* anyseq *) logic second_initial_load;
+  wire dual = (load_op && second_initial_load) || (cycle == producer_at) ||
       (extra_dual_at_consumer && (cycle == producer_at + 1));
+`else
+  wire dual = (cycle == producer_at) || (extra_dual_at_consumer && (cycle == producer_at + 1));
+`endif
 `endif
   wire consumer = cycle == producer_at + 1;
   wire [TagWidth-1:0] src1 = TagWidth'(1), src2 = TagWidth'(1), src3 = TagWidth'(1);
@@ -116,7 +124,11 @@ module fp_forward_wake_formal (
   wire use_stale_done = 1'b0;
   wire recovery_hold = 1'b0;
   wire flush_after_head_any = 1'b0;
+`ifdef FP_FORWARD_SLOT2
+  (* anyseq *) logic [1:0] slot2_kind;
+`else
   wire [1:0] slot2_kind = 2'd0;
+`endif
   wire br_resolve_go = 1'b0;
   wire br_taken = 1'b0;
   wire br_mispred = 1'b0;
@@ -167,6 +179,9 @@ module fp_forward_wake_formal (
     alloc.has_fp_flags = !load_op;
     int_d = '0;
 `ifdef FP_FORWARD_DELIVERY
+    int_d.rs_type = load_op ? riscv_pkg::RS_MEM : riscv_pkg::RS_FP;
+`elsif FP_FORWARD_SLOT2
+    // The split router uses this type for the first lane's allocation intent.
     int_d.rs_type = load_op ? riscv_pkg::RS_MEM : riscv_pkg::RS_FP;
 `endif
     fp = '0;
@@ -235,22 +250,20 @@ module fp_forward_wake_formal (
   wire br_killed = any_full_flush || (flush && tag_t'(br_tag - head) > tag_t'(target - head));
 `endif
   wire can_alloc_other1 = !pending;
-  wire can_alloc_other2 =
 `ifdef FP_FORWARD_WITNESS
-      1'b0;
+  wire can_alloc_other2 = 1'b0;
 `else
-      pending && !pending2;
+  wire can_alloc_other2 = pending && !pending2;
 `endif
 `ifdef FP_FORWARD_SLOT2_MEM
   wire slot2_mem_fire =
       fire && dual && (slot2_kind == 2'd1) && resp2.alloc_ready &&
-      !mem_full_for_2 && !lq_full_for_2;
+      (load_op ? !mem_full_for_2 && !lq_full_for_2 : !mem_full && !lq_full);
 `else
   wire slot2_mem_fire = 1'b0;
 `endif
 `ifdef FP_FORWARD_DELIVERY
-  wire slot2_br_fire =
-      fire && dual && (slot2_kind == 2'd2) && resp2.alloc_ready && !br_pending;
+  wire slot2_br_fire = fire && dual && (slot2_kind == 2'd2) && resp2.alloc_ready && !br_pending;
 `else
   wire slot2_br_fire = 1'b0;
 `endif
@@ -269,7 +282,7 @@ module fp_forward_wake_formal (
       second.dest_rf = 1'b1;
       second.is_fp_instruction = 1'b1;
     end else if (slot2_br_fire) begin
-      second.rs_type = riscv_pkg::RS_INT;
+      second.rs_type   = riscv_pkg::RS_INT;
       second.is_branch = 1'b1;
     end
     mem2 = '0;
@@ -339,8 +352,7 @@ module fp_forward_wake_formal (
       else ext_slot7 = other2;
     end
   end
-  wire other2_granted = other2.valid &&
-      ((!vector_q && (ext_slot_q == 2'd3)) ? grant[0] : grant[7]);
+  wire other2_granted = other2.valid && ((!vector_q && (ext_slot_q == 2'd3)) ? grant[0] : grant[7]);
 `ifdef FP_FORWARD_DELIVERY
   logic bypass_valid_1_q, bypass_valid_2_q, bypass_valid_3_q;
   tag_t bypass_tag_1_q, bypass_tag_2_q, bypass_tag_3_q;
@@ -599,6 +611,14 @@ module fp_forward_wake_formal (
     else if (read_pending && !respond) f_read_held_q <= 1'b1;
     else if (read_valid) f_read_held_q <= 1'b0;
     if (rst_n && dut.gen_forward_contract.armed) begin
+`ifdef FP_FORWARD_SLOT2_PREFIX
+      // These stronger prefix checks imply the offer and consumer obligations
+      // whose offer or consumer state is absent in the free-input prefix task.
+      p_prefix_no_offer : assert (!dut.gen_forward_contract.gen_tag[0].offer_q);
+      p_prefix_no_registered_wake : assert (!dut.gen_forward_contract.gen_tag[0].wake_q);
+      p_prefix_no_forwarded_consumers :
+      assert (dut.u_fp_rs.gen_forward_source_checks.gen_producer[0].consumers_q == '0);
+`endif
       c_engine_issue_and_busy :
       cover (dut.gen_forward_contract.engine_launch_q && dut.gen_forward_contract.engine_busy);
 `ifdef FP_FORWARD_DELIVERY
@@ -614,6 +634,22 @@ module fp_forward_wake_formal (
              dut.gen_forward_contract.gen_tag[0].held &&
              (dut.u_fp_shim.g_pipe.fifo_count >= 5'd1));
 `endif
+`ifdef FP_FORWARD_SLOT2
+      // Exercise each forward-source arm and the registered wake term as well
+      // as the assertion enables generated by the cover task.
+      c_src1_forward_rows : cover (|dut.u_fp_rs.src1_fwd_wake);
+      c_src2_forward_rows : cover (|dut.u_fp_rs.src2_fwd_wake);
+      c_src3_forward_rows : cover (|dut.u_fp_rs.src3_fwd_wake);
+      c_previous_wake :
+      cover (dut.gen_forward_contract.gen_tag[0].wake_q &&
+          !dut.gen_forward_contract.gen_tag[0].wake);
+      c_engine_launch_transition : cover (dut.gen_forward_contract.engine_launch_q);
+      c_offer_three_entry_fifo_and_held :
+      cover (dut.gen_forward_contract.gen_tag[0].offer_q &&
+             !dut.gen_forward_contract.gen_tag[0].killed &&
+             dut.gen_forward_contract.gen_tag[0].held &&
+             (dut.u_fp_shim.g_pipe.fifo_count >= 5'd3));
+`endif
       c_var_latency_mem_resp : cover (read_valid && f_read_held_q);
       c_dual_ext_cdb_contention :
       cover (other.valid && other2.valid && !vector_q && (ext_slot_q != 2'd0));
@@ -625,9 +661,10 @@ module fp_forward_wake_formal (
       c_flush_after_head_commit_kills_offer :
       cover (dut.gen_forward_contract.gen_tag[0].offer_q && flush_after_head);
       c_slot2_branch_update : cover (branch_upd.valid);
+`endif
 `ifdef FP_FORWARD_SLOT2_MEM
       c_slot2_mem_dispatch : cover (mem2.valid);
-`endif
+      c_both_mem_dispatch : cover (mem.valid && mem2.valid && dut.mem_rs_intent_1);
 `endif
     end
   end
