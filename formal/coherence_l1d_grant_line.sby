@@ -29,7 +29,8 @@ hit_covers: timeout 1800
 buffer_covers: timeout 1200
 
 [engines]
-smtbmc boolector
+~snapshot: smtbmc boolector
+snapshot: smtbmc --nopresat boolector -- --noincr
 
 [script]
 read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv

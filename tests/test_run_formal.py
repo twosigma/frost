@@ -16283,7 +16283,12 @@ def test_l1d_grant_line_induction_contract() -> None:
         script = config["[script]"]
         options = dict(line.split(maxsplit=1) for line in config["[options]"])
         assert options["mode"] == "prove" and options["depth"] == depth
-        assert config["[engines]"] == ["smtbmc boolector"]
+        engine = (
+            "smtbmc --nopresat boolector -- --noincr"
+            if task == "snapshot_prove"
+            else "smtbmc boolector"
+        )
+        assert config["[engines]"] == [engine]
         assert f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in script
         assumed = [
             line for line in script if line.startswith("chformal -assert2assume")

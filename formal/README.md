@@ -680,8 +680,8 @@ assumes only facts that an earlier one proves:
   twin, upper and full shapes, the last scalar's sector and a waiting twin).
   They also prove that the youngest record's cached sector, byte mask and
   contributor count match its RAM and metadata fields, and that the registered
-  read/store sector matches agree with the addresses. Induction therefore
-  cannot start with inconsistent copies.
+  read/store sector matches agree with the addresses, including during a
+  fatal stop. Induction therefore cannot start with inconsistent copies.
   The twin lemmas place an owed twin at the head with its GetMZero endpoint in
   Done, fix its lookup address, exclude a live PutM of its sector and keep a
   usable write-back slot. The pair lemmas show that a GetMZero endpoint holds

@@ -298,10 +298,11 @@ always_ff @(posedge i_clk)
     // Combining uses cached fields of the youngest record. Their agreement
     // with the record RAM is proved here, together with occupancy and shape.
     p_snap_line_cache : assert (f_gl_youngest_match);
-    // Read selection uses registered record matches. A matching twin must
-    // block its upper sector before the read can enter the lookup path.
-    p_snap_line_read_match : assert (f_rd_store_match_ok);
   end
+// The match registers remain exact during a fatal stop as well as active
+// operation. Keeping that identity across the stop also closes induction.
+always_ff @(posedge i_clk)
+  if (!i_rst) p_snap_line_read_match : assert (f_rd_store_match_ok);
 // Reachability of the twin-line paths these lemmas constrain, on the proof's
 // own model from reset.
 logic [MISSES-1:0] f_gl_other_live;
