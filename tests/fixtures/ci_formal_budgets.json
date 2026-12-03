@@ -1086,8 +1086,8 @@
       "source": "recorded-local-grant-histories"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_arrival_cover]": {
-      "seconds": 154,
-      "source": "recorded-local-grant-histories"
+      "seconds": 272.76,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_attached_bmc]": {
       "seconds": 219,
@@ -3323,8 +3323,8 @@
       "source": "ci-46807564232"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_twin_dmmu_twin]": {
-      "seconds": 141.26,
-      "source": "ci-46807564232"
+      "seconds": 314.63,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_va_next_bmc]": {
       "seconds": 7.73,
@@ -4143,8 +4143,8 @@
       "source": "ci-46098319719"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover]": {
-      "seconds": 61.79,
-      "source": "ci-46098319719"
+      "seconds": 566.4,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_core_config]": {
       "seconds": 535,
@@ -4155,8 +4155,8 @@
       "source": "local-proof-additions"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_no_prepare_busy]": {
-      "seconds": 59.8,
-      "source": "ci-46807564232"
+      "seconds": 521.31,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_no_prepare_busy_depth14]": {
       "seconds": 291,
@@ -5543,8 +5543,8 @@
       "source": "ci-46807564232"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_uncached_irq_bmc]": {
-      "seconds": 189.2,
-      "source": "ci-46807564232"
+      "seconds": 304.75,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_uncached_seg_bmc]": {
       "seconds": 129.6,

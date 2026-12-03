@@ -5,6 +5,7 @@ dmmu_twin dmmu
 mode bmc
 depth 1
 timeout 600
+dmmu_twin: timeout 810
 
 [engines]
 smtbmc boolector

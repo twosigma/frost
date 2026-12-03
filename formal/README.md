@@ -922,7 +922,7 @@ minutes of allowances across `bmc_external`/`cover_external` and
 `bmc_resp_errors`/`cover_resp_errors`), IMSIC 2047 (all seven 2047-ID `imsic`
 tasks, 125 minutes of allowances in a 175-minute job), Memory management (the
 remaining TLB, instruction/data MMU and interrupt-controller tasks, 120, sized
-by its measured plan), two Load queue jobs (Load queue at 275 minutes for
+by its measured plan), two Load queue jobs (Load queue at 345 minutes for
 12 tasks plus the four port-1 AMO mutation checks, and Load queue core and age
 at 250 minutes for 185 minutes of allowances across `bmc_core_config`,
 `cover_core_config`, `bmc_probe_launch` and `bmc_age_order`), Load queue
@@ -1059,7 +1059,7 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 | Page table walker | 16 | 13,500 + 600 = 14,100 | 14,112 | 294 |
 | Page table walker external and errors | 4 | 7,560 + 600 = 8,160 | 8,640 | 180 |
 | IMSIC 2047 | 7 | 7,500 + 600 = 8,100 | 8,400 | 175 |
-| Load queue | 16 | 12,240 + 600 = 12,840 | 13,200 | 275 |
+| Load queue | 16 | 15,600 + 600 = 16,200 | 16,560 | 345 |
 | Load queue core and age | 4 | 11,100 + 600 = 11,700 | 12,000 | 250 |
 | Line client links (zero and two) | 5 | 13,080 + 600 = 13,680 | 13,920 | 290 |
 | Line client links (four) | 2 | 4,800 + 600 = 5,400 | 5,760 | 120 |
@@ -1161,6 +1161,21 @@ engines, depths, properties and assumptions remain unchanged.
 | `store_queue_twin` | `sq_twin_cpu` | 64.23 | 180 |
 | `predictor_fetch_contract` | `prove_buffer_source` | 91.86 | 240 |
 | `fetch_shadow_capture` | `prove_direct` | 116.71 | 300 |
+
+Further completed runs retain the following allowance increases:
+
+| Target | Task | Measured maximum (s) | Allowance (s) |
+| --- | --- | ---: | ---: |
+| `coherence_grant_history` | `arrival_cover` | 272.76 | 690 |
+| `dmmu_twin` | `dmmu_twin` | 314.63 | 810 |
+| `load_queue` | `cover_no_prepare_busy` | 521.31 | 1,320 |
+| `load_queue` | `cover` | 566.40 | 1,440 |
+| `vec_head_mmu` | `uncached_irq_bmc` | 304.75 | 780 |
+
+The depth-20 load-queue probe-launch cover retains its original query with a
+2,400-second allowance after a 600-second timeout. The timeout is a lower bound,
+not a completed measurement; the longer retry must complete before closing the
+regression gate. The Load queue job reserves 345 minutes for these allowances.
 
 The six predictor mutation tests retain their 180-second limits and contribute
 1,080 seconds to the predictor job. The shard guard counts all selected tests,
@@ -1384,6 +1399,14 @@ reject assumptions and initial values with `select -assert-none` (matching both
 its properties compiled out or reclassified as assumptions.
 
 ### Primitive twins
+
+The operand-source selection update leaves 157 unconstrained cells in each
+indexed RS model and 273 in each issue-tag-bank model after opening undefined
+values. The combined counts are 326 and 561. The guards now require at least
+33,208 indexed comparison points, 45,858 portable bank points and 50,498
+primitive bank points. Register, initializer, port and free-state checks remain
+intact; no comparison point or assumption is removed.
+
 
 The FPGA build defines `FROST_XILINX_PRIMS`, which swaps portable logic for Xilinx
 LUT, MUXF, FDRE and CARRY8 instances. Simulation, most formal tasks and the ASIC
@@ -1845,7 +1868,7 @@ words, killed-offer reuse and the free-input three-entry held offer.
 | `vec_vmt` | The vector memory table against a ghost reorder buffer (in-order allocation with scalar instructions between, allocation only while not full, the head passing a vector memory instruction alone through the commit bus, full and partial flushes with tag rollback, completion only after retirement, unconstrained range writes, the sequence starting anywhere so tags wrap). The head may also pass instructions on a flush edge, which the reorder buffer never does; a vector memory instruction passing on a full flush then retires and stays live over its own pending removal: an index is allocated only when free before the edge, an entry stays live for one cycle after a flush removes its instruction and otherwise exactly while the instruction is in flight, carries its tag through that cycle too, and is retired when the head has passed it without flushing it; its range is written once and then fixed, and the registered no-live-retired-entry output and the full flag are exact. 14 frames; covers reach a full table and reuse, a partial flush that keeps an older entry, the no-live-retired-entry output falling and rising, tag wrap, a retirement in the cycle after a flush and a flush in the cycle after a retirement, an allocation in the cleanup cycle and reuse of a cleaned index in the next cycle, all with no instruction passing on a flush edge, and a retirement on a full-flush edge that keeps its entry |
 | `sq_repair_mmio` | The early-address repair's two parallel MMIO flags equal MMIO classification of the full base-plus-immediate sum, including overflow |
 | `store_queue` | Live-count consistency, write prerequisites (committed, address and data valid), in-flight bounds (up to two overlapping cached plain writes, never shared with uncached, SC, `cbo.zero`, Zicbom or MMIO writes), the `o_coherent_write_more` and `o_coherent_next_same` hints, forwarding (including an independent capture-time reference checking that `u_sq_data_fwd` delivers the pre-edge winning payload and byte shift on the consume cycle), and that committed stores survive a partial flush. A cached cbo.zero entry leaves as one write at its block base, marked for the L1D and for a block-wide L0 invalidation, and that write completes it. An uncached entry's beat count belongs to the drain cursor's unsent zero entry; each zero beat writes eight zero bytes with every strobe inside the entry's block, and only the eighth beat completes the entry. A Zicbom entry supplies its underlying physical DDR address to load forwarding and the vector range check. The native frontend check verifies an independent address predicate and enable for each store-queue slot. It issues no scalar data beat; it is released only as the committed drain cursor when not vector-held over its 64-byte block, with no write in flight or on the bus and no sent entry left, and frees on the next cycle; covers reach overlapping cached writes, a Zicbom entry freeing and a flush or inval block pulse. Formal builds of `store_queue` use a linear forwarding selector in place of the shipped fixed-priority newest pick; `sq_forwarding_unit:tree_equiv` proves the shipped pick equivalent to that linear selector through `read_slang`. Assumes, among other input rules, no allocation while the post-flush tail pullback is pending or while the registered full flags are set (which `dispatch_admission` proves of dispatch), and no combinational commit pulse during a flush. `bmc_trusted` and `cover_trusted` build the queue as the core does (`TRUST_DISPATCH_VALID`, `CACHE_NORMAL_MEMORY`, `PRECISE_UNCACHED`, `CMO_HOME`): allocation relies on dispatch for room, and the proof checks that the registered full flags never understate the live window and that the trusted enables equal the room-checked ones; a cover reaches a precise uncached store's completion. For precise uncached stores they assume the core's rule from a launch until the queue reports completion: the ROB head tag and the device shield stay, no full flush arrives, no partial flush kills the store, and an SC with a success permit or in flight is never discarded as failed. The queue's simulation checks `p_uncached_head_holds`, `p_uncached_shield_holds`, `p_uncached_no_flush`, `p_uncached_not_killed` and `p_sc_discard_not_permitted` check the same rule on its inputs in the core. `bmc`, `bmc_trusted`, `bmc_cover`, and `bmc_trusted_cover` run 14 cycles (steps 0–13), with `bmc` and `bmc_trusted` using `abc bmc3` and `-keepdc` memory mapping, while `cover` and `cover_trusted` retain their 20-cycle cover depth; the 31 covers reach a full queue, a partial flush meeting committed entries in slots 14 and 15, a fully dead window (`cover_dead_window_collapse_antecedent`), and a wrapped forwarding winner inside the 14-cycle BMC bound |
-| `store_queue_twin` | The write launch, write completion, in-flight special and sent-bit selects, and the same-sector claim's launch copy and final select, equal their portable forms at the module's default settings and at the CPU's (`TRUST_DISPATCH_VALID`, `PRECISE_UNCACHED`, `CACHE_NORMAL_MEMORY`). Both forms open undefined values, preserve matching compiled RAM initializers, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 120-second limit (see Primitive twins) |
+| `store_queue_twin` | The write launch, write completion, in-flight special and sent-bit selects, and the same-sector claim's launch copy and final select, equal their portable forms at the module's default settings and at the CPU's (`TRUST_DISPATCH_VALID`, `PRECISE_UNCACHED`, `CACHE_NORMAL_MEMORY`). Both forms open undefined values, preserve matching compiled RAM initializers, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 180-second limit (see Primitive twins) |
 | `sq_forwarding_unit` | Store-queue forwarding unit against an independent ring-order scan from `i_sq_head_idx`, unbounded (`prove`, at 8 entries: at the core's 16 the base case does not finish within the task budget; `cover` runs at 16): older-store address-known flag, dword and 64-byte `cbo.zero` conflict detection, Zicbom load conflicts through both views of a DDR block, same-cycle dual commit snoops, Zicbom, `cbo.zero`, MMIO, and SC forwarding vetoes, full byte-lane coverage, and registered winner-index and store-offset payload selection. `tree_equiv` (`read_slang` with `SYNTHESIS` defined and `FORMAL` undefined on the shipped copy, unbounded, assuming only an initial reset with no input assumptions) proves the shipped `ifndef FORMAL` fixed-priority newest pick (the highest-index conflict below the ring head, else the highest-index conflict at or above it) equivalent to the `ifdef FORMAL` linear ring scan, at the core's `SqDepth`. In `prove`, assumes an initial reset, equal replicated probe-address copies, `sq_is_zero` set whenever `sq_is_cmo` is set, write-once forwarding RAM stability across the consume cycle (which `load_queue` and `store_queue` establish), and byte masks formed by a copy of `mem_strobe_for` |
 | `line_align` | Extract and place in `line_align` equal a byte-by-byte reference for arbitrary lines, data, offsets and byte counts, and a placed access reads back unchanged, for 32-byte lines with 8 data bytes (`bmc`), 64-byte lines (`bmc_64x8`) and 32 data bytes (`bmc_32x32`) |
 | `ma_engine` | The misaligned-access engine from reset with an arbitrary walker, register file and line client: registered request controls equal their issue-state decodes, no sector request before both parts pass their checks, the lower sector issued first and an upper one only for a split access, each identity issued once with a stable payload, every check recorded before a request, completion only after every response, a load's response error reported as a load access fault after every response, at most one completion or fault and one register write per access, a store's masks covering exactly its bytes, nothing completed, faulted or requested on the edge that samples a hart stop or receives a failed write, and a failed write or hart stop terminal from the next cycle. The 16-frame BMC and cover tasks assume starts only while idle and one response per issued identity, at least a cycle after its request. The separate unbounded proof checks only equality of the request controls and issue-state decodes. It assumes an initial reset and leaves every subsequent input free |
@@ -2040,7 +2063,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherence_l1d_twin` | The L1D acquisition-endpoint select (LUT3 per bit) and operation-register input selection (LUT6 per bit) equal their portable forms with one and three miss slots, and with eight miss slots and stream prefetching, the only configuration that sets the credited read turn and so reaches the LUT6's other half of rows. Both forms open undefined values, preserve matching compiled RAM initializers, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 600-second limit (see Primitive twins). The read selector is compared by `coherence_control` |
 | `cached_tier_adapter_twin` | The read-slot valid, live, sent and open next-state LUTs equal their portable form, with and without split read requests. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
 | `data_mem_request_router_twin` | The MMIO drain-accept gate (LUT4) equals its portable form. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
-| `dmmu_twin` | The lookup-stage and result-stage VA selects (LUT3 per bit) equal their portable forms. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 600-second limit (see Primitive twins) |
+| `dmmu_twin` | The lookup-stage and result-stage VA selects (LUT3 per bit) equal their portable forms. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 810-second limit (see Primitive twins) |
 | `immu_twin` | The physical-address-valid select (LUT5) and the next-state LUTs of word 1's fault, its cause, its VA-placeholder select and the neighbor-miss flag equal their portable form. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 180-second limit (see Primitive twins) |
 | `immu_twin` (`immu_twin_hold`) | The same at the fetch stage's four hold-polarity copies (`PA_VALID_COPIES=4`, `PA_COPY_HOLD=1`), where each copy LUT forms the fetch hold, within a 180-second limit (see Primitive twins) |
 

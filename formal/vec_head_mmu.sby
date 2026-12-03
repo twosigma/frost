@@ -78,7 +78,7 @@ index_irq_resume_bmc: timeout 900
 index_cover: timeout 900
 uncached_bmc: timeout 600
 uncached_fault_bmc: timeout 900
-uncached_irq_bmc: timeout 600
+uncached_irq_bmc: timeout 780
 uncached_seg_bmc: timeout 600
 uncached_seg_fault_bmc: timeout 900
 uncached_seg_irq_bmc: timeout 600

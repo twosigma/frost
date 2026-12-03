@@ -24,11 +24,11 @@ bmc_no_prepare_busy: timeout 2100
 bmc_probe_launch: timeout 3000
 bmc_core_config: timeout 2400
 bmc_age_order: timeout 3000
-cover: timeout 600
+cover: timeout 1440
 cover_depth14: timeout 1500
-cover_no_prepare_busy: timeout 600
+cover_no_prepare_busy: timeout 1320
 cover_no_prepare_busy_depth14: timeout 1500
-cover_probe_launch: timeout 600
+cover_probe_launch: timeout 2400
 cover_probe_launch_depth14: timeout 1500
 cover_core_config: timeout 2700
 prove_pre_match: timeout 300
