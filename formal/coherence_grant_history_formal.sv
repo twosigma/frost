@@ -936,7 +936,10 @@ module coherence_grant_history_formal #(
       .HOME_WAYS(1),
       .HOME_COMPLETIONS(HISTORY == 6 ? 6 : HISTORY == 7 ? 3 : 2),
       .HOME_RESULTS(HISTORY == 6 ? 3 : HISTORY == 7 ? 2 : 1),
-      .HOME_FILLS(HISTORY == 6 ? 4 : 2),
+      // Eight endpoints lend up to three lookahead stores, each of which can
+      // hold a home fill until the head store completes, so the home needs
+      // 1 + coherence_pkg::borrowed_store_limit(8) = 4 fills.
+      .HOME_FILLS(4),
       .HOME_PREFETCH_SLOTS(0),
       .L1D_STREAM_PREFETCH(1),
       .L1D_FULL_LINE(1),
