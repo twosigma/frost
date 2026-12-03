@@ -318,24 +318,13 @@ async def _setup_test(dut: Any) -> None:
 
 
 def _assert_nop_slot(packet: Mapping[str, int | bool]) -> None:
-    """Assert that a PD output packet contains an idle instruction slot.
-
-    Both slots mark a bubble with inject_nop=1, and ID applies the NOP from
-    that registered marker; except under reset, PD does not rewrite the
-    instruction to a NOP.
-    """
+    """Check a bubble through its registered validity control."""
     assert packet["inject_nop"] == 1
-    assert packet["is_compressed"] is False
-    assert packet["source_reg_1_early"] == 0
-    assert packet["source_reg_2_early"] == 0
-    assert packet["illegal_instruction"] is False
-    assert packet["btb_predicted_taken"] is False
-    assert packet["bp_dir_idx"] == 0
 
 
 @cocotb.test()
-async def test_reset_outputs_nops_and_clears_control_metadata(dut: Any) -> None:
-    """Reset inserts NOPs and clears valid control metadata in both PD slots."""
+async def test_reset_invalidates_both_slots(dut: Any) -> None:
+    """Reset invalidates both PD slots and clears redirect control."""
     await _setup_test(dut)
 
     _assert_nop_slot(_read_pd_packet(dut))
@@ -523,7 +512,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
     assert packet["instruction"] == 0x00100073
-    assert packet["source_reg_2_early"] == 0
+    assert packet["source_reg_2_early"] == 1
     assert packet["inject_nop"] is True
 
     drive_compressed(0x9002, 0x00100073)
@@ -533,11 +522,9 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
     drive_compressed(0x7101, 0xE0010113)
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
-    assert packet["instruction"] == NOP_INSTR
+    assert packet["instruction"] == 0x00100073
     assert packet["inject_nop"] is True
-    # Slot 1's early source registers have no reset, so a stall holds them even
-    # while reset writes the NOP and sets inject_nop. Their value is ignored
-    # while inject_nop marks the bubble.
+    # Reset changes validity while every held payload field retains its value.
     assert packet["source_reg_2_early"] == 1
     _drive_pipeline_ctrl(dut, {})
     await _advance_cycle(dut)
@@ -549,7 +536,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
 
 @cocotb.test()
 async def test_sel_nop_overrides_instruction_and_sources(dut: Any) -> None:
-    """The NOP select marks a bubble via inject_nop and zeroes source extraction."""
+    """The NOP select invalidates the packet without clearing its payload."""
     await _setup_test(dut)
     instruction = _pack_r(
         funct7=0b0101010,
@@ -578,14 +565,14 @@ async def test_sel_nop_overrides_instruction_and_sources(dut: Any) -> None:
         packet["inject_nop"] == 1
     )  # inject_nop marks the bubble; the instruction passes through
     assert packet["is_compressed"] is False
-    assert packet["source_reg_1_early"] == 0
-    assert packet["source_reg_2_early"] == 0
+    assert packet["source_reg_1_early"] == (instruction >> 15) & 0x1F
+    assert packet["source_reg_2_early"] == (instruction >> 20) & 0x1F
     assert packet["illegal_instruction"] is False
 
 
 @cocotb.test()
 async def test_illegal_compressed_flag_ignores_nop_slots(dut: Any) -> None:
-    """Illegal compressed parcels flag only when the IF packet is not a NOP."""
+    """Illegal compressed status is payload and is ignored on an invalid packet."""
     await _setup_test(dut)
     zero_imm_addi4spn = (1 << 2) | 0b00
     expanded = _pack_i(imm=0, rs1=2, funct3=0, rd=9, opcode=OPC_OP_IMM)
@@ -624,12 +611,7 @@ async def test_illegal_compressed_flag_ignores_nop_slots(dut: Any) -> None:
     await _advance_cycle(dut)
 
     packet = _read_pd_packet(dut)
-    assert (
-        packet["inject_nop"] == 1
-    )  # inject_nop marks the bubble; the instruction passes through
-    assert packet["illegal_instruction"] is False
-    assert packet["source_reg_1_early"] == 0
-    assert packet["source_reg_2_early"] == 0
+    assert packet["inject_nop"] == 1
 
 
 @cocotb.test()
@@ -688,21 +670,19 @@ async def test_rvc_illegal_flag_comes_from_predecode_through_packet_lifecycle(
     await _advance_cycle(dut)
     assert _read_pd_packet(dut) == held
 
-    # Releasing the stall with flush suppresses even a currently illegal parcel.
+    # Flush invalidates the packet while preserving its incoming illegal status.
     drive(0x9C79, 0)
     _drive_pipeline_ctrl(dut, {"flush": True})
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
     assert packet["instruction"] == 0
     assert packet["inject_nop"] is True
-    assert packet["illegal_instruction"] is False
     _drive_pipeline_ctrl(dut, {})
     drive(0x0004, 0x00010493, bubble=True)
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
     assert packet["instruction"] == 0x00010493
     assert packet["inject_nop"] is True
-    assert packet["illegal_instruction"] is False
 
     drive(0x9C79, 0)
     await _advance_cycle(dut)
@@ -710,9 +690,9 @@ async def test_rvc_illegal_flag_comes_from_predecode_through_packet_lifecycle(
     _drive_pipeline_ctrl(dut, {"reset": True, "stall": True})
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
-    assert packet["instruction"] == NOP_INSTR
+    assert packet["instruction"] == 0
     assert packet["inject_nop"] is True
-    assert packet["illegal_instruction"] is False
+    assert packet["illegal_instruction"] is True
     _drive_pipeline_ctrl(dut, {"stall": True})
     await _advance_cycle(dut)
     assert _read_pd_packet(dut) == packet
@@ -796,8 +776,7 @@ async def test_slot2_registers_independently_and_flush_marks_both_slots(
     _assert_nop_slot(_read_pd_packet(dut))
     packet2 = _read_pd_packet(dut, slot2=True)
     _assert_nop_slot(packet2)
-    # The flush does not rewrite the instruction to a NOP: its non-source bits
-    # keep the payload, and only the separately cleared source fields read x0.
+    # Flush leaves all instruction payload bits unqualified; inject_nop squashes them.
     assert (
         int(packet2["instruction"]) & INSTRUCTION_NON_SOURCE_MASK
         == slot2_instr & INSTRUCTION_NON_SOURCE_MASK
@@ -805,8 +784,10 @@ async def test_slot2_registers_independently_and_flush_marks_both_slots(
 
 
 @cocotb.test()
-async def test_slot2_early_sources_clear_only_when_bundle_advances(dut: Any) -> None:
-    """Slot-2 bubble control and source clears stay aligned across a stall."""
+async def test_slot2_payload_loads_and_holds_without_invalidation_clear(
+    dut: Any,
+) -> None:
+    """Slot-2 validity advances independently of unreset payload storage."""
     await _setup_test(dut)
     first_instr = _pack_r(
         funct7=0,
@@ -844,8 +825,8 @@ async def test_slot2_early_sources_clear_only_when_bundle_advances(dut: Any) -> 
     assert packet["source_reg_2_early"] == 19
     assert packet["illegal_instruction"] is True
 
-    # A bubble that arrives during a held cycle cannot clear the held source
-    # addresses. The same bubble clears them when the bundle advances.
+    # A held cycle retains payload and validity. On advance a bubble changes
+    # validity while its source fields load the incoming payload.
     _drive_pipeline_ctrl(dut, {"stall": True})
     _drive_if_packet(
         dut,
@@ -873,9 +854,15 @@ async def test_slot2_early_sources_clear_only_when_bundle_advances(dut: Any) -> 
         int(packet["instruction"]) & INSTRUCTION_NON_SOURCE_MASK
         == bubble_payload & INSTRUCTION_NON_SOURCE_MASK
     )
-    assert packet["source_reg_1_early"] == 0
-    assert packet["source_reg_2_early"] == 0
+    assert packet["source_reg_1_early"] == 6
+    assert packet["source_reg_2_early"] == 7
     assert packet["illegal_instruction"] is False
+
+    held = packet
+    _drive_pipeline_ctrl(dut, {"reset": True, "stall": True})
+    _drive_if_packet(dut, _packet(BASE_PC + 12, first_instr), slot2=True)
+    await _advance_cycle(dut)
+    assert _read_pd_packet(dut, slot2=True) == held
 
 
 @cocotb.test()

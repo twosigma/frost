@@ -143,7 +143,16 @@ module rs_mem_broadcast_formal #(
   wire [Depth-1:0] row_equal;
   for (genvar row = 0; row < Depth; row++) begin : gen_compare_row
     wire sources_equal = `MEM_RS_SAME(rs_src1_value[row]) && `MEM_RS_SAME(rs_src2_value[row]);
-    assign row_equal[row] = (!gen_station[0].dut.rs_valid[row] || sources_equal) &&
+    wire load_class_equal;
+    // The copied class is part of each row's payload state in both stations.
+    if (Early) begin : gen_load_class
+      assign load_class_equal =
+          `MEM_RS_SAME(gen_preissue_load_class.load_class.gen_entry[row].payload);
+    end else begin : gen_no_load_class
+      assign load_class_equal = 1'b1;
+    end
+    assign row_equal[row] = load_class_equal &&
+        (!gen_station[0].dut.rs_valid[row] || sources_equal) &&
         `MEM_RS_SAME(rs_rob_tag[row]) && `MEM_RS_SAME(rs_src1_tag[row]) &&
         `MEM_RS_SAME(rs_src2_tag[row]) && `MEM_RS_SAME(`MEM_RS_RAM.lvt[row]) &&
         `MEM_RS_SAME(`MEM_RS_RAM.g_banks[0].u_bank.ram[row]) &&

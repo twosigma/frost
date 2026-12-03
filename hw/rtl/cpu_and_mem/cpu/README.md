@@ -114,10 +114,25 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   slot 2 from the predecode sideband, computes PD's split target candidates, and
   advances the queue by 1 to 4 halfwords when PD accepts the bundle.
 
-The parcel banks register their pointers, occupancy flags and write permissions.
-Each arrival and drain combination has precomputed pointer, row and flag values,
-selected by the final push and pop counts. This preserves empty and partial bypass
-without adding a fetch cycle.
+The parcel banks retain the four-bank payload ring and registered row addresses.
+A four-entry logical head register holds only raw compression, fault, pairing,
+and end-of-window controls; refills beyond that head read each bank's next row.
+Every unused head-control entry is masked by occupancy. Compression comes from
+the raw halfword, including faulted arrivals, rather than its predecode sideband.
+
+A 16-bit thermometer and four low-count one-hot flags describe parcel occupancy.
+Each bank has its own occupancy and write permission. IF prepares separate
+one-hot drains for no arrival and an arriving window. The two registered F1
+arrival shapes index completed updates before those drains select them; one
+final selection chooses no arrival, an untaken arrival, or a taken arrival.
+Metadata keeps its two-bank RAM, address mirrors, and bypasses. Parcel backpressure
+uses the occupancy after draining, while metadata backpressure includes the
+arrival before retirement. Empty and partial bypass still add no fetch cycle.
+
+PD resets or clears packet validity (`inject_nop`) at the register. Its payload
+loads on an unstalled edge and otherwise holds. ID substitutes the invalid
+instruction and qualifies exception fields with validity before decode; later
+consumers qualify decoded payload with `is_real`.
 
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2

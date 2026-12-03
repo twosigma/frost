@@ -173,6 +173,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home_grant", "boundary64_prove"): 1200,
     ("coherence_home_grant", "boundary32_cover"): 300,
     ("coherence_home_grant", "boundary64_cover"): 300,
+    ("coherence_home_serial", "prove"): 600,
+    ("coherence_home_serial", "cover"): 300,
     ("coherence_grant_routes", "cover"): 300,
     ("coherence_grant_routes", "bmc"): 600,
     ("backing_btb", "bmc"): 1500,
@@ -183,8 +185,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("backing_btb", "prove_four_way"): 180,
     ("backing_btb", "size_select"): 60,
     ("backing_btb", "size_select_four_way"): 60,
-    ("fetch_parcel_queue", "bmc"): 3000,
+    ("fetch_parcel_queue", "bmc"): 3660,
     ("fetch_parcel_queue", "cover"): 60,
+    ("fetch_parcel_queue", "bmc_raw"): 4620,
+    ("fetch_parcel_queue", "cover_raw"): 60,
     ("fetch_shadow_capture", "cover"): 60,
     ("fetch_shadow_capture", "cover_direct"): 60,
     ("fetch_shadow_capture", "prove"): 360,
@@ -197,14 +201,16 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "cover_pair_direct"): 90,
     ("fetch_shadow_capture", "prove_pair_uncached"): 60,
     ("fetch_shadow_capture", "cover_pair_uncached"): 60,
-    ("if_prediction_walk_past", "bmc"): 2700,
-    ("if_prediction_walk_past", "continuity"): 1200,
+    ("if_prediction_walk_past", "bmc"): 840,
+    ("if_prediction_walk_past", "prove_queue_source"): 840,
+    ("if_prediction_walk_past", "continuity"): 1320,
     ("if_prediction_walk_past", "cover"): 60,
     ("predictor_fetch_contract", "bmc"): 180,
-    ("predictor_fetch_contract", "cover"): 120,
+    ("predictor_fetch_contract", "cover"): 180,
     ("predictor_fetch_contract", "cover_backing"): 900,
     ("predictor_fetch_contract", "prove_addresses"): 120,
-    ("predictor_fetch_contract", "prove_buffer_source"): 180,
+    ("predictor_fetch_contract", "prove_buffer_source"): 1200,
+    ("predictor_fetch_contract", "prove_queue_sideband"): 1800,
     ("predictor_fetch_contract", "prove_order"): 120,
     ("predictor_fetch_contract", "prove_slot1_sources"): 480,
     ("predictor_fetch_contract", "prove_slot2_sources"): 480,
@@ -1057,6 +1063,11 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "coherence_home_serial.sby",
+        "Atomic probe exclusion and checked-SC probe identity for all eight L1D identities.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "coherence_l1d_grant.sby",
         "Scalar-stream ownership through non-store grant installation.",
         tasks=(
@@ -1443,6 +1454,7 @@ FORMAL_TARGETS = [
             "coh_ingress_prove",
             "coh_ingress_cover",
             "coh_atomic_guard_prove",
+            "coh_atomic_guard_sources_prove",
             "coh_atomic_select_prove",
             "coh_atomic_select_wide_prove",
             "coh_atomic_pair_prove",
@@ -2530,6 +2542,7 @@ FORMAL_TARGETS = [
             "prove_order",
             "prove_addresses",
             "prove_buffer_source",
+            "prove_queue_sideband",
             "prove_slot1_sources",
             "prove_slot2_sources",
             "prove_targets",
@@ -2671,13 +2684,14 @@ FORMAL_TARGETS = [
         "if_prediction_walk_past.sby",
         "Decoupled fetch stage enforces false-BTB resteer, slot-2 ordering, drain-availability exactness, and emitted PC continuity; "
         "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region",
-        tasks=("bmc", "continuity", "cover"),
+        tasks=("bmc", "prove_queue_source", "continuity", "cover"),
     ),
     FormalTarget(
         "fetch_parcel_queue.sby",
         "Decoupled front-end parcel queue preserves FIFO parcel order, metadata "
-        "ownership, 0-cycle empty and partial bypass, stop-fetch threshold, and flush clearing",
-        tasks=("bmc", "cover"),
+        "ownership, 0-cycle empty and partial bypass, stop-fetch threshold, and flush clearing "
+        "through both prepared and scalar drain interfaces",
+        tasks=("bmc", "cover", "bmc_raw", "cover_raw"),
     ),
     FormalTarget(
         "fp_shim.sby",
@@ -3184,11 +3198,16 @@ SBY_TASKS = [
     ),
     (
         "prove_buffer_source",
-        "Prove a live buffered first slot reads a paired instruction and sideband",
+        "Prove queue occupancy, initialized parcel reads and matching head controls",
     ),
     (
         "prove_slot1_sources",
-        "Prove first-slot expansion and source fields with the buffer source lemma",
+        "Prove first-slot expansion and source fields using both queue lemmas",
+    ),
+    ("prove_queue_sideband", "Prove stored parcel sidebands independently"),
+    (
+        "prove_queue_source",
+        "Prove queue representation under arbitrary walk-past inputs",
     ),
     ("prove_slot2_sources", "Prove second-slot expansion, class and source fields"),
     ("prove_targets", "Prove the target sums and high selectors used by fetch"),
@@ -4708,6 +4727,10 @@ SBY_TASKS = [
     ("coh_reader_late_prove", "Default reader response follows release."),
     ("coh_ingress_prove", "DMA identities survive through release."),
     ("coh_atomic_guard_prove", "Atomic protection covers retirement and release."),
+    (
+        "coh_atomic_guard_sources_prove",
+        "Atomic protection combines seven independently captured entry causes.",
+    ),
     ("coh_atomic_select_prove", "Atomic source qualification at five tag bits."),
     ("coh_atomic_select_wide_prove", "Atomic source qualification at nine tag bits."),
     (
@@ -4890,7 +4913,8 @@ SBY_TASKS = [
     ("prove_copy", "Staged address copies sample identical inputs on every edge"),
     ("prove_perf_off", "Unbounded proof with profiling counters absent"),
     ("prove_vector", "Unbounded proof with vector state enabled"),
-    ("bmc_raw", "Bounded equivalence with eight raw-wakeup candidates"),
+    ("bmc_raw", "Bounded checks of the raw-input interface"),
+    ("cover_raw", "Reach queue boundaries through the raw-input interface"),
     ("prove_raw", "Unbounded equivalence with eight raw-wakeup candidates"),
     ("bmc_forward", "Bounded equivalence with store forwarding enabled"),
     ("bmc_forward_only", "Bounded equivalence with store forwarding and no L0"),
@@ -7682,7 +7706,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "rs_int_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
         "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
-        "predictor_fetch_contract": ["prove_buffer_source", "prove_slot1_sources"],
+        "predictor_fetch_contract": [
+            "prove_buffer_source",
+            "prove_queue_sideband",
+            "prove_slot1_sources",
+        ],
+        "if_prediction_walk_past": ["prove_queue_source", "bmc"],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
@@ -8066,9 +8095,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for shard_name, expected_count in (
         ("Operand independence", 46),
         ("Integer issue equivalence", 2),
-        ("Fetch queue and walk-past", 5),
+        ("Fetch queue and walk-past", 8),
         ("Fetch provider and backing BTB", 20),
-        ("Frontend and predictor", 15),
+        ("Frontend and predictor", 16),
     ):
         assert len(selected_by_shard[shard_name]) == expected_count
         assert len(selected_limits_s[shard_name]) == expected_count
@@ -8116,8 +8145,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence store home free pressure": 255,
         "Coherence SC write-allocate proofs": 210,
         "Coherence SC write-allocate covers": 260,
-        "Frontend and predictor": 150,
-        "Fetch queue and walk-past": 180,
+        "Frontend and predictor": 165,
+        "Fetch queue and walk-past": 255,
         "Fetch provider and backing BTB": 150,
         "Tomasulo wrapper": 234,
         "Block proofs": 210,
@@ -16673,6 +16702,44 @@ def test_home_grant_contract_model() -> None:
             in prove["[script]"]
         )
         assert "select -assert-count 5 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+
+
+def test_home_serial_contract_model() -> None:
+    """The serialization induction consumes only the preceding home theorem."""
+    root = Path(__file__).resolve().parents[1]
+    properties = (root / "formal/coherence_home_serial_properties.svh").read_text()
+    assert not re.search(r"\bassume\s*\(", properties)
+    for name in ("atomic_probe", "sc_identity", "granted_owner", "checked_owner"):
+        assert re.search(rf"\bp_serial_{name}\s*:\s*assert\s*\(", properties)
+    assert "for (genvar endpoint = 0; endpoint < 8; endpoint++)" in properties
+    for name in ("amo", "sc", "sc_read"):
+        assert re.search(rf"\bc_serial_{name}\s*:\s*cover\s*\(", properties)
+    prior = formal_task_config("coherence_home_grant", "boundary64_prove")
+    prove = formal_task_config("coherence_home_serial", "prove")
+    cover = formal_task_config("coherence_home_serial", "cover")
+    prior_read = next(
+        line for line in prior["[script]"] if line.startswith("read_slang ")
+    )
+    for config in (prove, cover):
+        script = config["[script]"]
+        read = next(line for line in script if line.startswith("read_slang "))
+        assert (
+            read.replace(" -DHOME_SERIAL_PROOF", "").replace(" -GCOVER_MODE=1", "")
+            == prior_read
+        )
+        assert not any(line.startswith(("connect ", "cutpoint ")) for line in script)
+    assert [
+        line for line in prove["[script]"] if line.startswith("chformal -assert2assume")
+    ] == ["chformal -assert2assume t:$check r:FLAVOR=assert %i c:*p_serial_* %d"]
+    assert "select -assert-count 4 t:$check r:FLAVOR=assume %i" in prove["[script]"]
+    assert "select -assert-count 46 t:$check r:FLAVOR=assert %i" in prove["[script]"]
+    assert not any(
+        line.startswith("chformal -assert -remove") for line in prove["[script]"]
+    )
+    assert "select -assert-count 24 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+    assert not any(
+        line.startswith("chformal -assert2assume") for line in cover["[script]"]
+    )
 
 
 def test_l1d_grant_cases_complete() -> None:

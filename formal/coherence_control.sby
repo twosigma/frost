@@ -26,6 +26,7 @@ coh_reader_late_cover reader covers
 coh_ingress_prove reader dma
 coh_ingress_cover reader dma covers
 coh_atomic_guard_prove guard
+coh_atomic_guard_sources_prove guard guard_sources
 coh_read_flags_prove flags
 coh_read_select_prove select
 coh_read_select64_prove select wide
@@ -107,6 +108,7 @@ ptw: chparam -set PORT_CLASS 2 coherence_line_bridge
 reader: hierarchy -top coherence_line_bridge
 reader: script free_undefined.ys
 reader: prep -top coherence_line_bridge
+guard_sources: chparam -set ENTRY_SOURCES 7 coherent_atomic_guard
 guard: hierarchy -top coherent_atomic_guard
 guard: script free_undefined.ys
 guard: prep -top coherent_atomic_guard

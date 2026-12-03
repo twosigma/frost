@@ -1482,6 +1482,7 @@ module if_stage #(
 
   logic f1_push_valid;
   logic [2:0] f1_push_count;
+  logic f1_push_taken;
   logic [3:0][ParcelBits-1:0] f1_push_parcels;
   logic [1:0] btb_end_hw;
   logic [2:0] f1_push_count_taken;
@@ -1495,8 +1496,8 @@ module if_stage #(
   assign btb_end_hw = f1_src_btb_pos + (f1_src_btb_comp ? 2'd0 : 2'd1);
   assign f1_push_count_taken = {1'b0, btb_end_hw} - {2'b00, f1_start_off} + 3'd1;
   assign f1_push_count_notaken = f1_is_span_tail ? 3'd1 : (f1_start_off ? 3'd3 : 3'd4);
-  assign f1_push_count = (f1_btb_taken_raw && !f1_src_btb_is_span) ?
-      f1_push_count_taken : f1_push_count_notaken;
+  assign f1_push_taken = f1_btb_taken_raw && !f1_src_btb_is_span;
+  assign f1_push_count = f1_push_taken ? f1_push_count_taken : f1_push_count_notaken;
 
   // Pass unshifted raw parcels to u_parcel_queue and fold f1_start_off into
   // the queue's bank-write and bypass index muxes.
@@ -1710,6 +1711,14 @@ module if_stage #(
   logic [3:0] q_avail_ge_drain;
   logic [3:0][ParcelBits-1:0] q_view_raw;
   logic [3:0] q_view_last;
+  logic [3:0][3:0] q_view_ctl, q_head_ctl;
+  logic [4:0] q_drain_hot_np, q_drain_hot_p;
+  typedef struct packed {
+    logic [4:0] drain_hot;
+    logic s1_valid;
+    logic s2_valid;
+  } delivery_t;
+  delivery_t q_delivery_np, q_delivery_p;
   logic [1:0] q_ring_last;
   logic q_count_eq1;
   logic q_count_ge2;
@@ -1722,7 +1731,12 @@ module if_stage #(
       .DEPTH(16),
       .META_DEPTH(8),
       .STOP_PARCEL_THRESH(8),
-      .STOP_META_THRESH(7)
+      .STOP_META_THRESH(7),
+      .PREPARED_DRAIN(1'b1),
+      .CTL_RAW_LOW(ParcelBits - 16),
+      .CTL_FAULT(BackingTargetBits + 6),
+      .CTL_ALLOWS_SLOT2(ParcelBits - 17),
+      .CTL_SLOT2_START(ParcelBits - 18)
   ) u_parcel_queue (
       .i_clk,
       .i_rst(i_pipeline_ctrl.reset),
@@ -1733,6 +1747,13 @@ module if_stage #(
       .i_push_shift(f1_start_off),
       .i_push_meta(f1_push_meta),
       .i_pop_count(q_pop_count),
+      .i_push_count_notaken(f1_push_count_notaken),
+      .i_push_count_taken(f1_push_count_taken),
+      .i_push_taken(f1_push_taken),
+      .i_drain_hot_np(q_drain_hot_np),
+      .i_drain_hot_p(q_drain_hot_p),
+      .o_view_ctl(q_view_ctl),
+      .o_head_ctl(q_head_ctl),
       .o_avail(q_avail),
       .o_avail_ge(q_avail_ge),
       .o_count_ge(q_count_ge),
@@ -1806,14 +1827,14 @@ module if_stage #(
   logic s1_valid_raw;
   logic s1_valid;
 
-  assign s1_comp       = (s1_p.parcel[1:0] != 2'b11);
-  assign s1_fault_lo   = s1_p.fault;
-  assign s1_fault_hi   = !s1_fault_lo && !s1_comp && view1.fault;
+  assign s1_comp       = q_view_ctl[0][3];
+  assign s1_fault_lo   = q_view_ctl[0][2];
+  assign s1_fault_hi   = !s1_fault_lo && !s1_comp && q_view_ctl[1][2];
   assign s1_fault      = s1_fault_lo || s1_fault_hi;
   assign s1_fault_page = s1_fault_lo ? s1_p.fault_page : view1.fault_page;
   assign s1_need_2     = !s1_fault_lo && !s1_comp;
   assign s1_have_bytes = s1_need_2 ? q_avail_ge_drain[1] : q_avail_ge_drain[0];
-  assign s1_valid_raw  = !i_fetch_trap_hold && s1_have_bytes;
+  assign s1_valid_raw  = f1_push_valid ? q_delivery_p.s1_valid : q_delivery_np.s1_valid;
   assign s1_valid      = !pqueue_flush && s1_valid_raw;
 
   logic [XLEN-1:0] s1_pc;
@@ -1899,8 +1920,9 @@ module if_stage #(
   logic s2_valid_raw;
   logic s2_valid;
 
-  assign s2_comp  = (s2_p.parcel[1:0] != 2'b11);
-  assign s2_fault = s2_p.fault || (!s2_comp && s2_hi_fault);
+  assign s2_comp = s1_comp ? q_view_ctl[1][3] : q_view_ctl[2][3];
+  assign s2_fault = s1_comp ? (q_view_ctl[1][2] || (!q_view_ctl[1][3] && q_view_ctl[2][2])) :
+      (q_view_ctl[2][2] || (!q_view_ctl[2][3] && q_view_ctl[3][2]));
 
   always_comb begin
     unique case ({
@@ -1917,8 +1939,7 @@ module if_stage #(
   // already excludes control-flow instructions (hence any BTB-taken slot 1).
   // Keep pqueue_flush off the raw slot-2 qualifier so queue pop counts stay
   // decoupled from redirects.
-  assign s2_valid_raw = !i_fetch_trap_hold && !s1_fault &&
-      s1_p.allows_slot2_after && s2_have_bytes && !s2_fault && s2_p.slot2_start_valid;
+  assign s2_valid_raw = f1_push_valid ? q_delivery_p.s2_valid : q_delivery_np.s2_valid;
   assign s2_valid = !pqueue_flush && s2_valid_raw;
 
   // Build +2 (view1) and +4 (view2) expanded instructions and target sums in parallel.
@@ -1948,8 +1969,8 @@ module if_stage #(
   };
   assign s2_nat_p2 = {view2.parcel, view1.parcel};
   assign s2_nat_p4 = {view3.parcel, view2.parcel};
-  assign s2_instr_p2 = (view1.parcel[1:0] != 2'b11) ? s2_rvc_exp_p2 : s2_nat_p2;
-  assign s2_instr_p4 = (view2.parcel[1:0] != 2'b11) ? s2_rvc_exp_p4 : s2_nat_p4;
+  assign s2_instr_p2 = q_view_ctl[1][3] ? s2_rvc_exp_p2 : s2_nat_p2;
+  assign s2_instr_p4 = q_view_ctl[2][3] ? s2_rvc_exp_p4 : s2_nat_p4;
   assign s2_instr = s1_comp ? s2_instr_p2 : s2_instr_p4;
 
   logic [2:0] s2_source_hot;
@@ -2012,8 +2033,8 @@ module if_stage #(
   assign s2_tage_pv_sel_p4 = view2.hw_in_win[1] ? s2_tage_pv_p4[1] : s2_tage_pv_p4[0];
   assign s2_tage_tk_sel_p2 = view1.hw_in_win[1] ? s2_tage_tk_p2[1] : s2_tage_tk_p2[0];
   assign s2_tage_tk_sel_p4 = view2.hw_in_win[1] ? s2_tage_tk_p4[1] : s2_tage_tk_p4[0];
-  assign s2_fault_p2 = view1.fault || ((view1.parcel[1:0] == 2'b11) && view2.fault);
-  assign s2_fault_p4 = view2.fault || ((view2.parcel[1:0] == 2'b11) && view3.fault);
+  assign s2_fault_p2 = q_view_ctl[1][2] || (!q_view_ctl[1][3] && q_view_ctl[2][2]);
+  assign s2_fault_p4 = q_view_ctl[2][2] || (!q_view_ctl[2][3] && q_view_ctl[3][2]);
   assign s2_tage_valid_p2 = s2_tage_pv_sel_p2 && !s2_fault_p2;
   assign s2_tage_valid_p4 = s2_tage_pv_sel_p4 && !s2_fault_p4;
 
@@ -2035,13 +2056,57 @@ module if_stage #(
   assign s2_btb_taken  = s2_valid && s2_p.btb_taken;
   assign s2_btb_target = {s2_m.btb_target_hi, 1'b0};
 
-  // Parcel queue pop count: keep pqueue_flush off q_pop_count (u_parcel_queue
-  // synchronously resets all pointers and counts when pqueue_flush fires).
-  logic [2:0] s1_pop_hw;
-  logic [2:0] s2_pop_hw;
-  assign s1_pop_hw   = s1_need_2 ? 3'd2 : 3'd1;
-  assign s2_pop_hw   = s2_valid_raw ? (s2_comp ? 3'd1 : 3'd2) : 3'd0;
-  assign q_pop_count = (!i_pipeline_ctrl.stall && s1_valid_raw) ? (s1_pop_hw + s2_pop_hw) : 3'd0;
+  // Independent drain masks use only the four narrow head controls. The
+  // possible second starts (+2 and +4) are classified in parallel.
+  logic [3:0] q_have_p;
+  assign q_have_p[0] = 1'b1;
+  assign q_have_p[1] = f1_is_span_tail ? q_count_ge[0] : 1'b1;
+  assign q_have_p[2] = f1_is_span_tail ? q_count_ge[1] : 1'b1;
+  assign q_have_p[3] = q_count_ge[3] ||
+      (f1_is_span_tail ? q_count_ge[2] : (q_count_ge[0] || !f1_start_off));
+
+  function automatic delivery_t prepare_delivery(input logic [3:0][3:0] ctl, input logic [3:0] have,
+                                                 input logic stall, input logic trap_hold);
+    delivery_t result;
+    logic need_two, first_have, enable;
+    logic pair_cc, pair_cn, pair_nc, pair_nn;
+    need_two = !ctl[0][2] && !ctl[0][3];
+    first_have = need_two ? have[1] : have[0];
+    enable = !stall && !trap_hold;
+    // Check every required parcel explicitly. This also makes pair validity
+    // imply slot-1 validity for arbitrary occupancy encodings in induction.
+    pair_cc = ctl[0][3] && !ctl[0][2] && ctl[0][1] &&
+        ctl[1][0] && !ctl[1][2] && ctl[1][3] && have[0] && have[1];
+    pair_cn = ctl[0][3] && !ctl[0][2] && ctl[0][1] &&
+        ctl[1][0] && !ctl[1][2] && !ctl[1][3] && !ctl[2][2] && have[0] && have[1] && have[2];
+    pair_nc = !ctl[0][3] && !ctl[0][2] && !ctl[1][2] && ctl[0][1] &&
+        ctl[2][0] && !ctl[2][2] && ctl[2][3] && have[0] && have[1] && have[2];
+    pair_nn = !ctl[0][3] && !ctl[0][2] && !ctl[1][2] && ctl[0][1] &&
+        ctl[2][0] && !ctl[2][2] && !ctl[2][3] && !ctl[3][2] &&
+        have[0] && have[1] && have[2] && have[3];
+    result.s1_valid = !trap_hold && first_have;
+    result.s2_valid = !trap_hold && (pair_cc || pair_cn || pair_nc || pair_nn);
+    result.drain_hot[0] = stall || !result.s1_valid;
+    result.drain_hot[1] = enable && have[0] && !need_two && !pair_cc && !pair_cn;
+    result.drain_hot[2] = enable && (pair_cc || (have[1] && need_two && !pair_nc && !pair_nn));
+    result.drain_hot[3] = enable && (pair_cn || pair_nc);
+    result.drain_hot[4] = enable && pair_nn;
+    prepare_delivery = result;
+  endfunction
+  assign q_delivery_np = prepare_delivery(
+      q_head_ctl, q_count_ge, i_pipeline_ctrl.stall, i_fetch_trap_hold
+  );
+  assign q_delivery_p = prepare_delivery(
+      q_view_ctl, q_have_p, i_pipeline_ctrl.stall, i_fetch_trap_hold
+  );
+  assign q_drain_hot_np = q_delivery_np.drain_hot;
+  assign q_drain_hot_p = q_delivery_p.drain_hot;
+  // The binary observation is used by assertions, never by production updates.
+  always_comb begin
+    q_pop_count = '0;
+    for (int p = 0; p <= 4; p++)
+    q_pop_count |= 3'(p) & {3{f1_push_valid ? q_drain_hot_p[p] : q_drain_hot_np[p]}};
+  end
 
   // ===========================================================================
   // Outputs to PD Stage & Predictor Metadata
@@ -2187,10 +2252,10 @@ module if_stage #(
   assign kill_s1_native_serialize = !s1_fault && !s1_comp && !s1_p.is_control &&
       !s1_p.allows_slot2_after;
   assign kill_s1_comp_ctrl = !s1_fault && s1_comp && s1_p.is_control;
-  assign kill_class               = !s1_fault && s1_p.allows_slot2_after &&
-      s2_have_bytes && !s2_fault && !s2_p.slot2_start_valid;
-  assign kill_window_limit = !s1_fault && s1_p.allows_slot2_after && !s2_have_bytes;
-  assign kill_transient = s1_fault || (s1_p.allows_slot2_after && s2_have_bytes && s2_fault);
+  assign kill_class               = !s1_fault && q_view_ctl[0][1] &&
+      s2_have_bytes && !s2_fault && !(s1_comp ? q_view_ctl[1][0] : q_view_ctl[2][0]);
+  assign kill_window_limit = !s1_fault && q_view_ctl[0][1] && !s2_have_bytes;
+  assign kill_transient = s1_fault || (q_view_ctl[0][1] && s2_have_bytes && s2_fault);
 
   riscv_pkg::if_width_events_t width_events_q;
   always_ff @(posedge i_clk) begin
@@ -2355,12 +2420,24 @@ module if_stage #(
   end
 
   initial begin
+    parcel_t control_probe;
+    logic [4:0] projected;
     if ($bits(check_parcel) != ParcelBits)
       $fatal(
           1, "if_stage: ParcelBits (%0d) != $bits(parcel_t) (%0d)", ParcelBits, $bits(check_parcel)
       );
     if ($bits(check_meta) != MetaBits)
       $fatal(1, "if_stage: MetaBits (%0d) != $bits(meta_t) (%0d)", MetaBits, $bits(check_meta));
+    // Walking zeros exercise both raw compression bits as well as each
+    // named control field, detecting a future parcel-layout change.
+    for (int bit_idx = 0; bit_idx < ParcelBits; bit_idx++) begin
+      control_probe = parcel_t'(~(ParcelBits'(1) << bit_idx));
+      projected = u_parcel_queue.project_ctl({1'b0, control_probe});
+      p_control_projection_layout :
+      assert (projected[4:1] == {control_probe.parcel[1:0] != 2'b11,
+          control_probe.fault, control_probe.allows_slot2_after, control_probe.slot2_start_valid})
+      else $fatal(1, "if_stage: queue control offsets disagree with parcel_t");
+    end
   end
 
   always_ff @(posedge i_clk) begin
@@ -2485,7 +2562,7 @@ module if_stage #(
         p_if_drain_avail_s1_exact :
         assert (s1_have_bytes == (s1_need_2 ? q_avail_ge[1] : q_avail_ge[0]));
       end
-      if (!pqueue_flush && !i_fetch_trap_hold && !s1_fault && s1_p.allows_slot2_after &&
+      if (!pqueue_flush && !i_fetch_trap_hold && !s1_fault && q_view_ctl[0][1] &&
           !s2_fault && s2_p.slot2_start_valid &&
           !$isunknown(
               {s2_have_bytes, s1_comp, s2_comp, q_avail_ge}
@@ -2865,7 +2942,7 @@ module if_stage #(
       if (!pqueue_flush) begin
         p_wp_drain_avail_s1_exact :
         assert (s1_have_bytes == (s1_need_2 ? q_avail_ge[1] : q_avail_ge[0]));
-        if (!i_fetch_trap_hold && !s1_fault && s1_p.allows_slot2_after &&
+        if (!i_fetch_trap_hold && !s1_fault && q_view_ctl[0][1] &&
             !s2_fault && s2_p.slot2_start_valid) begin
           p_wp_drain_avail_s2_exact :
           assert (s2_have_bytes ==

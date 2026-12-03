@@ -26,6 +26,7 @@ module pd_history_twin_side (
   logic pd_redirect_taken, pd_redirect_slot2;
   logic [riscv_pkg::XLEN-1:0] pd_redirect_target, pd_redirect_ras_link, pd_backing_refresh_pc;
   logic [1:0] live_slot;
+  riscv_pkg::from_pd_to_id_t packet, packet_2;
   assign live_slot = {
     !i.from_if_to_pd_2.sel_nop && !i.from_if_to_pd_2.fetch_fault,
     !i.from_if_to_pd.sel_nop && !i.from_if_to_pd.fetch_fault
@@ -43,8 +44,8 @@ module pd_history_twin_side (
       .i_backing_slot2_target_by_size(i.backing_slot2_target_by_size),
       .i_itt_hit(i.itt_hit),
       .i_itt_target(i.itt_target),
-      .o_from_pd_to_id(o.from_pd_to_id),
-      .o_from_pd_to_id_2(o.from_pd_to_id_2),
+      .o_from_pd_to_id(packet),
+      .o_from_pd_to_id_2(packet_2),
       .o_pd_redirect(o.pd_redirect),
       .o_pd_redirect_taken(pd_redirect_taken),
       .o_pd_redirect_target(pd_redirect_target),
@@ -73,6 +74,19 @@ module pd_history_twin_side (
       .o_q_pred_taken(pred_taken)
 `endif
   );
+  // Invalid payload is not part of the PD/ID consumer contract.
+  always_comb begin
+    o.from_pd_to_id = packet;
+    o.from_pd_to_id_2 = packet_2;
+    if (packet.inject_nop) begin
+      o.from_pd_to_id = '0;
+      o.from_pd_to_id.inject_nop = 1'b1;
+    end
+    if (packet_2.inject_nop) begin
+      o.from_pd_to_id_2 = '0;
+      o.from_pd_to_id_2.inject_nop = 1'b1;
+    end
+  end
   assign o.pd_redirect_taken = o.pd_redirect ? pd_redirect_taken : '0;
   assign o.pd_redirect_target = o.pd_redirect ? pd_redirect_target : '0;
   assign o.pd_redirect_slot2 = o.pd_redirect ? pd_redirect_slot2 : '0;

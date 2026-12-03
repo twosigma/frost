@@ -2295,9 +2295,9 @@ package riscv_pkg;
   typedef struct packed {
     logic [XLEN-1:0] program_counter;
     instr_t instruction;
-    // Bubble marker: id_stage treats instruction as NOP. Also consumed by
-    // frontend_validity_tracker for slot 1. Separate from instruction data
-    // for timing.
+    // Packet validity: when set, every other field is unspecified. ID selects
+    // NOP and ignores status; PD redirect/history and frontend_validity_tracker
+    // qualify payload with this bit. Only this packet control needs reset.
     logic inject_nop;
     // Original instruction size before RVC decompression.
     logic is_compressed;
