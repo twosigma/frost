@@ -1098,14 +1098,14 @@ convention (b) budgets; their hang backstops are not summed as a job plan.
 | Other tasks | 317 | 6,657 | 11,040 | 230 |
 
 The frontend jobs use explicit per-task SBY limits, matched by the runner's
-`SBY_TASK_TIMEOUT_OVERRIDES_S`. The following wall-time measurements came
-from container runs on 2026-12-01 through 2026-12-03. Each allowance is at least
-2.2 times its measurement. Earlier larger measurements are retained for
-unchanged proof configurations. Slot-source checks now use a separately proved
-stored-sideband invariant, and walk-past BMC uses a separately proved queue-source
-invariant. Every original assertion and bounded depth is retained.
+`SBY_TASK_TIMEOUT_OVERRIDES_S`. The complete-window measurements below come
+from pinned-image runs on 2026-12-03; the other rows retain their recorded
+observations. The fixture `tests/fixtures/ci_formal_budgets.json` records the
+source of each value. Every allowance retains at least 2.2 times its recorded
+measurement. The new width proof and cover run alongside the existing queue,
+predictor and ownership tasks.
 
-| Target | Task | Measured maximum (s) | Allowance (s) |
+| Target | Task | Recorded measurement (s) | Allowance (s) |
 | --- | --- | ---: | ---: |
 | `backing_btb` | `bmc` | 613.80 | 1,500 |
 | `backing_btb` | `bmc_four_way` | 880.19 | 2,100 |
@@ -1119,18 +1119,18 @@ invariant. Every original assertion and bounded depth is retained.
 | `fetch_parcel_queue` | `cover` | 20.00 | 60 |
 | `fetch_parcel_queue` | `bmc_raw` | 2030.00 | 4,620 |
 | `fetch_parcel_queue` | `cover_raw` | 22.00 | 60 |
-| `fetch_shadow_capture` | `cover` | 15.82 | 60 |
-| `fetch_shadow_capture` | `cover_direct` | 13.42 | 60 |
-| `fetch_shadow_capture` | `prove` | 141.34 | 360 |
-| `fetch_shadow_capture` | `prove_direct` | 84.39 | 240 |
-| `fetch_shadow_capture` | `prove_victim0` | 89.42 | 240 |
-| `fetch_shadow_capture` | `prove_victim1` | 148.77 | 360 |
-| `fetch_shadow_capture` | `prove_pair` | 12.00 | 60 |
-| `fetch_shadow_capture` | `prove_pair_direct` | 15.00 | 60 |
-| `fetch_shadow_capture` | `cover_pair` | 24.00 | 60 |
-| `fetch_shadow_capture` | `cover_pair_direct` | 31.00 | 90 |
-| `fetch_shadow_capture` | `prove_pair_uncached` | 3.00 | 60 |
-| `fetch_shadow_capture` | `cover_pair_uncached` | 8.00 | 60 |
+| `fetch_shadow_capture` | `cover` | 14.02 | 60 |
+| `fetch_shadow_capture` | `cover_direct` | 15.06 | 60 |
+| `fetch_shadow_capture` | `prove` | 111.48 | 360 |
+| `fetch_shadow_capture` | `prove_direct` | 77.78 | 240 |
+| `fetch_shadow_capture` | `prove_victim0` | 87.68 | 240 |
+| `fetch_shadow_capture` | `prove_victim1` | 138.99 | 360 |
+| `fetch_shadow_capture` | `prove_pair` | 11.35 | 60 |
+| `fetch_shadow_capture` | `prove_pair_direct` | 15.67 | 60 |
+| `fetch_shadow_capture` | `cover_pair` | 27.92 | 90 |
+| `fetch_shadow_capture` | `cover_pair_direct` | 54.82 | 150 |
+| `fetch_shadow_capture` | `prove_pair_uncached` | 6.22 | 60 |
+| `fetch_shadow_capture` | `cover_pair_uncached` | 12.23 | 60 |
 | `if_prediction_walk_past` | `bmc` | 278.00 | 660 |
 | `if_prediction_walk_past` | `prove_queue_source` | 225.00 | 540 |
 | `if_prediction_walk_past` | `continuity` | 564.00 | 1,320 |
@@ -1155,8 +1155,8 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Fetch queue and walk-past | 8 | 10,980 + 600 = 11,580 | 12,240 | 255 |
-| Fetch provider and backing BTB | 20 | 5,850 + 600 = 6,450 | 7,200 | 150 |
+| Fetch queue and walk-past | 10 | 11,340 + 600 = 11,940 | 12,240 | 255 |
+| Fetch provider and backing BTB | 20 | 5,940 + 600 = 6,540 | 7,200 | 150 |
 | Frontend and predictor | 16 | 6,600 + 600 = 7,200 | 7,920 | 165 |
 
 The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper

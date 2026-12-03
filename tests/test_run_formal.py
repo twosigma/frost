@@ -7533,7 +7533,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "prove_queue_sideband",
             "prove_slot1_sources",
         ],
-        "if_prediction_walk_past": ["prove_queue_source", "bmc"],
+        "if_prediction_walk_past": [
+            "prove_queue_source", "bmc", "width_prove", "width_cover"
+        ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
@@ -7884,7 +7886,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for shard_name, expected_count in (
         ("Operand independence", 46),
         ("Integer issue equivalence", 2),
-        ("Fetch queue and walk-past", 8),
+        ("Fetch queue and walk-past", 10),
         ("Fetch provider and backing BTB", 20),
         ("Frontend and predictor", 16),
     ):
