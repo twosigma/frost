@@ -46,13 +46,16 @@ design -stash gate
 design -reset
 read_verilog -sv rs_int_equiv_models.sv
 design -copy-from gold -as gold_inner gold_inner
+hierarchy -check -top gold
+flatten
+rename -top gold
+design -stash adapted_gold
+design -reset
+design -copy-from adapted_gold -as gold gold
 design -copy-from gate -as gate gate
 read_verilog -sv riscv_pkg.sv
 read_verilog -formal -sv rs_int_equiv_harness.sv
 hierarchy -check -top rs_int_equiv_harness
-cd gold
-flatten
-cd ..
 script free_undefined.ys
 select -assert-count 160 t:$check r:FLAVOR=assert %i
 select -assert-count 7 t:$check r:FLAVOR=assume %i

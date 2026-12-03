@@ -76,7 +76,7 @@ def check_model(path: Path) -> None:
 
 
 ASSERTION_SOURCES = ("rs_int_equiv_harness.sv", "rs_int_equiv_models.sv")
-ASSERTION_IDENTITY = "509b0c48d7fe1e6fa5dd583022372c2adf5b3afb6fa873ecd4252921cb8db011"
+ASSERTION_IDENTITY = "e87750c9646e0ccd490f3afd349e8e37b9cbed84bfc0df0bb99d61118562f469"
 
 
 def check_config(

@@ -5899,6 +5899,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_lq_prematch_age_bmc]": {
       "seconds": 73.38,
       "source": "local-issue-repair"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_guard_sources_prove]": {
+      "seconds": 4.4,
+      "source": "local-issue-repair"
     }
   },
   "job_measurements": {
