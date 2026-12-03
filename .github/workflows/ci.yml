@@ -2172,6 +2172,11 @@ jobs:
           - shard: Floating-point slot-two memory
             pytest_filter: fp_forward_wake_slot2_
             timeout_minutes: 165
+          # All-output integer station induction and reachability.
+          # Task allowances plus setup use 55 of the job's 75 minutes.
+          - shard: Integer issue equivalence
+            pytest_filter: rs_int_equiv
+            timeout_minutes: 75
           # Packed mask executor assertions and reachability at VLEN 128.
           # Fifteen minutes of task allowances plus ten for setup use 71.4%.
           - shard: Vector mask logic
@@ -2197,7 +2202,7 @@ jobs:
           # task's limit at least 2.2 times its measured time.
           - shard: Other tasks
             pytest_filter: >-
-              not (zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
+              not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
               vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or

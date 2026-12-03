@@ -459,6 +459,12 @@ station does:
   tags, candidate tags and selector agree on every cycle. Covers follow a
   surplus dispatch write to a free row through allocation and issue, flushes
   and dual dispatch.
+- `rs_int_equiv` compares every output and all stored state with the frozen
+  original INT station at its full 16-row, four-bank, two-export configuration.
+  The opcode/hint and lane-valid relations are assertions proved from reset,
+  with no issue delay or validity masking of idle output payloads. Its covers
+  include lane consumers, stalls, deferred delivery, both flush kinds, full
+  windows and row reuse. See the formal guide for the reset and dispatch contract.
 - `rs_b2b_wakeup` (formal) builds INT_RS with back-to-back wakeup and the two
   ALU shims that compute its forwarded results, with four entries for the
   bounded check and eight for the covers. It checks the lane copies, the
