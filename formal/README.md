@@ -405,7 +405,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_store_boundary` | `bmc_amo_same` | 12,600 / 210 |
 | `coherence_store_boundary` | `bmc_amo_other` | 6,900 / 115 |
 | `coherence_store_boundary` | `bmc_amo_other_c2b` | 6,900 / 115 |
-| `coherence_store_boundary` | `bmc_amo_other_home_state` | 780 / 13 |
+| `coherence_store_boundary` | `bmc_amo_other_home_state` | 1260 / 21 |
 | `coherence_store_boundary` | `bmc_amo_other_home_id` | 14,700 / 245 |
 | `coherence_store_boundary` | `bmc_amo_same_owner` | 3,300 / 55 |
 | `coherence_store_boundary` | `bmc_amo_same_fatal` | 3,000 / 50 |
@@ -873,7 +873,7 @@ without splitting the existing 16-assertion flow proof. Its property guards,
 depth, engine and define inputs are unchanged. The different-sector
 assertions run as four tasks without cross-partition assumptions:
 `bmc_amo_other` (14 assertions) in a 135-minute job, `bmc_amo_other_c2b` (the two
-C2b write-busy assertions) and `bmc_amo_other_home_state` in a 145-minute job,
+C2b write-busy assertions) and `bmc_amo_other_home_state` in a 160-minute job,
 and `bmc_amo_other_home_id` (the home completion identity) in a
 265-minute job; the fatal assertion stays in `bmc_amo_other_fatal`. The fatal checks (50- and
 80-minute allowances) and their sticky proofs run in a 150-minute job; the
@@ -1171,11 +1171,14 @@ Further completed runs retain the following allowance increases:
 | `load_queue` | `cover_no_prepare_busy` | 521.31 | 1,320 |
 | `load_queue` | `cover` | 566.40 | 1,440 |
 | `vec_head_mmu` | `uncached_irq_bmc` | 304.75 | 780 |
+| `load_queue` | `cover_probe_launch` | 780.74 | 2,400 |
+| `coherence_store_boundary` | `bmc_amo_other_home_state` | 494.90 | 1,260 |
 
-The depth-20 load-queue probe-launch cover retains its original query with a
-2,400-second allowance after a 600-second timeout. The timeout is a lower bound,
-not a completed measurement; the longer retry must complete before closing the
-regression gate. The Load queue job reserves 345 minutes for these allowances.
+The depth-20 load-queue probe-launch cover completed its original query with a
+2,400-second allowance after a 600-second timeout. The successful retry retains
+3.07 times its complete invocation duration. The Load queue job reserves 345
+minutes for these allowances; the different-sector C2b and home-state job
+reserves 160 minutes.
 
 The six predictor mutation tests retain their 180-second limits and contribute
 1,080 seconds to the predictor job. The shard guard counts all selected tests,

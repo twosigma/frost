@@ -2079,7 +2079,7 @@ jobs:
           # The same-sector flow BMC has a 210-minute allowance, over 2.2
           # times its 5,477.64-second main-run measurement. The
           # different-sector assertions split into the flow BMC (115 minutes), the
-          # C2b write-busy BMC (115 minutes) with the home grant-state BMC (13
+          # C2b write-busy BMC (115 minutes) with the home grant-state BMC (21
           # minutes), and the home completion-identity BMC (245 minutes).
           - shard: Store boundary AMO same
             budget_convention: measured
@@ -2097,7 +2097,7 @@ jobs:
             pytest_filter: >-
               coherence_store_boundary and
               (bmc_amo_other_c2b or bmc_amo_other_home_state)
-            timeout_minutes: 145
+            timeout_minutes: 160
           - shard: Store boundary AMO other home
             budget_convention: measured
             pytest_filter: coherence_store_boundary and bmc_amo_other_home_id

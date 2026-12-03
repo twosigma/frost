@@ -2483,8 +2483,8 @@
       "source": "ci-46749865194"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_other_home_state]": {
-      "seconds": 329.61,
-      "source": "ci-46749865194"
+      "seconds": 494.9,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_same]": {
       "seconds": 5477.64,
@@ -4167,8 +4167,8 @@
       "source": "local-proof-additions"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_probe_launch]": {
-      "seconds": 85.95,
-      "source": "ci-46807564232"
+      "seconds": 780.74,
+      "source": "local-dispatch-repair"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_probe_launch_depth14]": {
       "seconds": 278,
