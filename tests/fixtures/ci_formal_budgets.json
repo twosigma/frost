@@ -62,6 +62,9 @@
     },
     "local-fetch-queue-redesign": {
       "description": "Successful pytest call durations from fresh single-task invocations in the pinned frost image (frost:toolchain-linux) with no reuse, at most two concurrent tasks across separate containers, each capped at 14 GiB (all six tasks peaked below 0.6 GiB)."
+    },
+    "local-home-serial": {
+      "description": "Successful complete pinned-container runner invocations for coherence_home_serial, without reuse; measured durations and peak memory are recorded in formal/README.md."
     }
   },
   "measurements": {
@@ -1780,6 +1783,14 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_select_coh_work_select_prove]": {
       "seconds": 1.79,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_cover]": {
+      "seconds": 69,
+      "source": "local-home-serial"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_prove]": {
+      "seconds": 95,
+      "source": "local-home-serial"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_twin_home_twin_addr40]": {
       "seconds": 272.17,

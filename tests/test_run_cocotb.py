@@ -1518,9 +1518,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Timer interrupts in each cycle of a crypto instruction's ROB-head service "
                 f"and engine execution at VLEN {vlen}, with a handler that saves, changes "
                 "and restores vector state; forward and reverse SHA-512 beat-gap sweeps "
-                "at VLEN 128, younger ECALLs and dependent scalar reads for both SHA widths"
+                "at VLEN 128, WFI-gated and swept younger ECALLs and dependent scalar reads for both SHA widths"
             ),
-            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            verilator_extra_args=(
+                "-GVECTOR=1",
+                f"-GVLEN={vlen}",
+                "../verif/cocotb_tests/vector/crypto_irq.vlt",
+            ),
             extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
             rerun_after_reset=False,
             # VLEN 128 exercises interrupts between the two SHA-512 beats.
@@ -6965,6 +6969,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         include_in_pytest=False,
     ),
 }
+
+TEST_REGISTRY["vec_crypto_irq_gate_v256"] = replace(
+    TEST_REGISTRY["vec_crypto_irq_test_v256"],
+    description="WFI-gated younger ECALLs during all SHA forms at both element widths",
+    extra_env=(
+        ("COCOTB_MAX_CYCLES", "250000"),
+        ("EXTRA_CFLAGS", "-DCRYPTO_IRQ_GATES_ONLY=1"),
+        ("FROST_CRYPTO_IRQ_GATES_ONLY", "1"),
+    ),
+    include_in_pytest=False,
+)
 
 TEST_REGISTRY["memerr_test_seeded"] = replace(
     TEST_REGISTRY["memerr_test"],

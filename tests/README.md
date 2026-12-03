@@ -1891,7 +1891,25 @@ ascending sweep.
 At every VLEN it also requires a timer interrupt, an ECALL and a flush while
 each SHA form is active at both element widths. The program varies the younger
 ECALL distance, including an immediately following ECALL, and compares the
-handler snapshot and final result with the uninterrupted run. It reads v16
+handler snapshot and final result with the uninterrupted run. It additionally
+drains older stores with FENCE, then holds an older WFI ahead of each SHA
+form, four full-width NOPs and an ECALL.
+An adjacent ECALL or a software delay alone cannot guarantee overlap: the short
+single-group SHA-256 executor may finish before the younger trap is accepted.
+The bench waits until all six younger instructions are allocated and the five
+scalar instructions are complete, including the ECALL's exception, before
+asserting a globally masked software interrupt to wake WFI. The crypto
+instruction performs its usual operand and legality work at the ROB head.
+Fetch stalls therefore finish before the crypto
+instruction retires; the ready NOPs place ECALL acceptance inside its executor.
+The monitor requires this overlap once per form and element width, checks the
+faulting PC and cause, and retains every timer, beat-gap and distance-sweep
+requirement. The architectural program checks all 156 expected ECALLs. A distant
+timer permits standalone execution; a bench timeout rejects a missing software
+wake or exceptional completion.
+`vec_crypto_irq_gate_v256` runs just these six gated cases for focused checks
+and exception mutation controls; it is excluded from the default program shard.
+It reads v16
 after SHA-256 and v17 after SHA-512 without an intervening vector CSR read.
 The VLEN 128 and 256 programs share a
 separate CI shard, retaining the two-beat interrupt check and allowing room for
