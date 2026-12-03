@@ -59,6 +59,9 @@
     },
     "local-grant-line": {
       "description": "Successful pinned-container SBY elapsed seconds for the coherence_l1d_grant_line tasks introduced by 8ed2cb9e074381aa83e64b944884c19170929050, recorded in formal/README.md and test_l1d_grant_line_induction_contract. Where a task ran more than once with the same model and input profile, the slowest completed run is kept."
+    },
+    "local-home-serial": {
+      "description": "Successful complete pinned-container runner invocations for coherence_home_serial, without reuse; measured durations and peak memory are recorded in formal/README.md."
     }
   },
   "measurements": {
@@ -1773,6 +1776,14 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_select_coh_work_select_prove]": {
       "seconds": 1.79,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_cover]": {
+      "seconds": 69,
+      "source": "local-home-serial"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_prove]": {
+      "seconds": 95,
+      "source": "local-home-serial"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_twin_home_twin_addr40]": {
       "seconds": 272.17,
