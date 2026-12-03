@@ -419,6 +419,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fp_forward_wake", "delivery_bmc"): 7200,
     ("fp_forward_wake", "slot2_bmc"): 1800,
     ("fp_forward_wake", "slot2_cover"): 600,
+    ("fp_forward_wake", "slot2_prefix_cover"): 600,
+    ("fp_forward_wake", "slot2_program_bmc"): 1800,
+    ("fp_forward_wake", "slot2_program_cover"): 600,
+    ("fp_forward_wake", "slot2_reuse_bmc"): 1200,
+    ("fp_forward_wake", "slot2_reuse_cover"): 600,
     ("coherent_hart_cache_production", "bmc_bits0"): 900,
     ("coherent_hart_cache_production", "bmc_bits1"): 900,
     ("coherent_hart_cache_production", "bmc_bits2"): 900,
@@ -2093,6 +2098,11 @@ FORMAL_TARGETS = [
             "delivery_cover",
             "slot2_bmc",
             "slot2_cover",
+            "slot2_prefix_cover",
+            "slot2_program_bmc",
+            "slot2_program_cover",
+            "slot2_reuse_bmc",
+            "slot2_reuse_cover",
             "cover",
             "fifo_prove",
             "fifo_cover",
@@ -2732,8 +2742,22 @@ SBY_TASKS = [
     ("bmc_bits1", "Production cache maintenance with PTE RSW bits 1"),
     ("bmc_bits2", "Production cache maintenance with PTE RSW bits 2"),
     ("bmc_bits3", "Production cache maintenance with PTE RSW bits 3"),
-    ("slot2_bmc", "Bounded FP forwarding with arbitrary dispatch and slot-two memory"),
-    ("slot2_cover", "Slot-two memory dispatch and three-entry held FP offer witnesses"),
+    ("slot2_bmc", "Free-dispatch FP prefix and absence checks with slot-two memory"),
+    ("slot2_prefix_cover", "Prefix assertion enables and slot-two dispatch witnesses"),
+    (
+        "slot2_cover",
+        "Free-input slot-two dispatch and three-entry held-offer witnesses",
+    ),
+    (
+        "slot2_program_bmc",
+        "All FP forwarding assertions on a slot-two dispatch program",
+    ),
+    ("slot2_program_cover", "Program assertion enables, CDB words and held FP offers"),
+    ("slot2_reuse_bmc", "Allocation safety through the final killed-offer reuse"),
+    (
+        "slot2_reuse_cover",
+        "Allocation enable and killed-offer reuse within its safety bound",
+    ),
     ("move128_prove", "Off-head scalar move operand independence prove"),
     ("move128_cover", "Off-head scalar move operand independence cover"),
     ("move256_prove", "Off-head scalar move operand independence prove"),
@@ -7591,7 +7615,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence array equivalence four-way": 225,
         "Coherence array equivalence four-way URAM and promote": 270,
         "Coherence array reset promotion": 40,
-        "Floating-point slot-two memory": 65,
+        "Floating-point slot-two memory": 165,
         "Coherence store home free": 130,
         "Coherence store home free pressure": 255,
         "Coherence SC write-allocate proofs": 210,
@@ -7721,8 +7745,13 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("coherence_sc_wa", "sc_wa_general_cover", 601.15),
         ("coherence_store_home", "cover_free_siblings", 727.06),
         ("coherent_hart_cache", "coh_hart_maint_four_free_cover", 1209),
-        ("fp_forward_wake", "slot2_bmc", 375.64),
-        ("fp_forward_wake", "slot2_cover", 155.29),
+        ("fp_forward_wake", "slot2_bmc", 334.63),
+        ("fp_forward_wake", "slot2_prefix_cover", 68.67),
+        ("fp_forward_wake", "slot2_program_bmc", 631.84),
+        ("fp_forward_wake", "slot2_program_cover", 138.11),
+        ("fp_forward_wake", "slot2_reuse_bmc", 361.08),
+        ("fp_forward_wake", "slot2_reuse_cover", 85.94),
+        ("fp_forward_wake", "slot2_cover", 127.08),
         ("fp_forward_wake", "bmc", 1443.97),
         ("fp_forward_wake", "delivery_bmc", 2899.37),
         ("rs_payload_twin", "bmc_cdb", 1718.09),
@@ -13020,30 +13049,121 @@ def test_coherence_sc_wa_contract() -> None:
 
 
 def test_fp_slot2_model_and_witness_contract() -> None:
-    """Keep the memory lane free in the matching safety and reachability models."""
-    pair = [
-        formal_task_config("fp_forward_wake", task)
-        for task in ("slot2_bmc", "slot2_cover")
+    """Each safety model has enable covers at the same bound and no assumptions."""
+    assertions = "t:$check r:FLAVOR=assert %i"
+    covers = "t:$check r:FLAVOR=cover %i"
+    deferred = (
+        "c:*p_offer_rob_owner c:*p_offer_retained c:*p_station_offer_owner "
+        "c:*p_forward_word_lane0 c:*p_forward_word_lane1 c:*p_forward_service "
+        "c:*p_flush_covers_consumers"
+    )
+    early_covers = [
+        "c_slot2_mem_dispatch",
+        "c_both_mem_dispatch",
+        "c_dual_ext_cdb_contention",
+        "c_engine_issue_and_busy",
+        "c_engine_launch_transition",
+        "c_var_latency_mem_resp",
+        "c_wake",
+        "c_wake_with_early_load",
+        "c_consumer_forward",
+        "c_src1_forward_rows",
+        "c_src2_forward_rows",
+        "c_src3_forward_rows",
     ]
-    reads = [
-        [line for line in cfg["[script]"] if line.startswith("read_slang ")]
-        for cfg in pair
-    ]
-    assert reads[0] == reads[1]
-    assert len(reads[0]) == 1
-    assert "-DFP_FORWARD_SLOT2_MEM" in reads[0][0]
-    assert "-DFP_FORWARD_SLOT2 " in reads[0][0]
-    assert "-DFP_FORWARD_WITNESS" not in reads[0][0]
-    assert "-DFP_FORWARD_DELIVERY" not in reads[0][0]
-    for cfg, depth in zip(pair, ("12", "17")):
-        options = dict(line.split(maxsplit=1) for line in cfg["[options]"])
-        assert options["depth"] == depth
-        script = cfg["[script]"]
-        assert "select -assert-count 0 t:$check r:FLAVOR=assume %i" in script
-        assert "select -assert-count 20 t:$check r:FLAVOR=assert %i" in script
-        assert not any(
-            line.startswith(("connect ", "cutpoint ", "chformal ")) for line in script
-        )
+    early = " ".join(f"c:*{name}" for name in early_covers) + " %u" * 11
+    program_reads = []
+    for profile, depth, count, cover_count, define in (
+        ("slot2", 12, 16, 28, "PREFIX"),
+        ("slot2_program", 16, 20, 40, "PROGRAM"),
+        ("slot2_reuse", 20, 1, 2, "PROGRAM"),
+    ):
+        pair_reads = []
+        for mode in ("bmc", "cover"):
+            task = (
+                "slot2_prefix_cover"
+                if profile == "slot2" and mode == "cover"
+                else f"{profile}_{mode}"
+            )
+            cfg = formal_task_config("fp_forward_wake", task)
+            script = cfg["[script]"]
+            reads = [line for line in script if line.startswith("read_slang ")]
+            pair_reads.append(reads)
+            if define == "PROGRAM":
+                program_reads.append(reads)
+            assert len(reads) == 1
+            assert f"-DFP_FORWARD_SLOT2_{define} " in reads[0]
+            other_define = "PROGRAM" if define == "PREFIX" else "PREFIX"
+            assert f"-DFP_FORWARD_SLOT2_{other_define} " not in reads[0]
+            assert "-DFP_FORWARD_SLOT2_MEM " in reads[0]
+            assert "-DFP_FORWARD_SLOT2 " in reads[0]
+            assert "-DFP_FORWARD_WITNESS" not in reads[0]
+            assert "-DFP_FORWARD_DELIVERY" not in reads[0]
+            assert "select -assert-count 0 t:$check r:FLAVOR=assume %i" in script
+            assert f"select -assert-count {count} {assertions}" in script
+            assert f"select -assert-count 22 {covers}" in script
+            assert not any(
+                line.startswith(("connect ", "cutpoint ", "chparam "))
+                for line in script
+            )
+            changes = []
+            if profile == "slot2":
+                assert f"select -assert-count 23 {assertions}" in script
+                changes.append(f"chformal -assert -remove {deferred}")
+            if profile == "slot2_reuse":
+                assert f"select -assert-count 20 {assertions}" in script
+                changes.append(
+                    f"chformal -assert -remove {assertions} c:*p_no_reallocation %d"
+                )
+                if mode == "bmc":
+                    changes.append(f"chformal -cover -remove {covers}")
+            if mode == "cover":
+                if profile == "slot2":
+                    changes.append(f"chformal -cover -remove {covers} {early} %d")
+                elif profile == "slot2_reuse":
+                    changes.append(
+                        f"chformal -cover -remove {covers} c:*c_reuse_after_killed_offer %d"
+                    )
+                else:
+                    changes.append(
+                        "chformal -cover -remove c:*c_offer_three_entry_fifo_and_held c:*c_reuse_after_killed_offer"
+                    )
+                changes.append(f"chformal -assert -coverenable {assertions}")
+                assert f"select -assert-count {cover_count} {covers}" in script
+            assert [line for line in script if line.startswith("chformal ")] == changes
+            opts = dict(line.split(maxsplit=1) for line in cfg["[options]"])
+            assert opts["mode"] == mode
+            assert opts["depth"] == str(depth)
+            assert "skip" not in opts
+            if mode == "cover":
+                assert opts["vcd_sim"] == "on"
+        assert pair_reads[0] == pair_reads[1]
+    assert all(reads == program_reads[0] for reads in program_reads)
+    free_cover = formal_task_config("fp_forward_wake", "slot2_cover")
+    script = free_cover["[script]"]
+    read = next(line for line in script if line.startswith("read_slang "))
+    assert "-DFP_FORWARD_SLOT2_MEM " in read
+    for define in ("PREFIX", "PROGRAM", "WITNESS", "DELIVERY"):
+        assert f"-DFP_FORWARD_SLOT2_{define}" not in read
+        assert f"-DFP_FORWARD_{define} " not in read
+    assert f"select -assert-count 20 {assertions}" in script
+    assert f"select -assert-count 22 {covers}" in script
+    assert not any(
+        line.startswith(("connect ", "cutpoint ", "chformal ")) for line in script
+    )
+    assert "depth 17" in free_cover["[options]"]
+    # The three prefix facts are stronger than the seven removed implications.
+    harness = (Path(FORMAL_DIR) / "fp_forward_wake_formal.sv").read_text()
+    compact = re.sub(r"\s+", "", harness)
+    for label, predicate in (
+        ("no_offer", "!dut.gen_forward_contract.gen_tag[0].offer_q"),
+        ("no_registered_wake", "!dut.gen_forward_contract.gen_tag[0].wake_q"),
+        (
+            "no_forwarded_consumers",
+            "dut.u_fp_rs.gen_forward_source_checks.gen_producer[0].consumers_q=='0",
+        ),
+    ):
+        assert f"p_prefix_{label}:assert({predicate});" in compact
 
 
 def test_hart_maintenance_production_model() -> None:

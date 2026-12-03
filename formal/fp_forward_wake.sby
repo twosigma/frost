@@ -3,8 +3,13 @@ bmc wrapper bmc_read abc_frames
 bmc_cover wrapper bmc_read smt_cover
 delivery_bmc wrapper delivery_read abc_frames
 delivery_cover wrapper delivery_read smt_cover
-slot2_bmc wrapper slot2_read abc_frames
-slot2_cover wrapper slot2_read smt_cover
+slot2_bmc wrapper slot2_prefix_read abc_frames
+slot2_prefix_cover wrapper slot2_prefix_read smt_cover
+slot2_cover wrapper slot2_free_read smt_cover
+slot2_program_bmc wrapper slot2_program_read abc_frames
+slot2_program_cover wrapper slot2_program_read smt_cover
+slot2_reuse_bmc wrapper slot2_program_read slot2_reuse_checks abc_frames
+slot2_reuse_cover wrapper slot2_program_read slot2_reuse_checks smt_cover
 cover wrapper
 fifo_prove fifo fifo_rtl
 fifo_cover fifo_cov fifo_rtl
@@ -53,10 +58,28 @@ cover: depth 22
 slot2_bmc: mode bmc
 slot2_bmc: depth 12
 slot2_bmc: timeout 1800
+slot2_prefix_cover: mode cover
+slot2_prefix_cover: vcd_sim on
+slot2_prefix_cover: depth 12
+slot2_prefix_cover: timeout 600
 slot2_cover: mode cover
 slot2_cover: vcd_sim on
 slot2_cover: depth 17
 slot2_cover: timeout 600
+slot2_program_bmc: mode bmc
+slot2_program_bmc: depth 16
+slot2_program_bmc: timeout 1800
+slot2_program_cover: mode cover
+slot2_program_cover: vcd_sim on
+slot2_program_cover: depth 16
+slot2_program_cover: timeout 600
+slot2_reuse_bmc: mode bmc
+slot2_reuse_bmc: depth 20
+slot2_reuse_bmc: timeout 1200
+slot2_reuse_cover: mode cover
+slot2_reuse_cover: vcd_sim on
+slot2_reuse_cover: depth 20
+slot2_reuse_cover: timeout 600
 
 [engines]
 abc_frames: abc bmc3 -c
@@ -75,7 +98,9 @@ service_cover: btor btormc
 # freshness, dispatch, grant, or station lane assumptions enter these tasks.
 bmc_read: read_slang --top fp_forward_wake_formal --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF -DFP_FORWARD_WAKE_PROOF riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv fp_forward_wake_formal.sv
 delivery_read: read_slang --top fp_forward_wake_formal --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF -DFP_FORWARD_WAKE_PROOF -DFP_FORWARD_DELIVERY riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv fp_forward_wake_formal.sv
-slot2_read: read_slang --top fp_forward_wake_formal --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF -DFP_FORWARD_WAKE_PROOF -DFP_FORWARD_SLOT2 -DFP_FORWARD_SLOT2_MEM riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv fp_forward_wake_formal.sv
+slot2_prefix_read: read_slang --top fp_forward_wake_formal --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF -DFP_FORWARD_WAKE_PROOF -DFP_FORWARD_SLOT2 -DFP_FORWARD_SLOT2_MEM -DFP_FORWARD_SLOT2_PREFIX riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv fp_forward_wake_formal.sv
+slot2_free_read: read_slang --top fp_forward_wake_formal --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF -DFP_FORWARD_WAKE_PROOF -DFP_FORWARD_SLOT2 -DFP_FORWARD_SLOT2_MEM riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv fp_forward_wake_formal.sv
+slot2_program_read: read_slang --top fp_forward_wake_formal --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF -DFP_FORWARD_WAKE_PROOF -DFP_FORWARD_SLOT2 -DFP_FORWARD_SLOT2_MEM -DFP_FORWARD_SLOT2_PROGRAM riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv fp_forward_wake_formal.sv
 cover: read_slang --top fp_forward_wake_formal --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF -DFP_FORWARD_WAKE_PROOF -DFP_FORWARD_WITNESS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv fp_forward_wake_formal.sv
 credit: read_slang --top fp_forward_wake_formal --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF -DFP_FORWARD_CREDIT_PROOF riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv fp_forward_wake_formal.sv
 route: read_slang --top tomasulo_wrapper --single-unit -DSYNTHESIS -DFP_SHIM_ABSTRACT_PROOF -DFP_FORWARD_ROUTE_PROOF riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv int_muldiv_shim.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv fp_shim.sv tomasulo_wrapper.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv
@@ -89,11 +114,36 @@ wrapper: opt_clean -purge
 wrapper: opt -keepdc
 wrapper: prep -top fp_forward_wake_formal
 wrapper: select -assert-count 0 t:$check r:FLAVOR=assume %i
-wrapper: select -assert-count 20 t:$check r:FLAVOR=assert %i
+bmc_read: select -assert-count 20 t:$check r:FLAVOR=assert %i
+delivery_read: select -assert-count 20 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 20 t:$check r:FLAVOR=assert %i
+slot2_free_read: select -assert-count 20 t:$check r:FLAVOR=assert %i
+slot2_program_read: select -assert-count 20 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
 bmc_read: select -assert-count 14 t:$check r:FLAVOR=cover %i
 delivery_read: select -assert-count 18 t:$check r:FLAVOR=cover %i
-slot2_read: select -assert-count 17 t:$check r:FLAVOR=cover %i
+# The prefix absence checks imply the seven later obligations in these frames.
+slot2_prefix_read: select -assert-count 23 t:$check r:FLAVOR=assert %i
+slot2_prefix_read: chformal -assert -remove c:*p_offer_rob_owner c:*p_offer_retained c:*p_station_offer_owner c:*p_forward_word_lane0 c:*p_forward_word_lane1 c:*p_forward_service c:*p_flush_covers_consumers
+slot2_prefix_read: select -assert-count 16 t:$check r:FLAVOR=assert %i
+slot2_prefix_read: select -assert-count 22 t:$check r:FLAVOR=cover %i
+slot2_free_read: select -assert-count 22 t:$check r:FLAVOR=cover %i
+slot2_program_read: select -assert-count 22 t:$check r:FLAVOR=cover %i
+# Every retained assertion gets a cover of its exact clocked enable.
+slot2_prefix_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_slot2_mem_dispatch c:*c_both_mem_dispatch c:*c_dual_ext_cdb_contention c:*c_engine_issue_and_busy c:*c_engine_launch_transition c:*c_var_latency_mem_resp c:*c_wake c:*c_wake_with_early_load c:*c_consumer_forward c:*c_src1_forward_rows c:*c_src2_forward_rows c:*c_src3_forward_rows %u %u %u %u %u %u %u %u %u %u %u %d
+slot2_prefix_cover: chformal -assert -coverenable t:$check r:FLAVOR=assert %i
+slot2_prefix_cover: select -assert-count 28 t:$check r:FLAVOR=cover %i
+# The three-entry witness stays in the unrestricted slot2_cover model.
+slot2_program_cover: chformal -cover -remove c:*c_offer_three_entry_fifo_and_held c:*c_reuse_after_killed_offer
+slot2_program_cover: chformal -assert -coverenable t:$check r:FLAVOR=assert %i
+slot2_program_cover: select -assert-count 40 t:$check r:FLAVOR=cover %i
+# Extend the unchanged allocation assertion through the final reuse opportunity.
+slot2_reuse_checks: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_no_reallocation %d
+slot2_reuse_checks: select -assert-count 1 t:$check r:FLAVOR=assert %i
+slot2_reuse_bmc: chformal -cover -remove t:$check r:FLAVOR=cover %i
+slot2_reuse_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_reuse_after_killed_offer %d
+slot2_reuse_cover: chformal -assert -coverenable t:$check r:FLAVOR=assert %i
+slot2_reuse_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 smt_cover: memory_map -keepdc
 smt_cover: opt -keepdc
 abc_frames: memory_map -keepdc

@@ -206,17 +206,26 @@ the controller and data paths are outside this serializer proof. Equality
 of the pre-debit sums preserves the direct serializer's credit bound. The
 L1D and bridges job runs this task.
 
-`fp_forward_wake:slot2_bmc` passed in 375.64 seconds and `:slot2_cover`
-in 155.29 seconds, including invocation overhead. Their respective 1,800-
-and 600-second allowances exceed 2.2 times those measurements. The dedicated
-65-minute CI job uses convention (a): 2,400 seconds of task allowances plus
-600 seconds for setup is 76.9% of its limit. The 12-frame safety task reaches
-slot-two dispatch, engine issue, load return and the initial wake at frame 11.
-Six offer-guarded assertions and the consumer-flush assertion remain vacuous;
-the registered-wake and killed-offer reuse paths are also outside this bound.
-Nine of the 17 witnesses need frames 12–16: offer kills and survival, reuse,
-consumer flush, held FIFO entries and both registered CDB words. Those later
-states are witnessed but not safety-checked with slot-two memory by this task.
+The `fp_forward_wake:slot2_*` safety tasks each have assertion-enable
+covers at the same depth. The 12-frame free-input prefix uses 16 assertions;
+the 16-frame dispatch program retains all 20 original assertions; and a
+20-frame task extends the allocation assertion through killed-offer reuse.
+The separate 17-frame free-input cover retains the three-entry held-offer
+witness. See the slot-two coverage table below for the exact limits.
+Measurements include frontend and invocation overhead:
+
+| Task | Measured seconds | Allowance seconds |
+| --- | ---: | ---: |
+| `slot2_bmc` | 334.63 | 1,800 |
+| `slot2_prefix_cover` | 68.67 | 600 |
+| `slot2_program_bmc` | 631.84 | 1,800 |
+| `slot2_program_cover` | 138.11 | 600 |
+| `slot2_reuse_bmc` | 361.08 | 1,200 |
+| `slot2_reuse_cover` | 85.94 | 600 |
+| `slot2_cover` | 127.08 | 600 |
+
+The dedicated 165-minute CI job uses convention (a): 7,200 seconds of task
+allowances plus 600 seconds for setup is 78.8% of its limit.
 
 `coherent_hart_cache_production` passed all four 200-frame safety cases and
 the combined publication cover. The BMC measurements below each include
@@ -716,8 +725,8 @@ reservation station and rename checkpoint proofs, and the home's seat logic,
 210), Floating-point and vector memory (scalar FP forward-wake except the
 slot-two tasks, launch-squash,
 shim, engine-op and mutation proofs alongside the store-queue vector hold
-proofs, 210), Floating-point slot-two memory (the slot-two BMC and cover,
-40 minutes of allowances in a 65-minute job), Vector head MMU (all
+proofs, 210), Floating-point slot-two memory (three safety/enable-cover pairs and the
+free-input witness task, 120 minutes of allowances in a 165-minute job), Vector head MMU (all
 `vec_head_mmu` tasks, 140), and Other tasks
 (230, sized by its measured plan plus setup under 80%). Other tasks takes
 every task that no other job selects, so new small equivalence proofs and
@@ -761,7 +770,7 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 | Coherence array equivalence four-way | 4 | 9,900 + 600 = 10,500 | 10,800 | 225 |
 | Coherence array equivalence four-way URAM and promote | 5 | 12,000 + 600 = 12,600 | 12,960 | 270 |
 | Coherence array reset promotion | 2 | 1,200 + 600 = 1,800 | 1,920 | 40 |
-| Floating-point slot-two memory | 2 | 2,400 + 600 = 3,000 | 3,120 | 65 |
+| Floating-point slot-two memory | 7 | 7,200 + 600 = 7,800 | 7,920 | 165 |
 | Coherence store home free | 2 | 5,400 + 600 = 6,000 | 6,240 | 130 |
 | Coherence store home free pressure | 3 | 11,400 + 600 = 12,000 | 12,240 | 255 |
 | Coherence SC write-allocate proofs | 6 | 9,300 + 600 = 9,900 | 10,080 | 210 |
@@ -1180,7 +1189,7 @@ cycle; simulation asserts the last three. The split shadow select that
 | `rs_alloc_parallel` | The parallel search for the first and second free entries equals the serial search at depths 4, 8, 16, and 32 |
 | `rs_divide_gate` | The MUL divide gate and the six-entry FP station's engine gate. The model requires busy on the clock after an unsquashed engine issue. Busy can clear on any later clock and can rise only after such an issue. The wrapper checks these transitions at the FP station’s busy input in simulation and both bounded wrapper tasks. `fp_gate_prove` checks the presented opcode against the gate using the real opcode RAM. `fp_gate_cover` reaches a pipelined FMA bypassing a waiting engine operation, engine release and a squashed launch. |
 | `fp_engine_op_class` | Unbounded one-step proof with zero assumptions over every `instr_op_e` bit pattern for John Goodacre's pipelined scalar FP execution design: `reservation_station` (`DIVIDE_ISSUE_GATE=1`, `FP_ENGINE_GATE=1`) and `fp_shim` (`PIPELINE=1`) classify every opcode identically between the engine gate (`dispatch_is_divide`, `dispatch_is_divide_2`) and the shim (`eng_issue`, `!is_pipe_op`). `cover` reaches pipelined, engine, `FMADD_D`, and `FDIV_D` opcodes. |
-| `fp_forward_wake` | **Partly addressed:** sustained arbitrary dispatch combined with repair/recovery remains unproved, and the 12-frame slot-two safety task does not exercise post-wake offer, CDB-word or consumer-flush obligations. `slot2_bmc` retains all 20 assertions with arbitrary per-cycle slot-two memory dispatch, primary dispatch, ready operands, stalls and load responses, but only 13 assertions are nonvacuous: the six offer-guarded checks and the consumer-flush check cannot exercise their data in this prefix. The initial wake is first reachable at frame 11; registered-wake exclusion and reuse after a killed offer also need later frames. `slot2_cover` uses the same input model through 17 frames. Neither adds assumptions. A 17-frame safety attempt was stopped after 872.81 seconds while solving frame 12; frames 0–11 had passed without a counterexample. There is no production second FP compute lane: [dispatch](../hw/rtl/cpu_and_mem/cpu/tomasulo/dispatch/README.md) serializes FP compute in slot two, and `tomasulo_wrapper.sv` wires `fp_rs_dispatch_to_rs_2` to zero. Driving its unused input would not witness a second producer; enabling one requires a functional RTL change, outside formal-only guards. The 15-frame `bmc` (5,400 s) varies dispatch across `FMADD_D`, `FDIV_D`, `FADD_S`, `FSQRT_D`, and FP loads, with consecutive producers on the first FP dispatch lane, competing completion sources, and variable memory load latency/data. The 20-frame `delivery_bmc` (7,200 s) drives an older load, consecutive FP operations, competing completions, done-repair bypass inputs (`i_bypass_valid_1..3` / `i_bypass_tag_1..3` matching `done_prev`), `i_backend_recovery_hold`, `i_flush_after_head_commit`, `i_trap_taken`, and free slot-2 branch updates (`i_branch_update`) with free issue stalls, load returns, and CDB timing; `delivery_cover` uses the same input model (combining repair/recovery inputs with sustained arbitrary dispatch in `bmc` timed out on frame 14 at 4,800 s, and enabling `i_mem_rs_dispatch_2` via `FP_FORWARD_SLOT2_MEM` in `delivery_bmc` timed out on frame 19 at 2,400 s; both combinations remain deferred). The wrapper safety checks are bounded from reset. `bmc` and `delivery_bmc` track an offer to the registered CDB or a covering flush, ROB ownership and tag reuse, the FP issue gates, done-repair interaction with `fp_dispatch_pending` (in `delivery_bmc`), and exclusion on both merged wakeup lanes for all three sources. `cover` reaches consumed offers, both result lanes, load wakeup, recovery and reuse. `fifo_prove` follows an arbitrarily selected offer by physical FIFO position until service or squash, even with duplicate input tags. `route_prove` checks retention across unlimited arbitration stalls and the word on the registered lane after a grant. `route_cover` reaches a held grant and both registered lanes. `bmc_cover` (depth 15, 14 covers) and `delivery_cover` (depth 20, 18 covers) witness the registered wake, engine-issue (`c_engine_issue_and_busy`) and reuse covers under the same defines and bounds as `bmc` and `delivery_bmc`; `delivery_cover` also reaches done-repair (`c_fp_pending_done_repair`), the recovery stall (`c_backend_recovery_hold_blocks_fp`) and a slot-two branch update (`c_slot2_branch_update`). No cover requires a taken trap. The older held-offer witnesses require one queued FIFO entry in `bmc_cover` and two in `delivery_cover`. `slot2_cover` retains those base-model predicates and adds distinct covers for slot-two memory dispatch, simultaneous memory dispatch in both slots, and a held offer with at least three real shim FIFO entries. Its 17 covers all pass; the three-entry predicate fires at frame 16 (the preceding state has FIFO count three, a held live watched offer and no kill). Eight other post-wake witnesses first occur at frames 12–14; all nine, including the three-entry state, are beyond the 12-frame `slot2_bmc` bound. The production split-router intent and the one-versus-two memory capacity checks are driven consistently with the selected dispatch classes. `fifo_cover` (depth 20) witnesses full occupancy, service pop and head delivery for `fifo_prove`; unbounded `credit_prove` (with `cutpoint w:dut.fp_pipe_busy`) and `credit_cover` (depth 6) prove and witness `p_route_pipeline_credit`; and unbounded `service_prove` (depth 2) and `service_cover` (depth 45, `skip 43`) compose the real `fp_shim`, `fu_cdb_adapter`, `cdb_arbiter`, and registered two-lane CDB output stage to prove both the tight slot-6 service bound (`services_q <= 17`) and `p_forward_service` (`services_q < 36`) while witnessing `services_q == 17`. |
+| `fp_forward_wake` | **Partly addressed:** post-wake slot-two memory safety is checked on a short dispatch program through 16 frames, with allocation extended through 20. Unrestricted dispatch beyond the 12-frame prefix, three-entry held-offer safety, and sustained arbitrary dispatch combined with repair/recovery remain unproved. `slot2_bmc` keeps 13 original assertions and proves three stronger absence facts for the seven original implications whose data cannot be reached in this prefix. `slot2_program_bmc` retains all 20 original assertions through 16 frames; `slot2_reuse_bmc` extends the unchanged allocation assertion through 20 frames. Each safety task has a matching cover task at the same depth, including a generated cover of every active assertion's exact enable. Neither adds assumptions or imports another task's assertions. See the slot-two coverage table below for the input scope, implication argument and trigger witnesses. There is no production second FP compute lane: [dispatch](../hw/rtl/cpu_and_mem/cpu/tomasulo/dispatch/README.md) serializes FP compute in slot two, and `tomasulo_wrapper.sv` wires `fp_rs_dispatch_to_rs_2` to zero. Driving its unused input would not witness a second producer; enabling one requires a functional RTL change, outside formal-only guards. The 15-frame `bmc` (5,400 s) varies dispatch across `FMADD_D`, `FDIV_D`, `FADD_S`, `FSQRT_D`, and FP loads, with consecutive producers on the first FP dispatch lane, competing completion sources, and variable memory load latency/data. The 20-frame `delivery_bmc` (7,200 s) drives an older load, consecutive FP operations, competing completions, done-repair bypass inputs (`i_bypass_valid_1..3` / `i_bypass_tag_1..3` matching `done_prev`), `i_backend_recovery_hold`, `i_flush_after_head_commit`, `i_trap_taken`, and free slot-2 branch updates (`i_branch_update`) with free issue stalls, load returns, and CDB timing; `delivery_cover` uses the same input model (combining repair/recovery inputs with sustained arbitrary dispatch in `bmc` timed out on frame 14 at 4,800 s, and enabling `i_mem_rs_dispatch_2` via `FP_FORWARD_SLOT2_MEM` in `delivery_bmc` timed out on frame 19 at 2,400 s; both combinations remain deferred). The wrapper safety checks are bounded from reset. `bmc` and `delivery_bmc` track an offer to the registered CDB or a covering flush, ROB ownership and tag reuse, the FP issue gates, done-repair interaction with `fp_dispatch_pending` (in `delivery_bmc`), and exclusion on both merged wakeup lanes for all three sources. `cover` reaches consumed offers, both result lanes, load wakeup, recovery and reuse. `fifo_prove` follows an arbitrarily selected offer by physical FIFO position until service or squash, even with duplicate input tags. `route_prove` checks retention across unlimited arbitration stalls and the word on the registered lane after a grant. `route_cover` reaches a held grant and both registered lanes. `bmc_cover` (depth 15, 14 covers) and `delivery_cover` (depth 20, 18 covers) witness the registered wake, engine-issue (`c_engine_issue_and_busy`) and reuse covers under the same defines and bounds as `bmc` and `delivery_bmc`; `delivery_cover` also reaches done-repair (`c_fp_pending_done_repair`), the recovery stall (`c_backend_recovery_hold_blocks_fp`) and a slot-two branch update (`c_slot2_branch_update`). No cover requires a taken trap. The older held-offer witnesses require one queued FIFO entry in `bmc_cover` and two in `delivery_cover`. `slot2_program_cover` reaches slot-two memory dispatch, simultaneous memory dispatch in both slots, source forwarding, engine launch, offer kills and survival, consumer flush, a held offer with a queued FIFO entry, and both nonzero CDB words within the 16-frame safety bound. `slot2_reuse_cover` reaches killed-offer reuse within its 20-frame allocation check. `slot2_cover` retains the free-input witnesses, including a held live offer with at least three real shim FIFO entries; its later traces are reachability evidence only. The production split-router intent and the one-versus-two memory capacity checks are driven consistently with the selected dispatch classes. `fifo_cover` (depth 20) witnesses full occupancy, service pop and head delivery for `fifo_prove`; unbounded `credit_prove` (with `cutpoint w:dut.fp_pipe_busy`) and `credit_cover` (depth 6) prove and witness `p_route_pipeline_credit`; and unbounded `service_prove` (depth 2) and `service_cover` (depth 45, `skip 43`) compose the real `fp_shim`, `fu_cdb_adapter`, `cdb_arbiter`, and registered two-lane CDB output stage to prove both the tight slot-6 service bound (`services_q <= 17`) and `p_forward_service` (`services_q < 36`) while witnessing `services_q == 17`. |
 | `rs_dispatch_defer` | Dispatch's six CDB-deferral decisions equal the reference equations, with and without insertion-time repair (`bmc_repair`) |
 | `rs_issue2_selector` | The second issue port's balanced selector equals a serial scan at 16 entries |
 | `rs_indexed_deferred_fold` | In allocation-indexed stations, the allocation tokens are one-hot and cover every pending delivery, and the shared repair/deferred buses and factored selects give the same write enables and data as the serial priority; unbounded at the INT, MEM, and MUL sizes and with three sources. It removes the payload RAMs and output logic, so it covers the write decisions, not the whole station |
@@ -1325,6 +1334,91 @@ and a `satp` write followed by its delayed flush. Both tasks run in Tomasulo
 wrapper. The SBY and runner limits are 180 seconds for `bmc` and 360 seconds
 for `cover`. BMC uses ABC and replays failures with Boolector to report
 the failing assertion.
+
+#### Slot-two memory forwarding scope and trigger witnesses
+
+`slot2_bmc` and `slot2_prefix_cover` retain arbitrary per-cycle primary and
+slot-two dispatch, operand readiness, dependencies, stalls, load responses
+and data. Through frames 0–11, the initial wake is reachable only at frame
+11. The task proves `p_prefix_no_offer`, `p_prefix_no_registered_wake` and
+`p_prefix_no_forwarded_consumers` on every active cycle. The first fact
+implies all six original `offer_q`-guarded checks in this prefix; the last
+implies `p_flush_covers_consumers`, since its checked vector is zero. These
+stronger assertions replace those seven implications only in the prefix
+pair. The other 13 original assertions remain unchanged.
+
+`slot2_program_bmc` and `slot2_program_cover` use the same production DUT
+and all 20 original assertions through frames 0–15. The driver offers an
+initial load, optionally with a second allocation; an FP producer at cycle
+2–5, chosen at reset; its consumer on the next cycle; optional FP operations
+on the following two cycles; and a final allocation at cycle 18, reached
+only by the reuse pair. The second allocation class remains free, including
+a load. Consumer dependencies independently select the three operands of
+tag 1. Flushes, stalls, commit
+permission, engine latency, memory responses, operation choices and data
+remain free each cycle. The repair/recovery extensions of `delivery_bmc`
+are not enabled. `slot2_reuse_bmc` uses exactly this input model and extends
+only `p_no_reallocation` through frame 19, reaching reuse after a killed
+offer. It assumes none of the other assertions. The other 19 assertions
+are checked only through frame 15 in this program.
+
+The three companion cover tasks generate covers of every retained
+assertion's exact clocked enable with `chformal -assert -coverenable`. The
+program cover has 20 native covers plus 20 enable covers; the prefix has
+12 plus 16; the reuse
+cover has one native reuse cover plus its allocation-enable cover. Covers
+with identical predicates may merge during lowering. Native covers require
+real forwarding on each source, registered wake, engine launch, nonempty
+consumer flush, offer kill, and both nonzero CDB words. Reuse is covered
+with the allocation assertion at depth 20.
+
+The separate `slot2_cover` retains all 22 free-input witnesses at depth 17,
+including the original three-entry held-offer predicate at frame 16. The
+predicate requires a live watched offer, a held result, no kill, and at
+least three real shim FIFO entries. It is not reachable within the short
+program's 20 frames. These free-input traces do not extend the 12-frame
+free-input safety result. Three-entry held-offer safety and unrestricted
+post-wake dispatch remain unproved; a 17-frame free-input state partition
+exhausted its 1,800-second limit while checking frame 14.
+
+Frames below are first reachable solver frames. Each enable cover is
+generated directly from the named assertion, with the same clock and
+enable; additional native predicates exercise its substantive state.
+A dash denotes an implication replaced by a proved prefix absence fact.
+
+| Assertion | Prefix enable (depth 12) | Program enable (depth 16) | Additional witness |
+| --- | ---: | ---: | --- |
+| `p_engine_available` | 5 | 8 |  |
+| `p_engine_busy_transition` | 2 | 2 | `c_engine_launch_transition`: 9 |
+| `p_engine_class` | 5 | 6 |  |
+| `p_flush_covers_consumers` | — | 2 | `c_flush_forwarded_consumer`: 13 |
+| `p_forward_service` | — | 13 |  |
+| `p_forward_word_lane0` | — | 15 | `c_word_lane0`: 15 |
+| `p_forward_word_lane1` | — | 15 | `c_word_lane1`: 15 |
+| `p_fresh_fp_issue` | 5 | 6 |  |
+| `p_no_reallocation` | 2 | 2 | `c_reuse_after_killed_offer`: 19 in the depth-20 reuse pair |
+| `p_offer_retained` | — | 13 | `c_offer_queued_fifo_and_held`: 15 |
+| `p_offer_rob_owner` | — | 13 |  |
+| `p_pipeline_credit` | 5 | 6 |  |
+| `p_pipeline_fresh_tag` | 5 | 6 |  |
+| `p_src1_exclusive` | 2 | 2 | `c_src1_forward_rows`: 12 |
+| `p_src2_exclusive` | 2 | 2 | `c_src2_forward_rows`: 12 |
+| `p_src3_exclusive` | 2 | 2 | `c_src3_forward_rows`: 12 |
+| `p_station_offer_owner` | — | 13 |  |
+| `p_wake_excludes_lane0` | 11 | 12 | `c_previous_wake`: 13 |
+| `p_wake_excludes_lane1` | 11 | 12 | `c_previous_wake`: 13 |
+| `p_wake_has_issuer` | 11 | 12 |  |
+| `p_prefix_no_forwarded_consumers` | 2 | — | Proved absence in the free prefix |
+| `p_prefix_no_offer` | 2 | — | Proved absence in the free prefix |
+| `p_prefix_no_registered_wake` | 2 | — | Proved absence in the free prefix |
+
+The depth-20 reuse pair also reaches the enable of `p_no_reallocation`
+at frame 2. Its native reuse predicate reaches frame 19. The same
+input model is used for the 16-frame program pair; no assertion is
+assumed in any of these tasks. Raw BTOR witness replay independently
+checked the initial wake, all three source-forward predicates, engine
+launch, registered wake, nonempty consumer flush, both nonzero CDB
+words, killed-offer reuse and the free-input three-entry held offer.
 
 ### Load and store queues
 
