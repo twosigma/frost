@@ -863,11 +863,13 @@ module register_alias_table (
 
 `ifdef FORMAL
 
-  initial assume (!i_rst_n);
-
   reg f_past_valid;
   initial f_past_valid = 1'b0;
   always @(posedge i_clk) f_past_valid <= 1'b1;
+
+  always_comb begin
+    if (!f_past_valid) assume (!i_rst_n);
+  end
 
   // Force reset to deassert after the initial cycle
   always @(posedge i_clk) begin
@@ -974,10 +976,26 @@ module register_alias_table (
   // Combinational properties (asserts, active when i_rst_n)
   // -------------------------------------------------------------------------
 
+  logic f_ckpts_x0_clear, f_ckpts_own_dest_non_x0;
+  always_comb begin
+    f_ckpts_x0_clear        = 1'b1;
+    f_ckpts_own_dest_non_x0 = 1'b1;
+    for (int c = 0; c < NumCheckpoints; c++) begin
+      if (checkpoint_valid[c]) begin
+        if (u_ckpt_rat_snapshot.ram[c][ReorderBufferTagWidth+1]) f_ckpts_x0_clear = 1'b0;
+        if (u_ckpt_metadata.ram[c][CheckpointMetaRasEnd] &&
+            u_ckpt_metadata.ram[c][CheckpointMetaRasEnd+1+:RegAddrWidth] == '0)
+          f_ckpts_own_dest_non_x0 = 1'b0;
+      end
+    end
+  end
+
   always @(posedge i_clk) begin
     if (i_rst_n) begin
       // INT RAT x0 is never valid (hardwired zero invariant)
       p_x0_never_valid : assert (!int_rat_valid[0]);
+      p_ckpts_x0_never_valid : assert (f_ckpts_x0_clear);
+      p_ckpts_own_dest_not_x0 : assert (f_ckpts_own_dest_non_x0);
 
       // Source lookup for x0 always returns renamed=0, value=0
       p_x0_src1_not_renamed : assert (i_int_src1_addr != '0 || !o_int_src1.renamed);
@@ -1141,6 +1159,8 @@ module register_alias_table (
 
       // All checkpoints in use (exhaustion)
       cover_ckpt_exhaustion : cover (checkpoint_valid == {NumCheckpoints{1'b1}});
+      cover_ckpt_exhaustion_unavail :
+      cover (!o_checkpoint_available && (checkpoint_valid == {NumCheckpoints{1'b1}}));
 
       cover_ckpt_save : cover (i_checkpoint_save);
 

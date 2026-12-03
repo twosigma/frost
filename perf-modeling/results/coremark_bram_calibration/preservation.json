@@ -1,0 +1,45 @@
+{
+  "after": {
+    "cycles": 190556,
+    "ipc": 1.1902065534541026,
+    "retired_uops": 226801
+  },
+  "after_source_sha256": "2e9cab6f07d8c746912ddcc6caeb475a1c6e4ec7be7b7512a0c9b1efa02370e2",
+  "all_replay_counters_unchanged": true,
+  "before": {
+    "cycles": 190556,
+    "ipc": 1.1902065534541026,
+    "retired_uops": 226801
+  },
+  "before_source_sha256": "eb2894bf643d272596f3976dfd38192670f9f1a03e249cebdfe506927c658d3c",
+  "instruction_stream": {
+    "artifacts": {
+      "sw.bin_sha256": "d302c201b8c51254daa87617b5274564785d57b7d13c2171d249183feaa26abd",
+      "sw.elf_sha256": "7b326d0c1bc9e4d316bab60432a0da2b810576ee804975b2fbd852f4b7969600"
+    },
+    "benchmark": "coremark",
+    "instructions": 226801,
+    "memory_tier": "bram",
+    "rtl_commit": "d6e36f40d967ad03926a4312dd9bc5b06ee244a0",
+    "run_number": 1,
+    "schema": "frost-instructions-v1",
+    "sha256": "fa56f9eca410ea8324fe830a913c820191a21bb89f3c5d6b0a7b7b7a893968a9",
+    "start_pc": 23684,
+    "stop_pc": 23688
+  },
+  "ipc_error_after": 0.053742731795377585,
+  "ipc_error_before": 0.053742731795377585,
+  "rtl": {
+    "cycles": 200797,
+    "dispatched_uops": 239424,
+    "event_counts": {
+      "axi_request": 11674,
+      "axi_response": 11673,
+      "dispatch": 139422,
+      "meta": 1,
+      "retire": 128459
+    },
+    "ipc": 1.1295039268514968,
+    "retired_uops": 226801
+  }
+}

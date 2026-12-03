@@ -35,6 +35,13 @@ module coherent_lq_address_store #(
     output logic [XLEN-1:0] o_read_data,
     output logic [4:0] o_read_class,
     output logic [4:0] o_write_class
+`ifdef FORMAL
+`ifdef COHERENT_LQ_REG_SECTOR_PROOF
+    ,
+    output logic [DEPTH*(riscv_pkg::PhysAddrBits-5)-1:0] o_f_payload_sector_flat,
+    output logic [DEPTH-1:0] o_f_payload_high_zero
+`endif
+`endif
 );
   function automatic logic [4:0] classify(input logic [XLEN-1:0] addr);
     classify = {riscv_pkg::pma_pbmt_alias_ok(addr), riscv_pkg::pma_writethrough_ok(addr),
@@ -48,6 +55,15 @@ module coherent_lq_address_store #(
   always_ff @(posedge i_clk)
     if (i_write_enable) payload[i_write_address] <= {o_write_class, i_write_data};
   assign {o_read_class, o_read_data} = payload[i_read_address];
+`ifdef FORMAL
+`ifdef COHERENT_LQ_REG_SECTOR_PROOF
+  for (genvar fi = 0; fi < DEPTH; fi++) begin : gen_f_payload_addr
+    assign o_f_payload_sector_flat[fi*(riscv_pkg::PhysAddrBits-5)+:(riscv_pkg::PhysAddrBits-5)] =
+        payload[fi][riscv_pkg::PhysAddrBits-1:5];
+    assign o_f_payload_high_zero[fi] = (payload[fi][XLEN-1:riscv_pkg::PhysAddrBits] == '0);
+  end
+`endif
+`endif
 `ifndef SYNTHESIS
 `ifdef FORMAL
   wire sim_reset_seen_q = 1'b1;

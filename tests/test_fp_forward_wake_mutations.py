@@ -49,6 +49,16 @@ _WITNESS_FLUSH: tuple[tuple[str, str], ...] = (
     ),
     ("(* anyseq *) logic pick_vector;", "wire pick_vector = 0;"),
 )
+_DELIVERY_EXTRA_ZERO: tuple[tuple[str, str], ...] = (
+    ("(* anyseq *) logic use_stale_done;", "wire use_stale_done = 0;"),
+    ("(* anyseq *) logic recovery_hold;", "wire recovery_hold = 0;"),
+    ("(* anyseq *) logic flush_after_head_any;", "wire flush_after_head_any = 0;"),
+    ("(* anyseq *) logic [1:0] slot2_kind;", "wire [1:0] slot2_kind = 0;"),
+    ("(* anyseq *) logic br_resolve_go;", "wire br_resolve_go = 0;"),
+    ("(* anyseq *) logic br_taken;", "wire br_taken = 0;"),
+    ("(* anyseq *) logic br_mispred;", "wire br_mispred = 0;"),
+    ("(* anyseq *) logic trap_taken_any;", "wire trap_taken_any = 0;"),
+)
 _DELIVERY_FRESH: tuple[tuple[str, str], ...] = (
     ("(* anyseq *)logic [1:0] delay_choice;", "wire [1:0] delay_choice = 0;"),
     (
@@ -60,7 +70,7 @@ _DELIVERY_FRESH: tuple[tuple[str, str], ...] = (
         "(* anyseq *) logic [2:0] waits_for_producer;",
         "wire [2:0] waits_for_producer = 0;",
     ),
-)
+) + _DELIVERY_EXTRA_ZERO
 _DELIVERY_ALLOCATE: tuple[tuple[str, str], ...] = (
     ("(* anyseq *)logic [1:0] delay_choice;", "wire [1:0] delay_choice = 0;"),
     (
@@ -72,7 +82,7 @@ _DELIVERY_ALLOCATE: tuple[tuple[str, str], ...] = (
         "(* anyseq *) logic [2:0] waits_for_producer;",
         "wire [2:0] waits_for_producer = 7;",
     ),
-)
+) + _DELIVERY_EXTRA_ZERO
 _DELIVERY_BUSY: tuple[tuple[str, str], ...] = (
     ("(* anyseq *)logic [1:0] delay_choice;", "wire [1:0] delay_choice = 0;"),
     (
@@ -84,7 +94,7 @@ _DELIVERY_BUSY: tuple[tuple[str, str], ...] = (
         "(* anyseq *) logic [2:0] waits_for_producer;",
         "wire [2:0] waits_for_producer = 0;",
     ),
-)
+) + _DELIVERY_EXTRA_ZERO
 
 
 @dataclass(frozen=True)
@@ -454,7 +464,7 @@ def _prepare_sby(proof: Path, mutation: Mutation) -> None:
             script = _replace_once(
                 script,
                 "\ncover: select -assert-count 10 t:$check r:FLAVOR=cover %i\n",
-                "\ncover: select -assert-count 11 t:$check r:FLAVOR=cover %i\n",
+                "\ncover: select -assert-count 15 t:$check r:FLAVOR=cover %i\n",
             )
     else:
         script = _replace_once(script, f"\n{tag}: mode prove\n", f"\n{tag}: mode bmc\n")

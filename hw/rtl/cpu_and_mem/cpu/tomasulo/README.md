@@ -16,8 +16,8 @@ the vector unit. The integer station issues two operations per cycle to two
 ALUs, with branches and JALR only on the first. Every other station issues
 one. Up to five operations can therefore start in one cycle. A result on
 either CDB lane can wake a waiting RS entry and let it issue in the same
-cycle. INT_RS and MEM_RS also accept a staged load result through an idle
-lane before its registered CDB broadcast. INT_RS, MEM_RS and MUL_RS also
+cycle. INT_RS, MEM_RS and FP_RS also accept a staged load result through an
+idle lane before its registered CDB broadcast. INT_RS, MEM_RS and MUL_RS also
 wake entries from the ALU operations in INT_RS's two stage-2 registers and
 take the ALU results, so an operation that depends on a single-cycle integer
 result issues in the cycle after its producer.

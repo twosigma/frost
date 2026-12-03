@@ -36,14 +36,14 @@ resume: chformal -assert -remove c:wfi_guard.p_retirement_*
 resume: chformal -cover -remove c:wfi_guard.c_retirement_*
 
 # The retirement reference permits arbitrary holds and WFI completion state.
-retirement: chformal -assert -remove c:wfi_guard.p_wfi_arm_passes_slot1_gate
+retirement: chformal -assert -remove c:wfi_guard.p_wfi_*
 retirement: chformal -assume -remove c:wfi_guard.a_*
 retirement: chformal -cover -remove c:wfi_guard.c_wfi_*
 
 prep -top cpu_ooo -flatten
-resume: select -assert-count 1 t:$check r:FLAVOR=assert %i
-resume: select -assert-count 2 t:$check r:FLAVOR=assume %i
-resume: select -assert-count 3 t:$check r:FLAVOR=cover %i
+resume: select -assert-count 8 t:$check r:FLAVOR=assert %i
+resume: select -assert-count 3 t:$check r:FLAVOR=assume %i
+resume: select -assert-count 9 t:$check r:FLAVOR=cover %i
 retirement: select -assert-count 2 t:$check r:FLAVOR=assert %i
 retirement: select -assert-none t:$check r:FLAVOR=assume %i
 retirement: select -assert-none t:$assume

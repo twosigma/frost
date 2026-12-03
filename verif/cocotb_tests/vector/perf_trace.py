@@ -15,6 +15,7 @@
 """Capture vector service and memory handshakes in benchmark sscratch windows."""
 
 import csv
+import os
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ async def capture(dut: Any, clock: Any, path: str) -> None:
     vmu = unit.u_vmu
     integer = engine.u_int_exec
     fp = engine.u_fp_exec
+    crypto = engine.u_crypto_exec
     rob = cpu.u_tomasulo.u_rob
     lq = cpu.u_tomasulo.u_lq
     sq = cpu.u_tomasulo.u_sq
@@ -38,6 +40,10 @@ async def capture(dut: Any, clock: Any, path: str) -> None:
         "head_pc": rob.head_pc,
         "head_tag": rob.head_idx,
         "commit": rob.o_commit_valid_raw,
+        "retire0": cpu.dbg_rob_commit_reg_valid,
+        "retire0_pc": cpu.dbg_rob_commit_reg_pc,
+        "retire1": cpu.dbg_rob_commit_2_reg_valid,
+        "retire1_pc": cpu.dbg_rob_commit_2_reg_pc,
         "hm_state": hm.state_q,
         "hm_insn": hm.insn_q,
         "head_mem": hm.i_head_is_vmem,
@@ -58,6 +64,10 @@ async def capture(dut: Any, clock: Any, path: str) -> None:
         "int_insn": integer.insn_q,
         "fp_state": fp.state,
         "fp_insn": fp.insn_q,
+        "crypto_state": crypto.state,
+        "crypto_insn": crypto.insn_q,
+        "crypto_sew": crypto.sew_q,
+        "crypto_word": crypto.word_q,
         "vmu_state": vmu.issue_state_q,
         "vmu_cmd": vmu.i_cmd_valid,
         "vmu_done": vmu.o_done,
@@ -74,6 +84,11 @@ async def capture(dut: Any, clock: Any, path: str) -> None:
         "lq_empty": lq.o_empty,
         "sq_req": sq.o_mem_write_en,
     }
+    markers = {
+        int(value, 0)
+        for value in os.environ.get("FROST_VEC_PERF_TRACE_MARKERS", "").split(",")
+        if value.strip()
+    }
     with Path(path).open("w", buffering=65536) as output:
         writer = csv.writer(output)
         writer.writerow(["cycle", "marker", *signals])
@@ -82,7 +97,7 @@ async def capture(dut: Any, clock: Any, path: str) -> None:
             await RisingEdge(clock)
             await ReadOnly()
             marker = int(csr.sscratch.value)
-            if not marker:
+            if not marker or (markers and marker not in markers):
                 continue
             samples += 1
             assert samples < 2_000_000, (

@@ -36,10 +36,12 @@ fifo_cov: mode cover
 fifo_cov: depth 20
 bmc: mode bmc
 bmc: depth 15
+bmc: timeout 5400
 bmc_cover: mode cover
 bmc_cover: depth 15
 delivery_bmc: mode bmc
 delivery_bmc: depth 20
+delivery_bmc: timeout 7200
 delivery_cover: mode cover
 delivery_cover: depth 20
 cover: mode cover
@@ -77,8 +79,8 @@ wrapper: prep -top fp_forward_wake_formal
 wrapper: select -assert-count 0 t:$check r:FLAVOR=assume %i
 wrapper: select -assert-count 20 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
-bmc_read: select -assert-count 11 t:$check r:FLAVOR=cover %i
-delivery_read: select -assert-count 11 t:$check r:FLAVOR=cover %i
+bmc_read: select -assert-count 14 t:$check r:FLAVOR=cover %i
+delivery_read: select -assert-count 18 t:$check r:FLAVOR=cover %i
 smt_cover: memory_map -keepdc
 smt_cover: opt -keepdc
 abc_frames: memory_map -keepdc
@@ -121,7 +123,7 @@ fifo_rtl: hierarchy -top fp_forward_fifo_formal
 fifo_rtl: script free_undefined.ys
 fifo_rtl: prep -top fp_forward_fifo_formal -flatten
 fifo_rtl: select -assert-count 8 t:$check r:FLAVOR=assert %i
-fifo_rtl: select -assert-count 3 t:$check r:FLAVOR=cover %i
+fifo_rtl: select -assert-count 4 t:$check r:FLAVOR=cover %i
 fifo_rtl: select -assert-count 0 t:$check r:FLAVOR=assume %i
 # Prove the slot-6 service bound (services_q <= 17 and < ServiceLimit = 36)
 # unboundedly across the real fp_shim, fu_cdb_adapter, cdb_arbiter, and

@@ -6,7 +6,7 @@ cover
 prove: mode prove
 prove: depth 8
 cover: mode cover
-cover: depth 24
+cover: depth 72
 multiclock on
 
 [engines]
@@ -20,7 +20,7 @@ prep -top nic_diag_formal -flatten
 ~cover: chformal -cover -remove
 opt_clean
 select -assert-count 70 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/peripherals/nic/nic_pkg.sv

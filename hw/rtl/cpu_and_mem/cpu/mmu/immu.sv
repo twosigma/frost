@@ -1133,6 +1133,16 @@ module immu #(
       p_same_page_word1_faults :
       assert (!translated_visible || pc_page_cross ||
               {o_fault1, o_fault1_page} == {o_fault0, o_fault0_page});
+      c_visible_same_page : cover (translated_visible && !pc_page_cross);
+      c_visible_crossing_superpage :
+      cover (translated_visible && pc_page_cross && (pa1_giga_q || pa1_mega_q) && !pa1_use_va_q);
+      c_visible_crossing_4k_res1 :
+      cover (translated_visible && pc_page_cross && !pa1_giga_q && !pa1_mega_q && !pa1_use_va_q &&
+             !o_fault0 && !o_fault1);
+      c_visible_crossing_fault0_neighbor :
+      cover (translated_visible && pc_page_cross && o_fault0 && pa1_use_va_q);
+      c_visible_crossing_fault1 :
+      cover (translated_visible && pc_page_cross && !o_fault0 && o_fault1 && pa1_use_va_q);
     end
   end
 `endif
@@ -1189,6 +1199,35 @@ module immu #(
           ))
         p_unknown_neighbor_stays_faulted :
         assert (f1_q && (f1p_q == $past(res0.page)) && pa1_use_va_q);
+      c_memo_refused_fill :
+      cover ($past(
+          resp_refused && !i_full_flush && !i_tlb_invalidate && !fault_cache_expire
+      ) && memo_valid_q);
+      c_memo_flush_clears :
+      cover ($past(i_full_flush && memo_valid_q && !fault_cache_expire) && !memo_valid_q);
+      c_memo_epoch_expiry :
+      cover ($past(
+          fault_cache_expire && memo_valid_q && !i_full_flush && !i_tlb_invalidate
+      ) && !memo_valid_q);
+      c_registered_fault_flush_drops :
+      cover ($past(
+          i_full_flush && resolved_q && (f0_q || f1_q) && !fault_cache_expire
+      ) && !resolved_q);
+      c_registered_fault_epoch_drops :
+      cover ($past(
+          fault_cache_expire && resolved_q && (f0_q || f1_q) && !i_full_flush && !i_tlb_invalidate
+      ) && !resolved_q);
+      c_first_fault_completes_window :
+      cover ($past(
+          i_active && !i_tlb_invalidate && capture_en && res0.fault && !i_full_flush &&
+          !(fault_cache_expire && resolved_q && (f0_q || f1_q))
+      ) && resolved_q && f0_q);
+      c_unknown_neighbor_stays_faulted :
+      cover ($past(
+          i_active && !i_tlb_invalidate && capture_en && pc_page_cross && res0.fault &&
+          !super_next_ok && (!np_sample_matches || !res1.resolved) && !i_full_flush &&
+          !(fault_cache_expire && resolved_q && (f0_q || f1_q))
+      ) && f1_q && pa1_use_va_q);
     end
   end
 `endif

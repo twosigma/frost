@@ -31,6 +31,7 @@ module line_client_link #(
 ) (
     input logic i_clk,
     input logic i_rst,
+    input logic i_fatal_stop,
     // Requester.
     input logic i_req_valid,
     input logic i_req_write,
@@ -38,6 +39,7 @@ module line_client_link #(
     input logic [255:0] i_req_data,
     input logic [31:0] i_req_mask,
     input logic [3:0] i_req_id,
+    input logic i_req_non_alloc,
     // Home choices.
     input logic i_home_d_ready,
     input logic i_home_c_ready,
@@ -69,7 +71,7 @@ module line_client_link #(
   ) client (
       .i_clk,
       .i_rst,
-      .i_fatal_stop(1'b0),
+      .i_fatal_stop,
       .i_req_valid,
       .o_req_ready(req_ready),
       .i_req_write,
@@ -77,7 +79,7 @@ module line_client_link #(
       .i_req_data,
       .i_req_mask,
       .i_req_id,
-      .i_req_non_alloc(1'b0),
+      .i_req_non_alloc,
       .o_resp_valid(resp_valid),
       .o_resp_data(resp_data),
       .o_resp_id(resp_id),
@@ -102,7 +104,7 @@ module line_client_link #(
   ) link_d (
       .i_clk,
       .i_rst,
-      .i_stopped(1'b0),
+      .i_stopped(i_fatal_stop),
       .i_valid  (client_d_valid),
       .o_ready  (client_d_ready),
       .i_payload(client_d),
@@ -117,7 +119,7 @@ module line_client_link #(
   ) link_c (
       .i_clk,
       .i_rst,
-      .i_stopped(1'b0),
+      .i_stopped(i_fatal_stop),
       .i_valid  (client_c_valid),
       .o_ready  (client_c_ready),
       .i_payload(client_c),
@@ -132,7 +134,7 @@ module line_client_link #(
   ) link_g (
       .i_clk,
       .i_rst,
-      .i_stopped(1'b0),
+      .i_stopped(i_fatal_stop),
       .i_valid  (home_g_valid),
       .o_ready  (),
       .i_payload(home_g),
@@ -147,7 +149,7 @@ module line_client_link #(
   ) link_u (
       .i_clk,
       .i_rst,
-      .i_stopped(1'b0),
+      .i_stopped(i_fatal_stop),
       .i_valid  (home_u_valid),
       .o_ready  (),
       .i_payload(home_u),
@@ -191,17 +193,16 @@ module line_client_link #(
   always_comb begin
     if (!f_past_valid) assume (i_rst);
     if (i_req_valid) assume (int'(i_req_id) < IDS && i_req_addr[4:0] == 0);
-    // Data and masks do not reach any property; holding them at zero keeps
-    // the solver to the control state.
-    assume (i_req_data == '0 && i_req_mask == '0 && i_home_g_data == '0);
     if (i_home_g_valid) assume (home_state_q[i_home_g_id] == HomeAdmitted);
     if (i_home_u_valid) assume (home_state_q[i_home_u_id] == HomeCompleted);
     if (i_home_g_valid && i_home_u_valid) assume (i_home_g_id != i_home_u_id);
   end
+  logic [15:0] home_released_q;
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
     if (i_rst) begin
       for (int id = 0; id < 16; id++) home_state_q[id] <= HomeIdle;
+      home_released_q <= '0;
     end else begin
       if (d_take) begin
         home_state_q[home_d.q.id] <= HomeAdmitted;
@@ -211,7 +212,10 @@ module line_client_link #(
       end
       if (i_home_g_valid) home_state_q[i_home_g_id] <= HomeGranted;
       if (c_take) home_state_q[home_c.q.id] <= HomeCompleted;
-      if (i_home_u_valid) home_state_q[i_home_u_id] <= HomeIdle;
+      if (i_home_u_valid) begin
+        home_state_q[i_home_u_id] <= HomeIdle;
+        home_released_q[i_home_u_id] <= 1'b1;
+      end
     end
   end
 
@@ -259,12 +263,26 @@ module line_client_link #(
     end
   end
 
+  always_ff @(posedge i_clk) begin
+    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+      cover_u_then_write_resp :
+      cover ($past(client_u_valid && client_u_ready) && resp_valid && home_write_q[resp_id]);
+      cover_id_reuse_d : cover (d_take && home_released_q[home_d.q.id]);
+    end
+  end
+
   always_comb begin
     if (!i_rst) begin
       cover_two_live :
       cover (owed_q[0] && owed_q[1] && home_state_q[0] == HomeGranted &&
                               home_state_q[1] == HomeAdmitted);
       cover_write_done : cover (resp_valid && home_write_q[resp_id]);
+      cover_nonzero_read_data :
+      cover (resp_valid && !home_write_q[resp_id] && (resp_data != 256'h0));
+      cover_nonzero_write_payload :
+      cover (d_take && (home_d.opcode == coherence_pkg::DMAWrite) &&
+             (home_d.wdata != 256'h0) && (home_d.mask != 32'h0) && home_d.non_alloc);
+      cover_fatal_stop_live : cover (i_fatal_stop && (|owed_q));
     end
   end
 endmodule

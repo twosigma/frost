@@ -34,7 +34,7 @@ conformance bugs fixed for
 | [`misaligned.py`](misaligned.py) | Directed misaligned load and store traces across widths, offsets, boundaries, and second-page faults (see [Misaligned loads and stores](#misaligned-loads-and-stores)) |
 | [`vector.py`](vector.py) | Random vector-instruction tests (see [The vector extension](#the-vector-extension)) |
 | [`vector_segments.py`](vector_segments.py) | Seeded deterministic generator for five segment memory matrix traces covering all 252 base-V segment encodings (`--vector-segments`) |
-| [`sail_frost.json`](sail_frost.json) | Sail settings that describe FROST |
+| [`sail_frost.json`](sail_frost.json) | FROST architectural settings with the development harness memory map |
 | `sail_frost_vlen128.json`, `sail_frost_vlen256.json`, `sail_frost_vlen512.json` | Overlays on `sail_frost.json` that turn on the vector unit (`V`, `Zvfh`, `Zvfhmin`, `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`, `Zvknha`, `Zvknhb`, `Zvkt`) at one vector length; they differ only in `V.vlen_exp` |
 | [`traces/`](traces/) | Saved counterexamples, replayed in CI |
 | [`sscofpmf/controls.S`](sscofpmf/controls.S) | Deterministic Sscofpmf delegation, controls and implemented HPM aliases, replayed with `--sscofpmf` in CI |
@@ -269,13 +269,23 @@ on 0x8000_0000 with `minstret` at zero. Its records are dropped.
 
 ## Matching Sail to FROST
 
+The [non-H target](../README.md#non-h-rva23-target) supplies a production PMA
+overlay. `--production-pma` selects it at 1 GiB and VLEN 256, enables
+Ziccamoa/Ziccrse/Ssccptr, and separates private BRAM and devices from
+coherent cached DDR. It still uses injected fetch and emulated devices;
+production fetch, interrupt and cache tests remain necessary. The default
+map retains the development harness semantics. Both maps allow scalar and
+vector misalignment in cached DDR; `vector_misaligned_ddr.S`, included in
+`--vector-directed`, checks an unaligned vector load and store across a sector
+boundary and observes both results through integer reads.
+
 `sail_frost.json` overrides Sail's default configuration where FROST makes a
 different implementation choice:
 
 | Setting | FROST |
 |---------|-------|
 | Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only |
-| Memory regions | The PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
+| Memory regions | The development harness PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
 | Physical addresses | 64 bits wide, so an untranslated access beyond the memory map faults with its full address in `mtval` |
 | Misaligned accesses | Plain loads and stores to cached DDR complete in hardware (`Zicclsm` enabled in `sail_frost.json`), while plain misaligned accesses to low BRAM and device windows raise address-misaligned traps after translation and the PMA check in `ma_engine`; misaligned atomics bypass `ma_engine`, trapping before translation under Sv39 and after the PMA check in Bare mode |
 | `mtval` | The faulting instruction's bits for illegal instructions (Sstvala) |
@@ -601,7 +611,9 @@ Additional vector-extension behaviors are not compared against Sail 0.16:
   The `vec_fp_test` program covers `fli.h` with `VS = Off` on RTL and Spike.
 - `Zvkt` data-independent execution timing: Sail 0.16 is an instruction-level
   functional model and has no cycle counts, so TestRIG cannot observe timing.
-  Fixed-latency, operand-independent timing is covered outside TestRIG by
+  The [relational execution proofs](../../formal/operand_independence.md)
+  check completion and handshakes for independent operands, including FP
+  slide-one and off-head VMV.X.S, at VLEN 128/256/512. Directed comparisons also run outside TestRIG in
   `vec_integer_exec_v{128,256,512}`
   (`verif/cocotb_tests/vector/test_vec_integer_exec.py:zvkt_arithmetic_latency`),
   `vec_crypto_exec_v{128,256,512}`

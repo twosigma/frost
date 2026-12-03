@@ -19,6 +19,7 @@ import cocotb
 from cocotb.triggers import FallingEdge
 from cocotb_tests.predecode.test_fetch_provider import (
     DDR_BASE,
+    LINE_BYTES,
     _drive_pc,
     _line_at,
     _line_slave,
@@ -28,19 +29,88 @@ from cocotb_tests.predecode.test_fetch_provider import (
 from cocotb_tests.predecode.test_fetch_provider_errors import wait_fault
 
 
-async def redirect(dut: Any, pc: int) -> None:
+def cache_alias_stride(dut: Any) -> int:
+    """Return the byte spacing of lines that share a direct-cache index."""
+    return LINE_BYTES * len(dut.vs_valid_q.value)
+
+
+async def redirect(dut: Any, pc: int, *, line_after_ok: bool | None = None) -> None:
     """Retarget the served-window identity exactly as the core does."""
     await FallingEdge(dut.i_clk)
     _drive_pc(dut, pc)
+    if line_after_ok is not None:
+        dut.i_line_after_ok.value = int(line_after_ok)
     dut.i_retarget.value = 1
     await FallingEdge(dut.i_clk)
     dut.i_retarget.value = 0
 
 
-async def accept_request(dut: Any, pc: int) -> int:
+async def respond(dut: Any, request_id: int, pc: int, *, error: bool = False) -> None:
+    """Return one accepted line request on the next active edge."""
+    dut.i_line_resp_id.value = request_id
+    dut.i_line_resp_rdata.value = _line_at(pc)
+    dut.i_line_resp_error.value = int(error)
+    dut.i_line_resp_valid.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_line_resp_valid.value = 0
+    dut.i_line_resp_error.value = 0
+
+
+@cocotb.test()
+@cocotb.parametrize(parity=[0, 1], response=["before", "during", "after"])
+async def accepted_cached_branch_abandons_prefetch_error(
+    dut: Any, parity: int, response: str
+) -> None:
+    """Release speculative errors across accepted steering and response races."""
+    await _setup(dut)
+    first = DDR_BASE + 0x100 + parity * LINE_BYTES
+    failed = first + LINE_BYTES
+    target = failed + 0x200
+    dut.i_line_after_ok.value = 0
+    await redirect(dut, target)
+    target_id = await accept_request(dut, target)
+    await respond(dut, target_id, target)
+    await _wait_window(dut, target)
+    # Enable prefetch with the new ask so setup never starts the old target's
+    # next-line fill before the redirect, even without redirect suppression.
+    await redirect(dut, first, line_after_ok=True)
+    first_id = await accept_request(dut, first)
+    failed_id = await accept_request(dut, failed)
+    await respond(dut, first_id, first)
+    await _wait_window(dut, first)
+    await FallingEdge(dut.i_clk)
+    if response == "before":
+        await respond(dut, failed_id, failed, error=True)
+        assert int(dut.slot_error_q.value) & (1 << failed_id)
+    dut.i_line_after_ok.value = 0
+    # F0 steering after acceptance is ordinary progress, without i_retarget.
+    assert int(dut.accepted_prev_q.value)
+    _drive_pc(dut, target)
+    if response == "during":
+        await respond(dut, failed_id, failed, error=True)
+    await _wait_window(dut, target)
+    if response == "after":
+        await respond(dut, failed_id, failed, error=True)
+    assert int(dut.accepted_prev_q.value)
+    _drive_pc(dut, failed)
+    retry_id = await accept_request(dut, failed, reject_fault=True)
+    await respond(dut, retry_id, failed)
+    await _wait_window(dut, failed)
+    assert not int(dut.o_served_fault0.value), "abandoned prefetch error was replayed"
+
+
+async def accept_request(dut: Any, pc: int, *, reject_fault: bool = False) -> int:
     """Accept one fill while keeping its response under test control."""
     for _ in range(100):
         await FallingEdge(dut.i_clk)
+        if (
+            reject_fault
+            and int(dut.o_instr_valid.value)
+            and int(dut.o_served_word.value) == pc >> 2
+        ):
+            assert not int(dut.o_served_fault0.value), (
+                "abandoned prefetch error was replayed instead of retrying memory"
+            )
         if int(dut.o_line_req_valid.value):
             assert int(dut.o_line_req_addr.value) == pc
             request_id = int(dut.o_line_req_id.value)
@@ -49,6 +119,35 @@ async def accept_request(dut: Any, pc: int) -> int:
             dut.i_line_req_ready.value = 0
             return request_id
     raise AssertionError("fill request never issued")
+
+
+@cocotb.test()
+@cocotb.parametrize(parity=[0, 1], retarget=[False, True])
+async def live_error_survives_stall_and_response_retarget(
+    dut: Any, parity: int, retarget: bool
+) -> None:
+    """Keep a demanded fault through a stall and a same-address response redirect."""
+    await _setup(dut)
+    dut.i_line_after_ok.value = 0
+    pc = DDR_BASE + 0x400 + parity * LINE_BYTES
+    await redirect(dut, pc)
+    request_id = await accept_request(dut, pc)
+    dut.i_pipeline_stall.value = 1
+    dut.i_retarget.value = int(retarget)
+    await respond(dut, request_id, pc, error=True)
+    dut.i_retarget.value = 0
+    for _ in range(5):
+        await FallingEdge(dut.i_clk)
+        assert int(dut.slot_valid_q.value) & (1 << request_id)
+        assert int(dut.slot_error_q.value) & (1 << request_id)
+        assert not int(dut.o_line_req_valid.value)
+    dut.i_pipeline_stall.value = 0
+    await wait_fault(dut, pc, 1, 1)
+    await redirect(dut, pc)
+    retry_id = await accept_request(dut, pc)
+    await respond(dut, retry_id, pc)
+    await _wait_window(dut, pc)
+    assert not int(dut.o_served_fault0.value)
 
 
 async def response_during_clear(
@@ -106,7 +205,7 @@ async def failed_conflicting_fill_preserves_valid_line(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     dut.i_line_resp_valid.value = 0
     await _wait_window(dut, first)
-    other = first + 0x800
+    other = first + cache_alias_stride(dut)
     await redirect(dut, other)
     request_id = await accept_request(dut, other)
     dut.i_line_resp_id.value = request_id
@@ -131,7 +230,7 @@ async def fault_window_preserves_payload_after_coincident_invalidation(
     await _setup(dut)
     dut.i_line_after_ok.value = 0
     first = DDR_BASE + 0x100
-    other = first + 0x800
+    other = first + cache_alias_stride(dut)
     await redirect(dut, first)
     request_id = await accept_request(dut, first)
     dut.i_line_resp_id.value = request_id
@@ -178,7 +277,7 @@ async def hits_conflicts_and_straddles_keep_correct_data(dut: Any) -> None:
     log: list[int] = []
     cocotb.start_soon(_line_slave(dut, 11, log, accept_gap=3))
     first = DDR_BASE + 0x100
-    other = first + 0x800
+    other = first + cache_alias_stride(dut)
     for pc in (first, first + 28, first + 128, first + 4):
         await redirect(dut, pc)
         await _wait_window(dut, pc)
@@ -243,7 +342,7 @@ async def every_word_position_and_line_crossing(dut: Any) -> None:
     log: list[int] = []
     cocotb.start_soon(_line_slave(dut, 7, log, accept_gap=2))
     first = DDR_BASE + 0xFE0
-    for base in (first, first + 0x800, first):
+    for base in (first, first + cache_alias_stride(dut), first):
         for offset in range(0, 64, 4):
             await redirect(dut, base + offset)
             await _wait_window(dut, base + offset)

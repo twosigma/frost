@@ -654,6 +654,14 @@ module ptw #(
         p_read_in_ddr : assert (riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(o_line_req_addr)));
       // A poisoned walk never answers.
       if (discard_q || i_discard) p_discard_silent : assert (!o_resp_valid);
+      // With response errors enabled, an errored PTE read terminates the walk
+      // directly in PTW_RESP with DFAULT_ACCESS and zero PBMT (never filling PWC).
+      if (ENABLE_RESPONSE_ERRORS && !$past(i_rst) &&
+          $past(state_q == PTW_WAIT && i_line_resp_valid && i_line_resp_error)) begin
+        p_line_resp_error_access :
+        assert (state_q == PTW_RESP && resp_q.fault_kind == riscv_pkg::DFAULT_ACCESS &&
+                resp_q.pbmt == 2'd0 && resp_q.vpn == f_req_vpn);
+      end
       // A walk descends only through a pointer the reference classification
       // accepts. DECODE moves to ISSUE only to descend, and f_pte still holds
       // the PTE that DECODE classified.
@@ -787,6 +795,19 @@ module ptw #(
       cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_PAGE && !f_g_leaf &&
              f_g_pbmt != 2'd0 && !f_g_invalid);
       c_discarded_walk : cover ($past(discard_q) && (state_q == PTW_IDLE));
+      if (ENABLE_RESPONSE_ERRORS) begin
+        c_line_resp_error_access :
+        cover ($past(
+            state_q == PTW_WAIT && i_line_resp_valid && i_line_resp_error && !discard_q &&
+            !i_discard
+        ) && o_resp_valid && (o_resp.fault_kind == riscv_pkg::DFAULT_ACCESS) &&
+            (o_resp.pbmt == 2'd0));
+        c_line_resp_error_discarded :
+        cover ($past(
+            state_q == PTW_WAIT && i_line_resp_valid && i_line_resp_error &&
+            (discard_q || i_discard)
+        ) && (state_q == PTW_RESP) && !o_resp_valid);
+      end
     end
   end
 

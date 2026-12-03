@@ -1,0 +1,28 @@
+[tasks]
+lane_prove lane prove
+lane_cover lane cover
+
+[options]
+prove: mode prove
+prove: depth 5
+cover: mode cover
+cover: depth 8
+timeout 60
+
+[engines]
+prove: smtbmc boolector
+cover: smtbmc boolector
+
+[script]
+lane: read_slang --single-unit --top zvkt_lane_formal vec_pkg.sv vec_int_lane.sv zvkt_lane_formal.sv
+hierarchy -top zvkt_lane_formal
+script free_undefined.ys
+prep -top zvkt_lane_formal -flatten
+select -assert-count 2 t:$check r:FLAVOR=assert %i
+select -assert-count 33 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_lane.sv
+zvkt_lane_formal.sv
+free_undefined.ys

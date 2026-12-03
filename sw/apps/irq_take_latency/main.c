@@ -42,8 +42,9 @@
  * wider spacings and atomics for comparison.
  *
  * Every trial must be taken. LIMIT_CYCLES fails a pattern whose worst
- * latency exceeds it; the DDR-bound patterns (chase, st_stream, mixed) may
- * add DDR round trips (CHASE_LIMIT_CYCLES). LIMIT_CYCLES=0 reports only.
+ * latency exceeds it. chase and mixed have separate 100-cycle limits;
+ * st_stream uses the calibrated store-drain allowance described below.
+ * LIMIT_CYCLES=0 reports only.
  */
 
 #include <stdint.h>
@@ -60,11 +61,59 @@
 #ifndef SRC_MASK
 #define SRC_MASK 15u
 #endif
+#ifndef IRQ_DDR_RESPONSE_CYCLES
+#define IRQ_DDR_RESPONSE_CYCLES 80ul
+#endif
+#ifndef IRQ_IFILL_RESPONSE_CYCLES
+#define IRQ_IFILL_RESPONSE_CYCLES 80ul
+#endif
 #ifndef LIMIT_CYCLES
-#define LIMIT_CYCLES 200
+/* The first handler time read includes fetch service after the trap. An
+ * already accepted instruction fill survives the redirect and can delay the
+ * handler, even when trap entry itself takes only three cycles. Keep the
+ * original 200-cycle allowance at the 80-cycle DDR default and add the excess
+ * of one configured response interval for slower memory. That interval is
+ * latency + jitter + (reorder ? 7 : 0). The runner supplies the 80-cycle
+ * baseline for BRAM code, whose fetches never use DDR.
+ */
+#define LIMIT_CYCLES                                                                               \
+    (200ul + (IRQ_IFILL_RESPONSE_CYCLES > 80ul ? IRQ_IFILL_RESPONSE_CYCLES - 80ul : 0ul))
 #endif
 #ifndef CHASE_LIMIT_CYCLES
-#define CHASE_LIMIT_CYCLES 1000
+#define CHASE_LIMIT_CYCLES 100ul
+#endif
+#ifndef MIXED_LIMIT_CYCLES
+#define MIXED_LIMIT_CYCLES 100ul
+#endif
+#ifndef STREAM_LIMIT_CYCLES
+/* Trap entry holds retirement and waits for committed SQ entries and L1D
+ * store records to drain. Cold partial stores need DDR fills for ownership;
+ * dirty cache lines need not all reach DDR before the trap. Thus st_stream's
+ * delay grows with memory response latency, even with no interrupt starvation.
+ *
+ * Two L1D acquisitions overlap, and the default L2 prefetcher runs three data
+ * reads up to eight lines ahead within each page. Counting ten serialized DDR
+ * intervals misses that prefetch overlap and would hide its loss.
+ * The runner builds a monotone upper envelope from multiple startup seeds
+ * at DDR latencies 1, 38, 80, 144, 154 and 160, jitter 0/31, and reorder
+ * off/on, separately for DDR and BRAM code. Each knot keeps the maximum over
+ * seeds and all lower or equal latency, jitter and reorder settings, so a
+ * phase dip cannot lower a later limit. An upper hull in latency then bridges
+ * dips between peaks: use the smallest concave curve above the knot values,
+ * rounded up. This protects nearby settings when a different startup seed or
+ * compiled limit moves a peak. Linear interpolation follows that envelope;
+ * STREAM_LIMIT_CYCLES = ceil(1.4 * envelope). This includes the
+ * controller floor and prefetch overlap without multiplying worst-case jitter
+ * by the number of stores. Calibration uses four trials per seed with the
+ * default prefetcher; it is a regression envelope, not an architectural bound.
+ * A manual build defaults to the 80/0/0 BRAM envelope.
+ * At the highest latency and jitter, 100 extra cycles per DDR read can fit
+ * within the allowance for normal startup-seed variation. There the bound
+ * targets structural regressions such as lost prefetch overlap. At DDR 80
+ * and 154 without jitter, it also catches the smaller fill regression.
+ * chase and mixed do not accumulate a cold store stream and keep tight bounds.
+ */
+#define STREAM_LIMIT_CYCLES 1003ul
 #endif
 
 #define CHASE_BASE 0x80400000ul
@@ -370,33 +419,33 @@ static void set_mtimecmp(uint64_t v)
 struct pattern {
     const char *name;
     void (*fn)(void);
-    int memory_bound;
+    unsigned long limit;
 };
 
 static const struct pattern patterns[] = {
-    {"alu", p_alu, 0},
-    {"mmio_ld", p_mmio_ld, 0},
-    {"mmio_st", p_mmio_st, 0},
-    {"mmio_rw", p_mmio_rw, 0},
-    {"amo", p_amo, 0},
-    {"lrsc", p_lrsc, 0},
-    {"fence", p_fence, 0},
-    {"sie_pair", p_sie_pair, 0},
-    {"chase", p_chase, 1},
-    {"csr", p_csr, 0},
-    {"st_stream", p_st_stream, 1},
-    {"mixed", p_mixed, 1},
-    {"wfi", p_wfi, 0},
-    {"mmio_st_ld", p_mmio_st_ld, 0},
-    {"st_gap2", p_mmio_st_gap2, 0},
-    {"st_gap8", p_mmio_st_gap8, 0},
-    {"st_gap32", p_mmio_st_gap32, 0},
-    {"st_gap128", p_mmio_st_gap128, 0},
-    {"cst_mld", p_cst_mld, 0},
-    {"cst_writel", p_cst_writel, 0},
-    {"cst_amo", p_cst_amo, 0},
-    {"cst_lrsc", p_cst_lrsc, 0},
-    {"cst_amo_gap", p_cst_amo_gap, 0},
+    {"alu", p_alu, LIMIT_CYCLES},
+    {"mmio_ld", p_mmio_ld, LIMIT_CYCLES},
+    {"mmio_st", p_mmio_st, LIMIT_CYCLES},
+    {"mmio_rw", p_mmio_rw, LIMIT_CYCLES},
+    {"amo", p_amo, LIMIT_CYCLES},
+    {"lrsc", p_lrsc, LIMIT_CYCLES},
+    {"fence", p_fence, LIMIT_CYCLES},
+    {"sie_pair", p_sie_pair, LIMIT_CYCLES},
+    {"chase", p_chase, CHASE_LIMIT_CYCLES},
+    {"csr", p_csr, LIMIT_CYCLES},
+    {"st_stream", p_st_stream, STREAM_LIMIT_CYCLES},
+    {"mixed", p_mixed, MIXED_LIMIT_CYCLES},
+    {"wfi", p_wfi, LIMIT_CYCLES},
+    {"mmio_st_ld", p_mmio_st_ld, LIMIT_CYCLES},
+    {"st_gap2", p_mmio_st_gap2, LIMIT_CYCLES},
+    {"st_gap8", p_mmio_st_gap8, LIMIT_CYCLES},
+    {"st_gap32", p_mmio_st_gap32, LIMIT_CYCLES},
+    {"st_gap128", p_mmio_st_gap128, LIMIT_CYCLES},
+    {"cst_mld", p_cst_mld, LIMIT_CYCLES},
+    {"cst_writel", p_cst_writel, LIMIT_CYCLES},
+    {"cst_amo", p_cst_amo, LIMIT_CYCLES},
+    {"cst_lrsc", p_cst_lrsc, LIMIT_CYCLES},
+    {"cst_amo_gap", p_cst_amo_gap, LIMIT_CYCLES},
 };
 #define NPAT ((int) (sizeof(patterns) / sizeof(patterns[0])))
 
@@ -509,7 +558,7 @@ int main(void)
             uart_puts("\r\n");
             if (bad)
                 ok = 0;
-            unsigned long limit = patterns[p].memory_bound ? CHASE_LIMIT_CYCLES : LIMIT_CYCLES;
+            unsigned long limit = patterns[p].limit;
             if (LIMIT_CYCLES && mx > limit) {
                 uart_puts("  over limit ");
                 uart_dec(limit);

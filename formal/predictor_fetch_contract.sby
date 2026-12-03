@@ -10,6 +10,15 @@ cover covers
 cover_backing covers
 
 [options]
+bmc: timeout 180
+cover: timeout 120
+cover_backing: timeout 900
+prove_addresses: timeout 120
+prove_buffer_source: timeout 180
+prove_order: timeout 120
+prove_slot1_sources: timeout 480
+prove_slot2_sources: timeout 480
+prove_targets: timeout 60
 bmc: mode bmc
 bmc: depth 6
 # Replay an ABC counterexample with the SMT solver used by the source checks.
@@ -20,7 +29,6 @@ covers: mode cover
 cover: depth 9
 cover_backing: depth 521
 cover_backing: skip 513
-cover_backing: timeout 600
 cover_backing: vcd off
 
 [engines]

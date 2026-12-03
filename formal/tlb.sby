@@ -1,21 +1,27 @@
 [tasks]
-bmc
+bmc bmc_mode
+prove
 cover
-bmc_itlb
+bmc_itlb bmc_mode
+prove_itlb
 cover_itlb
 
 [options]
-bmc: mode bmc
-bmc: depth 10
+bmc_mode: mode bmc
+bmc_mode: depth 20
+bmc_mode: aigsmt boolector
+prove: mode prove
+prove: depth 3
 cover: mode cover
-cover: depth 12
-bmc_itlb: mode bmc
-bmc_itlb: depth 10
+cover: depth 20
+prove_itlb: mode prove
+prove_itlb: depth 3
 cover_itlb: mode cover
-cover_itlb: depth 12
+cover_itlb: depth 20
 
 [engines]
-smtbmc boolector
+~bmc_mode: smtbmc boolector
+bmc_mode: abc bmc3
 
 [script]
 read -formal -sv riscv_pkg.sv
@@ -25,15 +31,24 @@ read -formal -sv dtlb.sv
 # parameters before prep; Yosys 0.64 cannot reprocess a hierarchy after
 # changing its top's parameters.
 bmc_itlb: chparam -set NUM_ENTRIES 16 -set NUM_PORTS 2 -set FETCH_VERDICTS 1 -set DATA_VERDICTS 0 -set PPN_SELECT_TREE 1 dtlb
+prove_itlb: chparam -set NUM_ENTRIES 16 -set NUM_PORTS 2 -set FETCH_VERDICTS 1 -set DATA_VERDICTS 0 -set PPN_SELECT_TREE 1 dtlb
 cover_itlb: chparam -set NUM_ENTRIES 16 -set NUM_PORTS 2 -set FETCH_VERDICTS 1 -set DATA_VERDICTS 0 -set PPN_SELECT_TREE 1 dtlb
 hierarchy -top dtlb
 script free_undefined.ys
 prep -top dtlb
 bmc: select -assert-count 25 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 25 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 25 t:$check r:FLAVOR=assert %i
-select -assert-count 9 t:$check r:FLAVOR=cover %i
+select -assert-count 10 t:$check r:FLAVOR=cover %i
 bmc_itlb: select -assert-count 23 t:$check r:FLAVOR=assert %i
+prove_itlb: select -assert-count 23 t:$check r:FLAVOR=assert %i
 cover_itlb: select -assert-count 23 t:$check r:FLAVOR=assert %i
+bmc_mode: memory_map -keepdc
+bmc_mode: opt -keepdc
+bmc_mode: techmap
+bmc_mode: opt -fast -keepdc
+bmc_mode: setundef -anyseq
+bmc_mode: opt_clean
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

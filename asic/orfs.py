@@ -230,11 +230,11 @@ def orfs_command(
 
     The container carries CONTAINER_LABEL. With name, it has that name from
     its creation, so that the caller can remove it before Docker reports its
-    ID. With memory_limit, it holds at most that many bytes of RAM and keeps
-    the rest of what it needs in the host's swap space. With cidfile, Docker
-    writes the container's ID there and keeps the container when it stops,
-    so that the caller can ask whether the kernel stopped it for memory
-    before removing it.
+    ID. With memory_limit, it holds at most that many bytes of RAM and may
+    use swap already enabled on the host; Docker does not create swap.
+    With cidfile, Docker writes the container's ID there and keeps it when
+    it stops, so that the caller can ask whether the kernel stopped it for
+    memory before removing it.
     """
     removal = ["--rm"] if cidfile is None else [f"--cidfile={cidfile}"]
     naming = [] if name is None else ["--name", name]
@@ -1632,8 +1632,8 @@ def _argument_parser() -> argparse.ArgumentParser:
         metavar="GIB|PERCENT%",
         help=(
             "RAM that the ORFS container may hold, in GiB or as a percentage of "
-            "the host's; it keeps the rest of what it needs in swap, and the "
-            "kernel stops the flow when that runs out too (default: no limit)"
+            "the host's; swap must already be enabled on the host, and the "
+            "kernel stops the flow when RAM and swap run out (default: no limit)"
         ),
     )
     run_parser.add_argument(

@@ -972,6 +972,9 @@ module dtlb #(
       cover (f_watch_live && f_watch_killed && i_flush.use_va && i_flush.use_asid);
       c_flush_spares_global :
       cover (f_watch_live && f_watch.perm_g && i_flush.en && i_flush.use_asid && !f_watch_killed);
+      c_wrap_replace_watch :
+      cover (f_watch_live && (&e_valid) && i_install_valid && !i_flush.en &&
+             (repl_ptr_q == f_slot));
     end
   end
 `endif

@@ -1,0 +1,169 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// verilog_syntax: parse-as-module-body
+
+// Endpoint ownership lasts through installation. C and U may follow an
+// installation that has already made the sector Modified.
+logic [MISSES-1:0] f_go_pending;
+logic [ADDR_WIDTH-6:0] f_go_sector[MISSES];
+logic [MISSES-1:0] f_go_distinct, f_go_pending_ok, f_go_acquire_ok;
+logic [FArrEntryBits-1:0] f_go_entry;
+logic [ADDR_WIDTH-6:0] f_go_resident;
+logic f_go_modified, f_go_release_modified;
+logic f_go_acquire_owners, f_go_compared_owners;
+logic f_go_hint_ok, f_go_hint_reply, f_go_hint_read;
+logic f_go_prefetch_absent, f_go_sc_absent, f_go_local_absent;
+logic   f_go_copies;
+logic   f_go_read_kinds;
+logic   f_go_store_sample;
+coh_d_t f_go_install_request;
+assign f_go_install_request = o_d[grant_ep_q];
+for (genvar ep = 0; ep < MISSES; ep++) begin : gen_grant_owner
+  coh_d_t request;
+  assign request = o_d[ep];
+  assign f_go_sector[ep] = request.addr[ADDR_WIDTH-1:5];
+  assign f_go_pending[ep] = live[ep] &&
+      ((|f_ep_phase[ep][3:1]) ||
+       (operation_q == GrantOp && grant_ep_q == EpBits'(ep) &&
+        (phase_q == Lookup || phase_q == LookupWait || phase_q == Freeze ||
+         phase_q == Update)));
+end
+always_comb begin
+  f_go_distinct = '1;
+  f_go_pending_ok = '1;
+  f_go_acquire_ok = '1;
+  f_go_entry = '0;
+  f_go_resident = '0;
+  f_go_modified = 1'b0;
+  f_go_release_modified = 1'b0;
+  f_go_acquire_owners = 1'b1;
+  f_go_compared_owners = 1'b1;
+  f_go_hint_ok = 1'b1;
+  f_go_hint_reply = 1'b1;
+  f_go_hint_read = 1'b1;
+  f_go_prefetch_absent = 1'b1;
+  f_go_sc_absent = 1'b1;
+  f_go_local_absent = 1'b1;
+  f_go_copies = 1'b1;
+  f_go_read_kinds = 1'b1;
+  f_go_store_sample = 1'b1;
+  for (int slot = 0; slot < 8; slot++)
+  if (rd_valid_q[slot] && rd_kind_q[slot] > ReadAMO) f_go_read_kinds = 1'b0;
+  for (int ep = 0; ep < MISSES; ep++) begin
+    if (ep != 0 && live[ep] && operation_q == StoreOp &&
+        (phase_q == LookupWait || phase_q == Acquire) &&
+        f_go_sector[ep] == pending_addr_q[ADDR_WIDTH-1:5] && !store_same_line_q)
+      f_go_store_sample = 1'b0;
+    if (live[ep] && |(ep_request_valid & ep_request_ready) &&
+        f_go_sector[ep] == acquisition.addr[ADDR_WIDTH-1:5])
+      f_go_acquire_owners = 1'b0;
+    if (live[ep] && (operation_q == ReadOp || operation_q == LookaheadOp) &&
+        (phase_q == LookupWait || phase_q == LocalCheck || phase_q == Acquire) &&
+        same_line_q[ep] != (f_go_sector[ep] == lookup_addr_q[ADDR_WIDTH-1:5]))
+      f_go_compared_owners = 1'b0;
+    for (int other = ep + 1; other < MISSES; other++)
+    if (live[ep] && live[other] && f_go_sector[ep] == f_go_sector[other]) f_go_distinct[ep] = 1'b0;
+    for (int way = 0; way < WAYS; way++) begin
+      for (int set_i = 0; set_i < FArrSets; set_i++) begin
+        f_go_entry = f_arr_tags[(way*FArrSets+set_i)*FArrEntryBits+:FArrEntryBits];
+        if ((f_arr_phase != 4'd0 || set_i < int'(f_arr_init_set)) &&
+            f_go_entry != f_go_copy_tags[(way*FArrSets+set_i)*FArrEntryBits+:FArrEntryBits])
+          f_go_copies = 1'b0;
+        f_go_modified = f_go_entry[FArrTagBits+:2] == 2'b11 &&
+            (f_arr_phase != 4'd0 || set_i < int'(f_arr_init_set));
+        f_go_resident = {f_go_entry[FArrTagBits-1:0], FArrSetBits'(set_i)};
+        if (f_go_modified) begin
+          if (ep == 0 && live[ep] && |f_ep_phase[ep][6:5] && f_go_resident == f_go_sector[ep])
+            f_go_release_modified = 1'b1;
+          if (f_go_pending[ep] && !ep_store[ep] && f_go_resident == f_go_sector[ep])
+            f_go_pending_ok[ep] = 1'b0;
+          if (phase_q == Acquire &&
+              operation_q != StoreOp && operation_q != LookaheadOp &&
+              f_go_resident == acquisition.addr[ADDR_WIDTH-1:5])
+            f_go_acquire_ok[ep] = 1'b0;
+          if (f_go_resident == hint_addr_q[ADDR_WIDTH-1:5]) begin
+            if (hint_valid_q && hint_known_q && hint_absent_q) f_go_hint_ok = 1'b0;
+            if (hint_port3_q && !path_hit) f_go_hint_reply = 1'b0;
+          end
+          if (prefetch_fast && f_go_resident == lookup_addr_q[ADDR_WIDTH-1:5])
+            f_go_prefetch_absent = 1'b0;
+          if (atomic_q && atomic_sc_q && sc_home_q && !atomic_granted_q &&
+              !(operation_q == GrantOp && grant_ep_q == 0 && phase_q == UpdateWait) &&
+              f_go_resident == atomic_addr_q[ADDR_WIDTH-1:5])
+            f_go_sc_absent = 1'b0;
+          if (phase_q == LocalCheck && !local_hit_q &&
+              f_go_resident == lookup_addr_q[ADDR_WIDTH-1:5])
+            f_go_local_absent = 1'b0;
+        end
+        if (hint_port2_q && hint_addr_q[5+:FArrSetBits] == FArrSetBits'(set_i) &&
+            f_go_copy_rdata[way*FArrEntryBits+:FArrEntryBits] != f_go_entry)
+          f_go_hint_read = 1'b0;
+      end
+    end
+  end
+end
+always_ff @(posedge i_clk)
+  if (!i_rst && active) begin
+    p_go_distinct : assert (&f_go_distinct);
+    p_go_pending : assert (&f_go_pending_ok);
+    p_go_acquire : assert (&f_go_acquire_ok);
+    p_go_acquire_owners : assert (f_go_acquire_owners);
+    p_go_compared_owners : assert (f_go_compared_owners);
+    p_go_copies : assert (f_go_copies);
+    p_go_array_init : assert (!f_go_init_done || f_arr_phase != 4'd0);
+    p_go_read_kinds : assert (f_go_read_kinds);
+    p_go_store_sample : assert (f_go_store_sample);
+    p_go_hint_known : assert (f_go_hint_ok);
+    p_go_hint_reply : assert (f_go_hint_reply);
+    p_go_hint_read : assert (f_go_hint_read);
+    p_go_prefetch_absent : assert (f_go_prefetch_absent);
+    p_go_sc_absent : assert (f_go_sc_absent);
+    p_go_local_absent : assert (f_go_local_absent);
+    if (hint_port2_q)
+      p_go_hint_capture :
+      assert (f_go_hp2_valid && f_go_hp2_addr[ADDR_WIDTH-1:5] == hint_addr_q[ADDR_WIDTH-1:5]);
+    if (phase_q == Acquire && operation_q == ReadOp && selected_kind_q != ReadAMO)
+      p_go_read_acquire : assert (!same_line);
+    if (phase_q == Acquire && operation_q == ReadOp)
+      p_go_read_kind : assert (selected_kind_q == rd_kind_q[selected_read_q]);
+    if (phase_q == Acquire && operation_q == ReadOp && selected_kind_q == ReadAMO)
+      p_go_amo_lookup : assert (lookup_addr_q[ADDR_WIDTH-1:5] == atomic_addr_q[ADDR_WIDTH-1:5]);
+    if (phase_q == Acquire && operation_q == LookaheadOp)
+      p_go_lookahead_acquire : assert (!same_line);
+    if (operation_q == SCOp && (phase_q == Lookup || phase_q == LookupWait ||
+        phase_q == LocalCheck || phase_q == Acquire))
+      p_go_sc_lookup : assert (lookup_addr_q[ADDR_WIDTH-1:5] == atomic_addr_q[ADDR_WIDTH-1:5]);
+    if (live[0] && (acquisition_sc_q || acquisition_q.opcode == coherence_pkg::Atomic))
+      p_go_atomic_address :
+      assert (acquisition_q.addr[ADDR_WIDTH-1:5] == atomic_addr_q[ADDR_WIDTH-1:5]);
+  end
+
+always_ff @(posedge i_clk)
+  if (!i_rst && active) begin
+    if (phase_q == UpdateWait && operation_q == GrantOp && !selected_grant_store) begin
+      c_go_load : cover (f_go_install_request.opcode == coherence_pkg::GetS && !grant_prefetch_q);
+      c_go_lr : cover (f_go_install_request.opcode == coherence_pkg::LoadReserved);
+      c_go_amo : cover (f_go_install_request.opcode == coherence_pkg::Atomic);
+      c_go_sc : cover (f_go_install_request.opcode == coherence_pkg::StoreConditional);
+      c_go_prefetch : cover (grant_prefetch_q);
+    end
+    c_go_modified_release : cover (atomic_granted_q && atomic_written_q && f_go_release_modified);
+  end
+
+`ifdef GRANT_INSTALL_COVER
+`include "coherence_l1d_grant_schedule.svh"
+`endif

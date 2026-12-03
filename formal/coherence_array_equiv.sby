@@ -1,17 +1,21 @@
 [tasks]
-coh_array_equiv_bmc bmc plain bram
-coh_array_equiv_data0_bmc bmc plain bram lane0
-coh_array_equiv_data31_bmc bmc plain bram lane31
-coh_array_equiv4_bmc bmc plain bram four
-coh_array_equiv4_data0_bmc bmc plain bram four lane0
-coh_array_equiv4_data17_bmc bmc plain bram four lane17
-coh_array_equiv4_bimodal_bmc bmc bram four bimodal
-coh_array_equiv_uram_bmc bmc plain uram
-coh_array_equiv_uram_data5_bmc bmc plain uram lane5
-coh_array_equiv4_uram_bmc bmc plain uram four foururam
-coh_array_equiv_port_bmc bmc plain bram port
-coh_array_equiv_port_data0_bmc bmc plain bram port lane0
-coh_array_equiv_cover cover bram four lane0
+coh_array_equiv_bmc bmc plain bram nolane
+coh_array_equiv_data0_bmc bmc plain bram lane0 haslane
+coh_array_equiv_data31_bmc bmc plain bram lane31 haslane
+coh_array_equiv4_bmc bmc plain bram four nolane
+coh_array_equiv4_data0_bmc bmc plain bram four lane0 haslane
+coh_array_equiv4_data17_bmc bmc plain bram four lane17 haslane
+coh_array_equiv4_bimodal_bmc bmc bimodal_bmc bram four bimodal nolane
+coh_array_equiv4_bimodal_promote_bmc bmc bimodal_bmc bram four bimodal promote lane0 haslane
+coh_array_equiv4_bimodal_promote_cover cover bram four bimodal promote lane0 haslane
+coh_array_equiv_uram_bmc bmc plain uram nolane
+coh_array_equiv_uram_data5_bmc bmc plain uram lane5 haslane
+coh_array_equiv4_uram_bmc bmc foururam_bmc uram four foururam nolane
+coh_array_equiv4_uram_data0_bmc bmc foururam_bmc uram four foururam lane0 haslane
+coh_array_equiv4_uram_cover cover uram four foururam lane0 haslane
+coh_array_equiv_port_bmc bmc plain bram port nolane
+coh_array_equiv_port_data0_bmc bmc plain bram port lane0 haslane
+coh_array_equiv_cover cover bram four lane0 haslane
 
 [options]
 bmc: mode bmc
@@ -21,23 +25,28 @@ uram: depth 40
 # Four-way frames take about 1.4 times longer than the one before, and
 # four-way UltraRAM frames about 2.6 times.
 four: depth 24
-foururam: depth 20
+foururam: depth 26
 timeout 1800
 coh_array_equiv4_bmc: timeout 2400
 coh_array_equiv4_data0_bmc: timeout 3000
 coh_array_equiv4_data17_bmc: timeout 2700
+coh_array_equiv4_bimodal_promote_bmc: timeout 2400
+coh_array_equiv4_uram_bmc: timeout 3000
+coh_array_equiv4_uram_data0_bmc: timeout 3000
 coh_array_equiv_port_bmc: timeout 2700
 coh_array_equiv_port_data0_bmc: timeout 3000
 bmc: aigsmt boolector
 
 [engines]
 plain: abc bmc3
-bimodal: abc bmc3 -c
+bimodal_bmc: abc bmc3 -c
+foururam_bmc: abc bmc3 -g
 cover: smtbmc boolector
 
 [script]
 read -formal -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
-read -formal -sv coherence_array.sv coherence_array_reference.sv coherence_array_equiv.sv
+~promote: read -formal -sv coherence_array.sv coherence_array_reference.sv coherence_array_equiv.sv
+promote: read -formal -sv -D COHERENCE_ARRAY_BIMODAL_PROMOTE coherence_array.sv coherence_array_reference.sv coherence_array_equiv.sv
 four: chparam -set CACHE_BYTES 256 -set WAYS 4 coherence_array_equiv
 uram: chparam -set ULTRA 1 coherence_array_equiv
 bimodal: chparam -set BIMODAL_INSERT 1 coherence_array_equiv
@@ -52,8 +61,22 @@ prep -top coherence_array_equiv
 select -assert-count 3 c:p_equiv_*
 select -assert-count 2 c:c_equiv_store_*
 select -assert-count 25 t:$check r:FLAVOR=assert %i
-~port: select -assert-count 11 t:$check r:FLAVOR=cover %i
-port: select -assert-count 17 t:$check r:FLAVOR=cover %i
+coh_array_equiv_bmc: select -assert-count 11 t:$check r:FLAVOR=cover %i
+coh_array_equiv4_bmc: select -assert-count 11 t:$check r:FLAVOR=cover %i
+coh_array_equiv4_bimodal_bmc: select -assert-count 11 t:$check r:FLAVOR=cover %i
+coh_array_equiv_uram_bmc: select -assert-count 11 t:$check r:FLAVOR=cover %i
+coh_array_equiv4_uram_bmc: select -assert-count 11 t:$check r:FLAVOR=cover %i
+coh_array_equiv_data0_bmc: select -assert-count 12 t:$check r:FLAVOR=cover %i
+coh_array_equiv_data31_bmc: select -assert-count 12 t:$check r:FLAVOR=cover %i
+coh_array_equiv4_data0_bmc: select -assert-count 12 t:$check r:FLAVOR=cover %i
+coh_array_equiv4_data17_bmc: select -assert-count 12 t:$check r:FLAVOR=cover %i
+coh_array_equiv_uram_data5_bmc: select -assert-count 12 t:$check r:FLAVOR=cover %i
+coh_array_equiv4_uram_data0_bmc: select -assert-count 12 t:$check r:FLAVOR=cover %i
+coh_array_equiv4_uram_cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
+coh_array_equiv_cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
+promote: select -assert-count 13 t:$check r:FLAVOR=cover %i
+coh_array_equiv_port_bmc: select -assert-count 17 t:$check r:FLAVOR=cover %i
+coh_array_equiv_port_data0_bmc: select -assert-count 18 t:$check r:FLAVOR=cover %i
 # Out-of-range bits of the four-way selections are unreachable constants.
 memory_map -keepdc
 opt -keepdc

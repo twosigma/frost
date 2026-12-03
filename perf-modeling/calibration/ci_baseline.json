@@ -22,42 +22,42 @@
   ],
   "ipc_tolerance": 0.1,
   "rtl": {
-    "commit": "e396245dcb08c58b44f9a0a044db6df178d0b752",
-    "cycles": 200618,
+    "commit": "1c8c7fba2a775816d004174afbfe28b3e5c02a2d",
+    "cycles": 190999,
     "retired_uops": 226801,
-    "dispatched_uops": 239264,
-    "ipc": 1.1305117187889422,
+    "dispatched_uops": 239062,
+    "ipc": 1.1874460075707203,
     "event_counts": {
-      "axi_request": 11680,
-      "axi_response": 11678,
-      "dispatch": 139343,
+      "axi_request": 11683,
+      "axi_response": 11682,
+      "dispatch": 139199,
       "meta": 1,
-      "retire": 128319
+      "retire": 129301
     }
   },
   "model": {
-    "cycles": 190598,
+    "cycles": 190687,
     "retired_uops": 226801,
-    "ipc": 1.1899442806325355
+    "ipc": 1.1893888938417407
   },
-  "ipc_delta": 0.05257138060210509,
+  "ipc_delta": 0.0016361891476608381,
   "instruction_stream": {
-    "sha256": "6abc482f3a847149dad75f0fc11d809849b8b431d0742cee1d71911c21e5fd43",
+    "sha256": "a5d2f1887568bacabcb1891b7c1d850b01767cec25898f2dd419d2dabc32a4c7",
     "schema": "frost-instructions-v1",
     "benchmark": "coremark",
-    "rtl_commit": "e396245dcb08c58b44f9a0a044db6df178d0b752",
+    "rtl_commit": "1c8c7fba2a775816d004174afbfe28b3e5c02a2d",
     "memory_tier": "bram",
     "start_pc": 23684,
     "stop_pc": 23688,
     "run_number": 1,
     "artifacts": {
-      "sw.elf_sha256": "5679114a33a1eac48dd4552a781f61ce449ad121dc0a81d563ca8f070ebd0886",
-      "sw.bin_sha256": "d302c201b8c51254daa87617b5274564785d57b7d13c2171d249183feaa26abd"
+      "sw.elf_sha256": "24833670a7fa13019a427a67a699c57b21d96b07cd0dc2144256602f40545c58",
+      "sw.bin_sha256": "e8ef1ebddbc1382de4d9a74b933ee00b543953c51e12de8f8a1c1d2e30d4a068"
     },
     "instructions": 226801
   },
   "replay_sources": {
-    "frost_perf_model.py": "8bcdb557eadc3524452eeb5d58df21fb8cb349b9c8168a281cf6a0f192c98cb3",
+    "frost_perf_model.py": "cec3dedd73ad9e843393d054752f0bc276b6655159c2a12d48b852005615f7de",
     "fetch_frontend.py": "163cc791719d4b3afb441d506f7894a1fd261ecb26c4948e18bd5446cc401528",
     "instruction_stream.py": "5af08375e1d94aa83a9c54d6992149a93f88bde4ec003dae58e7d2879f26f932"
   }

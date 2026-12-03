@@ -20,6 +20,26 @@ module nic_diag_formal (
     input logic              i_tx_clk,
     input logic              i_rst,
     input logic              i_soft_rst,
+    input logic              i_restart,
+    input logic              i_use_live_totals,
+    input logic [ 1:0]       i_pause_ctrl,
+    input logic [ 4:0]       i_pause_high_water,
+    input logic [ 4:0]       i_pause_low_water,
+    input logic [15:0]       i_pause_interval,
+    input logic              s_axis_tx_tvalid,
+    input logic [63:0]       s_axis_tx_tdata,
+    input logic [ 7:0]       s_axis_tx_tkeep,
+    input logic              s_axis_tx_tlast,
+    input logic              s_axis_tx_tuser,
+    input logic              i_mac_tx_tready,
+    input logic              i_tx_tick,
+    input logic              i_mac_rx_tvalid,
+    input logic [63:0]       i_mac_rx_tdata,
+    input logic [ 7:0]       i_mac_rx_tkeep,
+    input logic              i_mac_rx_tlast,
+    input logic [63:0]       i_rx_wire_data,
+    input logic [ 7:0]       i_rx_wire_ctrl,
+    input logic              i_rx_wire_valid,
     input logic [ 5:0]       i_common_events,
     input logic [ 5:0]       i_gmii_events,
     input logic [ 4:0]       i_pcs_events,
@@ -76,36 +96,36 @@ module nic_diag_formal (
         .i_clk(i_clk),
         .i_rst(i_rst),
         .i_soft_rst(i_soft_rst),
-        .i_restart(1'b0),
+        .i_restart(i_restart),
         .i_station_mac('0),
-        .i_pause_ctrl('0),
-        .i_pause_high_water('0),
-        .i_pause_low_water('0),
-        .i_pause_interval('0),
+        .i_pause_ctrl(i_pause_ctrl),
+        .i_pause_high_water(i_pause_high_water),
+        .i_pause_low_water(i_pause_low_water),
+        .i_pause_interval(i_pause_interval),
         .i_rx_fifo_limit('0),
         .i_rx_fifo_limit_wr(1'b0),
         .i_rx_desc_starved(i_desc_starved),
         .o_totals(totals),
-        .s_axis_tx_tvalid(1'b0),
-        .s_axis_tx_tdata('0),
-        .s_axis_tx_tkeep('0),
-        .s_axis_tx_tlast(1'b0),
-        .s_axis_tx_tuser(1'b0),
+        .s_axis_tx_tvalid(s_axis_tx_tvalid),
+        .s_axis_tx_tdata(s_axis_tx_tdata),
+        .s_axis_tx_tkeep(s_axis_tx_tkeep),
+        .s_axis_tx_tlast(s_axis_tx_tlast),
+        .s_axis_tx_tuser(s_axis_tx_tuser),
         .i_tx_csum('0),
         .m_axis_rx_tready(1'b0),
         .i_tx_clk(i_tx_clk),
         .i_rx_clk(i_rx_clk),
         .i_tx_clk_ok(1'b1),
         .i_rx_clk_ok(1'b1),
-        .i_mac_tx_tready(1'b0),
-        .i_tx_tick(1'b0),
-        .i_mac_rx_tvalid(1'b0),
-        .i_mac_rx_tdata('0),
-        .i_mac_rx_tkeep('0),
-        .i_mac_rx_tlast(1'b0),
-        .i_rx_wire_data('0),
-        .i_rx_wire_ctrl('0),
-        .i_rx_wire_valid(1'b0),
+        .i_mac_tx_tready(i_mac_tx_tready),
+        .i_tx_tick(i_tx_tick),
+        .i_mac_rx_tvalid(i_mac_rx_tvalid),
+        .i_mac_rx_tdata(i_mac_rx_tdata),
+        .i_mac_rx_tkeep(i_mac_rx_tkeep),
+        .i_mac_rx_tlast(i_mac_rx_tlast),
+        .i_rx_wire_data(i_rx_wire_data),
+        .i_rx_wire_ctrl(i_rx_wire_ctrl),
+        .i_rx_wire_valid(i_rx_wire_valid),
         .i_rx_locked(1'b0),
         .i_rx_high_ber(1'b0),
         .i_rx_local_fault(1'b0),
@@ -166,7 +186,7 @@ module nic_diag_formal (
         .i_tx_complete_flags('0),
         .i_tx_complete_bytes('0),
         .i_segment_err(1'b0),
-        .i_mac_totals(i_mac_totals)
+        .i_mac_totals(i_use_live_totals ? totals : i_mac_totals)
     );
 
     // Compare the counters at their CDC boundary using the ABI slot order.
@@ -203,8 +223,20 @@ module nic_diag_formal (
       end else begin : g_disabled
         always_comb assert (totals[e] == '0);
       end
-      // The decoder holds for any totals presented at the engine boundary.
-      always_comb if (i_offset[11:3] == Offset[11:3]) assert (rd == i_mac_totals[e]);
+      // The decoder holds for both live MAC totals and arbitrary boundary totals.
+      always_comb
+        if (i_offset[11:3] == Offset[11:3])
+          assert (rd == (i_use_live_totals ? totals[e] : i_mac_totals[e]));
+    end
+
+    always_comb begin
+      c_mac_totals_live :
+      cover (reset_history_q[3] && !clear && i_use_live_totals && (u_mac.o_ready == 2'b11) &&
+             (totals[0] != 64'd0) && (totals[15] != 64'd0) && (i_offset == 12'h0d0) &&
+             (rd == totals[0]));
+      c_pause_events_live :
+      cover (reset_history_q[3] && !clear && (u_mac.o_ready == 2'b11) &&
+             (u_mac.pause_rx_ev || u_mac.tx_pause_ev || u_mac.tx_paused));
     end
 
     if (Gmii) begin : g_phy_present

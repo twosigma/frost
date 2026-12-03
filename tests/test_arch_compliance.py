@@ -74,9 +74,7 @@ EXTENSION_SUITES: dict[str, tuple[str, ...]] = {
 # Each test turns on mstatus.VS itself. VECTOR_ARCH replaces the Makefile's
 # ARCH; keep it equal to FROST_VECTOR_MARCH in generate_references.py.
 VECTOR_EXTENSIONS = {"Zvk"}
-VECTOR_ARCH = (
-    "rv64imafdcv_zicsr_zifencei_zvbb_zvbc_zvkg_zvkned_zvknhb_zvksed_zvksh_zvkt"
-)
+VECTOR_ARCH = "rv64imafdcv_zicsr_zifencei_zvbb_zvbc_zvkg_zvkned_zvknhb_zvkt"
 
 # The suite's extension directories that FROST runs.
 SUPPORTED_EXTENSIONS = [
@@ -140,9 +138,19 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
 # loop at address 0. vandn.vx, vrol.vx and vror.vx load their scalar operand into
 # the register that holds the test's data pointer, and vsha2ch-e32 and
 # vsha2cl-e32 give the vector SHA-2 instructions overlapping operands, which are
-# illegal. The other 32 run.
+# illegal. Five more exercise unimplemented SM3/SM4 instructions; 27 remain.
 EXTENSION_TEST_EXCLUDES: dict[str, set[str]] = {
-    "Zvk": {"vandn.vx", "vrol.vx", "vror.vx", "vsha2ch-e32", "vsha2cl-e32"},
+    "Zvk": {
+        "vandn.vx",
+        "vrol.vx",
+        "vror.vx",
+        "vsha2ch-e32",
+        "vsha2cl-e32",
+        "vsm3c",
+        "vsm3me",
+        "vsm4k",
+        "vsm4r",
+    },
 }
 
 # The DDR tier performs misaligned loads and stores in hardware (the CPU's
