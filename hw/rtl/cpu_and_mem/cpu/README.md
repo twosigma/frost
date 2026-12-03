@@ -568,7 +568,10 @@ match. The lowest matching slot has the same priority as the S1 lookup.
 
 A clean, uniform hit enters S2 directly if the skid is empty and S1 is
 empty or killed. Its PPN comes from the winning entry, with VPN offset
-bits substituted for a superpage. Permission or PMA refusals, mixed
+bits substituted for a superpage. S2 captures three groups of PPN candidates,
+the S1 result and a one-hot choice together, then selects the PPN from those
+registers in that same cycle. This preserves the one-cycle bypass and all
+output payloads, including cycles without a valid result. Permission or PMA refusals, mixed
 superpages, noncanonical addresses and trapping misalignment resolve in
 S1. A refill on the issue edge also sends the operation through S1 so it
 sees the replacement. Translation invalidation suppresses direct hits.

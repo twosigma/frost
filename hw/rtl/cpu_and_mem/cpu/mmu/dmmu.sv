@@ -666,8 +666,7 @@ module dmmu (
         (grp_any[1] ? grp_ppn[1*PpnBits+:PpnBits] : grp_ppn[2*PpnBits+:PpnBits]);
     assign bypass_ppn_group = grp_ppn;
     // The final group owns the default PPN even when no entry matches.
-    assign bypass_ppn_select = {!(grp_any[0] || grp_any[1]),
-                                !grp_any[0] && grp_any[1], grp_any[0]};
+    assign bypass_ppn_select = {!(grp_any[0] || grp_any[1]), !grp_any[0] && grp_any[1], grp_any[0]};
   end else begin : gen_bypass_tree_generic
     logic [Entries-1:0] issue_winner;
     logic [PpnBits-1:0] selected_ppn;
@@ -914,9 +913,9 @@ module dmmu (
       (s2_ppn_group_q[1*PpnBits+:PpnBits] & {PpnBits{s2_ppn_select_q[1]}}) |
       (s2_ppn_group_q[2*PpnBits+:PpnBits] & {PpnBits{s2_ppn_select_q[2]}});
   always_ff @(posedge i_clk) begin
-    s2_ppn_group_q <= bypass_ppn_group;
+    s2_ppn_group_q   <= bypass_ppn_group;
     s2_resolve_ppn_q <= resolve_ppn;
-    s2_ppn_select_q <= {s1_move, bypass_ppn_select & {3{!s1_move}}};
+    s2_ppn_select_q  <= {s1_move, bypass_ppn_select & {3{!s1_move}}};
   end
 
   // S2 holds an operation for one cycle and its readers wait for s2_valid_q, so
