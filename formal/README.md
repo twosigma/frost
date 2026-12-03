@@ -2279,3 +2279,11 @@ checks retain their scope. The memory-order proof also checks that its winner
 is one-hot. `rs_lq_prematch:age_bmc` and `age_prove` compose the allocation-order
 station with the LQ's direct one-hot reduction, including no-winner fallback
 and translation, without assumptions; the original index-priority tasks remain.
+
+The wrapper inventories include four admission assertions: two lane-vector
+identities inside INT_RS and two exported-copy identities in the wrapper.
+The full depth-6 counts are 778 assertions (814 with dispatch repair); the
+concrete counts are 792 and 828. The assumption counts remain 56 and 62 in
+the depth-6 models. Three admission covers increase the concrete inventory
+to 21, or 18 after the three separately checked ALU-result covers are removed.
+The query depths, predicates, assumptions and partitions are unchanged.
