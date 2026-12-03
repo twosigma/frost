@@ -8050,7 +8050,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         node.split("[", 1)[1].rstrip("]")
         for node in selected_by_shard["Tomasulo wrapper"]
     } == wrapper_ids
-    assert len(wrapper_ids) == 12
+    assert len(wrapper_ids) == 13
     assert len(selected_by_shard["Block proofs"]) == 29
     twin_ids = {
         f"rs_payload_twin_{task}"
