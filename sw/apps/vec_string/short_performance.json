@@ -1,0 +1,2749 @@
+{
+  "schema_version": 1,
+  "base_commit": "f66ee864cea99933dc7d17ec206a5926cb61fe60",
+  "settings": {
+    "widths": [
+      128,
+      256,
+      512
+    ],
+    "minimum_build_vlen": 128,
+    "ddr_latency": 80,
+    "ddr_jitter": 0,
+    "ddr_reorder": 0,
+    "random_start": 0,
+    "seed": 1,
+    "warm_calls": 1,
+    "completion_fence": true,
+    "short_input": "64-byte aligned shared buffers; a repeated through the length and NUL; compare differences use b at byte zero or n-1; search z is absent, first or last"
+  },
+  "layout": {
+    "reference_sha256": "739716b99a5ceb76da0acf2b44a843c4b5def2af6858a019f92d5835b3ba9d4c",
+    "candidate_sha256": "29cdcf8e6761b1d53e3802091019f705eba274ed9f378a2583f1080d1e21467d",
+    "unchanged_non_string_symbols": 243,
+    "retained_string_slots": 8,
+    "unchanged_function_bodies": 161,
+    "string_section_address": "0x8000a880",
+    "string_section_bytes": 2752,
+    "failures": []
+  },
+  "scratch_layout": {
+    "symbols": 263,
+    "changed": {}
+  },
+  "image_sha256": {
+    "main_short": {
+      "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+      "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+      "sw.S": "10c24705f3f6b66a1fa739d0f27bc5d170a707fae616e21b7fef955d976cf63f",
+      "sw.elf": "18905aea5de2fdd4f4c7fb34029b8b33a315663f5f9d2f59154103f7c9c0fc64",
+      "sw_ddr.mem": "9eefd00bcd9fdc5856c205e8c12863550e8c882459e88b4ecd8c40df88c48110",
+      "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+      "sw_ddr.txt": "4bc6572088114332c0e12950d05978a7b5650992d4b89a277b46dbd604618f28",
+      "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+      "sw_ddr.bin": "3ac2f5363038ba38dcf9a8f90c91489382f232d7d700890bb5a57f0f89448451"
+    },
+    "loop6_short": {
+      "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+      "sw.bin": "35e466bef28ccd6bbb9ffa10f1a98a3b2000db5374f6fd292c07a317b1e2b91e",
+      "sw.S": "785078f18cbe607e43ed6dc48f4820f3e832b7dc061c90df0e7a196308ccacb8",
+      "sw.elf": "a9cb4ded136e3615d20d991bd2742b3139cf638b8d6a66fe56e46c74223939e3",
+      "sw_ddr.mem": "681880bb6f85b4136604e5df305423260e9f8b85236ef777a64060bca3815f46",
+      "sw64.mem": "33b9083a55d6f100986a8f4e3eb29eeba0db8f7fd4fd2863e8aeb05dafe25050",
+      "sw_ddr.txt": "05a0cffa1516ed324c64707b77c7f8c96f0abbb4968a158086f9a3249ed1e503",
+      "sw.mem": "c7a133a5d8d73e5d82619bfdcc41d48d1a83a69188c5da028d842a36af2fdac3",
+      "sw_ddr.bin": "21458580295cf62dd255772880a823563d8c0269f42d4b22f6dbf010b020a566"
+    }
+  },
+  "hardware_model_sha256": {
+    "128": "191673b95c7de9d87d1ec37cb8ec4762304ebeb3967a1034f597e80badd6fb3a",
+    "256": "defcd581404e39d59ed21956df9e90dc315d4391632e546455f5e22f9d59bcc5",
+    "512": "d7f39ea6e9e4b8241c6e910722a3b4c214c8b7f036906b46592ef1142e3a7ea0"
+  },
+  "measurements_by_vlen": {
+    "128": [
+      {
+        "kernel": "dot_i8_n64",
+        "main": {
+          "scalar": 378,
+          "vector": 514
+        },
+        "candidate": {
+          "scalar": 378,
+          "vector": 514
+        }
+      },
+      {
+        "kernel": "dot_u8_n64",
+        "main": {
+          "scalar": 316,
+          "vector": 515
+        },
+        "candidate": {
+          "scalar": 316,
+          "vector": 515
+        }
+      },
+      {
+        "kernel": "dot_su8_n64",
+        "main": {
+          "scalar": 326,
+          "vector": 514
+        },
+        "candidate": {
+          "scalar": 326,
+          "vector": 514
+        }
+      },
+      {
+        "kernel": "dot_i16_n64",
+        "main": {
+          "scalar": 384,
+          "vector": 951
+        },
+        "candidate": {
+          "scalar": 384,
+          "vector": 951
+        }
+      },
+      {
+        "kernel": "dot_i32_n64",
+        "main": {
+          "scalar": 393,
+          "vector": 1834
+        },
+        "candidate": {
+          "scalar": 393,
+          "vector": 1834
+        }
+      },
+      {
+        "kernel": "dot_i64_n64",
+        "main": {
+          "scalar": 328,
+          "vector": 3526
+        },
+        "candidate": {
+          "scalar": 328,
+          "vector": 3526
+        }
+      },
+      {
+        "kernel": "dot_i8_wrap_n64",
+        "main": {
+          "scalar": 351,
+          "vector": 478
+        },
+        "candidate": {
+          "scalar": 351,
+          "vector": 478
+        }
+      },
+      {
+        "kernel": "dot_i16_wrap_n64",
+        "main": {
+          "scalar": 357,
+          "vector": 861
+        },
+        "candidate": {
+          "scalar": 357,
+          "vector": 861
+        }
+      },
+      {
+        "kernel": "dot_i32_wrap_n64",
+        "main": {
+          "scalar": 322,
+          "vector": 1626
+        },
+        "candidate": {
+          "scalar": 322,
+          "vector": 1626
+        }
+      },
+      {
+        "kernel": "dot_i64_wrap_n64",
+        "main": {
+          "scalar": 383,
+          "vector": 3164
+        },
+        "candidate": {
+          "scalar": 383,
+          "vector": 3164
+        }
+      },
+      {
+        "kernel": "dot_f32_ord_n64",
+        "main": {
+          "scalar": 535,
+          "vector": 5275
+        },
+        "candidate": {
+          "scalar": 535,
+          "vector": 5275
+        }
+      },
+      {
+        "kernel": "dot_f32_fma_n64",
+        "main": {
+          "scalar": 498,
+          "vector": 3465
+        },
+        "candidate": {
+          "scalar": 498,
+          "vector": 3465
+        }
+      },
+      {
+        "kernel": "dot_f64_ord_n64",
+        "main": {
+          "scalar": 513,
+          "vector": 6758
+        },
+        "candidate": {
+          "scalar": 513,
+          "vector": 6758
+        }
+      },
+      {
+        "kernel": "dot_f64_fma_n64",
+        "main": {
+          "scalar": 497,
+          "vector": 4817
+        },
+        "candidate": {
+          "scalar": 497,
+          "vector": 4817
+        }
+      },
+      {
+        "kernel": "memcpy_256",
+        "main": {
+          "scalar": 189,
+          "vector": 324
+        },
+        "candidate": {
+          "scalar": 189,
+          "vector": 324
+        }
+      },
+      {
+        "kernel": "memset_256",
+        "main": {
+          "scalar": 152,
+          "vector": 228
+        },
+        "candidate": {
+          "scalar": 152,
+          "vector": 228
+        }
+      },
+      {
+        "kernel": "memmove_256",
+        "main": {
+          "scalar": 1088,
+          "vector": 308
+        },
+        "candidate": {
+          "scalar": 1088,
+          "vector": 308
+        }
+      },
+      {
+        "kernel": "memcmp_equal_256",
+        "main": {
+          "scalar": 1087,
+          "vector": 161
+        },
+        "candidate": {
+          "scalar": 1087,
+          "vector": 153
+        }
+      },
+      {
+        "kernel": "strlen_255",
+        "main": {
+          "scalar": 786,
+          "vector": 8346
+        },
+        "candidate": {
+          "scalar": 782,
+          "vector": 5753
+        }
+      },
+      {
+        "kernel": "strchr_miss_255",
+        "main": {
+          "scalar": 1078,
+          "vector": 8402
+        },
+        "candidate": {
+          "scalar": 1078,
+          "vector": 5826
+        }
+      },
+      {
+        "kernel": "strcpy_255",
+        "main": {
+          "scalar": 1091,
+          "vector": 8538
+        },
+        "candidate": {
+          "scalar": 1091,
+          "vector": 5933
+        }
+      },
+      {
+        "kernel": "memcmp_first_256",
+        "main": {
+          "scalar": 49,
+          "vector": 40
+        },
+        "candidate": {
+          "scalar": 49,
+          "vector": 48
+        }
+      },
+      {
+        "kernel": "memcmp_last_256",
+        "main": {
+          "scalar": 1096,
+          "vector": 156
+        },
+        "candidate": {
+          "scalar": 1098,
+          "vector": 150
+        }
+      },
+      {
+        "kernel": "strchr_last_255",
+        "main": {
+          "scalar": 1060,
+          "vector": 8425
+        },
+        "candidate": {
+          "scalar": 1060,
+          "vector": 5829
+        }
+      },
+      {
+        "kernel": "strlen_empty",
+        "main": {
+          "scalar": 44,
+          "vector": 40
+        },
+        "candidate": {
+          "scalar": 44,
+          "vector": 34
+        }
+      },
+      {
+        "kernel": "strcpy_empty",
+        "main": {
+          "scalar": 42,
+          "vector": 33
+        },
+        "candidate": {
+          "scalar": 39,
+          "vector": 33
+        }
+      },
+      {
+        "kernel": "memcpy_8",
+        "main": {
+          "scalar": 86,
+          "vector": 129
+        },
+        "candidate": {
+          "scalar": 89,
+          "vector": 134
+        }
+      },
+      {
+        "kernel": "add_i32_n64",
+        "main": {
+          "scalar": 468,
+          "vector": 2273
+        },
+        "candidate": {
+          "scalar": 468,
+          "vector": 2273
+        }
+      },
+      {
+        "kernel": "stride2_i32_n64",
+        "main": {
+          "scalar": 345,
+          "vector": 3155
+        },
+        "candidate": {
+          "scalar": 345,
+          "vector": 3155
+        }
+      },
+      {
+        "kernel": "sum_i32_n64",
+        "main": {
+          "scalar": 267,
+          "vector": 918
+        },
+        "candidate": {
+          "scalar": 267,
+          "vector": 918
+        }
+      },
+      {
+        "kernel": "max_i32_n64",
+        "main": {
+          "scalar": 237,
+          "vector": 925
+        },
+        "candidate": {
+          "scalar": 237,
+          "vector": 925
+        }
+      },
+      {
+        "kernel": "saxpy_f32_n64",
+        "main": {
+          "scalar": 496,
+          "vector": 4231
+        },
+        "candidate": {
+          "scalar": 496,
+          "vector": 4231
+        }
+      },
+      {
+        "kernel": "axpy_f64_n64",
+        "main": {
+          "scalar": 457,
+          "vector": 6566
+        },
+        "candidate": {
+          "scalar": 457,
+          "vector": 6566
+        }
+      },
+      {
+        "kernel": "gemv_f32_8x64",
+        "main": {
+          "scalar": 3574,
+          "vector": 27431
+        },
+        "candidate": {
+          "scalar": 3574,
+          "vector": 27431
+        }
+      },
+      {
+        "kernel": "gemm_f32_8x8x8",
+        "main": {
+          "scalar": 2970,
+          "vector": 22958
+        },
+        "candidate": {
+          "scalar": 2970,
+          "vector": 22958
+        }
+      },
+      {
+        "kernel": "softmax_poly6_f32_n64",
+        "main": {
+          "scalar": 3316,
+          "vector": 27836
+        },
+        "candidate": {
+          "scalar": 3316,
+          "vector": 27836
+        }
+      },
+      {
+        "kernel": "layernorm_f32_n64",
+        "main": {
+          "scalar": 1635,
+          "vector": 18009
+        },
+        "candidate": {
+          "scalar": 1635,
+          "vector": 18009
+        }
+      },
+      {
+        "kernel": "dot_i32_vwmacc_n64",
+        "main": {
+          "scalar": 376,
+          "vector": 1633
+        },
+        "candidate": {
+          "scalar": 376,
+          "vector": 1633
+        }
+      },
+      {
+        "kernel": "dot_i32_vwmul_n64",
+        "main": {
+          "scalar": 352,
+          "vector": 1834
+        },
+        "candidate": {
+          "scalar": 352,
+          "vector": 1834
+        }
+      },
+      {
+        "kernel": "dot_i32_vmacc_n64",
+        "main": {
+          "scalar": 313,
+          "vector": 1627
+        },
+        "candidate": {
+          "scalar": 313,
+          "vector": 1627
+        }
+      },
+      {
+        "kernel": "memcpy_m8_word_256",
+        "main": {
+          "scalar": 210,
+          "vector": 292
+        },
+        "candidate": {
+          "scalar": 210,
+          "vector": 292
+        }
+      },
+      {
+        "kernel": "memcpy_m1_word_256",
+        "main": {
+          "scalar": 173,
+          "vector": 1493
+        },
+        "candidate": {
+          "scalar": 173,
+          "vector": 1493
+        }
+      },
+      {
+        "kernel": "dot_f16_fma_n64",
+        "main": {
+          "scalar": 2937,
+          "vector": 2900
+        },
+        "candidate": {
+          "scalar": 2937,
+          "vector": 2900
+        }
+      },
+      {
+        "kernel": "dot_f16_fwma_n64",
+        "main": {
+          "scalar": 1456,
+          "vector": 4745
+        },
+        "candidate": {
+          "scalar": 1456,
+          "vector": 4745
+        }
+      },
+      {
+        "kernel": "dot_f16_widen_n64",
+        "main": {
+          "scalar": 1421,
+          "vector": 6563
+        },
+        "candidate": {
+          "scalar": 1421,
+          "vector": 6563
+        }
+      },
+      {
+        "kernel": "popcount_u64_n64",
+        "main": {
+          "scalar": 325,
+          "vector": 3200
+        },
+        "candidate": {
+          "scalar": 325,
+          "vector": 3200
+        }
+      },
+      {
+        "kernel": "strlen_16",
+        "main": {
+          "scalar": 104,
+          "vector": 4071
+        },
+        "candidate": {
+          "scalar": 104,
+          "vector": 87
+        }
+      },
+      {
+        "kernel": "strchr_miss_16",
+        "main": {
+          "scalar": 138,
+          "vector": 4106
+        },
+        "candidate": {
+          "scalar": 138,
+          "vector": 97
+        }
+      },
+      {
+        "kernel": "strcpy_16",
+        "main": {
+          "scalar": 132,
+          "vector": 4157
+        },
+        "candidate": {
+          "scalar": 119,
+          "vector": 101
+        }
+      },
+      {
+        "kernel": "memcmp_equal_16",
+        "main": {
+          "scalar": 101,
+          "vector": 187
+        },
+        "candidate": {
+          "scalar": 104,
+          "vector": 92
+        }
+      },
+      {
+        "kernel": "memcmp_first_16",
+        "main": {
+          "scalar": 54,
+          "vector": 50
+        },
+        "candidate": {
+          "scalar": 58,
+          "vector": 44
+        }
+      },
+      {
+        "kernel": "memcmp_last_16",
+        "main": {
+          "scalar": 122,
+          "vector": 209
+        },
+        "candidate": {
+          "scalar": 122,
+          "vector": 104
+        }
+      },
+      {
+        "kernel": "strchr_last_16",
+        "main": {
+          "scalar": 115,
+          "vector": 4115
+        },
+        "candidate": {
+          "scalar": 140,
+          "vector": 119
+        }
+      },
+      {
+        "kernel": "strchr_first_16",
+        "main": {
+          "scalar": 45,
+          "vector": 49
+        },
+        "candidate": {
+          "scalar": 48,
+          "vector": 49
+        }
+      },
+      {
+        "kernel": "strlen_32",
+        "main": {
+          "scalar": 171,
+          "vector": 4049
+        },
+        "candidate": {
+          "scalar": 146,
+          "vector": 95
+        }
+      },
+      {
+        "kernel": "strchr_miss_32",
+        "main": {
+          "scalar": 190,
+          "vector": 4086
+        },
+        "candidate": {
+          "scalar": 214,
+          "vector": 111
+        }
+      },
+      {
+        "kernel": "strcpy_32",
+        "main": {
+          "scalar": 197,
+          "vector": 4106
+        },
+        "candidate": {
+          "scalar": 197,
+          "vector": 113
+        }
+      },
+      {
+        "kernel": "memcmp_equal_32",
+        "main": {
+          "scalar": 197,
+          "vector": 200
+        },
+        "candidate": {
+          "scalar": 193,
+          "vector": 132
+        }
+      },
+      {
+        "kernel": "memcmp_first_32",
+        "main": {
+          "scalar": 47,
+          "vector": 31
+        },
+        "candidate": {
+          "scalar": 47,
+          "vector": 28
+        }
+      },
+      {
+        "kernel": "memcmp_last_32",
+        "main": {
+          "scalar": 196,
+          "vector": 199
+        },
+        "candidate": {
+          "scalar": 200,
+          "vector": 116
+        }
+      },
+      {
+        "kernel": "strchr_last_32",
+        "main": {
+          "scalar": 164,
+          "vector": 4091
+        },
+        "candidate": {
+          "scalar": 166,
+          "vector": 121
+        }
+      },
+      {
+        "kernel": "strchr_first_32",
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      },
+      {
+        "kernel": "strlen_64",
+        "main": {
+          "scalar": 237,
+          "vector": 4049
+        },
+        "candidate": {
+          "scalar": 263,
+          "vector": 99
+        }
+      },
+      {
+        "kernel": "strchr_miss_64",
+        "main": {
+          "scalar": 322,
+          "vector": 4090
+        },
+        "candidate": {
+          "scalar": 324,
+          "vector": 147
+        }
+      },
+      {
+        "kernel": "strcpy_64",
+        "main": {
+          "scalar": 330,
+          "vector": 4114
+        },
+        "candidate": {
+          "scalar": 329,
+          "vector": 129
+        }
+      },
+      {
+        "kernel": "memcmp_equal_64",
+        "main": {
+          "scalar": 324,
+          "vector": 182
+        },
+        "candidate": {
+          "scalar": 319,
+          "vector": 118
+        }
+      },
+      {
+        "kernel": "memcmp_first_64",
+        "main": {
+          "scalar": 38,
+          "vector": 31
+        },
+        "candidate": {
+          "scalar": 38,
+          "vector": 31
+        }
+      },
+      {
+        "kernel": "memcmp_last_64",
+        "main": {
+          "scalar": 338,
+          "vector": 196
+        },
+        "candidate": {
+          "scalar": 326,
+          "vector": 113
+        }
+      },
+      {
+        "kernel": "strchr_last_64",
+        "main": {
+          "scalar": 286,
+          "vector": 4091
+        },
+        "candidate": {
+          "scalar": 286,
+          "vector": 133
+        }
+      },
+      {
+        "kernel": "strchr_first_64",
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      },
+      {
+        "kernel": "aes128_expand",
+        "main": {
+          "scalar": 4285,
+          "vector": 923
+        },
+        "candidate": {
+          "scalar": 4285,
+          "vector": 923
+        }
+      },
+      {
+        "kernel": "aes256_expand",
+        "main": {
+          "scalar": 5645,
+          "vector": 1347
+        },
+        "candidate": {
+          "scalar": 5645,
+          "vector": 1347
+        }
+      },
+      {
+        "kernel": "aes128_encrypt_16",
+        "main": {
+          "scalar": 5033,
+          "vector": 900
+        },
+        "candidate": {
+          "scalar": 5033,
+          "vector": 900
+        }
+      },
+      {
+        "kernel": "aes256_encrypt_16",
+        "main": {
+          "scalar": 7010,
+          "vector": 1172
+        },
+        "candidate": {
+          "scalar": 7010,
+          "vector": 1172
+        }
+      },
+      {
+        "kernel": "ghash_64",
+        "main": {
+          "scalar": 113009,
+          "vector": 510
+        },
+        "candidate": {
+          "scalar": 113009,
+          "vector": 510
+        }
+      },
+      {
+        "kernel": "sha256_block_64",
+        "main": {
+          "scalar": 2863,
+          "vector": 2662
+        },
+        "candidate": {
+          "scalar": 2903,
+          "vector": 2662
+        }
+      },
+      {
+        "kernel": "aes128_gcm_64",
+        "main": {
+          "scalar": 174395,
+          "vector": 6903
+        },
+        "candidate": {
+          "scalar": 174395,
+          "vector": 6909
+        }
+      }
+    ],
+    "256": [
+      {
+        "kernel": "dot_i8_n64",
+        "main": {
+          "scalar": 378,
+          "vector": 306
+        },
+        "candidate": {
+          "scalar": 378,
+          "vector": 306
+        }
+      },
+      {
+        "kernel": "dot_u8_n64",
+        "main": {
+          "scalar": 316,
+          "vector": 307
+        },
+        "candidate": {
+          "scalar": 316,
+          "vector": 307
+        }
+      },
+      {
+        "kernel": "dot_su8_n64",
+        "main": {
+          "scalar": 326,
+          "vector": 306
+        },
+        "candidate": {
+          "scalar": 326,
+          "vector": 306
+        }
+      },
+      {
+        "kernel": "dot_i16_n64",
+        "main": {
+          "scalar": 384,
+          "vector": 535
+        },
+        "candidate": {
+          "scalar": 384,
+          "vector": 535
+        }
+      },
+      {
+        "kernel": "dot_i32_n64",
+        "main": {
+          "scalar": 393,
+          "vector": 1002
+        },
+        "candidate": {
+          "scalar": 393,
+          "vector": 1002
+        }
+      },
+      {
+        "kernel": "dot_i64_n64",
+        "main": {
+          "scalar": 328,
+          "vector": 1862
+        },
+        "candidate": {
+          "scalar": 328,
+          "vector": 1862
+        }
+      },
+      {
+        "kernel": "dot_i8_wrap_n64",
+        "main": {
+          "scalar": 351,
+          "vector": 292
+        },
+        "candidate": {
+          "scalar": 351,
+          "vector": 292
+        }
+      },
+      {
+        "kernel": "dot_i16_wrap_n64",
+        "main": {
+          "scalar": 357,
+          "vector": 487
+        },
+        "candidate": {
+          "scalar": 357,
+          "vector": 487
+        }
+      },
+      {
+        "kernel": "dot_i32_wrap_n64",
+        "main": {
+          "scalar": 322,
+          "vector": 876
+        },
+        "candidate": {
+          "scalar": 322,
+          "vector": 876
+        }
+      },
+      {
+        "kernel": "dot_i64_wrap_n64",
+        "main": {
+          "scalar": 383,
+          "vector": 1662
+        },
+        "candidate": {
+          "scalar": 383,
+          "vector": 1662
+        }
+      },
+      {
+        "kernel": "dot_f32_ord_n64",
+        "main": {
+          "scalar": 535,
+          "vector": 4531
+        },
+        "candidate": {
+          "scalar": 535,
+          "vector": 4531
+        }
+      },
+      {
+        "kernel": "dot_f32_fma_n64",
+        "main": {
+          "scalar": 498,
+          "vector": 2877
+        },
+        "candidate": {
+          "scalar": 498,
+          "vector": 2877
+        }
+      },
+      {
+        "kernel": "dot_f64_ord_n64",
+        "main": {
+          "scalar": 513,
+          "vector": 5270
+        },
+        "candidate": {
+          "scalar": 513,
+          "vector": 5270
+        }
+      },
+      {
+        "kernel": "dot_f64_fma_n64",
+        "main": {
+          "scalar": 497,
+          "vector": 3467
+        },
+        "candidate": {
+          "scalar": 497,
+          "vector": 3467
+        }
+      },
+      {
+        "kernel": "memcpy_256",
+        "main": {
+          "scalar": 189,
+          "vector": 207
+        },
+        "candidate": {
+          "scalar": 189,
+          "vector": 207
+        }
+      },
+      {
+        "kernel": "memset_256",
+        "main": {
+          "scalar": 152,
+          "vector": 154
+        },
+        "candidate": {
+          "scalar": 152,
+          "vector": 154
+        }
+      },
+      {
+        "kernel": "memmove_256",
+        "main": {
+          "scalar": 1088,
+          "vector": 210
+        },
+        "candidate": {
+          "scalar": 1088,
+          "vector": 210
+        }
+      },
+      {
+        "kernel": "memcmp_equal_256",
+        "main": {
+          "scalar": 1087,
+          "vector": 161
+        },
+        "candidate": {
+          "scalar": 1087,
+          "vector": 153
+        }
+      },
+      {
+        "kernel": "strlen_255",
+        "main": {
+          "scalar": 786,
+          "vector": 8338
+        },
+        "candidate": {
+          "scalar": 782,
+          "vector": 5748
+        }
+      },
+      {
+        "kernel": "strchr_miss_255",
+        "main": {
+          "scalar": 1078,
+          "vector": 8386
+        },
+        "candidate": {
+          "scalar": 1078,
+          "vector": 5816
+        }
+      },
+      {
+        "kernel": "strcpy_255",
+        "main": {
+          "scalar": 1091,
+          "vector": 8515
+        },
+        "candidate": {
+          "scalar": 1091,
+          "vector": 5919
+        }
+      },
+      {
+        "kernel": "memcmp_first_256",
+        "main": {
+          "scalar": 49,
+          "vector": 40
+        },
+        "candidate": {
+          "scalar": 49,
+          "vector": 48
+        }
+      },
+      {
+        "kernel": "memcmp_last_256",
+        "main": {
+          "scalar": 1096,
+          "vector": 156
+        },
+        "candidate": {
+          "scalar": 1098,
+          "vector": 150
+        }
+      },
+      {
+        "kernel": "strchr_last_255",
+        "main": {
+          "scalar": 1060,
+          "vector": 8409
+        },
+        "candidate": {
+          "scalar": 1060,
+          "vector": 5819
+        }
+      },
+      {
+        "kernel": "strlen_empty",
+        "main": {
+          "scalar": 44,
+          "vector": 40
+        },
+        "candidate": {
+          "scalar": 44,
+          "vector": 34
+        }
+      },
+      {
+        "kernel": "strcpy_empty",
+        "main": {
+          "scalar": 42,
+          "vector": 33
+        },
+        "candidate": {
+          "scalar": 39,
+          "vector": 33
+        }
+      },
+      {
+        "kernel": "memcpy_8",
+        "main": {
+          "scalar": 86,
+          "vector": 118
+        },
+        "candidate": {
+          "scalar": 89,
+          "vector": 118
+        }
+      },
+      {
+        "kernel": "add_i32_n64",
+        "main": {
+          "scalar": 466,
+          "vector": 1153
+        },
+        "candidate": {
+          "scalar": 466,
+          "vector": 1153
+        }
+      },
+      {
+        "kernel": "stride2_i32_n64",
+        "main": {
+          "scalar": 347,
+          "vector": 2651
+        },
+        "candidate": {
+          "scalar": 347,
+          "vector": 2651
+        }
+      },
+      {
+        "kernel": "sum_i32_n64",
+        "main": {
+          "scalar": 267,
+          "vector": 505
+        },
+        "candidate": {
+          "scalar": 267,
+          "vector": 504
+        }
+      },
+      {
+        "kernel": "max_i32_n64",
+        "main": {
+          "scalar": 237,
+          "vector": 509
+        },
+        "candidate": {
+          "scalar": 237,
+          "vector": 509
+        }
+      },
+      {
+        "kernel": "saxpy_f32_n64",
+        "main": {
+          "scalar": 496,
+          "vector": 3060
+        },
+        "candidate": {
+          "scalar": 496,
+          "vector": 3060
+        }
+      },
+      {
+        "kernel": "axpy_f64_n64",
+        "main": {
+          "scalar": 456,
+          "vector": 4234
+        },
+        "candidate": {
+          "scalar": 456,
+          "vector": 4234
+        }
+      },
+      {
+        "kernel": "gemv_f32_8x64",
+        "main": {
+          "scalar": 3574,
+          "vector": 22727
+        },
+        "candidate": {
+          "scalar": 3574,
+          "vector": 22727
+        }
+      },
+      {
+        "kernel": "gemm_f32_8x8x8",
+        "main": {
+          "scalar": 2967,
+          "vector": 18916
+        },
+        "candidate": {
+          "scalar": 2967,
+          "vector": 18916
+        }
+      },
+      {
+        "kernel": "softmax_poly6_f32_n64",
+        "main": {
+          "scalar": 3316,
+          "vector": 24754
+        },
+        "candidate": {
+          "scalar": 3316,
+          "vector": 24754
+        }
+      },
+      {
+        "kernel": "layernorm_f32_n64",
+        "main": {
+          "scalar": 1635,
+          "vector": 15959
+        },
+        "candidate": {
+          "scalar": 1635,
+          "vector": 15959
+        }
+      },
+      {
+        "kernel": "dot_i32_vwmacc_n64",
+        "main": {
+          "scalar": 376,
+          "vector": 885
+        },
+        "candidate": {
+          "scalar": 376,
+          "vector": 885
+        }
+      },
+      {
+        "kernel": "dot_i32_vwmul_n64",
+        "main": {
+          "scalar": 352,
+          "vector": 1002
+        },
+        "candidate": {
+          "scalar": 352,
+          "vector": 1002
+        }
+      },
+      {
+        "kernel": "dot_i32_vmacc_n64",
+        "main": {
+          "scalar": 314,
+          "vector": 877
+        },
+        "candidate": {
+          "scalar": 314,
+          "vector": 877
+        }
+      },
+      {
+        "kernel": "memcpy_m8_word_256",
+        "main": {
+          "scalar": 210,
+          "vector": 193
+        },
+        "candidate": {
+          "scalar": 210,
+          "vector": 193
+        }
+      },
+      {
+        "kernel": "memcpy_m1_word_256",
+        "main": {
+          "scalar": 173,
+          "vector": 765
+        },
+        "candidate": {
+          "scalar": 173,
+          "vector": 765
+        }
+      },
+      {
+        "kernel": "dot_f16_fma_n64",
+        "main": {
+          "scalar": 2937,
+          "vector": 2777
+        },
+        "candidate": {
+          "scalar": 2937,
+          "vector": 2777
+        }
+      },
+      {
+        "kernel": "dot_f16_fwma_n64",
+        "main": {
+          "scalar": 1456,
+          "vector": 4157
+        },
+        "candidate": {
+          "scalar": 1456,
+          "vector": 4157
+        }
+      },
+      {
+        "kernel": "dot_f16_widen_n64",
+        "main": {
+          "scalar": 1421,
+          "vector": 5895
+        },
+        "candidate": {
+          "scalar": 1421,
+          "vector": 5895
+        }
+      },
+      {
+        "kernel": "popcount_u64_n64",
+        "main": {
+          "scalar": 325,
+          "vector": 1619
+        },
+        "candidate": {
+          "scalar": 325,
+          "vector": 1619
+        }
+      },
+      {
+        "kernel": "strlen_16",
+        "main": {
+          "scalar": 100,
+          "vector": 4080
+        },
+        "candidate": {
+          "scalar": 100,
+          "vector": 87
+        }
+      },
+      {
+        "kernel": "strchr_miss_16",
+        "main": {
+          "scalar": 138,
+          "vector": 4098
+        },
+        "candidate": {
+          "scalar": 138,
+          "vector": 97
+        }
+      },
+      {
+        "kernel": "strcpy_16",
+        "main": {
+          "scalar": 128,
+          "vector": 4153
+        },
+        "candidate": {
+          "scalar": 111,
+          "vector": 101
+        }
+      },
+      {
+        "kernel": "memcmp_equal_16",
+        "main": {
+          "scalar": 101,
+          "vector": 187
+        },
+        "candidate": {
+          "scalar": 104,
+          "vector": 92
+        }
+      },
+      {
+        "kernel": "memcmp_first_16",
+        "main": {
+          "scalar": 52,
+          "vector": 50
+        },
+        "candidate": {
+          "scalar": 52,
+          "vector": 44
+        }
+      },
+      {
+        "kernel": "memcmp_last_16",
+        "main": {
+          "scalar": 122,
+          "vector": 208
+        },
+        "candidate": {
+          "scalar": 122,
+          "vector": 104
+        }
+      },
+      {
+        "kernel": "strchr_last_16",
+        "main": {
+          "scalar": 115,
+          "vector": 4107
+        },
+        "candidate": {
+          "scalar": 140,
+          "vector": 120
+        }
+      },
+      {
+        "kernel": "strchr_first_16",
+        "main": {
+          "scalar": 45,
+          "vector": 49
+        },
+        "candidate": {
+          "scalar": 48,
+          "vector": 49
+        }
+      },
+      {
+        "kernel": "strlen_32",
+        "main": {
+          "scalar": 171,
+          "vector": 4045
+        },
+        "candidate": {
+          "scalar": 146,
+          "vector": 95
+        }
+      },
+      {
+        "kernel": "strchr_miss_32",
+        "main": {
+          "scalar": 190,
+          "vector": 4078
+        },
+        "candidate": {
+          "scalar": 214,
+          "vector": 111
+        }
+      },
+      {
+        "kernel": "strcpy_32",
+        "main": {
+          "scalar": 197,
+          "vector": 4100
+        },
+        "candidate": {
+          "scalar": 197,
+          "vector": 113
+        }
+      },
+      {
+        "kernel": "memcmp_equal_32",
+        "main": {
+          "scalar": 197,
+          "vector": 197
+        },
+        "candidate": {
+          "scalar": 193,
+          "vector": 132
+        }
+      },
+      {
+        "kernel": "memcmp_first_32",
+        "main": {
+          "scalar": 47,
+          "vector": 31
+        },
+        "candidate": {
+          "scalar": 47,
+          "vector": 28
+        }
+      },
+      {
+        "kernel": "memcmp_last_32",
+        "main": {
+          "scalar": 202,
+          "vector": 196
+        },
+        "candidate": {
+          "scalar": 200,
+          "vector": 119
+        }
+      },
+      {
+        "kernel": "strchr_last_32",
+        "main": {
+          "scalar": 164,
+          "vector": 4109
+        },
+        "candidate": {
+          "scalar": 166,
+          "vector": 121
+        }
+      },
+      {
+        "kernel": "strchr_first_32",
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      },
+      {
+        "kernel": "strlen_64",
+        "main": {
+          "scalar": 237,
+          "vector": 4045
+        },
+        "candidate": {
+          "scalar": 263,
+          "vector": 99
+        }
+      },
+      {
+        "kernel": "strchr_miss_64",
+        "main": {
+          "scalar": 322,
+          "vector": 4111
+        },
+        "candidate": {
+          "scalar": 324,
+          "vector": 147
+        }
+      },
+      {
+        "kernel": "strcpy_64",
+        "main": {
+          "scalar": 330,
+          "vector": 4106
+        },
+        "candidate": {
+          "scalar": 329,
+          "vector": 129
+        }
+      },
+      {
+        "kernel": "memcmp_equal_64",
+        "main": {
+          "scalar": 324,
+          "vector": 178
+        },
+        "candidate": {
+          "scalar": 319,
+          "vector": 118
+        }
+      },
+      {
+        "kernel": "memcmp_first_64",
+        "main": {
+          "scalar": 38,
+          "vector": 31
+        },
+        "candidate": {
+          "scalar": 38,
+          "vector": 31
+        }
+      },
+      {
+        "kernel": "memcmp_last_64",
+        "main": {
+          "scalar": 338,
+          "vector": 192
+        },
+        "candidate": {
+          "scalar": 326,
+          "vector": 113
+        }
+      },
+      {
+        "kernel": "strchr_last_64",
+        "main": {
+          "scalar": 286,
+          "vector": 4083
+        },
+        "candidate": {
+          "scalar": 286,
+          "vector": 133
+        }
+      },
+      {
+        "kernel": "strchr_first_64",
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      },
+      {
+        "kernel": "aes128_expand",
+        "main": {
+          "scalar": 4285,
+          "vector": 923
+        },
+        "candidate": {
+          "scalar": 4285,
+          "vector": 923
+        }
+      },
+      {
+        "kernel": "aes256_expand",
+        "main": {
+          "scalar": 5645,
+          "vector": 1347
+        },
+        "candidate": {
+          "scalar": 5645,
+          "vector": 1347
+        }
+      },
+      {
+        "kernel": "aes128_encrypt_16",
+        "main": {
+          "scalar": 5033,
+          "vector": 900
+        },
+        "candidate": {
+          "scalar": 5033,
+          "vector": 900
+        }
+      },
+      {
+        "kernel": "aes256_encrypt_16",
+        "main": {
+          "scalar": 7010,
+          "vector": 1172
+        },
+        "candidate": {
+          "scalar": 7010,
+          "vector": 1172
+        }
+      },
+      {
+        "kernel": "ghash_64",
+        "main": {
+          "scalar": 113009,
+          "vector": 510
+        },
+        "candidate": {
+          "scalar": 113009,
+          "vector": 510
+        }
+      },
+      {
+        "kernel": "sha256_block_64",
+        "main": {
+          "scalar": 2859,
+          "vector": 2662
+        },
+        "candidate": {
+          "scalar": 2899,
+          "vector": 2662
+        }
+      },
+      {
+        "kernel": "aes128_gcm_64",
+        "main": {
+          "scalar": 174395,
+          "vector": 6903
+        },
+        "candidate": {
+          "scalar": 174395,
+          "vector": 6909
+        }
+      }
+    ],
+    "512": [
+      {
+        "kernel": "dot_i8_n64",
+        "main": {
+          "scalar": 378,
+          "vector": 212
+        },
+        "candidate": {
+          "scalar": 378,
+          "vector": 212
+        }
+      },
+      {
+        "kernel": "dot_u8_n64",
+        "main": {
+          "scalar": 316,
+          "vector": 215
+        },
+        "candidate": {
+          "scalar": 316,
+          "vector": 215
+        }
+      },
+      {
+        "kernel": "dot_su8_n64",
+        "main": {
+          "scalar": 326,
+          "vector": 214
+        },
+        "candidate": {
+          "scalar": 326,
+          "vector": 214
+        }
+      },
+      {
+        "kernel": "dot_i16_n64",
+        "main": {
+          "scalar": 384,
+          "vector": 347
+        },
+        "candidate": {
+          "scalar": 384,
+          "vector": 347
+        }
+      },
+      {
+        "kernel": "dot_i32_n64",
+        "main": {
+          "scalar": 393,
+          "vector": 626
+        },
+        "candidate": {
+          "scalar": 393,
+          "vector": 626
+        }
+      },
+      {
+        "kernel": "dot_i64_n64",
+        "main": {
+          "scalar": 328,
+          "vector": 1110
+        },
+        "candidate": {
+          "scalar": 328,
+          "vector": 1110
+        }
+      },
+      {
+        "kernel": "dot_i8_wrap_n64",
+        "main": {
+          "scalar": 351,
+          "vector": 214
+        },
+        "candidate": {
+          "scalar": 351,
+          "vector": 214
+        }
+      },
+      {
+        "kernel": "dot_i16_wrap_n64",
+        "main": {
+          "scalar": 357,
+          "vector": 323
+        },
+        "candidate": {
+          "scalar": 357,
+          "vector": 323
+        }
+      },
+      {
+        "kernel": "dot_i32_wrap_n64",
+        "main": {
+          "scalar": 322,
+          "vector": 544
+        },
+        "candidate": {
+          "scalar": 322,
+          "vector": 544
+        }
+      },
+      {
+        "kernel": "dot_i64_wrap_n64",
+        "main": {
+          "scalar": 383,
+          "vector": 994
+        },
+        "candidate": {
+          "scalar": 383,
+          "vector": 994
+        }
+      },
+      {
+        "kernel": "dot_f32_ord_n64",
+        "main": {
+          "scalar": 535,
+          "vector": 4199
+        },
+        "candidate": {
+          "scalar": 535,
+          "vector": 4199
+        }
+      },
+      {
+        "kernel": "dot_f32_fma_n64",
+        "main": {
+          "scalar": 498,
+          "vector": 2797
+        },
+        "candidate": {
+          "scalar": 498,
+          "vector": 2797
+        }
+      },
+      {
+        "kernel": "dot_f64_ord_n64",
+        "main": {
+          "scalar": 513,
+          "vector": 4606
+        },
+        "candidate": {
+          "scalar": 513,
+          "vector": 4606
+        }
+      },
+      {
+        "kernel": "dot_f64_fma_n64",
+        "main": {
+          "scalar": 497,
+          "vector": 2959
+        },
+        "candidate": {
+          "scalar": 497,
+          "vector": 2959
+        }
+      },
+      {
+        "kernel": "memcpy_256",
+        "main": {
+          "scalar": 189,
+          "vector": 207
+        },
+        "candidate": {
+          "scalar": 189,
+          "vector": 207
+        }
+      },
+      {
+        "kernel": "memset_256",
+        "main": {
+          "scalar": 152,
+          "vector": 150
+        },
+        "candidate": {
+          "scalar": 152,
+          "vector": 150
+        }
+      },
+      {
+        "kernel": "memmove_256",
+        "main": {
+          "scalar": 1088,
+          "vector": 210
+        },
+        "candidate": {
+          "scalar": 1088,
+          "vector": 210
+        }
+      },
+      {
+        "kernel": "memcmp_equal_256",
+        "main": {
+          "scalar": 1087,
+          "vector": 161
+        },
+        "candidate": {
+          "scalar": 1087,
+          "vector": 153
+        }
+      },
+      {
+        "kernel": "strlen_255",
+        "main": {
+          "scalar": 786,
+          "vector": 8334
+        },
+        "candidate": {
+          "scalar": 782,
+          "vector": 5745
+        }
+      },
+      {
+        "kernel": "strchr_miss_255",
+        "main": {
+          "scalar": 1078,
+          "vector": 8378
+        },
+        "candidate": {
+          "scalar": 1078,
+          "vector": 5810
+        }
+      },
+      {
+        "kernel": "strcpy_255",
+        "main": {
+          "scalar": 1091,
+          "vector": 8507
+        },
+        "candidate": {
+          "scalar": 1091,
+          "vector": 5915
+        }
+      },
+      {
+        "kernel": "memcmp_first_256",
+        "main": {
+          "scalar": 49,
+          "vector": 40
+        },
+        "candidate": {
+          "scalar": 49,
+          "vector": 48
+        }
+      },
+      {
+        "kernel": "memcmp_last_256",
+        "main": {
+          "scalar": 1096,
+          "vector": 156
+        },
+        "candidate": {
+          "scalar": 1098,
+          "vector": 150
+        }
+      },
+      {
+        "kernel": "strchr_last_255",
+        "main": {
+          "scalar": 1060,
+          "vector": 8401
+        },
+        "candidate": {
+          "scalar": 1060,
+          "vector": 5813
+        }
+      },
+      {
+        "kernel": "strlen_empty",
+        "main": {
+          "scalar": 44,
+          "vector": 40
+        },
+        "candidate": {
+          "scalar": 44,
+          "vector": 34
+        }
+      },
+      {
+        "kernel": "strcpy_empty",
+        "main": {
+          "scalar": 42,
+          "vector": 33
+        },
+        "candidate": {
+          "scalar": 39,
+          "vector": 33
+        }
+      },
+      {
+        "kernel": "memcpy_8",
+        "main": {
+          "scalar": 86,
+          "vector": 118
+        },
+        "candidate": {
+          "scalar": 89,
+          "vector": 118
+        }
+      },
+      {
+        "kernel": "add_i32_n64",
+        "main": {
+          "scalar": 466,
+          "vector": 657
+        },
+        "candidate": {
+          "scalar": 466,
+          "vector": 657
+        }
+      },
+      {
+        "kernel": "stride2_i32_n64",
+        "main": {
+          "scalar": 347,
+          "vector": 2423
+        },
+        "candidate": {
+          "scalar": 347,
+          "vector": 2423
+        }
+      },
+      {
+        "kernel": "sum_i32_n64",
+        "main": {
+          "scalar": 257,
+          "vector": 317
+        },
+        "candidate": {
+          "scalar": 257,
+          "vector": 316
+        }
+      },
+      {
+        "kernel": "max_i32_n64",
+        "main": {
+          "scalar": 237,
+          "vector": 323
+        },
+        "candidate": {
+          "scalar": 237,
+          "vector": 323
+        }
+      },
+      {
+        "kernel": "saxpy_f32_n64",
+        "main": {
+          "scalar": 496,
+          "vector": 2540
+        },
+        "candidate": {
+          "scalar": 496,
+          "vector": 2540
+        }
+      },
+      {
+        "kernel": "axpy_f64_n64",
+        "main": {
+          "scalar": 456,
+          "vector": 3189
+        },
+        "candidate": {
+          "scalar": 456,
+          "vector": 3189
+        }
+      },
+      {
+        "kernel": "gemv_f32_8x64",
+        "main": {
+          "scalar": 3574,
+          "vector": 22088
+        },
+        "candidate": {
+          "scalar": 3574,
+          "vector": 22085
+        }
+      },
+      {
+        "kernel": "gemm_f32_8x8x8",
+        "main": {
+          "scalar": 2967,
+          "vector": 18916
+        },
+        "candidate": {
+          "scalar": 2967,
+          "vector": 18916
+        }
+      },
+      {
+        "kernel": "softmax_poly6_f32_n64",
+        "main": {
+          "scalar": 3316,
+          "vector": 23300
+        },
+        "candidate": {
+          "scalar": 3316,
+          "vector": 23300
+        }
+      },
+      {
+        "kernel": "layernorm_f32_n64",
+        "main": {
+          "scalar": 1635,
+          "vector": 15079
+        },
+        "candidate": {
+          "scalar": 1635,
+          "vector": 15079
+        }
+      },
+      {
+        "kernel": "dot_i32_vwmacc_n64",
+        "main": {
+          "scalar": 376,
+          "vector": 557
+        },
+        "candidate": {
+          "scalar": 376,
+          "vector": 557
+        }
+      },
+      {
+        "kernel": "dot_i32_vwmul_n64",
+        "main": {
+          "scalar": 352,
+          "vector": 626
+        },
+        "candidate": {
+          "scalar": 352,
+          "vector": 626
+        }
+      },
+      {
+        "kernel": "dot_i32_vmacc_n64",
+        "main": {
+          "scalar": 314,
+          "vector": 545
+        },
+        "candidate": {
+          "scalar": 314,
+          "vector": 545
+        }
+      },
+      {
+        "kernel": "memcpy_m8_word_256",
+        "main": {
+          "scalar": 210,
+          "vector": 193
+        },
+        "candidate": {
+          "scalar": 210,
+          "vector": 193
+        }
+      },
+      {
+        "kernel": "memcpy_m1_word_256",
+        "main": {
+          "scalar": 173,
+          "vector": 445
+        },
+        "candidate": {
+          "scalar": 173,
+          "vector": 445
+        }
+      },
+      {
+        "kernel": "dot_f16_fma_n64",
+        "main": {
+          "scalar": 2937,
+          "vector": 3085
+        },
+        "candidate": {
+          "scalar": 2937,
+          "vector": 3085
+        }
+      },
+      {
+        "kernel": "dot_f16_fwma_n64",
+        "main": {
+          "scalar": 1456,
+          "vector": 4037
+        },
+        "candidate": {
+          "scalar": 1456,
+          "vector": 4037
+        }
+      },
+      {
+        "kernel": "dot_f16_widen_n64",
+        "main": {
+          "scalar": 1421,
+          "vector": 5735
+        },
+        "candidate": {
+          "scalar": 1421,
+          "vector": 5735
+        }
+      },
+      {
+        "kernel": "popcount_u64_n64",
+        "main": {
+          "scalar": 325,
+          "vector": 913
+        },
+        "candidate": {
+          "scalar": 325,
+          "vector": 913
+        }
+      },
+      {
+        "kernel": "strlen_16",
+        "main": {
+          "scalar": 100,
+          "vector": 4074
+        },
+        "candidate": {
+          "scalar": 100,
+          "vector": 87
+        }
+      },
+      {
+        "kernel": "strchr_miss_16",
+        "main": {
+          "scalar": 138,
+          "vector": 4094
+        },
+        "candidate": {
+          "scalar": 138,
+          "vector": 97
+        }
+      },
+      {
+        "kernel": "strcpy_16",
+        "main": {
+          "scalar": 128,
+          "vector": 4151
+        },
+        "candidate": {
+          "scalar": 111,
+          "vector": 101
+        }
+      },
+      {
+        "kernel": "memcmp_equal_16",
+        "main": {
+          "scalar": 101,
+          "vector": 187
+        },
+        "candidate": {
+          "scalar": 104,
+          "vector": 92
+        }
+      },
+      {
+        "kernel": "memcmp_first_16",
+        "main": {
+          "scalar": 52,
+          "vector": 50
+        },
+        "candidate": {
+          "scalar": 52,
+          "vector": 44
+        }
+      },
+      {
+        "kernel": "memcmp_last_16",
+        "main": {
+          "scalar": 122,
+          "vector": 208
+        },
+        "candidate": {
+          "scalar": 122,
+          "vector": 104
+        }
+      },
+      {
+        "kernel": "strchr_last_16",
+        "main": {
+          "scalar": 115,
+          "vector": 4103
+        },
+        "candidate": {
+          "scalar": 140,
+          "vector": 120
+        }
+      },
+      {
+        "kernel": "strchr_first_16",
+        "main": {
+          "scalar": 45,
+          "vector": 49
+        },
+        "candidate": {
+          "scalar": 48,
+          "vector": 49
+        }
+      },
+      {
+        "kernel": "strlen_32",
+        "main": {
+          "scalar": 171,
+          "vector": 4043
+        },
+        "candidate": {
+          "scalar": 146,
+          "vector": 95
+        }
+      },
+      {
+        "kernel": "strchr_miss_32",
+        "main": {
+          "scalar": 190,
+          "vector": 4074
+        },
+        "candidate": {
+          "scalar": 214,
+          "vector": 111
+        }
+      },
+      {
+        "kernel": "strcpy_32",
+        "main": {
+          "scalar": 197,
+          "vector": 4098
+        },
+        "candidate": {
+          "scalar": 197,
+          "vector": 113
+        }
+      },
+      {
+        "kernel": "memcmp_equal_32",
+        "main": {
+          "scalar": 197,
+          "vector": 197
+        },
+        "candidate": {
+          "scalar": 193,
+          "vector": 132
+        }
+      },
+      {
+        "kernel": "memcmp_first_32",
+        "main": {
+          "scalar": 47,
+          "vector": 31
+        },
+        "candidate": {
+          "scalar": 47,
+          "vector": 28
+        }
+      },
+      {
+        "kernel": "memcmp_last_32",
+        "main": {
+          "scalar": 202,
+          "vector": 196
+        },
+        "candidate": {
+          "scalar": 200,
+          "vector": 116
+        }
+      },
+      {
+        "kernel": "strchr_last_32",
+        "main": {
+          "scalar": 164,
+          "vector": 4105
+        },
+        "candidate": {
+          "scalar": 166,
+          "vector": 121
+        }
+      },
+      {
+        "kernel": "strchr_first_32",
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      },
+      {
+        "kernel": "strlen_64",
+        "main": {
+          "scalar": 237,
+          "vector": 4043
+        },
+        "candidate": {
+          "scalar": 263,
+          "vector": 99
+        }
+      },
+      {
+        "kernel": "strchr_miss_64",
+        "main": {
+          "scalar": 322,
+          "vector": 4107
+        },
+        "candidate": {
+          "scalar": 324,
+          "vector": 147
+        }
+      },
+      {
+        "kernel": "strcpy_64",
+        "main": {
+          "scalar": 330,
+          "vector": 4103
+        },
+        "candidate": {
+          "scalar": 329,
+          "vector": 129
+        }
+      },
+      {
+        "kernel": "memcmp_equal_64",
+        "main": {
+          "scalar": 324,
+          "vector": 175
+        },
+        "candidate": {
+          "scalar": 319,
+          "vector": 118
+        }
+      },
+      {
+        "kernel": "memcmp_first_64",
+        "main": {
+          "scalar": 38,
+          "vector": 31
+        },
+        "candidate": {
+          "scalar": 38,
+          "vector": 31
+        }
+      },
+      {
+        "kernel": "memcmp_last_64",
+        "main": {
+          "scalar": 338,
+          "vector": 189
+        },
+        "candidate": {
+          "scalar": 326,
+          "vector": 113
+        }
+      },
+      {
+        "kernel": "strchr_last_64",
+        "main": {
+          "scalar": 286,
+          "vector": 4079
+        },
+        "candidate": {
+          "scalar": 286,
+          "vector": 133
+        }
+      },
+      {
+        "kernel": "strchr_first_64",
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      },
+      {
+        "kernel": "aes128_expand",
+        "main": {
+          "scalar": 4285,
+          "vector": 923
+        },
+        "candidate": {
+          "scalar": 4285,
+          "vector": 923
+        }
+      },
+      {
+        "kernel": "aes256_expand",
+        "main": {
+          "scalar": 5645,
+          "vector": 1347
+        },
+        "candidate": {
+          "scalar": 5645,
+          "vector": 1347
+        }
+      },
+      {
+        "kernel": "aes128_encrypt_16",
+        "main": {
+          "scalar": 5033,
+          "vector": 900
+        },
+        "candidate": {
+          "scalar": 5033,
+          "vector": 900
+        }
+      },
+      {
+        "kernel": "aes256_encrypt_16",
+        "main": {
+          "scalar": 7010,
+          "vector": 1172
+        },
+        "candidate": {
+          "scalar": 7010,
+          "vector": 1172
+        }
+      },
+      {
+        "kernel": "ghash_64",
+        "main": {
+          "scalar": 113009,
+          "vector": 510
+        },
+        "candidate": {
+          "scalar": 113009,
+          "vector": 510
+        }
+      },
+      {
+        "kernel": "sha256_block_64",
+        "main": {
+          "scalar": 2859,
+          "vector": 2662
+        },
+        "candidate": {
+          "scalar": 2855,
+          "vector": 2662
+        }
+      },
+      {
+        "kernel": "aes128_gcm_64",
+        "main": {
+          "scalar": 174395,
+          "vector": 6903
+        },
+        "candidate": {
+          "scalar": 174395,
+          "vector": 6909
+        }
+      }
+    ]
+  },
+  "first_search_diagnostics": {
+    "128": {
+      "strchr_first_16": {
+        "main": {
+          "scalar": 45,
+          "vector": 49
+        },
+        "candidate": {
+          "scalar": 48,
+          "vector": 49
+        }
+      },
+      "strchr_first_32": {
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      },
+      "strchr_first_64": {
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      }
+    },
+    "256": {
+      "strchr_first_16": {
+        "main": {
+          "scalar": 45,
+          "vector": 49
+        },
+        "candidate": {
+          "scalar": 48,
+          "vector": 49
+        }
+      },
+      "strchr_first_32": {
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      },
+      "strchr_first_64": {
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      }
+    },
+    "512": {
+      "strchr_first_16": {
+        "main": {
+          "scalar": 45,
+          "vector": 49
+        },
+        "candidate": {
+          "scalar": 48,
+          "vector": 49
+        }
+      },
+      "strchr_first_32": {
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      },
+      "strchr_first_64": {
+        "main": {
+          "scalar": 33,
+          "vector": 30
+        },
+        "candidate": {
+          "scalar": 33,
+          "vector": 30
+        }
+      }
+    }
+  },
+  "longer_string_cycle_increases": {
+    "128": {
+      "memcmp_first_256": {
+        "main": {
+          "scalar": 49,
+          "vector": 40
+        },
+        "candidate": {
+          "scalar": 49,
+          "vector": 48
+        }
+      }
+    },
+    "256": {
+      "memcmp_first_256": {
+        "main": {
+          "scalar": 49,
+          "vector": 40
+        },
+        "candidate": {
+          "scalar": 49,
+          "vector": 48
+        }
+      }
+    },
+    "512": {
+      "memcmp_first_256": {
+        "main": {
+          "scalar": 49,
+          "vector": 40
+        },
+        "candidate": {
+          "scalar": 49,
+          "vector": 48
+        }
+      }
+    }
+  },
+  "failures": []
+}

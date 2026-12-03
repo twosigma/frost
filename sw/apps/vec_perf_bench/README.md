@@ -78,7 +78,10 @@ Compare a reference image and a candidate with
 `python3 sw/apps/vec_perf_bench/check_layout.py main.elf candidate.elf` inside
 the repository container. It checks every original non-string symbol's address
 and size, the retained string slots, and the bytes of every non-string function
-except `bench_workloads`, whose string function-pointer relocations change.
+except string entries, their retained callback aliases, and `bench_workloads`,
+whose string function-pointer relocations change. Retained string slots still
+have to keep their reference addresses and sizes. The checker accepts a
+reference that already contains the appended string section as well.
 
 Scalar C is compiled at `-O2`, with automatic vectorization disabled and no
 forced loop unrolling. Its inputs and accumulators are ordinary objects, not volatile
