@@ -87,6 +87,10 @@ payload, status, branch observations, pre-issue arrays, head queries and
 performance events. The entire mapped register and payload-memory state is
 also compared: 392 registers containing 21,793 bits in each copy. The runner
 checks these observations against the compiled model before accepting a pass.
+Each adapter is elaborated and opened before flattening or saving it. Typed
+interface declarations let the standalone frontend check imported model ports;
+the proof replaces those declarations with the compiled stations before
+elaboration, and the register/state audit rejects incomplete replacements.
 
 The initial edge resets control while both FU-ready inputs are low, leaving
 arbitrary paired payload state intact. Subsequent resets, flushes, FU readiness,

@@ -47,10 +47,12 @@ design -reset
 read_verilog -sv rs_int_equiv_models.sv
 design -copy-from gold -as gold_inner gold_inner
 hierarchy -check -top gold
+script free_undefined.ys
 flatten
 rename -top gold
 design -stash adapted_gold
 design -reset
+read_verilog -sv rs_int_equiv_models.sv
 design -copy-from adapted_gold -as gold gold
 design -copy-from gate -as gate gate
 read_verilog -sv riscv_pkg.sv
