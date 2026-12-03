@@ -64,6 +64,15 @@
         "pc_tage_events": "9883567739af5dd72dff3fe4d186f2965e6cef53f9107e8518d4e0db024d8bea",
         "if_prediction_walk_past": "aa75026f7ef307bb6681be1166c921cde788c0a279cc330723cb9786e1bb8ff7"
       }
+    },
+    "recorded-prepared-fetch-queue": {
+      "description": "Completed pinned-container observations retained in formal/README.md at b9f47310b2dc78f97a957b154c11386f661de9ca, for the unchanged standalone prepared and raw fetch queue models. The SBY, queue, RAM and free-input script contents are identical to that revision.",
+      "input_sha256": {
+        "formal/fetch_parcel_queue.sby": "cd8254e27df0160df73301501b4e1c8dd505c62f64ef9f0df4b3ff5ccf6b1fab",
+        "formal/free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
+        "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv": "00877fcf593fdc863ebd64cc3f0037e9587b2831145d1b160746ca7dd2e76d35",
+        "hw/rtl/lib/ram/sdp_dist_ram.sv": "674f39678f5663433af26738e785c240f02786cc0135f37b70b5d482d5efdcbb"
+      }
     }
   },
   "measurements": {
@@ -3385,12 +3394,20 @@
       "source": "local-current-main"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_queue_bmc]": {
-      "seconds": 1146.43,
-      "source": "recorded-local"
+      "seconds": 1624.0,
+      "source": "recorded-prepared-fetch-queue"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_queue_bmc_raw]": {
+      "seconds": 2030.0,
+      "source": "recorded-prepared-fetch-queue"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_queue_cover]": {
-      "seconds": 12.31,
-      "source": "recorded-local"
+      "seconds": 20.0,
+      "source": "recorded-prepared-fetch-queue"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_queue_cover_raw]": {
+      "seconds": 22.0,
+      "source": "recorded-prepared-fetch-queue"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover]": {
       "seconds": 14.018,
