@@ -14,7 +14,7 @@
  *    limitations under the License.
  */
 
-// Compare each ordered addition with the existing vector FMA's add operation.
+// Compare each ordered addition with the reference vector FMA's add operation.
 // Every input bit and legal rounding mode is free. Delay only the new result
 // to align the pipelines; neither arithmetic datapath is abstracted.
 module vec_ordered_add_formal #(

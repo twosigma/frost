@@ -104,7 +104,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "slide128_cover"): 600,
     ("zvkt_exec", "slide256_prove"): 180,
     ("zvkt_exec", "slide256_cover"): 600,
-    ("zvkt_exec", "slide512_prove"): 180,
+    ("zvkt_exec", "slide512_prove"): 240,
     ("zvkt_exec", "slide512_cover"): 600,
     ("zvkt_group", "group128_prove"): 600,
     ("zvkt_group", "group128_cover"): 600,
@@ -211,10 +211,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file_twin", "csr_twin"): 60,
     ("csr_file_twin", "csr_twin_vector"): 60,
     ("fp_engine_twin", "fp_engine_twin"): 60,
-    ("vec_fp_stream", "prove"): 1200,
-    ("vec_fp_stream", "cover"): 1200,
-    ("vec_fp_stream", "prove_reg"): 1200,
-    ("vec_fp_stream", "cover_reg"): 1200,
+    ("vec_fp_stream", "prove"): 240,
+    ("vec_fp_stream", "cover"): 120,
+    ("vec_fp_stream", "prove_reg"): 240,
+    ("vec_fp_stream", "cover_reg"): 120,
+    ("vec_fp_stream", "ring_cover"): 300,
+    ("vec_fp_stream", "ring_cover_reg"): 300,
     ("store_queue_twin", "sq_twin"): 120,
     ("store_queue_twin", "sq_twin_cpu"): 120,
     ("id_stage_kill_equiv", "id_kill_equiv"): 120,
@@ -1844,8 +1846,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_ordered_add.sby",
-        "FP32 and FP64 ordered add results, flags and valid schedule against the existing "
-        "vector FMA add path, with arbitrary operands, legal rounding modes and reset",
+        "FP32 and FP64 ordered add results, flags and valid schedule against the reference "
+        "vector FMA add operation, with arbitrary operands, legal rounding modes and reset",
         tasks=("add32_bmc", "add64_bmc", "add32_cover", "add64_cover"),
     ),
     FormalTarget(
@@ -2769,7 +2771,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_fp_stream.sby",
         "Vector FP destination tags, write data, byte enables and flags remain owned through drain and reset with both VRF read latencies.",
-        tasks=("prove", "cover", "prove_reg", "cover_reg"),
+        tasks=("prove", "cover", "prove_reg", "cover_reg", "ring_cover", "ring_cover_reg"),
     ),
     FormalTarget(
         "fp_engine_twin.sby",
@@ -2883,11 +2885,11 @@ FORMAL_TARGETS = [
 SBY_TASKS = [
     (
         "add32_bmc",
-        "Compare every FP32 operand pair and rounding mode with the FMA add path",
+        "Compare every FP32 operand pair and rounding mode with the reference FMA add",
     ),
     (
         "add64_bmc",
-        "Compare every FP64 operand pair and rounding mode with the FMA add path",
+        "Compare every FP64 operand pair and rounding mode with the reference FMA add",
     ),
     ("add32_cover", "Reach FP32 ordered results, invalid, overflow and negative zero"),
     ("add64_cover", "Reach FP64 ordered results, invalid, overflow and negative zero"),
@@ -5014,6 +5016,8 @@ SBY_TASKS = [
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
+    ("ring_cover", "Vector FP full destination ring, searched from just below its depth"),
+    ("ring_cover_reg", "Vector FP full destination ring with registered VRF read data"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
         "bmc_no_prepare_busy",
@@ -5853,6 +5857,10 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     # One reset clock, 10 pipeline cycles, 16 FIFO fills, and 16 service steps
     # precede the tight 17-service bound on registered CDB broadcast.
     ("fp_forward_wake", "service_cover"): 43,
+    # The 32-entry FP destination ring is full at step 77 (86 with registered
+    # read data): eight registers of four two-lane beats after acceptance.
+    ("vec_fp_stream", "ring_cover"): 76,
+    ("vec_fp_stream", "ring_cover_reg"): 85,
     # One reset clock and 512 backing set clears precede the first hit.
     ("predictor_fetch_contract", "cover_backing"): 513,
     # Minimum transaction latency before the target cover becomes reachable.
@@ -7718,6 +7726,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vec_fp_stream_cover": "Vector floating-point stream",
         "vec_fp_stream_prove_reg": "Vector floating-point stream",
         "vec_fp_stream_cover_reg": "Vector floating-point stream",
+        "vec_fp_stream_ring_cover": "Vector floating-point stream",
+        "vec_fp_stream_ring_cover_reg": "Vector floating-point stream",
     }
     # Shards sized directly from their tasks' allowances plus CI setup; the
     # remaining catch-all shards group short partitions under hang backstops
@@ -7873,18 +7883,25 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name.startswith("Coherence L1D data"), (node, matches)
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     stream_shard = "Vector floating-point stream"
-    assert len(selected_by_shard[stream_shard]) == 4
+    assert len(selected_by_shard[stream_shard]) == 6
     stream_limits = sby_timeouts["vec_fp_stream"]
-    assert stream_limits == dict.fromkeys(
-        ("prove", "cover", "prove_reg", "cover_reg"), 1200
-    )
-    # Keep the earlier unregistered maxima; the expanded local runs took
-    # 196.1/21.7 s, and the new registered runs took 263.4/28.2 s.
+    assert stream_limits == {
+        "prove": 240,
+        "cover": 120,
+        "prove_reg": 240,
+        "cover_reg": 120,
+        "ring_cover": 300,
+        "ring_cover_reg": 300,
+    }
+    # Local runs of the k-induction proofs, bounded covers and full-ring
+    # covers through the registered runner, in seconds.
     for task, measured in (
-        ("prove", 276.9),
-        ("cover", 43.8),
-        ("prove_reg", 263.4),
-        ("cover_reg", 28.2),
+        ("prove", 41),
+        ("cover", 15),
+        ("prove_reg", 32),
+        ("cover_reg", 18),
+        ("ring_cover", 22),
+        ("ring_cover_reg", 24),
     ):
         assert formal_task_timeout_s("vec_fp_stream", task) == stream_limits[task]
         assert stream_limits[task] >= 2.2 * measured
@@ -8238,30 +8255,30 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("zkt_products", "cover", 3),
         ("zvkt_lane", "lane_prove", 3),
         ("zvkt_lane", "lane_cover", 5),
-        ("zvkt_exec", "int128_prove", 10),
+        ("zvkt_exec", "int128_prove", 6),
         ("zvkt_exec", "int128_cover", 376),
-        ("zvkt_exec", "int256_prove", 10),
+        ("zvkt_exec", "int256_prove", 11),
         ("zvkt_exec", "int256_cover", 405),
-        ("zvkt_exec", "int512_prove", 12),
+        ("zvkt_exec", "int512_prove", 13),
         ("zvkt_exec", "int512_cover", 678),
-        ("zvkt_exec", "crypto128_prove", 13),
+        ("zvkt_exec", "crypto128_prove", 8),
         ("zvkt_exec", "crypto128_cover", 57),
-        ("zvkt_exec", "crypto256_prove", 11),
+        ("zvkt_exec", "crypto256_prove", 8),
         ("zvkt_exec", "crypto256_cover", 54),
-        ("zvkt_exec", "crypto512_prove", 17),
+        ("zvkt_exec", "crypto512_prove", 11),
         ("zvkt_exec", "crypto512_cover", 64),
-        ("zvkt_exec", "slide128_prove", 29),
-        ("zvkt_exec", "slide128_cover", 122),
-        ("zvkt_exec", "slide256_prove", 39),
-        ("zvkt_exec", "slide256_cover", 123),
-        ("zvkt_exec", "slide512_prove", 39),
-        ("zvkt_exec", "slide512_cover", 134),
-        ("zvkt_group", "group128_prove", 53),
-        ("zvkt_group", "group128_cover", 134),
-        ("zvkt_group", "group256_prove", 52),
-        ("zvkt_group", "group256_cover", 223),
-        ("zvkt_group", "group512_prove", 66),
-        ("zvkt_group", "group512_cover", 334),
+        ("zvkt_exec", "slide128_prove", 71),
+        ("zvkt_exec", "slide128_cover", 23),
+        ("zvkt_exec", "slide256_prove", 75),
+        ("zvkt_exec", "slide256_cover", 21),
+        ("zvkt_exec", "slide512_prove", 80),
+        ("zvkt_exec", "slide512_cover", 30),
+        ("zvkt_group", "group128_prove", 58),
+        ("zvkt_group", "group128_cover", 22),
+        ("zvkt_group", "group256_prove", 62),
+        ("zvkt_group", "group256_cover", 36),
+        ("zvkt_group", "group512_prove", 94),
+        ("zvkt_group", "group512_cover", 111),
         ("vec_int_exec_mask", "bmc", 180),
         ("vec_int_exec_mask", "cover", 75),
     ):

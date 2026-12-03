@@ -2201,11 +2201,12 @@ jobs:
           - shard: Vector mask logic
             pytest_filter: vec_int_exec_mask
             timeout_minutes: 35
-          # Four 20-minute task allowances plus ten minutes for setup use
-          # 75% of this job; both VRF read latencies run prove and cover.
+          # 1,320 s of task allowances plus ten minutes for setup use
+          # 71.1% of this job; both VRF read latencies run prove, cover
+          # and the full-ring cover.
           - shard: Vector floating-point stream
             pytest_filter: vec_fp_stream
-            timeout_minutes: 120
+            timeout_minutes: 45
           # Ordered FP32/64 comparisons measured 247/1611 s; covers took 16/31 s.
           # The 600/3600/60/90 s allowances each exceed 2.2 times those runs.
           # 4350 s of task allowances plus 600 s setup fits below 80% of 105 min.

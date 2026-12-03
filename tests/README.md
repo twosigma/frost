@@ -1851,13 +1851,17 @@ cancellation sign orders and the finite-to-infinite rounding boundary complement
 60,000 random pairs per format. The bench
 checks valid on every clock, including bubbles and reset with pending results.
 The `vec_fp_stream` formal target checks destination and flag ownership in the
-production vector FP executor with arbitrary ordered lane returns. Its unbounded
-proof and eleven reachability covers run with both VRF read latencies and include
-narrowing conversions, merge and both scalar slides. They complement the arithmetic reference cases;
-the lane abstraction does not replace their rounding, exception or initiation
-interval checks. The formal CI matrix gives these four tasks a dedicated
-120-minute job: four 1,200-second task allowances plus 600 seconds for setup
-use 75% of its timeout.
+production vector FP executor with arbitrary ordered returns from both lanes and
+the ordered-sum adder. Its unbounded proof and twelve reachability covers run
+with both VRF read latencies and include two-slot writes, narrowing conversions,
+merge, both scalar slides and accumulator forwarding; two further cover tasks
+reach a full 32-entry destination ring. The proof also shows that one sum
+addition is in flight at a time, fed by the previous active element's rounded
+result. They complement the arithmetic reference cases; the lane and adder
+abstraction does not replace their rounding, exception or initiation interval
+checks. The formal CI matrix gives these six tasks a dedicated 45-minute
+job: 1,320 seconds of task allowances plus 600 seconds for setup use
+71.1% of its timeout.
 `vec_fd_fma` compares the shared F/D adapter with SoftFloat across mixed
 formats, rounding modes, exceptional values, bubbles and reset. Its 1,160
 directed cases cover negated zero products, signaling NaNs in ignored operands,
@@ -1873,7 +1877,9 @@ FP32/64 FMA tests exercise separate reference cores.
 checks register hazards, pending writes and ordered per-instruction completion
 against a queue model. The `vec_fp_overlap_v*` benches exercise two live owners,
 RAW/WAW/WAR stalls, masked and widened register groups, mixed return latencies,
-competing broadcast and arithmetic writes, precise flags and reset. The
+competing broadcast and arithmetic writes, precise flags and reset. FP32/FP64
+ordered and unordered sums, including widening forms, admit only after older FP
+work completes and hold younger independent work until their own write. The
 `vec_fp_vmu_v*` benches check independent progress and conflicting load/store
 masks, plus a scalar read waiting for its FP destination while unrelated FP
 work continues. These composed checks run at VLEN 128, 256 and 512.

@@ -25,8 +25,8 @@ their own operand-independent latency requirement and are included here.
 | `zkt_scalar` | Both ALU shift-hint settings and their production adapter parameters, including ALU2's precomputed flush-age input; scalar multiply with production `VECTOR=1`, direct/buffered output and short/full-width MULW. Compares FU busy, FU completion valid/tag, CDB completion valid/tag and adapter pending. Full/partial flushes, tags, write hints, age hints and grants vary freely but equally. The ALU operation code is unrestricted, also covering Zicond and the other implemented ALU operations. |
 | `zkt_products` | Actual 64-bit signed-correction multiplier, 32-bit word multiplier and carry-less multiplier. Compares result-valid and completion preview between copies and against the exact pipeline delay, including resets and consecutive launches. |
 | `zvkt_lane` | All 32 integer lane operation selectors and SEW 8/16/32/64. Compares valid and proves the three-cycle pipeline delay with independent operands and merge-mask bits. |
-| `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, including their arithmetic children, at VLEN 128/256/512. Compares idle/completion and the register-file write strobe; result values, register addresses and byte masks are outside this latency contract. Uses the registered VRF-read setting used by `vec_engine`. |
-| `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. |
+| `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, including their arithmetic children, at VLEN 128/256/512. Compares idle/completion and the register-file write strobe; result values, register addresses and byte masks are outside this latency contract. Uses the registered VRF-read setting used by `vec_engine`. The FP slide tasks issue an instruction only while the executor is ready, as `vec_engine` does; the proved relation keeps both FP lanes and the beat FIFO idle, keeps the executor out of its lane-result and broadcast states, and tracks the slide's single instruction context in each copy. Since slides launch neither FP lane nor the ordered-sum adder, the slide cover tasks replace those units with idle stand-ins (`zvkt_fp_idle_units.sv`) that return nothing; the proofs keep the real units. |
+| `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace both FP lanes and the ordered-sum adder with the same idle stand-ins. |
 | `zvkt_vtox` | Off-head VMV.X.S at VLEN 128/256/512: oldest-tag selection, older-ROB/backend hazards, port-4 ownership, data capture and CDB grant. Compares state, acceptance, read enable, active read address, completion valid/tag, grant completion and local idle. Independent port-4 data can change every cycle. |
 
 The off-head target includes a source projection of `vec_unit.sv`'s complete
@@ -177,32 +177,32 @@ Covers are separate bounded reachability checks.
 | `zkt_scalar` `mul_direct_full` | 5 | 8 | 120 / 120 |
 | `zkt_products` | 3 | 3 | 60 / 60 |
 | `zvkt_lane` `lane` | 3 | 5 | 60 / 60 |
-| `zvkt_exec` `crypto128` | 13 | 57 | 180 / 600 |
-| `zvkt_exec` `crypto256` | 11 | 54 | 180 / 600 |
-| `zvkt_exec` `crypto512` | 17 | 64 | 180 / 600 |
-| `zvkt_exec` `int128` | 10 | 376 | 180 / 1200 |
-| `zvkt_exec` `int256` | 10 | 405 | 180 / 1200 |
-| `zvkt_exec` `int512` | 12 | 678 | 180 / 1800 |
-| `zvkt_exec` `slide128` | 29 | 122 | 180 / 600 |
-| `zvkt_exec` `slide256` | 39 | 123 | 180 / 600 |
-| `zvkt_exec` `slide512` | 39 | 134 | 180 / 600 |
-| `zvkt_group` `group128` | 53 | 134 | 600 / 600 |
-| `zvkt_group` `group256` | 52 | 223 | 600 / 600 |
-| `zvkt_group` `group512` | 66 | 334 | 600 / 900 |
+| `zvkt_exec` `crypto128` | 8 | 57 | 180 / 600 |
+| `zvkt_exec` `crypto256` | 8 | 54 | 180 / 600 |
+| `zvkt_exec` `crypto512` | 11 | 64 | 180 / 600 |
+| `zvkt_exec` `int128` | 6 | 376 | 180 / 1200 |
+| `zvkt_exec` `int256` | 11 | 405 | 180 / 1200 |
+| `zvkt_exec` `int512` | 13 | 678 | 180 / 1800 |
+| `zvkt_exec` `slide128` | 71 | 23 | 180 / 600 |
+| `zvkt_exec` `slide256` | 75 | 21 | 180 / 600 |
+| `zvkt_exec` `slide512` | 80 | 30 | 240 / 600 |
+| `zvkt_group` `group128` | 58 | 22 | 600 / 600 |
+| `zvkt_group` `group256` | 62 | 36 | 600 / 600 |
+| `zvkt_group` `group512` | 94 | 111 | 600 / 900 |
 | `zvkt_vtox` `move128` | 7 | 8 | 120 / 120 |
 | `zvkt_vtox` `move256` | 8 | 14 | 120 / 120 |
 | `zvkt_vtox` `move512` | 10 | 32 | 120 / 120 |
 
 The `int512_cover` remeasurement took 678 seconds through the registered
 runner; its 1,800-second allowance provides 2.655 times that measurement.
-The preceding all-target run measured `group512_cover` at 334 seconds and
-325 seconds in a repeat with the 900-second allowance; the table retains 334.
-The smallest ratio of allowance to measurement across all tasks is 2.65
-(`zvkt_exec:int512_cover`, 678 seconds against 1800 seconds).
+The FP slide and group rows, and the integer and crypto proofs, come from
+runs with the two-lane FP executor; the slide and group covers use the idle
+FP stand-ins. The smallest ratio of allowance to measurement across all
+tasks is 2.40 (`zvkt_exec:slide256_prove`, 75 seconds against 180 seconds).
 
 The `Operand independence` CI shard selects exactly 46 cases. The sum of
-all task allowances is 263 minutes; adding ten minutes for setup gives
-273 minutes (75.8%) of the 360-minute job limit, below its 80% cap. Fast tests
+all task allowances is 264 minutes; adding ten minutes for setup gives
+274 minutes (76.1%) of the 360-minute job limit, below its 80% cap. Fast tests
 enforce that selection, matching SBY/runner limits, and the per-task
 2.2-times margin.
 

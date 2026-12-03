@@ -18,7 +18,11 @@
 // The SBY script frees registered VRF read responses in each copy, including
 // merge-mask data; scheduling must ignore these arbitrary independent values.
 module zvkt_group_formal #(
-    parameter int unsigned VLEN = 256
+    parameter int unsigned VLEN = 256,
+    // The cover tasks read idle stand-ins for both FP lanes and the ordered-sum
+    // adder (zvkt_fp_idle_units.sv); the proofs use the real units and check
+    // that the idle FP executor leaves both lanes empty.
+    parameter bit IDLE_FP_UNITS = 1'b0
 ) (
     input logic i_clk
 );
@@ -100,6 +104,16 @@ module zvkt_group_formal #(
         .i_xw_be(xw_be)
     );
   end
+  if (!IDLE_FP_UNITS) begin : gen_fp_lanes_empty
+    always_ff @(posedge i_clk) begin
+      if (started && !rst) begin
+        assert (!gen_copy[0].dut.u_fp_exec.u_lane.entry_valid_q && gen_copy[0].dut.u_fp_exec.u_lane.select_valid_q == 0);
+        assert (!gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.entry_valid_q && gen_copy[0].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0);
+        assert (!gen_copy[1].dut.u_fp_exec.u_lane.entry_valid_q && gen_copy[1].dut.u_fp_exec.u_lane.select_valid_q == 0);
+        assert (!gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.entry_valid_q && gen_copy[1].dut.u_fp_exec.g_lane[1].u_lane.select_valid_q == 0);
+      end
+    end
+  end
   // Proved control-state relation for the sequencer and its live pipeline.
   always_ff @(posedge i_clk) begin
     if (started && !rst) begin
@@ -112,6 +126,14 @@ module zvkt_group_formal #(
       assert (gen_copy[1].dut.u_int_exec.we_q == 0);
       assert (gen_copy[1].dut.u_fp_exec.state == 0);
       assert (gen_copy[1].dut.u_fp_exec.o_flags_valid == 0);
+      // The idle FP executor keeps no context, beat or pending write (and,
+      // below, no lane element), so its embedded checks and outputs stay quiet.
+      assert (gen_copy[0].dut.u_fp_exec.u_contexts.valid_q == 0);
+      assert (gen_copy[0].dut.u_fp_exec.tag_count_q == 0);
+      assert (!gen_copy[0].dut.u_fp_exec.return_valid_q && !gen_copy[0].dut.u_fp_exec.stream_we_q && !gen_copy[0].dut.u_fp_exec.broadcast_pending_q);
+      assert (gen_copy[1].dut.u_fp_exec.u_contexts.valid_q == 0);
+      assert (gen_copy[1].dut.u_fp_exec.tag_count_q == 0);
+      assert (!gen_copy[1].dut.u_fp_exec.return_valid_q && !gen_copy[1].dut.u_fp_exec.stream_we_q && !gen_copy[1].dut.u_fp_exec.broadcast_pending_q);
       assert (gen_copy[1].dut.u_crypto_exec.state == 0);
       assert (gen_copy[0].dut.seq_valid_q == gen_copy[1].dut.seq_valid_q);
       assert (gen_copy[0].dut.seq_started_q == gen_copy[1].dut.seq_started_q);
