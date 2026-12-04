@@ -31,6 +31,10 @@ module coherence_array #(
     parameter bit HIT_PORT = 1'b0,
     // Permit a different set to start lookup during a masked BRAM write.
     parameter bit WRITE_OVERLAP = 1'b0,
+    // RVY: each row holds a capability tag for each 16-byte granule beside
+    // its data. 0 builds no tag storage and leaves the tag ports unused.
+    parameter bit RVY = 1'b0,
+    localparam int unsigned Granules = LINE_BYTES / 16,
     localparam int unsigned OffsetBits = $clog2(LINE_BYTES),
     localparam int unsigned Sets = CACHE_BYTES / (LINE_BYTES * WAYS),
     localparam int unsigned SetBits = $clog2(Sets),
@@ -133,6 +137,14 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     input logic i_update_touch,
     input logic [LINE_BYTES-1:0] i_update_mask,
     input logic [8*LINE_BYTES-1:0] i_update_data,
+    // RVY. A granule's tag is written with i_update_ctag exactly when the
+    // update writes any of the granule's sixteen bytes, so a masked update
+    // applies the clearing rule without reading the row: the writer presents
+    // zero for ordinary data and the stored tag for a capability. An update
+    // that writes no byte leaves every tag. o_resp_ctag is the tags of the
+    // row in o_resp_data and is meaningful with o_resp_data_valid.
+    input logic [Granules-1:0] i_update_ctag = '0,
+    output logic [Granules-1:0] o_resp_ctag,
     // With HIT_PORT, a request taken with o_hp_ready reads a copy of the tags
     // and every bank's row of its set on one edge, so its tags and data are
     // one image of the array. o_hp_hit and o_hp_dword show the hit and its
@@ -146,6 +158,10 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     output logic o_hp_hit,
     output logic [63:0] o_hp_dword,
     output logic [63:0] o_hp_data,
+    // RVY, with o_hp_data: the other dword of the hit dword's 16-byte granule
+    // and the granule's tag, all three from the one row image.
+    output logic [63:0] o_hp_hi,
+    output logic o_hp_ctag,
     // The tag RAM's writes, for a structure that mirrors tag validity (the
     // L1D probe page filter): the reset walk, which clears every way of
     // o_tag_init_set, the simulation bulk clear, and each update (one way).
@@ -213,7 +229,13 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   logic [PlruBits-1:0] select_plru;
   logic [WayBits-1:0] selected;
   logic [8*LINE_BYTES-1:0] data_rdata;
-  logic [8*LINE_BYTES-1:0] bank_rdata[WAYS];
+  // A bank row is the data and, with RVY, one byte for each granule above
+  // it, whose bit 0 is the granule's tag and whose byte enable is the OR of
+  // the granule's data byte enables.
+  localparam int unsigned BankBytes = LINE_BYTES + (RVY ? Granules : 0);
+  logic [8*BankBytes-1:0] bank_rdata [WAYS];
+  logic [8*BankBytes-1:0] bank_wdata;
+  logic [  BankBytes-1:0] bank_wmask;
   logic [WayBits-1:0] plru_way, hp_touch_way;
   logic [PlruBits-1:0] plru_bit_we;
   logic [SetBits-1:0] bank_raddr, hp_touch_set;
@@ -649,7 +671,7 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   // the output pipeline. Both ports exclude the entire retiring set.
   for (genvar way = 0; way < WAYS; way++) begin : gen_data_bank
     sdp_ram_byte_en #(
-        .DATA_WIDTH(8 * LINE_BYTES),
+        .DATA_WIDTH(8 * BankBytes),
         .ADDR_WIDTH(SetBits),
         .READ_LATENCY(DATA_READ_LATENCY),
         .WRITE_LATENCY(DATA_WRITE_LATENCY),
@@ -664,17 +686,69 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
 `endif
         .i_clk(i_clk),
         .i_waddr(i_update_addr[OffsetBits+:SetBits]),
-        .i_wdata(i_update_data),
-        .i_wbyte_en(i_update_mask & {LINE_BYTES{update_fire && i_update_way == WayBits'(way)}}),
+        .i_wdata(bank_wdata),
+        .i_wbyte_en(bank_wmask & {BankBytes{update_fire && i_update_way == WayBits'(way)}}),
         .i_re((select_valid && select_bank_data && selected == WayBits'(way)) || hp_take),
         .i_raddr(bank_raddr),
         .o_rdata(bank_rdata[way])
     );
   end
   if (WAYS > 1) begin : gen_bank_select
-    assign data_rdata = bank_rdata[o_resp_way];
+    assign data_rdata = bank_rdata[o_resp_way][8*LINE_BYTES-1:0];
   end else begin : gen_one_bank
-    assign data_rdata = bank_rdata[0];
+    assign data_rdata = bank_rdata[0][8*LINE_BYTES-1:0];
+  end
+  if (RVY) begin : gen_ctag
+    // The tag bytes take the data's address, write cycle and read registers,
+    // so a row's tags are read and written with the bytes they describe. The
+    // per-granule enable is the merge primitive's touched vector.
+    logic [Granules-1:0] touched, unused_merged;
+    logic [Granules-1:0] row_ctag[WAYS];
+    cache_tag_merge #(
+        .LINE_BYTES(LINE_BYTES)
+    ) ctag_enable (
+        .i_old('0),
+        .i_wtag(i_update_ctag),
+        .i_wstrb(i_update_mask),
+        .o_touched(touched),
+        .o_merged(unused_merged)
+    );
+    assign bank_wdata[8*LINE_BYTES-1:0] = i_update_data;
+    assign bank_wmask = {touched, i_update_mask};
+    for (genvar granule = 0; granule < Granules; granule++) begin : gen_granule
+      assign bank_wdata[8*(LINE_BYTES+granule)+:8] = {7'b0, i_update_ctag[granule]};
+      for (genvar way = 0; way < WAYS; way++) begin : gen_way
+        assign row_ctag[way][granule] = bank_rdata[way][8*(LINE_BYTES+granule)];
+      end
+    end
+    // The response tags register with the response data; the hit port's
+    // other dword and tag with its dword, from the same way's row.
+    logic [63:0] hp_hi;
+    logic hp_ctag;
+    wire [DwordBits-1:0] hp_other = hp3_dword_q ^ DwordBits'(1);
+    always_comb begin
+      hp_hi   = '0;
+      hp_ctag = 1'b0;
+      for (int way = 0; way < WAYS; way++) begin
+        if (hp3_ways_q[way]) begin
+          hp_hi   = bank_rdata[way][64*hp_other+:64];
+          hp_ctag = row_ctag[way][hp3_dword_q[DwordBits-1:1]];
+        end
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      if (i_rst) o_resp_ctag <= '0;
+      else if (phase_q == Data && count_q == 1 && !early_reply)
+        o_resp_ctag <= row_ctag[WAYS > 1 ? int'(o_resp_way) : 0];
+      o_hp_hi   <= hp_hi;
+      o_hp_ctag <= hp_ctag;
+    end
+  end else begin : gen_no_ctag
+    assign bank_wdata = i_update_data;
+    assign bank_wmask = i_update_mask;
+    assign o_resp_ctag = '0;
+    assign o_hp_hi = '0;
+    assign o_hp_ctag = 1'b0;
   end
 
   always_comb begin
@@ -1140,6 +1214,65 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     end
   end
 `endif
+  // RVY. The watched byte's granule of the watched row holds the tag of the
+  // last update that wrote any byte of the granule: an update that writes no
+  // byte of it, a state-only update among them, leaves the tag. The response
+  // and the hit port return that tag, and the hit port's other dword is the
+  // row's. F_CTAG_MUTANT turns each check into a cover of its violation, for
+  // a task that replaces the merge primitive with a broken one.
+`ifdef F_CTAG_MUTANT
+  `define F_CTAG_CHECK(label, condition) label : cover (!(condition))
+`else
+  `define F_CTAG_CHECK(label, condition) label : assert (condition)
+`endif
+  if (RVY) begin : gen_f_ctag
+    wire [OffsetBits-5:0] f_granule = f_byte[OffsetBits-1:4];
+    logic f_ctag_known = 1'b0;
+    logic f_ctag_value;
+    logic f_hp2_ctag_q, f_hp3_ctag_q, f_hp4_ctag_q, f_hp4_hi_q;
+    logic f_hp2_ctag_value_q, f_hp3_ctag_value_q, f_hp4_ctag_value_q;
+    wire f_granule_write = update_fire && f_update_row == f_row && |i_update_mask[16*f_granule+:16];
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        f_ctag_known <= 1'b0;
+      end else if (f_granule_write) begin
+        f_ctag_known <= 1'b1;
+        f_ctag_value <= i_update_ctag[f_granule];
+      end
+      if (!i_rst && o_resp_valid && o_resp_data_valid &&
+          ((RowBits'(o_resp_way) << SetBits) | RowBits'(set_q)) == f_row && f_ctag_known) begin
+        `F_CTAG_CHECK(p_ctag_value, o_resp_ctag[f_granule] == f_ctag_value);
+      end
+      if (i_rst) begin
+        f_hp2_ctag_q <= 1'b0;
+        f_hp3_ctag_q <= 1'b0;
+        f_hp4_ctag_q <= 1'b0;
+        f_hp4_hi_q   <= 1'b0;
+      end else begin
+        f_hp2_ctag_q <= f_hp_watched && f_ctag_known;
+        f_hp3_ctag_q <= f_hp2_ctag_q;
+        f_hp4_ctag_q <= f_hp3_ctag_q && hp3_hit_q && hp_touch_way == f_row_way &&
+            hp3_dword_q[DwordBits-1:1] == f_granule;
+        f_hp4_hi_q <= f_hp3_byte_q && hp3_hit_q && hp_touch_way == f_row_way &&
+            gen_ctag.hp_other == f_byte[OffsetBits-1:3];
+      end
+      f_hp2_ctag_value_q <= f_ctag_value;
+      f_hp3_ctag_value_q <= f_hp2_ctag_value_q;
+      f_hp4_ctag_value_q <= f_hp3_ctag_value_q;
+    end
+    always_comb begin
+      if (!i_rst) begin
+        if (f_hp4_hi_q) p_hp_hi_value : assert (o_hp_hi[8*f_byte[2:0]+:8] == f_hp4_value_q);
+      end
+    end
+    // The hit port's tag check exists only with the port.
+    if (HIT_PORT) begin : gen_hp_ctag
+      always_comb begin
+        if (!i_rst && f_hp4_ctag_q) `F_CTAG_CHECK(p_hp_ctag_value, o_hp_ctag == f_hp4_ctag_value_q);
+      end
+    end
+  end
+  `undef F_CTAG_CHECK
   // The hit port's covers exist only with the port, so the covers of an array
   // without it have nothing to reach.
   if (HIT_PORT) begin : gen_hp_covers

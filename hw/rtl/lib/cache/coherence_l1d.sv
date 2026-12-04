@@ -1528,6 +1528,8 @@ module coherence_l1d #(
       .o_head_data(store_head_data),
       .o_head_mask(store_head_mask),
       .o_read_mask(store_read_mask),
+      // RVY capability tags, which this controller does not carry yet.
+      .o_ctag(),
       .o_head_tag(store_head_tag),
       .o_contributors(store_contributors),
       .o_ep(store_ep),
@@ -3707,6 +3709,10 @@ module coherence_l1d #(
       .o_hp_hit(path_hit),
       .o_hp_dword(path_dword),
       .o_hp_data(path_data),
+      // RVY capability tags, which this controller does not carry yet.
+      .o_resp_ctag(),
+      .o_hp_hi(),
+      .o_hp_ctag(),
       .o_tag_init(arr_tag_init),
       .o_tag_init_set(arr_tag_init_set),
       .o_tag_init_bulk(arr_tag_init_bulk),

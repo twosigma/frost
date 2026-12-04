@@ -1075,6 +1075,8 @@ module coherence_home #(
       .o_read_token(array_data_token),
       .o_read_valid_onehot(array_data_valid_onehot),
       .o_read_data(array_data),
+      // RVY capability tags, which the home does not carry yet.
+      .o_read_ctag(),
       .i_update_valid(update_request_valid && run),
       .o_update_ready(update_request_ready),
       .i_update_addr(update_request.addr),

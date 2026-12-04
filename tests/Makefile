@@ -57,11 +57,13 @@ VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherence_array)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
+        $(ROOT)/hw/rtl/lib/cache/cache_tag_merge.sv \
         $(ROOT)/hw/rtl/lib/cache/coherence_array.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherence_home_array)
 COMPILE_ARGS := -I$(ROOT)/hw/rtl/lib/cache \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
+        $(ROOT)/hw/rtl/lib/cache/cache_tag_merge.sv \
         $(ROOT)/hw/rtl/lib/cache/coherence_home_array.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherence_l1d)
@@ -1176,6 +1178,16 @@ FROST_VERILATOR_EXTRA_ARGS ?=
 
 ifneq ($(strip $(FROST_VERILATOR_EXTRA_ARGS)),)
 	EXTRA_ARGS += $(filter-out $(DDR_RUNTIME_PATTERNS),$(FROST_VERILATOR_EXTRA_ARGS))
+endif
+
+# The coherent cache modules take RVY as a parameter from the level that
+# instantiates them (cpu_top passes riscv_pkg::RVY). A bench whose top module
+# is one of them has no such level, so an RVY build sets the parameter here.
+RVY_PARAMETER_TOPLEVELS := coherence_array coherence_home_array coherence_store_buffer
+ifneq ($(filter $(TOPLEVEL),$(RVY_PARAMETER_TOPLEVELS)),)
+ifneq ($(filter +define+FROST_RVY=1 -DFROST_RVY=1,$(FROST_VERILATOR_EXTRA_ARGS)),)
+	EXTRA_ARGS += -GRVY=1
+endif
 endif
 
 # The ROB bench drives i_cdb_write without allocation-to-completion latency.

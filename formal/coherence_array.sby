@@ -10,6 +10,9 @@ coh_array_uram_cover uram covers
 coh_array4_port_cover bram covers four port
 coh_array4_snapshot_cover bram covers four snapshot
 coh_array4_uram_snapshot_cover uram covers four snapshot
+coh_array_rvy_bmc bram bounded rvy
+coh_array_rvy_uram_bmc uram bounded rvy
+coh_array_rvy_port_bmc bram bounded port rvy
 
 coh_array_select_prove selection
 coh_array_select4_prove selection four
@@ -45,6 +48,7 @@ covers: smtbmc boolector
 selection: smtbmc boolector
 
 [script]
+read -formal -sv cache_tag_merge.sv
 snapshot: read -formal -D F_COH_ARRAY_SNAPSHOT_COVER -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 ~snapshot: read -formal -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 chparam -set CACHE_BYTES 64 -set WAYS 1 coherence_array
@@ -52,6 +56,7 @@ uram: chparam -set ULTRA 1 coherence_array
 four: chparam -set CACHE_BYTES 256 -set WAYS 4 coherence_array
 wide: chparam -set ADDR_WIDTH 56 coherence_array
 port: chparam -set HIT_PORT 1 coherence_array
+rvy: chparam -set RVY 1 coherence_array
 ~selection: hierarchy -check -top coherence_array
 ~selection: script free_undefined.ys
 ~selection: prep -top coherence_array
@@ -97,3 +102,4 @@ free_undefined.ys
 ../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
 ../hw/rtl/lib/ram/sdp_ram_byte_en.sv
 ../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/cache_tag_merge.sv

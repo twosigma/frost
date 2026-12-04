@@ -2147,7 +2147,15 @@ FORMAL_TARGETS = [
     FormalTarget(
         "coherence_store_buffer.sby",
         "Eight combining records preserve byte order, bounded contributors, launch credit and acknowledgement.",
-        tasks=("prove", "cover", "store_saturation_bmc", "store_saturation_cover"),
+        tasks=(
+            "prove",
+            "cover",
+            "store_saturation_bmc",
+            "store_saturation_cover",
+            "rvy_prove",
+            "rvy_cover",
+            "rvy_mutant_cover",
+        ),
     ),
     FormalTarget(
         "coherent_hart_cache_production.sby",
@@ -2996,6 +3004,11 @@ FORMAL_TARGETS = [
             "coh_home_array_uram4_byte31_cover",
             "coh_home_array_uram4_byte32_cover",
             "coh_home_array_uram4_byte63_cover",
+            "coh_home_array_rvy_prove",
+            "coh_home_array_rvy_uram_byte0_prove",
+            "coh_home_array_rvy_uram_byte40_prove",
+            "coh_home_array_rvy_cover",
+            "coh_home_array_rvy_mutant_cover",
         ),
     ),
     FormalTarget(
@@ -3046,6 +3059,9 @@ FORMAL_TARGETS = [
             "coh_array4_port_cover",
             "coh_array4_snapshot_cover",
             "coh_array4_uram_snapshot_cover",
+            "coh_array_rvy_bmc",
+            "coh_array_rvy_uram_bmc",
+            "coh_array_rvy_port_bmc",
         ),
     ),
     FormalTarget(
@@ -3451,6 +3467,11 @@ FORMAL_TARGETS = [
         "cache_mshr_payload.sby",
         "Readable MSHR bytes match reference fill/store merging",
         tasks=("bmc", "bmc_mshr8"),
+    ),
+    FormalTarget(
+        "cache_tag_merge.sby",
+        "Per-16-byte capability-tag merging matches the byte-strobe reference",
+        tasks=("bmc", "bmc64", "bmc16", "mutant_cover"),
     ),
     FormalTarget(
         "cache_way_choice.sby",
@@ -9191,6 +9212,20 @@ SBY_TASKS = [
         "coh_home_array_uram_cover",
         "Four-way UltraRAM ports operate concurrently and reach a kept parallel read.",
     ),
+    ("coh_home_array_rvy_prove", "RVY: L2 ports preserve a watched granule tag."),
+    (
+        "coh_home_array_rvy_uram_byte0_prove",
+        "RVY: UltraRAM L2 keeps the tag of granule 0.",
+    ),
+    (
+        "coh_home_array_rvy_uram_byte40_prove",
+        "RVY: UltraRAM L2 keeps the tag of granule 2.",
+    ),
+    ("coh_home_array_rvy_cover", "RVY: a set L2 tag survives an update of a sibling."),
+    (
+        "coh_home_array_rvy_mutant_cover",
+        "RVY: a broken merge primitive violates the L2 tag.",
+    ),
     (
         "coh_snapshot_versions_bmc",
         "Snapshot bytes across a later M-hit store and DMA write.",
@@ -9208,6 +9243,9 @@ SBY_TASKS = [
     ("coh_array4_port_cover", "Hit-port hits beside lookups and after writes."),
     ("coh_array4_snapshot_cover", "Same-set Modified tags with different home copies."),
     ("coh_array4_uram_snapshot_cover", "Same-set snapshot selection in packed tags."),
+    ("coh_array_rvy_bmc", "RVY: granule tags written by byte enable, block RAM."),
+    ("coh_array_rvy_uram_bmc", "RVY: granule tags written by byte enable, UltraRAM."),
+    ("coh_array_rvy_port_bmc", "RVY: hit-port granule tag and other dword, one way."),
     ("coh_array_equiv_bmc", "Cycle equivalence with the reference array, one way."),
     ("coh_array_equiv_data0_bmc", "One-way response data equivalence in byte lane 0."),
     (
@@ -9440,6 +9478,11 @@ SBY_TASKS = [
     ("prove_oh", "Unbounded shared-link memory equivalence with one-hot reads"),
     ("prove_narrow_bin", "Unbounded narrow-link memory equivalence with binary reads"),
     ("prove_narrow_oh", "Unbounded narrow-link memory equivalence with one-hot reads"),
+    ("rvy_prove", "RVY: the target's proof with capability tags built."),
+    ("rvy_cover", "RVY: the target's covers with capability tags built."),
+    ("rvy_mutant_cover", "RVY: a broken merge primitive violates a tag property."),
+    ("bmc64", "Bounded check with 64-byte lines"),
+    ("mutant_cover", "A mutated reference is distinguishable from the design"),
     ("bmc_mshr8", "Bounded check with eight miss-status slots"),
     ("bmc_ways1", "Bounded check of a direct-mapped cache"),
     ("bmc_delayed", "Bounded check with delayed (UltraRAM) tags"),
@@ -24211,9 +24254,12 @@ def test_l1d_multi_partitions_complete() -> None:
         "a:src=*coherence_read_payload.sv:* "
         "c:$assert$coherence_l1d.sv:8* "
         "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* "
-        "c:$assert$coherence_l1d.sv:2*"
+        "c:$assert$coherence_l1d.sv:2[124567]* c:$assert$coherence_l1d.sv:205* %u"
     ) in parts["coh_l1d_multi_hold_bmc"][2]
-    assert "c:$assert$coherence_l1d.sv:5*" in parts["coh_l1d_multi_read_bmc"][2]
+    assert (
+        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:600* %u"
+        in parts["coh_l1d_multi_read_bmc"][2]
+    )
 
     other = parts[other_name]
     assert len(other) == 4
@@ -24223,8 +24269,8 @@ def test_l1d_multi_partitions_complete() -> None:
     assert other[2] == (
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d "
         "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* "
-        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* c:$assert$coherence_l1d.sv:2* "
-        "c:$assert$coherence_l1d.sv:5* %u %u %u %u %u %i"
+        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* c:$assert$coherence_l1d.sv:2[124567]* c:$assert$coherence_l1d.sv:205* %u "
+        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:600* %u %u %u %u %u %u %i"
     )
     assert other[3] == "select -assert-count 38 t:$check r:FLAVOR=assert %i"
     assert kept_total + len(proved_path_checks) + 38 == 212
