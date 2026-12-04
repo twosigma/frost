@@ -403,6 +403,10 @@ F1 validation preserves older parcels. Refills retain predictor results and
 accept on the returning-data cycle. BRAM cache hits supply a window in one cycle; a 256-line direct cache
 services misses through the shared SoC local port.
 
+The replay still packs fixed eight-byte windows. It does not model the RTL's
+short window at a fetch line's last word or the following four-byte step,
+so use RTL measurements to assess the gain from odd-word entry realignment.
+
 Recorded F0, PD direction/backing/ITTAGE, and execution decisions determine
 when the correct-path successor can be fetched. Execution recovery waits for
 the branch's dependencies and the RTL stage-2/registered-recovery path. The replay does
