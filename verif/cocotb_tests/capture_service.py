@@ -45,6 +45,8 @@ class CaptureServiceMonitor:
         self.windows: list[dict[str, int]] = []
         self.last_normal = 0
         self.interrupt_start: int | None = None
+        self.timer = dut.cpu_and_memory_subsystem.soc.mtip_comparison
+        self.pending_since: int | None = None
         self.begin = min(symbol_code("pair_window_begin", app_name))
         self.end = min(symbol_code("pair_window_end", app_name))
         cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
@@ -61,6 +63,11 @@ class CaptureServiceMonitor:
             self.paused += observed
             self.unpaused += not observed
         self.previous = bool(int(self.pause.value))
+        if int(self.timer.value):
+            if self.pending_since is None:
+                self.pending_since = cycle
+        elif self.interrupt_start is None:
+            self.pending_since = None
         for valid, address in self.commits:
             if not int(valid.value):
                 continue
@@ -81,13 +88,21 @@ class CaptureServiceMonitor:
                         self.window if self.window is not None else self.recent_window
                     )
                     if window is not None:
+                        assert self.pending_since is not None
                         window["interrupts"] += 1
                         window["cycles"] += cycle - self.interrupt_start
+                        window["request_cycles"] += cycle - self.pending_since
                     self.interrupt_start = None
+                    self.pending_since = None
                 self.last_normal = cycle
             if pc == self.begin:
                 assert self.window is None
-                self.window = {"interrupts": 0, "cycles": 0, "instret": 0}
+                self.window = {
+                    "interrupts": 0,
+                    "cycles": 0,
+                    "request_cycles": 0,
+                    "instret": 0,
+                }
             elif pc == self.end:
                 assert self.window is not None
                 self.windows.append(self.window)
@@ -114,5 +129,10 @@ class CaptureServiceMonitor:
             print(
                 f"CAPTURE_ISR window={index} interrupts={window['interrupts']} "
                 f"cycles={window['cycles']}",
+                flush=True,
+            )
+            print(
+                f"CAPTURE_IRQ window={index} interrupts={window['interrupts']} "
+                f"cycles={window['request_cycles']}",
                 flush=True,
             )

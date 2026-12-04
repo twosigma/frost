@@ -17,6 +17,8 @@
 These describe the C kernels without changing calibration parameters. A DMA
 case also supplies its transfer schedule; replay requires a DMA-capable home.
 Instruction replay of the saved executable is the instruction-exact reference.
+Periodic firmware checkpoints are not represented by these scalar operation
+graphs; periodic predictions must replay the saved executable and its handler.
 """
 
 from dataclasses import dataclass
