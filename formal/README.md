@@ -371,7 +371,7 @@ the listed L1D store-data BMCs keep depth 40.
 | `coherence_l1d` | `coh_l1d_multi_grant_ep0_bmc` | 1,920 / 32 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep1_bmc` | 14,760 / 246 |
 | `coherence_l1d` | `coh_l1d_multi_grant_ep2_bmc` | 6,060 / 101 |
-| `coherence_l1d` | `coh_l1d_multi_grant_ep3_bmc` | 120 / 2 |
+| `coherence_l1d` | `coh_l1d_multi_grant_ep3_bmc` | 180 / 3 |
 | `coherence_l1d` | `coh_l1d_multi_atomic_bmc` | 10,740 / 179 |
 | `coherence_l1d` | `coh_l1d_multi_path_bmc` | 15,120 / 252 |
 | `coherence_l1d` | `coh_l1d_zero_bmc` | 16,500 / 275 |
@@ -961,6 +961,10 @@ allowance exceeds 2.2 times its measured duration; the numbers above use
 the slower completed repeat where
 available. The original and endpoint 1 ran concurrently on the shared host.
 
+A later complete runner measurement for padded endpoint 3 took 60 seconds.
+Its allowance is now 180 seconds, preserving the earlier 38-second observation
+and the same assertions, assumptions, engine and depth.
+
 The shard guard counts every task selected by each grant job and requires
 the sum of its effective allowances plus 600 seconds of setup to stay
 strictly below 80% of the job timeout. All three jobs remain at or below 360 minutes.
@@ -968,7 +972,7 @@ strictly below 80% of the job timeout. All three jobs remain at or below 360 min
 | Grant job | Tasks | Allowance sum + setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
 | Shared grant controls | 1 | 16,620 + 600 = 17,220 | 17,280 | 360 |
-| Endpoints 0/2/3 | 3 | 8,100 + 600 = 8,700 | 9,600 | 200 |
+| Endpoints 0/2/3 | 3 | 8,160 + 600 = 8,760 | 9,600 | 200 |
 | Endpoint 1 | 1 | 14,760 + 600 = 15,360 | 15,840 | 330 |
 
 Before this split, the combined grant task had a 16,620-second allowance

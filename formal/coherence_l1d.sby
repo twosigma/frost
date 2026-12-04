@@ -233,7 +233,7 @@ coh_l1d_multi_grant_bmc: timeout 16620
 coh_l1d_multi_grant_ep0_bmc: timeout 1920
 coh_l1d_multi_grant_ep1_bmc: timeout 14760
 coh_l1d_multi_grant_ep2_bmc: timeout 6060
-coh_l1d_multi_grant_ep3_bmc: timeout 120
+coh_l1d_multi_grant_ep3_bmc: timeout 180
 coh_l1d_multi_acquire_bmc: timeout 7980
 coh_l1d_multi_path_bmc: timeout 15120
 # Single-endpoint data words share an allowance above 2.2 times the largest
