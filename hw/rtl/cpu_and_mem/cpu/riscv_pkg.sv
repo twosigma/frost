@@ -1804,9 +1804,8 @@ package riscv_pkg;
   localparam bit [XLEN-1:0] ExcMemReplay = XLEN'(24);
   // RVY causes (riscv-cheri attributes.adoc, cheri_excep_cause_*), raised
   // only with RVY: the CHERI instruction, load and store/AMO access faults of
-  // a failed PCC or authority check, the load capability fault (Svyrg, which
-  // FROST does not implement) and the store/AMO page fault of a capability
-  // store through a page without PTE.Y.
+  // a failed PCC or authority check, the load capability fault of Svyrg and
+  // the store/AMO page fault of a capability store that its page refuses.
   localparam bit [XLEN-1:0] ExcCheriInstrFault = XLEN'(32);
   localparam bit [XLEN-1:0] ExcCheriLoadFault = XLEN'(33);
   localparam bit [XLEN-1:0] ExcCheriStoreFault = XLEN'(34);
@@ -2341,6 +2340,7 @@ package riscv_pkg;
   // bits [60:54] set anywhere, raise a page fault. PBMT must be zero in a non-leaf
   // PTE, must not be 3 in a leaf, and must be zero in a leaf while
   // menvcfg.PBMTE is clear; each of these raises a page fault too.
+  // With RVY, bits [58:55] are the capability field (PteRvyLsb, below).
   localparam int unsigned PtePpnBits = 44;
   localparam int unsigned PtePbmtLsb = 61;
   localparam int unsigned PteNapotBit = 63;
@@ -4090,6 +4090,141 @@ package riscv_pkg;
                                   need_write, translation_active);
   endfunction
 
+  // ---------------------------------------------------------------------------
+  // The capability field of the Sv39 PTE (riscv-cheri "The pte.rvy Field" and
+  // "Svyrg")
+  // ---------------------------------------------------------------------------
+  // PTE bits 58:55. While mstatus.YRGE is clear only bit 58 (Y) has meaning
+  // and bits 57:55 are reserved; while it is set (Svyrg) the four bits are
+  // YD, YW, YRG and YR. The field is reserved in a non-leaf PTE. Bits 60:59
+  // and 54 stay reserved.
+  localparam int unsigned PteRvyLsb = 55;
+  localparam int unsigned PteRvyBits = 4;
+  localparam int unsigned YPteYr = 0;  // capability readable
+  localparam int unsigned YPteYrg = 1;  // capability read generation
+  localparam int unsigned YPteYw = 2;  // capability writable
+  localparam int unsigned YPteYd = 3;  // capability dirty
+  localparam int unsigned YPteY = 3;  // capability access enable (YRGE clear)
+  // mstatus and sstatus fields of Svyrg.
+  localparam int unsigned MstatusYrgeBit = 59;
+  localparam int unsigned MstatusSyrgBit = 60;
+  localparam int unsigned MstatusUyrgBit = 61;
+  // Svyrg is part of every RVY build. Its logic tests this constant alone, so
+  // a build switch would change only this line.
+  localparam bit RVYSvyrg = RVY;
+
+  // Beside ptw_resp_t on the walk response path, driven only with RVY. rvy is
+  // the leaf's capability field whenever the response carries a leaf payload.
+  // leaf_a0 marks a DFAULT_PAGE response whose only reason is the Svade A = 0
+  // test of an otherwise valid, aligned leaf; the response then carries that
+  // leaf's payload, because the U test and the capability-store tests come
+  // before the A test. Such a response is never installed.
+  typedef struct packed {
+    logic leaf_a0;
+    logic [PteRvyBits-1:0] rvy;
+  } ptw_rvy_t;
+
+  // Which CHERI cause a DFAULT_PAGE result of the data MMU is: the CHERI
+  // Store/AMO Page Fault (36), the CHERI Load Capability Fault (35), or
+  // neither (an ordinary page fault).
+  typedef enum logic [1:0] {
+    YPTE_FAULT_NONE  = 2'd0,
+    YPTE_FAULT_STORE = 2'd1,
+    YPTE_FAULT_LOAD  = 2'd2
+  } ypte_fault_e;
+
+  // The fields hold the encodings of data_fault_kind_e and ypte_fault_e as
+  // plain bits (YFk*, YPf*): Yosys's frontend cannot resolve an enum item
+  // inside a package function that a module in another file calls.
+  localparam bit [1:0] YFkNone   = 2'd0;  // DFAULT_NONE
+  localparam bit [1:0] YFkPage   = 2'd2;  // DFAULT_PAGE
+  localparam bit [1:0] YFkAccess = 2'd3;  // DFAULT_ACCESS
+  localparam bit [1:0] YPfNone   = 2'd0;  // YPTE_FAULT_NONE
+  localparam bit [1:0] YPfStore  = 2'd1;  // YPTE_FAULT_STORE
+  localparam bit [1:0] YPfLoad   = 2'd2;  // YPTE_FAULT_LOAD
+  typedef struct packed {
+    logic [1:0] fault;
+    logic [1:0] y_fault;
+    logic load_clear;  // clean, and a capability loaded through the page loses its tag
+  } ypte_verdict_t;
+
+  // Step 7 of the translation algorithm: the page refuses a capability store
+  // whose stored tag is set.
+  function automatic logic ypte_store_refused(input logic [PteRvyBits-1:0] rvy, input logic yrge,
+                                              input logic tag_mem);
+    begin
+      ypte_store_refused = (RVYSvyrg && yrge) ? (tag_mem && !rvy[YPteYw]) : !rvy[YPteY];
+    end
+  endfunction
+  // Step 10 without hardware dirty updates: capability dirty tracking refuses
+  // the same store on a page whose YD is clear.
+  function automatic logic ypte_store_not_dirty(input logic [PteRvyBits-1:0] rvy, input logic yrge,
+                                                input logic tag_mem);
+    begin
+      ypte_store_not_dirty = RVYSvyrg && yrge && tag_mem && !rvy[YPteYd];
+    end
+  endfunction
+  // A capability load through a page of a stale read generation. The
+  // generation compared is UYRG for a user page and SYRG otherwise.
+  function automatic logic ypte_load_stale(input logic [PteRvyBits-1:0] rvy, input logic u,
+                                           input logic yrge, input logic tag_mem, input logic uyrg,
+                                           input logic syrg);
+    begin
+      ypte_load_stale = RVYSvyrg && yrge && tag_mem && rvy[YPteYr] &&
+          (rvy[YPteYrg] != (u ? uyrg : syrg));
+    end
+  endfunction
+  // A capability loaded through the page is written with its tag clear.
+  function automatic logic ypte_load_clear(input logic [PteRvyBits-1:0] rvy, input logic yrge,
+                                           input logic tag_mem);
+    begin
+      ypte_load_clear = (RVYSvyrg && yrge) ? (tag_mem && !rvy[YPteYr] && !rvy[YPteYrg]) :
+          !rvy[YPteY];
+    end
+  endfunction
+
+  // What one leaf PTE decides for one data access, in the order of the
+  // translation algorithm (riscv-cheri, pte.rvy and Svyrg). The leaf is valid
+  // and aligned; a0 says its A bit is clear. tag_mem: the page maps memory
+  // that holds capability tags. pma_ok: every physical-address test passes
+  // for this access. store: the access needs store permission. y_store_tag: a
+  // capability store whose stored tag is set. y_load_c: a capability load
+  // whose authority grants C. y_cap: a capability-width access. The data MMU
+  // forms the same result in a faster shape and is checked against this.
+  function automatic ypte_verdict_t ypte_leaf_verdict(
+      input logic [PteRvyBits-1:0] rvy, input logic r, input logic w, input logic x, input logic u,
+      input logic d, input logic a0, input logic tag_mem, input logic pma_ok, input logic store,
+      input logic y_cap, input logic y_store_tag, input logic y_load_c, input logic priv_u,
+      input logic sum, input logic mxr, input logic yrge, input logic uyrg, input logic syrg);
+    ypte_verdict_t v;
+    begin
+      v.fault = YFkNone;
+      v.y_fault = YPfNone;
+      v.load_clear = 1'b0;
+      if (!(u ? (priv_u || sum) : !priv_u)) begin
+        v.fault = YFkPage;
+      end else if (y_store_tag && ypte_store_refused(rvy, yrge, tag_mem)) begin
+        v.fault   = YFkPage;
+        v.y_fault = YPfStore;
+      end else if (store ? !w : !(r || (mxr && x))) begin
+        v.fault = YFkPage;
+      end else if (y_store_tag && ypte_store_not_dirty(rvy, yrge, tag_mem)) begin
+        v.fault   = YFkPage;
+        v.y_fault = YPfStore;
+      end else if (a0 || (store && !d)) begin
+        v.fault = YFkPage;
+      end else if (!pma_ok) begin
+        v.fault = YFkAccess;
+      end else if (y_load_c && ypte_load_stale(rvy, u, yrge, tag_mem, uyrg, syrg)) begin
+        v.fault   = YFkPage;
+        v.y_fault = YPfLoad;
+      end else begin
+        v.load_clear = y_cap && ypte_load_clear(rvy, yrge, tag_mem);
+      end
+      ypte_leaf_verdict = v;
+    end
+  endfunction
+
   // Whether a carried value is well formed: its derived fields are those of
   // its metadata, and a set capability tag implies integrity (no operation
   // grants a tag to a capability failing it). Every scalar is well formed.
@@ -4345,11 +4480,15 @@ package riscv_pkg;
       ExcIllegalInstr[ExcCauseWidth-1:0]: exception_tval = XLEN'(insn);
       default: exception_tval = '0;
     endcase
-    // RVY: a CHERI load or store/AMO access fault reports the address of the
-    // access, parked in the entry's value slot like a page fault's. A CHERI
-    // instruction access fault reports zero (the default above); xepc has
-    // its address. An RVY build has no pointer masking, so no transform.
-    if (RVY && ((cause == ExcCodeCheriLoadFault) || (cause == ExcCodeCheriStoreFault)))
+    // RVY: a CHERI load or store/AMO access fault, and the CHERI Load
+    // Capability Fault and Store/AMO Page Fault of the page tables (35, 36;
+    // riscv-priv-integration.adoc:305-312), report the virtual
+    // address of the access, parked in the entry's value slot like a page
+    // fault's. A CHERI instruction access fault reports zero (the default
+    // above); xepc has its address. An RVY build has no pointer masking, so
+    // no transform.
+    if (RVY && ((cause == ExcCodeCheriLoadFault) || (cause == ExcCodeCheriStoreFault) ||
+                (cause == ExcCodeCheriPteLoadFault) || (cause == ExcCodeCheriPteStoreFault)))
       exception_tval = value;
   endfunction
 

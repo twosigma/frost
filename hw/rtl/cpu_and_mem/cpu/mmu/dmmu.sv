@@ -39,6 +39,20 @@
  * keeps its PA and is MMIO by its field. The DTLB's per-entry checks apply
  * this on a hit, the walk-response checks here on a walk. The load queue
  * also receives the IO attribute separately so NC memory remains replayable.
+ *
+ * RVY (riscv-cheri, pte.rvy). The leaf's capability field, PTE bits 58:55,
+ * arrives with a walk response (i_walk_resp_rvy) and from the DTLB entry. For
+ * an op the memory part marks as a capability access it adds, in the order of
+ * the translation algorithm: the CHERI Store/AMO Page Fault of a store whose
+ * stored tag is set (after the U test, before the R/W/X test, and again for
+ * capability dirty tracking before the A and D tests), an access fault for a
+ * capability-width access outside memory that holds tags, the CHERI Load
+ * Capability Fault of a stale read generation (after every other test), and
+ * the request to clear the loaded tag. Both CHERI faults leave as DFAULT_PAGE
+ * with o_iss_out_y_fault naming the cause. A walk response marked leaf_a0 is
+ * the A=0 page fault of a valid leaf and carries its payload, so the store
+ * tests above come first. A capability-width op never takes the issue
+ * bypass. Without RVY, and for every op not marked, nothing changes.
  */
 module dmmu (
     input logic i_clk,
@@ -48,7 +62,12 @@ module dmmu (
     input logic i_active,
     input logic i_sum,
     input logic i_mxr,
-    input logic i_eff_priv_u, // effective data privilege == U
+    input logic i_eff_priv_u,   // effective data privilege == U
+    // RVY: mstatus.YRGE, UYRG and SYRG (Svyrg), registered like SUM and MXR. A
+    // YRGE change empties the TLBs; the generations apply live at each lookup.
+    input logic i_yrge = 1'b0,
+    input logic i_uyrg = 1'b0,
+    input logic i_syrg = 1'b0,
 
     // Enable VA alignment checks before translation. The LQ and wrapper use
     // the same setting. AXI and TestRIG keep the checks enabled regardless of
@@ -90,6 +109,14 @@ module dmmu (
     // resolves with a fault and its virtual address and never walks;
     // o_iss_out_cheri says the fault is that refusal, whatever its kind.
     input logic i_iss_cheri = 1'b0,
+    // RVY, from the memory part: the access is capability-width; it is a
+    // store-class access whose stored capability tag is set; it is a
+    // capability load (or the load half of an AMO) whose authority grants C.
+    // The last two are used only with the first, and the second only with
+    // i_iss_store_perms.
+    input logic i_iss_y_cap = 1'b0,
+    input logic i_iss_y_store_tag = 1'b0,
+    input logic i_iss_y_load_c = 1'b0,
 
     // Issue port out: one pulse per resolved op, from the S2 registers.
     output logic o_iss_out_valid,
@@ -110,6 +137,11 @@ module dmmu (
     output logic [riscv_pkg::XLEN-1:0] o_iss_out_store_data,
     output logic [riscv_pkg::XLEN-1:0] o_iss_out_amo_rs2,
     output logic o_iss_out_cheri,
+    // RVY: which CHERI cause a DFAULT_PAGE result is (36, 35 or neither), and
+    // on a clean result whether a capability loaded through the page loses
+    // its tag. Zero without RVY and for an op not marked i_iss_y_cap.
+    output riscv_pkg::ypte_fault_e o_iss_out_y_fault,
+    output logic o_iss_out_y_load_clear,
 
     // LQ look-ahead: the surviving S1 tag, or the live issue tag.
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_pre_rob_tag,
@@ -138,7 +170,9 @@ module dmmu (
     // implies it, so the walk port may select o_walk_vpn from it alone.
     output logic o_walk_hold,
     input logic i_walk_resp_valid,
-    input riscv_pkg::ptw_resp_t i_walk_resp
+    input riscv_pkg::ptw_resp_t i_walk_resp,
+    // RVY: the leaf's capability field and the A=0 mark of i_walk_resp.
+    input riscv_pkg::ptw_rvy_t i_walk_resp_rvy = '0
 );
 
   localparam int unsigned Entries = 16;
@@ -205,6 +239,38 @@ module dmmu (
   iss_payload_t s0_q, s1_q;
   logic s1_walk_asked_q;
 
+  // RVY: the three capability bits of an op, carried beside the payload
+  // through the skid and S1 (the registers are below, with the payload's).
+  typedef struct packed {
+    logic cap;
+    logic store_tag;
+    logic load_c;
+  } iss_y_t;
+  iss_y_t iss_y, s1_y;
+  if (riscv_pkg::RVY) begin : gen_rvy_iss
+    assign iss_y.cap = i_iss_y_cap;
+    assign iss_y.store_tag = i_iss_y_cap && i_iss_y_store_tag && i_iss_store_perms;
+    assign iss_y.load_c = i_iss_y_cap && i_iss_y_load_c;
+  end else begin : gen_no_rvy_iss
+    assign iss_y = '0;
+  end
+  // A capability-width access is refused on a device page, as an atomic is.
+  // Uses go through DMMU_NO_DEVICE, which the preprocessor makes the atomic
+  // bit alone without RVY, so that build keeps its expressions as they were.
+  logic s1_no_device;
+  assign s1_no_device = s1_q.atomic || s1_y.cap;
+`ifdef FROST_RVY
+  `define DMMU_NO_DEVICE s1_no_device
+`else
+  `define DMMU_NO_DEVICE s1_q.atomic
+`endif
+  // The S1 op stores a set capability tag; it is a capability load with C.
+  // The issue already qualifies both; S1 repeats it so that each holds for
+  // every register state.
+  logic s1_y_store_tag, s1_y_load_c;
+  assign s1_y_store_tag = s1_y.cap && s1_y.store_tag && s1_q.store_perms;
+  assign s1_y_load_c = s1_y.cap && s1_y.load_c;
+
   // Full flush empties the pipe; partial flush kills younger operations in
   // S0, S1, S2, and at issue. MEM_RS does not gate issue on same-cycle flush
   // (reservation_station/README.md, "Flushes"). Without an issue kill, this
@@ -236,7 +302,7 @@ module dmmu (
   // RVY: an op whose authorising capability refused it (i_iss_cheri) is
   // resolved exactly as an op at a non-canonical address is: a fault that
   // keeps the virtual address, without a walk, a DTLB verdict or the
-  // last-page bypass. The refusal rides beside the S0, S1 and S2 payloads
+  // issue bypass. The refusal rides beside the S0, S1 and S2 payloads
   // (gen_rvy_auth_pipe below).
   logic s1_noncanonical;
   if (riscv_pkg::RVY) begin : gen_rvy_auth
@@ -254,6 +320,7 @@ module dmmu (
   logic [2:0] tlb_r, tlb_w, tlb_x, tlb_u, tlb_d;
   logic [2:0] tlb_device_page;
   logic [2:0][1:0] tlb_pbmt;
+  logic [2:0][riscv_pkg::PteRvyBits-1:0] tlb_rvy;
   // Per-entry permission and atomic PMA checks. Port 0 uses S1's access type;
   // the early ports request store permissions.
   logic [2:0] tlb_perm_ok, tlb_atomic_page, tlb_clean_hit;
@@ -312,6 +379,9 @@ module dmmu (
   assign s1c_raw1 = s1c_ram1[s1c_ridx];
 
   s1c_entry_t s1c_rd0, s1c_rd1;
+  // RVY: the hitting way's capability field and the one a refill installs
+  // (gen_rvy_s1c, below).
+  logic [riscv_pkg::PteRvyBits-1:0] s1c_rvy, dtlb_install_rvy;
   assign s1c_rd0 = s1c_raw0;
   assign s1c_rd1 = s1c_raw1;
 
@@ -391,7 +461,7 @@ module dmmu (
   // hits check both ways in parallel with tag comparison; walk responses are
   // checked here.
   function automatic logic leaf_pma_ok(input logic atomic_page, input logic device_page);
-    leaf_pma_ok = atomic_page || (device_page && !s1_q.atomic);
+    leaf_pma_ok = atomic_page || (device_page && !`DMMU_NO_DEVICE);
   endfunction
 
   // S2's MMIO bit reads each way's device, permission and high-PPN verdicts
@@ -423,7 +493,7 @@ module dmmu (
     assign s1c_way_clean[w] = s1c_way_perm_ok[w] && !w_rd.hi_nonzero && leaf_pma_ok(
         s1c_way_atomic[w], s1c_way_device[w]
     );
-    assign s1c_way_mmio[w] = s1c_way_perm_ok[w] && !w_rd.hi_nonzero && !s1_q.atomic &&
+    assign s1c_way_mmio[w] = s1c_way_perm_ok[w] && !w_rd.hi_nonzero && !`DMMU_NO_DEVICE &&
         s1c_way_device[w];
     assign s1c_way_fault[w] = !s1c_way_perm_ok[w] ? riscv_pkg::DFAULT_PAGE :
         ((w_rd.hi_nonzero || !leaf_pma_ok(
@@ -447,10 +517,136 @@ module dmmu (
   )));
   assign walk_atomic_page = !walk_unc && riscv_pkg::pma_atomic_ok(walk_pa);
 
+  // RVY: the capability rules of the leaf that resolves S1, for the DTLB hit,
+  // the S1 cache hit and the walk response (a leaf payload, including a
+  // leaf_a0 refusal).
+  // "y_store": the page refuses the store of a set tag, at step 7, or at
+  // step 10 once the W test has passed; it comes after the U test and before
+  // every other leaf test. "y_load": the page has a stale read generation;
+  // it applies only when nothing else faults. "tag_mem": the page maps memory
+  // that holds tags, the condition of the Svyrg rules. A walk answers with a
+  // clean leaf for these rules, as for D = 0, and a clean leaf resolves any op
+  // on its page: a read for a flushed op can fault a later one. SFENCE.VMA
+  // orders a change that makes the page allow the access.
+  function automatic logic leaf_priv_ok(input logic u);
+    leaf_priv_ok = u ? (i_eff_priv_u || i_sum) : !i_eff_priv_u;
+  endfunction
+  logic tlb_tag_mem, s1c_tag_mem, walk_tag_mem, walk_leaf, walk_a0;
+  logic tlb_y_store, tlb_y_load, s1c_y_store, s1c_y_load, walk_y_store, walk_y_load;
+  assign walk_leaf = (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE) ||
+      ((i_walk_resp.fault_kind == riscv_pkg::DFAULT_ACCESS) &&
+       (i_walk_resp.pbmt != riscv_pkg::PbmtPma));
+  if (riscv_pkg::RVY) begin : gen_rvy_leaf
+    assign tlb_tag_mem = tlb_atomic_page[0] && !tlb_hi_nonzero[0];
+    assign walk_tag_mem = walk_atomic_page && !walk_hi_nonzero;
+    assign walk_a0 = i_walk_resp_rvy.leaf_a0 && (i_walk_resp.fault_kind == riscv_pkg::DFAULT_PAGE);
+    assign tlb_y_store = s1_y_store_tag && leaf_priv_ok(
+        tlb_u[0]
+    ) && (riscv_pkg::ypte_store_refused(
+        tlb_rvy[0], i_yrge, tlb_tag_mem
+    ) || (tlb_w[0] && riscv_pkg::ypte_store_not_dirty(
+        tlb_rvy[0], i_yrge, tlb_tag_mem
+    )));
+    assign tlb_y_load = s1_y_load_c && riscv_pkg::ypte_load_stale(
+        tlb_rvy[0], tlb_u[0], i_yrge, tlb_tag_mem, i_uyrg, i_syrg
+    );
+    assign walk_y_store = s1_y_store_tag && (walk_leaf || walk_a0) && leaf_priv_ok(
+        i_walk_resp.perm_u
+    ) && (riscv_pkg::ypte_store_refused(
+        i_walk_resp_rvy.rvy, i_yrge, walk_tag_mem
+    ) || (i_walk_resp.perm_w && riscv_pkg::ypte_store_not_dirty(
+        i_walk_resp_rvy.rvy, i_yrge, walk_tag_mem
+    )));
+    assign walk_y_load = s1_y_load_c && riscv_pkg::ypte_load_stale(
+        i_walk_resp_rvy.rvy, i_walk_resp.perm_u, i_yrge, walk_tag_mem, i_uyrg, i_syrg
+    );
+    // The S1 cache's hitting way, with its capability field (s1c_rvy).
+    s1c_entry_t s1c_rd;
+    assign s1c_rd = s1c_way_hit[0] ? s1c_rd0 : s1c_rd1;
+    assign s1c_tag_mem = (s1c_way_hit[0] ? s1c_way_atomic[0] : s1c_way_atomic[1]) &&
+        !s1c_rd.hi_nonzero;
+    assign s1c_y_store = s1_y_store_tag && leaf_priv_ok(
+        s1c_rd.u
+    ) && (riscv_pkg::ypte_store_refused(
+        s1c_rvy, i_yrge, s1c_tag_mem
+    ) || (s1c_rd.w && riscv_pkg::ypte_store_not_dirty(
+        s1c_rvy, i_yrge, s1c_tag_mem
+    )));
+    assign s1c_y_load = s1_y_load_c && riscv_pkg::ypte_load_stale(
+        s1c_rvy, s1c_rd.u, i_yrge, s1c_tag_mem, i_uyrg, i_syrg
+    );
+  end else begin : gen_no_rvy_leaf
+    assign tlb_tag_mem = 1'b0;
+    assign s1c_tag_mem = 1'b0;
+    assign s1c_y_store = 1'b0;
+    assign s1c_y_load = 1'b0;
+    assign walk_tag_mem = 1'b0;
+    assign walk_a0 = 1'b0;
+    assign tlb_y_store = 1'b0;
+    assign tlb_y_load = 1'b0;
+    assign walk_y_store = 1'b0;
+    assign walk_y_load = 1'b0;
+  end
+
   riscv_pkg::data_fault_kind_e tlb_fault, s1c_fault, walk_fault;
-  assign s1c_fault = riscv_pkg::data_fault_kind_e'(
+  // RVY: the CHERI cause of a DFAULT_PAGE leaf result.
+  riscv_pkg::ypte_fault_e tlb_y_fault, s1c_y_fault, walk_y_fault;
+  // The S1 cache's verdict without the capability rules.
+  riscv_pkg::data_fault_kind_e s1c_base_fault;
+  assign s1c_base_fault = riscv_pkg::data_fault_kind_e'(
       s1c_way_hit[0] ? s1c_way_fault[0] : s1c_way_fault[1]
   );
+  // The preprocessor keeps the select without RVY as it was.
+`ifdef FROST_RVY
+  always_comb begin
+    tlb_fault   = riscv_pkg::DFAULT_NONE;
+    tlb_y_fault = riscv_pkg::YPTE_FAULT_NONE;
+    if (tlb_y_store) begin
+      tlb_fault   = riscv_pkg::DFAULT_PAGE;
+      tlb_y_fault = riscv_pkg::YPTE_FAULT_STORE;
+    end else if (!tlb_perm_ok[0]) begin
+      tlb_fault = riscv_pkg::DFAULT_PAGE;
+    end else if (tlb_hi_nonzero[0] ||
+                 !(tlb_atomic_page[0] || (tlb_device_page[0] && !`DMMU_NO_DEVICE))) begin
+      tlb_fault = riscv_pkg::DFAULT_ACCESS;
+    end else if (tlb_y_load) begin
+      tlb_fault   = riscv_pkg::DFAULT_PAGE;
+      tlb_y_fault = riscv_pkg::YPTE_FAULT_LOAD;
+    end
+
+    s1c_fault   = s1c_base_fault;
+    s1c_y_fault = riscv_pkg::YPTE_FAULT_NONE;
+    if (s1c_y_store) begin
+      s1c_fault   = riscv_pkg::DFAULT_PAGE;
+      s1c_y_fault = riscv_pkg::YPTE_FAULT_STORE;
+    end else if ((s1c_base_fault == riscv_pkg::DFAULT_NONE) && s1c_y_load) begin
+      s1c_fault   = riscv_pkg::DFAULT_PAGE;
+      s1c_y_fault = riscv_pkg::YPTE_FAULT_LOAD;
+    end
+
+    walk_fault   = i_walk_resp.fault_kind;
+    walk_y_fault = riscv_pkg::YPTE_FAULT_NONE;
+    if (walk_y_store) begin
+      walk_fault   = riscv_pkg::DFAULT_PAGE;
+      walk_y_fault = riscv_pkg::YPTE_FAULT_STORE;
+    end else if (walk_leaf) begin
+      if (!leaf_perm_ok(
+              i_walk_resp.perm_r,
+              i_walk_resp.perm_w,
+              i_walk_resp.perm_x,
+              i_walk_resp.perm_u,
+              i_walk_resp.perm_d
+          )) begin
+        walk_fault = riscv_pkg::DFAULT_PAGE;
+      end else if (walk_hi_nonzero || !leaf_pma_ok(walk_atomic_page, walk_device_page)) begin
+        walk_fault = riscv_pkg::DFAULT_ACCESS;
+      end else if (walk_y_load && (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE)) begin
+        walk_fault   = riscv_pkg::DFAULT_PAGE;
+        walk_y_fault = riscv_pkg::YPTE_FAULT_LOAD;
+      end
+    end
+  end
+`else
   always_comb begin
     tlb_fault = riscv_pkg::DFAULT_NONE;
     if (!tlb_perm_ok[0]) begin
@@ -477,6 +673,32 @@ module dmmu (
       end
     end
   end
+  assign s1c_fault = s1c_base_fault;
+  assign tlb_y_fault = riscv_pkg::YPTE_FAULT_NONE;
+  assign s1c_y_fault = riscv_pkg::YPTE_FAULT_NONE;
+  assign walk_y_fault = riscv_pkg::YPTE_FAULT_NONE;
+`endif
+
+  // RVY: a clean capability access through a page that clears loaded tags.
+  logic tlb_y_clear, s1c_y_clear, walk_y_clear;
+  if (riscv_pkg::RVY) begin : gen_rvy_clear
+    assign tlb_y_clear = s1_y.cap && (tlb_fault == riscv_pkg::DFAULT_NONE) &&
+        riscv_pkg::ypte_load_clear(
+        tlb_rvy[0], i_yrge, tlb_tag_mem
+    );
+    assign s1c_y_clear = s1_y.cap && (s1c_fault == riscv_pkg::DFAULT_NONE) &&
+        riscv_pkg::ypte_load_clear(
+        s1c_rvy, i_yrge, s1c_tag_mem
+    );
+    assign walk_y_clear = s1_y.cap && (walk_fault == riscv_pkg::DFAULT_NONE) &&
+        riscv_pkg::ypte_load_clear(
+        i_walk_resp_rvy.rvy, i_yrge, walk_tag_mem
+    );
+  end else begin : gen_no_rvy_clear
+    assign tlb_y_clear  = 1'b0;
+    assign s1c_y_clear  = 1'b0;
+    assign walk_y_clear = 1'b0;
+  end
 
   logic [riscv_pkg::XLEN-1:0] tlb_resolve_addr, s1c_resolve_addr, walk_resolve_addr;
   assign tlb_resolve_addr  = (tlb_fault == riscv_pkg::DFAULT_NONE) ? tlb_pa : s1_q.va;
@@ -487,7 +709,8 @@ module dmmu (
   // Compute each candidate before selecting TLB, S1 cache, or walk response.
   (* keep = "true" *) logic tlb_is_mmio, walk_is_mmio;
   logic s1c_is_mmio;
-  assign tlb_is_mmio = tlb_perm_ok[0] && !tlb_hi_nonzero[0] && !s1_q.atomic && tlb_device_page[0];
+  assign tlb_is_mmio = tlb_perm_ok[0] && !tlb_hi_nonzero[0] && !`DMMU_NO_DEVICE &&
+                       tlb_device_page[0];
   assign s1c_is_mmio = s1c_way_hit[0] ? s1c_way_mmio[0] : s1c_way_mmio[1];
   assign walk_is_mmio = (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE) && leaf_perm_ok(
       i_walk_resp.perm_r,
@@ -495,7 +718,7 @@ module dmmu (
       i_walk_resp.perm_x,
       i_walk_resp.perm_u,
       i_walk_resp.perm_d
-  ) && !walk_hi_nonzero && !s1_q.atomic && walk_device_page;
+  ) && !walk_hi_nonzero && !`DMMU_NO_DEVICE && walk_device_page;
   logic resolve_is_mmio;
 
   // Resolution select, in architectural priority order:
@@ -517,8 +740,22 @@ module dmmu (
   //   4. Only an otherwise permitted access can trap for misalignment.
   //      Keep the VA for the trap or the head's misaligned-access assist.
   // Otherwise the op waits in S1 and asks for a walk (o_walk_req_valid).
+  // RVY: the DTLB's and the S1 cache's clean verdicts know a capability-width
+  // access by its device refusal; the two capability faults of the entry's
+  // field refuse it here. Macros, not signals or functions, so that without
+  // RVY the design reads the verdicts themselves (the RVY-off build is
+  // unchanged).
+`ifdef FROST_RVY
+  `define DMMU_TLB_CLEAN0 (tlb_clean_hit[0] && !tlb_y_store && !tlb_y_load)
+  `define DMMU_S1C_CLEAN (s1c_clean && !s1c_y_store && !s1c_y_load)
+`else
+  `define DMMU_TLB_CLEAN0 tlb_clean_hit[0]
+  `define DMMU_S1C_CLEAN s1c_clean
+`endif
   logic clean_without_tlb, clean_translation;
-  assign clean_without_tlb = s1c_hit ? s1c_clean :
+  // With RVY an S1-cache leaf with a CHERI fault is not clean, so that, as
+  // every translation fault does, it takes priority over misalignment.
+  assign clean_without_tlb = s1c_hit ? `DMMU_S1C_CLEAN :
       (walk_resp_for_s1 && walk_fault == riscv_pkg::DFAULT_NONE);
   assign clean_translation = !s1_noncanonical &&
       (tlb_hit[0] ? tlb_fault == riscv_pkg::DFAULT_NONE : clean_without_tlb);
@@ -526,6 +763,33 @@ module dmmu (
   logic resolve_now;
   riscv_pkg::data_fault_kind_e resolve_fault;
   logic [riscv_pkg::XLEN-1:0] resolve_addr;
+  // RVY: the leaf's CHERI cause and tag-clear request, selected with the leaf.
+  // Neither is on the path of an existing S2 register.
+  riscv_pkg::ypte_fault_e resolve_y_fault;
+  logic resolve_y_clear;
+  if (riscv_pkg::RVY) begin : gen_rvy_resolve
+    always_comb begin
+      resolve_y_fault = riscv_pkg::YPTE_FAULT_NONE;
+      resolve_y_clear = 1'b0;
+      // Misalignment wins only over a clean translation (as resolve_fault).
+      if (s1_valid_q && !(clean_translation && i_trap_misaligned && s1_misaligned) &&
+          !s1_noncanonical) begin
+        if (tlb_hit[0]) begin
+          resolve_y_fault = tlb_y_fault;
+          resolve_y_clear = tlb_y_clear;
+        end else if (s1c_hit) begin
+          resolve_y_fault = s1c_y_fault;
+          resolve_y_clear = s1c_y_clear;
+        end else if (walk_resp_for_s1) begin
+          resolve_y_fault = walk_y_fault;
+          resolve_y_clear = walk_y_clear;
+        end
+      end
+    end
+  end else begin : gen_no_rvy_resolve
+    assign resolve_y_fault = riscv_pkg::YPTE_FAULT_NONE;
+    assign resolve_y_clear = 1'b0;
+  end
   always_comb begin
     resolve_now = 1'b0;
     resolve_fault = riscv_pkg::DFAULT_NONE;
@@ -761,7 +1025,19 @@ module dmmu (
       !(i_trap_misaligned && iss_misaligned) && !iss_noncanonical;
   logic bypass_mmio, iss_can_bypass;
   assign bypass_mmio = !iss_in.atomic && iss_bypass_device_hit;
+  // RVY: a capability-width op resolves in S1, where the leaf's capability
+  // field is applied; it never takes the issue bypass.
+  logic iss_bypass_allowed;
+  if (riscv_pkg::RVY) begin : gen_rvy_bypass
+    assign iss_bypass_allowed = !iss_y.cap;
+  end else begin : gen_no_rvy_bypass
+    assign iss_bypass_allowed = 1'b1;
+  end
+`ifdef FROST_RVY
+  assign iss_can_bypass = iss_bypass_qual && iss_bypass_clean_hit && iss_bypass_allowed;
+`else
   assign iss_can_bypass = iss_bypass_qual && iss_bypass_clean_hit;
+`endif
 
   // Compute S1's next valid bit without bypass separately so the late
   // bypass-clean verdict clears s1_valid_q in one final gate.
@@ -776,7 +1052,13 @@ module dmmu (
       s1_valid_q <= 1'b0;
       s1_walk_asked_q <= 1'b0;
     end else begin
+`ifdef FROST_RVY
+      // RVY: an op refused the bypass (a capability-width op) stays in S1.
+      s1_valid_q <= s1_valid_no_bypass &&
+          !(iss_bypass_qual && iss_bypass_clean_hit && iss_bypass_allowed);
+`else
       s1_valid_q <= s1_valid_no_bypass && !(iss_bypass_qual && iss_bypass_clean_hit);
+`endif
       // S1 loads from the skid first, else from a live issue fire.
       if (s1_can_load) begin
         s0_valid_q <= 1'b0;
@@ -840,6 +1122,19 @@ module dmmu (
     if (!s0_valid_q) s0_q <= iss_in;
   end
 
+  // RVY: the op's capability bits take the same two registers on the same
+  // enables.
+  if (riscv_pkg::RVY) begin : gen_rvy_payload
+    iss_y_t s0_y_q, s1_y_q;
+    always_ff @(posedge i_clk) begin
+      if (s1_can_load) s1_y_q <= s1_take_s0 ? s0_y_q : iss_y;
+      if (!s0_valid_q) s0_y_q <= iss_y;
+    end
+    assign s1_y = s1_y_q;
+  end else begin : gen_no_rvy_payload
+    assign s1_y = '0;
+  end
+
 `ifndef SYNTHESIS
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (!i_rst_n) reset_seen_q <= 1'b1;
@@ -884,7 +1179,7 @@ module dmmu (
   logic s2_mmio_live, s2_mmio_ok, s2_mmio_ok_nonatomic;
   assign s2_mmio_live = s1_valid_q && !s1_noncanonical;
   assign s2_mmio_ok = s2_mmio_live && !(i_trap_misaligned && s1_misaligned);
-  assign s2_mmio_ok_nonatomic = s2_mmio_ok && !s1_q.atomic;
+  assign s2_mmio_ok_nonatomic = s2_mmio_ok && !`DMMU_NO_DEVICE;
   (* keep = "true" *) logic s2_mmio_miss;
   (* keep = "true" *) logic [S1cWays-1:0] s2_mmio_way;
   (* keep = "true" *) logic s2_mmio_s1c;
@@ -920,9 +1215,17 @@ module dmmu (
     end
     s2_leaf_fault = (i_trap_misaligned && s1_misaligned) ?
         riscv_pkg::DFAULT_MISALIGN : riscv_pkg::DFAULT_NONE;
+`ifdef FROST_RVY
+    if (tlb_y_store) s2_leaf_fault = riscv_pkg::DFAULT_PAGE;
+    else if (!tlb_perm_ok[0]) s2_leaf_fault = riscv_pkg::DFAULT_PAGE;
+    else if (tlb_hi_nonzero[0] || !(tlb_atomic_page[0] || (tlb_device_page[0] && !s1_no_device)))
+      s2_leaf_fault = riscv_pkg::DFAULT_ACCESS;
+    else if (tlb_y_load) s2_leaf_fault = riscv_pkg::DFAULT_PAGE;
+`else
     if (!tlb_perm_ok[0]) s2_leaf_fault = riscv_pkg::DFAULT_PAGE;
     else if (tlb_hi_nonzero[0] || !(tlb_atomic_page[0] || (tlb_device_page[0] && !s1_q.atomic)))
       s2_leaf_fault = riscv_pkg::DFAULT_ACCESS;
+`endif
   end
   // A misaligned hit participates in fault selection but cannot replace
   // the faulting VA with a PA or start a speculative DTLB refill.
@@ -941,9 +1244,9 @@ module dmmu (
        (!walk_resp_for_s1 || (walk_fault == riscv_pkg::DFAULT_NONE)));
   (* keep = "true" *) logic s2_pa_without_leaf;
   assign s2_pa_without_leaf =
-      (s2_leaf_applies && !s1_killed && s1c_hit) ? s1c_clean : s2_pa_walk_ok;
+      (s2_leaf_applies && !s1_killed && s1c_hit) ? `DMMU_S1C_CLEAN : s2_pa_walk_ok;
   logic s2_pa_next;
-  assign s2_pa_next = s2_pa_leaf_selected ? tlb_clean_hit[0] : s2_pa_without_leaf;
+  assign s2_pa_next = s2_pa_leaf_selected ? `DMMU_TLB_CLEAN0 : s2_pa_without_leaf;
 
   // S2's VA takes S1's VA when S1 advances, else the issue address, which is
   // the base-plus-offset sum. s1_move settles after
@@ -1020,6 +1323,32 @@ module dmmu (
     s2_is_cmo_q <= s1_move ? s1_q.is_cmo : iss_in.is_cmo;
     s2_store_data_q <= s1_move ? s1_q.store_data : iss_in.store_data;
     s2_amo_rs2_q <= s1_move ? s1_q.amo_rs2 : iss_in.amo_rs2;
+  end
+
+  // RVY: S2's CHERI cause and tag-clear request. A bypassed op is not
+  // capability-width and has neither.
+  if (riscv_pkg::RVY) begin : gen_rvy_s2
+    riscv_pkg::ypte_fault_e s2_y_fault_q;
+    logic s2_y_clear_q;
+    always_ff @(posedge i_clk) begin
+      s2_y_fault_q <= s1_move ? resolve_y_fault : riscv_pkg::YPTE_FAULT_NONE;
+      s2_y_clear_q <= s1_move && resolve_y_clear;
+    end
+    assign o_iss_out_y_fault = s2_y_fault_q;
+    assign o_iss_out_y_load_clear = s2_y_clear_q;
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // A refused op is not a device access, whichever verdict refused it.
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && s2_valid_q && s2_fault_q != riscv_pkg::DFAULT_NONE) begin
+        p_rvy_refused_not_mmio : assert (!s2_is_mmio_q);
+      end
+    end
+`endif
+`endif
+  end else begin : gen_no_rvy_s2
+    assign o_iss_out_y_fault = riscv_pkg::YPTE_FAULT_NONE;
+    assign o_iss_out_y_load_clear = 1'b0;
   end
 
 `ifndef SYNTHESIS
@@ -1340,6 +1669,40 @@ module dmmu (
   assign dtlb_install_valid = s1c_refill_valid_q ? s1c_refill_fire : tlb_install;
   assign dtlb_install = s1c_refill_valid_q ? s1c_refill_leaf : i_walk_resp;
 
+  // RVY: the S1 cache keeps each leaf's capability field (PTE bits 58:55)
+  // beside its entry, in RAMs of its own written and read with the entry's,
+  // so the entry layout is the same with and without RVY. An S1 hit resolves
+  // with the hitting way's field (s1c_rvy), and a refill installs it into the
+  // DTLB with the leaf (dtlb_install_rvy).
+  if (riscv_pkg::RVY) begin : gen_rvy_s1c
+    (* ram_style = "distributed" *)logic [riscv_pkg::PteRvyBits-1:0] rvy_ram0[S1cSets];
+    (* ram_style = "distributed" *)logic [riscv_pkg::PteRvyBits-1:0] rvy_ram1[S1cSets];
+`ifndef SYNTHESIS
+    initial begin
+      for (int i = 0; i < S1cSets; i++) begin
+        rvy_ram0[i] = '0;
+        rvy_ram1[i] = '0;
+      end
+    end
+`endif
+    logic [riscv_pkg::PteRvyBits-1:0] fill_rvy_q, rd0, rd1, refill_rd0_q, refill_rd1_q;
+    always_ff @(posedge i_clk) begin
+      fill_rvy_q <= i_walk_resp_rvy.rvy;
+      if (s1c_fill_fire && !s1c_fill_way_q) rvy_ram0[s1c_fill_widx_q] <= fill_rvy_q;
+      if (s1c_fill_fire && s1c_fill_way_q) rvy_ram1[s1c_fill_widx_q] <= fill_rvy_q;
+      refill_rd0_q <= rd0;
+      refill_rd1_q <= rd1;
+    end
+    assign rd0 = rvy_ram0[s1c_ridx];
+    assign rd1 = rvy_ram1[s1c_ridx];
+    assign s1c_rvy = s1c_way_hit[0] ? rd0 : rd1;
+    assign dtlb_install_rvy = s1c_refill_valid_q ?
+        (s1c_refill_way_q ? refill_rd1_q : refill_rd0_q) : i_walk_resp_rvy.rvy;
+  end else begin : gen_no_rvy_s1c
+    assign s1c_rvy = '0;
+    assign dtlb_install_rvy = '0;
+  end
+
 `ifndef SYNTHESIS
   // The refill copies the leaf the S1 op resolved with: its VPN, and the PPN,
   // high-PPN flag and PBMT field the S1 cache answered.
@@ -1362,6 +1725,7 @@ module dmmu (
       .i_asid(i_asid),
       .i_install_valid(dtlb_install_valid),
       .i_install(dtlb_install),
+      .i_install_rvy(dtlb_install_rvy),
       .i_lookup_vpn(tlb_vpn),
       .o_hit(tlb_hit),
       .o_ppn(tlb_ppn),
@@ -1373,6 +1737,7 @@ module dmmu (
       .o_perm_d(tlb_d),
       .o_level(),
       .o_pbmt(tlb_pbmt),
+      .o_rvy(tlb_rvy),
       .o_device_page(tlb_device_page),
       .i_perm_store({2'b11, s1_q.store_perms}),
       .i_perm_priv_u(i_eff_priv_u),
@@ -1380,7 +1745,7 @@ module dmmu (
       .i_perm_mxr(i_mxr),
       .o_perm_ok(tlb_perm_ok),
       .o_atomic_page(tlb_atomic_page),
-      .i_perm_atomic({2'b00, s1_q.atomic}),
+      .i_perm_atomic({2'b00, `DMMU_NO_DEVICE}),
       .o_clean_hit(tlb_clean_hit),
       .i_verdict_invalidate(i_tlb_invalidate),
       .o_entry_valid(entry_valid),
@@ -1408,9 +1773,166 @@ module dmmu (
 
   // The capture proof deletes the DTLB. Its clean-hit verdict is its hit with
   // no fault, as the DTLB's own checks prove. The MMIO proof reads the DTLB.
+  // With RVY the DTLB's verdict does not know the entry's two capability
+  // faults (DMMU_TLB_CLEAN0 applies them), so the relation names its own terms.
 `ifdef DMMU_CAPTURE_LOCAL_PROOF
-  always_comb assume (tlb_clean_hit[0] == (tlb_hit[0] && (tlb_fault == riscv_pkg::DFAULT_NONE)));
+  if (riscv_pkg::RVY) begin : gen_rvy_capture_tlb
+    always_comb
+      assume (tlb_clean_hit[0] == (tlb_hit[0] && tlb_perm_ok[0] && !tlb_hi_nonzero[0] &&
+                                   (tlb_atomic_page[0] ||
+                                    (tlb_device_page[0] && !`DMMU_NO_DEVICE))));
+  end else begin : gen_no_rvy_capture_tlb
+    always_comb assume (tlb_clean_hit[0] == (tlb_hit[0] && (tlb_fault == riscv_pkg::DFAULT_NONE)));
+  end
 `endif
+
+  // RVY: the S1 leaf result, in the shape the fault select uses, equals the
+  // reference order of riscv_pkg::ypte_leaf_verdict, for the DTLB hit, the S1
+  // cache hit and a walk response that carries a leaf. Checked in simulation and by the
+  // combinational proof formal/mmu_rvy.sby (task dmmu_leaf_bmc).
+`ifdef SYNTHESIS
+`ifdef DMMU_MMIO_LOCAL_PROOF
+  `define DMMU_RVY_LEAF_REFERENCE
+`endif
+`else
+  `define DMMU_RVY_LEAF_REFERENCE
+`endif
+`ifdef DMMU_RVY_LEAF_REFERENCE
+  if (riscv_pkg::RVY) begin : gen_rvy_leaf_reference
+    logic armed;
+`ifdef SYNTHESIS
+    assign armed = 1'b1;
+`else
+    assign armed = reset_seen_q && i_rst_n && !$isunknown(
+        {s1_valid_q, tlb_hit[0], walk_resp_for_s1}
+    );
+`endif
+    riscv_pkg::ypte_verdict_t tlb_ref, s1c_ref, walk_ref;
+    s1c_entry_t s1c_hit_rd;
+    logic s1c_hit_atomic, s1c_hit_device;
+    assign s1c_hit_rd = s1c_way_hit[0] ? s1c_rd0 : s1c_rd1;
+    assign s1c_hit_atomic = s1c_way_hit[0] ? s1c_way_atomic[0] : s1c_way_atomic[1];
+    assign s1c_hit_device = s1c_way_hit[0] ? s1c_way_device[0] : s1c_way_device[1];
+    always_comb begin
+      tlb_ref = riscv_pkg::ypte_leaf_verdict(
+        tlb_rvy[0],
+        tlb_r[0],
+        tlb_w[0],
+        tlb_x[0],
+        tlb_u[0],
+        tlb_d[0],
+        1'b0,
+        tlb_tag_mem,
+        !tlb_hi_nonzero[0] && (tlb_atomic_page[0] || (tlb_device_page[0] && !`DMMU_NO_DEVICE)),
+        s1_q.store_perms,
+        s1_y.cap,
+        s1_y_store_tag,
+        s1_y_load_c,
+        i_eff_priv_u,
+        i_sum,
+        i_mxr,
+        i_yrge,
+        i_uyrg,
+        i_syrg
+      );
+      s1c_ref = riscv_pkg::ypte_leaf_verdict(
+        s1c_rvy,
+        s1c_hit_rd.r,
+        s1c_hit_rd.w,
+        s1c_hit_rd.x,
+        s1c_hit_rd.u,
+        s1c_hit_rd.d,
+        1'b0,
+        s1c_tag_mem,
+        !s1c_hit_rd.hi_nonzero && leaf_pma_ok(
+          s1c_hit_atomic, s1c_hit_device
+        ),
+        s1_q.store_perms,
+        s1_y.cap,
+        s1_y_store_tag,
+        s1_y_load_c,
+        i_eff_priv_u,
+        i_sum,
+        i_mxr,
+        i_yrge,
+        i_uyrg,
+        i_syrg
+      );
+      walk_ref = riscv_pkg::ypte_leaf_verdict(
+        i_walk_resp_rvy.rvy,
+        i_walk_resp.perm_r,
+        i_walk_resp.perm_w,
+        i_walk_resp.perm_x,
+        i_walk_resp.perm_u,
+        i_walk_resp.perm_d,
+        walk_a0,
+        walk_tag_mem,
+        (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE) && !walk_hi_nonzero && leaf_pma_ok(
+          walk_atomic_page, walk_device_page
+        ),
+        s1_q.store_perms,
+        s1_y.cap,
+        s1_y_store_tag,
+        s1_y_load_c,
+        i_eff_priv_u,
+        i_sum,
+        i_mxr,
+        i_yrge,
+        i_uyrg,
+        i_syrg
+      );
+    end
+    always_comb begin
+      if (armed && s1_valid_q && tlb_hit[0]) begin
+        p_rvy_tlb_leaf_order :
+        assert ({tlb_fault, tlb_y_fault, tlb_y_clear} ==
+                {tlb_ref.fault, tlb_ref.y_fault, tlb_ref.load_clear});
+        // The select applied to S2's PA bit agrees with the leaf result.
+        p_rvy_tlb_clean : assert (`DMMU_TLB_CLEAN0 == (tlb_fault == riscv_pkg::DFAULT_NONE));
+      end
+      if (armed && s1_valid_q && !tlb_hit[0] && s1c_hit) begin
+        p_rvy_s1c_leaf_order :
+        assert ({s1c_fault, s1c_y_fault, s1c_y_clear} ==
+                {s1c_ref.fault, s1c_ref.y_fault, s1c_ref.load_clear});
+        p_rvy_s1c_clean : assert (`DMMU_S1C_CLEAN == (s1c_fault == riscv_pkg::DFAULT_NONE));
+      end
+      if (armed && s1_valid_q && walk_resp_for_s1 && (walk_leaf || walk_a0)) begin
+        p_rvy_walk_leaf_order :
+        assert ({walk_fault, walk_y_fault, walk_y_clear} ==
+                {walk_ref.fault, walk_ref.y_fault, walk_ref.load_clear});
+      end
+      // A refused walk that carries no leaf keeps its own fault.
+      if (armed && s1_valid_q && walk_resp_for_s1 && !(walk_leaf || walk_a0)) begin
+        p_rvy_walk_refusal_kept :
+        assert (walk_fault == i_walk_resp.fault_kind &&
+                walk_y_fault == riscv_pkg::YPTE_FAULT_NONE && !walk_y_clear);
+      end
+      // An op the memory part did not mark meets no capability rule, and a
+      // CHERI cause is a page fault with the VA and never MMIO.
+      if (armed && s1_valid_q && !s1_y.cap) begin
+        p_rvy_unmarked_op :
+        assert (resolve_y_fault == riscv_pkg::YPTE_FAULT_NONE && !resolve_y_clear &&
+                !tlb_y_store && !tlb_y_load && !s1c_y_store && !s1c_y_load &&
+                !walk_y_store && !walk_y_load);
+      end
+      if (armed && s1_valid_q && (resolve_y_fault != riscv_pkg::YPTE_FAULT_NONE)) begin
+        p_rvy_cause_is_page_fault :
+        assert (resolve_now && resolve_fault == riscv_pkg::DFAULT_PAGE && !resolve_pa &&
+                !resolve_is_mmio && resolve_addr == s1_q.va);
+      end
+      if (armed && s1_valid_q && resolve_y_clear) begin
+        p_rvy_clear_is_clean : assert (resolve_now && resolve_fault == riscv_pkg::DFAULT_NONE);
+      end
+      if (armed && s1_valid_q && (resolve_y_fault == riscv_pkg::YPTE_FAULT_STORE)) begin
+        p_rvy_store_cause_marked : assert (s1_y_store_tag);
+      end
+      if (armed && s1_valid_q && (resolve_y_fault == riscv_pkg::YPTE_FAULT_LOAD)) begin
+        p_rvy_load_cause_marked : assert (s1_y_load_c);
+      end
+    end
+  end
+`endif
+  `undef DMMU_RVY_LEAF_REFERENCE
 `ifdef DMMU_MMIO_LOCAL_PROOF
   // The DTLB's per-entry device-window bit is the window decode of the PPN
   // it selects, on every port.
@@ -1480,7 +2002,11 @@ module dmmu (
                             (i_walk_resp.perm_r || (i_mxr && i_walk_resp.perm_x)));
     if ((i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE) ||
         ((i_walk_resp.fault_kind == riscv_pkg::DFAULT_ACCESS) && (i_walk_resp.pbmt != 0)))
-      p_walk_leaf_perm_live : assert ((walk_fault == riscv_pkg::DFAULT_PAGE) == !f_walk_perm_ref);
+      // With RVY a CHERI cause is also a DFAULT_PAGE (a capability store's
+      // comes before this test); the rule holds for every other result.
+      p_walk_leaf_perm_live :
+      assert ((walk_y_fault != riscv_pkg::YPTE_FAULT_NONE) ||
+              ((walk_fault == riscv_pkg::DFAULT_PAGE) == !f_walk_perm_ref));
   end
 `endif
 
@@ -1523,8 +2049,10 @@ module dmmu (
       !i_tlb_invalidate && !i_tlb_flush.en && !tlb_install && !s1c_refill_valid_q &&
       !s0_valid_q && (!s1_valid_q || s1_killed) &&
       riscv_pkg::sv39_va_canonical(
-      f_va
-  ) && !(i_trap_misaligned && (|(f_va[2:0] & ((3'b001 << i_iss_size) - 1'b1)))) && f_leaf_ok;
+          f_va
+      ) && !(i_trap_misaligned && (|(f_va[2:0] & ((3'b001 << i_iss_size) - 1'b1)))) && f_leaf_ok &&
+      // RVY: a refused op and a capability-width op never bypass.
+      (!riscv_pkg::RVY || (!i_iss_cheri && !iss_y.cap));
   logic f_bypass_past = 1'b0;
   always_ff @(posedge i_clk) begin
     f_bypass_past <= 1'b1;
@@ -1652,6 +2180,44 @@ module dmmu (
   end
 `endif
 
+`ifdef DMMU_CAPTURE_LOCAL_PROOF
+  // RVY: what S2 reports of the capability rules belongs to the op in S2: a
+  // CHERI cause only for a capability op marked for it, as a page fault with
+  // the VA and never MMIO; a tag clear only on a clean capability op; and no
+  // capability op through the bypass.
+  if (riscv_pkg::RVY) begin : gen_rvy_capture
+    iss_y_t f_capture_y_q;
+    always_ff @(posedge i_clk) begin
+      f_capture_y_q <= s1_move ? s1_y : iss_y;
+      if (f_capture_past_valid && s2_valid_q) begin
+        p_rvy_bypass_not_cap : assert (!f_bypass_expected_q || !f_capture_y_q.cap);
+        if (o_iss_out_y_fault != riscv_pkg::YPTE_FAULT_NONE) begin
+          p_rvy_cause_packet :
+          assert (f_capture_y_q.cap && o_iss_out_fault == riscv_pkg::DFAULT_PAGE &&
+                  o_iss_out_addr == f_capture_op_q.va && !o_iss_out_is_mmio);
+        end
+        if (o_iss_out_y_fault == riscv_pkg::YPTE_FAULT_STORE) begin
+          p_rvy_store_cause_op : assert (f_capture_y_q.store_tag && f_capture_op_q.store_perms);
+        end
+        if (o_iss_out_y_fault == riscv_pkg::YPTE_FAULT_LOAD) begin
+          p_rvy_load_cause_op : assert (f_capture_y_q.load_c);
+        end
+        if (o_iss_out_y_load_clear) begin
+          p_rvy_clear_packet :
+          assert (f_capture_y_q.cap && o_iss_out_fault == riscv_pkg::DFAULT_NONE);
+        end
+        p_rvy_cause_encoding : assert (o_iss_out_y_fault != 2'd3);
+      end
+      if (f_capture_past_valid) begin
+        cover (s2_valid_q && o_iss_out_y_fault == riscv_pkg::YPTE_FAULT_STORE);
+        cover (s2_valid_q && o_iss_out_y_fault == riscv_pkg::YPTE_FAULT_LOAD &&
+               f_capture_op_q.store_perms);
+        cover (s2_valid_q && o_iss_out_y_load_clear && f_capture_op_q.atomic);
+      end
+    end
+  end
+`endif
+
 `ifndef SYNTHESIS
 `ifdef FROST_COVERAGE
   // A cached translation takes priority over a matching walker response.
@@ -1671,5 +2237,9 @@ module dmmu (
       s1_killed && walk_resp_for_s1);
 `endif
 `endif
+
+  `undef DMMU_TLB_CLEAN0
+  `undef DMMU_S1C_CLEAN
+  `undef DMMU_NO_DEVICE
 
 endmodule : dmmu

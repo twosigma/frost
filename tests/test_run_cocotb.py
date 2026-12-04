@@ -10435,6 +10435,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "30"),),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=30",),
     ),
+    # RVY builds (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): with 1 GiB of
+    # DDR the tag table lies in DDR's only gigapage, so the superpage cases'
+    # gigapage needs more DDR. 4 GiB is the smallest larger DDR with the
+    # Svpbmt alias that the bench's NC and IO cases use (riscv_pkg).
+    "dmmu_rvy_4g": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_dmmu",
+        hdl_toplevel_module="dmmu",
+        description="Sv39 data translation at 4 GiB DDR: RVY gigapages clear of the tag table",
+        include_in_pytest=False,
+        extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "32"),),
+        verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=32",),
+    ),
     "immu": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_immu",
         hdl_toplevel_module="immu_test_harness",

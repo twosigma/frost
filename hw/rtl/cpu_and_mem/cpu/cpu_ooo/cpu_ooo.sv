@@ -1049,6 +1049,8 @@ module cpu_ooo #(
   // Registered translation state from csr_file, and the data MMU's walker
   // port between the wrapper and the ptw below.
   logic csr_translation_active, csr_mmu_sum, csr_mmu_mxr, csr_mmu_eff_priv_u;
+  // RVY (Svyrg): mstatus.YRGE, UYRG and SYRG, registered with them.
+  logic csr_mmu_yrge, csr_mmu_uyrg, csr_mmu_syrg;
   riscv_pkg::pm_mode_t csr_mmu_pm_mode;
   logic [43:0] csr_satp_root_ppn;
   logic csr_menvcfg_pbmte;
@@ -1068,6 +1070,9 @@ module cpu_ooo #(
   logic [riscv_pkg::Sv39VpnBits-1:0] walk_vpn;
   logic walk_resp_valid;
   riscv_pkg::ptw_resp_t walk_resp;
+  // RVY: the capability field and A=0 mark of walk_resp, beside it. Only the
+  // data MMU reads them.
+  riscv_pkg::ptw_rvy_t walk_resp_rvy;
   logic mret_start_is_sret;
   logic mret_start_is_dret;
   // Debug Mode state exports and the single-step engine.
@@ -3414,6 +3419,10 @@ module cpu_ooo #(
       .o_walk_hold(walk_hold),
       .i_walk_resp_valid(walk_resp_valid),
       .i_walk_resp(walk_resp),
+      .i_walk_resp_rvy(walk_resp_rvy),
+      .i_mmu_yrge(csr_mmu_yrge),
+      .i_mmu_uyrg(csr_mmu_uyrg),
+      .i_mmu_syrg(csr_mmu_syrg),
       .o_rob_full(rob_full),
       .o_rob_full_for_2(rob_full_for_2),
       .o_rob_empty(rob_empty),
@@ -5461,6 +5470,8 @@ module cpu_ooo #(
     initial begin
       p_tval_cheri_load : assert (tval_of(riscv_pkg::ExcCodeCheriLoadFault) == Va);
       p_tval_cheri_store : assert (tval_of(riscv_pkg::ExcCodeCheriStoreFault) == Va);
+      p_tval_cheri_pte_load : assert (tval_of(riscv_pkg::ExcCodeCheriPteLoadFault) == Va);
+      p_tval_cheri_pte_store : assert (tval_of(riscv_pkg::ExcCodeCheriPteStoreFault) == Va);
       p_tval_cheri_instr : assert (tval_of(riscv_pkg::ExcCodeCheriInstrFault) == '0);
       p_tval_illegal :
       assert (tval_of(riscv_pkg::ExcIllegalInstr[riscv_pkg::ExcCauseWidth-1:0]) == XLEN'(Insn));
@@ -5885,6 +5896,9 @@ module cpu_ooo #(
       .o_mmu_sum(csr_mmu_sum),
       .o_mmu_mxr(csr_mmu_mxr),
       .o_mmu_eff_priv_u(csr_mmu_eff_priv_u),
+      .o_mmu_yrge(csr_mmu_yrge),
+      .o_mmu_uyrg(csr_mmu_uyrg),
+      .o_mmu_syrg(csr_mmu_syrg),
       .o_mmu_pm_mode(csr_mmu_pm_mode),
       .o_fetch_translation_active(csr_fetch_translation_active),
       .o_fetch_priv_u(csr_fetch_priv_u),
@@ -6051,6 +6065,9 @@ module cpu_ooo #(
   logic l2_ptw_req_valid, l2_ptw_req_ready, l2_ptw_resp_valid;
   logic [riscv_pkg::Sv39VpnBits-1:0] l2_ptw_req_vpn;
   riscv_pkg::ptw_resp_t l2_ptw_resp;
+  // RVY: the walker's own capability field and A=0 mark (walk_resp_rvy is
+  // what the requesters see, after the second-level TLB).
+  riscv_pkg::ptw_rvy_t l2_ptw_resp_rvy;
   if (L2TLB_SETS > 0) begin : g_l2tlb
     l2tlb #(
         .SETS(L2TLB_SETS)
@@ -6067,11 +6084,13 @@ module cpu_ooo #(
         .i_spec_vpn(l2_spec_vpn),
         .o_resp_valid(ptw_resp_valid),
         .o_resp(walk_resp),
+        .o_resp_rvy(walk_resp_rvy),
         .o_ptw_req_valid(l2_ptw_req_valid),
         .i_ptw_req_ready(l2_ptw_req_ready),
         .o_ptw_req_vpn(l2_ptw_req_vpn),
         .i_ptw_resp_valid(l2_ptw_resp_valid),
-        .i_ptw_resp(l2_ptw_resp)
+        .i_ptw_resp(l2_ptw_resp),
+        .i_ptw_resp_rvy(l2_ptw_resp_rvy)
     );
   end else begin : g_no_l2tlb
     assign l2_ptw_req_valid = ptw_req_valid;
@@ -6079,6 +6098,7 @@ module cpu_ooo #(
     assign l2_ptw_req_vpn   = ptw_req_vpn;
     assign ptw_resp_valid   = l2_ptw_resp_valid;
     assign walk_resp        = l2_ptw_resp;
+    assign walk_resp_rvy    = l2_ptw_resp_rvy;
   end
 
   ptw #(
@@ -6089,6 +6109,7 @@ module cpu_ooo #(
       .i_rst(rst_leaf[RstLeafPtw]),
       .i_root_ppn(csr_satp_root_ppn),
       .i_pbmte(csr_menvcfg_pbmte),
+      .i_yrge(csr_mmu_yrge),
       .i_req_valid(l2_ptw_req_valid),
       .o_req_ready(l2_ptw_req_ready),
       .i_req_vpn(l2_ptw_req_vpn),
@@ -6096,6 +6117,7 @@ module cpu_ooo #(
       .o_busy(ptw_busy),
       .o_resp_valid(l2_ptw_resp_valid),
       .o_resp(l2_ptw_resp),
+      .o_resp_rvy(l2_ptw_resp_rvy),
       .o_line_req_valid(o_walk_line_req_valid),
       .i_line_req_ready(i_walk_line_req_ready),
       .o_line_req_addr(o_walk_line_req_addr),

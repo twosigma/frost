@@ -379,6 +379,11 @@ module csr_file #(
     output logic o_mmu_sum,
     output logic o_mmu_mxr,
     output logic o_mmu_eff_priv_u,  // effective data privilege == U
+    // RVY (Svyrg): mstatus.YRGE, UYRG and SYRG, registered with SUM and MXR.
+    // Zero without RVY.
+    output logic o_mmu_yrge,
+    output logic o_mmu_uyrg,
+    output logic o_mmu_syrg,
     // Ssnpm: the pointer-masking mode of data accesses (riscv_pkg "Pointer
     // masking"): senvcfg.PMM at effective data privilege U with mstatus.MXR
     // clear, else off. A senvcfg write forwards its legalized PMM on the
@@ -656,6 +661,11 @@ module csr_file #(
   assign o_dpc = dpc;
   logic [XLEN-1:0] mstatus;  // Constructed from the fields above
   logic [XLEN-1:0] sstatus;  // Restricted view of the same fields
+  // RVY (Svyrg): YRGE, SYRG and UYRG at bits 59 to 61 of both views; zero
+  // without RVY. The fields and their writes are with the translation
+  // requests below. Each use is chosen by the preprocessor, so that the build
+  // without RVY keeps its expressions as they were.
+  logic [XLEN-1:0] rvy_xstatus_bits;
   logic [    31:0] mstatus_low;
   // Low-word field map (bit 31 stays 0 here; SD is bit 63, applied below).
   always_comb begin
@@ -678,7 +688,11 @@ module csr_file #(
   // SD (FS or VS Dirty) at 63, SXL/UXL hardwired to 2 (64-bit) at
   // [35:34]/[33:32]; the low word keeps the base field map with bit 31
   // reserved-0.
+`ifdef FROST_RVY
+  assign mstatus = {fs_dirty || vs_dirty, 27'b0, 2'd2, 2'd2, mstatus_low} | rvy_xstatus_bits;
+`else
   assign mstatus = {fs_dirty || vs_dirty, 27'b0, 2'd2, 2'd2, mstatus_low};
+`endif
   // sstatus view: SD, UXL, MXR, SUM, FS, VS, SPP, SPIE, SIE (UBE/XS zero).
   logic [31:0] sstatus_low;
   always_comb begin
@@ -691,7 +705,11 @@ module csr_file #(
     sstatus_low[riscv_pkg::MstatusSumBit] = mstatus_sum;
     sstatus_low[riscv_pkg::MstatusMxrBit] = mstatus_mxr;
   end
+`ifdef FROST_RVY
+  assign sstatus = {fs_dirty || vs_dirty, 29'b0, 2'd2, sstatus_low} | rvy_xstatus_bits;
+`else
   assign sstatus = {fs_dirty || vs_dirty, 29'b0, 2'd2, sstatus_low};
+`endif
   assign o_priv = priv_q;
   assign o_mstatus_fs_off = (mstatus_fs == FsOff);
   assign o_sstatus_sie_direct = mstatus_sie;
@@ -2425,11 +2443,18 @@ module csr_file #(
          ((next_mstatus_mprv != mstatus_mprv) ||
           (mstatus_mprv && (next_mstatus_mpp != mstatus_mpp))))));
 
+  // RVY (Svyrg): a write that changes mstatus.YRGE raises both requests, as
+  // an MPRV change does. Zero without RVY.
+  logic rvy_yrge_flush_d;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       csr_translation_flush_req_q <= 1'b0;
     end else begin
+`ifdef FROST_RVY
+      csr_translation_flush_req_q <= csr_translation_flush_req_d || rvy_yrge_flush_d;
+`else
       csr_translation_flush_req_q <= csr_translation_flush_req_d;
+`endif
     end
   end
   assign o_csr_translation_flush_req = csr_translation_flush_req_q;
@@ -2459,9 +2484,105 @@ module csr_file #(
           (mstatus_mprv && (next_mstatus_mpp != mstatus_mpp))))));
   always_ff @(posedge i_clk) begin
     if (i_rst) csr_tlb_flush_all_req_q <= 1'b0;
+`ifdef FROST_RVY
+    else csr_tlb_flush_all_req_q <= csr_tlb_flush_all_req_d || rvy_yrge_flush_d;
+`else
     else csr_tlb_flush_all_req_q <= csr_tlb_flush_all_req_d;
+`endif
   end
   assign o_csr_tlb_flush_all_req = csr_tlb_flush_all_req_q;
+
+  // RVY: Svyrg's three mstatus fields (riscv-cheri "Svyrg", the mstatus
+  // fields and their reset). YRGE (bit 59) redefines the capability field of the
+  // PTE; SYRG (60) and UYRG (61) are the capability read generations of
+  // supervisor and user pages. All three are read/write, reset to zero, held
+  // once, and read and written through mstatus and sstatus alike. Trap entry
+  // and the returns leave them alone.
+  //
+  // The walker decides the PTE's reserved bits with YRGE, and a cached leaf
+  // holds bits that mean something else under the other value, so a write
+  // that changes YRGE discards the walk in flight and empties every TLB. The
+  // generations are compared live at each lookup, like SUM and MXR, and need
+  // no flush. The ROB drains and flushes after every mstatus or sstatus
+  // write.
+  logic mmu_yrge_q, mmu_uyrg_q, mmu_syrg_q;
+  if (riscv_pkg::RVYSvyrg) begin : gen_rvy_svyrg
+    logic status_yrge_q, status_syrg_q, status_uyrg_q;
+    logic xstatus_write;
+    logic [XLEN-1:0] xstatus_new_value;
+    assign xstatus_write = (i_csr_address == riscv_pkg::CsrMstatus) ||
+        (i_csr_address == riscv_pkg::CsrSstatus);
+    assign xstatus_new_value = (i_csr_address == riscv_pkg::CsrMstatus) ? mstatus_new_value :
+        sstatus_new_value;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        status_yrge_q <= 1'b0;
+        status_syrg_q <= 1'b0;
+        status_uyrg_q <= 1'b0;
+        mmu_yrge_q <= 1'b0;
+        mmu_uyrg_q <= 1'b0;
+        mmu_syrg_q <= 1'b0;
+      end else begin
+        if (status_csr_write && xstatus_write) begin
+          status_yrge_q <= xstatus_new_value[riscv_pkg::MstatusYrgeBit];
+          status_syrg_q <= xstatus_new_value[riscv_pkg::MstatusSyrgBit];
+          status_uyrg_q <= xstatus_new_value[riscv_pkg::MstatusUyrgBit];
+        end
+        mmu_yrge_q <= status_yrge_q;
+        mmu_uyrg_q <= status_uyrg_q;
+        mmu_syrg_q <= status_syrg_q;
+      end
+    end
+    always_comb begin
+      rvy_xstatus_bits = '0;
+      rvy_xstatus_bits[riscv_pkg::MstatusYrgeBit] = status_yrge_q;
+      rvy_xstatus_bits[riscv_pkg::MstatusSyrgBit] = status_syrg_q;
+      rvy_xstatus_bits[riscv_pkg::MstatusUyrgBit] = status_uyrg_q;
+    end
+    assign rvy_yrge_flush_d = i_csr_write_enable && i_csr_read_enable && xstatus_write &&
+        (xstatus_new_value[riscv_pkg::MstatusYrgeBit] != status_yrge_q);
+`ifdef FORMAL
+    // formal/csr_file_rvy.sby: both views show the three fields, a write of
+    // either view stores what it wrote, nothing else changes them, and a
+    // YRGE change is followed by both translation requests.
+    logic f_y_past_valid = 1'b0;
+    always_ff @(posedge i_clk) begin
+      f_y_past_valid <= 1'b1;
+      if (f_y_past_valid && !i_rst) begin
+        p_rvy_svyrg_views :
+        assert (mstatus[61:59] == {status_uyrg_q, status_syrg_q, status_yrge_q} &&
+                sstatus[61:59] == mstatus[61:59]);
+        if (!$past(i_rst)) begin
+          if ($past(status_csr_write && xstatus_write)) begin
+            p_rvy_svyrg_write : assert (mstatus[61:59] == $past(xstatus_new_value[61:59]));
+          end else begin
+            p_rvy_svyrg_hold : assert ($stable(mstatus[61:59]));
+          end
+          if (mstatus[59] != $past(mstatus[59])) begin
+            p_rvy_yrge_change_flushes :
+            assert (o_csr_translation_flush_req && o_csr_tlb_flush_all_req);
+          end
+          p_rvy_mmu_copy :
+          assert ({o_mmu_uyrg, o_mmu_syrg, o_mmu_yrge} == $past(mstatus[61:59]));
+          c_rvy_yrge_set : cover (mstatus[59] && !$past(mstatus[59]));
+          c_rvy_generations : cover (mstatus[61:59] == 3'b111);
+          c_rvy_sstatus_write :
+          cover ($past(status_csr_write && (i_csr_address == riscv_pkg::CsrSstatus)) &&
+                 mstatus[60] && !$past(mstatus[60]));
+        end
+      end
+    end
+`endif
+  end else begin : gen_no_rvy_svyrg
+    assign rvy_xstatus_bits = '0;
+    assign rvy_yrge_flush_d = 1'b0;
+    assign mmu_yrge_q = 1'b0;
+    assign mmu_uyrg_q = 1'b0;
+    assign mmu_syrg_q = 1'b0;
+  end
+  assign o_mmu_yrge = mmu_yrge_q;
+  assign o_mmu_uyrg = mmu_uyrg_q;
+  assign o_mmu_syrg = mmu_syrg_q;
 
   // The data-translation state bundle (see the port comment for why its
   // one-cycle delay is safe). Effective data privilege honors MPRV.

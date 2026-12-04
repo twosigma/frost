@@ -260,6 +260,7 @@ module coherence_readers_test_harness (
       .o_busy(),
       .o_resp_valid(o_walk_valid),
       .o_resp(o_translation),
+      .o_resp_rvy(),
       .o_line_req_valid(o_line_valid),
       .i_line_req_ready(o_line_ready),
       .o_line_req_addr(line_addr),

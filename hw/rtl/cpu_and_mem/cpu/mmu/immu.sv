@@ -316,6 +316,7 @@ module immu #(
       .o_perm_d(tlb_d),
       .o_level(tlb_level),
       .o_pbmt(tlb_pbmt),
+      .o_rvy(),  // RVY: fetch does not read the capability field
       .o_device_page(),  // fetch never reaches a device window
       // The data MMU's leaf checks; fetch uses its own.
       .i_perm_store('0),

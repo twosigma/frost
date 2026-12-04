@@ -357,6 +357,13 @@ module tomasulo_wrapper #(
     output logic                                               o_walk_hold,
     input  logic                                               i_walk_resp_valid,
     input  riscv_pkg::ptw_resp_t                               i_walk_resp,
+    // RVY: the capability field and A=0 mark of i_walk_resp (PTE bits 58:55;
+    // riscv-cheri pte.rvy).
+    input  riscv_pkg::ptw_rvy_t                                i_walk_resp_rvy = '0,
+    // RVY (Svyrg): mstatus.YRGE, UYRG and SYRG, registered like SUM and MXR.
+    input  logic                                               i_mmu_yrge = 1'b0,
+    input  logic                                               i_mmu_uyrg = 1'b0,
+    input  logic                                               i_mmu_syrg = 1'b0,
 
     // Widen-commit back-pressure: asserted when the downstream slot-2
     // retire path can accept a second commit this cycle.  cpu_ooo holds it
@@ -2120,6 +2127,9 @@ module tomasulo_wrapper #(
   // fault, cause 35), and its request to clear a loaded tag.
   logic [1:0] dmmu_out_y_fault;
   logic dmmu_out_y_load_clear;
+  // RVY: the three op bits the data MMU's page rules take at issue (driven in
+  // the "RVY memory authority" section; zero without RVY).
+  logic mem_iss_y_cap, mem_iss_y_store_tag, mem_iss_y_load_c;
   // RVY capability width (LY, SY), all driven in the "RVY memory authority"
   // section and zero without RVY. At MEM_RS issue: the access is
   // capability-width; an SY's high dword under the tag it stores,
@@ -5640,6 +5650,9 @@ module tomasulo_wrapper #(
       .i_sum(i_mmu_sum),
       .i_mxr(i_mmu_mxr),
       .i_eff_priv_u(i_mmu_eff_priv_u),
+      .i_yrge(i_mmu_yrge),
+      .i_uyrg(i_mmu_uyrg),
+      .i_syrg(i_mmu_syrg),
       .i_trap_misaligned(i_trap_misaligned_accesses),
       .i_flush_all(speculative_flush_all),
       .i_flush_en(speculative_flush_en),
@@ -5668,6 +5681,14 @@ module tomasulo_wrapper #(
       .i_iss_amo_rs2(o_mem_rs_issue.src2_value[riscv_pkg::XLEN-1:0]),
       .i_iss_cheri(mem_iss_refused),
       .o_iss_out_cheri(dmmu_out_cheri),
+      // RVY: the page-table rules for capability loads and stores
+      // (riscv-cheri pte.rvy and Svyrg). The op bits come from the memory
+      // authority section; without RVY they are zero and so are the results.
+      .i_iss_y_cap(mem_iss_y_cap),
+      .i_iss_y_store_tag(mem_iss_y_store_tag),
+      .i_iss_y_load_c(mem_iss_y_load_c),
+      .o_iss_out_y_fault(dmmu_out_y_fault),
+      .o_iss_out_y_load_clear(dmmu_out_y_load_clear),
       .o_iss_out_valid(dmmu_out_valid),
       .o_iss_out_lq_capture_valid(dmmu_out_lq_capture_valid),
       .o_iss_out_sq_capture_valid(dmmu_out_sq_capture_valid),
@@ -5699,7 +5720,8 @@ module tomasulo_wrapper #(
       .o_walk_vpn(o_walk_vpn),
       .o_walk_hold(o_walk_hold),
       .i_walk_resp_valid(i_walk_resp_valid),
-      .i_walk_resp(i_walk_resp)
+      .i_walk_resp(i_walk_resp),
+      .i_walk_resp_rvy(i_walk_resp_rvy)
   );
 
   // Store-family split of the issue-out pulse.
@@ -5844,18 +5866,17 @@ module tomasulo_wrapper #(
         !riscv_pkg::pma_cap_ok(dmmu_out_addr, LOW_RAM_CAPS);
 
     // The MMU's capability interface. The data
-    // MMU of that part takes three bits with the issue and returns the CHERI
-    // cause of a page fault and the request to clear a loaded tag. Until its
-    // ports are on this instance, the three bits are formed here and left
-    // unconnected, and the two results are tied to "the page allows it":
-    // no page raises cause 35 or 36 and none clears a loaded tag.
-    logic mem_iss_y_cap, mem_iss_y_store_tag, mem_iss_y_load_c;
+    // MMU takes three bits with the issue (u_dmmu above) and returns the
+    // CHERI cause of a page fault (dmmu_out_y_fault) and the request to clear
+    // a loaded tag (dmmu_out_y_load_clear). The stored tag is the one memory
+    // would receive (ystore_tag: C on the authority, SL or G). When the
+    // capability atomics come, AMOSWAP.Y and SC.Y must set the store bit too
+    // and AMOSWAP.Y the load bit, and the tag clear must leave the stored tag
+    // of an AMOSWAP.Y alone.
     assign mem_iss_y_cap = mem_iss_is_cap;
     assign mem_iss_y_store_tag = mem_iss_is_cap && o_mem_rs_issue.mem_needs_sq &&
         mem_iss_store_hi_tag[riscv_pkg::XLEN];
     assign mem_iss_y_load_c = mem_iss_is_cap && !o_mem_rs_issue.mem_needs_sq && mem_iss_yauth.c;
-    assign dmmu_out_y_fault = 2'd0;
-    assign dmmu_out_y_load_clear = 1'b0;
 
     // Whether a memory op's authority refused it, by ROB tag. Every op that
     // completes through the MEM adapter issued from MEM_RS first, and the
@@ -5864,7 +5885,9 @@ module tomasulo_wrapper #(
     // the capability alignment fault keeps its access-fault cause. Beside
     // it, the MMU part's CHERI cause of a page fault.
     logic [riscv_pkg::ReorderBufferDepth-1:0] mem_cheri_by_tag;
-    logic [riscv_pkg::ReorderBufferDepth-1:0][1:0] mem_ypte_by_tag;
+    // A flat vector, two bits a ROB tag: Yosys's Verilog frontend mis-reads
+    // a multidimensional packed array declared in a generate block.
+    logic [2*riscv_pkg::ReorderBufferDepth-1:0] mem_ypte_by_tag;
     always_ff @(posedge i_clk) begin
       if (!i_rst_n) begin
         mem_cheri_by_tag <= '0;
@@ -5872,24 +5895,30 @@ module tomasulo_wrapper #(
       end else if (i_translation_active) begin
         if (dmmu_out_lq_capture_valid || dmmu_out_sq_capture_valid) begin
           mem_cheri_by_tag[dmmu_out_tag] <= dmmu_out_cheri && !dmmu_out_cap_fault;
-          mem_ypte_by_tag[dmmu_out_tag]  <= dmmu_out_y_fault;
+          mem_ypte_by_tag[2*dmmu_out_tag+:2] <= dmmu_out_y_fault;
         end
       end else if (mem_iss_fire) begin
         mem_cheri_by_tag[o_mem_rs_issue.rob_tag] <= mem_iss_cheri_fault;
-        mem_ypte_by_tag[o_mem_rs_issue.rob_tag]  <= 2'd0;
+        mem_ypte_by_tag[2*o_mem_rs_issue.rob_tag+:2] <= 2'd0;
       end
     end
     assign rvy_mem_cheri_hit = mem_adapter_to_arbiter.valid && mem_adapter_to_arbiter.exception &&
         mem_cheri_by_tag[mem_adapter_to_arbiter.tag];
     assign rvy_mem_ypte_hit =
         (mem_adapter_to_arbiter.valid && mem_adapter_to_arbiter.exception) ?
-        mem_ypte_by_tag[mem_adapter_to_arbiter.tag] : 2'd0;
+        mem_ypte_by_tag[2*mem_adapter_to_arbiter.tag+:2] : 2'd0;
 `ifndef SYNTHESIS
 `ifndef FORMAL
     // A refused op never completes without a fault.
     always_ff @(posedge i_clk) begin
       if (i_rst_n && mem_adapter_to_arbiter.valid && mem_cheri_by_tag[mem_adapter_to_arbiter.tag])
         p_rvy_refused_access_faults : assert (mem_adapter_to_arbiter.exception);
+    end
+    // The data MMU is told of a capability-width op twice: by its capability
+    // bits, and as the atomic PMA class, which refuses a device page.
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && u_dmmu.i_iss_valid && u_dmmu.i_iss_y_cap)
+        p_rvy_mmu_cap_is_atomic : assert (u_dmmu.i_iss_atomic);
     end
 `endif
 `endif
@@ -5906,8 +5935,9 @@ module tomasulo_wrapper #(
     assign dmmu_out_store_hi_tag = '0;
     assign dmmu_out_va = '0;
     assign dmmu_out_yauth = '0;
-    assign dmmu_out_y_fault = 2'd0;
-    assign dmmu_out_y_load_clear = 1'b0;
+    assign mem_iss_y_cap = 1'b0;
+    assign mem_iss_y_store_tag = 1'b0;
+    assign mem_iss_y_load_c = 1'b0;
     assign rvy_alloc_cap = 1'b0;
     assign rvy_alloc_cap_2 = 1'b0;
     assign lq_addr_update_yauth = '0;

@@ -41,6 +41,12 @@
  * entry of each array matches (the mapping changed without SFENCE.VMA), the
  * side array answers.
  *
+ * RVY. Both arrays also keep the leaf's capability field (PTE bits 58:55)
+ * beside its permissions and answer a hit with it on o_resp_rvy; a walker
+ * response passes through with the walker's own o_resp_rvy. A response the
+ * walker marks leaf_a0 is a fault and is never stored. Without RVY no entry is
+ * wider and o_resp_rvy is zero.
+ *
  * Faulting and discarded walks are never stored, and neither array holds
  * negative entries, so a PTE that changes from invalid to valid is seen by the
  * next walk without SFENCE.VMA (Svvptc).
@@ -79,8 +85,10 @@ module l2tlb #(
     localparam int unsigned TagBits = VpnBits - SetBits,
     localparam int unsigned AsidW = riscv_pkg::AsidBits,
     localparam int unsigned PpnBits = riscv_pkg::PtePpnBits,
-    // Per-entry attributes: PBMT (2), R W X U D
-    localparam int unsigned PermBits = 7,
+    // Per-entry attributes: PBMT (2), R W X U D; with RVY the capability field
+    // (4) above them
+    localparam int unsigned RvyBits = riscv_pkg::RVY ? riscv_pkg::PteRvyBits : 0,
+    localparam int unsigned PermBits = 7 + RvyBits,
     // g, ASID, VPN tag, PPN, PBMT, R W X U D
     localparam int unsigned EntryBits = 1 + AsidW + TagBits + PpnBits + PermBits,
     localparam int unsigned SpIdxBits = $clog2(SP_ENTRIES),
@@ -110,13 +118,16 @@ module l2tlb #(
     input  logic                 [VpnBits-1:0] i_spec_vpn = '0,
     output logic                               o_resp_valid,
     output riscv_pkg::ptw_resp_t               o_resp,
+    // RVY: the capability field and A=0 mark that belong to o_resp.
+    output riscv_pkg::ptw_rvy_t                o_resp_rvy,
 
     // Walker side.
     output logic                               o_ptw_req_valid,
     input  logic                               i_ptw_req_ready,
     output logic                 [VpnBits-1:0] o_ptw_req_vpn,
     input  logic                               i_ptw_resp_valid,
-    input  riscv_pkg::ptw_resp_t               i_ptw_resp
+    input  riscv_pkg::ptw_resp_t               i_ptw_resp,
+    input  riscv_pkg::ptw_rvy_t                i_ptw_resp_rvy = '0
 );
 
   typedef enum logic [2:0] {
@@ -155,20 +166,22 @@ module l2tlb #(
   // ---------------------------------------------------------------------------
   // Entry packing
   // ---------------------------------------------------------------------------
+  // The stored attributes of a leaf: PBMT and R W X U D in the low seven
+  // bits, and with RVY its capability field above them: the fields as a list
+  // for a concatenation. A macro chosen by
+  // the preprocessor, so that the build without RVY is unchanged.
+`ifdef FROST_RVY
+  `define L2TLB_PERM(r, rvy) rvy, r.pbmt, r.perm_r, r.perm_w, r.perm_x, r.perm_u, r.perm_d
+`else
+  `define L2TLB_PERM(r, rvy) r.pbmt, r.perm_r, r.perm_w, r.perm_x, r.perm_u, r.perm_d
+`endif
+
   function automatic logic [EntryBits-1:0] pack_entry(input riscv_pkg::ptw_resp_t r,
+                                                      `ifdef FROST_RVY
+                                                      input logic [riscv_pkg::PteRvyBits-1:0] rvy,
+                                                      `endif
                                                       input logic [AsidW-1:0] asid);
-    pack_entry = {
-      r.perm_g,
-      asid,
-      r.vpn[VpnBits-1:SetBits],
-      r.ppn,
-      r.pbmt,
-      r.perm_r,
-      r.perm_w,
-      r.perm_x,
-      r.perm_u,
-      r.perm_d
-    };
+    pack_entry = {r.perm_g, asid, r.vpn[VpnBits-1:SetBits], r.ppn, `L2TLB_PERM(r, rvy)};
   endfunction
 
   function automatic logic ent_g(input logic [EntryBits-1:0] e);
@@ -292,14 +305,7 @@ module l2tlb #(
   always_ff @(posedge i_clk) begin
     if (sp_fill_en) begin
       sp_data[sp_victim_q] <= {
-        i_ptw_resp.level == 2'd2,
-        i_ptw_resp.ppn,
-        i_ptw_resp.pbmt,
-        i_ptw_resp.perm_r,
-        i_ptw_resp.perm_w,
-        i_ptw_resp.perm_x,
-        i_ptw_resp.perm_u,
-        i_ptw_resp.perm_d
+        i_ptw_resp.level == 2'd2, i_ptw_resp.ppn, `L2TLB_PERM(i_ptw_resp, i_ptw_resp_rvy.rvy)
       };
       sp_tag_q[sp_victim_q] <= i_ptw_resp.vpn[VpnBits-1:FieldBits];
       sp_asid_q[sp_victim_q] <= asid_q;
@@ -344,7 +350,11 @@ module l2tlb #(
   assign fill_en = fill_ok && (i_ptw_resp.level == 2'd0);
   assign sp_fill_en = fill_ok && (i_ptw_resp.level == 2'd1 || i_ptw_resp.level == 2'd2);
   // The entry takes the ASID the walk was requested under.
+`ifdef FROST_RVY
+  assign fill_entry = pack_entry(i_ptw_resp, i_ptw_resp_rvy.rvy, asid_q);
+`else
   assign fill_entry = pack_entry(i_ptw_resp, asid_q);
+`endif
 
   logic [WayBits-1:0] rr_q;
   always_comb begin
@@ -524,6 +534,20 @@ module l2tlb #(
 `endif
 `endif
 
+  // RVY: the hit entry's capability field, loaded with hit_resp_q from the
+  // same entry. A hit is a stored clean leaf, so it never carries the A=0 mark.
+  logic [riscv_pkg::PteRvyBits-1:0] hit_rvy_q;
+  if (riscv_pkg::RVY) begin : gen_rvy_resp
+    always_ff @(posedge i_clk) begin
+      hit_rvy_q <= sp_any_hit ? sp_rd[7+:riscv_pkg::PteRvyBits] :
+          hit_entry[7+:riscv_pkg::PteRvyBits];
+    end
+    assign o_resp_rvy = hit_resp_valid_q ? {1'b0, hit_rvy_q} : i_ptw_resp_rvy;
+  end else begin : gen_no_rvy_resp
+    assign hit_rvy_q  = '0;
+    assign o_resp_rvy = '0;
+  end
+
 `ifdef FORMAL
   // Reference: for one watched page and lookup ASID, shadow the entries the
   // arrays may legitimately contain (one non-global entry filled under the lookup
@@ -573,26 +597,12 @@ module l2tlb #(
       if (fill_en && i_ptw_resp.vpn == f_vpn) begin
         if (i_ptw_resp.perm_g) begin
           f_live_g <= 1'b1;
-          f_g_ppn <= i_ptw_resp.ppn;
-          f_g_perm <= {
-            i_ptw_resp.pbmt,
-            i_ptw_resp.perm_r,
-            i_ptw_resp.perm_w,
-            i_ptw_resp.perm_x,
-            i_ptw_resp.perm_u,
-            i_ptw_resp.perm_d
-          };
+          f_g_ppn  <= i_ptw_resp.ppn;
+          f_g_perm <= {`L2TLB_PERM(i_ptw_resp, i_ptw_resp_rvy.rvy)};
         end else if (asid_q == f_la) begin
           f_live_ng <= 1'b1;
-          f_ng_ppn <= i_ptw_resp.ppn;
-          f_ng_perm <= {
-            i_ptw_resp.pbmt,
-            i_ptw_resp.perm_r,
-            i_ptw_resp.perm_w,
-            i_ptw_resp.perm_x,
-            i_ptw_resp.perm_u,
-            i_ptw_resp.perm_d
-          };
+          f_ng_ppn  <= i_ptw_resp.ppn;
+          f_ng_perm <= {`L2TLB_PERM(i_ptw_resp, i_ptw_resp_rvy.rvy)};
         end
       end
     end
@@ -631,26 +641,12 @@ module l2tlb #(
             )) begin
           if (i_ptw_resp.perm_g) begin
             f_sp_live_g[l] <= 1'b1;
-            f_sp_g_ppn[l] <= i_ptw_resp.ppn;
-            f_sp_g_perm[l] <= {
-              i_ptw_resp.pbmt,
-              i_ptw_resp.perm_r,
-              i_ptw_resp.perm_w,
-              i_ptw_resp.perm_x,
-              i_ptw_resp.perm_u,
-              i_ptw_resp.perm_d
-            };
+            f_sp_g_ppn[l]  <= i_ptw_resp.ppn;
+            f_sp_g_perm[l] <= {`L2TLB_PERM(i_ptw_resp, i_ptw_resp_rvy.rvy)};
           end else if (asid_q == f_la) begin
             f_sp_live_ng[l] <= 1'b1;
-            f_sp_ng_ppn[l] <= i_ptw_resp.ppn;
-            f_sp_ng_perm[l] <= {
-              i_ptw_resp.pbmt,
-              i_ptw_resp.perm_r,
-              i_ptw_resp.perm_w,
-              i_ptw_resp.perm_x,
-              i_ptw_resp.perm_u,
-              i_ptw_resp.perm_d
-            };
+            f_sp_ng_ppn[l]  <= i_ptw_resp.ppn;
+            f_sp_ng_perm[l] <= {`L2TLB_PERM(i_ptw_resp, i_ptw_resp_rvy.rvy)};
           end
         end
       end
@@ -677,14 +673,7 @@ module l2tlb #(
   assign f_resp_target = hit_resp_valid_q && (vpn_q == f_vpn) && (asid_q == f_la) && !i_discard;
   // The PBMT field is compared with the permissions: a hit keeps it.
   logic [PermBits-1:0] f_resp_perm;
-  assign f_resp_perm = {
-    hit_resp_q.pbmt,
-    hit_resp_q.perm_r,
-    hit_resp_q.perm_w,
-    hit_resp_q.perm_x,
-    hit_resp_q.perm_u,
-    hit_resp_q.perm_d
-  };
+  assign f_resp_perm = {`L2TLB_PERM(hit_resp_q, hit_rvy_q)};
   logic f_resp_ng_ok, f_resp_g_ok;
   assign f_resp_ng_ok = f_live_ng && (hit_resp_q.level == 2'd0) && (hit_resp_q.ppn == f_ng_ppn) &&
                         (f_resp_perm == f_ng_perm) && !hit_resp_q.perm_g;
@@ -731,6 +720,12 @@ module l2tlb #(
       p_sp_fill_clean :
       assert (!sp_fill_en || (i_ptw_resp.fault_kind == riscv_pkg::DFAULT_NONE &&
                                              (^i_ptw_resp.level)));
+`ifdef FROST_RVY
+      // RVY: a hit answers with the stored field and never with the A=0 mark
+      // (its field is in f_resp_perm above); a pass-through answers with the
+      // walker's.
+      p_rvy_resp : assert (o_resp_rvy == (hit_resp_valid_q ? {1'b0, hit_rvy_q} : i_ptw_resp_rvy));
+`endif
       // No response leaves with a discard raised.
       p_no_resp_on_discard : assert (!i_discard || !o_resp_valid);
       // A flush that names no page or ASID empties both arrays.
@@ -809,6 +804,11 @@ module l2tlb #(
       c_sp_hit_1g_g : cover (f_resp_target && f_resp_sp_g_ok[1]);
       // Svpbmt: a 4 KiB hit and a superpage hit return a stored NC or IO field.
       c_hit_pbmt : cover (f_resp_target && f_resp_ng_ok && hit_resp_q.pbmt != 2'd0);
+      // RVY: a 4 KiB hit and a superpage hit return a stored capability field.
+      if (riscv_pkg::RVY) begin
+        c_hit_rvy : cover (f_resp_target && f_resp_ng_ok && o_resp_rvy.rvy == 4'b1000);
+        c_sp_hit_rvy : cover (f_resp_target && (|f_resp_sp_ng_ok) && o_resp_rvy.rvy == 4'b0111);
+      end
       c_sp_hit_pbmt :
       cover (f_resp_target && (|f_resp_sp_ng_ok) && hit_resp_q.pbmt == riscv_pkg::PbmtIo);
       // A page flush naming another page of the region removes the superpage.
@@ -828,5 +828,7 @@ module l2tlb #(
     end
   end
 `endif
+
+  `undef L2TLB_PERM
 
 endmodule : l2tlb

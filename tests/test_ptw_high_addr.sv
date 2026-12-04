@@ -24,6 +24,7 @@ module test_ptw_high_addr;
       .o_busy(),
       .o_resp_valid(resp_valid),
       .o_resp(resp),
+      .o_resp_rvy(),
       .o_line_req_valid(line_valid),
       .i_line_req_ready(1'b0),
       .o_line_req_addr(line_addr),

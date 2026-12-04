@@ -73,8 +73,8 @@ def check_model(path: Path) -> None:
                 observed.update(model["netnames"][name]["bits"])
         assert set(q) == observed
         assert all(cell["type"].startswith("$") for cell in model["cells"].values())
-    assert sum(name.startswith("o_") for name in gold["ports"]) == 25
-    assert sum(name.startswith("o_") for name in gate["ports"]) == 26
+    assert sum(name.startswith("o_") for name in gold["ports"]) == 27
+    assert sum(name.startswith("o_") for name in gate["ports"]) == 28
     # Each functional output has its own named same-cycle equality assertion.
     for name, port in gate["ports"].items():
         if port["direction"] == "output" and name.startswith("o_"):
@@ -82,7 +82,7 @@ def check_model(path: Path) -> None:
 
 
 ASSERTION_SOURCES = ("dmmu_ppn_equiv_harness.sv", "dmmu_ppn_equiv_models.sv")
-ASSERTION_IDENTITY = "b812e6677695ffad52e45538d9e137a32bea8357888005d10f43f8130a3f5c94"
+ASSERTION_IDENTITY = "f0e8dce24274b65e3c958ce1236f6dcb97da8ecdc655f23fa640ae69ce9ed767"
 
 
 def check_config(
@@ -119,6 +119,6 @@ def check_config(
         )
     data = (directory / cfg.files["dmmu.reference.sv"]).read_bytes()
     if hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest() != (
-        "5443d81d51d47893d8063b3e862eb0f00cd9229a"
+        "a9e7a1394fbde396b8bdaf7cef62a3ff2a84accb"
     ):
         raise sby_config.ConfigError("data address comparison reference changed")

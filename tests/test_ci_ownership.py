@@ -255,6 +255,7 @@ LOCAL_GROUPS = {
         "pm_test_v256",
     ],
     "RVY debug abstract access, whose program the RVY LLVM builds": ["debug_rvy_test"],
+    "RVY gigapage translation, run by the RVY build jobs": ["dmmu_rvy_4g"],
     "RVY capability-width memory paths, run by the RVY build jobs": [
         "soc_axi_slave_rvy",
         "soc_bram_tags",

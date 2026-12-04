@@ -3880,6 +3880,24 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "mmu_rvy.sby",
+        "MMU with RVY: the capability field of the PTE in the walker (reserved "
+        "bits by YRGE, leaf payload, the marked A=0 refusal), in the data TLB and "
+        "the second-level TLB, and the data MMU's leaf result (causes 35 and 36, "
+        "the tag clear) equal to the order of the translation algorithm",
+        tasks=(
+            "ptw_bmc",
+            "ptw_cover",
+            "tlb_bmc",
+            "tlb_cover",
+            "l2tlb_bmc",
+            "l2tlb_cover",
+            "dmmu_leaf_bmc",
+            "dmmu_capture_prove",
+            "dmmu_capture_cover",
+        ),
+    ),
+    FormalTarget(
         "decoded_bundle_queue.sby",
         "Decoded bundles preserve FIFO order through bypass, backpressure, flush, and "
         "wraparound",
@@ -10821,6 +10839,24 @@ SBY_TASKS = [
         "rvy_nop_bmc",
         "Bounded model checking of the FROST_RVY=1 build with C.ADDI rd, 0 a no-op",
     ),
+    ("ptw_bmc", "RVY: the walker's reserved bits, leaf payload and marked A=0 refusal"),
+    ("ptw_cover", "RVY: reach a leaf with Y, with the Svyrg bits, and an A=0 refusal"),
+    ("tlb_bmc", "RVY: a data TLB entry keeps and returns its capability field"),
+    ("tlb_cover", "RVY: reach a hit that returns an installed capability field"),
+    ("l2tlb_bmc", "RVY: second-level TLB hits return the stored capability field"),
+    ("l2tlb_cover", "RVY: reach 4 KiB and superpage hits with a capability field"),
+    (
+        "dmmu_leaf_bmc",
+        "RVY: the data MMU's leaf result equals the order of the translation algorithm",
+    ),
+    (
+        "dmmu_capture_prove",
+        "RVY: data MMU packets, bypass and look-ahead with capability ops",
+    ),
+    (
+        "dmmu_capture_cover",
+        "RVY: reach causes 36 and 35 and a tag clear at the S2 packet",
+    ),
     ("prove_rvy", "Unbounded checks of the build with FROST_RVY=1"),
     ("cover_rvy", "Cover checking of the build with FROST_RVY=1"),
     ("perm", "RVY permission bit field and permission reduction equal the reference"),
@@ -15727,6 +15763,12 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         "not converted: plain opt after its setundef",
         {
             "sector_copy_prove sector_copy_xilinx_prove": ["opt"],
+        },
+    ),
+    "mmu_rvy": (
+        "not converted: plain opt after its setundef",
+        {
+            "dmmu_capture_prove dmmu_capture_cover": ["opt"],
         },
     ),
     "mwp_dist_ram": (

@@ -504,6 +504,13 @@ module tomasulo_coherent_cut_test_harness #(
       .o_head_mem_fp_store(),
       .o_head_mem_atomic(),
       .o_head_fallthrough_pc(),
+      // RVY (riscv-cheri pte.rvy): no capability field on the walk responses
+      // and Svyrg off. Bound here because the wildcard below needs a
+      // like-named signal for every port left to it, a defaulted one included.
+      .i_walk_resp_rvy('0),
+      .i_mmu_yrge(1'b0),
+      .i_mmu_uyrg(1'b0),
+      .i_mmu_syrg(1'b0),
       .*
   );
   coherence_l1d #(

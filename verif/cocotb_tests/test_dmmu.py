@@ -19,6 +19,9 @@ and stores but no atomics), and the architectural fault priorities in Python.
 Protocol checks cover one-cycle resident DTLB hits, the two-stage fallback,
 one-result-per-cycle hit throughput, LQ look-ahead, miss skid, and recovery
 without inspecting internal RTL.
+
+With RVY the last tests cover the capability field of the PTE
+(riscv-cheri pte.rvy): causes 35 and 36, the tag clear, and their order.
 """
 
 from dataclasses import dataclass, replace
@@ -29,7 +32,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS, TLB_FLUSH_FIELDS
-from config import RVY, pma_cached_limit
+from config import RVY, RVY_TAG_TABLE, pma_cached_limit
 from utils.packed_structs import assert_port_width, pack_struct
 
 
@@ -47,6 +50,11 @@ ALIAS_OFFSET = 1 << ALIAS_BIT
 ALIAS_COVER_LIMIT = (
     DDR_LIMIT if DDR_CAPACITY_LOG2_BYTES <= 31 else 1 << DDR_CAPACITY_LOG2_BYTES
 )
+GIGA = 1 << 30
+# The superpage cases' gigapage: the first of DDR, which an RVY build's tag
+# table (the top 1/128 of DDR) leaves clear when DDR is larger than 1 GiB. With
+# 1 GiB of DDR and a tag table no gigapage of DDR is clear of it (None).
+GIGA_CLEAR_PPN = 0x80000 if 0x8000_0000 + GIGA <= DDR_LIMIT else None
 
 
 @dataclass(frozen=True)
@@ -193,6 +201,14 @@ async def _setup(dut: Any) -> None:
         "i_early2_va",
         "i_walk_resp_valid",
         "i_walk_resp",
+        # RVY ports (riscv-cheri pte.rvy); present and unused without RVY.
+        "i_walk_resp_rvy",
+        "i_iss_y_cap",
+        "i_iss_y_store_tag",
+        "i_iss_y_load_c",
+        "i_yrge",
+        "i_uyrg",
+        "i_syrg",
     ):
         getattr(dut, name).value = 0
     dut.i_active.value = 1
@@ -952,10 +968,14 @@ async def test_every_resident_entry_bypasses_and_replacement_takes_effect(
 async def test_uniform_user_superpage_bypasses_across_subpages(dut: Any) -> None:
     """A user hit anywhere in a uniform leaf supplies that access's low PPN bits."""
     await _setup(dut)
-    for level in (1, 2):
+    # The gigapage is one clear of an RVY build's tag table, whose pages are
+    # outside cached memory. With 1 GiB of DDR and a table there is none
+    # (dmmu_rvy_4g runs it); the level-1 leaf checks the same path.
+    for level in (1,) if GIGA_CLEAR_PPN is None else (1, 2):
         await _clear(dut)
         dut.i_eff_priv_u.value = 1
-        leaf = Leaf(vpn=(1 << 26) | 0x42101, ppn=0x80000, level=level, u=1)
+        ppn = GIGA_CLEAR_PPN if level == 2 and GIGA_CLEAR_PPN is not None else 0x80000
+        leaf = Leaf(vpn=(1 << 26) | 0x42101, ppn=ppn, level=level, u=1)
         await _install(dut, leaf)
         mask = (1 << (9 * level)) - 1
         for subpage in (0, 1, mask):
@@ -1141,7 +1161,14 @@ async def test_entry_bypass_warm_permissions_and_addresses(dut: Any) -> None:
             False,
         ),
         (replace(base_leaf, level=1), prime, access, True),
-        (replace(base_leaf, level=2), prime, access, True),
+        # The gigapage is one clear of an RVY build's tag table. With 1 GiB of
+        # DDR and a table there is none (dmmu_rvy_4g runs this case); the
+        # level-1 case checks the path.
+        *(
+            ((replace(base_leaf, level=2, ppn=GIGA_CLEAR_PPN), prime, access, True),)
+            if GIGA_CLEAR_PPN is not None
+            else ()
+        ),
         (replace(base_leaf, ppn=(DDR_LIMIT - 4096) >> 12), prime, access, True),
     )
     for leaf, first, second, bypass in cases:
@@ -1733,6 +1760,57 @@ async def test_s1_cache_refill_dtlb(dut: Any) -> None:
     await _paired_cycle(dut)
 
 
+# RVY with a tag table: a gigapage over the last gigapage of DDR covers the
+# table (the top 1/128 of DDR), which is not memory to software.
+if RVY_TAG_TABLE:
+
+    @cocotb.test()
+    async def test_rvy_gigapage_over_the_tag_table_faults(dut: Any) -> None:
+        """Its pages below the table translate; an access to the table faults.
+
+        The leaf is not uniform, so a resident hit never takes the one-cycle
+        bypass, whether or not the access faults.
+        """
+        await _setup(dut)
+        ddr_top = 0x8000_0000 + (1 << DDR_CAPACITY_LOG2_BYTES)
+        giga_pa = (ddr_top - 1) & ~(GIGA - 1)
+        assert giga_pa < DDR_LIMIT < ddr_top
+        va_base = 4 << 30
+        base_leaf = Leaf(vpn=va_base >> 12, ppn=giga_pa >> 12, level=2)
+        loads = (DDR_LIMIT - 8, DDR_LIMIT, ddr_top - 8, giga_pa)
+        cases = [Op(va=va_base | (pa - giga_pa), tag=2) for pa in loads]
+        cases += [replace(op, needs_sq=1, store=1) for op in (cases[0], cases[1])]
+        cases.append(replace(cases[1], atomic=1))
+        cases.append(replace(cases[1], needs_sq=1, is_cmo=1, size=0))
+        faults = 0
+        for path in ("direct", "lookup", "walk"):
+            for op in cases:
+                leaf = replace(base_leaf, vpn=(op.va >> 12) & VPN_MASK)
+                faults += _expected(op, leaf)[1] == ACCESS
+                await _clear(dut)
+                if path != "walk":
+                    await _install(dut, leaf)
+                dut.i_tlb_invalidate.value = int(path == "lookup")
+                _issue(dut, op)
+                await _cycle(dut)
+                dut.i_tlb_invalidate.value = 0
+                assert not int(dut.o_iss_out_valid.value), (
+                    f"{path}: bypassed a leaf over the tag table; {op=}"
+                )
+                dut.i_iss_valid.value = 0
+                if path == "walk":
+                    _response(dut, leaf)
+                await _cycle(dut)
+                _check(dut, op, leaf)
+                dut.i_walk_resp_valid.value = 0
+                await _cycle(dut)
+                assert not int(dut.o_iss_out_valid.value), "resolution duplicated"
+        # Per path: the table's first and last word, a store and an AMO to it,
+        # and a CMO on it fault; the word below the table and the gigapage's
+        # first word do not.
+        assert faults == 3 * 5, faults
+
+
 # RVY: an op its authorising capability refused (i_iss_cheri) is resolved as a
 # fault that keeps its virtual address, whatever the page tables say.
 if RVY:
@@ -1813,3 +1891,397 @@ if RVY:
         _check(dut, op4, leaf)
         assert int(dut.o_iss_out_fault.value) == NONE
         assert not int(dut.o_iss_out_cheri.value)
+
+
+# -----------------------------------------------------------------------------
+# RVY: the capability field of the PTE (riscv-cheri pte.rvy)
+# -----------------------------------------------------------------------------
+Y_NONE, Y_STORE, Y_LOAD = range(3)  # riscv_pkg::ypte_fault_e
+YR, YRG, YW, YD = 1, 2, 4, 8  # the field's bits; YD is Y while YRGE is clear
+
+
+@dataclass(frozen=True)
+class YOp:
+    """The capability bits the memory part gives an op, and the Svyrg CSR bits."""
+
+    cap: int = 0
+    store_tag: int = 0
+    load_c: int = 0
+    yrge: int = 0
+    uyrg: int = 0
+    syrg: int = 0
+
+
+def _y_expected(
+    op: Op, y: YOp, leaf: Leaf, rvy: int, a0: int
+) -> tuple[int, int, int, int, int]:
+    """Return (address, fault, MMIO, CHERI cause, tag clear) for one leaf.
+
+    The translation algorithm of riscv-cheri f24621e3, cheri-pte-ext.adoc
+    "Virtual Address Translation Process", steps 6 to 10 with Svade, then the
+    physical-address tests, then the CHERI Load Capability Fault (lowest
+    priority, riscv-priv-integration.adoc exception priority table). leaf is
+    a valid, aligned leaf (a0: its A bit is clear) or a refused walk.
+    """
+    va = op.va & XLEN_MASK
+    store_tag = y.cap and y.store_tag and op.store
+    load_c = y.cap and y.load_c
+    if leaf.fault and not a0 and not (leaf.fault == ACCESS and leaf.pbmt):
+        return va, leaf.fault, 0, Y_NONE, 0
+    offset_bits = 12 + 9 * leaf.level
+    pa = ((leaf.ppn << 12) & ~((1 << offset_bits) - 1)) | (
+        va & ((1 << offset_bits) - 1)
+    )
+    memory = pa < 0x40000 or 0x8000_0000 <= pa < DDR_LIMIT
+    device = _device_ok(pa) or (leaf.pbmt != 0 and (memory or _alias_ok(pa)))
+    # Memory that holds tags, reached as memory.
+    tag_mem = memory and not leaf.pbmt
+    # Step 6.
+    if not (bool(op.priv_u or op.sum_) if leaf.u else not op.priv_u):
+        return va, PAGE, 0, Y_NONE, 0
+    # Step 7: the Y bit, or YW with Svyrg (only over tag memory).
+    if store_tag and ((tag_mem and not rvy & YW) if y.yrge else not rvy & YD):
+        return va, PAGE, 0, Y_STORE, 0
+    # Step 9.
+    if not (leaf.w if op.store else (leaf.r or (op.mxr and leaf.x))):
+        return va, PAGE, 0, Y_NONE, 0
+    # Step 10 with Svade: capability dirty first, then A and D.
+    if store_tag and y.yrge and tag_mem and not rvy & YD:
+        return va, PAGE, 0, Y_STORE, 0
+    if a0 or (op.store and not leaf.d):
+        return va, PAGE, 0, Y_NONE, 0
+    # With the physical address. A capability-width access needs tag memory.
+    if leaf.fault:
+        return va, ACCESS, 0, Y_NONE, 0
+    mapped = tag_mem or (device and not op.atomic and not y.cap)
+    if not mapped:
+        return va, ACCESS, 0, Y_NONE, 0
+    # Lowest: a stale capability read generation.
+    if load_c and y.yrge and tag_mem and rvy & YR:
+        generation = y.uyrg if leaf.u else y.syrg
+        if bool(rvy & YRG) != bool(generation):
+            return va, PAGE, 0, Y_LOAD, 0
+    if y.yrge:
+        clear = y.cap and tag_mem and not rvy & (YR | YRG)
+    else:
+        clear = y.cap and not rvy & YD
+    return pa, NONE, int(device), Y_NONE, int(bool(clear))
+
+
+def _y_drive(dut: Any, y: YOp) -> None:
+    dut.i_iss_y_cap.value = y.cap
+    dut.i_iss_y_store_tag.value = y.store_tag
+    dut.i_iss_y_load_c.value = y.load_c
+    dut.i_yrge.value = y.yrge
+    dut.i_uyrg.value = y.uyrg
+    dut.i_syrg.value = y.syrg
+
+
+def _y_check(dut: Any, op: Op, y: YOp, leaf: Leaf, rvy: int, a0: int, how: str) -> None:
+    addr, fault, mmio, y_fault, clear = _y_expected(op, y, leaf, rvy, a0)
+    outputs = {
+        "o_iss_out_valid": 1,
+        "o_iss_out_rob_tag": op.tag,
+        "o_iss_out_addr": addr,
+        "o_iss_out_fault": fault,
+        "o_iss_out_is_mmio": mmio,
+        "o_iss_out_y_fault": y_fault,
+        "o_iss_out_y_load_clear": clear,
+        "o_iss_out_needs_sq": op.needs_sq,
+        "o_iss_out_store_data": op.data,
+    }
+    for name, expected in outputs.items():
+        actual = int(getattr(dut, name).value)
+        assert actual == expected, (
+            f"{name}: got 0x{actual:x}, expected 0x{expected:x}; "
+            f"{how} {op=}, {y=}, {leaf=}, rvy={rvy:04b}, {a0=}"
+        )
+
+
+# Named ops: (integer side, capability bits). A capability access is 16 bytes
+# wide; the size field is the memory part's concern and stays a doubleword here.
+_Y_OPS = {
+    "LD": (Op(), YOp()),
+    "SD": (Op(needs_sq=1, store=1), YOp()),
+    "LY": (Op(), YOp(cap=1, load_c=1)),
+    "LY no C": (Op(), YOp(cap=1)),
+    "SY tagged": (Op(needs_sq=1, store=1), YOp(cap=1, store_tag=1)),
+    "SY untagged": (Op(needs_sq=1, store=1), YOp(cap=1)),
+    "LR.Y": (Op(atomic=1), YOp(cap=1, load_c=1)),
+    "SC.Y tagged": (
+        Op(needs_sq=1, store=1, is_sc=1, atomic=1),
+        YOp(cap=1, store_tag=1),
+    ),
+    "AMOSWAP.Y tagged": (Op(store=1, atomic=1), YOp(cap=1, store_tag=1, load_c=1)),
+    "AMOSWAP.Y untagged": (Op(store=1, atomic=1), YOp(cap=1, load_c=1)),
+    "AMOSWAP.Y tagged no C": (Op(store=1, atomic=1), YOp(cap=1)),
+}
+
+
+async def _y_run(
+    dut: Any, op: Op, y: YOp, leaf: Leaf, rvy: int, a0: int, via_walk: bool
+) -> tuple[int, int, int]:
+    """Resolve one op against one leaf; return (fault, CHERI cause, clear)."""
+    leaf = replace(leaf, vpn=(op.va >> 12) & VPN_MASK)
+    if a0:
+        leaf = replace(leaf, fault=PAGE)
+    await _clear(dut)
+    _y_drive(dut, y)
+    dut.i_walk_resp_rvy.value = (a0 << 4) | rvy
+    if not via_walk:
+        await _install(dut, leaf)
+    _issue(dut, op)
+    await _cycle(dut)
+    dut.i_iss_valid.value = 0
+    # An op that is not capability-width may take the issue bypass on a
+    # resident DTLB entry: its result is then out one cycle after issue.
+    bypassed = not via_walk and not y.cap and int(dut.o_iss_out_valid.value)
+    if not bypassed:
+        assert not int(dut.o_iss_out_valid.value), "a capability op took the bypass"
+        if via_walk:
+            # The walker accepts the request on this edge and answers after it.
+            assert int(dut.o_walk_req_valid.value)
+            await _cycle(dut)
+            _response(dut, leaf)
+        await _cycle(dut)
+    _y_check(dut, op, y, leaf, rvy, a0, "walk" if via_walk else "hit")
+    got = (
+        int(dut.o_iss_out_fault.value),
+        int(dut.o_iss_out_y_fault.value),
+        int(dut.o_iss_out_y_load_clear.value),
+    )
+    dut.i_walk_resp_valid.value = 0
+    await _cycle(dut)
+    assert not int(dut.o_iss_out_valid.value), "resolution duplicated"
+    return got
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_rvy_pte_field_rules_and_order(dut: Any) -> None:
+        """Causes 35 and 36, the tag clear and their order, on a hit and on a walk.
+
+        Every value of the capability field, with YRGE clear and set, both read
+        generations, the leaf permissions that decide the order (U, W, D, R,
+        and A through the walker's leaf_a0 answer), and each kind of op, are
+        compared with the reference of the translation algorithm above.
+        """
+        await _setup(dut)
+        base = Leaf(vpn=0)
+        seen: dict[str, tuple[int, int, int]] = {}
+        count = 0
+        for name, (op, ybits) in _Y_OPS.items():
+            for yrge in (0, 1):
+                for rvy in range(16):
+                    for u, w, d, r, a0 in (
+                        (0, 1, 1, 1, 0),
+                        (0, 0, 1, 1, 0),
+                        (0, 1, 0, 1, 0),
+                        (0, 0, 0, 1, 0),
+                        (1, 1, 1, 1, 0),
+                        (0, 1, 1, 0, 0),
+                        (0, 1, 1, 1, 1),
+                        (0, 0, 1, 1, 1),
+                        (0, 1, 0, 1, 1),
+                        (1, 1, 1, 1, 1),
+                    ):
+                        leaf = replace(base, u=u, w=w, d=d, r=r)
+                        # The generation is compared with the page's own, and
+                        # also with the other privilege's so a mix-up shows.
+                        gens = ((0, 0), (1, 1)) if rvy & YR else ((0, 0),)
+                        for uyrg, syrg in gens + (
+                            ((1, 0),) if rvy & YR and yrge else ()
+                        ):
+                            y = replace(ybits, yrge=yrge, uyrg=uyrg, syrg=syrg)
+                            for via_walk in (True,) if a0 else (False, True):
+                                got = await _y_run(dut, op, y, leaf, rvy, a0, via_walk)
+                                count += 1
+                                key = (
+                                    f"{name}/yrge{yrge}/{rvy:04b}/u{u}w{w}d{d}r{r}a0{a0}"
+                                    f"/g{uyrg}{syrg}"
+                                )
+                                seen[key] = got
+        dut._log.info("RVY PTE field cases: %d", count)
+        # The rows the rules are about, stated outright.
+        # R5: no Y, tagged store: 36, also for SC.Y and AMOSWAP.Y.
+        for name in ("SY tagged", "SC.Y tagged", "AMOSWAP.Y tagged"):
+            assert seen[f"{name}/yrge0/0000/u0w1d1r1a00/g00"] == (PAGE, Y_STORE, 0)
+        # 36 comes before the W test and before the D and A tests (R7).
+        assert seen["SY tagged/yrge0/0000/u0w0d1r1a00/g00"] == (PAGE, Y_STORE, 0)
+        assert seen["SY tagged/yrge0/0000/u0w1d0r1a00/g00"] == (PAGE, Y_STORE, 0)
+        assert seen["SY tagged/yrge0/0000/u0w1d1r1a01/g00"] == (PAGE, Y_STORE, 0)
+        # The U test comes first; an untagged store and a load are untouched.
+        assert seen["SY tagged/yrge0/0000/u1w1d1r1a00/g00"] == (PAGE, Y_NONE, 0)
+        assert seen["SY tagged/yrge0/0000/u1w1d1r1a01/g00"] == (PAGE, Y_NONE, 0)
+        assert seen["SY untagged/yrge0/0000/u0w1d1r1a01/g00"] == (PAGE, Y_NONE, 0)
+        assert seen["SY tagged/yrge0/1000/u0w1d1r1a01/g00"] == (PAGE, Y_NONE, 0)
+        assert seen["SD/yrge0/0000/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 0)
+        # R6: no Y, capability load: clean, tag cleared; with Y: kept.
+        assert seen["LY/yrge0/0000/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 1)
+        assert seen["LY/yrge0/1000/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 0)
+        assert seen["LD/yrge0/0000/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 0)
+        assert seen["SY tagged/yrge0/1000/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 0)
+        # R8: YW clear. R9: YW set, YD clear: 36 after W, before D and A.
+        assert seen["SY tagged/yrge1/1011/u0w0d1r1a00/g00"] == (PAGE, Y_STORE, 0)
+        assert seen["SY tagged/yrge1/0111/u0w1d1r1a00/g00"] == (PAGE, Y_STORE, 0)
+        assert seen["SY tagged/yrge1/0111/u0w0d1r1a00/g00"] == (PAGE, Y_NONE, 0)
+        assert seen["SY tagged/yrge1/0111/u0w1d0r1a00/g00"] == (PAGE, Y_STORE, 0)
+        assert seen["SY tagged/yrge1/0111/u0w1d1r1a01/g00"] == (PAGE, Y_STORE, 0)
+        assert seen["SY tagged/yrge1/1111/u0w1d0r1a00/g00"] == (PAGE, Y_NONE, 0)
+        assert seen["SY tagged/yrge1/1101/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 0)
+        # R10: YR and YRG clear: tag cleared. YR clear, YRG set: normal.
+        assert seen["LY/yrge1/1100/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 1)
+        assert seen["LY/yrge1/1110/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 0)
+        # R11: stale generation: 35, supervisor page against SYRG, user page
+        # against UYRG; never without C; never for a store.
+        assert seen["LY/yrge1/1111/u0w1d1r1a00/g00"] == (PAGE, Y_LOAD, 0)
+        assert seen["LY/yrge1/1111/u0w1d1r1a00/g11"] == (NONE, Y_NONE, 0)
+        assert seen["LY/yrge1/1111/u0w1d1r1a00/g10"] == (PAGE, Y_LOAD, 0)
+        assert seen["LY/yrge1/1101/u0w1d1r1a00/g10"] == (NONE, Y_NONE, 0)
+        assert seen["LR.Y/yrge1/1111/u0w1d1r1a00/g00"] == (PAGE, Y_LOAD, 0)
+        assert seen["LY no C/yrge1/1111/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 0)
+        assert seen["SY tagged/yrge1/1111/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 0)
+        assert seen["LY/yrge0/1011/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 0)
+        # 35 is last: a load from a page without R is a page fault.
+        assert seen["LY/yrge1/1111/u0w1d1r0a00/g00"] == (PAGE, Y_NONE, 0)
+        assert seen["LY/yrge1/1111/u0w1d1r1a01/g00"] == (PAGE, Y_NONE, 0)
+        # R12: an AMO takes 36 before 35, and 35 when its store half is fine.
+        assert seen["AMOSWAP.Y tagged/yrge1/1011/u0w1d1r1a00/g00"] == (PAGE, Y_STORE, 0)
+        assert seen["AMOSWAP.Y tagged/yrge1/1111/u0w1d1r1a00/g00"] == (PAGE, Y_LOAD, 0)
+        assert seen["AMOSWAP.Y untagged/yrge1/0011/u0w1d1r1a00/g00"] == (
+            PAGE,
+            Y_LOAD,
+            0,
+        )
+        # An AMO that stores its tag through a page that clears loaded tags.
+        assert seen["AMOSWAP.Y tagged/yrge1/1100/u0w1d1r1a00/g00"] == (NONE, Y_NONE, 1)
+        assert seen["AMOSWAP.Y tagged no C/yrge1/0000/u0w1d1r1a00/g00"] == (
+            NONE,
+            Y_NONE,
+            1,
+        )
+        _y_drive(dut, YOp())
+        dut.i_walk_resp_rvy.value = 0
+
+    @cocotb.test()
+    async def test_rvy_capability_access_needs_tag_memory(dut: Any) -> None:
+        """Device windows and NC or IO mappings refuse capability-width accesses.
+
+        Device windows, and Svpbmt NC and IO: an access
+        fault, after the page-level tests. With YRGE clear the Y rule has no
+        physical-memory condition, so a tagged store to a Y=0 page of a device
+        is still cause 36; with YRGE set the Svyrg rules apply only over tag
+        memory, so the same store ends as the access fault.
+        """
+        await _setup(dut)
+        seen = {}
+        pages = {
+            "ddr": Leaf(vpn=0),
+            "bram": Leaf(vpn=0, ppn=0x10),
+            "mmio": Leaf(vpn=0, ppn=0x40000),
+            "imsic": Leaf(vpn=0, ppn=0x48000),
+            "nc alias": Leaf(vpn=0, ppn=0x80000 | (ALIAS_OFFSET >> 12), pbmt=1),
+            "io bram": Leaf(vpn=0, ppn=0x10, pbmt=2),
+            "outside": Leaf(
+                vpn=0, ppn=0xC0000 if DDR_CAPACITY_LOG2_BYTES <= 30 else 0x7FFFF
+            ),
+            "no alias": Leaf(vpn=0, ppn=0x80000, pbmt=1, fault=ACCESS),
+        }
+        for page, leaf in pages.items():
+            for name, (op, ybits) in _Y_OPS.items():
+                for yrge in (0, 1):
+                    for rvy in (0b0000, 0b1000, 0b0111, 0b1111, 0b1011):
+                        if rvy & 7 and not yrge:
+                            continue
+                        y = replace(ybits, yrge=yrge)
+                        for via_walk in (False, True):
+                            if leaf.fault and not via_walk:
+                                continue  # a refused walk installs nothing
+                            got = await _y_run(dut, op, y, leaf, rvy, 0, via_walk)
+                            seen[f"{page}/{name}/yrge{yrge}/{rvy:04b}"] = got
+        assert seen["mmio/LD/yrge0/1000"] == (NONE, Y_NONE, 0)
+        assert seen["mmio/LY/yrge0/1000"] == (ACCESS, Y_NONE, 0)
+        assert seen["mmio/SY untagged/yrge0/1000"] == (ACCESS, Y_NONE, 0)
+        assert seen["imsic/SY tagged/yrge0/1000"] == (ACCESS, Y_NONE, 0)
+        assert seen["nc alias/LY/yrge0/1000"] == (ACCESS, Y_NONE, 0)
+        assert seen["io bram/SY tagged/yrge0/1000"] == (ACCESS, Y_NONE, 0)
+        assert seen["bram/SY tagged/yrge0/1000"] == (NONE, Y_NONE, 0)
+        assert seen["ddr/AMOSWAP.Y tagged/yrge0/1000"] == (NONE, Y_NONE, 0)
+        # The base Y rule has no physical-memory condition.
+        assert seen["mmio/SY tagged/yrge0/0000"] == (PAGE, Y_STORE, 0)
+        assert seen["no alias/SY tagged/yrge0/0000"] == (PAGE, Y_STORE, 0)
+        # The Svyrg rules apply only over tag memory.
+        assert seen["mmio/SY tagged/yrge1/1011"] == (ACCESS, Y_NONE, 0)
+        assert seen["nc alias/SY tagged/yrge1/0111"] == (ACCESS, Y_NONE, 0)
+        assert seen["mmio/LY/yrge1/1111"] == (ACCESS, Y_NONE, 0)
+        assert seen["ddr/LY/yrge1/1111"] == (PAGE, Y_LOAD, 0)
+        _y_drive(dut, YOp())
+        dut.i_walk_resp_rvy.value = 0
+
+    @cocotb.test()
+    async def test_rvy_leaf_a0_is_not_installed_and_integer_ops_bypass(
+        dut: Any,
+    ) -> None:
+        """An A=0 answer installs nothing; only capability ops leave the bypass."""
+        await _setup(dut)
+        op = Op()
+        leaf = Leaf(vpn=(op.va >> 12) & VPN_MASK)
+        # An A=0 refusal with a full payload: the next op must walk again.
+        await _y_run(dut, op, YOp(), leaf, 0b1000, 1, True)
+        dut.i_walk_resp_rvy.value = 0
+        _issue(dut, op)
+        await _cycle(dut)
+        dut.i_iss_valid.value = 0
+        await Timer(1, unit="ns")
+        assert int(dut.o_walk_req_valid.value), "an A=0 leaf was installed"
+        await _clear(dut)
+        # A resident DTLB entry gives an integer load the one-cycle issue
+        # bypass, and not a capability load.
+        await _install(dut, leaf)
+        _issue(dut, replace(op, tag=5))
+        await _cycle(dut)
+        assert int(dut.o_iss_out_valid.value), "an integer load missed the bypass"
+        assert int(dut.o_iss_out_rob_tag.value) == 5
+        _issue(dut, replace(op, tag=6))
+        _y_drive(dut, YOp(cap=1, load_c=1))
+        dut.i_walk_resp_rvy.value = 0
+        await _cycle(dut)
+        dut.i_iss_valid.value = 0
+        assert not int(dut.o_iss_out_valid.value), "a capability load took the bypass"
+        await _cycle(dut)
+        assert int(dut.o_iss_out_valid.value) and int(dut.o_iss_out_rob_tag.value) == 6
+        # The entry was installed with field 0: the tag is cleared.
+        assert int(dut.o_iss_out_fault.value) == NONE
+        assert int(dut.o_iss_out_y_load_clear.value) == 1
+        _y_drive(dut, YOp())
+
+else:
+
+    @cocotb.test()
+    async def test_no_rvy_side_signals_are_zero(dut: Any) -> None:
+        """Without RVY the capability ports change nothing and report nothing."""
+        await _setup(dut)
+        op = Op(needs_sq=1, store=1)
+        leaf = Leaf(vpn=(op.va >> 12) & VPN_MASK)
+        for via_walk in (False, True):
+            await _clear(dut)
+            _y_drive(dut, YOp(cap=1, store_tag=1, load_c=1, yrge=1, uyrg=1))
+            dut.i_walk_resp_rvy.value = 0x1F if via_walk else 0
+            if not via_walk:
+                await _install(dut, leaf)
+            _issue(dut, op)
+            await _cycle(dut)
+            dut.i_iss_valid.value = 0
+            # A resident DTLB entry gives the issue bypass: the result is out
+            # one cycle after issue. A walk answers in the next cycle.
+            if via_walk:
+                _response(dut, leaf)
+                await _cycle(dut)
+            _check(dut, op, leaf)
+            assert int(dut.o_iss_out_y_fault.value) == 0
+            assert int(dut.o_iss_out_y_load_clear.value) == 0
+            dut.i_walk_resp_valid.value = 0
+            await _cycle(dut)
+        _y_drive(dut, YOp())
+        dut.i_walk_resp_rvy.value = 0

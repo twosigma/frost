@@ -42,6 +42,10 @@
  * window it changes nothing. The instruction side can also keep a no-alias
  * NC/IO leaf with its original PPN; PBMT refuses fetch after permission checks.
  *
+ * RVY. A data-side entry (DATA_VERDICTS) also keeps the leaf's capability
+ * field, PTE bits 58:55, and returns it raw on a hit (o_rvy); the data MMU
+ * applies it with the live mstatus bits. The instruction side keeps none.
+ *
  * Lookups are combinational. Walks install on misses using the echoed VPN;
  * installs do not remove overlapping entries. Software that changes mappings
  * without SFENCE.VMA can observe prior translations, as the privileged spec
@@ -74,6 +78,8 @@ module dtlb #(
     // an ACCESS NC/IO leaf, whose permissions take priority over its PMA fault.
     input logic                 i_install_valid,
     input riscv_pkg::ptw_resp_t i_install,
+    // RVY: the installed leaf's capability field (PTE bits 58:55).
+    input logic [riscv_pkg::PteRvyBits-1:0] i_install_rvy = '0,
 
     // Combinational lookup ports.
     input logic [NUM_PORTS-1:0][riscv_pkg::Sv39VpnBits-1:0] i_lookup_vpn,
@@ -91,6 +97,9 @@ module dtlb #(
     output logic [NUM_PORTS-1:0][1:0] o_level,
     // The hit entry's PBMT field (zero on a miss).
     output logic [NUM_PORTS-1:0][1:0] o_pbmt,
+    // RVY: the hit entry's capability field. Zero on a miss, without RVY, and
+    // with DATA_VERDICTS disabled (the instruction side keeps no field).
+    output logic [NUM_PORTS-1:0][riscv_pkg::PteRvyBits-1:0] o_rvy,
     // Effective device page, including NC/IO mappings of memory and the uncached alias.
     output logic [NUM_PORTS-1:0] o_device_page,
     // Data permissions: stores require W and D; loads require R or X with
@@ -989,5 +998,60 @@ module dtlb #(
     end
   end
 `endif
+
+  // ---------------------------------------------------------------------------
+  // RVY: the capability field of each data-side entry
+  // ---------------------------------------------------------------------------
+  // Written with the entry and selected with the hit, like the permissions.
+  if (riscv_pkg::RVY && DATA_VERDICTS) begin : gen_rvy
+    logic [riscv_pkg::PteRvyBits-1:0] e_rvy[NUM_ENTRIES];
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && !i_flush.en && i_install_valid) e_rvy[repl_ptr_q] <= i_install_rvy;
+    end
+    always_comb begin
+      for (int p = 0; p < NUM_PORTS; p++) begin
+        o_rvy[p] = '0;
+        for (int e = 0; e < NUM_ENTRIES; e++) begin
+          o_rvy[p] |= {riscv_pkg::PteRvyBits{lowest_match[p][e]}} & e_rvy[e];
+        end
+      end
+    end
+`ifndef SYNTHESIS
+    // Reference: the field of the lowest matching entry.
+    for (genvar gp = 0; gp < NUM_PORTS; gp++) begin : gen_reference
+      logic [riscv_pkg::PteRvyBits-1:0] ref_rvy;
+      always_comb begin
+        ref_rvy = '0;
+        for (int e = NUM_ENTRIES - 1; e >= 0; e--) if (match[gp][e]) ref_rvy = e_rvy[e];
+      end
+      always_ff @(posedge i_clk) begin
+`ifdef FORMAL
+        if (1'b1) begin
+`else
+        if (lookup_reset_seen_q) begin
+`endif
+          // Leave this generated assertion unnamed for Yosys's frontend.
+          assert (o_rvy[gp] == ref_rvy);
+        end
+      end
+    end
+`endif
+`ifdef FORMAL
+    // The watched slot keeps the field it was installed with.
+    logic [riscv_pkg::PteRvyBits-1:0] f_watch_rvy;
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && !i_flush.en && i_install_valid && (repl_ptr_q == f_slot))
+        f_watch_rvy <= i_install_rvy;
+      if (f_past_valid && i_rst_n) begin
+        if (f_watch_live) p_watch_rvy : assert (e_rvy[f_slot] == f_watch_rvy);
+        c_rvy_hit :
+        cover (f_watch_live && o_hit[0] && f_masked_match(i_lookup_vpn[0]) &&
+               (o_rvy[0] == 4'b1000) && (f_watch_rvy == 4'b1000));
+      end
+    end
+`endif
+  end else begin : gen_no_rvy
+    assign o_rvy = '0;
+  end
 
 endmodule : dtlb

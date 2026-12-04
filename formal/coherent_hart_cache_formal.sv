@@ -537,6 +537,7 @@ module coherent_hart_cache_formal #(
       .o_busy(),
       .o_resp_valid(walk_resp),
       .o_resp(translation),
+      .o_resp_rvy(),
       .o_line_req_valid(line_valid),
       .i_line_req_ready(line_ready),
       .o_line_req_addr(line_addr),

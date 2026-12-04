@@ -2527,6 +2527,90 @@ if RVY:
         assert dut_if.read_register_value(16) == 4
 
     @cocotb.test()
+    async def test_directed_rvy_svyrg_status_fields(dut: Any) -> None:
+        """Svyrg's mstatus fields through the whole core (riscv-cheri Svyrg).
+
+        riscv-cheri f24621e3, riscv-priv-integration.adoc: YRGE (bit 59), SYRG
+        (60) and UYRG (61) reside in mstatus and show in sstatus at the same
+        bits. They reset to zero, every value is kept, each view writes the
+        one storage, and bits 58 and 62 stay zero. A write that changes YRGE
+        empties the TLBs and discards the walk in flight; the instructions
+        after it still run.
+        """
+        from encoders.op_tables import CSRS, I_ALU
+
+        config = TestConfig(num_loops=100)
+        dut_if = DUTInterface(dut)
+        dut_if.instruction = 0x00000013
+        Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+        await dut_if.reset_dut(config.reset_cycles)
+
+        async def issue(instr: int) -> None:
+            await FallingEdge(dut_if.clock)
+            await dut_if.wait_ready()
+            dut_if.instruction = instr
+            await RisingEdge(dut_if.clock)
+
+        async def run(*instrs: int) -> None:
+            for instr in instrs:
+                await issue(instr)
+            for _ in range(4 * PIPELINE_DEPTH):
+                await issue(0x00000013)
+
+        csrrw, csrrs, csrrc = CSRS["csrrw"], CSRS["csrrs"], CSRS["csrrc"]
+        addi, _ = I_ALU["addi"]
+        slli, _ = I_ALU["slli"]
+        mstatus, sstatus = 0x300, 0x100
+        csr = dut.device_under_test.csr_file_inst
+        flushes = 0
+
+        async def count_flushes() -> None:
+            nonlocal flushes
+            while True:
+                await RisingEdge(dut_if.clock)
+                if int(csr.o_csr_tlb_flush_all_req.value):
+                    assert int(csr.o_csr_translation_flush_req.value)
+                    flushes += 1
+
+        cocotb.start_soon(count_flushes())
+
+        async def field(view: int) -> int:
+            """Bits 62:58 of a view, read by a CSR instruction into x7."""
+            await run(csrrs(7, view, 0))
+            return (dut_if.read_register_value(7) >> 58) & 0x1F
+
+        await run()
+        assert await field(mstatus) == 0 and await field(sstatus) == 0
+        # x5 = all five bits 62:58, for clearing; x6 = the value under test.
+        # The SLLI encoder takes shift amounts below 32, as WfiBench.write_csr notes.
+        await run(addi(5, 0, 0x1F), slli(5, 5, 29), slli(5, 5, 29))
+        yrge = 0
+        expected_flushes = 0
+        for view in (mstatus, sstatus):
+            for value in (1, 2, 4, 3, 5, 6, 7, 0, 7, 0):
+                # An mstatus or sstatus write ends in a full flush, and this
+                # bench feeds instructions without refetching, so each write
+                # is the last instruction of its run.
+                await run(addi(6, 0, value), slli(6, 6, 30), slli(6, 6, 29))
+                await run(csrrc(0, view, 5))
+                await run(csrrs(0, view, 6))
+                # The clear changes YRGE when it was set; the set when it is.
+                expected_flushes += yrge + (value & 1)
+                yrge = value & 1
+                for read in (mstatus, sstatus):
+                    got = await field(read)
+                    assert got == value << 1, (hex(view), value, hex(read), got)
+                assert flushes == expected_flushes, (hex(view), value, flushes)
+        # A whole write of bits 62:58 keeps only the three fields.
+        await run(csrrw(0, mstatus, 5))
+        assert await field(mstatus) == 0b01110 and await field(sstatus) == 0b01110
+        await run(csrrw(0, sstatus, 0))
+        assert await field(mstatus) == 0 and await field(sstatus) == 0
+        # The core still executes after the flushes.
+        await run(addi(8, 0, 0x123))
+        assert dut_if.read_register_value(8) == 0x123
+
+    @cocotb.test()
     async def test_directed_rvy_reset_clears_register_tags(dut: Any) -> None:
         """A capability left in the register file does not survive a reset.
 

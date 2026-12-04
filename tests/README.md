@@ -3027,6 +3027,10 @@ A partial flush overlaps a killed S1 resolution with an older bypass.
 A refusal read for a flushed operation leaves a later load or store on the
 same page waiting for its own walk, and a clean leaf read for it resolves
 that operation.
+In an RVY build with the tag table (the top 1/128 of DDR), the gigapage
+cases need a gigapage of DDR clear of the table, which 1 GiB of DDR does not
+have: `dmmu_rvy_4g` runs them at 4 GiB, and a gigapage that covers the table
+must fault on the table's pages and never take the one-cycle bypass.
 `ptw_leaf_change` builds `cpu_top` with `PTW` and small L1/L2 caches and checks
 Sv39 wrong-path page walks whose leaf PTE is overwritten by `sd` and
 invalidated by a targeted `sfence.vma va, asid` before an architectural
