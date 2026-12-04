@@ -4015,7 +4015,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"vec_fp_vmu_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
             hdl_toplevel_module="vec_unit",
-            description=f"FP/VMU register hazards and pending FP scalar reads at VLEN {vlen}",
+            description=(
+                f"FP/VMU hazards, pending scalar reads and ordered FP flags with "
+                f"CSR-pending overlap at VLEN {vlen}"
+            ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
         for vlen in (128, 256, 512)

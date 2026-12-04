@@ -1901,8 +1901,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_csr_pending.sby",
-        "Retired FP queue effects remain pending across overlapping owners and ordered flags, "
-        "then release after drain and reset",
+        "Queued FP overlap classification stays aligned; retired effects remain pending "
+        "across ordered flags, then release after drain and reset",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
