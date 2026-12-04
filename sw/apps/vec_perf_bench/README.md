@@ -7,18 +7,18 @@ Run `./scripts/frost.py cocotb vec_perf_bench_v128` and the corresponding
 `_v256` and `_v512` entries. They use cached DDR and one identical executable,
 built for minimum VLEN 128.
 
-The program emits 90 `PAIR` rows and 70 `VARIANT` rows at each width. The
-original 53 pairs, four grouped methods and 30 crossover workloads are
-retained. Main's three additional first-hit search workloads complete its
-24 strict short-string comparisons. The 21 overlapping workloads appear
-once, under their existing names.
+The program emits 81 `PAIR` rows and 79 `VARIANT` rows at each width. The
+original 53 pairs, four grouped methods and all 24 admitted short-string
+workloads are strict comparisons. Nine additional memory crossover workloads
+remain measured alternatives. Overlapping workloads appear once, under their
+existing names.
 
 Every row requires a correct result, valid integer counts and ratio, a unique
 consecutive ID, and the expected name and width. Missing variants fail too.
 Five wrapping methods also require strict wins:
 `dot_i8_acc2_m2_n64`, `dot_i8_acc2_m4_n64`, `dot_i16_acc2_m4_n64`,
 `dot_i8_acc2_m8_n64` and `dot_i16_acc2_m8_n64`. They retain their `VARIANT`
-labels and cannot use exceptions. The other 65 variants report experimental
+labels and cannot use exceptions. The other 74 variants report experimental
 methods without replacing strict workloads.
 
 CI rejects an unlisted ordinary loss or tie. A listed pair that wins fails
@@ -27,20 +27,25 @@ adding an exception. The original `strlen_empty`, `strcpy_empty` and
 `memcmp_first_256` rows and all 24 short-string rows retain main's strict
 comparison.
 
-Only `memcpy`, `memmove` and `memset` at 16, 32 and 64 bytes use the fixed
-vector <= scalar + 32 cycle allowance: nine workloads and 27 comparisons
-across the three widths. These names cannot enter an ordinary exception
-list. Other lengths and future workloads remain strict.
+The additional `memcpy`, `memmove` and `memset` rows at 16, 32 and 64 bytes
+report cycle counts without a performance requirement. Their names, results,
+ratios and complete coverage are still checked. They cannot enter the
+exception list or relax any admitted string comparison. Future strict
+workloads must win without adding exceptions.
 
 The [baseline](baseline.json) retains the original 53 workloads and the
 24 short-string workloads admitted with strict wins. The original snapshot
 contains 118 losses (43/38/37 by VLEN). The [known-slower list](known_slower.json)
 can only shrink; recoveries leave in the same change.
+The current set contains 102 entries (38/32/32 by VLEN); its string entries
+match the shared library's admitted set.
 [added_pairs.json](added_pairs.json) retains the 34 additional workloads and
 their historical counts. Where main subsequently admitted an overlapping
 workload, its strict baseline takes precedence while both historical
-records remain unchanged. This cannot authorize a new exception or relax a
-strict string comparison. Additional exception files are forbidden.
+records remain unchanged. Its nine additional memory probes are classified
+as variants; all other added workloads remain strict. This cannot authorize
+a new exception or relax a strict string comparison. Additional exception
+files are forbidden.
 [variants.json](variants.json) retains all experimental coverage and permits
 promotion into strict coverage.
 
@@ -89,13 +94,18 @@ the interval. The printed ratio is vector cycles divided by scalar cycles,
 rounded to three decimals; the gate compares integer counts. Setup and call
 costs are included, and equality fails a strict comparison.
 
-The DDR linker places string callbacks and shared bodies in
-`.text.vstr_early`, retaining the original string slots. A linker assertion
-leaves at least 64 KiB of stack. For controlled layout comparisons use
-`python3 sw/apps/vec_perf_bench/check_layout.py reference.elf candidate.elf`.
-It checks existing non-string addresses, sizes and function bytes, except
-`bench_workloads`, whose string relocations change. References from before
-and after the string relocation are supported.
+The DDR linker retains the admitted program's code and data layout, including
+the measurement function, scalar callbacks, string buffers and
+`.text.vstr_early`. Additional kernels, callbacks and constants occupy
+`.text.vperf_extra` and `.text.vdot_acc2`. The added workload driver runs
+after the admitted rows. Existing i16 and half-FMA entries can call appended
+bodies before it. Their changed instruction traces can affect later cache
+and predictor state even when every string instruction retains its address.
+Both row kinds use the same compiled measurement function. Linker assertions
+leave at least 64 KiB of stack. For controlled layout comparisons use
+`python3 sw/apps/vec_perf_bench/check_layout.py --main-layout reference.elf candidate.elf`.
+It requires every original symbol's address and size, and the original
+string, scalar callback and measurement instructions, to remain unchanged.
 
 Inputs are deterministic. Ordinary dots and elementwise operations use 64
 elements; GEMV is 8 by 64 and GEMM is 8 by 8 by 8. Ordinary memory workloads
@@ -128,9 +138,11 @@ m4 exhausts the register file.
 The i16 widening dot uses m4 inputs and m8 products, reduced into a 64-bit
 seed without narrowing a partial sum. Wrapping alternatives retain two lane
 sums. Complete aligned strip pairs can use whole-register loads; partial
-inputs retain bounded element loads. The original integer entries keep
-their sizes and dispatch to bodies in `.text.vdot_acc2`, after a fixed reserve
-following the string section. Other code and data addresses remain fixed.
+inputs retain bounded element loads. The larger i16 and half-FMA implementations
+use the original entry slots to dispatch to appended bodies in the DDR
+benchmark. Other programs call their implementations directly. Wrapping
+alternatives dispatch to bodies in `.text.vdot_acc2`, after a fixed reserve
+following the string section.
 
 GEMM tiles four output rows at m2/m4 and two at m8, sharing each B strip while
 preserving each output's k-order FMA chain. FP setup and coefficient

@@ -7436,6 +7436,7 @@ for _vlen in (128, 256, 512):
             ("VLEN", str(_vlen)),
             ("COCOTB_MAX_CYCLES", str(_VECTOR_PERF_CYCLE_LIMITS[_vlen])),
             ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("FROST_VERILATOR_THREADS", "4"),
             ("COCOTB_RANDOM_SEED", "1"),
             # Match the recorded performance samples across simulator builds.
             ("FROST_RANDOM_START_SEED", ""),

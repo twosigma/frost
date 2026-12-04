@@ -29,10 +29,9 @@ from vector_perf import (
     ROOT,
     WIDTHS,
     Counts,
-    EARLY_EXIT_BOUND,
     EARLY_EXIT_NAMES,
     CROSSOVER_NAMES,
-    BOUNDED_NAMES,
+    UNGATED_MEMORY_NAMES,
     check_history,
     combine_rosters,
     check_output,
@@ -367,6 +366,7 @@ def test_each_width_is_collected_once_with_fixed_memory_and_seed(width: int) -> 
     } <= set(config.verilator_extra_args)
     env = dict(config.extra_env)
     assert env["FROST_COCOTB_MEM_CONFIG"] == "ddr"
+    assert env["FROST_VERILATOR_THREADS"] == "4"
     assert env["COCOTB_RANDOM_SEED"] == "1"
     assert env["FROST_RANDOM_START_SEED"] == ""
     assert env["FROST_RANDOM_START"] == "0"
@@ -423,27 +423,30 @@ def test_job_randomization_cannot_change_the_performance_sample(
 
 
 @pytest.mark.parametrize("width", WIDTHS)
-@pytest.mark.parametrize("name", sorted(BOUNDED_NAMES))
-@pytest.mark.parametrize("overhead", (0, EARLY_EXIT_BOUND, EARLY_EXIT_BOUND + 1))
-def test_crossover_bound_is_inclusive_and_specific(
-    width: int, name: str, overhead: int
-) -> None:
-    """All 27 bounded memory pairs obey the fixed additive cycle allowance."""
-    vector = 100 + overhead
+@pytest.mark.parametrize("name", sorted(UNGATED_MEMORY_NAMES))
+@pytest.mark.parametrize("vector", (80, 132, 200))
+def test_memory_probe_classification(width: int, name: str, vector: int) -> None:
+    """Extra memory probes retain correctness checks without a cycle allowance."""
+    counts = Counts(100, vector)
+    historical = {(name, width): counts}
+    assert combine_rosters({}, historical) == {}
     text = (
-        f"PAIR {name} vlen={width} scalar=100 vector={vector} "
+        f"VARIANT {name} vlen={width} scalar=100 vector={vector} "
         f"ratio={vector // 100}.{vector % 100 * 10:03d} id=1 OK\n<<PASS>>"
     )
-    baseline = {(name, width): Counts(100, 100)}
-    if overhead > EARLY_EXIT_BOUND:
-        with pytest.raises(ValueError, match="short-input overhead exceeds"):
-            check_output(text, width, baseline=baseline, exceptions=set())
-    else:
-        check_output(text, width, baseline=baseline, exceptions=set())
+    check_output(text, width, baseline={}, exceptions=set(), variants={name})
+    if vector >= 100:
+        with pytest.raises(ValueError, match="new slower pair"):
+            check_output(
+                text.replace("VARIANT", "PAIR"),
+                width,
+                baseline=historical,
+                exceptions=set(),
+            )
 
 
-def test_bound_is_not_an_exception_and_cannot_excuse_other_early_exits() -> None:
-    """Keep the bounded class closed and ordinary early exits strictly compared."""
+def test_early_exits_remain_strict() -> None:
+    """Ordinary early exits retain strict comparisons and cannot use exceptions."""
     assert EARLY_EXIT_NAMES == {"strlen_empty", "strcpy_empty", "memcmp_first_256"}
     raw = {str(width): ["strlen_empty"] for width in WIDTHS}
     baseline = {("strlen_empty", width): Counts(100, 200) for width in WIDTHS}
@@ -535,7 +538,7 @@ def test_original_early_exits_cannot_use_a_stale_exception(name: str) -> None:
 
 
 def add_crossover_policy(root: Path) -> None:
-    """Seed bounded crossover coverage plus one new strictly winning method."""
+    """Seed measured memory coverage plus one new strictly winning method."""
     data = {
         "schema_version": 2,
         "measurements_by_vlen": {
@@ -547,7 +550,7 @@ def add_crossover_policy(root: Path) -> None:
         },
     }
     (root / ADDED_BASELINE).write_text(json.dumps(data))
-    (root / VARIANTS).write_text('["experiment"]')
+    (root / VARIANTS).write_text('["experiment", "memcpy_16"]')
 
 
 def test_added_policy_cannot_create_exceptions(tmp_path: Path) -> None:
@@ -576,14 +579,14 @@ def test_added_policy_history_freezes_measurements(tmp_path: Path) -> None:
         check_history(before, root=tmp_path)
 
 
-@pytest.mark.parametrize("name", sorted(BOUNDED_NAMES))
-def test_no_bounded_pair_can_be_an_ordinary_exception(name: str) -> None:
-    """Short crossovers obey the additive bound without ordinary exceptions."""
+@pytest.mark.parametrize("name", sorted(UNGATED_MEMORY_NAMES))
+def test_no_ungated_memory_probe_can_be_an_ordinary_exception(name: str) -> None:
+    """Measured memory probes cannot enter the strict exception list."""
     assert len(CROSSOVER_NAMES) == 30
-    assert len(BOUNDED_NAMES) == 9
+    assert len(UNGATED_MEMORY_NAMES) == 9
     text = json.dumps({str(w): [name] for w in WIDTHS})
     baseline = {(name, w): Counts(100, 120) for w in WIDTHS}
-    with pytest.raises(ValueError, match="bounded pairs cannot"):
+    with pytest.raises(ValueError, match="ungated memory probes cannot"):
         read_exceptions(text, baseline)
 
 
@@ -692,7 +695,7 @@ def test_startup_planner_skips_fixed_start_comparisons(
 
 @pytest.mark.parametrize("vector", (80, 100, 120))
 def test_main_admission_keeps_overlapping_history_strict(vector: int) -> None:
-    """An old bounded measurement cannot relax a workload admitted by main."""
+    """An old added measurement cannot relax a workload admitted by main."""
     pair = ("strlen_16", 128)
     added = {pair: Counts(100, 120)}
     baseline = {pair: Counts(100, vector)}

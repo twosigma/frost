@@ -45,6 +45,19 @@ STRINGS = STRING_ENTRIES | {
     "strcpy_rvv_bulk",
 }
 RETAINED_STRINGS = {name + "_layout" for name in STRING_ENTRIES}
+UPDATED_KERNELS = {
+    "dot_i8",
+    "dot_u8",
+    "dot_su8",
+    "dot_i16",
+    "dot_i32",
+    "dot_i64",
+    "dot_i8_vmacc",
+    "dot_i16_vmacc",
+    "dot_i32_vmacc",
+    "dot_i64_vmacc",
+    "dot_f16_fma",
+}
 
 
 def symbols(path: Path) -> dict[str, list[tuple[int, int, str]]]:
@@ -133,13 +146,95 @@ def check(reference: Path, candidate: Path) -> dict:
     }
 
 
+def check_main_layout(reference: Path, candidate: Path) -> dict:
+    """Preserve the admitted layout and instructions outside updated kernels."""
+    old, new = symbols(reference), symbols(candidate)
+    before, after = reference.read_bytes(), candidate.read_bytes()
+    old_sections, new_sections = sections(reference), sections(candidate)
+    failures = []
+    unchanged = 0
+    changed_kernels = []
+    for name in (".boot", ".rodata", ".data", ".sdata", ".text.vstr_early"):
+        if name not in old_sections:
+            continue
+        address, _, length = old_sections[name]
+        if length and contents(before, old_sections, address, length) != contents(
+            after, new_sections, address, length
+        ):
+            failures.append(f"original section contents changed: {name}")
+    for name, values in old.items():
+        if values != new.get(name):
+            failures.append(f"original symbol moved or changed size: {name}")
+            continue
+        for address, length, kind in values:
+            if kind.lower() not in {"t", "w"} or not length:
+                continue
+            identical = contents(before, old_sections, address, length) == contents(
+                after, new_sections, address, length
+            )
+            if identical:
+                unchanged += 1
+            elif name in UPDATED_KERNELS:
+                changed_kernels.append(name)
+            elif name == "main":
+                # Only the final crypto call may target the appended driver.
+                original = contents(before, old_sections, address, length)
+                updated = contents(after, new_sections, address, length)
+                target = new["__wrap_bench_crypto"][0][0]
+                previous = old["bench_crypto"][0][0]
+                differences = [i for i in range(length) if original[i] != updated[i]]
+                offsets = {i - i % 2 for i in differences}
+                valid = False
+                for offset in offsets:
+                    a = int.from_bytes(original[offset : offset + 4], "little")
+                    b = int.from_bytes(updated[offset : offset + 4], "little")
+
+                    def destination(word: int) -> int:
+                        immediate = (
+                            (word >> 31) << 20
+                            | (word >> 12 & 255) << 12
+                            | (word >> 20 & 1) << 11
+                            | (word >> 21 & 1023) << 1
+                        )
+                        if immediate & (1 << 20):
+                            immediate -= 1 << 21
+                        return address + offset + immediate
+
+                    if (
+                        (a & 0xFFF) == (b & 0xFFF) == 0xEF
+                        and destination(a) == previous
+                        and destination(b) == target
+                    ):
+                        valid = (
+                            original[:offset] == updated[:offset]
+                            and original[offset + 4 :] == updated[offset + 4 :]
+                        )
+                if not valid:
+                    failures.append("original main changed beyond the extension call")
+            else:
+                failures.append(f"original instructions changed: {name}")
+    if failures:
+        raise ValueError("\n".join(failures))
+    return {
+        "original_symbols": len(old),
+        "unchanged_function_bodies": unchanged,
+        "updated_kernels": sorted(changed_kernels),
+        "string_section_address": hex(new_sections[".text.vstr_early"][0]),
+        "reference_sha256": hashlib.sha256(before).hexdigest(),
+        "candidate_sha256": hashlib.sha256(after).hexdigest(),
+        "failures": [],
+    }
+
+
 def main() -> None:
     """Print the verified layout as JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--main-layout", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(check(args.reference, args.candidate), indent=2))
+    validator = check_main_layout if args.main_layout else check
+    print(json.dumps(validator(args.reference, args.candidate), indent=2))
 
 
 if __name__ == "__main__":

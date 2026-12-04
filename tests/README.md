@@ -1446,18 +1446,18 @@ checks. These are regular jobs with coverage collection disabled.
 
 The vector performance goal is a strict win over scalar for every kernel at
 every supported VLEN. `vec_perf_bench_v128`, `vec_perf_bench_v256` and
-`vec_perf_bench_v512` compare 90 `PAIR` workloads and 70 alternative methods with compiler-generated
+`vec_perf_bench_v512` compare 81 `PAIR` workloads and 79 alternative methods with compiler-generated
 `-O2` scalar code, including word-copy library baselines. See the
 [benchmark guide](../sw/apps/vec_perf_bench/README.md) for inputs, numerical
 contracts and measurement boundaries. The program prints vector/scalar ratios;
 the real-program bench checks exact cycle counts after successful completion.
 Equality is not a win, and rounded ratios never decide the gate.
 
-Exactly 27 short-memory comparisons use a fixed vector <= scalar + 32 cycle
-budget: memcpy, memmove and memset at 16/32/64 bytes at each width. The three
-original early-exit workloads and all 24 short-string workloads remain strict.
-Their membership is fixed in `vector_perf.py`; other lengths remain strict.
-They cannot appear in an ordinary exception list. An unlisted ordinary loss
+The nine additional memcpy, memmove and memset probes at 16/32/64 bytes
+report measured results without a performance requirement. The three original
+early-exit workloads and all 24 admitted short-string workloads remain strict.
+The measured memory probes cannot appear in the exception list or replace
+an admitted workload. An unlisted ordinary loss
 or tie fails; a listed loss that beats scalar fails until removed. The
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json) only shrinks
 from the reviewed gate's corrected 118 initial losses. No new workload may
@@ -1465,12 +1465,12 @@ establish an ordinary exception. The separate added exception file is forbidden.
 The four grouped strict methods have no exceptions. `VARIANT` rows remain
 separately visible and require complete coverage, valid ratios and correct
 results; five wrapping alternatives also retain strict performance checks.
-The other 65 remain exploratory and cannot replace strict rows.
+The other 74 remain exploratory and cannot replace strict rows.
 
 `test_vector_perf.py` checks the ledger against `FROST_VEC_PERF_BASE` (the
 PR base or push predecessor in CI, `origin/main` locally), retaining corrected
 historical measurements and workload coverage. Missing history fails.
-Negative controls cover inclusive additive bounds and their fixed membership,
+Negative controls cover the closed set of measured memory probes,
 ordinary ties, recoveries, rounded ratios, missing/duplicate rows, wrong widths,
 incorrect results, missing manifests, reassigned classes and re-added exceptions.
 

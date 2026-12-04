@@ -56,13 +56,8 @@ static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id)
     return end - begin;
 }
 
-static void record_pair(const char *kind,
-                        const char *name,
-                        bench_fn scalar,
-                        bench_fn vector,
-                        void *output,
-                        size_t bytes,
-                        float tolerance)
+void bench_pair(
+    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
 {
     unsigned id = ++pair_id;
     if (!bytes || bytes > sizeof reference) {
@@ -86,8 +81,7 @@ static void record_pair(const char *kind,
         }
     }
     failures += !correct;
-    vt_puts(kind);
-    vt_putc(' ');
+    vt_puts("PAIR ");
     vt_puts(name);
     vt_puts(" vlen=");
     vt_dec(vt_vlenb() * 8);
@@ -107,19 +101,12 @@ static void record_pair(const char *kind,
     vt_puts(correct ? " OK\r\n" : " FAIL\r\n");
 }
 
-void bench_pair(
-    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
-{
-    record_pair("PAIR", name, scalar, vector, output, bytes, tolerance);
-}
-
-void bench_variant(
-    const char *name, bench_fn scalar, bench_fn vector, void *output, size_t bytes, float tolerance)
-{
-    record_pair("VARIANT", name, scalar, vector, output, bytes, tolerance);
-}
-
 unsigned bench_failures(void)
 {
     return failures;
 }
+
+__asm__(".globl vperf_measure\n.set vperf_measure, measure\n"
+        ".globl vperf_pair_id\n.set vperf_pair_id, pair_id\n"
+        ".globl vperf_failures\n.set vperf_failures, failures\n"
+        ".globl vperf_reference\n.set vperf_reference, reference\n");

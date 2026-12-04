@@ -112,7 +112,20 @@ dot_f64_fma:
 // float16 dot product: per-lane vfmacc, tail undisturbed, ordered reduction at the end
     .globl  dot_f16_fma
     .type   dot_f16_fma, @function
+#ifdef VPERF_STABLE_LAYOUT
 dot_f16_fma:
+    .option push
+    .option norelax
+    tail dot_f16_fma_body
+    .org dot_f16_fma + 58, 0
+    .option pop
+    .size dot_f16_fma, . - dot_f16_fma
+    .pushsection .vperf_kernels,"ax",@progbits
+    .type dot_f16_fma_body, @function
+#else
+#define dot_f16_fma_body dot_f16_fma
+#endif
+dot_f16_fma_body:
     beqz a2, 3f
     vsetvli t0, zero, e16, m1, ta, ma
     vmv.v.i v4, 0
@@ -132,7 +145,10 @@ dot_f16_fma:
     ret
 3:  li a0, 0
     ret
-    .size   dot_f16_fma, . - dot_f16_fma
+    .size   dot_f16_fma_body, . - dot_f16_fma_body
+#ifdef VPERF_STABLE_LAYOUT
+    .popsection
+#endif
 
 // float16 dot product with vfwmacc (Zvfh): float16 inputs, float32 lane sums, float32 result
     .globl  dot_f16_fwma
@@ -195,6 +211,10 @@ f32_to_f16_sum:
     vmv.x.s a0, v9
     ret
     .size   f32_to_f16_sum, . - f32_to_f16_sum
+
+#ifdef VPERF_STABLE_LAYOUT
+    .section .vperf_kernels,"ax",@progbits
+#endif
 
 // Larger groups with exactly the original ordered multiply/reduce contract.
 // No independent FP accumulator or unordered reduction is used here.

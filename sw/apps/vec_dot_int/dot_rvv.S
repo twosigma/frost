@@ -95,7 +95,20 @@ dot_su8:
 // int16 x int16 into int64, with m4 inputs and m8 widening products.
     .globl  dot_i16
     .type   dot_i16, @function
+#ifdef VPERF_STABLE_LAYOUT
 dot_i16:
+    .option push
+    .option norelax
+    tail dot_i16_body
+    .org dot_i16 + 58, 0
+    .option pop
+    .size dot_i16, . - dot_i16
+    .pushsection .vperf_kernels,"ax",@progbits
+    .type dot_i16_body, @function
+#else
+#define dot_i16_body dot_i16
+#endif
+dot_i16_body:
     beqz    a2, .Li16_zero
     vsetivli zero, 1, e64, m1, ta, ma
     vmv.s.x v31, zero
@@ -117,8 +130,11 @@ dot_i16:
     li      a0, 0
     ret
     // Preserve following entry addresses while grouping widening products.
-    .org dot_i16 + 120, 0
-    .size   dot_i16, . - dot_i16
+    .org dot_i16_body + 120, 0
+    .size   dot_i16_body, . - dot_i16_body
+#ifdef VPERF_STABLE_LAYOUT
+    .popsection
+#endif
 
 // int32 dot product into int64: vwmul then vredsum at e64
     .globl  dot_i32
@@ -256,6 +272,10 @@ dot_i64_vmacc:
     vmv.x.s a0, v31
     ret
     .size   dot_i64_vmacc, . - dot_i64_vmacc
+
+#ifdef VPERF_STABLE_LAYOUT
+    .section .vperf_kernels,"ax",@progbits
+#endif
 
 // Grouped widening products retain the original result width. Two independent
 // reduction seeds alternate strips; in particular, i8/i16 products never

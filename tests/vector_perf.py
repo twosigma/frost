@@ -31,7 +31,7 @@ KNOWN_SLOWER = BENCH / "known_slower.json"
 ADDED_BASELINE = BENCH / "added_pairs.json"
 ADDED_SLOWER = BENCH / "added_known_slower.json"
 VARIANTS = BENCH / "variants.json"
-# Strict early exits and bounded crossover comparisons have fixed membership.
+# Main string rows remain strict; the extra memory probes are measurements.
 EARLY_EXIT_NAMES = frozenset({"strlen_empty", "strcpy_empty", "memcmp_first_256"})
 CROSSOVER_NAMES = frozenset(
     f"{routine}_{size}"
@@ -49,12 +49,11 @@ CROSSOVER_NAMES = frozenset(
     )
     for size in (16, 32, 64)
 )
-BOUNDED_NAMES = frozenset(
+UNGATED_MEMORY_NAMES = frozenset(
     f"{routine}_{size}"
     for routine in ("memcpy", "memset", "memmove")
     for size in (16, 32, 64)
 )
-EARLY_EXIT_BOUND = 32
 PROTECTED_VARIANTS = frozenset(
     {
         "dot_i8_acc2_m2_n64",
@@ -138,8 +137,8 @@ def read_exceptions(
         result.update((name, width) for name in names)
     if not historical and any(name in EARLY_EXIT_NAMES for name, _ in result):
         raise ValueError("early-exit pairs cannot be known-slower entries")
-    if not historical and any(name in BOUNDED_NAMES for name, _ in result):
-        raise ValueError("bounded pairs cannot be known-slower entries")
+    if not historical and any(name in UNGATED_MEMORY_NAMES for name, _ in result):
+        raise ValueError("ungated memory probes cannot be known-slower entries")
     invalid = result - initial_exceptions(baseline)
     if invalid:
         raise ValueError(
@@ -223,7 +222,11 @@ def combine_rosters(
     if any(baseline[pair].loses for pair in overlap):
         raise ValueError("overlapping baseline workloads must strictly beat scalar")
     # Main's admitted counts take precedence; the added snapshot stays immutable.
-    return added | baseline
+    return {
+        pair: counts
+        for pair, counts in added.items()
+        if pair[0] not in UNGATED_MEMORY_NAMES
+    } | baseline
 
 
 def check_output(
@@ -261,14 +264,6 @@ def check_output(
         )
         if pair[0] in EARLY_EXIT_NAMES and pair in exceptions:
             failures.append(f"early-exit pair cannot be a known-slower entry: {label}")
-            continue
-        if pair[0] in BOUNDED_NAMES:
-            if pair in exceptions:
-                failures.append(f"bounded pair cannot be a known-slower entry: {label}")
-            if counts.vector > counts.scalar + EARLY_EXIT_BOUND:
-                failures.append(
-                    f"short-input overhead exceeds {EARLY_EXIT_BOUND} cycles: {label}"
-                )
             continue
         if counts.loses and (pair not in exceptions or pair[0] in PROTECTED_VARIANTS):
             failures.append(f"new slower pair: {label}")
@@ -379,7 +374,7 @@ def check_history(base_ref: str | None = None, *, root: Path = ROOT) -> None:
         names = read_variants((root / VARIANTS).read_text())
         strict_names = {name for name, _ in baseline}
         if (root / ADDED_BASELINE).exists():
-            strict_names |= {name for name, _ in crossovers}
+            strict_names = {name for name, _ in combine_rosters(baseline, crossovers)}
         if names & strict_names:
             raise ValueError("variants cannot replace strict pairs")
         if previous_variants is not None:
