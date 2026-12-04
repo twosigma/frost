@@ -45,11 +45,36 @@ interpretation; retain the result and repeat with a longer transfer.
 save/restore and return overhead before applying the 0.5% handler duty limit;
 the body measurement alone cannot establish that limit. Any refused start
 invalidates the periodic schedule. Transfer errors stop the program.
-The named RTL captures additionally print `CAPTURE_ISR` observations. Their
-cost spans the last normal retirement before entry through the first normal
-retirement after return, including any adjacent normal stalls. This provides
-a conservative whole-handler bound. Interrupts are masked before exit
-bookkeeping begins. A bound above the limit does not establish the duty gate.
+Each periodic window additionally prints
+`CAPTURE_DUTY kernel=<name> method=deadline_resume_v1 interrupts=<n> cycles=<c> clock_ok=1`.
+This firmware observation covers the timer deadline through a checkpoint in
+the interrupted kernel after return. It includes pending entry (and store-queue
+drain), save/restore, MRET, return recovery and ordinary work up to the checkpoint.
+It is an upper bound, with no simulated allowance added to a native C-body count.
+
+The program samples `cycle`, `time`, then `cycle` before enabling the timer.
+Both counters advance once per core cycle on the common-clock X3 configuration
+(`ASYNC_CPU_CLOCK=0`, `SIM_TIMER_SPEEDUP=1`). Adding the period to the first cycle
+sample gives a deadline no later than timer expiry. Fixed-period interrupt
+counts identify subsequent deadlines; a checkpoint consumes only the count it
+observed, leaving an interrupt during collection for the next checkpoint.
+On this RTL, CSR reads sample at commit and the common-clock `time` input is
+the same counter used by the timer comparator. Thus the checkpoint's cycle
+sample follows normal retirement after MRET, while its deadline precedes
+timer assertion. Subtracting those endpoints bounds the entire request-to-resume
+interval, even if collection is delayed across another interrupt.
+The final checkpoint follows interrupt masking and precedes the final cycle
+read. A second cycle/time bracket must overlap the initial offset interval;
+other clock ratios, counter rewrites or an impossible early observation fail.
+
+Checkpoints follow each four-load/store group in the periodic copy/read/stride
+kernels. Their work remains in the measured cycles and instructions. These are
+new instrumented workloads; do not mix their repeats or predictions with older
+periodic executables. Nonperiodic kernels and the DMA burst schedule are unchanged.
+In simulation `CAPTURE_IRQ` independently measures timer expiry through the first
+normal retirement after MRET. The parser requires the firmware bound to cover it
+and both interrupt counts to agree. The older `CAPTURE_ISR` retirement bracket is
+retained as a separate diagnostic.
 
 The periodic header is `DMA_PERIODIC period=131072 bytes=2048`; the result
 parser requires it whenever group 7 is enabled. It replaces 1,024 bytes per
@@ -73,9 +98,9 @@ budget (131.072 cycles per interrupt). The result reports both window and
 steady bounds, plus the remaining fraction of the 0.5% budget. At least one
 interrupt, strict window duty below 0.5%, and zero refused starts remain
 mandatory. L38, L80 and L160 must all qualify, including the shortest L38
-stride window, before native acquisition. There is no change to the processor
-or conservative whole-interrupt observer, and no simulated bound substitutes
-for an unmeasured native interrupt cost.
+stride window, before native acquisition. Native captures must establish these
+same limits with `CAPTURE_DUTY`; no simulated bound substitutes for a missing
+native observation. The processor and its profiling counter bank are unchanged.
 
 Each `PAIR` line reports payload bytes, counted movement, kernel cycles,
 instructions, HPM3..8, DMA observations and every reported profiling counter.
@@ -113,10 +138,11 @@ windows selected by the printed mask and all 141 counters. It preserves raw
 records and sampled deltas and rejects incomplete output. Without a complete
 handler observation, periodic duty remains unmeasured unless its C-body lower
 bound already fails the limit. Repetition statistics separate applications,
-scale, kernel mask, DMA length, periodic schedule and service setting. Use
+scale, kernel mask, DMA length, periodic schedule, observation method and service setting. Use
 `--check-gates --min-runs 5` at session end: exit 1 means a failed gate,
 3 requests more repetitions, 4 means missing whole-handler duty evidence,
-and only 0 accepts every analysis gate. Exit 4 can preserve an otherwise valid
-native acquisition, but cannot accept periodic calibration: it has no whole
-interrupt observation. Without `--check-gates`, the command only
+and only 0 accepts every analysis gate. The revised native executable must
+produce exit 0. An older exit-4 session can retain its validated nonperiodic
+windows, but its periodic observations lack whole-interrupt evidence. See the
+[periodic rerun procedure](rerun_periodic.md). Without `--check-gates`, the command only
 validates and records output; it does not accept the analysis gates.
