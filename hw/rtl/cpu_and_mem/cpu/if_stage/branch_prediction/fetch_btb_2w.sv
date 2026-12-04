@@ -67,6 +67,8 @@ module fetch_btb_2w #(
     output logic                o_compressed,
     output logic                o_is_call,
     output logic                o_is_return,
+    output logic                o_is_jump,
+    output logic                o_strong,
     output logic                o_is_span,              // 32-bit branch at W+1 hi half (pos 3)
     output logic                o_target_is_cached,
     output logic                o_w0_hit,
@@ -90,6 +92,7 @@ module fetch_btb_2w #(
     input logic            i_update_compressed,
     input logic            i_update_call,
     input logic            i_update_return,
+    input logic            i_update_jump = 1'b0,
 
     // Parallel early/late counter RMW candidates
     input logic            i_early_update_active,
@@ -108,8 +111,8 @@ module fetch_btb_2w #(
   localparam int unsigned UpperTagBits = XLEN - BTB_INDEX_BITS - 2;  // PC[63:10] = 54b
   localparam int unsigned TagBits = UpperTagBits + 1;  // {upper, PC[1]} = 55b
   localparam int unsigned TargetBits = riscv_pkg::PhysAddrBits;
-  // {target[TargetBits-1:1], target_even_dir_idx, target_is_cached, comp, call, ret}
-  localparam int unsigned PayloadBits = (TargetBits - 1) + EvenDirBits + 4;
+  // {jump, target[TargetBits-1:1], target_even_dir_idx, target_is_cached, comp, call, ret}
+  localparam int unsigned PayloadBits = (TargetBits - 1) + EvenDirBits + 5;
 
   localparam logic [1:0] StronglyNotTaken = 2'b00;
   localparam logic [1:0] WeaklyNotTaken = 2'b01;
@@ -164,6 +167,7 @@ module fetch_btb_2w #(
       i_update_target[BIM_BITS:3] + EvenDirBits'(i_update_target[2]);
 
   assign update_payload = {
+    i_update_jump,
     i_update_target[TargetBits-1:1],
     update_target_even_dir_idx,
     update_target_is_cached,
@@ -335,7 +339,7 @@ module fetch_btb_2w #(
     assign bank_is_span[b] = bank_hw_lookup[b] && !bank_is_comp[b];
     assign bank_eff_target[b]   = bank_use_ras[b] ?
         i_ras_top :
-        {i_pc[XLEN-1:TargetBits], bank_payload_lookup[b][PayloadBits-1:4+EvenDirBits], 1'b0};
+        {i_pc[XLEN-1:TargetBits], bank_payload_lookup[b][PayloadBits-2:4+EvenDirBits], 1'b0};
     assign bank_eff_even_dir[b] = bank_use_ras[b] ?
         i_ras_even_dir_idx : bank_payload_lookup[b][4+:EvenDirBits];
   end
@@ -408,6 +412,8 @@ module fetch_btb_2w #(
   // and stays free of the late RAS tier check.
   (* keep = "true", max_fanout = 24 *) logic sel_bank1;
   assign sel_bank1 = w0_is_odd ? bank_w0_raw_taken[1] : !bank_w0_raw_taken[0];
+  assign o_is_jump = bank_payload_lookup[sel_bank1][PayloadBits-1];
+  assign o_strong = &bank_counter_lookup[sel_bank1];
 
   assign o_w0_hit = w0_hit;
   assign o_w1_hit = w1_hit;

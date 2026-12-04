@@ -2675,7 +2675,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pc_tage_events.sby",
-        "Decoupled fetch PC priority, entry-line guard, direction index, load/hold, history events and retarget pulses match reference",
+        "Decoupled fetch PC priority, entry-policy guard, direction index, load/hold, history events and retarget pulses match reference",
         tasks=("pc_tage_events_prove", "pc_tage_events_cover"),
     ),
     FormalTarget(

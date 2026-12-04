@@ -7028,7 +7028,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.if_stage.test_if_stage",
         hdl_toplevel_module="if_stage",
         description=(
-            "Instruction-fetch integration with complete entry and predicted windows, "
+            "Instruction-fetch integration with protected entries and certified predicted windows, "
             "short sequential windows, boundary faults and RAS recovery"
         ),
         verilator_extra_args=("--assert",),

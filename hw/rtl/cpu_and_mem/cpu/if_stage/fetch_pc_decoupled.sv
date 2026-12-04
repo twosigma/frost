@@ -32,7 +32,7 @@
  *   arm 7: spanning-branch BTB target completion
  *   arm 8: F0 fast-BTB taken prediction
  *   arm 13: sequential next window: the word-aligned PC + 8, or + 4 from
- *           the last word of a FETCH_LINE_BYTES line after the entry line,
+ *           the last word of a FETCH_LINE_BYTES line when entry protection allows,
  *           so subsequent windows realign to 8 bytes
  *
  * Reset loads o_pc from i_boot_addr at the flop only.
@@ -71,6 +71,8 @@ module fetch_pc_decoupled #(
     input logic [    XLEN-1:0] i_f1_resteer_target,
     input logic [BIM_BITS-3:0] i_f1_resteer_even_dir_idx = '0,
 
+    input logic i_entry_protect = 1'b0,
+    input logic i_redirect_protect = 1'b0,
     input logic i_f0_launch,
     input logic i_f1_collapsed_accept,
 
@@ -88,7 +90,7 @@ module fetch_pc_decoupled #(
 
     // Registered fetch PC and dedicated lookup address copies
     output logic [XLEN-1:0] o_pc,
-    // A redirect begins a new run; allow realignment after its first line.
+    // Entry policy can retain a complete first line before realignment.
     output logic o_realign_allowed,
     output logic [riscv_pkg::TageLookupHiBit:2] o_pc_tage_lookup,
     output logic [BTB_INDEX_BITS-2:0] o_pc_even_btb_idx,
@@ -123,7 +125,7 @@ module fetch_pc_decoupled #(
   (* keep = "true", max_fanout = 48 *) logic [EvenBtbBits-1:0] pc_even_btb_idx_q;
   (* max_fanout = 32 *) logic [EvenDirBits-1:0] pc_even_dir_idx_q;
 
-  // Preserve complete windows through the first line of a new control-flow
+  // Preserve complete windows through the first line of a protected control-flow
   // run. Subsequent sequential crossings use word 0 only and step +4 from
   // the last word, making the stream 8-byte aligned. Ordinary windows step
   // +8. The run state holds across a stalled request and resets on redirects
@@ -297,14 +299,14 @@ module fetch_pc_decoupled #(
   // o_realign_allowed without an F1 request in flight; pulse cached retarget
   // so fetch_provider immediately reloads ask_need_word1_q for the new entry.
   logic collapsed_boundary_retarget;
-  assign collapsed_boundary_retarget = i_f1_collapsed_accept && o_realign_allowed &&
+  assign collapsed_boundary_retarget = i_f1_collapsed_accept && o_realign_allowed && i_entry_protect &&
       ((npc_sel[7] && (&i_span_btb_target[LineOffsetBits-1:2])) ||
        (npc_sel[8] && (&i_collapsed_btb_target[LineOffsetBits-1:2])));
 
   always_ff @(posedge i_clk) begin
     if (i_reset) begin
       pc_q                    <= i_boot_addr;
-      o_realign_allowed       <= 1'b0;
+      o_realign_allowed       <= 1'b1;
       pc_tage_lookup_q        <= i_boot_addr[riscv_pkg::TageLookupHiBit:2];
       pc_even_btb_idx_q       <= boot_even_btb_idx;
       pc_even_dir_idx_q       <= boot_even_dir_idx;
@@ -315,7 +317,10 @@ module fetch_pc_decoupled #(
     end else begin
       if (pc_update_en) begin
         pc_q <= next_pc_load;
-        if (!npc_sel[13]) o_realign_allowed <= 1'b0;
+        if (npc_sel[1] || npc_sel[2]) o_realign_allowed <= 1'b1;
+        else if (npc_sel[3] || npc_sel[4]) o_realign_allowed <= !i_redirect_protect;
+        else if (npc_sel[5]) o_realign_allowed <= 1'b0;
+        else if (npc_sel[7] || npc_sel[8]) o_realign_allowed <= !i_entry_protect;
         else if (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2))
           o_realign_allowed <= 1'b1;
         pc_tage_lookup_q  <= next_pc_load[riscv_pkg::TageLookupHiBit:2];

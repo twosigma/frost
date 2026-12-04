@@ -42,6 +42,10 @@ module if_prediction_walk_past_formal (
   (* anyseq *) logic raw_fence_i_flush;
   (* anyseq *) logic [XLEN-2:0] raw_fence_i_target_hw;
   (* anyseq *) logic raw_branch_taken;
+  (* anyseq *) logic raw_update_taken;
+  (* anyseq *) logic raw_update_jump;
+  (* anyseq *) logic raw_update_call;
+  (* anyseq *) logic raw_update_return;
   (* anyseq *) logic [XLEN-2:0] raw_branch_target_hw;
   (* anyseq *) logic raw_pd_redirect;
   (* anyseq *) logic raw_pd_redirect_taken;
@@ -104,6 +108,10 @@ module if_prediction_walk_past_formal (
 
     from_ex_comb = '0;
     from_ex_comb.branch_taken = raw_branch_taken && !i_reset;
+    from_ex_comb.btb_update_taken = raw_update_taken;
+    from_ex_comb.btb_update_jump = raw_update_jump;
+    from_ex_comb.btb_update_call = raw_update_call;
+    from_ex_comb.btb_update_return = raw_update_return;
     from_ex_comb.branch_target_address = {raw_branch_target_hw, 1'b0};
 
     flush_all = trap_ctrl.trap_taken || trap_ctrl.mret_taken || fence_i_flush;
@@ -387,8 +395,12 @@ module if_prediction_walk_past_formal (
     end
 
     if (f_prov_past_valid && !i_reset) begin
-      if (($past(i_reset) || fetch_cached_retarget || tage_hist_push) && (&if_pc[4:2])) begin
-        p_width_entry_boundary_need_word1 : assert (fetch_need_word1);
+      // Every captured complete boundary request must have requested word 1
+      // on the same cycle as its VA, PA and control metadata were sampled.
+      if ($past(
+              !i_reset && u_if_stage.f1_req_data_we
+          ) && (&u_if_stage.f1_req_q.pc[4:2]) && !u_if_stage.f1_req_q.short_win) begin
+        p_width_entry_boundary_need_word1 : assert ($past(fetch_need_word1));
       end
       if ((u_if_stage.f1_req_valid_q || u_if_stage.collapsed_armed_q) &&
           (&u_if_stage.f1_req_q.pc[4:2]) && !u_if_stage.f1_req_q.short_win &&
@@ -561,6 +573,8 @@ module fetch_btb_2w #(
     output logic                      o_compressed,
     output logic                      o_is_call,
     output logic                      o_is_return,
+    output logic                      o_is_jump,
+    output logic                      o_strong,
     output logic                      o_is_span,
     output logic                      o_target_is_cached,
     output logic                      o_w0_hit,
@@ -582,6 +596,7 @@ module fetch_btb_2w #(
     input  logic                      i_update_compressed,
     input  logic                      i_update_call,
     input  logic                      i_update_return,
+    input  logic                      i_update_jump,
     input  logic                      i_early_update_active,
     input  logic [          XLEN-1:0] i_early_update_pc,
     input  logic                      i_early_update_taken,
@@ -591,6 +606,9 @@ module fetch_btb_2w #(
 );
   (* anyseq *) logic f_taken, f_comp, f_call, f_ret, f_tgt_cached, f_w0, f_w1;
   (* anyseq *) logic [1:0] f_pos;
+  (* anyseq *) logic f_jump, f_strong;
+  assign o_is_jump = f_jump;
+  assign o_strong  = f_strong;
   (* anyseq *) logic [XLEN-2:0] f_target_hw;
 
   logic [XLEN-1:0] eff_target;

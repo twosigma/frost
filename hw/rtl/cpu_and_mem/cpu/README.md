@@ -99,17 +99,18 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   window `{W+1, W}` in parallel. A taken fast-BTB hit steers `o_pc` to the
   predicted target immediately on the launching edge (or steps to `W+2` first
   for a 32-bit branch spanning out of the upper halfword of `W+1`).
-  Sequential fetch advances the word address eight bytes through the entry
-  line after reset or a control transfer. After that first line crossing, a
-  window at the last word of a 32-byte fetch line can supply only `W` and step
-  four bytes to the next line. This retains complete windows in short branch
-  blocks while long odd-entry streams realign at the second crossing. The
-  guard clears on every taken transfer, including a same-PC target; when a
-  collapsed-lead transfer clears it onto a fetch-line boundary,
-  `o_fetch_cached_retarget` pulses so `fetch_provider` immediately reloads its
-  word-1 requirement (in strict uncached mode with `CACHE_NORMAL_MEMORY=0`, the
-  same pulse also invalidates the uncached provider's slots safely on that
-  boundary entry cycle).
+  Sequential fetch normally realigns at the last word of a 32-byte fetch
+  line, supplying only `W` and stepping four bytes. Selected control-flow
+  entries retain a complete first line to preserve useful instruction pairs.
+  Conditional branches in uncached code prefer a complete first line on a
+  stable path; branches in cached code prefer it after path recovery. Calls realign,
+  while return entries use the calling path's recovery state. Reset, traps
+  and instruction fences allow immediate realignment. This policy state is
+  speculative and does not certify response bytes.
+  A collapsed transfer that changes a boundary request from short to complete
+  pulses `o_fetch_cached_retarget`, including a same-PC target, so the provider
+  reloads its word-1 requirement. In strict uncached mode with
+  `CACHE_NORMAL_MEMORY=0`, that pulse also invalidates the uncached slots.
 - **Validate (`F1`)**: When the 64-bit window arrives with its predecode
   sideband, F1 compares the provider's registered served-word tag against the
   launched request (`f1_req_q.pc`), walks the four halfwords' instruction
@@ -124,7 +125,7 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   A short line-end window pushes only the one or two halfwords remaining in
   `W`, carries an incomplete instruction from its upper halfword, and vetoes
   predictions that need `W+1` through the registered `btb_veto` qualifier.
-  A non-spanning prediction may retain the complete window when the matching
+  A non-spanning jump prediction may retain the complete window when the matching
   response certifies word 1. That effective width controls parcel count, carry,
   sequential recovery and drain availability together. Real faults and span
   vetoes still cancel the prediction and restore its RAS checkpoint.
@@ -526,8 +527,9 @@ CPU defaults to strict uncached access. The fixed-latency `low_bram_fetch_presen
 serves only the positional TestRIG fixture and component tests.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
-boundary (`FETCH_LINE_BYTES`). IF requests word 1 at the entry-line crossing
-and when a non-spanning F0 prediction needs it. The provider captures this
+boundary (`FETCH_LINE_BYTES`). IF requests word 1 at protected entry-line
+crossings and for selected non-spanning jump predictions that need it.
+Return recovery suppresses optional predicted-word waits. The provider captures this
 requirement with the owed virtual PC, physical word pair and faults; a live
 predictor change cannot change a held request. Such a request waits for both
 words or an owned fault. Other boundary requests may publish word 0 alone.

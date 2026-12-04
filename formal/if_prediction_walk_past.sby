@@ -53,7 +53,7 @@ queue_source: select -assert-count 11 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
 queue_source: select -assert-count 7 t:$check r:FLAVOR=cover %i
 continuity: select -assert-count 10 t:$check r:FLAVOR=assert %i
-width: select -assert-count 12 t:$check r:FLAVOR=assert %i
+width: select -assert-count 15 t:$check r:FLAVOR=assert %i
 width: select -assert-count 1 t:$check r:FLAVOR=assume %i
 width: select -assert-count 11 t:$check r:FLAVOR=cover %i
 

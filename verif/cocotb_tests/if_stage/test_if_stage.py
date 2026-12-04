@@ -232,6 +232,19 @@ async def _reset_dut(
     await _settle()
 
 
+async def _recover_to_complete_entry(dut: Any, pc: int) -> None:
+    """Enter through conditional recovery, which requests a complete first line."""
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    _drive_from_ex(
+        dut,
+        {"branch_taken": 1, "branch_target_address": pc, "btb_update_taken": 1},
+    )
+    await _step(dut)
+    _drive_pipeline_ctrl(dut, {})
+    _drive_from_ex(dut, {})
+    await _settle()
+
+
 async def _train_btb(
     dut: Any,
     *,
@@ -373,7 +386,8 @@ async def test_zero_cycle_empty_bypass_native_pair(dut: Any) -> None:
 
 
 async def _present_later_boundary(dut: Any, mem: _SimpleFetchMem, pc: int) -> None:
-    """Walk an odd-word stream through its full entry line to the next boundary."""
+    """Walk a protected odd-word entry line to the next short boundary."""
+    await _recover_to_complete_entry(dut, pc - 32)
     await _launch_and_present(dut, mem)
     for _ in range(4):
         mem.capture_request(dut)
@@ -3134,6 +3148,7 @@ async def test_entry_boundary_keeps_unpredicted_native_pair(dut: Any) -> None:
     pc = BASE_PC + 28
     mem = _SimpleFetchMem({pc: ADD_INSTR_A, pc + 4: ADD_INSTR_B})
     await _reset_dut(dut, boot_addr=pc)
+    await _recover_to_complete_entry(dut, pc)
     await _launch_and_present(dut, mem)
     assert int(dut.o_pc.value) == pc + 8
     s1, s2 = _read_packet(dut), _read_packet(dut, slot2=True)
@@ -3148,6 +3163,7 @@ async def test_entry_line_keeps_its_first_boundary_complete(dut: Any) -> None:
     pc = BASE_PC + 28
     mem = _SimpleFetchMem({pc: ADD_INSTR_A, pc + 4: ADD_INSTR_B})
     await _reset_dut(dut, boot_addr=BASE_PC + 4)
+    await _recover_to_complete_entry(dut, BASE_PC + 4)
     await _launch_and_present(dut, mem)
     for _ in range(3):
         mem.capture_request(dut)
@@ -3176,6 +3192,7 @@ async def test_entry_boundary_native_upper_halfword(dut: Any) -> None:
         }
     )
     await _reset_dut(dut, boot_addr=pc + 2)
+    await _recover_to_complete_entry(dut, pc + 2)
     await _launch_and_present(dut, mem)
     s1, s2 = _read_packet(dut), _read_packet(dut, slot2=True)
     assert s1["sel_nop"] is False and s1["program_counter"] == pc + 2
@@ -3264,6 +3281,7 @@ async def test_uncertified_complete_boundary_rejected_and_retried(
     pc = BASE_PC + 28
     mem = _SimpleFetchMem({pc: ADD_INSTR_A, pc + 4: ADD_INSTR_B})
     await _reset_dut(dut, boot_addr=pc)
+    await _recover_to_complete_entry(dut, pc)
     assert int(dut.o_fetch_need_word1.value) == 1
 
     if not collapsed:
@@ -3347,6 +3365,7 @@ async def test_complete_boundary_fault0_accepts_without_word1_ready(dut: Any) ->
     mem = _SimpleFetchMem({pc: ADD_INSTR_A, pc + 4: ADD_INSTR_B})
     mem.faults[pc] = (1, 0)
     await _reset_dut(dut, boot_addr=pc)
+    await _recover_to_complete_entry(dut, pc)
     _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=pc, valid=0)
     await _settle()
     mem.capture_request(dut)
@@ -3368,6 +3387,7 @@ async def test_collapsed_boundary_self_loop_pulses_cached_retarget(dut: Any) -> 
     self_loop_word = _word(lo=0xC101, hi=COMPRESSED_ADDIW)
     mem = _SimpleFetchMem({pc: self_loop_word, pc + 4: ADD_INSTR_B})
     await _reset_dut(dut, boot_addr=pc - 32, enable_bp=True)
+    await _recover_to_complete_entry(dut, pc - 32)
     await _train_btb(dut, pc=pc, target=pc, taken=True, compressed=True, repeats=1)
 
     # Walk from entry line to pc so pc_realign_allowed == 1.
@@ -3406,3 +3426,128 @@ async def test_collapsed_boundary_self_loop_pulses_cached_retarget(dut: Any) -> 
     assert int(dut.o_fetch_need_word1.value) == 1
     assert int(dut.o_fetch_cached_retarget.value) == 1
     assert int(dut.o_fetch_redirect.value) == 0
+
+
+@cocotb.test()
+@cocotb.parametrize(cached=(False, True), recovered_not_taken=(False, True))
+async def test_conditional_recovery_selects_entry_width(
+    dut: Any, cached: bool, recovered_not_taken: bool
+) -> None:
+    """A recovery and its flush train the width used at the next conditional entry."""
+    region = 0x80000000 if cached else BASE_PC
+    source = region + 0x80
+    entry = region + 28
+    mem = _SimpleFetchMem(
+        {source: BRANCH_INSTR, entry: ADD_INSTR_A, entry + 4: ADD_INSTR_B}
+    )
+    await _reset_dut(dut, boot_addr=source, enable_bp=True)
+    await _train_btb(dut, pc=source, target=entry, taken=True, jump=False, repeats=1)
+    if recovered_not_taken:
+        _drive_pipeline_ctrl(dut, {"flush": 1})
+        _drive_from_ex(
+            dut,
+            {
+                "branch_taken": 1,
+                "branch_target_address": source,
+                "btb_update_taken": 0,
+                "btb_update_jump": 0,
+            },
+        )
+        await _step(dut)
+        _drive_pipeline_ctrl(dut, {})
+        _drive_from_ex(dut, {})
+        await _settle()
+
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == entry
+    complete = recovered_not_taken if cached else not recovered_not_taken
+    assert int(dut.o_fetch_need_word1.value) == int(complete)
+    mem.capture_request(dut)
+    await _step(dut)
+    mem.present(dut, word1_ready=int(complete))
+    await _settle()
+    assert int(dut.o_pc.value) == entry + (8 if complete else 4)
+    first, second = _read_packet(dut), _read_packet(dut, slot2=True)
+    assert not first["sel_nop"] and first["program_counter"] == entry
+    assert first["effective_instr"] == ADD_INSTR_A
+    assert second["sel_nop"] is not complete
+    if complete:
+        assert second["program_counter"] == entry + 4
+        assert second["effective_instr"] == ADD_INSTR_B
+
+
+@cocotb.test()
+async def test_return_entry_uses_available_predicted_word0_prefix(dut: Any) -> None:
+    """A stable return consumes its compressed prefix without waiting for word 1."""
+    call_pc = BASE_PC + 24
+    entry = call_pc + 4
+    ret_pc = BASE_PC + 0x80
+    mem = _SimpleFetchMem(
+        {
+            call_pc: CALL_RA_INSTR,
+            entry: _word(lo=COMPRESSED_ADDIW, hi=0xC101),
+            entry + 4: ADD_INSTR_D,
+            ret_pc: RETURN_RA_INSTR,
+        }
+    )
+    await _reset_dut(dut, boot_addr=call_pc, enable_bp=True)
+    await _train_btb(dut, pc=call_pc, target=ret_pc, call=True, jump=True, repeats=1)
+    await _train_btb(dut, pc=ret_pc, target=entry, ret=True, jump=True, repeats=1)
+    await _train_btb(
+        dut, pc=entry + 2, target=BRANCH_TARGET, compressed=True, repeats=1
+    )
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == ret_pc
+    mem.capture_request(dut)
+    await _step(dut)
+    mem.present(dut)
+    await _settle()
+    assert int(dut.o_pc.value) == entry
+    assert int(dut.o_fetch_need_word1.value) == 0
+    mem.capture_request(dut)
+    await _step(dut)
+    mem.present(dut, word1_ready=0)
+    await _settle()
+    first, second = _read_packet(dut), _read_packet(dut, slot2=True)
+    assert not first["sel_nop"] and first["program_counter"] == entry
+    assert first["effective_instr"] == COMPRESSED_ADDIW_EXPANDED
+    assert not second["sel_nop"] and second["program_counter"] == entry + 2
+    assert second["btb_predicted_taken"]
+    assert int(dut.o_pc.value) == BRANCH_TARGET
+    assert int(dut.f1_false_btb.value) == 0
+    assert int(dut.f1_ras_restore_comb.value) == 0
+    assert _ras_state(dut)[1] == 0
+
+
+@cocotb.test()
+@cocotb.parametrize(entry_offset=(4, 28, 30))
+async def test_unprotected_entry_realigns_at_its_first_boundary(
+    dut: Any, entry_offset: int
+) -> None:
+    """An unprotected entry does not retain the follow-up's full first crossing."""
+    entry = BASE_PC + entry_offset
+    boundary = BASE_PC + 28
+    words = {
+        pc: _word(lo=COMPRESSED_ADDIW, hi=COMPRESSED_ADDIW)
+        for pc in range(BASE_PC, BASE_PC + 64, 4)
+    }
+    mem = _SimpleFetchMem(words)
+    await _reset_dut(dut, boot_addr=entry)
+    _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
+    await _settle()
+    for _ in range(8):
+        live_pc = int(dut.o_pc.value)
+        if live_pc >= boundary:
+            assert int(dut.o_fetch_need_word1.value) == 0
+        mem.capture_request(dut)
+        await _step(dut)
+        mem.present(dut, word1_ready=int(live_pc < boundary))
+        await _settle()
+        if live_pc >= boundary:
+            first = _read_packet(dut)
+            assert not first["sel_nop"] and first["program_counter"] == live_pc
+            assert int(dut.o_pc.value) == BASE_PC + 32
+            assert int(dut.f1_push_count.value) == (1 if live_pc & 2 else 2)
+            break
+    else:
+        raise AssertionError("did not reach the first fetch-line boundary")
