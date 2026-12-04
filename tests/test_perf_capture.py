@@ -278,6 +278,108 @@ def test_combined_capture_accepts_zero_interrupts_in_other_groups(
         results.read_capture(path)
 
 
+def _firmware_duty_log() -> str:
+    """Represent the firmware's complete periodic UART output."""
+    text = _capture_log(results.COPY_GROUPS[7], "COPY_PAIR shift=0 kernels=80")
+    text = text.replace("cycles=100", "cycles=262144")
+    return text + "".join(
+        f"CAPTURE_DUTY kernel={name} method=deadline_resume_v1 "
+        "interrupts=1 cycles=400 clock_ok=1\n"
+        for name in results.COPY_GROUPS[7]
+    )
+
+
+def test_firmware_duty_needs_no_simulation_observer(tmp_path: Path) -> None:
+    """A UART-only capture establishes the unchanged whole-interrupt duty gate."""
+    path = tmp_path / "native.log"
+    path.write_text(_firmware_duty_log())
+    capture = results.read_capture(path)
+    assert capture["periodic_measurement"] == "deadline_resume_v1"
+    assert results.assess([capture] * 5, 5)["exit_code"] == 0
+    for row in capture["records"]:
+        assert row["handler_cycles_upper_bound"] == 400
+        assert row["handler_duty_source"] == "deadline_resume_v1"
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda text: text.replace("clock_ok=1", "clock_ok=0", 1),
+        lambda text: text.replace("deadline_resume_v1", "body_only", 1),
+        lambda text: text.replace("CAPTURE_DUTY kernel=copy_dmap_h1", "BROKEN", 1),
+        lambda text: text.replace(
+            "kernel=copy_dmap_h2 method", "kernel=copy_dmap_h1 method", 1
+        ),
+        lambda text: text.replace("isr_cycles=0", "isr_cycles=401", 1),
+        lambda text: text.replace(
+            "interrupts=1 cycles=400", "interrupts=1 cycles=0", 1
+        ),
+        lambda text: text + "CAPTURE_DUTY broken\n",
+    ],
+)
+def test_firmware_duty_rejects_incomplete_evidence(
+    tmp_path: Path, damage: Callable[[str], str]
+) -> None:
+    """Reject missing, duplicated, inconsistent or unsupported native bounds."""
+    path = tmp_path / "native.log"
+    path.write_text(damage(_firmware_duty_log()))
+    with pytest.raises(ValueError):
+        results.read_capture(path)
+
+
+@pytest.mark.parametrize(
+    "count,elapsed,valid",
+    [(1, 524, True), (1, 525, False), (0, 0, False), (1, 1311, False)],
+)
+def test_firmware_duty_keeps_strict_limits(
+    tmp_path: Path, count: int, elapsed: int, valid: bool
+) -> None:
+    """Native observations retain the window, reserve and positive-count gates."""
+    path = tmp_path / "native.log"
+    path.write_text(
+        _firmware_duty_log().replace(
+            "interrupts=1 cycles=400", f"interrupts={count} cycles={elapsed}"
+        )
+    )
+    assert all(
+        row["periodic_duty_valid"] is valid
+        for row in results.read_capture(path)["records"]
+    )
+
+
+@pytest.mark.parametrize("count,elapsed", [(2, 350), (1, 401)])
+def test_firmware_bound_must_cover_independent_request_observer(
+    tmp_path: Path, count: int, elapsed: int
+) -> None:
+    """Reject lost interrupts and intervals smaller than observed service."""
+    path = tmp_path / "capture.log"
+    text = _firmware_duty_log()
+    text += "".join(
+        f"CAPTURE_IRQ window={i} interrupts={count} cycles={elapsed}\n"
+        for i in range(6)
+    )
+    path.write_text(text)
+    with pytest.raises(ValueError):
+        results.read_capture(path)
+
+
+def test_duty_methods_start_separate_repeat_series(tmp_path: Path) -> None:
+    """Missing observations cannot contribute repetitions to a measured series."""
+    path = tmp_path / "capture.log"
+    path.write_text(_firmware_duty_log())
+    measured = results.read_capture(path)
+    path.write_text(
+        "\n".join(
+            line
+            for line in _firmware_duty_log().splitlines()
+            if not line.startswith("CAPTURE_DUTY")
+        )
+    )
+    missing = results.read_capture(path)
+    rows = results.summarize([measured, missing])
+    assert len(rows) == 12 and all(row["runs"] == 1 for row in rows)
+
+
 def test_repetition_spread_keeps_applications_separate() -> None:
     """Identically named chases in different executables are separate series."""
     captures = [
