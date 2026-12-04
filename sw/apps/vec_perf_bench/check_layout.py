@@ -182,10 +182,8 @@ def check_main_layout(reference: Path, candidate: Path) -> dict:
                 updated = contents(after, new_sections, address, length)
                 target = new["__wrap_bench_crypto"][0][0]
                 previous = old["bench_crypto"][0][0]
-                differences = [i for i in range(length) if original[i] != updated[i]]
-                offsets = {i - i % 2 for i in differences}
                 valid = False
-                for offset in offsets:
+                for offset in range(0, length - 3, 2):
                     a = int.from_bytes(original[offset : offset + 4], "little")
                     b = int.from_bytes(updated[offset : offset + 4], "little")
 
