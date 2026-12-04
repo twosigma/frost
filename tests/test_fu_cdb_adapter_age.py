@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Prove the adapter's tag ordering against unsigned extended subtraction."""
+"""Prove completion tag ordering against unsigned extended subtraction."""
 
 from pathlib import Path
 import re
@@ -24,14 +24,19 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_adapter_age_matches_extended_subtraction(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "relative_source",
+    ["tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv", "vector/vec_unit.sv"],
+    ids=["adapter", "vector"],
+)
+def test_completion_age_matches_extended_subtraction(
+    tmp_path: Path, relative_source: str
+) -> None:
     """Check every input combination in the actual production function."""
     yosys = shutil.which("yosys")
     if yosys is None:
         pytest.skip("Yosys is required for the combinational equivalence proof")
-    source = (
-        ROOT / "hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv"
-    ).read_text()
+    source = (ROOT / "hw/rtl/cpu_and_mem/cpu" / relative_source).read_text()
     functions = re.findall(
         r"function automatic logic is_younger\(.*?endfunction", source, re.S
     )

@@ -128,9 +128,9 @@ flushed tag never reappears until a new input brings it back).
 `fu_cdb_adapter_payload_no_refill` covers `ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0`;
 its formal target assumes no input arrives while the adapter is pending, which
 the wrapper asserts. The wrapper tests exercise every instance in place.
-`tests/test_fu_cdb_adapter_age.py` proves the production age function equal to
-the extended-subtraction definition for all tag, flush-tag and head values,
-without assumptions about which tags are live.
+`tests/test_fu_cdb_adapter_age.py` proves the adapter and vector unit's production
+age functions equal to the extended-subtraction definition for all tag,
+flush-tag and head values, without assumptions about which tags are live.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

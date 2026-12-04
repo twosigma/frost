@@ -395,11 +395,9 @@ module l2tlb #(
 
   // Classify a speculative lookup before qualifying the incoming request.
   // The accepted-request branch below supplies the valid and ready checks.
-  (* keep = "true" *)state_e idle_req_state;
-  (* keep = "true" *)logic   idle_req_hit;
+  (* keep = "true" *) state_e idle_req_state;
   assign idle_req_state = !spec_match ? S_CMP : any_hit_all ? S_IDLE :
                            i_ptw_req_ready ? S_WAIT : S_FWD;
-  assign idle_req_hit = spec_match && any_hit_all;
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -438,7 +436,9 @@ module l2tlb #(
           victim_q <= victim;
           sp_victim_q <= sp_victim;
           if (i_req_valid && o_req_ready) begin
-            hit_resp_valid_q <= idle_req_hit;
+            if (spec_hit_req) begin
+              if (any_hit_all) hit_resp_valid_q <= 1'b1;
+            end
             state_q <= idle_req_state;
           end else if (i_spec_valid && o_req_ready) begin
             spec_valid_q <= 1'b1;
