@@ -20,6 +20,7 @@
 // victim recalls. Detached dirty blocks own their addresses until B.
 module coherence_home #(
     parameter int unsigned ADDR_WIDTH = 32,
+    parameter bit PERF_COUNTERS = 1'b0,
     parameter int unsigned LINE_BYTES = 64,
     parameter int unsigned CACHE_BYTES = 2 * 1024 * 1024,
     parameter int unsigned WAYS = 4,
@@ -2442,6 +2443,22 @@ module coherence_home #(
     o_perf_events <= '0;
     o_write_perf_events <= '0;
     if (!i_rst) begin
+      if (PERF_COUNTERS) begin
+        o_write_perf_events.wb_sent <= cache_perf_pkg::MissOutstandingBits'($countones(wb_sent_q));
+        o_write_perf_events.wb_valid <=
+            cache_perf_pkg::MissOutstandingBits'($countones(wb_valid_q));
+        o_write_perf_events.wb_frozen <=
+            cache_perf_pkg::MissOutstandingBits'($countones(wb_frozen_q));
+        o_write_perf_events.wb_alloc <= run && array_response && decision_fill &&
+            (array_state != coherence_pkg::Invalid || lookup_cmo_q);
+        o_write_perf_events.prefetch_declined_wb <= run && array_response &&
+            lookup_prefetch_q && !array_hit && !decision_blocked &&
+            array_state != coherence_pkg::Invalid && !wb_two_free_q;
+        o_write_perf_events.dma_accepted <= i_d_valid && o_d_ready &&
+            (request_q(i_d) >> 7) == 2 &&
+            (request_opcode(i_d) == coherence_pkg::DMARead ||
+             request_opcode(i_d) == coherence_pkg::DMAWrite);
+      end
       o_perf_events.access <= perf_lookup;
       o_perf_events.hit <= perf_lookup && array_hit;
       o_perf_events.miss <= perf_lookup && !array_hit;
