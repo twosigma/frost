@@ -2027,11 +2027,11 @@ jobs:
             pytest_filter: coherence_l1d_grant and not coherence_l1d_grant_line
             timeout_minutes: 90
           # The combined-feature grant theorem and reset covers. The 64-byte
-          # chain proves array consistency before the remaining snapshot facts.
+          # chain proves array and record consistency before the remaining snapshot facts.
           - shard: Coherence grant line ownership
             budget_convention: allowances
             pytest_filter: coherence_l1d_grant_line and not _32
-            timeout_minutes: 200
+            timeout_minutes: 270
           - shard: Coherence grant line ownership 32
             budget_convention: allowances
             pytest_filter: coherence_l1d_grant_line and _32

@@ -2,6 +2,7 @@
 owned_prove line64 owned
 match_prove line64 matches
 array_prove line64 arrays
+records_prove line64 records
 snapshot_prove line64 snapshot
 prove line64 theorem
 owned_prove_32 line32 owned
@@ -18,6 +19,9 @@ hit_cover_32 line32 covers atomic_inputs hit_covers
 buffer_cover_32 line32 covers store_inputs buffer_covers
 
 [options]
+records: mode prove
+records: depth 3
+records: timeout 3300
 arrays: mode prove
 arrays: depth 5
 arrays: timeout 240
@@ -50,6 +54,7 @@ hit_cover_32: timeout 2100
 buffer_covers: timeout 1200
 
 [engines]
+records: smtbmc boolector -- -t 0:3:3
 arrays: smtbmc boolector -- -t 0:5:5
 matches: smtbmc boolector
 owned: smtbmc boolector
@@ -80,10 +85,15 @@ arrays: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_ow
 arrays: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
 arrays: chformal -assert2assume c:p_snap_line_read_match
 arrays: select -assert-count 14 t:$check r:FLAVOR=assert %i
+records: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_snap_line_read_match c:p_store_head_address c:p_snap_store_buf_* c:p_snap_ep_meta_0 c:p_snap_ep_meta_1 c:p_snap_ep_meta_3 c:p_snap_ep_meta_5 c:p_snap_ep_meta_6 c:p_snap_line_class c:p_snap_line_records c:p_snap_line_grant_sector c:p_snap_line_grant_held c:p_snap_line_grant_pair c:p_snap_line_twin_owed c:p_snap_line_acquire_pair c:p_snap_line_acquire_zero c:p_snap_line_selected_record c:p_snap_line_look c:p_snap_line_look_twin c:p_snap_line_last_scalar c:p_snap_line_twin_pending c:p_snap_line_lower c:p_snap_line_twin c:p_snap_line_upper c:p_snap_line_shape c:p_snap_line_cache c:p_snap_store_distinct_0 c:p_snap_store_distinct_1 c:p_snap_store_distinct_2 c:p_snap_store_distinct_3 c:p_snap_store_distinct_4 c:p_snap_store_distinct_5 c:p_snap_store_distinct_7 c:p_snap_local_cons_0 c:p_snap_local_cons_1 c:p_snap_local_cons_2 c:p_snap_active_sticky c:p_snap_line_pair_distinct c:p_snap_line_pair_sample c:p_snap_line_pair_acquire c:p_snap_line_order c:p_snap_line_path c:p_snap_arr_cons_0 c:p_snap_arr_cons_1 c:p_snap_arr_cons_2 c:p_snap_arr_cons_3 c:p_snap_arr_cons_4 c:p_snap_arr_cons_5 c:p_snap_arr_cons_8 c:p_snap_arr_cons_9 c:p_snap_arr_cons_10 c:p_snap_arr_cons_11 c:p_gl_freeze_op c:p_gl_way_range %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+records: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
+records: chformal -assert2assume c:p_snap_line_read_match
+records: chformal -assert2assume c:p_snap_active_sticky c:p_snap_arr_cons_0 c:p_snap_arr_cons_1 c:p_snap_arr_cons_2 c:p_snap_arr_cons_3 c:p_snap_arr_cons_4 c:p_snap_arr_cons_5 c:p_snap_arr_cons_8 c:p_snap_arr_cons_9 c:p_snap_arr_cons_10 c:p_snap_arr_cons_11 c:p_snap_ep_meta_3 c:p_gl_freeze_op c:p_gl_way_range
+records: select -assert-count 43 t:$check r:FLAVOR=assert %i
 # The proof stages share one model: read and local ownership (owned_prove), an
 # independent registered read/store match identity (match_prove), array
-# consistency for 64-byte lines (array_prove), snapshot, store-record and
-# twin ownership (snapshot_prove), and finally
+# consistency (array_prove), store-record and twin ownership (records_prove),
+# and the remaining snapshot facts (snapshot_prove) for 64-byte lines, then
 # per-sector grant ownership (prove). Each assumes only earlier results.
 matches: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_snap_line_read_match %d
 matches: select -assert-count 1 t:$check r:FLAVOR=assert %i
@@ -97,9 +107,11 @@ theorem: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_wr
 theorem: chformal -assert2assume c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* c:p_store_head_address c:p_block_zero_exact
 snapshot: chformal -assert2assume c:p_snap_line_read_match
 snapshot_prove: chformal -assert2assume c:p_snap_active_sticky c:p_snap_arr_cons_0 c:p_snap_arr_cons_1 c:p_snap_arr_cons_2 c:p_snap_arr_cons_3 c:p_snap_arr_cons_4 c:p_snap_arr_cons_5 c:p_snap_arr_cons_8 c:p_snap_arr_cons_9 c:p_snap_arr_cons_10 c:p_snap_arr_cons_11 c:p_snap_ep_meta_3 c:p_gl_freeze_op c:p_gl_way_range
-snapshot_prove: select -assert-count 68 t:$check r:FLAVOR=assert %i
+snapshot_prove: chformal -assert2assume c:p_store_head_address c:p_snap_store_buf_* c:p_snap_ep_meta_0 c:p_snap_ep_meta_1 c:p_snap_ep_meta_5 c:p_snap_ep_meta_6 c:p_snap_line_class c:p_snap_line_records c:p_snap_line_grant_sector c:p_snap_line_grant_held c:p_snap_line_grant_pair c:p_snap_line_twin_owed c:p_snap_line_acquire_pair c:p_snap_line_acquire_zero c:p_snap_line_selected_record c:p_snap_line_look c:p_snap_line_look_twin c:p_snap_line_last_scalar c:p_snap_line_twin_pending c:p_snap_line_lower c:p_snap_line_twin c:p_snap_line_upper c:p_snap_line_shape c:p_snap_line_cache c:p_snap_store_distinct_0 c:p_snap_store_distinct_1 c:p_snap_store_distinct_2 c:p_snap_store_distinct_3 c:p_snap_store_distinct_4 c:p_snap_store_distinct_5 c:p_snap_store_distinct_7 c:p_snap_local_cons_0 c:p_snap_local_cons_1 c:p_snap_local_cons_2 c:p_snap_line_pair_distinct c:p_snap_line_pair_sample c:p_snap_line_pair_acquire c:p_snap_line_order c:p_snap_line_path
+snapshot_prove: select -assert-count 25 t:$check r:FLAVOR=assert %i
 snapshot_prove_32: select -assert-count 80 t:$check r:FLAVOR=assert %i
-snapshot: select -assert-count 25 c:p_snap_line_* t:$check %i r:FLAVOR=assert %i
+snapshot_prove: select -assert-count 2 c:p_snap_line_* t:$check %i r:FLAVOR=assert %i
+snapshot_prove_32: select -assert-count 25 c:p_snap_line_* t:$check %i r:FLAVOR=assert %i
 owned: select -assert-count 5 c:p_owned_line_* t:$check %i r:FLAVOR=assert %i
 theorem: select -assert-count 26 t:$check r:FLAVOR=assert %i
 theorem: select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i
