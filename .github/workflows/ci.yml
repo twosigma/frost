@@ -1836,7 +1836,7 @@ jobs:
             budget_convention: allowances
             pytest_filter: coh_l1d_store_payload_bmc
             timeout_minutes: 55
-          # The remaining store tasks allow 250 minutes; with ten minutes
+          # The remaining store tasks allow 255 minutes; with ten minutes
           # of setup they stay below 80% of their 350-minute job.
           - shard: Coherence L1D data stores
             budget_convention: allowances
@@ -2328,7 +2328,9 @@ jobs:
             timeout_minutes: 150
           - shard: Frontend and predictor
             budget_convention: allowances
-            pytest_filter: (predictor_fetch_contract and not predictor_fetch_contract_cover_backing) or test_predictor_mutations
+            pytest_filter: >-
+              (predictor_fetch_contract and not predictor_fetch_contract_cover_backing) or
+              test_predictor_mutations
             timeout_minutes: 165
           # Four tasks at 600 seconds plus 600 seconds of setup fit below
           # 80% of this job's allowance.

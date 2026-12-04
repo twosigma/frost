@@ -924,9 +924,9 @@ allowances); and three withdrawn-put jobs
 (330 minutes), the multi-endpoint word tasks two to a job (330 minutes each),
 the store payload task alone (55 minutes), the other three store payload and
 grant tasks (350 minutes), and the four-way data task (270 minutes). Their
-task allowances sum to 340, 310, 310, 30, 250 and 250 minutes, respectively.
+task allowances sum to 340, 310, 310, 30, 255 and 250 minutes, respectively.
 The store payload job and remaining store-data job use 40 of 55 minutes and
-260 of 350 minutes with setup, both below 80%.
+265 of 350 minutes with setup, both below 80%.
 The L1D and bridges job runs the remaining L1D tasks and AXI bridge targets
 with a 350-minute limit. The scheduled local real-array checks run in
 three parallel jobs: `coh_l1d_local_data_bmc` checks arbitrary-byte
