@@ -1641,12 +1641,19 @@ log lines. SymbiYosys writes logs and any counterexample trace to
 git ignores. Formal values are two-state, so these checks do not cover X or Z
 behavior in simulation.
 
-The `coherence_store_home:cover_wide` and `lq_result_valid` frontend ABC
-commands use `-exe "stdbuf -o0 yosys-abc"`. This flushes replies on the
+The `coherence_store_home:cover_wide`, `lq_result_valid` and `lq_capture`
+frontend ABC commands use `-exe "stdbuf -o0 yosys-abc"`. This flushes replies on the
 interactive pipe and avoids a stalled exchange with Yosys. It changes neither
 the mapping commands nor the solver, assertions, assumptions or bounds. The
 closed script grammar accepts only this exact executable string; arbitrary
 executables and scripts remain rejected.
+
+All seven `lq_capture` and seven `lq_result_valid` parameter cases pass with
+this launch. The 16-entry cases take 89 and 63 seconds with peaks of
+569,532,416 and 554,528,768 bytes; their internal SBY limits are 240 and
+180 seconds. The other cases take at most 24.59 seconds within their unchanged
+90-second SBY limits. Every internal limit exceeds 2.2 times its measurement;
+exact per-case durations and peaks are recorded in the CI budget fixture.
 
 ## Two kinds of target
 

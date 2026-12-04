@@ -8780,7 +8780,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         "abc -g AND, which reads an undefined bit as 0, after cutpoint has cut every flop",
         {
             "coh_lq_capture4_prove coh_lq_capture8_prove coh_lq_capture8_xilinx_prove coh_lq_capture16_prove coh_lq_capture_no_forward_prove coh_lq_capture_no_l0_prove coh_lq_capture_plain_prove": [
-                "abc -g AND"
+                'abc -g AND -exe "stdbuf -o0 yosys-abc"'
             ],
         },
     ),
@@ -11794,7 +11794,13 @@ DONT_CARE_MUTATIONS: list[tuple[str, str, tuple[tuple[str, str], ...]]] = [
     (
         "flag",
         "coherence_store_home",
-        (("compact_covers: abc\n", "compact_covers: abc\ncompact_covers: peepopt\n"),),
+        (
+            (
+                'cover_wide: abc -exe "stdbuf -o0 yosys-abc"\n',
+                'cover_wide: abc -exe "stdbuf -o0 yosys-abc"\n'
+                "compact_covers: peepopt\n",
+            ),
+        ),
     ),
     ("flag", "rs_payload_twin", (("opt_clean\n", "opt_clean\nabc\n"),)),
     (

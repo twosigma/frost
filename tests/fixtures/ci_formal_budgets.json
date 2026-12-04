@@ -2278,8 +2278,9 @@
       "source": "ci-46807564232"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_withdraw_full_stores_bmc]": {
-      "seconds": 2026.0,
-      "source": "local-r4-eight-record"
+      "seconds": 1944.0,
+      "peak_bytes": 909541376,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_withdraw_zero_bmc]": {
       "seconds": 7052.37,
@@ -4563,32 +4564,39 @@
       "source": "ci-46098319719"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture16_prove]": {
-      "seconds": 39.74,
-      "source": "ci-46098319719"
+      "seconds": 89.0,
+      "peak_bytes": 569532416,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture4_prove]": {
-      "seconds": 5.73,
-      "source": "ci-46098319719"
+      "seconds": 17.93,
+      "peak_bytes": 435531776,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture8_prove]": {
-      "seconds": 9.08,
-      "source": "ci-46098319719"
+      "seconds": 19.36,
+      "peak_bytes": 451497984,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture8_xilinx_prove]": {
-      "seconds": 10.64,
-      "source": "ci-46098319719"
+      "seconds": 24.59,
+      "peak_bytes": 465584128,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture_no_forward_prove]": {
-      "seconds": 9.11,
-      "source": "ci-46098319719"
+      "seconds": 23.85,
+      "peak_bytes": 453820416,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture_no_l0_prove]": {
-      "seconds": 8.86,
-      "source": "ci-46098319719"
+      "seconds": 19.76,
+      "peak_bytes": 452509696,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture_plain_prove]": {
-      "seconds": 9.17,
-      "source": "ci-46098319719"
+      "seconds": 18.01,
+      "peak_bytes": 453038080,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_pins_capture_pins_prove]": {
       "seconds": 5.41,
@@ -4773,12 +4781,14 @@
       "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_pins_result_pins_xilinx_prove]": {
-      "seconds": 5.38,
-      "source": "ci-46098319719"
+      "seconds": 17.55,
+      "peak_bytes": 1144483840,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result16_prove]": {
-      "seconds": 36.51,
-      "source": "ci-46098319719"
+      "seconds": 63.0,
+      "peak_bytes": 554528768,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result4_prove]": {
       "seconds": 9.98,
@@ -4786,24 +4796,29 @@
       "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result8_prove]": {
-      "seconds": 7.68,
-      "source": "ci-46098319719"
+      "seconds": 22.23,
+      "peak_bytes": 448593920,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result8_xilinx_prove]": {
-      "seconds": 8.97,
-      "source": "ci-46098319719"
+      "seconds": 23.08,
+      "peak_bytes": 460005376,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result_no_forward_prove]": {
-      "seconds": 7.79,
-      "source": "ci-46098319719"
+      "seconds": 18.81,
+      "peak_bytes": 447168512,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result_no_l0_prove]": {
-      "seconds": 7.98,
-      "source": "ci-46098319719"
+      "seconds": 17.49,
+      "peak_bytes": 448143360,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result_plain_prove]": {
-      "seconds": 7.83,
-      "source": "ci-46098319719"
+      "seconds": 22.77,
+      "peak_bytes": 446803968,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sector_copy_sector_copy_prove]": {
       "seconds": 11.99,
