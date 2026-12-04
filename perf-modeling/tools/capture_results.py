@@ -78,6 +78,30 @@ PERIODIC_CYCLES = 131072
 PERIODIC_BYTES = 2048
 
 
+def set_handler_bound(
+    row: dict[str, Any], count: int, elapsed: int, source: str
+) -> None:
+    """Apply the same duty and reserve requirements to explicit upper bounds."""
+    if elapsed < row["isr_cycles"] or bool(count) != bool(elapsed):
+        raise ValueError("inconsistent interrupt observation")
+    row["interrupts"] = count
+    row["handler_duty_source"] = source
+    row["handler_cycles_upper_bound"] = elapsed
+    row["handler_duty_upper_bound"] = elapsed / row["cycles"]
+    row["handler_steady_duty_upper_bound"] = (
+        elapsed / (count * PERIODIC_CYCLES) if count else None
+    )
+    row["handler_duty_headroom"] = (
+        1 - elapsed * 200 / (count * PERIODIC_CYCLES) if count else None
+    )
+    row["periodic_duty_valid"] = (
+        count > 0
+        and elapsed * 200 < row["cycles"]
+        and elapsed * 250 <= count * PERIODIC_CYCLES
+        and row["refused_starts"] == 0
+    )
+
+
 def read_capture(path: Path) -> dict[str, Any]:
     """Require a successful program and complete, nonzero measured windows."""
     text = path.read_text(errors="replace").replace("\r", "\n")
@@ -168,27 +192,46 @@ def read_capture(path: Path) -> dict[str, Any]:
                 if int(count) or int(elapsed) or row["isr_cycles"]:
                     raise ValueError(f"{path.name}: inconsistent interrupt observation")
                 continue
-            if int(elapsed) < row["isr_cycles"]:
-                raise ValueError(f"{path.name}: inconsistent interrupt observation")
-            row["interrupts"] = int(count)
-            row["handler_cycles_upper_bound"] = int(elapsed)
-            row["handler_duty_upper_bound"] = int(elapsed) / row["cycles"]
-            # Normalize by complete periods so partial edges cannot supply margin.
-            row["handler_steady_duty_upper_bound"] = (
-                int(elapsed) / (int(count) * PERIODIC_CYCLES) if int(count) else None
-            )
-            row["handler_duty_headroom"] = (
-                1 - int(elapsed) * 200 / (int(count) * PERIODIC_CYCLES)
-                if int(count)
-                else None
-            )
-            row["periodic_duty_valid"] = (
-                int(count) > 0
-                and row["handler_duty_upper_bound"] < 0.005
-                # Reserve at least 20% of the 0.5% budget for service variation.
-                and int(elapsed) * 250 <= int(count) * PERIODIC_CYCLES
-                and row["refused_starts"] == 0
-            )
+            set_handler_bound(row, int(count), int(elapsed), "retirement_observer")
+    duty = re.findall(
+        r"^CAPTURE_DUTY kernel=(\w+) method=deadline_resume_v1 "
+        r"interrupts=(\d+) cycles=(\d+) clock_ok=1$",
+        text,
+        re.M,
+    )
+    duty_lines = re.findall(r"^CAPTURE_DUTY[^\n]*", text, re.M)
+    periodic_rows = [row for row in records if "_dmap" in row["kernel"]]
+    if duty_lines:
+        if len(duty_lines) != len(duty) or [item[0] for item in duty] != [
+            row["kernel"] for row in periodic_rows
+        ]:
+            raise ValueError(f"{path.name}: incomplete or invalid firmware duty bounds")
+        for row, (_, count, elapsed) in zip(periodic_rows, duty):
+            if interrupts:
+                if row["interrupts"] != int(count):
+                    raise ValueError(
+                        f"{path.name}: firmware and observer counts differ"
+                    )
+                row["observer_handler_cycles_upper_bound"] = row[
+                    "handler_cycles_upper_bound"
+                ]
+            set_handler_bound(row, int(count), int(elapsed), "deadline_resume_v1")
+    requests = re.findall(
+        r"^CAPTURE_IRQ window=(\d+) interrupts=(\d+) cycles=(\d+)$", text, re.M
+    )
+    if requests:
+        if [int(item[0]) for item in requests] != list(range(len(records))):
+            raise ValueError(f"{path.name}: incomplete request observations")
+        for row, (_, count, elapsed) in zip(records, requests):
+            if "_dmap" not in row["kernel"]:
+                if int(count) or int(elapsed):
+                    raise ValueError(f"{path.name}: unexpected timer request")
+                continue
+            if int(count) != row.get("interrupts"):
+                raise ValueError(f"{path.name}: request and handler counts differ")
+            row["observed_request_cycles"] = int(elapsed)
+            if duty and row["handler_cycles_upper_bound"] < int(elapsed):
+                raise ValueError(f"{path.name}: firmware bound misses interrupt work")
     windows = re.findall(r"^CAPTURE_WINDOW window=(\d+) instret=(\d+)$", text, re.M)
     quiet = re.findall(r"^CAPTURE_QUIESCENT checks=(\d+)$", text, re.M)
     if windows or quiet:
@@ -243,6 +286,15 @@ def read_capture(path: Path) -> dict[str, Any]:
         "dma_len_shift": dma_len_shift,
         "periodic_period": PERIODIC_CYCLES if periodic else None,
         "periodic_bytes": PERIODIC_BYTES if periodic else None,
+        "periodic_measurement": (
+            "deadline_resume_v1"
+            if duty
+            else "retirement_observer"
+            if interrupts
+            else "body_only"
+        )
+        if periodic
+        else None,
         "framing": 2,
         "quiescent_checks": int(quiet[0]) if quiet else None,
         "records": records,
@@ -264,14 +316,26 @@ def summarize(captures: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "latency",
             )
         )
-        setting += (capture.get("periodic_period"), capture.get("periodic_bytes"))
+        setting += (
+            capture.get("periodic_period"),
+            capture.get("periodic_bytes"),
+            capture.get("periodic_measurement"),
+        )
         for row in capture["records"]:
             groups[(*setting, row["kernel"])].append(row["cycles"])
     result = []
     for setting, values in sorted(groups.items(), key=lambda item: str(item[0])):
-        application, shift, mask, dma_len_shift, latency, period, burst, kernel = (
-            setting
-        )
+        (
+            application,
+            shift,
+            mask,
+            dma_len_shift,
+            latency,
+            period,
+            burst,
+            method,
+            kernel,
+        ) = setting
         median = statistics.median(values)
         spread = (max(values) - min(values)) / median
         result.append(
@@ -282,6 +346,7 @@ def summarize(captures: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "dma_len_shift": dma_len_shift,
                 "periodic_period": period,
                 "periodic_bytes": burst,
+                "periodic_measurement": method,
                 "kernel": kernel,
                 "latency": latency,
                 "runs": len(values),

@@ -42,6 +42,14 @@ static volatile uint64_t isr_cycles;
 static volatile uint32_t refused_starts, completed_lines, trap_failure, periodic_started;
 #if COPY_PAIR_KERNELS & (1u << 7)
 static uint64_t next_tick;
+static volatile uint32_t interrupt_count;
+static uint32_t observed_interrupts;
+static uint64_t first_deadline, duty_cycles;
+static int64_t clock_offset_low, clock_offset_high;
+static struct {
+    uint64_t cycles;
+    uint32_t interrupts, clock_ok;
+} duty_result[2];
 #endif
 static capture_result_t result[2];
 static unsigned failures;
@@ -91,6 +99,63 @@ __attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void
         dma_engine_start();
     }
     isr_cycles += rdcycle64() - start;
+    ++interrupt_count;
+}
+
+/* A checkpoint executes in the interrupted context after MRET. Its interval
+ * starts no later than the timer deadline, so it includes pending entry,
+ * save/restore and return recovery, plus ordinary work before this checkpoint.
+ * A new interrupt during collection is left for the next checkpoint. */
+static inline __attribute__((always_inline)) void periodic_observe(void)
+{
+    uint32_t completed = interrupt_count;
+    if (completed != observed_interrupts) {
+        uint64_t end = rdcycle64();
+        do {
+            uint64_t deadline = first_deadline + (uint64_t) observed_interrupts * PERIODIC_CYCLES;
+            if (end < deadline)
+                trap_failure = 1;
+            else
+                duty_cycles += end - deadline;
+            ++observed_interrupts;
+        } while (observed_interrupts != completed);
+    }
+}
+
+__attribute__((noipa)) static void
+periodic_copy(volatile uint64_t *dst, volatile uint64_t *src, uint32_t words)
+{
+    for (uint32_t i = 0; i < words; i += 4) {
+        uint64_t a = src[i], b = src[i + 1], c = src[i + 2], d = src[i + 3];
+        dst[i] = a;
+        dst[i + 1] = b;
+        dst[i + 2] = c;
+        dst[i + 3] = d;
+        periodic_observe();
+    }
+}
+
+__attribute__((noipa)) static uint64_t
+periodic_read(volatile uint64_t *src, uint32_t words, uint32_t step)
+{
+    uint64_t a = 0, b = 0, c = 0, d = 0;
+    for (uint32_t i = 0; i < words; i += 4 * step) {
+        a += src[i];
+        b += src[i + step];
+        c += src[i + 2 * step];
+        d += src[i + 3 * step];
+        periodic_observe();
+    }
+    return a + b + c + d;
+}
+
+static unsigned periodic_clock_check(void)
+{
+    uint64_t before = rdcycle64(), time = rdtime64(), after = rdcycle64();
+    /* These intervals contain the fixed cycle-minus-time offset when both
+     * clocks advance once per cycle. Reject other clock ratios or rewrites. */
+    return (int64_t) (before - time) <= clock_offset_high &&
+           (int64_t) (after - time) >= clock_offset_low;
 }
 #endif
 
@@ -117,7 +182,13 @@ static void dma_begin(unsigned mode)
         dma_engine_start();
 #if COPY_PAIR_KERNELS & (1u << 7)
     if (mode == 2) {
-        next_tick = rdmtime() + PERIODIC_CYCLES;
+        interrupt_count = observed_interrupts = 0;
+        duty_cycles = 0;
+        uint64_t before = rdcycle64(), time = rdtime64(), after = rdcycle64();
+        clock_offset_low = (int64_t) (before - time);
+        clock_offset_high = (int64_t) (after - time);
+        first_deadline = before + PERIODIC_CYCLES;
+        next_tick = time + PERIODIC_CYCLES;
         set_timer_cmp(next_tick);
         csr_write_imm(0x305, (uintptr_t) timer_handler);
         __asm__ volatile("csrs mie,%0\ncsrs mstatus,%1" ::"r"(0x80), "r"(8) : "memory");
@@ -168,7 +239,19 @@ static void run(const char *first,
         uint64_t start = rdcycle64();
         pair_window_begin();
         uintptr_t s = src + half * bytes, d = dst + half * bytes;
-        if (kind == Copy)
+#if COPY_PAIR_KERNELS & (1u << 7)
+        if (mode == 2) {
+            if (kind == Copy)
+                periodic_copy((volatile uint64_t *) d, (volatile uint64_t *) s, bytes / 8);
+            else
+                capture_sink = periodic_read((volatile uint64_t *) s,
+                                             bytes / 8,
+                                             kind == Read       ? 1
+                                             : kind == Stride16 ? 2
+                                                                : 4);
+        } else
+#endif
+            if (kind == Copy)
             capture_copy((volatile uint64_t *) d, (volatile uint64_t *) s, bytes / 8);
         else if (kind == Write)
             capture_write((volatile uint64_t *) d, bytes / 8);
@@ -184,8 +267,21 @@ static void run(const char *first,
          * measured interval, while status/abort/drain follows the snapshot. */
         if (mode)
             __asm__ volatile("csrc mstatus,%0\ncsrc mie,%1" ::"r"(8), "r"(0x80) : "memory");
+#if COPY_PAIR_KERNELS & (1u << 7)
+        if (mode == 2)
+            periodic_observe();
+#endif
         r->cycles = rdcycle64() - start;
         capture_end_sample(r);
+#if COPY_PAIR_KERNELS & (1u << 7)
+        if (mode == 2) {
+            duty_result[half].cycles = duty_cycles;
+            duty_result[half].interrupts = observed_interrupts;
+            duty_result[half].clock_ok = periodic_clock_check();
+            if (!duty_result[half].clock_ok || observed_interrupts != interrupt_count)
+                ++failures;
+        }
+#endif
         dma_end(mode, r);
         capture_end_read(r);
         if (!r->cycles)
@@ -202,6 +298,15 @@ static void run(const char *first,
             moved = payload * 8;
 #endif
         capture_print(half ? second : first, payload, moved, &result[half]);
+#if COPY_PAIR_KERNELS & (1u << 7)
+        if (mode == 2)
+            uart_printf("CAPTURE_DUTY kernel=%s method=deadline_resume_v1 interrupts=%u cycles=%lu "
+                        "clock_ok=%u\n",
+                        half ? second : first,
+                        duty_result[half].interrupts,
+                        (unsigned long) duty_result[half].cycles,
+                        duty_result[half].clock_ok);
+#endif
         if (kind == Copy || kind == Write)
             failures += capture_check(dst + half * bytes, src + half * bytes, bytes, kind == Copy);
     }
