@@ -92,54 +92,31 @@ dot_su8:
     ret
     .size   dot_su8, . - dot_su8
 
-// int16 x int16 into int64
+// int16 x int16 into int64, with m4 inputs and m8 widening products.
     .globl  dot_i16
     .type   dot_i16, @function
 dot_i16:
     beqz    a2, .Li16_zero
-    vsetvli t0, zero, e16, m1, ta, ma
-    vmv.v.i v31, 0
-    bgeu    a2, t0, .Li16_first
-    vsetvli t0, a2, e16, m1, ta, ma
-.Li16_first:
+    vsetivli zero, 1, e64, m1, ta, ma
+    vmv.s.x v31, zero
+.Li16_strip:
+    vsetvli t0, a2, e16, m4, ta, ma
     vle16.v v0, (a0)
-    vle16.v v1, (a1)
-    vwmul.vv v4, v0, v1
-    slli    t1, t0, 1
-    add     a0, a0, t1
-    add     a1, a1, t1
+    vle16.v v4, (a1)
+    vwmul.vv v8, v0, v4
+    vsetvli zero, t0, e32, m8, ta, ma
+    vwredsum.vs v31, v8, v31
+    sh1add  a0, t0, a0
+    sh1add  a1, t0, a1
     sub     a2, a2, t0
-    bltu    a2, t0, .Li16_single
-    // Two full m1 strips occupy adjacent m2 product groups, forming m4.
-    vle16.v v0, (a0)
-    vle16.v v1, (a1)
-    vwmul.vv v6, v0, v1
-    sub     a2, a2, t0
-    slli    t2, t0, 1
-    vsetvli zero, t2, e32, m4, ta, ma
-    vwredsum.vs v31, v4, v31
-    beqz    a2, .Li16_done
-    add     a0, a0, t1
-    add     a1, a1, t1
-    j       .Li16_next
-.Li16_single:
-    vsetvli zero, t0, e32, m2, ta, ma
-    vwredsum.vs v31, v4, v31
-    beqz    a2, .Li16_done
-.Li16_next:
-    bgeu    a2, t0, .Li16_retype
-    mv      t0, a2
-.Li16_retype:
-    vsetvli zero, t0, e16, m1, ta, ma
-    j       .Li16_first
-.Li16_done:
+    bnez    a2, .Li16_strip
     vsetivli zero, 1, e64, m1, ta, ma
     vmv.x.s a0, v31
     ret
 .Li16_zero:
-    li a0, 0
+    li      a0, 0
     ret
-    // Keep downstream code placement stable while changing this loop.
+    // Preserve following entry addresses while grouping widening products.
     .org dot_i16 + 120, 0
     .size   dot_i16, . - dot_i16
 
@@ -332,47 +309,169 @@ dot_i64_vmacc:
     DOT_GROUP dot_i16_m4, 16, 1, 4, 8, 32, 64, vwmul.vv, vwredsum.vs
     DOT_GROUP dot_i32_m4, 32, 2, 4, 8, 64, 64, vwmul.vv, vredsum.vs
 
-// Two lane accumulators, modulo 2^SEW. Configure once for full strips, then
-// shrink only for the final tail. Reduce only the initialized active lanes.
+// Two lane accumulators, modulo 2^SEW. Seed full strips from products;
+// only a partial second strip needs zeroed tails before its first multiply.
+    .macro ACC2_ADVANCE shift, count=t0
+    .if \shift == 0
+    add a0, a0, \count
+    add a1, a1, \count
+    .elseif \shift == 1
+    sh1add a0, \count, a0
+    sh1add a1, \count, a1
+    .elseif \shift == 2
+    sh2add a0, \count, a0
+    sh2add a1, \count, a1
+    .else
+    sh3add a0, \count, a0
+    sh3add a1, \count, a1
+    .endif
+    .endm
     .macro DOT_ACC2 name, sew, shift, group
     .globl \name
     .type \name, @function
 \name:
-    beqz a2, 5f
+    .option push
+    .option norelax
+    .if \group == 4
+    beqz a2, 9f
+    vsetvli t0, zero, e\sew, m4, tu, ma
+    slli t1, t0, 1
+    beq a2, t1, 1f
+    j .Lacc2_checked_\name
+1:  or a4, a0, a1
+    andi a4, a4, 7
+    beqz a4, 2f
+    j .Lacc2_checked_\name
+2:  vl8re64.v v0, (a0)
+    vl8re64.v v8, (a1)
+    vmv.s.x v20, zero
+    vmul.vv v16, v0, v8
+    vmul.vv v24, v4, v12
+    vadd.vv v16, v16, v24
+    vredsum.vs v20, v16, v20
+    vmv.x.s a0, v20
+    ret
+9:  li a0, 0
+    ret
+    .elseif \group == 8
+    beqz a2, 9f
+    vsetvli t0, a2, e\sew, m8, tu, ma
+    vle\sew\().v v0, (a0)
+    vle\sew\().v v8, (a1)
+    vmul.vv v16, v0, v8
+    sub a2, a2, t0
+    beqz a2, 6f
+    mv a3, t0
+    j .Lacc2_after_first_\name
+6:  vmv.s.x v24, zero
+    vredsum.vs v0, v16, v24
+    vmv.x.s a0, v0
+    ret
+9:  li a0, 0
+    ret
+    .else
+    j \name\()_body
+    .endif
+    // Preserve every following entry while the implementation grows separately.
+    .org \name + 112, 0
+    .option pop
+    .size \name, . - \name
+#ifdef VSTR_STABLE_LAYOUT
+    .pushsection .vdot_acc2,"ax",@progbits
+#else
+    .pushsection .text.dot_acc2,"ax",@progbits
+#endif
+    .balign 4
+    .globl \name\()_body
+    .hidden \name\()_body
+    .type \name\()_body, @function
+\name\()_body:
+    beqz a2, 9f
+    .if \group == 4
+    vsetvli t0, zero, e\sew, m4, tu, ma
+    slli t1, t0, 1
+.Lacc2_checked_\name:
+    bltu a2, t1, 0f
+    mv a3, t0
+    vl8re\sew\().v v0, (a0)
+    vl8re\sew\().v v8, (a1)
+    vmul.vv v16, v0, v8
+    vmul.vv v24, v4, v12
+    sub a2, a2, t1
+    beqz a2, 7f
+    ACC2_ADVANCE \shift, t1
+    bgeu a2, t0, 2f
+    vsetvli t0, a2, e\sew, m4, tu, ma
+    j 2f
+0:
+    .endif
     vsetvli t0, a2, e\sew, m\group, tu, ma
     mv a3, t0
-    vmv.v.i v16, 0
-    vmv.v.i v24, 0
-1:  vle\sew\().v v0, (a0)
+    vle\sew\().v v0, (a0)
     vle\sew\().v v8, (a1)
-    vmacc.vv v16, v0, v8
-    slli t1, t0, \shift
-    add a0, a0, t1
-    add a1, a1, t1
+    vmul.vv v16, v0, v8
     sub a2, a2, t0
-    beqz a2, 4f
+    beqz a2, 6f
+.Lacc2_after_first_\name:
+    ACC2_ADVANCE \shift
+    bgeu a2, t0, 1f
+    vmv.v.i v24, 0
+    vsetvli t0, a2, e\sew, m\group, tu, ma
+1:
+    .if \group == 8
+    vle\sew\().v v0, (a0)
+    vle\sew\().v v8, (a1)
+    vmul.vv v24, v0, v8
+    .else
+    vle\sew\().v v4, (a0)
+    vle\sew\().v v12, (a1)
+    vmul.vv v24, v4, v12
+    .endif
+    sub a2, a2, t0
+    beqz a2, 7f
+    ACC2_ADVANCE \shift
     bgeu a2, t0, 2f
     vsetvli t0, a2, e\sew, m\group, tu, ma
 2:  vle\sew\().v v0, (a0)
     vle\sew\().v v8, (a1)
-    vmacc.vv v24, v0, v8
-    slli t1, t0, \shift
-    add a0, a0, t1
-    add a1, a1, t1
+    vmacc.vv v16, v0, v8
     sub a2, a2, t0
-    beqz a2, 4f
-    bgeu a2, t0, 1b
+    beqz a2, 7f
+    ACC2_ADVANCE \shift
+    bgeu a2, t0, 3f
     vsetvli t0, a2, e\sew, m\group, tu, ma
-    j 1b
-4:  vsetvli zero, a3, e\sew, m\group, ta, ma
+3:
+    .if \group == 8
+    vle\sew\().v v0, (a0)
+    vle\sew\().v v8, (a1)
+    vmacc.vv v24, v0, v8
+    .else
+    vle\sew\().v v4, (a0)
+    vle\sew\().v v12, (a1)
+    vmacc.vv v24, v4, v12
+    .endif
+    sub a2, a2, t0
+    beqz a2, 7f
+    ACC2_ADVANCE \shift
+    bgeu a2, t0, 2b
+    vsetvli t0, a2, e\sew, m\group, tu, ma
+    j 2b
+7:  vsetvli zero, a3, e\sew, m\group, ta, ma
     vadd.vv v16, v16, v24
-    vmv.s.x v0, zero
+8:  vmv.s.x v0, zero
     vredsum.vs v0, v16, v0
     vmv.x.s a0, v0
     ret
-5:  li a0, 0
+6:  vmv.s.x v24, zero
+    vredsum.vs v0, v16, v24
+    vmv.x.s a0, v0
     ret
-    .size \name, . - \name
+9:  li a0, 0
+    ret
+    .size \name\()_body, . - \name\()_body
+    // Fixed body slots keep later implementations independent of code growth.
+    .org \name\()_body + 512, 0
+    .popsection
     .endm
     DOT_ACC2 dot_i8_acc2_m2, 8, 0, 2
     DOT_ACC2 dot_i16_acc2_m2, 16, 1, 2

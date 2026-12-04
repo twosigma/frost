@@ -156,7 +156,7 @@
       "nic_loopback_sram_macros": 1246,
       "nic_rate": 494,
       "nic_sg_loopback": 1657,
-      "node_reuse_test": 3805,
+      "node_reuse_test": 2528,
       "ns16550_irq_console_test": 13,
       "ns16550_test": 41,
       "odd_halfword_pred_test": 180,
@@ -202,6 +202,7 @@
       "spanning_test": 29,
       "sprintf_test": 536,
       "sscofpmf_test": 430,
+      "ssstateen_test": 900,
       "sstc_test": 130,
       "sstvala_fault_test": 319,
       "sstvala_test": 969,
@@ -1586,7 +1587,28 @@
       "vec_string_prefix_strings_78_79_v512": 690,
       "vec_string_prefix_strings_80_80_v128": 360,
       "vec_string_prefix_strings_80_80_v256": 360,
-      "vec_string_prefix_strings_80_80_v512": 360
+      "vec_string_prefix_strings_80_80_v512": 360,
+      "vec_string_dispatch_0_128_v128": 2400,
+      "vec_string_dispatch_0_128_v256": 2400,
+      "vec_string_dispatch_0_128_v512": 2400,
+      "vec_string_dispatch_129_257_v128": 2400,
+      "vec_string_dispatch_129_257_v256": 2400,
+      "vec_string_dispatch_129_257_v512": 2400,
+      "vec_string_dispatch_258_260_v128": 2400,
+      "vec_string_dispatch_258_260_v256": 2400,
+      "vec_string_dispatch_258_260_v512": 2400,
+      "vec_string_dispatch_261_265_v128": 2400,
+      "vec_string_dispatch_261_265_v256": 2400,
+      "vec_string_dispatch_261_265_v512": 2400,
+      "vec_string_dispatch_266_385_v128": 2400,
+      "vec_string_dispatch_266_385_v256": 2400,
+      "vec_string_dispatch_266_385_v512": 2400,
+      "vec_string_dispatch_386_511_v128": 2400,
+      "vec_string_dispatch_386_511_v256": 2400,
+      "vec_string_dispatch_386_511_v512": 2400,
+      "vec_string_dispatch_512_513_v128": 2400,
+      "vec_string_dispatch_512_513_v256": 2400,
+      "vec_string_dispatch_512_513_v512": 2400
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -1707,7 +1729,7 @@
       "nic_loopback": 381,
       "nic_rate": 111,
       "nic_sg_loopback": 624,
-      "node_reuse_test": 2326,
+      "node_reuse_test": 1448,
       "ns16550_irq_console_test": 12,
       "ns16550_test": 29,
       "odd_halfword_pred_test": 120,
@@ -1747,6 +1769,7 @@
       "spanning_test": 21,
       "sprintf_test": 930,
       "sscofpmf_test": 255,
+      "ssstateen_test": 1200,
       "sstc_test": 84,
       "sstvala_fault_test": 133,
       "sstvala_test": 329,
@@ -1909,7 +1932,13 @@
       "Vector strings 045": 600,
       "Vector strings 046": 600,
       "Vector strings 047": 600,
-      "Vector strings 048": 600
+      "Vector strings 048": 600,
+      "Vector strings 049": 600,
+      "Vector strings 050": 600,
+      "Vector strings 051": 600,
+      "Vector strings 052": 600,
+      "Vector strings 053": 600,
+      "Vector strings 054": 600
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -2021,6 +2050,22 @@
   ],
   "projection_notes": {
     "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. The expanded 87-pair/70-variant program reserves 1800 seconds each for VLEN128/256, 2200 for VLEN512 and 500 seconds overhead: 6300 total.",
+    "ssstateen_test": "Reserve 900 seconds for BRAM and 1200 for DDR for the state-enable CSR matrix. These are conservative planning estimates; replace them with hosted measurements.",
     "RVA23 privilege properties": "Both programs use unpinned job-seeded DDR settings in ordinary CI. Each per-program/tier allowance is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs."
-  }
+  },
+  "hosted_measurements": [
+    {
+      "program": "node_reuse_test",
+      "description": "Maximum successful whole-job durations from six main runs, including setup, retained conservatively as program measurements. Planned seconds round up a 2.2x allowance.",
+      "measured_seconds": {
+        "bram": 1149,
+        "ddr": 658
+      },
+      "allowance_multiplier": 2.2,
+      "source_jobs": {
+        "bram": "https://github.com/twosigma/frost/actions/runs/46250641013/job/141666753050",
+        "ddr": "https://github.com/twosigma/frost/actions/runs/46467959797/job/142052077131"
+      }
+    }
+  ]
 }

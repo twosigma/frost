@@ -31,7 +31,7 @@ KNOWN_SLOWER = BENCH / "known_slower.json"
 ADDED_BASELINE = BENCH / "added_pairs.json"
 ADDED_SLOWER = BENCH / "added_known_slower.json"
 VARIANTS = BENCH / "variants.json"
-# Membership is fixed: nine early exits and ninety short-input comparisons.
+# Strict early exits and bounded crossover comparisons have fixed membership.
 EARLY_EXIT_NAMES = frozenset({"strlen_empty", "strcpy_empty", "memcmp_first_256"})
 CROSSOVER_NAMES = frozenset(
     f"{routine}_{size}"
@@ -49,7 +49,7 @@ CROSSOVER_NAMES = frozenset(
     )
     for size in (16, 32, 64)
 )
-BOUNDED_NAMES = EARLY_EXIT_NAMES | CROSSOVER_NAMES
+BOUNDED_NAMES = CROSSOVER_NAMES
 EARLY_EXIT_BOUND = 32
 PROTECTED_VARIANTS = frozenset(
     {
@@ -132,6 +132,8 @@ def read_exceptions(
         if len(names) != len(set(names)):
             raise ValueError(f"duplicate exception at VLEN {width}")
         result.update((name, width) for name in names)
+    if not historical and any(name in EARLY_EXIT_NAMES for name, _ in result):
+        raise ValueError("early-exit pairs cannot be known-slower entries")
     if not historical and any(name in BOUNDED_NAMES for name, _ in result):
         raise ValueError("bounded pairs cannot be known-slower entries")
     invalid = result - initial_exceptions(baseline)
@@ -244,6 +246,9 @@ def check_output(
         label = (
             f"{pair[0]}/VLEN{pair[1]} (vector {counts.vector}, scalar {counts.scalar})"
         )
+        if pair[0] in EARLY_EXIT_NAMES and pair in exceptions:
+            failures.append(f"early-exit pair cannot be a known-slower entry: {label}")
+            continue
         if pair[0] in BOUNDED_NAMES:
             if pair in exceptions:
                 failures.append(f"bounded pair cannot be a known-slower entry: {label}")

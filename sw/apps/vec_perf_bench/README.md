@@ -24,21 +24,20 @@ CI applies a strict comparison to every ordinary `PAIR`: an unlisted loss or
 tie fails, and a listed pair that now wins fails until its exception is removed.
 A new ordinary workload must win without adding an exception.
 
-The bounded short-input class contains exactly 33 workloads at all three
-widths: `strlen_empty`, `strcpy_empty`, `memcmp_first_256`, and the 30
-16/32/64-byte crossover rows. All 99 comparisons require vector cycles <=
-scalar cycles + 32. The fixed allowance adds seven cycles to the initial
-25-cycle early-exit maximum; a crossover that exceeds it fails. These names
-cannot appear in an ordinary exception list. Membership is explicit, so other lengths and future
-workloads remain strict. The current maximum overhead across all 99 bounded
-comparisons is 30 cycles at VLEN 128, 256 and 512.
+The original `strlen_empty`, `strcpy_empty` and `memcmp_first_256` workloads
+retain main's strict comparison at all three widths. None can use an exception.
+The 30 additional 16/32/64-byte crossover workloads require vector cycles <=
+scalar cycles + 32, giving 90 bounded comparisons. These names cannot appear
+in an ordinary exception list. Other lengths and future workloads remain
+strict. The current maximum overhead across all 90 bounded
+comparisons is 31 cycles across VLEN 128, 256 and 512.
 
 The frozen [baseline](baseline.json) covers 53 workloads at each width,
 measured with one shared compiled boundary.
 It records 118 initial losses (43/38/37). The original
 [known-slower list](known_slower.json) only shrinks from those entries, including
-against the immediate predecessor. The current list has 101 entries
-(38/32/31 by VLEN); `sha256_block_64` left it at all three widths with the
+against the immediate predecessor. The current list has 99 entries
+(37/31/31 by VLEN); `sha256_block_64` left it at all three widths with the
 single-group SHA-256 transfer path, and `memset_256` at VLEN 512 left it when
 it measured below scalar. Recoveries leave in the same change.
 
@@ -49,7 +48,6 @@ The four grouped `PAIR` methods must win strictly. Historical counts and
 coverage cannot be removed or rewritten, and strict rows cannot become
 experimental rows. [variants.json](variants.json) retains the experimental
 roster and allows promotion into strict coverage.
-
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default
 to `origin/main`. An unavailable base is an error. To check explicitly, run
@@ -79,8 +77,26 @@ strided copies; integer sum and maximum; FP32 saxpy and FP64 axpy; FP32 GEMV
 and small GEMM; softmax and layer normalization; popcount; and AES, GHASH,
 GCM, and SHA-256. The string, dot, and crypto routines use the implementations
 from `vec_string`, `vec_dot_int`, `vec_dot_fp`, and `vec_crypto`. The performance
-suite calls these kernels directly; their exhaustive correctness programs
-remain separate.
+suite uses scalar first-byte checks and shares the bulk string routines with
+the correctness program. The callable assembly symbols also perform those
+checks for callers without the header. Exhaustive correctness programs for
+the other kernels remain separate.
+
+The DDR benchmark linker places new string entries and callbacks in
+`.text.vstr_early` after the original code and data. Original string code and
+callback slots remain allocated; weak callback aliases redirect dispatch to
+the new entries. All other code and data retain their original addresses,
+including the global pointer, stack top, and heap bounds. The appended code
+uses the bottom of the DDR stack reservation; a linker assertion leaves at
+least 64 KiB for the stack. The comparison, empty-length, and copy return paths each fit within one
+64-byte fetch line.
+
+Compare a reference image and a candidate with
+`python3 sw/apps/vec_perf_bench/check_layout.py main.elf candidate.elf` inside
+the repository container. It checks every original non-string symbol's address
+and size, the retained string slots, and the bytes of every non-string function
+except retained string callbacks and `bench_workloads`, whose string call relocations change.
+References from before and after the string relocation are supported.
 
 Scalar C is compiled at `-O2`, with automatic vectorization disabled and no
 forced loop unrolling. Its inputs and accumulators are ordinary objects, not volatile
@@ -133,14 +149,28 @@ beyond m4 would exceed the architectural EMUL limit. Integer reductions use
 independent seeds, wrapping and widening MACs use two independent lane sums,
 and full strips reuse vtype setup until the final tail. Initialization and
 final reduction cover only initialized active lanes; tails preserve prior sums.
+Wrapping dots seed their first two strips with products, then accumulate
+alternating strips. A partial second strip starts with zeroed tail lanes;
+full strips need no clearing. A single strip skips the unused second sum.
+Smaller groups alternate disjoint input registers. Two complete m4 strips share whole-register input loads while both products
+and accumulators remain m4. Aligned exact pairs use 64-bit transfers without
+changing the packed input bits; other cases retain narrow loads. Both complete
+strips must fit within the supplied input count. Exact two-strip m4 inputs and single-strip m8 inputs finish
+in the retained entry space without dispatching to the larger loop.
+The original 112-byte entries redirect to separate bodies. The DDR linker
+reserves a fixed area after the string section for those bodies, so their
+growth preserves all earlier entry and data addresses.
 
 `dot_f*_acc2_*` and `dot_f16_wacc2_*` are separately named reassociated FMA
 methods: alternate strips between two lane vectors, add the vectors lane-wise,
 then reduce active lanes **in order**, starting from +0. The other original
 integer loops and the m1 half FMA remove a redundant control transfer
-without changing strips or arithmetic. The original i16 widening method batches
-two full m1 product strips into adjacent m2 groups for one m4 widening
-reduction. Partial strips retain m2 reduction, and the result is still 64-bit.
+without changing strips or arithmetic. The generic i16 widening method uses m4 input groups and m8 product
+groups. Products remain signed 32-bit values and are reduced into one
+64-bit seed; no partial sum is narrowed to the product width. Larger strips
+remove repeated load, multiply and reduction setup while retaining the
+widening multiply/reduce method and its exact result. Zba address updates
+advance by twice the strip length without an intermediate shift.
 Unreachable padding keeps this entry at 120 bytes so unrelated benchmark
 loops keep their placement while this loop is changed. The original ordered
 multiply/reduce rows retain sequential rounding; none becomes unordered. The
@@ -159,27 +189,28 @@ inspection of the executable found no whole-register vector spills.
 The string library keeps scalar copy/set paths through 64 bytes. Naturally
 aligned accesses use bounded words; other alignments use bytes. `memset`
 uses a pointer-end word loop without a length update at every store.
-`memcmp` returns a first-byte mismatch before dispatch. Inputs through 32
-bytes remain scalar; aligned inputs compare whole words and locate the exact
-first differing byte with shifts, while other inputs use bytes. Longer inputs
-compare their first eight bytes in scalar code before vector setup. No
-`memcmp` load extends beyond n.
+Aligned fills from 65 through 256 bytes use four unrolled word stores per
+iteration and bounded word/byte tails. Other large fills retain e8/m8 strips.
+`memcmp` returns a first-byte mismatch before dispatch. Short aligned inputs
+compare bounded words; unaligned inputs through 80 bytes compare bytes.
+Long aligned inputs retain a 256-byte scalar prefix before the vector path.
+Zbb locates the first different unsigned byte, and no load extends beyond n.
 
-`strlen` and `strchr` check bytes 0..64 individually, stopping at NUL or a
-match. `strcpy` retains that 65-byte boundary. Its first-byte check handles
-empty input before alignment or word setup. For aligned pointers, eight-byte
-probes stay within a mapped page. A word is stored only after proving it has
-no NUL; a word containing NUL is copied byte by byte through the terminator.
-This may read bytes after NUL inside the same word, and never stores them.
-Other alignments use an unrolled byte prefix that stops at NUL. These boundaries
-cover the measured 16/32/64 cases at every VLEN.
+The string scans retain main's first-byte checks, then align the input and
+probe eleven naturally aligned words. Byte masks locate NUL or the search byte
+before vector configuration for the measured 16/32/64 inputs. Aligned word
+reads stay inside a mapped page. Copy stores a word only after proving it
+contains no NUL, and copies the final word byte by byte through the terminator.
+Other copy alignments use byte reads and stores through position 80.
+The first fault-only-first strip completes the first 128 bytes, and later
+strips request 128 bytes independently of VLEN.
 
-The first fault-only-first vector strip remains capped at 16 bytes and later
-strips at 64, independently of VLEN. Existing function footprints retain the
-other kernels' locations; the large memset entry/vector block and strcpy
-vector block have identical bytes. The explicit m8 word-copy row retains its
-method and bypasses scalar dispatch. Its first load/store launch before the
-remaining-length branch; m1 stays m1.
+The appended section contains the sweep's memory implementations before the
+string wrappers and bulk routines, so changes to the string prefix keep those
+memory entry addresses fixed. The original memory and string slots remain
+allocated. The explicit m8 word-copy row retains its method and bypasses
+scalar dispatch. Its first load/store launch before the remaining-length
+branch; m1 stays m1.
 
 The string correctness program exercises every early position through 80,
 lengths zero and one, all eight start alignments, starts crossing a mapped
@@ -201,3 +232,7 @@ recording to selected windows, for example `104,105` for SHA-256.
 The markers enclose the counter reads and contribute a small number of extra
 trace cycles, excluded from printed kernel cycles and counted per window.
 Stage occupancy can overlap; do not sum raw occupancies as if they were disjoint latency.
+
+[Merge measurements](merge_performance.json) retain all paired and method rows,
+the common executable and per-width model hashes, and the layout comparison.
+The three original early exits also require strict wins at every width.

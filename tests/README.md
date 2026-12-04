@@ -47,6 +47,12 @@ checks the original compressed encoding in `mtval` for reserved neighbors.
 The decompressor bench compares all 65,536 inputs with a specification oracle
 and the Python predecode mirror.
 
+The `ssstateen_test` application checks all eight Smstateen/Ssstateen CSRs
+in M, S and U, every WARL bit, reset, all write forms, independent SE gates,
+AIA selector permissions, absent H/high halves and denied-write effects.
+Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
+the Interrupts shard for both memory tiers and in the DDR toggle partition.
+
 ## Fast checks
 
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test` and
@@ -1322,7 +1328,7 @@ String correctness runs in regular CI as `vec_string_<part>_v128`,
 `vec_string_<part>_v256` and `vec_string_<part>_v512`. The
 [string partition table](fixtures/vector_string_shards.json) selects a routine,
 length range and, for the dense prefix comparisons, source and direction.
-Each entry requests four simulator workers, capped to the available cores, and
+Each entry uses 4 simulator threads, capped to the available cores, and
 prints its section cycles, check count, case count and case signature.
 Case-local input seeds make a case identical in the combined reference sweep
 and in an independently built piece. `test_string_shards_preserve_every_case`
@@ -1347,8 +1353,9 @@ These are planning ceilings; string correctness limits use measured RTL
 cycles, and the paired performance program has its separate measured
 six-million-cycle limit.
 
-String ceilings use the largest measured complete-program count across the
-three widths, plus 25% and 20,000 cycles, rounded up to 10,000 cycles.
+String cycle ceilings retain the established measurements. New or revised
+ceilings reserve 2.2 times the largest observed complete-program count across
+the three widths, rounded up to 10,000 cycles.
 Each execution allowance covers one case in CI: the program build and the
 simulation, at 2.2 times the largest measured time across the three widths,
 rounded up to 30 seconds. The simulator model is not charged to a case: the
@@ -1369,6 +1376,7 @@ which covers that download.
 | Page-end strings | 1 | 360,000 | 210 |
 | Scalar-prefix boundaries | 421 | 2,760,000 | 1530 |
 | Page-crossing destinations | 2 | 2,060,000 | 1380 |
+| Callable entries and dispatch | 7 | 5,000,000 | 2400 |
 
 Every piece runs at VLEN 128, 256 and 512. The job table sums the allowances
 for all three widths; every row reserves another 600 seconds and remains
@@ -1377,54 +1385,60 @@ checks. These are regular jobs with coverage collection disabled.
 
 | CI job | Pieces | All-width case allowance (s) | Startup reserve (s) | Timeout (min) |
 |---|---:|---:|---:|---:|
-| Vector strings 001 | 2 | 9,090 | 600 | 300 |
+| Vector strings 001 | 2 | 9,270 | 600 | 300 |
 | Vector strings 002 | 2 | 9,270 | 600 | 300 |
-| Vector strings 003 | 3 | 9,270 | 600 | 300 |
-| Vector strings 004 | 3 | 9,270 | 600 | 300 |
-| Vector strings 005 | 3 | 9,270 | 600 | 300 |
-| Vector strings 006 | 3 | 9,090 | 600 | 300 |
-| Vector strings 007 | 4 | 9,270 | 600 | 300 |
-| Vector strings 008 | 4 | 9,270 | 600 | 300 |
-| Vector strings 009 | 4 | 9,270 | 600 | 300 |
-| Vector strings 010 | 5 | 9,270 | 600 | 300 |
-| Vector strings 011 | 5 | 9,270 | 600 | 300 |
-| Vector strings 012 | 5 | 9,270 | 600 | 300 |
-| Vector strings 013 | 5 | 9,270 | 600 | 300 |
-| Vector strings 014 | 5 | 9,270 | 600 | 300 |
-| Vector strings 015 | 6 | 9,270 | 600 | 300 |
-| Vector strings 016 | 6 | 9,270 | 600 | 300 |
-| Vector strings 017 | 6 | 9,270 | 600 | 300 |
-| Vector strings 018 | 6 | 9,000 | 600 | 300 |
-| Vector strings 019 | 7 | 9,270 | 600 | 300 |
-| Vector strings 020 | 7 | 9,270 | 600 | 300 |
-| Vector strings 021 | 7 | 9,180 | 600 | 300 |
-| Vector strings 022 | 8 | 9,270 | 600 | 300 |
-| Vector strings 023 | 8 | 9,270 | 600 | 300 |
-| Vector strings 024 | 8 | 9,270 | 600 | 300 |
-| Vector strings 025 | 9 | 9,270 | 600 | 300 |
-| Vector strings 026 | 9 | 9,270 | 600 | 300 |
-| Vector strings 027 | 9 | 9,270 | 600 | 300 |
-| Vector strings 028 | 10 | 9,270 | 600 | 300 |
-| Vector strings 029 | 10 | 9,270 | 600 | 300 |
-| Vector strings 030 | 10 | 9,090 | 600 | 300 |
-| Vector strings 031 | 10 | 9,000 | 600 | 300 |
-| Vector strings 032 | 10 | 9,000 | 600 | 300 |
-| Vector strings 033 | 11 | 9,270 | 600 | 300 |
-| Vector strings 034 | 12 | 9,270 | 600 | 300 |
-| Vector strings 035 | 12 | 9,270 | 600 | 300 |
-| Vector strings 036 | 12 | 9,270 | 600 | 300 |
-| Vector strings 037 | 13 | 9,270 | 600 | 300 |
-| Vector strings 038 | 13 | 9,270 | 600 | 300 |
-| Vector strings 039 | 13 | 9,270 | 600 | 300 |
-| Vector strings 040 | 14 | 9,180 | 600 | 300 |
-| Vector strings 041 | 15 | 9,270 | 600 | 300 |
-| Vector strings 042 | 16 | 9,270 | 600 | 300 |
-| Vector strings 043 | 17 | 9,180 | 600 | 300 |
-| Vector strings 044 | 17 | 9,180 | 600 | 300 |
-| Vector strings 045 | 20 | 9,180 | 600 | 300 |
-| Vector strings 046 | 20 | 9,000 | 600 | 300 |
-| Vector strings 047 | 21 | 9,180 | 600 | 300 |
-| Vector strings 048 | 14 | 5,040 | 600 | 300 |
+| Vector strings 003 | 2 | 9,270 | 600 | 300 |
+| Vector strings 004 | 2 | 9,270 | 600 | 300 |
+| Vector strings 005 | 2 | 9,270 | 600 | 300 |
+| Vector strings 006 | 2 | 9,180 | 600 | 300 |
+| Vector strings 007 | 2 | 9,180 | 600 | 300 |
+| Vector strings 008 | 2 | 9,090 | 600 | 300 |
+| Vector strings 009 | 2 | 9,270 | 600 | 300 |
+| Vector strings 010 | 3 | 9,270 | 600 | 300 |
+| Vector strings 011 | 3 | 9,270 | 600 | 300 |
+| Vector strings 012 | 3 | 9,270 | 600 | 300 |
+| Vector strings 013 | 3 | 9,090 | 600 | 300 |
+| Vector strings 014 | 4 | 9,270 | 600 | 300 |
+| Vector strings 015 | 4 | 9,270 | 600 | 300 |
+| Vector strings 016 | 4 | 9,270 | 600 | 300 |
+| Vector strings 017 | 5 | 9,270 | 600 | 300 |
+| Vector strings 018 | 5 | 9,270 | 600 | 300 |
+| Vector strings 019 | 5 | 9,270 | 600 | 300 |
+| Vector strings 020 | 6 | 9,270 | 600 | 300 |
+| Vector strings 021 | 6 | 9,270 | 600 | 300 |
+| Vector strings 022 | 6 | 9,270 | 600 | 300 |
+| Vector strings 023 | 6 | 9,180 | 600 | 300 |
+| Vector strings 024 | 7 | 9,270 | 600 | 300 |
+| Vector strings 025 | 7 | 9,270 | 600 | 300 |
+| Vector strings 026 | 7 | 9,270 | 600 | 300 |
+| Vector strings 027 | 8 | 9,270 | 600 | 300 |
+| Vector strings 028 | 8 | 9,270 | 600 | 300 |
+| Vector strings 029 | 8 | 9,270 | 600 | 300 |
+| Vector strings 030 | 8 | 9,090 | 600 | 300 |
+| Vector strings 031 | 9 | 9,270 | 600 | 300 |
+| Vector strings 032 | 9 | 9,270 | 600 | 300 |
+| Vector strings 033 | 10 | 9,270 | 600 | 300 |
+| Vector strings 034 | 10 | 9,270 | 600 | 300 |
+| Vector strings 035 | 10 | 9,270 | 600 | 300 |
+| Vector strings 036 | 10 | 9,000 | 600 | 300 |
+| Vector strings 037 | 10 | 9,000 | 600 | 300 |
+| Vector strings 038 | 10 | 9,000 | 600 | 300 |
+| Vector strings 039 | 11 | 9,090 | 600 | 300 |
+| Vector strings 040 | 12 | 9,270 | 600 | 300 |
+| Vector strings 041 | 12 | 9,270 | 600 | 300 |
+| Vector strings 042 | 12 | 9,180 | 600 | 300 |
+| Vector strings 043 | 13 | 9,270 | 600 | 300 |
+| Vector strings 044 | 13 | 9,270 | 600 | 300 |
+| Vector strings 045 | 13 | 9,000 | 600 | 300 |
+| Vector strings 046 | 15 | 9,270 | 600 | 300 |
+| Vector strings 047 | 15 | 9,180 | 600 | 300 |
+| Vector strings 048 | 17 | 9,180 | 600 | 300 |
+| Vector strings 049 | 17 | 9,180 | 600 | 300 |
+| Vector strings 050 | 18 | 9,000 | 600 | 300 |
+| Vector strings 051 | 20 | 9,000 | 600 | 300 |
+| Vector strings 052 | 20 | 9,000 | 600 | 300 |
+| Vector strings 053 | 23 | 9,090 | 600 | 300 |
+| Vector strings 054 | 3 | 1,080 | 600 | 300 |
 
 <!-- /vector-string-ci-table -->
 
@@ -1921,6 +1935,11 @@ The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
 and none for one that raises none.
+The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
+netlist's stage-9 right-shift amount against signed integer arithmetic for
+FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
+for every head value, including the negative saturation boundary. Run it with
+`./scripts/frost.py run pytest tests/test_yosys_equivalence.py -k vec_fma_normalizing_shift -v`.
 `vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every
 reciprocal-estimate table index, normal and subnormal exponent boundaries,
 special values, flags and the fixed latency.
@@ -2393,7 +2412,7 @@ jobs (140, 225, 260, 270, 270 and 160 minutes, with task allowances from 60 to
 frame 92; restoring the BMC to depth 120 is an open
 [verification item](../ROADMAP.md#verification). The intervening-load BMC
 keeps depth 140 as five BMC tasks and a sticky-fatal induction across four jobs
-(182, 240, 200 and 284 minutes, with BMC allowances from 20 to 264 minutes).
+(182, 240, 200 and 284 minutes, with BMC allowances from 20 to 270 minutes).
 The same-sector AMO flow BMC has its own job; the non-fatal different-sector
 AMO assertions run as four tasks in three jobs (the flow BMC, the C2b
 write-busy and home grant-state BMCs, and the home completion-identity BMC);
@@ -2407,9 +2426,17 @@ other CI job limits. `--verbose` prints solver output.
 
 The independent `coherent_hart_cache:coh_hart_maint_owned_prove` induction
 has a 20-minute timeout in both SBY and the runner. The Hart snapshot
-ownership job runs the free-state PDR ownership and visibility checks.
-Each has a two-hour task limit. The 250-minute job includes ten minutes
-for setup.
+ownership and residual jobs run the free-state PDR ownership and visibility
+checks separately. Their task limits are 120 and 225 minutes in jobs of 170
+and 300 minutes. Every formal job declares a budget convention, enforced by
+`test_atomic_proof_pairs_and_formal_shards` against the per-case records in
+`fixtures/ci_formal_budgets.json`. Every collected case needs a measurement record,
+including cases in jobs that sum allowances. The former oversized L1D control
+and other-sector probe proofs use independent assertion groups at their
+original depths. `test_formal_control_partitions.py`
+checks their actual elaborated assertion unions against the original models,
+including identical assumptions and covers. See the formal guide for the
+per-group measurements and budgets.
 
 ## Environment and output
 
@@ -2731,6 +2758,12 @@ settings, random-start mode, clock selection and memory geometry. Jobs that use
 the same set of small benches download those executables together. A
 configuration used once builds in its test job.
 
+Simulator downloads make up to three attempts per artifact, each limited to
+40 seconds, with 5- and 10-second backoffs after transfer errors or timeouts.
+Each attempt extracts into a fresh temporary directory; only a completed
+download is copied into the model store. Retry allowances fit within the
+existing job setup budgets, including the vector job's five-minute fetch step.
+
 Cocotb consumers verify the run, checkout, Docker image, compiler arguments,
 source contents and checksums of the executable and its Verilator build
 record. Adjacent decimal overrides of distinct named parameters can appear in
@@ -2854,7 +2887,11 @@ The fast budget check adds the job overhead and the cost of every selected
 program in that memory tier. The wall-time inputs come from hosted job elapsed
 times and pytest call durations, with estimates for configurations that lack
 a complete measurement. Record each program's cost for the tiers where it
-runs in `tests/fixtures/ci_real_program_budgets.json`. Include any extra model
+runs in `tests/fixtures/ci_real_program_budgets.json`. The node-reuse plan uses
+successful hosted maxima of 1,149 seconds for BRAM and 658 seconds for DDR,
+including setup conservatively, with 2.2-times allowances rounded up to
+2,528 and 1,448 seconds. The fixture records the source jobs, and fast tests
+check the multiplier for every recorded local and hosted measurement. Include any extra model
 build in the cost. Refresh the inputs when a complete hosted run measures the
 selection. If the ceiling prevents the 1.8 multiplier, the recorded plan caps
 the selection's total cost.
@@ -3082,3 +3119,7 @@ mask modes and all four fixed-point rounding modes run. Use `--resume` to retain
 an existing prepared corpus and completed results. Clean `tests/` before the RTL
 run and set `FROST_VERILATOR_EXTRA_ARGS` to `-GVECTOR=1 -GVLEN=256` (or the chosen
 length), as for the main generated-suite runner.
+
+The additional callable-entry and dispatch pieces retain provisional limits
+while their three-width measurements run. Measured ceilings replace these
+limits before the merge is marked complete.

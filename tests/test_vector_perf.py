@@ -349,10 +349,10 @@ def test_job_randomization_cannot_change_the_performance_sample(
 @pytest.mark.parametrize("width", WIDTHS)
 @pytest.mark.parametrize("name", sorted(BOUNDED_NAMES))
 @pytest.mark.parametrize("overhead", (0, EARLY_EXIT_BOUND, EARLY_EXIT_BOUND + 1))
-def test_early_exit_bound_is_inclusive_and_specific(
+def test_crossover_bound_is_inclusive_and_specific(
     width: int, name: str, overhead: int
 ) -> None:
-    """All 99 bounded pairs must finish within scalar plus the fixed cycle allowance."""
+    """All 90 bounded pairs must finish within scalar plus the fixed cycle allowance."""
     vector = 100 + overhead
     text = (
         f"PAIR {name} vlen={width} scalar=100 vector={vector} "
@@ -371,7 +371,7 @@ def test_bound_is_not_an_exception_and_cannot_excuse_other_early_exits() -> None
     assert EARLY_EXIT_NAMES == {"strlen_empty", "strcpy_empty", "memcmp_first_256"}
     raw = {str(width): ["strlen_empty"] for width in WIDTHS}
     baseline = {("strlen_empty", width): Counts(100, 200) for width in WIDTHS}
-    with pytest.raises(ValueError, match="bounded pairs cannot"):
+    with pytest.raises(ValueError, match="early-exit pairs cannot"):
         read_exceptions(json.dumps(raw), baseline)
     text = "PAIR memcmp_first_128 vlen=128 scalar=100 vector=100 ratio=1.000 id=1 OK\n<<PASS>>"
     with pytest.raises(ValueError, match="new slower pair"):
@@ -426,17 +426,35 @@ def test_invalid_variant_roster_fails(raw: str) -> None:
         read_variants(raw)
 
 
-def test_bounded_pairs_cannot_hide_in_the_ordinary_ledger() -> None:
-    """An additive budget remains enforced even if a caller supplies a stale exception."""
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("name", sorted(EARLY_EXIT_NAMES))
+@pytest.mark.parametrize("vector", (99, 100, 101))
+def test_original_early_exits_keep_the_strict_main_rule(
+    width: int, name: str, vector: int
+) -> None:
+    """Crossover allowances cannot admit a tie or a loss for an original early exit."""
     text = (
-        "PAIR strlen_empty vlen=128 scalar=100 vector=200 ratio=2.000 id=1 OK\n<<PASS>>"
+        f"PAIR {name} vlen={width} scalar=100 vector={vector} "
+        f"ratio={vector // 100}.{vector % 100 * 10:03d} id=1 OK\n<<PASS>>"
     )
-    with pytest.raises(ValueError, match="bounded pair cannot"):
+    baseline = {(name, width): Counts(100, 120)}
+    if vector >= 100:
+        with pytest.raises(ValueError, match="new slower pair"):
+            check_output(text, width, baseline=baseline, exceptions=set())
+    else:
+        check_output(text, width, baseline=baseline, exceptions=set())
+
+
+@pytest.mark.parametrize("name", sorted(EARLY_EXIT_NAMES))
+def test_original_early_exits_cannot_use_a_stale_exception(name: str) -> None:
+    """A forged exception cannot relax any of the original early-exit comparisons."""
+    text = f"PAIR {name} vlen=128 scalar=100 vector=200 ratio=2.000 id=1 OK\n<<PASS>>"
+    with pytest.raises(ValueError, match="early-exit pair cannot"):
         check_output(
             text,
             128,
-            baseline={("strlen_empty", 128): Counts(100, 200)},
-            exceptions={("strlen_empty", 128)},
+            baseline={(name, 128): Counts(100, 200)},
+            exceptions={(name, 128)},
         )
 
 
@@ -484,9 +502,9 @@ def test_added_policy_history_freezes_measurements(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", sorted(BOUNDED_NAMES))
 def test_no_bounded_pair_can_be_an_ordinary_exception(name: str) -> None:
-    """Both short inputs and empty inputs must obey the additive bound directly."""
+    """Short crossovers obey the additive bound without ordinary exceptions."""
     assert len(CROSSOVER_NAMES) == 30
-    assert len(BOUNDED_NAMES) == 33
+    assert len(BOUNDED_NAMES) == 30
     text = json.dumps({str(w): [name] for w in WIDTHS})
     baseline = {(name, w): Counts(100, 120) for w in WIDTHS}
     with pytest.raises(ValueError, match="bounded pairs cannot"):

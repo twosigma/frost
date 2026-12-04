@@ -56,14 +56,10 @@ PROGRAMS = (
 # wider hardware.
 LENGTH_PAIRS = ((128, 128), (256, 256), (512, 512), (128, 256), (128, 512))
 
-SPIKE_EXTENSIONS = (
-    "zicsr_zifencei_zfa_zfh_zvfh_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvksed_zvksh"
-)
+SPIKE_EXTENSIONS = "zicsr_zifencei_zba_zbb_zfa_zfh_zvfh_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvksed_zvksh"
 # Zvfh left out: vec_dot_fp then builds with -DVT_NO_ZVFH and checks half
 # precision through conversions only (Zvfhmin).
-ZVFHMIN_EXTENSIONS = (
-    "zicsr_zifencei_zfa_zfhmin_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvksed_zvksh"
-)
+ZVFHMIN_EXTENSIONS = "zicsr_zifencei_zba_zbb_zfa_zfhmin_zvfhmin_zvbb_zvbc_zvkt_zvkg_zvkned_zvknhb_zvksed_zvksh"
 
 SPIKE_TIMEOUT_SECONDS = 300
 
@@ -161,7 +157,8 @@ def test_string_shards_preserve_every_case(tmp_path: Path) -> None:
         return result, checks
 
     complete, complete_checks = cases("complete", "-DVT_QUICK")
-    assert sum(complete_checks.values()) == 360_950
+    assert sum(complete_checks.values()) - complete_checks["dispatch"] == 360_950
+    assert complete_checks["dispatch"] == 11_810
     selected: Counter[int] = Counter()
     selected_checks: Counter[str] = Counter()
     section_pieces: Counter[str] = Counter()
@@ -188,8 +185,64 @@ def test_string_shards_preserve_every_case(tmp_path: Path) -> None:
                 expected += 1 if part.prefix_ops & 4 and part.direction & 1 else 0
             assert checks == {"prefix": expected + 1}, part.name
     assert selected == complete
+    for length in (
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        16,
+        17,
+        31,
+        32,
+        33,
+        63,
+        64,
+        65,
+        71,
+        72,
+        73,
+        79,
+        80,
+        81,
+        119,
+        120,
+        121,
+        127,
+        128,
+        129,
+        255,
+        256,
+        257,
+        258,
+        259,
+        260,
+        261,
+        262,
+        263,
+        264,
+        265,
+        383,
+        384,
+        385,
+        511,
+        512,
+        513,
+    ):
+        for variant in range(9):
+            assert (10 << 48 | length << 16 | variant) in complete
+    assert (10 << 48 | 9) in complete
+    for length in range(0, 201, 7):
+        assert (10 << 48 | length << 16 | 10) in complete
+    for length in (0, 1, 7, 8, 9, 127, 128, 129, 255, 256, 257, 264, 384, 512, 513):
+        assert (10 << 48 | length << 16 | 11) in complete
     # Each independent page-sensitive piece repeats the zero-trap assertion.
-    for section in ("page_end", "prefix", "page_cross"):
+    for section in ("page_end", "prefix", "page_cross", "dispatch"):
         selected_checks[section] -= section_pieces[section] - 1
     assert selected_checks == complete_checks
 
