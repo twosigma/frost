@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_lookup_lookup_multi_prove]": {
-    "seconds": 8.69,
-    "source": "ci-46098319719"
+    "seconds": 17.09,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 305852416,
+    "observations": [
+      {
+        "seconds": 8.69,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

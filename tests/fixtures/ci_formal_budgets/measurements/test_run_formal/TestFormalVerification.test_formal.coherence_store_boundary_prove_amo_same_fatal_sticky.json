@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_prove_amo_same_fatal_sticky]": {
-    "seconds": 21.55,
-    "source": "ci-46749865194"
+    "seconds": 38.2,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 768663552,
+    "observations": [
+      {
+        "seconds": 21.55,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

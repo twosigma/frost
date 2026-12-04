@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_cover]": {
-    "seconds": 9.86,
-    "source": "ci-46807564232"
+    "seconds": 39.8,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 254988288,
+    "observations": [
+      {
+        "seconds": 9.86,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

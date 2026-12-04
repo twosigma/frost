@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_cover]": {
-    "seconds": 9.79,
-    "source": "ci-46807564232"
+    "seconds": 38.92,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 290869248,
+    "observations": [
+      {
+        "seconds": 9.79,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

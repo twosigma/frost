@@ -1138,8 +1138,10 @@ the smaller of the runner and SBY limits. A timed-out measurement is a lower
 bound and cannot certify a completed plan.
 
 The recorded plans combine fresh CI call durations with successful local
-container receipts for newly added proofs. Pre-partition measurements of
-`coh_l1d_multi_bmc` and `vec_head_mmu` are excluded from their successor
+container receipts for new and updated proofs. The merged-source receipts
+from 2026-12-04 retain earlier observations beside each task and use the
+largest successful duration for its allowance check. Pre-partition measurements
+of `coh_l1d_multi_bmc` and `vec_head_mmu` are excluded from their successor
 partitions. Recorded successful local measurements remain available for
 allowance-sized jobs as well. Larger previously recorded group measurements
 remain floors on the summed per-task plans; they never replace missing case
@@ -1266,7 +1268,7 @@ convention (b) budgets; their hang backstops are not summed as a job plan.
 
 | Job | Tests | Measured plan plus setup, seconds | 80% of job timeout, seconds | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Coherence | 239 | 10,565 | 12,480 | 260 |
+| Coherence | 240 | 10,565 | 12,480 | 260 |
 | Coherence harts and CPU | 65 | 9,465 | 14,400 | 300 |
 | Coherence store home | 12 | 2,452 | 11,520 | 240 |
 | Coherence links | 14 | 1,419 | 9,600 | 200 |
@@ -1274,11 +1276,11 @@ convention (b) budgets; their hang backstops are not summed as a job plan.
 | Load queue blocks | 78 | 2,690 | 5,040 | 105 |
 | Block proofs | 29 | 5,459 | 10,080 | 210 |
 | Floating-point and vector memory | 65 | 8,853 | 10,080 | 210 |
-| Other tasks | 317 | 6,657 | 11,040 | 230 |
+| Other tasks | 326 | 6,657 | 11,040 | 230 |
 
 The frontend jobs use explicit per-task SBY limits, matched by the runner's
 `SBY_TASK_TIMEOUT_OVERRIDES_S`. The following wall-time measurements came
-from container runs on 2026-12-01 through 2026-12-03. Each allowance is at least
+from container runs on 2026-12-01 through 2026-12-04. Each allowance is at least
 2.2 times its measurement. Earlier larger measurements are retained for
 unchanged proof configurations. Slot-source checks now use a separately proved
 stored-sideband invariant, and walk-past BMC uses a separately proved queue-source
@@ -1298,22 +1300,22 @@ invariant. Every original assertion and bounded depth is retained.
 | `fetch_parcel_queue` | `cover` | 20.00 | 60 |
 | `fetch_parcel_queue` | `bmc_raw` | 2030.00 | 4,620 |
 | `fetch_parcel_queue` | `cover_raw` | 22.00 | 60 |
-| `fetch_shadow_capture` | `cover` | 15.82 | 60 |
-| `fetch_shadow_capture` | `cover_direct` | 13.42 | 60 |
+| `fetch_shadow_capture` | `cover` | 21.24 | 60 |
+| `fetch_shadow_capture` | `cover_direct` | 20.89 | 60 |
 | `fetch_shadow_capture` | `prove` | 141.34 | 360 |
 | `fetch_shadow_capture` | `prove_direct` | 84.39 | 240 |
 | `fetch_shadow_capture` | `prove_victim0` | 89.42 | 240 |
 | `fetch_shadow_capture` | `prove_victim1` | 148.77 | 360 |
-| `fetch_shadow_capture` | `prove_pair` | 12.00 | 60 |
+| `fetch_shadow_capture` | `prove_pair` | 18.49 | 60 |
 | `fetch_shadow_capture` | `prove_pair_direct` | 15.00 | 60 |
-| `fetch_shadow_capture` | `cover_pair` | 24.00 | 60 |
+| `fetch_shadow_capture` | `cover_pair` | 25.15 | 60 |
 | `fetch_shadow_capture` | `cover_pair_direct` | 31.00 | 90 |
-| `fetch_shadow_capture` | `prove_pair_uncached` | 3.00 | 60 |
-| `fetch_shadow_capture` | `cover_pair_uncached` | 8.00 | 60 |
+| `fetch_shadow_capture` | `prove_pair_uncached` | 6.51 | 60 |
+| `fetch_shadow_capture` | `cover_pair_uncached` | 12.24 | 60 |
 | `if_prediction_walk_past` | `bmc` | 329.77 | 840 |
 | `if_prediction_walk_past` | `prove_queue_source` | 327.88 | 840 |
 | `if_prediction_walk_past` | `continuity` | 564.00 | 1,320 |
-| `if_prediction_walk_past` | `cover` | 22.00 | 60 |
+| `if_prediction_walk_past` | `cover` | 23.34 | 60 |
 | `predictor_fetch_contract` | `bmc` | 75.00 | 180 |
 | `predictor_fetch_contract` | `cover` | 62.00 | 180 |
 | `predictor_fetch_contract` | `cover_backing` | 388.71 | 900 |
@@ -1321,9 +1323,9 @@ invariant. Every original assertion and bounded depth is retained.
 | `predictor_fetch_contract` | `prove_buffer_source` | 481.00 | 1,200 |
 | `predictor_fetch_contract` | `prove_order` | 50.00 | 120 |
 | `predictor_fetch_contract` | `prove_queue_sideband` | 798.00 | 1,800 |
-| `predictor_fetch_contract` | `prove_slot1_sources` | 52.00 | 480 |
-| `predictor_fetch_contract` | `prove_slot2_sources` | 63.00 | 480 |
-| `predictor_fetch_contract` | `prove_targets` | 22.00 | 60 |
+| `predictor_fetch_contract` | `prove_slot1_sources` | 193.30 | 480 |
+| `predictor_fetch_contract` | `prove_slot2_sources` | 206.40 | 480 |
+| `predictor_fetch_contract` | `prove_targets` | 24.82 | 60 |
 
 The six predictor mutation tests retain their 180-second limits and contribute
 1,080 seconds to the predictor job. The shard guard counts all selected tests,
@@ -1334,7 +1336,8 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 | --- | ---: | ---: | ---: | ---: |
 | Fetch queue and walk-past | 8 | 11,460 + 600 = 12,060 | 12,240 | 255 |
 | Fetch provider and backing BTB | 20 | 5,850 + 600 = 6,450 | 7,200 | 150 |
-| Frontend and predictor | 16 | 6,600 + 600 = 7,200 | 7,920 | 165 |
+| Frontend and predictor | 15 | 5,700 + 600 = 6,300 | 7,920 | 165 |
+| Backing predictor cover | 1 | 900 + 600 = 1,500 | 1,680 | 35 |
 
 The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper
 and 29 in Block proofs. The newest completed main measurements before the

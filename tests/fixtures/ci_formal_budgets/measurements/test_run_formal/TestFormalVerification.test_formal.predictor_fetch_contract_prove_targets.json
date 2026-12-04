@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_targets]": {
-    "seconds": 20.02,
-    "source": "recorded-local"
+    "seconds": 24.82,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 388071424,
+    "observations": [
+      {
+        "seconds": 20.02,
+        "source": "recorded-local"
+      }
+    ]
   }
 }

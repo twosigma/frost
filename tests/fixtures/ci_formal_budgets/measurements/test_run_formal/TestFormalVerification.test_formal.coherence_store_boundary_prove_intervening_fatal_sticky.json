@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_prove_intervening_fatal_sticky]": {
-    "seconds": 24.99,
-    "source": "ci-46749865194"
+    "seconds": 40.69,
+    "source": "recorded-merged-fetch-cache",
+    "memory_peak_bytes": 777170944,
+    "observations": [
+      {
+        "seconds": 24.99,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }
