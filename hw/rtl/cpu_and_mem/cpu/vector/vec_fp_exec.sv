@@ -116,7 +116,9 @@ module vec_fp_exec #(
   logic [1:0] return_dw_q;
   logic broadcast_pending_q, broadcast_context_q, broadcast_enqueue, broadcast_grant;
   logic broadcast_last, producer_available;
-  logic [15:0] broadcast_next;
+  logic broadcast_live_q, broadcast_last_q;
+  logic [15:0] broadcast_next, broadcast_after_next;
+  logic [15:0] broadcast_start, broadcast_bound, broadcast_start_next;
   logic [LANES-1:0] stream_active_q, lane_launch, lane_returns, lane_readies;
   logic [LANES-1:0][63:0] stream_a_q, stream_b_q, stream_c_q;
   logic [LANES-1:0][63:0] lane_results;
@@ -219,10 +221,14 @@ module vec_fp_exec #(
   assign incoming_stream = vec_pkg::vector_fp_stream(i_insn);
   assign incoming_broadcast = i_insn[31:26] == 6'h17 && i_insn[25];
   assign incoming_overlap = PREDECODED_OVERLAP ? i_overlap : vec_pkg::vector_fp_overlap(i_insn);
+  assign broadcast_start = idx_q << dw;
+  assign broadcast_bound = limit_q << dw;
+  assign broadcast_start_next = (broadcast_start & ~(16'(Bytes - 1))) + 16'(Bytes);
   assign broadcast_next = (broadcast_byte_q & ~(16'(Bytes - 1))) + 16'(Bytes);
-  assign broadcast_last = broadcast_next >= broadcast_limit_q;
+  assign broadcast_after_next = broadcast_next + 16'(Bytes);
+  assign broadcast_last = broadcast_last_q;
   assign broadcast_grant = broadcast_pending_q && !stream_we_q;
-  assign broadcast_enqueue = state == BCAST_FORMAT && broadcast_byte_q < broadcast_limit_q &&
+  assign broadcast_enqueue = state == BCAST_FORMAT && broadcast_live_q &&
       (!broadcast_pending_q || broadcast_grant);
   assign producer_available = state == IDLE || (broadcast_enqueue && broadcast_last);
   assign o_ready = producer_available && context_ready;
@@ -231,7 +237,7 @@ module vec_fp_exec #(
   // so the owner can finish with that write instead of visiting another element.
   assign reduction_finish = state == WRITE && reduce_op;
   assign producer_finish = reduction_finish || (state == ADDRESS && idx_q >= limit_q) ||
-      (state == BCAST_FORMAT && (broadcast_byte_q >= broadcast_limit_q ||
+      (state == BCAST_FORMAT && (!broadcast_live_q ||
                                 (broadcast_enqueue && broadcast_last)));
   assign serial_finish = !stream_q && (reduction_finish || (state == ADDRESS && idx_q >= limit_q));
   assign reserve_write = stream_launch || broadcast_enqueue || (state == FORMAT && write_q);
@@ -542,6 +548,18 @@ module vec_fp_exec #(
     lane_active = ei >= first && ei < limit_q && (insn_q[25] || mask_q[MaskBits'(ei)]);
   endfunction
 
+  // Select the element index before extraction so initial and following beats
+  // share the wide operand selectors. Capture on the same edges as before.
+  logic [15:0] stream_operand_idx;
+  assign stream_operand_idx = state == EXTRACT ? beat_idx : following_idx;
+  always_ff @(posedge i_clk) begin
+    if (state == EXTRACT || stream_step) begin
+      for (int l = 0; l < LANES; l++) begin
+        {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(stream_operand_idx + 16'(l));
+      end
+    end
+  end
+
   // Reset-free datapath registers (no i_rst fanout on wide datapath flops).
   always_ff @(posedge i_clk) begin
     case (state)
@@ -570,8 +588,11 @@ module vec_fp_exec #(
         lane_neg_add_q <= lane_neg_add;
         swap_ab_q <= swap_ab;
         dest_a_q <= dest_a;
-        broadcast_byte_q <= idx_q << dw;
-        broadcast_limit_q <= limit_q << dw;
+        broadcast_byte_q <= broadcast_start;
+        broadcast_limit_q <= broadcast_bound;
+        // Register progress decisions before formatting the first word.
+        broadcast_live_q <= broadcast_start < broadcast_bound;
+        broadcast_last_q <= broadcast_start_next >= broadcast_bound;
         case (dw)
           1: broadcast_pattern_q <= {4{scalar_element_q[15:0]}};
           2: broadcast_pattern_q <= {2{scalar_element_q[31:0]}};
@@ -601,7 +622,6 @@ module vec_fp_exec #(
         active_q <= scalar_move || merge_op || insn_q[25] || mask_q[MaskBits'(idx_q)];
         flags_q  <= '0;
         for (int l = 0; l < LANES; l++) begin
-          {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(beat_idx + 16'(l));
           stream_active_q[l] <= lane_active(beat_idx + 16'(l), idx_q);
         end
       end
@@ -646,7 +666,6 @@ module vec_fp_exec #(
       if (stream_step) begin
         idx_q <= following_idx;
         for (int l = 0; l < LANES; l++) begin
-          {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(following_idx + 16'(l));
           stream_active_q[l] <= lane_active(following_idx + 16'(l), 16'd0);
         end
       end
@@ -654,6 +673,8 @@ module vec_fp_exec #(
       if (broadcast_enqueue) begin
         broadcast_context_q <= context_q;
         broadcast_byte_q <= broadcast_next;
+        broadcast_live_q <= broadcast_next < broadcast_limit_q;
+        broadcast_last_q <= broadcast_after_next >= broadcast_limit_q;
         serial_waddr_q <= vd + 5'(broadcast_byte_q >> ByteBits);
         serial_wdata_q <= {(VLEN / 64) {broadcast_pattern_q}};
         for (int b = 0; b < Bytes; b++) begin
@@ -694,6 +715,10 @@ module vec_fp_exec #(
       assert (!(i_valid && !o_ready));
       if (PREDECODED_OVERLAP && i_valid) assert (i_overlap == vec_pkg::vector_fp_overlap(i_insn));
       assert (!(serial_finish && return_valid_q));
+      if (state == BCAST_FORMAT) begin
+        assert (broadcast_live_q == (broadcast_byte_q < broadcast_limit_q));
+        assert (broadcast_last_q == (broadcast_next >= broadcast_limit_q));
+      end
       assert (!(state == WRITE && (stream_we_q || broadcast_pending_q)));
       assert (tag_count_q <= 6'(TagDepth));
       if (stream_result) begin

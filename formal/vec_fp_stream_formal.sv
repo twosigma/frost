@@ -306,6 +306,11 @@ module vec_fp_stream_formal #(
           dut.broadcast_q == (dut.f6 == 6'h17 && dut.insn_q[25]);
       if (dut.broadcast_q) begin
         single_instruction &= dut.state inside {5'd0, 5'd1, 5'd2, 5'd3, 5'd17};
+        if (dut.state == 17) begin
+          single_instruction &= dut.broadcast_live_q ==
+              (dut.broadcast_byte_q < dut.broadcast_limit_q) &&
+              dut.broadcast_last_q == (dut.broadcast_next >= dut.broadcast_limit_q);
+        end
       end else if (dut.stream_q) begin
         single_instruction &= dut.state <= 9 || dut.state == 15;
       end else begin

@@ -59,6 +59,13 @@ The reduction finishes its owner with that write and supplies its
 complete accumulated flags at the same edge. The context releases only after
 the write drains, and keeps its final exception pulse visible before idle.
 
+Initial and subsequent streamed beats select their element index before the
+shared operand extraction logic. Broadcasts register their remaining-data and
+last-word decisions with the starting position and each accepted advance.
+These decisions preserve the format, write and next-instruction admission
+edges while keeping progress comparisons out of completion and write enables.
+The stream proof checks the registered decisions against the byte positions.
+
 The cocotb `vec_ordered_add32/64` benches compare the dedicated adder and the
 reference `vec_fma` add operation with SoftFloat, including odd-LSB halfway ties, both alignment operand orders and
 both cancellation sign orders. `vec_fp_exec_v*` and `vec_fp_exec_reg_v*` check
