@@ -61,6 +61,9 @@ independent and dependent adds, engine/memory overlap, integer multiply/MAC,
 reductions, and vector-to-scalar results. They report cycles per operation and
 have no scalar kernel counterpart. The original i32 dots and m1 copy also
 retain their `BENCH` output for comparison with earlier reports.
+The legacy memory intervals have no completion fence before the final counter
+read, so posted stores may still await acknowledgement when the interval ends.
+Use the fenced `PAIR` rows below to compare complete-call costs.
 
 The `PAIR` rows compare complete kernels. They cover signed, unsigned, mixed,
 and wrapping integer dots; FP16/32/64 dots; memory and string routines;
