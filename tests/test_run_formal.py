@@ -1563,6 +1563,24 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "rob_alloc_legality.sby",
+        "Separated scalar and vector allocation faults equal the original predicate "
+        "for both slots and arbitrary privilege, CSR and vector state",
+        tasks=("bmc", "bmc_vector"),
+    ),
+    FormalTarget(
+        "dispatch_exception_classes.sby",
+        "Queued instruction classes preserve vector exception checks with local or "
+        "registered restart permissions",
+        tasks=("bmc", "bmc_vector", "bmc_vector_registered"),
+    ),
+    FormalTarget(
+        "decoded_exception_classes.sby",
+        "Queued exception classes match their packet through bypass, stalls, full "
+        "queues and flushes",
+        tasks=("bmc", "bmc_vector", "cover", "cover_vector"),
+    ),
+    FormalTarget(
         "rob_control_next.sby",
         "ROB entry control state follows reference write priority",
         tasks=("bmc",),
@@ -2966,6 +2984,9 @@ FORMAL_TARGETS = [
 SBY_TASKS = [
     ("age_bmc", "Memory allocation-order candidate checks"),
     ("age_prove", "Memory allocation-order candidate induction"),
+    ("bmc_vector", "Bounded check with vector support."),
+    ("bmc_vector_registered", "Bounded check with registered vector classes."),
+    ("cover_vector", "Reach witnesses with vector support."),
     ("pending_cover", "Reach a pending zero twin excluding a prefetch."),
     (
         "pending_bmc",

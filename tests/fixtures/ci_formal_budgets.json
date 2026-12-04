@@ -83,6 +83,14 @@
     },
     "local-grant-line-32": {
       "description": "Successful pinned-container SBY elapsed seconds for the 32-byte coherence_l1d_grant_line tasks (owned_prove_32, snapshot_prove_32, prove_32) on the twin-snapshot fix, recorded in formal/README.md and test_l1d_grant_line_induction_contract. Where a task ran more than once with the same model and input profile, the slowest completed run is kept."
+    },
+    "local-decoded-exceptions": {
+      "description": "Successful pinned-container SymbiYosys runs on 2026-12-03 for decoded exception transport and allocation equivalence. Elapsed seconds include queued tasks; subsecond completions are rounded up to one second.",
+      "sby_sha256": {
+        "dispatch_exception_classes": "b5a2899c8fd5c7de98ee34c6aa55e4ef07f4b03a65863e4bc14a90fd03bb7376",
+        "rob_alloc_legality": "7b53c0562add7bfdfff89df53942cff212844f8d890589e79c8a0a83cb7d928c",
+        "decoded_exception_classes": "7cd521bf639ca430050fd8bab45c02b584fb84c4ca2e9a1b565d88b7204ace5e"
+      }
     }
   },
   "measurements": {
@@ -3339,6 +3347,22 @@
       "seconds": 1.38,
       "source": "ci-46749865194"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[decoded_exception_classes_bmc]": {
+      "seconds": 6,
+      "source": "local-decoded-exceptions"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[decoded_exception_classes_bmc_vector]": {
+      "seconds": 7,
+      "source": "local-decoded-exceptions"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[decoded_exception_classes_cover]": {
+      "seconds": 6,
+      "source": "local-decoded-exceptions"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[decoded_exception_classes_cover_vector]": {
+      "seconds": 7,
+      "source": "local-decoded-exceptions"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_admission_bmc]": {
       "seconds": 1.24,
       "source": "ci-46098319719"
@@ -3350,6 +3374,18 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_admission_bmc_queued_vector]": {
       "seconds": 1.34,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_exception_classes_bmc]": {
+      "seconds": 1,
+      "source": "local-decoded-exceptions"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_exception_classes_bmc_vector]": {
+      "seconds": 1,
+      "source": "local-decoded-exceptions"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_exception_classes_bmc_vector_registered]": {
+      "seconds": 2,
+      "source": "local-decoded-exceptions"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[divider_bmc_width8]": {
       "seconds": 35.07,
@@ -4982,6 +5018,14 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[reservation_station_twin_rs_twin_indexed]": {
       "seconds": 88.29,
       "source": "ci-46749865194"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_alloc_legality_bmc]": {
+      "seconds": 5,
+      "source": "local-decoded-exceptions"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_alloc_legality_bmc_vector]": {
+      "seconds": 6,
+      "source": "local-decoded-exceptions"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_alloc_lvt_prove]": {
       "seconds": 33.91,
