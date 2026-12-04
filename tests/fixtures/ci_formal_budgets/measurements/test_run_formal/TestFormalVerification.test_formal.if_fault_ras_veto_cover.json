@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_cover]": {
-    "seconds": 9.79,
-    "source": "ci-46807564232"
+    "seconds": 27.284,
+    "source": "local-complete-fetch-windows-composed"
   }
 }
