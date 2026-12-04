@@ -2266,8 +2266,14 @@ jobs:
             budget_convention: measured
             pytest_filter: >-
               (tlb or imsic or aplic or immu or dmmu) and not
-              (ids2047 or coherence_ or coherent_ or _twin)
+              (ids2047 or coherence_ or coherent_ or _twin or dmmu_ppn_equiv)
             timeout_minutes: 120
+          # Convention a: 2,700 seconds of task allowances plus 600 seconds
+          # of setup fit below 80% of the 75-minute job.
+          - shard: Data address equivalence
+            budget_convention: allowances
+            pytest_filter: dmmu_ppn_equiv
+            timeout_minutes: 75
           # The load queue's own proofs and port-1 AMO mutation checks, split
           # into two jobs sized by summed task allowances plus ten minutes of
           # setup below 80% of each limit (202 minutes including mutations in
