@@ -19,7 +19,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
-from config import MASK_XLEN, XLEN
+from config import MASK_XLEN, RVY, XLEN
+from models import rvy_cap_model
 
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     pack_fu_complete,
@@ -63,6 +64,26 @@ OP_SW = instr_op_value("STORE")
 OP_LW = instr_op_value("LOAD")
 OP_FMADD_D = instr_op_value("FMADD_D")
 OP_JALR = instr_op_value("JALR")
+
+
+def jalr_link(link: int) -> int:
+    """Return the value a JALR with link address ``link`` writes to rd.
+
+    With RVY the link is the PCC of the next instruction sealed as a sentry
+    (riscv-cheri, JALR). Dispatch builds it (riscv_pkg::ylink_hi) and passes
+    it whole in src2_value, which the ALU shim returns. These tests drive INT_RS directly, so they supply that operand:
+    the link from a PCC holding the Infinite capability, as from reset.
+    Without RVY the ALU returns the link address dispatch puts in imm.
+    """
+    if RVY:
+        meta = rvy_cap_model.ROOT_META | (1 << rvy_cap_model.CT_BIT)
+        return rvy_cap_model.pack(link, meta)
+    return link
+
+
+def jalr_link_operand(link: int) -> dict[str, int]:
+    """Return the INT_RS operand fields that carry a JALR's link with RVY."""
+    return {"src2_value": jalr_link(link)} if RVY else {}
 
 
 async def setup_test(dut: Any) -> TomasuloInterface:
@@ -1472,7 +1493,11 @@ async def run_port0_behind_held_alu_result(
     )
     a_value = (0x0000_1111_0000_0001 + 0x0000_2222_0000_0002) & MASK_XLEN
     b_link = 0x7318
-    b_value = b_link if second_is_jalr else (0x0000_3333_0000_0003 + 0x4) & MASK_XLEN
+    b_value = (
+        jalr_link(b_link)
+        if second_is_jalr
+        else (0x0000_3333_0000_0003 + 0x4) & MASK_XLEN
+    )
     dut_if.set_fu_ready(RS_INT, True)
 
     # A enters INT_RS; port 0 selects it in the next cycle.
@@ -1505,6 +1530,7 @@ async def run_port0_behind_held_alu_result(
             predicted_target_ok=True,
             pc=0x7314,
             link_addr=b_link,
+            **jalr_link_operand(b_link),
         )
     else:
         b_payload.update(op=0, src1_value=0x0000_3333_0000_0003, src2_value=0x4)
@@ -1647,6 +1673,7 @@ async def check_held_jalr_link(
         predicted_target_ok=True,
         pc=jalr_pc,
         link_addr=link,
+        **jalr_link_operand(link),
     )
     await step_and_clear_dispatch(dut_if)
 

@@ -55,6 +55,12 @@ module dispatch #(
     // Instruction Input (from ID stage pipeline register)
     // =========================================================================
     input riscv_pkg::from_id_to_ex_t       i_from_id_to_ex,
+    // RVY: the PCC and the pointer mode. The PCC is installed only by a
+    // commit that discards every younger instruction (rvy_pcc), so this is
+    // the PCC both slots were fetched under. Without Zyhybrid the mode is
+    // Capability Pointer Mode (0).
+    input riscv_pkg::ypcc_t                i_rvy_pcc = riscv_pkg::YPccRoot,
+    input logic                            i_rvy_int_mode = 1'b0,
     // The vtype in effect at slot 1's place in program order ({vill, vtype}),
     // for vector arithmetic legality; cpu_ooo holds vector arithmetic while
     // it is unknown
@@ -537,6 +543,42 @@ module dispatch #(
                                                riscv_pkg::FETCH_FAULT) :
       i_from_id_to_ex_2.is_illegal_instruction ? riscv_pkg::ILLEGAL :
                                                i_from_id_to_ex_2.instruction_operation;
+
+  // RVY results built from the PCC, per slot (AUIPC_capmode, JAL_capmode and
+  // JALR_capmode in the Sail): AUIPC's capability, and the link a JALR
+  // writes, the PCC sealed as a sentry at the fall-through address. In
+  // Integral Pointer Mode both are the integer results. A JAL's link is
+  // written by the ROB at allocation (reorder_buffer's i_rvy_link_hi).
+  logic [riscv_pkg::ValW-1:0] rvy_auipc_value, rvy_auipc_value_2;
+  logic [riscv_pkg::ValW-1:0] rvy_link_value, rvy_link_value_2;
+  if (riscv_pkg::RVY) begin : gen_rvy_pcc_results
+    assign rvy_auipc_value = i_rvy_int_mode ?
+        riscv_pkg::ValW'(i_from_id_to_ex.pc_relative_precomputed) :
+        riscv_pkg::ValW'(riscv_pkg::yauipc_result(
+        i_rvy_pcc,
+        i_from_id_to_ex.program_counter,
+        i_from_id_to_ex.immediate_u_type,
+        i_from_id_to_ex.pc_relative_precomputed
+    ));
+    assign rvy_auipc_value_2 = i_rvy_int_mode ?
+        riscv_pkg::ValW'(i_from_id_to_ex_2.pc_relative_precomputed) :
+        riscv_pkg::ValW'(riscv_pkg::yauipc_result(
+        i_rvy_pcc,
+        i_from_id_to_ex_2.program_counter,
+        i_from_id_to_ex_2.immediate_u_type,
+        i_from_id_to_ex_2.pc_relative_precomputed
+    ));
+    assign rvy_link_value = i_rvy_int_mode ? riscv_pkg::ValW'(i_from_id_to_ex.link_address) :
+        riscv_pkg::ValW'({riscv_pkg::ylink_hi(i_rvy_pcc), i_from_id_to_ex.link_address});
+    assign rvy_link_value_2 = i_rvy_int_mode ?
+        riscv_pkg::ValW'(i_from_id_to_ex_2.link_address) :
+        riscv_pkg::ValW'({riscv_pkg::ylink_hi(i_rvy_pcc), i_from_id_to_ex_2.link_address});
+  end else begin : gen_no_rvy_pcc_results
+    assign rvy_auipc_value   = '0;
+    assign rvy_auipc_value_2 = '0;
+    assign rvy_link_value    = '0;
+    assign rvy_link_value_2  = '0;
+  end
 
   riscv_pkg::rs_type_e rs_type_2;
   assign rs_type_2 = riscv_pkg::rs_type_e'(i_from_id_to_ex_2.rs_type);
@@ -1891,6 +1933,10 @@ module dispatch #(
     o_int_rs_dispatch.src2_tag = int_src2_tag;
     o_int_rs_dispatch.src1_value = int_use1_mask ? int_src1_read : '0;
     o_int_rs_dispatch.src2_value = int_use2_mask ? int_src2_read : '0;
+    // RVY: AUIPC's result rides its unused rs1 operand and a JALR's link its
+    // unused rs2 operand; int_alu_shim passes them through.
+    if (riscv_pkg::RVY && (op == riscv_pkg::AUIPC)) o_int_rs_dispatch.src1_value = rvy_auipc_value;
+    if (riscv_pkg::RVY && (op == riscv_pkg::JALR)) o_int_rs_dispatch.src2_value = rvy_link_value;
     if (uses_int_rs1) o_int_rs_dispatch.src1_ready = int_src1_ready;
     if (uses_int_rs2) o_int_rs_dispatch.src2_ready = int_src2_ready;
 
@@ -2038,6 +2084,10 @@ module dispatch #(
     o_int_rs_dispatch_2.src2_tag = int_src2_2_tag;
     o_int_rs_dispatch_2.src1_value = int_use1_mask_2 ? int_src1_2_read : '0;
     o_int_rs_dispatch_2.src2_value = int_use2_mask_2 ? int_src2_2_read : '0;
+    if (riscv_pkg::RVY && (op_2 == riscv_pkg::AUIPC))
+      o_int_rs_dispatch_2.src1_value = rvy_auipc_value_2;
+    if (riscv_pkg::RVY && (op_2 == riscv_pkg::JALR))
+      o_int_rs_dispatch_2.src2_value = rvy_link_value_2;
     if (uses_int_rs1_2) o_int_rs_dispatch_2.src1_ready = int_src1_2_ready;
     if (uses_int_rs2_2) o_int_rs_dispatch_2.src2_ready = int_src2_2_ready;
 
@@ -2285,9 +2335,13 @@ module dispatch #(
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && i_rst_n) begin
       p_int_rs_src1_value_exact :
-      assert (o_int_rs_dispatch.src1_value == (uses_int_rs1 ? int_src1_value : '0));
+      assert (o_int_rs_dispatch.src1_value ==
+              ((riscv_pkg::RVY && (op == riscv_pkg::AUIPC)) ? rvy_auipc_value :
+               (uses_int_rs1 ? int_src1_value : '0)));
       p_int_rs_src2_value_exact :
-      assert (o_int_rs_dispatch.src2_value == (uses_int_rs2 ? int_src2_value : '0));
+      assert (o_int_rs_dispatch.src2_value ==
+              ((riscv_pkg::RVY && (op == riscv_pkg::JALR)) ? rvy_link_value :
+               (uses_int_rs2 ? int_src2_value : '0)));
       p_mul_rs_src1_value_exact : assert (o_mul_rs_dispatch.src1_value == int_src1_value);
       p_mul_rs_src2_value_exact : assert (o_mul_rs_dispatch.src2_value == int_src2_value);
       p_mem_rs_src1_value_exact :
@@ -2299,9 +2353,13 @@ module dispatch #(
       assert (o_fp_rs_dispatch.src1_value ==
               (uses_fp_rs1_flag ? fp_src1_value : (uses_int_rs1 ? int_src1_value : '0)));
       p_int_rs_src1_value_2_exact :
-      assert (o_int_rs_dispatch_2.src1_value == (uses_int_rs1_2 ? int_src1_2_value : '0));
+      assert (o_int_rs_dispatch_2.src1_value ==
+              ((riscv_pkg::RVY && (op_2 == riscv_pkg::AUIPC)) ? rvy_auipc_value_2 :
+               (uses_int_rs1_2 ? int_src1_2_value : '0)));
       p_int_rs_src2_value_2_exact :
-      assert (o_int_rs_dispatch_2.src2_value == (uses_int_rs2_2 ? int_src2_2_value : '0));
+      assert (o_int_rs_dispatch_2.src2_value ==
+              ((riscv_pkg::RVY && (op_2 == riscv_pkg::JALR)) ? rvy_link_value_2 :
+               (uses_int_rs2_2 ? int_src2_2_value : '0)));
       p_mul_rs_src1_value_2_exact : assert (o_mul_rs_dispatch_2.src1_value == int_src1_2_value);
       p_mul_rs_src2_value_2_exact : assert (o_mul_rs_dispatch_2.src2_value == int_src2_2_value);
       p_mem_rs_src1_value_2_exact :

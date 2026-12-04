@@ -3734,6 +3734,14 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
+        "rvy_pcc.sby",
+        "RVY PCC: it changes only at a trap, xRET, Debug Mode or committing capability "
+        "JALR install, each install writes what the Sail writes, the head's JALR side "
+        "RAM entry is the last written for its tag, and the PCC stays well formed with "
+        "matching fetch-check operands in Capability Pointer Mode",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
         "csr_file_rvy.sby",
         "CSR state transitions with RVY: the csr_file properties on the RVY build, "
         "the read-only Y bits of menvcfg and senvcfg, senvcfg.PMM read-only zero, "

@@ -230,8 +230,12 @@ module int_alu_shim #(
     o_fu_complete.valid     = i_rs_issue.valid & i_issue_writes_cdb_hint;
     // RVY: a CSR register operation hands over the whole rs1 value, since
     // CSRRW of a capability CSR writes its metadata and capability tag too.
+    // AUIPC's result and a JALR's link are built from the PCC by dispatch,
+    // in the operand each does not use (rs1 and rs2).
     o_fu_complete.value     = rvy_op ? rvy_value :
-        (riscv_pkg::RVY && (i_rs_issue.op == riscv_pkg::CSR_REG)) ? i_rs_issue.src1_value :
+        (riscv_pkg::RVY && ((i_rs_issue.op == riscv_pkg::CSR_REG) ||
+                            (i_rs_issue.op == riscv_pkg::AUIPC))) ? i_rs_issue.src1_value :
+        (riscv_pkg::RVY && (i_rs_issue.op == riscv_pkg::JALR)) ? i_rs_issue.src2_value :
         riscv_pkg::ValW'(alu_result);
     o_fu_complete.exception = 1'b0;
     o_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);

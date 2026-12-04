@@ -39,6 +39,8 @@ CSR_CAPS = Path("hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv")
 CSR_FILE = Path("hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv")
 CSR_FILE_RVY_PROOF = ROOT / "formal/csr_file_rvy.sby"
 CSR_CAPS_PROOF = ROOT / "formal/rvy_csr_caps.sby"
+PCC = Path("hw/rtl/cpu_and_mem/cpu/cpu_ooo/rvy/rvy_pcc.sv")
+PCC_PROOF = ROOT / "formal/rvy_pcc.sby"
 INF_HARNESS = Path("formal/rvy_inf_equiv.sv")
 INF_PROOF = ROOT / "formal/rvy_inf_equiv.sby"
 
@@ -260,6 +262,63 @@ def test_csr_file_rvy_proof_rejects_mutation(
     """The RVY csr_file proof reports a missing Y bit or a writable PMM."""
     expect_failure(
         tmp_path, CSR_FILE_RVY_PROOF, "bmc", source_file, original, mutated, assertion
+    )
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("source_file", "original", "mutated", "assertion"),
+    (
+        # xRET installs a sentry without unsealing it.
+        (
+            PCC,
+            "xret_pcc.meta[riscv_pkg::YMetaCT] = 1'b0;",
+            "xret_pcc.meta[riscv_pkg::YMetaCT] = xret_pcc.meta[riscv_pkg::YMetaCT];",
+            "p_xret_unseals",
+        ),
+        # A committing JALR installs whether or not it changes the PCC.
+        (
+            PCC,
+            "assign jalr_install = i_jalr_commit && jalr_rd_q.change;",
+            "assign jalr_install = i_jalr_commit;",
+            "p_changes_only_at_install",
+        ),
+        # The side RAM read at the resolving JALR's tag instead of the head.
+        (
+            PCC,
+            "jalr_rd_q <= jalr_ram[i_head_tag];",
+            "jalr_rd_q <= jalr_ram[i_jalr_wr_tag];",
+            "p_side_ram_read",
+        ),
+        # A sealed JALR target keeps its tag.
+        (
+            PKG,
+            "yjalr_tag = ctag && !meta[YMetaCT] && !d.malformed && yrep_set(addr, target, d);",
+            "yjalr_tag = ctag && !d.malformed && yrep_set(addr, target, d);",
+            "p_jalr_installs_target",
+        ),
+        # The check operands of a JALR install decoded at the old address.
+        (
+            PCC,
+            "jalr_chk = riscv_pkg::ypcc_chk(i_jalr_target, jalr_pcc);",
+            "jalr_chk = riscv_pkg::ypcc_chk(addr_q, jalr_pcc);",
+            "p_chk_matches_pcc",
+        ),
+        # A trap in a JALR's install cycle saves the old PCC.
+        (
+            PCC,
+            "assign o_save_pcc      = jalr_install ? jalr_pcc : pcc_q;",
+            "assign o_save_pcc      = pcc_q;",
+            "p_save_is_jalr_pcc",
+        ),
+    ),
+)
+def test_pcc_proof_rejects_mutation(
+    tmp_path: Path, source_file: Path, original: str, mutated: str, assertion: str
+) -> None:
+    """The PCC proof reports a changed install, side RAM read or saved PCC."""
+    expect_failure(
+        tmp_path, PCC_PROOF, "bmc", source_file, original, mutated, assertion
     )
 
 

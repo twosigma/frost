@@ -300,6 +300,8 @@ module tomasulo_wrapper #(
     input logic i_rvy_asr_denied = 1'b0,
     // RVY: stidc ([0]) and utidc ([1]) blocked by Smstateen (see the ROB).
     input logic [1:0] i_rvy_tidc_blocked = '0,
+    // RVY: the bits above XLEN of a JAL or JALR link (reorder_buffer).
+    input logic [riscv_pkg::YValW-1:riscv_pkg::XLEN] i_rvy_link_hi = '0,
     input logic i_sret_illegal,
     input logic i_sfence_illegal,
     input logic i_wfi_illegal,
@@ -2953,6 +2955,7 @@ module tomasulo_wrapper #(
       .i_stopei_illegal,
       .i_rvy_asr_denied,
       .i_rvy_tidc_blocked,
+      .i_rvy_link_hi,
       .i_sret_illegal                 (i_sret_illegal),
       .i_sfence_illegal               (i_sfence_illegal),
       .i_wfi_illegal                  (i_wfi_illegal),

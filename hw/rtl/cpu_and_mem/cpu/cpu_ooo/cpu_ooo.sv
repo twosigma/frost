@@ -657,6 +657,22 @@ module cpu_ooo #(
   // instruction MMU's walker port, muxed onto the shared ptw with the data
   // MMU's port (declared with the CSR wiring below).
   logic csr_fetch_translation_active, csr_fetch_priv_u;
+  // RVY: the PCC without its address, an address its bounds decode at, its
+  // fetch-check operands, the PCC a trap taken now saves, the pointer mode,
+  // and the code-pointer CSRs the PCC is installed from (see gen_rvy_pcc).
+  // Without RVY they are constants that nothing reads.
+  riscv_pkg::ypcc_t rvy_arch_pcc;
+  logic [XLEN-1:0] rvy_pcc_addr;
+  riscv_pkg::ypcc_chk_t rvy_pcc_chk;
+  riscv_pkg::ypcc_t rvy_save_pcc;
+  logic [XLEN-1:0] rvy_save_pcc_addr;
+  logic rvy_int_mode;
+  logic [riscv_pkg::YPccW-1:0] rvy_mtvec_cap, rvy_stvec_cap, rvy_mepc_cap, rvy_sepc_cap;
+  logic [riscv_pkg::YPccW-1:0] rvy_dpc_cap;
+  // RVY: pd_stage's registered PCC fetch-check verdict per slot, for ID, and
+  // the bits above XLEN of a JAL or JALR link, for the ROB.
+  logic rvy_fetch_cheri, rvy_fetch_cheri_2;
+  logic [riscv_pkg::YValW-1:riscv_pkg::XLEN] rvy_link_hi;
   logic iwalk_req_valid, iwalk_req_ready;
   logic [riscv_pkg::Sv39VpnBits-1:0] iwalk_vpn;
   logic iwalk_resp_valid;
@@ -1224,6 +1240,10 @@ module cpu_ooo #(
       .o_from_pd_to_id(from_pd_to_id),
       .i_from_if_to_pd_2(from_if_to_pd_2),
       .o_from_pd_to_id_2(from_pd_to_id_2),
+      .i_rvy_pcc_chk(rvy_pcc_chk),
+      .i_rvy_fetch_translation_active(riscv_pkg::RVY && csr_fetch_translation_active),
+      .o_rvy_fetch_cheri(rvy_fetch_cheri),
+      .o_rvy_fetch_cheri_2(rvy_fetch_cheri_2),
       .i_backing_hit(if_backing_hit & {2{pd_jump_predict_ok}}),
       .i_backing_compressed(if_backing_compressed),
       .i_backing_return(if_backing_return),
@@ -1505,6 +1525,8 @@ module cpu_ooo #(
       .i_clk,
       .i_pipeline_ctrl(pipeline_ctrl),
       .i_from_pd_to_id(from_pd_to_id),
+      .i_rvy_fetch_cheri(rvy_fetch_cheri),
+      .i_rvy_fetch_cheri_2(rvy_fetch_cheri_2),
       .i_pd_redirect(pd_redirect),
       .i_pd_redirect_taken(pd_redirect_taken),
       .i_pd_redirect_target(pd_redirect_target),
@@ -2837,6 +2859,11 @@ module cpu_ooo #(
   logic [XLEN-1:0] rob_head_retired_next_pc;
   logic [XLEN-1:0] rob_head_next_retired_next_pc;
   riscv_pkg::exc_cause_t rob_trap_cause;
+  // RVY: the head's cause with the fetch-cause decision applied (see
+  // gen_rvy_fetch_cause; no driver without RVY). ROB_TRAP_CAUSE_SEL selects
+  // it under a constant test, so the build without RVY reads rob_trap_cause.
+  riscv_pkg::exc_cause_t rob_trap_cause_y;
+`define ROB_TRAP_CAUSE_SEL (riscv_pkg::RVY ? rob_trap_cause_y : rob_trap_cause)
   riscv_pkg::exc_cause_t rob_trap_cause_remapped;
   logic [1:0] csr_priv;  // current privilege from csr_file (PrivM/PrivS/PrivU)
   // mcounteren CY/TM/IR/HPM3..10 from csr_file (S/U-mode counter gate)
@@ -3006,9 +3033,6 @@ module cpu_ooo #(
 
   // CSR read data
   logic [riscv_pkg::ValW-1:0] csr_read_data;  // registered (1-cycle latency)
-  // RVY: the architectural PCC without its address (see gen_rvy_pcc).
-  // Without RVY it has no driver, and nothing reads it.
-  riscv_pkg::ypcc_t rvy_arch_pcc;
   logic [XLEN-1:0] csr_mtvec;
   logic csr_mtvec_traps_misaligned;  // |mtvec[XLEN-1:2], registered in csr_file
 
@@ -3195,6 +3219,7 @@ module cpu_ooo #(
       .i_stopei_illegal(csr_stopei_illegal),
       .i_rvy_asr_denied(riscv_pkg::RVY && !rvy_arch_pcc.meta[riscv_pkg::YMetaAsr]),
       .i_rvy_tidc_blocked(csr_rvy_tidc_blocked),
+      .i_rvy_link_hi(rvy_link_hi),
       .i_sret_illegal(csr_sret_illegal),
       .i_sfence_illegal(csr_sfence_illegal),
       .i_wfi_illegal(csr_wfi_illegal),
@@ -3737,6 +3762,8 @@ module cpu_ooo #(
       .i_rst_n(~rst_leaf[RstLeafDispatch]),
 
       .i_from_id_to_ex(from_id_to_ex),
+      .i_rvy_pcc(rvy_arch_pcc),
+      .i_rvy_int_mode(rvy_int_mode),
       // Preflush candidate: dispatch applies the recovery kill itself,
       // through i_flush below.
       .i_valid(id_valid_preflush),
@@ -3906,6 +3933,11 @@ module cpu_ooo #(
   logic            is_jalr_issue;
   logic            branch_taken_resolved;
   logic [XLEN-1:0] branch_target_resolved;
+  // The update early recovery takes (with RVY, without a JALR that changes
+  // the PCC), and a resolving JALR's target capability for rvy_pcc.
+  riscv_pkg::reorder_buffer_branch_update_t branch_update_early;
+  logic rvy_jalr_wr, rvy_jalr_change;
+  riscv_pkg::yval_t rvy_jalr_cap;
   // Every branch holds a checkpoint, so this is the resolving branch's own.
   assign branch_resolved_checkpoint_id = rs_issue_int.checkpoint_id;
 
@@ -3932,7 +3964,13 @@ module cpu_ooo #(
       .i_fence_i_flush(fence_i_flush),
       .i_checkpoint_in_use(checkpoint_in_use),
       .i_checkpoint_owner_tag(checkpoint_owner_tag),
+      .i_rvy_pcc(rvy_arch_pcc),
+      .i_rvy_pcc_addr(rvy_pcc_addr),
       .o_branch_update(branch_update),
+      .o_branch_update_early(branch_update_early),
+      .o_rvy_jalr_wr(rvy_jalr_wr),
+      .o_rvy_jalr_change(rvy_jalr_change),
+      .o_rvy_jalr_cap(rvy_jalr_cap),
       .o_branch_resolved_correct(branch_resolved_correct),
       .o_is_jalr_issue(is_jalr_issue),
       .o_branch_taken_resolved(branch_taken_resolved),
@@ -4188,7 +4226,7 @@ module cpu_ooo #(
       .i_clk,
       .i_rst(rst_leaf[RstLeafEarlyRecovery]),
       .i_fatal_stop,
-      .i_branch_update(branch_update),
+      .i_branch_update(riscv_pkg::RVY ? branch_update_early : branch_update),
       .i_rs_issue_int(rs_issue_int),
       .i_is_jalr_issue(is_jalr_issue),
       .i_branch_taken_resolved(branch_taken_resolved),
@@ -5322,7 +5360,7 @@ module cpu_ooo #(
   // riscv_pkg::exception_tval selects the value for each cause.
   logic [XLEN-1:0] csr_trap_value;
   assign csr_trap_value = riscv_pkg::exception_tval(
-      rob_trap_cause,
+      `ROB_TRAP_CAUSE_SEL,
       rob_trap_pc,
       rob_trap_value,
       rob_head_bus_fault,
@@ -5338,7 +5376,7 @@ module cpu_ooo #(
   logic [XLEN-1:0] trap_exception_tval;
   riscv_pkg::pm_mode_t trap_exception_tval_pm_mode;
   assign trap_exception_tval = ma_fault_pending_q ? ma_fault_tval_q : riscv_pkg::exception_tval(
-      rob_trap_cause,
+      `ROB_TRAP_CAUSE_SEL,
       rob_trap_pc,
       rob_trap_value,
       rob_head_bus_fault,
@@ -5349,7 +5387,7 @@ module cpu_ooo #(
   );
   assign trap_exception_tval_pm_mode = ma_fault_pending_q ? riscv_pkg::EnvcfgPmmOff :
       riscv_pkg::exception_tval_pm_mode(
-      rob_trap_cause, csr_mmu_pm_mode
+      `ROB_TRAP_CAUSE_SEL, csr_mmu_pm_mode
   );
 
 `ifndef SYNTHESIS
@@ -5395,6 +5433,26 @@ module cpu_ooo #(
   end
 `endif
 
+  // RVY: the front end turns an instruction whose fetch the PCC check
+  // faults into a fetch-fault pseudo-op with cause 1 (pd_stage, id_stage).
+  // An instruction access or page fault at the head becomes the CHERI
+  // instruction access fault (cause 32, trap value zero) when the PCC check
+  // decides it, in the Sail's fetch order (riscv_pkg::ypcc_commit_cheri).
+  // The PCC is the one the instruction was fetched under, since it changes
+  // only at a commit that discards every younger instruction. A trap value
+  // of pc + 2 marks a fault on the second halfword.
+  if (riscv_pkg::RVY) begin : gen_rvy_fetch_cause
+    logic fetch_cause, cheri;
+    assign fetch_cause =
+        (rob_trap_cause == riscv_pkg::ExcInstrAccessFault[riscv_pkg::ExcCauseWidth-1:0]) ||
+        (rob_trap_cause == riscv_pkg::ExcInstrPageFault[riscv_pkg::ExcCauseWidth-1:0]);
+    assign cheri = fetch_cause && riscv_pkg::ypcc_commit_cheri(
+        riscv_pkg::ypcc_fetch_fault(rvy_pcc_chk, rob_trap_pc, csr_fetch_translation_active),
+        rob_trap_value[1] ^ rob_trap_pc[1]
+    );
+    assign rob_trap_cause_y = cheri ? riscv_pkg::ExcCodeCheriInstrFault : rob_trap_cause;
+  end
+
   // Remap the shim's ExcEcallMmode at commit: U=8, S=9, M=11. trap_unit
   // arbitrates this cause with interrupts before csr_file writes xcause.
   // The tval mux uses the original cause; every ECALL has tval=0.
@@ -5402,12 +5460,12 @@ module cpu_ooo #(
   // Code 11 cannot be an external interrupt here: rob_trap_cause contains only
   // synchronous exceptions or ExcMemReplay. ROB interrupt_pending only wakes WFI.
   assign rob_trap_cause_remapped =
-      ((rob_trap_cause == riscv_pkg::ExcEcallMmode[riscv_pkg::ExcCauseWidth-1:0]) &&
+      ((`ROB_TRAP_CAUSE_SEL == riscv_pkg::ExcEcallMmode[riscv_pkg::ExcCauseWidth-1:0]) &&
        (csr_priv == riscv_pkg::PrivU)) ?
           riscv_pkg::ExcEcallUmode[riscv_pkg::ExcCauseWidth-1:0] :
-      ((rob_trap_cause == riscv_pkg::ExcEcallMmode[riscv_pkg::ExcCauseWidth-1:0]) &&
+      ((`ROB_TRAP_CAUSE_SEL == riscv_pkg::ExcEcallMmode[riscv_pkg::ExcCauseWidth-1:0]) &&
        (csr_priv == riscv_pkg::PrivS)) ?
-          riscv_pkg::ExcEcallSmode[riscv_pkg::ExcCauseWidth-1:0] : rob_trap_cause;
+          riscv_pkg::ExcEcallSmode[riscv_pkg::ExcCauseWidth-1:0] : `ROB_TRAP_CAUSE_SEL;
 
   // The hart owns both IMSIC files beside its CSR storage. The ingress
   // register expands the identity before pending/priority logic uses it.
@@ -5575,19 +5633,84 @@ module cpu_ooo #(
     hpm_l2_prefetch_miss_q <= i_cache_perf_events.hierarchy.l2.fill_prefetch;
   end
 
-  // RVY: the architectural and speculative PCC metadata. They reset to the
-  // Infinite capability and have no writer yet. The architectural PCC is
-  // what a trap saves to mepc, sepc or dpc, and its system-register
-  // permission gates privileged CSR accesses and MRET/SRET (reorder_buffer).
+  // RVY: the PCC (rvy_pcc). It resets to the Infinite capability and is
+  // installed by trap entry, xRET, Debug Mode entry and redirects, and by a
+  // capability JALR that changes it, which recovers at commit
+  // (branch_resolution). A trap saves it to mepc, sepc or dpc; its
+  // system-register permission gates privileged CSR accesses and MRET/SRET
+  // (reorder_buffer); the front end checks fetches against it; dispatch and
+  // the ROB build link and AUIPC results from it.
   if (riscv_pkg::RVY) begin : gen_rvy_pcc
-    riscv_pkg::ypcc_t spec_pcc;
     rvy_pcc u_rvy_pcc (
         .i_clk,
         .i_rst,
-        .i_flush_all(flush_all),
-        .o_spec_pcc (spec_pcc),
-        .o_arch_pcc (rvy_arch_pcc)
+        .i_jalr_wr(rvy_jalr_wr),
+        .i_jalr_wr_tag(branch_update.tag),
+        .i_jalr_wr_change(rvy_jalr_change),
+        .i_jalr_wr_cap(rvy_jalr_cap),
+        .i_head_tag(head_tag),
+        // The registered commit of a mispredicted JALR whose recovery is the
+        // commit-time one (mispredict_recovery_pending is that recovery).
+        .i_jalr_commit(mispredict_recovery_pending && rob_commit.valid && rob_commit.is_jalr),
+        .i_jalr_target(rob_commit.redirect_pc),
+        .i_fetch_translation_active(csr_fetch_translation_active),
+        .i_trap_install(trap_save_m || trap_save_s),
+        .i_trap_to_s(trap_to_s),
+        .i_debug_install(trap_enter_d || dbg_go_taken || dbg_park_entry),
+        .i_trap_target(trap_target),
+        .i_mret(mret_taken),
+        .i_sret(sret_taken),
+        .i_dret(dret_taken),
+        .i_xret_target(trap_target),
+        .i_mtvec_cap(riscv_pkg::ypcc_t'(rvy_mtvec_cap)),
+        .i_stvec_cap(riscv_pkg::ypcc_t'(rvy_stvec_cap)),
+        .i_mepc_cap(riscv_pkg::ypcc_t'(rvy_mepc_cap)),
+        .i_sepc_cap(riscv_pkg::ypcc_t'(rvy_sepc_cap)),
+        .i_dpc_cap(riscv_pkg::ypcc_t'(rvy_dpc_cap)),
+        .o_pcc(rvy_arch_pcc),
+        .o_pcc_addr(rvy_pcc_addr),
+        .o_chk(rvy_pcc_chk),
+        .o_save_pcc(rvy_save_pcc),
+        .o_save_pcc_addr(rvy_save_pcc_addr),
+        .o_int_mode(rvy_int_mode)
     );
+    assign rvy_link_hi = rvy_int_mode ? '0 : riscv_pkg::ylink_hi(rvy_arch_pcc);
+
+`ifndef SYNTHESIS
+    // The PCC changes only at a commit that discards every younger
+    // instruction: trap entry and xRET (a full flush follows,
+    // full_flush_side_effect_kill) or a JALR's commit-time recovery
+    // (mispredict_recovery_pending flushes everything after the head). The
+    // pointer mode, a function of the PCC, therefore changes only there too.
+    riscv_pkg::ypcc_t rvy_pcc_prev_q;
+    logic rvy_pcc_flushing_q, rvy_int_mode_prev_q;
+    always_ff @(posedge i_clk) begin
+      rvy_pcc_prev_q <= rvy_arch_pcc;
+      rvy_int_mode_prev_q <= rvy_int_mode;
+      rvy_pcc_flushing_q <= trap_taken || xret_taken ||
+          (mispredict_recovery_pending && rob_commit.valid && rob_commit.is_jalr);
+      if (reset_seen_q && !i_rst && !$past(i_rst)) begin
+        p_rvy_pcc_changes_at_flush :
+        assert ((rvy_arch_pcc == rvy_pcc_prev_q) || rvy_pcc_flushing_q);
+        p_rvy_int_mode_changes_at_flush :
+        assert ((rvy_int_mode == rvy_int_mode_prev_q) || rvy_pcc_flushing_q);
+        // The commit-time recovery belongs to the registered commit, and the
+        // side RAM entry rvy_pcc read a cycle earlier at head_tag is its own.
+        p_rvy_recovery_is_commit :
+        assert (!mispredict_recovery_pending ||
+                (rob_commit.valid && rob_commit.misprediction &&
+                 (rob_commit.tag == $past(head_tag))));
+      end
+    end
+`endif
+  end else begin : gen_no_rvy_pcc
+    assign rvy_arch_pcc = riscv_pkg::YPccRoot;
+    assign rvy_pcc_addr = '0;
+    assign rvy_pcc_chk = '0;
+    assign rvy_save_pcc = riscv_pkg::YPccRoot;
+    assign rvy_save_pcc_addr = '0;
+    assign rvy_int_mode = 1'b0;
+    assign rvy_link_hi = '0;
   end
 
   csr_file #(
@@ -5650,8 +5773,13 @@ module cpu_ooo #(
       .i_trap_cause(trap_cause_internal),
       // xtval from the trap unit's registered capture (zero for interrupts).
       .i_trap_value(trap_value_internal),
-      .i_rvy_pcc(rvy_arch_pcc),
-      .i_rvy_pcc_addr('0),
+      .i_rvy_pcc(rvy_save_pcc),
+      .i_rvy_pcc_addr(rvy_save_pcc_addr),
+      .o_rvy_mtvec_cap(rvy_mtvec_cap),
+      .o_rvy_stvec_cap(rvy_stvec_cap),
+      .o_rvy_mepc_cap(rvy_mepc_cap),
+      .o_rvy_sepc_cap(rvy_sepc_cap),
+      .o_rvy_dpc_cap(rvy_dpc_cap),
       .i_mret_taken(mret_taken),
       .i_sret_taken(sret_taken),
       .o_mstatus(csr_mstatus),
@@ -6780,11 +6908,15 @@ module cpu_ooo #(
         p_rob_branch_update_targets_branch :
         assert (rob_shadow_needs_update_q[rob_chk_update.tag] &&
                 !rob_shadow_updated_q[rob_chk_update.tag]);
+        // With RVY a JALR that changes the PCC is also reported as
+        // mispredicted, so that it recovers at commit and installs the PCC
+        // there (branch_resolution, gen_rvy_jalr).
         p_rob_branch_update_matches_prediction :
         assert (rob_chk_update.mispredicted ==
                 ((rob_chk_update.taken != rob_shadow_pred_taken_q[rob_chk_update.tag]) ||
                  (rob_chk_update.taken &&
-                  (rob_chk_update.target != rob_shadow_pred_target_q[rob_chk_update.tag]))));
+                  (rob_chk_update.target != rob_shadow_pred_target_q[rob_chk_update.tag])) ||
+                 (riscv_pkg::RVY && rvy_jalr_change)));
       end
       if (!rob_chk_flush_all) begin
         p_rob_branch_completed_by_update :
@@ -8261,4 +8393,5 @@ module cpu_ooo #(
 `endif
 `endif
 
+`undef ROB_TRAP_CAUSE_SEL
 endmodule : cpu_ooo

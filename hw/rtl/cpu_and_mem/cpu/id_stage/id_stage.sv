@@ -74,6 +74,10 @@ module id_stage #(
     // Slot 2 carries its own staged BTB metadata, which only a slot-2 PD
     // override replaces. Slot-2 mispredictions recover in the back end.
     input riscv_pkg::from_pd_to_id_t i_from_pd_to_id_2,
+    // RVY: pd_stage's registered PCC fetch-check verdict per slot (cause 32
+    // decides the instruction's fetch fault). Zero without RVY.
+    input logic i_rvy_fetch_cheri = 1'b0,
+    input logic i_rvy_fetch_cheri_2 = 1'b0,
     output riscv_pkg::from_id_to_ex_t o_from_id_to_ex_2,
     output riscv_pkg::from_id_to_ex_t o_from_id_to_ex_next_2,
     output riscv_pkg::from_id_to_ex_t o_from_id_to_ex_next_go_2,
@@ -178,13 +182,24 @@ module id_stage #(
   // A valid fetch fault overrides decode, including illegal instruction bytes:
   // invalid packet status is ignored; fetched bytes cannot determine a fault operation.
   logic is_fetch_fault;
-  assign is_fetch_fault = !i_from_pd_to_id.inject_nop && i_from_pd_to_id.fetch_fault;
   // Fetch-fault qualifiers (meaningful only with is_fetch_fault): page fault
   // vs access fault, and a fault on the second halfword only (xtval = PC + 2).
   logic is_fetch_fault_page;
   logic is_fetch_fault_hi;
-  assign is_fetch_fault_page = i_from_pd_to_id.fetch_fault_page;
-  assign is_fetch_fault_hi   = i_from_pd_to_id.fetch_fault_hi;
+  // RVY: a fetch the PCC check alone faults becomes an access fault on the
+  // second halfword. cpu_ooo turns the cause into 32 at commit
+  // (riscv_pkg::ypcc_commit_cheri), whose trap value is zero.
+  if (riscv_pkg::RVY) begin : gen_rvy_fetch_fault
+    assign is_fetch_fault = !i_from_pd_to_id.inject_nop &&
+                            (i_from_pd_to_id.fetch_fault || i_rvy_fetch_cheri);
+    assign is_fetch_fault_page = i_from_pd_to_id.fetch_fault && i_from_pd_to_id.fetch_fault_page;
+    assign is_fetch_fault_hi = i_from_pd_to_id.fetch_fault ? i_from_pd_to_id.fetch_fault_hi :
+                                                             i_rvy_fetch_cheri;
+  end else begin : gen_fetch_fault
+    assign is_fetch_fault      = !i_from_pd_to_id.inject_nop && i_from_pd_to_id.fetch_fault;
+    assign is_fetch_fault_page = i_from_pd_to_id.fetch_fault_page;
+    assign is_fetch_fault_hi   = i_from_pd_to_id.fetch_fault_hi;
+  end
 
   immediate_decoder #(
       .XLEN(XLEN)
@@ -798,11 +813,21 @@ module id_stage #(
   assign decoder_illegal_2 = !decode_nop_2 && decoded_illegal_2;
 
   logic is_fetch_fault_2;
-  assign is_fetch_fault_2 = !i_from_pd_to_id_2.inject_nop && i_from_pd_to_id_2.fetch_fault;
   logic is_fetch_fault_page_2;
   logic is_fetch_fault_hi_2;
-  assign is_fetch_fault_page_2 = i_from_pd_to_id_2.fetch_fault_page;
-  assign is_fetch_fault_hi_2   = i_from_pd_to_id_2.fetch_fault_hi;
+  // RVY: as slot 1 (gen_rvy_fetch_fault).
+  if (riscv_pkg::RVY) begin : gen_rvy_fetch_fault_2
+    assign is_fetch_fault_2 = !i_from_pd_to_id_2.inject_nop &&
+                              (i_from_pd_to_id_2.fetch_fault || i_rvy_fetch_cheri_2);
+    assign is_fetch_fault_page_2 = i_from_pd_to_id_2.fetch_fault &&
+                                   i_from_pd_to_id_2.fetch_fault_page;
+    assign is_fetch_fault_hi_2 = i_from_pd_to_id_2.fetch_fault ?
+        i_from_pd_to_id_2.fetch_fault_hi : i_rvy_fetch_cheri_2;
+  end else begin : gen_fetch_fault_2
+    assign is_fetch_fault_2      = !i_from_pd_to_id_2.inject_nop && i_from_pd_to_id_2.fetch_fault;
+    assign is_fetch_fault_page_2 = i_from_pd_to_id_2.fetch_fault_page;
+    assign is_fetch_fault_hi_2   = i_from_pd_to_id_2.fetch_fault_hi;
+  end
 
   immediate_decoder #(
       .XLEN(XLEN)

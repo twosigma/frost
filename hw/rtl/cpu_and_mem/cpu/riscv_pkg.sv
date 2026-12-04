@@ -3815,6 +3815,138 @@ package riscv_pkg;
   // zero metadata, no capability tag.
   localparam ypcc_t YPccNull = {YMetaW'(0), YDrvZero, 1'b0};
 
+  // ---------------------------------------------------------------------------
+  // The live PCC: fetch check, capability jumps, links and AUIPC
+  // ---------------------------------------------------------------------------
+  // rvy_pcc installs a new PCC only at a commit that discards every younger
+  // instruction (a trap, an xRET, Debug Mode entry, or a capability JALR
+  // that redirects at commit). So every instruction in flight was fetched,
+  // decoded and dispatched under the PCC rvy_pcc holds, and the helpers
+  // below read that one PCC.
+
+  // The metadata bits a capability JALR's target capability is compared on
+  // to decide whether it installs a new PCC. Every bit is compared, the
+  // Zyhybrid pointer-mode bit YMetaP among them.
+  localparam logic [YMetaW-1:0] YPccMetaMask = '1;
+
+  // The fetch-check operands of an installed PCC, decoded once from its
+  // address and metadata when it is installed: its bounds, whether it may be
+  // fetched from at all (capability tag set, unsealed, X, not malformed),
+  // whether its bounds are infinite (base 0 and top at least 2^XLEN), and
+  // whether a parcel at address 0 is in bounds (base 0 and top at least 2).
+  typedef struct packed {
+    logic [XLEN:0]   top;
+    logic [XLEN-1:0] base;
+    logic            ok;
+    logic infinite;
+    logic            wrap_ok;
+  } ypcc_chk_t;
+
+  function automatic ypcc_chk_t ypcc_chk(input logic [XLEN-1:0] addr, input ypcc_t p);
+    ybounds_t b;
+    b = ybounds(addr, p.meta, p.drv);
+    ypcc_chk.top = b.top;
+    ypcc_chk.base = b.base;
+    ypcc_chk.ok = p.ctag && !p.meta[YMetaCT] && p.meta[YMetaX] && !p.drv.malformed;
+    ypcc_chk.infinite = (b.base == '0) && b.top[XLEN];
+    ypcc_chk.wrap_ok = (b.base == '0) && (b.top >= (XLEN + 1)'(2));
+  endfunction
+
+  // The PCC check of the instruction at pc (cheri_fetch_addr_check in the
+  // Sail): {first parcel fails, second parcel fails}. The first parcel needs
+  // the PCC to allow fetching and [pc, pc + 2) in bounds; the second needs
+  // only [pc + 2, pc + 4) in bounds, its address taken modulo 2^XLEN. Under
+  // fetch translation a parcel at an invalid (non-canonical Sv39) address
+  // also fails unless the bounds are infinite (riscv-priv-integration.adoc,
+  // "Invalid Virtual Address Handling": the bounds cannot be decoded there,
+  // and a jump or branch to such an address clears the PCC's tag).
+  function automatic logic [1:0] ypcc_fetch_fault(input ypcc_chk_t c, input logic [XLEN-1:0] pc,
+                                                  input logic translation_active);
+    logic [XLEN+1:0] room;
+    logic va_check, lo_ok, hi_ok;
+    room = {1'b0, c.top} - {2'b00, pc};
+    va_check = translation_active && !c.infinite;
+    lo_ok = c.ok && (pc >= c.base) && !room[XLEN+1] && (room[XLEN:1] != '0) &&
+        !(va_check && !sv39_va_canonical(pc));
+    hi_ok = ((&pc[XLEN-1:1]) ? c.wrap_ok : (!room[XLEN+1] && (room[XLEN:2] != '0))) &&
+        !(va_check && !sv39_va_canonical(pc + XLEN'(2)));
+    ypcc_fetch_fault = {!lo_ok, !hi_ok};
+  endfunction
+
+  // Whether the PCC check decides an instruction's fetch fault (cause 32),
+  // given the IF fault (cause 1 or 12) of the same instruction, in the order
+  // the Sail fetches: first parcel's PCC check, its translation, the second
+  // parcel's PCC check (a 32-bit instruction only), its translation.
+  function automatic logic ypcc_fetch_cheri(input logic [1:0] lohi, input logic if_fault,
+                                            input logic if_fault_hi, input logic compressed);
+    ypcc_fetch_cheri = lohi[1] || (!(if_fault && !if_fault_hi) && !compressed && lohi[0]);
+  endfunction
+
+  // The same decision at commit, for an entry that carries cause 1 or 12 with
+  // its trap value: hi is set when that value is pc + 2. The front end marks
+  // an instruction whose fault the PCC check alone raised with an access
+  // fault on its second parcel (value pc + 2), so this needs neither the IF
+  // verdict nor the instruction size (a fault on the second parcel implies
+  // a 32-bit instruction).
+  function automatic logic ypcc_commit_cheri(input logic [1:0] lohi, input logic hi);
+    ypcc_commit_cheri = lohi[1] || (hi && lohi[0]);
+  endfunction
+
+  // A capability JALR's target capability before its address is set
+  // (JALR_capmode in the Sail): a sentry is unsealed when the offset is zero
+  // and the source address even.
+  function automatic logic [YMetaW-1:0] yjalr_meta(input logic [YMetaW-1:0] meta, input logic addr0,
+                                                   input logic imm_zero);
+    yjalr_meta = meta;
+    if (!addr0 && imm_zero) yjalr_meta[YMetaCT] = 1'b0;
+  endfunction
+
+  // Its capability tag once its address is set to target (setCapAddrChecked):
+  // cleared for a sealed or malformed capability and for an unrepresentable
+  // target. The invalid-address rule is applied where the target's bounds are
+  // decoded (rvy_pcc).
+  function automatic logic yjalr_tag(input logic [YMetaW-1:0] meta, input ydrv_t d,
+                                     input logic ctag, input logic [XLEN-1:0] addr,
+                                     input logic [XLEN-1:0] target);
+    yjalr_tag = ctag && !meta[YMetaCT] && !d.malformed && yrep_set(addr, target, d);
+  endfunction
+
+  // Whether a capability JALR leaves the PCC as it is, apart from its
+  // address: both capability tags set, the same metadata under YPccMetaMask,
+  // the source address within the PCC's representable range (so the bounds
+  // decode the same) and the target representable and even. Anything else is
+  // treated as a change, which costs a redirect at commit but is never wrong.
+  // pcc_addr is an address the PCC's bounds decode at.
+  function automatic logic yjalr_pcc_same(input yval_t cs1, input logic [XLEN-1:0] imm,
+                                          input logic [XLEN-1:0] sum, input ypcc_t pcc,
+                                          input logic [XLEN-1:0] pcc_addr);
+    yjalr_pcc_same = cs1.ctag && pcc.ctag &&
+        (((yjalr_meta(cs1.meta, cs1.addr[0], imm == '0) ^ pcc.meta) & YPccMetaMask) == '0) &&
+        yrep_set(pcc_addr, cs1.addr, pcc.drv) && yrep_inc(cs1.addr, imm, sum, pcc.drv) && !sum[0];
+  endfunction
+
+  // The upper part of a link capability (JAL_capmode, JALR_capmode): the PCC
+  // sealed as a sentry, with the fall-through address. The Sail asserts the
+  // fall-through address is representable and the PCC unsealed: an
+  // instruction that passed the fetch check has both, so the PCC's capability
+  // tag is taken as it is.
+  function automatic logic [YValW-1:XLEN] ylink_hi(input ypcc_t pcc);
+    logic [YMetaW-1:0] meta;
+    meta = pcc.meta;
+    meta[YMetaCT] = 1'b1;
+    ylink_hi = {pcc.drv ^ YDrvZero, pcc.ctag, meta};
+  endfunction
+
+  // AUIPC's result (AUIPC_capmode): the PCC with its address set to
+  // pc + offset, the capability tag cleared if that is unrepresentable.
+  function automatic yval_t yauipc_result(input ypcc_t pcc, input logic [XLEN-1:0] pc,
+                                          input logic [XLEN-1:0] offset,
+                                          input logic [XLEN-1:0] target);
+    yauipc_result = {
+      pcc.drv ^ YDrvZero, pcc.ctag && yrep_inc(pc, offset, target, pcc.drv), pcc.meta, target
+    };
+  endfunction
+
   // CDB arbiter input slots
   localparam int unsigned NumFus = 8;
 

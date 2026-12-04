@@ -229,12 +229,16 @@ async def test_auipc(dut: Any) -> None:
     # ID precomputes the PC-relative value and dispatch places it in imm; the
     # ALU does not read the packet's pc.
     expected = (pc_val + imm_val) & MASK_XLEN
+    # RVY: dispatch builds AUIPC's capability result from the PCC and hands it
+    # over in the unused rs1 operand; the ALU passes it through whole.
+    if RVY:
+        expected = (1 << 128) | (0xF01F_E800_0000_0000 << 64) | expected
 
     iface.drive_issue(
         valid=True,
         rob_tag=rob_tag,
         op=_op("AUIPC"),
-        src1_value=0,
+        src1_value=expected if RVY else 0,
         src2_value=0,
         imm=expected,
         pc=0,
@@ -265,12 +269,19 @@ async def test_jal_link(dut: Any) -> None:
     link_addr = (pc_val + 4) & MASK32
 
     for rob_tag, op_name in ((7, "JAL"), (8, "JALR")):
+        # RVY: a JALR's link capability (a sentry made from the PCC) comes from
+        # dispatch in the unused rs2 operand; the ALU passes it through whole.
+        link_value = link_addr
+        if RVY and op_name == "JALR":
+            link_value = (
+                (1 << 128) | ((0xF01F_E800_0000_0000 | (1 << 27)) << 64) | link_addr
+            )
         iface.drive_issue(
             valid=True,
             rob_tag=rob_tag,
             op=_op(op_name),
             src1_value=0x1234,
-            src2_value=0,
+            src2_value=link_value if op_name == "JALR" else 0,
             imm=link_addr,
             pc=pc_val,
         )
@@ -281,8 +292,8 @@ async def test_jal_link(dut: Any) -> None:
         assert result["tag"] == rob_tag, (
             f"tag mismatch: got {result['tag']}, expected {rob_tag}"
         )
-        assert result["value"] == link_addr, (
-            f"{op_name}: expected 0x{link_addr:08X}, got 0x{result['value']:016X}"
+        assert result["value"] == link_value, (
+            f"{op_name}: expected 0x{link_value:08X}, got 0x{result['value']:016X}"
         )
         assert result["exception"] is False, "unexpected exception"
         iface.clear_issue()

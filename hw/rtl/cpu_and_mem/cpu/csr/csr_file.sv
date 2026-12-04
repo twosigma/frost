@@ -263,6 +263,14 @@ module csr_file #(
     // i_trap_pc.
     input logic [riscv_pkg::YPccW-1:0] i_rvy_pcc = '0,
     input logic [XLEN-1:0] i_rvy_pcc_addr = '0,
+    // RVY: the code-pointer CSRs without their addresses, which the PCC
+    // takes on trap entry (mtvec, stvec) and xRET (mepc, sepc, dpc). Zero
+    // without RVY.
+    output logic [riscv_pkg::YPccW-1:0] o_rvy_mtvec_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_rvy_stvec_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_rvy_mepc_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_rvy_sepc_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_rvy_dpc_cap,
 
     // Entry enables from the trap unit, at most one set, built for timing.
     // They equal i_trap_taken && !i_trap_to_d with !i_trap_to_s (M-side save)
@@ -2870,8 +2878,19 @@ module csr_file #(
         .i_csr_read_addr(csr_read_data_comb |
                          (XLEN'(i_csr_read_enable && (i_csr_address == riscv_pkg::CsrSstateen0) &&
                                 rvy_sstateen0_tidc) << riscv_pkg::StateenTidcBit)),
-        .o_csr_read_value(rvy_read_value)
+        .o_csr_read_value(rvy_read_value),
+        .o_mtvec_cap(o_rvy_mtvec_cap),
+        .o_stvec_cap(o_rvy_stvec_cap),
+        .o_mepc_cap(o_rvy_mepc_cap),
+        .o_sepc_cap(o_rvy_sepc_cap),
+        .o_dpc_cap(o_rvy_dpc_cap)
     );
+  end else begin : gen_no_rvy_csrs
+    assign o_rvy_mtvec_cap = '0;
+    assign o_rvy_stvec_cap = '0;
+    assign o_rvy_mepc_cap  = '0;
+    assign o_rvy_sepc_cap  = '0;
+    assign o_rvy_dpc_cap   = '0;
   end
 
   logic [riscv_pkg::ValW-1:0] csr_read_data_reg;

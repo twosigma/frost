@@ -125,7 +125,15 @@ module rvy_csr_caps #(
     // and the value the instruction reads.
     input  logic                       i_csr_read_enable,
     input  logic [           XLEN-1:0] i_csr_read_addr,
-    output logic [riscv_pkg::ValW-1:0] o_csr_read_value
+    output logic [riscv_pkg::ValW-1:0] o_csr_read_value,
+
+    // The code-pointer CSRs without their addresses, which rvy_pcc installs
+    // as the PCC on trap entry (mtvec, stvec) and xRET (mepc, sepc, dpc).
+    output logic [riscv_pkg::YPccW-1:0] o_mtvec_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_stvec_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_mepc_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_sepc_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_dpc_cap
 );
 
   // The largest interrupt cause trap_unit takes: the Sscofpmf local counter
@@ -352,6 +360,12 @@ module rvy_csr_caps #(
   assign o_csr_read_value = riscv_pkg::ValW'({
     read_cap.drv ^ riscv_pkg::YDrvZero, read_cap.ctag, read_cap.meta, read_addr
   });
+
+  assign o_mtvec_cap = mtvec_cap_q;
+  assign o_stvec_cap = stvec_cap_q;
+  assign o_mepc_cap  = mepc_cap_q;
+  assign o_sepc_cap  = sepc_cap_q;
+  assign o_dpc_cap   = dpc_cap_q;
 
 `ifdef FORMAL
   // Properties of the rules above, proved by formal/rvy_csr_caps.sby.

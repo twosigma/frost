@@ -58,6 +58,14 @@ module pd_stage #(
     // redirect for slot 2.
     input riscv_pkg::from_if_to_pd_t i_from_if_to_pd_2,
     output riscv_pkg::from_pd_to_id_t o_from_pd_to_id_2,
+    // RVY: the PCC's fetch-check operands and whether fetch translation is
+    // active, and per slot, registered beside o_from_pd_to_id[_2]: the PCC
+    // check decides the instruction's fetch fault (cause 32). ID makes such an
+    // instruction a fetch-fault pseudo-op. Zero without RVY.
+    input riscv_pkg::ypcc_chk_t i_rvy_pcc_chk = '0,
+    input logic i_rvy_fetch_translation_active = 1'b0,
+    output logic o_rvy_fetch_cheri,
+    output logic o_rvy_fetch_cheri_2,
     // IF's backing BTB result for each slot (index 0 is slot 1): a hit, the
     // entry's size and return type, and target bits [PhysAddrBits-1:1].
     input logic [1:0] i_backing_hit,
@@ -1999,6 +2007,50 @@ module pd_stage #(
       o_from_pd_to_id_2.bp_dir_idx <= i_from_if_to_pd_2.bp_dir_idx;
       o_from_pd_to_id_2.raw_parcel <= i_from_if_to_pd_2.raw_parcel;
     end
+  end
+
+  // ===========================================================================
+  // RVY: PCC fetch check
+  // ===========================================================================
+  // Each slot's instruction is checked against the PCC (riscv_pkg::
+  // ypcc_fetch_fault) and the verdict that decides its fault is registered
+  // with the same clears as the IF fetch fault. The PCC never changes while
+  // an instruction is in flight, so the check here is the architectural one.
+  // PD's own prediction and redirect logic still treats such an instruction
+  // as a live one; any redirect it makes is discarded by the trap.
+  if (riscv_pkg::RVY) begin : gen_rvy_fetch_check
+    logic cheri_1, cheri_2, cheri_1_q, cheri_2_q;
+    assign cheri_1 = riscv_pkg::ypcc_fetch_cheri(
+        riscv_pkg::ypcc_fetch_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active
+        ),
+        i_from_if_to_pd.fetch_fault,
+        i_from_if_to_pd.fetch_fault_hi,
+        pd_sel_compressed
+    );
+    assign cheri_2 = riscv_pkg::ypcc_fetch_cheri(
+        riscv_pkg::ypcc_fetch_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd_2.program_counter, i_rvy_fetch_translation_active
+        ),
+        i_from_if_to_pd_2.fetch_fault,
+        i_from_if_to_pd_2.fetch_fault_hi,
+        pd_sel_compressed_2
+    );
+    always_ff @(posedge i_clk) begin
+      if (i_pipeline_ctrl.reset) begin
+        cheri_1_q <= 1'b0;
+        cheri_2_q <= 1'b0;
+      end else if (~i_pipeline_ctrl.stall) begin
+        cheri_1_q <= !(i_pipeline_ctrl.flush || pd_redirect_r) && !i_from_if_to_pd.sel_nop &&
+            cheri_1;
+        cheri_2_q <= !(i_pipeline_ctrl.flush || pd_redirect_r) && !pd_slot2_nop && cheri_2;
+      end
+    end
+    assign o_rvy_fetch_cheri   = cheri_1_q;
+    assign o_rvy_fetch_cheri_2 = cheri_2_q;
+  end else begin : gen_no_rvy_fetch_check
+    assign o_rvy_fetch_cheri   = 1'b0;
+    assign o_rvy_fetch_cheri_2 = 1'b0;
   end
 
 `ifdef FROST_DEBUG_FETCH_ILA

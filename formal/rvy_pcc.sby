@@ -1,0 +1,30 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 8
+cover: mode cover
+cover: depth 8
+
+[engines]
+smtbmc boolector
+
+[script]
+# The RVY PCC (rvy_pcc), built with FROST_RVY=1 and an 8-entry ROB tag
+# space: the PCC changes only at an install, each install writes what the
+# Sail's trap entry, xRET and capability JALR write (xRET unseals, a JALR
+# target keeps its tag only when unsealed and representable), the head's
+# side RAM entry is the last one written for its tag, the PCC stays well
+# formed with fetch-check operands matching it, a trap in a JALR's install
+# cycle saves the JALR's PCC, and the core stays in Capability Pointer Mode.
+read_slang --top rvy_pcc --single-unit -DFORMAL -DFROST_RVY=1 -GTAG_W=3 riscv_pkg.sv rvy_pcc.sv
+hierarchy -top rvy_pcc
+script free_undefined.ys
+prep -top rvy_pcc -flatten
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/rvy/rvy_pcc.sv
+free_undefined.ys
