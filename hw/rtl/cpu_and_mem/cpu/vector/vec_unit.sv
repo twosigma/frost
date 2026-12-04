@@ -38,6 +38,8 @@
 module vec_unit #(
     parameter  int unsigned VLEN           = 256,
     parameter  bit          CACHED_TIER_EN = 1'b1,
+    // 0 keeps one command in vec_vmu at a time (comparison configuration)
+    parameter  bit          VMU_CONCURRENT = 1'b1,
     localparam int unsigned XLEN           = riscv_pkg::XLEN,
     localparam int unsigned TagW           = riscv_pkg::ReorderBufferTagWidth,
     localparam int unsigned VmtIdxW        = $clog2(riscv_pkg::VmtDepth),
@@ -117,8 +119,7 @@ module vec_unit #(
     output logic                    [               VmtIdxW-1:0] o_vmt_range_idx,
     output logic                    [                  SegW-1:0] o_vmt_range_seg0,
     output logic                    [                  SegW-1:0] o_vmt_range_seg1,
-    output logic                                                 o_vmt_done_valid,
-    output logic                    [               VmtIdxW-1:0] o_vmt_done_idx,
+    output logic                    [   riscv_pkg::VmtDepth-1:0] o_vmt_done_mask,
     // Coherence line-client port (identities 2..7)
     output logic                                                 o_lc_req_valid,
     input  logic                                                 i_lc_req_ready,
@@ -187,14 +188,12 @@ module vec_unit #(
     endcase
   endfunction
 
-  function automatic logic reg_in_aligned_group(input logic [4:0] reg_idx, input logic [4:0] base,
-                                                input logic [1:0] log2_n);
-    unique case (log2_n)
-      2'd0: reg_in_aligned_group = (reg_idx == base);
-      2'd1: reg_in_aligned_group = (reg_idx[4:1] == base[4:1]);
-      2'd2: reg_in_aligned_group = (reg_idx[4:2] == base[4:2]);
-      default: reg_in_aligned_group = (reg_idx[4:3] == base[4:3]);
-    endcase
+  function automatic logic [3:0] aligned_group_parts(
+      input logic [4:0] reg_idx, input logic [4:0] base, input logic [1:0] log2_n);
+    aligned_group_parts[3] = reg_idx[4:3] == base[4:3];
+    aligned_group_parts[2] = (&log2_n) || (reg_idx[2] == base[2]);
+    aligned_group_parts[1] = log2_n[1] || (reg_idx[1] == base[1]);
+    aligned_group_parts[0] = (|log2_n) || (reg_idx[0] == base[0]);
   endfunction
 
   // Pre-decoded register-span (2-bit log2 aligned group size) and issue-class
@@ -305,9 +304,9 @@ module vec_unit #(
   function automatic logic is_younger(input logic [TagW-1:0] entry_tag,
                                       input logic [TagW-1:0] flush_tag,
                                       input logic [TagW-1:0] head);
-    // Tags below head follow tags at or above it. Within either range,
-    // numeric order holds; crossing head reverses that order.
-    is_younger = (entry_tag > flush_tag) ^ ((entry_tag < head) ^ (flush_tag < head));
+    // Exactly one wrapped tag reverses ordinary tag order. Compare tags
+    // in parallel rather than comparing two subtracted ages.
+    is_younger = (entry_tag > flush_tag) ^ (entry_tag < head) ^ (flush_tag < head);
   endfunction
 
   logic [31:0] insn_q[RobDepth];
@@ -539,7 +538,9 @@ module vec_unit #(
   // Shared VRF memory-side read & write ports on u_engine
   logic [4:0] xr_addr;
   logic [VLEN-1:0] xr_data;
-  logic vmu_xr_en;
+  logic vmu_xr_en, vmu_xr_req, vhead_vrf_read_req;
+  logic [2:0] port4_grant;
+  logic ov_port4_req;
   logic [4:0] vmu_xr_addr;
   logic vhead_vrf_read_en;
   logic [4:0] vhead_vrf_read_addr;
@@ -573,7 +574,11 @@ module vec_unit #(
   logic vmem_desc_free_vmt_q;
   logic [SegW-1:0] vmem_desc_seg0_q, vmem_desc_seg1_q;
 
-  logic vmu_idle, vmu_done, vmu_cmd_valid;
+  logic vmu_idle, vmu_idle_next, vmu_ready, vmu_done, vmu_cmd_valid;
+  logic vmu_store_busy;
+  logic [31:0] vmu_load_mask, vmu_store_mask;
+  logic [63:0] vmu_ctx_mask;
+  logic [1:0] vmu_ctx_load_kept, vmu_ctx_store_kept;
   logic vmu_vmt_done_valid;
   logic [VmtIdxW-1:0] vmu_vmt_done_idx;
   logic zero_vmt_done_valid;
@@ -608,15 +613,17 @@ module vec_unit #(
   logic [1:0] viq_csr_q[Depth];
   logic [1:0] active_csr_q;
   logic non_grp_busy_q;
-  logic [31:0] non_grp_wr_mask_q;
+  logic [31:0] non_grp_wr_mask_q, non_grp_rw_mask_q;
   logic eng_idle, eng_grp_ready;
-  logic [31:0] eng_wr_mask;
+  logic [31:0] eng_wr_mask, eng_rd_mask;
 
-  // Active VMU state and register masks (registered on launch, cleared on
-  // vmu_done) for engine-alongside-VMU overlap without combinational paths
-  // from u_vmu into u_engine issue logic.
-  logic vmu_busy_q, vmu_is_store_q;
-  logic [31:0] vmu_wr_mask_q, vmu_mask_q;
+  // The memory unit's live commands own registers: a load's destination
+  // group until its last VRF write, a store's source group until it is
+  // captured (vmu_load_mask, vmu_store_mask, from its context registers).
+  logic vmu_busy;
+  // The memory unit's busy state a cycle ahead (its idle-after-this-edge
+  // output and the command it accepts now), for the off-head read port.
+  logic vmu_busy_q;
 
   logic [31:0] e_insn;
   logic [63:0] e_scalar;
@@ -635,7 +642,7 @@ module vec_unit #(
   assign e_wr_mask = viq_wr_mask_q[head_q];
 
   logic vmu_hazard;
-  assign vmu_hazard = |((vmu_is_store_q ? e_wr_mask : e_rw_mask) & vmu_mask_q);
+  assign vmu_hazard = |((e_rw_mask & vmu_load_mask) | (e_wr_mask & vmu_store_mask));
 
   // One-cycle commit staging register between the registered commit bus and
   // the VIQ arrays so i_commit_tag never fans out across mask expansion and
@@ -684,14 +691,22 @@ module vec_unit #(
       push_vs1, push_vs1_log2
   ) : 32'd0) | {31'd0, push_rd_v0};
 
-  // Group-ALU instructions overlap active VMU transfers via per-register
-  // masks; multi-cycle auxiliary executors wait on the registered vmu_busy_q
-  // flag and receive pre-decoded per-executor issue pulses.
+  // Queued instructions run beside an active VMU transfer unless they read
+  // or write a load's destination registers or write a store's source
+  // registers (vmu_hazard, from context groups gated by their report flags).
+  // Multi-cycle auxiliary executors also wait for an idle engine and receive
+  // pre-decoded per-executor issue pulses.
   logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_non_grp;
   assign push = cpush_valid_q;
-  assign pop_grp = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard && !issued_non_grp_q &&
-      e_is_grp_alu && eng_grp_ready;
-  assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_busy_q &&
+  // Issue reads the hazard verdict from a register: it is computed a cycle
+  // ahead for the instruction that will be at the head (this one, the next
+  // on a pop, or the one pushed now when the queue empties) against the
+  // memory unit's masks after this edge, the command it accepts now
+  // included. It equals vmu_hazard whenever the queue holds an instruction.
+  logic vmu_hazard_q;
+  assign pop_grp = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
+      !issued_non_grp_q && e_is_grp_alu && eng_grp_ready;
+  assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
       !issued_non_grp_q && eng_idle;
   assign pop_int_exec = pop_non_grp_base && e_is_extra;
   assign pop_fp_exec = pop_non_grp_base && e_is_fp;
@@ -708,6 +723,7 @@ module vec_unit #(
     end
     if (pop_non_grp) begin
       non_grp_wr_mask_q <= e_wr_mask;
+      non_grp_rw_mask_q <= e_rw_mask;
       active_csr_q <= viq_csr_q[head_q];
     end
     if (i_rst) begin
@@ -746,6 +762,33 @@ module vec_unit #(
     end
   end
 
+  // Register reservations of retired vector arithmetic that has left the
+  // queue. The group pipeline exports its pending writes (through stage W)
+  // and the reads of the instruction it sequences; an auxiliary executor
+  // keeps its whole instruction's registers, destination included, from the
+  // edge after its issue pulse until it is idle. The queue's entries carry
+  // read-and-write masks (an old destination counts as read) and are ordered
+  // by the queue itself.
+  logic [31:0] arith_res_rd, arith_res_wr;
+  assign arith_res_wr = eng_wr_mask | (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0);
+  assign arith_res_rd = eng_rd_mask | (non_grp_busy_q ? non_grp_rw_mask_q : 32'd0);
+  // Registered copies for memory launch checks. A pop on the previous edge is
+  // not in them yet (arith_pop_d1_q); while a descriptor waits no instruction
+  // pops, so the copies only shrink until it launches.
+  logic [31:0] arith_res_rd_q, arith_res_wr_q;
+  logic arith_pop_d1_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      arith_res_rd_q <= 32'd0;
+      arith_res_wr_q <= 32'd0;
+      arith_pop_d1_q <= 1'b0;
+    end else begin
+      arith_res_rd_q <= arith_res_rd;
+      arith_res_wr_q <= arith_res_wr;
+      arith_pop_d1_q <= pop;
+    end
+  end
+
   vec_engine #(
       .VLEN       (VLEN),
       .SPLIT_ISSUE(1'b1)
@@ -759,6 +802,8 @@ module vec_unit #(
       .o_idle        (eng_idle),
       .o_grp_ready   (eng_grp_ready),
       .o_wr_mask     (eng_wr_mask),
+      .i_rd_mask     (e_rw_mask),
+      .o_rd_mask     (eng_rd_mask),
       .i_insn        (e_insn),
       .i_vsew        (e_vtype[5:3]),
       .i_vlmul       (e_vtype[2:0]),
@@ -802,6 +847,7 @@ module vec_unit #(
   logic desc_launch_valid;
   logic desc_launch_is_store;
   logic vec_backend_idle, vec_backend_idle_q;
+  logic older_vec_store_busy_q;
   logic vtox_backend_ready;
   assign vec_backend_idle = eng_idle && (count_q == '0) && !cpush_valid_q && !issued_non_grp_q &&
                             vmu_idle && !vmem_desc_valid_q;
@@ -809,10 +855,32 @@ module vec_unit #(
     if (i_rst) vec_backend_idle_q <= 1'b1;
     else
       vec_backend_idle_q <= eng_idle && (count_q == '0) && !cpush_valid_q && !issued_non_grp_q &&
-                            (vmu_idle || vmu_done) && !vmem_desc_valid_q &&
+                            vmu_idle_next && !vmem_desc_valid_q &&
                             !varith_commit_only && !desc_launch_valid;
   end
   assign vtox_backend_ready = vec_backend_idle_q && !o_vmem_head_shield && !i_csr_wb_pending;
+
+  // A prepared cached span may arm while older vector work executes once its
+  // retirement handoff has a place (the latch is empty and only the head can
+  // fill it) and every older arithmetic instruction has left the queue, so
+  // none can be ordered behind the descriptor while pops wait for it.
+  logic span_admit_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) span_admit_q <= 1'b0;
+    else
+      span_admit_q <= !vmem_desc_valid_q && !desc_launch_valid && (count_q == '0) &&
+                      !cpush_valid_q && !varith_commit_only && !o_vmu_fatal && !i_fatal_stop;
+  end
+
+  // Include every store handoff through its final acknowledgement. A head
+  // instruction doing unpublished preparation owns none of these stages.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) older_vec_store_busy_q <= 1'b0;
+    else
+      older_vec_store_busy_q <= o_vstore_commit ||
+        (desc_launch_valid && desc_launch_is_store) ||
+        (vmem_desc_valid_q && vmem_desc_is_store_q) || vmu_store_busy;
+  end
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -935,22 +1003,40 @@ module vec_unit #(
   assign ov_accept = (ov_state_q == OV_IDLE) && !i_rob_empty &&
       !flush_spec_d1_q && !i_flush_en && (|ov_pend_q);
 
-  // Compare tags in circular ROB order directly. Register-group membership
-  // uses aligned power-of-two groups from the same registered metadata.
-  logic [RobDepth-1:0] ov_rob_blk;
-  logic ov_older_rob_hazard;
+  // Older-ROB hazard check for the selected tag (pure flop inputs, aligned
+  // power-of-two register-group membership without subtractors). Entry j is
+  // older when it lies in the circular interval [head_tag_q, ov_tag_q): each
+  // constant index is compared with both tags, and one shared bit says
+  // whether the interval wraps, so no age subtraction sits on this path.
+  logic ov_no_wrap;
+  // Each entry's block is kept as its own net. Without that, synthesis merged
+  // the blocks and the descriptor-launch term into one chain ahead of the read
+  // enable.
+  (* keep = "true" *) logic [RobDepth-1:0] ov_rob_blk;
+  // Bound the reduction to groups of four before joining the groups. Keep
+  // these boundaries so the read-retention decision uses a balanced tree.
+  localparam int OvHazardGroups = (RobDepth + 3) / 4;
+  (* keep = "true" *) logic [OvHazardGroups-1:0] ov_rob_group;
+  // Compare each prefix independently; the group size only masks low bits.
+  (* keep = "true" *) logic [RobDepth-1:0][3:0] ov_match_parts;
+  assign ov_no_wrap = (head_tag_q <= ov_tag_q);
   always_comb begin
     for (int j = 0; j < RobDepth; j++) begin
-      logic j_older;
+      logic j_from_head, j_before_ov, j_older;
       logic hit_vs2, hit_v0, hit_vl;
-      j_older = is_younger(ov_tag_q, TagW'(j), head_tag_q);
-      hit_vs2 = rob_vload_q[j] ||
-          (rob_vwrite_q[j] && reg_in_aligned_group(ov_vs2, rob_vd_q[j], rob_wlog2_q[j]));
+      j_from_head = (TagW'(j) >= head_tag_q);
+      j_before_ov = (TagW'(j) < ov_tag_q);
+      j_older = ov_no_wrap ? (j_from_head && j_before_ov) : (j_from_head || j_before_ov);
+      ov_match_parts[j] = aligned_group_parts(ov_vs2, rob_vd_q[j], rob_wlog2_q[j]);
+      hit_vs2 = rob_vload_q[j] || (rob_vwrite_q[j] && (&ov_match_parts[j]));
       hit_v0 = ov_masked && (rob_vload_q[j] || rob_wr_v0_q[j]);
       hit_vl = ov_is_mask_red && rob_vl_chg_q[j];
       ov_rob_blk[j] = j_older && (hit_vs2 || hit_v0 || hit_vl);
     end
-    ov_older_rob_hazard = |ov_rob_blk;
+  end
+  for (genvar g = 0; g < OvHazardGroups; g++) begin : gen_ov_rob_group
+    localparam int GroupSize = ((RobDepth - 4 * g) < 4) ? (RobDepth - 4 * g) : 4;
+    assign ov_rob_group[g] = |ov_rob_blk[4*g+:GroupSize];
   end
 
   // Registered committed-backend write mask (VIQ + engine + VMU); any new
@@ -959,7 +1045,7 @@ module vec_unit #(
   logic [31:0] backend_wr_mask_live, backend_wr_mask_q;
   logic backend_vload_live, backend_push_d1_q, backend_vload_d1_q;
   assign backend_wr_mask_live = viq_all_wr_mask | eng_wr_mask |
-      (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0) | vmu_wr_mask_q;
+      (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0) | vmu_load_mask;
   assign backend_vload_live = (desc_launch_valid && !desc_launch_is_store) ||
       (vmem_desc_valid_q && !vmem_desc_is_store_q);
   always_ff @(posedge i_clk) begin
@@ -974,13 +1060,28 @@ module vec_unit #(
     end
   end
 
-  logic ov_backend_hazard, ov_vl_hazard, ov_hazard;
-  assign ov_backend_hazard = varith_commit_only || cpush_valid_q || backend_push_d1_q ||
-      backend_vload_live || backend_vload_d1_q || backend_wr_mask_q[ov_vs2] ||
-      (ov_masked && backend_wr_mask_q[0]);
-  assign ov_vl_hazard = ov_is_mask_red &&
+  // Give ROB groups, backend flags and VL changes equal reduction depth.
+  // Kept groups of four prevent serial folding into the read control.
+  localparam int OvHazardTerms = OvHazardGroups + 8;
+  localparam int OvHazardJoinGroups = (OvHazardTerms + 3) / 4;
+  (* keep = "true" *) logic [OvHazardTerms-1:0] ov_hazard_terms;
+  (* keep = "true" *) logic [OvHazardJoinGroups-1:0] ov_hazard_group;
+  (* keep = "true" *) logic ov_hazard;
+  assign ov_hazard_terms[OvHazardGroups-1:0] = ov_rob_group;
+  assign ov_hazard_terms[OvHazardGroups+0] = varith_commit_only;
+  assign ov_hazard_terms[OvHazardGroups+1] = cpush_valid_q;
+  assign ov_hazard_terms[OvHazardGroups+2] = backend_push_d1_q;
+  assign ov_hazard_terms[OvHazardGroups+3] = backend_vload_live;
+  assign ov_hazard_terms[OvHazardGroups+4] = backend_vload_d1_q;
+  assign ov_hazard_terms[OvHazardGroups+5] = backend_wr_mask_q[ov_vs2];
+  assign ov_hazard_terms[OvHazardGroups+6] = ov_masked && backend_wr_mask_q[0];
+  assign ov_hazard_terms[OvHazardGroups+7] = ov_is_mask_red &&
       (i_vcfg_commit_valid || o_vl_trim_valid || i_csr_wb_pending);
-  assign ov_hazard = ov_older_rob_hazard || ov_backend_hazard || ov_vl_hazard;
+  for (genvar g = 0; g < OvHazardJoinGroups; g++) begin : gen_ov_hazard_group
+    localparam int GroupSize = ((OvHazardTerms - 4 * g) < 4) ? (OvHazardTerms - 4 * g) : 4;
+    assign ov_hazard_group[g] = |ov_hazard_terms[4*g+:GroupSize];
+  end
+  assign ov_hazard = |ov_hazard_group;
 
   // Full speculative flushes (i_flush_spec) are already suppressed at the CDB
   // arbiter via i_kill and take effect here on flush_spec_d1_q; partial
@@ -991,11 +1092,26 @@ module vec_unit #(
   assign ov_partial_killed = (ov_state_q != OV_IDLE) && i_flush_en && is_younger(
       ov_tag_q, i_flush_tag, head_tag_q
   );
-  assign ov_port4_busy = vmu_busy_q || vhead_port_claim_q;
+  // Keep the existing serialized admission policy in this structural step.
+  // Reserve the read port while waiting for an operand or the VMU to drain,
+  // so releasing that hazard does not add an arbitration cycle. Ownership
+  // alone performs no read; hazards and serialized busy/claim checks still
+  // gate ov_xr_en, and retired VMU gathering retains the higher priority.
+  assign ov_port4_req = !flush_spec_d1_q && !ov_partial_killed &&
+      (((ov_state_q == OV_IDLE) && (|ov_pend_q)) ||
+       (ov_state_q == OV_CHK) || (ov_state_q == OV_RD0));
+  assign ov_port4_busy = !port4_grant[0] || vmu_busy_q || vhead_port_claim_q;
+  vec_vrf_read_arbiter u_port4_arbiter (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_request({vmu_xr_req, vhead_vrf_read_req, ov_port4_req}),
+      .i_read({vmu_xr_en, vhead_vrf_read_en, ov_xr_en}),
+      .o_grant(port4_grant)
+  );
   assign ov_xr_en = !ov_port4_busy && !flush_spec_d1_q && !ov_partial_killed &&
       (((ov_state_q == OV_CHK) && !ov_hazard) || (ov_state_q == OV_RD0));
-  assign xr_addr = vmu_busy_q         ? vmu_xr_addr :
-                   vhead_port_claim_q ? vhead_vrf_read_addr :
+  assign xr_addr = port4_grant[2] ? vmu_xr_addr :
+                   port4_grant[1] ? vhead_vrf_read_addr :
                    (ov_state_q == OV_RD0) ? 5'd0 : ov_vs2;
 
   assign ov_done = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !ov_partial_killed &&
@@ -1155,6 +1271,12 @@ module vec_unit #(
       .i_commit_tag             (i_commit_tag),
       .i_commit_exception       (i_commit_exception),
       .i_vec_idle               (vec_backend_idle_q && (xs == X_IDLE)),
+      .i_prepare_enable         (xs == X_IDLE),
+      .i_span_admit             (span_admit_q),
+      .i_older_vec_store_busy   (older_vec_store_busy_q),
+      .i_vcfg_commit_valid      (i_vcfg_commit_valid),
+      .i_vl_trim_pending        (o_vl_trim_valid),
+      .i_flush_en               (i_flush_en),
       .i_csr_wb_pending         (i_csr_wb_pending),
       .i_sq_committed_empty     (i_sq_committed_empty),
       .i_int_take_armed         (i_int_take_armed),
@@ -1164,6 +1286,8 @@ module vec_unit #(
       .o_rf_read_en             (hmmu_rf_read_en),
       .o_rf_read_addr           (hmmu_rf_read_addr),
       .i_rf_read_data           (i_rf_read_data),
+      .o_vrf_read_req           (vhead_vrf_read_req),
+      .i_vrf_read_grant         (port4_grant[1]),
       .o_vrf_read_en            (vhead_vrf_read_en),
       .o_vrf_read_addr          (vhead_vrf_read_addr),
       .i_vrf_read_data          (xr_data),
@@ -1232,43 +1356,85 @@ module vec_unit #(
 
   // Handoff latch: never cleared by i_flush_all, because retired vector memory
   // instructions must run to completion across any younger mispredict/trap flush.
-  assign vmu_cmd_valid = vmem_desc_valid_q && vmu_idle && eng_idle && !issued_non_grp_q &&
+  // The descriptor's register group is formed as it enters the latch. Older
+  // arithmetic may still be executing when it launches: a load waits while
+  // its group is read or written there, a store while its group is written.
+  logic [4:0] desc_first_r, desc_last_r;
+  logic [31:0] desc_launch_mask, vmem_desc_mask_q;
+  logic desc_arith_hazard;
+  assign desc_first_r = desc_launch_vd_vs3 +
+      5'((desc_launch_first_elem << desc_launch_eew_log2) >> ByteBits);
+  assign desc_last_r = desc_launch_vd_vs3 +
+      5'((desc_launch_last_elem << desc_launch_eew_log2) >> ByteBits);
+  assign desc_launch_mask = vec_grp_mask(desc_first_r, 4'(desc_last_r - desc_first_r) + 4'd1);
+  assign desc_arith_hazard = |(vmem_desc_mask_q & (vmem_desc_is_store_q ? arith_res_wr_q :
+                                                   (arith_res_rd_q | arith_res_wr_q)));
+  // The memory unit takes the descriptor when it is ready for it (o_ready:
+  // idle, or a free context and no conflict with its live command).
+  logic vmu_accept;
+  assign vmu_cmd_valid = vmem_desc_valid_q && !desc_arith_hazard && !arith_pop_d1_q &&
                          !i_fatal_stop && !o_vmu_fatal;
+  assign vmu_accept = vmu_cmd_valid && vmu_ready;
+  assign vmu_busy = !vmu_idle;
 
-  logic [4:0] vmu_first_r, vmu_last_r;
-  logic [31:0] vmu_launch_mask;
-  assign vmu_first_r = vmem_desc_vd_vs3_q +
-      5'((vmem_desc_first_elem_q << vmem_desc_eew_log2_q) >> ByteBits);
-  assign vmu_last_r = vmem_desc_vd_vs3_q +
-      5'((vmem_desc_last_elem_q << vmem_desc_eew_log2_q) >> ByteBits);
-  assign vmu_launch_mask = vec_grp_mask(vmu_first_r, 4'(vmu_last_r - vmu_first_r) + 4'd1);
+  // The next head's overlap with each context is independent of retirement.
+  // Sample both on the same edge, then combine their narrow verdicts. A
+  // completing context drops its hazard on that edge, without sending the
+  // retirement decision through the register-group reduction.
+  logic [$clog2(Depth)-1:0] head_p1;
+  logic nh_from_push;
+  assign head_p1 = head_q + 1'b1;
+  assign nh_from_push = push && (count_q == ($clog2(Depth) + 1)'(pop));
+  function automatic logic cmd_overlap(input logic [31:0] rw, input logic [31:0] wr,
+                                       input logic is_store, input logic [31:0] mask);
+    cmd_overlap = |((is_store ? wr : rw) & mask);
+  endfunction
+  logic [31:0] push_rw_mask;
+  assign push_rw_mask = push_rd_mask | push_wr_mask;
+  logic [1:0] hz_load_q, hz_store_q, hz_load_kept_q, hz_store_kept_q;
+  logic hz_cmd_q;
+  for (genvar c = 0; c < 2; c++) begin : gen_ctx_hazard
+    logic load_stay, load_adv, load_push, store_stay, store_adv, store_push;
+    assign load_stay  = |(e_rw_mask & vmu_ctx_mask[32*c+:32]);
+    assign load_adv   = |(viq_rw_mask_q[head_p1] & vmu_ctx_mask[32*c+:32]);
+    assign load_push  = |(push_rw_mask & vmu_ctx_mask[32*c+:32]);
+    assign store_stay = |(e_wr_mask & vmu_ctx_mask[32*c+:32]);
+    assign store_adv  = |(viq_wr_mask_q[head_p1] & vmu_ctx_mask[32*c+:32]);
+    assign store_push = |(push_wr_mask & vmu_ctx_mask[32*c+:32]);
+    always_ff @(posedge i_clk) begin
+      hz_load_q[c] <= nh_from_push ? load_push : pop ? load_adv : load_stay;
+      hz_store_q[c] <= nh_from_push ? store_push : pop ? store_adv : store_stay;
+      hz_load_kept_q[c] <= !i_rst && vmu_ctx_load_kept[c];
+      hz_store_kept_q[c] <= !i_rst && vmu_ctx_store_kept[c];
+    end
+  end
+  logic hz_stay_cmd, hz_adv_cmd, hz_push_cmd;
+  assign hz_stay_cmd = cmd_overlap(e_rw_mask, e_wr_mask, vmem_desc_is_store_q, vmem_desc_mask_q);
+  assign hz_adv_cmd = cmd_overlap(
+      viq_rw_mask_q[head_p1], viq_wr_mask_q[head_p1], vmem_desc_is_store_q, vmem_desc_mask_q
+  );
+  assign hz_push_cmd = cmd_overlap(
+      push_rw_mask, push_wr_mask, vmem_desc_is_store_q, vmem_desc_mask_q
+  );
+  always_ff @(posedge i_clk) begin
+    hz_cmd_q <= !i_rst && vmu_accept &&
+        (nh_from_push ? hz_push_cmd : pop ? hz_adv_cmd : hz_stay_cmd);
+    if (i_rst) vmu_busy_q <= 1'b0;
+    else vmu_busy_q <= !(vmu_idle_next && !vmu_accept);
+  end
+  assign vmu_hazard_q = (|(hz_load_q & hz_load_kept_q)) ||
+                       (|(hz_store_q & hz_store_kept_q)) || hz_cmd_q;
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       vmem_desc_valid_q <= 1'b0;
-      vmu_busy_q        <= 1'b0;
-      vmu_is_store_q    <= 1'b0;
-      vmu_wr_mask_q     <= 32'd0;
-      vmu_mask_q        <= 32'd0;
     end else if (i_fatal_stop || o_vmu_fatal) begin
       vmem_desc_valid_q <= 1'b0;
-      vmu_busy_q        <= 1'b0;
-      vmu_wr_mask_q     <= 32'd0;
-      vmu_mask_q        <= 32'd0;
     end else begin
-      if (vmu_done) begin
-        vmu_busy_q    <= 1'b0;
-        vmu_wr_mask_q <= 32'd0;
-        vmu_mask_q    <= 32'd0;
-      end
       if (desc_launch_valid) begin
         vmem_desc_valid_q <= 1'b1;
-      end else if (vmu_cmd_valid) begin
+      end else if (vmu_accept) begin
         vmem_desc_valid_q <= 1'b0;
-        vmu_busy_q        <= 1'b1;
-        vmu_is_store_q    <= vmem_desc_is_store_q;
-        vmu_wr_mask_q     <= vmem_desc_is_store_q ? 32'd0 : vmu_launch_mask;
-        vmu_mask_q        <= vmu_launch_mask;
       end
     end
   end
@@ -1289,11 +1455,14 @@ module vec_unit #(
       vmem_desc_free_vmt_q    <= desc_launch_free_vmt;
       vmem_desc_seg0_q        <= desc_launch_seg0;
       vmem_desc_seg1_q        <= desc_launch_seg1;
+      vmem_desc_mask_q        <= desc_launch_mask;
     end
   end
 
   vec_vmu #(
-      .VLEN(VLEN)
+      .VLEN           (VLEN),
+      .CONCURRENT     (VMU_CONCURRENT),
+      .PREDECODED_MASK(1'b1)
   ) u_vmu (
       .i_clk             (i_clk),
       .i_rst             (i_rst),
@@ -1310,14 +1479,27 @@ module vec_unit #(
       .i_active_mask     (vmem_desc_active_mask_q),
       .i_is_store        (vmem_desc_is_store_q),
       .i_vd_vs3          (vmem_desc_vd_vs3_q),
+      .i_reg_mask        (vmem_desc_mask_q),
       .i_vmt_idx         (vmem_desc_vmt_idx_q),
       .i_free_vmt_on_done(vmem_desc_free_vmt_q),
-      .i_dbg_seg0        (vmem_desc_seg0_q),
-      .i_dbg_seg1        (vmem_desc_seg1_q),
+      .i_seg0            (vmem_desc_seg0_q),
+      .i_seg1            (vmem_desc_seg1_q),
+      .o_ready           (vmu_ready),
       .o_idle            (vmu_idle),
+      .o_idle_next       (vmu_idle_next),
       .o_done            (vmu_done),
       .o_vmt_done_valid  (vmu_vmt_done_valid),
       .o_vmt_done_idx    (vmu_vmt_done_idx),
+      .o_load_mask       (vmu_load_mask),
+      .o_store_mask      (vmu_store_mask),
+      .o_load_mask_kept  (),
+      .o_store_mask_kept (),
+      .o_ctx_mask        (vmu_ctx_mask),
+      .o_ctx_load_kept   (vmu_ctx_load_kept),
+      .o_ctx_store_kept  (vmu_ctx_store_kept),
+      .o_store_busy      (vmu_store_busy),
+      .o_xr_req          (vmu_xr_req),
+      .i_xr_grant        (port4_grant[2]),
       .o_xr_en           (vmu_xr_en),
       .o_xr_addr         (vmu_xr_addr),
       .i_xr_data         (xr_data),
@@ -1342,8 +1524,13 @@ module vec_unit #(
 
   assign o_vtox_complete = vhead_complete.valid ? vhead_complete :
       (vtox_only_complete.valid ? vtox_only_complete : ov_complete);
-  assign o_vmt_done_valid = zero_vmt_done_valid || vmu_vmt_done_valid;
-  assign o_vmt_done_idx = zero_vmt_done_valid ? zero_vmt_done_idx : vmu_vmt_done_idx;
+  vec_vmt_completion u_vmt_completion (
+      .i_head_valid(zero_vmt_done_valid),
+      .i_head_idx(zero_vmt_done_idx),
+      .i_mem_valid(vmu_vmt_done_valid),
+      .i_mem_idx(vmu_vmt_done_idx),
+      .o_done_mask(o_vmt_done_mask)
+  );
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -1400,10 +1587,10 @@ module vec_unit #(
         );
       assert (!vhead_vrf_read_en || vhead_port_claim_q)
       else $error("vec_unit: vhead_vrf_read_en asserted without vhead_port_claim_q");
-      assert (!vmu_xr_en || vmu_busy_q)
-      else $error("vec_unit: vmu_xr_en asserted without vmu_busy_q");
-      assert (!(vmu_busy_q && vhead_vrf_read_en))
-      else $error("vec_unit: vmu_busy_q and vhead_vrf_read_en overlapped on port 4");
+      assert (!vmu_xr_en || vmu_busy)
+      else $error("vec_unit: vmu_xr_en asserted with the memory unit idle");
+      assert (!(vmu_busy && vhead_vrf_read_en))
+      else $error("vec_unit: an active memory unit and vhead_vrf_read_en overlapped on port 4");
       assert (!(xs == X_OUT && (i_rob_empty || i_head_tag != vtox_tag_q)))
       else
         $error(
@@ -1424,16 +1611,20 @@ module vec_unit #(
       else $error("vec_unit: registered backend idle disagreed with live backend idle");
       assert (!(vmu_done && vmu_idle))
       else $error("vec_unit: vmu_done and vmu_idle asserted in the same cycle");
-      assert (!(vmu_done && vmu_cmd_valid))
-      else $error("vec_unit: vmu_done overlapped a new VMU command launch");
+      // The registered issue verdict and busy state match the live ones.
+      assert ((count_q == '0) || (vmu_hazard_q == vmu_hazard))
+      else $error("vec_unit: registered memory overlap verdict disagreed with the head");
+      assert (vmu_busy_q == vmu_busy)
+      else $error("vec_unit: registered memory unit busy state disagreed with its idle output");
+      assert (!vmem_desc_valid_q || (vmem_desc_mask_q == u_vmu.cmd_decoded_mask))
+      else $error("vec_unit: descriptor register group disagreed with the memory unit's");
+      // Serial commands (element runs, partial launches) start in an empty unit.
+      assert (!vmu_accept || vmem_desc_free_vmt_q || vmu_idle)
+      else $error("vec_unit: a serial memory command launched beside another");
       assert (!(alloc_q_valid && i_commit_valid && (i_commit_tag == alloc_q_tag)))
       else $error("vec_unit: commit arrived for tag still in alloc_q (%0d)", alloc_q_tag);
-      assert (vmu_idle || vmu_busy_q || o_vmu_fatal)
-      else $error("vec_unit: VMU active with vmu_busy_q clear");
       assert ($onehot0({pop_grp, pop_int_exec, pop_fp_exec, pop_crypto_exec}))
       else $error("vec_unit: multiple engine issue pulses active at once");
-      assert (vmu_idle || (|vmu_mask_q) || o_vmu_fatal)
-      else $error("vec_unit: VMU active with empty registered VMU register mask");
       assert (backend_push_d1_q || backend_vload_d1_q ||
               ((backend_wr_mask_live & ~backend_wr_mask_q) == 32'd0))
       else
@@ -1444,14 +1635,318 @@ module vec_unit #(
         );
       if (xs == X_OUT && xi[6:0] == riscv_pkg::OPC_OP_VE) assert (xres_q == 64'(xi));
       assert (!(vhead_complete.valid && vtox_only_complete.valid));
-      assert (!(zero_vmt_done_valid && vmu_vmt_done_valid));
+      // Distinct owners may finish together; no completion can be dropped.
+      assert (!(zero_vmt_done_valid && vmu_vmt_done_valid) ||
+              zero_vmt_done_idx != vmu_vmt_done_idx);
+      assert (!zero_vmt_done_valid || o_vmt_done_mask[zero_vmt_done_idx]);
+      assert (!vmu_vmt_done_valid || o_vmt_done_mask[vmu_vmt_done_idx]);
       assert ($onehot0({ov_xr_en, vhead_vrf_read_en, vmu_xr_en}));
+      assert ($onehot0(port4_grant));
+      assert (!ov_xr_en || port4_grant[0]);
+      assert (!vhead_vrf_read_en || port4_grant[1]);
+      assert (!vmu_xr_en || port4_grant[2]);
       assert (!(vmu_xw_en && vhead_vrf_write_en));
+      // Executing arithmetic and the memory unit never meet on a register:
+      // while the memory unit owns a load's destination group, arithmetic
+      // neither reads nor writes it, and while it owns a store's source
+      // group, arithmetic does not write it. Each memory-side VRF access
+      // stays outside the arithmetic reservations.
+      assert ((((arith_res_rd | arith_res_wr) & vmu_load_mask) == 32'd0) &&
+              ((arith_res_wr & vmu_store_mask) == 32'd0))
+      else
+        $error(
+            "vec_unit: arithmetic reservations rd %08x wr %08x meet memory registers %08x/%08x",
+            arith_res_rd,
+            arith_res_wr,
+            vmu_load_mask,
+            vmu_store_mask
+        );
+      assert (!vmu_xw_en || (!arith_res_rd[vmu_xw_addr] && !arith_res_wr[vmu_xw_addr]))
+      else $error("vec_unit: memory load wrote v%0d inside an arithmetic reservation", vmu_xw_addr);
+      assert (!vmu_xr_en || !arith_res_wr[vmu_xr_addr])
+      else $error("vec_unit: memory store read v%0d with an arithmetic write pending", vmu_xr_addr);
+      assert (!vhead_vrf_write_en ||
+              (!arith_res_rd[vhead_vrf_write_addr] && !arith_res_wr[vhead_vrf_write_addr]));
       assert (!(fp_read_q && hmmu_rf_read_en));
       assert (!(desc_launch_valid && vmem_desc_valid_q));
     end
   end
 `endif
+`endif
+
+`ifdef VEC_UNIT_PREPARE_PROOF
+  // Exercise the actual head, descriptor handoff and VMU together. The
+  // memory modes have no arithmetic, so the arithmetic engine is abstracted
+  // as idle; its VRF read data remains arbitrary. All memory control is
+  // production RTL.
+  //
+  // The arithmetic mode (VEC_UNIT_ARITH_PROOF) retires one vector arithmetic
+  // instruction (vadd.vx through the group pipeline or vmacc.vv through an
+  // auxiliary executor) and one cached vle8.v or vse8.v, in either order,
+  // with registers from v8..v11 that may or may not meet. The engine is a
+  // ghost: an issued instruction holds every register it names for an
+  // arbitrary time and exports them as its reservations while it is busy.
+  // The memory unit must never write a register that executing or older
+  // unfinished arithmetic reads or writes, nor gather a register it writes.
+  logic f_past_valid = 1'b0;
+  logic [2:0] f_start_q;
+  logic f_cdb_d1_q, f_cdb_d2_q, f_first_retired_q, f_second_retired_q;
+  logic [TagW-1:0] f_tag_d1_q, f_tag_d2_q;
+  logic [15:0] f_lc_pending_q;
+  logic f_unc_pending_q, f_walk_pending_q;
+  logic [riscv_pkg::Sv39VpnBits-1:0] f_walk_vpn_q;
+  logic f_cached_write_seen_q, f_prepared_overlap_q;
+  (* anyseq *) logic f_reply, f_unc_reply, f_walk_reply;
+`ifdef VEC_UNIT_STORE_WALK_PROOF
+  localparam bit FStoreWalk = 1'b1;
+`else
+  localparam bit FStoreWalk = 1'b0;
+`endif
+`ifdef VEC_UNIT_ARITH_PROOF
+  localparam bit FArith = 1'b1;
+`else
+  localparam bit FArith = 1'b0;
+`endif
+  // The trace's configuration, chosen freely in the reset cycle and fixed
+  // afterwards (this frontend leaves anyconst attributes unread).
+  (* anyseq *)logic [8:0] f_cfg_in;
+  logic [8:0] f_cfg_q;
+  logic f_arith_first, f_arith_aux, f_mem_store;
+  logic [1:0] f_a_vd, f_a_vs, f_m_vd;
+  assign {f_arith_first, f_arith_aux, f_mem_store, f_a_vd, f_a_vs, f_m_vd} = f_cfg_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) f_cfg_q <= f_cfg_in;
+  end
+  (* anyseq *) logic f_arith_retire, f_g_done;
+  logic [4:0] fa_vd, fa_vs, fm_vd;
+  logic [31:0] fa_wr, fa_rw, fa_insn, fm_insn;
+  logic [TagW-1:0] fa_tag;
+  logic fa_alloc, fa_commit, g_busy_q, a_retired_q, a_done_q, a_pending;
+  assign fa_vd = 5'd8 + 5'(f_a_vd);
+  assign fa_vs = 5'd8 + 5'(f_a_vs);
+  assign fm_vd = 5'd8 + 5'(f_m_vd);
+  // vadd.vx reads vs2 and writes vd; vmacc.vv reads vs1 = vs2 and vd too.
+  assign fa_wr = 32'd1 << fa_vd;
+  assign fa_rw = fa_wr | (32'd1 << fa_vs);
+  assign fa_insn = f_arith_aux ? {6'h2d, 1'b1, fa_vs, fa_vs, 3'd2, fa_vd, 7'h57} :
+                                 {6'h00, 1'b1, fa_vs, 5'd1, 3'd4, fa_vd, 7'h57};
+  assign fm_insn = {12'h020, 5'd1, 3'd0, fm_vd, f_mem_store ? 7'h27 : 7'h07};
+  assign fa_tag = f_arith_first ? TagW'(3) : TagW'(4);
+  assign fa_alloc = FArith && (f_start_q == (f_arith_first ? 3'd1 : 3'd2));
+  // The arithmetic instruction retires as the head once allocated two
+  // cycles; the memory instruction retires two cycles after its completion.
+  assign fa_commit = FArith && f_arith_retire && !i_rob_empty && (i_head_tag == fa_tag) &&
+                     !a_retired_q && (f_start_q >= (f_arith_first ? 3'd3 : 3'd4));
+  assign a_pending = a_retired_q && !a_done_q;
+  always_comb begin
+    assume (i_rst == !f_past_valid);
+    assume (!i_fatal_stop && !i_flush_all && !i_flush_spec && !i_flush_en);
+    assume (!i_csr_wb_pending && i_sq_committed_empty && !i_int_take_armed);
+    assume (i_head_safe && i_head_tag == (f_first_retired_q ? TagW'(4) : TagW'(3)) &&
+            i_rob_empty == f_second_retired_q);
+    assume (i_alloc == (f_start_q == 1 || f_start_q == 2));
+    assume (i_alloc_tag == (f_start_q == 1 ? TagW'(3) : TagW'(4)));
+    assume (!i_alloc_2 && !i_alloc_is_vtox && !i_alloc_is_vcfg && !i_alloc_is_vfscalar);
+    if (FArith) begin
+      assume (i_alloc_is_varith == fa_alloc && i_alloc_is_vmem == !fa_alloc);
+      assume (i_alloc_is_vload == (!fa_alloc && !f_mem_store));
+      assume (i_alloc_insn == (fa_alloc ? fa_insn : fm_insn));
+      assume (i_alloc_vmt_idx == VmtIdxW'(0));
+      assume (i_commit_valid == (f_cdb_d2_q || fa_commit) && !i_commit_exception);
+      assume (i_commit_tag == (fa_commit ? fa_tag : f_tag_d2_q));
+      assume (i_rf_read_data == 64'h80000100);
+      // The ghost engine: busy from the edge after an issue pulse until an
+      // arbitrary later edge; the group pipeline exports its reservations.
+      assume (eng_idle == !g_busy_q && eng_grp_ready == !g_busy_q);
+      assume (eng_wr_mask == ((g_busy_q && !f_arith_aux) ? fa_wr : 32'd0));
+      assume (eng_rd_mask == ((g_busy_q && !f_arith_aux) ? fa_rw : 32'd0));
+      assume (!i_translate);
+    end else begin
+      assume (!i_alloc_is_varith && i_alloc_is_vmem &&
+              i_alloc_is_vload == !(FStoreWalk && f_start_q == 1));
+      assume (i_alloc_insn == ((FStoreWalk && f_start_q == 1) ? 32'h02008427 : 32'h02008407));
+      assume (i_alloc_vmt_idx == (f_start_q == 1 ? VmtIdxW'(0) : VmtIdxW'(1)));
+      assume (i_commit_valid == f_cdb_d2_q && i_commit_tag == f_tag_d2_q && !i_commit_exception);
+      assume (i_rf_read_data == (!f_first_retired_q ? 64'h80000100 :
+                                 FStoreWalk ? 64'h400100 : 64'h20100));
+      assume (eng_idle && eng_grp_ready && eng_wr_mask == 0 && eng_rd_mask == 0);
+      assume (i_translate == (FStoreWalk && f_first_retired_q));
+    end
+    assume (i_alloc_vtype == 0 && i_vl == 1 && i_vtype == 0 && i_vstart == 0);
+    assume (!i_vcfg_commit_valid && i_grant);
+    assume (!i_eff_priv_u &&
+            !i_sum && !i_mxr && i_pm_mode == riscv_pkg::EnvcfgPmmOff && !i_tlb_invalidate);
+    assume (i_lc_resp_valid == (f_reply && f_lc_pending_q[i_lc_resp_id]));
+    assume (!i_lc_resp_error && !i_unc_resp_error);
+    assume (i_unc_resp_valid == (f_unc_reply && f_unc_pending_q));
+    assume (i_walk_resp_valid == (f_walk_reply && f_walk_pending_q));
+    assume (i_walk_resp.vpn == f_walk_vpn_q && i_walk_resp.ppn == 44'h80001 &&
+            i_walk_resp.level == 0 && i_walk_resp.pbmt == riscv_pkg::PbmtPma &&
+            i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE &&
+            i_walk_resp.perm_r && i_walk_resp.perm_w && i_walk_resp.perm_d && !i_walk_resp.perm_u);
+  end
+  always_ff @(posedge i_clk) begin
+    f_past_valid <= 1'b1;
+    if (i_rst) begin
+      f_start_q <= '0;
+      f_cdb_d1_q <= 1'b0;
+      f_cdb_d2_q <= 1'b0;
+      f_first_retired_q <= 1'b0;
+      f_second_retired_q <= 1'b0;
+      f_lc_pending_q <= '0;
+      f_unc_pending_q <= 1'b0;
+      f_walk_pending_q <= 1'b0;
+      f_cached_write_seen_q <= 1'b0;
+      f_prepared_overlap_q <= 1'b0;
+      g_busy_q <= 1'b0;
+      a_retired_q <= 1'b0;
+      a_done_q <= 1'b0;
+    end else begin
+      if (pop) g_busy_q <= 1'b1;
+      else if (g_busy_q && f_g_done) begin
+        g_busy_q <= 1'b0;
+        a_done_q <= 1'b1;
+      end
+      if (fa_commit) a_retired_q <= 1'b1;
+      if (f_start_q != 3'd7) f_start_q <= f_start_q + 3'd1;
+      f_cdb_d1_q <= o_vtox_complete.valid && i_grant;
+      f_cdb_d2_q <= f_cdb_d1_q;
+      f_tag_d1_q <= o_vtox_complete.tag;
+      f_tag_d2_q <= f_tag_d1_q;
+      if (i_commit_valid && i_commit_tag == 3) f_first_retired_q <= 1'b1;
+      if (i_commit_valid && i_commit_tag == 4) f_second_retired_q <= 1'b1;
+      if (i_lc_resp_valid) f_lc_pending_q[i_lc_resp_id] <= 1'b0;
+      if (o_lc_req_valid && i_lc_req_ready) f_lc_pending_q[o_lc_req_id] <= 1'b1;
+      if (i_unc_resp_valid) f_unc_pending_q <= 1'b0;
+      if (o_unc_req_valid) f_unc_pending_q <= 1'b1;
+      if (i_walk_resp_valid) f_walk_pending_q <= 1'b0;
+      if (o_walk_req_valid && i_walk_req_ready) begin
+        f_walk_pending_q <= 1'b1;
+        f_walk_vpn_q <= o_walk_vpn;
+      end
+      if (vmu_xw_en) f_cached_write_seen_q <= 1'b1;
+      if (u_head_mmu.preparing_q && vmu_busy) f_prepared_overlap_q <= 1'b1;
+      p_write_port_exclusive : assert (!(vmu_xw_en && vhead_vrf_write_en));
+      p_uncached_after_full_drain :
+      assert (!o_unc_req_valid || (!vmem_desc_valid_q && vmu_idle && !vmu_xw_en));
+      p_serial_launch_alone : assert (!vmu_accept || vmem_desc_free_vmt_q || vmu_idle);
+      p_read_grant_exclusive : assert ($onehot0({vmu_xr_en, vhead_vrf_read_en, ov_xr_en}));
+      p_read_grant_owned : assert (({vmu_xr_en, vhead_vrf_read_en, ov_xr_en} & ~port4_grant) == 0);
+      if (FStoreWalk && o_walk_req_valid) begin
+        p_walk_after_vector_ack :
+        assert (f_first_retired_q && f_lc_pending_q == 0 && !vmu_store_busy && !vmem_desc_valid_q);
+      end
+      if (FArith) begin
+        p_load_write_outside_arith : assert (!vmu_xw_en || !g_busy_q || !fa_rw[vmu_xw_addr]);
+        p_store_read_outside_arith : assert (!vmu_xr_en || !g_busy_q || !fa_wr[vmu_xr_addr]);
+        if (f_arith_first) begin
+          p_older_arith_before_load : assert (!vmu_xw_en || !a_pending || !fa_rw[vmu_xw_addr]);
+          p_older_arith_before_store : assert (!vmu_xr_en || !a_pending || !fa_wr[vmu_xr_addr]);
+        end
+        c_memory_beside_arith : cover (vmu_cmd_valid && g_busy_q);
+        c_arith_beside_memory : cover (pop && !vmu_idle);
+      end else if (!FStoreWalk) begin
+        c_cached_then_uncached_write : cover (f_cached_write_seen_q && vhead_vrf_write_en);
+        c_preparation_with_cached_load : cover (f_prepared_overlap_q && o_unc_req_valid);
+      end else begin
+        c_store_then_walk : cover (f_prepared_overlap_q && o_walk_req_valid);
+        c_translated_load_after_store : cover (f_second_retired_q && vmu_xw_en);
+      end
+    end
+  end
+`endif
+
+`ifdef VEC_UNIT_CSR_MEMORY_PROOF
+  // A retired store, a disjoint load and an FP divide share the production
+  // descriptor and memory paths. Only the arithmetic datapath is abstracted:
+  // it accepts the actual issue pulse, stays busy for an arbitrary interval,
+  // and publishes flags on its first idle cycle. Memory responses and request
+  // backpressure are arbitrary, and a full flush may follow retirement.
+  logic fc_past_q = 1'b0;
+  logic [2:0] fc_start_q, fc_retired_q;
+  logic fc_cdb_d1_q, fc_cdb_d2_q;
+  logic [TagW-1:0] fc_tag_d1_q, fc_tag_d2_q;
+  logic [15:0] fc_pending_q;
+  logic fc_busy_q, fc_flags_q, fc_fp_retired_q, fc_flags_seen_q, fc_flush_seen_q;
+  (* anyseq *) logic fc_reply, fc_finish, fc_retire, fc_flush;
+  wire fc_fp_alloc = fc_start_q == 3;
+  wire fc_fp_commit = fc_retired_q == 2 && fc_start_q >= 5 && fc_retire;
+  wire [31:0] fc_fp_insn = {6'h20, 1'b1, 5'd10, 5'd11, 3'd1, 5'd8, 7'h57};
+  always_comb begin
+    assume (i_rst == !fc_past_q);
+    assume (!i_fatal_stop && !i_flush_en);
+    assume (i_flush_all == (fc_flush && fc_retired_q == 3));
+    assume (i_flush_spec == i_flush_all);
+    assume (!i_csr_wb_pending && i_sq_committed_empty && !i_int_take_armed);
+    assume (i_head_safe && i_head_tag == TagW'(3 + fc_retired_q));
+    assume (i_rob_empty == (fc_retired_q == 3));
+    assume (i_alloc == (fc_start_q >= 1 && fc_start_q <= 3));
+    assume (i_alloc_tag == TagW'(2 + fc_start_q));
+    assume (!i_alloc_2 && !i_alloc_fault && !i_alloc_is_vtox);
+    assume (!i_alloc_is_vcfg && !i_alloc_is_vfscalar);
+    assume (i_alloc_is_varith == fc_fp_alloc && i_alloc_is_vmem == !fc_fp_alloc);
+    assume (i_alloc_is_vload == (fc_start_q == 2));
+    assume (i_alloc_insn == (fc_fp_alloc ? fc_fp_insn :
+                            (fc_start_q == 1 ? 32'h0200e427 : 32'h0200e607)));
+    assume (i_alloc_vmt_idx == (fc_start_q == 1 ? VmtIdxW'(0) : VmtIdxW'(1)));
+    assume (i_commit_valid == (fc_cdb_d2_q || fc_fp_commit) && !i_commit_exception);
+    assume (i_commit_tag == (fc_fp_commit ? TagW'(5) : fc_tag_d2_q));
+    assume (i_rf_read_data == (fc_retired_q == 0 ? 64'h80000100 : 64'h80000200));
+    assume (i_alloc_vtype == 9'h10 && i_vl == 1 && i_vtype == 9'h10 && i_vstart == 0);
+    assume (!i_vcfg_commit_valid && i_grant && !i_translate);
+    assume (!i_eff_priv_u && !i_sum && !i_mxr &&
+            i_pm_mode == riscv_pkg::EnvcfgPmmOff && !i_tlb_invalidate);
+    assume (!i_unc_resp_valid && !i_walk_resp_valid && !i_lc_resp_error);
+    assume (i_lc_resp_valid == (fc_reply && fc_pending_q[i_lc_resp_id]));
+    assume (eng_idle == !fc_busy_q && eng_grp_ready == !fc_busy_q);
+    assume (eng_wr_mask == 0 && eng_rd_mask == 0);
+    assume (o_fp_flags_valid == fc_flags_q && o_fp_flags == 5'd8 && !o_vxsat_set);
+  end
+  always_ff @(posedge i_clk) begin
+    fc_past_q <= 1'b1;
+    if (i_rst) begin
+      fc_start_q <= 0;
+      fc_retired_q <= 0;
+      fc_cdb_d1_q <= 0;
+      fc_cdb_d2_q <= 0;
+      fc_pending_q <= 0;
+      fc_busy_q <= 0;
+      fc_flags_q <= 0;
+      fc_fp_retired_q <= 0;
+      fc_flags_seen_q <= 0;
+      fc_flush_seen_q <= 0;
+    end else begin
+      if (fc_start_q < 7) fc_start_q <= fc_start_q + 1'b1;
+      fc_cdb_d1_q <= o_vtox_complete.valid && i_grant;
+      fc_cdb_d2_q <= fc_cdb_d1_q;
+      fc_tag_d1_q <= o_vtox_complete.tag;
+      fc_tag_d2_q <= fc_tag_d1_q;
+      if (i_commit_valid) fc_retired_q <= fc_retired_q + 1'b1;
+      if (fc_fp_commit) fc_fp_retired_q <= 1'b1;
+      if (o_fp_flags_valid) fc_flags_seen_q <= 1'b1;
+      if (i_flush_all) fc_flush_seen_q <= 1'b1;
+      if (pop_fp_exec) fc_busy_q <= 1'b1;
+      else if (fc_finish) fc_busy_q <= 1'b0;
+      fc_flags_q <= fc_busy_q && fc_finish;
+      if (i_lc_resp_valid) fc_pending_q[i_lc_resp_id] <= 1'b0;
+      if (o_lc_req_valid && i_lc_req_ready) fc_pending_q[o_lc_req_id] <= 1'b1;
+      p_fp_pending_until_flags :
+      assert (!(fc_fp_retired_q && !fc_flags_seen_q) || o_csr_pending[1]);
+      p_flags_keep_pending : assert (!o_fp_flags_valid || o_csr_pending[1]);
+      p_memory_has_no_csr_effect : assert (fc_fp_retired_q || fc_fp_commit || o_csr_pending == 0);
+      p_no_saturation_effect : assert (!o_csr_pending[0]);
+      p_active_fp_mask :
+      assert (!fc_busy_q || (non_grp_busy_q && active_csr_q == 2'b10 &&
+              non_grp_rw_mask_q == ((32'd1 << 8) | (32'd1 << 10) | (32'd1 << 11))));
+      p_posted_source_captured : assert (!pop_fp_exec || !vmu_store_mask[8]);
+      c_two_context_flags : cover (o_fp_flags_valid && u_vmu.ctx_live_q == 2'b11);
+      c_flushed_two_context_flags :
+      cover (fc_flush_seen_q && o_fp_flags_valid && u_vmu.ctx_live_q == 2'b11);
+      c_csr_released_before_memory :
+      cover (fc_flags_seen_q && o_csr_pending == 0 && u_vmu.ctx_live_q == 2'b11);
+      c_all_drained : cover (fc_flags_seen_q && o_idle && o_csr_pending == 0);
+    end
+  end
 `endif
 
 endmodule

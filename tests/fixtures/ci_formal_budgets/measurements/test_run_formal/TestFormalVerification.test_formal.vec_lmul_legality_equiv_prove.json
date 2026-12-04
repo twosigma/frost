@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_lmul_legality_equiv_prove]": {
-    "seconds": 4.01,
-    "source": "ci-46807564232"
+    "seconds": 9.0,
+    "source": "local-vector-merged",
+    "previous_measurements": [
+      {
+        "seconds": 4.01,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

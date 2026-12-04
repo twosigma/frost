@@ -270,6 +270,26 @@ def apply_model(model: Model, op: EngineOp) -> None:
         model.set_elem(op.vd, i, dsew, val)
 
 
+def group_regs(base: int, op: EngineOp) -> int:
+    """Return the register mask of one operand group of op."""
+    groups = 1 << op.lmul_code if op.lmul_code < 4 else 1
+    return sum(1 << ((base + g) & 31) for g in range(groups))
+
+
+def read_mask(op: EngineOp) -> int:
+    """Return the registers a group-ALU op reads, as vec_unit reserves them."""
+    mask = 0
+    if op.name != "mv":
+        mask |= group_regs(op.vs2, op)
+    if op.form == "vv" and op.name not in UNARY_TO_CODE:
+        mask |= group_regs(op.vs1, op)
+    if op.vm == 0:
+        mask |= 1
+    if op.name.startswith("ms"):
+        mask |= 1 << op.vd
+    return mask
+
+
 async def reset_and_load(dut: Any, vlen: int, rng: random.Random) -> Model:
     """Reset vec_engine and populate all 32 vector registers with random values."""
     for sig in (
@@ -283,6 +303,7 @@ async def reset_and_load(dut: Any, vlen: int, rng: random.Random) -> Model:
         "i_vl",
         "i_vstart",
         "i_rs1",
+        "i_rd_mask",
         "i_xr_addr",
         "i_xw_en",
         "i_xw_addr",
@@ -322,8 +343,13 @@ async def run_burst(
     issued_aux = False
 
     idx = 0
+    # The read reservation of the instruction the sequencer holds; the engine
+    # itself asserts that every group read falls inside it.
+    held_mask = 0
     while idx < len(ops):
         assert int(dut.o_unsupported.value) == 0, f"{label}: unexpected o_unsupported"
+        rd = int(dut.o_rd_mask.value)
+        assert rd in (0, held_mask), f"{label}: o_rd_mask {rd:#x}, held {held_mask:#x}"
         op = ops[idx]
         can_issue = False
         if op.kind == "grp":
@@ -343,6 +369,9 @@ async def run_burst(
             dut.i_vl.value = op.vl
             dut.i_vstart.value = op.vstart
             dut.i_rs1.value = op.rs1
+            dut.i_rd_mask.value = read_mask(op) if op.kind == "grp" else 0
+            if op.kind == "grp":
+                held_mask = read_mask(op)
             apply_model(model, op)
             issued_aux = op.kind != "grp"
             idx += 1
@@ -375,6 +404,9 @@ async def run_burst(
 
     assert int(dut.o_wr_mask.value) == 0, (
         f"{label}: o_wr_mask {int(dut.o_wr_mask.value):#x} non-zero while o_idle"
+    )
+    assert int(dut.o_rd_mask.value) == 0, (
+        f"{label}: o_rd_mask {int(dut.o_rd_mask.value):#x} non-zero while o_idle"
     )
 
     for r in range(32):

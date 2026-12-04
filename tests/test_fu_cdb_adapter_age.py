@@ -85,20 +85,24 @@ def test_offhead_older_matches_wrapped_subtraction(tmp_path: Path) -> None:
     if yosys is None:
         pytest.skip("Yosys is required for the combinational equivalence proof")
     source = (ROOT / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv").read_text()
-    functions = re.findall(
-        r"function automatic logic is_younger\(.*?endfunction", source, re.S
-    )
+    ov_no_wrap = re.findall(r"assign\s+ov_no_wrap\s*=\s*([^;]+);", source)
+    j_from_head = re.findall(r"j_from_head\s*=\s*([^;]+);", source)
+    j_before_ov = re.findall(r"j_before_ov\s*=\s*([^;]+);", source)
     predicates = re.findall(r"j_older\s*=\s*([^;]+);", source)
-    assert len(functions) == len(predicates) == 1
+    assert (
+        len(ov_no_wrap) == len(j_from_head) == len(j_before_ov) == len(predicates) == 1
+    )
     harness = tmp_path / "offhead_age.sv"
     harness.write_text(
         "module offhead_age(input logic [riscv_pkg::ReorderBufferTagWidth-1:0] "
         "j, ov_tag_q, head_tag_q);\n"
         "localparam TagW = riscv_pkg::ReorderBufferTagWidth;\n"
-        + functions[0]
-        + "\nlogic j_older;\nassign j_older = "
-        + predicates[0]
-        + ";\nlogic [TagW-1:0] j_age, ov_age;\n"
+        "logic ov_no_wrap, j_from_head, j_before_ov, j_older;\n"
+        f"assign ov_no_wrap = {ov_no_wrap[0]};\n"
+        f"assign j_from_head = {j_from_head[0]};\n"
+        f"assign j_before_ov = {j_before_ov[0]};\n"
+        f"assign j_older = {predicates[0]};\n"
+        "logic [TagW-1:0] j_age, ov_age;\n"
         "assign j_age = j - head_tag_q;\n"
         "assign ov_age = ov_tag_q - head_tag_q;\n"
         "always_comb assert (j_older == (j_age < ov_age));\nendmodule\n"

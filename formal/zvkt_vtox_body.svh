@@ -17,22 +17,20 @@
 // verilog_syntax: parse-as-module-body
 // Source projection checked by test_zvkt_vtox_projection.py.
 // verilog_format: off
-  function automatic logic reg_in_aligned_group(input logic [4:0] reg_idx, input logic [4:0] base,
-                                                input logic [1:0] log2_n);
-    unique case (log2_n)
-      2'd0: reg_in_aligned_group = (reg_idx == base);
-      2'd1: reg_in_aligned_group = (reg_idx[4:1] == base[4:1]);
-      2'd2: reg_in_aligned_group = (reg_idx[4:2] == base[4:2]);
-      default: reg_in_aligned_group = (reg_idx[4:3] == base[4:3]);
-    endcase
+  function automatic logic [3:0] aligned_group_parts(
+      input logic [4:0] reg_idx, input logic [4:0] base, input logic [1:0] log2_n);
+    aligned_group_parts[3] = reg_idx[4:3] == base[4:3];
+    aligned_group_parts[2] = (&log2_n) || (reg_idx[2] == base[2]);
+    aligned_group_parts[1] = log2_n[1] || (reg_idx[1] == base[1]);
+    aligned_group_parts[0] = (|log2_n) || (reg_idx[0] == base[0]);
   endfunction
 
   function automatic logic is_younger(input logic [TagW-1:0] entry_tag,
                                       input logic [TagW-1:0] flush_tag,
                                       input logic [TagW-1:0] head);
-    // Tags below head follow tags at or above it. Within either range,
-    // numeric order holds; crossing head reverses that order.
-    is_younger = (entry_tag > flush_tag) ^ ((entry_tag < head) ^ (flush_tag < head));
+    // Exactly one wrapped tag reverses ordinary tag order. Compare tags
+    // in parallel rather than comparing two subtracted ages.
+    is_younger = (entry_tag > flush_tag) ^ (entry_tag < head) ^ (flush_tag < head);
   endfunction
 
   localparam int unsigned Blocks = VLEN / 64;
@@ -82,22 +80,40 @@
   assign ov_accept = (ov_state_q == OV_IDLE) && !i_rob_empty &&
       !flush_spec_d1_q && !i_flush_en && (|ov_pend_q);
 
-  // Compare tags in circular ROB order directly. Register-group membership
-  // uses aligned power-of-two groups from the same registered metadata.
-  logic [RobDepth-1:0] ov_rob_blk;
-  logic ov_older_rob_hazard;
+  // Older-ROB hazard check for the selected tag (pure flop inputs, aligned
+  // power-of-two register-group membership without subtractors). Entry j is
+  // older when it lies in the circular interval [head_tag_q, ov_tag_q): each
+  // constant index is compared with both tags, and one shared bit says
+  // whether the interval wraps, so no age subtraction sits on this path.
+  logic ov_no_wrap;
+  // Each entry's block is kept as its own net. Without that, synthesis merged
+  // the blocks and the descriptor-launch term into one chain ahead of the read
+  // enable.
+  (* keep = "true" *) logic [RobDepth-1:0] ov_rob_blk;
+  // Bound the reduction to groups of four before joining the groups. Keep
+  // these boundaries so the read-retention decision uses a balanced tree.
+  localparam int OvHazardGroups = (RobDepth + 3) / 4;
+  (* keep = "true" *) logic [OvHazardGroups-1:0] ov_rob_group;
+  // Compare each prefix independently; the group size only masks low bits.
+  (* keep = "true" *) logic [RobDepth-1:0][3:0] ov_match_parts;
+  assign ov_no_wrap = (head_tag_q <= ov_tag_q);
   always_comb begin
     for (int j = 0; j < RobDepth; j++) begin
-      logic j_older;
+      logic j_from_head, j_before_ov, j_older;
       logic hit_vs2, hit_v0, hit_vl;
-      j_older = is_younger(ov_tag_q, TagW'(j), head_tag_q);
-      hit_vs2 = rob_vload_q[j] ||
-          (rob_vwrite_q[j] && reg_in_aligned_group(ov_vs2, rob_vd_q[j], rob_wlog2_q[j]));
+      j_from_head = (TagW'(j) >= head_tag_q);
+      j_before_ov = (TagW'(j) < ov_tag_q);
+      j_older = ov_no_wrap ? (j_from_head && j_before_ov) : (j_from_head || j_before_ov);
+      ov_match_parts[j] = aligned_group_parts(ov_vs2, rob_vd_q[j], rob_wlog2_q[j]);
+      hit_vs2 = rob_vload_q[j] || (rob_vwrite_q[j] && (&ov_match_parts[j]));
       hit_v0 = ov_masked && (rob_vload_q[j] || rob_wr_v0_q[j]);
       hit_vl = ov_is_mask_red && rob_vl_chg_q[j];
       ov_rob_blk[j] = j_older && (hit_vs2 || hit_v0 || hit_vl);
     end
-    ov_older_rob_hazard = |ov_rob_blk;
+  end
+  for (genvar g = 0; g < OvHazardGroups; g++) begin : gen_ov_rob_group
+    localparam int GroupSize = ((RobDepth - 4 * g) < 4) ? (RobDepth - 4 * g) : 4;
+    assign ov_rob_group[g] = |ov_rob_blk[4*g+:GroupSize];
   end
 
   // Registered committed-backend write mask (VIQ + engine + VMU); any new
@@ -106,7 +122,7 @@
   logic [31:0] backend_wr_mask_live, backend_wr_mask_q;
   logic backend_vload_live, backend_push_d1_q, backend_vload_d1_q;
   assign backend_wr_mask_live = viq_all_wr_mask | eng_wr_mask |
-      (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0) | vmu_wr_mask_q;
+      (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0) | vmu_load_mask;
   assign backend_vload_live = (desc_launch_valid && !desc_launch_is_store) ||
       (vmem_desc_valid_q && !vmem_desc_is_store_q);
   always_ff @(posedge i_clk) begin
@@ -121,13 +137,28 @@
     end
   end
 
-  logic ov_backend_hazard, ov_vl_hazard, ov_hazard;
-  assign ov_backend_hazard = varith_commit_only || cpush_valid_q || backend_push_d1_q ||
-      backend_vload_live || backend_vload_d1_q || backend_wr_mask_q[ov_vs2] ||
-      (ov_masked && backend_wr_mask_q[0]);
-  assign ov_vl_hazard = ov_is_mask_red &&
+  // Give ROB groups, backend flags and VL changes equal reduction depth.
+  // Kept groups of four prevent serial folding into the read control.
+  localparam int OvHazardTerms = OvHazardGroups + 8;
+  localparam int OvHazardJoinGroups = (OvHazardTerms + 3) / 4;
+  (* keep = "true" *) logic [OvHazardTerms-1:0] ov_hazard_terms;
+  (* keep = "true" *) logic [OvHazardJoinGroups-1:0] ov_hazard_group;
+  (* keep = "true" *) logic ov_hazard;
+  assign ov_hazard_terms[OvHazardGroups-1:0] = ov_rob_group;
+  assign ov_hazard_terms[OvHazardGroups+0] = varith_commit_only;
+  assign ov_hazard_terms[OvHazardGroups+1] = cpush_valid_q;
+  assign ov_hazard_terms[OvHazardGroups+2] = backend_push_d1_q;
+  assign ov_hazard_terms[OvHazardGroups+3] = backend_vload_live;
+  assign ov_hazard_terms[OvHazardGroups+4] = backend_vload_d1_q;
+  assign ov_hazard_terms[OvHazardGroups+5] = backend_wr_mask_q[ov_vs2];
+  assign ov_hazard_terms[OvHazardGroups+6] = ov_masked && backend_wr_mask_q[0];
+  assign ov_hazard_terms[OvHazardGroups+7] = ov_is_mask_red &&
       (i_vcfg_commit_valid || o_vl_trim_valid || i_csr_wb_pending);
-  assign ov_hazard = ov_older_rob_hazard || ov_backend_hazard || ov_vl_hazard;
+  for (genvar g = 0; g < OvHazardJoinGroups; g++) begin : gen_ov_hazard_group
+    localparam int GroupSize = ((OvHazardTerms - 4 * g) < 4) ? (OvHazardTerms - 4 * g) : 4;
+    assign ov_hazard_group[g] = |ov_hazard_terms[4*g+:GroupSize];
+  end
+  assign ov_hazard = |ov_hazard_group;
 
   // Full speculative flushes (i_flush_spec) are already suppressed at the CDB
   // arbiter via i_kill and take effect here on flush_spec_d1_q; partial
@@ -138,11 +169,26 @@
   assign ov_partial_killed = (ov_state_q != OV_IDLE) && i_flush_en && is_younger(
       ov_tag_q, i_flush_tag, head_tag_q
   );
-  assign ov_port4_busy = vmu_busy_q || vhead_port_claim_q;
+  // Keep the existing serialized admission policy in this structural step.
+  // Reserve the read port while waiting for an operand or the VMU to drain,
+  // so releasing that hazard does not add an arbitration cycle. Ownership
+  // alone performs no read; hazards and serialized busy/claim checks still
+  // gate ov_xr_en, and retired VMU gathering retains the higher priority.
+  assign ov_port4_req = !flush_spec_d1_q && !ov_partial_killed &&
+      (((ov_state_q == OV_IDLE) && (|ov_pend_q)) ||
+       (ov_state_q == OV_CHK) || (ov_state_q == OV_RD0));
+  assign ov_port4_busy = !port4_grant[0] || vmu_busy_q || vhead_port_claim_q;
+  vec_vrf_read_arbiter u_port4_arbiter (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_request({vmu_xr_req, vhead_vrf_read_req, ov_port4_req}),
+      .i_read({vmu_xr_en, vhead_vrf_read_en, ov_xr_en}),
+      .o_grant(port4_grant)
+  );
   assign ov_xr_en = !ov_port4_busy && !flush_spec_d1_q && !ov_partial_killed &&
       (((ov_state_q == OV_CHK) && !ov_hazard) || (ov_state_q == OV_RD0));
-  assign xr_addr = vmu_busy_q         ? vmu_xr_addr :
-                   vhead_port_claim_q ? vhead_vrf_read_addr :
+  assign xr_addr = port4_grant[2] ? vmu_xr_addr :
+                   port4_grant[1] ? vhead_vrf_read_addr :
                    (ov_state_q == OV_RD0) ? 5'd0 : ov_vs2;
 
   assign ov_done = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !ov_partial_killed &&
