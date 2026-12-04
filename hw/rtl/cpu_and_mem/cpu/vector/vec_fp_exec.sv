@@ -86,7 +86,7 @@ module vec_fp_exec #(
     BCAST_FORMAT,
     BCAST_WRITE
   } state_e;
-  (* fsm_encoding = "one_hot" *) state_e state;
+  state_e state;
   logic [31:0] insn_q;
   logic [1:0] sew_q;
   logic [2:0] rm_q;
