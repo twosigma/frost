@@ -2,12 +2,20 @@
 prove
 cover
 tree_equiv
+# RVY: the same specification with capability stores and loads free, and the
+# capability forwarding rule (gen_rvy_cap_rule in the harness).
+rvy_prove rvy
+rvy_cover rvy
 
 [options]
 prove: mode prove
 prove: depth 4
 cover: mode cover
 cover: depth 6
+rvy_prove: mode prove
+rvy_prove: depth 4
+rvy_cover: mode cover
+rvy_cover: depth 6
 tree_equiv: mode prove
 tree_equiv: depth 3
 
@@ -15,6 +23,7 @@ tree_equiv: depth 3
 smtbmc boolector
 
 [script]
+rvy: verilog_defines -D FROST_RVY=1
 ~tree_equiv: read -formal -sv riscv_pkg.sv sq_forwarding_unit.sv sq_forwarding_unit_formal.sv
 # At 16 entries the unbounded proof's base case does not finish within the
 # 40-minute task budget (boolector, z3 and abc pdr alike), so prove checks the

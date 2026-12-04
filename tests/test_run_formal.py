@@ -2399,6 +2399,8 @@ FORMAL_TARGETS = [
         tasks=(
             "coh_read_capture_prove",
             "coh_read_capture_stream_prove",
+            "coh_read_cap_capture_prove",
+            "coh_read_cap_capture_stream_prove",
             "coh_idle_select_prove",
             "coh_idle_select_stream_prove",
             "coh_idle_phase_prove",
@@ -3292,8 +3294,19 @@ FORMAL_TARGETS = [
         "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
         "absorption-cycle matching, pending coverage, delayed in-order completions, "
         "SQ cursor priority and the L1D credit contract; the load verdict and L0 fill veto "
-        "from any state",
-        tasks=("bmc", "bmc_deep", "cover", "scan_bmc", "scan_cover"),
+        "from any state; with RVY, the capability lanes keep each granule's tag and "
+        "forward whole capabilities",
+        tasks=(
+            "bmc",
+            "bmc_deep",
+            "cover",
+            "scan_bmc",
+            "scan_cover",
+            "rvy_bmc",
+            "rvy_cover",
+            "rvy_scan_bmc",
+            "rvy_scan_cover",
+        ),
     ),
     FormalTarget(
         "sq_next_same.sby",
@@ -5824,7 +5837,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "sq_forwarding_unit.sby",
         "Store-queue forwarding: byte merge, CMO/MMIO/SC blocks, ring-order priority and tree equivalence.",
-        tasks=("prove", "cover", "tree_equiv"),
+        tasks=("prove", "cover", "tree_equiv", "rvy_prove", "rvy_cover"),
     ),
     FormalTarget(
         "axi_cdc.sby",
@@ -8857,6 +8870,14 @@ SBY_TASKS = [
         "Read data capture for both endpoint-zero install classes.",
     ),
     ("coh_read_capture_stream_prove", "Read data capture with stream endpoints."),
+    (
+        "coh_read_cap_capture_prove",
+        "RVY: read capture of the other dword and capability tag with its data.",
+    ),
+    (
+        "coh_read_cap_capture_stream_prove",
+        "RVY: the same capture with stream endpoints.",
+    ),
     ("coh_idle_select_prove", "Idle phase and operation selection with one endpoint."),
     (
         "coh_idle_select_stream_prove",
@@ -10492,6 +10513,8 @@ SBY_TASKS = [
     ("cover", "Search for reachable cover scenarios"),
     ("scan_bmc", "Check the write buffer's load verdict and fill veto from any state"),
     ("scan_cover", "Reach the write buffer's load verdict and fill veto scenarios"),
+    ("rvy_scan_bmc", "One-edge load verdict and fill veto with FROST_RVY=1"),
+    ("rvy_scan_cover", "Load verdict and fill veto cases with FROST_RVY=1"),
     (
         "load_lanes_cover",
         "Reach alternating data and both sign boundaries at each aligned lane",
@@ -14744,7 +14767,17 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for mode in ("prove", "cover")
         ],
         "rob_serializer": ["prove", "cover"],
-        "store_wbuf": ["bmc", "bmc_deep", "cover", "scan_bmc", "scan_cover"],
+        "store_wbuf": [
+            "bmc",
+            "bmc_deep",
+            "cover",
+            "scan_bmc",
+            "scan_cover",
+            "rvy_bmc",
+            "rvy_cover",
+            "rvy_scan_bmc",
+            "rvy_scan_cover",
+        ],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
             "prove_soc",
@@ -15475,7 +15508,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_read_capture": (
         "converted together with coherence_l1d, in its own commit",
         {
-            "coh_read_capture_prove coh_read_capture_stream_prove coh_idle_select_prove coh_idle_select_stream_prove coh_idle_phase_prove coh_idle_phase_stream_prove coh_idle_phase_stream_serial_prove coh_read_kind_prove coh_array_reply_prove coh_array_reply4_prove coh_array_reply_uram_prove coh_array_reply4_uram_prove": [
+            "coh_read_capture_prove coh_read_capture_stream_prove coh_read_cap_capture_prove coh_read_cap_capture_stream_prove coh_idle_select_prove coh_idle_select_stream_prove coh_idle_phase_prove coh_idle_phase_stream_prove coh_idle_phase_stream_serial_prove coh_read_kind_prove coh_array_reply_prove coh_array_reply4_prove coh_array_reply_uram_prove coh_array_reply4_uram_prove": [
                 "memory_map"
             ],
         },
@@ -16428,11 +16461,11 @@ TWIN_COMPARISONS = {
         all_points=235,
         top="coherent_store_pma",
         gold_inputs=(
-            "read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv tomasulo_wrapper.sv",
+            "read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
-            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv tomasulo_wrapper.sv",
+            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv",
         ),
         registers=0,
         clock=None,
@@ -16444,11 +16477,11 @@ TWIN_COMPARISONS = {
         all_points=235,
         top="coherent_store_pma",
         gold_inputs=(
-            "read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv tomasulo_wrapper.sv",
+            "read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
-            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv tomasulo_wrapper.sv",
+            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv",
         ),
         registers=0,
         clock=None,
@@ -24466,12 +24499,12 @@ def test_l1d_multi_partitions_complete() -> None:
     assert kept_total == 172
     assert (
         "a:src=*coherence_read_payload.sv:* "
-        "c:$assert$coherence_l1d.sv:8* "
-        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10[01]* %u c:$assert$coherence_l1d.sv:10[234]* "
+        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:8[6789]* %u "
+        "c:$assert$coherence_l1d.sv:10[01]* c:$assert$coherence_l1d.sv:102[134]* %u c:$assert$coherence_l1d.sv:10[34]* c:$assert$coherence_l1d.sv:1026* %u "
         "c:$assert$coherence_l1d.sv:2[12345678]* c:$assert$coherence_l1d.sv:208* %u"
     ) in parts["coh_l1d_multi_hold_bmc"][2]
     assert (
-        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:60* %u"
+        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:6[01]* %u c:$assert$coherence_l1d.sv:62[0123]* %u"
         in parts["coh_l1d_multi_read_bmc"][2]
     )
 
@@ -24482,9 +24515,9 @@ def test_l1d_multi_partitions_complete() -> None:
     assert sorted(named_checks(other[1])) == sorted(kept_named + proved_path_checks)
     assert other[2] == (
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d "
-        "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* "
-        "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10[01]* %u c:$assert$coherence_l1d.sv:10[234]* c:$assert$coherence_l1d.sv:2[12345678]* c:$assert$coherence_l1d.sv:208* %u "
-        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:60* %u %u %u %u %u %u %i"
+        "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:8[6789]* %u "
+        "c:$assert$coherence_l1d.sv:10[01]* c:$assert$coherence_l1d.sv:102[134]* %u c:$assert$coherence_l1d.sv:10[34]* c:$assert$coherence_l1d.sv:1026* %u c:$assert$coherence_l1d.sv:2[12345678]* c:$assert$coherence_l1d.sv:208* %u "
+        "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:6[01]* %u c:$assert$coherence_l1d.sv:62[0123]* %u %u %u %u %u %u %i"
     )
     assert other[3] == "select -assert-count 38 t:$check r:FLAVOR=assert %i"
     assert kept_total + len(proved_path_checks) + 38 == 212

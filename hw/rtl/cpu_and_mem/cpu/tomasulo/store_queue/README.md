@@ -339,6 +339,15 @@ Only buffered intervals use the following absorption and drain rules.
   absorption, so a load's own sets name the store until the buffer's sets do.
   In every other cycle with a low veto, a beat missing from either set is not
   buffered. A beat leaves the sets one cycle after its entry frees.
+- **RVY capability lanes.** With RVY each entry also holds a capability lane
+  and a tag for each 16-byte granule of its sector. An absorbed capability
+  store fills both dwords of its granule and sets the lane with the tag to
+  store; a scalar store merged into the granule clears the lane, so the
+  granule drains as plain dwords and the L1D clears its tag. A granule with
+  its lane set drains as one capability write (both dwords and the tag, the
+  shape of the SQ's own capability store) and pulses a block invalidation.
+  A capability load conflicts with any entry holding a byte of its granule
+  and forwards only from a set lane; a scalar load forwards bytes as above.
 
 Store order is program order between entries. Within one sector entry, the
 dwords drain back to back with `o_coherent_next_same`, normally into one L1D

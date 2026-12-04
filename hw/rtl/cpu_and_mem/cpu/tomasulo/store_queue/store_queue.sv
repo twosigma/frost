@@ -130,6 +130,9 @@ module store_queue #(
     // Slot 2 may allocate alone. When both slots allocate, slot 1 takes the
     // earlier ring position to preserve program-order draining.
     input  riscv_pkg::sq_alloc_req_t i_alloc_2,
+    // RVY: the slot's allocation is a capability store (SY).
+    input  logic                     i_alloc_cap = 1'b0,
+    input  logic                     i_alloc_cap_2 = 1'b0,
     output logic                     o_full,
     // Asserted when fewer than two entries fit; dispatch gates slot 2 separately.
     output logic                     o_full_for_2,
@@ -214,6 +217,8 @@ module store_queue #(
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_d,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_sq_check_rob_tag,
     input riscv_pkg::mem_size_e i_sq_check_size,
+    // RVY: the probing load is a capability load (see sq_forwarding_unit).
+    input logic i_sq_check_cap = 1'b0,
     output logic o_sq_all_older_addrs_known,
     output riscv_pkg::sq_forward_result_t o_sq_forward,
 
@@ -234,6 +239,14 @@ module store_queue #(
     output logic o_mem_write_is_cached,
 
 `ifndef L0_STORE_BOUNDARY_PROOF
+    // RVY: the write on the bus is a capability store (SY). Its address is
+    // the 16-byte granule's and its byte enables are all ones:
+    // o_mem_write_data is the granule's low dword, o_mem_write_hi its high
+    // dword and o_mem_write_ctag the tag to store. Registered with the write;
+    // zero for every other write and without RVY.
+    output logic o_mem_write_cap,
+    output logic [riscv_pkg::XLEN-1:0] o_mem_write_hi,
+    output logic o_mem_write_ctag,
     input logic i_mem_write_done,
     input logic i_mem_write_error = 1'b0,
     // Raised before any uncached side effect. The core holds its interrupt /
@@ -309,6 +322,9 @@ module store_queue #(
 
 `ifdef L0_STORE_BOUNDARY_PROOF
   localparam int unsigned IdxWidth = 3;
+  // RVY: the boundary proof is of the build without RVY; no entry is a
+  // capability store.
+  wire [7:0] sq_is_cap = '0;
   wire mem_write_fire_next, drain_complete_fire_next;
 `else
 
@@ -402,6 +418,10 @@ module store_queue #(
   logic                 [                DEPTH-1:0] sq_committed;
   logic                 [                DEPTH-1:0] sq_sent;
   logic                 [                DEPTH-1:0] sq_is_sc;
+  // RVY: the entry is a capability store (driven in gen_rvy_cap; zero without
+  // RVY). Its data word holds the granule as memory takes it: the low dword,
+  // the high dword and, above them, the tag to store.
+  logic                 [                DEPTH-1:0] sq_is_cap;
   // cbo.zero: write the 64-byte block containing sq_address, through the L1D
   // for cached memory or as eight zero beats for uncached memory.
   logic                 [                DEPTH-1:0] sq_is_zero;
@@ -845,6 +865,7 @@ module store_queue #(
   // Allocation cannot reuse a live slot and a known address cannot change.
   // A store that is unknown, spans a block, is conditional, or might cross
   // a beat must block every key. Even sent entries count until removed.
+  // RVY: a capability store writes both dwords of its granule, two keys.
   assign o_exclude_live = sq_valid;
   for (genvar slot = 0; slot < DEPTH; slot++) begin : gen_exclude_key
     wire [2:0] offset = sq_address[slot][2:0];
@@ -852,7 +873,8 @@ module store_queue #(
         (sq_size[slot] == riscv_pkg::MEM_SIZE_HALF && !offset[0]) ||
         (sq_size[slot] == riscv_pkg::MEM_SIZE_WORD && offset[1:0] == '0) || offset == '0;
     assign o_exclude_single[slot] = sq_addr_valid[slot] && aligned && !sq_is_mmio[slot] &&
-        !sq_is_zero[slot] && !sq_is_cmo[slot] && !sq_is_sc[slot];
+        !sq_is_zero[slot] && !sq_is_cmo[slot] && !sq_is_sc[slot] &&
+        !(riscv_pkg::RVY && sq_is_cap[slot]);
     assign o_exclude_key[6*slot+:6] = sq_address[slot][8:3];
   end
 
@@ -872,6 +894,7 @@ module store_queue #(
       .i_sq_check_addr_c         (i_sq_check_addr_c),
       .i_sq_check_addr_d         (i_sq_check_addr_d),
       .i_sq_check_size           (i_sq_check_size),
+      .i_sq_check_cap            (i_sq_check_cap),
       .i_sq_check_rob_tag        (i_sq_check_rob_tag),
       .i_rob_head_tag            (i_rob_head_tag),
       // Forwarding uses unmasked scan pulses; see i_commit_valid_scan.
@@ -885,6 +908,7 @@ module store_queue #(
       .sq_data_valid             (sq_data_valid),
       .sq_is_mmio                (sq_is_mmio),
       .sq_is_sc                  (sq_is_sc),
+      .sq_is_cap                 (sq_is_cap),
       // A Zicbom entry takes the zero entry's block conflict and never
       // forwards, and no newer store forwards past it, so a younger load of
       // its block waits for it to free (cmo.adoc, norm:ppo_overlap_2).
@@ -1711,7 +1735,11 @@ module store_queue #(
     o_mem_write_buffered <= PRECISE_UNCACHED && CACHE_NORMAL_MEMORY &&
         !sq_is_sc[drain_idx_q] && !mem_write_is_mmio_next && mem_write_writethrough_next;
     o_mem_write_is_cached <= mem_write_is_cached_next;
-    o_cache_invalidate_block <= drain_zero_cached || drain_is_cmo;
+    // RVY: a capability store writes both dwords of its granule. Its pulse
+    // covers the whole block, so every dword-wide compare of the pulse (the
+    // L0 cache, in-flight loads, the reservation) sees the high dword too.
+    o_cache_invalidate_block <= drain_zero_cached || drain_is_cmo ||
+        (riscv_pkg::RVY && sq_is_cap[drain_idx_q]);
 
     if (mem_write_fire_next) begin
       mem_write_entry_idx_stg <= drain_idx_q;
@@ -1738,6 +1766,44 @@ module store_queue #(
 `endif
 
 `ifndef L0_STORE_BOUNDARY_PROOF
+  // RVY: the capability store's mark, high dword and tag, registered with
+  // the write they belong to, and the per-entry mark from allocation.
+  if (riscv_pkg::RVY) begin : gen_rvy_cap
+    for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
+      always_ff @(posedge i_clk) begin
+        if (alloc_oh[entry])
+          sq_is_cap[entry] <= slot1_alloc_oh[entry] ? i_alloc_cap : i_alloc_cap_2;
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      o_mem_write_cap <= sq_is_cap[drain_idx_q];
+      o_mem_write_hi <= sq_is_cap[drain_idx_q] ?
+          sq_data_drain_rd[riscv_pkg::XLEN+:riscv_pkg::YMetaW] : '0;
+      o_mem_write_ctag <= sq_is_cap[drain_idx_q] && sq_data_drain_rd[riscv_pkg::YMemW-1];
+    end
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // A capability store is one aligned doubleword-sized write of a cached
+    // granule; it is never an SC, a cbo.zero or a Zicbom operation.
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && o_mem_write_en && o_mem_write_cap) begin
+        p_rvy_cap_store_shape :
+        assert (o_mem_write_addr[3:0] == '0 && o_mem_write_byte_en == '1 &&
+                o_mem_write_size == riscv_pkg::MEM_SIZE_DOUBLE && !o_mem_write_is_mmio);
+      end
+      if (i_rst_n && o_mem_write_en) begin
+        p_rvy_scalar_store_no_tag : assert (o_mem_write_cap || !o_mem_write_ctag);
+      end
+    end
+`endif
+`endif
+  end else begin : gen_no_rvy_cap
+    assign sq_is_cap = '0;
+    assign o_mem_write_cap = 1'b0;
+    assign o_mem_write_hi = '0;
+    assign o_mem_write_ctag = 1'b0;
+  end
+
   logic [DEPTH-1:0] flush_kill_base;
   // The beat count restarts after the last beat, a full flush, or a partial
   // flush that removes the cursor entry (a precise entry is uncommitted while

@@ -112,8 +112,10 @@ module coherence_l1d #(
     input logic i_read_ready,
     output logic [2:0] o_read_id,
     output logic [63:0] o_read_data,
-    // RVY: a capability load's other dword and tag. Not carried yet: both are
-    // zero (a load sees every granule untagged).
+    // RVY, with o_read_data: the other dword of the read dword's 16-byte
+    // granule and the granule's capability tag, taken from the source the
+    // data was taken from, on the same edge. A capability load reads the
+    // granule's low dword, so o_read_hi is its high dword. Zero without RVY.
     output logic [63:0] o_read_hi,
     output logic o_read_ctag,
     output logic o_read_error,
@@ -580,6 +582,10 @@ module coherence_l1d #(
   logic [ADDR_WIDTH-1:5] s2_line_q, s3_line_q;
   logic [7:0] path_owned, path_select_owned;
   logic [63:0] path_dword, path_data;
+  // RVY: the other dword and tag of path_dword's granule, with it (the
+  // response bypass); path_hi and path_ctag below come with path_data.
+  logic [63:0] path_dword_hi;
+  logic path_dword_ctag;
   logic prev_idle_q, first_lookup, shadow_now, shadow_q, path_hit_q, shadow_path_hit, shadow_req,
       shadow_skip;
   logic demand_report, path_queue_push, path_queue_pop;
@@ -3679,8 +3685,9 @@ module coherence_l1d #(
     assign grant_store_ctag = '0;
     assign atomic_ctag_merged = '0;
   end
-  assign o_read_hi = '0;
-  assign o_read_ctag = 1'b0;
+  // RVY: the hit path's other dword and capability tag, from the array.
+  logic [63:0] path_hi;
+  logic path_ctag;
   // Skip a fast Lookup. Include Idle launches and all three write successors.
   logic array_req_valid;
   assign array_req_valid =
@@ -3780,10 +3787,11 @@ module coherence_l1d #(
       .o_hp_dword(path_dword),
       .o_hp_data(path_data),
       .o_resp_ctag(array_ctag),
-      // RVY: the hit path's capability answer, not used until loads carry
-      // tags.
-      .o_hp_hi(),
-      .o_hp_ctag(),
+      // RVY: the hit path's other dword and tag, valid with o_hp_data.
+      .o_hp_hi(path_hi),
+      .o_hp_ctag(path_ctag),
+      .o_hp_dword_hi(path_dword_hi),
+      .o_hp_dword_ctag(path_dword_ctag),
       .o_tag_init(arr_tag_init),
       .o_tag_init_set(arr_tag_init_set),
       .o_tag_init_bulk(arr_tag_init_bulk),
@@ -3992,6 +4000,79 @@ module coherence_l1d #(
         ((&capture_exact) && (!grant_attached_service ||
          ((|attached_service_slots) && (!grant_prefetch_q || !read_fill)))));
 `endif
+  // RVY: each read slot's other dword and capability tag, {tag, dword},
+  // captured with its data (gen_cap_capture below), and the hit path's
+  // (path_hi, path_ctag, declared above the array).
+  logic [64:0] rd_cap_q[8];
+  if (RVY) begin : gen_cap_read
+`ifdef READ_CAPTURE_PROOF
+    logic [7:0] cap_capture_exact;
+    // Under the same class condition as the data's (p_read_capture_exact).
+    always_comb p_read_cap_capture_exact : assert (!install_class_exact || (&cap_capture_exact));
+`endif
+  end else begin : gen_no_cap_read
+    for (genvar slot = 0; slot < 8; slot++) begin : gen_slot
+      assign rd_cap_q[slot] = '0;
+    end
+  end
+  // RVY: a read the response bypass answers (bypass_data) takes its other
+  // dword and tag from the same source: the grant answering on acceptance,
+  // the hit path's stage 3, the captured grant, the local atomic image or the
+  // array's row.
+  logic [64:0] bypass_cap;
+  if (RVY) begin : gen_bypass_cap
+    logic [1:0] fill_tags, accept_tags;
+    logic [4:0] fill_addr, hit_addr;
+    assign accept_tags = grant_other.error ? 2'b00 : `FROST_COH_CTAG_OF(grant_other);
+    assign fill_tags = grant_q.error ? 2'b00 : `FROST_COH_CTAG_OF(grant_q);
+    assign fill_addr = rd_addr_q[fill_read_slot][4:0];
+    assign hit_addr = rd_addr_q[selected_read_q][4:0];
+    assign bypass_cap = grant_bypass_cand ?
+        {accept_tags[grant_word_offset[1]],
+         grant_other.data[64*{grant_word_offset[1], !grant_word_offset[0]}+:64]} :
+        bypass_cand_path ? {path_dword_ctag, path_dword_hi} :
+        bypass_cand_fill ?
+        {fill_tags[fill_addr[4]], grant_q.data[64*{fill_addr[4], !fill_addr[3]}+:64]} :
+        (phase_q == LocalReadReady ?
+         {image_ctag_q[atomic_addr_q[4]], image_q[64*{atomic_addr_q[4], !atomic_addr_q[3]}+:64]} :
+         {array_ctag[hit_addr[4]], array_data[64*{hit_addr[4], !hit_addr[3]}+:64]});
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // The answered dword, its other dword and its tag are one granule of one
+    // source at the answered read's address. The sources are compared without
+    // the selection, so a selection that gives the dword a source its
+    // capability half does not have, or the reverse, matches none of them.
+    localparam int unsigned AnswerSources = 5;
+    logic [4:3] answer_dword;
+    logic [128:0] answer_source[AnswerSources];
+    logic [AnswerSources-1:0] answer_match;
+    function automatic logic [128:0] sector_granule(
+        input logic [255:0] data, input logic [1:0] tags, input logic [4:3] dword);
+      return {tags[dword[4]], data[64*{dword[4], !dword[3]}+:64], data[64*dword+:64]};
+    endfunction
+    assign answer_dword = rd_addr_q[bypass_id][4:3];
+    assign answer_source[0] = sector_granule(grant_other.data, accept_tags, answer_dword);
+    assign answer_source[1] = {path_dword_ctag, path_dword_hi, path_dword};
+    assign answer_source[2] = sector_granule(grant_q.data, fill_tags, answer_dword);
+    assign answer_source[3] = sector_granule(image_q, image_ctag_q, answer_dword);
+    assign answer_source[4] = sector_granule(array_data, array_ctag, answer_dword);
+    for (genvar source = 0; source < AnswerSources; source++) begin : gen_answer_match
+      assign answer_match[source] = {bypass_cap, bypass_data} == answer_source[source];
+    end
+    always_ff @(posedge i_clk) begin
+      if (sim_reset_seen_q && !i_rst && bypass_valid)
+        p_bypass_cap_source : assert (|answer_match);
+    end
+`endif
+`endif
+  end else begin : gen_no_bypass_cap
+    assign bypass_cap = '0;
+  end
+  // The response register loads both outputs with RVY (FROST_COH_RVY_ONLY).
+  if (!coherence_pkg::Rvy) begin : gen_no_cap_out
+    assign o_read_hi   = '0;
+    assign o_read_ctag = 1'b0;
+  end
   always_comb begin
     capture_array_read = 1'b0;
     case (operation_q)
@@ -4032,6 +4113,74 @@ module coherence_l1d #(
     always_ff @(posedge i_clk) begin
       if (i_rst) rd_data_q[slot] <= '0;
       else rd_data_q[slot] <= capture_next;
+    end
+    // RVY: the slot's other dword and tag (rd_cap_capture). Each source of
+    // the data gives both from the same image: the hit path's row, the
+    // grant, the array's row, or the local atomic image. A failed read
+    // clears them with the data.
+    if (RVY) begin : gen_cap_capture
+      logic [1:0] other_dword, local_other_dword;
+      logic [1:0] grant_tags;
+      logic [64:0] cap_early, cap_next;
+      assign other_dword = {rd_addr_q[slot][4], !rd_addr_q[slot][3]};
+      assign local_other_dword = {atomic_addr_q[4], !atomic_addr_q[3]};
+      assign grant_tags = grant_q.error ? 2'b00 : `FROST_COH_CTAG_OF(grant_q);
+      // The data's selection (capture_next): the array's row, else the early
+      // source in its order (local image, grant, hit path, failure as zero).
+      assign cap_early = local_capture ?
+          {image_ctag_q[atomic_addr_q[4]], image_q[64*local_other_dword+:64]} :
+          grant_capture ? {grant_tags[rd_addr_q[slot][4]], grant_q.data[64*other_dword+:64]} :
+          path_capture ? {path_ctag, path_hi} : 65'd0;
+      assign cap_next = array_capture ?
+          {array_ctag[rd_addr_q[slot][4]], array_data[64*other_dword+:64]} :
+          (early_valid ? cap_early : rd_cap_q[slot]);
+      always_ff @(posedge i_clk) begin
+        if (i_rst) rd_cap_q[slot] <= '0;
+        else rd_cap_q[slot] <= cap_next;
+      end
+`ifdef READ_CAPTURE_PROOF
+      // The same reference as the data's, for the other dword and the tag.
+      logic [64:0] reference_cap;
+      always_comb begin
+        reference_cap = rd_cap_q[slot];
+        if (fail_clear_q && fail_clear_slot_q == 3'(slot)) reference_cap = '0;
+        if (s4_valid_q && s4_slot_q == 3'(slot)) reference_cap = {path_ctag, path_hi};
+        // A grant answer, in the grant's Lookup or launched LookupWait, ahead
+        // of the phase case, as the data's reference has it.
+        if (grant_answer_slots[slot])
+          reference_cap = {grant_tags[rd_addr_q[slot][4]], grant_q.data[64*other_dword+:64]};
+        if (active) begin
+          case (phase_q)
+            LookupWait:
+            if (array_valid) begin
+              case (operation_q)
+                ProbeOp, GrantOp, StoreOp, LookaheadOp, TwinOp, PrefetchOp,
+                    AtomicWriteOp, MaintOp, SCOp: begin
+                end
+                default:
+                if (!(shadow_q && shadow_path_hit) && selected_kind_q != ReadAMO && array_hit &&
+                    ((selected_read_q == 3'(slot) && !shadow_q) || merge_hit_slots[slot]))
+                  reference_cap =
+                      {array_ctag[rd_addr_q[slot][4]], array_data[64*other_dword+:64]};
+              endcase
+            end
+            LocalReadReady:
+            if (atomic_read_q == 3'(slot))
+              reference_cap =
+                  {image_ctag_q[atomic_addr_q[4]], image_q[64*local_other_dword+:64]};
+            UpdateWait:
+            if (update_complete && operation_q == GrantOp && !selected_grant_store &&
+                grant_ep_q == '0 && !acquisition_sc_q && acquisition_read_q == 3'(slot))
+              reference_cap = {grant_tags[rd_addr_q[slot][4]], grant_q.data[64*other_dword+:64]};
+            default: begin
+            end
+          endcase
+        end
+        if (i_rst) reference_cap = '0;
+        gen_cap_read.cap_capture_exact[slot] = reference_cap == (i_rst ? 65'd0 : cap_next) &&
+            !(grant_answer_slots[slot] && (array_capture || local_capture));
+      end
+`endif
     end
 `ifdef READ_CAPTURE_PROOF
     // The reference follows the controller's procedural assignment order.
@@ -4954,6 +5103,7 @@ module coherence_l1d #(
       o_read_valid <= 1'b0;
       o_read_id <= '0;
       o_read_data <= '0;
+      `FROST_COH_RVY_ONLY({o_read_ctag, o_read_hi} <= '0;)
       o_read_error <= 1'b0;
       pending_miss_q <= 1'b0;
       atomic_q <= 1'b0;
@@ -5080,10 +5230,12 @@ module coherence_l1d #(
         if (rd_response) begin
           o_read_id <= rd_result;
           o_read_data <= rd_data_q[rd_result];
+          `FROST_COH_RVY_ONLY({o_read_ctag, o_read_hi} <= rd_cap_q[rd_result];)
           rd_response_rr_q <= rd_result + 1'b1;
         end else if (bypass_cand) begin
           o_read_id <= bypass_id;
           o_read_data <= bypass_data;
+          `FROST_COH_RVY_ONLY({o_read_ctag, o_read_hi} <= bypass_cap;)
         end
       end
       if (|i_write_mask) begin

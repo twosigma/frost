@@ -3889,3 +3889,166 @@ if RVY:
         assert fwd.match and fwd.can_forward
         assert fwd.data == WIDE_VALUE, f"got {fwd.data:#x}"
         dut_if.clear_sq_check()
+
+    # A capability as the store queue holds it: {tag, high dword, low dword}.
+    CAP_LOW = 0x0000_0000_8010_0040
+    CAP_HIGH = 0xF01F_E800_1234_5678
+    CAP_GRANULE = (1 << 128) | (CAP_HIGH << 64) | CAP_LOW
+
+    async def alloc_capability_store(
+        dut_if: SQInterface, model: SQModel, rob_tag: int, address: int, data: int
+    ) -> None:
+        """Allocate a capability store, then supply its address and granule."""
+        dut_if.dut.i_alloc_cap.value = 1
+        dut_if.drive_alloc(rob_tag, size=MEM_SIZE_DOUBLE)
+        model.alloc(rob_tag, False, MEM_SIZE_DOUBLE)
+        await dut_if.step()
+        dut_if.clear_alloc()
+        dut_if.dut.i_alloc_cap.value = 0
+        dut_if.drive_addr_update(rob_tag, address)
+        model.addr_update(rob_tag, address, False)
+        dut_if.drive_data_update(rob_tag, data)
+        model.data_update(rob_tag, data)
+        await dut_if.step()
+        dut_if.clear_addr_update()
+        dut_if.clear_data_update()
+
+    async def probe(
+        dut_if: SQInterface, addr: int, rob_tag: int, size: int, cap: bool
+    ) -> Any:
+        """Return the forwarding result of one load probe."""
+        dut_if.dut.i_sq_check_cap.value = int(cap)
+        dut_if.drive_sq_check(addr=addr, rob_tag=rob_tag, size=size)
+        await dut_if.step()
+        fwd = dut_if.read_sq_forward()
+        dut_if.clear_sq_check()
+        dut_if.dut.i_sq_check_cap.value = 0
+        return fwd
+
+    @cocotb.test()
+    async def test_capability_store_blocks_every_exclusion_key(dut: Any) -> None:
+        """A capability store writes two dwords, so it never names one key."""
+        dut_if, model = await setup(dut)
+        dut_if.drive_rob_head_tag(0)
+        await alloc_capability_store(dut_if, model, 3, 0x2100, CAP_GRANULE)
+        await alloc_addr_data(
+            dut_if, model, rob_tag=4, address=0x2118, data=1, size=MEM_SIZE_DOUBLE
+        )
+        live = int(dut.o_exclude_live.value)
+        single = int(dut.o_exclude_single.value)
+        assert live.bit_count() == 2
+        scalar = live & ~(live & -live)  # allocated second, one slot up
+        assert single & live == scalar, f"live {live:#x} single {single:#x}"
+
+    @cocotb.test()
+    async def test_capability_store_forwarding_rule(dut: Any) -> None:
+        """A capability load forwards only from a capability store of its granule."""
+        dut_if, model = await setup(dut)
+        dut_if.drive_rob_head_tag(0)
+        granule = 0x2100
+        await alloc_capability_store(dut_if, model, 3, granule, CAP_GRANULE)
+        # A capability load of the granule takes the granule and its tag.
+        fwd = await probe(dut_if, granule, 9, MEM_SIZE_DOUBLE, cap=True)
+        assert fwd.match and fwd.can_forward
+        assert fwd.data & ((1 << 129) - 1) == CAP_GRANULE, f"got {fwd.data:#x}"
+        # A scalar load of either dword conflicts and does not forward.
+        scalar_loads = ((0, MEM_SIZE_DOUBLE), (8, MEM_SIZE_DOUBLE), (12, 2), (15, 0))
+        for offset, size in scalar_loads:
+            fwd = await probe(dut_if, granule + offset, 9, size, cap=False)
+            assert fwd.match and not fwd.can_forward, f"offset {offset}"
+        # The neighbouring granules do not conflict.
+        for offset in (-8, 16):
+            fwd = await probe(dut_if, granule + offset, 9, MEM_SIZE_DOUBLE, cap=False)
+            assert not fwd.match, f"offset {offset}"
+        fwd = await probe(dut_if, granule + 16, 9, MEM_SIZE_DOUBLE, cap=True)
+        assert not fwd.match
+        # A newer scalar byte store into the high dword blocks the forward:
+        # the capability load waits for memory, where the tag is cleared.
+        await alloc_addr_data(
+            dut_if, model, rob_tag=4, address=granule + 15, data=0xAB, size=0
+        )
+        fwd = await probe(dut_if, granule, 9, MEM_SIZE_DOUBLE, cap=True)
+        assert fwd.match and not fwd.can_forward
+        # A scalar load of that byte still forwards from the scalar store.
+        fwd = await probe(dut_if, granule + 15, 9, 0, cap=False)
+        assert fwd.match and fwd.can_forward
+        # A capability load older than both stores sees neither.
+        fwd = await probe(dut_if, granule, 2, MEM_SIZE_DOUBLE, cap=True)
+        assert not fwd.match
+
+    @cocotb.test()
+    async def test_capability_load_never_forwards_from_scalar_store(dut: Any) -> None:
+        """A scalar store into the granule gives a capability load nothing."""
+        dut_if, model = await setup(dut)
+        dut_if.drive_rob_head_tag(0)
+        granule = 0x2200
+        for rob_tag, offset in ((3, 0), (4, 8)):
+            await alloc_addr_data(
+                dut_if,
+                model,
+                rob_tag=rob_tag,
+                address=granule + offset,
+                data=WIDE_VALUE,
+                size=MEM_SIZE_DOUBLE,
+            )
+            fwd = await probe(dut_if, granule, 9, MEM_SIZE_DOUBLE, cap=True)
+            assert fwd.match and not fwd.can_forward, f"store at +{offset}"
+
+    async def commit_and_observe(
+        dut_if: SQInterface, model: SQModel, rob_tag: int
+    ) -> tuple[MemWriteReq, int, int, int, int]:
+        """Commit a store; return its write with the capability outputs beside it."""
+        dut_if.drive_commit(rob_tag)
+        model.commit(rob_tag)
+        await dut_if.step()
+        dut_if.clear_commit()
+        write_req = await wait_for_mem_write(dut_if)
+        assert write_req.en, "Expected memory write after commit"
+        seen = (
+            write_req,
+            int(dut_if.dut.o_mem_write_cap.value),
+            int(dut_if.dut.o_mem_write_hi.value),
+            int(dut_if.dut.o_mem_write_ctag.value),
+            int(dut_if.dut.o_cache_invalidate_block.value),
+        )
+        model.mem_write_initiate()
+        await dut_if.step()
+        dut_if.drive_mem_write_done()
+        model.mem_write_done()
+        model.advance_head()
+        await dut_if.step()
+        dut_if.clear_mem_write_done()
+        await dut_if.step()
+        return seen
+
+    @cocotb.test()
+    async def test_capability_store_drain(dut: Any) -> None:
+        """A capability store drains its granule and tag; a scalar store has none."""
+        dut_if, model = await setup(dut)
+        granule = 0x2040
+        # Tagged: the low dword on the data bus, the high dword and tag beside
+        # it, and an invalidation that covers both dwords.
+        await alloc_capability_store(dut_if, model, 5, granule, CAP_GRANULE)
+        write_req, cap, high, tag, block = await commit_and_observe(dut_if, model, 5)
+        assert write_req.addr == granule and write_req.byte_en == 0xFF
+        assert write_req.data == CAP_LOW
+        assert (cap, high, tag, block) == (1, CAP_HIGH, 1, 1)
+        # Untagged: the same granule with tag 0.
+        untagged = CAP_GRANULE & ((1 << 128) - 1)
+        await alloc_capability_store(dut_if, model, 6, granule, untagged)
+        write_req, cap, high, tag, block = await commit_and_observe(dut_if, model, 6)
+        assert write_req.data == CAP_LOW
+        assert (cap, high, tag, block) == (1, CAP_HIGH, 0, 1)
+        # A scalar doubleword store of a value with bits above 64 writes its
+        # low 64 bits and carries no capability mark, high dword or tag.
+        await alloc_addr_data(
+            dut_if,
+            model,
+            rob_tag=7,
+            address=granule,
+            data=WIDE_VALUE,
+            size=MEM_SIZE_DOUBLE,
+        )
+        write_req, cap, high, tag, block = await commit_and_observe(dut_if, model, 7)
+        assert write_req.data == WIDE_VALUE & MASK_XLEN
+        assert (cap, high, tag, block) == (0, 0, 0, 0)

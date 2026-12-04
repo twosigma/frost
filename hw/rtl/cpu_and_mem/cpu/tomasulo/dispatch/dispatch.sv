@@ -352,6 +352,20 @@ module dispatch #(
   assign is_call_flag     = i_from_id_to_ex.is_ras_call;
   assign is_return_flag   = i_from_id_to_ex.is_ras_return;
 
+  // RVY: the instruction is LY or SY, for each slot (0 without RVY).
+  logic mem_is_cap, mem_is_cap_2;
+  if (riscv_pkg::RVY) begin : gen_rvy_mem_cap
+    assign mem_is_cap = riscv_pkg::rvy_is_cap_mem(
+        i_from_id_to_ex.instruction.opcode, i_from_id_to_ex.instruction.funct3
+    );
+    assign mem_is_cap_2 = riscv_pkg::rvy_is_cap_mem(
+        i_from_id_to_ex_2.instruction.opcode, i_from_id_to_ex_2.instruction.funct3
+    );
+  end else begin : gen_no_rvy_mem_cap
+    assign mem_is_cap   = 1'b0;
+    assign mem_is_cap_2 = 1'b0;
+  end
+
   // Memory operation size and sign
   riscv_pkg::mem_size_e mem_size;
   logic                 mem_signed;
@@ -378,6 +392,10 @@ module dispatch #(
         mem_size_defaulted = 1'b1;
       end
     endcase
+
+    // RVY: LY and SY move a 16-byte granule. The queues hold the access as
+    // the doubleword at its address with the capability mark beside it.
+    if (riscv_pkg::RVY && mem_is_cap) mem_size = riscv_pkg::MEM_SIZE_DOUBLE;
 
     // LB, LH, LW and LR.W sign-extend; LBU, LHU, LWU and FP loads do not.
     // LR uses OPC_AMO, so is_load_instruction alone would miss LR.W.
@@ -656,6 +674,8 @@ module dispatch #(
         mem_size_2_defaulted = 1'b1;
       end
     endcase
+
+    if (riscv_pkg::RVY && mem_is_cap_2) mem_size_2 = riscv_pkg::MEM_SIZE_DOUBLE;
 
     // Includes is_lr for LR.W's sign extension; see slot 1's mem_signed.
     mem_signed_2 = (i_from_id_to_ex_2.is_load_instruction || i_from_id_to_ex_2.is_lr) &&
@@ -1913,6 +1933,11 @@ module dispatch #(
     rs_dispatch_base.checkpoint_id       = i_checkpoint_alloc_id;
     rs_dispatch_base.is_call             = is_call_flag;
     rs_dispatch_base.is_return           = is_return_flag;
+
+    // RVY: a memory operation has no rounding mode; its field carries the
+    // capability-width mark of LY and SY to MEM_RS issue (YMemCapRmBit).
+    if (riscv_pkg::RVY && (rs_type == riscv_pkg::RS_MEM))
+      rs_dispatch_base.rm = 3'(mem_is_cap) << riscv_pkg::YMemCapRmBit;
   end
 
   always_comb begin
@@ -2066,6 +2091,10 @@ module dispatch #(
     rs_dispatch_base_2.checkpoint_id       = i_checkpoint_alloc_id;
     rs_dispatch_base_2.is_call             = is_call_flag_2;
     rs_dispatch_base_2.is_return           = is_return_flag_2;
+
+    // RVY: the capability-width mark, as in slot 1.
+    if (riscv_pkg::RVY && (rs_type_2 == riscv_pkg::RS_MEM))
+      rs_dispatch_base_2.rm = 3'(mem_is_cap_2) << riscv_pkg::YMemCapRmBit;
   end
 
   always_comb begin

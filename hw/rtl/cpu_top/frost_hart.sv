@@ -294,6 +294,10 @@ module frost_hart #(
   logic data_memory_cached_read_no_merge;
   logic [riscv_pkg::MemDataBits-1:0] data_memory_cached_read_data, data_memory_cached_write_data;
   logic data_memory_cached_read_valid, data_memory_cached_read_ready;
+  // RVY: the capability store's mark, high dword and tag to the L1D, and
+  // the L1D's other dword and tag with a read.
+  logic data_memory_cached_write_cap, data_memory_cached_write_ctag, data_memory_cached_read_ctag;
+  logic [63:0] data_memory_cached_write_hi, data_memory_cached_read_hi;
   logic data_memory_cached_write_done, data_memory_cached_write_inflight;
 
   logic [riscv_pkg::XLEN-1:0] cpu_pc_xlen, cpu_data_mem_addr_xlen, cpu_uncached_addr_xlen;
@@ -394,6 +398,17 @@ module frost_hart #(
     end
   end
 `endif
+
+  // RVY: the capability-width uncached access, between the core and the
+  // uncached adapter. With the read or write handoff
+  // of the access: that it is capability-width, a store's upper dword and
+  // the tag to store; with the read response: the upper dword and the tag.
+  // The address is 16-byte aligned and inside the low block RAM: the core
+  // faults every other uncached capability-width access before it reaches
+  // here (the device windows refuse it).
+  logic uncached_read_cap, uncached_write_cap, uncached_write_tag;
+  logic [63:0] uncached_write_hi, uncached_read_hi;
+  logic uncached_read_tag;
 
   // Zicbom requests from the store queue to the hart cache's requester.
   logic cmo_valid, cmo_ready, cmo_done;
@@ -544,6 +559,9 @@ module frost_hart #(
       // Cached tier ports (high-address region).
       .o_data_mem_cached_byte_wr_en(data_memory_cached_byte_write_enable),
       .o_data_mem_cached_wr_data(data_memory_cached_write_data),
+      .o_data_mem_cached_wr_cap(data_memory_cached_write_cap),
+      .o_data_mem_cached_wr_hi(data_memory_cached_write_hi),
+      .o_data_mem_cached_wr_ctag(data_memory_cached_write_ctag),
       .o_data_mem_cached_read_enable(data_memory_cached_read_enable),
       .o_data_mem_cached_read_sel(data_memory_cached_read_sel),
       .o_data_mem_cached_read_if_sel(data_memory_cached_read_if_sel),
@@ -551,6 +569,8 @@ module frost_hart #(
       .o_data_mem_cached_read_id(data_memory_cached_read_id),
       .o_data_mem_cached_read_no_merge(data_memory_cached_read_no_merge),
       .i_cached_read_data(data_memory_cached_read_data),
+      .i_cached_read_hi(data_memory_cached_read_hi),
+      .i_cached_read_ctag(data_memory_cached_read_ctag),
       .i_cached_read_id(data_memory_cached_resp_id),
       .i_cached_read_valid(data_memory_cached_read_valid),
       .i_cached_read_error(data_memory_cached_read_error),
@@ -566,6 +586,12 @@ module frost_hart #(
       .o_uncached_read_ready(uncached_read_ready),
       .i_uncached_read_data(uncached_read_data),
       .i_uncached_read_status(uncached_read_status),
+      .i_uncached_read_hi(uncached_read_hi),
+      .i_uncached_read_ctag(uncached_read_tag),
+      .o_uncached_read_cap(uncached_read_cap),
+      .o_uncached_write_cap(uncached_write_cap),
+      .o_uncached_write_hi(uncached_write_hi),
+      .o_uncached_write_ctag(uncached_write_tag),
       .o_uncached_write_byte_en(uncached_write_strb),
       .o_uncached_write_size(uncached_write_size),
       .o_uncached_write_buffered(uncached_write_buffered),
@@ -882,16 +908,17 @@ module frost_hart #(
         .i_read_ready(data_memory_cached_read_ready),
         .o_read_id(data_memory_cached_resp_id),
         .o_read_data(data_memory_cached_read_data),
-        // RVY: capability loads and stores are not connected to the cache
-        // yet; every cached store is a data store.
-        .o_read_hi(),
-        .o_read_ctag(),
+        // RVY: a read returns its granule's other dword and tag, and a
+        // capability store (SY) writes its granule with its tag; every
+        // other cached store is a data store and clears the tags it covers.
+        .o_read_hi(data_memory_cached_read_hi),
+        .o_read_ctag(data_memory_cached_read_ctag),
         .o_read_error(data_memory_cached_read_error),
         .i_write_mask(data_memory_cached_byte_write_enable),
         .i_write_data(data_memory_cached_write_data),
-        .i_write_cap(1'b0),
-        .i_write_hi(64'd0),
-        .i_write_ctag(1'b0),
+        .i_write_cap(data_memory_cached_write_cap),
+        .i_write_hi(data_memory_cached_write_hi),
+        .i_write_ctag(data_memory_cached_write_ctag),
         .i_write_atomic(coherent_write_atomic),
         .i_write_sc(coherent_write_sc),
         .i_write_zero(coherent_write_zero),
@@ -1013,6 +1040,8 @@ module frost_hart #(
     assign data_memory_cached_read_valid = 1'b0;
     assign data_memory_cached_read_error = 1'b0;
     assign data_memory_cached_read_data = '0;
+    assign data_memory_cached_read_hi = '0;
+    assign data_memory_cached_read_ctag = 1'b0;
     assign data_memory_cached_write_inflight = 1'b0;
     logic unused_cached_read;
     assign unused_cached_read = ^{
@@ -1161,23 +1190,6 @@ module frost_hart #(
     assign cut_addr = '0;
     assign cut_capture_addr = '0;
   end
-
-  // RVY: the capability-width uncached access, between the core and the
-  // uncached adapter. With the read or write handoff
-  // of the access: that it is capability-width, a store's upper dword and
-  // the tag to store; with the read response: the upper dword and the tag.
-  // The address is 16-byte aligned and inside the low block RAM: the core
-  // faults every other uncached capability-width access before it reaches
-  // here (the device windows refuse it).
-  // Not driven yet: the core's queues do not send a capability-width access
-  // to the uncached port, so the three request signals are tied off here.
-  logic uncached_read_cap, uncached_write_cap, uncached_write_tag;
-  logic [63:0] uncached_write_hi, uncached_read_hi;
-  logic uncached_read_tag;
-  assign uncached_read_cap  = 1'b0;
-  assign uncached_write_cap = 1'b0;
-  assign uncached_write_hi  = '0;
-  assign uncached_write_tag = 1'b0;
 
   cpu_uncached_adapter #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),

@@ -38,7 +38,7 @@ table: verilog_defines -D RVY_TAG_TABLE_EXPECTED
 ext: verilog_defines -D FROST_RVY_EXTERNAL_TAGS=1
 gib2: verilog_defines -D FROST_DDR_CAPACITY_LOG2_BYTES=31
 read -formal -sv riscv_pkg.sv
-read -sv -D SYNTHESIS tomasulo_wrapper.sv
+read -sv -D SYNTHESIS sdp_dist_ram.sv tomasulo_wrapper.sv
 read -formal -sv rvy_tag_table_pma.sv
 hierarchy -top rvy_tag_table_pma
 script free_undefined.ys
@@ -47,6 +47,7 @@ select -assert-none t:$assume
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
 rvy_tag_table_pma.sv
 free_undefined.ys

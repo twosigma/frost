@@ -136,6 +136,10 @@ module cpu_tb #(
   // Cached tier is inactive; directed programs use only low BRAM.
   logic [riscv_pkg::MemStrbBits-1:0] o_data_mem_cached_byte_wr_en;
   logic [riscv_pkg::MemDataBits-1:0] o_data_mem_cached_wr_data;
+  // RVY: the capability store's mark, high dword and tag (unused here).
+  logic o_data_mem_cached_wr_cap;
+  logic [riscv_pkg::XLEN-1:0] o_data_mem_cached_wr_hi;
+  logic o_data_mem_cached_wr_ctag;
   logic o_data_mem_cached_read_enable;
   logic o_data_mem_cached_read_sel;
   logic o_data_mem_cached_read_if_sel;
@@ -143,6 +147,9 @@ module cpu_tb #(
   logic [riscv_pkg::CachedLoadSlotBits-1:0] o_data_mem_cached_read_id;
   logic o_data_mem_cached_read_no_merge;
   logic [riscv_pkg::MemDataBits-1:0] i_cached_read_data;
+  // RVY: the other dword and tag of a cached read (the cached tier is idle).
+  logic [riscv_pkg::XLEN-1:0] i_cached_read_hi;
+  logic i_cached_read_ctag;
   logic [riscv_pkg::CachedLoadSlotBits-1:0] i_cached_read_id;
   logic i_cached_read_valid;
   logic o_cached_read_ready;
@@ -428,6 +435,8 @@ module cpu_tb #(
 
   // Cached (high-address) tier response inputs tied inactive (tier unused).
   assign i_cached_read_data = '0;
+  assign i_cached_read_hi = '0;
+  assign i_cached_read_ctag = 1'b0;
   assign i_cached_read_id = '0;
   assign i_cached_read_valid = 1'b0;
   assign i_cached_write_done = 1'b0;
@@ -533,6 +542,13 @@ module cpu_tb #(
       .o_uncached_read_ready(),
       .i_uncached_read_data('0),
       .i_uncached_read_status(2'b00),
+      // RVY: this one-cycle port has no capability-width access.
+      .i_uncached_read_hi('0),
+      .i_uncached_read_ctag(1'b0),
+      .o_uncached_read_cap(),
+      .o_uncached_write_cap(),
+      .o_uncached_write_hi(),
+      .o_uncached_write_ctag(),
       .o_uncached_write_byte_en(),
       .o_uncached_write_size(),
       .o_uncached_write_buffered(),

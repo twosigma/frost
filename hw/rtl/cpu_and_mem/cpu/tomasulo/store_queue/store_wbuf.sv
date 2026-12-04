@@ -53,6 +53,17 @@
  * the buffered beats, and o_exclude_block vetoes the shortcut while a zero
  * block is held. In the cycle after a write is absorbed the sets do not show
  * it yet, but the SQ still holds the store and names its beat.
+ *
+ * RVY: each entry has a capability lane per 16-byte granule of its sector.
+ * A capability store fills both dwords of its granule and sets the lane
+ * with the tag to store; a scalar store into the granule clears the lane,
+ * so the granule drains as plain dwords, whose writes clear its tag in
+ * memory. A granule with its lane set drains as one capability write (both
+ * dwords and the tag, as the SQ writes a capability store). A capability
+ * load conflicts with an entry holding any byte of its granule and forwards
+ * only from a set lane; a scalar load forwards bytes as above. For a
+ * capability load, and for a capability store being absorbed, o_fill_veto
+ * covers the granule.
  */
 module store_wbuf #(
     parameter int unsigned DEPTH = riscv_pkg::StoreWbufDepth,
@@ -85,6 +96,12 @@ module store_wbuf #(
     input  logic                                                        i_sq_write_zero,
     input  logic                                                        i_sq_write_more,
     input  logic                 [riscv_pkg::ReorderBufferTagWidth-1:0] i_sq_write_tag,
+    // RVY: the write is a capability store (store_queue o_mem_write_cap):
+    // i_sq_write_data is its granule's low dword, i_sq_write_hi the high
+    // dword and i_sq_write_ctag the tag. Zero without RVY.
+    input  logic                                                        i_sq_write_cap = 1'b0,
+    input  logic                 [                 riscv_pkg::XLEN-1:0] i_sq_write_hi = '0,
+    input  logic                                                        i_sq_write_ctag = 1'b0,
     // The SQ's cursor store waits for the buffer to drain (store_queue
     // o_cursor_waits_drain): drain at once, ahead of gathering and loads.
     input  logic                                                        i_sq_waits_drain = 1'b0,
@@ -112,6 +129,11 @@ module store_wbuf #(
     output logic                                                        o_write_more,
     output logic                                                        o_next_same,
     output logic                 [riscv_pkg::ReorderBufferTagWidth-1:0] o_write_tag,
+    // RVY: the write on the port is a capability write, with its high dword
+    // and tag (the i_sq_write_cap shape). Zero without RVY.
+    output logic                                                        o_write_cap,
+    output logic                 [                 riscv_pkg::XLEN-1:0] o_write_hi,
+    output logic                                                        o_write_ctag,
     input  logic                                                        i_write_done,
     input  logic                                                        i_write_error,
 
@@ -119,6 +141,8 @@ module store_wbuf #(
     input  logic                                                i_check_capture_valid,
     input  logic                          [riscv_pkg::XLEN-1:0] i_check_addr,
     input  riscv_pkg::mem_size_e                                i_check_size,
+    // RVY: the load is a capability load (its whole granule and tag).
+    input  logic                                                i_check_cap = 1'b0,
     output riscv_pkg::sq_forward_result_t                       o_forward,
     // The buffer holds or absorbs a byte of the check address's dword in this
     // cycle. It is valid whether or not the check is captured.
@@ -174,6 +198,9 @@ module store_wbuf #(
   // Dwords not yet written to the L1D (a zero entry uses bit 0).
   logic [3:0] pend_q[DEPTH];
   logic [DEPTH-1:0] buffered_q;
+  // RVY: per granule of an entry's sector, its capability lane (driven in
+  // gen_rvy_lanes; zero without RVY).
+  logic [DEPTH-1:0][1:0] ent_cap;
 
   logic [IdxW-1:0] head_q, dptr_q;
   logic [CntW-1:0] count_q;
@@ -213,6 +240,9 @@ module store_wbuf #(
   assign alloc = absorb && !merge;
 
   wire [1:0] sq_dw = i_sq_write_addr[4:3];
+  // RVY: an absorbed capability store also writes the granule's high dword.
+  wire in_cap = riscv_pkg::RVY && i_sq_write_cap;
+  wire [1:0] sq_dw_hi = {sq_dw[1], 1'b1};
 
   // ===========================================================================
   // Drain decision (registered write next cycle)
@@ -264,7 +294,10 @@ module store_wbuf #(
     fire_dw = 2'd0;
     for (int d = 3; d >= 0; d--) if (pend_q[dptr_q][d]) fire_dw = 2'(d);
   end
-  wire [3:0] pend_after = pend_q[dptr_q] & ~(4'b0001 << fire_dw);
+  // RVY: a granule with its capability lane set drains both dwords at once.
+  wire fire_cap = riscv_pkg::RVY && !d_zero && ent_cap[dptr_q][fire_dw[1]];
+  wire [3:0] pend_after = pend_q[dptr_q] & ~(4'b0001 << fire_dw) &
+      ~(fire_cap ? (4'b0010 << fire_dw) : 4'b0000);
   wire fire_last = d_zero || pend_after == 4'd0;
   wire [IdxW-1:0] dnext = dptr_q + IdxW'(1);
   wire more_behind = dnext != tail && v_q[dnext] && !zero_q[dnext];
@@ -340,9 +373,17 @@ module store_wbuf #(
       sealed_n1[tail] = 1'b0;
       pend_n0[tail]   = i_sq_write_zero ? 4'b0001 : (4'b0001 << sq_dw);
       pend_n1[tail]   = i_sq_write_zero ? 4'b0001 : (4'b0001 << sq_dw);
+      if (in_cap) begin
+        pend_n0[tail][sq_dw_hi] = 1'b1;
+        pend_n1[tail][sq_dw_hi] = 1'b1;
+      end
     end else if (merge) begin
       pend_n0[yng][sq_dw] = 1'b1;
       pend_n1[yng][sq_dw] = 1'b1;
+      if (in_cap) begin
+        pend_n0[yng][sq_dw_hi] = 1'b1;
+        pend_n1[yng][sq_dw_hi] = 1'b1;
+      end
     end
     dptr_n1 = fire_last ? dnext : dptr_q;
     nsame_n1 = !d_zero && !fire_last;
@@ -421,10 +462,18 @@ module store_wbuf #(
       for (int d = 0; d < 4; d++) mask_q[tail][d] <= '0;
       mask_q[tail][sq_dw] <= i_sq_write_zero ? 8'h00 : i_sq_write_byte_en;
       data_q[tail][sq_dw] <= i_sq_write_data;
+      if (in_cap) begin
+        mask_q[tail][sq_dw_hi] <= 8'hff;
+        data_q[tail][sq_dw_hi] <= i_sq_write_hi;
+      end
     end else if (merge) begin
       mask_q[yng][sq_dw] <= mask_q[yng][sq_dw] | i_sq_write_byte_en;
       for (int b = 0; b < 8; b++)
       if (i_sq_write_byte_en[b]) data_q[yng][sq_dw][b*8+:8] <= i_sq_write_data[b*8+:8];
+      if (in_cap) begin
+        mask_q[yng][sq_dw_hi] <= 8'hff;
+        data_q[yng][sq_dw_hi] <= i_sq_write_hi;
+      end
     end
     dr_addr_q <= fire_l0_addr;
     dr_data_q <= d_zero ? 64'd0 : data_q[dptr_q][fire_dw];
@@ -471,6 +520,9 @@ module store_wbuf #(
   // The lanes a load reads, as in the SQ's check and the load unit.
   wire [7:0] ld_mask = riscv_pkg::mem_strobe_for(2'(i_check_size), i_check_addr[2:0]);
   wire [1:0] ld_dw = i_check_addr[4:3];
+  // RVY: a capability load reads both dwords of its granule.
+  wire ld_cap = riscv_pkg::RVY && i_check_cap;
+  wire [1:0] ld_dw_hi = {ld_dw[1], 1'b1};
   // One address compare per entry serves both decisions: row_dword (the entry
   // holds any byte of the dword) and row_overlap (it holds a requested byte).
   logic [DEPTH-1:0] row_dword, row_overlap, cover_load;
@@ -478,14 +530,19 @@ module store_wbuf #(
   always_comb begin
     for (int i = 0; i < DEPTH; i++) begin
       logic block_eq, plain_row, zero_row;
-      logic [7:0] row_mask;
+      logic [7:0] row_mask, row_mask_hi;
       block_eq = sec_q[i][SecW-1:1] == i_check_addr[XLEN-1:6];
       plain_row = v_q[i] && !zero_q[i] && block_eq && sec_q[i][0] == i_check_addr[5];
       zero_row = v_q[i] && zero_q[i] && block_eq;
       row_mask = mask_q[i][ld_dw];
-      row_dword[i] = zero_row || (plain_row && |row_mask);
-      row_overlap[i] = zero_row || (plain_row && |(row_mask & ld_mask));
-      cover_load[i] = plain_row && (row_mask & ld_mask) == ld_mask;
+      // RVY: a capability load reads its whole granule, so any byte of either
+      // dword overlaps it, and only the granule's lane covers it.
+      row_mask_hi = ld_cap ? mask_q[i][ld_dw_hi] : 8'h00;
+      row_dword[i] = zero_row || (plain_row && |{row_mask_hi, row_mask});
+      row_overlap[i] = zero_row ||
+          (plain_row && |{row_mask_hi, row_mask & (ld_cap ? 8'hff : ld_mask)});
+      cover_load[i] = plain_row && (ld_cap ? ent_cap[i][ld_dw[1]] :
+          (row_mask & ld_mask) == ld_mask);
       age[i] = IdxW'(i) - head_q;
     end
   end
@@ -493,10 +550,14 @@ module store_wbuf #(
   // entry yet: a load that overlaps it matches without forwarding, checks again
   // and then finds the entry. The store's SQ slot stays live until the SQ takes
   // o_sq_write_done for it, and a match there has priority over this one.
+  // RVY: a capability store or load overlaps its whole granule, so the write
+  // also matches a load of the granule's other dword, and vetoes its fill.
+  wire rvy_same_granule = (in_cap || ld_cap) && i_sq_write_addr[XLEN-1:4] == i_check_addr[XLEN-1:4];
   wire absorb_same = absorb && (i_sq_write_zero ?
       i_sq_write_addr[XLEN-1:6] == i_check_addr[XLEN-1:6] :
-      i_sq_write_addr[XLEN-1:3] == i_check_addr[XLEN-1:3]);
-  wire absorb_conf = absorb_same && (i_sq_write_zero || |(i_sq_write_byte_en & ld_mask));
+      i_sq_write_addr[XLEN-1:3] == i_check_addr[XLEN-1:3] || rvy_same_granule);
+  wire absorb_conf = absorb_same &&
+      (i_sq_write_zero || |(i_sq_write_byte_en & ld_mask) || in_cap || ld_cap);
   // An entry stays valid until the L1D's done, after its drain wrote the L0. It
   // vetoes fills until then, since a read launched in that window can return
   // the bytes the drain replaced.
@@ -527,7 +588,55 @@ module store_wbuf #(
     end
     if (i_check_capture_valid) fwd_data_q <= data_q[win][ld_dw];
   end
-  assign o_forward.data  = FLEN'(fwd_data_q);
+
+  // ===========================================================================
+  // RVY capability lanes
+  // ===========================================================================
+  if (riscv_pkg::RVY) begin : gen_rvy_lanes
+    localparam int unsigned ValW = riscv_pkg::ValW;
+    logic [1:0] cap_q[DEPTH], ctag_q[DEPTH];
+    logic dr_cap_q, dr_ctag_q;
+    logic [XLEN-1:0] dr_hi_q;
+    logic fwd_cap_q, fwd_ctag_q;
+    logic [63:0] fwd_hi_q;
+    // An allocation sets the written granule's lane for a capability store
+    // and clears both; a merge sets or clears the written granule's lane.
+    always_ff @(posedge i_clk) begin
+      if (alloc) begin
+        cap_q[tail]  <= in_cap ? 2'b01 << sq_dw[1] : 2'b00;
+        ctag_q[tail] <= in_cap && i_sq_write_ctag ? 2'b01 << sq_dw[1] : 2'b00;
+      end else if (merge) begin
+        cap_q[yng][sq_dw[1]]  <= in_cap;
+        ctag_q[yng][sq_dw[1]] <= in_cap && i_sq_write_ctag;
+      end
+      dr_cap_q  <= fire_cap;
+      dr_ctag_q <= fire_cap && ctag_q[dptr_q][fire_dw[1]];
+      dr_hi_q   <= fire_cap ? data_q[dptr_q][{fire_dw[1], 1'b1}] : '0;
+      if (i_check_capture_valid) begin
+        fwd_cap_q  <= ld_cap;
+        fwd_ctag_q <= ctag_q[win][ld_dw[1]];
+        fwd_hi_q   <= data_q[win][ld_dw_hi];
+      end
+    end
+    for (genvar i = 0; i < DEPTH; i++) begin : gen_ent
+      assign ent_cap[i] = cap_q[i];
+    end
+    assign o_write_cap = dr_en_q ? dr_cap_q : i_sq_write_cap;
+    assign o_write_hi = dr_en_q ? dr_hi_q : i_sq_write_hi;
+    assign o_write_ctag = dr_en_q ? dr_ctag_q : i_sq_write_ctag;
+    // A capability forward carries the granule as the SQ holds it: the low
+    // dword, the high dword and the tag above them.
+    assign o_forward.data = fwd_cap_q ?
+        ValW'({fwd_ctag_q, fwd_hi_q, fwd_data_q}) : ValW'(fwd_data_q);
+  end else begin : gen_no_rvy_lanes
+    assign ent_cap = '0;
+    assign o_write_cap = 1'b0;
+    assign o_write_hi = '0;
+    assign o_write_ctag = 1'b0;
+    assign o_forward.data = FLEN'(fwd_data_q);
+    logic unused_rvy;
+    assign unused_rvy = ^{i_sq_write_cap, i_sq_write_hi, i_sq_write_ctag, i_check_cap};
+  end
 
   // The SQ sees the absorbed write's done (registered) or a pass-through
   // done from the router. They never coincide: a pass-through write launches
@@ -663,56 +772,70 @@ module store_wbuf #(
   // Walk the entries from the oldest to the youngest and compare byte by byte.
   // The entries, the load and the SQ's write are free, so scan_bmc checks
   // one edge from every buffer state. The covers start from reset.
-  logic [7:0] f_lane, f_entry, f_absorb_byte;
-  logic f_found, f_full, f_dword, f_younger, f_absorb_dword;
+  // RVY builds walk the 16 bytes of the granule: f_want marks those the load's
+  // beat holds (all of them for a capability load), f_lane those it reads.
+  localparam int unsigned FBytes = riscv_pkg::RVY ? 16 : 8;
+  logic [FBytes-1:0] f_want, f_lane, f_entry, f_absorb_byte;
+  logic f_found, f_full, f_dword, f_younger, f_absorb_dword, f_win_high_only;
   logic [IdxW-1:0] f_win;
   always_comb begin
     // A load reads the naturally aligned lanes that contain its address.
-    for (int b = 0; b < 8; b++)
-    f_lane[b] = (3'(b) >> 2'(i_check_size)) == (i_check_addr[2:0] >> 2'(i_check_size));
+    for (int b = 0; b < FBytes; b++) begin
+      f_want[b] = !riscv_pkg::RVY || ld_cap || (b >= 8) == i_check_addr[3];
+      f_lane[b] = ld_cap || (f_want[b] &&
+          (3'(b) >> 2'(i_check_size)) == (i_check_addr[2:0] >> 2'(i_check_size)));
+    end
     f_found = 1'b0;
     f_full = 1'b0;
     f_dword = 1'b0;
     f_younger = 1'b0;
+    f_win_high_only = 1'b0;
     f_win = '0;
     f_entry = '0;
     for (int k = 0; k < DEPTH; k++) begin
       logic [IdxW-1:0] e;
       e = head_q + IdxW'(k);
-      for (int b = 0; b < 8; b++)
-      f_entry[b] = v_q[e] && (zero_q[e] ? sec_q[e][SecW-1:1] == i_check_addr[XLEN-1:6] :
-            sec_q[e] == i_check_addr[XLEN-1:5] && mask_q[e][i_check_addr[4:3]][b]);
+      for (int b = 0; b < FBytes; b++)
+      f_entry[b] = f_want[b] && v_q[e] &&
+            (zero_q[e] ? sec_q[e][SecW-1:1] == i_check_addr[XLEN-1:6] :
+            sec_q[e] == i_check_addr[XLEN-1:5] &&
+            mask_q[e][riscv_pkg::RVY ? {i_check_addr[4], b >= 8} : i_check_addr[4:3]][b%8]);
       if (|f_entry) begin
         f_dword   = 1'b1;
         f_younger = f_found;
       end
       if (|(f_entry & f_lane)) begin
         f_found = 1'b1;
-        f_full = !zero_q[e] && (f_lane & ~f_entry) == '0;
+        f_full = !zero_q[e] && (ld_cap ? ent_cap[e][i_check_addr[4]] : (f_lane & ~f_entry) == '0);
         f_win = e;
         f_younger = 1'b0;
+        f_win_high_only = riscv_pkg::RVY && !(|f_entry[7:0]);
       end
     end
     f_absorb_dword = i_sq_write_en && i_sq_write_is_cached && !i_sq_write_sc &&
         !i_sq_write_is_mmio && (i_sq_write_zero ?
         i_sq_write_addr[XLEN-1:6] == i_check_addr[XLEN-1:6] :
-        i_sq_write_addr[XLEN-1:3] == i_check_addr[XLEN-1:3]);
-    f_absorb_byte = !f_absorb_dword ? 8'h00 : i_sq_write_zero ? 8'hff : i_sq_write_byte_en;
+        i_sq_write_addr[XLEN-1:4] == i_check_addr[XLEN-1:4] &&
+        (in_cap || ld_cap || i_sq_write_addr[3] == i_check_addr[3]));
+    // The bytes the write puts into the walked dword or granule.
+    for (int b = 0; b < FBytes; b++)
+    f_absorb_byte[b] = f_absorb_dword && f_want[b] && (i_sq_write_zero || in_cap ||
+        ((!riscv_pkg::RVY || (b >= 8) == i_sq_write_addr[3]) && i_sq_write_byte_en[b%8]));
   end
 
   logic f_edge_q = 1'b0;
   logic f_reset_q = 1'b0;
   logic f_match_q, f_can_q, f_wait_q;
   logic f_beside_q, f_younger_q, f_absorb_beside_q;
-  logic [7:0] f_lane_q;
-  logic [63:0] f_data_q;
+  logic [FBytes-1:0] f_bytes_q;
+  logic [FBytes*8-1:0] f_data_q;
   wire f_absorb_hit = |(f_absorb_byte & f_lane);
   // Only the load's own lanes count on a forward.
   logic f_bytes_equal;
   always_comb begin
     f_bytes_equal = 1'b1;
-    for (int b = 0; b < 8; b++)
-    if (f_lane_q[b] && o_forward.data[b*8+:8] != f_data_q[b*8+:8]) f_bytes_equal = 1'b0;
+    for (int b = 0; b < FBytes; b++)
+    if (f_bytes_q[b] && o_forward.data[b*8+:8] != f_data_q[b*8+:8]) f_bytes_equal = 1'b0;
   end
   always_ff @(posedge i_clk) begin
     f_edge_q <= 1'b1;
@@ -720,8 +843,12 @@ module store_wbuf #(
     f_match_q <= i_rst_n && i_check_capture_valid && (f_found || f_absorb_hit);
     f_can_q <= i_rst_n && i_check_capture_valid && f_found && f_full && !f_absorb_hit;
     f_wait_q <= i_rst_n && i_check_capture_valid && f_found && !f_full;
-    f_lane_q <= f_lane;
-    f_data_q <= data_q[f_win][i_check_addr[4:3]];
+    // A forward to a scalar load holds its dword at bit 0, one to a capability
+    // load the whole granule.
+    f_bytes_q <= ld_cap ? '1 : FBytes'(f_lane[7:0] | f_lane[FBytes-1-:8]);
+    f_data_q <= (FBytes * 8)'({
+      data_q[f_win][{i_check_addr[4], 1'b1}], data_q[f_win][i_check_addr[4:3]]
+    });
     // Bytes of the dword, none of them the load's, in an entry; in an entry
     // younger than the winner; and in the write absorbed beside the check.
     f_beside_q <= i_rst_n && i_check_capture_valid && f_dword && !f_found && !f_absorb_dword;
@@ -750,6 +877,45 @@ module store_wbuf #(
       c_scan_veto_until_done :
       cover (o_fill_veto && !f_absorb_dword && count_q == CntW'(1) &&
              pend_q[head_q] == 4'd0 && !dr_en_q && inflight_q == 2'd1);
+    end
+  end
+  if (riscv_pkg::RVY) begin : gen_f_scan_rvy
+    // The shapes of a capability store and load (store_queue
+    // p_rvy_cap_store_shape), and a scalar store writes at least one byte.
+    always_comb begin
+      if (i_sq_write_en && i_sq_write_cap)
+        assume (i_sq_write_addr[3:0] == '0 && i_sq_write_byte_en == 8'hff && !i_sq_write_zero);
+      if (i_sq_write_en && !i_sq_write_zero) assume (|i_sq_write_byte_en);
+      if (i_check_cap)
+        assume (i_check_addr[3:0] == '0 && i_check_size == riscv_pkg::MEM_SIZE_DOUBLE);
+    end
+    logic f_cap_q, f_ctag_q, f_high_q, f_absorb_high_q;
+    // The high dword of a capability store, met by a scalar load of that dword,
+    // and a younger scalar store to the other dword of a capability load's
+    // granule, above an older entry whose lane is set.
+    logic f_lane_below;
+    always_comb begin
+      f_lane_below = 1'b0;
+      for (int i = 0; i < DEPTH; i++)
+      if (v_q[i] && !zero_q[i] && sec_q[i] == i_check_addr[XLEN-1:5] && IdxW'(i) != f_win)
+        f_lane_below |= ent_cap[i][i_check_addr[4]];
+    end
+    always_ff @(posedge i_clk) begin
+      f_cap_q <= ld_cap;
+      f_ctag_q <= gen_rvy_lanes.ctag_q[f_win][i_check_addr[4]];
+      f_absorb_high_q <= i_rst_n && f_absorb_dword && in_cap && !ld_cap && i_check_addr[3];
+      f_high_q <= i_rst_n && i_check_capture_valid && ld_cap && f_found && !f_full &&
+          f_lane_below && f_win_high_only;
+    end
+    always_comb begin
+      if (f_edge_q) begin
+        p_scan_tag :
+        assert (!(f_can_q && f_cap_q) || o_forward.data[riscv_pkg::YMemW-1] == f_ctag_q);
+      end
+      if (f_reset_q && i_rst_n) begin
+        c_scan_high_absorbed : cover (f_absorb_high_q);
+        c_scan_high_newer : cover (f_high_q && o_forward.match && !o_forward.can_forward);
+      end
     end
   end
 `elsif FORMAL
@@ -820,18 +986,38 @@ module store_wbuf #(
       assume (i_sq_write_byte_en == 8'hff && i_sq_write_addr[5:0] == 6'd0);
     if (i_rst_n && i_write_done) assume (f_outstanding_q != 0);
     assume (!i_write_error);
+    // RVY: a capability store is one granule-aligned doubleword write with
+    // every byte enabled (store_queue p_rvy_cap_store_shape), and a
+    // capability load reads an aligned granule.
+    if (i_sq_write_en && riscv_pkg::RVY && i_sq_write_cap)
+      assume (i_sq_write_addr[3:0] == '0 && i_sq_write_byte_en == 8'hff &&
+              i_sq_write_size == riscv_pkg::MEM_SIZE_DOUBLE && !i_sq_write_zero);
+    if (i_sq_write_en && riscv_pkg::RVY && !i_sq_write_cap) assume (!i_sq_write_ctag);
+    // Every store writes at least one byte; a write of none would touch no
+    // granule and still clear a lane it merges into.
+    if (i_sq_write_en && riscv_pkg::RVY && !i_sq_write_zero) assume (|i_sq_write_byte_en);
+    if (i_check_capture_valid && riscv_pkg::RVY && i_check_cap)
+      assume (i_check_addr[3:0] == '0 && i_check_size == riscv_pkg::MEM_SIZE_DOUBLE);
   end
 `endif
 
   // Does a write cover the symbolic byte, and with which value?
+  // RVY: a capability write covers both dwords of its granule, the high one
+  // from its high-dword lane.
   wire f_sq_hits = i_sq_write_zero ?
       i_sq_write_addr[XLEN-1:6] == f_addr[XLEN-1:6] :
+      (riscv_pkg::RVY && i_sq_write_cap) ? i_sq_write_addr[XLEN-1:4] == f_addr[XLEN-1:4] :
       i_sq_write_addr[XLEN-1:3] == f_addr[XLEN-1:3] && i_sq_write_byte_en[f_addr[2:0]];
-  wire [7:0] f_sq_val = i_sq_write_zero ? 8'd0 : i_sq_write_data[f_addr[2:0]*8+:8];
+  wire [7:0] f_sq_val = i_sq_write_zero ? 8'd0 :
+      (riscv_pkg::RVY && i_sq_write_cap && f_addr[3]) ? i_sq_write_hi[f_addr[2:0]*8+:8] :
+      i_sq_write_data[f_addr[2:0]*8+:8];
   wire f_dr_hits = o_write_zero ?
       o_write_addr[XLEN-1:6] == f_addr[XLEN-1:6] :
+      (riscv_pkg::RVY && o_write_cap) ? o_write_addr[XLEN-1:4] == f_addr[XLEN-1:4] :
       o_write_addr[XLEN-1:3] == f_addr[XLEN-1:3] && o_write_byte_en[f_addr[2:0]];
-  wire [7:0] f_dr_val = o_write_zero ? 8'd0 : o_write_data[f_addr[2:0]*8+:8];
+  wire [7:0] f_dr_val = o_write_zero ? 8'd0 :
+      (riscv_pkg::RVY && o_write_cap && f_addr[3]) ? o_write_hi[f_addr[2:0]*8+:8] :
+      o_write_data[f_addr[2:0]*8+:8];
 
   logic [7:0] f_seq_q, f_latest_q, f_written_seq_q;
   logic f_any_q;
@@ -917,16 +1103,21 @@ module store_wbuf #(
 
   // The load check: a load whose bytes include f_addr.
   wire [7:0] f_ld_mask = riscv_pkg::mem_strobe_for(2'(i_check_size), i_check_addr[2:0]);
-  wire f_ld_hits = i_check_addr[XLEN-1:3] == f_addr[XLEN-1:3] && f_ld_mask[f_addr[2:0]];
-  logic f_chk_q, f_chk_held_q, f_chk_absorb_q;
+  wire f_ld_hits = (riscv_pkg::RVY && i_check_cap) ? i_check_addr[XLEN-1:4] == f_addr[XLEN-1:4] :
+      i_check_addr[XLEN-1:3] == f_addr[XLEN-1:3] && f_ld_mask[f_addr[2:0]];
+  logic f_chk_q, f_chk_held_q, f_chk_absorb_q, f_chk_cap_q;
   logic [7:0] f_chk_val_q;
   always_ff @(posedge i_clk) begin
     f_chk_q <= i_rst_n && i_check_capture_valid && f_ld_hits;
+    f_chk_cap_q <= riscv_pkg::RVY && i_check_cap;
     f_chk_held_q <= |f_held;
     f_chk_absorb_q <= absorb && f_sq_hits;
     f_chk_val_q <= f_latest_q;
   end
 
+  // The forwarded byte at f_addr: a capability forward holds the granule.
+  wire [7:0] f_fwd_byte = (riscv_pkg::RVY && f_chk_cap_q) ? o_forward.data[f_addr[3:0]*8+:8] :
+      o_forward.data[f_addr[2:0]*8+:8];
   always_comb
     if (f_past_q && i_rst_n) begin
       // Drains: with credit, at most two outstanding, a zero write alone.
@@ -955,8 +1146,7 @@ module store_wbuf #(
       if (f_chk_q && f_chk_held_q) p_held_matches : assert (o_forward.match);
       if (f_chk_q && f_chk_absorb_q) p_absorb_matches : assert (o_forward.match);
       if (f_chk_q && o_forward.can_forward)
-        p_forward_latest :
-        assert (f_chk_held_q && !f_chk_absorb_q && o_forward.data[f_addr[2:0]*8+:8] == f_chk_val_q);
+        p_forward_latest : assert (f_chk_held_q && !f_chk_absorb_q && f_fwd_byte == f_chk_val_q);
     end
   // No lost store: freeing an entry that held the byte requires its write.
   always_ff @(posedge i_clk)
@@ -975,6 +1165,60 @@ module store_wbuf #(
   always_comb
     if (f_past_q && i_rst_n && f_any_q && !(|f_held) && !(absorb && f_sq_hits))
       p_latest_in_memory : assert (f_mem_valid_q && f_mem_q == f_latest_q);
+
+  // RVY: the capability tag of the symbolic byte's granule. The tag in
+  // memory is set by a capability write with its tag and cleared by any
+  // other write of the granule; once no entry holds a byte of the granule it
+  // equals the tag of the last absorbed write of the granule, and a forward to
+  // a capability load carries that tag.
+  if (riscv_pkg::RVY) begin : gen_f_rvy_tag
+    wire [XLEN-1:4] f_g = f_addr[XLEN-1:4];
+    wire f_sq_g = i_sq_write_zero ? i_sq_write_addr[XLEN-1:6] == f_addr[XLEN-1:6] :
+        i_sq_write_addr[XLEN-1:4] == f_g && (i_sq_write_cap || |i_sq_write_byte_en);
+    wire f_dr_g = o_write_zero ? o_write_addr[XLEN-1:6] == f_addr[XLEN-1:6] :
+        o_write_addr[XLEN-1:4] == f_g && |o_write_byte_en;
+    logic f_tag_latest_q, f_tag_any_q, f_mem_tag_q, f_mem_tag_valid_q, f_chk_tag_q;
+    logic [DEPTH-1:0] f_g_held;
+    always_comb
+      for (int i = 0; i < DEPTH; i++)
+        f_g_held[i] = v_q[i] && (zero_q[i] ? sec_q[i][SecW-1:1] == f_addr[XLEN-1:6] :
+          sec_q[i] == f_addr[XLEN-1:5] &&
+          |{mask_q[i][{f_addr[4], 1'b1}], mask_q[i][{f_addr[4], 1'b0}]});
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) begin
+        f_tag_any_q <= 1'b0;
+        f_mem_tag_valid_q <= 1'b0;
+      end else begin
+        if (absorb && f_sq_g) begin
+          f_tag_latest_q <= in_cap && i_sq_write_ctag;
+          f_tag_any_q <= 1'b1;
+        end
+        if (dr_en_q && f_dr_g) begin
+          f_mem_tag_q <= o_write_cap && o_write_ctag;
+          f_mem_tag_valid_q <= 1'b1;
+        end
+      end
+      f_chk_tag_q <= f_tag_latest_q;
+    end
+    always_comb
+      if (f_past_q && i_rst_n) begin
+        if (f_tag_any_q && !(|f_g_held) && !(absorb && f_sq_g))
+          p_tag_latest_in_memory : assert (f_mem_tag_valid_q && f_mem_tag_q == f_tag_latest_q);
+        if (f_chk_q && f_chk_cap_q && o_forward.can_forward)
+          p_cap_forward_tag : assert (o_forward.data[riscv_pkg::YMemW-1] == f_chk_tag_q);
+        if (dr_en_q && o_write_cap)
+          p_cap_drain_shape :
+          assert (o_write_addr[3:0] == '0 && o_write_byte_en == 8'hff && !o_write_zero);
+        if (dr_en_q && !o_write_cap) p_scalar_drain_no_tag : assert (!o_write_ctag);
+      end
+    always_ff @(posedge i_clk)
+      if (f_past_q && i_rst_n) begin
+        c_cap_drain : cover (dr_en_q && o_write_cap && o_write_ctag && f_dr_g);
+        c_cap_forward : cover (f_chk_q && f_chk_cap_q && o_forward.can_forward && f_chk_tag_q);
+        c_lane_cleared :
+        cover (merge && !in_cap && ent_cap[yng][sq_dw[1]] && i_sq_write_addr[XLEN-1:4] == f_g);
+      end
+  end
 
   // An idle cycle with an acknowledgement owed distinguishes a late response
   // from a next-cycle response, including after the final launch.

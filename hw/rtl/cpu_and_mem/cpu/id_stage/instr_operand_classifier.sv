@@ -278,6 +278,23 @@ module instr_operand_classifier #(
             raw_class.uses_int_rs2 = 1'b1;
           end
         endcase
+        // LY: a load-queue resident with cs1 as its base and a capability
+        // result.
+        3'b001: begin
+          raw_class.uses_int_rs1 = 1'b1;
+          raw_class.rs_type = riscv_pkg::RS_MEM;
+          raw_class.needs_lq = 1'b1;
+        end
+        // SY: a store-queue resident with cs1 as its base and cs2 as its
+        // data; it writes no register.
+        3'b010: begin
+          raw_class.has_int_dest = 1'b0;
+          raw_class.uses_int_rs1 = 1'b1;
+          raw_class.uses_int_rs2 = 1'b1;
+          raw_class.is_int_store = 1'b1;
+          raw_class.rs_type = riscv_pkg::RS_MEM;
+          raw_class.needs_sq = 1'b1;
+        end
         // YADDI: cs1 and an immediate.
         3'b100: raw_class.uses_int_rs1 = 1'b1;
         // YBNDSWI: cs1 and an immediate.

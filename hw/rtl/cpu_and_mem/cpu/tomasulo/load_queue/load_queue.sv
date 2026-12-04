@@ -108,6 +108,10 @@ module load_queue #(
     input  riscv_pkg::lq_alloc_req_t i_alloc,
     // Slot 2 may allocate alone; each slot has its own mem_needs_lq.
     input  riscv_pkg::lq_alloc_req_t i_alloc_2,
+    // RVY: the slot's allocation is a capability load (LY). The entry is a
+    // doubleword load at the granule's address in every other respect.
+    input  logic                     i_alloc_cap = 1'b0,
+    input  logic                     i_alloc_cap_2 = 1'b0,
     output logic                     o_full,
     // Asserted when fewer than two entries fit; dispatch gates slot 2 separately.
     output logic                     o_full_for_2,
@@ -124,6 +128,9 @@ module load_queue #(
     // Only a translated IO leaf sets this bit. Physical devices are decoded
     // by address in the router. NC still uses i_addr_update.is_mmio.
     input logic i_addr_update_pbmt_io = 1'b0,
+    // RVY, with i_addr_update: the load rules of the capability that
+    // authorises a capability load (used only by an LY entry).
+    input riscv_pkg::yauth_t i_addr_update_yauth = '0,
     // The vector memory table (idle: every entry dead), for range-ordering
     // holds: an entry does not issue while an older live vector memory
     // instruction overlaps it or has an unknown range (vec_hold_rows)
@@ -167,6 +174,9 @@ module load_queue #(
     output logic [riscv_pkg::XLEN-1:0] o_sq_check_addr_d,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_sq_check_rob_tag,
     output riscv_pkg::mem_size_e o_sq_check_size,
+    // RVY: the probing load is a capability load: it reads the whole 16-byte
+    // granule at o_sq_check_addr.
+    output logic o_sq_check_cap,
     input logic i_sq_all_older_addrs_known,
     input riscv_pkg::sq_forward_result_t i_sq_forward,
 
@@ -177,6 +187,8 @@ module load_queue #(
     output logic                                                     o_mem_addr_valid,
     output logic                 [              riscv_pkg::XLEN-1:0] o_mem_read_addr,
     output riscv_pkg::mem_size_e                                     o_mem_read_size,
+    // RVY: the launching load is a capability load.
+    output logic                                                     o_mem_read_cap,
     // Cached-tier slot of the launching load (don't-care for the fast tier):
     // up to riscv_pkg::CachedLoadSlots cached loads are in flight at once and
     // their responses come back tagged with it.
@@ -191,6 +203,11 @@ module load_queue #(
     // bits above bit 2 (hw/rtl/README.md, "Data-tier bus contract");
     // consumers extract by addr[2:0].
     input  logic                 [       riscv_pkg::MemDataBits-1:0] i_mem_read_data,
+    // RVY, with i_mem_read_data: the other dword of the read dword's 16-byte
+    // granule and the granule's capability tag. Read only for an LY entry,
+    // whose address is the granule's.
+    input  logic                 [              riscv_pkg::XLEN-1:0] i_mem_read_hi = '0,
+    input  logic                                                     i_mem_read_ctag = 1'b0,
     input  logic                                                     i_mem_read_valid,
     input  logic                                                     i_mem_read_error = 1'b0,
     // Response tracker: a tagged cached slot or the single fast-tier request.
@@ -314,6 +331,9 @@ module load_queue #(
     // With i_cache_invalidate_valid: a cached cbo.zero, which writes the whole
     // 64-byte block at the address.
     input logic i_cache_invalidate_block = 1'b0,
+    // RVY, with i_cache_invalidate_block: the write is a capability store,
+    // which pulses the block but has no twin record as a cbo.zero has.
+    input logic i_cache_invalidate_cap = 1'b0,
     input logic [63:0] i_cache_store_data = '0,
     input logic [7:0] i_cache_store_strb = '0,
     input logic i_l0_hit_allowed = 1'b0,
@@ -554,6 +574,15 @@ module load_queue #(
   // fast snapshot.
   logic mem_read_en, fast_capture;
   logic [DEPTH-1:0] lq_is_fp;
+  // RVY capability loads (driven in gen_rvy_cap; zero without RVY): the
+  // staged, the responding and the CDB-captured entry is an LY; the granule
+  // from the response and from a forwarded store; the LY's register value.
+  logic staged_is_cap, issued_is_cap, cdb_capture_is_cap;
+  // RVY: the entry is an LY, from its allocation.
+  logic [DEPTH-1:0] lq_is_cap;
+  // RVY: staged_is_cap from a register beside the staging registers.
+  logic sq_check_is_cap_q;
+  logic [ValW-1:0] resp_cap_value, fwd_cap_value, cdb_cap_value;
   logic [DEPTH-1:0] lq_addr_valid;
   logic [DEPTH-1:0] lq_sign_ext;
   logic [DEPTH-1:0] lq_is_mmio;
@@ -2137,7 +2166,10 @@ module load_queue #(
   //   L3: two 4-holder group ORs (LUT6 + LUT5) feeding coherent_local_hold and
   //       the launch gates directly.
   (* keep = "true" *) wire sector_only;
-  assign sector_only = sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q;
+  // RVY: a capability load reads its whole 16-byte granule and its tag, so
+  // any buffered store in its sector holds it, as for LR and AMO.
+  assign sector_only = sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q ||
+      (riscv_pkg::RVY && sq_check_is_cap_q);
   (* keep = "true" *) wire word_lo_en;
   assign word_lo_en = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) || !sq_check_addr_q[2];
   (* keep = "true" *) wire word_hi_en;
@@ -2309,6 +2341,7 @@ module load_queue #(
             sq_check_addr_q[XLEN-1:5] == i_coherent_block_addr[h][XLEN-1:5]) begin
           reference_fill_conflict = 1'b1;
           reference_sector_hold |= sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q ||
+              (riscv_pkg::RVY && staged_is_cap) ||
               i_coherent_block_word_mask[h][sq_check_addr_q[4:2]] ||
               (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE &&
                i_coherent_block_word_mask[h][{sq_check_addr_q[4:3], 1'b1}]);
@@ -3358,6 +3391,9 @@ module load_queue #(
       .i_lookup_invalidate_valid(i_cache_invalidate_valid),
       .i_lookup_invalidate_addr (cache_invalidate_addr),
       .i_lookup_invalidate_block(i_cache_invalidate_block),
+      // RVY: a capability load never hits (the hit is used in several
+      // places; it is refused once, here).
+      .i_lookup_cap(staged_is_cap),
 
       // A second BRAM port bypasses the store and DMA snoops. Clear L0
       // while the fence owns the ROB head, after all older reads and
@@ -3454,6 +3490,7 @@ module load_queue #(
     logic twin_wait_q;
     logic [XLEN-1:6] twin_block_q;
     wire zero_push = i_cache_invalidate_valid && i_cache_invalidate_block &&
+        !(riscv_pkg::RVY && i_cache_invalidate_cap) &&
         i_coherent_store_push && !i_coherent_store_push_addr[5] &&
         i_coherent_store_push_addr[XLEN-1:6] == cache_invalidate_addr[XLEN-1:6];
     wire twin_push = i_coherent_store_push && i_coherent_store_push_addr[5] &&
@@ -3793,6 +3830,7 @@ module load_queue #(
   assign ram_sq_payload = ram_cache_payload_select ?
       ((sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) ?
        ValW'(cache_lookup_data) : ValW'(lu_cache_out)) :
+      (riscv_pkg::RVY && staged_is_cap) ? fwd_cap_value :
       ((sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) ?
        ValW'(i_sq_forward.data[riscv_pkg::MemDataBits-1:0]) : ValW'(lu_fwd_out));
 
@@ -3811,7 +3849,8 @@ module load_queue #(
   always_comb begin
     lq_data_we[0] = !i_flush_all && accept_mem_response && !issued_is_amo;
     lq_data_wr_addr[0] = issued_idx;
-    lq_data_wd[0] = (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) ?
+    lq_data_wd[0] = (riscv_pkg::RVY && issued_is_cap) ? resp_cap_value :
+        (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) ?
         ValW'(i_mem_read_data) : ValW'(lu_data_out);
 
     lq_data_we[1] = ram_non_hit_write || (ram_hit_write_eligible && cache_lookup_hit);
@@ -4229,7 +4268,9 @@ module load_queue #(
   always_comb begin
     if (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) begin
       // LD / FLD / LR.D: preserve all 64 response bits, including FP payloads.
-      resp_bypass_value = ValW'(i_mem_read_data);
+      // RVY: an LY takes the whole granule and its tag.
+      resp_bypass_value = (riscv_pkg::RVY && issued_is_cap) ? resp_cap_value :
+          ValW'(i_mem_read_data);
     end else if (issued_is_fp) begin
       // FLW: NaN-box the addressed raw word (lu_data_out's word arm); FLH:
       // the addressed halfword
@@ -4263,7 +4304,10 @@ module load_queue #(
     if (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) begin
       // FLD from FSD, LD from SD: the 64-bit memory image from the SQ. The
       // forwarded word is ValW wide; a scalar load takes the memory width.
-      fwd_bypass_value = ValW'(i_sq_forward.data[riscv_pkg::MemDataBits-1:0]);
+      // RVY: an LY forwards only from an SY of its granule and takes the
+      // granule and its stored tag.
+      fwd_bypass_value = (riscv_pkg::RVY && staged_is_cap) ? fwd_cap_value :
+          ValW'(i_sq_forward.data[riscv_pkg::MemDataBits-1:0]);
     end else if (sq_check_is_fp_q) begin
       // FLW/FLH: NaN-box the addressed word or half of the forwarded image
       fwd_bypass_value = ValW'({
@@ -4651,7 +4695,10 @@ module load_queue #(
     // Prepare the beat exclusions one edge early. Qualify each pre-match
     // alongside the key lookup, without waiting for the issue winner. The
     // two size bits encode log2(bytes), giving masks 000, 001, 011 and 111.
-    wire [DEPTH-1:0] plain_load = ~(lq_is_fp | lq_is_amo | lq_is_lr);
+    // RVY: a capability load reads its whole granule, two keys, so it is
+    // no plain load and always probes.
+    wire [DEPTH-1:0] plain_load = ~(lq_is_fp | lq_is_amo | lq_is_lr |
+                                    (riscv_pkg::RVY ? lq_is_cap : '0));
     logic [DEPTH-1:0] aligned_match;
     for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_aligned_match
       wire [MemSizeWidth-1:0] size = lq_size[entry];
@@ -5316,6 +5363,93 @@ module load_queue #(
         lq_is_amo[i]   <= slot1_alloc_oh[i] ? i_alloc.is_amo : i_alloc_2.is_amo;
       end
     end
+  end
+
+  // -----------------------------------------------------------------
+  // RVY capability loads (LY)
+  // -----------------------------------------------------------------
+  // An LY entry is a doubleword load of its granule's low dword with one
+  // more bit, lq_is_cap. Its value is the granule as memory holds it,
+  // {tag, high dword, low dword}, from the two sources a capability load
+  // has: the memory response (resp_cap_value) and a forwarded capability
+  // store (fwd_cap_value). It never takes an L0 hit: the L0 cache holds
+  // single dwords and refuses its lookup (i_lookup_cap).
+  // That raw granule is what the entry's data RAM holds. Where the result is
+  // captured for the CDB it becomes the register value: the load rules of
+  // the authorising capability, kept per entry from the address update, are
+  // applied to the metadata and tag (riscv_pkg::yload_value). A faulting LY
+  // completes with its address as any load does, a scalar. Every other
+  // entry's value is a scalar from every source.
+  if (riscv_pkg::RVY) begin : gen_rvy_cap
+    riscv_pkg::yauth_t lq_yauth[DEPTH];
+    for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
+      always_ff @(posedge i_clk) begin
+        if (alloc_oh[entry])
+          lq_is_cap[entry] <= slot1_alloc_oh[entry] ? i_alloc_cap : i_alloc_cap_2;
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      if (lq_addr_update_we) lq_yauth[lq_addr_update_idx] <= i_addr_update_yauth;
+    end
+    assign staged_is_cap = lq_is_cap[sq_check_idx];
+    always_ff @(posedge i_clk)
+      if (sq_check_payload_en) sq_check_is_cap_q <= lq_is_cap[issue_mem_idx];
+    // The staged load is the one that probes the store queue and launches.
+    assign o_sq_check_cap = staged_is_cap;
+    assign o_mem_read_cap = staged_is_cap;
+    assign issued_is_cap = lq_is_cap[issued_idx];
+    assign resp_cap_value = ValW'({i_mem_read_ctag, i_mem_read_hi, i_mem_read_data});
+    assign fwd_cap_value = ValW'(i_sq_forward.data[riscv_pkg::YMemW-1:0]);
+    logic [IdxWidth-1:0] cdb_capture_idx;
+    assign cdb_capture_idx = issue_cdb_found ? issue_cdb_idx : bypass_idx;
+    assign cdb_capture_is_cap = lq_is_cap[cdb_capture_idx];
+    logic cdb_capture_exception;
+    assign cdb_capture_exception =
+        issue_cdb_found ? issue_cdb_result.exception : misalign_bypass_data_sel;
+    assign cdb_cap_value = cdb_capture_exception ? ValW'(cdb_value_next[XLEN-1:0]) :
+        ValW'(riscv_pkg::yload_value(
+        cdb_value_next[riscv_pkg::YMemW-1:0], lq_yauth[cdb_capture_idx]
+    ));
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // A capability load is a doubleword load at a 16-byte boundary, never an
+    // LR or an AMO, and its result is never an L0 hit. The L1D lets a load
+    // pass a buffered store to other words, judged for the load's eight bytes
+    // alone, so a capability load reads cached memory only with no buffered
+    // store in its sector.
+    logic [7:0] cap_sector_store;
+    for (genvar h = 0; h < 8; h++) begin : gen_cap_sector_store
+      assign cap_sector_store[h] = i_coherent_block_valid[h] &&
+          i_coherent_block_addr[h][XLEN-1:5] == launch_mem_issue_addr[XLEN-1:5];
+    end
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && mem_read_en && staged_is_cap) begin
+        p_rvy_cap_load_shape :
+        assert (launch_mem_issue_size == riscv_pkg::MEM_SIZE_DOUBLE &&
+                launch_mem_issue_addr[3:0] == '0 && !sq_check_is_lr_q && !sq_check_is_amo_q);
+      end
+      if (i_rst_n && mem_read_en && staged_is_cap && launching_is_cached)
+        p_rvy_cap_load_no_buffered_store : assert (cap_sector_store == '0);
+      if (i_rst_n && cache_hit_fast_path) p_rvy_cap_load_no_l0_hit : assert (!staged_is_cap);
+      // Only an LY's result is more than a scalar (no tag or metadata reaches
+      // a register from a scalar load, an LR or an AMO).
+      if (i_rst_n && (issue_cdb_fire || bypass_fire) && !cdb_capture_is_cap) begin
+        p_rvy_scalar_load_value : assert (riscv_pkg::val_is_scalar(cdb_value_next));
+      end
+    end
+`endif
+`endif
+  end else begin : gen_no_rvy_cap
+    assign lq_is_cap = '0;
+    assign staged_is_cap = 1'b0;
+    assign sq_check_is_cap_q = 1'b0;
+    assign o_sq_check_cap = 1'b0;
+    assign o_mem_read_cap = 1'b0;
+    assign issued_is_cap = 1'b0;
+    assign resp_cap_value = '0;
+    assign fwd_cap_value = '0;
+    assign cdb_capture_is_cap = 1'b0;
+    assign cdb_cap_value = '0;
   end
 
   // -----------------------------------------------------------------
@@ -6151,8 +6285,10 @@ module load_queue #(
     // cdb_stage_data.value is only read while cdb_stage_valid is set; updating
     // it whenever the stage can accept a new result decouples its clock enables
     // from the late bypass-fire cone while preserving any held valid value.
+    // RVY: a capability load's value is converted at this capture.
     if (cdb_stage_slot_available) begin
-      cdb_stage_data.value <= cdb_value_next;
+      cdb_stage_data.value <= (riscv_pkg::RVY && cdb_capture_is_cap) ? cdb_cap_value :
+          cdb_value_next;
     end
     if (issue_cdb_fire || bypass_fire) begin
       cdb_stage_data.exc_cause <= coherent_cdb_cause_next;

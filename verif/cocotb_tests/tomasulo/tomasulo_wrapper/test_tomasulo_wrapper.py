@@ -9588,3 +9588,171 @@ if RVY:
                 assert cdb is not None and cdb.exception, name
                 assert cdb.exc_cause == _CHERI_LOAD, name
                 assert cdb.value == eff, name
+
+    # ------------------------------------------------------------------------
+    # LY and SY: the LOAD and STORE operations at capability width, marked in
+    # the station's rounding-mode field (riscv_pkg::YMemCapRmBit)
+    # ------------------------------------------------------------------------
+    _Y_C, _Y_G = 45, 43
+    _Y_NO_C = _Y_ROOT & ~((1 << _Y_C) | (1 << _Y_LM) | (1 << _Y_LG) | (1 << _Y_SL))
+    _Y_NO_SL = _Y_ROOT & ~(1 << _Y_SL)
+    _LOAD_ACCESS, _STORE_ACCESS = 5, 7
+
+    async def _capability_load(
+        dut: Any, dut_if: TomasuloInterface, base: int, meta: int, imm: int
+    ) -> tuple[bool, Any, int]:
+        """Dispatch an LY; return whether it launched, its CDB result and its tag."""
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        dut.i_trap_misaligned_accesses.value = 0
+        dut.i_lq_mem_read_hi.value = 0
+        dut.i_lq_mem_read_ctag.value = 0
+        tag = await dut_if.dispatch(make_int_req(pc=0xB004, rd=9))
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=tag,
+            op=OP_LW,
+            src1_ready=True,
+            src1_value=rvy_cap_model.pack(base, meta, True),
+            src2_ready=True,
+            src3_ready=True,
+            imm=imm,
+            use_imm=True,
+            mem_size=3,
+            mem_signed=False,
+            rm=1,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        for _ in range(12):
+            await Timer(1, unit="ps")
+            request = dut_if.read_lq_mem_request()
+            if request["en"]:
+                assert request["addr"] == (base + imm) & MASK_XLEN
+                return True, None, tag
+            seen = dut_if.read_cdb_output()
+            if seen.valid and seen.tag == tag:
+                return False, seen, tag
+            await dut_if.step()
+        raise TimeoutError("the capability load neither launched nor completed")
+
+    @cocotb.test()
+    async def test_rvy_capability_load(dut: Any) -> None:
+        """An LY returns the granule and tag from memory under its authority's rules."""
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        low, high = 0x0000_0000_8020_0040, rvy_cap_model.ROOT_META | (1 << 27)
+        # (authority, tag in memory, tag expected in the register)
+        cases = [(_Y_ROOT, 1, True), (_Y_ROOT, 0, False), (_Y_NO_C, 1, False)]
+        for meta, mem_tag, expected_tag in cases:
+            launched, _cdb, tag = await _capability_load(dut, dut_if, base, meta, 0)
+            assert launched
+            assert int(dut.o_lq_mem_read_cap.value) == 1
+            await dut_if.step()
+            dut.i_lq_mem_read_hi.value = high
+            dut.i_lq_mem_read_ctag.value = mem_tag
+            dut_if.drive_lq_mem_response(low, dword=True)
+            await dut_if.step()
+            dut_if.clear_lq_mem_response()
+            dut.i_lq_mem_read_hi.value = 0
+            dut.i_lq_mem_read_ctag.value = 0
+            cdb = dut_if.read_cdb_output()
+            if not (cdb.valid and cdb.tag == tag):
+                cdb = await wait_for_cdb(dut_if)
+            assert cdb.tag == tag and not cdb.exception
+            # The sealed capability keeps its metadata whatever the authority.
+            assert cdb.value == rvy_cap_model.pack(low, high, expected_tag), (
+                f"authority {meta:#x} tag {mem_tag}: got {cdb.value:#x}"
+            )
+
+    @cocotb.test()
+    async def test_rvy_capability_load_faults(dut: Any) -> None:
+        """An LY checks 16 bytes, must be aligned, and must be in cached memory."""
+        dut_if, _model = await setup_test(dut)
+        cases = [
+            # 16 bytes do not fit the last 8 of [base, base + 0x20).
+            ("bounds over 16 bytes", 0x8000_1000, _Y_BOUNDED, 0x18, _CHERI_LOAD),
+            ("misaligned", 0x8000_1000, _Y_ROOT, 8, _LOAD_ACCESS),
+            # The authority's refusal outranks the alignment fault.
+            ("misaligned and refused", 0x8000_1000, _Y_NO_R, 8, _CHERI_LOAD),
+            ("low RAM", 0x0002_0000, _Y_ROOT, 0, _LOAD_ACCESS),
+            ("device window", 0x4000_0000, _Y_ROOT, 0, _LOAD_ACCESS),
+        ]
+        for name, base, meta, imm, cause in cases:
+            launched, cdb, _tag = await _capability_load(dut, dut_if, base, meta, imm)
+            assert not launched, name
+            assert cdb.exception and cdb.exc_cause == cause, f"{name}: {cdb.exc_cause}"
+            assert cdb.value == base + imm, name
+
+    @cocotb.test()
+    async def test_rvy_capability_store(dut: Any) -> None:
+        """An SY stores the tag its authority allows, or faults before the queue."""
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        global_meta = rvy_cap_model.ROOT_META
+        local_meta = rvy_cap_model.ROOT_META & ~(1 << _Y_G)
+        cases = [
+            # name, base, authority, imm, stored metadata, stored tag, tag out, cause
+            ("tagged", base, _Y_ROOT, 0, global_meta, True, 1, None),
+            ("untagged", base, _Y_ROOT, 0, global_meta, False, 0, None),
+            ("no C", base, _Y_NO_C, 0, global_meta, True, 0, None),
+            ("no SL, global", base, _Y_NO_SL, 0, global_meta, True, 1, None),
+            ("no SL, local", base, _Y_NO_SL, 0, local_meta, True, 0, None),
+            ("SL, local", base, _Y_ROOT, 0, local_meta, True, 1, None),
+            ("bounds over 16 bytes", base, _Y_BOUNDED, 0x18, global_meta, True, 1, 18),
+            ("misaligned", base, _Y_ROOT, 8, global_meta, True, 1, _STORE_ACCESS),
+            ("misaligned and refused", base, _Y_NO_W, 8, global_meta, True, 0, 18),
+            ("low RAM", 0x2_0000, _Y_ROOT, 0, global_meta, True, 1, _STORE_ACCESS),
+            ("device", 0x4000_0000, _Y_ROOT, 0, global_meta, True, 1, _STORE_ACCESS),
+        ]
+        for tag, case in enumerate(cases):
+            name, addr, auth, imm, meta, ctag, tag_out, cause = case
+            await dut_if.reset_dut()
+            dut_if.set_fu_ready(RS_MEM, True)
+            dut.i_trap_misaligned_accesses.value = 0
+            value = rvy_cap_model.pack(0x8030_0000, meta, ctag)
+            dut_if.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_SD,
+                src1_ready=True,
+                src1_value=rvy_cap_model.pack(addr, auth, True),
+                src2_ready=True,
+                src2_value=value,
+                src3_ready=True,
+                imm=imm,
+                use_imm=True,
+                mem_needs_sq=True,
+                mem_size=3,
+                mem_signed=False,
+                rm=1,
+            )
+            await dut_if.step()
+            dut_if.clear_rs_dispatch()
+            for _ in range(6):
+                await Timer(1, unit="ps")
+                issue = dut_if.read_rs_issue_for(RS_MEM)
+                if issue["valid"] and issue["rob_tag"] == tag:
+                    break
+                await dut_if.step()
+            else:
+                raise TimeoutError(name)
+            eff = addr + imm
+            assert int(dut.sq_effective_addr.value) == eff, name
+            assert int(dut.mem_iss_is_cap.value) == 1, name
+            assert bool(dut.store_issue_fire.value) == (cause is None), name
+            assert bool(dut.store_misalign_issue.value) == (cause is not None), name
+            if cause is None:
+                # The queue takes the granule as memory holds it, with the
+                # tag the authority allows.
+                update = int(dut.sq_data_update.value)
+                granule = update & ((1 << 129) - 1)
+                assert granule == (tag_out << 128) | (meta << 64) | 0x8030_0000, name
+            else:
+                await dut_if.step()
+                cdb = dut_if.read_cdb_output()
+                if not cdb.valid:
+                    cdb = await wait_for_cdb(dut_if)
+                assert cdb.tag == tag and cdb.exception, name
+                assert cdb.exc_cause == cause, f"{name}: {cdb.exc_cause}"
+                assert cdb.value == eff, name

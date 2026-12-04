@@ -21,7 +21,7 @@ bmc_ddr31: verilog_defines -D FROST_DDR_CAPACITY_LOG2_BYTES=31
 bmc_ddr36: verilog_defines -D FROST_DDR_CAPACITY_LOG2_BYTES=36
 bmc_ddr37: verilog_defines -D FROST_DDR_CAPACITY_LOG2_BYTES=37
 read -formal -sv riscv_pkg.sv
-read -sv -D SYNTHESIS tomasulo_wrapper.sv
+read -sv -D SYNTHESIS sdp_dist_ram.sv tomasulo_wrapper.sv
 read -formal -sv pm_mode_select.sv
 hierarchy -top pm_mode_select
 script free_undefined.ys
@@ -32,6 +32,7 @@ select -assert-none t:$check r:FLAVOR=assume %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
 pm_mode_select.sv
 free_undefined.ys

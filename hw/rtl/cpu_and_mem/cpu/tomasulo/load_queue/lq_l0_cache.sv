@@ -111,6 +111,9 @@ module lq_l0_cache #(
     input logic [XLEN-1:0] i_lookup_invalidate_addr,
     // Suppress a same-cycle hit anywhere in that address's 64-byte block.
     input logic            i_lookup_invalidate_block = 1'b0,
+    // RVY: the lookup is for a capability load, which reads a 16-byte granule
+    // and its tag. The cache holds single dwords and never answers it.
+    input logic            i_lookup_cap = 1'b0,
     // Line invalidate (DMA coherence): clear the four dword entries of a
     // 32-byte line, tag-blind, and suppress a same-cycle hit on any of them.
     input logic            i_invalidate_line_valid,
@@ -588,14 +591,15 @@ module lq_l0_cache #(
         .i_pending(lookup_pending),
         .o_permitted(permitted)
     );
-    assign o_lookup_hit = permitted && (&lookup_tag_groups);
+    assign o_lookup_hit = permitted && (&lookup_tag_groups) &&
+        !(riscv_pkg::RVY && i_lookup_cap);
 `ifndef SYNTHESIS
     always @(posedge i_clk)
       if (sim_reset_seen_q) begin
         p_lookup_permission_exact :
         assert (o_lookup_hit ==
           (!lookup_mmio && lookup_hit_array && !lookup_invalidated &&
-           !lookup_line_invalidated && !lookup_pending));
+           !lookup_line_invalidated && !lookup_pending && !(riscv_pkg::RVY && i_lookup_cap)));
       end
 `endif
   end

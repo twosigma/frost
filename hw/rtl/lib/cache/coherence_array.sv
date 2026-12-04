@@ -162,6 +162,10 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     // and the granule's tag, all three from the one row image.
     output logic [63:0] o_hp_hi,
     output logic o_hp_ctag,
+    // RVY, with o_hp_dword: the same two, a cycle before o_hp_hi and o_hp_ctag
+    // (the L1D answers a hit straight from o_hp_dword).
+    output logic [63:0] o_hp_dword_hi,
+    output logic o_hp_dword_ctag,
     // The tag RAM's writes, for a structure that mirrors tag validity (the
     // L1D probe page filter): the reset walk, which clears every way of
     // o_tag_init_set, the simulation bulk clear, and each update (one way).
@@ -743,12 +747,16 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
       o_hp_hi   <= hp_hi;
       o_hp_ctag <= hp_ctag;
     end
+    assign o_hp_dword_hi   = hp_hi;
+    assign o_hp_dword_ctag = hp_ctag;
   end else begin : gen_no_ctag
     assign bank_wdata = i_update_data;
     assign bank_wmask = i_update_mask;
     assign o_resp_ctag = '0;
     assign o_hp_hi = '0;
     assign o_hp_ctag = 1'b0;
+    assign o_hp_dword_hi = '0;
+    assign o_hp_dword_ctag = 1'b0;
   end
 
   always_comb begin

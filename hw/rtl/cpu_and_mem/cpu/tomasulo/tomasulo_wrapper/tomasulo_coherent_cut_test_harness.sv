@@ -431,6 +431,16 @@ module tomasulo_coherent_cut_test_harness #(
   }}};
   assign i_station_backend_recovery_hold = {4{i_backend_recovery_hold}};
 
+  // RVY: the capability-width memory access ports (wrapper .*). This
+  // harness moves 64-bit data only: a load's upper dword and tag read as 0,
+  // and the capability-width flags, a store's upper dword and its tag have
+  // no reader.
+  logic o_lq_mem_read_cap, o_sq_mem_write_cap, o_sq_mem_write_ctag;
+  logic [riscv_pkg::XLEN-1:0] o_sq_mem_write_hi;
+  logic [riscv_pkg::XLEN-1:0] i_lq_mem_read_hi;
+  logic i_lq_mem_read_ctag;
+  assign i_lq_mem_read_hi   = '0;
+  assign i_lq_mem_read_ctag = 1'b0;
   tomasulo_wrapper #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .SPLIT_RS_DISPATCH(SPLIT_RS_DISPATCH),

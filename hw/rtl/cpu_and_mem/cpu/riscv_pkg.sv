@@ -2266,6 +2266,21 @@ package riscv_pkg;
     pma_store_ok = pma_data_ok(addr);
   endfunction
 
+  // RVY: the physical addresses a capability-width access (LY, SY) may use.
+  // Every other address is an access fault for it, cause 5 for a load and 7
+  // for a store. This is the one place that decides it: the untranslated
+  // check at MEM_RS issue and the check of a translated address, both in
+  // tomasulo_wrapper, call it. It is cached main memory, where the L1D holds
+  // a tag for every 16-byte granule, and the low block RAM where that has a
+  // 16-byte access and a tag store (low_ram_caps): FROST's SoC, through the
+  // uncached adapter. The one-cycle local port of cpu_tb and of the RVFI
+  // platform has neither, so low RAM refuses the access there. Device
+  // windows always refuse it, whatever the tag.
+  function automatic logic pma_cap_ok(input logic [XLEN-1:0] addr, input logic low_ram_caps);
+    pma_cap_ok = pma_cached_ok(addr) || (low_ram_caps && (PmaUncachedBytes != 0) &&
+                                         ((addr - PmaUncachedBase) <= PmaUncachedBytes - 1));
+  endfunction
+
   // AMO, LR and SC: BRAM and cached DDR only.
   function automatic logic pma_atomic_ok(input logic [XLEN-1:0] addr);
     pma_atomic_ok = pma_memory_ok(addr);
@@ -3548,6 +3563,20 @@ package riscv_pkg;
   // {data3, data2} above it, and the capability tag in the top bit.
   localparam int unsigned DbgDataW = RVY ? (XLEN + YMetaW + 1) : 64;
 
+  // LY and SY, the capability load and store: OPC_RVY_A with funct3 001 and
+  // 010. They decode to the LOAD and STORE operations (the operation enum is
+  // not widened); what tells them from a scalar access is this test of the
+  // instruction, made at dispatch, and from there one bit beside the access
+  // size: bit YMemCapRmBit of the reservation station's rounding-mode field,
+  // which no memory operation uses (dispatch writes the field for every
+  // MEM_RS entry with RVY). Always 0 without RVY.
+  localparam int unsigned YMemCapRmBit = 0;
+  function automatic logic rvy_is_cap_mem(input logic [6:0] opcode, input logic [2:0] funct3);
+    // 7'b1111011 is OPC_RVY_A (a literal: Yosys does not size an enumeration
+    // member inside a package function).
+    rvy_is_cap_mem = RVY && (opcode == 7'b1111011) && ((funct3 == 3'b001) || (funct3 == 3'b010));
+  endfunction
+
   // medeleg with RVY: the CHERI causes 32 to 36 are also delegable
   // (riscv-priv-integration.adoc, "Machine Trap Delegation Register"), so
   // the register is 37 bits wide. Without RVY it is the 16 bits of
@@ -3984,6 +4013,20 @@ package riscv_pkg;
     ystore_tag = ctag && a.c && (a.sl || meta[YMetaG]);
   endfunction
 
+  // A capability as memory holds it: {tag, high dword, low dword}. The high
+  // dword is the metadata and the low dword the address, so it is the low
+  // YMemW bits of a yval_t.
+  localparam int unsigned YMemW = 1 + YMetaW + XLEN;
+
+  // The register value a capability load (LY) writes: the granule read from
+  // memory with the authorising capability's load rules applied to its
+  // metadata and tag, and the derived fields of the result.
+  function automatic yval_t yload_value(input logic [YMemW-1:0] granule, input yauth_t a);
+    ymt_t f;
+    f = yload_filter(granule[XLEN+:YMetaW], granule[YMemW-1], a);
+    yload_value = ymake(granule[XLEN-1:0], f.meta, f.ctag);
+  endfunction
+
   // The authority check of a data access (riscv-cheri, "Capability Checks";
   // the Sail's ext_data_get_addr), in two parts so that a client checking
   // many ranges against one capability (a vector access) decodes it once.
@@ -4230,11 +4273,14 @@ package riscv_pkg;
   } fu_type_e;
 
   // The units whose result can be a capability: the divider slot carries the
-  // RVY capability unit's results, and the integer ALUs execute the address
-  // arithmetic. Every other unit broadcasts a scalar.
+  // RVY capability unit's results, the integer ALUs execute the address
+  // arithmetic, and the memory unit completes capability loads (the load
+  // queue checks that every other load's value is a scalar). Every other
+  // unit broadcasts a scalar.
   function automatic logic fu_produces_capability(input logic [2:0] fu_type);
     fu_produces_capability = RVY &&
-        ((fu_type == 3'd2) || (fu_type == 3'd0) || (fu_type == 3'd7));  // FU_DIV, FU_ALU, FU_ALU2
+        ((fu_type == 3'd2) || (fu_type == 3'd0) || (fu_type == 3'd7) ||  // FU_DIV, FU_ALU, FU_ALU2
+    (fu_type == 3'd3));  // FU_MEM
   endfunction
 
   // Reservation station type (for dispatch routing)

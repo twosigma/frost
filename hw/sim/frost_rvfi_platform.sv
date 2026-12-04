@@ -842,14 +842,18 @@ module frost_rvfi_platform #(
   // Cached write data is the draining SQ store or, on an AMO launch, the
   // AMO's new value. It bypasses the BRAM write-data mux for timing.
   logic [riscv_pkg::MemDataBits-1:0] data_memory_cached_write_data;
-  logic                              mmio_read_pulse;
-  logic                              mmio_fifo0_read_pulse;
-  logic                              mmio_fifo1_read_pulse;
+  // RVY: the capability store's mark, high dword and tag to the L1D, and the
+  // L1D's other dword and tag with a read (as in frost_hart).
+  logic data_memory_cached_write_cap, data_memory_cached_write_ctag, data_memory_cached_read_ctag;
+  logic [63:0] data_memory_cached_write_hi, data_memory_cached_read_hi;
+  logic        mmio_read_pulse;
+  logic        mmio_fifo0_read_pulse;
+  logic        mmio_fifo1_read_pulse;
 
   // Timer registers (CLINT-style)
-  logic [                      63:0] mtime;  // Machine time counter
-  logic [                      63:0] mtimecmp;  // Machine timer compare register
-  logic                              msip;  // Machine software interrupt pending
+  logic [63:0] mtime;  // Machine time counter
+  logic [63:0] mtimecmp;  // Machine timer compare register
+  logic        msip;  // Machine software interrupt pending
 
   // ns16550a UART face register file (8-bit). DLAB = ns_lcr[7].
   logic [7:0] ns_dll, ns_dlm, ns_ier, ns_lcr, ns_mcr, ns_scr;
@@ -1110,6 +1114,11 @@ module frost_rvfi_platform #(
       .i_uncached_write_done(uncached_write_done),
       .i_uncached_write_status(uncached_write_status),
       .i_uncached_write_inflight(uncached_write_inflight),
+      // RVY: this platform's uncached path has no capability-width access.
+      .o_uncached_read_cap(),
+      .o_uncached_write_cap(),
+      .o_uncached_write_hi(),
+      .o_uncached_write_ctag(),
       // The misaligned-access engine and vector unit share the hart line-client port.
       .o_ma_line_req_valid(line_req_valid),
       .i_ma_line_req_ready(line_req_ready),
@@ -1191,6 +1200,9 @@ module frost_rvfi_platform #(
       // Cached tier ports (high-address region).
       .o_data_mem_cached_byte_wr_en(data_memory_cached_byte_write_enable),
       .o_data_mem_cached_wr_data(data_memory_cached_write_data),
+      .o_data_mem_cached_wr_cap(data_memory_cached_write_cap),
+      .o_data_mem_cached_wr_hi(data_memory_cached_write_hi),
+      .o_data_mem_cached_wr_ctag(data_memory_cached_write_ctag),
       .o_data_mem_cached_read_enable(data_memory_cached_read_enable),
       .o_data_mem_cached_read_sel(data_memory_cached_read_sel),
       .o_data_mem_cached_read_if_sel(data_memory_cached_read_if_sel),
@@ -1198,6 +1210,8 @@ module frost_rvfi_platform #(
       .o_data_mem_cached_read_id(data_memory_cached_read_id),
       .o_data_mem_cached_read_no_merge(data_memory_cached_read_no_merge),
       .i_cached_read_data(data_memory_cached_read_data),
+      .i_cached_read_hi(data_memory_cached_read_hi),
+      .i_cached_read_ctag(data_memory_cached_read_ctag),
       .i_cached_read_id(data_memory_cached_resp_id),
       .i_cached_read_valid(data_memory_cached_read_valid),
       .i_cached_read_error(data_memory_cached_read_error),
@@ -2504,12 +2518,15 @@ module frost_rvfi_platform #(
         .o_read_valid(data_memory_cached_read_valid),
         .i_read_ready(data_memory_cached_read_ready),
         .o_read_id(data_memory_cached_resp_id),
-        .o_read_hi(),
-        .o_read_ctag(),
+        .o_read_hi(data_memory_cached_read_hi),
+        .o_read_ctag(data_memory_cached_read_ctag),
         .o_read_data(data_memory_cached_read_data),
         .o_read_error(data_memory_cached_read_error),
         .i_write_mask(data_memory_cached_byte_write_enable),
         .i_write_data(data_memory_cached_write_data),
+        .i_write_cap(data_memory_cached_write_cap),
+        .i_write_hi(data_memory_cached_write_hi),
+        .i_write_ctag(data_memory_cached_write_ctag),
         .i_write_atomic(coherent_write_atomic),
         .i_write_sc(coherent_write_sc),
         .i_write_zero(coherent_write_zero),
@@ -3569,6 +3586,8 @@ module frost_rvfi_platform #(
       end
     end
     assign data_memory_cached_read_data = '0;
+    assign data_memory_cached_read_hi = '0;
+    assign data_memory_cached_read_ctag = 1'b0;
     assign data_memory_cached_write_inflight = 1'b0;
     assign o_ddr_axi_awvalid = 1'b0;
     assign o_ddr_axi_awid    = '0;

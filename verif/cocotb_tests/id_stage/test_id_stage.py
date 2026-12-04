@@ -2093,10 +2093,13 @@ if RVY:
         ("ybndswi without 111 in bits 31:29", 0xC255D57B),
         ("funct3 110", 0x0005E57B),
         ("funct3 111", 0x0005F57B),
-        # Capability loads, stores and atomics have no memory path yet.
-        ("ly a0, 0(a1)", 0x0005957B),
-        ("sy a2, 0(a1)", 0x00C5A07B),
+        # The capability atomics have no memory path yet.
         ("lr.y a0, (a1)", 0x1005B57B),
+        ("sc.y a0, a2, (a1)", 0x18C5B57B),
+        ("amoswap.y a0, a2, (a1)", 0x08C5B57B),
+        # A capability load or store with base x0 is reserved.
+        ("ly a0, 0(x0)", 0x0000157B),
+        ("sy a0, 0(x0)", 0x00A0207B),
     )
 
     async def _decode(dut: Any, word: int, *, slot2: bool) -> dict[str, int | bool]:
@@ -2139,6 +2142,32 @@ if RVY:
             assert packet["uses_int_rs1"] is False, name
             assert packet["uses_int_rs2"] is False, name
             assert packet["rs_type"] == RS_INT, name
+
+    @cocotb.test()
+    async def test_rvy_capability_load_and_store_decode(dut: Any) -> None:
+        """LY and SY are the LOAD and STORE operations with their own classes."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            # ly a0, -16(a1): a load-queue resident with a register result.
+            load = await _decode(dut, 0xFF05957B, slot2=slot2)
+            assert load["is_illegal_instruction"] is False
+            assert load["instruction_operation"] == _INSTR_OPS["LOAD"]
+            assert load["rs_type"] == RS_MEM
+            assert load["has_int_dest"] is True and load["has_fp_dest"] is False
+            assert load["uses_int_rs1"] is True and load["uses_int_rs2"] is False
+            assert load["needs_lq"] is True and load["needs_sq"] is False
+            assert load["is_int_store"] is False
+            assert load["immediate_i_type"] == _sign_extend(-16, 12)
+            # sy a2, 20(a1): a store-queue resident with no result.
+            store = await _decode(dut, 0x00C5AA7B, slot2=slot2)
+            assert store["is_illegal_instruction"] is False
+            assert store["instruction_operation"] == _INSTR_OPS["STORE"]
+            assert store["rs_type"] == RS_MEM
+            assert store["has_int_dest"] is False and store["has_fp_dest"] is False
+            assert store["uses_int_rs1"] is True and store["uses_int_rs2"] is True
+            assert store["needs_lq"] is False and store["needs_sq"] is True
+            assert store["is_int_store"] is True
+            assert store["immediate_s_type"] == 20
 
     # Memory accesses with their base register x0 and with a1 (word, with x0).
     _RVY_MEM_BASE = (

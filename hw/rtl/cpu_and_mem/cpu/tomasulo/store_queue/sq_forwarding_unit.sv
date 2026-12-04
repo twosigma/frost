@@ -55,6 +55,9 @@ module sq_forwarding_unit #(
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_c,
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_d,
     input riscv_pkg::mem_size_e i_sq_check_size,
+    // RVY: the probing load is a capability load: it reads the 16-byte
+    // granule at its address, tag included.
+    input logic i_sq_check_cap = 1'b0,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_sq_check_rob_tag,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_rob_head_tag,
     // Commit pulses for the same-cycle committed-store guard in Block 1.
@@ -75,6 +78,9 @@ module sq_forwarding_unit #(
     input logic [DEPTH-1:0] sq_data_valid,
     input logic [DEPTH-1:0] sq_is_mmio,
     input logic [DEPTH-1:0] sq_is_sc,
+    // RVY: capability stores. The entry writes the 16-byte granule at its
+    // address and its data word is that granule with the tag to store.
+    input logic [DEPTH-1:0] sq_is_cap = '0,
     // cbo.zero entries: their address names a 64-byte block (see Block 1).
     input logic [DEPTH-1:0] sq_is_zero,
     // Zicbom entries, a subset of sq_is_zero here: a younger load of the
@@ -190,6 +196,22 @@ module sq_forwarding_unit #(
 
   // Block 1: qualify entries by ROB-tag age. Committed stores always count
   // as older than the probing load.
+  //
+  // RVY, capability width. A capability store writes its whole 16-byte
+  // granule and a capability load reads its whole granule and tag, so when
+  // either side is capability-width the overlap test is "same granule"
+  // instead of "same dword and intersecting lanes":
+  //   * a capability store conflicts with every load of either dword of its
+  //     granule, and a capability load with every store into its granule;
+  //   * a capability load forwards only from a capability store (then of the
+  //     same granule, so of all of it: the forwarded word is the granule and
+  //     the tag that store writes). It never forwards from a scalar store,
+  //     which covers part of the granule and writes no tag: it waits for
+  //     that store to reach memory, where the granule's tag is cleared;
+  //   * a scalar load never forwards from a capability store: it waits.
+  // The newest conflicting store is still the only candidate (Block 2), so a
+  // scalar store between a capability store and a capability load blocks
+  // the forward.
   always_comb begin
     logic same_dword;
     logic older_store;
@@ -261,7 +283,11 @@ module sq_forwarding_unit #(
               dword_addr_eq(entry_address[XLEN-1:3], sq_check_dword_for_entry);
           store_byte_mask = sq_is_zero[i] ? '1 : gen_byte_en(entry_address[2:0], entry_size);
 
-          if (same_dword && (|(store_byte_mask & load_byte_mask))) begin
+          // RVY: the capability-width overlap (see above), written in place so
+          // that nothing of it exists without RVY.
+          if ((riscv_pkg::RVY && !sq_is_zero[i] && (sq_is_cap[i] || i_sq_check_cap)) ?
+              (entry_address[XLEN-1:4] == sq_check_addr_for_entry[XLEN-1:4]) :
+              (same_dword && (|(store_byte_mask & load_byte_mask)))) begin
             fwd_conflict_mask[i] = 1'b1;
 
             // Forward only from non-MMIO, non-SC stores with valid data whose
@@ -269,7 +295,9 @@ module sq_forwarding_unit #(
             // fail and write nothing, so its data must never reach a younger
             // load.
             if (sq_data_valid[i] && !sq_is_mmio[i] && !sq_is_sc[i] && !sq_is_zero[i] &&
-                ((store_byte_mask & load_byte_mask) == load_byte_mask)) begin
+                ((riscv_pkg::RVY && (sq_is_cap[i] || i_sq_check_cap)) ?
+                 (sq_is_cap[i] && i_sq_check_cap) :
+                 ((store_byte_mask & load_byte_mask) == load_byte_mask))) begin
               fwd_can_forward_mask[i] = 1'b1;
             end
           end
@@ -416,6 +444,24 @@ module sq_forwarding_unit #(
       cover_wrapped_winner :
       cover (i_sq_check_capture_valid && fwd_can_fwd && fwd_match_idx < i_sq_head_idx);
       cover_flush_cycle_capture : cover (i_flush_all && i_sq_check_capture_valid);
+    end
+  end
+`endif
+
+`ifndef SYNTHESIS
+  // RVY: a forward pairs a capability load with a capability store and a
+  // scalar load with a scalar store, never one with the other: no tag
+  // reaches a load from a scalar store, and no scalar load takes a granule.
+  if (riscv_pkg::RVY) begin : gen_rvy_cap_check
+    logic load_cap_q, winner_cap_q;
+    always_ff @(posedge i_clk) begin
+      if (i_sq_check_capture_valid) begin
+        load_cap_q   <= i_sq_check_cap;
+        winner_cap_q <= sq_is_cap[fwd_match_idx];
+      end
+      if (i_rst_n && o_sq_forward.can_forward) begin
+        p_cap_forward_pairs_like_widths : assert (load_cap_q == winner_cap_q);
+      end
     end
   end
 `endif

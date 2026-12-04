@@ -200,6 +200,11 @@ class SQInterface:
         self.dut.i_flush_after_head_commit.value = 0
         self.dut.i_sc_discard.value = 0
         self.dut.i_sc_discard_rob_tag.value = 0
+        # RVY capability marks: every allocation and probe is scalar unless a
+        # test says otherwise.
+        self.dut.i_alloc_cap.value = 0
+        self.dut.i_alloc_cap_2.value = 0
+        self.dut.i_sq_check_cap.value = 0
 
     # =========================================================================
     # Allocation

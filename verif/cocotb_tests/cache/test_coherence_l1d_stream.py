@@ -67,6 +67,8 @@ class StreamPrivate(Private):
         self.sc: tuple[int, int] | None = None
         self.training: set[int] = set()
         self.hints: set[int] = set()
+        # RVY: the tags of the sector's two granules in each grant sent.
+        self.grant_tags = 0
 
     def tid(self, ep: int) -> int:
         """Return the independently reserved home identity for this endpoint."""
@@ -330,7 +332,7 @@ class StreamPrivate(Private):
                 (self.p, request[2]),
                 (256, data),
                 (1, int(error)),
-                (CTAG_BITS, 0),
+                (CTAG_BITS, self.grant_tags),
             ),
         )
         await self.wait("o_g_ready")
@@ -3877,6 +3879,56 @@ async def single_load_grant_answers_on_acceptance(dut: Any) -> None:
     await b.tick(40)
     assert b.responses == [(3, b.word(address), 0)]
     await b.release(0)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test(skip=not RVY)
+@cocotb.parametrize(beside_miss=[False, True])
+async def acceptance_answer_takes_the_granule_from_its_grant(
+    dut: Any, beside_miss: bool
+) -> None:
+    """Return the other dword and the tag of the grant that answers on acceptance.
+
+    Every dword of the sector is read under every pair of tags, each from a
+    sector of its own, so the array and the last captured grant hold other
+    bytes. With beside_miss an older load stays outstanding.
+    """
+    b = StreamPrivate(dut)
+    if b.endpoints < (3 if beside_miss else 2):
+        return
+    await b.reset()
+    await b.set(i_read_ready=1)
+    if beside_miss:
+        await b.issue(7, 0x80010018)
+        await b.requests_at_least(1)
+    for case in range(16):
+        tags, dword = divmod(case, 4)
+        # 96 bytes apart: no three adjacent sectors train the prefetcher.
+        address = 0x80006000 + 96 * case + 8 * dword
+        index = len(b.requests)
+        await b.issue(case % 7, address)
+        await b.requests_at_least(index + 1)
+        b.grant_tags = tags
+        await b.send_grant(index)
+        for _ in range(50):
+            if b.get("grant_bypass"):
+                break
+            await b.tick()
+        else:
+            raise AssertionError("The grant did not answer on acceptance")
+        await b.tick()
+        assert b.get("o_read_valid") and not b.get("o_read_error")
+        assert b.get("o_read_id") == case % 7
+        answer = (b.get("o_read_data"), b.get("o_read_hi"), b.get("o_read_ctag"))
+        expected = (b.word(address), b.word(address ^ 8), tags >> (dword >> 1) & 1)
+        assert answer == expected, (hex(address), tags, answer, expected)
+        await b.tick(40)
+        await b.release(index)
+    if beside_miss:
+        await b.send_grant(0)
+        await b.tick(40)
+        await b.release(0)
+    assert len(b.responses) == 16 + beside_miss
     assert not b.get("o_fatal")
 
 

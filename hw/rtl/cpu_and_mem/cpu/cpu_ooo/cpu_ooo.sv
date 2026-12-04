@@ -289,6 +289,11 @@ module cpu_ooo #(
     // Cached write data is the SQ drain value or the AMO result on its single
     // launch cycle. Cached AMOs run at the ROB head.
     output logic [riscv_pkg::MemDataBits-1:0] o_data_mem_cached_wr_data,
+    // RVY: the cached write is a capability store of the 16-byte granule at
+    // its address, with its high dword and its tag (data_mem_request_router).
+    output logic o_data_mem_cached_wr_cap,
+    output logic [riscv_pkg::XLEN-1:0] o_data_mem_cached_wr_hi,
+    output logic o_data_mem_cached_wr_ctag,
     output logic o_data_mem_cached_read_enable,
     // The cached read enable split on its late term, the live LQ launch:
     // enable == (sel ? if_sel : if_clear), with early cofactors.
@@ -303,6 +308,9 @@ module cpu_ooo #(
     // of its own.
     output logic o_data_mem_cached_read_no_merge,
     input logic [riscv_pkg::MemDataBits-1:0] i_cached_read_data,
+    // RVY, with i_cached_read_data: the granule's other dword and its tag.
+    input logic [riscv_pkg::XLEN-1:0] i_cached_read_hi = '0,
+    input logic i_cached_read_ctag = 1'b0,
     input logic [riscv_pkg::CachedLoadSlotBits-1:0] i_cached_read_id,
     input logic i_cached_read_valid,
     input logic i_cached_read_error = 1'b0,
@@ -320,6 +328,13 @@ module cpu_ooo #(
     input logic i_uncached_read_valid = 1'b0,
     output logic o_uncached_read_ready,
     input logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data = '0,
+    // RVY: the capability-width uncached access (data_mem_request_router).
+    input logic [riscv_pkg::XLEN-1:0] i_uncached_read_hi = '0,
+    input logic i_uncached_read_ctag = 1'b0,
+    output logic o_uncached_read_cap,
+    output logic o_uncached_write_cap,
+    output logic [riscv_pkg::XLEN-1:0] o_uncached_write_hi,
+    output logic o_uncached_write_ctag,
     input logic [1:0] i_uncached_read_status = 2'b00,
     output logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en,
     output riscv_pkg::mem_size_e o_uncached_write_size,
@@ -2905,6 +2920,9 @@ module cpu_ooo #(
   logic sq_mem_write_is_mmio, sq_mem_write_buffered;
   // Registered SQ tier flag routes cached stores away from BRAM.
   logic sq_mem_write_is_cached;
+  // RVY capability width between the queues and the router.
+  logic sq_mem_write_cap, sq_mem_write_ctag, lq_mem_read_cap, lq_mem_read_ctag;
+  logic [riscv_pkg::XLEN-1:0] sq_mem_write_hi, lq_mem_read_hi;
   logic sq_mem_write_done;
   logic sq_mem_write_error;
   riscv_pkg::mem_size_e sq_mem_write_size;
@@ -3126,6 +3144,7 @@ module cpu_ooo #(
       .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .CMO_HOME(CMO_HOME),
       .MEM_RESPONSE_ERRORS(VARIABLE_UNCACHED),
+      .LOW_RAM_CAPS(VARIABLE_UNCACHED),
       .SPLIT_RS_DISPATCH(1'b1),
       .ENABLE_DISPATCH_DONE_REPAIR(1'b1),
       // u_dispatch never fires a slot-2 branch behind a slot-1 branch
@@ -3569,6 +3588,9 @@ module cpu_ooo #(
       .o_sq_mem_write_size(sq_mem_write_size),
       .o_sq_mem_write_is_mmio(sq_mem_write_is_mmio),
       .o_sq_mem_write_is_cached(sq_mem_write_is_cached),
+      .o_sq_mem_write_cap(sq_mem_write_cap),
+      .o_sq_mem_write_hi(sq_mem_write_hi),
+      .o_sq_mem_write_ctag(sq_mem_write_ctag),
       .i_sq_mem_write_done(sq_mem_write_done),
       .i_sq_mem_write_error(sq_mem_write_error),
       .o_uncached_store_pending(uncached_store_pending),
@@ -3579,10 +3601,13 @@ module cpu_ooo #(
       .o_lq_mem_addr_valid(lq_mem_addr_valid),
       .o_lq_mem_read_addr(lq_mem_read_addr),
       .o_lq_mem_read_size(lq_mem_read_size),
+      .o_lq_mem_read_cap(lq_mem_read_cap),
       .o_lq_mem_read_id(lq_mem_read_launch_id),
       .o_lq_mem_read_no_merge(lq_mem_read_no_merge),
       .o_lq_mem_read_is_mmio(lq_mem_read_is_mmio),
       .i_lq_mem_read_data(lq_mem_read_data),
+      .i_lq_mem_read_hi(lq_mem_read_hi),
+      .i_lq_mem_read_ctag(lq_mem_read_ctag),
       .i_lq_mem_read_valid(lq_mem_read_valid),
       .i_lq_mem_read_error(lq_mem_read_error),
       .i_lq_mem_read_is_cached(lq_mem_read_is_cached),
@@ -4986,6 +5011,9 @@ module cpu_ooo #(
       .i_sq_mem_write_size(sq_mem_write_size),
       .i_sq_mem_write_is_mmio(sq_mem_write_is_mmio),
       .i_sq_mem_write_is_cached(sq_mem_write_is_cached),
+      .i_sq_mem_write_cap(sq_mem_write_cap),
+      .i_sq_mem_write_hi(sq_mem_write_hi),
+      .i_sq_mem_write_ctag(sq_mem_write_ctag),
       .i_amo_mem_write_en(amo_mem_write_en),
       .i_amo_mem_write_addr(amo_mem_write_addr),
       .i_amo_mem_write_data(amo_mem_write_data),
@@ -4998,9 +5026,12 @@ module cpu_ooo #(
       .i_lq_mem_read_no_merge(lq_mem_read_no_merge),
       .i_lq_mem_read_size(lq_mem_read_size),
       .i_lq_mem_read_is_mmio(lq_mem_read_is_mmio),
+      .i_lq_mem_read_cap(lq_mem_read_cap),
       .i_sq_committed_empty(sq_committed_empty),
       .i_data_mem_rd_data(i_data_mem_rd_data),
       .i_cached_read_data(i_cached_read_data),
+      .i_cached_read_hi(i_cached_read_hi),
+      .i_cached_read_ctag(i_cached_read_ctag),
       .i_cached_read_id(i_cached_read_id),
       .i_cached_read_valid(i_cached_read_valid),
       .i_cached_read_error(i_cached_read_error),
@@ -5014,6 +5045,12 @@ module cpu_ooo #(
       .i_uncached_read_valid(router_i_uncached_read_valid),
       .o_uncached_read_ready(router_uncached_read_ready),
       .i_uncached_read_data,
+      .i_uncached_read_hi,
+      .i_uncached_read_ctag,
+      .o_uncached_read_cap,
+      .o_uncached_write_cap,
+      .o_uncached_write_hi,
+      .o_uncached_write_ctag,
       .i_uncached_read_status,
       .o_uncached_write_byte_en(router_uncached_write_byte_en),
       .o_uncached_write_size(router_uncached_write_size),
@@ -5029,6 +5066,9 @@ module cpu_ooo #(
       .o_data_mem_read_enable(router_data_mem_read_enable),
       .o_data_mem_cached_byte_wr_en(o_data_mem_cached_byte_wr_en),
       .o_data_mem_cached_wr_data(o_data_mem_cached_wr_data),
+      .o_data_mem_cached_wr_cap(o_data_mem_cached_wr_cap),
+      .o_data_mem_cached_wr_hi(o_data_mem_cached_wr_hi),
+      .o_data_mem_cached_wr_ctag(o_data_mem_cached_wr_ctag),
       .o_data_mem_cached_read_enable(o_data_mem_cached_read_enable),
       .o_data_mem_cached_read_sel(o_data_mem_cached_read_sel),
       .o_data_mem_cached_read_if_sel(o_data_mem_cached_read_if_sel),
@@ -5050,6 +5090,8 @@ module cpu_ooo #(
       .o_device_request_pending(lq_device_request_pending),
       .i_device_start_hold(device_start_hold),
       .o_lq_mem_read_data(lq_mem_read_data),
+      .o_lq_mem_read_hi(lq_mem_read_hi),
+      .o_lq_mem_read_ctag(lq_mem_read_ctag),
       .o_lq_mem_read_valid(lq_mem_read_valid),
       .o_lq_mem_read_error(lq_mem_read_error),
       .o_lq_mem_read_is_cached(lq_mem_read_is_cached),

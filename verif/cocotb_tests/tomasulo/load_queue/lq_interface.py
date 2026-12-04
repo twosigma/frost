@@ -241,6 +241,13 @@ class LQInterface:
         self.dut.i_sq_all_older_addrs_known.value = 0
         self.dut.i_sq_forward.value = 0
         self.dut.i_mem_read_data.value = 0
+        # RVY capability loads: none unless a test says otherwise.
+        self.dut.i_alloc_cap.value = 0
+        self.dut.i_alloc_cap_2.value = 0
+        self.dut.i_cache_invalidate_cap.value = 0
+        self.dut.i_addr_update_yauth.value = 0
+        self.dut.i_mem_read_hi.value = 0
+        self.dut.i_mem_read_ctag.value = 0
         self.dut.i_mem_read_valid.value = 0
         self.dut.i_mem_read_error.value = 0
         self.dut.i_mem_read_is_cached.value = 0

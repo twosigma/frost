@@ -2349,3 +2349,154 @@ async def test_eight_ready_replies_under_hits(dut: Any) -> None:
         await b.tick()
     assert sorted(returned[:8]) == sorted(returned[8:]) == list(range(8))
     assert not b.get("o_read_valid") and not b.get("rd_valid_q")
+
+
+async def load_granule(b: Private, address: int) -> tuple[int, int, int]:
+    """Read one dword and return it with the granule's other dword and tag."""
+    await b.set(
+        i_read_valid=1, i_read_id=1, i_read_kind=0, i_read_size=3, i_address=address
+    )
+    await b.tick()
+    await b.set(i_read_valid=0)
+    await b.wait("o_read_valid")
+    result = (b.get("o_read_data"), b.get("o_read_hi"), b.get("o_read_ctag"))
+    assert not b.get("o_read_error")
+    await b.set(i_read_ready=1)
+    await b.tick()
+    await b.set(i_read_ready=0)
+    return result
+
+
+async def store_capability(
+    b: Private, address: int, low: int, high: int, tag: int
+) -> None:
+    """Write one aligned 16-byte granule with its tag."""
+    await b.wait("o_store_ready")
+    await b.tick()
+    await b.set(
+        i_address=address,
+        i_write_mask=255,
+        i_write_data=low,
+        i_write_cap=1,
+        i_write_hi=high,
+        i_write_ctag=tag,
+    )
+    await b.tick()
+    await b.set(i_write_mask=0, i_write_cap=0, i_write_hi=0, i_write_ctag=0)
+    assert b.get("o_write_done")
+
+
+async def drain_stores(b: Private) -> None:
+    """Wait until every buffered store is installed."""
+    for _ in range(400):
+        if not b.get("o_pending_store"):
+            return
+        await b.tick()
+    raise AssertionError("buffered stores did not drain")
+
+
+@cocotb.test(skip=not RVY)
+async def capability_read_returns_other_dword_and_tag(dut: Any) -> None:
+    """Read a granule's other dword and tag; a scalar write clears the tag."""
+    b = Private(dut)
+    await b.reset()
+    for name in ("i_write_cap", "i_write_hi", "i_write_ctag"):
+        getattr(dut, name).value = 0
+    base = 0x80000000
+    pattern = int.from_bytes(bytes(range(32)), "little")
+    low0, high0 = 0x1111222233334444, 0x5555666677778888
+    low1, high1 = 0x9999AAAABBBBCCCC, 0xDDDDEEEEFFFF0001
+    # The first capability store acquires the sector; the second hits it.
+    await store_capability(b, base, low0, high0, 1)
+    await getm(b, base, pattern)
+    await store_capability(b, base + 16, low1, high1, 1)
+    await drain_stores(b)
+    # Each dword of a granule answers with the other dword and the tag.
+    assert await load_granule(b, base) == (low0, high0, 1)
+    assert await load_granule(b, base + 8) == (high0, low0, 1)
+    assert await load_granule(b, base + 16) == (low1, high1, 1)
+    assert await load_granule(b, base + 24) == (high1, low1, 1)
+    # One scalar byte in the low dword clears that granule's tag only.
+    await store(b, base, 0xA5, 1)
+    await drain_stores(b)
+    changed = (low0 & ~0xFF) | 0xA5
+    assert await load_granule(b, base) == (changed, high0, 0)
+    assert await load_granule(b, base + 16) == (low1, high1, 1)
+    # One scalar byte in the high dword clears the other granule's tag.
+    await store(b, base + 24, 0x5A << 56, 128)
+    await drain_stores(b)
+    changed_high = (high1 & ~(0xFF << 56)) | (0x5A << 56)
+    assert await load_granule(b, base + 16) == (low1, changed_high, 0)
+    # A capability store with tag 0 over a tagged granule leaves it untagged;
+    # one with tag 1 over an untagged granule tags it.
+    await store_capability(b, base, low1, high1, 1)
+    await store_capability(b, base + 16, low0, high0, 0)
+    await drain_stores(b)
+    assert await load_granule(b, base) == (low1, high1, 1)
+    assert await load_granule(b, base + 16) == (low0, high0, 0)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test(skip=not RVY)
+async def read_grant_delivers_the_line_tags(dut: Any) -> None:
+    """Check that a load that misses returns the tag its grant carries for its granule."""
+    b = Private(dut)
+    await b.reset()
+    address = 0x80000040
+    line = int.from_bytes(bytes(range(64, 96)), "little")
+    await b.set(
+        i_read_valid=1,
+        i_read_id=2,
+        i_read_kind=0,
+        i_read_size=3,
+        i_address=address + 16,
+    )
+    await b.tick()
+    await b.set(i_read_valid=0)
+    await b.wait("o_d_valid")
+    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
+    await b.set(i_d_ready=1)
+    await b.tick()
+    # The grant tags the upper granule of the sector only.
+    await b.set(
+        i_d_ready=0,
+        i_g_valid=1,
+        i_g=pack(
+            (3, 1),
+            (9, demand[1]),
+            (6, 0),
+            (b.p, address),
+            (256, line),
+            (1, 0),
+            (CTAG_BITS, 2),
+        ),
+    )
+    await b.wait("o_g_ready")
+    await b.tick()
+    await b.set(i_g_valid=0)
+    await b.wait("o_read_valid")
+    mask = (1 << 64) - 1
+    assert b.get("o_read_data") == (line >> 128) & mask
+    assert b.get("o_read_hi") == (line >> 192) & mask
+    assert b.get("o_read_ctag") == 1
+    await b.set(i_read_ready=1)
+    await b.tick()
+    await b.set(i_read_ready=0)
+    await b.wait("o_c_valid")
+    await b.set(i_c_ready=1)
+    await b.tick()
+    await b.set(
+        i_c_ready=0, i_u_valid=1, i_u=pack((9, demand[1]), (6, 0), (b.p, address))
+    )
+    await b.wait("o_u_ready")
+    await b.tick()
+    await b.set(i_u_valid=0)
+    await b.tick(4)
+    # The installed line answers from the array with the same tags.
+    assert await load_granule(b, address) == (line & mask, (line >> 64) & mask, 0)
+    assert await load_granule(b, address + 24) == (
+        (line >> 192) & mask,
+        (line >> 128) & mask,
+        1,
+    )
+    assert not b.get("o_fatal")

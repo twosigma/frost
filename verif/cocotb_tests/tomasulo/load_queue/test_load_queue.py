@@ -33,7 +33,7 @@ import pytest
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
 from cocotb_tests.byte_coverage import Cases
-from config import MASK32, MASK64, MASK_XLEN
+from config import MASK32, MASK64, MASK_XLEN, RVY
 
 from ..capacity import capacity_offers, check_capacity
 from .lq_interface import CACHED_BASE, LQInterface
@@ -456,6 +456,37 @@ async def test_buffered_word_hazards(dut: Any) -> None:
             dut.i_coherent_block_valid.value = 1
             req = await wait_for_mem_request(dut_if, max_cycles=12, quiet_cdb=True)
             assert req["en"] and req["addr"] == base + offset
+
+
+@cocotb.test(skip=not RVY)
+async def test_capability_load_waits_for_its_sector(dut: Any) -> None:
+    """Hold a capability load for a buffered store to any word of its sector."""
+    dut_if, _ = await setup(dut)
+    base = CACHED_BASE + 0x240
+    for word in range(8):
+        await dut_if.reset_dut()
+        dut.i_coherent_block_addr.value = base << (6 * 64)
+        dut.i_coherent_block_valid.value = 1 << 6
+        dut.i_coherent_block_word_mask.value = 1 << (6 * 8 + word)
+        dut_if.drive_rob_head_tag(1)
+        dut_if.drive_sq_all_older_known(True)
+        dut_if.drive_sq_forward(match=False, can_forward=False)
+        dut.i_alloc_cap.value = 1
+        dut_if.drive_alloc(1, size=MEM_SIZE_DOUBLE)
+        await dut_if.step()
+        dut_if.clear_alloc()
+        dut.i_alloc_cap.value = 0
+        dut_if.drive_addr_update(1, base)
+        await dut_if.step()
+        dut_if.clear_addr_update()
+        for _ in range(8):
+            await Timer(1, unit="ns")
+            assert not dut_if.read_mem_request()["en"], word
+            await dut_if.step()
+        dut.i_coherent_block_valid.value = 0
+        req = await wait_for_mem_request(dut_if, max_cycles=12, quiet_cdb=True)
+        assert req["en"] and req["addr"] == base
+        assert dut.o_mem_read_cap.value
 
 
 async def check_disjoint_reply(
@@ -6085,6 +6116,32 @@ async def test_probe_launch_clean_verdict_keeps_read(dut: Any) -> None:
     await accept_fu_complete(dut_if)
     await expect_no_completion(dut_if, 6)
     assert dut_if.empty
+
+
+@cocotb.test(skip=not (PROBE_LAUNCH and RVY))
+@cocotb.parametrize(cap=[False, True])
+async def test_probe_launch_after_a_block_store(dut: Any, cap: bool) -> None:
+    """Hold probe launches for a cbo.zero's twin; a capability store has none."""
+    dut_if, _ = await setup(dut)
+    dut_if.drive_sq_all_older_known(True)
+    dut_if.drive_sq_forward(match=False, can_forward=False)
+    block = CACHED_BASE + 0x7000
+    # The write to the block's lower sector enters the L1D's store buffer.
+    dut.i_cache_invalidate_valid.value = 1
+    dut.i_cache_invalidate_addr.value = block
+    dut.i_cache_invalidate_block.value = 1
+    dut.i_cache_invalidate_cap.value = int(cap)
+    dut.i_coherent_store_push.value = 1
+    dut.i_coherent_store_push_addr.value = block
+    await dut_if.step()
+    dut.i_cache_invalidate_valid.value = 0
+    dut.i_cache_invalidate_block.value = 0
+    dut.i_cache_invalidate_cap.value = 0
+    dut.i_coherent_store_push.value = 0
+    for _ in range(20):
+        await dut_if.step()
+    await stage_probed_dword_load(dut_if, rob_tag=5)
+    assert dut_if.read_mem_request()["en"] == cap
 
 
 @cocotb.test(skip=not PROBE_LAUNCH)

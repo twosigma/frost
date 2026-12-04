@@ -4,6 +4,13 @@ bmc_deep history
 cover history
 scan_bmc loads
 scan_cover loads
+# RVY: capability stores and loads free, with the capability lanes' tag
+# properties (gen_f_rvy_tag).
+rvy_bmc rvy
+rvy_cover rvy
+# RVY: the load verdict and the fill veto over the granule.
+rvy_scan_bmc rvy_loads
+rvy_scan_cover rvy_loads
 
 [options]
 bmc: mode bmc
@@ -17,15 +24,29 @@ scan_bmc: mode bmc
 scan_bmc: depth 2
 scan_cover: mode cover
 scan_cover: depth 10
+rvy_bmc: mode bmc
+rvy_bmc: depth 14
+rvy_cover: mode cover
+rvy_cover: depth 24
+rvy_scan_bmc: mode bmc
+rvy_scan_bmc: depth 2
+rvy_scan_cover: mode cover
+rvy_scan_cover: depth 10
 
 [engines]
 bmc: abc bmc3
 bmc_deep: abc dc2; bmc3 -c
 cover: smtbmc boolector
 loads: smtbmc boolector
+rvy_bmc: abc bmc3
+rvy_cover: smtbmc boolector
+rvy_loads: smtbmc boolector
 
 [script]
 loads: read -define WBUF_LOAD_SCAN_PROOF
+rvy_loads: read -define WBUF_LOAD_SCAN_PROOF
+rvy: verilog_defines -D FROST_RVY=1
+rvy_loads: verilog_defines -D FROST_RVY=1
 read -formal -sv riscv_pkg.sv store_wbuf.sv
 hierarchy -top store_wbuf
 script free_undefined.ys
@@ -35,6 +56,11 @@ history: select -assert-count 11 t:$check r:FLAVOR=cover %i
 loads: select -assert-count 6 t:$check r:FLAVOR=assert %i
 loads: select -assert-none t:$check r:FLAVOR=assume %i
 loads: select -assert-count 5 t:$check r:FLAVOR=cover %i
+rvy: select -assert-count 27 t:$check r:FLAVOR=assert %i
+rvy: select -assert-count 14 t:$check r:FLAVOR=cover %i
+rvy_loads: select -assert-count 7 t:$check r:FLAVOR=assert %i
+rvy_loads: select -assert-count 3 t:$check r:FLAVOR=assume %i
+rvy_loads: select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

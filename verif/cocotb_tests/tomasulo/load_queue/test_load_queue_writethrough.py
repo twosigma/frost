@@ -36,6 +36,8 @@ from .lq_model import (
     load_unit_model,
 )
 
+from config import RVY
+
 
 @cocotb.test()
 async def rejected_sc_invalidates_only_its_dword(dut: Any) -> None:
@@ -532,6 +534,32 @@ async def exclusion_vetoes(dut: Any) -> None:
             fault=2 if kind == "fault" else 0,
         )
         check_capture(dut, 3, False)
+
+
+@cocotb.test(skip=not RVY)
+async def capability_load_always_probes(dut: Any) -> None:
+    """Probe for every capability load: it reads two dwords, not one key's."""
+    interface, _ = await setup(dut)
+    for cap, keys, buffered, skip in (
+        (0, (1,), (), True),  # a dword load beside a store of the other dword
+        (1, (1,), (), False),  # the store writes the granule's high dword
+        (1, (2,), (), False),  # disjoint, but the shortcut is not for this width
+        (0, (), (1,), True),  # the same three with the store in the write buffer
+        (1, (), (1,), False),
+        (1, (), (2,), False),
+    ):
+        await interface.reset_dut()
+        live_stores(interface, *keys, buffered=buffered)
+        dut.i_alloc_cap.value = cap
+        interface.drive_alloc(3, size=MEM_SIZE_DOUBLE)
+        await interface.step()
+        interface.clear_alloc()
+        dut.i_alloc_cap.value = 0
+        await deliver_address(interface, 3, 0x5000)
+        check_capture(dut, 3, skip)
+        assert interface.read_mem_request()["en"] == skip
+        if not skip:
+            assert dut.o_sq_check_valid.value and dut.o_sq_check_cap.value
 
 
 @cocotb.test()

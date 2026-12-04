@@ -12,7 +12,7 @@ timeout 90
 smtbmc boolector
 
 [script]
-read -sv -D SYNTHESIS riscv_pkg.sv tomasulo_wrapper.sv issue_lane_tag_pair.sv
+read -sv -D SYNTHESIS riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv issue_lane_tag_pair.sv
 hierarchy -check -top issue_lane_tag_pair
 script free_undefined.ys
 select -assert-none t:*LUT*
@@ -21,7 +21,7 @@ rename -top generic_pair
 design -stash generic
 design -reset
 read_verilog -formal +/xilinx/cells_sim.v
-read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv tomasulo_wrapper.sv issue_lane_tag_pair.sv
+read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv issue_lane_tag_pair.sv
 read_verilog -formal -sv issue_lane_tag_bit_formal.sv
 design -copy-from generic -as generic_pair generic_pair
 hierarchy -check -top issue_lane_tag_bit_formal
@@ -36,6 +36,7 @@ select -assert-none t:$*ff* t:$*latch* t:$mem* a:init
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
 issue_lane_tag_pair.sv
 issue_lane_tag_bit_formal.sv
