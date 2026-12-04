@@ -59,8 +59,10 @@ module zvkt_vtox_formal #(
     wire in_idle = ov_state_q == OV_IDLE;
     wire in_check = ov_state_q == OV_CHK;
     wire in_capture = ov_state_q == OV_CAP_MV;
+    wire in_out = ov_state_q == OV_OUT;
   end
   logic accepted, captured, different, hazard_seen, port_seen, grant_wait_seen;
+  logic flush_wait_seen;
   logic [1:0] captured_sew;
   always_ff @(posedge i_clk) begin
     started <= 1'b1;
@@ -71,6 +73,7 @@ module zvkt_vtox_formal #(
       hazard_seen <= 1'b0;
       port_seen <= 1'b0;
       grant_wait_seen <= 1'b0;
+      flush_wait_seen <= 1'b0;
       captured_sew <= '0;
     end else begin
       if (gen_copy[0].ov_accept) begin
@@ -80,6 +83,7 @@ module zvkt_vtox_formal #(
         hazard_seen <= 1'b0;
         port_seen <= 1'b0;
         grant_wait_seen <= 1'b0;
+        flush_wait_seen <= 1'b0;
       end
       if (accepted && gen_copy[0].in_check) begin
         if (gen_copy[0].ov_hazard) hazard_seen <= 1'b1;
@@ -92,8 +96,19 @@ module zvkt_vtox_formal #(
       end
       if (captured && gen_copy[0].ov_complete.valid && !gen_copy[0].ov_done)
         grant_wait_seen <= 1'b1;
+      if (captured && gen_copy[0].in_out && i_flush_en && i_grant) flush_wait_seen <= 1'b1;
     end
     if (started && !i_rst) begin
+      if (i_flush_en) begin
+        p_flush_pause : assert (!gen_copy[0].ov_complete.valid && !gen_copy[0].ov_done);
+      end
+      if ($past(
+              !i_rst && !flush_spec_d1_q && !gen_copy[0].ov_partial_killed &&
+                i_flush_en && gen_copy[0].in_out
+          )) begin
+        p_flush_survivor : assert (gen_copy[0].in_out);
+        p_flush_payload : assert ($stable(gen_copy[0].ov_tag_q) && $stable(gen_copy[0].ov_res_q));
+      end
       assert (gen_copy[0].ov_state_q == gen_copy[1].ov_state_q);
       assert (gen_copy[0].backend_wr_mask_q == gen_copy[1].backend_wr_mask_q);
       assert (gen_copy[0].backend_push_d1_q == gen_copy[1].backend_push_d1_q);
@@ -121,6 +136,7 @@ module zvkt_vtox_formal #(
         cover (hazard_seen);
         cover (port_seen);
         cover (grant_wait_seen);
+        cover (flush_wait_seen);
       end
     end
   end

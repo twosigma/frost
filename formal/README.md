@@ -26,6 +26,8 @@ The off-head VMV.X.S target uses the `vec_unit.sv` region preserved in
 executable tokens match the production source. The formal runner enforces
 the same check, and each off-head task's CI reuse key includes both the
 production source and the projection checker.
+The target also checks that partial flushes pause completion and preserve older
+pending results, including a grant offered during the pause.
 
 The predictor comparisons use the `predictor_reference/` sources from commit
 `89670c4757ebcc7c2d84491b28caebd02a1ff4a8`. The reference keeps its own

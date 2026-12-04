@@ -43,6 +43,9 @@ remain symbolic. VRF port-4 data are free independently. An address comparison
 is qualified by a read request or another port owner because inactive addresses
 can contain uninitialized metadata. This boundary proves the local off-head
 path. Upstream allocation, VIQ, memory and arbitration remain outside it.
+The target also proves that a partial flush suppresses completion and retains
+an older pending result and its tag. Its covers include offering a grant during
+that pause and completing the retained result afterward.
 
 The scalar copies have independent source registers, immediate payload words
 (including the precomputed AUIPC address), and shift-amount hints. Multiply
