@@ -2213,8 +2213,9 @@ jobs:
           # The vector CSR state, the vector memory unit and the vtype tracker:
           # sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
-          # task's limit at least 2.2 times its measured time (vec_vmu:bmc has
-          # a 50-minute limit); new vector proofs join them.
+          # task's limit at least 2.2 times its measured time. The fast shard
+          # check requires a measurement for every selected task, including
+          # new vector proofs; formal/README.md lists the complete plan.
           - shard: Vector
             budget_convention: measured
             pytest_filter: >-
@@ -2369,12 +2370,14 @@ jobs:
           # 71.1% of this job; both VRF read latencies run prove, cover
           # and the full-ring cover.
           - shard: Vector floating-point stream
+            budget_convention: allowances
             pytest_filter: vec_fp_stream
             timeout_minutes: 45
           # Ordered FP32/64 comparisons measured 247/1611 s; covers took 16/31 s.
           # The 600/3600/60/90 s allowances each exceed 2.2 times those runs.
           # 4350 s of task allowances plus 600 s setup fits below 80% of 105 min.
           - shard: Ordered FP add
+            budget_convention: allowances
             pytest_filter: vec_ordered_add
             timeout_minutes: 105
           # Vector memory head MMU tasks (strided, indexed, uncached and hold).

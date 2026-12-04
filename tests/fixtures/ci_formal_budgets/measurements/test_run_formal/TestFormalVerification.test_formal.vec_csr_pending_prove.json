@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_csr_pending_prove]": {
+    "seconds": 16.87,
+    "source": "local-vector-csr-pending"
+  }
+}

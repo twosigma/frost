@@ -28,7 +28,11 @@ import pytest
 from _pytest.mark.expression import Expression
 
 from ci_matrix import WORKFLOW, workflow_jobs
-from ci_sim_models import DOWNLOAD_RETRY_DELAYS, DOWNLOAD_TIMEOUT_SECONDS
+from ci_sim_models import (
+    DOWNLOAD_RETRY_DELAYS,
+    DOWNLOAD_TIMEOUT_SECONDS,
+    DOWNLOAD_WORKERS,
+)
 from ci_sim_plan import plan
 from ci_verilator import TOGGLE_BUDGET_FILE, VERILATOR_MATRIX, job_matrix
 from real_program_limits import real_program_cycle_limit
@@ -53,6 +57,7 @@ VECTOR_SHARDS = frozenset(
         "Vector programs, memory and strides",
         "Vector crypto interrupts",
         "Vector programs, scalar comparisons",
+        "Vector programs, CSR ordering",
     }
 )
 SPLIT_DEFAULT_SHARDS = frozenset(
@@ -63,6 +68,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "Vector programs, memory and strides",
         "Vector programs",
         "Vector programs, scalar comparisons",
+        "Vector programs, CSR ordering",
         "NIC stress",
         "Memory stress",
     }
@@ -496,7 +502,10 @@ def test_simulator_download_retries_fit_setup_budgets(
         )
         allowance = min(600, fetch.get("timeout-minutes", 10) * 60)
         for label, selection in shards.items():
-            worst_case = len(selection.get("artifacts", [])) * per_artifact
+            worst_case = (
+                ceil(len(selection.get("artifacts", [])) / DOWNLOAD_WORKERS)
+                * per_artifact
+            )
             assert worst_case < allowance, (job, label, worst_case, allowance)
 
 
@@ -573,6 +582,7 @@ def test_recorded_program_measurements_retain_allowance(
     budgets: dict[str, Any],
 ) -> None:
     """Keep recorded local and hosted measurements below their planned allowances."""
+    measured_tiers: dict[str, set[str]] = {}
     for record in budgets["local_measurements"] + budgets["hosted_measurements"]:
         multiplier = record["allowance_multiplier"]
         assert multiplier >= 2.2
@@ -581,6 +591,9 @@ def test_recorded_program_measurements_retain_allowance(
             assert budgets["case_seconds"][tier][record["program"]] >= ceil(
                 multiplier * measured_s
             ), (record["program"], tier, measured_s)
+            measured_tiers.setdefault(record["program"], set()).add(tier)
+    for program in ("vec_csr_order_test_v256", "vec_alloc_fault_test_v256"):
+        assert measured_tiers.get(program) == {"bram", "ddr"}, program
 
 
 def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:

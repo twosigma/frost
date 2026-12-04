@@ -58,3 +58,14 @@ compares the arithmetic and valid schedule with the reference `vec_fma` add
 operation over all operand encodings and legal rounding modes within its stated
 bound, and `formal/vec_fp_stream.sby` proves that the executor keeps one sum
 addition in flight and feeds it the previous active element's rounded result.
+
+Retired CSR effects stay pending through every queued and active FP owner,
+including the registered exception pulse after the last owner releases its
+writes. A younger independent FP instruction preserves the active effect
+bits. The pending status clears on the first edge that observes an idle
+executor with no new admission; register-write ownership still comes from
+the FP contexts, so a completed destination does not wait for unrelated work.
+`vec_fp_vmu_v*` checks an exceptional FMA, a flag-free broadcast and a second
+exceptional FMA in sequence with two live owners. `vec_csr_pending` composes
+the production retired queue and effect tracking with `vec_fp_contexts` and
+proves pending coverage through overlap, final flags, drain and reset.

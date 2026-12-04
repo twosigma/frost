@@ -1893,7 +1893,10 @@ ordered and unordered sums, including widening forms, admit only after older FP
 work completes and hold younger independent work until their own write. The
 `vec_fp_vmu_v*` benches check independent progress and conflicting load/store
 masks, plus a scalar read waiting for its FP destination while unrelated FP
-work continues. These composed checks run at VLEN 128, 256 and 512.
+work continues. A directed sequence overlaps an NV-raising FMA, a flag-free
+broadcast and an OF/NX-raising FMA, checking ordered completion, CSR-pending
+coverage and release after drain. These composed checks run at VLEN 128, 256
+and 512.
 The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
 netlist's stage-9 right-shift amount against signed integer arithmetic for
 FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
@@ -2894,7 +2897,7 @@ and Fast Python Tests jobs locally.
 | Formal verification | The jobs cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. The L1D scripted and free control checks, the four-way hit-port array check, the two stream payload checks, the ownership covers and the grant turn cover have dedicated jobs. The hart maintenance job groups its two hart proofs with the store-free L1D control BMC and the independent stream payload proof. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build; QEMU boots with 256 MiB and with 3 GiB to check Linux memory use above 4 GiB |
-| Coverage | One job merges coverage from 35 jobs into a report |
+| Coverage | One job merges coverage from 38 jobs into a report |
 
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
@@ -2907,7 +2910,10 @@ once in the run. The workflow derives them from the selected shards, registry
 arguments, coverage and toggle modes, visibility, retirement-trace and thread
 settings, random-start mode, clock selection and memory geometry. Jobs that use
 the same set of small benches download those executables together. A
-configuration used once builds in its test job.
+configuration used once builds in its test job. Consumers download at most two
+independent bundles concurrently. Each keeps its existing transfer timeout
+and retry backoffs; the setup budget counts the required pairs of transfers,
+and any failed transfer prevents publishing the local selection.
 
 Simulator downloads make up to three attempts per artifact, each limited to
 40 seconds, with 5- and 10-second backoffs after transfer errors or timeouts.

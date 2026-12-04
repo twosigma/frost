@@ -271,7 +271,8 @@
       "vec_crypto_irq_test_v128": 4517,
       "vec_alloc_fault_test_v256": 800,
       "rva23_priv_test": 3000,
-      "rva23_vm_test": 3000
+      "rva23_vm_test": 3000,
+      "vec_csr_order_test_v256": 2400
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -495,9 +496,10 @@
       "zicbop_test": 90,
       "zihpm_test": 36,
       "vec_crypto_irq_test_v128": 2981,
-      "vec_alloc_fault_test_v256": 600,
+      "vec_alloc_fault_test_v256": 650,
       "rva23_priv_test": 3000,
-      "rva23_vm_test": 3000
+      "rva23_vm_test": 3000,
+      "vec_csr_order_test_v256": 1800
     }
   },
   "job_overhead_seconds": {
@@ -548,7 +550,8 @@
       "Zicboz pages": 225,
       "Vector crypto interrupts": 600,
       "Vector programs, scalar comparisons": 500,
-      "RVA23 privilege properties": 600
+      "RVA23 privilege properties": 600,
+      "Vector programs, CSR ordering": 600
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -586,7 +589,8 @@
       "Zicboz eviction": 136,
       "Zicboz pages": 154,
       "Vector crypto interrupts": 600,
-      "RVA23 privilege properties": 600
+      "RVA23 privilege properties": 600,
+      "Vector programs, CSR ordering": 600
     }
   },
   "capped_plan_seconds": {
@@ -654,6 +658,32 @@
       "measured_seconds": {
         "bram": 266.36,
         "ddr": 242.259
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "dc548db4c64bf0f06be18a8e0402168f1efebfa1",
+      "test_source_sha256": {
+        "sw/apps/vec_alloc_fault_test/main.c": "8335df1b97bcfd8b9485337f96f3cb8c19acab6ed90923ddd11e094de73af37b"
+      },
+      "description": "Complete container run including the simulator build; BRAM runs twice after reset and DDR runs once. Planned seconds retain at least a 2.2x allowance.",
+      "program": "vec_alloc_fault_test_v256",
+      "measured_seconds": {
+        "bram": 325,
+        "ddr": 292
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "dc548db4c64bf0f06be18a8e0402168f1efebfa1",
+      "test_source_sha256": {
+        "sw/apps/vec_csr_order_test/main.c": "0aff23f4e9ec94d62736d7542983c38741d7e6c2fd8ffca76c87d042c65ed356"
+      },
+      "description": "Complete container runs including simulator builds, one execution on each memory tier. Planned seconds retain at least a 2.2x allowance.",
+      "program": "vec_csr_order_test_v256",
+      "measured_seconds": {
+        "bram": 1081,
+        "ddr": 818
       },
       "allowance_multiplier": 2.2
     }

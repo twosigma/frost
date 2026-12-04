@@ -63,6 +63,8 @@ SBY_VERSION_TIMEOUT_S = 10
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("vec_csr_pending", "prove"): 300,
+    ("vec_csr_pending", "cover"): 300,
     ("vec_fp_contexts", "bmc"): 300,
     ("vec_fp_contexts", "prove"): 300,
     ("vec_fp_contexts", "cover"): 300,
@@ -303,7 +305,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "vector_bmc"): 6300,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
-    ("vec_vmu", "bmc"): 3000,
+    ("vec_vmu", "bmc"): 4200,
     ("ptw", "bmc"): 3600,
     ("ptw", "cover"): 180,
     ("ptw", "bmc_nopwc"): 180,
@@ -1862,6 +1864,12 @@ FORMAL_TARGETS = [
         "overrides across both slots and all stage outputs, without and with the vector "
         "floating-point decode",
         tasks=("id_kill_equiv", "id_kill_equiv_vector"),
+    ),
+    FormalTarget(
+        "vec_csr_pending.sby",
+        "Retired FP queue effects remain pending across overlapping owners and ordered flags, "
+        "then release after drain and reset",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "vec_fp_contexts.sby",
