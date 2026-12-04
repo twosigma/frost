@@ -63,6 +63,8 @@ SBY_VERSION_TIMEOUT_S = 10
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("rob_empty_status", "prove"): 60,
+    ("rob_empty_status", "cover"): 60,
     ("vec_vmu", "cover"): 360,
     ("vec_vmu", "cover_bmc"): 360,
     ("vec_vtype_tracker", "bmc"): 300,
@@ -1589,6 +1591,12 @@ FORMAL_TARGETS = [
         "rob_retire_ready.sby",
         "ROB retirement eligibility and head masks match the reference",
         tasks=("prove",),
+    ),
+    FormalTarget(
+        "rob_empty_status.sby",
+        "ROB registered empty status equals the pointers after allocation, "
+        "retirement, recovery and wrap",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "fetch_error_ownership.sby",

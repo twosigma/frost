@@ -1203,6 +1203,8 @@
   "rob_alloc_lvt:prove": ["design 0 read 2: read -formal -DSYNTHESIS -DROB_ALLOC_LVT_LOCAL_PROOF -sv reorder_buffer.sv"],
   "rob_bypass_control:bmc": ["design 0 read 2: read -formal -DSYNTHESIS -DROB_BYPASS_CONTROL_LOCAL_PROOF -sv reorder_buffer.sv"],
   "rob_control_next:bmc": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DROB_CONTROL_NEXT_LOCAL_PROOF -sv reorder_buffer.sv"],
+  "rob_empty_status:cover": ["design 0 read 1: read -formal -DSYNTHESIS -DROB_EMPTY_STATUS_LOCAL_PROOF -sv riscv_pkg.sv", "design 0 read 2: read_verilog -formal -DSYNTHESIS -DROB_EMPTY_STATUS_LOCAL_PROOF -sv reorder_buffer.sv"],
+  "rob_empty_status:prove": ["design 0 read 1: read -formal -DSYNTHESIS -DROB_EMPTY_STATUS_LOCAL_PROOF -sv riscv_pkg.sv", "design 0 read 2: read_verilog -formal -DSYNTHESIS -DROB_EMPTY_STATUS_LOCAL_PROOF -sv reorder_buffer.sv"],
   "rob_link_dispatch:p00": ["design 0 read 1: read -sv -DSYNTHESIS -DROB_LINK_DISPATCH_LOCAL_PROOF riscv_pkg.sv dispatch.sv"],
   "rob_link_dispatch:p01": ["design 0 read 1: read -sv -DSYNTHESIS -DROB_LINK_DISPATCH_LOCAL_PROOF riscv_pkg.sv dispatch.sv"],
   "rob_link_dispatch:p10": ["design 0 read 1: read -sv -DSYNTHESIS -DROB_LINK_DISPATCH_LOCAL_PROOF riscv_pkg.sv dispatch.sv"],

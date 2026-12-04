@@ -1361,7 +1361,7 @@ convention (b) budgets; their hang backstops are not summed as a job plan.
 | Memory management | 59 | 3,115 | 5,760 | 120 |
 | Load queue blocks | 78 | 2,690 | 5,040 | 105 |
 | Block proofs | 30 | 5,459 | 10,080 | 210 |
-| Other tasks | 326 | 6,657 | 11,040 | 230 |
+| Other tasks | 328 | 6,670 | 11,040 | 230 |
 
 The former combined floating-point and vector memory job recorded 8,253
 seconds for 65 cases, or 8,853 seconds with setup, under a 210-minute limit.
@@ -2119,6 +2119,7 @@ count.
 | `decoded_exception_classes` | Twelve-cycle composition of the production decoded queue, its producer register and instruction-class function, with VECTOR off/on. Only the first edge is reset; arbitrary later reset, flush, stall, pop and producer data. Classes equal the current valid output packet, including bypass and full-queue pops. Covers reach a full pop, a flush with valid output, and a nonzero-vstart exception class |
 | `rob_control_next` | Per-entry valid, done, exception, and replay next state equals the reference indexed writes, including allocation coinciding with completion or commit, and stale tags |
 | `rob_retire_ready` | Per-entry retirement eligibility (completion, two-wide, misprediction) equals the selected-field expressions, and both head masks stay one-hot; unbounded, assuming an initial reset |
+| `rob_empty_status` | The production registered empty output equals the binary pointer comparison after every accepted allocation and retirement width, full or partial recovery, and pointer wrap. The unbounded proof keeps the production pointer and status updates, cuts the accepted widths, and assumes only their slot-order and flush contracts plus an initial reset; occupancy is unconstrained. Two covers reach wrap to empty and simultaneous two-wide allocation and retirement. Both tasks have 60 seconds and run in Other tasks. The full `reorder_buffer` BMC also checks the output against the pointers. |
 | `rob_retire_stall` | Retirement strobes and every performance event equal a reference built from the serializer's full commit stall |
 | `rob_start_cofactor` | CSR and xRET start signals equal the reference equations, the head mask stays one-hot, and CSR and xRET entries never take the CDB bypass; unbounded. Assumes an initial reset |
 | `trap_unit` | Traps, interrupts, xRETs, and debug entry: mutual exclusion, priority (debug over M over S), current pending/enable/delegation for each winning cause (including LCOFI), targets, nothing taken while the pipeline is stalled, and waiting for committed stores to drain; the split trap-entry target and take outputs equal the reference ones. Assumes the start events are mutually exclusive. `prove` shows that `csr_file`'s entry enables equal the take and steering outputs, that the CSR entry enables and the assist start built with the re-entry inhibit at their last level equal their plain forms, and that a post-CSR selection refresh cannot consume an architectural interrupt, from arbitrary state. Once an exception has been latched, the trap value, which applies the pointer-masking transform after its registers, equals a reference that latches the transformed value on the same edges; unbounded in `prove` |
