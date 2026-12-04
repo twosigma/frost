@@ -51,6 +51,7 @@ from typing import Any, TextIO
 from config import XLEN
 from real_program_limits import real_program_cycle_limit
 from cocotb_tests.calibration_trace import CalibrationTrace
+from cocotb_tests.capture_service import CaptureServiceMonitor
 from cocotb_tests.cpu_structs import (
     COMMIT_FIELDS,
     FROM_EX_FIELDS,
@@ -3224,6 +3225,11 @@ async def run_until_complete(
     coremark_retire_slot2_pc_sig = None
     # The performance model's calibration trace (calibration_trace.py), None
     # unless FROST_CALIBRATION_TRACE_PATH asks for this run.
+    capture_service = (
+        CaptureServiceMonitor(dut, app_name, _load_symbol_machine_code)
+        if os.environ.get("FROST_CAPTURE_SERVICE_CHECK") == "1"
+        else None
+    )
     calibration = CalibrationTrace.from_environment(
         dut,
         app_name=app_name,
@@ -5058,6 +5064,8 @@ async def run_until_complete(
                         f"a0_tag={_read_int(rat_a0_tag_sig)}"
                     )
 
+        if capture_service is not None:
+            capture_service.sample(cycle)
         if calibration is not None:
             calibration.sample(cycle)
 
@@ -5749,6 +5757,8 @@ async def run_until_complete(
         )
     if calibration is not None:
         calibration.finish(uart_monitor.get_output())
+    if capture_service is not None:
+        capture_service.finish()
 
 
 async def run_uart_echo_interaction(
