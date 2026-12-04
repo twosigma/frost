@@ -1202,8 +1202,8 @@ empty, and since only the head fills it, it stays empty for this
 instruction's retirement; and every older arithmetic instruction has left
 the queue, so none waits to be ordered behind the descriptor. The span then
 arms, publishes its range, completes and retires while older vector work
-still executes, and its descriptor launches once the memory unit is idle and
-the registered reservations of older executing arithmetic no longer meet its
+still executes. Its descriptor waits until the memory unit can accept another
+command and the registered reservations of older executing arithmetic no longer meet its
 register group (read or written for a load, written for a store). The cycle
 after an arithmetic issue is also excluded, because its registers reach the
 registered reservations a cycle later. Prepared success,

@@ -1353,6 +1353,9 @@ in the memory unit at once, arithmetic to overwrite a store's source
 registers once the store has captured them, and a copy loop's load to start
 beside the previous strip's posted store, with a load of a just-stored
 sector and two stores to one sector in the same program.
+An FP divide case holds both memory contexts live across a flush, checks CSR
+pending through the flag pulse, and verifies both the posted store's captured
+bytes and the subsequent FP result.
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page
