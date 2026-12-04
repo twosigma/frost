@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_slot2_sources]": {
+    "seconds": 206.4,
+    "source": "recorded-local"
+  }
+}

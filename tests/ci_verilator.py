@@ -227,8 +227,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[pause_test] or [ras_slot_bench] or [ras_repair_bench]",
         },
-        # Vector memory programs, crypto interrupts and scalar comparisons have
-        # dedicated shards. The remaining vec_ names share the arithmetic shard.
+        # Vector memory programs, CSR ordering, crypto interrupts and scalar
+        # comparisons have dedicated shards. Other vec_ names share a shard.
         {
             "name": "Real Programs (Vector programs, memory and strides)",
             "coverage": ["bram"],
@@ -237,8 +237,14 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_state_test] or [vec_order_test_v256] or [vec_mem_test_v256] or "
                 "[vec_index_test_v256] or [vec_ff_test_v256] or "
                 "[vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_debug_partial]"
+                "[vec_vstart_irq_test_v256] or [vec_debug_partial]"
             ),
+        },
+        {
+            "name": "Real Programs (Vector programs, CSR ordering)",
+            "coverage": ["bram"],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[vec_csr_order_test_v256]",
         },
         {
             "name": "Real Programs (Vector programs)",
@@ -248,8 +254,10 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
                 "[vec_mem_test_v256] or [vec_index_test_v256] or [vec_ff_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_debug_partial] or [vec_crypto_irq_test_v128] or "
-                "[vec_crypto_irq_test_v256] or [vec_perf_bench_v or [vec_string_)"
+                "[vec_vstart_irq_test_v256] or [vec_debug_partial] or "
+                "[vec_csr_order_test_v256] or "
+                "[vec_crypto_irq_test_v128] or [vec_crypto_irq_test_v256] or "
+                "[vec_perf_bench_v or [vec_string_)"
             ),
         },
         {

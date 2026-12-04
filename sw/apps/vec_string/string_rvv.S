@@ -17,10 +17,10 @@
 
     .text
 
-// void *memcpy_rvv_layout(void *dst, const void *src, size_t n)
-    .globl  memcpy_rvv_layout
-    .type   memcpy_rvv_layout, @function
-memcpy_rvv_layout:
+// void *memcpy_rvv(void *dst, const void *src, size_t n)
+    .globl  memcpy_rvv
+    .type   memcpy_rvv, @function
+memcpy_rvv:
     mv      a3, a0
 1:  vsetvli t0, a2, e8, m8, ta, ma
     vle8.v  v0, (a1)
@@ -30,14 +30,14 @@ memcpy_rvv_layout:
     add     a3, a3, t0
     bnez    a2, 1b
     ret
-    .size   memcpy_rvv_layout, . - memcpy_rvv_layout
+    .size   memcpy_rvv, . - memcpy_rvv
 
-// void *memmove_rvv_layout(void *dst, const void *src, size_t n)
-    .globl  memmove_rvv_layout
-    .type   memmove_rvv_layout, @function
-memmove_rvv_layout:
+// void *memmove_rvv(void *dst, const void *src, size_t n)
+    .globl  memmove_rvv
+    .type   memmove_rvv, @function
+memmove_rvv:
     sub     t1, a0, a1
-    bgeu    t1, a2, memcpy_rvv_layout      // dst - src >= n (unsigned): a forward copy is safe
+    bgeu    t1, a2, memcpy_rvv      // dst - src >= n (unsigned): a forward copy is safe
     add     t2, a0, a2              // overlapping with dst above src: copy backward
     add     t3, a1, a2
 1:  vsetvli t0, a2, e8, m8, ta, ma
@@ -48,12 +48,12 @@ memmove_rvv_layout:
     sub     a2, a2, t0
     bnez    a2, 1b
     ret
-    .size   memmove_rvv_layout, . - memmove_rvv_layout
+    .size   memmove_rvv, . - memmove_rvv
 
-// void *memset_rvv_layout(void *dst, int c, size_t n)
-    .globl  memset_rvv_layout
-    .type   memset_rvv_layout, @function
-memset_rvv_layout:
+// void *memset_rvv(void *dst, int c, size_t n)
+    .globl  memset_rvv
+    .type   memset_rvv, @function
+memset_rvv:
     mv      a3, a0
 1:  vsetvli t0, a2, e8, m8, ta, ma
     vmv.v.x v0, a1
@@ -62,7 +62,7 @@ memset_rvv_layout:
     sub     a2, a2, t0
     bnez    a2, 1b
     ret
-    .size   memset_rvv_layout, . - memset_rvv_layout
+    .size   memset_rvv, . - memset_rvv
 
 #ifdef VSTR_STABLE_LAYOUT
 #include "string_layout.inc"
@@ -211,13 +211,14 @@ strlen_rvv_bulk:
     andi    t0, a3, 7
     bnez    t0, .Llen_align_start
     li      t1, -1
+    li      t2, 11
 .Llen_words:
-    .rept 11
     ld      t0, 0(a3)
     orc.b   t0, t0
     bne     t0, t1, .Llen_word_found
     addi    a3, a3, 8
-    .endr
+    addi    t2, t2, -1
+    bnez    t2, .Llen_words
     sub     t0, a3, a0
     li      t1, 128
     sub     t0, t1, t0
@@ -249,6 +250,7 @@ strlen_rvv_bulk:
     j       .Llen_align
 .Llen_aligned:
     li      t1, -1
+    li      t2, 11
     j       .Llen_words
 .Llen_scalar_found:
     sub     a0, a3, a0
@@ -283,14 +285,14 @@ strchr_rvv_bulk:
     addi    a0, a0, 1
     j       .Lchr_align
 .Lchr_words:
-    li      t2, -1
     .rept 11
     ld      t0, 0(a0)
     xor     t1, t0, a2
     orc.b   t1, t1
     orc.b   t0, t0
     and     t1, t1, t0
-    bne     t1, t2, .Lchr_word_found
+    not     t1, t1
+    bnez    t1, .Lchr_word_found
     addi    a0, a0, 8
     .endr
     sub     t0, a0, a3
@@ -309,7 +311,6 @@ strchr_rvv_bulk:
     li      t0, 128
     j       .Lchr_strip
 .Lchr_word_found:
-    not     t1, t1
     ctz     t2, t1
     srli    t2, t2, 3
 .Lchr_found:

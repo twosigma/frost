@@ -49,7 +49,11 @@ CROSSOVER_NAMES = frozenset(
     )
     for size in (16, 32, 64)
 )
-BOUNDED_NAMES = CROSSOVER_NAMES
+BOUNDED_NAMES = frozenset(
+    f"{routine}_{size}"
+    for routine in ("memcpy", "memset", "memmove")
+    for size in (16, 32, 64)
+)
 EARLY_EXIT_BOUND = 32
 PROTECTED_VARIANTS = frozenset(
     {
@@ -82,7 +86,7 @@ class Counts:
 
 
 def read_baseline(text: str) -> dict[Pair, Counts]:
-    """Read the frozen main measurements, also used as the workload roster."""
+    """Read historical counts and admitted workloads used as the gate roster."""
     raw = json.loads(text)
     if raw.get("schema_version") != 2:
         raise ValueError("unsupported vector performance baseline schema")
@@ -211,6 +215,17 @@ def parse_output(
     return result
 
 
+def combine_rosters(
+    baseline: dict[Pair, Counts], added: dict[Pair, Counts]
+) -> dict[Pair, Counts]:
+    """Retain both histories when main admits an existing added workload strictly."""
+    overlap = baseline.keys() & added.keys()
+    if any(baseline[pair].loses for pair in overlap):
+        raise ValueError("overlapping baseline workloads must strictly beat scalar")
+    # Main's admitted counts take precedence; the added snapshot stays immutable.
+    return added | baseline
+
+
 def check_output(
     output: str,
     width: int,
@@ -223,11 +238,9 @@ def check_output(
     if baseline is None:
         baseline = read_baseline((ROOT / BASELINE).read_text())
         crossovers = read_baseline((ROOT / ADDED_BASELINE).read_text())
-        if baseline.keys() & crossovers.keys():
-            raise ValueError("added names must be new strict pairs")
         if exceptions is None:
             exceptions = read_exceptions((ROOT / KNOWN_SLOWER).read_text(), baseline)
-        baseline |= crossovers
+        baseline = combine_rosters(baseline, crossovers)
         if variants is None:
             variants = read_variants((ROOT / VARIANTS).read_text())
         if not PROTECTED_VARIANTS <= variants | {name for name, _ in baseline}:
@@ -329,6 +342,14 @@ def check_history(base_ref: str | None = None, *, root: Path = ROOT) -> None:
             raise ValueError(
                 "initial measurements and workload coverage must be retained"
             )
+        new_losses = {
+            pair for pair in baseline.keys() - prior.keys() if baseline[pair].loses
+        }
+        if new_losses:
+            raise ValueError(
+                "new baseline workloads must strictly beat scalar: "
+                f"{sorted(new_losses)}"
+            )
     if previous_text is not None:
         require_shrink(
             current, read_exceptions(previous_text, baseline, historical=True)
@@ -344,8 +365,7 @@ def check_history(base_ref: str | None = None, *, root: Path = ROOT) -> None:
         raise ValueError("additional known-slower lists are forbidden")
     if (root / ADDED_BASELINE).exists():
         crossovers = read_baseline((root / ADDED_BASELINE).read_text())
-        if crossovers.keys() & baseline.keys():
-            raise ValueError("added names must be new strict pairs")
+        combine_rosters(baseline, crossovers)
         cross_prior = _blob(root, revision, ADDED_BASELINE)
         if cross_prior is not None:
             prior_rows = read_baseline(cross_prior)

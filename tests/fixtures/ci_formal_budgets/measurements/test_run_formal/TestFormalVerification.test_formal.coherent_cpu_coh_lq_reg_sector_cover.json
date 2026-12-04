@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_reg_sector_cover]": {
+    "seconds": 143,
+    "source": "local-proof-additions"
+  }
+}

@@ -46,6 +46,7 @@ PROGRAMS = (
     "vec_smoke",
     "vec_ldst",
     "vec_string",
+    "vec_string_sweep",
     "vec_dot_int",
     "vec_dot_fp",
     "vec_crypto",
@@ -133,7 +134,7 @@ def test_string_shards_preserve_every_case(tmp_path: Path) -> None:
 
     def cases(name: str, flags: str) -> tuple[Counter[int], Counter[str]]:
         output = build_and_run(
-            "vec_string",
+            "vec_string_sweep",
             128,
             128,
             tmp_path / name,

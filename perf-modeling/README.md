@@ -33,8 +33,9 @@ This directory provides a **fast, cycle-approximate architectural performance mo
      generic line caches, so DDR forecasts need calibration against the
      coherent path.
 
-4. **Zero RTL Modifications**:
-   - Strictly modeling software. All synthesizable RTL in `hw/rtl/` remains 100% untouched.
+4. **Optional RTL Observations**:
+   - The model runs independently of RTL. Memory captures add seven observations
+     under `PERF_COUNTERS`; default elaborations preserve the existing behavior.
 
 ---
 
@@ -45,6 +46,7 @@ perf-modeling/
 ├── frost_perf_model.py          # Unified architectural model (CLI: run, memory-run, replay, explore, sweep, audit, selftest, report)
 ├── memory_workloads.py          # Address and dependency generators for the DDR benchmark kernels
 ├── board_workloads.py           # Loop bodies of the board memory benchmarks behind a board data set
+├── capture_workloads.py         # Paired streams, dependent chases and row/bank access patterns
 ├── README.md                    # This document
 ├── docs/
 │   ├── rtl_correlation_guide.md # Comprehensive guide for RTL correlation and trace capture
@@ -403,6 +405,10 @@ F1 validation preserves older parcels. Refills retain predictor results and
 accept on the returning-data cycle. BRAM cache hits supply a window in one cycle; a 256-line direct cache
 services misses through the shared SoC local port.
 
+The replay still packs fixed eight-byte windows. It does not model the RTL's
+short window at a fetch line's last word or the following four-byte step,
+so use RTL measurements to assess the gain from odd-word entry realignment.
+
 Recorded F0, PD direction/backing/ITTAGE, and execution decisions determine
 when the correct-path successor can be fetched. Execution recovery waits for
 the branch's dependencies and the RTL stage-2/registered-recovery path. The replay does
@@ -601,3 +607,40 @@ The CPU-clock cases are controlled ablations of the current implementation, with
 - The memcpy comparison remains unresolved: 94.1 against 172.3 MB/s, or -45.36%. Shared lookup occupancy and room produce 91.4 MB/s (-46.93%); enabling hints is not an accepted correction. The residual audit specifies the missing executable and paired memory/protocol captures needed to identify the cause.
 - Local BRAM service takes two cycles. CI adds eight cycles outside port occupancy to preserve the measured ten-cycle dependent alias chase; the placement of these intermediate pipeline stages remains approximate.
 - Synthetic workloads retain a one-cycle dependent L0 hit abstraction. Binary-bound BRAM replay uses the measured three-cycle dependent path.
+
+### Memory capture kernels
+
+`capture_workloads.py` mirrors `sw/apps/copy_pair` and `sw/apps/dram_timing`:
+physical regions, scaling, opaque-zero chase dependencies, unscaled line
+offsets, row permutations and seven-load bank groups. `build_capture` emits
+one window's operations. `build_preparation(ProgramBuilder, name, shift)`
+returns named preparation phases. Execute each phase's `operations` on the
+same hierarchy and drain the store queue, miss records, fills and DDR writes
+before the next phase; retirement alone is insufficient. The L2 chase starts
+with clean priming, then a warm pass. A second half includes priming and the
+first half, each followed by a drain. The executable also reads counters
+between halves; these are separate windows with retained cache contents,
+not a continuous stream. Do not concatenate preparation and measured work
+in one operation list or substitute a checkerboard of dirty cache lines.
+Seven-bank and one-bank groups change rows on every bank access, across all
+scales, while preserving seven distinct L1 sets and unique lines. `dma_schedule` describes each window's
+single-transfer or periodic traffic and mandatory final abort/drain. Periodic
+traffic uses 2,048-byte bursts every 131,072 cycles, preserving the former
+average byte rate with fewer interrupts. The burst shape is part of the
+workload. Qualification requires a whole-interrupt window bound below 0.5%
+and a bound per complete interrupt period at most 0.4%, reserving 20% for
+service variation across L38/L80/L160. See the program README for the measured
+reason for this schedule; it is not a fitted service parameter.
+The periodic executable now reports a firmware deadline-to-resume bound in
+`CAPTURE_DUTY`. Its checkpoints and accounting are included in the measured
+workload. Earlier executables with only `isr_cycles` cannot establish native
+whole-interrupt duty. Repetition groups separate the observation methods.
+Executing those schedules requires a DMA-capable model; the current model
+cannot predict the DMA cases. The scalar arithmetic is representative;
+replay the captured executable for instruction-exact comparisons.
+
+`DdrConfig.write_latency_cycles` independently selects the behavioral
+controller's write-response service. `None`, the default, uses
+`latency_cycles` and preserves existing configurations. Neither field is
+fitted by these workload generators. Full-line-store and DMA mechanisms must
+be validated separately before interpreting write/copy and DMA predictions.

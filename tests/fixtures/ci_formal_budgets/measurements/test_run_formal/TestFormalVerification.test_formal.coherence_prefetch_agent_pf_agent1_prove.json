@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_prefetch_agent_pf_agent1_prove]": {
+    "seconds": 20.29,
+    "source": "ci-46098319719"
+  }
+}

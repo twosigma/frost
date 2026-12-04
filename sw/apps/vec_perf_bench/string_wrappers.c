@@ -40,16 +40,14 @@ bulk:
 VSTR_EARLY void strlen_v(void)
 {
     /* These buffers are separate; start the result store before the load. */
-    __asm__ goto(".Lvstr_out%=: auipc a4, %%pcrel_hi(vstr_output)\n\t"
-                 "sd zero, %%pcrel_lo(.Lvstr_out%=)(a4)\n\t"
-                 ".Lvstr_input%=: auipc a3, %%pcrel_hi(vstr_text)\n\t"
-                 "lbu a5, %%pcrel_lo(.Lvstr_input%=)(a3)\n\t"
-                 "beqz a5, 1f\n\t"
-                 "j %l[bulk]\n\t"
-                 "1:"
+    __asm__ goto(".Lvstr_out%=: auipc a5, %%pcrel_hi(vstr_output)\n\t"
+                 "sd zero, %%pcrel_lo(.Lvstr_out%=)(a5)\n\t"
+                 ".Lvstr_input%=: auipc a5, %%pcrel_hi(vstr_text)\n\t"
+                 "lbu a5, %%pcrel_lo(.Lvstr_input%=)(a5)\n\t"
+                 "bnez a5, %l[bulk]"
                  :
                  :
-                 : "a3", "a4", "a5", "memory"
+                 : "a5", "memory"
                  : bulk);
     return;
 bulk:
@@ -57,7 +55,35 @@ bulk:
 }
 VSTR_EARLY void strchr_v(void)
 {
-    const char *p = strchr_rvv((char *) vstr_text, 'z');
+    register unsigned long first __asm__("a5");
+    register unsigned long result __asm__("a0");
+    register unsigned long out_base __asm__("a4");
+    /* Prepare the output address alongside the input load. The shared store
+     * and return fit within the first fetch line for hits and empty inputs. */
+    __asm__ goto(".Lvstr_search_in%=: auipc a5, %%pcrel_hi(vstr_text)\n\t"
+                 ".Lvstr_search_out_base: auipc a4, %%pcrel_hi(vstr_output)\n\t"
+                 "lbu a5, %%pcrel_lo(.Lvstr_search_in%=)(a5)\n\t"
+                 "li a1, 122\n\t"
+                 "li a0, 1\n\t"
+                 "beq a5, a1, %l[found]"
+                 : "=r"(first), "=r"(result), "=r"(out_base)
+                 :
+                 : "a1", "memory"
+                 : found);
+    __asm__ goto("j %l[bulk]" : : : "memory" : bulk);
+found:
+    /* This relocation uses the address established above. */
+    __asm__ volatile("sd %0, %%pcrel_lo(.Lvstr_search_out_base)(%1)"
+                     :
+                     : "r"(result), "r"(out_base)
+                     : "memory");
+    return;
+bulk:
+    if (!first) {
+        result = 0;
+        goto found;
+    }
+    const char *p = first ? strchr_rvv_bulk((char *) vstr_text, 'z') : NULL;
     vstr_output.u64[0] = p ? (uint64_t) (p - (char *) vstr_text + 1) : 0;
 }
 #undef VSTR_EARLY

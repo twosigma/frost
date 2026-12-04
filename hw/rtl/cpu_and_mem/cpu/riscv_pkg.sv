@@ -2295,9 +2295,9 @@ package riscv_pkg;
   typedef struct packed {
     logic [XLEN-1:0] program_counter;
     instr_t instruction;
-    // Bubble marker: id_stage treats instruction as NOP. Also consumed by
-    // frontend_validity_tracker for slot 1. Separate from instruction data
-    // for timing.
+    // Packet validity: when set, every other field is unspecified. ID selects
+    // NOP and ignores status; PD redirect/history and frontend_validity_tracker
+    // qualify payload with this bit. Only this packet control needs reset.
     logic inject_nop;
     // Original instruction size before RVC decompression.
     logic is_compressed;
@@ -2479,6 +2479,31 @@ package riscv_pkg;
     // vector memory table is full
     logic is_vmem;
   } id_dispatch_ctrl_t;
+
+  // Instruction-only vector exception classes. Carry these with the decoded
+  // bundle; vill, LMUL legality and vstart are still sampled at dispatch.
+  // Bits 0/1/2 request vill/arithmetic/nonzero-vstart checks respectively.
+  function automatic logic [2:0] vector_exception_checks(input from_id_to_ex_t d,
+                                                         input logic vector_enabled);
+    logic arithmetic, extract_int, extract_fp, restart_forbidden;
+    arithmetic = (d.instruction_operation == riscv_pkg::VARITH) ||
+        (d.instruction_operation == riscv_pkg::VARITH_X) ||
+        (vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_F) ||
+                            (d.instruction_operation == riscv_pkg::VARITH_C)));
+    extract_int = d.instruction_operation == riscv_pkg::VTOX;
+    extract_fp = vector_enabled && (d.instruction_operation == riscv_pkg::VTOF);
+    restart_forbidden =
+        (arithmetic && !(vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_C) ||
+          ((d.insn_bits[31:27] == 5'b00110) && (d.insn_bits[13:12] == 2'b10)))) &&
+         !((d.insn_bits[14:12] == 3'b011 && d.insn_bits[31:26] == 6'h27) ||
+           ((d.insn_bits[14:12] == 3'b110 ||
+             (vector_enabled && d.insn_bits[14:12] == 3'b101)) &&
+            d.insn_bits[31:26] == 6'h10))) ||
+        (extract_int && d.insn_bits[19:15] != 0);
+    vector_exception_checks = {
+      restart_forbidden, arithmetic || extract_fp, arithmetic || extract_int || extract_fp
+    } & {3{!d.is_fetch_fault && !d.is_illegal_instruction}};
+  endfunction
 
   // Control-flow feedback consumed by the front-end.
   typedef struct packed {

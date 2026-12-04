@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_twin_dmmu_twin]": {
+    "seconds": 141.26,
+    "source": "ci-46807564232"
+  }
+}

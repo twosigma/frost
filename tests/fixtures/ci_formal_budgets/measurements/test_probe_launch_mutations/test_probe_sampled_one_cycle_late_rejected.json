@@ -1,0 +1,6 @@
+{
+  "tests/test_probe_launch_mutations.py::test_probe_sampled_one_cycle_late_rejected": {
+    "seconds": 128.76,
+    "source": "ci-46749865194"
+  }
+}

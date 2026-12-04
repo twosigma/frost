@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_alloc_parallel_bmc4]": {
+    "seconds": 5.35,
+    "source": "ci-46098319719"
+  }
+}

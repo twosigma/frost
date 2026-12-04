@@ -129,12 +129,6 @@ def check(reference: Path, candidate: Path) -> dict:
         "unchanged_function_bodies": unchanged,
         "string_section_address": hex(start),
         "string_section_bytes": size,
-        "integer_section_address": hex(new_sections[".text.vdot_acc2"][0])
-        if ".text.vdot_acc2" in new_sections
-        else None,
-        "integer_section_bytes": new_sections[".text.vdot_acc2"][2]
-        if ".text.vdot_acc2" in new_sections
-        else 0,
         "failures": [],
     }
 

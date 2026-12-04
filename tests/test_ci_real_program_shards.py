@@ -50,6 +50,7 @@ VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
     {
         "Vector programs",
         "Vector programs, memory and strides",
+        "Vector programs, CSR ordering",
         "Vector crypto interrupts",
         "Vector programs, scalar comparisons",
     }
@@ -60,6 +61,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "ISA, NAPOT and pointer masking",
         "Runtime and other",
         "Vector programs, memory and strides",
+        "Vector programs, CSR ordering",
         "Vector programs",
         "Vector programs, scalar comparisons",
         "NIC stress",
@@ -237,11 +239,11 @@ def test_string_correctness_runs_every_piece_at_every_width(
         for width in (128, 256, 512):
             name = part.test_name(width)
             config = TEST_REGISTRY[name]
-            assert config.app_name == "vec_string" and config.include_in_pytest
+            assert config.app_name == "vec_string_sweep" and config.include_in_pytest
             env = dict(config.extra_env)
             assert env["EXTRA_CFLAGS"] == part.cflags
             assert env["FROST_VERILATOR_THREADS"] == str(STRING_SIM_THREADS)
-            assert real_program_cycle_limit("vec_string", env) == part.max_cycles
+            assert real_program_cycle_limit("vec_string_sweep", env) == part.max_cycles
             assert budgets["case_seconds"]["bram"][name] == part.allowance_seconds
 
 
@@ -613,6 +615,27 @@ def test_recorded_program_measurements_retain_allowance(
             assert budgets["case_seconds"][tier][record["program"]] >= ceil(
                 multiplier * measured_s
             ), (record["program"], tier, measured_s)
+
+
+def test_local_program_measurements_keep_allowance(budgets: dict[str, Any]) -> None:
+    """Retain at least 2.2 times every recorded complete program run."""
+    measured_tiers: dict[str, set[str]] = {}
+    for run in budgets["local_measurements"]:
+        program = run["program"]
+        multiplier = run["allowance_multiplier"]
+        assert multiplier >= 2.2, program
+        for tier, measured_s in run["measured_seconds"].items():
+            assert measured_s > 0, (program, tier)
+            allowance_s = budgets["case_seconds"][tier][program]
+            assert allowance_s >= ceil(multiplier * measured_s), (
+                program,
+                tier,
+                measured_s,
+                allowance_s,
+            )
+            measured_tiers.setdefault(program, set()).add(tier)
+    for program in ("vec_csr_order_test_v256", "vec_alloc_fault_test_v256"):
+        assert measured_tiers.get(program) == {"bram", "ddr"}, program
 
 
 def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:

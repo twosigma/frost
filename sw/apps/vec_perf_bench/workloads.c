@@ -43,7 +43,8 @@ static union {
 static size_t length;
 
 void *memcpy_rvv(void *, const void *, size_t);
-void *memcpy_m8_rvv(void *, const void *, size_t);
+/* The shared byte-copy implementation already uses e8/m8 strips. */
+void *memcpy_m8_rvv(void *, const void *, size_t) __asm__("memcpy_rvv");
 void *memmove_rvv(void *, const void *, size_t);
 void *memset_rvv(void *, int, size_t);
 int memcmp_rvv(const void *, const void *, size_t);
@@ -1172,6 +1173,24 @@ __asm__(".weak compare_v, strlen_v, strchr_v, strcpy_v\n"
         ".set vstr_output, output\n"
         ".set vstr_length, length\n");
 
+/* Keep the additional first-hit rows outside the original code/data slots. */
+static const char first_names[3][16] __attribute__((section(".vstr_early.names"))) = {
+    "strchr_first_16", "strchr_first_32", "strchr_first_64"};
+
+static __attribute__((noinline, section(".vstr_early.workloads"))) unsigned bench_first_hits(void)
+{
+    for (unsigned i = 0; i < 3; i++) {
+        length = (size_t) 16 << i;
+        memset(text, 'a', sizeof text);
+        text[length] = 0;
+        text[0] = 'z';
+        bench_pair(first_names[i], strchr_s, strchr_v, &output, 8, 0);
+    }
+    text[0] = 0;
+    strchr_v();
+    return bench_failures() + (output.u64[0] != 0);
+}
+
 unsigned bench_workloads(void)
 {
     for (size_t i = 0; i < N; i++) {
@@ -1381,5 +1400,5 @@ unsigned bench_workloads(void)
     bench_pair("memcmp_last_64", compare_s, compare_v, &output, 8, 0);
     text[63] = 'z';
     bench_pair("strchr_last_64", strchr_s, strchr_v, &output, 8, 0);
-    return bench_failures();
+    return bench_first_hits();
 }

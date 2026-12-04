@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[data_mem_response_mux_generic64]": {
+    "seconds": 0.79,
+    "source": "ci-46098319719"
+  }
+}

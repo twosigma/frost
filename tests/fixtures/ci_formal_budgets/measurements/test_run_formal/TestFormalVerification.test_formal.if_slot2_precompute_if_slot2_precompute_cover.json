@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_cover]": {
+    "seconds": 9.86,
+    "source": "ci-46807564232"
+  }
+}
