@@ -10633,7 +10633,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Tomasulo integration with contended SC and FP results, single-bus dispatch, "
             "dispatch done repair, MEM and FP issue checks and in-order dual retirement"
         ),
-        verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
+        # --assert compiles the wrapper's immediate assertions (the CDB value
+        # checks among them); without it Verilator drops them.
+        verilator_extra_args=("--assert", "-GENABLE_DISPATCH_DONE_REPAIR=1"),
     ),
     "tomasulo_issue_default": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_issue_default",
