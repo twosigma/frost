@@ -29,6 +29,6 @@ override EXTRA_CFLAGS += -DVSTR_STABLE_LAYOUT
 override EXTRA_LDFLAGS += -Wl,-u,compare_v_layout,-u,strlen_v_layout,-u,strchr_v_layout,-u,strcpy_v_layout
 include ../../common/common.mk
 ifeq ($(MEM_CONFIG),ddr)
-DDR_SPLIT_SECTIONS += .text.vstr_early
+DDR_SPLIT_SECTIONS += .text.vstr_early .text.vdot_acc2
 $(EXECUTABLE_ELF_FILE): ../../common/link_ddr.ld
 endif

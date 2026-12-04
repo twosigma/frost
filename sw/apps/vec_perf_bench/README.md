@@ -125,6 +125,13 @@ alternate strips between lane accumulators, add those vectors, then reduce
 active lanes in order from +0. Conversion variants keep one accumulator when
 m4 exhausts the register file.
 
+The i16 widening dot uses m4 inputs and m8 products, reduced into a 64-bit
+seed without narrowing a partial sum. Wrapping alternatives retain two lane
+sums. Complete aligned strip pairs can use whole-register loads; partial
+inputs retain bounded element loads. The original integer entries keep
+their sizes and dispatch to bodies in `.text.vdot_acc2`, after a fixed reserve
+following the string section. Other code and data addresses remain fixed.
+
 GEMM tiles four output rows at m2/m4 and two at m8, sharing each B strip while
 preserving each output's k-order FMA chain. FP setup and coefficient
 broadcasts move outside strip loops where registers permit. The m4 polynomial

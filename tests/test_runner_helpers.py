@@ -1134,7 +1134,9 @@ def test_single_run_entries_are_the_ones_tests_readme_lists() -> None:
     assert set(re.findall(r"`([a-z0-9_]+)`", table)) == single
     # The bounded string programs are one family, named by pattern in the table.
     strings = {
-        name for name in test_run_cocotb.TEST_REGISTRY if name.startswith("vec_string_")
+        name
+        for name, config in test_run_cocotb.TEST_REGISTRY.items()
+        if config.app_name == "vec_string_sweep"
     }
     assert strings == {
         part.test_name(vlen)

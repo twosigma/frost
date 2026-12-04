@@ -1887,9 +1887,9 @@ this runs in the Fast Python job and needs no vector hardware.
 The registry runs vector programs at each vector length as
 `vec_<program>_v<VLEN>`, for example
 `./scripts/frost.py cocotb vec_smoke_v128` (`VLEN` 128, 256 or 512).
-The `vec_smoke`, `vec_ldst`, `vec_dot_int`, `vec_dot_fp`, `vec_crypto` and
-`vec_zvbb` bring-up sweeps are command-line entries. String correctness instead
-uses the regular-CI partitions listed above; for example,
+The `vec_smoke`, `vec_ldst`, `vec_string`, `vec_dot_int`, `vec_dot_fp`,
+`vec_crypto` and `vec_zvbb` bring-up programs are command-line entries. The
+complete string sweep uses the regular-CI partitions listed above; for example,
 `./scripts/frost.py cocotb vec_string_aligned_copy_v512`.
 Vector loads and stores
 reach low BRAM, device windows, and Svpbmt NC/IO pages as well as cached DDR,

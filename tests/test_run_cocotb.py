@@ -7324,6 +7324,7 @@ VECTOR_BRING_UP_PROGRAMS = {
         50_000_000,
         "",
     ),
+    "vec_string": ("vector string routines", 180_000_000, "-DVT_QUICK"),
     "vec_dot_int": (
         "integer dots, grouped strips and independent accumulators",
         90_000_000,
