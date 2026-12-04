@@ -2238,6 +2238,9 @@ instance. Slang receives an explicit
 arguments: its importer rejects their packed filename parameters without
 that conversion. The initial blocks and circuit expressions remain in the
 comparison. Source line directives preserve the original file identities.
+Relative source paths in hierarchy metadata are resolved against the
+elaborator's working directory, independently of the project root used to
+classify sources. Absolute source paths are not rebased.
 
 Preparation saves both complete RTLIL designs, hierarchy metadata and native
 parameter records. It walks both instance graphs together, rejecting added,
