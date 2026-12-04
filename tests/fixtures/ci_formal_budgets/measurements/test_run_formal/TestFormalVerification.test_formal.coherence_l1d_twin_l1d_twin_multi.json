@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_twin_l1d_twin_multi]": {
+    "seconds": 105.02,
+    "source": "ci-46807564232"
+  }
+}

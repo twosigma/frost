@@ -51,6 +51,7 @@ from typing import Any, TextIO
 from config import XLEN
 from real_program_limits import real_program_cycle_limit
 from cocotb_tests.calibration_trace import CalibrationTrace
+from cocotb_tests.capture_service import CaptureServiceMonitor
 from cocotb_tests.cpu_structs import (
     COMMIT_FIELDS,
     FROM_EX_FIELDS,
@@ -3224,6 +3225,11 @@ async def run_until_complete(
     coremark_retire_slot2_pc_sig = None
     # The performance model's calibration trace (calibration_trace.py), None
     # unless FROST_CALIBRATION_TRACE_PATH asks for this run.
+    capture_service = (
+        CaptureServiceMonitor(dut, app_name, _load_symbol_machine_code)
+        if os.environ.get("FROST_CAPTURE_SERVICE_CHECK") == "1"
+        else None
+    )
     calibration = CalibrationTrace.from_environment(
         dut,
         app_name=app_name,
@@ -5058,6 +5064,8 @@ async def run_until_complete(
                         f"a0_tag={_read_int(rat_a0_tag_sig)}"
                     )
 
+        if capture_service is not None:
+            capture_service.sample(cycle)
         if calibration is not None:
             calibration.sample(cycle)
 
@@ -5749,6 +5757,8 @@ async def run_until_complete(
         )
     if calibration is not None:
         calibration.finish(uart_monitor.get_output())
+    if capture_service is not None:
+        capture_service.finish()
 
 
 async def run_uart_echo_interaction(
@@ -5871,6 +5881,13 @@ async def test_real_program(dut: Any) -> None:
             )
         )
 
+    latency_watch = None
+    if os.environ.get("FROST_VEC_IRQ_LATENCY") == "1":
+        from cocotb_tests.vec_irq_latency import VectorIrqLatency
+
+        latency_watch = VectorIrqLatency(dut, cpu_clock(dut), app_name)
+        cocotb.start_soon(latency_watch.run())
+
     # Optional trap and MRET hang diagnostics.
     if os.environ.get("FROST_WEDGE_MONITOR") == "1":
         cocotb.start_soon(wedge_monitor(dut, uart_monitor))
@@ -5953,7 +5970,9 @@ async def test_real_program(dut: Any) -> None:
     if app_name == "vec_crypto_irq_test":
         from cocotb_tests.vector.crypto_irq_watch import CryptoIrqWatch
 
-        crypto_watch = CryptoIrqWatch(dut)
+        crypto_watch = CryptoIrqWatch(
+            dut, _load_symbol_ranges(list(CryptoIrqWatch.GATE_NAMES), app_name)
+        )
         cocotb.start_soon(crypto_watch.run())
 
     # The architecture-test runner names the low-BRAM bytes that hold the
@@ -6083,6 +6102,8 @@ async def test_real_program(dut: Any) -> None:
         if cmo_watch is not None:
             cmo_watch.verify()
 
+    if latency_watch is not None:
+        latency_watch.verify()
     uart_monitor.stop()
     if line_monitor is not None:
         line_monitor.stop()

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_coh_array_select56_prove]": {
+    "seconds": 1.48,
+    "source": "ci-46098319719"
+  }
+}

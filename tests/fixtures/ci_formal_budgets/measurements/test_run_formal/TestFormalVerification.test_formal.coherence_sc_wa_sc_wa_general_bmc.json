@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_general_bmc]": {
+    "seconds": 847,
+    "source": "local-proof-additions"
+  }
+}

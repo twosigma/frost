@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_ppn_equiv_cover]": {
+    "seconds": 189,
+    "source": "local-dmmu-ppn"
+  }
+}

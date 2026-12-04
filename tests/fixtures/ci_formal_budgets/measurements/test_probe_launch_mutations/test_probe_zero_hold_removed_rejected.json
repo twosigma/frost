@@ -1,0 +1,6 @@
+{
+  "tests/test_probe_launch_mutations.py::test_probe_zero_hold_removed_rejected": {
+    "seconds": 44.1,
+    "source": "ci-46749865194"
+  }
+}

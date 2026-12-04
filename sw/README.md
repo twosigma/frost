@@ -43,7 +43,7 @@ any of them rebuilds.
 | `OPT_LEVEL` | `-O3` | Optimization level |
 | `UNROLL_LOOPS` | `-funroll-loops` | Set empty to disable loop unrolling |
 | `MABI` | `lp64d` | ABI |
-| `FPGA_CPU_CLK_FREQ` | `322265625` | CPU clock in Hz; the FPGA loader sets it from the board, or from `FROST_CPU_CLK_HZ` for a [divided-clock build](../fpga/README.md#divided-clock-builds) such as `161132812` |
+| `FPGA_CPU_CLK_FREQ` | `sw/common/common.mk` default | CPU clock in Hz; the FPGA loader sets it from the board, or from `FROST_CPU_CLK_HZ` for a [divided-clock build](../fpga/README.md#divided-clock-builds) |
 | `FROST_DEBUG` | `0` | `1` builds with `-Og -g3` for source debugging |
 | `FROST_DEBUG_FRAME_POINTER` | `1` | Keep frame pointers in debug C builds |
 | `APP_TUNE_FLAGS` | empty | Compiler flags placed after the defaults, so they override them |
@@ -242,10 +242,10 @@ Library limits:
   returns `NULL` for zero-size, overflowing, or oversized requests without
   consuming heap.
 - `rdcycle()`, `rdtime()`, and `rdinstret()` return the low 32 bits, and the
-  `*64()` forms read the whole counter. The low word of `cycle` wraps after
-  about 13.3 seconds at 322.265625 MHz. RV64 has no `cycleh`-style CSRs, and
-  reading one traps. `time` reads `mtime`, which software can rewrite and
-  simulation can speed up, so measure intervals with `cycle`.
+  `*64()` forms read the whole counter; use the 64-bit forms for long intervals
+  so 32-bit wrap does not corrupt measurements. RV64 has no `cycleh`-style
+  CSRs, and reading one traps. `time` reads `mtime`, which software can rewrite
+  and simulation can speed up, so measure intervals with `cycle`.
 
 ## Testing and debugging
 
@@ -339,6 +339,8 @@ can be debugged and where each one first stops.
 | `vec_state_test/` | Vector state: with `VEC_VLEN` set, `mstatus.VS` reset to Off, vector CSR and memory accesses illegal while it is Off, `vlenb`, `vl` and `vtype` reset values, `vstart` width, `vxrm`/`vxsat`/`vcsr` aliasing, VS Dirty and SD on writes but not on reads, the `sstatus.VS` view, illegal writes to `vl`, `vtype` and `vlenb`, and `vill`, low-BRAM alignment, and unmapped access-fault checks on vector memory forms; with `VEC_VLEN=0`, a core without the vector unit |
 | `vec_vsetvl_test/` | `vsetvli`, `vsetivli` and `vsetvl` across `VLEN` 128, 256 and 512: `rd`, `vl`, `vtype` and `vstart` against a reference model, `vl`-preserving forms, `VS` Dirty, and the `VS`-Off trap |
 | `vec_arith_test/` | Single-width vector integer arithmetic, logical, shift, min/max, compare, mask-scalar (`vmv.x.s`, `vcpop.m`, `vfirst.m`) and Zvbb instructions checked by algebraic identities |
+| `vec_alloc_fault_test/` | Full-core completion and precise illegal-instruction traps for allocation-faulted `VARITH`, `VARITH_C`, `VARITH_F`, `VTOX`, and `VTOF` instructions under reset `vill`, nonzero `vstart`, SEW 8, and reserved `frm` |
+| `vec_csr_order_test/` | CSR reads, write-after-write clears, rounding-mode snapshots, and status-bit updates ordered against queued vector work |
 | `vec_order_test/` | Vector stores followed by instruction fences, translation fences, and the SoC DMA START doorbell; concurrent DMA copies and vector loads/stores on shared and separate lines |
 | `vec_mem_test/` | Unit-stride, whole-register and mask vector loads and stores across `VLEN` 128, 256 and 512 in cached DDR: all widths and legal EMULs across sector, line and page boundaries, masking, `vstart`, tail undisturbed, zero-active pointers, `mstatus.VS`, head legality, ordering after older scalar stores, holds on younger overlapping scalar loads and stores, and fence/atomic waits, Zicbom/Zicboz, Sv39 `MPRV` faults and demand-paging resumption, speculative squashes, misaligned scalar interleaving, and timer interrupts |
 | `vec_crypto_exec_test/` | Known register images for AES encrypt and decrypt rounds, both AES key schedules, SHA-256 and SHA-512, GHASH, GMUL and carry-less multiply. Checks restart, precise illegal-instruction traps, group capacity, VS Off and FS independence at each vector length. Register images use cached DDR in both linker layouts. |
@@ -420,6 +422,7 @@ can be debugged and where each one first stops.
 | `pause_test/` | `pause` (`0x0100000F`) retires without draining committed stores, while `fence r,0` and the other FENCE encodings next to it wait for the drain |
 | `pde_return_hazard/` | A return value computed from `s1` just before the epilogue restores `s1` (Linux `pde_subdir_find` shape) |
 | `perf_off_test/` | Core built without profiling counters: `mperf*` CSRs read zero and ignore writes, while `cycle` and `instret` count |
+| `ssstateen_test/` | Smstateen/Ssstateen reset and WARL masks, M/S/U access with all CSR write forms, independent state gates, AIA selectors, absent H/high halves and denied-access side effects |
 | `imsic_csr_test/` | Smaia and Ssaia select legality, indirect registers, write-intent claims, virtual pending aliases, and major-interrupt priority |
 | `imsic_msi_test/` | MSI stores in both byte orders, ignored access sizes, translated accesses, delivery masks, thresholds, WFI and trap claims |
 | `imsic_aplic_coexist_test/` | UART and DMA direct delivery at reset and supervisor direct delivery alongside machine MSIs, locked MSI destinations and APLIC forwarding |

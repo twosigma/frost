@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[l2tlb_bmc]": {
+    "seconds": 355.13,
+    "source": "ci-46807564232"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_divide_gate_prove]": {
+    "seconds": 2.43,
+    "source": "ci-46098319719"
+  }
+}

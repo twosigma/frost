@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_bank_coh_store_bank_class_bmc]": {
+    "seconds": 1262.4,
+    "source": "ci-46807564232"
+  }
+}

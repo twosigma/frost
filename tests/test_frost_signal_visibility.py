@@ -2459,3 +2459,15 @@ def test_device_shield_stall_trips_the_shield_check(tmp_path: Path) -> None:
     ), output
     assert "interrupt shield waited" not in output, output
     assert "the external window store completed" not in output, output
+
+
+@pytest.mark.cocotb
+@pytest.mark.slow
+@pytest.mark.parametrize("phase", ("debug", "step"))
+def test_completion_owner_catches_dropped_dispatch(tmp_path: Path, phase: str) -> None:
+    """Debug execution and an unfinished step still require physical owners."""
+    returncode, output = _run_negative_probe(tmp_path, f"completion_owner_drop_{phase}")
+    assert returncode != 0, output
+    assert f"COMPLETION DROP {phase}:" in output, output
+    assert "p_live_incomplete_has_owner" in output, output
+    assert "cpu_ooo: completion owner missing tag=" in output, output

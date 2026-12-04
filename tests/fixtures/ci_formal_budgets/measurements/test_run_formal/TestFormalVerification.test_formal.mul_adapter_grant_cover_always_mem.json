@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mul_adapter_grant_cover_always_mem]": {
+    "seconds": 1.64,
+    "source": "ci-46098319719"
+  }
+}

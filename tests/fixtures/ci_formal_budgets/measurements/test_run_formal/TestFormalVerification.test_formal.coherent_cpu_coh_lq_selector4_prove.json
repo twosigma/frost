@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_selector4_prove]": {
+    "seconds": 2.17,
+    "source": "ci-46749865194"
+  }
+}

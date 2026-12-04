@@ -824,6 +824,7 @@ module cpu_top #(
   );
 
   frost_cluster_memory #(
+      .PERF_COUNTERS(PERF_COUNTERS),
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),
       .ENABLE_COHERENCE(ENABLE_COHERENCE),
       .L2_CACHE_BYTES(L2_CACHE_BYTES),

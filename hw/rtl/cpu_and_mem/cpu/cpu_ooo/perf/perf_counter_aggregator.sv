@@ -76,7 +76,7 @@ module perf_counter_aggregator #(
 
   localparam int unsigned PerfTopCounterCount = 42;
   localparam int unsigned PerfWrapperCounterCount = 64;
-  localparam int unsigned PerfCacheCounterCount = 28;
+  localparam int unsigned PerfCacheCounterCount = 35;
   localparam int unsigned PerfWrapperBase = PerfTopCounterCount;
   // Global indices are a software interface; append counters without
   // renumbering (README.md, "Numbering contract").
@@ -170,27 +170,35 @@ module perf_counter_aggregator #(
   localparam int unsigned PerfCacheSelBits = $clog2(PerfCacheCounterCount);
 
   // --- Port aliases.
-  riscv_pkg::reorder_buffer_alloc_req_t        rob_alloc_req;
-  logic                                        dispatch_fire_2;
-  riscv_pkg::if_width_events_t                 if_width_events;
-  logic                                        mem_rs_two_ready_one_issued;
-  logic                                        cdb_oversubscribed;
-  riscv_pkg::dispatch_status_t                 dispatch_status;
-  riscv_pkg::reorder_buffer_commit_t           rob_commit_comb;
-  logic                                        flush_pipeline;
-  logic                                 [ 1:0] post_flush_holdoff_q;
-  logic                                        csr_in_flight;
-  logic                                        csr_wb_pending;
-  logic                                        serializing_alloc_fire;
-  logic                                        front_end_cf_serialize_stall;
-  logic                                        rob_empty;
-  logic                                        disable_branch_prediction_ooo;
-  logic                                        prediction_fence_branch;
-  logic                                        prediction_fence_jal;
-  logic                                        prediction_fence_indirect;
-  logic                                 [ 7:0] perf_counter_select;
-  logic                                        perf_snapshot_capture;
-  logic                                 [63:0] wrapper_perf_counter_data;
+  riscv_pkg::reorder_buffer_alloc_req_t rob_alloc_req;
+  localparam int unsigned PerfCacheL2WbSentCyclesSum = 28;
+  localparam int unsigned PerfCacheL2WbValidCyclesSum = 29;
+  localparam int unsigned PerfCacheL2WbFrozenCyclesSum = 30;
+  localparam int unsigned PerfCacheL2WbAlloc = 31;
+  localparam int unsigned PerfCacheL2PrefetchDeclinedWb = 32;
+  localparam int unsigned PerfCacheL2PrefetchPauseCycles = 33;
+  localparam int unsigned PerfCacheL2DmaAccepted = 34;
+
+  logic                                     dispatch_fire_2;
+  riscv_pkg::if_width_events_t              if_width_events;
+  logic                                     mem_rs_two_ready_one_issued;
+  logic                                     cdb_oversubscribed;
+  riscv_pkg::dispatch_status_t              dispatch_status;
+  riscv_pkg::reorder_buffer_commit_t        rob_commit_comb;
+  logic                                     flush_pipeline;
+  logic                              [ 1:0] post_flush_holdoff_q;
+  logic                                     csr_in_flight;
+  logic                                     csr_wb_pending;
+  logic                                     serializing_alloc_fire;
+  logic                                     front_end_cf_serialize_stall;
+  logic                                     rob_empty;
+  logic                                     disable_branch_prediction_ooo;
+  logic                                     prediction_fence_branch;
+  logic                                     prediction_fence_jal;
+  logic                                     prediction_fence_indirect;
+  logic                              [ 7:0] perf_counter_select;
+  logic                                     perf_snapshot_capture;
+  logic                              [63:0] wrapper_perf_counter_data;
   assign rob_alloc_req                 = i_rob_alloc_req;
   assign dispatch_fire_2               = i_dispatch_fire_2;
   assign if_width_events               = i_if_width_events;
@@ -420,6 +428,20 @@ module perf_counter_aggregator #(
     perf_cache_inc[PerfCacheL2WriteReadWaitCycles] = {
       {63{1'b0}}, i_cache_perf_events.hierarchy.l2_write.write_read_waiting
     };
+    perf_cache_inc[PerfCacheL2WbSentCyclesSum] =
+        64'(i_cache_perf_events.hierarchy.l2_write.wb_sent);
+    perf_cache_inc[PerfCacheL2WbValidCyclesSum] =
+        64'(i_cache_perf_events.hierarchy.l2_write.wb_valid);
+    perf_cache_inc[PerfCacheL2WbFrozenCyclesSum] =
+        64'(i_cache_perf_events.hierarchy.l2_write.wb_frozen);
+    perf_cache_inc[PerfCacheL2WbAlloc] = 64'(i_cache_perf_events.hierarchy.l2_write.wb_alloc);
+    perf_cache_inc[PerfCacheL2PrefetchDeclinedWb] =
+        64'(i_cache_perf_events.hierarchy.l2_write.prefetch_declined_wb);
+    perf_cache_inc[PerfCacheL2PrefetchPauseCycles] =
+        64'(i_cache_perf_events.hierarchy.l2_write.prefetch_pause);
+    perf_cache_inc[PerfCacheL2DmaAccepted] =
+        64'(i_cache_perf_events.hierarchy.l2_write.dma_accepted);
+
   end
 
   always_ff @(posedge i_clk) begin

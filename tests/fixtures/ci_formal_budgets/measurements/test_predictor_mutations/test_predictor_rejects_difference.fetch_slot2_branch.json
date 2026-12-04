@@ -1,0 +1,6 @@
+{
+  "tests/test_predictor_mutations.py::test_predictor_rejects_difference[fetch_slot2_branch]": {
+    "seconds": 20.79,
+    "source": "ci-46807564232"
+  }
+}

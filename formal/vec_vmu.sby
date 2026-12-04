@@ -16,8 +16,9 @@ cover: timeout 360
 cover_bmc: timeout 360
 # Registers that load the constant descriptor, and the unused store datapath,
 # keep arbitrary initial values, which the BMC carries in every frame. It
-# takes twelve to twenty minutes on the build host and has 50 minutes.
-bmc: timeout 3000
+# took 1,840.53 seconds in a complete container run. The 70-minute allowance
+# retains at least 2.2 times that measurement.
+bmc: timeout 4200
 
 [engines]
 bmc: abc bmc3

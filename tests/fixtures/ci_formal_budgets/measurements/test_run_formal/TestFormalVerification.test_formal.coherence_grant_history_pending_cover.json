@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_pending_cover]": {
+    "seconds": 155,
+    "source": "recorded-local-grant-cover-fix"
+  }
+}
