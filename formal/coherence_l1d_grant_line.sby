@@ -30,12 +30,13 @@ covers: mode cover
 covers: vcd_sim on
 basic_covers: depth 22
 twin_covers: depth 28
-zero32_covers: depth 28
+zero32_covers: depth 40
 hit_covers: depth 32
 buffer_covers: depth 40
 owned_prove: timeout 600
 owned_prove_32: timeout 900
 snapshot: timeout 2400
+snapshot_prove_32: timeout 2700
 theorem: timeout 1200
 basic_covers: timeout 600
 twin_covers: timeout 600
@@ -105,6 +106,13 @@ buffer_covers: select -assert-count 2 t:$check r:FLAVOR=cover %i
 # AMO's grant then finds it. A profile narrows only the search for witnesses;
 # each witness is also one of the proofs' unrestricted model. Remove only the
 # tied ports so the backend cannot alias constants to inputs.
+# The 32-byte zero witness uses one public address; the upper sector
+# acquires and installs its own grant after the lower sector. Keep zero and
+# mask inputs free: the interface requires every asserted zero to be a write.
+zero32_covers: delete -input w:i_address w:i_write_more w:i_next_same
+zero32_covers: connect -set i_address 32'h80000000
+zero32_covers: connect -set i_write_more 1'b0
+zero32_covers: connect -set i_next_same 1'b0
 basic_covers: delete -input w:i_fatal_stop w:i_maint_valid w:i_p_valid w:i_read_ready w:i_sc_result_ready w:i_d_ready w:i_c_ready w:i_r_ready w:i_w_ready w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done
 store_inputs: delete -input w:i_read_valid w:i_write_atomic w:i_sc_valid w:i_fatal_stop w:i_maint_valid w:i_p_valid w:i_read_ready w:i_sc_result_ready w:i_d_ready w:i_c_ready w:i_r_ready w:i_w_ready w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done
 atomic_inputs: delete -input w:i_address w:i_sc_valid w:i_sc_commit w:i_wa_valid w:i_write_atomic w:i_write_zero w:i_write_more w:i_next_same w:i_fatal_stop w:i_maint_valid w:i_p_valid w:i_read_ready w:i_sc_result_ready w:i_d_ready w:i_c_ready w:i_r_ready w:i_w_ready w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done

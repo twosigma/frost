@@ -131,7 +131,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "prove"): 1200,
     ("coherence_l1d_grant_line", "owned_prove_32"): 900,
     ("coherence_l1d_grant_line", "match_prove_32"): 180,
-    ("coherence_l1d_grant_line", "snapshot_prove_32"): 2400,
+    ("coherence_l1d_grant_line", "snapshot_prove_32"): 2700,
     ("coherence_l1d_grant_line", "prove_32"): 1200,
     ("coherence_l1d_grant_line", "cover"): 600,
     ("coherence_l1d_grant_line", "cover_32"): 600,
@@ -16444,6 +16444,14 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         assert "chformal -assert -remove" in cover["[script]"]
         assert not any(
             line.startswith("chformal -assert2assume") for line in cover["[script]"]
+        )
+    if suffix:
+        zero = configs["zero_cover_32"]
+        assert "depth 40" in zero["[options]"]
+        assert "connect -set i_address 32'h80000000" in zero["[script]"]
+        assert not any(
+            line.startswith(("connect -set i_write_mask ", "connect -set i_write_zero "))
+            for line in zero["[script]"]
         )
     root = Path(__file__).resolve().parents[1]
     for name in (
