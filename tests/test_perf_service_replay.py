@@ -15,6 +15,7 @@
 """Service hypotheses preserve ownership and the observed DMA pause rule."""
 
 import dataclasses
+from pathlib import Path
 
 from typing import Any
 
@@ -184,6 +185,30 @@ def test_service_and_full_line_default_are_not_promoted() -> None:
     assert config.ddr.controller == "behavioral" and config.ddr.service is None
     record = model.configuration_record(config)
     assert "service" not in record["ddr"] and "l1d_full_line_stores" not in record
+
+
+def test_experiment_profiles_select_independent_mechanisms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loading either public option leaves the other mechanism disabled."""
+    directory = Path(__file__).resolve().parents[1] / "perf-modeling/configs"
+    monkeypatch.syspath_prepend(str(directory.parent))
+    stores = model.load_config(directory / "l1d_full_line_experiment.json")
+    ddr = model.load_config(directory / "ddr4_service_experiment.json")
+    assert stores.l1d_full_line_stores and stores.ddr.controller == "behavioral"
+    assert ddr.ddr.controller == "ddr4" and not ddr.l1d_full_line_stores
+    loop = model.EventLoop()
+    endpoint = model.SocTopModel(ddr, loop).ddr
+    assert endpoint.parameters.read_fixed == ddr.ddr.service["read_fixed"]
+    # The row and refresh settings must survive JSON loading without changing
+    # the behavioral endpoint or enabling the disjoint-buffer DMA adapter.
+    assert endpoint.parameters.refresh_interval > endpoint.parameters.refresh_busy
+    response = submit(loop, endpoint, 0)
+    advance(loop, 100)
+    assert len(response) == 1 and response[0][1]
+    assert endpoint.stats["read_service_samples"] == 1
+    assert model.ModelConfig().ddr.controller == "behavioral"
+    assert not model.ModelConfig().l1d_full_line_stores
 
 
 @pytest.mark.parametrize(

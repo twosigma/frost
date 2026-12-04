@@ -383,6 +383,10 @@ Replacement recalls now enter the L1D as offered ProbeRead operations. They excl
 The L2 prefetcher follows the home's data prefetch agent (`coherence_prefetch_agent.sv`, `l2_stream_prefetcher.sv`). Its four-entry stream table trains on every ordinary L1D request the L2 accepts, hits included, confirms a stream on two consecutive lines, and requests up to `l2_prefetch_distance` lines after its last line, never past the page. GetMZero does not train it. A request loads only while more than a quarter of the L2 miss slots are free and one of `l2_prefetch_inflight` identities is free; the home answers it after one lookup, and its identity returns through the modeled minimum result/G/C/U stages while any fill continues. The home fills only when two ways of the set are available and, for a valid victim, every writeback slot is free; otherwise, or for an in-flight line, the prefetch does nothing. A resident prefetch touches replacement state without fetching data. The instruction prefetch table is not modeled. The optional `CoherentDma` capture adapter pauses new offer loading through seven idle home edges; observations and already registered offers continue. Its DMA buffers must be disjoint from CPU buffers.
 
 `l1d_full_line_stores=true` enables the current GetMZero/GrantMZero path.
+The standalone [full-line experiment](configs/l1d_full_line_experiment.json)
+selects it over constructor defaults without enabling the experimental DDR
+controller. Protocol tests load this option; a separate native-size witness
+checks the measured one-read-per-8,192-lines behavior.
 Byte masks distinguish complete overwrites from partial or repeated stores.
 The youngest record gathers for three cycles while the SQ reports more work;
 a complete lower sector waits up to twelve cycles for its adjacent upper
@@ -432,8 +436,11 @@ ACT/column command scheduler or the controller's queue and refresh policies.
 The [candidate audit](results/memory_service_r5/acceptance.md) checks it with
 executed, drained preparation and records every failed holdout. Endpoint
 latencies are not interchangeable with the CSR-bracketed refresh samples.
-Neither this profile nor full-line stores are adopted as defaults while
-accuracy gates fail. The historical profile remains unchanged:
+The standalone [DDR experiment](configs/ddr4_service_experiment.json) selects
+these retained parameters without enabling full-line stores or DMA. It changes
+only the DDR configuration; it does not reproduce the full native candidate
+without that candidate's cache, home and workload settings. Neither this
+profile nor full-line stores are adopted as defaults while accuracy gates fail. The historical profile remains unchanged:
 U08 is **-18.92%**, sequential read **-4.60%**, with three failed RTL cycle
 comparisons and four failed regression budgets. The
 [current audit](docs/memory_residuals.md) records the measured constraints,
@@ -638,7 +645,7 @@ The data set predates the L1D hit path. Its configuration explicitly disables th
 | DRAM chase | 818.6 ns | 880.2 ns | +7.53% | fit |
 | L2 chain | 181.9 ns | 184.5 ns | +1.44% | fit |
 
-The L1D and home probes at `699b7068` establish global hint exclusion during replacement probes and reply-driven clean-victim slot ownership. The default represents those rules, local-service credits and registered home admission/training. **Round-five acceptance remains blocked.** The new optional full-line path reproduces the measured cold-write traffic, and the candidate adds coherent DMA and explicit memory-service components constrained by the accepted captures. Historical scheduling and residual gates still fail, so no candidate default is adopted. The [residual audit](docs/memory_residuals.md) and [complete candidate comparisons](results/memory_service_r5/acceptance.md) distinguish rule tests, measured service constraints and end-to-end prediction failures.
+The L1D and home probes at `699b7068` establish global hint exclusion during replacement probes and reply-driven clean-victim slot ownership. The default represents those rules, local-service credits and registered home admission/training. **Round-six acceptance remains blocked.** The optional full-line path reproduces the measured cold-write traffic; full-line and constrained DDR experiments are independently selectable. The default is unchanged. A new replay of 43,019 recorded copy instructions removes 2,342 cycles, only 4.72% of the newer isolated copy window's model excess, leaving 47,225 cycles and a traffic discrepancy. It does not identify causal shares of historical U08's 34.67831 excess cycles per line. The [attribution audit](results/memory_service_r6/gap_audit.md), [residual audit](docs/memory_residuals.md) and [complete candidate comparisons](results/memory_service_r6/acceptance.md) preserve all failures. Unchanged failures do not meet the requested all-pass landing condition.
 
 Sequential read remains -4.60% and memcpy -18.92%. Three RTL comparisons still exceed 5%, and stride-64, write, memset and DRAM-chase agreement still exceed the regression budget. Full home/controller arbitration, early primary forwarding, the separate W/WA path and late L1D victim selection remain incomplete. Five home cycles of lookup occupancy and one home cycle of sampled room remain defaults; historical fitted latencies remain unchanged. Treating the historical 148-cycle fit as literal service still gives a conservative 883.8 ns/load floor, beyond the 861.1 ns regression ceiling. The new bare-metal capture has different RTL and clocks and cannot isolate that historical fit's page-walk contribution. The independent acquisition requirement is satisfied; implementation and validation remain open. BRAM CoreMark remains 190,556 cycles within its unchanged 10% IPC tolerance.
 
@@ -653,9 +660,9 @@ Sequential read remains -4.60% and memcpy -18.92%. Three RTL comparisons still e
 
 ### Open items
 
-- U08 remains open: 139.7 against 172.3 MB/s (-18.92%). The optional full-line rule fixes cold-write traffic from about one read/line to the measured 1/8,192. It does not repair all copy/home scheduling or historical regression failures. Sequential read remains -4.60%. See the [residual audit](docs/memory_residuals.md).
-- U04 has an optional coherent DMA replay and prefetch pause, with mandatory absent-sector probes confirmed in simulation. Periodic captures pause for 8.68–9.46% of the cycle bracket, with up to 8.28% read slowdown. The candidate predicts +0.43% / -0.10% for the two periodic-read halves versus +8.20% / +8.28% measured; both ratio gates fail. The [pair comparisons](results/memory_service_r5/acceptance.md#pair-and-dma-ratios) retain failures; neither transport approximations nor these schedules establish Ethernet duty.
-- U07 has an experimental counter-constrained service profile. The fixed-latency reference has zero samples above mode + 20 cycles versus a measured 2.21%; the candidate endpoint histogram measures a different interval and cannot close that gap. Read/write means are 41.717/29.635 versus targets 41.010/28.973, outside the half-cycle fit gate; the one-bank penalty is zero versus 1.022 cycles/load measured. Complete command scheduling, refresh policy and bus-direction validation remain open.
+- U08 remains open: -18.92% before and after R6, 139.7 against 172.3 MB/s. Matching the measured integer-copy target instead of libc removes only 0.69308 of 34.67831 excess cycles/line. Home, hint/controller, instruction and translation shares remain unidentified; neither historical noise nor a transfer from the newer capture is measured. The full-line option retains the verified 1/8,192 cold-write read count, but that protocol is absent from the historical target. Sequential read stays -4.60%. See the [residual audit](docs/memory_residuals.md).
+- U04 is unchanged in R6. It has an optional coherent DMA replay and prefetch pause, with mandatory absent-sector probes confirmed in simulation. Periodic captures pause for 8.68–9.46% of the cycle bracket, with up to 8.28% read slowdown. The candidate predicts +0.43% / -0.10% for the two periodic-read halves versus +8.20% / +8.28% measured; both ratio gates fail. The [pair comparisons](results/memory_service_r5/acceptance.md#pair-and-dma-ratios) retain failures; neither transport approximations nor these schedules establish Ethernet duty.
+- U07 is unchanged in R6 and has an independently selectable experimental service profile. The fixed-latency reference has zero samples above mode + 20 cycles versus a measured 2.21%; the candidate endpoint histogram measures a different interval and cannot close that gap. Read/write means are 41.717/29.635 versus targets 41.010/28.973, outside the half-cycle fit gate; the one-bank penalty is zero versus 1.022 cycles/load measured. Complete command scheduling, refresh policy and bus-direction validation remain open.
 - Local BRAM service takes two cycles. CI adds eight cycles outside port occupancy to preserve the measured ten-cycle dependent alias chase; the placement of these intermediate pipeline stages remains approximate.
 - Synthetic workloads retain a one-cycle dependent L0 hit abstraction. Binary-bound BRAM replay uses the measured three-cycle dependent path.
 

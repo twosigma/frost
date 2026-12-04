@@ -29,9 +29,11 @@ BASE = 0x80000000
 
 def hierarchy(**changes: Any) -> tuple[Any, Any]:
     """Start a cold hierarchy with the current full-line protocol enabled."""
-    cfg = dataclasses.replace(
-        model.ModelConfig(), l1d_full_line_stores=True, l2_prefetch=False, **changes
+    profile = (
+        Path(__file__).resolve().parents[1]
+        / "perf-modeling/configs/l1d_full_line_experiment.json"
     )
+    cfg = dataclasses.replace(model.load_config(profile), l2_prefetch=False, **changes)
     loop = model.EventLoop()
     return model.CpuTopMemoryHierarchy(cfg, loop), loop
 

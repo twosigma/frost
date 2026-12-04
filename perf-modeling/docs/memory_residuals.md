@@ -1,229 +1,211 @@
 # Memory residual audit
 
-**Round 5 remains blocked. The optional profile fixes cold full-line write
-traffic, but the accuracy gates do not permit adopting it as the default.**
-U08 stays **-18.92%**, 139.7 versus 172.3 MB/s; sequential read stays **-4.60%**,
-126.1 versus 132.2 MB/s. Three historical RTL comparisons and four published
-regression budgets still fail. The candidate fails at least one cycle or traffic
-gate in **27 of 38 native groups**, and **7 of 21 pair ratios** fail. None is an
-approved exception.
+**Round 6 remains blocked. U08 is not closed as an explained discrepancy,
+and no new default is adopted.** The historical model still gives 139.695
+versus 172.3 MB/s, **-18.92%**. The remaining **34.67831 cycles per copied
+line** cannot be divided into measured home, hint, controller and instruction
+contributions from the retained observations. Their individual shares and
+the historical measurement noise are unidentified, not zero.
 
-The [complete numerical audit](../results/memory_service_r5/acceptance.md)
-lists every native window, each failed metric with measured/model values and
-its cause, paired DMA effects, all ten historical RTL comparisons, and every
-published residual. The [R4 audit](memory_residuals_round4.md) preserves the
-accepted acquisition and endpoint derivation. The [R3 audit](memory_residuals_round3.md)
-preserves the historical scheduler probes and their remaining gaps.
+The [gap audit](../results/memory_service_r6/gap_audit.md) records the numerical
+attribution limits, a new instruction-replay experiment, all ten historical
+RTL comparisons and every published residual. The
+[acceptance audit](../results/memory_service_r6/acceptance.md) lists all 38
+native groups and 21 pairs, including every failed metric and its measured
+and predicted values. Three historical cycle comparisons, four published
+budgets, 27 native groups and seven pairs still fail. Unchanged failures
+remain failures; none is an approved exception.
 
-## Accepted evidence and fit boundaries
+## U08: the gap and what can be attributed
 
-The accepted set remains 160 nonperiodic and 30 periodic windows, with five
-executions per group, clean ECC and all acquisition gates passing. The
-[manifest](../results/x3_copy_pair/manifest.json),
-[raw records](../results/x3_copy_pair/measurements.jsonl), and
-[refresh samples](../results/x3_copy_pair/refresh_samples.json) retain their
-identities. No failed or superseded acquisition is added to the fit.
+The published memcpy accounting counts both the read and write: 128 moved
+bytes per 64-byte copied line. At the archived CPU frequency, 139.695 and
+172.3 MB/s correspond to **183.25638 and 148.57806 cycles/line**. The
+throughput residual of -18.92% is therefore **23.34% extra cycles**, not
+18.92% extra cycles. Any additive attribution must use the 34.67831-cycle
+difference first.
 
-The current capture uses RTL `816a109e9`; the older look-ahead controls use
-`699b7068`. Full-line store acquisition exists only in the newer reference.
-The candidate uses the capture's cache geometry, equal CPU/home periods and
-physical addresses. It executes and drains priming and any preceding half
-before each measured window. It does not substitute a synthetic dirty cache
-image. Scalar instruction bodies remain representative, not executable-bound
-instruction replay.
+The measurement also retains an integer-copy result of **171.5 MB/s**.
+Using that target, which better matches the historical model's scalar body,
+reduces the difference by **0.69308 cycles/line**, or **2.00%** of the gap.
+It leaves **33.98524 cycles/line**. This is an observed benchmark-target
+difference, not an isolated measurement of instruction replay. The archive
+retains best results without the individual repeats; throughput rounding
+does not establish an empirical noise floor.
 
-Counter 120 divided by clean random-chase fills measures 53.00984 occupied
-fill-slot cycles. Matched constant-service RTL controls establish an `L + 12`
-boundary, giving a **41.00984-cycle read endpoint**. Counter 134 divided by
-the read-dirty window's 8,192 writebacks measures 33.97302 cycles. Its control
-is `L + 5`, giving a **28.97302-cycle write endpoint**. These observations
-alone choose the candidate's fixed read/write components. Application cycle
-counts, copy throughput and DMA slowdown are held out. The fit records every
-trial and uses a half-cycle absolute endpoint tolerance; it never adjusts a
-kernel multiplier or the target means.
+| Proposed explanation | Identified contribution to historical U08 | Evidence |
+|---|---:|---|
+| Full-line GetMZero acquisition | 0 cycles/line; inapplicable | It is absent from `699b7068`, although needed for the newer capture. |
+| New hint-port lookup (`PREFETCH_PORT`) | 0 cycles/line; inapplicable | This port is also absent from the historical reference. |
+| CSR sampling and histogram instructions | 0 cycles/line; inapplicable | They belong to the refresh sampler, not memcpy. |
+| Home, hint and controller scheduling | Unidentified separately | The matched RTL controls expose a joint error; overlapping stage spans do not divide its critical path. |
+| Historical compiled-copy replay | Unidentified | The available executable-bound trace is a different program on newer RTL. |
+| Historical DDR service and translation | Unidentified | The new physical endpoint measurement does not separate the older fit's page walks. |
 
-The selected candidate gives **41.71709 read cycles** and **29.63452 write
-cycles**, errors of +0.70725 and +0.66150 against those endpoint targets.
-Both miss the fixed half-cycle fit gate. Eight retained trials bracket a
-discontinuous response caused by integer completion edges and deterministic
-refresh phase. The bounded search is not proof that no other constants could
-match the means; the independent scheduling failures below already prevent
-adoption.
+The [source identities](../results/memory_service_r6/rule_scope.json) retain
+the older and newer protocol/port definitions. These exclusions do not
+assign the remaining gap to a particular missing stage.
 
-The generated memory settings supply `tRP=tRCD=19`, `tRFC=467`, `tREFI=10400`,
-`tRTW=13`, and `tWTR_L/S=10/4` memory clocks, with a 750 ps memory period.
-Using the recorded 6206.0606253182 ps CPU period gives 4.59229 cycles for
-precharge plus activation, a 1256.83593-cycle refresh period and a
-56.43677-cycle blackout. These values are not tuned to the holdouts.
-The home data component is constrained separately by the matched L80 L2
-chase: 63,570 model cycles versus 64,627 RTL cycles (-1.64%) at a ten-cycle
-component. The four-point sensitivity record is retained in
-[fit_seed.json](../results/memory_service_r5/fit_seed.json).
+At fixed DDR inputs of 80 and 160, the historical copy model takes
+**25.76562 and 24.30066 extra cycles/line** respectively. These controls
+establish a substantial CPU/L1D/home discrepancy independently of physical
+DDR fitting. They use equal CPU/home periods, whereas the historical
+calibration has two CPU cycles per home cycle. The software, priming and
+address placement also differ. Subtracting these amounts from 34.67831
+would assume an unmeasured transfer between experiments.
 
-## U08: full-line reads are explained; memcpy is still open
+The retained home probes establish a minimum nine home edges from demand
+acceptance to decision, ten for prefetch; tag, row and update replies take
+five, seven and three edges. At L160, memory reply to forward takes one
+edge and forward to primary grant takes two to three. All **31,484**
+observed primary grants precede the array update, by one to seven edges.
+Writeback W-to-WA spans 14–42 edges. These observations include preparation
+and are concurrent with CPU work and other transactions. Adding them as
+serial per-line penalties would double-count overlap. See the
+[schedule evidence](../results/l1d_lookahead_r3/schedule_L160_copy.json) and
+[R3 limitations](memory_residuals_round3.md).
 
-The model now has byte masks, the three-cycle youngest-record gather,
-twelve-cycle lower/upper pair wait, sibling ownership checks and paired
-installation. A complete 64-byte overwrite sends GetMZero, installs both
-32-byte sectors and holds its endpoint through the upper installation.
-Incomplete or conflicting acquisitions retain GetM when the RTL requires it.
-Store look-ahead excludes older records and live store owners in a conflicting
-home set through U. Dirty victims still require recalls and writeback.
+The existing hit-port control removes only **2.06928 cycles/line** from the
+historical model, a conditional 5.97% of the gap, while sequential-read
+error becomes **+14.84%**, beyond its 10% limit. Disabling hints adds
+108.92196 cycles/line; disabling L2 prefetch adds 13.70725. These are model
+ablations, not measured causal shares. They neither identify the largest
+missing mechanism nor justify a default change.
 
-An L1D/home probe in `816a109e9` passed all eleven full-line pressure tests.
-Across their independent resets it observed 256 pair decisions and 256 upper
-installations, 765 gather cycles, 3,762 pair-wait cycles and 5,477 sibling
-conflict cycles. The [patch and counts](../results/memory_service_r5/rtl_probe.json)
-bind these observations to the sources. They are aggregate rule evidence,
-not a single throughput window.
+## Recorded copy instructions: a new bounded experiment
 
-The native cold-write model test now gives exactly **one memory read for
-8,192 written lines**, or **0.0001220703125 reads/line**, matching all five
-accepted write-clean observations. The old path charged approximately
-**one read/line**. Tests require reads for incomplete or conflicting
-acquisitions and retain writeback credit through dirty upper installation.
-This closes the specific transaction-count discrepancy identified in R4.
+The archived capture manifest binds **43,019 retired instructions**, their
+addresses, dependency graph and branch observations to an executable and
+RTL source inventory rooted at `cf4736435`. Both the instruction stream and
+aggregate event stream are now included in
+[the R6 evidence](../results/memory_service_r6/README.md). Event records
+establish **88,207 cycles, 1,554 DDR reads, one local instruction request and
+zero DDR writes**. This isolated window is distinct from the grouped
+copy-clean capture; the latter's cycle count is not substituted.
 
-It does not close memcpy. Candidate comparisons retain source-load replay,
-SQ launch, late victim selection and shared home completion inaccuracies.
-The full-line option is therefore not promoted. Historical U08 is unchanged
-from R4: **-18.92% to -18.92%** (139.7 versus 172.3 MB/s), compared with the
-original 94.1 MB/s (-45.36%). The current bare-metal endpoint cannot identify
-the historical Linux fit's translation contribution, whose provenance has
-0.54 DTLB misses per hop. Replacing the older 148-cycle parameter with 41
-would conflate those targets. The conditional 883.8 ns/load floor and
-861.1 ns ceiling remain documented in the R4 audit; this is a bound on that
-parameter interpretation, not a claim of hardware impossibility.
+All model variants use the same constant DDR input of 80, scaled cache
+geometry and executed, drained preparation. No copy cycle count chooses a
+parameter; the ten-cycle home data setting is retained from the separate
+R5 L2-chase control. With full-line stores enabled:
 
-## U04: DMA pause is implemented; predictive agreement remains open
+| Instruction representation | Model cycles |
+|---|---:|
+| Existing representative body, 36,869 operations | 137,774 |
+| Recorded order, dependencies and branch outcomes | 135,652 |
+| Recorded scalar execution rules | 136,220 |
+| Existing fetch frontend with resident code | 135,432 |
 
-The optional capture adapter offers one coherent 32-byte transfer at a time.
-Read completion consumes G; write completion waits through C/U. It reproduces
-the accepted 2,048-byte periodic copy every 131,072 CPU cycles, including
-source/destination restart and final abort/drain. New prefetch loading pauses
-through seven quiet home edges. Training observations and an already loaded
-offer continue; no average-duty throughput multiplier is used.
+The complete replacement removes **2,342 cycles**, only **4.72%** of this
+window's initial 49,567-cycle excess. **47,225 cycles (95.28%) remain**.
+Replay issues **1,938 DDR reads versus 1,554**, a 24.71% traffic excess,
+so instruction representation alone does not validate L1D/home service.
+The split is **1,024 source reads in both**, but **914 destination reads
+versus 530**. All **384 extra reads** are in the destination region. This
+locates the traffic discrepancy in destination acquisition/retention;
+source-load scheduling can still affect whether upper stores arrive within
+the pairing window. It does not measure the extra reads' critical-path
+cycle cost or establish an independent service-time contribution.
+All variants have 8,192 unique loads and zero L0 hits; the three-cycle
+dependent L0 rule does not account for this difference.
 
-A second probe passed the same eleven tests and observed a probe handshake
-for all 328 resident DMA-read and 15 resident DMA-write decisions, including
-absent L1D sectors. Decision-to-probe was two home edges; clean read R-to-G
-was two. Write service traversed R-to-W, W-to-I and I-to-G in 2, 3 and 2 edges.
-The [stage distributions](../results/memory_service_r5/dma_probe.json) also
-retain the slower dirty cases. The adapter pins the home image through C/U
-and models the absent-sector path. It explicitly rejects CPU/DMA buffer
-sharing, whose invalidating probes and dirty snapshots are not implemented.
-The component harness leaves the clean-admission input at zero; it does not
-contain the CPU admission interface. The adapter's assumed clean cut for
-disjoint buffers and its minimum transport spans therefore remain unvalidated
-in the integrated CPU, even though mandatory probe and post-reply stages were
-observed. The complete DMA acceptance rate is checked separately.
+With full-line stores disabled, the same instruction replacement instead
+adds **2,008 cycles**: 137,165 becomes 139,173. The resulting
+**4,350-cycle interaction** prevents adding independent instruction and
+store-rule effects. These are conditional model experiments anchored to a
+measured window, not a causal decomposition of historical U08.
 
-Before R5 the model had no executable coherent-DMA prediction. It now produces
-continuous and periodic holdouts, recorded with measured/model ratios and
-pause fractions in the [candidate audit](../results/memory_service_r5/acceptance.md#pair-and-dma-ratios).
-The measured periodic read penalty is **8.20% / 8.28%** across the two halves;
-copy is **0.90% / 1.06%**. The candidate predicts **+0.43% / -0.10%** for
-periodic read, giving ratio residuals of **-7.18% / -7.74%** against the 5%
-gate. Its copy penalties are +0.22% / +0.13%, within the ratio gate even though
-absolute copy cycles fail. Measured pause occupies **8.68–9.46%** of the cycle bracket.
-The first periodic-copy half predicts only **2.57% pause** against **9.37%**
-measured. Its pause-cycle/accepted-request diagnostic is **26.52** versus
-**97.78**, despite the same programmed burst length and period. These are
-quotients of window counters, not individual transaction latencies. The
-minimum transport model does not reproduce the observed occupancy.
-Transport, array/result arbitration and instruction dependencies remain
-approximate, and the bounded interrupt instructions are omitted. Their
-measured median upper bound is at most 0.219% of a window, too small to absorb
-large ratio errors. Neither these schedules nor their pause percentages
-establish Ethernet duty. U04 remains open rather than being assigned an
-invented pre-change zero slowdown.
+The experiment begins with empty CPU queues and L0, uses representative
+preparation and resident instruction fetch, and does not restore the
+captured initial microarchitectural state. The one observed local fetch
+is retained in the reference but not charged in the resident-code case.
+It is useful for bounding claims about the scalar generator; it is not
+instruction-exact end-to-end validation or a replacement calibration.
 
-## U07: endpoint constraints are separate from command and sample behavior
+## Independent optional mechanisms
 
-The optional controller has eight open rows, bank selection from offset bits
-8:6, bank-group selection from bit 6 and rows beginning at bit 16. It adds
-precharge/activation, direction-change and periodic refresh waits to separately
-fitted fixed service. Queue slots, identity ownership and response arbitration
-retain the existing endpoint rules. Complete ACT/column command limits and
-the controller's queue/batch and refresh-postponement policies are not
-implemented. This is a constrained hypothesis, not a validated DDR4 controller.
+[l1d_full_line_experiment.json](../configs/l1d_full_line_experiment.json)
+enables only the verified full-line option over constructor defaults.
+Byte masks, three-cycle gather, twelve-cycle pair wait, sibling exclusions,
+GetMZero and twin installation remain as recorded in the
+[R5 rule probe](../results/memory_service_r5/rtl_probe.json). Protocol tests
+now load this public option. The separate cold-write witness reproduces
+**one read per 8,192 lines
+(0.0001220703125 reads/line)**. Partial or conflicting acquisitions retain
+their reads, and dirty victims retain writeback ownership.
 
-Measured row conflicts add **4.4594 cycles/hop**; one-bank groups add
-**1.0217 cycles/load** over seven-bank groups. The latter includes about
-0.68 cycles/load already present in constant-service RTL controls. It cannot
-all be attributed to physical bank serialization. The candidate gives
-**6.2991 cycles/hop** for the row contrast and **zero** for the bank contrast.
-Seven-bank service is 337,362 versus 435,803 cycles (-22.59%); one-bank service
-is the same 337,362 versus 452,539 (-25.45%). Its row-delay/shared-bus
-abstraction therefore fails the bank experiment despite using the generated
-address mapping. Neither contrast is fitted.
+[ddr4_service_experiment.json](../configs/ddr4_service_experiment.json)
+enables only the existing experimental controller and its retained
+parameters; it does not enable full-line stores or DMA. The profile's DDR
+fields must exactly match the source-bound R5 experiment. It has the
+separately constrained fixed read/write components, generated bank mapping,
+row delays, bus-direction delays and refresh cadence/blackout. Its failed
+endpoint and bank/tail validation remain visible below.
 
-The sampled-load histogram has mode 88 cycles, p99 136–139 and maximum
-153–154. Its median rate above mode + 20 is **2.20947%**. The prior fixed-service
-control predicts zero tail, a **-100% relative residual**. The candidate
-records a nonconstant **endpoint** histogram with a **2.98223%** tail, but the capture's interval also
-contains CSR brackets and the sampled loop writes histogram and ordered-delta
-data. `capture_workloads.py` does not represent those instructions or writes.
-The two histograms are not the same observable, so the audit leaves the
-candidate's sampled-tail prediction unsupported and the 20% tail gate failed.
-Changing refresh duration or injecting random jitter to match that fraction
-would conceal the missing interval model. U07 moves from a constant endpoint
-to an explicit constrained hypothesis; tail, bank scheduling and bus direction
-remain unvalidated.
+These configuration files make the pieces independently selectable and
+testable. They are not accepted calibrations. They load constructor defaults
+for other settings; reproducing the full native candidate also requires its
+recorded cache, home and workload configuration. Tests check option
+independence and unchanged constructors. No core model or measured service
+parameter changes in R6. This isolation does **not** satisfy the requested
+all-pass landing condition while the baseline already fails seven gates.
 
-## Historical RTL and published budgets
+## U04 and U07 before and after R6
 
-The [numerical audit](../results/memory_service_r5/acceptance.md#historical-rtl-controls)
-retains all ten controlled-latency comparisons. Copy at L80 remains
-**+18.39%**, copy at L160 **+11.87%**, and read at L80 **+15.60%**, all outside
-5%. The other seven pass. Full-line stores remain disabled for this older
-reference. Refitting its deliberately fixed DDR latency from a newer native
-capture would invalidate the experiment. Its unresolved independent array
-arbiters, registered work/result/G/C/U selectors, completion pins, no-fill
-precedence, primary forwarding and W/WA ownership are listed in the R3 audit.
+The native predictions below are retained with verified unchanged model,
+replay, configuration and measurement identities. R6 reruns the historical
+matrix and published study, not all 36 native scalar executions.
 
-Calibration and the complete published residual study are rerun without
-changing their measurements or ceilings. Every numerical residual is unchanged
-from R4. Sequential read meets its documented 10% tolerance. Stride-64
-(-17.08%), write (-33.20%), memset (-33.14%) and DRAM chase (+7.53%) still fail
-their R1 absolute error plus five-percentage-point ceilings. The audit gives
-all ten measured values, predictions, before/after errors and ceilings. These
-four failures are not waived by passing protocol tests or BRAM replay.
+| Observable | Measured | R5 model | R6 model |
+|---|---:|---:|---:|
+| U08 memcpy | 172.3 MB/s | 139.695 (-18.92%) | 139.695 (-18.92%) |
+| U04 periodic read penalty, second half | +8.2793% | -0.1034% | -0.1034% |
+| U07 read/write endpoint means | 41.00984 / 28.97302 cycles | 41.71709 / 29.63452 | 41.71709 / 29.63452 |
+| U07 row-conflict contrast | 4.45941 cycles/hop | 6.29907 | 6.29907 |
+| U07 one-bank contrast | 1.02173 cycles/load | 0 | 0 |
+| U07 sampled tail above mode + 20 | 2.20947% | Unsupported | Unsupported |
 
-## Reproduction and disposition
+U04's periodic-read ratio residual remains **-7.74%**, outside 5%.
+The first half remains +0.43% predicted versus +8.20% measured. The adapter
+implements the seven-quiet-edge prefetch pause and mandatory probes, but
+underpredicts DMA occupancy: the first copy half has **26.52 versus 97.78
+pause cycles per accepted request**. These are quotients of window counters,
+not measured individual transaction durations. Integrated clean admission,
+transport and shared home arbitration remain unvalidated. Interrupt overhead
+has a measured median upper bound of 0.219% of a window and cannot absorb the
+large ratio errors. These schedules do not establish Ethernet duty.
 
-The [candidate README](../results/memory_service_r5/README.md) supplies image
-commands, source identities and the check record. Archived R4 measurements
-and historical reference inputs are unchanged. The candidate is explicit
-and opt-in; configuration constructors and existing profiles keep their
-previous defaults. Remaining work is executable-bound sampled and stream
-replay, the unfinished home/controller schedule and a validated memory
-command scheduler, then the same gates. No further acquisition is asserted
-as a prerequisite, and no per-kernel fit is adopted.
+U07's read/write mean errors remain **+0.70725 / +0.66150 cycles**, both
+outside the fixed half-cycle fit gate. The row-delay/shared-bus controller
+omits complete ACT/column constraints, queue/batch behavior and refresh
+postponement. Its seven-bank and one-bank predictions both take 337,362
+cycles against **435,803 and 452,539**, respectively. About 0.68 cycles/load
+of the measured bank contrast already exists in constant-service RTL
+controls, so the whole contrast cannot be assigned to physical banks.
+The endpoint histogram's 2.98223% tail measures a different interval from
+the sampled-load loop with CSR brackets and histogram writes. No jitter or
+kernel multiplier is fitted to disguise that omission.
 
-### Concrete differences in the native stream comparison
+## Regression gates and disposition
 
-The final candidate's cold read is 707,786 versus 369,356 cycles (+91.63%),
-with the same 8,192 memory reads. Read-dirty is 705,465 versus 430,695
-(+63.80%), with 8,192 reads and 8,192 writes. Its prefetch share is 18.20%
-versus 18.42%, so matching those traffic counters does not validate service
-inside L1D and the home. Copy-clean is 1,076,029 versus 684,982 cycles
-(+57.09%), and 16,130 versus 14,294 memory reads; its traffic also fails.
+Historical copy remains **+18.39% at L80 and +11.87% at L160**, and read
+**+15.60% at L80**; the other seven controls pass 5%. Published stride-64,
+write, memset and DRAM chase remain **-17.08%, -33.20%, -33.14% and +7.53%**,
+beyond their respective **6.18%, 7.90%, 8.00% and 5.20%** regression ceilings.
+Sequential read remains **-4.60%**, inside its separate 10% limit.
+The [complete before/after table](../results/memory_service_r6/gap_audit.md#every-published-budget)
+retains all ten kernels, their measurements, predictions and original
+ceilings. Software tests passing is separate from these numerical failures.
 
-The candidate retains the historical controller-based hint residency lookup;
-`816a109e9` enables `PREFETCH_PORT`, which checks hints on the hit port. The
-current RTL also uses NRU/1-in-128 insertion rather than the candidate's
-historical tree-PLRU/1-in-32 policy. Registered record-conflict snapshots,
-source-load replay and the full home engine/array/result schedule remain
-incomplete. These are architectural differences, not DDR fit parameters.
+U08 closes only through an accepted measured calibration or an attribution
+that accounts for the discrepancy within measured uncertainty. Neither is
+established here. No largest historical contributor is identified well
+enough to implement as a measured correction, and neither a new default nor
+the strict all-pass landing claim is justified. The existing traces remain
+useful for completing the RTL schedule; no further acquisition is asserted
+as a prerequisite for that implementation work.
 
-The [captured instruction order](../results/memory_service_r5/instruction_order.json)
-provides another independent check. The read loop computes seven addresses
-before four consecutive loads; the scalar generator interleaves address work,
-loads and accumulations. It emits 294,917 operations against 278,569 measured
-instructions in the read window. Copy has 294,917 operations against 344,098
-instructions; write has 229,381 against 229,411. These are representative
-operations, not a decoded trace. The count differences alone do not explain
-the cycle excess, but they disqualify attributing the entire error to memory
-service. A new endpoint constant cannot repair the port, replay and instruction
-schedule while respecting the independent read/write constraints.
+The [R6 reproduction record](../results/memory_service_r6/README.md) links
+inputs, commands and checks. The [R5 audit](memory_residuals_round5.md)
+preserves the full-line/DMA probes and parameter derivation; earlier
+[R4](memory_residuals_round4.md) and [R3](memory_residuals_round3.md) audits
+preserve acquisition and historical scheduling evidence.
