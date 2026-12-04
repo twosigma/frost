@@ -122,3 +122,10 @@ callable-entry checks. The Spike partition audit checks every selected case
 against the combined quick sweep, including 360,950 original checks and
 11,810 additional dispatch and page-boundary checks. Each CI piece runs
 independently at all three widths.
+
+[Shard measurements](shard_performance.json) record every independent case at
+all three widths, source and image hashes, and the selected simulator thread
+count. New or revised cycle ceilings and execution allowances retain at least
+2.2 times the measured maxima. Execution allowances include the application build and
+simulation, with shared model compilation charged once. Existing larger
+limits remain in place.

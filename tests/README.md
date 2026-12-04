@@ -1376,7 +1376,7 @@ which covers that download.
 | Page-end strings | 1 | 360,000 | 210 |
 | Scalar-prefix boundaries | 421 | 2,760,000 | 1530 |
 | Page-crossing destinations | 2 | 2,060,000 | 1380 |
-| Callable entries and dispatch | 7 | 5,000,000 | 2400 |
+| Callable entries and dispatch | 7 | 4,390,000 | 840 |
 
 Every piece runs at VLEN 128, 256 and 512. The job table sums the allowances
 for all three widths; every row reserves another 600 seconds and remains
@@ -1385,60 +1385,55 @@ checks. These are regular jobs with coverage collection disabled.
 
 | CI job | Pieces | All-width case allowance (s) | Startup reserve (s) | Timeout (min) |
 |---|---:|---:|---:|---:|
-| Vector strings 001 | 2 | 9,270 | 600 | 300 |
+| Vector strings 001 | 2 | 9,090 | 600 | 300 |
 | Vector strings 002 | 2 | 9,270 | 600 | 300 |
-| Vector strings 003 | 2 | 9,270 | 600 | 300 |
-| Vector strings 004 | 2 | 9,270 | 600 | 300 |
-| Vector strings 005 | 2 | 9,270 | 600 | 300 |
-| Vector strings 006 | 2 | 9,180 | 600 | 300 |
-| Vector strings 007 | 2 | 9,180 | 600 | 300 |
-| Vector strings 008 | 2 | 9,090 | 600 | 300 |
-| Vector strings 009 | 2 | 9,270 | 600 | 300 |
-| Vector strings 010 | 3 | 9,270 | 600 | 300 |
-| Vector strings 011 | 3 | 9,270 | 600 | 300 |
-| Vector strings 012 | 3 | 9,270 | 600 | 300 |
-| Vector strings 013 | 3 | 9,090 | 600 | 300 |
-| Vector strings 014 | 4 | 9,270 | 600 | 300 |
-| Vector strings 015 | 4 | 9,270 | 600 | 300 |
-| Vector strings 016 | 4 | 9,270 | 600 | 300 |
-| Vector strings 017 | 5 | 9,270 | 600 | 300 |
-| Vector strings 018 | 5 | 9,270 | 600 | 300 |
-| Vector strings 019 | 5 | 9,270 | 600 | 300 |
-| Vector strings 020 | 6 | 9,270 | 600 | 300 |
-| Vector strings 021 | 6 | 9,270 | 600 | 300 |
-| Vector strings 022 | 6 | 9,270 | 600 | 300 |
-| Vector strings 023 | 6 | 9,180 | 600 | 300 |
-| Vector strings 024 | 7 | 9,270 | 600 | 300 |
-| Vector strings 025 | 7 | 9,270 | 600 | 300 |
-| Vector strings 026 | 7 | 9,270 | 600 | 300 |
-| Vector strings 027 | 8 | 9,270 | 600 | 300 |
-| Vector strings 028 | 8 | 9,270 | 600 | 300 |
-| Vector strings 029 | 8 | 9,270 | 600 | 300 |
-| Vector strings 030 | 8 | 9,090 | 600 | 300 |
-| Vector strings 031 | 9 | 9,270 | 600 | 300 |
-| Vector strings 032 | 9 | 9,270 | 600 | 300 |
-| Vector strings 033 | 10 | 9,270 | 600 | 300 |
-| Vector strings 034 | 10 | 9,270 | 600 | 300 |
-| Vector strings 035 | 10 | 9,270 | 600 | 300 |
-| Vector strings 036 | 10 | 9,000 | 600 | 300 |
-| Vector strings 037 | 10 | 9,000 | 600 | 300 |
-| Vector strings 038 | 10 | 9,000 | 600 | 300 |
-| Vector strings 039 | 11 | 9,090 | 600 | 300 |
-| Vector strings 040 | 12 | 9,270 | 600 | 300 |
-| Vector strings 041 | 12 | 9,270 | 600 | 300 |
-| Vector strings 042 | 12 | 9,180 | 600 | 300 |
-| Vector strings 043 | 13 | 9,270 | 600 | 300 |
-| Vector strings 044 | 13 | 9,270 | 600 | 300 |
-| Vector strings 045 | 13 | 9,000 | 600 | 300 |
-| Vector strings 046 | 15 | 9,270 | 600 | 300 |
-| Vector strings 047 | 15 | 9,180 | 600 | 300 |
-| Vector strings 048 | 17 | 9,180 | 600 | 300 |
-| Vector strings 049 | 17 | 9,180 | 600 | 300 |
-| Vector strings 050 | 18 | 9,000 | 600 | 300 |
-| Vector strings 051 | 20 | 9,000 | 600 | 300 |
-| Vector strings 052 | 20 | 9,000 | 600 | 300 |
-| Vector strings 053 | 23 | 9,090 | 600 | 300 |
-| Vector strings 054 | 3 | 1,080 | 600 | 300 |
+| Vector strings 003 | 3 | 9,270 | 600 | 300 |
+| Vector strings 004 | 3 | 9,270 | 600 | 300 |
+| Vector strings 005 | 3 | 9,270 | 600 | 300 |
+| Vector strings 006 | 3 | 9,090 | 600 | 300 |
+| Vector strings 007 | 4 | 9,270 | 600 | 300 |
+| Vector strings 008 | 4 | 9,270 | 600 | 300 |
+| Vector strings 009 | 4 | 9,270 | 600 | 300 |
+| Vector strings 010 | 4 | 9,270 | 600 | 300 |
+| Vector strings 011 | 5 | 9,270 | 600 | 300 |
+| Vector strings 012 | 5 | 9,270 | 600 | 300 |
+| Vector strings 013 | 5 | 9,270 | 600 | 300 |
+| Vector strings 014 | 5 | 9,270 | 600 | 300 |
+| Vector strings 015 | 5 | 9,270 | 600 | 300 |
+| Vector strings 016 | 6 | 9,270 | 600 | 300 |
+| Vector strings 017 | 6 | 9,270 | 600 | 300 |
+| Vector strings 018 | 6 | 9,270 | 600 | 300 |
+| Vector strings 019 | 7 | 9,270 | 600 | 300 |
+| Vector strings 020 | 7 | 9,270 | 600 | 300 |
+| Vector strings 021 | 7 | 9,270 | 600 | 300 |
+| Vector strings 022 | 7 | 9,270 | 600 | 300 |
+| Vector strings 023 | 8 | 9,270 | 600 | 300 |
+| Vector strings 024 | 8 | 9,270 | 600 | 300 |
+| Vector strings 025 | 8 | 9,270 | 600 | 300 |
+| Vector strings 026 | 8 | 9,180 | 600 | 300 |
+| Vector strings 027 | 9 | 9,270 | 600 | 300 |
+| Vector strings 028 | 9 | 9,270 | 600 | 300 |
+| Vector strings 029 | 9 | 9,000 | 600 | 300 |
+| Vector strings 030 | 10 | 9,270 | 600 | 300 |
+| Vector strings 031 | 10 | 9,270 | 600 | 300 |
+| Vector strings 032 | 10 | 9,000 | 600 | 300 |
+| Vector strings 033 | 10 | 9,000 | 600 | 300 |
+| Vector strings 034 | 10 | 9,000 | 600 | 300 |
+| Vector strings 035 | 11 | 9,090 | 600 | 300 |
+| Vector strings 036 | 12 | 9,270 | 600 | 300 |
+| Vector strings 037 | 12 | 9,270 | 600 | 300 |
+| Vector strings 038 | 12 | 9,000 | 600 | 300 |
+| Vector strings 039 | 13 | 9,270 | 600 | 300 |
+| Vector strings 040 | 13 | 9,270 | 600 | 300 |
+| Vector strings 041 | 14 | 9,270 | 600 | 300 |
+| Vector strings 042 | 15 | 9,270 | 600 | 300 |
+| Vector strings 043 | 15 | 9,180 | 600 | 300 |
+| Vector strings 044 | 17 | 9,180 | 600 | 300 |
+| Vector strings 045 | 17 | 9,180 | 600 | 300 |
+| Vector strings 046 | 19 | 9,270 | 600 | 300 |
+| Vector strings 047 | 20 | 9,000 | 600 | 300 |
+| Vector strings 048 | 20 | 9,000 | 600 | 300 |
+| Vector strings 049 | 24 | 9,090 | 600 | 300 |
 
 <!-- /vector-string-ci-table -->
 
@@ -3119,7 +3114,3 @@ mask modes and all four fixed-point rounding modes run. Use `--resume` to retain
 an existing prepared corpus and completed results. Clean `tests/` before the RTL
 run and set `FROST_VERILATOR_EXTRA_ARGS` to `-GVECTOR=1 -GVLEN=256` (or the chosen
 length), as for the main generated-suite runner.
-
-The additional callable-entry and dispatch pieces retain provisional limits
-while their three-width measurements run. Measured ceilings replace these
-limits before the merge is marked complete.

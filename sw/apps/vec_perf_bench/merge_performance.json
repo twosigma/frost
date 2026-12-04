@@ -2436,5 +2436,48 @@
         "vector": 6903
       }
     ]
+  },
+  "unchanged_image_repeats": {
+    "128": {
+      "rows": 157,
+      "identical_counts": true,
+      "identical_program_images": true,
+      "threads": 4,
+      "hardware_model_sha256": "c883b8d0b5cd0a5117044d7f678a8e87fd34817f29851096469539ac2449ddea",
+      "returncode": 0,
+      "completed_cycles": 2826816
+    },
+    "256": {
+      "rows": 157,
+      "identical_counts": true,
+      "identical_program_images": true,
+      "threads": 4,
+      "hardware_model_sha256": "c36033bdb14dc47a4c96d92db87ee119a52cca6db72c8e31c3f4aecbf29c9a59",
+      "returncode": 0,
+      "completed_cycles": 2788053
+    },
+    "512": {
+      "rows": 157,
+      "identical_counts": true,
+      "identical_program_images": true,
+      "threads": 4,
+      "hardware_model_sha256": "8d89b2f9cc1b7d35cb60ae670ec24993bed3293cbbb4e61e3717c4db8860ef63",
+      "returncode": 0,
+      "completed_cycles": 2831425
+    }
+  },
+  "final_fast_suites": {
+    "final_fast_with_submodules": {
+      "passed": 5453,
+      "skipped": 2,
+      "deselected": 3603,
+      "seconds": 2192.37
+    },
+    "final_fast_without_submodules": {
+      "passed": 5450,
+      "skipped": 5,
+      "deselected": 3603,
+      "seconds": 2669.21
+    }
   }
 }
