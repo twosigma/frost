@@ -222,8 +222,25 @@ module coherence_d_arbiter #(
       if ($past(selected_q) && selected_q) assert (selected_port_q == $past(selected_port_q));
       assert ($onehot0(o_ready));
       assert ((|(i_valid & o_ready)) == (o_valid && i_ready));
+`ifndef COHERENCE_ARBITER_COMPOSED
+      c_arbiter_stall_and_wrap :
+      cover ($past(o_valid && !i_ready) && o_valid && i_ready && !after_next && next_q != '0);
+      c_arbiter_grant_selected : cover (selected_q && o_valid && i_ready);
+      c_arbiter_multi_port_contention : cover (($countones(i_valid) >= 2) && o_valid && i_ready);
+`endif
     end
   end
+`ifndef COHERENCE_ARBITER_COMPOSED
+  if (BYPASS_IDLE) begin : gen_bypass_idle_covers
+    always_ff @(posedge i_clk) begin
+      if (f_past_valid && !i_rst && !$past(i_rst)) begin
+        c_arbiter_bypass_direct : cover (bypass_active && found && i_ready);
+        c_arbiter_bypass_stall_to_hold :
+        cover ($past(bypass_active && found && !i_ready) && selected_q && o_valid);
+      end
+    end
+  end
+`endif
 `endif
 `endif
 `ifdef COH_MAINT_OWNED

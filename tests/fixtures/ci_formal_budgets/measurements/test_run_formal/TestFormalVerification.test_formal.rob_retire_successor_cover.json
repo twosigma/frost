@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_retire_successor_cover]": {
+    "seconds": 49.88,
+    "source": "ci-46807564232"
+  }
+}

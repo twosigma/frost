@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_alloc_legality_bmc_vector]": {
+    "seconds": 6,
+    "source": "local-decoded-exceptions"
+  }
+}

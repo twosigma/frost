@@ -152,7 +152,12 @@ client instead; other regions still trap.
 RRESP/BRESP SLVERR and DECERR propagate as access faults for data reads,
 precise uncached stores/AMOs, instruction fetch and page-table walks.
 Read-fill errors never install cache data or executable instruction-cache
-entries. Every one of these access faults reports the faulting virtual
+entries. A fetch error belongs only to the current candidate window and its
+next line. Accepted branch steering releases abandoned error records even
+without a recovery redirect, so a later visit retries memory. A response
+still owed by the current window preserves its fault, including through a
+stall or a coincident redirect to that same address. Every one of these
+access faults reports the faulting virtual
 address in `xtval`, as Sstvala requires: the load, store or atomic's address
 (`rs1` plus the offset), the misaligned-access engine's first byte of the
 failed part, or the fetch address of the failed instruction parcel. See the

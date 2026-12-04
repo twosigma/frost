@@ -173,10 +173,10 @@ module id_stage #(
   assign instruction_operation = i_from_pd_to_id.inject_nop ? riscv_pkg::ADDI : decoded_operation;
   assign decoder_illegal = !i_from_pd_to_id.inject_nop && decoded_illegal;
 
-  // Fetch faults override decode, including illegal instructions and NOPs:
-  // the fetched bytes cannot determine the operation or dispatch validity.
+  // A valid fetch fault overrides decode, including illegal instruction bytes:
+  // invalid packet status is ignored; fetched bytes cannot determine a fault operation.
   logic is_fetch_fault;
-  assign is_fetch_fault = i_from_pd_to_id.fetch_fault;
+  assign is_fetch_fault = !i_from_pd_to_id.inject_nop && i_from_pd_to_id.fetch_fault;
   // Fetch-fault qualifiers (meaningful only with is_fetch_fault): page fault
   // vs access fault, and a fault on the second halfword only (xtval = PC + 2).
   logic is_fetch_fault_page;
@@ -321,7 +321,9 @@ module id_stage #(
         (VECTOR && instruction.opcode == riscv_pkg::OPC_OP_VE) || riscv_pkg::is_vector_mem(
       instruction.opcode, instruction.funct3
   );
-  assign is_illegal_instruction = decoder_illegal | i_from_pd_to_id.illegal_instruction |
+  assign is_illegal_instruction = decoder_illegal |
+                                  (!i_from_pd_to_id.inject_nop &&
+                                   i_from_pd_to_id.illegal_instruction) |
                                   (i_mstatus_fs_off & is_fp_instruction_direct) |
                                   (i_mstatus_vs_off & is_vector_direct) |
                                   (cbo_gate_illegal & is_cbo_direct) |
@@ -362,7 +364,8 @@ module id_stage #(
   // the decoder from the fetched instruction (csr_gated_illegal), so the
   // decoder's illegal flag passes one OR before the kill.
   (* keep = "true" *) logic id_kill_early, id_kill;
-  assign id_kill_early = i_from_pd_to_id.illegal_instruction | is_fetch_fault |
+  assign id_kill_early = (!i_from_pd_to_id.inject_nop && i_from_pd_to_id.illegal_instruction) |
+      is_fetch_fault |
       (!i_from_pd_to_id.inject_nop && csr_gated_illegal(
       i_from_pd_to_id.instruction
   ));
@@ -422,7 +425,11 @@ module id_stage #(
     is_sfence_vma_nokill, is_csr_imm_nokill, has_fp_flags_nokill, needs_lq_nokill, needs_sq_nokill
   } & {19{!id_kill}};
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(
             {
               i_from_pd_to_id,
@@ -792,7 +799,7 @@ module id_stage #(
   assign decoder_illegal_2 = !i_from_pd_to_id_2.inject_nop && decoded_illegal_2;
 
   logic is_fetch_fault_2;
-  assign is_fetch_fault_2 = i_from_pd_to_id_2.fetch_fault;
+  assign is_fetch_fault_2 = !i_from_pd_to_id_2.inject_nop && i_from_pd_to_id_2.fetch_fault;
   logic is_fetch_fault_page_2;
   logic is_fetch_fault_hi_2;
   assign is_fetch_fault_page_2 = i_from_pd_to_id_2.fetch_fault_page;
@@ -894,7 +901,9 @@ module id_stage #(
                               riscv_pkg::is_vector_mem(
       instruction_2.opcode, instruction_2.funct3
   );
-  assign is_illegal_instruction_2 = decoder_illegal_2 | i_from_pd_to_id_2.illegal_instruction |
+  assign is_illegal_instruction_2 = decoder_illegal_2 |
+                                    (!i_from_pd_to_id_2.inject_nop &&
+                                     i_from_pd_to_id_2.illegal_instruction) |
                                     (i_mstatus_fs_off & is_fp_instruction_direct_2) |
                                     (i_mstatus_vs_off & is_vector_direct_2) |
                                     (cbo_gate_illegal_2 & is_cbo_direct_2) |
@@ -930,7 +939,9 @@ module id_stage #(
   // the decoder from the fetched instruction (csr_gated_illegal), so the
   // decoder's illegal flag passes one OR before the kill.
   (* keep = "true" *) logic id_kill_early_2, id_kill_2;
-  assign id_kill_early_2 = i_from_pd_to_id_2.illegal_instruction | is_fetch_fault_2 |
+  assign id_kill_early_2 = (!i_from_pd_to_id_2.inject_nop &&
+                          i_from_pd_to_id_2.illegal_instruction) |
+      is_fetch_fault_2 |
       (!i_from_pd_to_id_2.inject_nop && csr_gated_illegal(
       i_from_pd_to_id_2.instruction
   ));
@@ -991,7 +1002,11 @@ module id_stage #(
     needs_sq_nokill_2
   } & {19{!id_kill_2}};
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb begin
+`else
+  always @(posedge i_clk) begin
+`endif
     if (!$isunknown(
             {
               i_from_pd_to_id_2,

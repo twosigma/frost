@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_amo_compute_cover]": {
+    "seconds": 12.45,
+    "source": "ci-46098319719"
+  }
+}

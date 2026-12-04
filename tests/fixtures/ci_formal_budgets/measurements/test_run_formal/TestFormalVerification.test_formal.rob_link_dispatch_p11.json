@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_link_dispatch_p11]": {
+    "seconds": 1.35,
+    "source": "ci-46098319719"
+  }
+}

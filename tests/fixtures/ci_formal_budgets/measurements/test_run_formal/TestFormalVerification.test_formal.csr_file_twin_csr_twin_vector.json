@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_file_twin_csr_twin_vector]": {
+    "seconds": 8.8,
+    "source": "ci-46749865194"
+  }
+}

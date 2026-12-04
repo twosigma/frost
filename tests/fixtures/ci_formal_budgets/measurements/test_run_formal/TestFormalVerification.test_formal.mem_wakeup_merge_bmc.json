@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mem_wakeup_merge_bmc]": {
+    "seconds": 0.93,
+    "source": "ci-46098319719"
+  }
+}

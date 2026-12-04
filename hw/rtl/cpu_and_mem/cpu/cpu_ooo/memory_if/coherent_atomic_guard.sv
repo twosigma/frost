@@ -16,7 +16,8 @@
 
 // Selected atomic ownership covers request presentation, retirement and release.
 module coherent_atomic_guard #(
-    parameter int unsigned TAG_BITS = 5
+    parameter int unsigned TAG_BITS = 5,
+    parameter int unsigned ENTRY_SOURCES = 1
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -24,7 +25,8 @@ module coherent_atomic_guard #(
     input logic [TAG_BITS-1:0] i_arm_tag,
     input logic i_head_valid,
     input logic [TAG_BITS-1:0] i_head_tag,
-    input logic i_entry_wins,
+    // Any winning entry cause prevents arming.
+    input logic [ENTRY_SOURCES-1:0] i_entry_wins,
     input logic i_commit_valid,
     input logic [TAG_BITS-1:0] i_commit_tag,
     // Local service ownership or a home transaction awaiting U.
@@ -45,9 +47,13 @@ module coherent_atomic_guard #(
   // would hold, on every cycle.
   logic active_q, retired_q;
   logic home_live_q, own_fault_q, commit_hit_q, arm_match_q, entry_wins_q;
+  // Capture each entry cause independently, then combine on the same cycle
+  // that consumes it. This preserves the single-source interface by default.
+  logic [ENTRY_SOURCES-1:0] entry_sources_q;
   logic arm_now_q;
+  assign entry_wins_q = |entry_sources_q;
   assign arm_now_q = arm_match_q && !entry_wins_q;
-  assign o_active  = active_q ? (home_live_q || (!retired_q && !own_fault_q)) : arm_now_q;
+  assign o_active = active_q ? (home_live_q || (!retired_q && !own_fault_q)) : arm_now_q;
   assign o_retired = active_q ? (retired_q || commit_hit_q) : (retired_q && !arm_now_q);
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -62,10 +68,10 @@ module coherent_atomic_guard #(
       if (!o_active) o_tag <= i_arm_tag;
     end
     // Read only through active_q and arm_match_q, which reset clears.
-    home_live_q  <= i_home_live;
-    own_fault_q  <= i_own_fault;
+    home_live_q <= i_home_live;
+    own_fault_q <= i_own_fault;
     commit_hit_q <= i_commit_valid && i_commit_tag == o_tag;
-    entry_wins_q <= i_entry_wins;
+    entry_sources_q <= i_entry_wins;
   end
 `ifndef SYNTHESIS
   logic reference_active, reference_retired;
@@ -79,7 +85,7 @@ module coherent_atomic_guard #(
       reference_seen <= 1'b1;
     end else begin
       if (!reference_active && i_arm_valid && i_head_valid &&
-          i_arm_tag == i_head_tag && !i_entry_wins) begin
+          i_arm_tag == i_head_tag && !(|i_entry_wins)) begin
         reference_active <= 1'b1;
         reference_retired <= 1'b0;
         reference_tag <= i_arm_tag;
@@ -97,7 +103,8 @@ module coherent_atomic_guard #(
   end
 `endif
 `ifdef FORMAL
-  wire  arm = !o_active && i_arm_valid && i_head_valid && i_arm_tag == i_head_tag && !i_entry_wins;
+  wire arm = !o_active && i_arm_valid && i_head_valid &&
+      i_arm_tag == i_head_tag && !(|i_entry_wins);
   logic f_past_valid = 1'b0;
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
@@ -116,7 +123,7 @@ module coherent_atomic_guard #(
       if ($past(o_active) && !o_active) assert ($past(!i_home_live && (o_retired || i_own_fault)));
       if ($past(o_active && !o_retired) && o_retired)
         assert ($past(i_commit_valid && i_commit_tag == o_tag));
-      if ($past(!o_active && i_entry_wins)) assert (!o_active);
+      if ($past(!o_active && (|i_entry_wins))) assert (!o_active);
       cover (o_active && o_retired && i_home_live);
       cover ($past(o_active && o_retired) && !o_active);
     end

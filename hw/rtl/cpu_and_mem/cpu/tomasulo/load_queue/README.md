@@ -467,17 +467,23 @@ raise the shield again before the take found it down with the committed stores
 drained. An access already under the shield completes before the take.
 
 While the shield defers an interrupt, the trap unit holds commit only while
-that interrupt arms. A parked Device read waits for older committed stores
-to complete before arming, and a precise uncached store waits for them
-under the same shield before it launches. Progress requires those stores and
-the access's own response to complete. An interrupt take waits for committed
-stores and retired vector memory operations to drain whether or not the
-shield is up. The simulation watchdog in `cpu_ooo` counts each shielded cycle
-once: toward 65,536 cycles while that drain is incomplete
-(`sq_committed_empty_for_trap` low), which covers cache initialization such
-as the L2's reset sweep, and otherwise toward 4,096 cycles, the time the
-shield alone defers interrupts. Each counter accumulates its phase's cycles
-until reset or shield release.
+that interrupt arms. The vector unit's commit hold, which holds retirement
+while the vector issue queue is nearly full, does not apply to the access
+under the shield: that access is a scalar instruction at the ROB head and
+enters no vector queue, so it launches and commits without waiting for a
+long vector instruction, and the hold covers the instruction after it again.
+A parked Device read waits for older committed stores to complete before
+arming, and a precise uncached store waits for them under the same shield
+before it launches. Progress requires those stores and the access's own
+response to complete. An interrupt take waits for committed stores and
+retired vector memory operations to drain whether or not the shield is up.
+The simulation watchdog in `cpu_ooo` counts each shielded cycle once: toward
+65,536 cycles while that drain is incomplete (`sq_committed_empty_for_trap`
+low), which covers cache initialization such as the L2's reset sweep, and
+otherwise toward 4,096 cycles, the time the shield alone defers interrupts.
+Both counts are per access: each accumulates its phase's cycles until reset,
+shield release or the access's commit, so device accesses back to back,
+which keep the shield up from one to the next, each start a new count.
 
 ## L0 cache
 
@@ -838,8 +844,11 @@ eligible load.
 `coherent_cpu` repeats all five unbounded `coh_lq_*` prove tasks with
 `PROBE_LAUNCH=1`. `coherence_store_boundary` checks composed SQ, router, L1D,
 and LQ ordering with `PROBE_LAUNCH=1` and decoupled `store_ack`
-(`bmc_load_same_probe_launch`, `bmc_probe_kept_other`, `bmc_probe_kept_same`,
-and `cover_probe_kept_{other,same}`), and `tests/test_probe_launch_mutations.py`
+(`bmc_load_same_probe_launch`, `bmc_probe_kept_other_flow`,
+`bmc_probe_kept_other_value`, `bmc_probe_kept_same`, and
+`cover_probe_kept_{other,same}`). The other-sector flow and load-value tasks
+partition the original 23 assertions at depth 80 without assuming one
+another's results. `tests/test_probe_launch_mutations.py`
 registers four negative controls covering the twin hold, flush persistence,
 one-cycle-late SQ probe, and `push_prev_q` sector hold.
 `load_queue_amo_compute` the AMO datapath with no reset or admission

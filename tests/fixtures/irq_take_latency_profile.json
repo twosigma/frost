@@ -1,0 +1,528 @@
+{
+  "provenance": {
+    "hardware_revision": "e7efd159497fd22ea0abdcb8d9729c661c85ba4d",
+    "calibration_revision": "099161ef8bf32249286e089232916a9ff14e0f1c",
+    "calibration_firmware_source_sha256": "991663018a761e9cf3a98ca641ff00ca9911f85cb5e632507a8f387ee83e57ef",
+    "startup_seeds": [
+      "46543522440-test-verilator-63",
+      "46543522441-test-verilator-63",
+      "46543522442-test-verilator-63",
+      "46543522443-test-verilator-63",
+      "46543522444-test-verilator-63"
+    ],
+    "base_startup_seeds": [
+      "46543522440-test-verilator-63",
+      "46543522441-test-verilator-63",
+      "46543522442-test-verilator-63"
+    ],
+    "additional_startup_seeds": [
+      "46543522443-test-verilator-63",
+      "46543522444-test-verilator-63"
+    ],
+    "timer_trials": 4,
+    "sim_fast_maint": 1,
+    "l2_prefetch": 1,
+    "l2_prefetch_distance": 8,
+    "l2_prefetch_inflight": 3,
+    "measurement": "Worst st_stream STI latency across four trials per startup seed",
+    "extra_sampling": "Two additional seeds where the initial three-seed spread is >=100 cycles or >=15 percent of the minimum, or the monotone envelope is >=1.15 times the local maximum; include lower-coordinate peak witnesses and the three DDR control knots",
+    "extra_knots": [
+      [
+        "bram",
+        38,
+        31,
+        1
+      ],
+      [
+        "bram",
+        80,
+        0,
+        0
+      ],
+      [
+        "bram",
+        80,
+        0,
+        1
+      ],
+      [
+        "bram",
+        144,
+        0,
+        0
+      ],
+      [
+        "bram",
+        144,
+        0,
+        1
+      ],
+      [
+        "bram",
+        144,
+        31,
+        1
+      ],
+      [
+        "bram",
+        154,
+        0,
+        0
+      ],
+      [
+        "bram",
+        154,
+        0,
+        1
+      ],
+      [
+        "bram",
+        154,
+        31,
+        0
+      ],
+      [
+        "bram",
+        154,
+        31,
+        1
+      ],
+      [
+        "bram",
+        160,
+        0,
+        0
+      ],
+      [
+        "bram",
+        160,
+        31,
+        0
+      ],
+      [
+        "bram",
+        160,
+        31,
+        1
+      ],
+      [
+        "ddr",
+        38,
+        31,
+        0
+      ],
+      [
+        "ddr",
+        38,
+        31,
+        1
+      ],
+      [
+        "ddr",
+        80,
+        0,
+        1
+      ],
+      [
+        "ddr",
+        80,
+        31,
+        1
+      ],
+      [
+        "ddr",
+        154,
+        0,
+        1
+      ],
+      [
+        "ddr",
+        160,
+        31,
+        1
+      ]
+    ],
+    "envelope_method": "Coordinatewise maximum across startup seeds and lower or equal latency, jitter and reorder, followed by the least concave majorant in latency rounded up at each knot",
+    "validation_counterexample": {
+      "seed": "46543522445-test-verilator-63",
+      "mode": "bram",
+      "latency": 80,
+      "jitter": 31,
+      "reorder": 0,
+      "stream": [
+        360,
+        792,
+        631,
+        0
+      ],
+      "firmware_source_sha256": "76757a2f0591bc15da03aaeec7d01889c00861fd8c9ce649b05790de73a8902d",
+      "firmware_sha256": "3ec98fe2caa16472c993f1b8a8e13107b832cb3cb84824d5558cf88a1401fa7b",
+      "defines": {
+        "IRQ_DDR_RESPONSE_CYCLES": "111",
+        "IRQ_IFILL_RESPONSE_CYCLES": "80",
+        "STREAM_LIMIT_CYCLES": "975"
+      },
+      "reason": "The cumulative maximum alone left 1.23x headroom in a fresh-seed run; the upper hull bridges this dip while retaining the fixed 1.4x multiplier"
+    }
+  },
+  "latencies": [
+    1,
+    38,
+    80,
+    144,
+    154,
+    160
+  ],
+  "measurements": {
+    "46543522440-test-verilator-63": {
+      "bram": {
+        "jitter0_reorder0": [
+          392,
+          441,
+          513,
+          697,
+          862,
+          977
+        ],
+        "jitter0_reorder1": [
+          394,
+          491,
+          526,
+          711,
+          967,
+          991
+        ],
+        "jitter31_reorder0": [
+          395,
+          468,
+          638,
+          971,
+          1247,
+          883
+        ],
+        "jitter31_reorder1": [
+          395,
+          550,
+          708,
+          1034,
+          1074,
+          914
+        ]
+      },
+      "ddr": {
+        "jitter0_reorder0": [
+          386,
+          436,
+          679,
+          953,
+          990,
+          1020
+        ],
+        "jitter0_reorder1": [
+          386,
+          408,
+          691,
+          975,
+          1005,
+          1019
+        ],
+        "jitter31_reorder0": [
+          369,
+          450,
+          749,
+          999,
+          1076,
+          1091
+        ],
+        "jitter31_reorder1": [
+          380,
+          522,
+          639,
+          1096,
+          1061,
+          1053
+        ]
+      }
+    },
+    "46543522441-test-verilator-63": {
+      "bram": {
+        "jitter0_reorder0": [
+          395,
+          483,
+          696,
+          965,
+          1015,
+          874
+        ],
+        "jitter0_reorder1": [
+          394,
+          489,
+          628,
+          987,
+          865,
+          895
+        ],
+        "jitter31_reorder0": [
+          395,
+          484,
+          673,
+          991,
+          1056,
+          905
+        ],
+        "jitter31_reorder1": [
+          388,
+          461,
+          650,
+          844,
+          915,
+          929
+        ]
+      },
+      "ddr": {
+        "jitter0_reorder0": [
+          386,
+          436,
+          679,
+          953,
+          990,
+          1020
+        ],
+        "jitter0_reorder1": [
+          386,
+          434,
+          699,
+          979,
+          1008,
+          1033
+        ],
+        "jitter31_reorder0": [
+          380,
+          515,
+          653,
+          1035,
+          1054,
+          1093
+        ],
+        "jitter31_reorder1": [
+          384,
+          461,
+          755,
+          1036,
+          1081,
+          1117
+        ]
+      }
+    },
+    "46543522442-test-verilator-63": {
+      "bram": {
+        "jitter0_reorder0": [
+          395,
+          483,
+          696,
+          965,
+          1015,
+          874
+        ],
+        "jitter0_reorder1": [
+          394,
+          496,
+          715,
+          705,
+          870,
+          896
+        ],
+        "jitter31_reorder0": [
+          391,
+          481,
+          623,
+          1014,
+          1000,
+          885
+        ],
+        "jitter31_reorder1": [
+          388,
+          482,
+          685,
+          851,
+          1064,
+          951
+        ]
+      },
+      "ddr": {
+        "jitter0_reorder0": [
+          386,
+          436,
+          679,
+          953,
+          990,
+          1020
+        ],
+        "jitter0_reorder1": [
+          386,
+          409,
+          696,
+          967,
+          1013,
+          1011
+        ],
+        "jitter31_reorder0": [
+          387,
+          437,
+          726,
+          1014,
+          1063,
+          1104
+        ],
+        "jitter31_reorder1": [
+          382,
+          439,
+          728,
+          1007,
+          1045,
+          1057
+        ]
+      }
+    },
+    "46543522443-test-verilator-63": {
+      "bram": {
+        "jitter0_reorder0": [
+          null,
+          null,
+          696,
+          965,
+          1015,
+          874
+        ],
+        "jitter0_reorder1": [
+          null,
+          null,
+          718,
+          707,
+          872,
+          null
+        ],
+        "jitter31_reorder0": [
+          null,
+          null,
+          null,
+          null,
+          929,
+          1055
+        ],
+        "jitter31_reorder1": [
+          null,
+          486,
+          null,
+          977,
+          810,
+          894
+        ]
+      },
+      "ddr": {
+        "jitter0_reorder0": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "jitter0_reorder1": [
+          null,
+          null,
+          683,
+          null,
+          998,
+          null
+        ],
+        "jitter31_reorder0": [
+          null,
+          518,
+          null,
+          null,
+          null,
+          null
+        ],
+        "jitter31_reorder1": [
+          null,
+          439,
+          657,
+          null,
+          null,
+          1119
+        ]
+      }
+    },
+    "46543522444-test-verilator-63": {
+      "bram": {
+        "jitter0_reorder0": [
+          null,
+          null,
+          696,
+          965,
+          1015,
+          874
+        ],
+        "jitter0_reorder1": [
+          null,
+          null,
+          721,
+          980,
+          859,
+          null
+        ],
+        "jitter31_reorder0": [
+          null,
+          null,
+          null,
+          null,
+          1056,
+          809
+        ],
+        "jitter31_reorder1": [
+          null,
+          475,
+          null,
+          899,
+          904,
+          1029
+        ]
+      },
+      "ddr": {
+        "jitter0_reorder0": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "jitter0_reorder1": [
+          null,
+          null,
+          692,
+          null,
+          1003,
+          null
+        ],
+        "jitter31_reorder0": [
+          null,
+          503,
+          null,
+          null,
+          null,
+          null
+        ],
+        "jitter31_reorder1": [
+          null,
+          441,
+          682,
+          null,
+          null,
+          1095
+        ]
+      }
+    }
+  }
+}

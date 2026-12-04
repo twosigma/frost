@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_pretag_cofactor_bmc]": {
+    "seconds": 4.66,
+    "source": "ci-46098319719"
+  }
+}

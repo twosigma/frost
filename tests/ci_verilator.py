@@ -54,6 +54,12 @@ VERILATOR_MATRIX: dict[str, Any] = {
             ),
         },
         {
+            "name": "Real Programs (RVA23 privilege properties)",
+            "coverage": [],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[rva23_priv_test] or [rva23_vm_test]",
+        },
+        {
             "name": "Real Programs (Privilege and MMU)",
             "timeout_minutes": 280,
             "coverage": ["ddr"],
@@ -74,7 +80,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_filter": (
                 "[imsic_csr_test] or [imsic_msi_test] or [imsic_collision_test] or "
                 "[timer_replay_test] or [imsic_aplic_coexist_test] or [aplic_test] or "
-                "[sstc_test] or [sscofpmf_test] or [ns16550_irq_console_test] or "
+                "[sstc_test] or [sscofpmf_test] or [ssstateen_test] or [ns16550_irq_console_test] or "
                 "[wfi_mepc_test] or [wfi_drain_mepc_test] or [mret_timer_resume_test] "
                 "or [mtimer_stress] or [wfi_lost_tick] or [irq_mie_window] or "
                 "[ns16550_test] or [clint_test] or [device_shield_test] or "
@@ -219,9 +225,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[pause_test] or [ras_slot_bench] or [ras_repair_bench]",
         },
-        # The VLEN 256 programs share one build, split into two shards to keep
-        # regular BRAM runs well inside the four-hour default timeout. Every
-        # other registry name starting with vec_ selects the second shard.
+        # Vector memory programs, crypto interrupts and scalar comparisons have
+        # dedicated shards. The remaining vec_ names share the arithmetic shard.
         {
             "name": "Real Programs (Vector programs, memory and strides)",
             "coverage": ["bram"],
@@ -241,8 +246,16 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_ and not ([vec_state_test] or [vec_order_test_v256] or "
                 "[vec_mem_test_v256] or [vec_index_test_v256] or [vec_ff_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_debug_partial])"
+                "[vec_debug_partial] or [vec_crypto_irq_test_v128] or "
+                "[vec_crypto_irq_test_v256] or [vec_perf_bench_v)"
             ),
+        },
+        {
+            "name": "Real Programs (Vector crypto interrupts)",
+            "timeout_minutes": 294,
+            "coverage": ["bram"],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[vec_crypto_irq_test_v128] or [vec_crypto_irq_test_v256]",
         },
         {
             "name": "Real Programs (NIC stress)",
@@ -311,7 +324,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
-                "not ([coremark] or [coremark_profile] or [amo_irq_torture_sim] or "
+                "not ([rva23_priv_test] or [rva23_vm_test] or "
+                "[coremark] or [coremark_profile] or [amo_irq_torture_sim] or "
                 "[tick_torture_sim] or [drain_trapframe_test] or "
                 "[restore_window_stress] or [mret_drain_deadlock] or "
                 "[linux_clksrc_faithful] or [trap_s2l_fwd] or [pde_return_hazard] or "
@@ -323,7 +337,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[svpbmt_test_2g] or [svpbmt_bus_error] or [imsic_csr_test] or "
                 "[imsic_msi_test] or [imsic_collision_test] or [timer_replay_test] or "
                 "[imsic_aplic_coexist_test] or [aplic_test] or [sstc_test] or "
-                "[sscofpmf_test] or [ns16550_irq_console_test] or [wfi_mepc_test] or "
+                "[sscofpmf_test] or [ssstateen_test] or [ns16550_irq_console_test] or [wfi_mepc_test] or "
                 "[wfi_drain_mepc_test] or [mret_timer_resume_test] or [mtimer_stress] "
                 "or [wfi_lost_tick] or [irq_mie_window] or [irq_take_hold_test] or "
                 "[ns16550_test] or [clint_test] or [device_shield_test] or "
@@ -424,6 +438,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
     ],
     "include": [
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Real Programs (Vector programs, scalar comparisons)",
+                "coverage": [],
+                "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                "pytest_filter": "[vec_perf_bench_v",
+            },
+        },
         # These configurations select their own program layout and DDR
         # geometry. Long runs have their own shards.
         {

@@ -1,0 +1,4224 @@
+{
+  "cases": {
+    "baseline": {
+      "changes": {
+        "l2_clock_cycles": 2
+      },
+      "points": [
+        {
+          "cycles_per_access": 12.340612511076149,
+          "figure": 129.65320793955257,
+          "l1d": {
+            "bimodal_untouched_allocations": 1494,
+            "controller_busy_cycles": 64512,
+            "fills_issued": 1536,
+            "hits": 4608,
+            "input_backpressure": 189412,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 42,
+            "mshr_merges": 4608
+          },
+          "l2": {
+            "fills_issued": 768,
+            "hits": 1510,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 13,
+            "prefetch_fills": 755,
+            "useful_prefetches": 755
+          },
+          "measured": 132.2,
+          "name": "sequential_read",
+          "prefetcher": {
+            "completed": 755,
+            "identity_stall": 48,
+            "issued": 755,
+            "observations": 1536,
+            "room_stall": 816,
+            "streams_allocated": 1
+          },
+          "residual": -0.0192646903210848,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.32415939786156445
+        },
+        {
+          "cycles_per_access": 12.80492175548838,
+          "figure": 249.90390891130846,
+          "l1d": {
+            "bimodal_untouched_allocations": 1974,
+            "controller_busy_cycles": 43008,
+            "downstream_backpressure": 16,
+            "fills_issued": 2048,
+            "hits": 2048,
+            "input_backpressure": 118630,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 74,
+            "mshr_merges": 1536
+          },
+          "l2": {
+            "fills_issued": 1024,
+            "hits": 1984,
+            "input_backpressure": 16,
+            "misses": 1024,
+            "mru_allocations": 1024,
+            "mshr_merges": 47,
+            "prefetch_fills": 1007,
+            "useful_prefetches": 992
+          },
+          "measured": 209.4,
+          "name": "stride_16",
+          "prefetcher": {
+            "completed": 1007,
+            "identity_stall": 109,
+            "issued": 1007,
+            "observations": 2048,
+            "room_stall": 1089,
+            "streams_allocated": 1
+          },
+          "residual": 0.19342840931856942,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.39051298998423917
+        },
+        {
+          "cycles_per_access": 13.844017264978591,
+          "figure": 462.29355811265646,
+          "l1d": {
+            "bimodal_untouched_allocations": 2960,
+            "controller_busy_cycles": 36956,
+            "downstream_backpressure": 24,
+            "fills_issued": 3072,
+            "input_backpressure": 59479,
+            "installations": 3072,
+            "misses": 3072,
+            "mru_allocations": 112,
+            "mshr_backpressure": 23
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "hits": 1224,
+            "input_backpressure": 24,
+            "misses": 1536,
+            "mru_allocations": 1536,
+            "mshr_merges": 1823,
+            "prefetch_fills": 1511,
+            "useful_prefetches": 744
+          },
+          "measured": 327.5,
+          "name": "stride_32",
+          "prefetcher": {
+            "completed": 1511,
+            "identity_stall": 168,
+            "issued": 1511,
+            "observations": 3072,
+            "room_stall": 13114,
+            "streams_allocated": 1
+          },
+          "residual": 0.41158338355009594,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.36121386920810084
+        },
+        {
+          "cycles_per_access": 24.41833245024896,
+          "figure": 524.1963195512761,
+          "l1d": {
+            "bimodal_untouched_allocations": 1992,
+            "controller_busy_cycles": 32644,
+            "fills_issued": 2048,
+            "input_backpressure": 8753,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 56,
+            "mshr_backpressure": 2017
+          },
+          "l2": {
+            "fills_issued": 2048,
+            "misses": 2048,
+            "mru_allocations": 2048,
+            "mshr_merges": 25,
+            "prefetch_fills": 25
+          },
+          "measured": 518.1,
+          "name": "stride_64",
+          "prefetcher": {
+            "completed": 25,
+            "identity_stall": 7,
+            "issued": 25,
+            "observations": 2048,
+            "room_stall": 24545,
+            "streams_allocated": 1
+          },
+          "residual": 0.011766685101864738,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.20480418033005413
+        },
+        {
+          "cycles_per_access": 29.486156381970957,
+          "figure": 868.2040367815755,
+          "l1d": {
+            "bimodal_untouched_allocations": 1490,
+            "controller_busy_cycles": 18432,
+            "fills_issued": 1536,
+            "input_backpressure": 52049,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 46
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "misses": 1536,
+            "mru_allocations": 1536
+          },
+          "measured": 1108.0,
+          "name": "stride_128",
+          "prefetcher": {
+            "observations": 1536,
+            "streams_allocated": 1536
+          },
+          "residual": -0.2164223494751124,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.16961526007476965
+        },
+        {
+          "cycles_per_access": 15.914391583286715,
+          "figure": 100.5379308173062,
+          "l1d": {
+            "bimodal_untouched_allocations": 995,
+            "controller_busy_cycles": 16294,
+            "dirty_evictions": 1021,
+            "downstream_backpressure": 7,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 26,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1775,
+            "input_backpressure": 7,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 724,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "useful_prefetches": 254,
+            "writebacks_completed": 511
+          },
+          "measured": 97.7,
+          "name": "sequential_write",
+          "prefetcher": {
+            "completed": 1003,
+            "dropped_live": 1,
+            "identity_stall": 128,
+            "issued": 1003,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": 0.029047398334761443,
+          "role": "prediction",
+          "sq_full_fraction": 0.9994614887528079,
+          "unit": "MB/s",
+          "window_ipc": 0.25137550878484793
+        },
+        {
+          "cycles_per_access": 33.989505882178925,
+          "figure": 94.14670548881958,
+          "l1d": {
+            "bimodal_untouched_allocations": 1469,
+            "controller_busy_cycles": 47675,
+            "dirty_evictions": 768,
+            "downstream_backpressure": 143,
+            "fills_issued": 1536,
+            "hits": 2304,
+            "input_backpressure": 27285,
+            "installations": 1535,
+            "misses": 1536,
+            "mru_allocations": 67,
+            "mshr_merges": 2304,
+            "store_acquisitions": 559,
+            "store_hits": 558,
+            "store_lookaheads": 209,
+            "store_records": 1327,
+            "store_records_installed": 1325,
+            "stores_combined": 1743,
+            "writebacks_completed": 767
+          },
+          "l2": {
+            "dirty_evictions": 384,
+            "fills_issued": 768,
+            "hits": 1502,
+            "input_backpressure": 143,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 209,
+            "prefetch_declined": 579,
+            "prefetch_fills": 175,
+            "useful_prefetches": 175,
+            "writebacks_completed": 384
+          },
+          "measured": 172.3,
+          "name": "memcpy",
+          "prefetcher": {
+            "completed": 754,
+            "identity_stall": 96,
+            "issued": 754,
+            "observations": 1536,
+            "streams_allocated": 2
+          },
+          "residual": -0.4535884765593756,
+          "role": "prediction",
+          "sq_full_fraction": 0.9990142503038597,
+          "unit": "MB/s",
+          "window_ipc": 0.08092647922572078
+        },
+        {
+          "cycles_per_access": 15.91644002393415,
+          "figure": 100.52499161835308,
+          "l1d": {
+            "bimodal_untouched_allocations": 995,
+            "controller_busy_cycles": 16294,
+            "dirty_evictions": 1021,
+            "downstream_backpressure": 7,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 26,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1775,
+            "input_backpressure": 7,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 724,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "useful_prefetches": 254,
+            "writebacks_completed": 511
+          },
+          "measured": 97.6,
+          "name": "memset",
+          "prefetcher": {
+            "completed": 1003,
+            "dropped_live": 1,
+            "identity_stall": 128,
+            "issued": 1003,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": 0.029969176417552257,
+          "role": "prediction",
+          "sq_full_fraction": 0.9998769098210577,
+          "unit": "MB/s",
+          "window_ipc": 0.0942728574350583
+        },
+        {
+          "cycles_per_access": 164.04087368576927,
+          "figure": 820.2043684288464,
+          "l1d": {
+            "bimodal_untouched_allocations": 584,
+            "controller_busy_cycles": 7200,
+            "fills_issued": 600,
+            "input_backpressure": 1198,
+            "installations": 600,
+            "misses": 600,
+            "mru_allocations": 16
+          },
+          "l2": {
+            "fills_issued": 600,
+            "misses": 600,
+            "mru_allocations": 600
+          },
+          "measured": 818.6,
+          "name": "dram_chase",
+          "prefetcher": {
+            "observations": 600,
+            "streams_allocated": 600
+          },
+          "residual": 0.0019598930232669343,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.03050052844096366
+        },
+        {
+          "cycles_per_access": 36.40523612697963,
+          "figure": 182.02618063489814,
+          "l1d": {
+            "bimodal_untouched_allocations": 7005,
+            "controller_busy_cycles": 98580,
+            "fills_issued": 7214,
+            "hits": 2002,
+            "input_backpressure": 14428,
+            "installations": 7214,
+            "misses": 7214,
+            "mru_allocations": 209
+          },
+          "l2": {
+            "fills_issued": 4096,
+            "hits": 7149,
+            "misses": 4096,
+            "mru_allocations": 4096,
+            "prefetch_fills": 4031,
+            "prefetch_resident": 3327,
+            "useful_prefetches": 4031
+          },
+          "measured": 181.9,
+          "name": "l2_chain",
+          "prefetcher": {
+            "completed": 7358,
+            "identity_stall": 1132,
+            "issued": 7358,
+            "observations": 7214,
+            "room_stall": 4352,
+            "streams_allocated": 131
+          },
+          "residual": 0.0006936813353388693,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.13734884170091313
+        }
+      ]
+    },
+    "cpu_clock_control": {
+      "changes": {
+        "l2_clock_cycles": 1
+      },
+      "points": [
+        {
+          "cycles_per_access": 12.340612511076149,
+          "figure": 129.65320793955257,
+          "l1d": {
+            "bimodal_untouched_allocations": 1494,
+            "controller_busy_cycles": 64512,
+            "downstream_backpressure": 12,
+            "fills_issued": 1536,
+            "hits": 4608,
+            "input_backpressure": 189412,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 42,
+            "mshr_merges": 4608
+          },
+          "l2": {
+            "fills_issued": 768,
+            "hits": 1510,
+            "input_backpressure": 12,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 13,
+            "prefetch_fills": 755,
+            "useful_prefetches": 755
+          },
+          "measured": 132.2,
+          "name": "sequential_read",
+          "prefetcher": {
+            "completed": 755,
+            "identity_stall": 132,
+            "issued": 755,
+            "observations": 1536,
+            "room_stall": 1656,
+            "streams_allocated": 1
+          },
+          "residual": -0.0192646903210848,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.32415939786156445
+        },
+        {
+          "cycles_per_access": 12.80492175548838,
+          "figure": 249.90390891130846,
+          "l1d": {
+            "bimodal_untouched_allocations": 1974,
+            "controller_busy_cycles": 43008,
+            "fills_issued": 2048,
+            "hits": 2048,
+            "input_backpressure": 118630,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 74,
+            "mshr_merges": 1536
+          },
+          "l2": {
+            "fills_issued": 1024,
+            "hits": 1984,
+            "misses": 1024,
+            "mru_allocations": 1024,
+            "mshr_merges": 47,
+            "prefetch_fills": 1007,
+            "useful_prefetches": 992
+          },
+          "measured": 209.4,
+          "name": "stride_16",
+          "prefetcher": {
+            "completed": 1007,
+            "identity_stall": 326,
+            "issued": 1007,
+            "observations": 2048,
+            "room_stall": 2208,
+            "streams_allocated": 1
+          },
+          "residual": 0.19342840931856942,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.39051298998423917
+        },
+        {
+          "cycles_per_access": 13.781519977181333,
+          "figure": 464.3899954864747,
+          "l1d": {
+            "bimodal_untouched_allocations": 2968,
+            "controller_busy_cycles": 36956,
+            "downstream_backpressure": 94,
+            "fills_issued": 3072,
+            "input_backpressure": 62975,
+            "installations": 3072,
+            "misses": 3072,
+            "mru_allocations": 104,
+            "mshr_backpressure": 23
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "hits": 1344,
+            "input_backpressure": 94,
+            "misses": 1536,
+            "mru_allocations": 1536,
+            "mshr_merges": 1703,
+            "prefetch_fills": 1511,
+            "useful_prefetches": 744
+          },
+          "measured": 327.5,
+          "name": "stride_32",
+          "prefetcher": {
+            "completed": 1511,
+            "identity_stall": 504,
+            "issued": 1511,
+            "observations": 3072,
+            "room_stall": 26565,
+            "streams_allocated": 1
+          },
+          "residual": 0.41798471904267087,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.3628519241670341
+        },
+        {
+          "cycles_per_access": 24.418983449541138,
+          "figure": 524.1823447093793,
+          "l1d": {
+            "bimodal_untouched_allocations": 1974,
+            "controller_busy_cycles": 32644,
+            "fills_issued": 2048,
+            "input_backpressure": 8753,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 74,
+            "mshr_backpressure": 2017
+          },
+          "l2": {
+            "fills_issued": 2048,
+            "misses": 2048,
+            "mru_allocations": 2048,
+            "mshr_merges": 25,
+            "prefetch_fills": 25
+          },
+          "measured": 518.1,
+          "name": "stride_64",
+          "prefetcher": {
+            "completed": 25,
+            "identity_stall": 21,
+            "issued": 25,
+            "observations": 2048,
+            "room_stall": 49132,
+            "streams_allocated": 1
+          },
+          "residual": 0.011739711849795942,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.20479872034124233
+        },
+        {
+          "cycles_per_access": 29.486156381970957,
+          "figure": 868.2040367815755,
+          "l1d": {
+            "bimodal_untouched_allocations": 1490,
+            "controller_busy_cycles": 18432,
+            "fills_issued": 1536,
+            "input_backpressure": 52049,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 46
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "misses": 1536,
+            "mru_allocations": 1536
+          },
+          "measured": 1108.0,
+          "name": "stride_128",
+          "prefetcher": {
+            "observations": 1536,
+            "streams_allocated": 1536
+          },
+          "residual": -0.2164223494751124,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.16961526007476965
+        },
+        {
+          "cycles_per_access": 15.908532446666497,
+          "figure": 100.57495908965927,
+          "l1d": {
+            "bimodal_untouched_allocations": 983,
+            "controller_busy_cycles": 16294,
+            "dirty_evictions": 1021,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 38,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1775,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 724,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "useful_prefetches": 254,
+            "writebacks_completed": 511
+          },
+          "measured": 97.7,
+          "name": "sequential_write",
+          "prefetcher": {
+            "completed": 1003,
+            "dropped_live": 1,
+            "identity_stall": 352,
+            "issued": 1003,
+            "observations": 1021,
+            "streams_allocated": 2
+          },
+          "residual": 0.02942639805178371,
+          "role": "prediction",
+          "sq_full_fraction": 0.9994613146999523,
+          "unit": "MB/s",
+          "window_ipc": 0.2514680907658625
+        },
+        {
+          "cycles_per_access": 33.94263458011203,
+          "figure": 94.27671244691692,
+          "l1d": {
+            "bimodal_untouched_allocations": 1493,
+            "controller_busy_cycles": 47675,
+            "dirty_evictions": 768,
+            "downstream_backpressure": 2,
+            "fills_issued": 1536,
+            "hits": 2304,
+            "input_backpressure": 27285,
+            "installations": 1535,
+            "misses": 1536,
+            "mru_allocations": 43,
+            "mshr_merges": 2304,
+            "store_acquisitions": 559,
+            "store_hits": 558,
+            "store_lookaheads": 209,
+            "store_records": 1327,
+            "store_records_installed": 1325,
+            "stores_combined": 1743,
+            "writebacks_completed": 767
+          },
+          "l2": {
+            "dirty_evictions": 384,
+            "fills_issued": 768,
+            "hits": 1502,
+            "input_backpressure": 2,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 209,
+            "prefetch_declined": 579,
+            "prefetch_fills": 175,
+            "useful_prefetches": 175,
+            "writebacks_completed": 384
+          },
+          "measured": 172.3,
+          "name": "memcpy",
+          "prefetcher": {
+            "completed": 754,
+            "identity_stall": 264,
+            "issued": 754,
+            "observations": 1536,
+            "streams_allocated": 2
+          },
+          "residual": -0.4528339382070986,
+          "role": "prediction",
+          "sq_full_fraction": 0.9990129561484208,
+          "unit": "MB/s",
+          "window_ipc": 0.08103823040531902
+        },
+        {
+          "cycles_per_access": 15.910580013289216,
+          "figure": 100.56201588274027,
+          "l1d": {
+            "bimodal_untouched_allocations": 983,
+            "controller_busy_cycles": 16294,
+            "dirty_evictions": 1021,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 38,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1775,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 724,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "useful_prefetches": 254,
+            "writebacks_completed": 511
+          },
+          "measured": 97.6,
+          "name": "memset",
+          "prefetcher": {
+            "completed": 1003,
+            "dropped_live": 1,
+            "identity_stall": 352,
+            "issued": 1003,
+            "observations": 1021,
+            "streams_allocated": 2
+          },
+          "residual": 0.030348523388732396,
+          "role": "prediction",
+          "sq_full_fraction": 0.9998768700363233,
+          "unit": "MB/s",
+          "window_ipc": 0.09430757898183009
+        },
+        {
+          "cycles_per_access": 164.04087368576927,
+          "figure": 820.2043684288464,
+          "l1d": {
+            "bimodal_untouched_allocations": 584,
+            "controller_busy_cycles": 7200,
+            "fills_issued": 600,
+            "input_backpressure": 1198,
+            "installations": 600,
+            "misses": 600,
+            "mru_allocations": 16
+          },
+          "l2": {
+            "fills_issued": 600,
+            "misses": 600,
+            "mru_allocations": 600
+          },
+          "measured": 818.6,
+          "name": "dram_chase",
+          "prefetcher": {
+            "observations": 600,
+            "streams_allocated": 600
+          },
+          "residual": 0.0019598930232669343,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.03050052844096366
+        },
+        {
+          "cycles_per_access": 36.40523612697963,
+          "figure": 182.02618063489814,
+          "l1d": {
+            "bimodal_untouched_allocations": 7005,
+            "controller_busy_cycles": 98580,
+            "fills_issued": 7214,
+            "hits": 2002,
+            "input_backpressure": 14428,
+            "installations": 7214,
+            "misses": 7214,
+            "mru_allocations": 209
+          },
+          "l2": {
+            "fills_issued": 4096,
+            "hits": 7149,
+            "misses": 4096,
+            "mru_allocations": 4096,
+            "prefetch_fills": 4031,
+            "prefetch_resident": 3327,
+            "useful_prefetches": 4031
+          },
+          "measured": 181.9,
+          "name": "l2_chain",
+          "prefetcher": {
+            "completed": 7358,
+            "identity_stall": 3129,
+            "issued": 7358,
+            "observations": 7214,
+            "room_stall": 8832,
+            "streams_allocated": 131
+          },
+          "residual": 0.0006936813353388693,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.13734884170091313
+        }
+      ]
+    },
+    "cpu_clock_lookup_and_room_control": {
+      "changes": {
+        "l2_clock_cycles": 1,
+        "l2_lookup_interval_cycles": 10,
+        "l2_prefetch_room_delay_cycles": 2
+      },
+      "points": [
+        {
+          "cycles_per_access": 12.555462088769687,
+          "figure": 127.43457697436162,
+          "l1d": {
+            "bimodal_untouched_allocations": 1486,
+            "controller_busy_cycles": 64512,
+            "downstream_backpressure": 2613,
+            "fills_issued": 1536,
+            "hits": 4608,
+            "input_backpressure": 198386,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 50,
+            "mshr_merges": 4608
+          },
+          "l2": {
+            "fills_issued": 768,
+            "hits": 1486,
+            "input_backpressure": 2613,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 25,
+            "prefetch_declined": 12,
+            "prefetch_fills": 743,
+            "prefetch_port_backpressure": 6016,
+            "useful_prefetches": 743
+          },
+          "measured": 132.2,
+          "name": "sequential_read",
+          "prefetcher": {
+            "completed": 755,
+            "issued": 755,
+            "observations": 1536,
+            "room_stall": 1152,
+            "streams_allocated": 1
+          },
+          "residual": -0.0360470728111828,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.31861236906696166
+        },
+        {
+          "cycles_per_access": 13.218970778646172,
+          "figure": 242.07633510842282,
+          "l1d": {
+            "bimodal_untouched_allocations": 1973,
+            "controller_busy_cycles": 44732,
+            "downstream_backpressure": 12616,
+            "fills_issued": 2048,
+            "hits": 2048,
+            "input_backpressure": 111972,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 75,
+            "mshr_merges": 1967
+          },
+          "l2": {
+            "fills_issued": 1024,
+            "hits": 1950,
+            "input_backpressure": 12616,
+            "misses": 1024,
+            "mru_allocations": 1024,
+            "mshr_merges": 64,
+            "prefetch_declined": 17,
+            "prefetch_fills": 990,
+            "prefetch_port_backpressure": 8030,
+            "useful_prefetches": 975
+          },
+          "measured": 209.4,
+          "name": "stride_16",
+          "prefetcher": {
+            "completed": 1007,
+            "issued": 1007,
+            "observations": 2048,
+            "room_stall": 1535,
+            "streams_allocated": 1
+          },
+          "residual": 0.1560474455989629,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.3782812115242551
+        },
+        {
+          "cycles_per_access": 15.726748059870971,
+          "figure": 406.9499921811877,
+          "l1d": {
+            "bimodal_untouched_allocations": 2986,
+            "controller_busy_cycles": 43856,
+            "downstream_backpressure": 104393,
+            "fills_issued": 3072,
+            "input_backpressure": 37615,
+            "installations": 3072,
+            "misses": 3072,
+            "mru_allocations": 86,
+            "mshr_backpressure": 1748
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "hits": 2781,
+            "input_backpressure": 104393,
+            "misses": 1536,
+            "mru_allocations": 1536,
+            "mshr_merges": 240,
+            "prefetch_declined": 26,
+            "prefetch_fills": 1485,
+            "prefetch_port_backpressure": 11771,
+            "useful_prefetches": 1414
+          },
+          "measured": 327.5,
+          "name": "stride_32",
+          "prefetcher": {
+            "completed": 1511,
+            "issued": 1511,
+            "observations": 3072,
+            "room_stall": 4351,
+            "streams_allocated": 1
+          },
+          "residual": 0.2425953959730922,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.31797107848548406
+        },
+        {
+          "cycles_per_access": 25.206067782922144,
+          "figure": 507.81423386762367,
+          "l1d": {
+            "bimodal_untouched_allocations": 1986,
+            "controller_busy_cycles": 27068,
+            "downstream_backpressure": 61812,
+            "fills_issued": 2048,
+            "input_backpressure": 10854,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 62,
+            "mshr_backpressure": 623
+          },
+          "l2": {
+            "fills_issued": 2048,
+            "hits": 96,
+            "input_backpressure": 61812,
+            "misses": 2048,
+            "mru_allocations": 2048,
+            "mshr_merges": 1215,
+            "prefetch_declined": 704,
+            "prefetch_fills": 1311,
+            "prefetch_port_backpressure": 11255,
+            "useful_prefetches": 96
+          },
+          "measured": 518.1,
+          "name": "stride_64",
+          "prefetcher": {
+            "completed": 2015,
+            "issued": 2015,
+            "observations": 2048,
+            "room_stall": 31328,
+            "streams_allocated": 1
+          },
+          "residual": -0.019852858777024474,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.19840367825592808
+        },
+        {
+          "cycles_per_access": 25.020398100341314,
+          "figure": 1023.1651749638139,
+          "l1d": {
+            "bimodal_untouched_allocations": 1497,
+            "controller_busy_cycles": 22208,
+            "downstream_backpressure": 433,
+            "fills_issued": 1536,
+            "input_backpressure": 14742,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 39,
+            "mshr_backpressure": 944
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "input_backpressure": 433,
+            "misses": 1536,
+            "mru_allocations": 1536
+          },
+          "measured": 1108.0,
+          "name": "stride_128",
+          "prefetcher": {
+            "observations": 1536,
+            "streams_allocated": 1536
+          },
+          "residual": -0.07656572656695493,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.19988898910705613
+        },
+        {
+          "cycles_per_access": 16.887008262243185,
+          "figure": 94.74739250156938,
+          "l1d": {
+            "bimodal_untouched_allocations": 988,
+            "controller_busy_cycles": 16302,
+            "dirty_evictions": 1021,
+            "downstream_backpressure": 7416,
+            "fills_issued": 1020,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 33,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 250,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1774,
+            "input_backpressure": 7416,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 7,
+            "prefetch_declined": 725,
+            "prefetch_fills": 253,
+            "prefetch_in_flight": 26,
+            "prefetch_port_backpressure": 8274,
+            "useful_prefetches": 252,
+            "writebacks_completed": 511
+          },
+          "measured": 97.7,
+          "name": "sequential_write",
+          "prefetcher": {
+            "completed": 1004,
+            "issued": 1004,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": -0.030221161703486432,
+          "role": "prediction",
+          "sq_full_fraction": 0.9994921427224052,
+          "unit": "MB/s",
+          "window_ipc": 0.2368973958634515
+        },
+        {
+          "cycles_per_access": 35.4650839102109,
+          "figure": 90.22959054887995,
+          "l1d": {
+            "bimodal_untouched_allocations": 1478,
+            "controller_busy_cycles": 47633,
+            "dirty_evictions": 768,
+            "downstream_backpressure": 7162,
+            "fills_issued": 1536,
+            "grant_writeback_backpressure": 6,
+            "hits": 2304,
+            "input_backpressure": 27807,
+            "installations": 1535,
+            "misses": 1536,
+            "mru_allocations": 58,
+            "mshr_merges": 2304,
+            "store_acquisitions": 565,
+            "store_hits": 552,
+            "store_lookaheads": 203,
+            "store_records": 1321,
+            "store_records_installed": 1319,
+            "stores_combined": 1749,
+            "writebacks_completed": 767
+          },
+          "l2": {
+            "dirty_evictions": 384,
+            "fills_issued": 768,
+            "hits": 1515,
+            "input_backpressure": 7162,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 202,
+            "prefetch_declined": 573,
+            "prefetch_fills": 181,
+            "prefetch_port_backpressure": 6126,
+            "useful_prefetches": 181,
+            "writebacks_completed": 384
+          },
+          "measured": 172.3,
+          "name": "memcpy",
+          "prefetcher": {
+            "completed": 754,
+            "issued": 754,
+            "observations": 1536,
+            "streams_allocated": 2
+          },
+          "residual": -0.4763227478300641,
+          "role": "prediction",
+          "sq_full_fraction": 0.9990552972145026,
+          "unit": "MB/s",
+          "window_ipc": 0.07755941163513547
+        },
+        {
+          "cycles_per_access": 16.889201790993166,
+          "figure": 94.73508693899693,
+          "l1d": {
+            "bimodal_untouched_allocations": 988,
+            "controller_busy_cycles": 16302,
+            "dirty_evictions": 1021,
+            "downstream_backpressure": 7415,
+            "fills_issued": 1020,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 33,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 250,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1774,
+            "input_backpressure": 7415,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 7,
+            "prefetch_declined": 725,
+            "prefetch_fills": 253,
+            "prefetch_in_flight": 26,
+            "prefetch_port_backpressure": 8274,
+            "useful_prefetches": 252,
+            "writebacks_completed": 511
+          },
+          "measured": 97.6,
+          "name": "memset",
+          "prefetcher": {
+            "completed": 1004,
+            "issued": 1004,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": -0.029353617428310108,
+          "role": "prediction",
+          "sq_full_fraction": 0.9998839166521563,
+          "unit": "MB/s",
+          "window_ipc": 0.08884305485947801
+        },
+        {
+          "cycles_per_access": 164.04087368576927,
+          "figure": 820.2043684288464,
+          "l1d": {
+            "bimodal_untouched_allocations": 584,
+            "controller_busy_cycles": 7200,
+            "fills_issued": 600,
+            "input_backpressure": 1198,
+            "installations": 600,
+            "misses": 600,
+            "mru_allocations": 16
+          },
+          "l2": {
+            "fills_issued": 600,
+            "misses": 600,
+            "mru_allocations": 600
+          },
+          "measured": 818.6,
+          "name": "dram_chase",
+          "prefetcher": {
+            "observations": 600,
+            "streams_allocated": 600
+          },
+          "residual": 0.0019598930232669343,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.03050052844096366
+        },
+        {
+          "cycles_per_access": 37.18941921790435,
+          "figure": 185.94709608952175,
+          "l1d": {
+            "bimodal_untouched_allocations": 6993,
+            "controller_busy_cycles": 98628,
+            "downstream_backpressure": 4487,
+            "fills_issued": 7222,
+            "hits": 1994,
+            "input_backpressure": 14444,
+            "installations": 7222,
+            "misses": 7222,
+            "mru_allocations": 229
+          },
+          "l2": {
+            "fills_issued": 4096,
+            "hits": 7093,
+            "input_backpressure": 4487,
+            "misses": 4096,
+            "mru_allocations": 4096,
+            "prefetch_declined": 64,
+            "prefetch_fills": 3967,
+            "prefetch_port_backpressure": 59871,
+            "prefetch_resident": 3371,
+            "useful_prefetches": 3967
+          },
+          "measured": 181.9,
+          "name": "l2_chain",
+          "prefetcher": {
+            "completed": 7402,
+            "issued": 7402,
+            "observations": 7222,
+            "room_stall": 6144,
+            "streams_allocated": 175
+          },
+          "residual": 0.02224901643497379,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.13445267818222878
+        }
+      ]
+    },
+    "hints_enabled_control": {
+      "changes": {
+        "l1d_lookahead_hints": true,
+        "l2_clock_cycles": 2
+      },
+      "points": [
+        {
+          "cycles_per_access": 10.221414403826243,
+          "figure": 156.5341093499802,
+          "l1d": {
+            "bimodal_untouched_allocations": 1498,
+            "controller_busy_cycles": 60048,
+            "downstream_backpressure": 162,
+            "fills_issued": 1536,
+            "hits": 5352,
+            "input_backpressure": 229918,
+            "installations": 1536,
+            "lookahead_issued": 744,
+            "misses": 1536,
+            "mru_allocations": 38,
+            "mshr_merges": 2376,
+            "useful_lookaheads": 744
+          },
+          "l2": {
+            "fills_issued": 768,
+            "hits": 1508,
+            "input_backpressure": 162,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 15,
+            "prefetch_fills": 755,
+            "useful_prefetches": 754
+          },
+          "measured": 132.2,
+          "name": "sequential_read",
+          "prefetcher": {
+            "completed": 755,
+            "identity_stall": 51,
+            "issued": 755,
+            "observations": 1536,
+            "room_stall": 816,
+            "streams_allocated": 1
+          },
+          "residual": 0.1840704186836628,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.39136712032102594
+        },
+        {
+          "cycles_per_access": 11.738550214714067,
+          "figure": 272.6060664620113,
+          "l1d": {
+            "bimodal_untouched_allocations": 1983,
+            "controller_busy_cycles": 45056,
+            "downstream_backpressure": 137,
+            "fills_issued": 2048,
+            "hits": 2720,
+            "input_backpressure": 146682,
+            "installations": 2048,
+            "lookahead_issued": 672,
+            "misses": 2048,
+            "mru_allocations": 65,
+            "mshr_merges": 1040,
+            "useful_lookaheads": 672
+          },
+          "l2": {
+            "fills_issued": 1024,
+            "hits": 1952,
+            "input_backpressure": 137,
+            "misses": 1024,
+            "mru_allocations": 1024,
+            "mshr_merges": 79,
+            "prefetch_fills": 1007,
+            "useful_prefetches": 976
+          },
+          "measured": 209.4,
+          "name": "stride_16",
+          "prefetcher": {
+            "completed": 1007,
+            "identity_stall": 112,
+            "issued": 1007,
+            "observations": 2048,
+            "room_stall": 1478,
+            "streams_allocated": 1
+          },
+          "residual": 0.3018436793792325,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.42598857523154565
+        },
+        {
+          "cycles_per_access": 13.844017264978591,
+          "figure": 462.29355811265646,
+          "l1d": {
+            "bimodal_untouched_allocations": 2960,
+            "controller_busy_cycles": 36956,
+            "downstream_backpressure": 24,
+            "fills_issued": 3072,
+            "input_backpressure": 59479,
+            "installations": 3072,
+            "misses": 3072,
+            "mru_allocations": 112,
+            "mshr_backpressure": 23
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "hits": 1224,
+            "input_backpressure": 24,
+            "misses": 1536,
+            "mru_allocations": 1536,
+            "mshr_merges": 1823,
+            "prefetch_fills": 1511,
+            "useful_prefetches": 744
+          },
+          "measured": 327.5,
+          "name": "stride_32",
+          "prefetcher": {
+            "completed": 1511,
+            "identity_stall": 168,
+            "issued": 1511,
+            "observations": 3072,
+            "room_stall": 13114,
+            "streams_allocated": 1
+          },
+          "residual": 0.41158338355009594,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.36121386920810084
+        },
+        {
+          "cycles_per_access": 24.41833245024896,
+          "figure": 524.1963195512761,
+          "l1d": {
+            "bimodal_untouched_allocations": 1992,
+            "controller_busy_cycles": 32644,
+            "fills_issued": 2048,
+            "input_backpressure": 8753,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 56,
+            "mshr_backpressure": 2017
+          },
+          "l2": {
+            "fills_issued": 2048,
+            "misses": 2048,
+            "mru_allocations": 2048,
+            "mshr_merges": 25,
+            "prefetch_fills": 25
+          },
+          "measured": 518.1,
+          "name": "stride_64",
+          "prefetcher": {
+            "completed": 25,
+            "identity_stall": 7,
+            "issued": 25,
+            "observations": 2048,
+            "room_stall": 24545,
+            "streams_allocated": 1
+          },
+          "residual": 0.011766685101864738,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.20480418033005413
+        },
+        {
+          "cycles_per_access": 29.486156381970957,
+          "figure": 868.2040367815755,
+          "l1d": {
+            "bimodal_untouched_allocations": 1490,
+            "controller_busy_cycles": 18432,
+            "fills_issued": 1536,
+            "input_backpressure": 52049,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 46
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "misses": 1536,
+            "mru_allocations": 1536
+          },
+          "measured": 1108.0,
+          "name": "stride_128",
+          "prefetcher": {
+            "observations": 1536,
+            "streams_allocated": 1536
+          },
+          "residual": -0.2164223494751124,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.16961526007476965
+        },
+        {
+          "cycles_per_access": 15.914391583286715,
+          "figure": 100.5379308173062,
+          "l1d": {
+            "bimodal_untouched_allocations": 995,
+            "controller_busy_cycles": 16294,
+            "dirty_evictions": 1021,
+            "downstream_backpressure": 7,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 26,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1775,
+            "input_backpressure": 7,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 724,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "useful_prefetches": 254,
+            "writebacks_completed": 511
+          },
+          "measured": 97.7,
+          "name": "sequential_write",
+          "prefetcher": {
+            "completed": 1003,
+            "dropped_live": 1,
+            "identity_stall": 128,
+            "issued": 1003,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": 0.029047398334761443,
+          "role": "prediction",
+          "sq_full_fraction": 0.9994614887528079,
+          "unit": "MB/s",
+          "window_ipc": 0.25137550878484793
+        },
+        {
+          "cycles_per_access": 21.872406310810458,
+          "figure": 146.30306124198128,
+          "l1d": {
+            "bimodal_untouched_allocations": 1484,
+            "controller_busy_cycles": 46746,
+            "dirty_evictions": 767,
+            "downstream_backpressure": 38,
+            "fills_issued": 1533,
+            "grant_writeback_backpressure": 2982,
+            "hits": 3038,
+            "input_backpressure": 43006,
+            "installations": 1531,
+            "lookahead_attached": 1675,
+            "lookahead_issued": 734,
+            "misses": 1533,
+            "mru_allocations": 49,
+            "mshr_merges": 1777,
+            "store_acquisitions": 407,
+            "store_hits": 42,
+            "store_lookaheads": 358,
+            "store_records": 809,
+            "store_records_installed": 805,
+            "stores_combined": 2256,
+            "useful_lookaheads": 734,
+            "writeback_backpressure": 109,
+            "writebacks_completed": 766
+          },
+          "l2": {
+            "dirty_evictions": 384,
+            "fills_issued": 767,
+            "hits": 1408,
+            "input_backpressure": 34,
+            "misses": 767,
+            "mru_allocations": 767,
+            "mshr_merges": 342,
+            "prefetch_declined": 820,
+            "prefetch_fills": 218,
+            "prefetch_in_flight": 33,
+            "prefetch_resident": 1,
+            "useful_prefetches": 218,
+            "writeback_backpressure": 4,
+            "writebacks_completed": 384
+          },
+          "measured": 172.3,
+          "name": "memcpy",
+          "prefetcher": {
+            "completed": 1072,
+            "dropped_live": 57,
+            "identity_stall": 144,
+            "issued": 1072,
+            "observations": 1533,
+            "streams_allocated": 3
+          },
+          "residual": -0.15088182680219808,
+          "role": "prediction",
+          "sq_full_fraction": 0.9976128697457187,
+          "unit": "MB/s",
+          "window_ipc": 0.12575895868883685
+        },
+        {
+          "cycles_per_access": 15.91644002393415,
+          "figure": 100.52499161835308,
+          "l1d": {
+            "bimodal_untouched_allocations": 995,
+            "controller_busy_cycles": 16294,
+            "dirty_evictions": 1021,
+            "downstream_backpressure": 7,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 26,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1775,
+            "input_backpressure": 7,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 724,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "useful_prefetches": 254,
+            "writebacks_completed": 511
+          },
+          "measured": 97.6,
+          "name": "memset",
+          "prefetcher": {
+            "completed": 1003,
+            "dropped_live": 1,
+            "identity_stall": 128,
+            "issued": 1003,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": 0.029969176417552257,
+          "role": "prediction",
+          "sq_full_fraction": 0.9998769098210577,
+          "unit": "MB/s",
+          "window_ipc": 0.0942728574350583
+        },
+        {
+          "cycles_per_access": 164.04087368576927,
+          "figure": 820.2043684288464,
+          "l1d": {
+            "bimodal_untouched_allocations": 584,
+            "controller_busy_cycles": 7200,
+            "fills_issued": 600,
+            "input_backpressure": 1198,
+            "installations": 600,
+            "misses": 600,
+            "mru_allocations": 16
+          },
+          "l2": {
+            "fills_issued": 600,
+            "misses": 600,
+            "mru_allocations": 600
+          },
+          "measured": 818.6,
+          "name": "dram_chase",
+          "prefetcher": {
+            "observations": 600,
+            "streams_allocated": 600
+          },
+          "residual": 0.0019598930232669343,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.03050052844096366
+        },
+        {
+          "cycles_per_access": 36.40523612697963,
+          "figure": 182.02618063489814,
+          "l1d": {
+            "bimodal_untouched_allocations": 7005,
+            "controller_busy_cycles": 98580,
+            "fills_issued": 7214,
+            "hits": 2002,
+            "input_backpressure": 14428,
+            "installations": 7214,
+            "misses": 7214,
+            "mru_allocations": 209
+          },
+          "l2": {
+            "fills_issued": 4096,
+            "hits": 7149,
+            "misses": 4096,
+            "mru_allocations": 4096,
+            "prefetch_fills": 4031,
+            "prefetch_resident": 3327,
+            "useful_prefetches": 4031
+          },
+          "measured": 181.9,
+          "name": "l2_chain",
+          "prefetcher": {
+            "completed": 7358,
+            "identity_stall": 1132,
+            "issued": 7358,
+            "observations": 7214,
+            "room_stall": 4352,
+            "streams_allocated": 131
+          },
+          "residual": 0.0006936813353388693,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.13734884170091313
+        }
+      ]
+    },
+    "hit_path_control": {
+      "changes": {
+        "l1d_hit_path": true,
+        "l2_clock_cycles": 2
+      },
+      "points": [
+        {
+          "cycles_per_access": 12.340612511076149,
+          "figure": 129.65320793955257,
+          "l1d": {
+            "bimodal_untouched_allocations": 1491,
+            "controller_busy_cycles": 64512,
+            "fills_issued": 1536,
+            "hit_path_offers": 6144,
+            "hit_path_takes": 6144,
+            "hits": 4608,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 45,
+            "mshr_merges": 4608,
+            "shadow_lookups": 1
+          },
+          "l2": {
+            "fills_issued": 768,
+            "hits": 1510,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 13,
+            "prefetch_fills": 755,
+            "useful_prefetches": 755
+          },
+          "measured": 132.2,
+          "name": "sequential_read",
+          "prefetcher": {
+            "completed": 755,
+            "identity_stall": 48,
+            "issued": 755,
+            "observations": 1536,
+            "room_stall": 816,
+            "streams_allocated": 1
+          },
+          "residual": -0.0192646903210848,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.32415939786156445
+        },
+        {
+          "cycles_per_access": 12.80492175548838,
+          "figure": 249.90390891130846,
+          "l1d": {
+            "bimodal_untouched_allocations": 1985,
+            "controller_busy_cycles": 43008,
+            "downstream_backpressure": 15,
+            "fills_issued": 2048,
+            "hit_path_offers": 4096,
+            "hit_path_refused": 1,
+            "hit_path_takes": 4095,
+            "hits": 2048,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 63,
+            "mshr_merges": 1536,
+            "shadow_lookups": 1
+          },
+          "l2": {
+            "fills_issued": 1024,
+            "hits": 1984,
+            "input_backpressure": 15,
+            "misses": 1024,
+            "mru_allocations": 1024,
+            "mshr_merges": 47,
+            "prefetch_fills": 1007,
+            "useful_prefetches": 992
+          },
+          "measured": 209.4,
+          "name": "stride_16",
+          "prefetcher": {
+            "completed": 1007,
+            "identity_stall": 109,
+            "issued": 1007,
+            "observations": 2048,
+            "room_stall": 1088,
+            "streams_allocated": 1
+          },
+          "residual": 0.19342840931856942,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.39051298998423917
+        },
+        {
+          "cycles_per_access": 13.844017264978591,
+          "figure": 462.29355811265646,
+          "l1d": {
+            "bimodal_untouched_allocations": 2961,
+            "controller_busy_cycles": 36956,
+            "downstream_backpressure": 23,
+            "fills_issued": 3072,
+            "hit_path_offers": 3072,
+            "hit_path_refused": 712,
+            "hit_path_takes": 2360,
+            "installations": 3072,
+            "misses": 3072,
+            "mru_allocations": 111,
+            "mshr_backpressure": 23,
+            "shadow_lookups": 24
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "hits": 1224,
+            "input_backpressure": 23,
+            "misses": 1536,
+            "mru_allocations": 1536,
+            "mshr_merges": 1823,
+            "prefetch_fills": 1511,
+            "useful_prefetches": 744
+          },
+          "measured": 327.5,
+          "name": "stride_32",
+          "prefetcher": {
+            "completed": 1511,
+            "identity_stall": 168,
+            "issued": 1511,
+            "observations": 3072,
+            "room_stall": 13113,
+            "streams_allocated": 1
+          },
+          "residual": 0.41158338355009594,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.36121386920810084
+        },
+        {
+          "cycles_per_access": 24.419634448833314,
+          "figure": 524.1683706125888,
+          "l1d": {
+            "bimodal_untouched_allocations": 1984,
+            "controller_busy_cycles": 32640,
+            "downstream_backpressure": 1,
+            "fills_issued": 2048,
+            "hit_path_offers": 2048,
+            "hit_path_refused": 2,
+            "hit_path_takes": 2046,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 64,
+            "mshr_backpressure": 2016,
+            "shadow_lookups": 2016
+          },
+          "l2": {
+            "fills_issued": 2048,
+            "input_backpressure": 1,
+            "misses": 2048,
+            "mru_allocations": 2048,
+            "mshr_merges": 25,
+            "prefetch_fills": 25
+          },
+          "measured": 518.1,
+          "name": "stride_64",
+          "prefetcher": {
+            "completed": 25,
+            "identity_stall": 7,
+            "issued": 25,
+            "observations": 2048,
+            "room_stall": 24544,
+            "streams_allocated": 1
+          },
+          "residual": 0.011712740035878744,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.20479326064354456
+        },
+        {
+          "cycles_per_access": 29.486156381970957,
+          "figure": 868.2040367815755,
+          "l1d": {
+            "bimodal_untouched_allocations": 1484,
+            "controller_busy_cycles": 18432,
+            "fills_issued": 1536,
+            "hit_path_offers": 1536,
+            "hit_path_refused": 2,
+            "hit_path_takes": 1534,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 52,
+            "shadow_lookups": 1
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "misses": 1536,
+            "mru_allocations": 1536
+          },
+          "measured": 1108.0,
+          "name": "stride_128",
+          "prefetcher": {
+            "observations": 1536,
+            "streams_allocated": 1536
+          },
+          "residual": -0.2164223494751124,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.16961526007476965
+        },
+        {
+          "cycles_per_access": 15.914391583286715,
+          "figure": 100.5379308173062,
+          "l1d": {
+            "bimodal_untouched_allocations": 995,
+            "controller_busy_cycles": 16294,
+            "dirty_evictions": 1021,
+            "downstream_backpressure": 7,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 26,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1775,
+            "input_backpressure": 7,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 724,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "useful_prefetches": 254,
+            "writebacks_completed": 511
+          },
+          "measured": 97.7,
+          "name": "sequential_write",
+          "prefetcher": {
+            "completed": 1003,
+            "dropped_live": 1,
+            "identity_stall": 128,
+            "issued": 1003,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": 0.029047398334761443,
+          "role": "prediction",
+          "sq_full_fraction": 0.9994614887528079,
+          "unit": "MB/s",
+          "window_ipc": 0.25137550878484793
+        },
+        {
+          "cycles_per_access": 34.303717203442204,
+          "figure": 93.28435111046497,
+          "l1d": {
+            "bimodal_untouched_allocations": 1479,
+            "controller_busy_cycles": 47675,
+            "dirty_evictions": 768,
+            "downstream_backpressure": 192,
+            "fills_issued": 1536,
+            "hit_path_offers": 3072,
+            "hit_path_refused": 767,
+            "hit_path_takes": 2305,
+            "hits": 2304,
+            "installations": 1535,
+            "misses": 1536,
+            "mru_allocations": 57,
+            "mshr_merges": 2304,
+            "shadow_lookups": 1,
+            "store_acquisitions": 559,
+            "store_hits": 558,
+            "store_lookaheads": 209,
+            "store_records": 1327,
+            "store_records_installed": 1325,
+            "stores_combined": 1743,
+            "writebacks_completed": 767
+          },
+          "l2": {
+            "dirty_evictions": 384,
+            "fills_issued": 768,
+            "hits": 1502,
+            "input_backpressure": 192,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 209,
+            "prefetch_declined": 579,
+            "prefetch_fills": 175,
+            "useful_prefetches": 175,
+            "writebacks_completed": 384
+          },
+          "measured": 172.3,
+          "name": "memcpy",
+          "prefetcher": {
+            "completed": 754,
+            "identity_stall": 96,
+            "issued": 754,
+            "observations": 1535,
+            "streams_allocated": 2
+          },
+          "residual": -0.4585934352265527,
+          "role": "prediction",
+          "sq_full_fraction": 0.9990231967073194,
+          "unit": "MB/s",
+          "window_ipc": 0.08018521798537487
+        },
+        {
+          "cycles_per_access": 15.91644002393415,
+          "figure": 100.52499161835308,
+          "l1d": {
+            "bimodal_untouched_allocations": 995,
+            "controller_busy_cycles": 16294,
+            "dirty_evictions": 1021,
+            "downstream_backpressure": 7,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 26,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1775,
+            "input_backpressure": 7,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 724,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "useful_prefetches": 254,
+            "writebacks_completed": 511
+          },
+          "measured": 97.6,
+          "name": "memset",
+          "prefetcher": {
+            "completed": 1003,
+            "dropped_live": 1,
+            "identity_stall": 128,
+            "issued": 1003,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": 0.029969176417552257,
+          "role": "prediction",
+          "sq_full_fraction": 0.9998769098210577,
+          "unit": "MB/s",
+          "window_ipc": 0.0942728574350583
+        },
+        {
+          "cycles_per_access": 164.04087368576927,
+          "figure": 820.2043684288464,
+          "l1d": {
+            "bimodal_untouched_allocations": 580,
+            "controller_busy_cycles": 7200,
+            "fills_issued": 600,
+            "hit_path_offers": 600,
+            "hit_path_takes": 600,
+            "installations": 600,
+            "misses": 600,
+            "mru_allocations": 20,
+            "shadow_lookups": 1
+          },
+          "l2": {
+            "fills_issued": 600,
+            "misses": 600,
+            "mru_allocations": 600
+          },
+          "measured": 818.6,
+          "name": "dram_chase",
+          "prefetcher": {
+            "observations": 600,
+            "streams_allocated": 600
+          },
+          "residual": 0.0019598930232669343,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.03050052844096366
+        },
+        {
+          "cycles_per_access": 35.592341973946326,
+          "figure": 177.9617098697316,
+          "l1d": {
+            "bimodal_untouched_allocations": 6988,
+            "controller_busy_cycles": 94576,
+            "fills_issued": 7214,
+            "hit_path_hits": 2002,
+            "hit_path_offers": 9216,
+            "hit_path_stream_reports": 2002,
+            "hit_path_takes": 9216,
+            "hits": 2002,
+            "installations": 7214,
+            "misses": 7214,
+            "mru_allocations": 226,
+            "shadow_lookups": 2159,
+            "shadow_skips": 2002
+          },
+          "l2": {
+            "fills_issued": 4096,
+            "hits": 7149,
+            "misses": 4096,
+            "mru_allocations": 4096,
+            "prefetch_fills": 4031,
+            "prefetch_resident": 3442,
+            "useful_prefetches": 4031
+          },
+          "measured": 181.9,
+          "name": "l2_chain",
+          "prefetcher": {
+            "completed": 7473,
+            "identity_stall": 1292,
+            "issued": 7473,
+            "observations": 7214,
+            "room_stall": 4352,
+            "streams_allocated": 159
+          },
+          "residual": -0.021650852832701517,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.1404857544229334
+        }
+      ]
+    },
+    "lookup_and_room": {
+      "changes": {
+        "l2_clock_cycles": 2,
+        "l2_lookup_interval_cycles": 10,
+        "l2_prefetch_room_delay_cycles": 2
+      },
+      "points": [
+        {
+          "cycles_per_access": 12.340612511076149,
+          "figure": 129.65320793955257,
+          "l1d": {
+            "bimodal_untouched_allocations": 1494,
+            "controller_busy_cycles": 64512,
+            "downstream_backpressure": 2828,
+            "fills_issued": 1536,
+            "hits": 4608,
+            "input_backpressure": 198638,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 42,
+            "mshr_merges": 4608
+          },
+          "l2": {
+            "fills_issued": 768,
+            "hits": 1510,
+            "input_backpressure": 2828,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 13,
+            "prefetch_fills": 755,
+            "prefetch_port_backpressure": 2205,
+            "useful_prefetches": 755
+          },
+          "measured": 132.2,
+          "name": "sequential_read",
+          "prefetcher": {
+            "completed": 755,
+            "issued": 755,
+            "observations": 1536,
+            "room_stall": 732,
+            "streams_allocated": 1
+          },
+          "residual": -0.0192646903210848,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.32415939786156445
+        },
+        {
+          "cycles_per_access": 12.832264615508233,
+          "figure": 249.3714161826658,
+          "l1d": {
+            "bimodal_untouched_allocations": 1976,
+            "controller_busy_cycles": 43936,
+            "downstream_backpressure": 7725,
+            "fills_issued": 2048,
+            "hits": 2048,
+            "input_backpressure": 116425,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 72,
+            "mshr_merges": 1768
+          },
+          "l2": {
+            "fills_issued": 1024,
+            "hits": 1984,
+            "input_backpressure": 7725,
+            "misses": 1024,
+            "mru_allocations": 1024,
+            "mshr_merges": 47,
+            "prefetch_fills": 1007,
+            "prefetch_port_backpressure": 5265,
+            "useful_prefetches": 992
+          },
+          "measured": 209.4,
+          "name": "stride_16",
+          "prefetcher": {
+            "completed": 1007,
+            "issued": 1007,
+            "observations": 2048,
+            "room_stall": 1203,
+            "streams_allocated": 1
+          },
+          "residual": 0.1908854641006008,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.3896808888437928
+        },
+        {
+          "cycles_per_access": 15.483703051770524,
+          "figure": 413.337815805514,
+          "l1d": {
+            "bimodal_untouched_allocations": 2974,
+            "controller_busy_cycles": 43212,
+            "downstream_backpressure": 103503,
+            "fills_issued": 3072,
+            "input_backpressure": 44550,
+            "installations": 3072,
+            "misses": 3072,
+            "mru_allocations": 98,
+            "mshr_backpressure": 1587
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "hits": 2709,
+            "input_backpressure": 103503,
+            "misses": 1536,
+            "mru_allocations": 1536,
+            "mshr_merges": 336,
+            "prefetch_fills": 1509,
+            "prefetch_in_flight": 1,
+            "prefetch_port_backpressure": 3860,
+            "useful_prefetches": 1379
+          },
+          "measured": 327.5,
+          "name": "stride_32",
+          "prefetcher": {
+            "completed": 1510,
+            "issued": 1510,
+            "observations": 3072,
+            "room_stall": 4628,
+            "streams_allocated": 1
+          },
+          "residual": 0.26210020093286723,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.32296221549501064
+        },
+        {
+          "cycles_per_access": 24.422889445294196,
+          "figure": 524.0985113031459,
+          "l1d": {
+            "bimodal_untouched_allocations": 1995,
+            "controller_busy_cycles": 32664,
+            "downstream_backpressure": 854,
+            "fills_issued": 2048,
+            "input_backpressure": 8504,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 53,
+            "mshr_backpressure": 2022
+          },
+          "l2": {
+            "fills_issued": 2048,
+            "input_backpressure": 854,
+            "misses": 2048,
+            "mru_allocations": 2048,
+            "mshr_merges": 21,
+            "prefetch_fills": 21,
+            "prefetch_in_flight": 1,
+            "prefetch_port_backpressure": 28
+          },
+          "measured": 518.1,
+          "name": "stride_64",
+          "prefetcher": {
+            "completed": 22,
+            "issued": 22,
+            "observations": 2048,
+            "room_stall": 24544,
+            "streams_allocated": 1
+          },
+          "residual": 0.011577902534541273,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.20476596652095105
+        },
+        {
+          "cycles_per_access": 25.020398100341314,
+          "figure": 1023.1651749638139,
+          "l1d": {
+            "bimodal_untouched_allocations": 1497,
+            "controller_busy_cycles": 22208,
+            "downstream_backpressure": 433,
+            "fills_issued": 1536,
+            "input_backpressure": 14742,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 39,
+            "mshr_backpressure": 944
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "input_backpressure": 433,
+            "misses": 1536,
+            "mru_allocations": 1536
+          },
+          "measured": 1108.0,
+          "name": "stride_128",
+          "prefetcher": {
+            "observations": 1536,
+            "streams_allocated": 1536
+          },
+          "residual": -0.07656572656695493,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.19988898910705613
+        },
+        {
+          "cycles_per_access": 16.840135169281428,
+          "figure": 95.01111386080831,
+          "l1d": {
+            "bimodal_untouched_allocations": 982,
+            "controller_busy_cycles": 16221,
+            "dirty_evictions": 1020,
+            "downstream_backpressure": 6527,
+            "fills_issued": 1020,
+            "installations": 1019,
+            "misses": 1020,
+            "mru_allocations": 38,
+            "store_acquisitions": 510,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 231,
+            "writebacks_completed": 1017
+          },
+          "l2": {
+            "dirty_evictions": 512,
+            "fills_issued": 511,
+            "hits": 1748,
+            "input_backpressure": 6527,
+            "misses": 512,
+            "mru_allocations": 512,
+            "mshr_merges": 1,
+            "prefetch_declined": 774,
+            "prefetch_fills": 222,
+            "prefetch_in_flight": 8,
+            "prefetch_port_backpressure": 3844,
+            "useful_prefetches": 221,
+            "writebacks_completed": 511
+          },
+          "measured": 97.7,
+          "name": "sequential_write",
+          "prefetcher": {
+            "completed": 1004,
+            "issued": 1004,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": -0.027521864270129925,
+          "role": "prediction",
+          "sq_full_fraction": 0.999491825652641,
+          "unit": "MB/s",
+          "window_ipc": 0.23755677974292067
+        },
+        {
+          "cycles_per_access": 34.99637088954192,
+          "figure": 91.4380525369351,
+          "l1d": {
+            "bimodal_untouched_allocations": 1495,
+            "controller_busy_cycles": 47654,
+            "dirty_evictions": 768,
+            "downstream_backpressure": 5378,
+            "fills_issued": 1536,
+            "grant_writeback_backpressure": 1,
+            "hits": 2304,
+            "input_backpressure": 27495,
+            "installations": 1535,
+            "misses": 1536,
+            "mru_allocations": 41,
+            "mshr_merges": 2304,
+            "store_acquisitions": 561,
+            "store_hits": 555,
+            "store_lookaheads": 207,
+            "store_records": 1324,
+            "store_records_installed": 1322,
+            "stores_combined": 1746,
+            "writebacks_completed": 767
+          },
+          "l2": {
+            "dirty_evictions": 384,
+            "fills_issued": 768,
+            "hits": 1507,
+            "input_backpressure": 5378,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 206,
+            "prefetch_declined": 577,
+            "prefetch_fills": 177,
+            "prefetch_port_backpressure": 3211,
+            "useful_prefetches": 177,
+            "writebacks_completed": 384
+          },
+          "measured": 172.3,
+          "name": "memcpy",
+          "prefetcher": {
+            "completed": 754,
+            "issued": 754,
+            "observations": 1535,
+            "streams_allocated": 2
+          },
+          "residual": -0.46930903925168255,
+          "role": "prediction",
+          "sq_full_fraction": 0.9990419317632176,
+          "unit": "MB/s",
+          "window_ipc": 0.07859817951834124
+        },
+        {
+          "cycles_per_access": 16.842321705833694,
+          "figure": 94.99877914372139,
+          "l1d": {
+            "bimodal_untouched_allocations": 982,
+            "controller_busy_cycles": 16221,
+            "dirty_evictions": 1020,
+            "downstream_backpressure": 6527,
+            "fills_issued": 1020,
+            "installations": 1019,
+            "misses": 1020,
+            "mru_allocations": 38,
+            "store_acquisitions": 510,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 231,
+            "writebacks_completed": 1017
+          },
+          "l2": {
+            "dirty_evictions": 512,
+            "fills_issued": 511,
+            "hits": 1748,
+            "input_backpressure": 6527,
+            "misses": 512,
+            "mru_allocations": 512,
+            "mshr_merges": 1,
+            "prefetch_declined": 774,
+            "prefetch_fills": 222,
+            "prefetch_in_flight": 8,
+            "prefetch_port_backpressure": 3844,
+            "useful_prefetches": 221,
+            "writebacks_completed": 511
+          },
+          "measured": 97.6,
+          "name": "memset",
+          "prefetcher": {
+            "completed": 1004,
+            "issued": 1004,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": -0.026651853035641437,
+          "role": "prediction",
+          "sq_full_fraction": 0.9998838441769634,
+          "unit": "MB/s",
+          "window_ipc": 0.08909034677388178
+        },
+        {
+          "cycles_per_access": 164.04087368576927,
+          "figure": 820.2043684288464,
+          "l1d": {
+            "bimodal_untouched_allocations": 584,
+            "controller_busy_cycles": 7200,
+            "fills_issued": 600,
+            "input_backpressure": 1198,
+            "installations": 600,
+            "misses": 600,
+            "mru_allocations": 16
+          },
+          "l2": {
+            "fills_issued": 600,
+            "misses": 600,
+            "mru_allocations": 600
+          },
+          "measured": 818.6,
+          "name": "dram_chase",
+          "prefetcher": {
+            "observations": 600,
+            "streams_allocated": 600
+          },
+          "residual": 0.0019598930232669343,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.03050052844096366
+        },
+        {
+          "cycles_per_access": 37.122036112955655,
+          "figure": 185.61018056477826,
+          "l1d": {
+            "bimodal_untouched_allocations": 6986,
+            "controller_busy_cycles": 98604,
+            "downstream_backpressure": 5005,
+            "fills_issued": 7218,
+            "hits": 1998,
+            "input_backpressure": 14436,
+            "installations": 7218,
+            "misses": 7218,
+            "mru_allocations": 232
+          },
+          "l2": {
+            "fills_issued": 4096,
+            "hits": 7153,
+            "input_backpressure": 5005,
+            "misses": 4096,
+            "mru_allocations": 4096,
+            "prefetch_fills": 4031,
+            "prefetch_port_backpressure": 22454,
+            "prefetch_resident": 3321,
+            "useful_prefetches": 4031
+          },
+          "measured": 181.9,
+          "name": "l2_chain",
+          "prefetcher": {
+            "completed": 7352,
+            "issued": 7352,
+            "observations": 7218,
+            "room_stall": 3900,
+            "streams_allocated": 140
+          },
+          "residual": 0.020396814539737518,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.1346967337317956
+        }
+      ]
+    },
+    "lookup_service": {
+      "changes": {
+        "l2_clock_cycles": 2,
+        "l2_lookup_interval_cycles": 10
+      },
+      "points": [
+        {
+          "cycles_per_access": 12.340612511076149,
+          "figure": 129.65320793955257,
+          "l1d": {
+            "bimodal_untouched_allocations": 1494,
+            "controller_busy_cycles": 64512,
+            "downstream_backpressure": 2828,
+            "fills_issued": 1536,
+            "hits": 4608,
+            "input_backpressure": 198638,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 42,
+            "mshr_merges": 4608
+          },
+          "l2": {
+            "fills_issued": 768,
+            "hits": 1510,
+            "input_backpressure": 2828,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 13,
+            "prefetch_fills": 755,
+            "prefetch_port_backpressure": 2205,
+            "useful_prefetches": 755
+          },
+          "measured": 132.2,
+          "name": "sequential_read",
+          "prefetcher": {
+            "completed": 755,
+            "issued": 755,
+            "observations": 1536,
+            "room_stall": 720,
+            "streams_allocated": 1
+          },
+          "residual": -0.0192646903210848,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.32415939786156445
+        },
+        {
+          "cycles_per_access": 12.832264615508233,
+          "figure": 249.3714161826658,
+          "l1d": {
+            "bimodal_untouched_allocations": 1980,
+            "controller_busy_cycles": 43936,
+            "downstream_backpressure": 7717,
+            "fills_issued": 2048,
+            "hits": 2048,
+            "input_backpressure": 116425,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 68,
+            "mshr_merges": 1768
+          },
+          "l2": {
+            "fills_issued": 1024,
+            "hits": 1984,
+            "input_backpressure": 7717,
+            "misses": 1024,
+            "mru_allocations": 1024,
+            "mshr_merges": 47,
+            "prefetch_fills": 1007,
+            "prefetch_port_backpressure": 5281,
+            "useful_prefetches": 992
+          },
+          "measured": 209.4,
+          "name": "stride_16",
+          "prefetcher": {
+            "completed": 1007,
+            "issued": 1007,
+            "observations": 2048,
+            "room_stall": 1164,
+            "streams_allocated": 1
+          },
+          "residual": 0.1908854641006008,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.3896808888437928
+        },
+        {
+          "cycles_per_access": 15.421205763973267,
+          "figure": 415.01294373177745,
+          "l1d": {
+            "bimodal_untouched_allocations": 2973,
+            "controller_busy_cycles": 43284,
+            "downstream_backpressure": 105153,
+            "fills_issued": 3072,
+            "input_backpressure": 42969,
+            "installations": 3072,
+            "misses": 3072,
+            "mru_allocations": 99,
+            "mshr_backpressure": 1605
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "hits": 2749,
+            "input_backpressure": 105153,
+            "misses": 1536,
+            "mru_allocations": 1536,
+            "mshr_merges": 296,
+            "prefetch_fills": 1509,
+            "prefetch_in_flight": 1,
+            "prefetch_port_backpressure": 3836,
+            "useful_prefetches": 1387
+          },
+          "measured": 327.5,
+          "name": "stride_32",
+          "prefetcher": {
+            "completed": 1510,
+            "issued": 1510,
+            "observations": 3072,
+            "room_stall": 4291,
+            "streams_allocated": 1
+          },
+          "residual": 0.26721509536420607,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.32427107959022855
+        },
+        {
+          "cycles_per_access": 24.4254934424629,
+          "figure": 524.042637261429,
+          "l1d": {
+            "bimodal_untouched_allocations": 1979,
+            "controller_busy_cycles": 32664,
+            "downstream_backpressure": 814,
+            "fills_issued": 2048,
+            "input_backpressure": 8504,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 69,
+            "mshr_backpressure": 2022
+          },
+          "l2": {
+            "fills_issued": 2048,
+            "input_backpressure": 814,
+            "misses": 2048,
+            "mru_allocations": 2048,
+            "mshr_merges": 21,
+            "prefetch_fills": 21,
+            "prefetch_in_flight": 1,
+            "prefetch_port_backpressure": 28
+          },
+          "measured": 518.1,
+          "name": "stride_64",
+          "prefetcher": {
+            "completed": 22,
+            "issued": 22,
+            "observations": 2048,
+            "room_stall": 24539,
+            "streams_allocated": 1
+          },
+          "residual": 0.011470058408471262,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.20474413646055437
+        },
+        {
+          "cycles_per_access": 25.020398100341314,
+          "figure": 1023.1651749638139,
+          "l1d": {
+            "bimodal_untouched_allocations": 1497,
+            "controller_busy_cycles": 22208,
+            "downstream_backpressure": 433,
+            "fills_issued": 1536,
+            "input_backpressure": 14742,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 39,
+            "mshr_backpressure": 944
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "input_backpressure": 433,
+            "misses": 1536,
+            "mru_allocations": 1536
+          },
+          "measured": 1108.0,
+          "name": "stride_128",
+          "prefetcher": {
+            "observations": 1536,
+            "streams_allocated": 1536
+          },
+          "residual": -0.07656572656695493,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.19988898910705613
+        },
+        {
+          "cycles_per_access": 16.840135169281428,
+          "figure": 95.01111386080831,
+          "l1d": {
+            "bimodal_untouched_allocations": 982,
+            "controller_busy_cycles": 16221,
+            "dirty_evictions": 1020,
+            "downstream_backpressure": 6527,
+            "fills_issued": 1020,
+            "installations": 1019,
+            "misses": 1020,
+            "mru_allocations": 38,
+            "store_acquisitions": 510,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 231,
+            "writebacks_completed": 1017
+          },
+          "l2": {
+            "dirty_evictions": 512,
+            "fills_issued": 511,
+            "hits": 1748,
+            "input_backpressure": 6527,
+            "misses": 512,
+            "mru_allocations": 512,
+            "mshr_merges": 1,
+            "prefetch_declined": 774,
+            "prefetch_fills": 222,
+            "prefetch_in_flight": 8,
+            "prefetch_port_backpressure": 3844,
+            "useful_prefetches": 221,
+            "writebacks_completed": 511
+          },
+          "measured": 97.7,
+          "name": "sequential_write",
+          "prefetcher": {
+            "completed": 1004,
+            "issued": 1004,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": -0.027521864270129925,
+          "role": "prediction",
+          "sq_full_fraction": 0.999491825652641,
+          "unit": "MB/s",
+          "window_ipc": 0.23755677974292067
+        },
+        {
+          "cycles_per_access": 34.99637088954192,
+          "figure": 91.4380525369351,
+          "l1d": {
+            "bimodal_untouched_allocations": 1495,
+            "controller_busy_cycles": 47654,
+            "dirty_evictions": 768,
+            "downstream_backpressure": 5378,
+            "fills_issued": 1536,
+            "grant_writeback_backpressure": 1,
+            "hits": 2304,
+            "input_backpressure": 27495,
+            "installations": 1535,
+            "misses": 1536,
+            "mru_allocations": 41,
+            "mshr_merges": 2304,
+            "store_acquisitions": 561,
+            "store_hits": 555,
+            "store_lookaheads": 207,
+            "store_records": 1324,
+            "store_records_installed": 1322,
+            "stores_combined": 1746,
+            "writebacks_completed": 767
+          },
+          "l2": {
+            "dirty_evictions": 384,
+            "fills_issued": 768,
+            "hits": 1507,
+            "input_backpressure": 5378,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 206,
+            "prefetch_declined": 577,
+            "prefetch_fills": 177,
+            "prefetch_port_backpressure": 3211,
+            "useful_prefetches": 177,
+            "writebacks_completed": 384
+          },
+          "measured": 172.3,
+          "name": "memcpy",
+          "prefetcher": {
+            "completed": 754,
+            "issued": 754,
+            "observations": 1535,
+            "streams_allocated": 2
+          },
+          "residual": -0.46930903925168255,
+          "role": "prediction",
+          "sq_full_fraction": 0.9990419317632176,
+          "unit": "MB/s",
+          "window_ipc": 0.07859817951834124
+        },
+        {
+          "cycles_per_access": 16.842321705833694,
+          "figure": 94.99877914372139,
+          "l1d": {
+            "bimodal_untouched_allocations": 982,
+            "controller_busy_cycles": 16221,
+            "dirty_evictions": 1020,
+            "downstream_backpressure": 6527,
+            "fills_issued": 1020,
+            "installations": 1019,
+            "misses": 1020,
+            "mru_allocations": 38,
+            "store_acquisitions": 510,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 231,
+            "writebacks_completed": 1017
+          },
+          "l2": {
+            "dirty_evictions": 512,
+            "fills_issued": 511,
+            "hits": 1748,
+            "input_backpressure": 6527,
+            "misses": 512,
+            "mru_allocations": 512,
+            "mshr_merges": 1,
+            "prefetch_declined": 774,
+            "prefetch_fills": 222,
+            "prefetch_in_flight": 8,
+            "prefetch_port_backpressure": 3844,
+            "useful_prefetches": 221,
+            "writebacks_completed": 511
+          },
+          "measured": 97.6,
+          "name": "memset",
+          "prefetcher": {
+            "completed": 1004,
+            "issued": 1004,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": -0.026651853035641437,
+          "role": "prediction",
+          "sq_full_fraction": 0.9998838441769634,
+          "unit": "MB/s",
+          "window_ipc": 0.08909034677388178
+        },
+        {
+          "cycles_per_access": 164.04087368576927,
+          "figure": 820.2043684288464,
+          "l1d": {
+            "bimodal_untouched_allocations": 584,
+            "controller_busy_cycles": 7200,
+            "fills_issued": 600,
+            "input_backpressure": 1198,
+            "installations": 600,
+            "misses": 600,
+            "mru_allocations": 16
+          },
+          "l2": {
+            "fills_issued": 600,
+            "misses": 600,
+            "mru_allocations": 600
+          },
+          "measured": 818.6,
+          "name": "dram_chase",
+          "prefetcher": {
+            "observations": 600,
+            "streams_allocated": 600
+          },
+          "residual": 0.0019598930232669343,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.03050052844096366
+        },
+        {
+          "cycles_per_access": 37.23688036138996,
+          "figure": 186.18440180694978,
+          "l1d": {
+            "bimodal_untouched_allocations": 6973,
+            "controller_busy_cycles": 98646,
+            "downstream_backpressure": 5172,
+            "fills_issued": 7225,
+            "hits": 1991,
+            "input_backpressure": 14450,
+            "installations": 7225,
+            "misses": 7225,
+            "mru_allocations": 252
+          },
+          "l2": {
+            "fills_issued": 4096,
+            "hits": 7160,
+            "input_backpressure": 5172,
+            "misses": 4096,
+            "mru_allocations": 4096,
+            "prefetch_fills": 4031,
+            "prefetch_port_backpressure": 22816,
+            "prefetch_resident": 3412,
+            "useful_prefetches": 4031
+          },
+          "measured": 181.9,
+          "name": "l2_chain",
+          "prefetcher": {
+            "completed": 7443,
+            "issued": 7443,
+            "observations": 7225,
+            "room_stall": 3840,
+            "streams_allocated": 162
+          },
+          "residual": 0.023553610813357828,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.13428130835239074
+        }
+      ]
+    },
+    "prefetch_disabled_control": {
+      "changes": {
+        "l2_clock_cycles": 2,
+        "l2_prefetch": false
+      },
+      "points": [
+        {
+          "cycles_per_access": 25.87613590576909,
+          "figure": 61.83303433814783,
+          "l1d": {
+            "bimodal_untouched_allocations": 1486,
+            "controller_busy_cycles": 64512,
+            "fills_issued": 1536,
+            "hits": 4608,
+            "input_backpressure": 184134,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 50,
+            "mshr_merges": 4608
+          },
+          "l2": {
+            "fills_issued": 768,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 768
+          },
+          "measured": 132.2,
+          "name": "sequential_read",
+          "prefetcher": {},
+          "residual": -0.5322765935087153,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.15459516580841035
+        },
+        {
+          "cycles_per_access": 26.124800708017347,
+          "figure": 122.4889726725442,
+          "l1d": {
+            "bimodal_untouched_allocations": 1978,
+            "controller_busy_cycles": 43008,
+            "fills_issued": 2048,
+            "hits": 2048,
+            "input_backpressure": 118630,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 70,
+            "mshr_merges": 1536
+          },
+          "l2": {
+            "fills_issued": 1024,
+            "misses": 1024,
+            "mru_allocations": 1024,
+            "mshr_merges": 1024
+          },
+          "measured": 209.4,
+          "name": "stride_16",
+          "prefetcher": {},
+          "residual": -0.41504788599549103,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.19140771013481522
+        },
+        {
+          "cycles_per_access": 24.932945759561417,
+          "figure": 256.6884820477217,
+          "l1d": {
+            "bimodal_untouched_allocations": 2963,
+            "controller_busy_cycles": 38320,
+            "fills_issued": 3072,
+            "input_backpressure": 67436,
+            "installations": 3072,
+            "misses": 3072,
+            "mru_allocations": 109,
+            "mshr_backpressure": 364
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "hits": 1,
+            "misses": 1536,
+            "mru_allocations": 1536,
+            "mshr_merges": 1535
+          },
+          "measured": 327.5,
+          "name": "stride_32",
+          "prefetcher": {},
+          "residual": -0.2162183754268039,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.20056398830246483
+        },
+        {
+          "cycles_per_access": 29.38415505097143,
+          "figure": 435.60891840505167,
+          "l1d": {
+            "bimodal_untouched_allocations": 1980,
+            "controller_busy_cycles": 24576,
+            "fills_issued": 2048,
+            "input_backpressure": 69457,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 68
+          },
+          "l2": {
+            "fills_issued": 2048,
+            "misses": 2048,
+            "mru_allocations": 2048
+          },
+          "measured": 518.1,
+          "name": "stride_64",
+          "prefetcher": {},
+          "residual": -0.15921845511474297,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.17019296807497175
+        },
+        {
+          "cycles_per_access": 29.486156381970957,
+          "figure": 868.2040367815755,
+          "l1d": {
+            "bimodal_untouched_allocations": 1490,
+            "controller_busy_cycles": 18432,
+            "fills_issued": 1536,
+            "input_backpressure": 52049,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 46
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "misses": 1536,
+            "mru_allocations": 1536
+          },
+          "measured": 1108.0,
+          "name": "stride_128",
+          "prefetcher": {},
+          "residual": -0.2164223494751124,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.16961526007476965
+        },
+        {
+          "cycles_per_access": 21.75009165702553,
+          "figure": 73.5629083881668,
+          "l1d": {
+            "bimodal_untouched_allocations": 996,
+            "controller_busy_cycles": 15310,
+            "dirty_evictions": 1021,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 25,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 2,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 510,
+            "hits": 1528,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 1,
+            "writebacks_completed": 510
+          },
+          "measured": 97.7,
+          "name": "sequential_write",
+          "prefetcher": {},
+          "residual": -0.24705313829921394,
+          "role": "prediction",
+          "sq_full_fraction": 0.9996053358591839,
+          "unit": "MB/s",
+          "window_ipc": 0.1839297205884554
+        },
+        {
+          "cycles_per_access": 32.99826464217156,
+          "figure": 96.97479654461651,
+          "l1d": {
+            "bimodal_untouched_allocations": 1494,
+            "controller_busy_cycles": 46440,
+            "dirty_evictions": 768,
+            "fills_issued": 1536,
+            "hits": 2304,
+            "input_backpressure": 23805,
+            "installations": 1534,
+            "misses": 1536,
+            "mru_allocations": 42,
+            "mshr_merges": 2304,
+            "store_acquisitions": 384,
+            "store_hits": 383,
+            "store_lookaheads": 384,
+            "store_records": 1152,
+            "store_records_installed": 1149,
+            "stores_combined": 1918,
+            "writebacks_completed": 767
+          },
+          "l2": {
+            "dirty_evictions": 384,
+            "fills_issued": 768,
+            "hits": 1151,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 384,
+            "writebacks_completed": 384
+          },
+          "measured": 172.3,
+          "name": "memcpy",
+          "prefetcher": {},
+          "residual": -0.4371747153533575,
+          "role": "prediction",
+          "sq_full_fraction": 0.9991024047661321,
+          "unit": "MB/s",
+          "window_ipc": 0.08335744535339454
+        },
+        {
+          "cycles_per_access": 21.75301062628824,
+          "figure": 73.55303720885513,
+          "l1d": {
+            "bimodal_untouched_allocations": 996,
+            "controller_busy_cycles": 15310,
+            "dirty_evictions": 1021,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 25,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 2,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 510,
+            "hits": 1528,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 1,
+            "writebacks_completed": 510
+          },
+          "measured": 97.6,
+          "name": "memset",
+          "prefetcher": {},
+          "residual": -0.24638281548304164,
+          "role": "prediction",
+          "sq_full_fraction": 0.9999097900363095,
+          "unit": "MB/s",
+          "window_ipc": 0.0689784189888952
+        },
+        {
+          "cycles_per_access": 164.04087368576927,
+          "figure": 820.2043684288464,
+          "l1d": {
+            "bimodal_untouched_allocations": 584,
+            "controller_busy_cycles": 7200,
+            "fills_issued": 600,
+            "input_backpressure": 1198,
+            "installations": 600,
+            "misses": 600,
+            "mru_allocations": 16
+          },
+          "l2": {
+            "fills_issued": 600,
+            "misses": 600,
+            "mru_allocations": 600
+          },
+          "measured": 818.6,
+          "name": "dram_chase",
+          "prefetcher": {},
+          "residual": 0.0019598930232669343,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.03050052844096366
+        },
+        {
+          "cycles_per_access": 36.42281432827059,
+          "figure": 182.11407164135295,
+          "l1d": {
+            "bimodal_untouched_allocations": 7006,
+            "controller_busy_cycles": 98592,
+            "fills_issued": 7216,
+            "hits": 2000,
+            "input_backpressure": 14432,
+            "installations": 7216,
+            "misses": 7216,
+            "mru_allocations": 210
+          },
+          "l2": {
+            "fills_issued": 4096,
+            "hits": 3120,
+            "misses": 4096,
+            "mru_allocations": 4096
+          },
+          "measured": 181.9,
+          "name": "l2_chain",
+          "prefetcher": {},
+          "residual": 0.001176864438444003,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.13728255507174877
+        }
+      ]
+    },
+    "registered_room": {
+      "changes": {
+        "l2_clock_cycles": 2,
+        "l2_prefetch_room_delay_cycles": 2
+      },
+      "points": [
+        {
+          "cycles_per_access": 12.340612511076149,
+          "figure": 129.65320793955257,
+          "l1d": {
+            "bimodal_untouched_allocations": 1494,
+            "controller_busy_cycles": 64512,
+            "fills_issued": 1536,
+            "hits": 4608,
+            "input_backpressure": 189412,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 42,
+            "mshr_merges": 4608
+          },
+          "l2": {
+            "fills_issued": 768,
+            "hits": 1510,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 13,
+            "prefetch_fills": 755,
+            "useful_prefetches": 755
+          },
+          "measured": 132.2,
+          "name": "sequential_read",
+          "prefetcher": {
+            "completed": 755,
+            "identity_stall": 48,
+            "issued": 755,
+            "observations": 1536,
+            "room_stall": 828,
+            "streams_allocated": 1
+          },
+          "residual": -0.0192646903210848,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.32415939786156445
+        },
+        {
+          "cycles_per_access": 12.80492175548838,
+          "figure": 249.90390891130846,
+          "l1d": {
+            "bimodal_untouched_allocations": 1974,
+            "controller_busy_cycles": 43008,
+            "downstream_backpressure": 16,
+            "fills_issued": 2048,
+            "hits": 2048,
+            "input_backpressure": 118630,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 74,
+            "mshr_merges": 1536
+          },
+          "l2": {
+            "fills_issued": 1024,
+            "hits": 1984,
+            "input_backpressure": 16,
+            "misses": 1024,
+            "mru_allocations": 1024,
+            "mshr_merges": 47,
+            "prefetch_fills": 1007,
+            "useful_prefetches": 992
+          },
+          "measured": 209.4,
+          "name": "stride_16",
+          "prefetcher": {
+            "completed": 1007,
+            "identity_stall": 94,
+            "issued": 1007,
+            "observations": 2048,
+            "room_stall": 1121,
+            "streams_allocated": 1
+          },
+          "residual": 0.19342840931856942,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.39051298998423917
+        },
+        {
+          "cycles_per_access": 14.000260484471735,
+          "figure": 457.13435168570635,
+          "l1d": {
+            "bimodal_untouched_allocations": 2970,
+            "controller_busy_cycles": 36956,
+            "downstream_backpressure": 24,
+            "fills_issued": 3072,
+            "input_backpressure": 59479,
+            "installations": 3072,
+            "misses": 3072,
+            "mru_allocations": 102,
+            "mshr_backpressure": 23
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "hits": 1224,
+            "input_backpressure": 24,
+            "misses": 1536,
+            "mru_allocations": 1536,
+            "mshr_merges": 1823,
+            "prefetch_fills": 1511,
+            "useful_prefetches": 744
+          },
+          "measured": 327.5,
+          "name": "stride_32",
+          "prefetcher": {
+            "completed": 1511,
+            "identity_stall": 167,
+            "issued": 1511,
+            "observations": 3072,
+            "room_stall": 13579,
+            "streams_allocated": 1
+          },
+          "residual": 0.39583008148307286,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.35718271436542876
+        },
+        {
+          "cycles_per_access": 24.417681450956785,
+          "figure": 524.210295138339,
+          "l1d": {
+            "bimodal_untouched_allocations": 1986,
+            "controller_busy_cycles": 32640,
+            "fills_issued": 2048,
+            "input_backpressure": 8750,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 62,
+            "mshr_backpressure": 2016
+          },
+          "l2": {
+            "fills_issued": 2048,
+            "misses": 2048,
+            "mru_allocations": 2048,
+            "mshr_merges": 25,
+            "prefetch_fills": 25
+          },
+          "measured": 518.1,
+          "name": "stride_64",
+          "prefetcher": {
+            "completed": 25,
+            "identity_stall": 7,
+            "issued": 25,
+            "observations": 2048,
+            "room_stall": 24550,
+            "streams_allocated": 1
+          },
+          "residual": 0.011793659792200373,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.2048096406100032
+        },
+        {
+          "cycles_per_access": 29.486156381970957,
+          "figure": 868.2040367815755,
+          "l1d": {
+            "bimodal_untouched_allocations": 1490,
+            "controller_busy_cycles": 18432,
+            "fills_issued": 1536,
+            "input_backpressure": 52049,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 46
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "misses": 1536,
+            "mru_allocations": 1536
+          },
+          "measured": 1108.0,
+          "name": "stride_128",
+          "prefetcher": {
+            "observations": 1536,
+            "streams_allocated": 1536
+          },
+          "residual": -0.2164223494751124,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.16961526007476965
+        },
+        {
+          "cycles_per_access": 15.914391583286715,
+          "figure": 100.5379308173062,
+          "l1d": {
+            "bimodal_untouched_allocations": 995,
+            "controller_busy_cycles": 16294,
+            "dirty_evictions": 1021,
+            "downstream_backpressure": 7,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 26,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1775,
+            "input_backpressure": 7,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 724,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "useful_prefetches": 254,
+            "writebacks_completed": 511
+          },
+          "measured": 97.7,
+          "name": "sequential_write",
+          "prefetcher": {
+            "completed": 1003,
+            "dropped_live": 1,
+            "identity_stall": 128,
+            "issued": 1003,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": 0.029047398334761443,
+          "role": "prediction",
+          "sq_full_fraction": 0.9994614887528079,
+          "unit": "MB/s",
+          "window_ipc": 0.25137550878484793
+        },
+        {
+          "cycles_per_access": 33.989505882178925,
+          "figure": 94.14670548881958,
+          "l1d": {
+            "bimodal_untouched_allocations": 1469,
+            "controller_busy_cycles": 47675,
+            "dirty_evictions": 768,
+            "downstream_backpressure": 143,
+            "fills_issued": 1536,
+            "hits": 2304,
+            "input_backpressure": 27285,
+            "installations": 1535,
+            "misses": 1536,
+            "mru_allocations": 67,
+            "mshr_merges": 2304,
+            "store_acquisitions": 559,
+            "store_hits": 558,
+            "store_lookaheads": 209,
+            "store_records": 1327,
+            "store_records_installed": 1325,
+            "stores_combined": 1743,
+            "writebacks_completed": 767
+          },
+          "l2": {
+            "dirty_evictions": 384,
+            "fills_issued": 768,
+            "hits": 1502,
+            "input_backpressure": 143,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 209,
+            "prefetch_declined": 579,
+            "prefetch_fills": 175,
+            "useful_prefetches": 175,
+            "writebacks_completed": 384
+          },
+          "measured": 172.3,
+          "name": "memcpy",
+          "prefetcher": {
+            "completed": 754,
+            "identity_stall": 96,
+            "issued": 754,
+            "observations": 1536,
+            "streams_allocated": 2
+          },
+          "residual": -0.4535884765593756,
+          "role": "prediction",
+          "sq_full_fraction": 0.9990142503038597,
+          "unit": "MB/s",
+          "window_ipc": 0.08092647922572078
+        },
+        {
+          "cycles_per_access": 15.91644002393415,
+          "figure": 100.52499161835308,
+          "l1d": {
+            "bimodal_untouched_allocations": 995,
+            "controller_busy_cycles": 16294,
+            "dirty_evictions": 1021,
+            "downstream_backpressure": 7,
+            "fills_issued": 1021,
+            "installations": 1019,
+            "misses": 1021,
+            "mru_allocations": 26,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 510,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1775,
+            "input_backpressure": 7,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 724,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "useful_prefetches": 254,
+            "writebacks_completed": 511
+          },
+          "measured": 97.6,
+          "name": "memset",
+          "prefetcher": {
+            "completed": 1003,
+            "dropped_live": 1,
+            "identity_stall": 128,
+            "issued": 1003,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": 0.029969176417552257,
+          "role": "prediction",
+          "sq_full_fraction": 0.9998769098210577,
+          "unit": "MB/s",
+          "window_ipc": 0.0942728574350583
+        },
+        {
+          "cycles_per_access": 164.04087368576927,
+          "figure": 820.2043684288464,
+          "l1d": {
+            "bimodal_untouched_allocations": 584,
+            "controller_busy_cycles": 7200,
+            "fills_issued": 600,
+            "input_backpressure": 1198,
+            "installations": 600,
+            "misses": 600,
+            "mru_allocations": 16
+          },
+          "l2": {
+            "fills_issued": 600,
+            "misses": 600,
+            "mru_allocations": 600
+          },
+          "measured": 818.6,
+          "name": "dram_chase",
+          "prefetcher": {
+            "observations": 600,
+            "streams_allocated": 600
+          },
+          "residual": 0.0019598930232669343,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.03050052844096366
+        },
+        {
+          "cycles_per_access": 36.40523612697963,
+          "figure": 182.02618063489814,
+          "l1d": {
+            "bimodal_untouched_allocations": 7005,
+            "controller_busy_cycles": 98580,
+            "fills_issued": 7214,
+            "hits": 2002,
+            "input_backpressure": 14428,
+            "installations": 7214,
+            "misses": 7214,
+            "mru_allocations": 209
+          },
+          "l2": {
+            "fills_issued": 4096,
+            "hits": 7149,
+            "misses": 4096,
+            "mru_allocations": 4096,
+            "prefetch_fills": 4031,
+            "prefetch_resident": 3327,
+            "useful_prefetches": 4031
+          },
+          "measured": 181.9,
+          "name": "l2_chain",
+          "prefetcher": {
+            "completed": 7358,
+            "identity_stall": 1132,
+            "issued": 7358,
+            "observations": 7214,
+            "room_stall": 4416,
+            "streams_allocated": 131
+          },
+          "residual": 0.0006936813353388693,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.13734884170091313
+        }
+      ]
+    },
+    "release_doubled_control": {
+      "changes": {
+        "coherence_release_cycles": 16,
+        "l2_clock_cycles": 2
+      },
+      "points": [
+        {
+          "cycles_per_access": 12.340612511076149,
+          "figure": 129.65320793955257,
+          "l1d": {
+            "bimodal_untouched_allocations": 1494,
+            "controller_busy_cycles": 64512,
+            "fills_issued": 1536,
+            "hits": 4608,
+            "input_backpressure": 189412,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 42,
+            "mshr_merges": 4608
+          },
+          "l2": {
+            "fills_issued": 768,
+            "hits": 1510,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 13,
+            "prefetch_fills": 755,
+            "useful_prefetches": 755
+          },
+          "measured": 132.2,
+          "name": "sequential_read",
+          "prefetcher": {
+            "completed": 755,
+            "identity_stall": 96,
+            "issued": 755,
+            "observations": 1536,
+            "room_stall": 768,
+            "streams_allocated": 1
+          },
+          "residual": -0.0192646903210848,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.32415939786156445
+        },
+        {
+          "cycles_per_access": 12.80492175548838,
+          "figure": 249.90390891130846,
+          "l1d": {
+            "bimodal_untouched_allocations": 1974,
+            "controller_busy_cycles": 43008,
+            "downstream_backpressure": 31,
+            "fills_issued": 2048,
+            "hits": 2048,
+            "input_backpressure": 118630,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 74,
+            "mshr_merges": 1536
+          },
+          "l2": {
+            "fills_issued": 1024,
+            "hits": 1984,
+            "input_backpressure": 31,
+            "misses": 1024,
+            "mru_allocations": 1024,
+            "mshr_merges": 47,
+            "prefetch_fills": 1007,
+            "useful_prefetches": 992
+          },
+          "measured": 209.4,
+          "name": "stride_16",
+          "prefetcher": {
+            "completed": 1007,
+            "identity_stall": 233,
+            "issued": 1007,
+            "observations": 2048,
+            "room_stall": 1024,
+            "streams_allocated": 1
+          },
+          "residual": 0.19342840931856942,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.39051298998423917
+        },
+        {
+          "cycles_per_access": 13.844017264978591,
+          "figure": 462.29355811265646,
+          "l1d": {
+            "bimodal_untouched_allocations": 2960,
+            "controller_busy_cycles": 36956,
+            "downstream_backpressure": 1,
+            "fills_issued": 3072,
+            "input_backpressure": 59479,
+            "installations": 3072,
+            "misses": 3072,
+            "mru_allocations": 112,
+            "mshr_backpressure": 23
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "hits": 1224,
+            "input_backpressure": 1,
+            "misses": 1536,
+            "mru_allocations": 1536,
+            "mshr_merges": 1823,
+            "prefetch_fills": 1511,
+            "useful_prefetches": 744
+          },
+          "measured": 327.5,
+          "name": "stride_32",
+          "prefetcher": {
+            "completed": 1511,
+            "identity_stall": 360,
+            "issued": 1511,
+            "observations": 3072,
+            "room_stall": 13881,
+            "streams_allocated": 1
+          },
+          "residual": 0.41158338355009594,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.36121386920810084
+        },
+        {
+          "cycles_per_access": 25.999609730945718,
+          "figure": 492.3150821285196,
+          "l1d": {
+            "bimodal_untouched_allocations": 1977,
+            "controller_busy_cycles": 32660,
+            "downstream_backpressure": 963,
+            "fills_issued": 2048,
+            "input_backpressure": 12473,
+            "installations": 2048,
+            "misses": 2048,
+            "mru_allocations": 71,
+            "mshr_backpressure": 2021
+          },
+          "l2": {
+            "fills_issued": 2048,
+            "input_backpressure": 963,
+            "misses": 2048,
+            "mru_allocations": 2048,
+            "mshr_merges": 1321,
+            "prefetch_fills": 1321
+          },
+          "measured": 518.1,
+          "name": "stride_64",
+          "prefetcher": {
+            "completed": 1321,
+            "identity_stall": 14,
+            "issued": 1321,
+            "observations": 2048,
+            "room_stall": 24779,
+            "streams_allocated": 1
+          },
+          "residual": -0.049768225963096824,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.19234813961640543
+        },
+        {
+          "cycles_per_access": 29.486156381970957,
+          "figure": 868.2040367815755,
+          "l1d": {
+            "bimodal_untouched_allocations": 1490,
+            "controller_busy_cycles": 18432,
+            "fills_issued": 1536,
+            "input_backpressure": 52049,
+            "installations": 1536,
+            "misses": 1536,
+            "mru_allocations": 46
+          },
+          "l2": {
+            "fills_issued": 1536,
+            "misses": 1536,
+            "mru_allocations": 1536
+          },
+          "measured": 1108.0,
+          "name": "stride_128",
+          "prefetcher": {
+            "observations": 1536,
+            "streams_allocated": 1536
+          },
+          "residual": -0.2164223494751124,
+          "role": "prediction",
+          "sq_full_fraction": 0.0,
+          "unit": "MB/s",
+          "window_ipc": 0.16961526007476965
+        },
+        {
+          "cycles_per_access": 16.578427066911615,
+          "figure": 96.51096533719969,
+          "l1d": {
+            "bimodal_untouched_allocations": 991,
+            "controller_busy_cycles": 16289,
+            "dirty_evictions": 1020,
+            "fills_issued": 1020,
+            "installations": 1019,
+            "misses": 1020,
+            "mru_allocations": 29,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 509,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1774,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 726,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "prefetch_port_backpressure": 1,
+            "useful_prefetches": 253,
+            "writebacks_completed": 511
+          },
+          "measured": 97.7,
+          "name": "sequential_write",
+          "prefetcher": {
+            "completed": 1005,
+            "identity_stall": 256,
+            "issued": 1005,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": -0.012170262669399246,
+          "role": "prediction",
+          "sq_full_fraction": 0.999482998020621,
+          "unit": "MB/s",
+          "window_ipc": 0.2413068661522452
+        },
+        {
+          "cycles_per_access": 33.989505882178925,
+          "figure": 94.14670548881958,
+          "l1d": {
+            "bimodal_untouched_allocations": 1469,
+            "controller_busy_cycles": 47675,
+            "dirty_evictions": 768,
+            "downstream_backpressure": 143,
+            "fills_issued": 1536,
+            "hits": 2304,
+            "input_backpressure": 27285,
+            "installations": 1535,
+            "misses": 1536,
+            "mru_allocations": 67,
+            "mshr_merges": 2304,
+            "store_acquisitions": 559,
+            "store_hits": 558,
+            "store_lookaheads": 209,
+            "store_records": 1327,
+            "store_records_installed": 1325,
+            "stores_combined": 1743,
+            "writebacks_completed": 767
+          },
+          "l2": {
+            "dirty_evictions": 384,
+            "fills_issued": 768,
+            "hits": 1502,
+            "input_backpressure": 143,
+            "misses": 768,
+            "mru_allocations": 768,
+            "mshr_merges": 209,
+            "prefetch_declined": 579,
+            "prefetch_fills": 175,
+            "useful_prefetches": 175,
+            "writebacks_completed": 384
+          },
+          "measured": 172.3,
+          "name": "memcpy",
+          "prefetcher": {
+            "completed": 754,
+            "identity_stall": 192,
+            "issued": 754,
+            "observations": 1536,
+            "streams_allocated": 2
+          },
+          "residual": -0.4535884765593756,
+          "role": "prediction",
+          "sq_full_fraction": 0.9990142503038597,
+          "unit": "MB/s",
+          "window_ipc": 0.08092647922572078
+        },
+        {
+          "cycles_per_access": 16.580574563693315,
+          "figure": 96.49846534893544,
+          "l1d": {
+            "bimodal_untouched_allocations": 991,
+            "controller_busy_cycles": 16289,
+            "dirty_evictions": 1020,
+            "fills_issued": 1020,
+            "installations": 1019,
+            "misses": 1020,
+            "mru_allocations": 29,
+            "store_acquisitions": 511,
+            "store_hits": 1,
+            "store_lookaheads": 509,
+            "store_records": 1024,
+            "store_records_installed": 1020,
+            "stores_combined": 3065,
+            "writeback_backpressure": 248,
+            "writebacks_completed": 1018
+          },
+          "l2": {
+            "dirty_evictions": 511,
+            "fills_issued": 511,
+            "hits": 1774,
+            "misses": 511,
+            "mru_allocations": 511,
+            "mshr_merges": 8,
+            "prefetch_declined": 726,
+            "prefetch_fills": 254,
+            "prefetch_in_flight": 25,
+            "prefetch_port_backpressure": 1,
+            "useful_prefetches": 253,
+            "writebacks_completed": 511
+          },
+          "measured": 97.6,
+          "name": "memset",
+          "prefetcher": {
+            "completed": 1005,
+            "identity_stall": 256,
+            "issued": 1005,
+            "observations": 1020,
+            "streams_allocated": 2
+          },
+          "residual": -0.011286215687136836,
+          "role": "prediction",
+          "sq_full_fraction": 0.9998818263733991,
+          "unit": "MB/s",
+          "window_ipc": 0.09049676025917927
+        },
+        {
+          "cycles_per_access": 164.04087368576927,
+          "figure": 820.2043684288464,
+          "l1d": {
+            "bimodal_untouched_allocations": 584,
+            "controller_busy_cycles": 7200,
+            "fills_issued": 600,
+            "input_backpressure": 1198,
+            "installations": 600,
+            "misses": 600,
+            "mru_allocations": 16
+          },
+          "l2": {
+            "fills_issued": 600,
+            "misses": 600,
+            "mru_allocations": 600
+          },
+          "measured": 818.6,
+          "name": "dram_chase",
+          "prefetcher": {
+            "observations": 600,
+            "streams_allocated": 600
+          },
+          "residual": 0.0019598930232669343,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.03050052844096366
+        },
+        {
+          "cycles_per_access": 36.40523612697963,
+          "figure": 182.02618063489814,
+          "l1d": {
+            "bimodal_untouched_allocations": 7005,
+            "controller_busy_cycles": 98580,
+            "fills_issued": 7214,
+            "hits": 2002,
+            "input_backpressure": 14428,
+            "installations": 7214,
+            "misses": 7214,
+            "mru_allocations": 209
+          },
+          "l2": {
+            "fills_issued": 4096,
+            "hits": 7149,
+            "misses": 4096,
+            "mru_allocations": 4096,
+            "prefetch_fills": 4031,
+            "prefetch_resident": 3327,
+            "useful_prefetches": 4031
+          },
+          "measured": 181.9,
+          "name": "l2_chain",
+          "prefetcher": {
+            "completed": 7358,
+            "identity_stall": 2456,
+            "issued": 7358,
+            "observations": 7214,
+            "room_stall": 4096,
+            "streams_allocated": 131
+          },
+          "residual": 0.0006936813353388693,
+          "role": "fit",
+          "sq_full_fraction": 0.0,
+          "unit": "ns per load",
+          "window_ipc": 0.13734884170091313
+        }
+      ]
+    }
+  },
+  "configuration": {
+    "alu_cycles": 1,
+    "alu_issue_width": 2,
+    "axi_data_bytes": 64,
+    "axi_id_bits": 5,
+    "axi_id_pool_size": 32,
+    "branch_recovery_cycles": 2,
+    "cache_fill_cycles": 1,
+    "cache_normal_memory": true,
+    "cache_response_cycles": 1,
+    "cdb_width": 2,
+    "checkpoints": 12,
+    "coherence_release_cycles": 8,
+    "cpu_axi_id_bits": 6,
+    "ddr": {
+      "channels": 1,
+      "controller": "behavioral",
+      "cycles_per_line": 1,
+      "id_bits": 5,
+      "interleave_bytes": 64,
+      "jitter_seed": 44257,
+      "latency_cycles": 148,
+      "latency_jitter": 0,
+      "line_bytes": 64,
+      "num_slots": 8,
+      "reorder": false
+    },
+    "decoded_queue_bundles": 4,
+    "dispatch_width": 2,
+    "early_load_wakeup": true,
+    "int_rs_entries": 16,
+    "int_rs_issue2_window": 8,
+    "l0_cache_depth": 256,
+    "l1_data_cycles": 2,
+    "l1_line_bytes": 32,
+    "l1_tag_cycles": 1,
+    "l1_write_cycles": 1,
+    "l1d_bimodal_insert": true,
+    "l1d_bytes": 131072,
+    "l1d_hit_path": false,
+    "l1d_id_bits": 4,
+    "l1d_lookahead_hints": false,
+    "l1d_lookahead_sectors": 8,
+    "l1d_lookahead_slots": 2,
+    "l1d_mshrs": 8,
+    "l1d_read_slots": 8,
+    "l1d_request_cycles": 0,
+    "l1d_response_cycles": 1,
+    "l1d_return_cycles": 0,
+    "l1d_store_lookahead": true,
+    "l1d_store_records": 4,
+    "l1d_ways": 4,
+    "l1d_wb_slots": 2,
+    "l1i_bytes": 16384,
+    "l1i_mshrs": 2,
+    "l1i_ways": 4,
+    "l2_bimodal_insert": false,
+    "l2_bytes": 2097152,
+    "l2_clock_cycles": 2,
+    "l2_data_cycles": 39,
+    "l2_id_bits": 5,
+    "l2_line_bytes": 64,
+    "l2_lookup_interval_cycles": 1,
+    "l2_mshrs": 8,
+    "l2_prefetch": true,
+    "l2_prefetch_distance": 8,
+    "l2_prefetch_inflight": 3,
+    "l2_prefetch_room_delay_cycles": 0,
+    "l2_prefetch_streams": 4,
+    "l2_tag_cycles": 6,
+    "l2_waiters": 2,
+    "l2_ways": 4,
+    "l2_wb_slots": 2,
+    "load_issue_width": 1,
+    "load_queue_entries": 8,
+    "local_load_pipeline_cycles": 0,
+    "mem_rs_entries": 8,
+    "mul_rs_entries": 4,
+    "name": "vcu118_sync10i",
+    "normal_fetch_lines": 256,
+    "prefetch_page_bytes": 4096,
+    "retire_width": 2,
+    "rob_entries": 32,
+    "soc": {
+      "bram_base": 0,
+      "bram_bytes": 262144,
+      "ddr_aw_register_cycles": 1,
+      "ddr_base": 2147483648,
+      "ddr_bytes": 1073741824,
+      "local_bram_read_cycles": 2,
+      "local_bram_write_cycles": 2,
+      "local_mmio_cycles": 2,
+      "local_turnaround_cycles": 0,
+      "local_wide_fetch_cycles": 7,
+      "mmio_base": 1073741824,
+      "mmio_bytes": 268435456
+    },
+    "store_drain_cycles": 3,
+    "store_queue_entries": 8
+  },
+  "data_set": "vcu118_sync10i",
+  "fixed_latencies": {
+    "ddr.latency_cycles": 148,
+    "l2_data_cycles": 39
+  },
+  "sources": {
+    "board_workloads.py": "1352d8af3e9db9049781801ddc3f2948421dcb5789d9bb3b05672c5888f1023c",
+    "frost_perf_model.py": "c3975e9df30cba31676a30045f5dec623ef21131fe0b00ac769a843330de1014",
+    "results/vcu118_sync10i/home_lookup.json": "8a844f953ec11088447725e52acffbb9bf7b1d32d983a6ef98e1487a1a1d100d",
+    "results/vcu118_sync10i/main_reference.json": "5f83c528ce8468cabe052aaffdb5b85d07a1551ff344a77a32925452227b7d14",
+    "results/vcu118_sync10i/manifest.json": "f4bfed34c4064d55f2a3a2b460e7b9befbe9aea725e19737053d7324e9bf39b6",
+    "results/vcu118_sync10i/measurements.json": "db92b333bb2cfec4c415411bf183d22e9d9841dded4c6b3300935a8263f3a38e",
+    "results/vcu118_sync10i/model_config.json": "254b528fd4e5f6a66190c42407407d630ff06becb7035d915175fb35610e1e9a",
+    "tools/board_calibration.py": "a83c95609607df79d7ada9f3053b1cbacd79cf5e436e305541d78469d9a9f1a4",
+    "tools/residual_study.py": "e9e7b5105dbe212731fa6f34945cdcea0618bfcac91f1d8c8d96d5b44b631533"
+  }
+}

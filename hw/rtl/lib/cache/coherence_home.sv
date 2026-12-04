@@ -20,6 +20,7 @@
 // victim recalls. Detached dirty blocks own their addresses until B.
 module coherence_home #(
     parameter int unsigned ADDR_WIDTH = 32,
+    parameter bit PERF_COUNTERS = 1'b0,
     parameter int unsigned LINE_BYTES = 64,
     parameter int unsigned CACHE_BYTES = 2 * 1024 * 1024,
     parameter int unsigned WAYS = 4,
@@ -1256,8 +1257,16 @@ module coherence_home #(
   always_ff @(posedge i_clk) if (i_rst) decision_reset_seen <= 1'b1;
 `endif
 `ifdef HOME_DECISION_CHECKS
+`ifdef FORMAL
   always_comb
     if (decision_reset_seen) begin
+`elsif SYNTHESIS
+  always_comb
+    if (decision_reset_seen) begin
+`else
+  always @(posedge i_clk)
+    if (decision_reset_seen) begin
+`endif
       assert (fill_pre == (decision_engine && (!array_hit || lookup_cmo_q) && array_available &&
           fill_free && ((array_state == coherence_pkg::Invalid && !lookup_cmo_q) || wb_free) &&
           (!lookup_prefetch_q ||
@@ -1374,6 +1383,11 @@ module coherence_home #(
     coherence_seat_select #(
         .SLOTS(COMPLETIONS)
     ) selector (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+        .i_clk(i_clk),
+`endif
+`endif
         .i_eligible(eligible),
         .i_occupied_count(fill_seat_count_q[fill]),
         .i_join(join_ready[fill]),
@@ -1383,6 +1397,11 @@ module coherence_home #(
     coherence_seat_select #(
         .SLOTS(COMPLETIONS)
     ) idle_selector (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+        .i_clk(i_clk),
+`endif
+`endif
         .i_eligible(eligible),
         .i_occupied_count(fill_seat_count_q[fill]),
         .i_join(1'b0),
@@ -1511,10 +1530,17 @@ module coherence_home #(
   assign w_ready_final = w_ready_early && put_key_match && !(put_victim_match && decision_fill);
   assign o_w_ready = w_ready_final;
 `ifndef SYNTHESIS
+`ifdef FORMAL
   always_comb
     if (sim_reset_seen_q && !i_rst)
       assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
           !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
+`else
+  always @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst)
+      assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
+          !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
+`endif
 `endif
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -1778,6 +1804,11 @@ module coherence_home #(
     coherence_seat_select #(
         .SLOTS(COMPLETIONS)
     ) f_selector (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+        .i_clk(i_clk),
+`endif
+`endif
         .i_eligible(fill_eligible[fill]),
         .i_occupied_count(fill_seat_count_q[fill]),
         .i_join(f_joining),
@@ -2412,6 +2443,22 @@ module coherence_home #(
     o_perf_events <= '0;
     o_write_perf_events <= '0;
     if (!i_rst) begin
+      if (PERF_COUNTERS) begin
+        o_write_perf_events.wb_sent <= cache_perf_pkg::MissOutstandingBits'($countones(wb_sent_q));
+        o_write_perf_events.wb_valid <=
+            cache_perf_pkg::MissOutstandingBits'($countones(wb_valid_q));
+        o_write_perf_events.wb_frozen <=
+            cache_perf_pkg::MissOutstandingBits'($countones(wb_frozen_q));
+        o_write_perf_events.wb_alloc <= run && array_response && decision_fill &&
+            (array_state != coherence_pkg::Invalid || lookup_cmo_q);
+        o_write_perf_events.prefetch_declined_wb <= run && array_response &&
+            lookup_prefetch_q && !array_hit && !decision_blocked &&
+            array_state != coherence_pkg::Invalid && !wb_two_free_q;
+        o_write_perf_events.dma_accepted <= i_d_valid && o_d_ready &&
+            (request_q(i_d) >> 7) == 2 &&
+            (request_opcode(i_d) == coherence_pkg::DMARead ||
+             request_opcode(i_d) == coherence_pkg::DMAWrite);
+      end
       o_perf_events.access <= perf_lookup;
       o_perf_events.hit <= perf_lookup && array_hit;
       o_perf_events.miss <= perf_lookup && !array_hit;
@@ -2974,6 +3021,25 @@ module coherence_home #(
           assert (forward_data[8*int'(f_byte[4:0])+:8] == f_fill_byte_q[fill]);
       end
     end
+`ifdef COHERENCE_HOME_WB_COVER
+  always_ff @(posedge i_clk) begin
+    if (!i_rst) begin
+      c_wb_forward_nonzero_upper :
+      cover (fill_done_q[0] && !zero_clear_q[0] && forward_pick[0] &&
+             fill_primary_upper_q[0] && f_byte[OffsetBits-1] && f_fill_byte_q[0] != 8'h00);
+      c_wb_zero_fill_done :
+      cover (fill_done_q[0] && zero_clear_q[0] && f_fill_byte_q[0] == 8'h00);
+    end
+    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+      c_wb_frozen_nonzero_hold :
+      cover (wb_valid_q[0] && wb_frozen_q[0] && $past(wb_frozen_q[0]) &&
+             (wb_data_q[0][8*f_byte+:8] != 8'h00));
+      c_wb_mem_req_stall_nonzero :
+      cover ($past(o_mem_req_valid && !i_mem_req_ready) && o_mem_req_valid &&
+             (o_mem_req_data[7:0] != 8'h00));
+    end
+  end
+`endif
 `endif
 `ifdef COHERENCE_HOME_COVER
   logic [2:0] f_seen_q;
@@ -3192,6 +3258,52 @@ module coherence_home #(
              (tag_request_valid || f_other_tag_valid || !f_direct_array_ready));
     end
 `endif
+`ifdef COHERENCE_HOME_CTL_COVER
+    if (!i_rst) begin
+      c_ctl_put_update :
+      cover (run && (put_phase_q[0] == PutUpdateWait || put_phase_q[1] == PutUpdateWait));
+      c_ctl_put_ack :
+      cover (run && (put_phase_q[0] == PutAck || put_phase_q[1] == PutAck));
+      c_ctl_fill_wake_error :
+      cover (run && ((fill_wake[0] && fill_error_q[0] && !fill_prefetch_q[0]) ||
+                     (fill_wake[1] && fill_error_q[1] && !fill_prefetch_q[1])));
+      c_ctl_grantmzero : cover (run && fill_zero_alloc[0]);
+    end
+`endif
+`ifdef COHERENCE_HOME_PARTITION_COVER
+    if (!i_rst) begin
+      c_part_prefetch_admit : cover (run && i_d_valid && o_d_ready &&
+                                     (request_opcode(i_d) == coherence_pkg::Prefetch));
+      c_part_main_and_prefetch_live :
+      cover (run && completions.work_valid[COMPLETIONS-1] &&
+             (|completions.work_valid[COMPLETIONS-2:0]));
+      c_part_fill_wake_error :
+      cover (run && ((fill_wake[0] && fill_error_q[0] && !fill_prefetch_q[0]) ||
+                     (fill_wake[1] && fill_error_q[1] && !fill_prefetch_q[1])));
+      c_part_grantmzero : cover (run && fill_zero_alloc[0]);
+    end
+`endif
+`ifdef COHERENCE_HOME_WAYS4_COVER
+    if (!i_rst) begin
+      c_prefetch_alloc_reachable :
+      cover (run && array_response && decision_fill && lookup_prefetch_q && array_two_available);
+      c_streaming_exclude_nonzero :
+      cover (run && array_response && (streaming_exclude != '0) && decision_fill);
+      c_ways4_prefetch_ready :
+      cover (run && ((fill_prefetch_q[0] && fill_phase_q[0] == FillReady) ||
+                     (fill_prefetch_q[1] && fill_phase_q[1] == FillReady)));
+    end
+`endif
+`ifdef COHERENCE_HOME_BMC4_COVER
+    if (!i_rst) begin
+      c_control4_resident_hit_spec :
+      cover (run && array_response && decision_hit && (ULTRA ? |engine_take_spec : pin_valid));
+      c_control4_put_update :
+      cover (run && (put_phase_q[0] == PutUpdateWait || put_phase_q[1] == PutUpdateWait));
+      c_control4_fill_ready :
+      cover (run && (fill_phase_q[0] == FillReady || fill_phase_q[1] == FillReady));
+    end
+`endif
 `ifdef COHERENCE_HOME_COVER
     if (!i_rst) begin
 `ifdef COHERENCE_HOME_COVER_ERROR
@@ -3204,6 +3316,24 @@ module coherence_home #(
     end
 `endif
   end
+`ifdef COHERENCE_HOME_CTL_COVER
+  if (LINE_BYTES == 64) begin : gen_ctl64_cover
+    always_ff @(posedge i_clk)
+      if (!i_rst)
+        c_ctl_forward_upper_64 :
+        cover (run && forward_accept && forward_pick[0] && fill_primary_upper_q[0]);
+  end
+`endif
+`ifdef COHERENCE_HOME_BMC4_COVER
+  if (ULTRA) begin : gen_bmc4_ultra_cover
+    always_ff @(posedge i_clk)
+      if (!i_rst) begin
+        c_control4_ultra_spec_wait : cover (run && (|f_spec_wait_valid_q));
+        c_control4_ultra_excl :
+        cover (run && array_response && (streaming_exclude != '0) && decision_fill);
+      end
+  end
+`endif
 `endif
 
 endmodule

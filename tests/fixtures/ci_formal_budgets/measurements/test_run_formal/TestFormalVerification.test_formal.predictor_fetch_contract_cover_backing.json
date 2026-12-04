@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover_backing]": {
+    "seconds": 388.71,
+    "source": "recorded-local",
+    "observations": [
+      {
+        "seconds": 330.92,
+        "source": "recorded-local-fetch-cache-overlap"
+      }
+    ]
+  }
+}

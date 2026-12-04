@@ -553,16 +553,51 @@ module frost_hart #(
   logic [1:0][riscv_pkg::XLEN-3:0] served_word, served_last, served_prev;
   logic [1:0] served_prev_valid, served_fault0, served_fault1, served_page0, served_page1;
   logic provider_q;
+  // Independent select copies keep drain and BTB validation input muxes local.
+  (* max_fanout = 16, keep = "true" *)logic provider_ctl_q;
+  (* max_fanout = 16, keep = "true" *)logic provider_btb_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) provider_q <= 1'b0;
-    else provider_q <= fetch_pa0_is_cached;
+    if (i_rst) begin
+      provider_q <= 1'b0;
+      provider_ctl_q <= 1'b0;
+      provider_btb_q <= 1'b0;
+    end else begin
+      provider_q <= fetch_pa0_is_cached;
+      provider_ctl_q <= fetch_pa0_is_cached;
+      provider_btb_q <= fetch_pa0_is_cached;
+    end
   end
   assign instruction_valid = (provider_q == fetch_pa0_is_cached) &&
       fetch_valid[provider_q] && !fetch_fatal_q[0];
-  assign instruction = fetch_instr[provider_q];
+  for (genvar bit_index = 0; bit_index < 64; bit_index++) begin : gen_instruction_select
+    if ((bit_index % 16) < 2) begin : gen_length
+      assign instruction[bit_index] = fetch_instr[provider_ctl_q][bit_index];
+    end else if ((bit_index % 16) <= 6 || (bit_index % 16) >= 13) begin : gen_opcode
+      assign instruction[bit_index] = fetch_instr[provider_btb_q][bit_index];
+    end else begin : gen_payload
+      assign instruction[bit_index] = fetch_instr[provider_q][bit_index];
+    end
+  end
   assign instruction_high = fetch_instr[1];
   assign instruction_window_high = provider_q;
-  assign instruction_sideband = fetch_sideband[provider_q];
+  for (
+      genvar bit_index = 0; bit_index < riscv_pkg::ImemFetchSidebandWidth; bit_index++
+  ) begin : gen_sideband_select
+    localparam int WordBit = bit_index % riscv_pkg::ImemSidebandWidth;
+    if (WordBit == riscv_pkg::ImemSbAllowsSlot2AfterLo ||
+        WordBit == riscv_pkg::ImemSbAllowsSlot2AfterHi ||
+        WordBit == riscv_pkg::ImemSbSlot2StartValidLo ||
+        WordBit == riscv_pkg::ImemSbSlot2StartValidHi) begin : gen_drain
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_ctl_q][bit_index];
+    end else if (WordBit == riscv_pkg::ImemSbIsCompressedLo ||
+                 WordBit == riscv_pkg::ImemSbIsCompressedHi ||
+                 WordBit == riscv_pkg::ImemSbIsIndirectLo ||
+                 WordBit == riscv_pkg::ImemSbIsIndirectHi) begin : gen_validation
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_btb_q][bit_index];
+    end else begin : gen_payload
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_q][bit_index];
+    end
+  end
   assign instruction_pc_metadata = {
     instruction_sideband[riscv_pkg::ImemSidebandWidth+riscv_pkg::ImemSbPairableNativeHi],
     instruction_sideband[riscv_pkg::ImemSidebandWidth+riscv_pkg::ImemSbPairableCompressedHi],
@@ -588,8 +623,8 @@ module frost_hart #(
   assign {instruction_served_prev_word_high, instruction_served_prev_word_low} = served_prev;
   assign {instruction_served_prev_word_valid_high, instruction_served_prev_word_valid_low} =
       served_prev_valid;
-  assign instruction_fault0 = served_fault0[provider_q];
-  assign instruction_fault1 = served_fault1[provider_q];
+  assign instruction_fault0 = served_fault0[provider_ctl_q];
+  assign instruction_fault1 = served_fault1[provider_ctl_q];
   assign instruction_fault0_page = served_page0[provider_q];
   assign instruction_fault1_page = served_page1[provider_q];
   wire normal_fetch_invalidate = fence_i_flush ||

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[early_redirect_completion_prove]": {
+    "seconds": 0.95,
+    "source": "ci-46098319719"
+  }
+}

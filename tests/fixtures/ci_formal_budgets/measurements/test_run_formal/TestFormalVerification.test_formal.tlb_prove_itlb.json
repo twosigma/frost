@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tlb_prove_itlb]": {
+    "seconds": 40.71,
+    "source": "local-sby-additions"
+  }
+}

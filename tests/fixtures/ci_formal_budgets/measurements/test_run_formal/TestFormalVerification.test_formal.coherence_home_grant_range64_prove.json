@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_range64_prove]": {
+    "seconds": 36,
+    "source": "recorded-local-grant-histories"
+  }
+}
