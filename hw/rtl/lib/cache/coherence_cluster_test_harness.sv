@@ -693,20 +693,88 @@ module coherence_cluster_test_harness #(
       .o_u_ready(cmo_u_ready),
       .i_u(release_message)
   );
+  // The hart's own D arbiter (coherent_hart_cache: the L1D misses and the
+  // Zicbom requester, idle pass-through) feeds the fast path.
+  localparam int unsigned OTHERS = 2;
+  logic hart_fast_valid, hart_fast_ready;
+  coh_d_t hart_fast;
   coherence_d_arbiter #(
       .WIDTH(ADDR_WIDTH + 312),
-      .PORTS(L1D_MISSES + 3)
+      .PORTS(L1D_MISSES + 1),
+      .BYPASS_IDLE(1)
+  ) hart_arbiter (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_valid({cmo_d_valid, hart_d_valid}),
+      .o_ready({cmo_d_ready, hart_d_ready}),
+      .i_payload({cmo_d, hart_d}),
+      .o_valid(hart_fast_valid),
+      .o_selected(),
+      .i_ready(hart_fast_ready),
+      .o_payload(hart_fast)
+  );
+  // As in frost_cluster_memory: the hart's demands take a fast path to the
+  // home while the other sources' arbiter holds no selection; acceptance
+  // pops the hart's side from a register on the next cycle, and the write
+  // data and mask follow the header by one cycle (the home's D_DATA_LATE).
+  coh_d_t others_d, home_d_now, home_d_late_q;
+  logic others_d_valid, home_d_held, fast_d_valid, fast_taken_q;
+  logic [OTHERS-1:0] others_d_selected;
+  coherence_d_arbiter #(
+      .WIDTH(ADDR_WIDTH + 312),
+      .PORTS(OTHERS)
   ) arbiter (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid({cmo_d_valid, home_line_d_valid, i_agent_valid, hart_d_valid}),
-      .o_ready({cmo_d_ready, home_line_d_ready, o_agent_ready, hart_d_ready}),
-      .i_payload({cmo_d, home_line_d, i_agent_d, hart_d}),
-      .o_valid(home_d_valid),
-      .o_selected(),
+      .i_valid({home_line_d_valid, i_agent_valid}),
+      .o_ready({home_line_d_ready, o_agent_ready}),
+      .i_payload({home_line_d, i_agent_d}),
+      .o_valid(others_d_valid),
+      .o_selected(others_d_selected),
       .i_ready(home_d_ready),
-      .o_payload(home_d)
+      .o_payload(others_d)
   );
+  // The held selection as registered copies of the arbiter's next state, as
+  // in frost_cluster_memory.
+  localparam int unsigned HeldCopies = 4;
+  (* keep = "true", equivalent_register_removal = "no" *)
+  logic [HeldCopies-1:0] home_d_held_q;
+  coh_d_t fast_hart_d;
+  wire home_d_held_next = home_d_held_q[0] ? !(others_d_valid && home_d_ready) :
+      |{home_line_d_valid, i_agent_valid};
+  always_ff @(posedge i_clk)
+    if (i_rst) home_d_held_q <= '0;
+    else home_d_held_q <= {HeldCopies{home_d_held_next}};
+  assign home_d_held  = home_d_held_q[0];
+  assign fast_hart_d  = coh_d_t'(hart_fast);
+  assign fast_d_valid = hart_fast_valid && !fast_taken_q;
+  assign home_d_valid = home_d_held ? others_d_valid : fast_d_valid;
+  always_comb begin
+    home_d_now = home_d_held_q[1] ? others_d : fast_hart_d;
+    home_d_now.mask = home_d_held_q[2] ? others_d.mask : fast_hart_d.mask;
+    home_d_now.wdata[127:0] = home_d_held_q[2] ? others_d.wdata[127:0] : fast_hart_d.wdata[127:0];
+    home_d_now.wdata[255:128] = home_d_held_q[3] ? others_d.wdata[255:128] :
+        fast_hart_d.wdata[255:128];
+  end
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  logic held_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) held_reset_seen_q <= 1'b1;
+    if (held_reset_seen_q && !i_rst) assert (home_d_held_q == {HeldCopies{|others_d_selected}});
+  end
+`endif
+`endif
+  always_ff @(posedge i_clk) begin
+    fast_taken_q  <= !i_rst && !home_d_held && fast_d_valid && home_d_ready;
+    home_d_late_q <= home_d_now;
+  end
+  assign hart_fast_ready = fast_taken_q;
+  always_comb begin
+    home_d = home_d_now;
+    home_d.mask = home_d_late_q.mask;
+    home_d.wdata = home_d_late_q.wdata;
+  end
   // The agent port carries DMA (source 2) and prefetch (source 3) traffic.
   // The home takes a source-3 G as accepted when it is presented, so the
   // agent must take it on that cycle.
@@ -742,7 +810,8 @@ module coherence_cluster_test_harness #(
       .FILLS(HOME_FILLS),
       .PREFETCH_SLOTS(HOME_PREFETCH_SLOTS),
       .LINE_BYTES(LINE_BYTES),
-      .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH)
+      .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH),
+      .D_DATA_LATE(1'b1)
   ) home (
       .i_clk(i_clk),
       .i_rst(i_rst),
