@@ -103,7 +103,8 @@ module fetch_pc_decoupled #(
     output logic       o_tage_hist_push,
     output logic [4:1] o_tage_hist_restore_arm,
 
-    // Registered provider retarget pulses (set after arms 1..5)
+    // Registered provider retarget pulses (arms 1..5; cached retarget also
+    // fires when a collapsed-lead transfer clears realignment onto a boundary)
     output logic o_fetch_redirect,
     output logic o_fetch_cached_retarget,
 
@@ -292,6 +293,14 @@ module fetch_pc_decoupled #(
   assign boot_even_btb_idx = i_boot_addr[BTB_INDEX_BITS+1:3] + EvenBtbBits'(i_boot_addr[2]);
   assign boot_even_dir_idx = i_boot_addr[BIM_BITS:3] + EvenDirBits'(i_boot_addr[2]);
 
+  // A collapsed-lead predicted transfer onto a fetch-line boundary clears
+  // o_realign_allowed without an F1 request in flight; pulse cached retarget
+  // so fetch_provider immediately reloads ask_need_word1_q for the new entry.
+  logic collapsed_boundary_retarget;
+  assign collapsed_boundary_retarget = i_f1_collapsed_accept && o_realign_allowed &&
+      ((npc_sel[7] && (&i_span_btb_target[LineOffsetBits-1:2])) ||
+       (npc_sel[8] && (&i_collapsed_btb_target[LineOffsetBits-1:2])));
+
   always_ff @(posedge i_clk) begin
     if (i_reset) begin
       pc_q                    <= i_boot_addr;
@@ -316,7 +325,7 @@ module fetch_pc_decoupled #(
       o_tage_hist_push        <= pc_update_en && (npc_sel[7] || npc_sel[8]);
       o_tage_hist_restore_arm <= {4{pc_update_en}} & npc_sel[4:1];
       o_fetch_redirect        <= |npc_sel[5:1];
-      o_fetch_cached_retarget <= |npc_sel[5:1];
+      o_fetch_cached_retarget <= (|npc_sel[5:1]) || collapsed_boundary_retarget;
     end
   end
 

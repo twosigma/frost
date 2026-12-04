@@ -193,6 +193,13 @@ module if_prediction_walk_past_formal (
   logic [4:1] restore_arm;
   logic [1:0] backing_hit, backing_return, backing_return_by_size;
   logic [1:0][riscv_pkg::PhysAddrBits-2:0] backing_target, backing_target_by_size;
+  logic [XLEN-1:0] if_pc;
+  logic fetch_replay_consume;
+  logic fetch_need_word1;
+  logic fetch_pa_valid;
+  logic fetch_fault0;
+  logic fetch_redirect;
+  logic fetch_cached_retarget;
 
 `ifdef PREDICTOR_FETCH_CONTRACT
   predictor_fetch_contract contract (
@@ -267,19 +274,20 @@ module if_prediction_walk_past_formal (
       .i_pd_redirect_ras_link('0),
       .i_pd_backing_refresh(1'b0),
       .i_pd_backing_refresh_pc('0),
-      .o_pc(),
-      .o_fetch_replay_consume(),
+      .o_pc(if_pc),
+      .o_fetch_replay_consume(fetch_replay_consume),
       .o_fetch_live_claim(),
+      .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(),
       .o_fetch_pa1(),
-      .o_fetch_pa_valid(),
-      .o_fetch_fault0(),
+      .o_fetch_pa_valid(fetch_pa_valid),
+      .o_fetch_fault0(fetch_fault0),
       .o_fetch_fault0_page(),
       .o_fetch_fault1(),
       .o_fetch_fault1_page(),
       .o_fetch_line_after_ok(),
-      .o_fetch_redirect(),
-      .o_fetch_cached_retarget(),
+      .o_fetch_redirect(fetch_redirect),
+      .o_fetch_cached_retarget(fetch_cached_retarget),
       .o_fetch_pa_hold(),
       .o_fetch_pa_hold_copy(),
       .i_fetch_translation_active,
@@ -330,6 +338,72 @@ module if_prediction_walk_past_formal (
       .o_tage_slot_lookup_2(),
       .o_tage_lookup_hist()
   );
+
+`ifdef IF_FETCH_WIDTH_PROOF
+  // Mirror fetch_provider's owed-request width capture (ask_load /
+  // retarget_now in fetch_provider.sv) driven directly by if_stage's output
+  // ports, with zero new assumptions. Whenever if_stage holds a complete
+  // boundary request matching the provider's held ask without an imminent
+  // retarget/reload, the provider's held ask_need_word1_q must already be set.
+  logic [XLEN-1:0] f_prov_ask_q;
+  logic [XLEN-1:0] f_prov_pc_prev_q;
+  logic f_prov_accepted_prev_q;
+  logic f_prov_pa_valid_q;
+  logic f_prov_need_word1_q;
+  logic f_prov_fault0_q;
+  logic f_prov_past_valid = 1'b0;
+
+  logic f_prov_retarget_now;
+  logic f_prov_ask_load;
+  // Omit provider_handoff, which only adds retargets and makes this stricter.
+  assign f_prov_retarget_now =
+      (!f_prov_accepted_prev_q && !fetch_replay_consume && (if_pc != f_prov_pc_prev_q)) ||
+      fetch_cached_retarget ||
+      (!i_instr_valid && f_prov_fault0_q && (if_pc != f_prov_ask_q));
+  assign f_prov_ask_load = i_instr_valid || f_prov_retarget_now || !f_prov_pa_valid_q;
+
+  always_ff @(posedge i_clk) begin
+    f_prov_past_valid <= 1'b1;
+    if (i_reset) begin
+      f_prov_ask_q           <= '0;
+      f_prov_pc_prev_q       <= '0;
+      f_prov_accepted_prev_q <= 1'b0;
+      f_prov_pa_valid_q      <= 1'b0;
+      f_prov_need_word1_q    <= 1'b0;
+      f_prov_fault0_q        <= 1'b0;
+    end else begin
+      f_prov_pc_prev_q       <= if_pc;
+      f_prov_accepted_prev_q <= i_instr_valid;
+      if (fence_i_flush) f_prov_pa_valid_q <= 1'b0;
+      else if (f_prov_ask_load) f_prov_pa_valid_q <= fetch_pa_valid;
+      if (f_prov_ask_load) begin
+        f_prov_ask_q        <= if_pc;
+        f_prov_need_word1_q <= fetch_need_word1;
+        f_prov_fault0_q     <= fetch_fault0;
+      end
+    end
+
+    if (f_prov_past_valid && !i_reset) begin
+      if ((&if_pc[4:2]) && !u_if_stage.pc_realign_allowed) begin
+        p_width_entry_boundary_need_word1 : assert (fetch_need_word1);
+      end
+      if ((u_if_stage.f1_req_valid_q || u_if_stage.collapsed_armed_q) &&
+          (&u_if_stage.f1_req_q.pc[4:2]) && !u_if_stage.f1_req_q.short_win &&
+          !i_instr_valid && !f_prov_retarget_now && f_prov_pa_valid_q &&
+          (f_prov_ask_q == u_if_stage.f1_req_q.pc)) begin
+        p_width_provider_held_need_word1 : assert (f_prov_need_word1_q);
+      end
+      c_width_collapsed_boundary_retarget :
+      cover (fetch_cached_retarget && !fetch_redirect && (&if_pc[4:2]) && fetch_need_word1 &&
+             !f_prov_need_word1_q && !i_instr_valid && (f_prov_ask_q == if_pc));
+      c_width_provider_held_need_word1 :
+      cover ((u_if_stage.f1_req_valid_q || u_if_stage.collapsed_armed_q) &&
+             (&u_if_stage.f1_req_q.pc[4:2]) && !u_if_stage.f1_req_q.short_win &&
+             !i_instr_valid && !f_prov_retarget_now && f_prov_pa_valid_q &&
+             (f_prov_ask_q == u_if_stage.f1_req_q.pc) && f_prov_need_word1_q);
+    end
+  end
+`endif
 
 `ifdef PREDICTOR_FETCH_CONTRACT
   `define FETCH_QUEUE_SOURCE_CHECKS

@@ -142,7 +142,7 @@ module cpu_ooo #(
     output logic o_fetch_fault1_page,
     output logic o_fetch_line_after_ok,  // the line after word 0's line is physically next
     output logic o_fetch_redirect,  // registered: retarget the low-BRAM presenter's stale request
-    output logic o_fetch_cached_retarget,  // registered: redirect or FENCE-class flush
+    output logic o_fetch_cached_retarget,  // registered: redirect, flush, or boundary entry reload
     input logic [63:0] i_instr,  // 64-bit fetch: {next_word, current_word}
     // i_instr's sources kept apart: the low BRAM's words in physical bank
     // order ({odd, even}), the cached provider's {next, current} window, and

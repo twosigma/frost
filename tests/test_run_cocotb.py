@@ -6778,6 +6778,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("--assert",),
     ),
+    "if_fetch_provider": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_if_fetch_provider",
+        hdl_toplevel_module="if_fetch_provider_tb",
+        description=(
+            "Coupled if_stage and cached fetch_provider word-1 certification across "
+            "page-crossing translation, victim eviction and collapsed-lead self-loops"
+        ),
+        verilator_extra_args=("--assert",),
+    ),
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",
