@@ -1576,13 +1576,13 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "dispatch_exception_classes.sby",
-        "Queued instruction classes preserve vector exception checks with local or "
+        "A queued restart check and decoded operation preserve vector exceptions with local or "
         "registered restart permissions",
         tasks=("bmc", "bmc_vector", "bmc_vector_registered"),
     ),
     FormalTarget(
         "decoded_exception_classes.sby",
-        "Queued exception classes match their packet through bypass, stalls, full "
+        "The queued restart check matches its packet through bypass, stalls, full "
         "queues and flushes",
         tasks=("bmc", "bmc_vector", "cover", "cover_vector"),
     ),
