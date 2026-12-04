@@ -107,7 +107,9 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   guard clears on every taken transfer, including a same-PC target; when a
   collapsed-lead transfer clears it onto a fetch-line boundary,
   `o_fetch_cached_retarget` pulses so `fetch_provider` immediately reloads its
-  word-1 requirement.
+  word-1 requirement (in strict uncached mode with `CACHE_NORMAL_MEMORY=0`, the
+  same pulse also invalidates the uncached provider's slots safely on that
+  boundary entry cycle).
 - **Validate (`F1`)**: When the 64-bit window arrives with its predecode
   sideband, F1 compares the provider's registered served-word tag against the
   launched request (`f1_req_q.pc`), walks the four halfwords' instruction

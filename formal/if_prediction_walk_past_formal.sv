@@ -200,6 +200,7 @@ module if_prediction_walk_past_formal (
   logic fetch_fault0;
   logic fetch_redirect;
   logic fetch_cached_retarget;
+  logic tage_hist_push;
 
 `ifdef PREDICTOR_FETCH_CONTRACT
   predictor_fetch_contract contract (
@@ -330,7 +331,7 @@ module if_prediction_walk_past_formal (
       .i_tage_train_alt_taken(1'b0),
       .i_tage_train_taken(1'b0),
       .i_tage_train_mispredicted(1'b0),
-      .o_tage_hist_push(),
+      .o_tage_hist_push(tage_hist_push),
       .o_tage_hist_restore_arm(restore_arm),
       .o_tage_fetch_path_bits(),
       .o_tage_slot_valid(),
@@ -340,11 +341,14 @@ module if_prediction_walk_past_formal (
   );
 
 `ifdef IF_FETCH_WIDTH_PROOF
-  // Mirror fetch_provider's owed-request width capture (ask_load /
+  // Single-provider harness model of fetch_provider's request logic (ask_load /
   // retarget_now in fetch_provider.sv) driven directly by if_stage's output
-  // ports, with zero new assumptions. Whenever if_stage holds a complete
-  // boundary request matching the provider's held ask without an imminent
-  // retarget/reload, the provider's held ask_need_word1_q must already be set.
+  // ports, with zero new assumptions. Multi-provider provider_handoff is
+  // omitted and provider valid is tied to i_instr_valid; safety against
+  // uncertified replies is independently enforced for any provider behavior by
+  // p_width_boundary_complete_certified. Whenever if_stage holds a complete
+  // boundary request matching the modeled held ask without an imminent
+  // retarget/reload, the modeled held-width register must already be set.
   logic [XLEN-1:0] f_prov_ask_q;
   logic [XLEN-1:0] f_prov_pc_prev_q;
   logic f_prov_accepted_prev_q;
@@ -355,7 +359,6 @@ module if_prediction_walk_past_formal (
 
   logic f_prov_retarget_now;
   logic f_prov_ask_load;
-  // Omit provider_handoff, which only adds retargets and makes this stricter.
   assign f_prov_retarget_now =
       (!f_prov_accepted_prev_q && !fetch_replay_consume && (if_pc != f_prov_pc_prev_q)) ||
       fetch_cached_retarget ||
@@ -384,7 +387,7 @@ module if_prediction_walk_past_formal (
     end
 
     if (f_prov_past_valid && !i_reset) begin
-      if ((&if_pc[4:2]) && !u_if_stage.pc_realign_allowed) begin
+      if (($past(i_reset) || fetch_cached_retarget || tage_hist_push) && (&if_pc[4:2])) begin
         p_width_entry_boundary_need_word1 : assert (fetch_need_word1);
       end
       if ((u_if_stage.f1_req_valid_q || u_if_stage.collapsed_armed_q) &&

@@ -76,8 +76,8 @@
       "description": "Successful unbounded entry-source guard proof in the pinned frost image on 2026-12-03; records the previously missing inherited task measurement.",
       "sby_sha256": "6ca40c8525935846400ee227242b101c9cf54f6e4de151f3b05b9e88836c130b"
     },
-    "local-complete-fetch-windows-redesign-r2": {
-      "description": "Successful pytest call durations for the composed fetch and prepared queue models (including boundary word-1 certification, collapsed-boundary cached retarget, f1_resteer_even_dir_idx, and mirrored fetch_provider held-request word-1 contract) in the pinned frost image on 2026-12-04. No reuse markers were enabled. At most two containers ran concurrently.",
+    "local-complete-fetch-windows-composed": {
+      "description": "Successful pytest call durations for the composed fetch and prepared queue models (including boundary word-1 certification, collapsed-boundary cached retarget, f1_resteer_even_dir_idx, and single-provider harness model of fetch_provider's request logic) in the pinned frost image on 2026-12-04. No reuse markers were enabled. At most two containers ran concurrently.",
       "sby_sha256": {
         "pc_tage_events": "170b4d092a02cd3347cb6aba7520cda1d05c71f1338c5fa7da16a40c245c191f",
         "btb_invalidate_hold": "f7a35dd10fef8bb9eb58c44912dc273898ea24440f80df3bb28d0c5f036e6d0b",
@@ -523,11 +523,11 @@
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[btb_invalidate_hold_cover]": {
       "seconds": 2.435,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[btb_invalidate_hold_prove]": {
       "seconds": 1.818,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_flash_valid_bmc_fast]": {
       "seconds": 336.52,
@@ -3800,51 +3800,51 @@
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_bmc]": {
       "seconds": 56.009,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_cover]": {
       "seconds": 27.284,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_prove]": {
       "seconds": 25.815,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_prove_slot2_veto_redundant]": {
       "seconds": 21.724,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_bmc]": {
       "seconds": 491.459,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_continuity]": {
       "seconds": 489.835,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_cover]": {
       "seconds": 18.753,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_prove_queue_source]": {
       "seconds": 367.161,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_width_cover]": {
       "seconds": 50.713,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_width_prove]": {
       "seconds": 49.054,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_bmc]": {
       "seconds": 74.607,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_cover]": {
       "seconds": 31.584,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[imem_predecode_twin_imem_predecode_live]": {
       "seconds": 1.44,
@@ -4660,11 +4660,11 @@
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[pc_tage_events_pc_tage_events_cover]": {
       "seconds": 1.336,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[pc_tage_events_pc_tage_events_prove]": {
       "seconds": 1.444,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_backing_redirect_bmc]": {
       "seconds": 20.07,
@@ -4744,43 +4744,43 @@
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_bmc]": {
       "seconds": 41.872,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover]": {
       "seconds": 32.893,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover_backing]": {
       "seconds": 247.707,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_addresses]": {
       "seconds": 22.353,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_buffer_source]": {
       "seconds": 333.951,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_order]": {
       "seconds": 31.394,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_queue_sideband]": {
       "seconds": 490.444,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_slot1_sources]": {
       "seconds": 27.558,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_slot2_sources]": {
       "seconds": 38.492,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_targets]": {
       "seconds": 12.351,
-      "source": "local-complete-fetch-windows-redesign-r2"
+      "source": "local-complete-fetch-windows-composed"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[ptw_bmc]": {
       "seconds": 764.38,

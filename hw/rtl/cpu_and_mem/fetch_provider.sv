@@ -29,10 +29,12 @@
  * even when its VA is unchanged. Invalidation expires the saved translation
  * and suppresses publication on the invalidating cycle itself.
  *
- * i_retarget covers explicit redirects, served-window resteers, and trap,
- * xRET, and FENCE-class flushes. It also re-latches an unchanged VA after
- * translation or cache state changes. Accepted F0 steering advances through
- * ordinary progress; an unresolved ask follows the live translation sample.
+ * i_retarget covers explicit redirects, served-window resteers, trap, xRET, and
+ * FENCE-class flushes, and collapsed-lead transfers that clear entry-line
+ * realignment onto a fetch-line boundary. It also re-latches an unchanged VA
+ * after translation, cache, or required-width state changes. Other accepted F0
+ * steering advances through ordinary progress; an unresolved ask follows the
+ * live translation sample.
  *
  * Each slot has one fill engine. The window's two lines can fill concurrently;
  * a non-straddling window may prefetch the following line. A straddling
@@ -94,9 +96,9 @@ module fetch_provider #(
     input logic i_fault1,
     input logic i_fault1_page,
     input logic i_line_after_ok,
-    // if_stage's registered retarget pulse (see the header). F0 BTB steering
-    // advances PC through normal progress; explicit redirects and F1 resteers
-    // pulse i_retarget.
+    // if_stage's registered cached-retarget pulse (see the header). Ordinary
+    // F0 BTB steering advances PC through normal progress; explicit redirects,
+    // F1 resteers, and collapsed-lead boundary entry reloads pulse i_retarget.
     input logic i_retarget,
     // Optional replay-consume qualifier (tied low by the decoupled front end).
     input logic i_fetch_replay_consume,
@@ -195,9 +197,10 @@ module fetch_provider #(
   logic fetch_need_word1;
   assign fetch_need_word1 = o_instr_valid ? i_need_word1 : ask_need_word1_q;
   // PC movement after an unaccepted cycle is a redirect unless it follows
-  // replay consumption. Accepted F0 steering instead advances the request
-  // through ask_load. Explicit redirects and F1 resteers need i_retarget
-  // even after acceptance.
+  // replay consumption. Ordinary accepted F0 steering instead advances the
+  // request through ask_load. Explicit redirects, F1 resteers, and
+  // collapsed-lead boundary entry reloads need i_retarget even after
+  // acceptance.
   //
   // A faulted leading word can belong to the other provider after a resteer.
   // Re-sync that request when the live PC differs. Also take ownership when
