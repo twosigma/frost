@@ -3780,6 +3780,23 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "rvy_sail_ref.sby",
+        "RVY capability helpers and the capability unit equal SystemVerilog "
+        "generated from the Sail model, for every input",
+        tasks=(
+            "sail_bounds_kind_prove",
+            "sail_bounds_smt_prove",
+            "sail_perms_kind_prove",
+            "sail_perms_smt_prove",
+            "sail_setbounds_kind_prove",
+            "sail_setbounds_smt_prove",
+            "sail_subset_kind_prove",
+            "sail_cu_g3_bmc",
+            "sail_cu_g3_prove",
+            "sail_cu_g3_cover",
+        ),
+    ),
+    FormalTarget(
         "rvy_cap_equiv.sby",
         "RVY permission, bounds-encode, subset, load and store helpers and the "
         "Representable Range checks equal the specification for every input",
@@ -9636,6 +9653,25 @@ SBY_TASKS = [
     ("bmc_rvy_ext_1g", "RVY: the PMA map with external tags, 1 GiB."),
     ("bmc_no_rvy_1g", "The PMA map without RVY, 1 GiB."),
     ("bmc_no_rvy_2g", "The PMA map without RVY, 2 GiB."),
+    (
+        "sail_bounds_kind_prove",
+        "RVY: integrity and bounds decode equal generated Sail.",
+    ),
+    ("sail_bounds_smt_prove", "RVY: the same with smtbmc."),
+    ("sail_perms_kind_prove", "RVY: the permission word equals generated Sail."),
+    ("sail_perms_smt_prove", "RVY: the same with smtbmc."),
+    (
+        "sail_setbounds_kind_prove",
+        "RVY: bounds setting and YAMASK equal generated Sail.",
+    ),
+    ("sail_setbounds_smt_prove", "RVY: the same with smtbmc."),
+    ("sail_subset_kind_prove", "RVY: the subset test and YBLD equal generated Sail."),
+    (
+        "sail_cu_g3_bmc",
+        "RVY: YPERMR through the capability unit equals generated Sail.",
+    ),
+    ("sail_cu_g3_prove", "RVY: the same through the capability unit, unbounded."),
+    ("sail_cu_g3_cover", "RVY: the capability unit harness reaches a completion."),
     ("bmc64", "Bounded check with 64-byte lines"),
     ("mutant_cover", "A mutated reference is distinguishable from the design"),
     ("bmc_mshr8", "Bounded check with eight miss-status slots"),

@@ -102,6 +102,7 @@ repos:
         exclude: |
           (?x)^(
             hw/third_party/.*|
+            formal/sailref/generated/.*|
             asic/sram/macros/.*
           )$
 
@@ -113,6 +114,7 @@ repos:
         args: [--rules_config_search]
         exclude: |
           (?x)^(
+            formal/sailref/generated/.*|
             asic/sram/macros/.*
           )$
 
@@ -238,6 +240,7 @@ repos:
             hw/rtl/lib/cache/coherence_cmo_agent\.sv|
             hw/rtl/peripherals/nic/nic_pause_(rx|tx)\.sv|
             perf-modeling/rtl/frost_perf_probe\.sv|
+            formal/sailref/generated/.*\.sv|
             asic/sram/macros/.*|
             hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf\.sv
           )$
@@ -256,7 +259,10 @@ repos:
   # General file checks. Preserve tests/fixtures/*.log byte for byte so parser
   # tests see the board's carriage returns, terminal escapes, and trailing
   # spaces. Other fixtures still pass through both fixers. The SRAM macros'
-  # views in asic/sram/macros stay as asic/openram.py writes them.
+  # views in asic/sram/macros stay as asic/openram.py writes them, and the
+  # Sail reference in formal/sailref/generated as make_sailref.sh writes it
+  # (also exempt from Verible and the licence header: its files carry their
+  # own BSD-2-Clause provenance header).
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
@@ -274,6 +280,7 @@ repos:
             sw/FreeRTOS-Kernel/.*|
             sw/apps/coremark/coremark/.*|
             tests/fixtures/.*\.log|
+            formal/sailref/generated/.*|
             asic/sram/macros/.*
           )$
       - id: check-yaml

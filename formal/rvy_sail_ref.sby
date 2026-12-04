@@ -1,0 +1,92 @@
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+# FROST units against SystemVerilog generated from the CHERI Alliance Sail
+# model with the purecap profile (sailref/: the entry functions, the
+# generator, the two repair scripts and the generated files).
+#   bounds     integrity and bounds decode of riscv_pkg, YBASER, YTOPR, YLENR
+#   perms      the permission word, YPERMR
+#   setbounds  the bounds-setting helpers as rvy_cap_unit composes them:
+#              YBNDSW, YBNDSRW, YAMASK
+#   subset     the subset test as rvy_cap_unit composes it: YSS, YBLD
+#   cu         rvy_cap_unit itself, pipeline and result FIFO included, for
+#              YPERMR (rvy_cap_unit_sail_formal.sv)
+# The first four are combinational and cover every input. The unit harness
+# also has builds for the other groups; they do not finish within the task
+# limit and are not tasks here.
+
+[tasks]
+sail_bounds_kind_prove bounds kind proof
+sail_bounds_smt_prove bounds smt proof
+sail_perms_kind_prove perms kind proof
+sail_perms_smt_prove perms smt proof
+sail_setbounds_kind_prove setb kind proof
+sail_setbounds_smt_prove setb smt proof
+sail_subset_kind_prove subs kind proof
+sail_cu_g3_bmc cu ic3 bounded
+sail_cu_g3_prove cu ic3 proof
+sail_cu_g3_cover cu smt reach
+
+[options]
+proof: mode prove
+proof: depth 1
+proof: aigsmt boolector
+bounded: mode bmc
+bounded: depth 12
+bounded: aigsmt boolector
+reach: mode cover
+reach: depth 12
+timeout 2400
+
+[engines]
+ic3: aiger rIC3
+kind: aiger rIC3 -e kind --no-preproc
+smt: smtbmc boolector
+
+[script]
+bounds: read_slang --top rvy_sail_bounds_miter --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_ref_g1.sv rvy_sail_bounds_miter.sv
+perms: read_slang --top rvy_sail_perms_miter --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_ref_g3a.sv rvy_sail_perms_miter.sv
+setb: read_slang --top rvy_sail_setbounds_miter --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_ref_g4.sv rvy_sail_setbounds_miter.sv
+subs: read_slang --top rvy_sail_subset_miter --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_ref_g5.sv rvy_sail_subset_miter.sv
+cu: read_slang --top rvy_cap_unit_sail_formal --single-unit -DFORMAL -DFROST_RVY=1 -DRVY_SAIL_G3 riscv_pkg.sv sdp_dist_ram.sv rvy_cap_unit.sv rvy_ref_g3a.sv rvy_cap_unit_sail_formal.sv
+bounds: hierarchy -top rvy_sail_bounds_miter
+perms: hierarchy -top rvy_sail_perms_miter
+setb: hierarchy -top rvy_sail_setbounds_miter
+subs: hierarchy -top rvy_sail_subset_miter
+cu: hierarchy -top rvy_cap_unit_sail_formal
+script free_undefined.ys
+bounds: prep -top rvy_sail_bounds_miter -flatten
+perms: prep -top rvy_sail_perms_miter -flatten
+setb: prep -top rvy_sail_setbounds_miter -flatten
+subs: prep -top rvy_sail_subset_miter -flatten
+cu: prep -top rvy_cap_unit_sail_formal -flatten
+cu: memory_map -keepdc
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/rvy_cap_unit.sv
+sailref/generated/sail_modules.sv
+sailref/generated/sail_memory.sv
+sailref/rvy_sail_prims.sv
+sailref/generated/rvy_ref_g1.sv
+sailref/generated/rvy_ref_g3a.sv
+sailref/generated/rvy_ref_g4.sv
+sailref/generated/rvy_ref_g5.sv
+rvy_sail_bounds_miter.sv
+rvy_sail_perms_miter.sv
+rvy_sail_setbounds_miter.sv
+rvy_sail_subset_miter.sv
+rvy_cap_unit_sail_formal.sv
+free_undefined.ys
