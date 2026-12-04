@@ -14,6 +14,9 @@ SECTIONS
         *(.vstr_early.copy)
         *(.vstr_early.bulk)
         . = ALIGN(16);
+        *(.vstr_early.workloads)
+        *(.vstr_early.names)
+        . = ALIGN(16);
     } > DDR
 }
 
