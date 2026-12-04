@@ -5881,6 +5881,13 @@ async def test_real_program(dut: Any) -> None:
             )
         )
 
+    latency_watch = None
+    if os.environ.get("FROST_VEC_IRQ_LATENCY") == "1":
+        from cocotb_tests.vec_irq_latency import VectorIrqLatency
+
+        latency_watch = VectorIrqLatency(dut, cpu_clock(dut), app_name)
+        cocotb.start_soon(latency_watch.run())
+
     # Optional trap and MRET hang diagnostics.
     if os.environ.get("FROST_WEDGE_MONITOR") == "1":
         cocotb.start_soon(wedge_monitor(dut, uart_monitor))
@@ -6095,6 +6102,8 @@ async def test_real_program(dut: Any) -> None:
         if cmo_watch is not None:
             cmo_watch.verify()
 
+    if latency_watch is not None:
+        latency_watch.verify()
     uart_monitor.stop()
     if line_monitor is not None:
         line_monitor.stop()
