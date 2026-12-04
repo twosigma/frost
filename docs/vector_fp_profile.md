@@ -1,5 +1,9 @@
 # Two-lane FP measurements and next steps
 
+These are historical measurements of the revisions named below. Current executor
+behavior, including ordered sums and retired CSR tracking, is described in the
+[vector unit notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
+
 The two-lane implementation is retained. Full beat width is deferred: every FP
 pair improves, but extra element throughput does not remove the dominant memory
 and instruction costs. This report separates measured occupancy from conditional
@@ -39,11 +43,11 @@ The two-lane validation passed:
   configurations in total.
 
 Four obsolete half-precision exceptions are removed, leaving 113 listed pairs.
-The current-main roster's unlisted `memset_256/VLEN512` loss is inherited:
+The then-current main roster's unlisted `memset_256/VLEN512` loss was inherited:
 150 vector / 132 scalar cycles on both base and candidate. Main removed that
-exception after scalar changes made its scalar count 152. This branch does not
-restore it; integration with those scalar changes remains necessary for that
-gate entry. The VLEN 512 ratchet failure is recorded, not reported as a pass.
+exception after scalar changes made its scalar count 152. The named two-lane
+checkpoint did not restore it and still needed those scalar changes for that
+gate entry. Its VLEN 512 ratchet failure is recorded as a failure.
 
 ## Measured ratios
 

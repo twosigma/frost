@@ -1,5 +1,9 @@
 # Shared vector arithmetic measurements
 
+These are historical measurements of the revisions named below. Current executor
+behavior, including ordered sums and retired CSR tracking, is described in the
+[vector unit notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
+
 The shared F/D arithmetic revision is `c6f94f886a1472eed676e632463e879f35d0b46c`,
 compared with the two-lane checkpoint `192b8945d603925825c34cd6f4c5096ab77c7fdc`.
 Both retain two lanes and execute the same frozen benchmark image. Smaller
@@ -37,7 +41,8 @@ unchanged by shared arithmetic. The official VLEN 128 and 256 gates pass. At VLE
 gate failure is inherited `memset_256`: 150 vector cycles versus 132 scalar
 cycles on both the original base and shared arithmetic. No exception is added for it. Later
 scalar changes on main produce 152 scalar cycles and explain its earlier
-removal from main's roster; this branch has not incorporated those changes.
+removal from main's roster. The named shared-arithmetic checkpoint predates
+those main changes.
 
 ## Numerical checks and scalar controls
 
