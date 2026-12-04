@@ -1770,6 +1770,22 @@ package riscv_pkg;
   localparam longint unsigned DdrCapacityBytes = 64'(1) << DdrCapacityLog2Bytes;
   localparam int unsigned DdrAxiAddrBits = DdrCapacityLog2Bytes;
   localparam longint unsigned DdrLimit = DdrBase + DdrCapacityBytes;
+  // An RVY build with the tag controller (cpu_top EXTERNAL_TAGS = 0) keeps
+  // the capability tags of main memory in a table in its top 1/128
+  // (frost_tag_controller). The table is not memory to software: cached DDR
+  // ends at the table's base, PmaCachedLimit, and an access to the table
+  // faults as an access above main memory does. Main memory itself, and the
+  // physical address width, still end at DdrLimit. FROST_RVY_EXTERNAL_TAGS=1
+  // selects the external tag setup, which has no table; cpu_top checks its
+  // EXTERNAL_TAGS parameter against it. Without RVY the two limits are equal.
+`ifdef FROST_RVY_EXTERNAL_TAGS
+  localparam bit RvyExternalTags = (`FROST_RVY_ON != 0) && (`FROST_RVY_EXTERNAL_TAGS != 0);
+`else
+  localparam bit RvyExternalTags = 1'b0;
+`endif
+  localparam bit RvyTagTable = (`FROST_RVY_ON != 0) && !RvyExternalTags;
+  localparam longint unsigned RvyTagTableBytes = RvyTagTable ? (DdrCapacityBytes >> 7) : 64'd0;
+  localparam longint unsigned PmaCachedLimit = DdrLimit - RvyTagTableBytes;
   localparam longint unsigned PmaUncachedBase = `FROST_PMA_UNCACHED_BASE;
   localparam longint unsigned PmaUncachedBytes = `FROST_PMA_UNCACHED_BYTES;
   localparam longint unsigned PmaUncachedLimit =
@@ -1844,14 +1860,17 @@ package riscv_pkg;
   localparam int unsigned PbmtAliasBit = (DdrCapacityLog2Bytes <= 30) ? 30 :
       (DdrCapacityLog2Bytes == 31) ? 32 : DdrCapacityLog2Bytes;
   // DDR addresses in [DdrBase, PbmtAliasCoverLimit) have an alias.
+  // An RVY build's tag table (above PmaCachedLimit) has no alias either.
   localparam longint unsigned PbmtAliasCoverLimit = !PbmtAliasEnabled ? DdrBase :
-      (DdrCapacityLog2Bytes <= 31) ? DdrLimit : (64'(1) << DdrCapacityLog2Bytes);
+      (DdrCapacityLog2Bytes <= 31) ? PmaCachedLimit : (64'(1) << DdrCapacityLog2Bytes);
   localparam longint unsigned PbmtAliasOffset = 64'(1) << PbmtAliasBit;
   // An NC or IO leaf may not name any address in
   // [PbmtAliasCoverLimit, PbmtFaultLimit): DDR without an alias and, on maps
   // with an alias, the window and any unused addresses below it (c = 31).
-  localparam longint unsigned PbmtFaultLimit =
-      PbmtAliasEnabled ? PbmtAliasCoverLimit + PbmtAliasOffset : DdrLimit;
+  // The window's top would be the alias of an RVY build's tag table, and is
+  // refused with it.
+  localparam longint unsigned PbmtFaultLimit = !PbmtAliasEnabled ? DdrLimit :
+      ((DdrCapacityLog2Bytes <= 31) ? DdrLimit : PbmtAliasCoverLimit) + PbmtAliasOffset;
 
   // The physical width covers the PMA map and the alias window, which ends at
   // PbmtFaultLimit. At least 32 bits keeps the fixed-width ISA/debug and
@@ -1970,7 +1989,8 @@ package riscv_pkg;
   //   [0x4000_0000, 0x4003_1000)  MMIO registers    loads and stores
   //   [0x4400_0000, 0x4440_0000)  APLIC             loads and stores
   //   [0x4800_0000, 0x4820_0000)  IMSIC             loads and stores
-  //   [DdrBase, DdrLimit)          configured cached DDR
+  //   [DdrBase, PmaCachedLimit)    configured cached DDR (to DdrLimit unless
+  //                                an RVY build keeps its tag table above it)
   // Other addresses fault. Devices support neither AMOs nor reservations
   // (privileged spec AMONone/RsrvNone); AMO/LR/SC faults use causes 7/5/7.
   //
@@ -2012,7 +2032,7 @@ package riscv_pkg;
 
   // Cached DDR, the same for fetch and data.
   function automatic logic pma_cached_ok(input logic [XLEN-1:0] addr);
-    pma_cached_ok = (addr >= XLEN'(DdrBase)) && (addr < XLEN'(DdrLimit));
+    pma_cached_ok = (addr >= XLEN'(DdrBase)) && (addr < XLEN'(PmaCachedLimit));
   endfunction
 
   // A fault needs no second read and its PA may be a placeholder from
@@ -2065,6 +2085,10 @@ package riscv_pkg;
       pma_pbmt_alias_ok = ((addr & XLEN'(~(PbmtAliasOffset - 1))) == XLEN'(PbmtAliasOffset)) &&
           ((addr & XLEN'(PbmtAliasOffset - DdrBase)) != '0);
     end
+    // An RVY build's tag table, at the top of DDR, has no alias.
+    if (RvyTagTable && (DdrCapacityLog2Bytes <= 31) &&
+        (addr >= XLEN'(PbmtAliasCoverLimit + PbmtAliasOffset)))
+      pma_pbmt_alias_ok = 1'b0;
   endfunction
   // The DDR address an alias names.
   function automatic logic [XLEN-1:0] pbmt_alias_real(input logic [XLEN-1:0] addr);
@@ -2113,7 +2137,7 @@ package riscv_pkg;
     page_base = {va[XLEN-1:12], 12'b0};
     pma_fetch_next_page_ok = !PmaUsesFrostMap ? pma_fetch_ok(page_base + XLEN'(4096)) :
         (page_base < XLEN'((64'(1) << LowBramCodeAddrBits) - 4096)) || (&va[XLEN-1:12]) ||
-        ((page_base >= XLEN'(DdrBase - 4096)) && (page_base < XLEN'(DdrLimit - 4096)));
+        ((page_base >= XLEN'(DdrBase - 4096)) && (page_base < XLEN'(PmaCachedLimit - 4096)));
   endfunction
 
   // VA-only facts for a fetch window {va, aligned-word-after-va}: whether it
@@ -2284,6 +2308,9 @@ package riscv_pkg;
 
   // On maps with an alias, DDR and alias boundaries are 1 GiB aligned.
   // The base PPN therefore suffices to select the alias for any leaf size.
+  // An RVY build's tag table is the exception to the alignment: the alias
+  // ends at the table, so pbmt_leaf_access_fault refuses an NC or IO leaf
+  // that reaches it, as any DDR without an alias.
   function automatic logic pbmt_ddr_leaf(input logic [PtePpnBits-1:0] ppn);
     // The exclusive limit can be 2**56 even though each PA fits in 56 bits.
     pbmt_ddr_leaf = pma_cached_ok(XLEN'({ppn, 12'h000}));

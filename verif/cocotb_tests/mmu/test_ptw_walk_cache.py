@@ -25,7 +25,7 @@ show that the cache removes the upper-level reads of repeated walks.
 The reference applies Svpbmt too: with PBMTE clear any nonzero PBMT field faults; with
 it set, PBMT 3 and a nonzero non-leaf PBMT fault, and an NC or IO leaf over DDR answers
 the uncached alias's PPN (riscv_pkg "Svpbmt": bit 30 for the 1 GiB DDR the
-default build uses) and the field. An NC or IO leaf that names the alias window
+default build uses, bit 32 for 2 GiB) and the field. An NC or IO leaf that names the alias window
 itself is an access fault, answered with the leaf's field, PPN, level and permissions.
 
 And Svnapot: N (bit 63) is legal only in a level-0 leaf with PPN[3:0] = 1000
@@ -35,6 +35,7 @@ faults.
 
 from __future__ import annotations
 
+import os
 import random
 from typing import Any
 from collections.abc import Callable
@@ -44,19 +45,25 @@ from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from config import pma_cached_limit
 from utils.packed_structs import assert_port_width, unpack_struct
 
 DDR_BASE = 0x8000_0000
-DDR_LIMIT = DDR_BASE + (1 << 30)
+# The end of cached memory: the top of DDR, or an RVY build's tag table.
+DDR_CAPACITY_LOG2_BYTES = int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
+assert DDR_CAPACITY_LOG2_BYTES in (30, 31)
+DDR_LIMIT = pma_cached_limit(DDR_CAPACITY_LOG2_BYTES, DDR_BASE)
+# The top of DDR; above DDR_LIMIT, an RVY build's tag table.
+DDR_TOP = DDR_BASE + (1 << DDR_CAPACITY_LOG2_BYTES)
 LINE_BYTES = 32
 DFAULT_NONE, DFAULT_PAGE, DFAULT_ACCESS = 0, 2, 3
 V, R, W, X, U, G, A, D = 1, 2, 4, 8, 16, 32, 64, 128
 ROOT = 0x8010_0000
-# riscv_pkg::PbmtAliasOffset >> 12 for the default 1 GiB DDR (alias bit 30).
-ALIAS_PPN_BIT = 1 << 18
-# The window that holds those aliases. The walker refuses an NC or IO leaf that names it.
-ALIAS_BASE = DDR_BASE | (ALIAS_PPN_BIT << 12)
-ALIAS_LIMIT = ALIAS_BASE + (DDR_LIMIT - DDR_BASE)
+# riscv_pkg::PbmtAliasOffset >> 12: alias bit 30 for 1 GiB of DDR, 32 for 2 GiB.
+ALIAS_PPN_BIT = 1 << ((32 if DDR_CAPACITY_LOG2_BYTES == 31 else 30) - 12)
+# The end of the window that holds those aliases. The walker refuses an NC or IO leaf
+# that names the window or, with 2 GiB, the addresses between DDR and it.
+ALIAS_LIMIT = DDR_TOP + (ALIAS_PPN_BIT << 12)
 PBMT_NC, PBMT_IO, PBMT_RES = 1, 2, 3
 
 
@@ -143,9 +150,14 @@ class Memory:
                 if napot:
                     ppn = (ppn & ~0xF) | (vpn & 0xF)
                 fault = DFAULT_NONE
+                # An NC or IO leaf any part of which is DDR without an alias
+                # (an RVY build's tag table) is refused whole.
+                last = ((ppn | ((1 << (9 * level)) - 1)) << 12) | 0xFFF
+                if pbmt and e & A and (ppn << 12) < DDR_TOP and last >= DDR_LIMIT:
+                    return {"fault": DFAULT_ACCESS, "vpn": vpn}
                 if pbmt and DDR_BASE <= (ppn << 12) < DDR_LIMIT:
                     ppn |= ALIAS_PPN_BIT
-                elif pbmt and ALIAS_BASE <= (ppn << 12) < ALIAS_LIMIT:
+                elif pbmt and DDR_TOP <= (ppn << 12) < ALIAS_LIMIT:
                     fault = DFAULT_ACCESS
                 return {
                     "pbmt": pbmt,
@@ -596,7 +608,8 @@ async def pbmt_encodings_faults_and_alias(dut: Any) -> None:
 
     With PBMTE clear every nonzero PBMT field is a page fault. With it set, PBMT 3 in a
     leaf and any nonzero PBMT in a pointer are page faults; NC and IO leaves over DDR
-    answer the alias PPN and the field at every level (4 KiB, 2 MiB, 1 GiB);
+    answer the alias PPN and the field at every level (4 KiB, 2 MiB, 1 GiB),
+    except that a leaf reaching an RVY build's tag table is an access fault;
     over memory outside DDR (low BRAM) or a device page they keep their PPN.
     A pointer with PBMT set never fills the walk cache.
     """
@@ -649,8 +662,12 @@ async def pbmt_encodings_faults_and_alias(dut: Any) -> None:
             assert nc["ppn"] == 0x90101 | ALIAS_PPN_BIT
             assert io_mega["pbmt"] == PBMT_IO and io_mega["level"] == 1
             assert io_mega["ppn"] == 0x80200 | ALIAS_PPN_BIT
-            assert nc_giga["pbmt"] == PBMT_NC and nc_giga["level"] == 2
-            assert nc_giga["ppn"] == 0x80000 | ALIAS_PPN_BIT
+            if DDR_LIMIT < DDR_BASE + (1 << 30):
+                # The gigapage reaches the tag table, which has no alias.
+                assert nc_giga["fault"] == DFAULT_ACCESS, nc_giga
+            else:
+                assert nc_giga["pbmt"] == PBMT_NC and nc_giga["level"] == 2
+                assert nc_giga["ppn"] == 0x80000 | ALIAS_PPN_BIT
             assert bram["pbmt"] == PBMT_NC and bram["ppn"] == 0x00010
         else:
             for got in (nc, io_mega, nc_giga, bram):
@@ -690,7 +707,11 @@ async def pbmt_leaf_over_ddr_answers_alias_ppn(dut: Any, pbmt: int) -> None:
     vpn = _map_pbmt_leaf(b, 0, 0x80001, pbmt)
     got = await b.walk(vpn)
     b.check(got, vpn)
-    assert (got["fault"], got["pbmt"], got["ppn"]) == (DFAULT_NONE, pbmt, 0xC0001)
+    assert (got["fault"], got["pbmt"], got["ppn"]) == (
+        DFAULT_NONE,
+        pbmt,
+        0x80001 | ALIAS_PPN_BIT,
+    )
 
 
 @cocotb.test()
@@ -700,17 +721,55 @@ async def pbmt_leaf_naming_alias_window_faults(dut: Any, pbmt: int, level: int) 
 
     The window is not part of the physical map: only the walker's relocation of
     a DDR leaf reaches it, so a leaf that names it is an access fault. The answer
-    carries the leaf, because its page permissions take priority. The default map
-    has 1 GiB of DDR, so the window is [0xC0000000, 0x100000000).
+    carries the leaf, because its page permissions take priority. The window
+    is [0xC0000000, 0x100000000) with 1 GiB of DDR and [0x180000000, 0x200000000)
+    with 2 GiB.
     """
     b = Bench(dut, 84)
     b.pbmte = 1
     await b.reset()
-    ppn = (0xC0001, 0xC0200, 0xC0000)[level]
+    ppn = (0x80001, 0x80200, 0x80000)[level] | ALIAS_PPN_BIT
     vpn = _map_pbmt_leaf(b, level, ppn, pbmt)
     got = await b.walk(vpn)
     want = (DFAULT_ACCESS, pbmt, ppn, level)
     assert (got["fault"], got["pbmt"], got["ppn"], got["level"]) == want, got
+    b.check(got, vpn)
+
+
+@cocotb.test()
+@cocotb.parametrize(pbmt=[PBMT_NC, PBMT_IO], page=["first", "last"])
+async def pbmt_leaf_naming_window_top_faults(dut: Any, pbmt: int, page: str) -> None:
+    """Refuse an NC or IO leaf in the window's top 1/128, in the walker itself.
+
+    An RVY build keeps its tag table in the top 1/128 of DDR, which has no alias,
+    so no leaf over DDR is moved there. A leaf that names the first or the last
+    page of it is refused as any other page of the window is.
+    """
+    top_pages = (DDR_TOP - DDR_BASE) >> 19
+    ppn = (ALIAS_LIMIT >> 12) - (top_pages if page == "first" else 1)
+    b = Bench(dut, 85)
+    b.pbmte = 1
+    await b.reset()
+    vpn = _map_pbmt_leaf(b, 0, ppn, pbmt)
+    got = await b.walk(vpn)
+    assert (got["fault"], got["pbmt"], got["ppn"]) == (DFAULT_ACCESS, pbmt, ppn), got
+    b.check(got, vpn)
+
+
+@cocotb.test()
+@cocotb.parametrize(pbmt=[PBMT_NC, PBMT_IO])
+async def pbmt_leaf_just_above_ddr_faults(dut: Any, pbmt: int) -> None:
+    """Refuse an NC or IO leaf at the first page above DDR.
+
+    With 1 GiB of DDR it is the window's first page. With 2 GiB it lies below
+    the window, in physical space that nothing uses.
+    """
+    b = Bench(dut, 86)
+    b.pbmte = 1
+    await b.reset()
+    vpn = _map_pbmt_leaf(b, 0, DDR_TOP >> 12, pbmt)
+    got = await b.walk(vpn)
+    assert (got["fault"], got["ppn"]) == (DFAULT_ACCESS, DDR_TOP >> 12), got
     b.check(got, vpn)
 
 

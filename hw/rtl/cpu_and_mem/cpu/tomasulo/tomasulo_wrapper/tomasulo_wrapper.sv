@@ -8215,10 +8215,10 @@ module coherent_store_pma (
       (riscv_pkg::XLEN-12)'(riscv_pkg::DdrBase >> 12);
   assign store_cmp_base_page_eq_ddr_last =
       store_pma_compare_address[riscv_pkg::XLEN-1:12] ==
-      (riscv_pkg::XLEN-12)'((riscv_pkg::DdrLimit - 4096) >> 12);
+      (riscv_pkg::XLEN-12)'((riscv_pkg::PmaCachedLimit - 4096) >> 12);
   assign store_cmp_base_page_eq_ddr_end =
       store_pma_compare_address[riscv_pkg::XLEN-1:12] ==
-      (riscv_pkg::XLEN-12)'(riscv_pkg::DdrLimit >> 12);
+      (riscv_pkg::XLEN-12)'(riscv_pkg::PmaCachedLimit >> 12);
   assign store_cmp_base_page_eq_max = &store_pma_compare_address[riscv_pkg::XLEN-1:12];
 
   // Memory changes permission only at the first and last pages of BRAM and DDR.

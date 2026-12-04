@@ -640,8 +640,13 @@ module ptw #(
     f_g_pbmt_ddr = riscv_pkg::pma_cached_ok(f_g_base);
     f_g_pbmt_refused = (f_g_pbmt != 2'd0) && (f_g_base < riscv_pkg::PbmtFaultLimit) &&
         (f_g_base + f_g_bytes > riscv_pkg::PbmtAliasCoverLimit);
-    // The window decode does not depend on PbmtFaultLimit.
-    f_g_pbmt_window = (f_g_pbmt != 2'd0) && riscv_pkg::pma_pbmt_alias_ok(f_g_base);
+    // The window decode does not depend on PbmtFaultLimit. It leaves out the
+    // addresses that an alias of an RVY build's tag table would have.
+    f_g_pbmt_window = (f_g_pbmt != 2'd0) && (riscv_pkg::pma_pbmt_alias_ok(f_g_base) ||
+        (riscv_pkg::RvyTagTable && riscv_pkg::PbmtAliasEnabled &&
+         riscv_pkg::DdrCapacityLog2Bytes <= 30 &&
+         f_g_base >= riscv_pkg::PmaCachedLimit + riscv_pkg::PbmtAliasOffset &&
+         f_g_base < riscv_pkg::DdrLimit + riscv_pkg::PbmtAliasOffset));
     // D (7), A (6), and U (4) are reserved in a non-leaf PTE.
     f_g_invalid = !f_pte[0] || (!f_pte[1] && f_pte[2]) ||
                   (!f_g_leaf && (f_pte[7] || f_pte[6] || f_pte[4]));

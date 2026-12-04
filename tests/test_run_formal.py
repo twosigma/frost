@@ -3527,6 +3527,19 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "rvy_tag_table_pma.sby",
+        "The PMA map with and without an RVY tag table: cached memory ends at the "
+        "table, no PMA check passes inside it, and the Svpbmt alias and the "
+        "store-issue page decoder follow the same limit",
+        tasks=(
+            "bmc_rvy_table_1g",
+            "bmc_rvy_table_2g",
+            "bmc_rvy_ext_1g",
+            "bmc_no_rvy_1g",
+            "bmc_no_rvy_2g",
+        ),
+    ),
+    FormalTarget(
         "cache_way_choice.sby",
         "A completing allocation avoids the owned-way mask, the factored completion "
         "matches its reference, a touched way is not the next victim, and the "
@@ -9617,6 +9630,11 @@ SBY_TASKS = [
         "tagctl_open_full_prove",
         "RVY: the safety set at the shipped 128 lines per tag line.",
     ),
+    ("bmc_rvy_table_1g", "RVY: the PMA map with a tag table, 1 GiB."),
+    ("bmc_rvy_table_2g", "RVY: the PMA map with a tag table, 2 GiB."),
+    ("bmc_rvy_ext_1g", "RVY: the PMA map with external tags, 1 GiB."),
+    ("bmc_no_rvy_1g", "The PMA map without RVY, 1 GiB."),
+    ("bmc_no_rvy_2g", "The PMA map without RVY, 2 GiB."),
     ("bmc64", "Bounded check with 64-byte lines"),
     ("mutant_cover", "A mutated reference is distinguishable from the design"),
     ("bmc_mshr8", "Bounded check with eight miss-status slots"),

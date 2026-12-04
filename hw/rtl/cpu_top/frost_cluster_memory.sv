@@ -379,7 +379,7 @@ module frost_cluster_memory #(
           .VECTOR_INFLIGHT(L2_VECTOR_PREFETCH_INFLIGHT),
           .VECTOR_CROSS_PAGE(L2_VECTOR_CROSS_PAGE),
           .DDR_BASE(riscv_pkg::DdrBase),
-          .DDR_LIMIT(riscv_pkg::DdrLimit)
+          .DDR_LIMIT(riscv_pkg::PmaCachedLimit)
       ) agent (
           .i_clk(i_clk),
           .i_rst(rst_leaf[RstLeafPrefetch]),

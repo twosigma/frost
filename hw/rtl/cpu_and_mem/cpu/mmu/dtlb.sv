@@ -317,7 +317,11 @@ module dtlb #(
         leaf_next_ppn[p][e] = next_ppn;
         // NC or IO over low BRAM (memory without an alias): a device page
         // without AMOs. Over DDR the alias PPN already decodes as a device.
-        leaf_device_page[p][e] = DATA_VERDICTS && (e_alias[e] ||
+        // With an RVY tag table the looked-up page decides; the walk refuses
+        // an NC or IO leaf that reaches the table, so it agrees with e_alias.
+        leaf_device_page[p][e] = DATA_VERDICTS && ((riscv_pkg::RvyTagTable ?
+            (e_unc[e] && riscv_pkg::pma_pbmt_alias_ok(riscv_pkg::XLEN'({ppn, 12'h000}))) :
+            e_alias[e]) ||
             riscv_pkg::pma_device_ok(riscv_pkg::XLEN'({ppn, 12'h000})) ||
             (e_unc[e] && riscv_pkg::pma_atomic_ok(riscv_pkg::XLEN'({ppn, 12'h000}))));
         leaf_permissions[p][e] = DATA_VERDICTS &&
@@ -535,7 +539,7 @@ module dtlb #(
     assign first_pa = install_pa & ~offset_mask;
     assign last_pa = install_pa | offset_mask;
     assign install_whole_leaf =
-        !(splits_region(first_pa, last_pa, riscv_pkg::DdrBase, riscv_pkg::DdrLimit) ||
+        !(splits_region(first_pa, last_pa, riscv_pkg::DdrBase, riscv_pkg::PmaCachedLimit) ||
           splits_region(first_pa, last_pa, riscv_pkg::PmaUncachedBase,
                         riscv_pkg::PmaUncachedLimit) ||
           splits_region(first_pa, last_pa, riscv_pkg::PmaDevice0Base, riscv_pkg::PmaDevice0Limit) ||
@@ -648,7 +652,10 @@ module dtlb #(
           // Svpbmt: NC or IO over the alias or over memory without an alias
           // (low BRAM) is a device page without AMOs, and never fetchable.
           ref_device_page = DATA_VERDICTS &&
-              (riscv_pkg::pma_device_ok(riscv_pkg::XLEN'({ref_ppn, 12'h000})) || e_alias[e] ||
+              (riscv_pkg::pma_device_ok(riscv_pkg::XLEN'({ref_ppn, 12'h000})) ||
+               (riscv_pkg::RvyTagTable ?
+                (e_unc[e] && riscv_pkg::pma_pbmt_alias_ok(riscv_pkg::XLEN'({ref_ppn, 12'h000}))) :
+                e_alias[e]) ||
                (e_unc[e] && riscv_pkg::pma_memory_ok(riscv_pkg::XLEN'({ref_ppn, 12'h000}))));
           ref_ppn_hi_nonzero = e_ppn_hi_nonzero[e];
           {ref_r, ref_w, ref_x, ref_u, ref_d} = {e_r[e], e_w[e], e_x[e], e_u[e], e_d[e]};
@@ -742,7 +749,7 @@ module dtlb #(
   logic f_whole_leaf, f_priv_ok, f_valid, f_hit, f_perm_ok, f_clean;
   logic f_uniform_pma;
   assign f_uniform_pma =
-      !(f_region_cut(f_level, f_base_pa, riscv_pkg::DdrBase, riscv_pkg::DdrLimit) ||
+      !(f_region_cut(f_level, f_base_pa, riscv_pkg::DdrBase, riscv_pkg::PmaCachedLimit) ||
       f_region_cut(f_level, f_base_pa, riscv_pkg::PmaUncachedBase, riscv_pkg::PmaUncachedLimit) ||
       f_region_cut(f_level, f_base_pa, riscv_pkg::PmaDevice0Base, riscv_pkg::PmaDevice0Limit) ||
       f_region_cut(f_level, f_base_pa, riscv_pkg::PmaDevice1Base, riscv_pkg::PmaDevice1Limit) ||

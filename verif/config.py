@@ -195,6 +195,24 @@ INSTR_OP_WIDTH: Final[int] = 9 if RVY else 8
 An RVY build's capability operations need a ninth bit.
 """
 
+RVY_TAG_TABLE: Final[bool] = RVY and _verilog_define("FROST_RVY_EXTERNAL_TAGS", 0) == 0
+"""Whether main memory holds a tag table (riscv_pkg::RvyTagTable).
+
+An RVY build with the tag controller keeps its capability tags in the top
+1/128 of main memory; FROST_RVY_EXTERNAL_TAGS=1 selects the setup without it.
+"""
+
+
+def pma_cached_limit(ddr_capacity_log2_bytes: int, base: int = 0x8000_0000) -> int:
+    """Return the end of cached memory as software sees it (riscv_pkg::PmaCachedLimit).
+
+    It is the top of main memory, or the base of the tag table when the build
+    has one: an access at or above it takes an access fault.
+    """
+    size = 1 << ddr_capacity_log2_bytes
+    return base + size - (size >> 7 if RVY_TAG_TABLE else 0)
+
+
 VAL_W: Final[int] = 154 if RVY else FLEN
 """Register-value carrier width (riscv_pkg::ValW).
 

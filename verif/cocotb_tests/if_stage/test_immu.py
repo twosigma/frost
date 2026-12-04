@@ -30,6 +30,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 from cocotb.utils import get_sim_time
+from config import pma_cached_limit
 
 
 CLOCK_PERIOD_NS = 10
@@ -43,7 +44,8 @@ ALIAS_BIT = 32 if DDR_CAPACITY_LOG2_BYTES == 31 else max(30, DDR_CAPACITY_LOG2_B
 PHYS_BITS = max(32, DDR_CAPACITY_LOG2_BYTES + 1, ALIAS_BIT + 1)
 PHYS_MASK = (1 << PHYS_BITS) - 1
 PHYS_PPN_BITS = PHYS_BITS - 12
-DDR_LIMIT = 0x8000_0000 + (1 << DDR_CAPACITY_LOG2_BYTES)
+# The end of cached memory: the top of DDR, or an RVY build's tag table.
+DDR_LIMIT = pma_cached_limit(DDR_CAPACITY_LOG2_BYTES)
 
 DFAULT_NONE = 0
 DFAULT_PAGE = 2

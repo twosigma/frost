@@ -29,6 +29,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS, TLB_FLUSH_FIELDS
+from config import pma_cached_limit
 from utils.packed_structs import assert_port_width, pack_struct
 
 
@@ -37,7 +38,8 @@ VPN_MASK = (1 << 27) - 1
 XLEN_MASK = (1 << 64) - 1
 FLUSH_ALL = pack_struct(TLB_FLUSH_FIELDS, {"en": 1})
 DDR_CAPACITY_LOG2_BYTES = int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
-DDR_LIMIT = 0x8000_0000 + (1 << DDR_CAPACITY_LOG2_BYTES)
+# The end of cached memory: the top of DDR, or an RVY build's tag table.
+DDR_LIMIT = pma_cached_limit(DDR_CAPACITY_LOG2_BYTES)
 # riscv_pkg "Svpbmt": the uncached alias of DDR sets one bit above it (bit 32
 # for 2 GiB, whose DDR ends at 4 GiB).
 ALIAS_BIT = 32 if DDR_CAPACITY_LOG2_BYTES == 31 else max(30, DDR_CAPACITY_LOG2_BYTES)

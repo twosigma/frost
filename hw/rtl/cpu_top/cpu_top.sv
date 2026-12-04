@@ -309,6 +309,17 @@ module cpu_top #(
       $fatal(1, "cpu_top: define FROST_RVY as 1 for RVY, or leave it undefined");
     if (riscv_pkg::RVY && EXTERNAL_TAGS && AXI_USER_BITS < L2_LINE_BYTES / 16)
       $fatal(1, "cpu_top: external RVY tags need AXI_USER_BITS >= L2_LINE_BYTES/16");
+    // riscv_pkg ends cached memory at the tag table from the define
+    // FROST_RVY_EXTERNAL_TAGS, and EXTERNAL_TAGS places the tag controller
+    // that owns the table: the two must name the same setup.
+    if (riscv_pkg::RVY && EXTERNAL_TAGS != riscv_pkg::RvyExternalTags)
+      $fatal(1, "cpu_top: EXTERNAL_TAGS must equal FROST_RVY_EXTERNAL_TAGS (0 when undefined)");
+    // The tag table is the top 1/128 of main memory. Cached memory ends at
+    // its base, which the page decodes need on a page boundary, and the tag
+    // controller serves at most 2 GiB.
+    if (riscv_pkg::RvyTagTable &&
+        (riscv_pkg::DdrCapacityLog2Bytes < 19 || riscv_pkg::DdrCapacityLog2Bytes > 31))
+      $fatal(1, "cpu_top: RVY with internal tags needs 512 KiB to 2 GiB of main memory");
     // Each borrowed lookahead store can have a reader seated in its home fill
     // until the head store completes, so the home needs one fill per borrowed
     // store plus one for the head store.

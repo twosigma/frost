@@ -516,9 +516,12 @@ module if_stage #(
       f0_ras_link_cached_q : (ras_sh_pending_pop ? ras_below_cached_q : ras_top_cached_q);
 
   // A naturally aligned power-of-two window has one address prefix.
-  // The limit check excludes empty and wrapping ranges.
+  // The limit check excludes empty and wrapping ranges. RVY: cached memory
+  // ends below the tag table (PmaCachedLimit), so the window is not aligned
+  // when there is one.
   localparam longint unsigned DdrOffsetMask = riscv_pkg::DdrCapacityBytes - 1;
   if (XLEN == riscv_pkg::XLEN && riscv_pkg::DdrLimit > riscv_pkg::DdrBase &&
+      riscv_pkg::PmaCachedLimit == riscv_pkg::DdrLimit &&
       (riscv_pkg::DdrCapacityBytes & DdrOffsetMask) == '0 &&
       (riscv_pkg::DdrBase & DdrOffsetMask) == '0) begin : gen_aligned_pc_tier
     assign pc_is_cached =
@@ -530,6 +533,15 @@ module if_stage #(
   end else begin : gen_pc_tier_range
     assign pc_is_cached = riscv_pkg::pma_cached_ok(pc);
   end
+`ifndef SYNTHESIS
+  // RVY: the PC's tier is the PMA map's, also in and above the tag table.
+  if (riscv_pkg::RVY) begin : gen_rvy_pc_tier_check
+    always_ff @(posedge i_clk) begin
+      if (!i_pipeline_ctrl.reset && !$isunknown(pc))
+        p_rvy_pc_tier : assert (pc_is_cached == riscv_pkg::pma_cached_ok(pc));
+    end
+  end
+`endif
 
   // While a registered RAS restore commits into u_ras, forward the exact
   // post-restore top, pointer, count, and cached bit for every non-pure-pop
