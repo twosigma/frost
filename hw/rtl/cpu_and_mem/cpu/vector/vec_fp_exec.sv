@@ -629,8 +629,9 @@ module vec_fp_exec #(
         if (mask_dest && f6 == 6'h1c) result_q <= lane_result ^ 64'd1;
         if (reduce_op && active_q) acc_q <= lane_result;
         flags_q <= active_q ? lane_flags : 5'b0;
-        if (reduce_op && following_idx < limit_q && active_q)
-          acc_flags_q <= acc_flags_q | lane_flags;
+        // Include the final active element here too. FORMAT repeats its OR,
+        // which leaves the accumulated flags unchanged.
+        if (reduce_op && active_q) acc_flags_q <= acc_flags_q | lane_flags;
       end
       FORMAT: begin
         serial_waddr_q <= vd + 5'(dbyte >> ByteBits);
