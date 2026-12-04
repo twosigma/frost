@@ -3091,11 +3091,11 @@ module coherence_l1d #(
   // registers, so a bypassed stage-3 hit is never selected by the controller.
   assign path_owned = (s3_valid_q && path_hit ? 8'd1 << s3_slot_q : 8'd0) |
       (s4_valid_q ? 8'd1 << s4_slot_q : 8'd0);
-  // While a buffered store is known to miss, let an offered load and its
-  // tag check finish before selecting a redundant controller lookup. A
-  // refused offer or a hit-port miss remains queued for ordinary selection.
-  // With no known store miss, selection can overlap an early shadow lookup.
-  assign path_select_owned = path_owned | (pending_q && pending_miss_q ?
+  // While a buffered store is known to miss or all four records are occupied,
+  // let an offered load and its tag check finish before selecting a redundant
+  // controller lookup. A refused offer or a hit-port miss remains queued for
+  // ordinary selection. Otherwise, selection can overlap an early shadow lookup.
+  assign path_select_owned = path_owned | ((pending_q && pending_miss_q) || store_count == 3'd4 ?
       ((path_req_q ? 8'd1 << path_id_q : 8'd0) |
        (s2_valid_q ? 8'd1 << s2_slot_q : 8'd0)) : 8'd0);
   // A read's first Lookup cycle decides from the stage registers whether its
