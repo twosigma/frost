@@ -320,6 +320,7 @@ module coherence_l1d #(
   // The selected record acquires with GetMZero, from the lookup's cycle.
   logic zero_acquire, zero_acquire_q;
   logic look_found, look_valid_q, look_available, look_ready, borrowed_live, look_read_turn_q;
+  logic look_other_gathering;
   logic look_priority_q, read_yield_look, look_retry;
   logic [1:0] look_priority_index_q;
   logic [1:0] look_index, look_index_q;
@@ -2576,8 +2577,22 @@ module coherence_l1d #(
     end
     look_found = 1'b0;
     look_index = '0;
+    // Give a gathering independent block a chance to use the borrowed
+    // endpoint before lending it to another sector of the head's block.
+    look_other_gathering = 1'b0;
     for (int age = 3; age >= 1; age--)
-    if (!look_blocked[2'(store_head_index+2'(age))]) begin
+    if (store_valid[2'(store_head_index+2'(age))] &&
+        look_other_row_q[2'(store_head_index+2'(age))] &&
+        !store_acquired[2'(store_head_index+2'(age))] &&
+        !store_checked_q[2'(store_head_index+2'(age))] &&
+        !look_owner_conflict_q[2'(store_head_index+2'(age))] &&
+        ((gather_open && age == int'(store_count) - 1 &&
+          gather_grow[2'(store_head_index+2'(age))]) ||
+         (pair_open && age == int'(store_count) - 2 &&
+          gather_pair_wait[2'(store_head_index+2'(age))])))
+      look_other_gathering = 1'b1;
+    for (int age = 3; age >= 1; age--)
+    if (!look_other_gathering && !look_blocked[2'(store_head_index+2'(age))]) begin
       look_found = 1'b1;
       look_index = 2'(store_head_index + 2'(age));
     end

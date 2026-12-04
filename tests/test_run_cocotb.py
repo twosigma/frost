@@ -5206,7 +5206,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GL1D_MISSES=3"),
         python_test_module="cocotb_tests.cache.test_coherence_full_line",
         hdl_toplevel_module="coherence_cluster_test_harness",
-        description="Full-line stores with three L1D request endpoints and look-ahead pairs",
+        description="Full-line stores with three L1D request endpoints, look-ahead pairs "
+        "and overlapping independent partial blocks",
     ),
     "coherence_full_line_equal_lines": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3", "-GLINE_BYTES=32"),
