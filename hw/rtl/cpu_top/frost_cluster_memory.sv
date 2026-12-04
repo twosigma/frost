@@ -45,7 +45,8 @@ module frost_cluster_memory #(
     // FETCH_BYTES).
     parameter int unsigned FETCH_BYTES = 8,
     parameter int unsigned AXI_ID_BITS = 6,
-    parameter int unsigned AXI_USER_BITS = 1,
+    // RVY needs a user bit for each 16 bytes of a beat.
+    parameter int unsigned AXI_USER_BITS = riscv_pkg::RVY ? L2_LINE_BYTES / 16 : 1,
     parameter logic [2:0] AXI_MEMORY_PROT = 3'b011,
     // Register stages between the home and cpu_memory_fabric, which carries
     // the hart's uncached traffic and stays beside the hart (cpu_top
@@ -56,6 +57,8 @@ module frost_cluster_memory #(
     // builds no controller and carries the home's tags through the links and
     // the fabric to the AXI user bits. Without RVY it has no effect.
     parameter bit EXTERNAL_TAGS = 1'b0,
+    // RVY: the tag-clear handshake with the SoC after a CPU reset (cpu_top).
+    parameter bit TAG_CLEAR_HANDSHAKE = 1'b0,
     // DMA ingress uses 32-byte lines and 4-bit ids.
     localparam int unsigned L1LineBytes = 32,
     localparam int unsigned LineIdBits = 4
@@ -135,6 +138,11 @@ module frost_cluster_memory #(
     output logic [L2_LINE_BYTES*8-1:0] o_data_resp_data,
     output logic [1:0] o_data_resp_status,
     output logic o_data_resp_ok,
+    // RVY: the tag lanes of the hart's capability-width uncached access.
+    input logic [L2_LINE_BYTES/16-1:0] i_data_req_wctag = '0,
+    output logic [L2_LINE_BYTES/16-1:0] o_data_resp_ctag,
+    output logic o_tag_clear_req,
+    input logic i_tag_clear_done = 1'b0,
 
     // The hart's uncached instruction fetch requests.
     input logic i_fetch_req_valid,
@@ -795,7 +803,9 @@ module frost_cluster_memory #(
       .ID_BITS(AXI_ID_BITS),
       .USER_BITS(AXI_USER_BITS),
       .MEMORY_PROT(AXI_MEMORY_PROT),
-      .RVY(riscv_pkg::RVY && EXTERNAL_TAGS)
+      .RVY(riscv_pkg::RVY && EXTERNAL_TAGS),
+      .DATA_CTAG(riscv_pkg::RVY),
+      .TAG_CLEAR(riscv_pkg::RVY && TAG_CLEAR_HANDSHAKE)
   ) memory_fabric (
       .i_clk,
       .i_rst(rst_leaf[RstLeafFabric]),
@@ -827,6 +837,10 @@ module frost_cluster_memory #(
       .o_data_resp_data(o_data_resp_data),
       .o_data_resp_status(o_data_resp_status),
       .o_data_resp_ok(o_data_resp_ok),
+      .i_data_wctag(i_data_req_wctag),
+      .o_data_resp_ctag(o_data_resp_ctag),
+      .o_tag_clear_req,
+      .i_tag_clear_done,
       .i_fetch_valid(i_fetch_req_valid),
       .o_fetch_ready(o_fetch_req_ready),
       .i_fetch_addr(i_fetch_req_addr),

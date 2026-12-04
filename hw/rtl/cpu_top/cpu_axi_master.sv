@@ -48,6 +48,17 @@ module cpu_axi_master #(
     // and RUSER is ignored.
     parameter bit RVY = 1'b0,
     parameter int unsigned CTAG_IDS = 0,
+    // RVY: a memory behind this port keeps capability tags that a CPU reset
+    // must clear (FROST's low block RAM). After each i_rst, once every
+    // response owed from before it has returned, the master asks for the
+    // clear on o_tag_clear_req and accepts no request until
+    // i_tag_clear_done answers: a four-phase handshake, the request held
+    // until done and done falling after it. So no transaction of the epoch
+    // before the reset can follow the clear and none of the new epoch can
+    // precede it, but for the drain requests (i_req_drain) that an owed
+    // response can wait for. They must not reach the memory that is cleared:
+    // FROST's are the home's lines of main memory. 0 builds none of this.
+    parameter bit TAG_CLEAR = 1'b0,
     localparam int unsigned Granules = DATA_BYTES >= 16 ? DATA_BYTES / 16 : 1
 ) (
     input logic i_clk,
@@ -79,6 +90,8 @@ module cpu_axi_master #(
     // RVY, with o_resp_rdata: the tags of an OKAY read of a tag-carrying ID,
     // and zero for every other response.
     output logic [Granules-1:0] o_resp_ctag,
+    output logic o_tag_clear_req,
+    input logic i_tag_clear_done = 1'b0,
     output logic o_resp_valid_id,
     output logic o_resp_ok_id,
     // Read payload taps are consumed only when the selected response is a read.
@@ -189,8 +202,19 @@ module cpu_axi_master #(
   // An accepted request reaches AXI registers that i_rst does not clear.
   // Even a drain request cannot reuse an ID still awaiting its old response.
   assign o_stale_ids = stale_q;
+  // While an old response is owed only drain requests pass, and they pass
+  // before the tag clear: that response can wait for one of them, and the
+  // clear waits for that response.
+  logic tags_cleared_q, drain_before_clear;
+`ifdef F_DRAIN_MUTANT
+  // Mutation for the proof's mutant task only: the drain waits for the clear.
+  assign drain_before_clear = 1'b0;
+`else
+  assign drain_before_clear = stale_any_q;
+`endif
   assign o_req_ready = !i_rst && !i_axi_rst &&
       (!stale_any_q || (i_req_drain && !stale_q[i_req_id])) && !busy_q[i_req_id] &&
+      (!TAG_CLEAR || tags_cleared_q || drain_before_clear) &&
       (i_req_write ? (!aw_valid_q && !w_valid_q) : !ar_valid_q);
   assign req_fire = i_req_valid && o_req_ready;
 
@@ -359,6 +383,41 @@ module cpu_axi_master #(
   always_ff @(posedge i_clk) begin
     stale_q <= stale_d;
     stale_any_q <= |stale_d;
+  end
+
+  if (TAG_CLEAR) begin : gen_tag_clear
+    // The request rises only with the previous handshake's done low, so a
+    // done left from before a short reset cannot answer the new request.
+    logic tag_clear_req_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst || i_axi_rst) begin
+        tags_cleared_q  <= 1'b0;
+        tag_clear_req_q <= 1'b0;
+      end else if (!tags_cleared_q) begin
+        if (!tag_clear_req_q) begin
+          if (!stale_any_q && !i_tag_clear_done) tag_clear_req_q <= 1'b1;
+        end else if (i_tag_clear_done) begin
+          tags_cleared_q  <= 1'b1;
+          tag_clear_req_q <= 1'b0;
+        end
+      end
+    end
+    assign o_tag_clear_req = tag_clear_req_q;
+`ifndef SYNTHESIS
+    always @(posedge i_clk) begin
+      if (reset_seen_q && axi_reset_seen_q && !i_rst && !i_axi_rst) begin
+        // No request leaves before the clear but one that drains the old
+        // epoch, and the clear is asked for only with nothing owed from
+        // before the reset.
+        if (req_fire)
+          p_tag_clear_before_request : assert (tags_cleared_q || (stale_any_q && i_req_drain));
+        if (tag_clear_req_q) p_tag_clear_after_drain : assert (!stale_any_q && !tags_cleared_q);
+      end
+    end
+`endif
+  end else begin : gen_no_tag_clear
+    assign tags_cleared_q  = 1'b1;
+    assign o_tag_clear_req = 1'b0;
   end
 
   // USER inputs are deliberately not interpreted. Transaction status is

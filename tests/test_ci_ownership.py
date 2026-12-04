@@ -255,6 +255,11 @@ LOCAL_GROUPS = {
         "pm_test_v256",
     ],
     "RVY debug abstract access, whose program the RVY LLVM builds": ["debug_rvy_test"],
+    "RVY capability-width memory paths, run by the RVY build jobs": [
+        "soc_axi_slave_rvy",
+        "soc_bram_tags",
+        "soc_bram_tags_split_clock",
+    ],
 }
 LOCAL_ONLY = {key: reason for reason, keys in LOCAL_GROUPS.items() for key in keys}
 

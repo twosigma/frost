@@ -1,0 +1,311 @@
+/*
+ *    Copyright (c) 2026 John Goodacre.
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+/*
+  The bus port of an RVY build starts again after every CPU reset. A CPU reset
+  clears neither the AXI side nor the SoC, so a request that the CPU sent
+  before it can still be owed an answer. The port then asks for the clear of
+  the low RAM's tags only when every such answer has returned, and takes no
+  request of the new epoch until the clear is done. An access to main memory's
+  uncached alias needs one exception: the SoC serves it through the coherent
+  home, which the reset emptied, so its answer can wait for a line fill that
+  goes through this port. p_restarts requires the boot fetch to be accepted a
+  bounded time after every reset, with that dependency modeled:
+
+  - The alias access waits in the SoC for a free, bounded time, during which
+    the CPU may leave its reset. Once started it needs a fill by the home, and
+    is answered after the fill.
+  - A CPU reset while the access is in progress aborts it, and the SoC answers
+    it without the home. A fill that had left becomes an old request itself.
+  - Channel stalls, the answer order and the reset times are free.
+
+  The assertions of cpu_axi_master and cpu_memory_fabric are checked with it:
+  before the clear nothing leaves but a drain request, and that one goes to
+  main memory. mutant_cover holds the drain back until the clear, and reaches
+  the port's hang.
+*/
+module rvy_fabric_drain (
+    input logic i_clk
+);
+  // Cycles from the end of a CPU reset to the boot fetch's acceptance.
+  localparam int unsigned Bound = 40;
+
+  (* anyseq *) logic any_rst, any_stall, any_wait, any_data_valid, any_data_write, any_alias;
+  (* anyseq *) logic any_cache_valid, any_cache_write, any_id, any_pick;
+  (* anyseq *) logic [31:0] any_addr;
+
+  logic init_q = 1'b1;
+  always_ff @(posedge i_clk) init_q <= 1'b0;
+  wire rst = init_q || any_rst;
+
+  // At most two stalled cycles in a row on the AXI channels.
+  logic [1:0] stall_q = '0;
+  always_ff @(posedge i_clk) stall_q <= any_stall ? stall_q + 1'b1 : 2'd0;
+  always_comb if (stall_q == 2'd2) assume (!any_stall);
+  wire  go = !any_stall;
+
+  // The boot fetch since the last reset; only then does the CPU send data
+  // requests.
+  logic booted_q = 1'b0;
+  logic fetch_ready, alias_drain;
+  always_ff @(posedge i_clk) booted_q <= !rst && (booted_q || fetch_ready);
+
+  // The uncached alias access: none, waiting in the SoC, needing its fill,
+  // waiting for it, or answered.
+  typedef enum logic [2:0] {
+    None,
+    Wait,
+    Need,
+    Fill,
+    Answer
+  } alias_e;
+  alias_e alias_q = None;
+  logic alias_write_q, aw_seen_q = 1'b0, w_seen_q = 1'b0;
+  logic [1:0] wait_q;
+
+  logic cache_ready, cache_resp_valid;
+  logic [4:0] cache_resp_id;
+  // The home names two IDs, and each once until its answer or a reset.
+  logic [1:0] home_busy_q = '0;
+  wire need_fill = alias_q == Need;
+  wire cache_valid = !rst && !home_busy_q[any_id] &&
+      (need_fill || (any_cache_valid && !alias_drain && booted_q));
+  logic fill_id_q;
+
+  logic arvalid, awvalid, wvalid, rready, bready;
+  logic [5:0] arid, awid;
+  logic [31:0] araddr, awaddr;
+  wire arready = go, awready = go, wready = go;
+  wire ar_fire = arvalid && arready, aw_fire = awvalid && awready, w_fire = wvalid && wready;
+  wire alias_ar = ar_fire && arid == 6'd32 && riscv_pkg::pma_pbmt_alias_ok(64'(araddr));
+
+  // Reads owed: the home's two IDs, the data client's and the two fetches.
+  // One write is owed at a time, which its AW and W beats name.
+  logic [4:0] owed_q = '0;
+  logic write_owed_q = 1'b0;
+  logic [5:0] write_id_q;
+  wire write_alias = write_id_q == 6'd32 && alias_write_q;
+  function automatic logic [2:0] slot(input logic [5:0] id);
+    slot = id[5] ? (id[1] ? 3'd3 + 3'(id[0]) : 3'd2) : 3'(id[0]);
+  endfunction
+  // An alias read is answered only in its last state.
+  wire [4:0] ready_r = {
+    owed_q[4:3], owed_q[2] && (alias_write_q || alias_q == None || alias_q == Answer), owed_q[1:0]
+  };
+  logic [2:0] pick;
+  always_comb begin
+    pick = ready_r[2] ? 3'd2 : ready_r[0] ? 3'd0 : ready_r[1] ? 3'd1 : ready_r[3] ? 3'd3 : 3'd4;
+    if (any_pick)
+      pick = ready_r[4] ? 3'd4 : ready_r[3] ? 3'd3 : ready_r[1] ? 3'd1 : ready_r[0] ? 3'd0 : 3'd2;
+  end
+  wire rvalid = go && ready_r != '0;
+  wire [5:0] rid = pick < 3'd2 ? 6'(pick) : pick == 3'd2 ? 6'd32 : 6'd34 + 6'(pick == 3'd4);
+  wire bvalid = go && write_owed_q && aw_seen_q && w_seen_q && (!write_alias || alias_q == Answer);
+  wire r_fire = rvalid && rready, b_fire = bvalid && bready;
+  wire alias_done = (alias_write_q && b_fire && write_alias) ||
+      (!alias_write_q && r_fire && pick == 3'd2);
+
+  always_ff @(posedge i_clk) begin
+    if (ar_fire) owed_q[slot(arid)] <= 1'b1;
+    if (r_fire) owed_q[pick] <= 1'b0;
+    if (aw_fire) begin
+      aw_seen_q <= 1'b1;
+      write_owed_q <= 1'b1;
+      write_id_q <= awid;
+    end
+    if (w_fire) w_seen_q <= 1'b1;
+    if (b_fire) begin
+      aw_seen_q <= 1'b0;
+      w_seen_q <= 1'b0;
+      write_owed_q <= 1'b0;
+    end
+
+    case (alias_q)
+      None:
+      if (alias_ar || (aw_fire && awid == 6'd32 && riscv_pkg::pma_pbmt_alias_ok(64'(awaddr)))) begin
+        alias_q <= Wait;
+        alias_write_q <= !alias_ar;
+        wait_q <= '0;
+      end
+      Wait: begin
+        wait_q <= wait_q + 1'b1;
+        // It starts only outside a reset, as the SoC's core side does.
+        if (!rst && (!any_wait || wait_q == 2'd3)) alias_q <= Need;
+      end
+      Need: if (cache_valid && cache_ready) alias_q <= Fill;
+      Fill: if (cache_resp_valid && cache_resp_id == 5'(fill_id_q)) alias_q <= Answer;
+      default: if (alias_done) alias_q <= None;
+    endcase
+    if (rst && (alias_q == Need || alias_q == Fill)) alias_q <= Answer;
+
+    if (cache_valid && cache_ready) begin
+      home_busy_q[any_id] <= 1'b1;
+      if (need_fill) fill_id_q <= any_id;
+    end
+    if (cache_resp_valid) home_busy_q[cache_resp_id[0]] <= 1'b0;
+    if (rst) home_busy_q <= '0;
+    if (init_q) begin
+      owed_q <= '0;
+      write_owed_q <= 1'b0;
+      aw_seen_q <= 1'b0;
+      w_seen_q <= 1'b0;
+      alias_q <= None;
+    end
+  end
+  // The home never writes back a drained line here. One write is on its way
+  // or owed at a time, from the fabric's request register to its answer.
+  wire cache_write = !need_fill && any_cache_write;
+  wire writes_idle = !write_owed_q && !awvalid && !wvalid && !aw_seen_q && !w_seen_q &&
+      !(fabric.pending_q && fabric.queued_write);
+  always_comb if (any_cache_valid && any_cache_write) assume (writes_idle && !any_data_valid);
+  always_comb if (any_data_valid && any_data_write) assume (writes_idle);
+
+  // The data client: one access at a time, uncached memory or device.
+  logic data_busy_q = 1'b0;
+  logic data_ready, data_resp_valid;
+  wire data_valid = booted_q && any_data_valid && !data_busy_q;
+  always_ff @(posedge i_clk)
+    data_busy_q <= !rst && ((data_valid && data_ready) || (data_busy_q && !data_resp_valid));
+  wire [31:0] data_addr = any_alias ? 32'hC000_0000 : 32'h1000_0000;
+
+  // The SoC's side of the tag clear.
+  logic tag_clear_req, tag_clear_done_q = 1'b0;
+  logic [1:0] clear_q = '0;
+  always_ff @(posedge i_clk) begin
+    clear_q <= tag_clear_req ? clear_q + 2'(clear_q != 2'd3) : 2'd0;
+    tag_clear_done_q <= tag_clear_req && clear_q >= 2'd2;
+  end
+
+  cpu_memory_fabric #(
+      .ADDR_WIDTH(32),
+      .DATA_BYTES(16),
+      .RVY(1'b1),
+      .DATA_CTAG(1'b1),
+      .TAG_CLEAR(1'b1)
+  ) fabric (
+      .i_clk,
+      .i_rst(rst),
+      .i_axi_rst(init_q),
+      .o_alias_drain(alias_drain),
+      .i_cache_valid(cache_valid),
+      .o_cache_ready(cache_ready),
+      .i_cache_write(cache_write),
+      .i_cache_addr({4'h8, any_addr[27:4], 4'h0}),
+      .i_cache_wdata('0),
+      .i_cache_wstrb('1),
+      .i_cache_id(5'(any_id)),
+      .i_cache_wctag('0),
+      .o_cache_resp_valid(cache_resp_valid),
+      .o_cache_resp_id(cache_resp_id),
+      .o_cache_resp_data(),
+      .o_cache_resp_error(),
+      .o_cache_resp_ctag(),
+      .i_data_valid(data_valid),
+      .o_data_ready(data_ready),
+      .i_data_write(any_data_write),
+      .i_data_addr(data_addr),
+      .i_data_size(3'd3),
+      .i_data_cache('0),
+      .i_data_prot(3'b011),
+      .i_data_wdata('0),
+      .i_data_wstrb(16'h00FF),
+      .o_data_resp_valid(data_resp_valid),
+      .o_data_resp_data(),
+      .o_data_resp_status(),
+      .o_data_resp_ok(),
+      .i_data_wctag('0),
+      .o_data_resp_ctag(),
+      .o_tag_clear_req(tag_clear_req),
+      .i_tag_clear_done(tag_clear_done_q),
+      .i_fetch_valid(!rst && !booted_q),
+      .o_fetch_ready(fetch_ready),
+      .i_fetch_addr('0),
+      .i_fetch_id(1'b0),
+      .o_fetch_resp_valid(),
+      .o_fetch_resp_id(),
+      .o_fetch_resp_data(),
+      .o_fetch_resp_error(),
+      .o_idle(),
+      .o_axi_awvalid(awvalid),
+      .i_axi_awready(awready),
+      .o_axi_awid(awid),
+      .o_axi_awaddr(awaddr),
+      .o_axi_awlen(),
+      .o_axi_awsize(),
+      .o_axi_awburst(),
+      .o_axi_awlock(),
+      .o_axi_awcache(),
+      .o_axi_awprot(),
+      .o_axi_awqos(),
+      .o_axi_awregion(),
+      .o_axi_awuser(),
+      .o_axi_wvalid(wvalid),
+      .i_axi_wready(wready),
+      .o_axi_wdata(),
+      .o_axi_wstrb(),
+      .o_axi_wlast(),
+      .o_axi_wuser(),
+      .i_axi_bvalid(bvalid),
+      .o_axi_bready(bready),
+      .i_axi_bid(write_id_q),
+      .i_axi_bresp('0),
+      .i_axi_buser('0),
+      .o_axi_arvalid(arvalid),
+      .i_axi_arready(arready),
+      .o_axi_arid(arid),
+      .o_axi_araddr(araddr),
+      .o_axi_arlen(),
+      .o_axi_arsize(),
+      .o_axi_arburst(),
+      .o_axi_arlock(),
+      .o_axi_arcache(),
+      .o_axi_arprot(),
+      .o_axi_arqos(),
+      .o_axi_arregion(),
+      .o_axi_aruser(),
+      .i_axi_rvalid(rvalid),
+      .o_axi_rready(rready),
+      .i_axi_rid(rid),
+      .i_axi_rdata('0),
+      .i_axi_rresp('0),
+      .i_axi_rlast(1'b1),
+      .i_axi_ruser('0)
+  );
+
+  logic [5:0] age_q = '0;
+  // The history that the covers name: a fill for an access of an earlier
+  // epoch, and a reset while that fill is owed.
+  logic old_q = 1'b0, drained_q = 1'b0, again_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    age_q <= (rst || booted_q) ? '0 : age_q + 6'(age_q != '1);
+    if (init_q || alias_q == None) old_q <= 1'b0;
+    else if (rst) old_q <= 1'b1;
+    if (!init_q) begin
+      if (old_q && alias_q == Fill && !rst) drained_q <= 1'b1;
+      if (old_q && alias_q == Fill && rst) again_q <= 1'b1;
+    end
+    if (!init_q) begin
+`ifdef F_DRAIN_MUTANT
+      c_hangs : cover (age_q == 6'(Bound));
+`else
+      p_restarts : assert (age_q != 6'(Bound));
+      c_read_drained : cover (booted_q && drained_q && !alias_write_q && !again_q);
+      c_write_drained : cover (booted_q && drained_q && alias_write_q && !again_q);
+      c_reset_in_drain : cover (booted_q && again_q && owed_q[1:0] == 2'b00);
+`endif
+    end
+  end
+endmodule

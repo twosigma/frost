@@ -23,7 +23,10 @@ module soc_top #(
     parameter bit ASYNC_CPU_CLOCK = 1'b0,
     parameter int unsigned NUM_HARTS = 1,
     parameter int unsigned AXI_ID_BITS = 6,
-    parameter int unsigned AXI_USER_BITS = 1,
+    // RVY needs a user bit for each 16 bytes of a beat (four for the widest
+    // L2_LINE_BYTES): the tag of a capability-width access of the BRAM window
+    // travels on the bit of its granule's lane.
+    parameter int unsigned AXI_USER_BITS = riscv_pkg::RVY ? 4 : 1,
     // RVY: the CPU keeps main memory's capability tags outside cpu_top
     // (cpu_top EXTERNAL_TAGS=1). The DDR path then carries a line's tags on
     // the low L2_LINE_BYTES/16 user bits and the behavioral DDR stores them;
@@ -397,7 +400,15 @@ module soc_top #(
     output logic [L2_LINE_BYTES*8-1:0] o_axi_rdata,
     output logic [1:0] o_axi_rresp,
     output logic o_axi_rlast,
-    output logic [AXI_USER_BITS-1:0] o_axi_ruser
+    output logic [AXI_USER_BITS-1:0] o_axi_ruser,
+    // RVY: the CPU asks for the BRAM window's capability tags to be cleared
+    // after its reset, when its bus transactions from before the reset have
+    // completed, and sends nothing until done answers (four-phase; cpu_top
+    // TAG_CLEAR_HANDSHAKE). Both are in the CPU's clock domain. A CPU without
+    // the handshake leaves the request low: the tags are still swept clear
+    // after every CPU reset, without that ordering.
+    input logic i_tag_clear_req = 1'b0,
+    output logic o_tag_clear_done
 );
   logic local_fire, local_ok, local_bram, local_device, local_instruction;
   // Registered core reset covers external reset, fabric loss, ndmreset and SYSRESET.
@@ -961,6 +972,10 @@ module soc_top #(
   // consumed and dropped before narrowing, never aliased into a valid page.
   logic msi_ready;
   logic local_valid, local_ready, local_write, local_error;
+  // RVY: the BRAM window's tag store is clearing every tag (0 without RVY).
+  logic bram_tags_sweeping;
+  // RVY: the CPU has asked for the tags to be cleared and waits for done.
+  logic bram_tags_clear_pending;
   logic [AXI_USER_BITS-1:0] local_req_user;
   logic local_debug_q, local_mirror_q, local_mirror_aborted_q;
   logic [riscv_pkg::PhysAddrBits-1:0] local_addr;
@@ -1312,13 +1327,27 @@ module soc_top #(
   logic staged_bram_store;
   logic [7:0] local_wstrb;
   logic [63:0] local_wdata;
-  wire mirror_store = staged_bram_store && local_debug_q;
-  assign mirror_lo = mirror_store && (|local_wstrb[3:0]);
-  assign mirror_hi = mirror_store && (|local_wstrb[7:4]);
+  // RVY: a capability-width request's upper dword, strobes and tag, and the
+  // tag of its read (all zero without RVY).
+  logic [63:0] local_req_wdata_hi, local_wdata_hi;
+  logic [7:0] local_req_wstrb_hi, local_wstrb_hi;
+  logic local_req_wtag, local_wtag, local_resp_rtag;
+  // RVY: the registered request is a capability-width access of the BRAM
+  // window, and the cycles of its second dword (gen_bram_window_tags).
+  logic local_cap, cap_second_q, cap_beat1, cap_store_second;
+  // The dword a Debug-Mode BRAM store writes: the staged store's, or with RVY
+  // the second dword of a capability-width store, which is mirrored as well.
+  wire mirror_second = riscv_pkg::RVY && cap_store_second;
+  wire [7:0] mirror_wstrb = mirror_second ? local_wstrb_hi : local_wstrb;
+  wire [63:0] mirror_wdata = mirror_second ? local_wdata_hi : local_wdata;
+  wire [31:3] mirror_dword = {local_addr[31:4], mirror_second || local_addr[3]};
+  wire mirror_store = (staged_bram_store || mirror_second) && local_debug_q;
+  assign mirror_lo = mirror_store && (|mirror_wstrb[3:0]);
+  assign mirror_hi = mirror_store && (|mirror_wstrb[7:4]);
   // Mirror the held word 1 first, else the new store's word 0 or lone word 1.
   assign mirror_now_valid = mirror_hold_valid_q || mirror_lo || mirror_hi;
   assign mirror_now_addr = mirror_hold_valid_q ? mirror_hold_addr_q :
-      {local_addr[MemByteAddrWidth-1:3], !mirror_lo};
+      {mirror_dword[MemByteAddrWidth-1:3], !mirror_lo};
   // Overflow: the writer refused this cycle's push, or a new store arrived
   // while the hold was still occupied (a dword store needs both the slot and
   // the hold).
@@ -1340,7 +1369,7 @@ module soc_top #(
         .i_rst  (debug_soc_rst),
         .i_push (mirror_lo && mirror_hi && slice_req_ready),
         .i_pop  (slice_req_ready),
-        .i_addr ({local_addr[MemByteAddrWidth-1:3], 1'b1}),
+        .i_addr ({mirror_dword[MemByteAddrWidth-1:3], 1'b1}),
         .o_valid(mirror_hold_valid_q),
         .o_addr (mirror_hold_addr_q)
     );
@@ -1387,7 +1416,7 @@ module soc_top #(
     ) stores (
         .i_src_clk  (i_clk),
         .i_src_rst  (debug_soc_rst),
-        .i_src_data ({local_addr[31:3], local_wdata, local_wstrb}),
+        .i_src_data ({mirror_dword, mirror_wdata, mirror_wstrb}),
         .i_src_valid(mirror_lo || mirror_hi),
         .o_src_ready(),
         .o_src_idle (dm_store_idle),
@@ -1404,9 +1433,9 @@ module soc_top #(
     always_ff @(posedge i_clk) begin
       if (debug_soc_rst) dm_store_valid <= 1'b0;
       else dm_store_valid <= mirror_lo || mirror_hi;
-      dm_store_addr <= local_addr[31:3];
-      dm_store_data <= local_wdata;
-      dm_store_strb <= local_wstrb;
+      dm_store_addr <= mirror_dword;
+      dm_store_data <= mirror_wdata;
+      dm_store_strb <= mirror_wstrb;
     end
     assign dm_request_ready = slice_req_ready && !mirror_now_valid;
     assign dm_all_done = slice_all_done;
@@ -1622,6 +1651,7 @@ module soc_top #(
   logic [63:0] local_req_wdata;
   logic [ 7:0] local_req_wstrb;
   logic [ 2:0] local_prot;
+
   logic local_resp_valid, local_resp_ready;
   logic [L2_LINE_BYTES*8-1:0] local_resp_data;
   logic [1:0] local_resp_status;
@@ -1647,7 +1677,9 @@ module soc_top #(
       };
   end
   // The local bus's memories and devices are not reset by soc_axi_rst.
-  assign local_ready = local_state_q == 0 && !soc_axi_rst;
+  // With RVY the bus also waits for the BRAM window's tag sweep (below).
+  assign local_ready = local_state_q == 0 && !soc_axi_rst &&
+      !bram_tags_sweeping && !(riscv_pkg::RVY && bram_tags_clear_pending);
   // MMIO and Debug-Mode BRAM stores execute from the captured request.
   // Other narrow BRAM accesses still reach the RAM on acceptance.
   assign local_fire = local_state_q == 4 && !soc_axi_rst && debug_store_room &&
@@ -1661,7 +1693,9 @@ module soc_top #(
       (local_instruction ? !local_write && 64'(local_addr) < (64'd1 << ImemByteAddrWidth) :
        local_bram || local_device || local_alias);
   wire [riscv_pkg::PhysAddrBits-1:0] local_lane_addr = local_line ?
-      {local_addr[riscv_pkg::PhysAddrBits-1:5], local_dword_q, 3'b0} : local_addr;
+      {local_addr[riscv_pkg::PhysAddrBits-1:5], local_dword_q, 3'b0} :
+      (riscv_pkg::RVY && cap_second_q) ? {local_addr[riscv_pkg::PhysAddrBits-1:4], 4'b1000} :
+      local_addr;
   // A fast BRAM access is accepted only in state 0 and a staged access runs
   // only in state 4, so the state alone selects the payload; the enables
   // still decide whether anything is read or written.
@@ -1669,14 +1703,17 @@ module soc_top #(
   // Mirror the addressed word for the local register ports. The strobes
   // still identify the valid bytes of that word.
   assign data_memory_write_data = use_incoming_payload ? local_req_wdata[63:0] :
+      (riscv_pkg::RVY && cap_second_q) ? local_wdata_hi :
       (local_device && local_size <= 2) ?
       {2{local_addr[2] ? local_wdata[63:32] : local_wdata[31:0]}} : local_wdata;
   wire local_register_store = local_fire && local_write && local_ok && !local_axil && !local_alias;
   assign data_memory_byte_write_enable = fast_bram_fire && local_req_write ?
-      local_req_wstrb[7:0] : local_register_store ? local_wstrb : '0;
+      local_req_wstrb[7:0] : local_register_store ? local_wstrb :
+      (riscv_pkg::RVY && cap_store_second) ? local_wstrb_hi : '0;
   wire fast_bram_store = fast_bram_fire && local_req_write;
   assign staged_bram_store = local_fire && local_write && local_ok && local_bram;
   assign data_memory_bram_byte_write_enable =
+      (riscv_pkg::RVY && cap_store_second) ? local_wstrb_hi :
       ({8{fast_bram_store}} & local_req_wstrb) | ({8{staged_bram_store}} & local_wstrb);
   assign data_memory_read_enable = local_fire && !local_write && local_ok && !local_instruction &&
       !local_alias;
@@ -1701,8 +1738,177 @@ module soc_top #(
   assign mmio_consume_pulse = mmio_read_pulse && !device_read_stale;
   // Observe both BRAM paths independently of the mirror request.
   assign dbg_bram_store = (fast_bram_store && (|local_req_wstrb)) ||
-      (staged_bram_store && (|local_wstrb));
-  assign dbg_bram_store_addr = use_incoming_payload ? local_req_addr[31:0] : local_addr[31:0];
+      (staged_bram_store && (|local_wstrb)) ||
+      (riscv_pkg::RVY && cap_store_second && (|local_wstrb_hi));
+  assign dbg_bram_store_addr = use_incoming_payload ? local_req_addr[31:0] :
+      (riscv_pkg::RVY && cap_second_q) ? {local_addr[31:4], 4'b1000} : local_addr[31:0];
+
+  // RVY: the capability tags of the BRAM window, one per 16-byte granule
+  // (bram_window_tags), and the capability-width access of the window.
+  //
+  // Every write of the data BRAM clears the tag of the granule it touches,
+  // whoever makes it, so a tag never outlives the bytes it was stored with.
+  // The store watches the RAM's two ports themselves, after every mux in
+  // front of them: the CPU port (every store the hart sends over the bus,
+  // from any of its requesters) and the programming port.
+  //
+  // A capability-width access is one 16-byte request of the local bus
+  // (soc_axi_slave admits it for this window only) served as two dword cycles
+  // on the 64-bit RAM, the granule's low dword in the cycle the staged
+  // request executes and its high dword in the next. The local machine
+  // accepts nothing else between them. A store's first cycle clears the tag
+  // and its second sets it, when the request carries a set tag and writes all
+  // 16 bytes and nothing else wrote the granule between the two (the store's
+  // pair rule). A load reads the tag with its second dword, so the tag is
+  // never paired with a half from another write. A Debug-Mode store's second
+  // cycle waits for the mirror of its first.
+  //
+  // The data BRAM's programming port (the JTAG loader and the debug slice
+  // writer, on i_clk_div4) never carries a tag. Its write enables and address
+  // are i_clk_div4 registers or inputs timed to that clock, which is phase
+  // locked to i_clk at a quarter of its rate, so they are level for the four
+  // i_clk cycles that end at the write's edge. While they show a write the
+  // store clears the granule and refuses a set and a read of it.
+  //
+  // The store sweeps itself clear when a CPU reset ends, and the local bus
+  // accepts nothing until the sweep ends. During the reset it serves what the
+  // CPU presented before it, without tags. A bus transaction that the CPU
+  // presented before its reset can still execute after it, so the CPU also
+  // requests a sweep (i_tag_clear_req) once every such transaction has
+  // completed, and sends nothing of its new epoch until the store answers:
+  // no tag set before a CPU reset is left after it. The local bus accepts
+  // nothing from the request to the answer either.
+  if (riscv_pkg::RVY) begin : gen_bram_window_tags
+    logic bram_tags_first, bram_tags_set, bram_tags_read, bram_tags_rtag;
+    logic bram_tags_clear_req, bram_tags_clear_done;
+    logic cap_room, cap_rtag_cycle_q;
+    if (ASYNC_CPU_CLOCK) begin : gen_tag_clear_cdc
+      // Levels of a four-phase handshake: plain synchronisers each way.
+      cdc_sync tag_clear_req_sync (
+          .i_clk,
+          .i_rst  (soc_axi_rst),
+          .i_async(i_tag_clear_req),
+          .o_sync (bram_tags_clear_req)
+      );
+      cdc_sync tag_clear_done_sync (
+          .i_clk  (core_clk),
+          .i_rst  (o_cpu_axi_rst),
+          .i_async(bram_tags_clear_done),
+          .o_sync (o_tag_clear_done)
+      );
+    end else begin : gen_tag_clear_direct
+      assign bram_tags_clear_req = i_tag_clear_req;
+      assign o_tag_clear_done = bram_tags_clear_done;
+    end
+    // A request still high in the CPU's reset is from before it: it must not
+    // hold a transaction that the CPU presented earlier.
+    assign bram_tags_clear_pending = bram_tags_clear_req && !bram_tags_clear_done && !soc_cpu_rst;
+    wire cap_whole = (&local_wstrb) && (&local_wstrb_hi);
+    // soc_axi_slave marks every 16-byte request an error but an aligned data
+    // access inside the window.
+    assign local_cap = local_size == 4 && !local_error;
+    // The second beat waits for the writer as the staged first did
+    // (debug_store_room): a Debug-Mode capability request holds local_mirror_q.
+    assign cap_room = debug_store_room;
+    assign cap_beat1 = cap_second_q && cap_room;
+    assign cap_store_second = cap_beat1 && local_write;
+    assign bram_tags_first = staged_bram_store && local_cap && cap_whole;
+    assign bram_tags_set = cap_store_second && local_wtag && cap_whole;
+    assign bram_tags_read = cap_beat1 && !local_write;
+    always_ff @(posedge i_clk) begin
+      if (soc_axi_rst) begin
+        cap_second_q <= 1'b0;
+        cap_rtag_cycle_q <= 1'b0;
+      end else begin
+        if (local_fire && local_cap && local_ok) cap_second_q <= 1'b1;
+        else if (cap_beat1) cap_second_q <= 1'b0;
+        cap_rtag_cycle_q <= bram_tags_read;
+      end
+      if (local_valid && local_ready) begin
+        local_wdata_hi <= local_req_wdata_hi;
+        local_wstrb_hi <= local_req_wstrb_hi;
+        local_wtag <= local_req_wtag;
+        local_resp_rtag <= 1'b0;
+      end else if (cap_rtag_cycle_q) begin
+        local_resp_rtag <= bram_tags_rtag;
+      end
+    end
+    bram_window_tags #(
+        .MEM_SIZE_BYTES(MEM_SIZE_BYTES)
+    ) bram_tags (
+        .i_clk,
+        .i_rst(soc_cpu_rst),
+        .i_x_write(|data_memory_bram_byte_write_enable),
+        .i_x_first(bram_tags_first),
+        .i_x_set(bram_tags_set),
+        .i_x_read(bram_tags_read),
+        .i_x_granule(data_memory_address[MemByteAddrWidth-1:4]),
+        .o_x_rtag(bram_tags_rtag),
+        .i_y_clear(|instr_mem_dword_we),
+        .i_y_granule(prog_port_addr[MemByteAddrWidth-1:4]),
+        .i_clear_req(bram_tags_clear_req),
+        .o_clear_done(bram_tags_clear_done),
+        .o_sweeping(bram_tags_sweeping)
+    );
+`ifndef SYNTHESIS
+    // The window's tag rules at the RAM itself (memory part, rules K3 and
+    // K7). The left sides are the data BRAM's own port pins, so a writer
+    // added in front of either port is covered or fails here.
+    logic tags_reset_seen_q = 1'b0;
+    always_ff @(posedge i_clk) if (soc_axi_rst) tags_reset_seen_q <= 1'b1;
+    always @(posedge i_clk) begin
+      if (tags_reset_seen_q && !soc_axi_rst) begin
+        // K3: a write of any byte through the CPU port reaches the store as a
+        // write of that granule, and sets the tag only as the second cycle
+        // of a whole capability store.
+        p_k3_cpu_port_write_seen :
+        assert ((|data_memory.i_port_b_byte_write_enable) == bram_tags.i_x_write);
+        if (|data_memory.i_port_b_byte_write_enable)
+          p_k3_cpu_port_granule :
+          assert (data_memory.i_port_b_byte_address[MemByteAddrWidth-1:4] == bram_tags.i_x_granule);
+        if (bram_tags.i_x_set)
+          p_k3_set_is_capability_store :
+          assert (bram_tags.i_x_write && cap_store_second && local_wtag &&
+                  (&data_memory.i_port_b_byte_write_enable));
+        if (bram_tags.i_x_first)
+          p_k3_first_is_capability_store :
+          assert (bram_tags.i_x_write && local_cap && !cap_second_q &&
+                  (&data_memory.i_port_b_byte_write_enable));
+        // K3: a write of any byte through the programming port is held on
+        // the clearing port with its granule.
+        p_k3_prog_port_write_seen :
+        assert ((|data_memory.i_port_a_byte_write_enable) == bram_tags.i_y_clear);
+        if (|data_memory.i_port_a_byte_write_enable)
+          p_k3_prog_port_granule :
+          assert (data_memory.i_port_a_byte_address[MemByteAddrWidth-1:4] == bram_tags.i_y_granule);
+        // K7: nothing is accepted between the two cycles of a capability
+        // access, and the second cycle is the same granule's other dword.
+        if (cap_second_q) begin
+          p_k7_no_request_between : assert (!local_ready && local_state_q == 1);
+          p_k7_same_granule :
+          assert (local_cap && local_bram && data_memory_address[3:0] == 4'b1000 &&
+                  data_memory_address[MemByteAddrWidth-1:4] == local_addr[MemByteAddrWidth-1:4]);
+          p_k7_only_second_writes :
+          assert (data_memory.i_port_b_byte_write_enable ==
+                  (cap_store_second ? local_wstrb_hi : 8'b0));
+        end
+        if (bram_tags.i_x_read) p_tag_read_no_write : assert (!bram_tags.i_x_write);
+      end
+    end
+`endif
+  end else begin : gen_no_bram_window_tags
+    assign bram_tags_sweeping = 1'b0;
+    assign bram_tags_clear_pending = 1'b0;
+    assign o_tag_clear_done = 1'b0;
+    assign local_cap = 1'b0;
+    assign cap_second_q = 1'b0;
+    assign cap_beat1 = 1'b0;
+    assign cap_store_second = 1'b0;
+    assign local_wdata_hi = '0;
+    assign local_wstrb_hi = '0;
+    assign local_wtag = 1'b0;
+    assign local_resp_rtag = 1'b0;
+  end
 
 `ifndef SYNTHESIS
 `ifdef FORMAL
@@ -1749,7 +1955,10 @@ module soc_top #(
         local_resp_data <= 0;
         local_write <= local_req_write;
         local_debug_q <= local_req_user[0];
-        local_mirror_q <= narrow_bram_request && local_req_user[0];
+        // With RVY a capability-width request of the BRAM window (soc_axi_slave
+        // admits no other 16-byte request) is mirrored as a narrow one is.
+        local_mirror_q <= (narrow_bram_request ||
+            (riscv_pkg::RVY && local_req_size == 4 && !local_req_error)) && local_req_user[0];
         local_mirror_aborted_q <= debug_soc_rst;
         local_error <= local_req_error;
         local_addr <= local_req_addr;
@@ -1770,10 +1979,16 @@ module soc_top #(
         local_state_q <= 1;
         local_resp_status <= rst_core ? 2'b00 : local_write ?
             reg_axil_bresp[reg_axil_port_q*2+:2] : reg_axil_rresp[reg_axil_port_q*2+:2];
+      end else if (riscv_pkg::RVY && cap_second_q) begin
+        // RVY: the second dword of a capability-width access. A load's first
+        // dword is on the RAM's output now and its second a cycle later.
+        if (cap_beat1) local_resp_data[63:0] <= local_read_word;
       end else if (local_state_q == 1 && debug_store_done) begin
         local_state_q <= fast_bram_q ? 3 : 2;
         if (fast_bram_q) local_resp_valid <= 1'b1;
-        if (local_line) begin
+        if (riscv_pkg::RVY && local_cap) begin
+          local_resp_data[127:64] <= local_read_word;
+        end else if (local_line) begin
           local_resp_data[local_dword_q*64+:64] <= local_read_word;
           if (local_ok && local_dword_q != 2'd3) begin
             local_dword_q <= local_dword_q + 1'b1;
@@ -3517,7 +3732,8 @@ AxilPorts
       .DDR_BYTES(CACHED_SIZE_BYTES),
       .LOCAL_USER_ENABLE(1'b1),
       .MEM_SIZE_BYTES(MEM_SIZE_BYTES),
-      .RVY(riscv_pkg::RVY && EXTERNAL_TAGS)
+      .RVY(riscv_pkg::RVY && EXTERNAL_TAGS),
+      .LOCAL_CAP_BYTES(riscv_pkg::RVY ? 64'(MEM_SIZE_BYTES) : 64'd0)
   ) bus_slave (
       .i_clk,
       .i_axi_rst(soc_axi_rst),
@@ -3532,6 +3748,10 @@ AxilPorts
       .o_local_error(local_req_error),
       .o_local_fast_bram(narrow_bram_request),
       .o_local_user(local_req_user),
+      .o_local_wdata_hi(local_req_wdata_hi),
+      .o_local_wstrb_hi(local_req_wstrb_hi),
+      .o_local_wtag(local_req_wtag),
+      .i_local_resp_rtag(local_resp_rtag),
       .i_local_resp_valid(local_resp_valid),
       .o_local_resp_ready(local_resp_ready),
       .i_local_resp_rdata(local_resp_data),

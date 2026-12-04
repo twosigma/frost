@@ -15,12 +15,15 @@
 """Integration tests for soc_top external DMA, MAC and AXI4-Lite plug-in ports."""
 
 import os
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadWrite, RisingEdge, Timer
+
+from config import RVY
 
 DDR_BASE = 0x8000_0000
 DMA_BASE = 0x4002_0000
@@ -61,6 +64,42 @@ NIC_PAUSE_INTERVAL = 0x138
 # External MAC ready bit assignment in nic_engine: i_ext_mac_ready = {rx_ready, tx_ready}.
 MAC_READY_TX = 1 << 0
 MAC_READY_RX = 1 << 1
+
+
+def tag_sweep_active(dut: Any) -> bool:
+    """RVY: whether a reset's tag sweep is holding requests back.
+
+    After a reset soc_top's BRAM window clears its tags and its local bus
+    accepts nothing until that ends; on platform_top the cluster's tag
+    controller also clears every DDR tag and takes no DDR request until then.
+    Always False without RVY.
+    """
+    if not RVY:
+        return False
+    soc = dut.soc if hasattr(dut, "soc") else dut
+    if int(soc.bram_tags_sweeping.value):
+        return True
+    cpu = getattr(dut, "cpu", None)
+    if cpu is not None and hasattr(cpu.cluster_memory, "gen_tag_controller"):
+        controller = cpu.cluster_memory.gen_tag_controller.tag_controller
+        return not int(controller.ready_q.value)
+    return False
+
+
+async def clock_edges(
+    dut: Any, count: int, edge: Callable[[Any], Any] = RisingEdge
+) -> AsyncIterator[None]:
+    """Yield after each clock edge until count edges outside a tag sweep have passed.
+
+    A bench's handshake and response budgets count edges; with RVY the edges
+    a reset's tag sweep takes (tag_sweep_active) are not counted. Without RVY
+    this is count edges.
+    """
+    while count:
+        await edge(dut.i_clk)
+        if not tag_sweep_active(dut):
+            count -= 1
+        yield
 
 
 class CoherentLineMemory:
@@ -211,8 +250,7 @@ class SocCpuBus:
         dut.i_axi_wlast.value = 1
         aw_done = False
         w_done = False
-        for _ in range(80):
-            await RisingEdge(dut.i_clk)
+        async for _ in clock_edges(dut, 80):
             if not aw_done and int(dut.o_axi_awready.value):
                 aw_done = True
             if not w_done and int(dut.o_axi_wready.value):
@@ -227,8 +265,7 @@ class SocCpuBus:
         else:
             raise AssertionError(f"CPU AXI write AW/W timed out at 0x{addr:x}")
         dut.i_axi_bready.value = 1
-        for _ in range(120):
-            await RisingEdge(dut.i_clk)
+        async for _ in clock_edges(dut, 120):
             if int(dut.o_axi_bvalid.value):
                 resp = int(dut.o_axi_bresp.value)
                 assert resp == expect_resp, (
@@ -246,8 +283,7 @@ class SocCpuBus:
         dut.i_axi_arvalid.value = 1
         dut.i_axi_araddr.value = addr
         dut.i_axi_arsize.value = size
-        for _ in range(80):
-            await RisingEdge(dut.i_clk)
+        async for _ in clock_edges(dut, 80):
             if int(dut.o_axi_arready.value):
                 await Timer(1, unit="ns")
                 dut.i_axi_arvalid.value = 0
@@ -255,8 +291,7 @@ class SocCpuBus:
         else:
             raise AssertionError(f"CPU AXI read AR timed out at 0x{addr:x}")
         dut.i_axi_rready.value = 1
-        for _ in range(120):
-            await RisingEdge(dut.i_clk)
+        async for _ in clock_edges(dut, 120):
             if int(dut.o_axi_rvalid.value):
                 resp = int(dut.o_axi_rresp.value)
                 assert resp == expect_resp, (
@@ -352,8 +387,7 @@ class PackedExtDmaDriver:
 
         aw_accepted = False
         beat_idx = 0
-        for _ in range(200):
-            await RisingEdge(self.dut.i_clk)
+        async for _ in clock_edges(self.dut, 200):
             if not aw_accepted and self.get_lane("o_ext_dma_awready", port, 1):
                 aw_accepted = True
             if beat_idx < len(beats) and self.get_lane("o_ext_dma_wready", port, 1):
@@ -381,8 +415,7 @@ class PackedExtDmaDriver:
         if not wait_b:
             return
 
-        for _ in range(240):
-            await RisingEdge(self.dut.i_clk)
+        async for _ in clock_edges(self.dut, 240):
             if self.get_lane("o_ext_dma_bvalid", port, 1) and self.get_lane(
                 "i_ext_dma_bready", port, 1
             ):
@@ -423,8 +456,7 @@ class PackedExtDmaDriver:
         self.set_lane("i_ext_dma_arcache", port, cache)
         self.set_lane("i_ext_dma_rready", port, 1)
 
-        for _ in range(120):
-            await RisingEdge(self.dut.i_clk)
+        async for _ in clock_edges(self.dut, 120):
             if self.get_lane("o_ext_dma_arready", port, 1):
                 await FallingEdge(self.dut.i_clk)
                 self.set_lane("i_ext_dma_arvalid", port, 0)
@@ -436,8 +468,7 @@ class PackedExtDmaDriver:
 
         received = bytearray()
         stalled = False
-        for _ in range(300):
-            await RisingEdge(self.dut.i_clk)
+        async for _ in clock_edges(self.dut, 300):
             if self.get_lane("o_ext_dma_rvalid", port, 1) and self.get_lane(
                 "i_ext_dma_rready", port, 1
             ):

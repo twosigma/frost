@@ -1,0 +1,52 @@
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+[tasks]
+bmc
+cover
+mutant_cover
+
+[options]
+bmc: mode bmc
+bmc: depth 56
+bmc: aigsmt boolector
+cover: mode cover
+cover: depth 24
+mutant_cover: mode cover
+mutant_cover: depth 56
+
+[engines]
+bmc: abc bmc3
+~bmc: smtbmc boolector
+
+[script]
+# mutant_cover holds the drain back until the tag clear, which waits for it.
+~mutant_cover: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
+mutant_cover: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 -DF_DRAIN_MUTANT riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
+hierarchy -top rvy_fabric_drain
+script free_undefined.ys
+prep -top rvy_fabric_drain -flatten
+# The master's own covers name tag payloads, which are zero here.
+delete t:$check r:FLAVOR=cover %i c:*fabric.master* %i
+~mutant_cover: select -assert-count 21 t:$check r:FLAVOR=assert %i
+~mutant_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+mutant_cover: select -assert-count 20 t:$check r:FLAVOR=assert %i
+mutant_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_top/cpu_axi_master.sv
+../hw/rtl/cpu_top/cpu_memory_fabric.sv
+rvy_fabric_drain.sv
+free_undefined.ys

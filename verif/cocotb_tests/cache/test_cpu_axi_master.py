@@ -14,6 +14,7 @@
 
 """Exercise the CPU's AXI port using only its external handshakes."""
 
+import os
 from typing import Any
 
 import cocotb
@@ -21,6 +22,9 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.axi.axi_models import bus_rng
 from config import RVY
+
+# The capability tag clear of a reset epoch (cpu_axi_master TAG_CLEAR=1).
+TAG_CLEAR = os.environ.get("FROST_AXI_MASTER_TAG_CLEAR") == "1"
 
 
 ADDRESS_FIELDS = (
@@ -62,6 +66,10 @@ class Bench:
         self.buffer: dict[bool, tuple[int, int, int]] = {}
         self.prefer_write = False
         self.selected: bool | None = None
+        # The tag clear handshake: no request is taken until it completes,
+        # except those that drain the old epoch.
+        self.tags_cleared = not TAG_CLEAR
+        self.tag_clear_req = False
 
     def _request(self) -> None:
         d = self.dut
@@ -86,7 +94,14 @@ class Bench:
         )
         if write:
             assert "w" not in self.issue and self.aw_ids is None and not self.have_w
-            self.issue["w"] = (int(d.i_req_wdata.value), int(d.i_req_wstrb.value), 1, 0)
+            # RVY: WUSER carries the tags of a cache request's line.
+            tags = int(d.i_req_wctag.value) if RVY and ident < 32 else 0
+            self.issue["w"] = (
+                int(d.i_req_wdata.value),
+                int(d.i_req_wstrb.value),
+                1,
+                tags,
+            )
 
     def _publish(self, result: dict[str, int]) -> None:
         # Alternate on consumption. A held winner keeps the port even if
@@ -131,8 +146,21 @@ class Bench:
             and req_id not in self.live
             and (not self.stale or bool(d.i_req_drain.value))
             and all(channel not in self.issue for channel in issue_channels)
+            and (self.tags_cleared or bool(self.stale))
         )
         assert result["req_ready"] == expected_ready, (req_id, self.live, self.stale)
+        if TAG_CLEAR:
+            done = bool(d.i_tag_clear_done.value)
+            if not (cpu_reset or fabric_reset):
+                assert int(d.o_tag_clear_req.value) == self.tag_clear_req
+            if cpu_reset or fabric_reset:
+                self.tags_cleared = self.tag_clear_req = False
+            elif not self.tags_cleared and not self.tag_clear_req:
+                # Asked for only with nothing owed from before the reset,
+                # and with the previous handshake's done low.
+                self.tag_clear_req = not self.stale and not done
+            elif not self.tags_cleared and done:
+                self.tags_cleared, self.tag_clear_req = True, False
         if fabric_reset:
             # The response flops clear on this edge. Their old values can
             # predate this bench, including at randomized power-up.
@@ -302,9 +330,20 @@ class Bench:
             axi_rresp=0,
             axi_rlast=1,
             axi_ruser=0,
+            tag_clear_done=0,
         )
         await self.step()
         await self.step(rst=0, axi_rst=0)
+
+    async def clear_tags(self) -> None:
+        """Answer the tag clear of a new reset epoch, where the build has one."""
+        if not TAG_CLEAR:
+            return
+        while not int(self.dut.o_tag_clear_req.value):
+            await self.step()
+        await self.step(tag_clear_done=1)
+        await self.step()
+        await self.step(tag_clear_done=0)
 
     async def request(
         self,
@@ -699,6 +738,7 @@ if RVY:
         """
         b = Bench(dut)
         await b.reset()
+        await b.clear_tags()
         full = (1 << 64) - 1
         rng = bus_rng(0x7A65)
         for turn in range(24):
@@ -740,6 +780,7 @@ if RVY:
         """Hold a tagged read response against backpressure and a later R beat."""
         b = Bench(dut)
         await b.reset()
+        await b.clear_tags()
         await b.step(axi_arready=1, resp_ready=0)
         for ident in (3, 4):
             await b.request(ident, 0x8000_0000 + 64 * ident, 6, cache=15)
@@ -762,3 +803,82 @@ if RVY:
         assert s["resp_ctag"] == 0b0110
         await b.step(axi_rvalid=0, axi_ruser=0)
         assert (await b.step())["idle"]
+
+
+@cocotb.test(skip=not TAG_CLEAR)
+async def tag_clear_orders_the_reset_epochs(dut: Any) -> None:
+    """After a reset: drain, then the clear request, then the first request."""
+    b = Bench(dut)
+    await b.reset()
+
+    async def clear(busy: int = 6) -> None:
+        """Let the memory side take `busy` cycles, answer, and follow the request down."""
+        dut.i_req_write.value = 0
+        for _ in range(busy):
+            s = await b.step(req_valid=1, req_id=1, req_addr=0x100, req_size=3)
+            assert int(dut.o_tag_clear_req.value) and not s["req_ready"]
+            assert not s["axi_arvalid"] and not s["axi_awvalid"]
+        await b.step(tag_clear_done=1)
+        s = await b.step()
+        assert not int(dut.o_tag_clear_req.value) and s["req_ready"]
+        # That step accepted the waiting read: the first request of the new
+        # epoch, which now runs to completion.
+        await b.step(tag_clear_done=0, req_valid=0)
+        s = await b.step(axi_arready=1)
+        assert s["axi_arvalid"] and s["axi_araddr"] == 0x100
+        await b.step(axi_arready=0)
+        await b.read_response(1, 0x77)
+        await b.step()
+
+    # Nothing is owed after the first reset: the request rises at once, and
+    # nothing leaves the port until done.
+    await clear()
+
+    # A write whose address was taken and whose data and response were not,
+    # at a reset: the clear is not asked for until its response has returned.
+    await b.request(4, 0x2010, 4, write=True, data=0x55, strb=0xFFFF)
+    await b.step(axi_awready=1)
+    await b.step(axi_awready=0, rst=1)
+    await b.step(rst=0)
+    for _ in range(5):
+        s = await b.step(req_valid=1, req_id=1, req_addr=0x100, req_size=3)
+        assert s["axi_wvalid"] and not int(dut.o_tag_clear_req.value)
+        assert not s["req_ready"]
+    await b.step(axi_wready=1)
+    for _ in range(3):
+        s = await b.step(axi_wready=0)
+        assert not int(dut.o_tag_clear_req.value) and not s["req_ready"]
+    await b.write_response(4)
+    await b.step()
+    await clear()
+
+    # A read owed from before the reset whose answer waits for a line of the
+    # home (an uncached alias of main memory). The home's request is marked as
+    # a drain and must run before the clear, which waits for the old read.
+    await b.request(32, 0x4000, 3)
+    await b.step(axi_arready=1)
+    await b.step(axi_arready=0, rst=1)
+    await b.step(rst=0)
+    for _ in range(3):
+        s = await b.step(req_valid=1, req_id=34, req_addr=0x0, req_size=3)
+        assert not s["req_ready"] and not int(dut.o_tag_clear_req.value)
+    await b.request(6, 0x80000040, 6, drain=True)
+    await b.step(req_valid=0, req_drain=0, axi_arready=1)
+    await b.step(axi_arready=0)
+    await b.read_response(6, 0x1234)
+    s = await b.step()
+    assert not int(dut.o_tag_clear_req.value)
+    await b.read_response(32, 0x55)
+    await b.step()
+    await clear()
+
+    # A done still high from the handshake before (a short reset): the new
+    # request waits for it to fall, so the old answer cannot serve it.
+    await b.step(rst=1, tag_clear_done=1)
+    await b.step(rst=0)
+    for _ in range(4):
+        s = await b.step(req_valid=1, req_id=1, req_addr=0x100, req_size=3)
+        assert not int(dut.o_tag_clear_req.value) and not s["req_ready"]
+    await b.step(tag_clear_done=0)
+    await b.step()
+    await clear(busy=3)

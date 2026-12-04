@@ -9408,6 +9408,38 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         description="VCU118 NIC, SPI flash and executable SRAM peripherals",
     ),
+    "soc_bram_tags": CocotbRunConfig(
+        python_test_module="cocotb_tests.axi.test_soc_bram_tags",
+        hdl_toplevel_module="soc_top",
+        description=(
+            "RVY capability tags of the low block RAM: the 16-byte access, clearing "
+            "by every other write of either RAM port, reset, and refusal elsewhere"
+        ),
+        # Every case needs RVY; the two RVY jobs run it.
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "-GENABLE_CACHED_TIER=1",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "--assert",
+        ),
+    ),
+    "soc_bram_tags_split_clock": CocotbRunConfig(
+        python_test_module="cocotb_tests.axi.test_soc_bram_tags",
+        hdl_toplevel_module="soc_top",
+        description="RVY tag clear across resets with separate CPU and SoC clocks: a second "
+        "reset in each phase of the first one's sweep and request",
+        include_in_pytest=False,
+        extra_env=(
+            ("COCOTB_TEST_FILTER", "split_clock_resets_clear_every_tag"),
+            ("FROST_SOC_SPLIT_CLOCK", "1"),
+        ),
+        verilator_extra_args=(
+            "-GASYNC_CPU_CLOCK=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "--assert",
+        ),
+    ),
     "soc_axil": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_axil",
         hdl_toplevel_module="soc_top",
@@ -9501,6 +9533,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         "DDR reset cancellation, reordered fill and write-back IDs, fill progress, "
         "local read order, throughput, errors and stalls",
     ),
+    "soc_axi_slave_rvy": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_soc_axi_slave",
+        hdl_toplevel_module="soc_axi_slave",
+        verilator_extra_args=(
+            "--assert",
+            "-GLOCAL_USER_ENABLE=1",
+            "-GRVY=1",
+            "-GUSER_BITS=4",
+            '"-GLOCAL_CAP_BYTES=64\'h40000"',
+        ),
+        extra_env=(("FROST_AXI_SLAVE_TAGS", "1"),),
+        include_in_pytest=False,
+        description="FROST AXI decode with capability tags: a held write beat keeps its "
+        "upper dword, strobes and tags while the next beat is offered",
+    ),
     "cpu_memory_fabric": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",
         hdl_toplevel_module="cpu_memory_fabric",
@@ -9567,6 +9614,31 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Unified CPU AXI master with per-request packet matching, independent "
             "backpressure, response errors, ID ownership and reset draining"
+        ),
+    ),
+    "cpu_axi_master_tag_clear": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_cpu_axi_master",
+        hdl_toplevel_module="cpu_axi_master",
+        unit_shard="f",
+        verilator_extra_args=(
+            "--assert",
+            "-GTAG_CLEAR=1",
+            "-GRVY=1",
+            "-GCTAG_IDS=32",
+            "-GUSER_BITS=4",
+        ),
+        extra_env=(
+            (
+                "COCOTB_TEST_FILTER",
+                "(tag_clear_orders_the_reset_epochs|tags_ride_wuser_and_reach_only_an_okay_cache_read"
+                "|a_stalled_tagged_read_keeps_its_tags)$",
+            ),
+            ("FROST_AXI_MASTER_TAG_CLEAR", "1"),
+        ),
+        description=(
+            "CPU AXI master's tag-clear handshake: after a reset the request waits "
+            "for the old epoch's responses and only their drain leaves before done; "
+            "with RVY also the line tags on the user bits"
         ),
     ),
     "cpu_uncached_adapter": CocotbRunConfig(

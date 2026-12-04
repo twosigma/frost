@@ -169,6 +169,9 @@ module frost_hart #(
     input logic [DATA_BYTES*8-1:0] i_data_resp_data,
     input logic [1:0] i_data_resp_status,
     input logic i_data_resp_ok,
+    // RVY: the tag lanes of a capability-width uncached access.
+    output logic [DATA_BYTES/16-1:0] o_data_req_wctag,
+    input logic [DATA_BYTES/16-1:0] i_data_resp_ctag = '0,
 
     // Uncached instruction fetch, from the uncached fetch provider.
     output logic o_fetch_req_valid,
@@ -1159,6 +1162,23 @@ module frost_hart #(
     assign cut_capture_addr = '0;
   end
 
+  // RVY: the capability-width uncached access, between the core and the
+  // uncached adapter. With the read or write handoff
+  // of the access: that it is capability-width, a store's upper dword and
+  // the tag to store; with the read response: the upper dword and the tag.
+  // The address is 16-byte aligned and inside the low block RAM: the core
+  // faults every other uncached capability-width access before it reaches
+  // here (the device windows refuse it).
+  // Not driven yet: the core's queues do not send a capability-width access
+  // to the uncached port, so the three request signals are tied off here.
+  logic uncached_read_cap, uncached_write_cap, uncached_write_tag;
+  logic [63:0] uncached_write_hi, uncached_read_hi;
+  logic uncached_read_tag;
+  assign uncached_read_cap  = 1'b0;
+  assign uncached_write_cap = 1'b0;
+  assign uncached_write_hi  = '0;
+  assign uncached_write_tag = 1'b0;
+
   cpu_uncached_adapter #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
@@ -1204,7 +1224,15 @@ module frost_hart #(
       .i_resp_valid(i_data_resp_valid),
       .i_resp_rdata(i_data_resp_data),
       .i_resp_status(i_data_resp_status),
-      .i_resp_ok(i_data_resp_ok)
+      .i_resp_ok(i_data_resp_ok),
+      .i_read_cap(uncached_read_cap),
+      .o_read_hi(uncached_read_hi),
+      .o_read_tag(uncached_read_tag),
+      .i_write_cap(uncached_write_cap),
+      .i_write_hi(uncached_write_hi),
+      .i_write_tag(uncached_write_tag),
+      .o_req_wctag(o_data_req_wctag),
+      .i_resp_ctag(i_data_resp_ctag)
   );
 `ifndef SYNTHESIS
   always @(posedge i_clk) begin

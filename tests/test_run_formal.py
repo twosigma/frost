@@ -3527,6 +3527,12 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "bram_window_tags.sby",
+        "RVY tags of the uncached BRAM window: a row returns the last tag written, "
+        "a clear wins its row and a sweep precedes done",
+        tasks=("bram_tags_prove", "bram_tags_bmc", "bram_tags_cover"),
+    ),
+    FormalTarget(
         "rvy_tag_table_pma.sby",
         "The PMA map with and without an RVY tag table: cached memory ends at the "
         "table, no PMA check passes inside it, and the Svpbmt alias and the "
@@ -9620,6 +9626,11 @@ SBY_TASKS = [
         "tagctl_mutant_fresh_cover",
         "RVY: a tag line started clear, not read back, violates them.",
     ),
+    ("bmc_rvy_table_1g", "RVY: the PMA map with a tag table, 1 GiB."),
+    ("bmc_rvy_table_2g", "RVY: the PMA map with a tag table, 2 GiB."),
+    ("bmc_rvy_ext_1g", "RVY: the PMA map with external tags, 1 GiB."),
+    ("bmc_no_rvy_1g", "The PMA map without RVY, 1 GiB."),
+    ("bmc_no_rvy_2g", "The PMA map without RVY, 2 GiB."),
     ("tagctl_open_e2e_prove", "RVY: every tag controller property, unbounded."),
     (
         "tagctl_open_fair_e2e_prove",
@@ -9655,11 +9666,6 @@ SBY_TASKS = [
         "tagctl_open_full_prove",
         "RVY: the safety set at the shipped 128 lines per tag line.",
     ),
-    ("bmc_rvy_table_1g", "RVY: the PMA map with a tag table, 1 GiB."),
-    ("bmc_rvy_table_2g", "RVY: the PMA map with a tag table, 2 GiB."),
-    ("bmc_rvy_ext_1g", "RVY: the PMA map with external tags, 1 GiB."),
-    ("bmc_no_rvy_1g", "The PMA map without RVY, 1 GiB."),
-    ("bmc_no_rvy_2g", "The PMA map without RVY, 2 GiB."),
     (
         "sail_bounds_kind_prove",
         "RVY: integrity and bounds decode equal generated Sail.",
@@ -9679,6 +9685,12 @@ SBY_TASKS = [
     ),
     ("sail_cu_g3_prove", "RVY: the same through the capability unit, unbounded."),
     ("sail_cu_g3_cover", "RVY: the capability unit harness reaches a completion."),
+    ("bram_tags_prove", "RVY: BRAM window tag rows, unbounded."),
+    ("bram_tags_bmc", "RVY: BRAM window tag rows, bounded."),
+    (
+        "bram_tags_cover",
+        "RVY: a BRAM window tag set, cleared by the other port and swept.",
+    ),
     ("bmc64", "Bounded check with 64-byte lines"),
     ("mutant_cover", "A mutated reference is distinguishable from the design"),
     ("bmc_mshr8", "Bounded check with eight miss-status slots"),

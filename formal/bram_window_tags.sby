@@ -1,0 +1,47 @@
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+# The tag store of the uncached BRAM window with eight granules in four rows
+# of two, so that a sweep is four cycles: the rule is per granule, and the
+# rows, the row write-back and its bypass are all exercised at that size.
+
+[tasks]
+bram_tags_prove proof
+bram_tags_bmc bounded
+bram_tags_cover reach
+
+[options]
+proof: mode prove
+proof: depth 16
+proof: aigsmt boolector
+bounded: mode bmc
+bounded: depth 40
+reach: mode cover
+reach: depth 40
+
+[engines]
+proof: abc pdr
+bounded: abc bmc3
+reach: smtbmc boolector
+
+[script]
+read -formal -sv bram_window_tags.sv
+chparam -set MEM_SIZE_BYTES 128 -set ROW_TAGS 2 bram_window_tags
+hierarchy -top bram_window_tags
+script free_undefined.ys
+prep -top bram_window_tags
+
+[files]
+../hw/rtl/soc_top/bram_window_tags.sv
+free_undefined.ys

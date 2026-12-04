@@ -18,6 +18,7 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+from config import RVY
 
 
 class Bench:
@@ -60,6 +61,9 @@ class Bench:
             "req_prot",
             "req_wdata",
             "req_wstrb",
+            "read_hi",
+            "read_tag",
+            "req_wctag",
         )
         s = {n: int(getattr(self.dut, "o_" + n).value) for n in names}
         request = tuple(
@@ -99,6 +103,11 @@ class Bench:
             resp_valid=0,
             resp_rdata=0,
             resp_status=0,
+            read_cap=0,
+            write_cap=0,
+            write_hi=0,
+            write_tag=0,
+            resp_ctag=0,
         )
         await self.step(rst=0)
 
@@ -444,3 +453,141 @@ async def test_pending_read_under_write_turnover(dut: Any) -> None:
     assert (await b.step())["idle"]
     assert waited >= turns
     dut._log.info("Pending read launched and drained after %d write turnovers", waited)
+
+
+CAP_LO = 0x1122_3344_5566_7788
+CAP_HI = 0x99AA_BBCC_DDEE_F00F
+MASK64 = (1 << 64) - 1
+
+
+@cocotb.test(skip=not RVY)
+async def capability_store_is_one_sixteen_byte_request(dut: Any) -> None:
+    """Check that a capability store is one 16-byte beat with its tag on the granule's lane."""
+    b = Bench(dut)
+    await b.reset()
+    for granule in range(4):
+        for tag in (1, 0):
+            addr = 0x2000 + 0x40 + 16 * granule
+            s = await b.step(
+                write_enable=1,
+                write_addr=addr,
+                write_size=3,
+                write_device=0,
+                write_cap=1,
+                write_data=CAP_LO,
+                write_hi=CAP_HI,
+                write_tag=tag,
+                write_strb=0xFF,
+            )
+            assert s["write_ready"]
+            # The payload inputs change after the handoff; the request must not.
+            s = await b.step(
+                write_enable=0, write_cap=0, write_hi=0, write_tag=0, write_data=0
+            )
+            for _ in range(3):
+                assert s["req_valid"] and s["req_write"]
+                assert (s["req_addr"], s["req_size"], s["req_cache"]) == (addr, 4, 2)
+                assert s["req_wstrb"] == 0xFFFF << (16 * granule)
+                assert (s["req_wdata"] >> (128 * granule)) & ((1 << 128) - 1) == (
+                    CAP_HI << 64
+                ) | CAP_LO
+                assert s["req_wctag"] == tag << granule
+                assert s["write_inflight"] and not s["write_done"]
+                s = await b.step()
+            await b.step(req_ready=1)
+            for _ in range(2):
+                s = await b.step(req_ready=0)
+                assert not s["req_valid"] and s["write_inflight"]
+            await b.step(resp_valid=1)
+            s = await b.step(resp_valid=0)
+            assert s["write_done"] and s["write_status"] == 0
+    assert (await b.step())["idle"]
+
+
+@cocotb.test(skip=not RVY)
+async def other_stores_never_carry_a_tag(dut: Any) -> None:
+    """Check that a store that is not capability-width has no tag, whatever the tag input."""
+    b = Bench(dut)
+    await b.reset()
+    # A capability store queued behind a dword store: each keeps its own form.
+    await b.step(
+        write_enable=1,
+        write_addr=0x2048,
+        write_size=3,
+        write_device=0,
+        write_cap=0,
+        write_data=CAP_LO,
+        write_hi=CAP_HI,
+        write_tag=1,
+        write_strb=0xFF,
+    )
+    await b.step(write_addr=0x2060, write_cap=1, write_tag=1)
+    s = await b.step(write_enable=0, write_cap=0, write_tag=0, req_ready=1)
+    assert s["req_valid"] and s["req_write"] and s["req_addr"] == 0x2048
+    assert s["req_size"] == 3 and s["req_wctag"] == 0
+    assert s["req_wstrb"] == 0xFF << 8
+    await b.step(req_ready=0)
+    await b.step(resp_valid=1)
+    s = await b.step(resp_valid=0, req_ready=1)
+    assert s["req_valid"] and s["req_write"] and s["req_addr"] == 0x2060
+    assert s["req_size"] == 4 and s["req_wctag"] == 1 << 2
+    assert s["req_wstrb"] == 0xFFFF << 32
+    await b.step(req_ready=0)
+    await b.step(resp_valid=1)
+    await b.step(resp_valid=0)
+    assert (await b.step())["idle"]
+
+
+@cocotb.test(skip=not RVY)
+async def capability_load_returns_both_dwords_and_the_tag(dut: Any) -> None:
+    """Check that a capability load is one 16-byte read; its tag needs an OKAY response."""
+    b = Bench(dut)
+    await b.reset()
+    line = sum((0x1000 + lane) << (64 * lane) for lane in range(8))
+    for granule in range(4):
+        # (tag lanes returned, status, tag expected)
+        for ctag, status, expect in (
+            (1 << granule, 0, 1),
+            (0xF ^ (1 << granule), 0, 0),
+            (0xF, 2, 0),
+            (0xF, 3, 0),
+        ):
+            addr = 0x2000 + 0x80 + 16 * granule
+            s = await b.step(
+                read_enable=1, read_addr=addr, read_size=3, read_device=0, read_cap=1
+            )
+            assert s["read_ready"]
+            s = await b.step(read_enable=0, read_cap=0, read_addr=0)
+            # Held whole from the handoff to the response: the read slot shows
+            # busy on every cycle, as it does for a dword read.
+            for _ in range(3):
+                assert s["req_valid"] and not s["req_write"]
+                assert (s["req_addr"], s["req_size"], s["req_cache"]) == (addr, 4, 2)
+                assert not s["read_ready"] and not s["read_valid"]
+                s = await b.step()
+            await b.step(req_ready=1)
+            for _ in range(2):
+                s = await b.step(req_ready=0)
+                assert not s["read_ready"] and not s["read_valid"]
+            await b.step(
+                resp_valid=1, resp_rdata=line, resp_status=status, resp_ctag=ctag
+            )
+            s = await b.step(resp_valid=0, resp_status=0, resp_ctag=0)
+            assert s["read_valid"] and s["read_status"] == status
+            assert s["read_data"] == 0x1000 + 2 * granule
+            assert s["read_hi"] == 0x1000 + 2 * granule + 1
+            assert s["read_tag"] == expect
+            assert not s["read_ready"]
+            await b.step(read_resp_ready=1)
+            await b.step(read_resp_ready=0)
+    # A dword read of the same place returns no upper half and no tag.
+    await b.step(read_enable=1, read_addr=0x2088, read_size=3, read_device=0)
+    s = await b.step(read_enable=0, req_ready=1)
+    assert s["req_valid"] and s["req_size"] == 3
+    await b.step(req_ready=0)
+    await b.step(resp_valid=1, resp_rdata=line, resp_ctag=0xF)
+    s = await b.step(resp_valid=0, resp_ctag=0)
+    assert s["read_valid"] and s["read_data"] == 0x1001
+    assert s["read_hi"] == 0 and s["read_tag"] == 0
+    await b.step(read_resp_ready=1)
+    assert (await b.step(read_resp_ready=0))["idle"]

@@ -74,7 +74,8 @@ module cpu_top #(
     parameter bit MISALIGNED_HW = 1'b0,
     parameter bit ENABLE_COHERENCE = 1'b0,
     parameter int unsigned AXI_ID_BITS = 6,
-    parameter int unsigned AXI_USER_BITS = 1,
+    // RVY needs a user bit for each 16 bytes of a beat (see EXTERNAL_TAGS).
+    parameter int unsigned AXI_USER_BITS = riscv_pkg::RVY ? L2_LINE_BYTES / 16 : 1,
     parameter logic [2:0] AXI_MEMORY_PROT = 3'b011,
     // Register stages on every channel between the hart and the cluster
     // memory (see cpu_top/README.md). 0 connects them directly.
@@ -92,7 +93,15 @@ module cpu_top #(
     // stored tags at a reset, so the memory side must clear them before the
     // CPU leaves reset: a tag it keeps is a valid capability to the software
     // that runs next. Without RVY it has no effect.
-    parameter bit EXTERNAL_TAGS = 1'b0
+    parameter bit EXTERNAL_TAGS = 1'b0,
+    // RVY: the SoC behind the AXI port keeps capability tags that a CPU reset
+    // must clear (FROST's low block RAM). 1 builds the handshake that orders
+    // the clear between the bus transactions of the reset epochs: after each
+    // reset, when every response owed from before it has returned,
+    // o_tag_clear_req rises, and no request leaves the port until
+    // i_tag_clear_done answers (four-phase; cpu_axi_master TAG_CLEAR). 0, for
+    // a memory side with nothing to clear, builds none of it.
+    parameter bit TAG_CLEAR_HANDSHAKE = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -185,7 +194,10 @@ module cpu_top #(
     input logic [L2_LINE_BYTES*8-1:0] i_axi_rdata,
     input logic [1:0] i_axi_rresp,
     input logic i_axi_rlast,
-    input logic [AXI_USER_BITS-1:0] i_axi_ruser
+    input logic [AXI_USER_BITS-1:0] i_axi_ruser,
+    // RVY (TAG_CLEAR_HANDSHAKE), in the clock domain of the AXI port.
+    output logic o_tag_clear_req,
+    input logic i_tag_clear_done = 1'b0
 );
   // With RESET_NEXT, local reset registers load i_rst_next and track i_rst so the CPU and the SoC DMA bridge
   // discard outstanding transactions together. The children load their own leaves directly in this mode when
@@ -307,8 +319,11 @@ module cpu_top #(
     // RVY is on when FROST_RVY is defined, so a defined 0 would build RVY.
     if (riscv_pkg::RvyDefine != 1)
       $fatal(1, "cpu_top: define FROST_RVY as 1 for RVY, or leave it undefined");
-    if (riscv_pkg::RVY && EXTERNAL_TAGS && AXI_USER_BITS < L2_LINE_BYTES / 16)
-      $fatal(1, "cpu_top: external RVY tags need AXI_USER_BITS >= L2_LINE_BYTES/16");
+    // The user bits carry a tag per 16 bytes of a beat: a line's tags in the
+    // external setup, and in both setups the tag of the hart's
+    // capability-width uncached access.
+    if (riscv_pkg::RVY && AXI_USER_BITS < L2_LINE_BYTES / 16)
+      $fatal(1, "cpu_top: RVY tags need AXI_USER_BITS >= L2_LINE_BYTES/16");
     // riscv_pkg ends cached memory at the tag table from the define
     // FROST_RVY_EXTERNAL_TAGS, and EXTERNAL_TAGS places the tag controller
     // that owns the table: the two must name the same setup.
@@ -428,6 +443,8 @@ module cpu_top #(
   logic data_resp_valid;
   logic [1:0] data_resp_status;
   logic data_resp_ok;
+  // RVY: the tag lanes of a capability-width uncached access.
+  logic [L2_LINE_BYTES/16-1:0] data_req_wctag, data_resp_ctag;
   logic low_req_valid, low_req_ready, low_req_id;
   logic [riscv_pkg::PhysAddrBits-1:0] low_req_addr;
   logic low_resp_valid, low_resp_id, low_resp_error;
@@ -966,6 +983,8 @@ module cpu_top #(
       .i_data_resp_data(data_resp_data),
       .i_data_resp_status(data_resp_status),
       .i_data_resp_ok(data_resp_ok),
+      .o_data_req_wctag(data_req_wctag),
+      .i_data_resp_ctag(data_resp_ctag),
       .o_fetch_req_valid(low_req_valid),
       .i_fetch_req_ready(low_req_ready),
       .o_fetch_req_addr(low_req_addr),
@@ -999,7 +1018,8 @@ module cpu_top #(
       .AXI_USER_BITS(AXI_USER_BITS),
       .AXI_MEMORY_PROT(AXI_MEMORY_PROT),
       .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
-      .EXTERNAL_TAGS(EXTERNAL_TAGS)
+      .EXTERNAL_TAGS(EXTERNAL_TAGS),
+      .TAG_CLEAR_HANDSHAKE(TAG_CLEAR_HANDSHAKE)
   ) cluster_memory (
       .i_coherent_d_valid(cm_d_valid),
       .o_coherent_d_ready(cm_d_ready),
@@ -1064,6 +1084,10 @@ module cpu_top #(
       .o_data_resp_data(data_resp_data),
       .o_data_resp_status(data_resp_status),
       .o_data_resp_ok(data_resp_ok),
+      .i_data_req_wctag(data_req_wctag),
+      .o_data_resp_ctag(data_resp_ctag),
+      .o_tag_clear_req,
+      .i_tag_clear_done,
       .i_fetch_req_valid(low_req_valid),
       .o_fetch_req_ready(low_req_ready),
       .i_fetch_req_addr(low_req_addr),

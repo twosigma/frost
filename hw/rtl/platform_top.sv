@@ -443,13 +443,18 @@ module platform_top #(
   // RVY tag setup of FROST's own SoC (cpu_top EXTERNAL_TAGS): the define
   // FROST_RVY_EXTERNAL_TAGS=1 selects the external setup, in which the
   // behavioral DDR stores the tags that leave cpu_top on WUSER. The AXI
-  // user width then holds one tag per 16 bytes of a line.
+  // user width then holds one tag per 16 bytes of a line. Either setup needs
+  // that width: the hart's capability-width access of the low block RAM
+  // carries its tag on the user bit of its granule's lane.
 `ifdef FROST_RVY_EXTERNAL_TAGS
   localparam bit ExternalTags = riscv_pkg::RVY && (`FROST_RVY_EXTERNAL_TAGS != 0);
 `else
   localparam bit ExternalTags = 1'b0;
 `endif
-  localparam int unsigned AxiUserBits = ExternalTags ? L2_LINE_BYTES / 16 : 1;
+  localparam int unsigned AxiUserBits = riscv_pkg::RVY ? L2_LINE_BYTES / 16 : 1;
+  // RVY: the handshake that clears the low block RAM's capability tags
+  // after a CPU reset, between the CPU's AXI master and the SoC.
+  logic tag_clear_req, tag_clear_done;
   logic [AxiUserBits-1:0] axi_awuser;
   logic axi_wvalid;
   logic axi_wready;
@@ -530,7 +535,8 @@ module platform_top #(
       .RESET_NEXT(1'b1),
       .RESET_ASYNC(1'b0),
       .AXI_USER_BITS(AxiUserBits),
-      .EXTERNAL_TAGS(ExternalTags)
+      .EXTERNAL_TAGS(ExternalTags),
+      .TAG_CLEAR_HANDSHAKE(riscv_pkg::RVY)
   ) cpu (
       .i_clk(cpu_clk),
       .i_rst(cpu_rst),
@@ -619,7 +625,9 @@ module platform_top #(
       .i_axi_rdata(axi_rdata),
       .i_axi_rresp(axi_rresp),
       .i_axi_rlast(axi_rlast),
-      .i_axi_ruser(axi_ruser)
+      .i_axi_ruser(axi_ruser),
+      .o_tag_clear_req(tag_clear_req),
+      .i_tag_clear_done(tag_clear_done)
   );
 
   soc_top #(
@@ -937,6 +945,8 @@ module platform_top #(
       .o_axi_rdata(axi_rdata),
       .o_axi_rresp(axi_rresp),
       .o_axi_rlast(axi_rlast),
-      .o_axi_ruser(axi_ruser)
+      .o_axi_ruser(axi_ruser),
+      .i_tag_clear_req(tag_clear_req),
+      .o_tag_clear_done(tag_clear_done)
   );
 endmodule : platform_top
