@@ -132,6 +132,14 @@ endpoints. Composition through delayed links remains open, as do CPU-side
 contracts and four-way replacement. The composition currently covers 64-byte
 home lines only; 32-byte home-line composition remains open.
 
+The `coherence_l1d_link` work now has unbounded request/completion routing
+proofs through the production shared links with one, two and three register
+stages. Environment, metadata, ownership and request proofs precede routing;
+the larger link configurations also prove their register and arbiter facts
+in a separate stage. The joint snapshot and L1D-interface premise proofs are
+still pending, so this routing result does not yet close delayed-link
+composition.
+
 The earlier 32-byte home-line snapshot induction failure at
 `p_snap_op_wb_2` was a reset-reachable bug in `coherence_l1d`
 (`look_snapshot_valid_q` and `look_valid_q` were not invalidated on

@@ -63,6 +63,53 @@ SBY_VERSION_TIMEOUT_S = 10
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("coherence_l1d_link", "s1_env_prove"): 450,
+    ("coherence_l1d_link", "s1_metadata_prove"): 450,
+    ("coherence_l1d_link", "s1_owned_prove"): 2400,
+    ("coherence_l1d_link", "s1_request_prove"): 450,
+    ("coherence_l1d_link", "s1_ring_prove"): 300,
+    ("coherence_l1d_link", "s1_routing_prove"): 2100,
+    ("coherence_l1d_link", "s1_prove"): 3600,
+    ("coherence_l1d_link", "s1_atomic_cover"): 600,
+    ("coherence_l1d_link", "s1_ordinary_cover"): 600,
+    ("coherence_l1d_link", "s1_absorbed_cover"): 600,
+    ("coherence_l1d_link", "s1_other_cover"): 600,
+    ("coherence_l1d_link", "s1_line_cover"): 600,
+    ("coherence_l1d_link", "s1_error_cover"): 600,
+    ("coherence_l1d_link", "s1_amo_cover"): 600,
+    ("coherence_l1d_link", "s1_endpoints_cover"): 600,
+    ("coherence_l1d_link", "s2_env_prove"): 450,
+    ("coherence_l1d_link", "s2_metadata_prove"): 450,
+    ("coherence_l1d_link", "s2_owned_prove"): 2400,
+    ("coherence_l1d_link", "s2_request_prove"): 450,
+    ("coherence_l1d_link", "s2_ring_prove"): 300,
+    ("coherence_l1d_link", "s2_channel_prove"): 1200,
+    ("coherence_l1d_link", "s2_routing_prove"): 2100,
+    ("coherence_l1d_link", "s2_prove"): 3600,
+    ("coherence_l1d_link", "s2_atomic_cover"): 600,
+    ("coherence_l1d_link", "s2_ordinary_cover"): 600,
+    ("coherence_l1d_link", "s2_absorbed_cover"): 600,
+    ("coherence_l1d_link", "s2_other_cover"): 600,
+    ("coherence_l1d_link", "s2_line_cover"): 600,
+    ("coherence_l1d_link", "s2_error_cover"): 600,
+    ("coherence_l1d_link", "s2_amo_cover"): 600,
+    ("coherence_l1d_link", "s2_endpoints_cover"): 600,
+    ("coherence_l1d_link", "s3_env_prove"): 450,
+    ("coherence_l1d_link", "s3_metadata_prove"): 450,
+    ("coherence_l1d_link", "s3_owned_prove"): 2400,
+    ("coherence_l1d_link", "s3_request_prove"): 450,
+    ("coherence_l1d_link", "s3_ring_prove"): 300,
+    ("coherence_l1d_link", "s3_channel_prove"): 1200,
+    ("coherence_l1d_link", "s3_routing_prove"): 2100,
+    ("coherence_l1d_link", "s3_prove"): 3600,
+    ("coherence_l1d_link", "s3_atomic_cover"): 600,
+    ("coherence_l1d_link", "s3_ordinary_cover"): 600,
+    ("coherence_l1d_link", "s3_absorbed_cover"): 600,
+    ("coherence_l1d_link", "s3_other_cover"): 600,
+    ("coherence_l1d_link", "s3_line_cover"): 600,
+    ("coherence_l1d_link", "s3_error_cover"): 600,
+    ("coherence_l1d_link", "s3_amo_cover"): 600,
+    ("coherence_l1d_link", "s3_endpoints_cover"): 600,
     ("coherence_l1d", "coh_l1d_local_cover"): 660,
     ("coherence_l1d", "coh_l1d_stream_prove"): 3000,
     ("zvkt_vtox", "move128_prove"): 120,
@@ -1051,6 +1098,59 @@ FORMAL_TARGETS = [
         "coherence_home_serial.sby",
         "Atomic probe exclusion and checked-SC probe identity for all eight L1D identities.",
         tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "coherence_l1d_link.sby",
+        "Home premises at eight L1D endpoints across registered channels.",
+        tasks=(
+            "s1_env_prove",
+            "s1_metadata_prove",
+            "s1_owned_prove",
+            "s1_request_prove",
+            "s1_ring_prove",
+            "s1_routing_prove",
+            "s1_prove",
+            "s1_atomic_cover",
+            "s1_ordinary_cover",
+            "s1_absorbed_cover",
+            "s1_other_cover",
+            "s1_line_cover",
+            "s1_error_cover",
+            "s1_amo_cover",
+            "s1_endpoints_cover",
+            "s2_env_prove",
+            "s2_metadata_prove",
+            "s2_owned_prove",
+            "s2_request_prove",
+            "s2_ring_prove",
+            "s2_channel_prove",
+            "s2_routing_prove",
+            "s2_prove",
+            "s2_atomic_cover",
+            "s2_ordinary_cover",
+            "s2_absorbed_cover",
+            "s2_other_cover",
+            "s2_line_cover",
+            "s2_error_cover",
+            "s2_amo_cover",
+            "s2_endpoints_cover",
+            "s3_env_prove",
+            "s3_metadata_prove",
+            "s3_owned_prove",
+            "s3_request_prove",
+            "s3_ring_prove",
+            "s3_channel_prove",
+            "s3_routing_prove",
+            "s3_prove",
+            "s3_atomic_cover",
+            "s3_ordinary_cover",
+            "s3_absorbed_cover",
+            "s3_other_cover",
+            "s3_line_cover",
+            "s3_error_cover",
+            "s3_amo_cover",
+            "s3_endpoints_cover",
+        ),
     ),
     FormalTarget(
         "coherence_l1d_home.sby",
@@ -2963,9 +3063,83 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    (
+        "s3_error_cover",
+        "Reach DMA error completion, another DMA grant and SC with 3 link stages.",
+    ),
+    (
+        "s2_error_cover",
+        "Reach DMA error completion, another DMA grant and SC with 2 link stages.",
+    ),
+    (
+        "s1_error_cover",
+        "Reach DMA error completion, another DMA grant and SC with 1 link stages.",
+    ),
+    (
+        "s3_line_cover",
+        "Reach LR, zero grants and twin installation with 3 link stages.",
+    ),
+    (
+        "s2_line_cover",
+        "Reach LR, zero grants and twin installation with 2 link stages.",
+    ),
+    (
+        "s1_line_cover",
+        "Reach LR, zero grants and twin installation with 1 link stages.",
+    ),
+    ("s3_channel_prove", "Prove link register and arbiter invariants with 3 stages."),
+    ("s2_channel_prove", "Prove link register and arbiter invariants with 2 stages."),
+    ("s3_ring_prove", "Verify exact FIFO lookup arithmetic for 3 link stages."),
+    ("s2_ring_prove", "Verify exact FIFO lookup arithmetic for 2 link stages."),
+    ("s1_ring_prove", "Verify exact FIFO lookup arithmetic for 1 link stages."),
     ("bmc_vector", "Bounded check with vector support."),
     ("bmc_vector_registered", "Bounded check with registered vector classes."),
     ("cover_vector", "Reach witnesses with vector support."),
+    ("s1_env_prove", "Prove the connected home input contracts with 1 link stages."),
+    ("s1_metadata_prove", "Prove packet metadata with 1 link stages."),
+    ("s1_owned_prove", "Prove read and local ownership with 1 link stages."),
+    ("s1_request_prove", "Prove endpoint request classes with 1 link stages."),
+    ("s1_routing_prove", "Prove request and completion routing with 1 link stages."),
+    (
+        "s1_prove",
+        "Prove the L1D home premises and their link transfer with 1 link stages.",
+    ),
+    ("s1_atomic_cover", "Reach the atomic premise cases with 1 link stages."),
+    ("s1_ordinary_cover", "Reach the ordinary premise cases with 1 link stages."),
+    ("s1_absorbed_cover", "Reach the absorbed premise cases with 1 link stages."),
+    ("s1_other_cover", "Reach the other premise cases with 1 link stages."),
+    ("s1_amo_cover", "Reach the amo premise cases with 1 link stages."),
+    ("s1_endpoints_cover", "Reach the endpoints premise cases with 1 link stages."),
+    ("s2_env_prove", "Prove the connected home input contracts with 2 link stages."),
+    ("s2_metadata_prove", "Prove packet metadata with 2 link stages."),
+    ("s2_owned_prove", "Prove read and local ownership with 2 link stages."),
+    ("s2_request_prove", "Prove endpoint request classes with 2 link stages."),
+    ("s2_routing_prove", "Prove request and completion routing with 2 link stages."),
+    (
+        "s2_prove",
+        "Prove the L1D home premises and their link transfer with 2 link stages.",
+    ),
+    ("s2_atomic_cover", "Reach the atomic premise cases with 2 link stages."),
+    ("s2_ordinary_cover", "Reach the ordinary premise cases with 2 link stages."),
+    ("s2_absorbed_cover", "Reach the absorbed premise cases with 2 link stages."),
+    ("s2_other_cover", "Reach the other premise cases with 2 link stages."),
+    ("s2_amo_cover", "Reach the amo premise cases with 2 link stages."),
+    ("s2_endpoints_cover", "Reach the endpoints premise cases with 2 link stages."),
+    ("s3_env_prove", "Prove the connected home input contracts with 3 link stages."),
+    ("s3_metadata_prove", "Prove packet metadata with 3 link stages."),
+    ("s3_owned_prove", "Prove read and local ownership with 3 link stages."),
+    ("s3_request_prove", "Prove endpoint request classes with 3 link stages."),
+    ("s3_routing_prove", "Prove request and completion routing with 3 link stages."),
+    (
+        "s3_prove",
+        "Prove the L1D home premises and their link transfer with 3 link stages.",
+    ),
+    ("s3_atomic_cover", "Reach the atomic premise cases with 3 link stages."),
+    ("s3_ordinary_cover", "Reach the ordinary premise cases with 3 link stages."),
+    ("s3_absorbed_cover", "Reach the absorbed premise cases with 3 link stages."),
+    ("s3_other_cover", "Reach the other premise cases with 3 link stages."),
+    ("s3_amo_cover", "Reach the amo premise cases with 3 link stages."),
+    ("s3_endpoints_cover", "Reach the endpoints premise cases with 3 link stages."),
     ("pending_cover", "Reach a pending zero twin excluding a prefetch."),
     (
         "pending_bmc",
@@ -5993,6 +6167,30 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 }
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
+    ("coherence_l1d_link", "s1_line_cover"): 320,
+    ("coherence_l1d_link", "s1_error_cover"): 400,
+    ("coherence_l1d_link", "s2_line_cover"): 320,
+    ("coherence_l1d_link", "s2_error_cover"): 400,
+    ("coherence_l1d_link", "s3_line_cover"): 320,
+    ("coherence_l1d_link", "s3_error_cover"): 400,
+    ("coherence_l1d_link", "s1_atomic_cover"): 160,
+    ("coherence_l1d_link", "s1_ordinary_cover"): 260,
+    ("coherence_l1d_link", "s1_absorbed_cover"): 260,
+    ("coherence_l1d_link", "s1_other_cover"): 260,
+    ("coherence_l1d_link", "s1_amo_cover"): 240,
+    ("coherence_l1d_link", "s1_endpoints_cover"): 640,
+    ("coherence_l1d_link", "s2_atomic_cover"): 160,
+    ("coherence_l1d_link", "s2_ordinary_cover"): 260,
+    ("coherence_l1d_link", "s2_absorbed_cover"): 260,
+    ("coherence_l1d_link", "s2_other_cover"): 260,
+    ("coherence_l1d_link", "s2_amo_cover"): 240,
+    ("coherence_l1d_link", "s2_endpoints_cover"): 640,
+    ("coherence_l1d_link", "s3_atomic_cover"): 160,
+    ("coherence_l1d_link", "s3_ordinary_cover"): 260,
+    ("coherence_l1d_link", "s3_absorbed_cover"): 260,
+    ("coherence_l1d_link", "s3_other_cover"): 260,
+    ("coherence_l1d_link", "s3_amo_cover"): 240,
+    ("coherence_l1d_link", "s3_endpoints_cover"): 640,
     ("coherence_l1d_grant", "prefetch_cover"): 64,
     ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 64,
     ("axi_coherent_bridge", "cover_soc"): 60,
@@ -8413,6 +8611,15 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; the five prove stages preserve undefined values",
         {
             "atomic_cover ordinary_cover absorbed_cover other_cover endpoints_cover": [
+                "abc",
+                "opt -keepdc -mux_bool -fine",
+            ],
+        },
+    ),
+    "coherence_l1d_link": (
+        "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; every prove stage preserves undefined values",
+        {
+            "s1_atomic_cover s1_ordinary_cover s1_absorbed_cover s1_other_cover s1_line_cover s1_error_cover s1_amo_cover s1_endpoints_cover s2_atomic_cover s2_ordinary_cover s2_absorbed_cover s2_other_cover s2_line_cover s2_error_cover s2_amo_cover s2_endpoints_cover s3_atomic_cover s3_ordinary_cover s3_absorbed_cover s3_other_cover s3_line_cover s3_error_cover s3_amo_cover s3_endpoints_cover": [
                 "abc",
                 "opt -keepdc -mux_bool -fine",
             ],
@@ -16596,6 +16803,247 @@ def test_l1d_home_composition_contract() -> None:
         assert "chformal -assert -remove" in script
         assert not any(line.startswith("chformal -assert2assume") for line in script)
         assert f"select -assert-count {count} t:$check r:FLAVOR=cover %i" in script
+
+
+def test_l1d_link_composition_contract() -> None:
+    """Preserve CPU traffic and prove every home premise across each link depth."""
+    root = Path(__file__).resolve().parents[1]
+    harness = (root / "formal/coherence_l1d_link_formal.sv").read_text()
+    unit = (root / "formal/coherence_l1d_link_unit.sv").read_text()
+    properties = "\n".join(
+        path.read_text() for path in (root / "formal").glob("coherence_l1d_link_*.svh")
+    )
+    assert not re.search(r"\bassume\s*\(", harness + properties)
+    direct = (root / "formal/coherence_l1d_home_formal.sv").read_text()
+    direct_connections = set(re.findall(r"\.(i_[a-z_]+)\s*\(\s*\1\s*\)", direct))
+    for port in direct_connections:
+        assert re.search(rf"\.{port}\s*\(\s*{port}\s*\)", harness), port
+    for name, value in {
+        "CACHE_BYTES": 64,
+        "WAYS": 1,
+        "TAG_BITS": 2,
+        "MISSES": 8,
+        "HOME_CACHE_BYTES": 128,
+        "HOME_WAYS": 1,
+        "HOME_LINE_BYTES": 64,
+        "STREAM_PREFETCH": 1,
+        "ZERO_LINE": 1,
+        "FULL_LINE": 1,
+        "PREFETCH_PORT": 1,
+        "GRANT_LAUNCH": 1,
+        "COVER_MODE": 0,
+    }.items():
+        assert re.search(rf"\.{name}\s*\(\s*{value}\s*\)", harness), name
+    assert re.search(r"\.WITHDRAW_ABSORBED_W\s*\(\s*LINK_STAGES\s*!=\s*0\s*\)", harness)
+    assert "dma_d_q.wdata <= i_dma_data" in harness
+    assert "i_dma_write ? i_dma_mask" in harness
+    assert (
+        "dma_c_q.status <= home_g.error ? coherence_pkg::Error : coherence_pkg::Consumed;"
+        in harness
+    )
+    assert '`include "coherence_link.sv"' in unit
+    assert "COHERENCE_LINK_PROOF" not in unit
+    for channel, kind in (
+        ("d", 1),
+        ("c", 1),
+        ("p", 1),
+        ("r", 0),
+        ("w", 2),
+        ("wa", 0),
+        ("g", 0),
+        ("u", 0),
+    ):
+        match = re.search(
+            rf"coherence_link\s*#\(([^;]*?)\)\s*link_{channel}\s*\(", harness, re.S
+        )
+        assert match is not None, channel
+        params = match.group(1)
+        assert re.search(r"\.STAGES\s*\(\s*LINK_STAGES\s*\)", params)
+        assert re.search(rf"\.KIND\s*\(\s*{kind}\s*\)", params)
+        if channel == "p":
+            assert re.search(r"\.CREDITS\s*\(\s*1\s*\)", params)
+    assert "gen_ep_links" not in harness
+    for name, channel in (("l1d_demands", "d"), ("l1d_completions", "c")):
+        match = re.search(
+            rf"coherence_d_arbiter\s*#\(([^;]*?)\)\s*{name}\s*\(([^;]*)\);",
+            harness,
+            re.S,
+        )
+        assert match is not None, name
+        params, ports = match.groups()
+        assert re.search(r"\.PORTS\s*\(\s*L1dMisses\s*\)", params)
+        assert re.search(r"\.HOLD_VALID\s*\(\s*1\s*\)", params)
+        if channel == "d":
+            assert re.search(r"\.BYPASS_IDLE\s*\(\s*1\s*\)", params)
+        for port, signal in (
+            ("i_valid", f"l1d_{channel}_valid"),
+            ("o_ready", f"l1d_{channel}_ready"),
+            ("i_payload", f"l1d_{channel}"),
+            ("o_valid", f"merged_{channel}_valid"),
+            ("i_ready", f"merged_{channel}_ready"),
+            ("o_payload", f"merged_{channel}"),
+        ):
+            assert re.search(rf"\.{port}\s*\(\s*{signal}\s*\)", ports), (name, port)
+        match = re.search(rf"\)\s*link_{channel}\s*\(([^;]*)\);", harness, re.S)
+        assert match is not None
+        for port, signal in (
+            ("i_valid", f"merged_{channel}_valid"),
+            ("o_ready", f"merged_{channel}_ready"),
+            ("i_payload", f"merged_{channel}"),
+            ("o_valid", f"linked_{channel}_valid"),
+            ("i_ready", f"linked_{channel}_ready"),
+            ("o_payload", f"linked_{channel}"),
+        ):
+            assert re.search(rf"\.{port}\s*\(\s*{signal}\s*\)", match.group(1)), port
+        assert re.search(
+            rf"\.i_valid\s*\(\s*\{{\s*dma_{channel}_valid,\s*linked_{channel}_valid\s*\}}\s*\)",
+            harness,
+        )
+    for depth in (1, 2, 3):
+        scripts = {
+            stage: formal_task_config(
+                "coherence_l1d_link",
+                f"s{depth}_{stage}_prove" if stage else f"s{depth}_prove",
+            )["[script]"]
+            for stage in ("env", "metadata", "owned", "request", "ring", "routing", "")
+            + (("channel",) if depth > 1 else ())
+        }
+        assert (
+            len(
+                {
+                    next(line for line in script if line.startswith("read_slang "))
+                    for script in scripts.values()
+                }
+            )
+            == 1
+        )
+        for script in scripts.values():
+            assert "select -assert-count 23 t:$check r:FLAVOR=assume %i" in script
+            read = next(line for line in script if line.startswith("read_slang "))
+            assert f"-GLINK_STAGES={depth}" in read and "-DL1D_HOME_PROOF" in read
+            assert not any(
+                line.startswith(("connect ", "cutpoint ", "delete -input"))
+                for line in script
+            )
+        conversions = {
+            stage: [
+                line for line in script if line.startswith("chformal -assert2assume")
+            ]
+            for stage, script in scripts.items()
+        }
+        assert conversions["env"] == conversions["ring"] == []
+        assert "chformal -assume -remove" in scripts["ring"]
+        assert "select -assert-count 0 t:$check r:FLAVOR=assume %i" in scripts["ring"]
+        assert len(conversions["owned"]) == 1
+        assert conversions["metadata"] == conversions["owned"]
+        assert len(conversions[""]) == 5
+        if depth == 1:
+            assert conversions["routing"] == conversions[""][:4]
+        else:
+            assert conversions["channel"] == conversions[""][:4]
+            assert conversions["routing"][:4] == conversions[""][:4]
+            assert len(conversions["routing"]) == 5
+            selected = next(
+                line
+                for line in scripts["channel"]
+                if line.startswith("chformal -assert -remove")
+            )
+            assert set(conversions["routing"][4].split()[2:]) == {
+                token for token in selected.split() if token.startswith("c:")
+            }
+            assert (
+                "select -assert-min 75 t:$check r:FLAVOR=assert %i"
+                in scripts["channel"]
+            )
+            # The joint consumer uses the union of channel and routing results.
+            assert set(conversions["routing"][4].split()[2:]).issubset(
+                set(conversions[""][4].split()[2:])
+                | {
+                    "c:gen_sc_home_owner*.p_route_home_class",
+                    "c:gen_route_links.p_route_d_reset",
+                    "c:gen_route_links.p_route_c_reset",
+                    "c:gen_route_links.p_route_d_ring",
+                    "c:gen_route_links.p_route_c_ring",
+                    "c:gen_route_links.gen_pipe*.p_route_g_opcode",
+                    "c:gen_route_links.gen_pipe*.p_route_g_packet",
+                    "c:gen_route_links.gen_endpoint*.gen_completion_key.*",
+                }
+            )
+        assert conversions[""][:1] == conversions["owned"]
+        assert conversions["request"] == conversions[""][:2]
+        for stage, index in (("owned", 1), ("metadata", 2), ("request", 3)):
+            removal = next(
+                line
+                for line in scripts[stage]
+                if line.startswith("chformal -assert -remove")
+            )
+            expected = {token for token in removal.split() if token.startswith("c:")}
+            if stage == "metadata":
+                expected.remove("c:p_route_probe_format")
+            assert set(conversions[""][index].split()[2:]) == expected
+        # Acquisition flags depend on snapshots and remain joint-proof targets.
+        assert all("c:p_route_owner_meta" not in line for line in conversions[""])
+        routing_targets = next(
+            line
+            for line in scripts["routing"]
+            if line.startswith("chformal -assert -remove")
+        ).split()
+        assert set(conversions[""][4].split()[2:]) == {
+            token for token in routing_targets if token.startswith("c:")
+        }
+        assert (
+            "select -assert-min 300 t:$check r:FLAVOR=assert %i" in scripts["routing"]
+        )
+        assert "select -assert-min 200 t:$check r:FLAVOR=assert %i" in scripts[""]
+        for conversion in conversions[""]:
+            assert "p_snap_" not in conversion
+            for target in (
+                "p_sc_grant_wb",
+                "p_sc_atomic_probe",
+                "p_sc_checked_identity",
+                "p_route_l1d_",
+            ):
+                assert target not in conversion
+        for name, count in {
+            "*p_sc_grant_wb": 2,
+            "p_sc_atomic_probe": 1,
+            "p_sc_checked_identity": 1,
+            "p_route_probe_format": 1,
+            "*p_route_l1d_*": 11,
+        }.items():
+            assert (
+                f"select -assert-count {count} c:{name} t:$check %i r:FLAVOR=assert %i"
+                in scripts[""]
+            )
+        for stage, count in (
+            ("env", 9),
+            ("metadata", 19 + 2 * depth),
+            ("ring", 2 + 2 * depth),
+            ("owned", 50),
+            ("request", 31),
+        ):
+            assert (
+                f"select -assert-count {count} t:$check r:FLAVOR=assert %i"
+                in scripts[stage]
+            )
+        for profile, count in (
+            ("atomic", 3),
+            ("ordinary", 3),
+            ("absorbed", 3),
+            ("other", 2),
+            ("line", 3),
+            ("error", 3),
+            ("amo", 2),
+            ("endpoints", 2),
+        ):
+            script = formal_task_config(
+                "coherence_l1d_link", f"s{depth}_{profile}_cover"
+            )["[script]"]
+            assert "chformal -assert -remove" in script
+            assert not any(
+                line.startswith("chformal -assert2assume") for line in script
+            )
+            assert f"select -assert-count {count} t:$check r:FLAVOR=cover %i" in script
 
 
 def test_l1d_grant_cases_complete() -> None:
