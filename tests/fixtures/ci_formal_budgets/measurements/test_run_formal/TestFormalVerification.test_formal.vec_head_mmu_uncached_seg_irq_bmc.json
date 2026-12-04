@@ -1,11 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_uncached_seg_irq_bmc]": {
-    "seconds": 296.36,
-    "source": "local-vector-reservations",
+    "seconds": 307,
+    "source": "local-vector-merged",
     "previous_measurements": [
       {
         "seconds": 126.21,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 296.36,
+        "source": "local-vector-reservations"
       }
     ]
   }

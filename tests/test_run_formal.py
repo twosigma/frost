@@ -83,7 +83,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "uncached_irq_bmc"): 960,
     ("vec_head_mmu", "uncached_seg_bmc"): 600,
     ("vec_head_mmu", "uncached_seg_fault_bmc"): 900,
-    ("vec_head_mmu", "uncached_seg_irq_bmc"): 660,
+    ("vec_head_mmu", "uncached_seg_irq_bmc"): 720,
     ("vec_head_mmu", "uncached_cover"): 1000,
     ("vec_head_mmu", "run_hold_cover"): 1200,
     ("vec_head_mmu", "reuse_evict_bmc"): 600,

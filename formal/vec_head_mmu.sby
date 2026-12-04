@@ -97,7 +97,7 @@ uncached_fault_bmc: timeout 960
 uncached_irq_bmc: timeout 960
 uncached_seg_bmc: timeout 600
 uncached_seg_fault_bmc: timeout 900
-uncached_seg_irq_bmc: timeout 660
+uncached_seg_irq_bmc: timeout 720
 uncached_cover: timeout 1000
 run_hold_prove: timeout 60
 run_hold_cover: timeout 1200

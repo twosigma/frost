@@ -28,10 +28,11 @@
   allocation in its cycle. A table entry younger than that point may stay
   live and unretired for the cycle after the flush and is then freed, as
   the table frees a flushed entry (formal/vec_vmt_formal.sv proves that
-  lifecycle, with the entry keeping its tag). Addresses and
-  ranges are confined to four pages. Each scalar index keeps one address,
-  while a vector range can change until published and after index reuse. The sequence starts anywhere, so tags wrap within a few
-  frames. Two scalar and two table entries (D, V) keep the bounded check
+  lifecycle, with the entry keeping its tag). Scalar addresses and vector
+  page numbers use their full physical widths. An entry's address or range
+  may change until publication and after index reuse. The sequence starts
+  anywhere, so tags wrap within a few frames. Two scalar and two table
+  entries (D, V) keep the bounded check
   tractable; the rule is per pair, and both sizes still give an older and a
   younger neighbour and index reuse.
 
