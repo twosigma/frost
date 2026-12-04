@@ -1007,6 +1007,8 @@ specialization, registration, shard membership and allowances.
 
 The store lookup bank job allows 250 minutes. Its task allowances plus
 10 minutes for setup total 190 minutes, below 80% of the job limit. The
+four array-progress tasks have a separate 215-minute job; their 160 minutes
+of runner allowances plus setup use 170 minutes, also below 80%. The
 AMO other C2b job allows 180 minutes for 141 minutes of task allowances and
 setup, also below 80%. Fast checks enforce both margins. The
 `bmc_amo_other_home_state` limit is 960 seconds against a 420.50-second

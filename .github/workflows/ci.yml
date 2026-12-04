@@ -1678,9 +1678,15 @@ jobs:
             budget_convention: allowances
             pytest_filter: coherence_home_coh_home_ and fast
             timeout_minutes: 290
+          # Keep array progress separate so both sets of runner allowances
+          # fit with setup below 80% of their job limits.
+          - shard: Coherence array progress
+            budget_convention: allowances
+            pytest_filter: coherence_array_progress
+            timeout_minutes: 215
           - shard: Coherence store lookup banks
             budget_convention: measured
-            pytest_filter: coherence_array_progress or coherence_store_bank
+            pytest_filter: coherence_store_bank
             timeout_minutes: 250
           # The coherent array's equivalence with its reference array: one-way
           # and hit-port tasks in a 180-minute job; four-way block-RAM tasks

@@ -2490,6 +2490,9 @@ Name the file after the case, for example
 Reuse an existing source or add one named record in its own file under
 `fixtures/ci_formal_budgets/sources/`. Retained aggregate observations use one
 file per job under `fixtures/ci_formal_budgets/job_measurements/`.
+When refreshing a task, keep its earlier observations in an `observations`
+array in that record. Set `seconds` and `source` to the largest retained
+completed measurement so the policy check preserves the earlier margin.
 `ci_formal.load_formal_budgets()` assembles the same `sources`, `measurements`
 and `job_measurements` dictionaries used by the policy checks and rejects
 duplicate record keys across files. No shared index or merge driver is needed.

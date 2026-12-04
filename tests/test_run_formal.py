@@ -7945,6 +7945,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert grant_limit >= 2.2 * grant_ci_estimate_s
     for shard_name, minutes in (
         ("Coherence store lookup banks", 250),
+        ("Coherence array progress", 215),
         ("Store boundary AMO other C2b", 180),
         ("Coherence L1D full-line holds", 65),
         ("Coherence L1D data store payload", 55),
