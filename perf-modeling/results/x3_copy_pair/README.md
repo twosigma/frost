@@ -126,5 +126,34 @@ five periodic-only executions, mask `0x080`, shift 0, with the R5 software SHA
 and the existing identified image. The final checked exit must be 0.
 The old full-session files stay unchanged, and the new periodic series is kept
 separate. There is no need to reacquire dram_timing, steady or stride windows
-without DMA for this repair. `duty_validation.json` records the new simulation
-qualification and source identities when complete.
+without DMA for this repair. `duty_validation.json` records the completed
+qualification and source identities.
+
+## Qualification
+
+Three scaled executions of the session RTL passed all 18 periodic windows
+at latencies 38, 80 and 160. Each firmware interval covers the independently
+observed timer-request-to-normal-retirement interval, with matching interrupt
+counts and valid clock brackets. Reparsing only the executable's UART lines
+passes the same gates after removing every simulation observer record.
+
+| Latency | Maximum bound (cycles/interrupt) | Maximum window duty | Maximum steady duty | Minimum reserve against 0.5% |
+| --- | ---: | ---: | ---: | ---: |
+| 38 | 297.600 | 0.2130% | 0.2271% | 54.59% |
+| 80 | 323.000 | 0.2329% | 0.2464% | 50.71% |
+| 160 | 299.667 | 0.2142% | 0.2286% | 54.27% |
+
+The shortest L38 stride window contains an interrupt. All windows have zero
+refused starts. The schedule remains 2,048 bytes every 131,072 cycles;
+the strict 0.5% window gate and 0.4% steady qualification gate are unchanged.
+
+Six nonperiodic program selections have identical loaded segments before
+and after the repair. Clean reference builds also reproduce both retained
+native programs, including entry points and BSS extents. Full and periodic-only
+programs build at scales 0 and 3. This change modifies no RTL.
+
+Validation also passed 117 directed tests, the main fast suite
+(5,185 passed, 3 skipped), both model fast tests, all pre-commit hooks,
+and the operator script syntax and six acceptance/rejection fixtures.
+These checks qualify acquisition software. Fresh native periodic duty and
+the calibration work above remain required.
