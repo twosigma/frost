@@ -11,7 +11,7 @@ the operator session.
 
 The source logs and executables remain in the operator's original
 `perfcapture_u08/runs` directory. `audit.json` binds every retained input by
-SHA-256 and can be regenerated with the tracked tool:
+SHA-256. Reproduce the audit with the tracked tool:
 
 ```sh
 ./scripts/frost.py run python3 perf-modeling/tools/audit_capture_session.py   <session-directory-mounted-in-the-worktree> --out /tmp/capture-audit.json
