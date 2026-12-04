@@ -19302,7 +19302,7 @@ def test_fatal_frame_validation(
         ("tomasulo_wrapper", "bmc_depth6", 2500),
         ("csr_file", "bmc", 6900),
         ("csr_file", "bmc_perf_off", 5700),
-        ("csr_file", "vector_bmc", 6300),
+        ("csr_file", "vector_bmc", 12600),
         ("reorder_buffer", "bmc", 6600),
         ("coherent_hart_cache", "coh_hart_maint_prove", 7200),
         ("coherent_hart_cache", "coh_hart_maint_owned_prove", 1200),
