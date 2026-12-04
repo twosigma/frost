@@ -11,6 +11,10 @@ cover line64 covers basic_covers
 zero_cover line64 covers store_inputs twin_covers
 hit_cover line64 covers atomic_inputs hit_covers
 buffer_cover line64 covers store_inputs buffer_covers
+cover_32 line32 covers basic_covers
+zero_cover_32 line32 covers store_inputs zero32_covers
+hit_cover_32 line32 covers atomic_inputs hit_covers
+buffer_cover_32 line32 covers store_inputs buffer_covers
 
 [options]
 matches: mode prove
@@ -26,6 +30,7 @@ covers: mode cover
 covers: vcd_sim on
 basic_covers: depth 22
 twin_covers: depth 28
+zero32_covers: depth 28
 hit_covers: depth 32
 buffer_covers: depth 40
 owned_prove: timeout 600
@@ -34,6 +39,7 @@ snapshot: timeout 2400
 theorem: timeout 1200
 basic_covers: timeout 600
 twin_covers: timeout 600
+zero32_covers: timeout 600
 hit_covers: timeout 1800
 buffer_covers: timeout 1200
 
@@ -80,10 +86,14 @@ covers: chformal -assert -remove
 # Cover tasks split the witnesses by the inputs they need. A trained
 # stream takes longer than these bounds; the scalar model's prefetch_cover
 # reaches a prefetch installation.
-basic_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_go_load c:c_go_lr c:c_go_amo c:c_go_sc c:c_gl_pair_other %u %u %u %u %d
-basic_covers: select -assert-count 5 t:$check r:FLAVOR=cover %i
+cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_go_load c:c_go_lr c:c_go_amo c:c_go_sc c:c_gl_pair_other %u %u %u %u %d
+cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
+cover_32: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_go_load c:c_go_lr c:c_go_amo c:c_go_sc %u %u %u %d
+cover_32: select -assert-count 4 t:$check r:FLAVOR=cover %i
 twin_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_gl_twin_install %d
 twin_covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
+zero32_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_gl_zero32_install %d
+zero32_covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
 hit_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_gl_grant_hit %d
 hit_covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
 buffer_covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_gl_full_buffer c:c_gl_wrap_pair %u %d

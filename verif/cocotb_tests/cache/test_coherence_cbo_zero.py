@@ -314,7 +314,7 @@ async def cbo_zero_twin_waits_for_live_writeback(dut: Any) -> None:
 
     With 32-byte home lines, look-ahead may acquire a cbo.zero twin once its
     conflict snapshot is valid. Hold a dirty eviction of the upper sector in
-    wb_live, warm all four store-buffer slots with an unrelated address, stall
+    wb_live, warm every store-buffer slot with an unrelated address, stall
     the head store on an endpoint, and push cbo.zero. The twin allocation must
     not reuse the slot's previous conflict bits to launch GetMZero beside the
     live write-back.
@@ -357,7 +357,7 @@ async def cbo_zero_twin_waits_for_live_writeback(dut: Any) -> None:
     # Overwrite every store-buffer slot's address with an unrelated sector in a
     # different home set so stale snapshot bits would report no conflict.
     unrelated = 0x800030C0
-    for _ in range(4):
+    for _ in range(len(b.dut.hart.store_valid)):
         await b.store(unrelated, 0x11112222_33334444)
         await b.wait("o_pending_store", 0)
         await b.wait("o_write_inflight", 0)

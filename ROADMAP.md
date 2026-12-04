@@ -139,7 +139,8 @@ while leaving 64-byte builds unchanged, covered by the
 induction port to eight store records remains open for both home-line widths.
 The 32-byte chain has matching `owned_prove_32`, `match_prove_32`,
 `snapshot_prove_32` and `prove_32` stages on the eight-endpoint, one-way
-standalone model. Reset witnesses for that width remain to be added;
+standalone model. Reset witness tasks for that width have been added but
+remain to be run;
 four-way replacement, delayed links and home composition remain outside it.
 
 Unbounded proofs of the remaining eight-endpoint L1D control checks,

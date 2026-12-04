@@ -2035,7 +2035,7 @@ jobs:
           - shard: Coherence grant line ownership 32
             budget_convention: allowances
             pytest_filter: coherence_l1d_grant_line and _32
-            timeout_minutes: 115
+            timeout_minutes: 205
           - shard: Coherence grant histories
             budget_convention: allowances
             pytest_filter: coherence_grant_history and (pair_ or upper_zero_ or arrival_)

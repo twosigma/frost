@@ -336,6 +336,10 @@ always_ff @(posedge i_clk)
   if (!i_rst && active) begin
     // A twin installs its sector.
     c_gl_twin_install : cover (phase_q == UpdateWait && operation_q == TwinOp);
+    // With 32-byte home lines the upper zero record installs its own grant.
+    c_gl_zero32_install :
+    cover (HOME_LINE_BYTES == 32 && store_pop && operation_q == GrantOp &&
+        store_zero[store_head_index] && store_twin[store_head_index]);
     // A pending pair beside another live endpoint.
     c_gl_pair_other : cover (|(f_gl_pair_pending & f_gl_other_live));
     // A non-store grant whose lookup hits its sector.

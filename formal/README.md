@@ -719,8 +719,8 @@ sample so twins are checked too). With zero and full-line stores disabled each
 added term is constant, so the scalar tasks check the same assertions as
 before.
 
-Four cover tasks start the same model from reset. Each removes the
-assertions and ties some public inputs to constants: no probes, maintenance
+Four cover tasks for each home-line width start the same model from reset.
+Each removes the assertions and ties some public inputs to constants: no probes, maintenance
 or fatal stop, and every consumer ready. The ties narrow only the witness
 search; the proofs keep every input free. `cover` (22 frames) reaches the
 scalar load, LR, AMO and SC installation witnesses at steps 16, 16, 17 and 20
@@ -737,7 +737,7 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 
 | Task | Measured seconds | Peak GiB | Allowance seconds |
 | --- | --- | --- | --- |
-| `owned_prove` | pending | pending | 600 |
+| `owned_prove` | 272 | 0.86 | 600 |
 | `match_prove` | 74 | 0.35 | 180 |
 | `snapshot_prove` | pending | pending | 2,400 |
 | `prove` | pending | pending | 1,200 |
@@ -747,15 +747,19 @@ scalar model's `prefetch_cover` and `cover` reach those at steps 78 and 30.
 | `buffer_cover` | 204 | 1.00 | 1,200 |
 
 The completed match and cover tasks have more than 2.2 times their measured
-cost available. The three remaining inductions still need measurements on the
+cost available. The two remaining inductions still need measurements on the
 eight-record model; their former four-record receipts are excluded from the
 CI budget fixture. The dedicated 195-minute CI
 job reserves 8,580 seconds for these tasks and 600 for setup: 9,180 seconds,
 below its 9,360-second budget at 80%. The four 32-byte inductions have
-allowances of 900, 180, 2,400 and 1,200 seconds in a 115-minute job. Including
-setup they reserve 5,280 seconds, below 5,520 seconds at 80%. Their eight-record
-measurements and reset witnesses remain pending; four-record receipts are
-excluded from this branch's budget fixture.
+allowances of 900, 180, 2,400 and 1,200 seconds. Their four cover tasks have
+allowances of 600, 600, 1,800 and 1,200 seconds. The 205-minute job reserves
+9,480 seconds including setup, below 9,840 seconds at 80%. The 32-byte covers
+reach the four scalar grant installations, an upper zero record installing
+its own grant, a non-store grant hitting its sector, full occupancy and a
+zero pair spanning slots 7 and 0. That width has no pending two-sector grant
+or TwinOp: each sector acquires its own home line. Measurements and witnesses
+remain pending; four-record receipts are excluded from the budget fixture.
 
 The earlier 32-byte snapshot failure came from a reset-reachable bug:
 a twin allocation could leave look-ahead using stale conflict bits while a
@@ -765,7 +769,7 @@ invariants cover those twins. The 64-byte behavior is unchanged because its
 twins cannot use look-ahead. The closed-cluster regression
 `cbo_zero_twin_waits_for_live_writeback` exercises the race. The matching
 four-stage 32-byte induction chain now uses eight records; its proof results
-and reset witnesses remain pending.
+and the new reset witnesses remain pending.
 
 `coherence_grant_history` composes the production L1D, home, store buffer,
 arrays, endpoints and links for directed grant histories. The L1D has eight
@@ -920,6 +924,10 @@ container memory peak of each cover/BMC pair; exact byte counts are in
 | `matrix_w4_l32_s2` | 368 | 204 | 208 | 10.80 | 1,800 / 1,800 |
 | `matrix_w4_l64_s0` | 315 | 169 | 291 | 3.67 | 1,800 / 1,800 |
 | `matrix_w4_l64_s2` | 379 | 178 | 350 | 3.85 | 1,800 / 1,800 |
+
+The four 32-byte matrix rows above record runs before the look-ahead snapshot
+fix. Their eight cover/BMC tasks are queued for fresh measurements on that
+fix, and the earlier receipts are excluded from the CI budget fixture.
 
 Every cover reaches its complete history, and every paired byte check passes.
 The allowances exceed 2.2 times the measured runner durations. The `pending`,

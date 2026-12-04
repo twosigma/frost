@@ -134,9 +134,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "snapshot_prove_32"): 2400,
     ("coherence_l1d_grant_line", "prove_32"): 1200,
     ("coherence_l1d_grant_line", "cover"): 600,
+    ("coherence_l1d_grant_line", "cover_32"): 600,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
+    ("coherence_l1d_grant_line", "zero_cover_32"): 600,
     ("coherence_l1d_grant_line", "hit_cover"): 1800,
+    ("coherence_l1d_grant_line", "hit_cover_32"): 1800,
     ("coherence_l1d_grant_line", "buffer_cover"): 1200,
+    ("coherence_l1d_grant_line", "buffer_cover_32"): 1200,
     ("coherence_grant_history", "pair_cover"): 600,
     ("coherence_grant_history", "pair_bmc"): 1800,
     ("coherence_grant_history", "upper_zero_cover"): 600,
@@ -1096,9 +1100,13 @@ FORMAL_TARGETS = [
             "snapshot_prove_32",
             "prove_32",
             "cover",
+            "cover_32",
             "zero_cover",
+            "zero_cover_32",
             "hit_cover",
+            "hit_cover_32",
             "buffer_cover",
+            "buffer_cover_32",
         ),
     ),
     FormalTarget(
@@ -3370,7 +3378,10 @@ SBY_TASKS = [
         "Unbounded snapshot, store-record and twin-pair ownership on the combined grant model.",
     ),
     ("match_prove", "Registered read/store matches remain exact outside reset."),
-    ("match_prove_32", "Registered read/store matches remain exact with 32-byte home lines."),
+    (
+        "match_prove_32",
+        "Registered read/store matches remain exact with 32-byte home lines.",
+    ),
     (
         "owned_prove_32",
         "Unbounded read, local and owed-twin ownership on the 32-byte combined grant model.",
@@ -3382,6 +3393,19 @@ SBY_TASKS = [
     (
         "prove_32",
         "Unbounded grant ownership on the 32-byte combined grant model.",
+    ),
+    ("cover_32", "Reach scalar grant installations with 32-byte home lines."),
+    (
+        "zero_cover_32",
+        "Reach an upper zero record's own grant installation with 32-byte home lines.",
+    ),
+    (
+        "hit_cover_32",
+        "Reach a non-store grant hitting its sector with 32-byte home lines.",
+    ),
+    (
+        "buffer_cover_32",
+        "Reach eight occupied records and a zero pair across ring wrap with 32-byte home lines.",
     ),
     ("zero_cover", "Reach a cbo.zero twin installation on the combined grant model."),
     (
@@ -8136,7 +8160,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
         "Coherence grant line ownership": (8, 195),
-        "Coherence grant line ownership 32": (4, 115),
+        "Coherence grant line ownership 32": (8, 205),
         "Coherence grant histories": (6, 180),
         "Coherence grant ordering": (6, 180),
         "Coherence grant speculative": (6, 210),
@@ -16294,8 +16318,19 @@ def test_l1d_grant_induction_contract() -> None:
 def test_l1d_grant_line_induction_contract(suffix: str) -> None:
     """Require the combined-feature grant stages to share one model."""
     target = "coherence_l1d_grant_line"
-    proofs = tuple(name + suffix for name in ("owned_prove", "match_prove", "snapshot_prove", "prove"))
-    covers = {} if suffix else {"cover": 5, "zero_cover": 1, "hit_cover": 1, "buffer_cover": 2}
+    proofs = tuple(
+        name + suffix
+        for name in ("owned_prove", "match_prove", "snapshot_prove", "prove")
+    )
+    covers = {
+        name + suffix: count
+        for name, count in {
+            "cover": 4 if suffix else 5,
+            "zero_cover": 1,
+            "hit_cover": 1,
+            "buffer_cover": 2,
+        }.items()
+    }
     configs = {task: formal_task_config(target, task) for task in (*proofs, *covers)}
 
     def geometry(lines: list[str]) -> dict[str, str]:
