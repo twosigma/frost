@@ -155,8 +155,12 @@ module pc_tage_events_formal #(
       ref_sel[8]  = 1'b1;
       ref_next_pc = i_f1_collapsed_accept ? i_collapsed_btb_target : i_btb_target;
     end else begin
+      // Sequential fetch steps 8 bytes, except from the last word of a 32-byte
+      // fetch line (a short window), which steps 4 bytes to the next line's
+      // word 0.
       ref_sel[13] = 1'b1;
-      ref_next_pc = {o_pc[XLEN-1:2] + (XLEN - 2)'(2), 2'b00};
+      ref_next_pc = (&o_pc[4:2]) ? {o_pc[XLEN-1:2] + (XLEN - 2)'(1), 2'b00} :
+          {o_pc[XLEN-1:2] + (XLEN - 2)'(2), 2'b00};
     end
   end
 
