@@ -658,9 +658,9 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
       plru_hit_q <= 1'b0;
 `ifdef FORMAL
 `ifdef COHERENCE_ARRAY_BIMODAL_PROMOTE
-      // Reachable state on the real 16'hACE1 LFSR orbit (cycle 604, ten cycles
-      // before the first insert_lfsr_q[6:0] == 7'd0 promotion at cycle 614).
-      insert_lfsr_q <= 16'h77A1;
+      // First promotion state after 614 installations from the production seed.
+      // Idle cycles leave this sample unchanged until an insertion uses it.
+      insert_lfsr_q <= 16'h8780;
 `else
       insert_lfsr_q <= 16'hACE1;
 `endif
@@ -683,10 +683,11 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
       plru_hit_q <= select_valid && hit && !visit_q && !no_touch_q &&
           !(BIMODAL_INSERT && WAYS > 1 && select_nru[selected]);
       if (phase_q == Idle) init_done_q <= 1'b1;
-      insert_lfsr_q <= {
-        insert_lfsr_q[14:0],
-        insert_lfsr_q[15] ^ insert_lfsr_q[13] ^ insert_lfsr_q[12] ^ insert_lfsr_q[10]
-      };
+      if (update_fire && i_update_insert)
+        insert_lfsr_q <= {
+          insert_lfsr_q[14:0],
+          insert_lfsr_q[15] ^ insert_lfsr_q[13] ^ insert_lfsr_q[12] ^ insert_lfsr_q[10]
+        };
       // Each insertion follows its own lookup with no intervening lookup (the
       // same one-lookup-per-insert contract already assumed by set_q as the
       // NRU write address), and hit-port touches only set bits to 1. Tracking
