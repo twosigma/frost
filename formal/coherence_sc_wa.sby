@@ -63,7 +63,7 @@ memory_map -keepdc
 opt -keepdc
 covers: techmap
 covers: opt -fast -keepdc
-covers: abc
+covers: abc -exe "stdbuf -o0 yosys-abc"
 covers: opt -keepdc -mux_bool -fine
 covers: setundef -undriven -anyseq
 general_cover: techmap

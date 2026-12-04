@@ -8613,7 +8613,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; all four prove tasks stay in DONT_CARE_SAFE",
         {
             "sc_wa_s0_cover sc_wa_s1_cover sc_wa_s2_cover sc_wa_s3_cover": [
-                "abc",
+                'abc -exe "stdbuf -o0 yosys-abc"',
                 "opt -keepdc -mux_bool -fine",
             ],
         },
@@ -8643,7 +8643,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
                 "peepopt"
             ],
             "cover_conflict cover_pressure link_cover_pressure": [
-                "abc",
+                'abc -exe "stdbuf -o0 yosys-abc"',
                 "opt -keepdc -mux_bool -fine",
             ],
             "cover_wide": [
@@ -13783,7 +13783,7 @@ def test_store_home_cover_budgets() -> None:
             "setattr -unset keep",
             "techmap",
             "opt -fast -keepdc",
-            'abc -exe "stdbuf -o0 yosys-abc"' if task == "cover_wide" else "abc",
+            'abc -exe "stdbuf -o0 yosys-abc"',
             "opt -keepdc -mux_bool -fine",
             "setundef -undriven -anyseq",
             "select -assert-count 1 t:$check r:FLAVOR=cover %i",

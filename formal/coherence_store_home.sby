@@ -156,9 +156,9 @@ compact_covers: chformal -assert -remove
 compact_covers: setattr -unset keep
 compact_covers: techmap
 compact_covers: opt -fast -keepdc
-cover_conflict: abc
-cover_pressure: abc
-link_cover_pressure: abc
+cover_conflict: abc -exe "stdbuf -o0 yosys-abc"
+cover_pressure: abc -exe "stdbuf -o0 yosys-abc"
+link_cover_pressure: abc -exe "stdbuf -o0 yosys-abc"
 # Flush ABC replies to the interactive pipe before Yosys waits for them.
 cover_wide: abc -exe "stdbuf -o0 yosys-abc"
 compact_covers: opt -keepdc -mux_bool -fine

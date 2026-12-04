@@ -324,6 +324,12 @@ Its conservative measurement is 993 seconds (794 seconds wall) with a
 allow 4,800 seconds plus 600 for setup, below the 5,520-second budget at 80%
 of their 115-minute CI job.
 
+The four compact store-home covers and the four SC/write-allocate covers
+invoke the same ABC executable with unbuffered replies. The default
+interactive launch stalled before the solver started. This changes the
+process launch only; mapping commands, properties, assumptions and search
+depths remain unchanged.
+
 | CI job | Task allowances seconds | With setup seconds | Job minutes | Used |
 | --- | ---: | ---: | ---: | ---: |
 | Coherence L1D data store payload | 1800 | 2400 | 55 | 72.73% |
