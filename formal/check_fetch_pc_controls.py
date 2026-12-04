@@ -39,11 +39,12 @@ from test_yosys_equivalence import (  # noqa: E402
 from slang_frontend import top_cases, UNROLL_LIMIT  # noqa: E402
 
 
-def prove(mutation=False):
+def prove(mutation=False, external_tage_fold=False):
     """Prove the complete transition, including reset and inactive payloads."""
-    work = (
-        ROOT / "sim_build/fetch_pc_controls" / ("mutation" if mutation else "reference")
-    )
+    name = "mutation" if mutation else "reference"
+    if external_tage_fold:
+        name += "_external_fold"
+    work = ROOT / "sim_build/fetch_pc_controls" / name
     work.mkdir(parents=True, exist_ok=True)
     (unit,) = next(
         c.units for c in top_cases(ROOT) if c.name == "synthesis/generic/platform_top"
@@ -74,6 +75,7 @@ def prove(mutation=False):
                 [
                     "--top",
                     "if_stage",
+                    f"-GUSE_EXTERNAL_TAGE_FOLD={int(external_tage_fold)}",
                     "--no-synthesis-define",
                     "--no-proc",
                     "--best-effort-hierarchy",
@@ -145,6 +147,7 @@ def prove(mutation=False):
         assert rc == 0 and not witness.exists(), tail
     result = dict(
         reference=REFERENCE,
+        parameters={"USE_EXTERNAL_TAGE_FOLD": int(external_tage_fold)},
         source_sha256=hashes,
         paired_state_bits=paired,
         unmatched_gold=free_gold,
@@ -160,4 +163,6 @@ def prove(mutation=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--mutation", action="store_true")
-    prove(parser.parse_args().mutation)
+    parser.add_argument("--external-tage-fold", action="store_true")
+    args = parser.parse_args()
+    prove(args.mutation, args.external_tage_fold)

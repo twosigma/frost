@@ -1747,6 +1747,9 @@ may omit the served-word comparison because a mismatch selects the higher
 F1 resteer arm. Other child input values, request capture, and RAS updates are
 still compared. Its `--mutation` check reverses the span classification in the
 new qualifier and must produce a counterexample.
+Run `--external-tage-fold` to select the production CPU's external TAGE-fold
+setting; the default checks the IF module's internal-fold setting. Both retain
+the real PC controller and compare the inputs sent to every cut child.
 
 The PD/ID check is
 `check_pd_payload_equivalence.py`, which compares payload whenever its packet is

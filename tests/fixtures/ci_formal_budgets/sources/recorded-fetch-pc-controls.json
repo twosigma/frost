@@ -17,6 +17,26 @@
     "container_memory_limit_bytes": 13958643712,
     "container_image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
     "description": "Complete IF and PC transition equivalence, including reset and all exposed child inputs. All state is paired; a reversed span classification produces a counterexample.",
-    "container_memory_peak_bytes": 734695424
+    "container_memory_peak_bytes": 734695424,
+    "checker_revision": "2049491776a755ac348ce688b927b50619853514",
+    "production_external_fold": {
+      "reference": "0e1469953642bd1ccc16a1872f3443df3b4f76fa",
+      "parameters": {
+        "USE_EXTERNAL_TAGE_FOLD": 1
+      },
+      "source_sha256": {
+        "gold": "c4052dfda8420beaa5e1091228d265aee5750ad394162c120f16baa62bbf4237",
+        "gate": "f8a06c2f008a2be63a6ff59f13dcc68ab290f56dd1476f41db363168902bf87c"
+      },
+      "paired_state_bits": 1769,
+      "unmatched_gold": 0,
+      "unmatched_gate": 0,
+      "boundary_output_bits": 4222,
+      "proved": true,
+      "mutation_caught": true,
+      "complete_check_seconds": 48,
+      "container_memory_peak_bytes": 874799104,
+      "checker_sha256": "5aa476095aecf1a69f763ff00c64d493d51fdf0e0670b0d8fd0d3a92d78a8bdc"
+    }
   }
 }
