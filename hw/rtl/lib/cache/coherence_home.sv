@@ -262,6 +262,8 @@ module coherence_home #(
   logic tag_request_valid, tag_request_ready, row_request_valid, row_request_ready;
   logic update_request_valid, update_request_ready;
   logic probe_out_valid, ack_out_valid, result_valid, result_ready;
+  logic [RESULTS-1:0] result_selected, result_match;
+  logic result_take;
   logic [ADDR_WIDTH+29:0] probe_out;
   logic [ADDR_WIDTH+10:0] ack_out;
   coh_g_t result;
@@ -434,7 +436,7 @@ module coherence_home #(
   logic [(1<<TokenBits)-1:0] f_tag_owner, f_read_owner, f_update_owner;
   logic [(1<<TokenBits)-1:0][ADDR_WIDTH-1:0] f_tag_address;
   logic [RESULTS-1:0] f_engine_unpinned;
-  logic [RESULTS-1:0] f_engine_pinned, f_engine_initial_error;
+  logic [RESULTS-1:0] f_engine_pinned, f_engine_initial_error, f_engine_done;
   logic f_local_fatal, f_query_held;
   logic [COMPLETIONS-1:0] f_fill_waiting, f_fill_seated, f_fill_primary;
   always_comb begin
@@ -596,6 +598,8 @@ module coherence_home #(
       .o_put_busy(put_busy),
       .i_result_valid(result_valid && run),
       .o_result_ready(result_ready),
+      .o_result_match(result_match),
+      .i_result_take(result_take),
       .i_result(result),
       .o_g_valid,
       .i_g_ready,
@@ -609,13 +613,18 @@ module coherence_home #(
       .i_fill_waiting(f_fill_waiting),
       .i_fill_seated(f_fill_seated),
       .i_fill_primary(f_fill_primary),
-      .i_engine_busy(~engine_idle),
+      // An engine whose result was accepted spends one more cycle in Result
+      // (o_result_done), and a stop can hold it there while its slot takes
+      // its G. It has finished and owns nothing, so it is not busy here.
+      .i_engine_busy(~engine_idle & ~f_engine_done),
       .i_engine_unpinned(f_engine_unpinned),
       .i_engine_pinned(f_engine_pinned),
       .i_engine_initial_error(f_engine_initial_error),
       .i_engine_tid(engine_tid),
       .i_engine_addr(engine_addr),
       .i_query_held(f_query_held),
+      .i_f_engine_offer(engine_result),
+      .i_f_engine_result(engine_result_payload),
 `endif
       .o_u
   );
@@ -681,6 +690,7 @@ module coherence_home #(
         .o_initial_error(f_engine_initial_error[engine]),
         .o_read_owner(f_read_owner[engine]),
         .o_update_owner(f_update_owner[engine]),
+        .o_result_done(f_engine_done[engine]),
 `endif
         .o_fatal(engine_fatal[engine])
     );
@@ -744,19 +754,36 @@ module coherence_home #(
       engine_update_data[engine]
     };
   end
+  // The result handshake takes the offering engine's registered slot match
+  // (completions o_result_match), not the offered result's comparison with
+  // the slot table, so an engine's ready is its pick and its match: array
+  // data valid, engine offer, pick, match, ready. The completions check the
+  // match against the comparison on every presented result.
+  assign result_take = |(result_selected & result_match);
+  assign engine_result_ready = result_selected & result_match & {RESULTS{run}};
   coherence_d_arbiter #(
       .WIDTH(ADDR_WIDTH + 275),
       .PORTS(RESULTS),
-      .HOLD_VALID(1)
+      .HOLD_VALID(1),
+      // An idle arbiter hands the picked result to the completions on the
+      // cycle an engine offers it, so an idle grant register loads a quick
+      // result (offered with its arriving sector) on that edge, and the
+      // arbiter latches the result only when the completions stall it. Each
+      // engine's offer comes from its phase and the array's registered data
+      // valid, never from its result ready. The ready, formed from the
+      // offered result's slot match, loads one flop per engine
+      // (result_taken_q): each engine leaves Result on the next cycle, so
+      // the ready never reaches an engine's phase or write-data enables.
+      .BYPASS_IDLE(1)
   ) result_arbiter (
       .i_clk,
       .i_rst,
       .i_valid(engine_result),
-      .o_ready(engine_result_ready),
+      .o_ready(),
       .i_payload(engine_result_payload),
       .o_valid(result_valid),
-      .o_selected(),
-      .i_ready(result_ready && run),
+      .o_selected(result_selected),
+      .i_ready(result_take && run),
 `ifdef COHERENCE_HOME_CONTROL
       .i_service_stop(!run),
 `endif
@@ -2817,11 +2844,15 @@ module coherence_home #(
         assert (int'(reference_free_fills) > PREFETCH_RESERVE);
         if (array_state != coherence_pkg::Invalid) assert (reference_free_wbs >= 2);
       end
-      // A busy engine serves its slot's request.
+      // A busy engine serves its slot's request (until its result is
+      // accepted: in its last Result cycle the slot may already be gone).
       for (int engine = 0; engine < RESULTS; engine++)
       if (!engine_idle[engine]) begin
-        assert (int'(engine_tid[engine]) < COMPLETIONS &&
-            engine_opcode[engine] == waiting_opcode[CompletionBits'(engine_tid[engine])]);
+`ifdef COHERENCE_HOME_CONTROL
+        if (!f_engine_done[engine])
+`endif
+          assert (int'(engine_tid[engine]) < COMPLETIONS &&
+              engine_opcode[engine] == waiting_opcode[CompletionBits'(engine_tid[engine])]);
         assert (engine_prefetch_q[engine] == (engine_opcode[engine] == coherence_pkg::Prefetch));
         assert (engine_no_spec_q[engine] == no_spec_opcode(engine_opcode[engine]));
         assert (engine_cmo_q[engine] == coherence_pkg::is_cmo(engine_opcode[engine]));

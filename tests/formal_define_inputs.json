@@ -139,6 +139,7 @@
   "coherence_control:coh_arbiter_held_cover": [],
   "coherence_control:coh_arbiter_held_prove": [],
   "coherence_control:coh_arbiter_prove": [],
+  "coherence_control:coh_arbiter_result_prove": [],
   "coherence_control:coh_atomic_guard_prove": [],
   "coherence_control:coh_atomic_guard_sources_prove": [],
   "coherence_control:coh_atomic_pair_prove": [],

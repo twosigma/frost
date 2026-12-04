@@ -110,6 +110,13 @@ module coherence_home_completions #(
     output logic o_put_busy,
     input logic i_result_valid,
     output logic o_result_ready,
+    // Per engine, registered: the slot the engine serves is issued, owns its
+    // buffer and holds no result, so a result the engine offers matches its
+    // slot (o_result_ready's value for that result). The home accepts a
+    // result as i_result_take, the offering engine's match, rather than
+    // from the offered result's slot comparison.
+    output logic [RESULT_SLOTS-1:0] o_result_match,
+    input logic i_result_take,
     input logic [ADDR_WIDTH+274:0] i_result,
     output logic o_g_valid,
     input logic i_g_ready,
@@ -130,6 +137,9 @@ module coherence_home_completions #(
     input logic [RESULT_SLOTS-1:0][5:0] i_engine_tid,
     input logic [RESULT_SLOTS-1:0][ADDR_WIDTH-1:0] i_engine_addr,
     input logic i_query_held,
+    // Each engine's result offer and payload, for the match invariant.
+    input logic [RESULT_SLOTS-1:0] i_f_engine_offer,
+    input logic [RESULT_SLOTS-1:0][ADDR_WIDTH+274:0] i_f_engine_result,
 `endif
     output logic [ADDR_WIDTH+14:0] o_u
 );
@@ -279,7 +289,7 @@ module coherence_home_completions #(
   assign result = i_result;
   assign accept_request = i_d_valid && o_d_ready;
   assign accept_work = o_work_valid && i_work_ready;
-  assign accept_result = i_result_valid && o_result_ready;
+  assign accept_result = i_result_valid && i_result_take;
   assign accept_grant = o_g_valid && i_g_ready;
   // The forward buffer is free from its G until the next forward.
   assign o_forward_ready = !i_fatal_stop && !buffer_live_q[ForwardBuffer];
@@ -519,6 +529,34 @@ module coherence_home_completions #(
   end
   assign result_matches = result_opcode_ok && |result_nodes;
   assign o_result_ready = result_matches;
+  // An engine's match, registered from the slot state and the dispatch: the
+  // engine is dispatched this cycle, or some slot names the engine's buffer,
+  // is issued, owns it and holds no result. An engine serves one slot from
+  // its dispatch until its result is taken (an engine dispatched with a
+  // known error offers on the next cycle, hence the dispatch term), and
+  // offers nothing on the cycle after its result is taken (result_taken_q),
+  // so the one-cycle lag of the clear never meets an offer; the result
+  // carries that slot's identity, tid and address. The checks below hold
+  // acceptance equal to the comparison.
+  logic [RESULT_SLOTS-1:0] result_match_q, result_match_next;
+  always_comb begin
+    result_match_next = '0;
+    for (int engine = 0; engine < int'(RESULT_SLOTS); engine++)
+    if (accept_work && work_buffer_q == ResultBits'(engine)) result_match_next[engine] = 1'b1;
+    for (int engine = 0; engine < int'(RESULT_SLOTS); engine++)
+    for (int slot = 0; slot < int'(SLOTS); slot++)
+    if (buffer_index_q[slot] == BufferBits'(engine) && issued_q[slot] && buffer_owned_q[slot] &&
+        !result_valid_q[slot])
+      result_match_next[engine] = 1'b1;
+  end
+  always_ff @(posedge i_clk) result_match_q <= i_rst ? '0 : result_match_next;
+  assign o_result_match = result_match_q;
+  // The slot an accepted result names (its tid, which acceptance makes a
+  // live slot's).
+  logic [SLOTS-1:0] result_take_slot;
+  for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_result_take
+    assign result_take_slot[slot] = accept_result && result_slot == SlotBits'(slot);
+  end
   // The selected grant's endpoint is in Work with a matching result, so the
   // grant register alone presents G. Every G consumer applies the same reset.
   assign o_g_valid = grant_selected_q;
@@ -827,7 +865,7 @@ module coherence_home_completions #(
   // forward issues and pins its slot as a dispatch and a hit decision do.
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_release_hold
     assign handed_hold[slot] = handed_q[slot] ||
-        (i_result_valid && result_hit[slot] && work_identity[slot][8:7] == 2'd2);
+        (result_take_slot[slot] && work_identity[slot][8:7] == 2'd2);
     for (genvar older = 0; older < SLOTS; older++) begin : gen_older
       assign predecessors_hold[slot][older] = accept_request &&
           free_slot_index == SlotBits'(slot) ?
@@ -842,7 +880,7 @@ module coherence_home_completions #(
     assign issued_hold[slot] = (issued_q[slot] || dispatched || forwarded[slot]) && !retried;
     // A forwarded result carries no error.
     assign error_hold[slot] = forwarded[slot] ? 1'b0 :
-        i_result_valid && result_hit[slot] ? result.error : error_q[slot];
+        result_take_slot[slot] ? result.error : error_q[slot];
     // Wake, count and pin events take priority over release clearing.
     always_ff @(posedge i_clk) begin
       if (i_rst) begin
@@ -872,7 +910,7 @@ module coherence_home_completions #(
   // result and the buffer together.
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_result_state
     assign result_valid_hold[slot] = result_valid_q[slot] ||
-        (i_result_valid && result_hit[slot]) || forwarded[slot];
+        result_take_slot[slot] || forwarded[slot];
     assign buffer_owned_hold[slot] = (buffer_owned_q[slot] ||
         (accept_work && work_slot_q == SlotBits'(slot)) || forwarded[slot]) &&
         !(i_retry_valid && i_retry_tid == 6'(slot));
@@ -988,8 +1026,13 @@ module coherence_home_completions #(
           buffer_index_q[work_slot_q] <= BufferBits'(work_buffer_q);
         end
         // An engine's result goes to its slot's buffer, always an engine's.
+        // The buffer loads a presented result whatever its slot match while
+        // it holds no ready result: every reader waits for buffer_ready_q (a
+        // slot's result_valid_q), so the last such load, the accepting
+        // edge's, is the one read, and the enable leaves out the match.
         for (int index = 0; index < RESULT_SLOTS; index++) begin
-          if (accept_result && buffer_index_q[result_slot] == BufferBits'(index)) begin
+          if (i_result_valid && !buffer_ready_q[index] &&
+              buffer_index_q[result_slot] == BufferBits'(index)) begin
             buffer_q[index] <= {
               result.opcode, result.q, result.tid, result.addr, 256'b0, result.error
             };
@@ -1084,8 +1127,13 @@ module coherence_home_completions #(
           buffer_index_q[work_slot_q] <= BufferBits'(work_buffer_q);
         end
         // An engine's result goes to its slot's buffer, always an engine's.
+        // The buffer loads a presented result whatever its slot match while
+        // it holds no ready result: every reader waits for buffer_ready_q (a
+        // slot's result_valid_q), so the last such load, the accepting
+        // edge's, is the one read, and the enable leaves out the match.
         for (int index = 0; index < RESULT_SLOTS; index++) begin
-          if (accept_result && buffer_index_q[result_slot] == BufferBits'(index)) begin
+          if (i_result_valid && !buffer_ready_q[index] &&
+              buffer_index_q[result_slot] == BufferBits'(index)) begin
             buffer_q[index] <= {
               result.opcode, result.q, result.tid, result.addr, 256'b0, result.error
             };
@@ -1271,6 +1319,9 @@ module coherence_home_completions #(
         if (slot_prefetch[other] && live[other]) assert (!predecessors_q[slot][other]);
       end
       if (accept_result) assert (result_hit == SLOTS'(1) << result_slot);
+      // The registered match of the offering engine equals the offered
+      // result's comparison with the slot table.
+      if (i_result_valid) p_result_take_match : assert (i_result_take == result_matches);
       for (int slot = 0; slot < SLOTS; slot++)
       assert (result_hit[slot] == (result.tid == 6'(slot) && issued_q[slot] &&
           buffer_owned_q[slot] && !result_valid_q[slot] &&
@@ -1408,6 +1459,30 @@ module coherence_home_completions #(
   end
 `endif
 `ifdef COHERENCE_HOME_CONTROL
+  // Whenever an engine offers a result, its registered match equals the
+  // offered result's comparison with the slot table (what the slot match
+  // would accept), so the handshake on the match takes exactly the results
+  // the comparison takes.
+  for (genvar engine = 0; engine < RESULT_SLOTS; engine++) begin : gen_f_engine_match
+    coh_g_t f_offer;
+    assign f_offer = i_f_engine_result[engine];
+    wire [SlotBits-1:0] f_offer_slot = SlotBits'(f_offer.tid);
+    wire f_offer_matches = f_offer.opcode <= coherence_pkg::GrantMZero &&
+        int'(f_offer.tid) < SLOTS && issued_q[f_offer_slot] && buffer_owned_q[f_offer_slot] &&
+        !result_valid_q[f_offer_slot] && f_offer.q == work_identity[f_offer_slot] &&
+        f_offer.addr == work_address[f_offer_slot];
+    always_ff @(posedge i_clk)
+      if (!i_rst && i_f_engine_offer[engine])
+        assert (result_match_q[engine] == f_offer_matches);
+    // A busy engine's result names its slot: the slot's identity, tid and
+    // address, loaded from the slot's demand at dispatch.
+    always_ff @(posedge i_clk)
+      if (!i_rst && i_engine_busy[engine]) begin
+        assert (f_offer.tid == i_engine_tid[engine]);
+        assert (f_offer.addr == i_engine_addr[engine]);
+        assert (f_offer.q == work_identity[SlotBits'(i_engine_tid[engine])]);
+      end
+  end
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
       assert ((ready_q & ~live) == 0 && (wake_error_q & ~live) == 0);
@@ -1463,6 +1538,9 @@ module coherence_home_completions #(
           assert (i_engine_initial_error[engine] == wake_error_q[SlotBits'(i_engine_tid[engine])]);
           assert (buffer_index_q[SlotBits'(i_engine_tid[engine])] == BufferBits'(engine));
           assert (work_address[SlotBits'(i_engine_tid[engine])] == i_engine_addr[engine]);
+          // A busy engine was dispatched on the previous cycle or served the
+          // same slot then, so its registered match is set.
+          assert (result_match_q[engine]);
         end
       end
     end
@@ -1474,6 +1552,10 @@ module coherence_home_completions #(
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
     if (!f_past_valid) assume (i_rst);
+    // The home's contract: it takes a presented result exactly when the
+    // offering engine's registered match is set, which equals the result's
+    // comparison with the slot table (proved in the home control tasks).
+    if (!i_rst && i_result_valid) assume (i_result_take == result_matches);
     if (i_rst) f_granted_q <= '0;
     else begin
       for (int slot = 0; slot < SLOTS; slot++) begin
@@ -1699,7 +1781,10 @@ module coherence_home_completions #(
           f_capture_pending_q[slot]   <= f_capture_ordered & f_capture_remaining;
         end else f_capture_pending_q[slot] <= f_capture_pending_q[slot] & f_capture_remaining;
         if (release_fire[slot]) f_capture_dma_done_q[slot] <= 1'b0;
-        else if (accept_result && result.tid == 6'(slot) && result.q.src == 2'd2)
+        // The take is a free input here: an accepted result names its slot by
+        // the tid's slot bits, and the hand-off follows that slot's own identity.
+        else if (accept_result && result_slot == SlotBits'(slot) &&
+                 work_identity[slot][8:7] == 2'd2)
           f_capture_dma_done_q[slot] <= 1'b1;
       end
     end

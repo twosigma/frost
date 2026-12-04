@@ -32,7 +32,7 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-select -assert-count 16 t:$dff
+select -assert-count 17 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_home_engine/w:*
 select -assert-none coherence_home_engine/t:$dff %co:+[Q] coherence_home_engine/w:* %i %co1 coherence_home_engine/t:* %i
@@ -62,7 +62,7 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-select -assert-count 16 t:$dff
+select -assert-count 17 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_home_engine/w:*
 select -assert-none coherence_home_engine/t:$dff %co:+[Q] coherence_home_engine/w:* %i %co1 coherence_home_engine/t:* %i
