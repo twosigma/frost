@@ -31,9 +31,9 @@
  *   arm 6: keep PC when neither F0 launch nor collapsed accept fires
  *   arm 7: spanning-branch BTB target completion
  *   arm 8: F0 fast-BTB taken prediction
- *   arm 13: sequential next window: o_pc + 8, or o_pc + 4 from the last word
- *           of a FETCH_LINE_BYTES line (a short window), so windows realign
- *           to 8 bytes at the line boundary
+ *   arm 13: sequential next window: the word-aligned PC + 8, or + 4 from
+ *           the last word of a FETCH_LINE_BYTES line after the entry line,
+ *           so subsequent windows realign to 8 bytes
  *
  * Reset loads o_pc from i_boot_addr at the flop only.
  */
@@ -88,6 +88,8 @@ module fetch_pc_decoupled #(
 
     // Registered fetch PC and dedicated lookup address copies
     output logic [XLEN-1:0] o_pc,
+    // A redirect begins a new run; allow realignment after its first line.
+    output logic o_realign_allowed,
     output logic [riscv_pkg::TageLookupHiBit:2] o_pc_tage_lookup,
     output logic [BTB_INDEX_BITS-2:0] o_pc_even_btb_idx,
     output logic [BIM_BITS-3:0] o_pc_even_dir_idx,
@@ -101,7 +103,8 @@ module fetch_pc_decoupled #(
     output logic       o_tage_hist_push,
     output logic [4:1] o_tage_hist_restore_arm,
 
-    // Registered provider retarget pulses (set after arms 1..5)
+    // Registered provider retarget pulses (arms 1..5; cached retarget also
+    // fires when a collapsed-lead transfer clears realignment onto a boundary)
     output logic o_fetch_redirect,
     output logic o_fetch_cached_retarget,
 
@@ -120,14 +123,14 @@ module fetch_pc_decoupled #(
   (* keep = "true", max_fanout = 48 *) logic [EvenBtbBits-1:0] pc_even_btb_idx_q;
   (* max_fanout = 32 *) logic [EvenDirBits-1:0] pc_even_dir_idx_q;
 
-  // Sequential windows realign at the fetch line boundary: the window at the
-  // line's last word is short (word 0 only) and steps +4 to the next line's
-  // word 0; every other window steps +8. An odd-word entry therefore becomes
-  // 8-byte aligned at its first line crossing, and no later window straddles
-  // two lines. Bit 2 is one LUT; the adder is unchanged.
+  // Preserve complete windows through the first line of a new control-flow
+  // run. Subsequent sequential crossings use word 0 only and step +4 from
+  // the last word, making the stream 8-byte aligned. Ordinary windows step
+  // +8. The run state holds across a stalled request and resets on redirects
+  // and predicted transfers, including a transfer back to the same PC.
   localparam int unsigned LineOffsetBits = $clog2(FETCH_LINE_BYTES);
   logic pc_short_window;
-  assign pc_short_window = &pc_q[LineOffsetBits-1:2];
+  assign pc_short_window = (&pc_q[LineOffsetBits-1:2]) && o_realign_allowed;
   logic [XLEN-1:0] seq_next_pc;
   assign seq_next_pc = {pc_q[XLEN-1:3] + (XLEN - 3)'(1), pc_q[2] & !pc_short_window, 2'b00};
 
@@ -290,9 +293,18 @@ module fetch_pc_decoupled #(
   assign boot_even_btb_idx = i_boot_addr[BTB_INDEX_BITS+1:3] + EvenBtbBits'(i_boot_addr[2]);
   assign boot_even_dir_idx = i_boot_addr[BIM_BITS:3] + EvenDirBits'(i_boot_addr[2]);
 
+  // A collapsed-lead predicted transfer onto a fetch-line boundary clears
+  // o_realign_allowed without an F1 request in flight; pulse cached retarget
+  // so fetch_provider immediately reloads ask_need_word1_q for the new entry.
+  logic collapsed_boundary_retarget;
+  assign collapsed_boundary_retarget = i_f1_collapsed_accept && o_realign_allowed &&
+      ((npc_sel[7] && (&i_span_btb_target[LineOffsetBits-1:2])) ||
+       (npc_sel[8] && (&i_collapsed_btb_target[LineOffsetBits-1:2])));
+
   always_ff @(posedge i_clk) begin
     if (i_reset) begin
       pc_q                    <= i_boot_addr;
+      o_realign_allowed       <= 1'b0;
       pc_tage_lookup_q        <= i_boot_addr[riscv_pkg::TageLookupHiBit:2];
       pc_even_btb_idx_q       <= boot_even_btb_idx;
       pc_even_dir_idx_q       <= boot_even_dir_idx;
@@ -302,7 +314,10 @@ module fetch_pc_decoupled #(
       o_fetch_cached_retarget <= 1'b0;
     end else begin
       if (pc_update_en) begin
-        pc_q              <= next_pc_load;
+        pc_q <= next_pc_load;
+        if (!npc_sel[13]) o_realign_allowed <= 1'b0;
+        else if (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2))
+          o_realign_allowed <= 1'b1;
         pc_tage_lookup_q  <= next_pc_load[riscv_pkg::TageLookupHiBit:2];
         pc_even_btb_idx_q <= next_even_btb_idx;
         pc_even_dir_idx_q <= next_even_dir_idx;
@@ -310,7 +325,7 @@ module fetch_pc_decoupled #(
       o_tage_hist_push        <= pc_update_en && (npc_sel[7] || npc_sel[8]);
       o_tage_hist_restore_arm <= {4{pc_update_en}} & npc_sel[4:1];
       o_fetch_redirect        <= |npc_sel[5:1];
-      o_fetch_cached_retarget <= |npc_sel[5:1];
+      o_fetch_cached_retarget <= (|npc_sel[5:1]) || collapsed_boundary_retarget;
     end
   end
 

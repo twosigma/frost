@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_bmc]": {
-    "seconds": 25.01,
-    "source": "ci-46807564232"
+    "seconds": 74.607,
+    "source": "local-complete-fetch-windows-composed"
   }
 }

@@ -6884,7 +6884,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.predecode.test_fetch_provider_pair"
         ),
         hdl_toplevel_module="fetch_provider",
-        description="Cached-DDR fetch windows, physical request identity, translation recovery, line fills and invalidation progress",
+        description="Cached-DDR fetch windows, physical request identity and width, translation recovery, line fills and invalidation progress",
         verilator_extra_args=("--assert",),
     ),
     "frontend_validity_tracker": CocotbRunConfig(
@@ -7027,8 +7027,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.if_stage.test_if_stage",
         hdl_toplevel_module="if_stage",
         description=(
-            "Instruction-fetch stage integration, including short line-end "
-            "windows and native instructions spanning the line boundary"
+            "Instruction-fetch integration with complete entry and predicted windows, "
+            "short sequential windows, boundary faults and RAS recovery"
+        ),
+        verilator_extra_args=("--assert",),
+    ),
+    "if_fetch_provider": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_if_fetch_provider",
+        hdl_toplevel_module="if_fetch_provider_tb",
+        description=(
+            "Coupled if_stage and cached fetch_provider word-1 certification across "
+            "page-crossing translation, victim eviction and collapsed-lead self-loops"
         ),
         verilator_extra_args=("--assert",),
     ),

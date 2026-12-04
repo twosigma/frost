@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_queue_bmc_raw]": {
-    "seconds": 1289.06,
-    "source": "local-fetch-queue-redesign"
+    "seconds": 2030.0,
+    "source": "recorded-prepared-fetch-queue"
   }
 }
