@@ -1551,3 +1551,52 @@ async def absorbed_ack_during_idle_selection_keeps_puts_moving(dut: Any) -> None
     await b.wait("o_maint_done")
     await b.set(i_maint_valid=0)
     assert not b.get("wb_live") and not b.get("o_fatal")
+
+
+@cocotb.test()
+async def fast_hits_leave_controller_available(dut: Any) -> None:
+    """Answer hits beside a held store miss without redundant lookups."""
+    b = Private(dut)
+    await b.reset()
+    base = 0x80000000
+    pattern = int.from_bytes(bytes(range(32)), "little")
+    await store(b, base, pattern & ((1 << 64) - 1))
+    await getm(b, base, pattern)
+    await b.wait("o_pending_store", 0)
+    await b.wait("phase_q", 0)
+    await b.tick(4)
+    missing = base + 128
+    await store(b, missing, 0xAABBCCDDEEFF)
+    await b.wait("o_d_valid")
+    await b.wait("phase_q", 0)
+    demand = b.get("o_d")
+    assert b.get("pending_miss_q")
+    expected = {
+        slot: (pattern >> (64 * (slot % 4))) & ((1 << 64) - 1) for slot in range(8)
+    }
+    received = {}
+    controller_lookups = 0
+    for cycle in range(40):
+        ready = cycle >= 10 and cycle % 3 != 1
+        await b.set(
+            i_read_valid=int(cycle < 8),
+            i_read_id=cycle % 8,
+            i_address=base + 8 * (cycle % 4),
+            i_read_ready=int(ready),
+        )
+        controller_lookups += int(b.get("phase_q") == 1 and b.get("operation_q") == 0)
+        if b.get("o_read_valid") and ready:
+            slot = b.get("o_read_id")
+            assert slot not in received, f"duplicate read reply for slot {slot}"
+            assert not b.get("o_read_error")
+            received[slot] = b.get("o_read_data")
+        assert b.get("o_d_valid") and b.get("o_d") == demand
+        assert b.get("o_pending_store") and not b.get("o_fatal")
+        await b.tick()
+    assert received == expected
+    assert controller_lookups == 0, (
+        f"fast hits caused {controller_lookups} redundant controller lookup cycles"
+    )
+    await getm(b, missing, 0)
+    await b.wait("o_pending_store", 0)
+    assert await collect_modified(b, missing) == 0xAABBCCDDEEFF

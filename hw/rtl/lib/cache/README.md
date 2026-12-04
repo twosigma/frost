@@ -701,6 +701,10 @@ after arrival when the output register can accept and no buffered ready read
 waits, retiring the slot directly; otherwise it advances to stage 4 (`o_hp_data`)
 and completes the slot four cycles after arrival, leaving like any other ready
 read. Both stage-3 hits and stage-4 slots are excluded from read selection. A
+buffered store miss also excludes the offered load and stage 2 from selection,
+leaving the controller available for the store's grant. A refused offer or a
+load miss remains queued for ordinary selection. With no known store miss,
+selection can overlap the tag check with an early lookup. A
 read that the controller selects while the hit path holds it gets a shadow
 lookup, which reads tags only, leaves replacement state alone and answers
 nothing if either lookup hits (observing a stage-3 hit on the same cycle); a
