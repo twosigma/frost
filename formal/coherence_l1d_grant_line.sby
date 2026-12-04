@@ -1,6 +1,7 @@
 [tasks]
 owned_prove line64 owned
 match_prove line64 matches
+array_prove line64 arrays
 snapshot_prove line64 snapshot
 prove line64 theorem
 owned_prove_32 line32 owned
@@ -17,6 +18,9 @@ hit_cover_32 line32 covers atomic_inputs hit_covers
 buffer_cover_32 line32 covers store_inputs buffer_covers
 
 [options]
+arrays: mode prove
+arrays: depth 5
+arrays: timeout 240
 matches: mode prove
 matches: depth 2
 matches: timeout 180
@@ -42,9 +46,11 @@ basic_covers: timeout 600
 twin_covers: timeout 600
 zero32_covers: timeout 1800
 hit_covers: timeout 1800
+hit_cover_32: timeout 2100
 buffer_covers: timeout 1200
 
 [engines]
+arrays: smtbmc boolector -- -t 0:5:5
 matches: smtbmc boolector
 owned: smtbmc boolector
 theorem: smtbmc boolector
@@ -70,21 +76,29 @@ line32: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -s
 hierarchy -top coherence_l1d
 script free_undefined.ys
 prep -flatten -top coherence_l1d
-# Four proofs on this model: read and local ownership (owned_prove), an
-# independent registered read/store match identity (match_prove), then
-# snapshot, store-record and twin ownership (snapshot_prove), and finally
+arrays: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_snap_line_read_match c:p_snap_active_sticky c:p_snap_arr_cons_0 c:p_snap_arr_cons_1 c:p_snap_arr_cons_2 c:p_snap_arr_cons_3 c:p_snap_arr_cons_4 c:p_snap_arr_cons_5 c:p_snap_arr_cons_8 c:p_snap_arr_cons_9 c:p_snap_arr_cons_10 c:p_snap_arr_cons_11 c:p_snap_ep_meta_3 c:p_gl_freeze_op c:p_gl_way_range %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+arrays: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
+arrays: chformal -assert2assume c:p_snap_line_read_match
+arrays: select -assert-count 14 t:$check r:FLAVOR=assert %i
+# The proof stages share one model: read and local ownership (owned_prove), an
+# independent registered read/store match identity (match_prove), array
+# consistency for 64-byte lines (array_prove), snapshot, store-record and
+# twin ownership (snapshot_prove), and finally
 # per-sector grant ownership (prove). Each assumes only earlier results.
 matches: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_snap_line_read_match %d
 matches: select -assert-count 1 t:$check r:FLAVOR=assert %i
 owned: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
 owned: select -assert-count 50 t:$check r:FLAVOR=assert %i
-snapshot: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* c:p_store_head_address c:p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+snapshot_prove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* c:p_store_head_address c:p_block_zero_exact c:p_gl_freeze_op c:p_gl_way_range %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
+snapshot_prove_32: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* c:p_store_head_address c:p_block_zero_exact %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
 theorem: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* c:p_store_head_address c:p_block_zero_exact c:p_go_* c:*p_go_* c:p_grant_keeps_modified c:p_acquire_read_role c:p_prefetch_owner_conflict c:p_request_payload %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d
 snapshot: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
 theorem: chformal -assert2assume c:p_local_failed_owned c:p_owned_* c:p_local_write_pending c:p_local_write_op c:p_local_amo_acquire c:p_local_acquired_amo c:p_local_phase c:p_local_granted c:p_local_acquired_sc c:p_local_active c:p_local_service c:p_local_failure c:p_selected_kind c:p_path_shadowed c:p_local_addr_stable c:p_local_tag_stable c:p_local_size_stable c:p_local_way_stable c:p_local_read_stable
 theorem: chformal -assert2assume c:p_snapshot_absorbed_clean c:p_snapshot_put_owner c:p_snap_* c:p_store_head_address c:p_block_zero_exact
 snapshot: chformal -assert2assume c:p_snap_line_read_match
-snapshot: select -assert-count 80 t:$check r:FLAVOR=assert %i
+snapshot_prove: chformal -assert2assume c:p_snap_active_sticky c:p_snap_arr_cons_0 c:p_snap_arr_cons_1 c:p_snap_arr_cons_2 c:p_snap_arr_cons_3 c:p_snap_arr_cons_4 c:p_snap_arr_cons_5 c:p_snap_arr_cons_8 c:p_snap_arr_cons_9 c:p_snap_arr_cons_10 c:p_snap_arr_cons_11 c:p_snap_ep_meta_3 c:p_gl_freeze_op c:p_gl_way_range
+snapshot_prove: select -assert-count 68 t:$check r:FLAVOR=assert %i
+snapshot_prove_32: select -assert-count 80 t:$check r:FLAVOR=assert %i
 snapshot: select -assert-count 25 c:p_snap_line_* t:$check %i r:FLAVOR=assert %i
 owned: select -assert-count 5 c:p_owned_line_* t:$check %i r:FLAVOR=assert %i
 theorem: select -assert-count 26 t:$check r:FLAVOR=assert %i

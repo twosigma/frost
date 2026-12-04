@@ -11,8 +11,8 @@ cover_conflict covers conflict deep compact_covers
 bmc_pressure bmc pressure deep first_watch direct_bmc
 bmc_pressure_second bmc pressure deep second_watch direct_bmc
 cover_pressure covers pressure deep compact_covers
-bmc_wide bmc wide deep first_watch direct_bmc
-bmc_wide_second bmc wide deep second_watch direct_bmc
+bmc_wide bmc wide deep first_watch compact_wide_bmc
+bmc_wide_second bmc wide deep second_watch compact_wide_bmc
 cover_wide covers wide deep compact_covers
 link_bmc_siblings bmc siblings linked ordinary_link first_watch linked_bmc
 link_bmc_siblings_second bmc siblings linked ordinary_link second_watch linked_bmc
@@ -59,6 +59,9 @@ free_bmc: aigsmt boolector
 
 [engines]
 direct_bmc: abc bmc3
+# Keep both exhaustive watched-byte cases and their 360-frame bound; compact
+# the combinational AIG before constructing the bounded SAT instance.
+compact_wide_bmc: abc dc2; bmc3 -g
 linked_bmc: abc bmc3 -c
 link_bmc_pressure: abc bmc3
 link_bmc_pressure_second: abc bmc3

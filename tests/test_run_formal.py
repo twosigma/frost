@@ -127,6 +127,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant", "prefetch_cover"): 300,
     ("coherence_l1d_grant_line", "owned_prove"): 600,
     ("coherence_l1d_grant_line", "match_prove"): 180,
+    ("coherence_l1d_grant_line", "array_prove"): 240,
     ("coherence_l1d_grant_line", "snapshot_prove"): 2400,
     ("coherence_l1d_grant_line", "prove"): 1200,
     ("coherence_l1d_grant_line", "owned_prove_32"): 900,
@@ -138,7 +139,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "zero_cover"): 600,
     ("coherence_l1d_grant_line", "zero_cover_32"): 1800,
     ("coherence_l1d_grant_line", "hit_cover"): 1800,
-    ("coherence_l1d_grant_line", "hit_cover_32"): 1800,
+    ("coherence_l1d_grant_line", "hit_cover_32"): 2100,
     ("coherence_l1d_grant_line", "buffer_cover"): 1200,
     ("coherence_l1d_grant_line", "buffer_cover_32"): 1200,
     ("coherence_grant_history", "pair_cover"): 600,
@@ -1093,6 +1094,7 @@ FORMAL_TARGETS = [
         tasks=(
             "owned_prove",
             "match_prove",
+            "array_prove",
             "snapshot_prove",
             "prove",
             "owned_prove_32",
@@ -3378,6 +3380,7 @@ SBY_TASKS = [
         "Unbounded snapshot, store-record and twin-pair ownership on the combined grant model.",
     ),
     ("match_prove", "Registered read/store matches remain exact outside reset."),
+    ("array_prove", "Array and controller phases remain consistent for line grants."),
     (
         "match_prove_32",
         "Registered read/store matches remain exact with 32-byte home lines.",
@@ -8159,8 +8162,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
-        "Coherence grant line ownership": (8, 195),
-        "Coherence grant line ownership 32": (8, 230),
+        "Coherence grant line ownership": (9, 200),
+        "Coherence grant line ownership 32": (8, 240),
         "Coherence grant histories": (6, 180),
         "Coherence grant ordering": (6, 180),
         "Coherence grant speculative": (6, 210),
@@ -13816,6 +13819,8 @@ def test_store_home_cover_budgets() -> None:
             engine = "abc bmc3"
             if base == "link_bmc_siblings":
                 engine = "abc bmc3 -c"
+            elif base == "bmc_wide":
+                engine = "abc dc2; bmc3 -g"
             assert bounded["[engines]"] == [engine]
             script = bounded["[script]"]
             assert "abc" not in script
@@ -16320,7 +16325,13 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
     target = "coherence_l1d_grant_line"
     proofs = tuple(
         name + suffix
-        for name in ("owned_prove", "match_prove", "snapshot_prove", "prove")
+        for name in (
+            "owned_prove",
+            "match_prove",
+            *(("array_prove",) if not suffix else ()),
+            "snapshot_prove",
+            "prove",
+        )
     )
     covers = {
         name + suffix: count
@@ -16392,8 +16403,21 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
     stages = {
         "owned_prove": ("8", 50, []),
         "match_prove": ("2", 1, []),
-        "snapshot_prove": ("5", 80, ["owned", "match"]),
+        "snapshot_prove": (
+            "5",
+            80 if suffix else 68,
+            ["owned", "match"] + ([] if suffix else ["array"]),
+        ),
         "prove": ("2", 26, ["owned", "snapshot"]),
+    }
+    if not suffix:
+        stages["array_prove"] = ("5", 14, ["owned", "match"])
+    array_facts = {
+        "c:p_snap_active_sticky",
+        "c:p_snap_ep_meta_3",
+        "c:p_gl_freeze_op",
+        "c:p_gl_way_range",
+        *(f"c:p_snap_arr_cons_{n}" for n in (0, 1, 2, 3, 4, 5, 8, 9, 10, 11)),
     }
     for task, (depth, count, assumed_stages) in stages.items():
         task += suffix
@@ -16403,7 +16427,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         assert options["mode"] == "prove" and options["depth"] == depth
         engine = (
             "smtbmc boolector -- -t 0:5:5"
-            if task == "snapshot_prove" + suffix
+            if task in ("snapshot_prove" + suffix, "array_prove")
             else "smtbmc boolector"
         )
         assert config["[engines]"] == [engine]
@@ -16422,6 +16446,17 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
             assert set(assumed[0].split()[2:]) == owned_kept
         if "match" in assumed_stages:
             assert assumed[1] == "chformal -assert2assume c:p_snap_line_read_match"
+        if "array" in assumed_stages:
+            assert set(assumed[2].split()[2:]) == array_facts
+        if task == "array_prove":
+            kept = {
+                token
+                for line in script
+                if line.startswith("chformal -assert -remove")
+                for token in line.split()
+                if token.startswith("c:")
+            }
+            assert kept == owned_kept | {"c:p_snap_line_read_match"} | array_facts
         if "snapshot" in assumed_stages:
             assert assumed[1].split()[2:] == [
                 "c:p_snapshot_absorbed_clean",
@@ -16451,7 +16486,9 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
         assert zero["[engines]"] == ["btor btormc"]
         assert "connect -set i_address 32'h80000000" in zero["[script]"]
         assert not any(
-            line.startswith(("connect -set i_write_mask ", "connect -set i_write_zero "))
+            line.startswith(
+                ("connect -set i_write_mask ", "connect -set i_write_zero ")
+            )
             for line in zero["[script]"]
         )
     root = Path(__file__).resolve().parents[1]

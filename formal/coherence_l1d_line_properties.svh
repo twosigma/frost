@@ -26,6 +26,18 @@ endfunction
 function automatic logic [StoreIdxBits-1:0] f_gl_prev(input logic [StoreIdxBits-1:0] slot);
   f_gl_prev = slot - StoreIdxBits'(1'b1);
 endfunction
+// Phase classification for the array consistency proof. Freeze accepts a
+// victim from a grant, maintenance or a twin; probes never enter that phase.
+always_ff @(posedge i_clk)
+  if (!i_rst && phase_q == Freeze)
+    p_gl_freeze_op :
+    assert (operation_q == GrantOp || operation_q == MaintOp ||
+        (TwinLine && operation_q == TwinOp));
+always_ff @(posedge i_clk)
+  if (!i_rst)
+    p_gl_way_range :
+    assert (int'(way_q) < WAYS && int'(maint_way_q) < WAYS &&
+        int'(f_arr_visit_way) < WAYS && int'(array_way) < WAYS);
 logic [STORE_RECORDS-1:0] f_gl_lower, f_gl_twin, f_gl_upper, f_gl_shape;
 always_comb
   for (int slot = 0; slot < STORE_RECORDS; slot++) begin

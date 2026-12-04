@@ -2272,8 +2272,9 @@
       "source": "ci-46807564232"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_grants_bmc]": {
-      "seconds": 505,
-      "source": "local-batch68-psmerge3"
+      "seconds": 408.0,
+      "peak_bytes": 520409088,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_lookahead_cover]": {
       "seconds": 187.18,
@@ -2351,9 +2352,19 @@
       "peak_bytes": 9662398464,
       "source": "local-eight-record-grant-refresh"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_array_prove]": {
+      "seconds": 62.0,
+      "peak_bytes": 430968832,
+      "source": "local-eight-record-grant-port"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_buffer_cover]": {
       "seconds": 204.0,
       "peak_bytes": 1072721920,
+      "source": "local-eight-record-grant-port"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_buffer_cover_32]": {
+      "seconds": 157.0,
+      "peak_bytes": 1020190720,
       "source": "local-eight-record-grant-port"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_cover]": {
@@ -2369,6 +2380,11 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_hit_cover]": {
       "seconds": 764.0,
       "peak_bytes": 1594621952,
+      "source": "local-eight-record-grant-port"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_hit_cover_32]": {
+      "seconds": 827.0,
+      "peak_bytes": 1812848640,
       "source": "local-eight-record-grant-port"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_match_prove]": {
@@ -2404,6 +2420,11 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_zero_cover]": {
       "seconds": 181.0,
       "peak_bytes": 1797070848,
+      "source": "local-eight-record-grant-port"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_zero_cover_32]": {
+      "seconds": 661.0,
+      "peak_bytes": 1631612928,
       "source": "local-eight-record-grant-port"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_prefetch_cover]": {
@@ -2620,6 +2641,11 @@
       "seconds": 1073.0,
       "peak_bytes": 4699320320,
       "source": "local-eight-record-grant-refresh"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_general_cover]": {
+      "seconds": 431.0,
+      "peak_bytes": 4697075712,
+      "source": "local-eight-record-grant-port"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_s0_cover]": {
       "seconds": 259.16,
@@ -2926,12 +2952,14 @@
       "source": "ci-46749865194"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_wide]": {
-      "seconds": 463,
-      "source": "local-eight-record-merge"
+      "seconds": 472.0,
+      "peak_bytes": 10696007680,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_wide_second]": {
-      "seconds": 438,
-      "source": "local-eight-record-merge"
+      "seconds": 496.0,
+      "peak_bytes": 10579152896,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_cover_conflict]": {
       "seconds": 151.02,
