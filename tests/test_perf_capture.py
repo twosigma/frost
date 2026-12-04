@@ -92,8 +92,8 @@ def test_dma_schedule_has_bounded_regions_and_drain() -> None:
     continuous = capture.dma_schedule("copy_dma_h1", 3, 3)
     assert continuous["dst"] + continuous["bytes"] <= capture.address(0x90000000, 3)
     periodic = capture.dma_schedule("stride16_dmap", 3)
-    assert periodic["period"] == periodic["start"] == 65536
-    assert periodic["bytes"] == 1024
+    assert periodic["period"] == periodic["start"] == 131072
+    assert periodic["bytes"] == 2048
     assert periodic["bytes"] * 32768 == periodic["period"] * 512
     assert periodic["abort_at_window_end"] and continuous["abort_at_window_end"]
 
@@ -150,7 +150,7 @@ def _capture_log(
     """Make a complete capture without duplicating real service observations."""
     rows = ["CAPTURE pc_count=141 framing=2", header]
     if any("_dmap" in name for name in names):
-        rows.append("DMA_PERIODIC period=65536 bytes=1024")
+        rows.append("DMA_PERIODIC period=131072 bytes=2048")
     for name in names:
         rows.append(
             f"PAIR kernel={name} bytes=65536 moved=131072 cycles=100 instret=80 "
@@ -221,6 +221,63 @@ def test_interrupt_gate_uses_the_complete_handler_bound(tmp_path: Path) -> None:
     assert all(row["periodic_duty_valid"] for row in rows[1:])
 
 
+@pytest.mark.parametrize("elapsed,valid", [(65536, True), (65537, False)])
+def test_interrupt_gate_reserves_steady_margin(
+    tmp_path: Path, elapsed: int, valid: bool
+) -> None:
+    """The exact 20% reserve applies to complete periods without edge dilution."""
+    path = tmp_path / "capture.log"
+    text = _capture_log(results.COPY_GROUPS[7], "COPY_PAIR shift=3 kernels=80")
+    text = text.replace("cycles=100", f"cycles={126 * 131072 - 1}")
+    text += "".join(
+        f"CAPTURE_ISR window={i} interrupts=125 cycles={elapsed}\n" for i in range(6)
+    )
+    path.write_text(text)
+    rows = results.read_capture(path)["records"]
+    assert all(row["handler_duty_upper_bound"] < 0.004 for row in rows)
+    assert all(row["periodic_duty_valid"] is valid for row in rows)
+    assert rows[0]["handler_steady_duty_upper_bound"] == elapsed / (125 * 131072)
+    assert rows[0]["handler_duty_headroom"] == 1 - elapsed * 200 / (125 * 131072)
+
+
+@pytest.mark.parametrize("count,elapsed", [(0, 0), (3, 1950)])
+def test_interrupt_gate_rejects_empty_or_edge_disguised_windows(
+    tmp_path: Path, count: int, elapsed: int
+) -> None:
+    """A partial period cannot hide expensive interrupts or replace an observation."""
+    path = tmp_path / "capture.log"
+    text = _capture_log(results.COPY_GROUPS[7], "COPY_PAIR shift=3 kernels=80")
+    text = text.replace("cycles=100", f"cycles={4 * 131072 - 192}")
+    text += "".join(
+        f"CAPTURE_ISR window={i} interrupts={count} cycles={elapsed}\n"
+        for i in range(6)
+    )
+    path.write_text(text)
+    rows = results.read_capture(path)["records"]
+    assert all(row["handler_duty_upper_bound"] < 0.004 for row in rows)
+    assert all(row["periodic_duty_valid"] is False for row in rows)
+    assert results.assess([results.read_capture(path)], 1)["exit_code"] == 1
+
+
+def test_combined_capture_accepts_zero_interrupts_in_other_groups(
+    tmp_path: Path,
+) -> None:
+    """The observer emits a record for every window when a periodic group is enabled."""
+    path = tmp_path / "capture.log"
+    names = results.COPY_GROUPS[0] + results.COPY_GROUPS[7]
+    text = _capture_log(names, "COPY_PAIR shift=3 kernels=81")
+    text = text.replace("cycles=100", "cycles=262144")
+    text += "".join(
+        f"CAPTURE_ISR window={i} interrupts={int(i >= 2)} cycles={400 if i >= 2 else 0}\n"
+        for i in range(8)
+    )
+    path.write_text(text)
+    assert results.assess([results.read_capture(path)], 1)["exit_code"] == 0
+    path.write_text(text.replace("window=0 interrupts=0", "window=0 interrupts=1"))
+    with pytest.raises(ValueError, match="inconsistent interrupt"):
+        results.read_capture(path)
+
+
 def test_repetition_spread_keeps_applications_separate() -> None:
     """Identically named chases in different executables are separate series."""
     captures = [
@@ -251,8 +308,8 @@ def test_repetition_spread_keeps_build_settings_separate(setting: str) -> None:
         "shift": 0,
         "kernel_mask": 0x1FF,
         "dma_len_shift": 0,
-        "periodic_period": 65536,
-        "periodic_bytes": 1024,
+        "periodic_period": 131072,
+        "periodic_bytes": 2048,
         "records": [{"kernel": "copy_dma_h1", "cycles": 100}],
     }
     changed = {**base, setting: base[setting] + 1}
@@ -312,7 +369,12 @@ def test_session_gate_exit_codes(tmp_path: Path, gate: str, expected: int) -> No
 
 @pytest.mark.parametrize(
     "schedule",
-    ["", "DMA_PERIODIC period=32768 bytes=512", "DMA_PERIODIC period=65536 bytes=512"],
+    [
+        "",
+        "DMA_PERIODIC period=32768 bytes=512",
+        "DMA_PERIODIC period=65536 bytes=1024",
+        "DMA_PERIODIC period=131072 bytes=1024",
+    ],
 )
 def test_periodic_capture_requires_the_revised_schedule(
     tmp_path: Path, schedule: str
@@ -320,7 +382,7 @@ def test_periodic_capture_requires_the_revised_schedule(
     """Old and mixed schedules cannot silently enter the revised result set."""
     path = tmp_path / "capture.log"
     text = _capture_log(results.COPY_GROUPS[7], "COPY_PAIR shift=3 kernels=80")
-    path.write_text(text.replace("DMA_PERIODIC period=65536 bytes=1024", schedule))
+    path.write_text(text.replace("DMA_PERIODIC period=131072 bytes=2048", schedule))
     with pytest.raises(ValueError, match="periodic schedule"):
         results.read_capture(path)
 

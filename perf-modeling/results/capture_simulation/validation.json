@@ -119,5 +119,56 @@
     "result": 1,
     "log_sha256": "a0cfa390c10065bb693c3d08673f07e17db38de685d39d5782bd122c8c67b374",
     "resolved_by": "revision3.lint"
+  },
+  "revision4": {
+    "format": {
+      "result": 0,
+      "log_sha256": "23ef92cc1f52a03c7f9ee78fddb36bbe3b45f8a54734f56f281267c627607de8"
+    },
+    "lint": {
+      "result": 0,
+      "log_sha256": "e862afe825e0fe5beb7932ea352989f96a2f29f32918a9de8604e2b69ac0ac1f"
+    },
+    "targeted": {
+      "result": 0,
+      "log_sha256": "fef2916eecd9863a447f01462398edefde141e3c23bf850d4f0bbbdc98ff27cc",
+      "passed": 98
+    },
+    "procedure": {
+      "result": 0,
+      "log_sha256": "b5049fc0881afc94afa665d40c8e9528941414b2c3e66c44f1306951a367f1e1",
+      "evidence": {
+        "result": 0,
+        "bash_blocks": 5,
+        "mapping_cases": 10,
+        "session_cases": 6,
+        "procedure_sha256": "9b51218deea0ea4625d9f794d9ae76346cca43246163c9492ff5ef048c2c5a39"
+      }
+    },
+    "model-fast": {
+      "result": 0,
+      "log_sha256": "fa9cd0e25dcc1e230610463c80c04cc48c6c326debe3521403b94a8e7f25f4ae",
+      "passed": 2
+    },
+    "fast": {
+      "result": 0,
+      "log_sha256": "85c692e510a4c9f2b3f77003080dde1ea5d02477f8206578ae2ce20fb2ba5348",
+      "passed": 5107,
+      "history_base": "5d65b43b9d3f8cdf828e4b6a920926fcbf397051"
+    },
+    "programs": {
+      "result": 0,
+      "log_sha256": "39e3783a4f0557cac92dbf086bb6d1b508ddce6986d7e98f44f3103e985893a8"
+    },
+    "critical-gates": {
+      "result": 0,
+      "log_sha256": "dfc460bff99f8c12927024a7f2678fa232586bc0c4e8b1c18336f049e2a5b9ea"
+    },
+    "unchanged_default_equivalence": {
+      "result": 0,
+      "contracts": 15,
+      "report_sha256": "5574ddfaf6e8b3e9f098941e512c6bdb113cc949157ab138a2e4584121edaf01",
+      "rtl_unchanged_since": "cf4736435afcb4bbb718c3b8666f2e81b4126686"
+    }
   }
 }

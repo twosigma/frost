@@ -74,6 +74,9 @@ DRAM_GROUPS = (
     ("seven_banks", "one_bank"),
 )
 
+PERIODIC_CYCLES = 131072
+PERIODIC_BYTES = 2048
+
 
 def read_capture(path: Path) -> dict[str, Any]:
     """Require a successful program and complete, nonzero measured windows."""
@@ -103,7 +106,7 @@ def read_capture(path: Path) -> dict[str, Any]:
         raise ValueError(f"{path.name}: invalid scale or kernel mask")
     schedule = re.findall(r"^DMA_PERIODIC period=(\d+) bytes=(\d+)$", text, re.M)
     periodic = app == "COPY_PAIR" and bool(mask & (1 << 7))
-    if schedule != ([("65536", "1024")] if periodic else []):
+    if schedule != ([(str(PERIODIC_CYCLES), str(PERIODIC_BYTES))] if periodic else []):
         raise ValueError(f"{path.name}: missing or unsupported periodic schedule")
     expected_names = [
         name for bit, group in enumerate(groups) if mask & (1 << bit) for name in group
@@ -161,14 +164,29 @@ def read_capture(path: Path) -> dict[str, Any]:
         if [int(row[0]) for row in interrupts] != list(range(len(records))):
             raise ValueError(f"{path.name}: incomplete interrupt observations")
         for row, (_, count, elapsed) in zip(records, interrupts):
-            if "_dmap" not in row["kernel"] or int(elapsed) < row["isr_cycles"]:
+            if "_dmap" not in row["kernel"]:
+                if int(count) or int(elapsed) or row["isr_cycles"]:
+                    raise ValueError(f"{path.name}: inconsistent interrupt observation")
+                continue
+            if int(elapsed) < row["isr_cycles"]:
                 raise ValueError(f"{path.name}: inconsistent interrupt observation")
             row["interrupts"] = int(count)
             row["handler_cycles_upper_bound"] = int(elapsed)
             row["handler_duty_upper_bound"] = int(elapsed) / row["cycles"]
+            # Normalize by complete periods so partial edges cannot supply margin.
+            row["handler_steady_duty_upper_bound"] = (
+                int(elapsed) / (int(count) * PERIODIC_CYCLES) if int(count) else None
+            )
+            row["handler_duty_headroom"] = (
+                1 - int(elapsed) * 200 / (int(count) * PERIODIC_CYCLES)
+                if int(count)
+                else None
+            )
             row["periodic_duty_valid"] = (
                 int(count) > 0
                 and row["handler_duty_upper_bound"] < 0.005
+                # Reserve at least 20% of the 0.5% budget for service variation.
+                and int(elapsed) * 250 <= int(count) * PERIODIC_CYCLES
                 and row["refused_starts"] == 0
             )
     windows = re.findall(r"^CAPTURE_WINDOW window=(\d+) instret=(\d+)$", text, re.M)
@@ -223,8 +241,8 @@ def read_capture(path: Path) -> dict[str, Any]:
         "shift": int(shift),
         "kernel_mask": mask,
         "dma_len_shift": dma_len_shift,
-        "periodic_period": 65536 if periodic else None,
-        "periodic_bytes": 1024 if periodic else None,
+        "periodic_period": PERIODIC_CYCLES if periodic else None,
+        "periodic_bytes": PERIODIC_BYTES if periodic else None,
         "framing": 2,
         "quiescent_checks": int(quiet[0]) if quiet else None,
         "records": records,
@@ -287,7 +305,8 @@ def assess(captures: list[dict[str, Any]], min_runs: int) -> dict[str, Any]:
                 failed.append(f"{label}: refused DMA start")
             if row["periodic_duty_valid"] is False:
                 failed.append(
-                    f"{label}: whole-handler duty is not below limit or no interrupt"
+                    f"{label}: whole-handler duty limit or 20% steady reserve "
+                    "failed, or no interrupt"
                 )
             elif row["periodic_duty_valid"] is None:
                 unmeasured.append(f"{label}: whole-handler duty is unmeasured")

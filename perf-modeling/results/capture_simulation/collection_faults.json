@@ -14,6 +14,8 @@
       "copy_pair_main_steady_L80.sources.json": "139742158e60b5c9fde7bea27a27593f3122de9dfa11dedc5a4f40a24c3ff569",
       "copy_pair_main_steady_L80.sha256": "d28dd77f47b09d1748d01e6f565e04a755aa4ed585b8042151ba291ad7cf6940"
     },
-    "replacement_collected": false
+    "replacement_collected": true,
+    "resolution": "A separate replacement completed successfully; all eight windows were parsed and gate-checked.",
+    "replacement_log_sha256": "67a0bfa166eeed6d8fefb0a8251441082788c893100fd8c1548aeab35293d445"
   }
 ]

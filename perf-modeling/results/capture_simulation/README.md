@@ -1,25 +1,33 @@
 # Memory capture validation
 
-The capture applications are opt-in. Each named RTL group uses shift 3,
-16 KiB L1, 256 KiB L2, 256 MiB DDR and one execution. Service settings are
-38, 80 and 160 cycles with jitter and reordering disabled. A complete sweep
-contains 30 executions and 114 measured windows. No calibration parameter
-changes as a result of this capture.
+The named RTL groups use shift 3, 16 KiB L1, 256 KiB L2, 256 MiB DDR and one
+execution at each of 38, 80 and 160 cycles, with jitter and reordering disabled.
+A full matrix contains 30 executions and 114 measured windows. No calibration
+parameter changes as a result of this capture.
 
-Simulation collection: 16/30 executions, 42/114 windows.
-Revision 3 replaces the periodic workload with 1,024 bytes every 65,536 cycles,
-preserving its average byte rate and the strict 0.5% whole-interrupt duty gate.
-The observer still includes save/restore, MRET and adjacent normal stalls.
-The executable prints its schedule and the parser rejects the former schedule.
-See [the program rationale](../../../sw/apps/copy_pair/README.md).
+Simulation collection: 20/30 executions, 64/114 windows.
+Revision 4 uses 2,048 bytes every 131,072 cycles, preserving the average offered
+byte rate while reserving at least 20% of the steady interrupt-duty budget.
+The observer still spans the last normal retirement before entry through the
+first normal retirement after return, including save/restore, MRET and adjacent
+stalls. Qualification requires at least one interrupt, zero refused starts,
+strict window duty below 0.5%, and observed cycles divided by complete interrupt
+periods at most 0.4%. Partial-period edges cannot create the required reserve.
+See [the measured rationale](../../../sw/apps/copy_pair/README.md).
+
+All six periodic windows are collected and gate-checked at L38, L80 and L160.
+Every copy group now has a complete L80 representative, including all eight
+steady/offset windows and both stride windows. All DRAM groups have completed
+at all three settings. Only the ten nonperiodic sensitivity extensions may
+remain during independent native acquisition; each is listed below.
 
 Revision 2 corrected source-2 attribution, bank row changes, pre-window drains
 and the preceding snapshot bank. All collected logs use framing=2 and preserve
 source identities. Half streams drain separately and retain cache contents.
 Legacy pc[0..105] include setup; instret, HPM and cache counters exclude the
-profiling readout. Functional success, the complete ordered kernel set, all
-141 counters, refresh samples, observed quiescence and instruction windows
-are required. Overlap and interrupt duty remain separate analysis gates.
+profiling readout. Functional success, ordered kernels, all 141 counters,
+refresh samples, quiescence and instruction windows are required. Overlap and
+interrupt duty remain separate analysis gates.
 
 `default_equivalence.json` records 15 Yosys/slang component proofs against the
 starting main commit, with source and log hashes. The tracked reproducer is
@@ -73,7 +81,7 @@ named RTL captures. The two fast suites are `pytest tests -m 'not cocotb and
 not synthesis and not formal and not slow'` and `pytest perf-modeling/tests`,
 both run in the repository image.
 
-The fresh main suite recorded 5,092 passes and one history-check failure:
+An earlier main suite recorded 5,092 passes and one history-check failure:
 `origin/main` had removed vector exceptions after this branch's base, while
 this branch left that policy unchanged. The affected check is rerun with
 `FROST_VEC_PERF_BASE=5d65b43b9d3f8cdf828e4b6a920926fcbf397051`, the fixed
@@ -81,87 +89,93 @@ branch base. `validation.json` retains the original full-run exit code and
 log identity alongside the separate rerun result and unresolved-failure count.
 
 
-## Revised program and collection evidence
+## Program and collection evidence
 
-`program_equivalence.json` records clean builds of the previous and revised C
-source with masks 0x001, 0x007, 0x018, 0x020, 0x040 and 0x100 at shift 3.
-Loaded bytes, entry point and every PT_LOAD segment (including BSS extent)
-are identical. Each reused ELF's loaded bytes and segments match the current build;
-original ELF hashes are retained because unloaded metadata can differ. A
-separate periodic comparison proves that C formatting changed no loaded bytes.
-All other recorded sources must match the current tree. Both complete
-applications also build at shifts 0 and 3. No RTL changed in revision 3, so
-the 15 default-build proofs retain their exact source identities.
+`program_equivalence.json` compares clean builds of the previous and revised C
+source for masks 0x001, 0x007, 0x018, 0x020, 0x040 and 0x100 at shift 3. Loaded
+bytes, entry and every PT_LOAD segment, including BSS extent, are identical.
+Every copy ELF in the current matrix, including the new periodic observations,
+matches the current source build at the loaded-byte level. Original ELF hashes are kept
+because unloaded metadata may differ. Both complete applications also build
+at shifts 0 and 3. All other recorded sources match this tree. No RTL changed
+in revisions 3 or 4; the 15 default proofs retain exact source identities.
 
-The steady L80 simulator passed, but a wrapper edit shifted its read offset
-and overwrote the UART log after completion. `collection_faults.json` retains
-the PASS XML identity, wrapper exit 127 and saved executable identities. None
-of that execution's eight measurements is collected; a separate replacement
-runs in the continuation. The successful XML cannot recover the missing per-window measurements
-or supply their model ratios.
+The earlier steady L80 simulator passed, but a wrapper edit lost its UART log.
+`collection_faults.json` retains the PASS XML identity and wrapper exit 127.
+Its eight measurements were never accepted. The separate replacement has now
+completed with its original wrapper unchanged; all eight windows are parsed
+and gate-checked in `measurements.json`.
 
-The superseded L80 periodic observation is retained in
-`superseded_periodic.json`: all six former duty bounds failed at 0.61%–0.93%.
-It is excluded from the revised matrix because its workload changed, not
-because a failed gate was waived. The new L80 observation is in
-`measurements.json`; native captures still lack whole-interrupt evidence.
-Exit 4 can accept acquisition with only that gap, never periodic calibration.
-Exit 1 fails known gates, exit 3 requires more runs, and only exit 0 accepts
-all analysis gates. The C-body lower bound alone can disprove the duty gate.
+`superseded_periodic.json` preserves both prior schedules: the 32,768-cycle
+schedule failed all six L80 duty bounds; the 65,536-cycle schedule passed its
+window gate but left only 1.3% steady reserve in copy_dmap_h2. Both are excluded
+from the revised workload matrix because the program changed. Neither a failed
+gate nor the narrow reserve is waived. The following observations use the new
+schedule and the unchanged conservative observer. Steady duty divides total
+observed interrupt cycles by `interrupts * 131072`; reserve is the remaining
+fraction of the 0.5% budget, not a discount from an incomplete final period.
 
-| Revised L80 window | Interrupts | Whole-interrupt duty |
-| --- | ---: | ---: |
-| copy_dmap_h1 | 12 | 0.4404% |
-| copy_dmap_h2 | 12 | 0.4556% |
-| read_dmap_h1 | 6 | 0.3184% |
-| read_dmap_h2 | 6 | 0.3197% |
-| stride16_dmap | 5 | 0.2976% |
-| stride32_dmap | 4 | 0.2890% |
+| Service | Window | Interrupts | Cycles/interrupt | Window duty | Steady duty | Budget reserve |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| L38 | copy_dmap_h1 | 5 | 286.60 | 0.2041% | 0.2187% | 56.3% |
+| L38 | copy_dmap_h2 | 5 | 273.40 | 0.1942% | 0.2086% | 58.3% |
+| L38 | read_dmap_h1 | 2 | 216.00 | 0.1182% | 0.1648% | 67.0% |
+| L38 | read_dmap_h2 | 2 | 238.50 | 0.1305% | 0.1820% | 63.6% |
+| L38 | stride16_dmap | 2 | 221.00 | 0.1361% | 0.1686% | 66.3% |
+| L38 | stride32_dmap | 1 | 230.00 | 0.0916% | 0.1755% | 64.9% |
+| L80 | copy_dmap_h1 | 6 | 326.17 | 0.2388% | 0.2488% | 50.2% |
+| L80 | copy_dmap_h2 | 6 | 320.17 | 0.2262% | 0.2443% | 51.1% |
+| L80 | read_dmap_h1 | 3 | 204.00 | 0.1416% | 0.1556% | 68.9% |
+| L80 | read_dmap_h2 | 3 | 235.00 | 0.1687% | 0.1793% | 64.1% |
+| L80 | stride16_dmap | 2 | 231.00 | 0.1295% | 0.1762% | 64.8% |
+| L80 | stride32_dmap | 2 | 225.50 | 0.1632% | 0.1720% | 65.6% |
+| L160 | copy_dmap_h1 | 9 | 406.00 | 0.2998% | 0.3098% | 38.0% |
+| L160 | copy_dmap_h2 | 10 | 373.50 | 0.2747% | 0.2850% | 43.0% |
+| L160 | read_dmap_h1 | 4 | 240.75 | 0.1571% | 0.1837% | 63.3% |
+| L160 | read_dmap_h2 | 4 | 222.50 | 0.1447% | 0.1698% | 66.0% |
+| L160 | stride16_dmap | 3 | 267.67 | 0.1612% | 0.2042% | 59.2% |
+| L160 | stride32_dmap | 2 | 220.50 | 0.1208% | 0.1682% | 66.4% |
 
-The separate copy_clean capture contains 43,019 validated
-instructions and 16,384 eight-byte DDR accesses,
-covering the entire 65,536-byte source and destination once each. Its sealed
-instruction count matches aggregate retirements, its saved ELF matches the
-stream identity, and its instruction window excludes counter-array readout.
-The isolated source archive has no Git metadata, so the raw trace reports
-`rtl_commit=unknown`; the result instead binds its source parent and an exact
-comparison of the archived simulator and RTL sources with this tree. C source
-formatting differences are covered by the saved loaded-program comparison.
-No trace header was rewritten. `validation.json` includes this result and both fresh fast suites.
+The separate copy_clean capture contains 43,019 validated instructions
+and 16,384 eight-byte DDR accesses covering the full 65,536-byte source and
+destination once each. Its sealed count matches retirements; the saved ELF
+matches both the stream identity and the current loaded program. The window
+excludes counter-array readout. The isolated source archive has no Git metadata,
+so the raw trace retains `rtl_commit=unknown`; exact source inventories and
+loaded-program checks bind it to this tree without rewriting its header.
+`validation.json` retains this check, both fresh fast suites, directed duty and
+mixed-group parser checks, procedure fixtures and pre-commit.
+
+Native UART still lacks whole-interrupt evidence. Exactly exit 4 can accept
+acquisition when that is the sole unmeasured item; it cannot accept periodic
+calibration. Exit 1 fails known gates, exit 3 requests more retained runs, and
+only exit 0 accepts all analysis gates in an instrumented capture. A C-body
+lower bound at or above 0.5% already disproves the duty limit.
 
 ## Outstanding executions
 
-The matrix is incomplete (`measurements.json.complete=false`). The exact
-remaining cases and their units are recorded in `manifest.json`; persistent
-units continue to retain logs, results and executable identities.
+The matrix is incomplete (`measurements.json.complete=false`). Persistent
+units retain logs, return codes, executables and source identities for these
+exact cases. All have a completed, gate-checked L80 representative.
 
-| Case | Required before |
-| --- | --- |
-| `copy_pair_main_chases_L160` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_chases_L38` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_dma_cont_L160` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_dma_cont_L38` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_dma_periodic_L160` | Accepting this periodic service setting or periodic calibration |
-| `copy_pair_main_dma_periodic_L38` | Accepting this periodic service setting or periodic calibration |
-| `copy_pair_main_pairs_L160` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_pairs_L38` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_steady_L160` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_steady_L38` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_steady_L80` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_strides_L160` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_strides_L38` | Interpreting its model ratio or accepting a new fit |
-| `copy_pair_main_strides_L80` | Interpreting its model ratio or accepting a new fit |
+| Case | Windows | Completed representative | Check still required |
+| --- | ---: | --- | --- |
+| `copy_pair_main_chases_L160` | 3 | `copy_pair_main_chases_L80` | All three copy chase windows are captured and gate-checked at L80, and the separate DRAM chase groups at all three settings. This extension checks the copy executable at another service setting; its model ratios and any fit using them remain unaccepted. |
+| `copy_pair_main_chases_L38` | 3 | `copy_pair_main_chases_L80` | All three copy chase windows are captured and gate-checked at L80, and the separate DRAM chase groups at all three settings. This extension checks the copy executable at another service setting; its model ratios and any fit using them remain unaccepted. |
+| `copy_pair_main_dma_cont_L160` | 6 | `copy_pair_main_dma_cont_L80` | All six continuous-DMA windows are captured and gate-checked at L80, including full-window overlap. This extension checks overlap and service sensitivity at another latency; no L80 result substitutes for its own overlap gate or model ratios. |
+| `copy_pair_main_dma_cont_L38` | 6 | `copy_pair_main_dma_cont_L80` | All six continuous-DMA windows are captured and gate-checked at L80, including full-window overlap. This extension checks overlap and service sensitivity at another latency; no L80 result substitutes for its own overlap gate or model ratios. |
+| `copy_pair_main_pairs_L160` | 6 | `copy_pair_main_pairs_L80` | Clean/dirty copy, write and read pairs are captured and gate-checked at L80, with identical loaded programs. This extension checks service sensitivity; its cycle/counter ratios and any fit using them remain unaccepted. |
+| `copy_pair_main_pairs_L38` | 6 | `copy_pair_main_pairs_L80` | Clean/dirty copy, write and read pairs are captured and gate-checked at L80, with identical loaded programs. This extension checks service sensitivity; its cycle/counter ratios and any fit using them remain unaccepted. |
+| `copy_pair_main_steady_L160` | 8 | `copy_pair_main_steady_L80` | All eight steady and offset windows are captured and gate-checked at L80, including drain boundaries and retained cache state. This extension checks service sensitivity of the long streams; its model ratios and any fit using them remain unaccepted. |
+| `copy_pair_main_steady_L38` | 8 | `copy_pair_main_steady_L80` | All eight steady and offset windows are captured and gate-checked at L80, including drain boundaries and retained cache state. This extension checks service sensitivity of the long streams; its model ratios and any fit using them remain unaccepted. |
+| `copy_pair_main_strides_L160` | 2 | `copy_pair_main_strides_L80` | Both stride windows are captured and gate-checked at L80 with observed boundaries and complete counters. This extension checks prefetch sensitivity at another service setting; its model ratios and any fit using them remain unaccepted. |
+| `copy_pair_main_strides_L38` | 2 | `copy_pair_main_strides_L80` | Both stride windows are captured and gate-checked at L80 with observed boundaries and complete counters. This extension checks prefetch sensitivity at another service setting; its model ratios and any fit using them remain unaccepted. |
 
-These cases can wait during independent native acquisition because acquisition
-saves new observations without fitting or validating a model. All DRAM groups
-have completed at all three settings; representative copy pairs, chases and
-continuous DMA have completed at L80, and revised periodic duty is checked
-there directly. The remaining nonperiodic executables are unchanged at the
-loaded-byte level and share the verified drain/snapshot library. Long-stream
-cases extend working-set coverage; L38/L160 cases extend service sensitivity.
-Neither completed cases nor native observations stand in for those missing
-checks. Their ratios remain unaccepted, periodic native duty stays unmeasured,
-and U08 remains open. Complete the corresponding cases before any fit or
-closure claim. Failed simulations or failed measured gates are never deferred. The separately
-recorded log-collection fault has a successful simulator XML but supplies no
-measurements until its replacement completes.
+These extensions can run alongside independent native acquisition, which saves
+observations without fitting or validating a model. L80 representatives cover
+each executable and working set, while the three periodic service settings
+qualify the interrupt budget now. Remaining cases measure sensitivity to DDR
+service, and their own ratios, overlap checks and fits remain blocked until
+they complete. Native observations do not substitute for missing simulations.
+No failed simulation or measured gate is deferred. U08 remains open until its
+model mechanisms and residuals meet the separate plan acceptance conditions.

@@ -34,8 +34,8 @@ _Static_assert(COPY_PAIR_DMA_LEN_SHIFT >= 0 && COPY_PAIR_DMA_LEN_SHIFT <= 3,
 #define SIZE(n) ((n) >> COPY_PAIR_SHIFT)
 #define ADDR(n) capture_address(n, COPY_PAIR_SHIFT)
 #define ENABLE(bit) (COPY_PAIR_KERNELS & (1u << (bit)))
-#define PERIODIC_CYCLES 65536u
-#define PERIODIC_LINES 32u
+#define PERIODIC_CYCLES 131072u
+#define PERIODIC_LINES 64u
 #define PERIODIC_BYTES (PERIODIC_LINES * 32u)
 
 static volatile uint64_t isr_cycles;

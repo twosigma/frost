@@ -6,9 +6,10 @@ measurement stages `copy_pair` and `dram_timing` are excluded from the
 default stage list in `fpga/hw_regression.py`.
 
 `COPY_PAIR_SHIFT=0` uses the full sizes; simulation uses 3 with 16 KiB L1
-and 256 KiB L2. Every offset from 0x80000000 and every length scales, but
-32-byte sectors, 64-byte lines and the periodic DMA period do not. The offset
-copy adds its final 64 bytes after scaling (destination 0x83012040 at shift 3).
+and 256 KiB L2. Kernel and continuous-DMA lengths and every address offset
+from 0x80000000 scale. The 32-byte sectors, 64-byte lines, periodic DMA burst
+length and period stay fixed. The offset copy adds its final 64 bytes after
+scaling (destination 0x83012040 at shift 3).
 
 `COPY_PAIR_KERNELS` selects groups (default 0x1ff):
 
@@ -33,8 +34,8 @@ AND-to-zero after each load, retaining load dependence without depending on
 initial DDR contents. The L2 chase always starts with clean priming and repeats its 1 MiB sequence before capture, including when groups are combined.
 
 DMA fills begin at 0x88000000 and move 16 MiB, doubled by each increment of
-`COPY_PAIR_DMA_LEN_SHIFT` (0..3). A periodic transfer copies 1,024 bytes from
-0xB6000000 to 0xB7000000 every 65,536 cycles. All transfers use single 32-byte
+`COPY_PAIR_DMA_LEN_SHIFT` (0..3). A periodic transfer copies 2,048 bytes from
+0xB6000000 to 0xB7000000 every 131,072 cycles. All transfers use single 32-byte
 beats. Each window masks interrupts before its final cycle read and counter
 snapshot, then records completed lines and the final busy flag, aborts
 outstanding DMA, waits for idle and acknowledges it before
@@ -50,19 +51,31 @@ retirement after return, including any adjacent normal stalls. This provides
 a conservative whole-handler bound. Interrupts are masked before exit
 bookkeeping begins. A bound above the limit does not establish the duty gate.
 
-The periodic header is `DMA_PERIODIC period=65536 bytes=1024`; the result
-parser requires it whenever group 7 is enabled. This replaces 512 bytes per
-32,768 cycles: both schedules offer 1/64 byte per cycle, but the new schedule
-halves the interrupt rate and doubles each burst. Model comparisons must use
-the new burst shape as well as its average rate. The former period allowed
-only 163.84 interrupt cycles under the unchanged strict 0.5% limit. Its
-measured C body alone used about 130 cycles, before register save/restore,
-MRET commit blocking, flush recovery and front-end bubbles. Store-queue drain
-and adjacent stalls raised the observed bound to 203–307 cycles per interrupt.
-The new period permits 327.68 cycles; each measured window must still pass
-the bound, with at least one interrupt and zero refused starts. Changing the
-period does not assume that every service setting passes. This is a capture
-workload correction, with no change to the processor or observer.
+The periodic header is `DMA_PERIODIC period=131072 bytes=2048`; the result
+parser requires it whenever group 7 is enabled. It replaces 1,024 bytes per
+65,536 cycles (and the earlier 512 bytes per 32,768 cycles). Each schedule
+offers 1/64 byte per cycle; this version halves the interrupt rate again and
+doubles each burst. This represents aggregated background traffic, not one
+Ethernet frame. Model comparisons must reproduce its burst shape as well as
+its average rate.
+
+At 65,536 cycles, L80 copy_dmap_h2 used 323.4 observed cycles per interrupt
+against a 327.68-cycle budget. Its 0.4556% window duty hid a 0.4935% steady
+bound because only 12 interrupts occurred in almost 13 periods. Register
+save/restore, MRET commit blocking, flush recovery and front-end bubbles are
+included in the observer; store-queue drain on entry also grows with memory
+service latency. A small C-body count cannot justify that narrow margin.
+
+The new period allows 655.36 cycles per interrupt under the strict 0.5%
+limit. Qualification additionally requires the observed cycles divided by
+`interrupts * 131072` to be at most 0.4%, reserving at least 20% of that
+budget (131.072 cycles per interrupt). The result reports both window and
+steady bounds, plus the remaining fraction of the 0.5% budget. At least one
+interrupt, strict window duty below 0.5%, and zero refused starts remain
+mandatory. L38, L80 and L160 must all qualify, including the shortest L38
+stride window, before native acquisition. There is no change to the processor
+or conservative whole-interrupt observer, and no simulated bound substitutes
+for an unmeasured native interrupt cost.
 
 Each `PAIR` line reports payload bytes, counted movement, kernel cycles,
 instructions, HPM3..8, DMA observations and every reported profiling counter.
