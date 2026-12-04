@@ -1,8 +1,8 @@
 {
   "recorded-merged-fetch-cache": {
     "description": "Successful task invocations after merging the fetch suppression and cache overlap changes with the compact fetch queue. Each task retains its earlier observations and the largest successful measured duration.",
-    "rtl_revision": "a1f685c8417e5e59e1373c5d7c72bfdbf3a022bb",
-    "configuration_snapshot_revision": "a1f685c8417e5e59e1373c5d7c72bfdbf3a022bb",
+    "rtl_revision": "692f56e95c59ba16841420b0df93b48d76070990",
+    "configuration_snapshot_revision": "692f56e95c59ba16841420b0df93b48d76070990",
     "merged_main": "12e2a45977cb72b4f585b88895163edd97ee673b",
     "container_image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
     "memory_limit_bytes": 13958643712,
@@ -39,6 +39,12 @@
       "hw/rtl/cpu_top/cpu_memory_fabric.sv": "b5f7d9ce785bf61dc936d994afa515b062cecca2cdf4cda63a15f88bfc04f06f",
       "hw/rtl/cpu_top/frost_hart.sv": "c1a3e54651afbf67cebd26c01e1c09fa6b84b3797d8192645f30f6f84a876bb4",
       "hw/rtl/lib/cache/coherence_l1d.sv": "ce1b59140552d86ac8426744d06d107c101d2bd4cf0501c8774c3cdd39b6ac25"
+    },
+    "test_source_sha256": {
+      "tests/test_fp_forward_wake_mutations.py": "01debeb02d95629aad44d8dfbb725d62a888958fd56647c4f2c1bbf0b895fc56",
+      "tests/test_predictor_mutations.py": "1869e172a0692b081bedb48b5c67e0fb4d890c220c0688b48ebe93f2c7c19494",
+      "tests/test_probe_launch_mutations.py": "0d43d97932062a344c1a5d1da0b561fcf604962d40d6fcf37fd907db8ce6c856",
+      "tests/test_run_formal.py": "6bebe5f66d18df34b894e9ed4b156b4db0dcd65539f257b1b889ae0093f92c23"
     }
   }
 }

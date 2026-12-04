@@ -693,7 +693,7 @@ endmodule
         for head in range(16):
             cmds += partition_state(modules, prefix, occupancy, head)
             cmds.append(sat + f"-prove proof_step 1 -dump_json {witness} refinement")
-    rc, tail = run_yosys(work, "prove", cmds, ROOT, 21600)
+    rc, tail = run_yosys(work, "prove", cmds, ROOT, 28800)
     proved = rc == 0 and "SUCCESS!" in tail and not witness.exists()
     record = dict(
         name=name,

@@ -1651,6 +1651,14 @@ remains `2c162d85e`. Reference objects and source hashes are recorded in the
 results. The provider check pairs every fatal-control bit and compares
 all child-boundary outputs, with only the two selector replicas related to the
 original selector. Its inverted-selector mutation must still fail.
+
+The complete integrated comparison passed all 273 queries in 12,164 seconds
+in the pinned image, including 12,130.87 seconds in its Yosys script. Its
+standalone allowance is 28,800 seconds, above 2.2 times the complete invocation,
+with a 13 GiB container limit. The
+[receipt](../tests/fixtures/ci_formal_budgets/sources/recorded-integrated-fetch-refinement.json)
+records the input hashes and observed memory use.
+
 The PD/ID check is
 `check_pd_payload_equivalence.py`, which compares payload whenever its packet is
 valid and always compares packet control. `check_fetch_queue_transition.py`
