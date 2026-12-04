@@ -2030,8 +2030,12 @@ jobs:
           # four covers on one model, including full occupancy and ring wrap.
           - shard: Coherence grant line ownership
             budget_convention: allowances
-            pytest_filter: coherence_l1d_grant_line
+            pytest_filter: coherence_l1d_grant_line and not _32
             timeout_minutes: 195
+          - shard: Coherence grant line ownership 32
+            budget_convention: allowances
+            pytest_filter: coherence_l1d_grant_line and _32
+            timeout_minutes: 115
           - shard: Coherence grant histories
             budget_convention: allowances
             pytest_filter: coherence_grant_history and (pair_ or upper_zero_ or arrival_)
