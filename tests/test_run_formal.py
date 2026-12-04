@@ -171,15 +171,15 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home_serial", "prove"): 600,
     ("coherence_home_serial", "cover"): 300,
     ("coherence_l1d_home", "env_prove"): 300,
-    ("coherence_l1d_home", "metadata_prove"): 300,
+    ("coherence_l1d_home", "metadata_prove"): 330,
     ("coherence_l1d_home", "owned_prove"): 2400,
     ("coherence_l1d_home", "request_prove"): 450,
-    ("coherence_l1d_home", "prove"): 5700,
-    ("coherence_l1d_home", "atomic_cover"): 330,
-    ("coherence_l1d_home", "ordinary_cover"): 330,
-    ("coherence_l1d_home", "absorbed_cover"): 330,
-    ("coherence_l1d_home", "other_cover"): 330,
-    ("coherence_l1d_home", "endpoints_cover"): 330,
+    ("coherence_l1d_home", "prove"): 6600,
+    ("coherence_l1d_home", "atomic_cover"): 360,
+    ("coherence_l1d_home", "ordinary_cover"): 360,
+    ("coherence_l1d_home", "absorbed_cover"): 360,
+    ("coherence_l1d_home", "other_cover"): 360,
+    ("coherence_l1d_home", "endpoints_cover"): 360,
     ("coherence_grant_routes", "cover"): 300,
     ("coherence_grant_routes", "bmc"): 600,
     ("backing_btb", "bmc"): 1500,
@@ -206,10 +206,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "cover_pair_direct"): 90,
     ("fetch_shadow_capture", "prove_pair_uncached"): 60,
     ("fetch_shadow_capture", "cover_pair_uncached"): 60,
-    ("if_prediction_walk_past", "bmc"): 840,
+    ("if_prediction_walk_past", "bmc"): 1320,
     ("if_prediction_walk_past", "prove_queue_source"): 840,
     ("if_prediction_walk_past", "continuity"): 1320,
-    ("if_prediction_walk_past", "cover"): 60,
+    ("if_prediction_walk_past", "cover"): 90,
     ("predictor_fetch_contract", "bmc"): 180,
     ("predictor_fetch_contract", "cover"): 180,
     ("predictor_fetch_contract", "cover_backing"): 900,
@@ -8139,7 +8139,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "Coherence SC write-allocate proofs": 210,
         "Coherence SC write-allocate covers": 260,
         "Frontend and predictor": 165,
-        "Fetch queue and walk-past": 255,
+        "Fetch queue and walk-past": 265,
         "Fetch provider and backing BTB": 150,
         "Tomasulo wrapper": 234,
         "Block proofs": 210,
@@ -16602,6 +16602,9 @@ def test_l1d_home_composition_contract() -> None:
         )
         == 1
     )
+    assert scripts["prove"].index("setattr -set keep 1 c:*p_valid_select") < scripts[
+        "prove"
+    ].index("prep -flatten -top coherence_l1d_home_formal")
     conversions = {
         task: [line for line in script if line.startswith("chformal -assert2assume")]
         for task, script in scripts.items()
@@ -16648,6 +16651,7 @@ def test_l1d_home_composition_contract() -> None:
         ):
             assert target not in conversion
     for name, count in {
+        "c_arbiter.p_valid_select": 1,
         "*p_sc_grant_wb": 2,
         "p_sc_atomic_probe": 1,
         "p_sc_checked_identity": 1,
@@ -16659,7 +16663,7 @@ def test_l1d_home_composition_contract() -> None:
             in scripts["prove"]
         )
     for task, count in (
-        ("env_prove", 9),
+        ("env_prove", 22),
         ("metadata_prove", 18),
         ("owned_prove", 50),
         ("request_prove", 31),

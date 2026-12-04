@@ -8,9 +8,9 @@ cover
 prove_queue_source: timeout 840
 prove_queue_source: mode prove
 prove_queue_source: aigsmt boolector
-bmc: timeout 840
+bmc: timeout 1320
 continuity: timeout 1320
-cover: timeout 60
+cover: timeout 90
 bmc: mode bmc
 bmc: depth 12
 bmc: aigsmt boolector

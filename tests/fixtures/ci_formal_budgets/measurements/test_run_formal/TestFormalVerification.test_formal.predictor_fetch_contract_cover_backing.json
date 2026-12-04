@@ -6,6 +6,13 @@
       {
         "seconds": 330.92,
         "source": "recorded-local-fetch-cache-overlap"
+      },
+      {
+        "seconds": 287.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 4903391232,
+        "as_run_allowance_seconds": 900,
+        "run": "v1-formal-023"
       }
     ]
   }

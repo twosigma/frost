@@ -2039,7 +2039,7 @@ jobs:
           - shard: Coherence L1D home premises
             budget_convention: measured
             pytest_filter: coherence_l1d_home
-            timeout_minutes: 105
+            timeout_minutes: 120
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
@@ -2343,7 +2343,7 @@ jobs:
           - shard: Fetch queue and walk-past
             budget_convention: allowances
             pytest_filter: if_prediction_walk_past or fetch_parcel_queue
-            timeout_minutes: 255
+            timeout_minutes: 265
           - shard: Fetch provider and backing BTB
             budget_convention: allowances
             pytest_filter: fetch_shadow_capture or (backing_btb and not _twin)

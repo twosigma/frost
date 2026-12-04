@@ -7,6 +7,13 @@
       {
         "seconds": 20.02,
         "source": "recorded-local"
+      },
+      {
+        "seconds": 23.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 381931520,
+        "as_run_allowance_seconds": 60,
+        "run": "v1-formal-006"
       }
     ]
   }

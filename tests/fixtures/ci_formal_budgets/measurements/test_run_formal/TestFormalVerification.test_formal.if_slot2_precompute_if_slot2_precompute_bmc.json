@@ -7,6 +7,13 @@
       {
         "seconds": 25.01,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 51.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 532140032,
+        "as_run_allowance_seconds": 2400,
+        "run": "v1-formal-018"
       }
     ]
   }

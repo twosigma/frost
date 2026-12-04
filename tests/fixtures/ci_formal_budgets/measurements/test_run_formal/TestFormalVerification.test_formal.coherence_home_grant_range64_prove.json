@@ -7,6 +7,13 @@
       {
         "seconds": 36,
         "source": "recorded-local-grant-histories"
+      },
+      {
+        "seconds": 42.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 551006208,
+        "as_run_allowance_seconds": 180,
+        "run": "merge-formal-010"
       }
     ]
   }

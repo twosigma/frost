@@ -1,12 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_prove]": {
-    "seconds": 16.71,
-    "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 266194944,
+    "seconds": 20.0,
+    "source": "recorded-fetch-pc-validation",
+    "memory_peak_bytes": 263598080,
+    "as_run_allowance_seconds": 90,
+    "run": "v1-formal-003",
     "observations": [
       {
         "seconds": 6.81,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 16.71,
+        "source": "recorded-merged-fetch-cache",
+        "memory_peak_bytes": 266194944
       }
     ]
   }

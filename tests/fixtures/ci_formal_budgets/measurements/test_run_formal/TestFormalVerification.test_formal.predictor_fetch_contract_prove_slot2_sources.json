@@ -1,6 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_slot2_sources]": {
     "seconds": 206.4,
-    "source": "recorded-local"
+    "source": "recorded-local",
+    "observations": [
+      {
+        "seconds": 37.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 389279744,
+        "as_run_allowance_seconds": 480,
+        "run": "v1-formal-020"
+      }
+    ]
   }
 }

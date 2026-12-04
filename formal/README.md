@@ -795,7 +795,9 @@ There are no cutpoints. `WITHDRAW_ABSORBED_W=0` matches the direct connection.
 Only the L1D's standalone home assumptions are disabled. The home's four
 input contracts become assertions. Each stage consumes only earlier results:
 
-- `env_prove` (4 steps) checks those four contracts and five supporting facts.
+- `env_prove` (4 steps) checks those four contracts, five supporting facts and
+  thirteen array/controller phase, countdown, response-valid and probe-mask
+  facts. These twenty-two assertions are proved without consuming any other stage.
 - `metadata_prove` (4 steps) checks 18 packet and controller facts using the
   home results and the established input contracts.
 - `owned_prove` (8 steps) rechecks the 50 read/local ownership facts under that
@@ -808,10 +810,20 @@ input contracts become assertions. Each stage consumes only earlier results:
   The snapshot facts remain assertions because their standalone proof assumed
   the SC/writeback exclusion. No target premise is assumed in this stage.
   A whole-expression guard retains exactly 329 assertions on the merged
-  model. The earlier checkpoint had 328: equivalent arbiter checks merged
-  under `foundation.home.ack_arbiter.p_valid_select`, an established home
-  theorem; the merged model retains `c_arbiter.p_valid_select` as an assertion
-  instead. Every earlier target assertion remains present.
+  model. Equivalent arbiter checks can otherwise merge under
+  `foundation.home.ack_arbiter.p_valid_select`, an established home theorem.
+  Their cells are kept distinct until stage selection so that
+  `c_arbiter.p_valid_select` remains an assertion with its own count guard.
+  Every earlier target assertion remains present.
+
+The array facts exclude unreachable induction states in which an arbitrary
+write-delay count keeps an answered shadow lookup alive until its former read
+slot is reused. The write countdown is bounded by `DATA_WRITE_LATENCY + 1`;
+lookup countdowns use their configured latencies. Controller/array phase
+relations also exclude a stale reply while the controller waits to issue a
+lookup. A hit-port prefetch bypasses the lookup phase, and a probe update
+changes tags without a data write. The consumer keeps all fifty original
+ownership assertions and its eight-step depth.
 
 The home results are the matched `range64_prove`, `boundary64_prove` and
 `coherence_home_serial:prove` theorems. Five reset-cover profiles reach all
@@ -822,32 +834,38 @@ sticky-history checks witness eight events, and every trace replays. Cover
 schedules constrain only cover inputs. `test_l1d_home_composition_contract`
 audits the CPU wiring, parameters, assumption count and stage selections.
 
-Merged-tree pinned-image measurements use complete runner invocations,
-including source and artifact validation, rounded up. Prior observations
-remain in the table and the budget fixture's `measurement_history`.
+Complete pinned-image runner measurements retain every prior observation
+in each independent budget entry's `observations`. The current column uses
+the final array/controller model; allowances also cover earlier successful
+invocations used while establishing its premises. Current invocations use a
+13 GiB container and include source and artifact validation, rounded up for
+the wrapper's one-second clock resolution.
 
-| Composition task | Prior recorded seconds | Merged runner seconds | Allowance seconds |
-| --- | --- | --- | --- |
-| `env_prove` | 92 | 99 | 300 |
-| `metadata_prove` | 94 | 103 | 300 |
-| `owned_prove` | 619 | 778 | 2,400 |
-| `request_prove` | 106 | 101 | 450 |
-| `prove` | 2,488 | 2,238 | 5,700 |
-| `atomic_cover` | 116 | 105 | 330 |
-| `ordinary_cover` | 135 | 118 | 330 |
-| `absorbed_cover` | 135 | 137 | 330 |
-| `other_cover` | 128 | 132 | 330 |
-| `endpoints_cover` | 116 | 127 | 330 |
+| Composition task | Prior recorded seconds | Earlier merge seconds | Current runner seconds | Allowance seconds |
+| --- | --- | --- | --- | --- |
+| `env_prove` | 92 | 99 | 121 | 300 |
+| `metadata_prove` | 94 | 103 | 112 | 330 |
+| `owned_prove` | 619 | 778 | 927 | 2,400 |
+| `request_prove` | 106 | 101 | 131 | 450 |
+| `prove` | 2,488 | 2,238 | 2,932 | 6,600 |
+| `atomic_cover` | 116 | 105 | 121 | 360 |
+| `ordinary_cover` | 135 | 118 | 131 | 360 |
+| `absorbed_cover` | 135 | 137 | 137 | 360 |
+| `other_cover` | 128 | 132 | 146 | 360 |
+| `endpoints_cover` | 116 | 127 | 117 | 360 |
 
-Each allowance is at least 2.2 times both observations. The dedicated
-105-minute CI job uses the measured-budget convention: 3,938 task
-seconds plus 600 for setup is below its 5,040-second budget at 80%.
-The five cover allowances increased from 300 to 330 seconds.
-Each merged task ran with a 14 GiB container limit; the largest peak was
-5,225,025,536 bytes, below 14 GB. The prior checkpoint used a 13 GiB limit and
-peaked at 5,257,535,488 bytes. These results apply to direct links. Delayed
-links, CPU-side contracts, four-way replacement and 32-byte home lines remain
-outside this composition.
+Every allowance is at least 2.2 times every retained observation.
+The dedicated 120-minute CI job uses the measured-budget convention:
+4,984 task seconds plus 600 for setup is below its 5,760-second
+budget at 80%. Its duration also includes the largest individual allowance
+and setup. The current peak across these successful invocations is
+5,264,420,864 bytes, below 14 GB.
+
+Earlier merged runs used a 14 GiB container limit and peaked at
+5,225,025,536 bytes. The prior checkpoint used a 13 GiB limit and peaked
+at 5,257,535,488 bytes. Those observations remain retained. These results
+apply to direct links. Delayed links, CPU-side contracts, four-way
+replacement and 32-byte home lines remain outside this composition.
 
 | Prerequisite | Prior recorded seconds | Merged runner seconds | Allowance seconds |
 | --- | --- | --- | --- |
@@ -1180,7 +1198,7 @@ at 250 minutes for 185 minutes of allowances across `bmc_core_config`,
 blocks (its helper blocks, its AMO datapath and the range holds at its
 address-update port, 105: sized by its measured plan plus setup), Fetch queue
 and walk-past (parcel queue in both drain modes, the queue-source lemma and
-fetch continuity checks, 255), Fetch provider and backing BTB (shadow and direct
+fetch continuity checks, 265), Fetch provider and backing BTB (shadow and direct
 captures, physical request and fault identity, plus backing lookup checks, 150),
 Frontend and predictor (predictor fetch contract, the stored-sideband lemma and
 predictor mutations excluding the backing-hit cover, 165), Backing predictor
@@ -1391,10 +1409,10 @@ invariant. Every original assertion and bounded depth is retained.
 | `fetch_shadow_capture` | `cover_pair_direct` | 31.00 | 90 |
 | `fetch_shadow_capture` | `prove_pair_uncached` | 6.51 | 60 |
 | `fetch_shadow_capture` | `cover_pair_uncached` | 12.24 | 60 |
-| `if_prediction_walk_past` | `bmc` | 329.77 | 840 |
+| `if_prediction_walk_past` | `bmc` | 587.00 | 1,320 |
 | `if_prediction_walk_past` | `prove_queue_source` | 327.88 | 840 |
 | `if_prediction_walk_past` | `continuity` | 564.00 | 1,320 |
-| `if_prediction_walk_past` | `cover` | 23.34 | 60 |
+| `if_prediction_walk_past` | `cover` | 31.00 | 90 |
 | `predictor_fetch_contract` | `bmc` | 75.00 | 180 |
 | `predictor_fetch_contract` | `cover` | 62.00 | 180 |
 | `predictor_fetch_contract` | `cover_backing` | 388.71 | 900 |
@@ -1406,6 +1424,11 @@ invariant. Every original assertion and bounded depth is retained.
 | `predictor_fetch_contract` | `prove_slot2_sources` | 206.40 | 480 |
 | `predictor_fetch_contract` | `prove_targets` | 24.82 | 60 |
 
+The earlier walk-past BMC and cover observations of 329.77 and 23.34 seconds
+remain in their independent budget records. The current IF control revision
+measured 587 and 31 seconds, including runner overhead; their allowances rise
+to 1,320 and 90 seconds.
+
 The six predictor mutation tests retain their 180-second limits and contribute
 1,080 seconds to the predictor job. The shard guard counts all selected tests,
 requires matching SBY and runner limits, and checks these allowance sums plus
@@ -1413,7 +1436,7 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Fetch queue and walk-past | 8 | 11,460 + 600 = 12,060 | 12,240 | 255 |
+| Fetch queue and walk-past | 8 | 11,970 + 600 = 12,570 | 12,720 | 265 |
 | Fetch provider and backing BTB | 20 | 5,850 + 600 = 6,450 | 7,200 | 150 |
 | Frontend and predictor | 15 | 5,700 + 600 = 6,300 | 7,920 | 165 |
 | Backing predictor cover | 1 | 900 + 600 = 1,500 | 1,680 | 35 |
@@ -1732,12 +1755,19 @@ all child-boundary outputs, with only the two selector replicas related to the
 original selector. Its inverted-selector mutation must still fail.
 
 Before retaining the PC controller in this model, the complete integrated
-comparison passed all 273 queries in 12,164 seconds
-in the pinned image, including 12,130.87 seconds in its Yosys script. Its
-standalone allowance is 28,800 seconds, above 2.2 times the complete invocation,
-with a 13 GiB container limit. The
-[receipt](../tests/fixtures/ci_formal_budgets/sources/recorded-integrated-fetch-refinement.json)
-records the input hashes and observed memory use.
+comparison passed all 273 queries in 12,164 seconds in the pinned image,
+including 12,130.87 seconds in its Yosys script. Its original 28,800-second
+allowance and memory observation remain in the
+[earlier receipt](../tests/fixtures/ci_formal_budgets/sources/recorded-integrated-fetch-refinement.json).
+With the real PC controller retained, the complete comparison again passes
+all 273 queries, pairing 8,916 state bits with no unmatched state. The complete
+invocation measured 13,105 seconds, rounded up for the wrapper's one-second
+clock resolution, and peaked at 1,993,240,576 bytes within its 13 GiB container.
+The standalone allowance is now 30,000 seconds, above 2.2 times that complete
+measurement. The
+[current receipt](../tests/fixtures/ci_formal_budgets/sources/recorded-integrated-fetch-pc-refinement.json)
+records both the as-run allowance and the increased allowance, source hashes,
+and full result.
 
 `check_fetch_pc_controls.py` compares the current IF and its PC controller with
 the merged reference `0e1469953`. It pairs every stored bit and compares every

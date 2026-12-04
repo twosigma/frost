@@ -24,6 +24,55 @@ localparam int EngineFree=0, EngineLookup=1, EngineService=2, EngineUpdate=3,
     EngineUpdateWait=4, EngineResult=5, EngineFatal=6;
 localparam int EngineProbeDone = 0, EngineProbeOffer = 1, EngineProbeWait = 2, EngineProbeAck = 3;
 
+// Prove the array's phase and countdown bounds before using ownership
+// induction. Arbitrary initial countdowns must not keep an answered shadow
+// lookup alive while its former read slot is allocated again.
+always_ff @(posedge i_clk)
+  if (!rst) begin
+    p_env_array_phase : assert (hart.array.phase_q <= 5);
+    if (hart.array.phase_q == 2)
+      p_env_array_tag_count :
+      assert (hart.array.count_q >= 1 && hart.array.count_q <= hart.array.TAG_READ_LATENCY);
+    if (hart.array.phase_q == 3)
+      p_env_array_data_count :
+      assert (hart.array.count_q >= 1 && hart.array.count_q <= hart.array.DATA_READ_LATENCY);
+    if (hart.array.phase_q == 5)
+      p_env_array_write_count :
+      assert (hart.array.count_q >= 1 && hart.array.count_q <= hart.array.DATA_WRITE_LATENCY + 1);
+    p_env_array_response :
+    assert (hart.array.resp_valid_q ==
+        (hart.array.phase_q == 4 ||
+         (hart.array.phase_q == 3 && hart.array.early_reply)));
+    p_env_controller_phase : assert (hart.phase_q <= L1dLocalFail);
+    p_env_active_stop : assert (hart.active || hart.i_fatal_stop || hart.o_fatal);
+    if (hart.active) begin
+      // A probe update changes tag state only; Freeze retains the lookup mask.
+      if (hart.operation_q == L1dProbeOp &&
+          (hart.phase_q == L1dFreeze || hart.phase_q == L1dUpdate))
+        p_env_probe_tag_update : assert (hart.update_mask_q == '0);
+      if (hart.PrefetchPort && hart.phase_q == L1dLookup)
+        p_env_prefetch_no_lookup : assert (hart.operation_q != L1dPrefetchOp);
+      if (hart.phase_q == L1dIdle || hart.phase_q == L1dLookup ||
+          hart.phase_q == L1dProbeReply || hart.phase_q == L1dAcquire || hart.prefetch_fast)
+        p_env_array_idle_relation :
+        assert (
+            (hart.array.phase_q == 0 || hart.array.phase_q == 1 ||
+             hart.array.phase_q == 5) && !hart.array_valid);
+      if (hart.phase_q == L1dLookupWait && !hart.prefetch_fast &&
+          !(hart.o_fatal && hart.operation_q == L1dAtomicWriteOp))
+        p_env_array_lookup_relation : assert (hart.array.phase_q >= 2 && hart.array.phase_q <= 4);
+      if (hart.phase_q == L1dUpdateWait)
+        p_env_array_update_relation :
+        assert ((hart.array.phase_q == 1 || hart.array.phase_q == 5) && !hart.array_valid);
+      if (hart.phase_q == L1dFreeze || hart.phase_q == L1dUpdate ||
+          hart.phase_q == L1dLocalCheck || hart.phase_q == L1dLocalReadReady ||
+          hart.phase_q == L1dLocalWaitWrite || hart.phase_q == L1dLocalMerge ||
+          hart.phase_q == L1dLocalFail || hart.phase_q == L1dLocalRelease ||
+          hart.phase_q == L1dProbeAbsorb)
+        p_env_array_local_relation : assert (hart.array.phase_q == 1 && !hart.array_valid);
+    end
+  end
+
 always_ff @(posedge i_clk)
   if (!rst) begin
     p_env_mem : assert (mem_pend_q == foundation.home.f_memory_pending_q);
