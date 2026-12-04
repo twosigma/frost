@@ -51,9 +51,6 @@
     "local-current-main-649": {
       "description": "Successful pytest call durations from single-task sequential invocations (each run alone) in the pinned frost image (frost:toolchain-linux) on 2026-12-03, using the merged proof models at bea9a23112b2152aa84f4b0451889307e9b1e519 (matching main 6d8b088c5ffbc43fd0db256f3288e5bef6649828 after PR #649). No reuse markers were enabled."
     },
-    "recorded-local-rs-int-equiv": {
-      "description": "Successful pinned-container runs recorded in formal/README.md and tests/test_rs_int_equiv.py at 59e56214fde838e27f8f1f7872865ec8fbf4a72a."
-    },
     "local-issue-repair": {
       "description": "Completed pinned-container proof durations retained in formal/README.md for the issue-policy and operand-forwarding changes."
     },
@@ -5179,12 +5176,12 @@
       "source": "ci-46098319719"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_int_equiv_cover]": {
-      "seconds": 161,
-      "source": "recorded-local-rs-int-equiv"
+      "seconds": 249,
+      "source": "local-complete-reader"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_int_equiv_prove]": {
-      "seconds": 381,
-      "source": "recorded-local-rs-int-equiv"
+      "seconds": 559,
+      "source": "local-complete-reader"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_issue2_selector_bmc]": {
       "seconds": 0.86,

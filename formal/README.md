@@ -123,15 +123,15 @@ The existing ALU-connected `rs_b2b_wakeup` tasks retain their integration checks
 The dedicated **Integer issue equivalence** job allows 1,800 seconds for
 `prove` and 900 seconds for `cover`; these allowances plus 600 seconds of
 setup total 3,300 seconds, below 80% of its 4,500-second limit.
-Successful Docker runs on 2026-12-03 measured the following elapsed times,
-rounded up to whole seconds. The proof includes model preparation and the
-runner's compiled-model audit. Fast checks enforce at least 2.2 times each
+Complete Docker invocations after opening the comparison adapters measured
+the following elapsed times, rounded up to whole seconds. These calls include
+model preparation and the runner's undefined-opening and compiled-model audits. Fast checks enforce at least 2.2 times each
 measurement and the job's summed allowance plus setup budget.
 
 | Task | Measured seconds | Allowance seconds |
 | --- | ---: | ---: |
-| `prove` | 381 | 1800 |
-| `cover` | 161 | 900 |
+| `prove` | 559 | 1800 |
+| `cover` | 249 | 900 |
 
 The script adds output observations with `add -output` and connects them to
 existing nets without replacing any functional driver. The runner pins both
