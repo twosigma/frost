@@ -38,8 +38,9 @@ QUEUE = "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv"
 IF = "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv"
 # Keep fetch suppression in both sides while comparing queue encodings.
 FETCH_SUPPRESSION_REFERENCE = "6304d913bd2a41b7ed9268432f7e81ec2f125de2"
+SHORT_WINDOW_REFERENCE = "0ada53f595328d074d83c487d42dd1b1cb53c904"
 REFERENCE_BY_PATH = {
-    IF: FETCH_SUPPRESSION_REFERENCE,
+    IF: SHORT_WINDOW_REFERENCE,
     "hw/rtl/cpu_top/frost_hart.sv": FETCH_SUPPRESSION_REFERENCE,
 }
 sys.path.insert(0, str(ROOT / "tests"))
@@ -54,11 +55,30 @@ from slang_frontend import top_cases, UNROLL_LIMIT  # noqa: E402
 
 
 def git_source(path):
-    """Read the exact reference object without modifying either checkout."""
+    """Read pinned RTL, retaining independent IF fixes in both representations."""
     reference = REFERENCE_BY_PATH.get(path, REFERENCE)
-    return subprocess.check_output(
+    source = subprocess.check_output(
         ["git", "show", f"{reference}:{path}"], cwd=ROOT
     ).decode()
+    if path == IF:
+        # The pre-redesign IF already includes short fetch windows. Compose
+        # only the later trap-held next-line output gate; no state changes.
+        edits = [
+            ("  immu #(\n", "  logic immu_line_after_ok;\n  immu #(\n"),
+            (
+                ".o_line_after_ok(o_fetch_line_after_ok)",
+                ".o_line_after_ok(immu_line_after_ok)",
+            ),
+            (
+                "  assign o_fetch_pa_hold = 1'b0;",
+                "  assign o_fetch_line_after_ok = immu_line_after_ok && !i_fetch_trap_hold;\n"
+                "  assign o_fetch_pa_hold = 1'b0;",
+            ),
+        ]
+        for before, after in edits:
+            assert source.count(before) == 1, before
+            source = source.replace(before, after)
+    return source
 
 
 def elaborate(
@@ -682,6 +702,9 @@ endmodule
             path: REFERENCE_BY_PATH.get(path, REFERENCE)
             for path in ([QUEUE, IF] if actual or integrated else [QUEUE])
         },
+        reference_if_suppression=FETCH_SUPPRESSION_REFERENCE
+        if actual or integrated
+        else None,
         paired_state_bits=len(paired),
         related_gold_bits=len(free[0]),
         related_gate_bits=len(free[1]),
@@ -703,6 +726,15 @@ endmodule
             for p, source in [(QUEUE, "gate_queue.sv")]
             + (
                 [(IF, "gate_if_source.sv" if integrated else "gate_if.sv")]
+                if actual or integrated
+                else []
+            )
+        },
+        reference_source_sha256={
+            p: hashlib.sha256((work / source).read_bytes()).hexdigest()
+            for p, source in [(QUEUE, "gold_queue.sv")]
+            + (
+                [(IF, "gold_if_source.sv" if integrated else "gold_if.sv")]
                 if actual or integrated
                 else []
             )
