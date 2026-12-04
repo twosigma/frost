@@ -879,17 +879,34 @@ async def snapshot_sc_latency(dut: Any) -> None:
     cache = dut.hart.gen_coherent_tier.hart_cache.l1d
     cpu = dut.hart.cpu_inst
     body = literal(4, address) + [addi(7, 0, 11), store(7, 4, 0, 3)]
+    body += [0x400000B7]
     body += literal(9, 0x123456789ABCDEF) + [addi(10, 0, 3)]
     body += [(2 << 27) | (4 << 15) | (3 << 12) | (5 << 7) | 0x2F]
     body += [(1 << 25) | (10 << 20) | (9 << 15) | (5 << 12) | (9 << 7) | 0x33] * 3
     body += [addi(7, 0, 99)]
+    # A device byte read the bench answers only after the DMA read below has
+    # returned. The SC arms only at the head of the ROB, so it cannot reach
+    # the L1D before the reader has downgraded the line, however far the CPU
+    # ran ahead while the LR's line was filled.
+    gate = s.device_base + 4
+    body += [load(12, 1, 4, 4)]
     sc_pc = s.boot + 4 * len(body)
     body += [(3 << 27) | (7 << 20) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F]
-    body += [0x400000B7, store(6, 1, 0x28, 3), 0x0000006F]
+    body += [store(6, 1, 0x28, 3), 0x0000006F]
     s.program(body)
     await s.reset()
     events: dict[str, int] = {}
     acquisitions = 0
+    held = 1 << 62
+
+    def hold_gate() -> None:
+        """Defer the answer to the gating read once the CPU has issued it."""
+        # At most one read is accepted per cycle, and it is the newest read;
+        # a write accepted in the same cycle is recorded after it.
+        if any(item[:3] == (s.cycle, "read", gate) for item in s.transactions[-2:]):
+            _, ident, value, status = s.reads[-1]
+            s.reads[-1] = (held, ident, value, status)
+            events["gate_read"] = s.cycle
 
     def observe() -> None:
         nonlocal acquisitions
@@ -917,10 +934,12 @@ async def snapshot_sc_latency(dut: Any) -> None:
         if int(cache.i_reservation_valid.value):
             break
         await s.step()
+        hold_gate()
     else:
         raise AssertionError("LR did not establish a reservation")
-    assert await s.dma(address) & ((1 << 64) - 1) == 11
+    assert await s.dma(address, check=hold_gate) & ((1 << 64) - 1) == 11
     assert "request" not in events
+    s.reads = [(s.cycle if r[0] == held else r[0], *r[1:]) for r in s.reads]
     assert await s.until_write(0x40000028) == 0
     assert acquisitions == 0
     dut._log.info(
