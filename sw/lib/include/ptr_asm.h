@@ -44,15 +44,30 @@
  * assembler macros below expand to the integer instruction in the integer
  * build and to the capability instruction in the purecap build:
  *
- *   PTR_LA    rd, symbol       address of a symbol (la / lly, PCC-relative)
+ *   PTR_LA    rd, symbol       address of code, such as a label to return to
+ *                              (la / lly: PCC-relative, with PCC's authority,
+ *                              which in the purecap build has no write
+ *                              permission)
+ *   PTR_LA_DATA rd, symbol     address of a variable to load or store through
+ *                              (la / lgy: its capability from the capability
+ *                              table, bounded to the object, as C code gets it)
  *   PTR_MV    rd, rs           copy (mv / ymv)
  *   PTR_ADDI  rd, rs, imm      add to the address (addi / yaddi)
+ *   PTR_ADD   rd, rs, index    add a register to the address (add / yadd)
+ *   PTR_LI    rd, tmp, addr    pointer to a fixed address, such as a device
+ *                              register (li; in the purecap build the root's
+ *                              authority, frost_purecap_root, at that address,
+ *                              and tmp is written)
  *   PTR_LOAD  rd, offset(rs)   load a pointer-sized register slot (ld / ly)
  *   PTR_STORE rs2, offset(rs)  store one (sd / sy)
- *   PTR_BYTES                  the size of such a slot: 8 or 16
+ *   PTR_FRAME n                move sp by n pointer-sized slots (n < 0 makes
+ *                              room for -n slots)
+ *   PTR_SAVE  rs2, n, rs       store a register in slot n at rs
+ *   PTR_RESTORE rd, n, rs      load it back
  *
- * Use PTR_LOAD and PTR_STORE with slots of PTR_BYTES to save and restore any
- * register of interrupted code: in the purecap build it may hold a capability.
+ * Use PTR_FRAME, PTR_SAVE and PTR_RESTORE to save and restore any register of
+ * interrupted code: in the purecap build it may hold a capability, and a slot
+ * is 16 bytes there (8 in the integer build).
  * CSR instructions need no macro: in the purecap build csrr, csrw and csrrw on
  * mtvec, mepc, mscratch and their supervisor forms move the whole capability.
  *
@@ -80,10 +95,16 @@
     __builtin_cheri_address_set(__builtin_cheri_program_counter_get(),                             \
                                 __builtin_cheri_address_get(fn))
 
-__asm__(".set PTR_BYTES, 16\n"
+__asm__(".macro PTR_FRAME n\n yaddi sp, sp, 16*(\\n)\n .endm\n"
+        ".macro PTR_SAVE rs2, n, rs\n sy \\rs2, 16*(\\n)(\\rs)\n .endm\n"
+        ".macro PTR_RESTORE rd, n, rs\n ly \\rd, 16*(\\n)(\\rs)\n .endm\n"
         ".macro PTR_LA rd, symbol\n lly \\rd, \\symbol\n .endm\n"
+        ".macro PTR_LA_DATA rd, symbol\n lgy \\rd, \\symbol\n .endm\n"
         ".macro PTR_MV rd, rs\n ymv \\rd, \\rs\n .endm\n"
         ".macro PTR_ADDI rd, rs, imm\n yaddi \\rd, \\rs, \\imm\n .endm\n"
+        ".macro PTR_ADD rd, rs, index\n yadd \\rd, \\rs, \\index\n .endm\n"
+        ".macro PTR_LI rd, tmp, addr\n lgy \\rd, frost_purecap_root\n ly \\rd, 0(\\rd)\n"
+        " li \\tmp, \\addr\n yaddrw \\rd, \\rd, \\tmp\n .endm\n"
         ".macro PTR_LOAD rd, slot\n ly \\rd, \\slot\n .endm\n"
         ".macro PTR_STORE rs2, slot\n sy \\rs2, \\slot\n .endm\n");
 
@@ -92,10 +113,15 @@ __asm__(".set PTR_BYTES, 16\n"
 #define PTR_ASM_REG "r"
 #define frost_code_here(fn) ((void *) (uintptr_t) (fn))
 
-__asm__(".set PTR_BYTES, 8\n"
+__asm__(".macro PTR_FRAME n\n addi sp, sp, 8*(\\n)\n .endm\n"
+        ".macro PTR_SAVE rs2, n, rs\n sd \\rs2, 8*(\\n)(\\rs)\n .endm\n"
+        ".macro PTR_RESTORE rd, n, rs\n ld \\rd, 8*(\\n)(\\rs)\n .endm\n"
         ".macro PTR_LA rd, symbol\n la \\rd, \\symbol\n .endm\n"
+        ".macro PTR_LA_DATA rd, symbol\n la \\rd, \\symbol\n .endm\n"
         ".macro PTR_MV rd, rs\n mv \\rd, \\rs\n .endm\n"
         ".macro PTR_ADDI rd, rs, imm\n addi \\rd, \\rs, \\imm\n .endm\n"
+        ".macro PTR_ADD rd, rs, index\n add \\rd, \\rs, \\index\n .endm\n"
+        ".macro PTR_LI rd, tmp, addr\n li \\rd, \\addr\n .endm\n"
         ".macro PTR_LOAD rd, slot\n ld \\rd, \\slot\n .endm\n"
         ".macro PTR_STORE rs2, slot\n sd \\rs2, \\slot\n .endm\n");
 
@@ -103,7 +129,7 @@ __asm__(".set PTR_BYTES, 8\n"
 
 #define csr_write_ptr(csr, ptr)                                                                    \
     do {                                                                                           \
-        __asm__ volatile("csrw " #csr ", %0" : : PTR_ASM_REG(ptr) :);                              \
+        __asm__ volatile("csrw " #csr ", %0" : : PTR_ASM_REG((uintptr_t) (ptr)) :);                \
     } while (0)
 
 #define csr_read_ptr(csr)                                                                          \

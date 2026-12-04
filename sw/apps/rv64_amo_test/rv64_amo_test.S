@@ -2,6 +2,32 @@
 # 64-bit patterns that expose truncation and unintended sign extension.
 # print_string clobbers t1/t2; keep persistent values in s-registers:
 # s0 = UART base, s1 = &amo_cell.
+#
+# With the assembler symbol FROST_PURECAP the program is RVY purecap code
+# (sw/common/standalone_asm_purecap.mk): s0, s1 and the string pointers are
+# capabilities derived from PCC, which is the root capability at reset.
+
+    .ifdef FROST_PURECAP
+    .macro PTR_LA rd, sym       # pointer to a symbol
+    lly     \rd, \sym
+    .endm
+    .macro PTR_MV rd, rs        # copy a pointer
+    ymv     \rd, \rs
+    .endm
+    .macro PTR_ADDI rd, rs, imm # advance a pointer
+    yaddi   \rd, \rs, \imm
+    .endm
+    .else
+    .macro PTR_LA rd, sym
+    la      \rd, \sym
+    .endm
+    .macro PTR_MV rd, rs
+    mv      \rd, \rs
+    .endm
+    .macro PTR_ADDI rd, rs, imm
+    addi    \rd, \rs, \imm
+    .endm
+    .endif
 
     .section .init
     .option push
@@ -10,12 +36,18 @@
 
 _start:
     # UART base for print_string
+    .ifdef FROST_PURECAP
+    auipc   s0, 0               # PCC
+    lui     t0, 0x40000
+    yaddrw  s0, s0, t0          # the same authority at the UART's address
+    .else
     lui     s0, 0x40000
+    .endif
 
-    la      a0, msg_header
+    PTR_LA  a0, msg_header
     jal     ra, print_string
 
-    la      s1, amo_cell
+    PTR_LA  s1, amo_cell
 
     # =========================================================
     # Test 1: AMOSWAP.D returns old, stores new
@@ -28,7 +60,7 @@ _start:
     bne     t5, t6, fail        # old value returned
     ld      t5, 0(s1)
     bne     t5, t4, fail        # new value stored
-    la      a0, msg_ok1
+    PTR_LA  a0, msg_ok1
     jal     ra, print_string
 
     # =========================================================
@@ -42,7 +74,7 @@ _start:
     ld      t5, 0(s1)
     li      t6, 0x0000000100000000  # a W add would sext32-wrap to 0
     bne     t5, t6, fail
-    la      a0, msg_ok2
+    PTR_LA  a0, msg_ok2
     jal     ra, print_string
 
     # =========================================================
@@ -68,7 +100,7 @@ _start:
     ld      t5, 0(s1)
     li      t6, 0x00F000F000F000F0
     bne     t5, t6, fail
-    la      a0, msg_ok3
+    PTR_LA  a0, msg_ok3
     jal     ra, print_string
 
     # =========================================================
@@ -96,7 +128,7 @@ _start:
     check_order amomin.d, amomax.d, -5, 3
     check_order amomin.d, amomax.d, 0x8000000000000001, 3
     check_order amomin.d, amomax.d, 3, 0x0000000100000000
-    la      a0, msg_ok4
+    PTR_LA  a0, msg_ok4
     jal     ra, print_string
 
     # =========================================================
@@ -105,7 +137,7 @@ _start:
     check_order amominu.d, amomaxu.d, 3, 0x8000000000000001
     check_order amominu.d, amomaxu.d, 3, 0x0000000100000000
     check_order amominu.d, amomaxu.d, 7, 0xFFFFFFFF00000000
-    la      a0, msg_ok5
+    PTR_LA  a0, msg_ok5
     jal     ra, print_string
 
     # =========================================================
@@ -120,7 +152,7 @@ _start:
     bnez    t6, fail            # success -> rc 0
     ld      t5, 0(s1)
     bne     t5, t4, fail
-    la      a0, msg_ok6
+    PTR_LA  a0, msg_ok6
     jal     ra, print_string
 
     # =========================================================
@@ -133,7 +165,7 @@ _start:
     beqz    t6, fail            # must report failure
     ld      t5, 0(s1)
     bne     t5, t3, fail        # memory untouched
-    la      a0, msg_ok7
+    PTR_LA  a0, msg_ok7
     jal     ra, print_string
 
     # =========================================================
@@ -148,19 +180,19 @@ _start:
     ld      t5, 0(s1)
     li      t6, 0x1111111100000000  # low word wrapped, high word untouched
     bne     t5, t6, fail
-    la      a0, msg_ok8
+    PTR_LA  a0, msg_ok8
     jal     ra, print_string
 
     # =========================================================
     # All tests passed
     # =========================================================
-    la      a0, msg_pass
+    PTR_LA  a0, msg_pass
     jal     ra, print_string
 done:
     j       done
 
 fail:
-    la      a0, msg_fail
+    PTR_LA  a0, msg_fail
     jal     ra, print_string
 fail_loop:
     j       fail_loop
@@ -169,11 +201,11 @@ fail_loop:
 # Helper: print NUL-terminated string (clobbers t1/t2)
 # =========================================================
 print_string:
-    mv      t2, a0
+    PTR_MV  t2, a0
 1:  lb      t1, 0(t2)
     beqz    t1, 2f
     sb      t1, 0(s0)
-    addi    t2, t2, 1
+    PTR_ADDI t2, t2, 1
     j       1b
 2:  ret
 

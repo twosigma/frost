@@ -21,10 +21,15 @@
  * trap's mcause, MPP, mepc and mtval, postpones the timer and returns to an mscratch
  * continuation with MPP=M. Counter tests leave scounteren at its reset
  * value, 0x7FF, so mcounteren alone controls U-mode access.
+ *
+ * The test also builds as RVY pure-capability code: ptr_asm.h has the
+ * spellings that differ (code and data addresses become capabilities).
  */
 
 #include <stdint.h>
 
+#include "pointer.h"
+#include "ptr_asm.h"
 #include "trap.h"
 
 /* ---- UART ---- */
@@ -53,6 +58,16 @@ static void uart_hex(unsigned long v)
 static volatile unsigned long g_cause, g_epc, g_tval;
 static volatile uint32_t g_from_priv; /* mstatus.MPP at trap entry = prev priv */
 
+/* The handler names MTIMECMP_HI by address. In the purecap build it makes
+ * the pointer from the root, frost_purecap_root (t2 is free at that point):
+ * PCC has no write permission. In the integer build the address is the
+ * pointer. */
+#ifdef __CHERI_PURE_CAPABILITY__
+#define MMIO_PTR_T1_VIA_T2 "lgy t2, frost_purecap_root\nly t2, 0(t2)\nyaddrw t1, t2, t1\n"
+#else
+#define MMIO_PTR_T1_VIA_T2 ""
+#endif
+
 /* XLEN-natural load/store mnemonics for the naked-handler asm. */
 #define LREG "ld"
 #define SREG "sd"
@@ -66,21 +81,21 @@ __attribute__((naked, aligned(4))) static void umode_trap_handler(void)
     __asm__ volatile("csrr t0, mcause\n"
                      /* PC-relative la reaches DDR; RV64 lui sign-extends
                       * addresses in the 0x8xxx_xxxx range. */
-                     "la   t1, g_cause\n" LREG " t2, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_cause\n" LREG " t2, 0(t1)\n"
                      "li   t3, -1\n" /* sentinel: only the first trap of each test records */
                      "bne  t2, t3, 2f\n" SREG " t0, 0(t1)\n"
                      "csrr t0, mepc\n"
-                     "la   t1, g_epc\n" SREG " t0, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_epc\n" SREG " t0, 0(t1)\n"
                      "csrr t0, mtval\n"
-                     "la   t1, g_tval\n" SREG " t0, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_tval\n" SREG " t0, 0(t1)\n"
                      "csrr t0, mstatus\n"
                      "srli t0, t0, 11\n"
                      "andi t0, t0, 0x3\n" /* mstatus.MPP */
-                     "la   t1, g_from_priv\n"
+                     "PTR_LA_DATA t1, g_from_priv\n"
                      "sw   t0, 0(t1)\n"
                      "2:\n"
                      "li   t1, 0x4000001C\n" /* MTIMECMP_HI: postpone the timer */
-                     "li   t0, -1\n"
+                     MMIO_PTR_T1_VIA_T2 "li   t0, -1\n"
                      "sw   t0, 0(t1)\n"
                      "csrr t0, mscratch\n" /* M-mode continuation set by run_in_umode */
                      "csrw mepc, t0\n"
@@ -100,7 +115,7 @@ static unsigned long run_in_umode(void (*ufn)(void))
     g_from_priv = 0xFFFFFFFFu;
     /* Clobbers cover the handler's t0-t3 and the U-mode bodies, including
      * the t4 destination in u_read_counters. */
-    __asm__ volatile("la   t0, 1f\n"
+    __asm__ volatile("PTR_LA t0, 1f\n"
                      "csrw mscratch, t0\n" /* where the handler returns */
                      "li   t0, 0x1800\n"
                      "csrc mstatus, t0\n" /* MPP = U (00) */
@@ -108,7 +123,7 @@ static unsigned long run_in_umode(void (*ufn)(void))
                      "mret\n" /* -> U-mode at ufn */
                      "1:\n"
                      :
-                     : "r"(ufn)
+                     : PTR_ASM_REG(frost_code_here(ufn))
                      : "t0", "t1", "t2", "t3", "t4", "t5", "t6", "memory");
     return g_cause;
 }
@@ -170,7 +185,8 @@ __attribute__((naked)) static void u_read_instret(void)
 
 __attribute__((naked)) static void u_read_cycleh(void)
 {
-    __asm__ volatile(SITE(pc_cycleh) "csrr t0, cycleh\n ecall\n j .");
+    /* By number: an assembler for RV64 need not know the RV32 name. */
+    __asm__ volatile(SITE(pc_cycleh) "csrr t0, 0xC80\n ecall\n j .");
 }
 
 static int
@@ -291,7 +307,7 @@ int main(void)
      * trap here would bounce to the label below with g_cause recorded. */
     csr_write(mcounteren, 0x0u);
     g_cause = ~0ul;
-    __asm__ volatile("la   t0, 1f\n"
+    __asm__ volatile("PTR_LA t0, 1f\n"
                      "csrw mscratch, t0\n" /* trap (if any) bounces to 1f */
                      "csrr t0, cycle\n"
                      "csrr t0, time\n"

@@ -25,5 +25,10 @@ UNROLL_LOOPS :=
 # available with DWARF/-Og too; ordinary frame-pointer unwinding is unavailable.
 FROST_DEBUG_FRAME_POINTER := 0
 
+# The RVY purecap build needs F and D, and the extensions whose instructions
+# the checks name.
+FROST_PURECAP_FP := 1
+FROST_PURECAP_MARCH := rv64ymafdc_zicsr_zifencei_zbb_zbc_zbs_zicond_zbkb_zihintpause_zylg
+
 SRC_C   := ../../lib/src/uart.c ../../lib/src/string.c isa_test.c
 include ../../common/common.mk

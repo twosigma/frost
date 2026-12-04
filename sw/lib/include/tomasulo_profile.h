@@ -18,7 +18,6 @@
 #define TOMASULO_PROFILE_H
 
 #include "csr.h"
-#include "pointer.h"
 #include "uart.h"
 
 #include <stddef.h>
@@ -225,31 +224,18 @@ _Static_assert(offsetof(tomasulo_profile_snapshot_t, cache_counters_addr) == 20U
                "unbound profile snapshot uses the word before the counters");
 _Static_assert(sizeof(tomasulo_profile_snapshot_t) == 872U,
                "unbound profile snapshot must be 872 bytes");
+#elif defined(__CHERI_PURE_CAPABILITY__)
+/* The array's address is a capability here: 16 bytes, aligned to 16. */
+_Static_assert(offsetof(tomasulo_profile_snapshot_t, cache_counters_addr) == 880U,
+               "bound profile snapshot stores the capability after the counters");
+_Static_assert(sizeof(tomasulo_profile_snapshot_t) == 896U,
+               "bound profile snapshot must be 896 bytes");
 #else
 _Static_assert(offsetof(tomasulo_profile_snapshot_t, cache_counters_addr) == 872U,
                "bound profile snapshot stores the pointer after the counters");
 _Static_assert(sizeof(tomasulo_profile_snapshot_t) == 880U,
                "bound profile snapshot must be 880 bytes");
 #endif
-
-/*
- * The cache-counter array bound to a snapshot, or NULL. The snapshot keeps only
- * the array's 32-bit address; the RVY purecap build makes a pointer with the
- * array's bounds from it (pointer.h), since an integer cast to a pointer
- * carries no capability.
- */
-static inline uint64_t *tomasulo_profile_cache_array(const tomasulo_profile_snapshot_t *snapshot)
-{
-#ifdef __CHERI_PURE_CAPABILITY__
-    if (snapshot->cache_counters_addr == 0U) {
-        return NULL;
-    }
-    return (uint64_t *) frost_ptr(snapshot->cache_counters_addr,
-                                  TOMASULO_PROFILE_CACHE_COUNTER_COUNT * sizeof(uint64_t));
-#else
-    return (uint64_t *) (uintptr_t) snapshot->cache_counters_addr;
-#endif
-}
 
 /*
  * Before its first capture, a snapshot object must be zero-initialized (static
@@ -319,8 +305,8 @@ static inline uint64_t tomasulo_profile_delta(const tomasulo_profile_snapshot_t 
     uint32_t count = start->counter_count;
 
     if (idx >= TOMASULO_PROFILE_LEGACY_COUNTER_COUNT) {
-        const uint64_t *start_cache = tomasulo_profile_cache_array(start);
-        const uint64_t *end_cache = tomasulo_profile_cache_array(end);
+        const uint64_t *start_cache = (const uint64_t *) (uintptr_t) start->cache_counters_addr;
+        const uint64_t *end_cache = (const uint64_t *) (uintptr_t) end->cache_counters_addr;
         uint32_t cache_idx = idx - TOMASULO_PROFILE_LEGACY_COUNTER_COUNT;
 
         if (idx >= TOMASULO_PROFILE_COUNTER_COUNT || start_cache == NULL || end_cache == NULL ||

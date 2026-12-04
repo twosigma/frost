@@ -14,5 +14,11 @@
 
 # IPC measurement across dependent and independent instruction chains, which
 # shows how much latency the out-of-order core hides.
+# Its RVY purecap build needs F and D (Benches 8 to 13).
+FROST_PURECAP_FP := 1
 SRC_C   := ../../lib/src/uart.c tomasulo_perf.c ../../lib/src/tomasulo_profile_cache.c
+# The RVY compiler lowers Bench 14's array initialiser to a memcpy call.
+ifeq ($(FROST_PURECAP),1)
+SRC_C   += ../../lib/src/string.c
+endif
 include ../../common/common.mk

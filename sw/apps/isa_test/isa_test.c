@@ -25,11 +25,30 @@
 
 #include "csr.h"
 #include "mmio.h"
+#include "ptr_asm.h"
 #include "string.h"
 #include "timer.h"
 #include "uart.h"
 #include <stdbool.h>
 #include <stdint.h>
+
+/* RVY purecap build. In capability mode C.ADDI4SPN and C.ADDI16SP add to the
+ * stack capability's address, so the results checked here are the same
+ * addresses; the Zba shift-and-add instructions are the integer ones. The RVY
+ * assembler rejects all of these spellings in capability mode, so that build
+ * gives their encodings. */
+#ifdef __CHERI_PURE_CAPABILITY__
+#define C_ADDI4SPN_S0_SP_64 ".insn 0x0080\n"
+#define C_ADDI16SP_SP_32 ".insn 0x6105\n"
+#define C_ADDI16SP_SP_M16 ".insn 0x717d\n"
+__asm__(".macro sh1add rd, rs1, rs2\n .insn r 0x33, 2, 0x10, \\rd, \\rs1, \\rs2\n .endm\n"
+        ".macro sh2add rd, rs1, rs2\n .insn r 0x33, 4, 0x10, \\rd, \\rs1, \\rs2\n .endm\n"
+        ".macro sh3add rd, rs1, rs2\n .insn r 0x33, 6, 0x10, \\rd, \\rs1, \\rs2\n .endm\n");
+#else
+#define C_ADDI4SPN_S0_SP_64 "c.addi4spn s0, sp, 64\n"
+#define C_ADDI16SP_SP_32 "c.addi16sp sp, 32\n"
+#define C_ADDI16SP_SP_M16 "c.addi16sp sp, -16\n"
+#endif
 
 /* -- Test Framework -- */
 /* Maximum number of failure names saved per extension in verbose mode. */
@@ -92,7 +111,11 @@ static const uint8_t expected_tests[EXT_COUNT] = {
     [EXT_RV64I] = 87,
     [EXT_M] = 49,
     [EXT_A] = 37,
+#ifdef __CHERI_PURE_CAPABILITY__
+    [EXT_C] = 32, /* The three Zcd cases are left out. */
+#else
     [EXT_C] = 35,
+#endif
     [EXT_F] = 97,
     [EXT_D] = 96,
     [EXT_ZICSR] = 3,
@@ -397,34 +420,34 @@ static void test_rv64i(void)
     volatile uint16_t mem_test_half = 0xBEEF;
     volatile uint8_t mem_test_byte = 0xAB;
 
-    __asm__ volatile("lw %0, 0(%1)" : "=r"(result) : "r"(&mem_test_word));
+    __asm__ volatile("lw %0, 0(%1)" : "=r"(result) : PTR_ASM_REG(&mem_test_word));
     TEST("LW", result, 0xDEADBEEF);
-    __asm__ volatile("lh %0, 0(%1)" : "=r"(result) : "r"(&mem_test_half));
+    __asm__ volatile("lh %0, 0(%1)" : "=r"(result) : PTR_ASM_REG(&mem_test_half));
     TEST("LH (sign-ext)", result, 0xFFFFBEEF);
-    __asm__ volatile("lhu %0, 0(%1)" : "=r"(result) : "r"(&mem_test_half));
+    __asm__ volatile("lhu %0, 0(%1)" : "=r"(result) : PTR_ASM_REG(&mem_test_half));
     TEST("LHU (zero-ext)", result, 0x0000BEEF);
-    __asm__ volatile("lb %0, 0(%1)" : "=r"(result) : "r"(&mem_test_byte));
+    __asm__ volatile("lb %0, 0(%1)" : "=r"(result) : PTR_ASM_REG(&mem_test_byte));
     TEST("LB (sign-ext)", result, 0xFFFFFFAB);
-    __asm__ volatile("lbu %0, 0(%1)" : "=r"(result) : "r"(&mem_test_byte));
+    __asm__ volatile("lbu %0, 0(%1)" : "=r"(result) : PTR_ASM_REG(&mem_test_byte));
     TEST("LBU (zero-ext)", result, 0x000000AB);
 
     /* Test positive sign extension */
     volatile uint16_t pos_half = 0x7FFF;
     volatile uint8_t pos_byte = 0x7F;
-    __asm__ volatile("lh %0, 0(%1)" : "=r"(result) : "r"(&pos_half));
+    __asm__ volatile("lh %0, 0(%1)" : "=r"(result) : PTR_ASM_REG(&pos_half));
     TEST("LH pos", result, 0x00007FFF);
-    __asm__ volatile("lb %0, 0(%1)" : "=r"(result) : "r"(&pos_byte));
+    __asm__ volatile("lb %0, 0(%1)" : "=r"(result) : PTR_ASM_REG(&pos_byte));
     TEST("LB pos", result, 0x0000007F);
 
     /* Store operations */
     volatile uint32_t store_target = 0;
-    __asm__ volatile("sw %1, 0(%0)" : : "r"(&store_target), "r"(0x12345678) : "memory");
+    __asm__ volatile("sw %1, 0(%0)" : : PTR_ASM_REG(&store_target), "r"(0x12345678) : "memory");
     TEST("SW", store_target, 0x12345678);
     volatile uint16_t store_target_h = 0;
-    __asm__ volatile("sh %1, 0(%0)" : : "r"(&store_target_h), "r"(0xFFFFABCD) : "memory");
+    __asm__ volatile("sh %1, 0(%0)" : : PTR_ASM_REG(&store_target_h), "r"(0xFFFFABCD) : "memory");
     TEST("SH (truncate)", store_target_h, 0xABCD);
     volatile uint8_t store_target_b = 0;
-    __asm__ volatile("sb %1, 0(%0)" : : "r"(&store_target_b), "r"(0xFFFFFFEF) : "memory");
+    __asm__ volatile("sb %1, 0(%0)" : : PTR_ASM_REG(&store_target_b), "r"(0xFFFFFFEF) : "memory");
     TEST("SB (truncate)", store_target_b, 0xEF);
 
     /* ===== Branch instructions - both taken and not-taken ===== */
@@ -685,7 +708,7 @@ static void test_a_extension(void)
                      "addi %0, %0, 1\n"    /* Modify */
                      "sc.w %1, %0, (%2)\n" /* Store-conditional */
                      : "=&r"(lr_value), "=&r"(result2)
-                     : "r"(&atomic_mem)
+                     : PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("LR.W/SC.W value", atomic_mem, 0x12345679);
     TEST64("SC.W success=0", result2, 0); /* 0 = success */
@@ -695,7 +718,7 @@ static void test_a_extension(void)
     __asm__ volatile("lr.w %0, (%2)\n"       /* LR to atomic_mem */
                      "sc.w %1, zero, (%2)\n" /* SC should succeed (store 0) */
                      : "=&r"(lr_value), "=&r"(result2)
-                     : "r"(&atomic_mem)
+                     : PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST64("SC.W store zero", result2, 0);
     TEST("SC.W zero value", atomic_mem, 0);
@@ -706,7 +729,7 @@ static void test_a_extension(void)
     __asm__ volatile("lr.w %0, (%2)\n"     /* LR from atomic_mem */
                      "sc.w %1, %0, (%3)\n" /* SC to atomic_mem2, a different address */
                      : "=&r"(lr_value), "=&r"(result2)
-                     : "r"(&atomic_mem), "r"(&atomic_mem2)
+                     : PTR_ASM_REG(&atomic_mem), PTR_ASM_REG(&atomic_mem2)
                      : "memory");
     TEST64("LR.W sign extension", lr_value, 0xFFFFFFFFAAAAAAAAull);
     TEST64("SC.W fail=1", result2, 1);                /* 1 = failure (wrong address) */
@@ -716,7 +739,7 @@ static void test_a_extension(void)
     atomic_mem = 0xDEADBEEF;
     __asm__ volatile("sc.w %0, %1, (%2)\n"
                      : "=r"(result2)
-                     : "r"(0x12345678), "r"(&atomic_mem)
+                     : "r"(0x12345678), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST64("SC.W no LR", result2, 1);                 /* 1 = failure */
     TEST("SC.W no LR no-wr", atomic_mem, 0xDEADBEEF); /* Should not have written */
@@ -725,29 +748,38 @@ static void test_a_extension(void)
     atomic_mem = 100;
     __asm__ volatile("amoswap.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(200), "r"(&atomic_mem)
+                     : "r"(200), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOSWAP old", result, 100);
     TEST("AMOSWAP new", atomic_mem, 200);
     /* Swap with zero */
     atomic_mem = 0xDEADBEEF;
-    __asm__ volatile("amoswap.w %0, zero, (%1)" : "=r"(result) : "r"(&atomic_mem) : "memory");
+    __asm__ volatile("amoswap.w %0, zero, (%1)"
+                     : "=r"(result)
+                     : PTR_ASM_REG(&atomic_mem)
+                     : "memory");
     TEST("AMOSWAP zero", atomic_mem, 0);
 
     /* ===== AMOADD.W ===== */
     atomic_mem = 100;
-    __asm__ volatile("amoadd.w %0, %1, (%2)" : "=r"(result) : "r"(50), "r"(&atomic_mem) : "memory");
+    __asm__ volatile("amoadd.w %0, %1, (%2)"
+                     : "=r"(result)
+                     : "r"(50), PTR_ASM_REG(&atomic_mem)
+                     : "memory");
     TEST("AMOADD old", result, 100);
     TEST("AMOADD new", atomic_mem, 150);
     /* Add with overflow */
     atomic_mem = 0xFFFFFFFF;
-    __asm__ volatile("amoadd.w %0, %1, (%2)" : "=r"(result) : "r"(1), "r"(&atomic_mem) : "memory");
+    __asm__ volatile("amoadd.w %0, %1, (%2)"
+                     : "=r"(result)
+                     : "r"(1), PTR_ASM_REG(&atomic_mem)
+                     : "memory");
     TEST("AMOADD ovf", atomic_mem, 0);
     /* Add negative */
     atomic_mem = 100;
     __asm__ volatile("amoadd.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(-50), "r"(&atomic_mem)
+                     : "r"(-50), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOADD neg", atomic_mem, 50);
 
@@ -755,7 +787,7 @@ static void test_a_extension(void)
     atomic_mem = 0xFF00FF00;
     __asm__ volatile("amoand.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(0x0F0F0F0F), "r"(&atomic_mem)
+                     : "r"(0x0F0F0F0F), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOAND old", result, 0xFF00FF00);
     TEST("AMOAND new", atomic_mem, 0x0F000F00);
@@ -764,7 +796,7 @@ static void test_a_extension(void)
     atomic_mem = 0x00FF00FF;
     __asm__ volatile("amoor.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(0xF0F0F0F0), "r"(&atomic_mem)
+                     : "r"(0xF0F0F0F0), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOOR old", result, 0x00FF00FF);
     TEST("AMOOR new", atomic_mem, 0xF0FFF0FF);
@@ -773,7 +805,7 @@ static void test_a_extension(void)
     atomic_mem = 0xFF00FF00;
     __asm__ volatile("amoxor.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(0xFFFFFFFF), "r"(&atomic_mem)
+                     : "r"(0xFFFFFFFF), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOXOR old", result, 0xFF00FF00);
     TEST("AMOXOR new", atomic_mem, 0x00FF00FF);
@@ -782,7 +814,7 @@ static void test_a_extension(void)
     atomic_mem = 100;
     __asm__ volatile("amomin.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(-50), "r"(&atomic_mem)
+                     : "r"(-50), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOMIN old", result, 100);
     TEST("AMOMIN new", atomic_mem, (uint32_t) -50);
@@ -790,28 +822,37 @@ static void test_a_extension(void)
     atomic_mem = 0x80000000; /* MIN_INT */
     __asm__ volatile("amomin.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(100), "r"(&atomic_mem)
+                     : "r"(100), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOMIN MIN", atomic_mem, 0x80000000); /* MIN_INT is smaller (signed) */
     /* MIN boundary: MAX_INT vs negative */
     atomic_mem = 0x7FFFFFFF; /* MAX_INT */
-    __asm__ volatile("amomin.w %0, %1, (%2)" : "=r"(result) : "r"(-1), "r"(&atomic_mem) : "memory");
+    __asm__ volatile("amomin.w %0, %1, (%2)"
+                     : "=r"(result)
+                     : "r"(-1), PTR_ASM_REG(&atomic_mem)
+                     : "memory");
     TEST("AMOMIN MAX", atomic_mem, (uint32_t) -1);
 
     /* ===== AMOMAX.W (signed) ===== */
     atomic_mem = (uint32_t) -100;
-    __asm__ volatile("amomax.w %0, %1, (%2)" : "=r"(result) : "r"(50), "r"(&atomic_mem) : "memory");
+    __asm__ volatile("amomax.w %0, %1, (%2)"
+                     : "=r"(result)
+                     : "r"(50), PTR_ASM_REG(&atomic_mem)
+                     : "memory");
     TEST("AMOMAX old", result, (uint32_t) -100);
     TEST("AMOMAX new", atomic_mem, 50);
     /* MAX boundary: MAX_INT vs negative */
     atomic_mem = 0x7FFFFFFF; /* MAX_INT */
-    __asm__ volatile("amomax.w %0, %1, (%2)" : "=r"(result) : "r"(-1), "r"(&atomic_mem) : "memory");
+    __asm__ volatile("amomax.w %0, %1, (%2)"
+                     : "=r"(result)
+                     : "r"(-1), PTR_ASM_REG(&atomic_mem)
+                     : "memory");
     TEST("AMOMAX MAX", atomic_mem, 0x7FFFFFFF); /* MAX_INT is larger (signed) */
     /* MAX boundary: MIN_INT vs positive */
     atomic_mem = 0x80000000; /* MIN_INT */
     __asm__ volatile("amomax.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(100), "r"(&atomic_mem)
+                     : "r"(100), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOMAX MIN", atomic_mem, 100);
 
@@ -819,7 +860,7 @@ static void test_a_extension(void)
     atomic_mem = 100;
     __asm__ volatile("amominu.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(50), "r"(&atomic_mem)
+                     : "r"(50), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOMINU old", result, 100);
     TEST("AMOMINU new", atomic_mem, 50);
@@ -827,7 +868,7 @@ static void test_a_extension(void)
     atomic_mem = 0x80000000;
     __asm__ volatile("amominu.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(100), "r"(&atomic_mem)
+                     : "r"(100), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOMINU 0x8", atomic_mem, 100); /* 100 < 0x80000000 unsigned */
 
@@ -835,7 +876,7 @@ static void test_a_extension(void)
     atomic_mem = 100;
     __asm__ volatile("amomaxu.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(200), "r"(&atomic_mem)
+                     : "r"(200), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOMAXU old", result, 100);
     TEST("AMOMAXU new", atomic_mem, 200);
@@ -843,14 +884,14 @@ static void test_a_extension(void)
     atomic_mem = 100;
     __asm__ volatile("amomaxu.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(0x80000000), "r"(&atomic_mem)
+                     : "r"(0x80000000), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOMAXU 0x8", atomic_mem, 0x80000000);
     /* AMOMAXU at the top of the unsigned range */
     atomic_mem = 0xFFFFFFFE;
     __asm__ volatile("amomaxu.w %0, %1, (%2)"
                      : "=r"(result)
-                     : "r"(0xFFFFFFFF), "r"(&atomic_mem)
+                     : "r"(0xFFFFFFFF), PTR_ASM_REG(&atomic_mem)
                      : "memory");
     TEST("AMOMAXU MAX", atomic_mem, 0xFFFFFFFF);
 
@@ -870,19 +911,19 @@ __attribute__((naked, aligned(4))) static void c_test_trap_handler(void)
     __asm__ volatile(
         /* Save mcause */
         "csrr t0, mcause\n"
-        "la t1, c_trap_cause\n"
+        "PTR_LA_DATA t1, c_trap_cause\n"
         "sw t0, 0(t1)\n"
         "li t0, 1\n"
-        "la t1, c_trap_taken\n"
+        "PTR_LA_DATA t1, c_trap_taken\n"
         "sw t0, 0(t1)\n"
         /* Advance mepc past the trapping instruction (detect 16-bit vs 32-bit) */
         "csrr t0, mepc\n"
         "lhu t2, 0(t0)\n"
         "andi t2, t2, 0x3\n"
         "li t3, 0x3\n"
-        "addi t0, t0, 2\n" /* Assume 16-bit */
+        "PTR_ADDI t0, t0, 2\n" /* Assume 16-bit */
         "bne t2, t3, 1f\n"
-        "addi t0, t0, 2\n" /* 32-bit: add 2 more */
+        "PTR_ADDI t0, t0, 2\n" /* 32-bit: add 2 more */
         "1:\n"
         "csrw mepc, t0\n"
         "mret\n" ::
@@ -894,35 +935,37 @@ static void test_c_extension(void)
     BEGIN_EXTENSION(EXT_C);
 
     register uint32_t result __asm__("a0");
+#ifndef __CHERI_PURE_CAPABILITY__
     uint64_t result64;
     uint32_t result_lo;
     uint32_t result_hi;
+#endif
     volatile uint32_t mem_val;
 
     /* ===== Quadrant 0: C.ADDI4SPN, C.LW, C.SW ===== */
 
     /* C.ADDI4SPN: addi rd', sp, nzuimm (rd' = x8-x15) */
-    __asm__ volatile("mv t0, sp\n"             /* Save sp */
-                     "li sp, 0x1000\n"         /* Set known sp */
-                     "c.addi4spn s0, sp, 64\n" /* s0 = sp + 64 */
+    __asm__ volatile("PTR_MV t0, sp\n"   /* Save sp */
+                     "li sp, 0x1000\n"   /* Set known sp */
+                     C_ADDI4SPN_S0_SP_64 /* s0 = sp + 64 */
                      "mv %0, s0\n"
-                     "mv sp, t0\n" /* Restore sp */
+                     "PTR_MV sp, t0\n" /* Restore sp */
                      : "=r"(result)::"t0", "s0");
     TEST("addi4spn", result, 0x1040);
 
     mem_val = 0xDEADBEEF;
-    __asm__ volatile("mv s0, %1\n"
+    __asm__ volatile("PTR_MV s0, %1\n"
                      "c.lw s1, 0(s0)\n"
                      "mv %0, s1\n"
                      : "=r"(result)
-                     : "r"(&mem_val)
+                     : PTR_ASM_REG(&mem_val)
                      : "s0", "s1");
     TEST("lw", result, 0xDEADBEEF);
 
     mem_val = 0;
-    __asm__ volatile("mv s0, %0\n"
+    __asm__ volatile("PTR_MV s0, %0\n"
                      "li s1, 0x12345678\n"
-                     "c.sw s1, 0(s0)\n" ::"r"(&mem_val)
+                     "c.sw s1, 0(s0)\n" ::PTR_ASM_REG(&mem_val)
                      : "s0", "s1", "memory");
     TEST("sw", mem_val, 0x12345678);
 
@@ -952,19 +995,15 @@ static void test_c_extension(void)
                      : "=r"(result)::"s0");
     TEST("li-", result, 0xFFFFFFFF);
 
-    __asm__ volatile("mv t0, sp\n"
-                     "li sp, 0x2000\n"
-                     "c.addi16sp sp, 32\n"
-                     "mv %0, sp\n"
-                     "mv sp, t0\n"
+    __asm__ volatile("PTR_MV t0, sp\n"
+                     "li sp, 0x2000\n" C_ADDI16SP_SP_32 "mv %0, sp\n"
+                     "PTR_MV sp, t0\n"
                      : "=r"(result)::"t0");
     TEST("a16sp+", result, 0x2020);
 
-    __asm__ volatile("mv t0, sp\n"
-                     "li sp, 0x2000\n"
-                     "c.addi16sp sp, -16\n"
-                     "mv %0, sp\n"
-                     "mv sp, t0\n"
+    __asm__ volatile("PTR_MV t0, sp\n"
+                     "li sp, 0x2000\n" C_ADDI16SP_SP_M16 "mv %0, sp\n"
+                     "PTR_MV sp, t0\n"
                      : "=r"(result)::"t0");
     TEST("a16sp-", result, 0x1FF0);
 
@@ -1065,16 +1104,16 @@ static void test_c_extension(void)
                      : "=r"(result)::"a1");
     TEST("slli", result, 0x00010000);
 
-    __asm__ volatile("addi sp, sp, -16\n"
+    __asm__ volatile("PTR_ADDI sp, sp, -16\n"
                      "li t0, 0xCAFEBABE\n"
                      "sw t0, 0(sp)\n"
                      "c.lwsp a1, 0(sp)\n"
                      "mv %0, a1\n"
-                     "addi sp, sp, 16\n"
+                     "PTR_ADDI sp, sp, 16\n"
                      : "=r"(result)::"t0", "a1");
     TEST("lwsp", result, 0xCAFEBABE);
 
-    __asm__ volatile("la t0, 1f\n"
+    __asm__ volatile("PTR_LA t0, 1f\n"
                      "li %0, 0\n"
                      "c.jr t0\n"
                      "li %0, 999\n"
@@ -1088,7 +1127,7 @@ static void test_c_extension(void)
                      : "=r"(result)::"a1", "a2");
     TEST("mv", result, 0x12345678);
 
-    __asm__ volatile("la t0, 1f\n"
+    __asm__ volatile("PTR_LA t0, 1f\n"
                      "c.jalr t0\n"
                      "j 2f\n"
                      "1: c.jr ra\n"
@@ -1103,37 +1142,38 @@ static void test_c_extension(void)
                      : "=r"(result)::"a1", "a2");
     TEST("add", result, 1234);
 
-    __asm__ volatile("addi sp, sp, -16\n"
+    __asm__ volatile("PTR_ADDI sp, sp, -16\n"
                      "li a1, 0xBEEFCAFE\n"
                      "c.swsp a1, 0(sp)\n"
                      "lw %0, 0(sp)\n"
-                     "addi sp, sp, 16\n"
+                     "PTR_ADDI sp, sp, 16\n"
                      : "=r"(result)::"a1");
     TEST("swsp", result, 0xBEEFCAFE);
 
+#ifndef __CHERI_PURE_CAPABILITY__ /* RV64Y has no Zcd. */
     /* ===== Compressed Double-Precision Load/Store (Zcd) ===== */
 
     volatile uint64_t cfp_mem_d[4] __attribute__((aligned(8)));
     cfp_mem_d[0] = 0x0123456789ABCDEFull;
     cfp_mem_d[1] = 0;
-    __asm__ volatile("mv s0, %0\n"
+    __asm__ volatile("PTR_MV s0, %0\n"
                      "c.fld fs0, 0(s0)\n"
                      "c.fsd fs0, 8(s0)\n"
                      :
-                     : "r"(&cfp_mem_d[0])
+                     : PTR_ASM_REG(&cfp_mem_d[0])
                      : "s0", "fs0", "memory");
     TEST64("c.fsd", cfp_mem_d[1], 0x0123456789ABCDEFull);
 
     cfp_mem_d[2] = 0x0FEDCBA987654321ull;
-    __asm__ volatile("mv s0, %1\n"
+    __asm__ volatile("PTR_MV s0, %1\n"
                      "c.fld fa0, 16(s0)\n"
                      "fsd fa0, 0(%0)\n"
                      :
-                     : "r"(&cfp_mem_d[3]), "r"(&cfp_mem_d[0])
+                     : PTR_ASM_REG(&cfp_mem_d[3]), PTR_ASM_REG(&cfp_mem_d[0])
                      : "s0", "fa0", "memory");
     TEST64("c.fld+o", cfp_mem_d[3], 0x0FEDCBA987654321ull);
 
-    __asm__ volatile("addi sp, sp, -32\n"
+    __asm__ volatile("PTR_ADDI sp, sp, -32\n"
                      "li t0, 0x89ABCDEF\n"
                      "li t1, 0x01234567\n"
                      "sw t0, 0(sp)\n"
@@ -1142,16 +1182,16 @@ static void test_c_extension(void)
                      "c.fsdsp fs1, 8(sp)\n"
                      "lw %0, 8(sp)\n"
                      "lw %1, 12(sp)\n"
-                     "addi sp, sp, 32\n"
+                     "PTR_ADDI sp, sp, 32\n"
                      : "=r"(result_lo), "=r"(result_hi)
                      :
                      : "t0", "t1", "fs1", "memory");
     result64 = ((uint64_t) result_hi << 32) | result_lo;
     TEST64("c.fsdsp", result64, 0x0123456789ABCDEFull);
+#endif
 
-    uintptr_t old_mtvec;
-    __asm__ volatile("csrr %0, mtvec" : "=r"(old_mtvec));
-    __asm__ volatile("csrw mtvec, %0" ::"r"((uintptr_t) c_test_trap_handler));
+    void *old_mtvec = csr_read_ptr(mtvec);
+    csr_write_ptr(mtvec, frost_code_here(c_test_trap_handler));
     __asm__ volatile("csrc mstatus, %0" ::"r"(0x8));
 
     c_trap_taken = 0;
@@ -1160,7 +1200,7 @@ static void test_c_extension(void)
     TEST("ebrk_t", c_trap_taken, 1);
     TEST("ebrk_c", c_trap_cause, 3);
 
-    __asm__ volatile("csrw mtvec, %0" ::"r"(old_mtvec));
+    csr_write_ptr(mtvec, old_mtvec);
     __asm__ volatile("csrs mstatus, %0" ::"r"(0x8)); /* Set mstatus.MIE */
 
     END_EXTENSION();
@@ -1308,7 +1348,7 @@ static void test_f_extension(void)
 
     /* FSW: Store float to memory */
     fresult = u32_to_float(FP_PI);
-    __asm__ volatile("fsw %0, 0(%1)" ::"f"(fresult), "r"(&fp_test_mem[0]) : "memory");
+    __asm__ volatile("fsw %0, 0(%1)" ::"f"(fresult), PTR_ASM_REG(&fp_test_mem[0]) : "memory");
     result = *(volatile uint32_t *) &fp_test_mem[0];
     TEST("FSW basic", result, FP_PI);
 
@@ -1317,7 +1357,7 @@ static void test_f_extension(void)
     __asm__ volatile("flw ft1, 0(%1)\n\t"
                      "fmv.x.w %0, ft1"
                      : "=r"(result)
-                     : "r"(&fp_test_mem[1])
+                     : PTR_ASM_REG(&fp_test_mem[1])
                      : "ft1", "memory");
     TEST("FLW basic", result, FP_E);
 
@@ -1326,7 +1366,7 @@ static void test_f_extension(void)
     __asm__ volatile("flw ft2, 8(%1)\n\t"
                      "fmv.x.w %0, ft2"
                      : "=r"(result)
-                     : "r"(&fp_test_mem[0])
+                     : PTR_ASM_REG(&fp_test_mem[0])
                      : "ft2", "memory");
     TEST("FLW offset", result, FP_POS_TWO);
 
@@ -2137,17 +2177,17 @@ static void test_d_extension(void)
     /* -- FLD / FSD - Double-Precision Load/Store -- */
 
     dresult = u64_to_double(DP_PI);
-    __asm__ volatile("fsd %0, 0(%1)" ::"f"(dresult), "r"(&fp_test_mem_d[0]) : "memory");
+    __asm__ volatile("fsd %0, 0(%1)" ::"f"(dresult), PTR_ASM_REG(&fp_test_mem_d[0]) : "memory");
     result64 = double_to_u64(fp_test_mem_d[0]);
     TEST64("FSD basic", result64, DP_PI);
 
     fp_test_mem_d[1] = u64_to_double(DP_E);
-    __asm__ volatile("fld %0, 0(%1)" : "=f"(dresult) : "r"(&fp_test_mem_d[1]) : "memory");
+    __asm__ volatile("fld %0, 0(%1)" : "=f"(dresult) : PTR_ASM_REG(&fp_test_mem_d[1]) : "memory");
     result64 = double_to_u64(dresult);
     TEST64("FLD basic", result64, DP_E);
 
     fp_test_mem_d[2] = u64_to_double(DP_POS_TWO);
-    __asm__ volatile("fld %0, 16(%1)" : "=f"(dresult) : "r"(&fp_test_mem_d[0]) : "memory");
+    __asm__ volatile("fld %0, 16(%1)" : "=f"(dresult) : PTR_ASM_REG(&fp_test_mem_d[0]) : "memory");
     result64 = double_to_u64(dresult);
     TEST64("FLD offset", result64, DP_POS_TWO);
 
@@ -2373,7 +2413,7 @@ static void test_d_extension(void)
                      "fcvt.s.d ft1, ft0\n\t"
                      "fmv.x.w %0, ft1"
                      : "=r"(result)
-                     : "r"(&fp_test_mem_d[0])
+                     : PTR_ASM_REG(&fp_test_mem_d[0])
                      : "ft0", "ft1", "memory");
     TEST("FCVT.S.D 1", result, FP_POS_ONE);
 
@@ -2381,7 +2421,7 @@ static void test_d_extension(void)
                      "fcvt.d.s ft1, ft0\n\t"
                      "fsd ft1, 0(%0)"
                      :
-                     : "r"(&fp_test_mem_d[1]), "r"(FP_POS_ONE)
+                     : PTR_ASM_REG(&fp_test_mem_d[1]), "r"(FP_POS_ONE)
                      : "ft0", "ft1", "memory");
     result64 = double_to_u64(fp_test_mem_d[1]);
     TEST64("FCVT.D.S 1", result64, DP_POS_ONE);
@@ -3172,10 +3212,10 @@ __attribute__((naked, aligned(4))) static void test_trap_handler(void)
     __asm__ volatile(
         /* Save mcause */
         "csrr t0, mcause\n"
-        "la t1, trap_cause\n"
+        "PTR_LA_DATA t1, trap_cause\n"
         "sw t0, 0(t1)\n"
         "li t0, 1\n"
-        "la t1, trap_taken\n"
+        "PTR_LA_DATA t1, trap_taken\n"
         "sw t0, 0(t1)\n"
         /* Advance mepc past the trapping instruction. With the C extension it
          * may be 16 or 32 bits wide; 32-bit instructions have bits[1:0] = 0b11. */
@@ -3183,9 +3223,9 @@ __attribute__((naked, aligned(4))) static void test_trap_handler(void)
         "lhu t2, 0(t0)\n"    /* Load low halfword of instruction */
         "andi t2, t2, 0x3\n" /* Check bits [1:0] */
         "li t3, 0x3\n"
-        "addi t0, t0, 2\n" /* Assume 16-bit (add 2) */
-        "bne t2, t3, 1f\n" /* If not 0x3, it's 16-bit, skip */
-        "addi t0, t0, 2\n" /* It's 32-bit, add 2 more (total 4) */
+        "PTR_ADDI t0, t0, 2\n" /* Assume 16-bit (add 2) */
+        "bne t2, t3, 1f\n"     /* If not 0x3, it's 16-bit, skip */
+        "PTR_ADDI t0, t0, 2\n" /* It's 32-bit, add 2 more (total 4) */
         "1:\n"
         "csrw mepc, t0\n"
         "mret\n");
@@ -3230,12 +3270,13 @@ static void test_mmode(void)
 
     /* ===== MTVEC: Machine Trap Vector ===== */
     csr_write(mie, 0ul);
-    uintptr_t handler = (uintptr_t) test_trap_handler;
-    uintptr_t old_mtvec = csr_swap(mtvec, handler);
-    TEST64("MTVEC handler", csr_read(mtvec), handler);
+    void *handler = frost_code_here(test_trap_handler);
+    void *old_mtvec = csr_read_ptr(mtvec);
+    csr_write_ptr(mtvec, handler);
+    TEST64("MTVEC handler", csr_read(mtvec), (uintptr_t) handler);
     csr_write(mtvec, 0x1000ul);
     TEST64("MTVEC write", csr_read(mtvec), 0x1000ul);
-    csr_write(mtvec, handler);
+    csr_write_ptr(mtvec, handler);
 
     /* ===== MSTATUS: Machine Status ===== */
     const uint64_t status_mask = MSTATUS_MPIE | MSTATUS_MIE;
@@ -3297,7 +3338,7 @@ static void test_mmode(void)
     TEST("EBREAK mcause", trap_cause, 3);
 
     /* Restore original trap handler and re-enable interrupts */
-    __asm__ volatile("csrw mtvec, %0" ::"r"(old_mtvec));
+    csr_write_ptr(mtvec, old_mtvec);
     __asm__ volatile("csrs mstatus, %0" ::"r"(0x8));
 
     /* Successful trap return covers MRET. */

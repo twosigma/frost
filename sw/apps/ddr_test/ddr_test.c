@@ -18,10 +18,15 @@
  * Cached-DDR tier test. Low-BRAM code accesses the 1 GiB region at 0x8000_0000
  * through volatile absolute pointers, checking address routing and the
  * write-back hierarchy.
+ *
+ * The test also builds as RVY pure-capability code. There a pointer is a
+ * capability, so the region's pointer is derived through pointer.h rather
+ * than cast from its address.
  */
 
 #include <stdint.h>
 
+#include "pointer.h"
 #include "uart.h"
 
 #define CACHED_BASE 0x80000000u
@@ -37,7 +42,11 @@
 #define OFF_MID_B (OFF_LOW + 0x00400000u / 4u) /* 4 MiB past OFF_LOW (beyond L2) */
 #define OFF_TOP ((TEST_WINDOW - 16u) / 4u)     /* near the window top */
 
+#ifdef __CHERI_PURE_CAPABILITY__
+#define ddr ((volatile uint32_t *) frost_ptr(CACHED_BASE, TEST_WINDOW))
+#else
 static volatile uint32_t *const ddr = (volatile uint32_t *) CACHED_BASE;
+#endif
 
 /* Preloaded through sw_ddr.mem in simulation or sw_ddr.txt over JTAG. This
  * checks linker placement, image delivery, and cache fill from initialized DDR.

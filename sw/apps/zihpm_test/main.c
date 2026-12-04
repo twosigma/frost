@@ -29,10 +29,15 @@
  *   11..31 read zero; mhpmcounter11..31 and mhpmevent11..31 read zero and
  *   ignore writes; hpmcounter11..31 read zero in M-mode and raise
  *   illegal-instruction on writes or below M-mode.
+ *
+ * The test also builds as RVY pure-capability code: ptr_asm.h has the
+ * spellings that differ (code and data addresses become capabilities).
  */
 
 #include <stdint.h>
 
+#include "pointer.h"
+#include "ptr_asm.h"
 #include "trap.h"
 #include "uart.h"
 
@@ -47,9 +52,9 @@ static volatile unsigned long g_value;
 __attribute__((naked, aligned(4))) static void zihpm_trap_handler(void)
 {
     __asm__ volatile("csrr t0, mcause\n"
-                     "la   t1, g_cause\n"
+                     "PTR_LA_DATA t1, g_cause\n"
                      "sd   t0, 0(t1)\n"
-                     "la   t1, g_value\n"
+                     "PTR_LA_DATA t1, g_value\n"
                      "sd   a0, 0(t1)\n"
                      "csrr t0, mscratch\n"
                      "csrw mepc, t0\n"
@@ -106,11 +111,19 @@ WRITE_BODY(0x32B)
 static void (*const hpm_read[8])(void) = {
     read_0xC03, read_0xC04, read_0xC05, read_0xC06, read_0xC07, read_0xC08, read_0xC09, read_0xC0A};
 
+/* The body's entry as an assembly operand: its address, which the purecap
+ * build needs as an unsealed capability for mepc. */
+#ifdef __CHERI_PURE_CAPABILITY__
+#define BODY_OPERAND(body) PTR_ASM_REG(frost_code_here(body))
+#else
+#define BODY_OPERAND(body) "r"((unsigned long) (body))
+#endif
+
 static unsigned long run_mode(unsigned long mpp, void (*body)(void), unsigned long a1)
 {
     g_cause = ~0ul;
     g_value = ~0ul;
-    __asm__ volatile("la   t0, 1f\n"
+    __asm__ volatile("PTR_LA t0, 1f\n"
                      "csrw mscratch, t0\n"
                      "li   t0, 0x1800\n"
                      "csrc mstatus, t0\n"
@@ -121,7 +134,7 @@ static unsigned long run_mode(unsigned long mpp, void (*body)(void), unsigned lo
                      "mret\n"
                      "1:\n"
                      :
-                     : "r"(mpp), "r"((unsigned long) body), "r"(a1)
+                     : "r"(mpp), BODY_OPERAND(body), "r"(a1)
                      : "t0", "t1", "t2", "t3", "a0", "a1", "memory");
     return g_cause;
 }

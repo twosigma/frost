@@ -26,10 +26,11 @@
 // tp, callee-saved registers and stvec, runs on its own stack, passes argc
 // and argv to main, and returns main's value to U-Boot.
 //
-// Order: derive the root from PCC; a stack capability bounded to the stack
-// region without execute permission; copy the load images of .data.rel.ro
-// (which holds the capability table, untagged in its ROM image) and .data,
-// laid out alike in ROM and RAM; zero .bss; let
+// Order: derive the root from PCC; continue under the root without write
+// permission, the capability function pointers are made from; a stack
+// capability bounded to the stack region without execute permission; copy
+// the load images of .data.rel.ro (which holds the capability table, untagged
+// in its ROM image) and .data, laid out alike in ROM and RAM; zero .bss; let
 // frost_purecap_init() write the capabilities named by __cap_relocs and keep
 // the root for the device accessors; call main.
 
@@ -64,7 +65,20 @@ _start:
 #endif
     auipc   s0, 0                   // PCC
     yaddrw  s0, s0, zero            // root: same authority, address 0
-    lly     s1, 90f                 // link-time addresses, in this section
+
+    // From here on, run under the capability every function pointer carries:
+    // frost_purecap_init (cheri_init_globals.h) makes them from PCC without
+    // write permission. A jump through a capability with other metadata than
+    // PCC's changes PCC, which the core does at commit, with a pipeline
+    // flush; under the root every call and every return through a function
+    // pointer would be one. The root stays in s0, for data; PCC-relative
+    // capabilities (AUIPC, lly) can no longer write.
+    li      t0, __CHERI_CAP_PERMISSION_WRITE__
+    ypermc  t0, s0, t0
+    lly     t1, 8f
+    yaddrw  t0, t0, t1
+    jr      t0
+8:  lly     s1, 90f                 // link-time addresses, in this section
 
     // Stack: [__stack_base, _stack_top), exact bounds, no execute and no
     // system-register permission.

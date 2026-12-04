@@ -24,9 +24,19 @@
  */
 
 #include "csr.h"
+#include "ptr_asm.h"
 #include "tomasulo_profile.h"
 #include "uart.h"
 #include <stdint.h>
+
+/* Bench 14 adds a zero that depends on the previous AMO to the load's
+ * address. In the RVY purecap build the address is a capability, and the add
+ * is YADD (capability plus integer), which keeps its tag. */
+#ifdef __CHERI_PURE_CAPABILITY__
+#define BENCH14_LOAD_ADDRESS "yadd t4, %[ld], t4\n"
+#else
+#define BENCH14_LOAD_ADDRESS "add  t4, t4, %[ld]\n"
+#endif
 
 /* 1 prints a brief profiling-counter report after each benchmark. */
 #ifndef TOMASULO_PERF_ENABLE_PROFILE
@@ -276,7 +286,7 @@ int main(void)
                          "lw   t0, 0(%[addr])\n"
                          ".endr\n"
                          :
-                         : [addr] "r"(mem_area)
+                         : [addr] PTR_ASM_REG(mem_area)
                          : "t0", "memory");
         c1 = rdcycle();
         i1 = rdinstret();
@@ -481,13 +491,12 @@ int main(void)
                          ".balign 8\n"
                          "1:\n"
                          "and  t4, t3, zero\n" /* 0, available with the previous AMO */
-                         "add  t4, t4, %[ld]\n"
-                         "lw   t1, 0(t4)\n"
+                         BENCH14_LOAD_ADDRESS "lw   t1, 0(t4)\n"
                          "amoadd.w t3, t2, (%[amo])\n"
                          "addi t0, t0, -1\n"
                          "bne  t0, zero, 1b\n"
                          :
-                         : [ld] "r"(&amo_area[0]), [amo] "r"(&amo_area[2])
+                         : [ld] PTR_ASM_REG(&amo_area[0]), [amo] PTR_ASM_REG(&amo_area[2])
                          : "t0", "t1", "t2", "t3", "t4", "memory");
         c1 = rdcycle();
         i1 = rdinstret();

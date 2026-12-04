@@ -37,10 +37,16 @@
  *
  * Counter 10 counts retired instructions and counter 9 cycles. CSRs are
  * accessed by number so the test needs no Sscofpmf-aware assembler.
+ *
+ * The test also builds as RVY pure-capability code: ptr_asm.h has the
+ * spellings that differ. The handlers that return to the code they
+ * interrupted save whole registers there (PTR_FRAME, PTR_SAVE, PTR_RESTORE).
  */
 
 #include <stdint.h>
 
+#include "pointer.h"
+#include "ptr_asm.h"
 #include "trap.h"
 
 static void uart_putc(char c)
@@ -135,39 +141,39 @@ extern char priority_s_after;
  */
 __attribute__((naked, aligned(4))) static void m_trap_handler(void)
 {
-    __asm__ volatile("addi sp, sp, -32\n"
-                     "sd   t0, 0(sp)\n"
-                     "sd   t1, 8(sp)\n"
-                     "sd   t2, 16(sp)\n"
-                     "sd   t3, 24(sp)\n"
+    __asm__ volatile("PTR_FRAME -4\n"
+                     "PTR_SAVE t0, 0, sp\n"
+                     "PTR_SAVE t1, 1, sp\n"
+                     "PTR_SAVE t2, 2, sp\n"
+                     "PTR_SAVE t3, 3, sp\n"
                      "csrr t0, mcause\n"
                      "bgez t0, 1f\n"
                      "csrr t2, mip\n"
                      "li   t1, 0x2000\n"
                      "and  t2, t2, t1\n"
                      "bnez t2, 3f\n"
-                     "la   t1, g_stale_int_count\n"
+                     "PTR_LA_DATA t1, g_stale_int_count\n"
                      "ld   t2, 0(t1)\n"
                      "addi t2, t2, 1\n"
                      "sd   t2, 0(t1)\n"
                      "3:\n"
-                     "la   t1, g_int_cause\n"
+                     "PTR_LA_DATA t1, g_int_cause\n"
                      "sd   t0, 0(t1)\n"
-                     "la   t1, g_int_count\n"
+                     "PTR_LA_DATA t1, g_int_count\n"
                      "ld   t2, 0(t1)\n"
                      "addi t2, t2, 1\n"
                      "sd   t2, 0(t1)\n"
                      "li   t1, 0x2000\n"
                      "csrc mip, t1\n"
-                     "ld   t0, 0(sp)\n"
-                     "ld   t1, 8(sp)\n"
-                     "ld   t2, 16(sp)\n"
-                     "ld   t3, 24(sp)\n"
-                     "addi sp, sp, 32\n"
+                     "PTR_RESTORE t0, 0, sp\n"
+                     "PTR_RESTORE t1, 1, sp\n"
+                     "PTR_RESTORE t2, 2, sp\n"
+                     "PTR_RESTORE t3, 3, sp\n"
+                     "PTR_FRAME 4\n"
                      "mret\n"
                      "1:\n"
-                     "addi sp, sp, 32\n"
-                     "la   t1, g_cause\n"
+                     "PTR_FRAME 4\n"
+                     "PTR_LA_DATA t1, g_cause\n"
                      "ld   t2, 0(t1)\n"
                      "li   t3, -1\n"
                      "bne  t2, t3, 2f\n"
@@ -187,10 +193,10 @@ __attribute__((naked, aligned(4))) static void m_trap_handler(void)
 __attribute__((naked, aligned(4))) static void s_trap_handler(void)
 {
     __asm__ volatile("csrr t0, scause\n"
-                     "la   t1, g_s_cause\n"
+                     "PTR_LA_DATA t1, g_s_cause\n"
                      "sd   t0, 0(t1)\n"
                      "csrr t0, 0xDA0\n"
-                     "la   t1, g_s_ovf\n"
+                     "PTR_LA_DATA t1, g_s_ovf\n"
                      "sd   t0, 0(t1)\n"
                      "li   t0, 0x2000\n"
                      "csrc sip, t0\n"
@@ -201,25 +207,25 @@ __attribute__((naked, aligned(4))) static void s_trap_handler(void)
 /* Return to the S clear-race body after checking the live pending bit. */
 __attribute__((naked, aligned(4))) static void s_clear_race_handler(void)
 {
-    __asm__ volatile("addi sp, sp, -32\n"
-                     "sd   t0, 0(sp)\n"
-                     "sd   t1, 8(sp)\n"
-                     "sd   t2, 16(sp)\n"
+    __asm__ volatile("PTR_FRAME -4\n"
+                     "PTR_SAVE t0, 0, sp\n"
+                     "PTR_SAVE t1, 1, sp\n"
+                     "PTR_SAVE t2, 2, sp\n"
                      "csrr t0, sip\n"
                      "li   t1, 0x2000\n"
                      "and  t0, t0, t1\n"
                      "bnez t0, 1f\n"
-                     "la   t1, g_stale_s_int_count\n"
+                     "PTR_LA_DATA t1, g_stale_s_int_count\n"
                      "ld   t2, 0(t1)\n"
                      "addi t2, t2, 1\n"
                      "sd   t2, 0(t1)\n"
                      "1:\n"
                      "li   t0, 0x2000\n"
                      "csrc sip, t0\n"
-                     "ld   t0, 0(sp)\n"
-                     "ld   t1, 8(sp)\n"
-                     "ld   t2, 16(sp)\n"
-                     "addi sp, sp, 32\n"
+                     "PTR_RESTORE t0, 0, sp\n"
+                     "PTR_RESTORE t1, 1, sp\n"
+                     "PTR_RESTORE t2, 2, sp\n"
+                     "PTR_FRAME 4\n"
                      "sret\n");
 }
 
@@ -230,15 +236,15 @@ __attribute__((naked, aligned(4))) static void s_clear_race_handler(void)
  * pending. Record topi as an independent description of the live priority.
  * If xepc names the store itself, that store must not yet be observable. */
 #define PRIORITY_TRAP_ASM(cause, epc, pending, enables, top, ret)                                  \
-    "addi sp, sp, -64\n"                                                                           \
-    "sd t0, 0(sp)\n"                                                                               \
-    "sd t1, 8(sp)\n"                                                                               \
-    "sd t2, 16(sp)\n"                                                                              \
-    "sd t3, 24(sp)\n"                                                                              \
-    "sd t4, 32(sp)\n"                                                                              \
-    "sd t5, 40(sp)\n"                                                                              \
-    "sd t6, 48(sp)\n"                                                                              \
-    "la t5, g_priority_seen\n"                                                                     \
+    "PTR_FRAME -8\n"                                                                               \
+    "PTR_SAVE t0, 0, sp\n"                                                                         \
+    "PTR_SAVE t1, 1, sp\n"                                                                         \
+    "PTR_SAVE t2, 2, sp\n"                                                                         \
+    "PTR_SAVE t3, 3, sp\n"                                                                         \
+    "PTR_SAVE t4, 4, sp\n"                                                                         \
+    "PTR_SAVE t5, 5, sp\n"                                                                         \
+    "PTR_SAVE t6, 6, sp\n"                                                                         \
+    "PTR_LA_DATA t5, g_priority_seen\n"                                                            \
     "ld t6, 0(t5)\n"                                                                               \
     "bnez t6, 2f\n"                                                                                \
     "li t6, 1\n"                                                                                   \
@@ -252,31 +258,31 @@ __attribute__((naked, aligned(4))) static void s_clear_race_handler(void)
     "beq t0, t6, 3f\n"                                                                             \
     "li t6, 0x800000000000000d\n"                                                                  \
     "bne t0, t6, 4f\n"                                                                             \
-    "la t5, g_priority_lcof_first\n"                                                               \
+    "PTR_LA_DATA t5, g_priority_lcof_first\n"                                                      \
     "ld t6, 0(t5)\n"                                                                               \
     "addi t6, t6, 1\n"                                                                             \
     "sd t6, 0(t5)\n"                                                                               \
     "j 4f\n"                                                                                       \
     "3:\n"                                                                                         \
-    "la t5, g_priority_ssi_first\n"                                                                \
+    "PTR_LA_DATA t5, g_priority_ssi_first\n"                                                       \
     "ld t6, 0(t5)\n"                                                                               \
     "addi t6, t6, 1\n"                                                                             \
     "sd t6, 0(t5)\n"                                                                               \
     "4:\n"                                                                                         \
-    "la t5, g_priority_after\n"                                                                    \
+    "PTR_LA_DATA t5, g_priority_after\n"                                                           \
     "ld t6, 0(t5)\n"                                                                               \
     "bne t1, t6, 5f\n"                                                                             \
-    "la t5, g_priority_store\n"                                                                    \
+    "PTR_LA_DATA t5, g_priority_store\n"                                                           \
     "ld t6, 0(t5)\n"                                                                               \
     "beqz t6, 5f\n"                                                                                \
-    "la t5, g_priority_store_bad\n"                                                                \
+    "PTR_LA_DATA t5, g_priority_store_bad\n"                                                       \
     "ld t6, 0(t5)\n"                                                                               \
     "addi t6, t6, 1\n"                                                                             \
     "sd t6, 0(t5)\n"                                                                               \
     "5:\n"                                                                                         \
     "li t6, 0x800000000000000d\n"                                                                  \
     "bne t0, t6, 2f\n"                                                                             \
-    "la t5, g_priority_after\n"                                                                    \
+    "PTR_LA_DATA t5, g_priority_after\n"                                                           \
     "ld t6, 0(t5)\n"                                                                               \
     "bltu t1, t6, 2f\n"                                                                            \
     "andi t6, t3, 2\n"                                                                             \
@@ -284,31 +290,31 @@ __attribute__((naked, aligned(4))) static void s_clear_race_handler(void)
     "li t5, 0x2002\n"                                                                              \
     "and t6, t2, t5\n"                                                                             \
     "bne t6, t5, 2f\n"                                                                             \
-    "la t5, g_priority_bad\n"                                                                      \
+    "PTR_LA_DATA t5, g_priority_bad\n"                                                             \
     "ld t6, 0(t5)\n"                                                                               \
     "addi t6, t6, 1\n"                                                                             \
     "sd t6, 0(t5)\n"                                                                               \
-    "la t5, g_priority_bad_cause\n"                                                                \
+    "PTR_LA_DATA t5, g_priority_bad_cause\n"                                                       \
     "sd t0, 0(t5)\n"                                                                               \
-    "la t5, g_priority_bad_epc\n"                                                                  \
+    "PTR_LA_DATA t5, g_priority_bad_epc\n"                                                         \
     "sd t1, 0(t5)\n"                                                                               \
-    "la t5, g_priority_bad_pending\n"                                                              \
+    "PTR_LA_DATA t5, g_priority_bad_pending\n"                                                     \
     "sd t2, 0(t5)\n"                                                                               \
-    "la t5, g_priority_bad_enables\n"                                                              \
+    "PTR_LA_DATA t5, g_priority_bad_enables\n"                                                     \
     "sd t3, 0(t5)\n"                                                                               \
-    "la t5, g_priority_bad_top\n"                                                                  \
+    "PTR_LA_DATA t5, g_priority_bad_top\n"                                                         \
     "sd t4, 0(t5)\n"                                                                               \
     "2:\n"                                                                                         \
     "li t0, 0x2002\n"                                                                              \
     "csrc " pending ", t0\n"                                                                       \
-    "ld t0, 0(sp)\n"                                                                               \
-    "ld t1, 8(sp)\n"                                                                               \
-    "ld t2, 16(sp)\n"                                                                              \
-    "ld t3, 24(sp)\n"                                                                              \
-    "ld t4, 32(sp)\n"                                                                              \
-    "ld t5, 40(sp)\n"                                                                              \
-    "ld t6, 48(sp)\n"                                                                              \
-    "addi sp, sp, 64\n" ret "\n"
+    "PTR_RESTORE t0, 0, sp\n"                                                                      \
+    "PTR_RESTORE t1, 1, sp\n"                                                                      \
+    "PTR_RESTORE t2, 2, sp\n"                                                                      \
+    "PTR_RESTORE t3, 3, sp\n"                                                                      \
+    "PTR_RESTORE t4, 4, sp\n"                                                                      \
+    "PTR_RESTORE t5, 5, sp\n"                                                                      \
+    "PTR_RESTORE t6, 6, sp\n"                                                                      \
+    "PTR_FRAME 8\n" ret "\n"
 
 __attribute__((naked, aligned(4))) static void m_priority_handler(void)
 {
@@ -345,7 +351,7 @@ static int report_priority(const char *name)
 static unsigned long run_at(void (*fn)(void), int priv)
 {
     g_cause = ~0ul;
-    __asm__ volatile("la   t0, 1f\n"
+    __asm__ volatile("PTR_LA t0, 1f\n"
                      "csrw mscratch, t0\n"
                      "li   t0, 0x1800\n"
                      "csrc mstatus, t0\n"
@@ -355,7 +361,7 @@ static unsigned long run_at(void (*fn)(void), int priv)
                      "mret\n"
                      "1:\n"
                      :
-                     : "r"(fn), "r"((unsigned long) priv)
+                     : PTR_ASM_REG(frost_code_here(fn)), "r"((unsigned long) priv)
                      : "t0", "t1", "t2", "t3", "memory");
     return g_cause;
 }
@@ -373,7 +379,7 @@ __attribute__((naked)) static void b_spin_ecall(void)
 __attribute__((naked)) static void b_read_scountovf(void)
 {
     __asm__ volatile("csrr t0, 0xDA0\n"
-                     "la   t1, g_s_value\n"
+                     "PTR_LA_DATA t1, g_s_value\n"
                      "sd   t0, 0(t1)\n"
                      "ecall\n"
                      "j .");
@@ -400,7 +406,7 @@ __attribute__((naked)) static void b_clear_race(void)
  * across the priority refresh. Register setup precedes the enable. */
 __attribute__((naked)) static void b_priority_m(void)
 {
-    __asm__ volatile("la t1, g_priority_store\n"
+    __asm__ volatile("PTR_LA_DATA t1, g_priority_store\n"
                      "li t2, 1\n"
                      ".rept 8\n nop\n .endr\n"
                      "csrsi mie, 2\n"
@@ -415,7 +421,7 @@ __attribute__((naked)) static void b_priority_m(void)
 
 __attribute__((naked)) static void b_priority_s(void)
 {
-    __asm__ volatile("la t1, g_priority_store\n"
+    __asm__ volatile("PTR_LA_DATA t1, g_priority_store\n"
                      "li t2, 1\n"
                      ".rept 8\n nop\n .endr\n"
                      "csrsi sie, 2\n"
@@ -518,7 +524,7 @@ int main(void)
     g_s_cause = 0;
     g_s_ovf = 0;
     csr_write(mideleg, LCOF);
-    csr_write(stvec, (unsigned long) &s_trap_handler);
+    csr_write_ptr(stvec, frost_code_here(&s_trap_handler));
     csr_write(sie, LCOF);
     ok &= report("E sie-alias", csr_read(mie) & LCOF, LCOF);
     csr_set(mstatus, 1ul << 1); /* SIE */
@@ -612,7 +618,7 @@ int main(void)
     /* I: Count S cycles only, so the offset starts at the privilege
      * transition and sweeps across the S body's explicit sip clear. */
     g_stale_s_int_count = 0;
-    csr_write(stvec, (unsigned long) &s_clear_race_handler);
+    csr_write_ptr(stvec, frost_code_here(&s_clear_race_handler));
     csr_write(mideleg, LCOF);
     csr_write(sie, LCOF);
     for (unsigned long before = 1; before <= 128; before++) {
@@ -665,7 +671,7 @@ int main(void)
 
     /* K: Repeat at S privilege through the sie alias. */
     set_trap_handler(&m_trap_handler);
-    csr_write(stvec, (unsigned long) &s_priority_handler);
+    csr_write_ptr(stvec, frost_code_here(&s_priority_handler));
     csr_write(mideleg, LCOF | (1ul << 1));
     g_priority_bad = 0;
     g_priority_lcof_first = 0;

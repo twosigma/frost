@@ -14,4 +14,8 @@
 
 # S-mode (supervisor privilege) directed test.
 SRC_C := main.c
+# clang calls memcpy for a structure assignment; GCC does not here.
+ifeq ($(FROST_PURECAP),1)
+SRC_C += ../../lib/src/string.c
+endif
 include ../../common/common.mk

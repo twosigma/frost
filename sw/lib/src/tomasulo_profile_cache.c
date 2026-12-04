@@ -127,8 +127,8 @@ CACHE_PROFILE_TEXT __attribute__((noinline)) void
 tomasulo_profile_read_cache_pair(tomasulo_profile_snapshot_t *start,
                                  tomasulo_profile_snapshot_t *end)
 {
-    uint64_t *start_cache = tomasulo_profile_cache_array(start);
-    uint64_t *end_cache = tomasulo_profile_cache_array(end);
+    uint64_t *start_cache = (uint64_t *) (uintptr_t) start->cache_counters_addr;
+    uint64_t *end_cache = (uint64_t *) (uintptr_t) end->cache_counters_addr;
 
     if (start_cache != NULL && end_cache != NULL) {
         read_cache_bank(end_cache, 0U);
@@ -187,8 +187,8 @@ print_cache_report_and_diagnostic_header(const tomasulo_profile_snapshot_t *star
 {
     uint64_t start_local[TOMASULO_PROFILE_CACHE_COUNTER_COUNT];
     uint64_t end_local[TOMASULO_PROFILE_CACHE_COUNTER_COUNT];
-    const uint64_t *start_cache = tomasulo_profile_cache_array(start);
-    const uint64_t *end_cache = tomasulo_profile_cache_array(end);
+    const uint64_t *start_cache = (const uint64_t *) (uintptr_t) start->cache_counters_addr;
+    const uint64_t *end_cache = (const uint64_t *) (uintptr_t) end->cache_counters_addr;
     uint64_t cycles = end->cycles - start->cycles;
     uint64_t l1i_access;
     uint64_t l1i_hit;

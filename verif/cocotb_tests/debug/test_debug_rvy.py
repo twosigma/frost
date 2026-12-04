@@ -94,6 +94,9 @@ from cocotb_tests.test_real_program import (
 ROOT_META = 0xF01F_E800_0000_0000
 NO_ASR_META = ROOT_META & ~(1 << 49)
 MALFORMED_META = ROOT_META | (1 << 53)
+# The PCC a purecap program runs main under: the root without write permission,
+# the capability its function pointers are made from (crt0_purecap.S).
+PROGRAM_PCC_META = 0xF00F_A800_0000_0000
 ADDR_A = 0x0000_0000_8000_1230
 ADDR_B = 0x0000_0012_3456_7898
 S0, S1 = DebugModule.S0, DebugModule.S1
@@ -201,9 +204,9 @@ if RVY:
         dpc = await dm.read_cap_csr(CSR_DPC)
         log.info(f"dpc at halt: {dpc[0]:#x} meta {dpc[1]:#x} tag {dpc[2]}")
         assert dpc[0] & 1 == 0, f"dpc {dpc[0]:#x} is odd"
-        # The hart has run under the Infinite capability since reset, and the
-        # value saved from the PCC is not sealed.
-        assert dpc[1] == ROOT_META and dpc[2] == 1, (
+        # The program runs under the root without write permission (its start-up
+        # code drops it), and the value saved from the PCC is not sealed.
+        assert dpc[1] == PROGRAM_PCC_META and dpc[2] == 1, (
             f"dpc metadata {dpc[1]:#x} tag {dpc[2]}"
         )
         # The debugger rewrites it whole: bounds, permissions and tag.
@@ -270,7 +273,7 @@ if RVY:
         log.info(
             f"dpc after a step: {stepped[0]:#x} meta {stepped[1]:#x} tag {stepped[2]}"
         )
-        assert stepped[1] == ROOT_META and stepped[2] == 1, (
+        assert stepped[1] == PROGRAM_PCC_META and stepped[2] == 1, (
             f"dpc after a step: metadata {stepped[1]:#x} tag {stepped[2]}"
         )
         await _write_int_csr(dm, CSR_DCSR, dcsr & ~DCSR_STEP)
@@ -283,7 +286,7 @@ if RVY:
         log.info(
             f"dpc at the second halt: {again[0]:#x} meta {again[1]:#x} tag {again[2]}"
         )
-        assert again[1] == ROOT_META and again[2] == 1
+        assert again[1] == PROGRAM_PCC_META and again[2] == 1
         assert (await dm.abstractcs()) & (7 << 8) == 0
         await dm.resume()
 

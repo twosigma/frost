@@ -16,6 +16,8 @@
 
 /* Indirect CSR legality, write intent, aliases and major-interrupt priority. */
 #include "imsic.h"
+#include "pointer.h"
+#include "ptr_asm.h"
 #include "trap.h"
 #include "uart.h"
 
@@ -38,17 +40,19 @@ static void check(const char *name, unsigned long got, unsigned long want)
 __attribute__((naked, aligned(4))) static void handler(void)
 {
     __asm__ volatile(
-        "addi sp, sp, -32\n sd t0, 0(sp)\n sd t1, 8(sp)\n sd t2, 16(sp)\n"
+        "PTR_FRAME -4\n PTR_SAVE t0, 0, sp\n PTR_SAVE t1, 1, sp\n PTR_SAVE t2, 2, sp\n"
         "csrr t0, mcause\n li t1, 2\n bne t0, t1, 2f\n"
-        "la t1, illegal_count\n ld t2, 0(t1)\n addi t2, t2, 1\n sd t2, 0(t1)\n"
-        "csrr t0, mepc\n la t1, illegal_pc\n sd t0, 0(t1)\n addi t0, t0, 4\n csrw mepc, t0\n j 4f\n"
+        "PTR_LA_DATA t1, illegal_count\n ld t2, 0(t1)\n addi t2, t2, 1\n sd t2, 0(t1)\n"
+        "csrr t0, mepc\n PTR_LA_DATA t1, illegal_pc\n sd t0, 0(t1)\n PTR_ADDI t0, t0, 4\n"
+        "csrw mepc, t0\n j 4f\n"
         "2: li t1, 8\n beq t0, t1, 3f\n li t1, 9\n beq t0, t1, 3f\n"
-        "la t1, unexpected_count\n ld t2, 0(t1)\n addi t2, t2, 1\n sd t2, 0(t1)\n"
-        "3: la t1, ecall_cause\n sd t0, 0(t1)\n csrr t0, mepc\n"
-        "la t1, ecall_pc\n sd t0, 0(t1)\n la t1, ecall_count\n"
+        "PTR_LA_DATA t1, unexpected_count\n ld t2, 0(t1)\n addi t2, t2, 1\n sd t2, 0(t1)\n"
+        "3: PTR_LA_DATA t1, ecall_cause\n sd t0, 0(t1)\n csrr t0, mepc\n"
+        "PTR_LA_DATA t1, ecall_pc\n sd t0, 0(t1)\n PTR_LA_DATA t1, ecall_count\n"
         "ld t2, 0(t1)\n addi t2, t2, 1\n sd t2, 0(t1)\n"
         "csrr t0, mscratch\n csrw mepc, t0\n li t0, 0x1800\n csrs mstatus, t0\n"
-        "4: ld t0, 0(sp)\n ld t1, 8(sp)\n ld t2, 16(sp)\n addi sp, sp, 32\n mret\n");
+        "4: PTR_RESTORE t0, 0, sp\n PTR_RESTORE t1, 1, sp\n PTR_RESTORE t2, 2, sp\n"
+        "PTR_FRAME 4\n mret\n");
 }
 
 /* Check one instruction per transition. A second fault cannot compensate for
@@ -67,10 +71,10 @@ typedef void (*probe_t)(void);
 static void at_priv(probe_t fn, unsigned long mpp, int fault)
 {
     unsigned long before = illegal_count, calls = ecall_count, rd = POISON;
-    __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n li t0, 0x1888\n csrc mstatus, t0\n"
+    __asm__ volatile("PTR_LA t0, 1f\n csrw mscratch, t0\n li t0, 0x1888\n csrc mstatus, t0\n"
                      "csrs mstatus, %2\n csrw mepc, %1\n mv t0, %0\n mret\n 1: mv %0, t0\n"
                      : "+r"(rd)
-                     : "r"(fn), "r"(mpp)
+                     : PTR_ASM_REG(frost_code_here(fn)), "r"(mpp)
                      : "t0", "t1", "t2", "memory");
     fault_result(before, (unsigned long) fn, fault, rd);
     expected_ecalls++;
@@ -99,7 +103,7 @@ PROBE(0xdb0)
 #define ACCESS(instruction, fault)                                                                 \
     ({                                                                                             \
         unsigned long before = illegal_count, pc, rd = POISON;                                     \
-        __asm__ volatile("la %0, 1f\n 1: " instruction : "=&r"(pc), "+r"(rd) : : "memory");        \
+        __asm__ volatile("PTR_LA %0, 1f\n 1: " instruction : "=&r"(pc), "+r"(rd) : : "memory");    \
         fault_result(before, pc, (fault), rd);                                                     \
         rd;                                                                                        \
     })
@@ -138,7 +142,7 @@ int main(void)
 {
     csr_write(0x30c, 0x1c00000000000000ul);
     csr_write(mie, 0ul);
-    csr_write(mtvec, (unsigned long) handler);
+    csr_write_ptr(mtvec, frost_code_here(handler));
     csr_write(medeleg, 0ul);
     csr_write(mideleg, 0ul);
     for (unsigned int level = 0; level < 2; level++) {
@@ -206,8 +210,8 @@ int main(void)
         check("unimplemented word ignores write", imsic_read(level, 0x82), 0);
     }
     /* All six major classes pending. Trap delivery stays globally disabled. */
-    *(volatile uint64_t *) 0x40014000ul = 0;
-    *(volatile uint32_t *) 0x40010000ul = 1;
+    *(volatile uint64_t *) frost_mmio(0x40014000ul, 8) = 0;
+    *(volatile uint32_t *) frost_mmio(0x40010000ul, 4) = 1;
     csr_write(mip, 0x222ul);
     for (unsigned int en = 0; en < 64; en++) {
         unsigned long enables = spread(en);
@@ -221,8 +225,8 @@ int main(void)
         }
     }
     csr_write(mie, 0ul);
-    *(volatile uint64_t *) 0x40014000ul = ~0ul;
-    *(volatile uint32_t *) 0x40010000ul = 0;
+    *(volatile uint64_t *) frost_mmio(0x40014000ul, 8) = ~0ul;
+    *(volatile uint32_t *) frost_mmio(0x40010000ul, 4) = 0;
     csr_write(0x308, ~0ul);
     check("mvien zero", csr_read(0x308), 0);
     csr_write(0x309, 0x222ul);
