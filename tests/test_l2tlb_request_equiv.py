@@ -75,9 +75,9 @@ def test_request_state_equivalence(tmp_path: Path, corrupt: bool) -> None:
         .replace("endmodule : l2tlb", "endmodule : gold")
     )
     if corrupt:
-        needle = "!spec_match ? S_CMP"
+        needle = "state_q <= S_CMP;"
         assert source.count(needle) == 1
-        source = source.replace(needle, "!spec_match ? S_IDLE")
+        source = source.replace(needle, "state_q <= S_IDLE;")
     gate.write_text(
         source.replace("module l2tlb #(", "module gate #(").replace(
             "endmodule : l2tlb", "endmodule : gate"

@@ -26,8 +26,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.parametrize(
     "relative_source",
-    ["tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv", "vector/vec_unit.sv"],
-    ids=["adapter", "vector"],
+    [
+        "tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv",
+        "vector/vec_unit.sv",
+        "tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv",
+    ],
+    ids=["adapter", "vector", "wrapper"],
 )
 def test_completion_age_matches_extended_subtraction(
     tmp_path: Path, relative_source: str
