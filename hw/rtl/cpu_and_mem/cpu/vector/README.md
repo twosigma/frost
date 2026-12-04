@@ -48,7 +48,9 @@ the next launch. Widening steps use the serial launch sequence. No reduction
 step moves ahead of its predecessor. A sum occupies the executor exclusively:
 it starts after older FP instructions complete their writes, and younger FP
 instructions wait for its single write, so the two parallel lanes never run
-beside it. The VIQ stores FP overlap eligibility with each instruction, using
+beside it. The executor requests one-hot synthesis encoding for its control state,
+preserving its transition schedule. The VIQ stores FP overlap eligibility
+with each instruction, using
 the same classification as the standalone executor, so admission reads a stored
 bit. The current head's read and write masks are also registered. They
 advance with a queue pop, with a bypass for insertion into an empty queue or
