@@ -59,6 +59,19 @@ APP_TIMEOUTS_SECONDS: dict[str, tuple[int, int]] = {
 }
 
 
+# RVY purecap builds (FROST_PURECAP=1, sw/common/purecap.mk) need the RVY LLVM.
+# FROST_RVY_LLVM names its install prefix.
+RVY_LLVM_VARIABLE = "FROST_RVY_LLVM"
+
+
+def rvy_llvm_prefix(repository_root: Path) -> str | None:
+    """Return the RVY LLVM install prefix, or None when there is no compiler."""
+    candidate = os.environ.get(RVY_LLVM_VARIABLE, "")
+    if candidate and os.access(Path(candidate) / "bin" / "clang", os.X_OK):
+        return candidate
+    return None
+
+
 def get_apps_directory() -> Path:
     """Return the sw/apps path."""
     return Path(__file__).parent
@@ -94,6 +107,7 @@ def compile_app(
     clean_first: bool = False,
     simulation_memory: dict[str, int] | None = None,
     opensbi_vector: bool = False,
+    purecap: bool = False,
 ) -> bool:
     """Compile an application for simulation.
 
@@ -107,6 +121,8 @@ def compile_app(
         simulation_memory: Explicit simulator overrides, including the PMA
             width when using full-width sparse DDR.
         opensbi_vector: Build the smoke payload and DT for the simulator's misa.V.
+        purecap: Build RVY purecap code with the RVY LLVM (FROST_PURECAP=1)
+            instead of the default integer build.
 
     Returns:
         Whether compilation succeeded.
@@ -140,6 +156,22 @@ def compile_app(
     env = os.environ.copy()
     if "RISCV_PREFIX" not in env:
         env["RISCV_PREFIX"] = default_riscv_prefix(apps_dir.parents[1])
+
+    # FROST_PURECAP=1 in the environment selects the purecap build as well.
+    if purecap or env.get("FROST_PURECAP") == "1":
+        llvm_prefix = rvy_llvm_prefix(apps_dir.parents[1])
+        if llvm_prefix is None:
+            print(
+                f"Error: the purecap build of {app_name} needs the RVY LLVM: set "
+                f"{RVY_LLVM_VARIABLE} to its install prefix",
+                file=sys.stderr,
+            )
+            return False
+        env["FROST_PURECAP"] = "1"
+        env[RVY_LLVM_VARIABLE] = llvm_prefix
+        # The image is still converted by GNU objcopy (purecap.mk); use the
+        # integer toolchain's.
+        env.setdefault("FROST_PURECAP_OBJCOPY", f"{env['RISCV_PREFIX']}objcopy")
 
     if app_name in APP_SIM_SETTINGS:
         for key, value in APP_SIM_SETTINGS[app_name].items():
@@ -311,6 +343,11 @@ def main(argv: list[str] | None = None) -> int:
         default="bram",
         help="Memory tier: bram (low BRAM, default) or ddr (cached DDR region)",
     )
+    parser.add_argument(
+        "--purecap",
+        action="store_true",
+        help="Build RVY purecap code with the RVY LLVM (FROST_PURECAP=1)",
+    )
     args = parser.parse_args(argv)
 
     success = compile_app(
@@ -318,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
         verbose=args.verbose,
         mem_config=args.mem_config,
         clean_first=True,
+        purecap=args.purecap,
     )
     return 0 if success else 1
 

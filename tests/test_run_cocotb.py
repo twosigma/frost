@@ -155,6 +155,27 @@ class CocotbRunConfig:
     unit_shard: str | None = None
 
 
+def rvy_design_enabled(verilator_args: Iterable[str]) -> bool:
+    """Return whether the Verilator arguments define FROST_RVY as 1.
+
+    RVY is on exactly when FROST_RVY is defined as 1 (+define+FROST_RVY=1 or
+    -DFROST_RVY=1); the last definition wins, as it does in Verilator.
+    """
+    enabled = False
+    for argument in verilator_args:
+        if argument.startswith("+define+"):
+            definitions = argument.split("+")[2:]
+        elif argument.startswith("-D"):
+            definitions = [argument[2:]]
+        else:
+            continue
+        for definition in definitions:
+            name, _, value = definition.partition("=")
+            if name == "FROST_RVY":
+                enabled = value == "1"
+    return enabled
+
+
 # FROST_COVERAGE=1 builds simulations with line and branch coverage and the cover
 # points. FROST_COVERAGE_TOGGLE selects full or control toggle coverage
 # (tests/Makefile). Each run writes its own file, named after the test, to
@@ -3454,11 +3475,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
     ),
     # RVY builds only (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): without
-    # RVY the module has one test that says so and passes.
+    # RVY the module has one test that says so and passes. The bench makes no
+    # memory access and does not depend on the program, which an RVY build
+    # builds as purecap code: hello_world builds that way, debug_target (whose
+    # landmarks the other debug benches need) does not.
     "debug_rvy_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_rvy",
         hdl_toplevel_module="frost",
-        app_name="debug_target",
+        app_name="hello_world",
         description=(
             "RVY: capability-wide abstract access to registers, dpc and capability CSRs"
         ),
@@ -12453,10 +12477,30 @@ class CocotbRunner:
             config["FROST_SIM_SCOPE"] = env["FROST_SIM_SCOPE"]
         return " ".join(f"{key}={value}" for key, value in sorted(config.items()))
 
+    def _purecap_app_build(self) -> bool:
+        """Return whether the lane's program is built as RVY purecap code.
+
+        A design built with FROST_RVY=1 runs purecap code only, so its program
+        is built with FROST_PURECAP=1 (sw/common/purecap.mk). FROST_PURECAP in
+        the environment (0 or 1) overrides the choice.
+        """
+        override = os.environ.get("FROST_PURECAP", "").strip()
+        if override:
+            return override == "1"
+        return rvy_design_enabled(
+            (
+                *self.verilator_extra_args,
+                *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
+            )
+        )
+
     def _compile_app(self) -> bool:
         """Compile the app; return True on success or when no app is configured."""
         if not self.app_name:
             return True
+        purecap = self._purecap_app_build()
+        if purecap:
+            print(f"FROST_RVY=1: building {self.app_name} as RVY purecap code")
 
         apps_dir = self.repository_root_directory / "sw" / "apps"
         sys.path.insert(0, str(apps_dir))
@@ -12556,6 +12600,7 @@ class CocotbRunner:
                 simulation_memory=memory,
                 opensbi_vector=self.app_name == "opensbi_smoke"
                 and bool(self._expected_misa_v()),
+                purecap=purecap,
             )
         finally:
             if previous_cflags is None:
