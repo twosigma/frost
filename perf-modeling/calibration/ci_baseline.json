@@ -37,7 +37,7 @@
   "model_workload": "coremark_bram",
   "replay_sources": {
     "fetch_frontend.py": "163cc791719d4b3afb441d506f7894a1fd261ecb26c4948e18bd5446cc401528",
-    "frost_perf_model.py": "bb347664d1a459b22e743f4209c6ecf47cb50d6d66ea7f5f1786f46bbeb109d3",
+    "frost_perf_model.py": "22fa8b874aebdce7a9e0f18aec75a4e1bdf5053291f09a26c3f0a4b3e18ed016",
     "instruction_stream.py": "5af08375e1d94aa83a9c54d6992149a93f88bde4ec003dae58e7d2879f26f932"
   },
   "required_events": [

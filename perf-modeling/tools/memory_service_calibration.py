@@ -375,8 +375,8 @@ def derive(directory: Path, simulation: Path) -> dict[str, Any]:
         "default_configuration_changed": False,
         "accepted_for_pipeline": False,
         "unresolved": [
-            "Current-main full-line stores are absent from the pipeline model.",
-            "DMA source arbitration and offered/outstanding pause are absent from the pipeline model.",
+            "Full-line acquisition is optional; end-to-end copy/home accuracy still blocks adoption.",
+            "The optional disjoint-buffer DMA path and pause still require end-to-end validation.",
             "A constant-latency endpoint cannot produce the measured refresh tail.",
             "Aggregate write response means do not identify bus direction switches or queue watermarks.",
             "The historical profile has different RTL, clocks and translation; this capture does not refit it.",
@@ -388,11 +388,13 @@ def derive(directory: Path, simulation: Path) -> dict[str, Any]:
     }
 
 
-def store_witness(latencies: list[int]) -> list[dict[str, Any]]:
+def store_witness(
+    latencies: list[int], full_line_stores: bool = False, shift: int = 3
+) -> list[dict[str, Any]]:
     """Show the cold-write read count independently of the DDR latency choice.
 
     Warm instruction fetches and a disjoint clean cache avoid readout and
-    startup fetch traffic. The witness uses shift 3 and the captured write
+    startup fetch traffic. The witness defaults to shift 3 and uses captured write
     addresses; it is a transaction-count check, not an application cycle fit.
     """
     sys.path.insert(0, str(PERF))
@@ -404,13 +406,14 @@ def store_witness(latencies: list[int]) -> list[dict[str, Any]]:
     results = []
     for latency in latencies:
         config = model.ModelConfig(
-            l1d_bytes=16384,
-            l2_bytes=262144,
+            l1d_bytes=(128 << 10) >> shift,
+            l2_bytes=(2 << 20) >> shift,
             l2_lookup_interval_cycles=4,
+            l1d_full_line_stores=full_line_stores,
             ddr=model.DdrConfig(latency_cycles=latency),
         )
         builder = model.ProgramBuilder()
-        capture_workloads.build_capture(builder, "write_clean", shift=3)
+        capture_workloads.build_capture(builder, "write_clean", shift=shift)
         pipeline = board_calibration.MeasuredPipeline(config, builder.ops, 0)
         board_calibration.precondition(pipeline, 0)
         result = pipeline.run(max_cycles=2_000_000)
@@ -441,7 +444,7 @@ def store_witness(latencies: list[int]) -> list[dict[str, Any]]:
             memory.l1d.service_replays()
             memory.l1d.step_after_loads()
             pipeline.loop.cycle += 1
-        lines = (512 << 10 >> 3) // 64
+        lines = (512 << 10 >> shift) // 64
         reads = memory.controller.summary()["stats"].get("reads", 0)
         results.append(
             {
@@ -455,6 +458,8 @@ def store_witness(latencies: list[int]) -> list[dict[str, Any]]:
                 "drained_at_cycle": pipeline.loop.cycle,
                 "drained_l1d_occupancy": memory.l1d.occupancy(),
                 "drained_l2_occupancy": memory.l2.occupancy(),
+                "l1d": dict(memory.l1d.stats),
+                "l2": dict(memory.l2.stats),
                 "configuration": model.configuration_record(config),
             }
         )
@@ -472,11 +477,17 @@ def main() -> int:
     )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--store-witness", action="store_true")
+    parser.add_argument("--full-line-stores", action="store_true")
+    parser.add_argument("--shift", type=int, choices=range(4), default=3)
+    parser.add_argument("--latencies", type=int, nargs="+")
     args = parser.parse_args()
     report = derive(args.data_set, args.simulation)
     if args.store_witness:
         report["store_witness"] = store_witness(
-            [0, report["calibration"]["nearest_integer_read_parameter"], 80]
+            args.latencies
+            or [0, report["calibration"]["nearest_integer_read_parameter"], 80],
+            args.full_line_stores,
+            args.shift,
         )
         measured_reads = report["groups"]["copy_pair/write_clean"]["median"][
             "memory_reads_per_unit"

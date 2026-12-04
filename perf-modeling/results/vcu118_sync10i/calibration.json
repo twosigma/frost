@@ -25,6 +25,7 @@
       "line_bytes": 64,
       "num_slots": 8,
       "reorder": false,
+      "service": null,
       "write_latency_cycles": null
     },
     "decoded_queue_bundles": 4,
@@ -39,6 +40,7 @@
     "l1_write_cycles": 1,
     "l1d_bimodal_insert": true,
     "l1d_bytes": 131072,
+    "l1d_full_line_stores": false,
     "l1d_hit_path": false,
     "l1d_id_bits": 4,
     "l1d_lookahead_hints": true,

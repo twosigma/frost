@@ -1,9 +1,12 @@
 # Memory-service capture constraints
 
-Status: **BLOCKED for pipeline recalibration**. The independent acquisition
-passes its gates. The current model fails the full-line-write traffic gate,
-has no coherent DMA schedule/pause implementation, and cannot produce the
-measured refresh tail with its constant-latency endpoint. Historical RTL and
+Archived R4 status: **BLOCKED for pipeline recalibration**. The independent
+acquisition passes its gates. The R4 model failed the full-line-write traffic
+gate, had no coherent DMA schedule/pause implementation, and could not produce
+the measured refresh tail with its constant-latency endpoint. The optional
+[R5 candidate](../memory_service_r5/README.md) corrects full-line traffic and
+adds DMA and service hypotheses; these R4 evidence files remain unchanged.
+Historical RTL and
 regression failures remain visible in the [residual audit](../../docs/memory_residuals.md).
 No default configuration is changed and no per-kernel correction is applied.
 
@@ -78,8 +81,8 @@ python3 -m pytest tests/test_perf_memory_service.py
 The historical RTL validation intentionally exits 1 while three comparisons
 exceed 5%. Successful service analysis writes constraints; its exit zero does
 not mean pipeline acceptance. The measured full-line write has at most one
-read across 8,192 lines, whereas the present model acquires about one memory
+read across 8,192 lines, whereas the R4 model acquired about one memory
 line per written line. This violates the 0.02-read-per-line absolute gate
-regardless of a scalar service adjustment. Source-derived full-line stores
-must precede copy/write predictions. Complete coherent DMA and refresh/bank
-scheduling must precede claims of closing U04 or U07.
+regardless of a scalar service adjustment. R5 adds the required full-line
+path, but complete coherent DMA and refresh/bank scheduling still need
+validation before claims of closing U04 or U07.

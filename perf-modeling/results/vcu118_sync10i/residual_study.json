@@ -5086,6 +5086,7 @@
       "line_bytes": 64,
       "num_slots": 8,
       "reorder": false,
+      "service": null,
       "write_latency_cycles": null
     },
     "decoded_queue_bundles": 4,
@@ -5100,6 +5101,7 @@
     "l1_write_cycles": 1,
     "l1d_bimodal_insert": true,
     "l1d_bytes": 131072,
+    "l1d_full_line_stores": false,
     "l1d_hit_path": false,
     "l1d_id_bits": 4,
     "l1d_lookahead_hints": true,
@@ -5168,7 +5170,7 @@
   },
   "sources": {
     "board_workloads.py": "1352d8af3e9db9049781801ddc3f2948421dcb5789d9bb3b05672c5888f1023c",
-    "frost_perf_model.py": "bb347664d1a459b22e743f4209c6ecf47cb50d6d66ea7f5f1786f46bbeb109d3",
+    "frost_perf_model.py": "22fa8b874aebdce7a9e0f18aec75a4e1bdf5053291f09a26c3f0a4b3e18ed016",
     "results/vcu118_sync10i/home_lookup.json": "8a844f953ec11088447725e52acffbb9bf7b1d32d983a6ef98e1487a1a1d100d",
     "results/vcu118_sync10i/main_reference.json": "5f83c528ce8468cabe052aaffdb5b85d07a1551ff344a77a32925452227b7d14",
     "results/vcu118_sync10i/manifest.json": "f4bfed34c4064d55f2a3a2b460e7b9befbe9aea725e19737053d7324e9bf39b6",
