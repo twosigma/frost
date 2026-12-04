@@ -79,9 +79,9 @@ memset_rvv:
 memcmp_rvv_bulk:
     or      t2, a0, a1
     andi    t2, t2, 7
-    bnez    t2, .Lcmp_bytes
+    bnez    t2, .Lcmp_unaligned
     li      t0, 256
-    bltu    a2, t0, .Lcmp_small_words
+    bltu    a2, t0, .Lcmp_scalar_words_start
     // An aligned scalar prefix handles medium sizes before vector admission.
     .irp pos, 0,8,16,24,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192,200,208,216,224,232,240,248
     ld      t2, \pos(a0)
@@ -159,18 +159,69 @@ memcmp_rvv_bulk:
     andi    t3, t3, 255
     sub     a0, t2, t3
     ret
+    // Keep the long comparison path above at its existing offsets.
+.Lcmp_unaligned:
+    li      t0, 80
+    bgtu    a2, t0, .Lcmp_bytes
+    j       .Lcmp_scalar_bytes
+.Lcmp_scalar_words_start:
+    li      t0, 16
+    bltu    a2, t0, .Lcmp_last_word
+.Lcmp_scalar_pairs:
+    ld      t2, 0(a0)
+    ld      t3, 0(a1)
+    bne     t2, t3, .Lcmp_word_value_diff
+    ld      t2, 8(a0)
+    ld      t3, 8(a1)
+    bne     t2, t3, .Lcmp_word_value_diff
+    addi    a2, a2, -16
+    beqz    a2, .Lcmp_equal
+    addi    a0, a0, 16
+    addi    a1, a1, 16
+    bgeu    a2, t0, .Lcmp_scalar_pairs
+.Lcmp_last_word:
+    li      t0, 8
+    bltu    a2, t0, .Lcmp_scalar_bytes
+    ld      t2, 0(a0)
+    ld      t3, 0(a1)
+    bne     t2, t3, .Lcmp_word_value_diff
+    addi    a2, a2, -8
+    beqz    a2, .Lcmp_equal
+    addi    a0, a0, 8
+    addi    a1, a1, 8
+.Lcmp_scalar_bytes:
+    beqz    a2, .Lcmp_equal
+.Lcmp_scalar_byte:
+    lbu     t2, 0(a0)
+    lbu     t3, 0(a1)
+    bne     t2, t3, .Lcmp_difference
+    addi    a0, a0, 1
+    addi    a1, a1, 1
+    addi    a2, a2, -1
+    bnez    a2, .Lcmp_scalar_byte
+    j       .Lcmp_equal
     .size   memcmp_rvv_bulk, . - memcmp_rvv_bulk
 
 // size_t strlen_rvv_bulk(const char *s), with s[0] known nonzero.
+    .balign 64
     .globl  strlen_rvv_bulk
     .type   strlen_rvv_bulk, @function
 strlen_rvv_bulk:
-    .irp pos, 1,2,3,4,5,6,7
-    lbu     t0, \pos(a0)
-    beqz    t0, .Llen_scalar_\pos
-    .endr
-    addi    a3, a0, 8
-    li      t0, 120
+    mv      a3, a0
+    andi    t0, a3, 7
+    bnez    t0, .Llen_align_start
+    li      t1, -1
+    li      t2, 11
+.Llen_words:
+    ld      t0, 0(a3)
+    orc.b   t0, t0
+    bne     t0, t1, .Llen_word_found
+    addi    a3, a3, 8
+    addi    t2, t2, -1
+    bnez    t2, .Llen_words
+    sub     t0, a3, a0
+    li      t1, 128
+    sub     t0, t1, t0
 .Llen_strip:
     vsetvli zero, t0, e8, m8, ta, ma
     vle8ff.v v8, (a3)
@@ -181,28 +232,72 @@ strlen_rvv_bulk:
     add     a3, a3, t1
     li      t0, 128
     j       .Llen_strip
+.Llen_word_found:
+    not     t0, t0
+    ctz     t0, t0
+    srli    t0, t0, 3
+    sub     a0, a3, a0
+    add     a0, a0, t0
+    ret
+.Llen_align_start:
+    addi    a3, a3, 1
+.Llen_align:
+    andi    t0, a3, 7
+    beqz    t0, .Llen_aligned
+    lbu     t0, 0(a3)
+    beqz    t0, .Llen_scalar_found
+    addi    a3, a3, 1
+    j       .Llen_align
+.Llen_aligned:
+    li      t1, -1
+    li      t2, 11
+    j       .Llen_words
+.Llen_scalar_found:
+    sub     a0, a3, a0
+    ret
 .Llen_found:
     sub     a0, a3, a0
     add     a0, a0, t2
     ret
-    .irp pos, 1,2,3,4,5,6,7
-.Llen_scalar_\pos:
-    li      a0, \pos
-    ret
-    .endr
     .size   strlen_rvv_bulk, . - strlen_rvv_bulk
 
 // char *strchr_rvv_bulk(const char *s, int c), with s[0] neither NUL nor c.
+    .balign 64
     .globl  strchr_rvv_bulk
     .type   strchr_rvv_bulk, @function
 strchr_rvv_bulk:
-    .irp pos, 1,2,3,4,5,6,7
-    lbu     t0, \pos(a0)
-    beq     t0, a1, .Lchr_scalar_\pos
+    mv      a3, a0
+    slli    a2, a1, 8
+    or      a2, a2, a1
+    slli    t0, a2, 16
+    or      a2, a2, t0
+    slli    t0, a2, 32
+    or      a2, a2, t0
+    andi    t0, a0, 7
+    beqz    t0, .Lchr_words
+    addi    a0, a0, 1
+.Lchr_align:
+    andi    t0, a0, 7
+    beqz    t0, .Lchr_words
+    lbu     t0, 0(a0)
+    beq     t0, a1, .Lchr_done
     beqz    t0, .Lchr_miss
-    .endr
+    addi    a0, a0, 1
+    j       .Lchr_align
+.Lchr_words:
+    .rept 11
+    ld      t0, 0(a0)
+    xor     t1, t0, a2
+    orc.b   t1, t1
+    orc.b   t0, t0
+    and     t1, t1, t0
+    not     t1, t1
+    bnez    t1, .Lchr_word_found
     addi    a0, a0, 8
-    li      t0, 120
+    .endr
+    sub     t0, a0, a3
+    li      t1, 128
+    sub     t0, t1, t0
 .Lchr_strip:
     vsetvli zero, t0, e8, m8, ta, ma
     vle8ff.v v8, (a0)
@@ -215,6 +310,9 @@ strchr_rvv_bulk:
     add     a0, a0, t1
     li      t0, 128
     j       .Lchr_strip
+.Lchr_word_found:
+    ctz     t2, t1
+    srli    t2, t2, 3
 .Lchr_found:
     add     a0, a0, t2
     lbu     t3, 0(a0)
@@ -223,14 +321,10 @@ strchr_rvv_bulk:
     li      a0, 0
 .Lchr_done:
     ret
-    .irp pos, 1,2,3,4,5,6,7
-.Lchr_scalar_\pos:
-    addi    a0, a0, \pos
-    ret
-    .endr
     .size   strchr_rvv_bulk, . - strchr_rvv_bulk
 
 // char *strcpy_rvv_bulk(char *dst, const char *src), with src[0] copied and nonzero.
+    .balign 64
     .globl  strcpy_rvv_bulk
     .type   strcpy_rvv_bulk, @function
 strcpy_rvv_bulk:

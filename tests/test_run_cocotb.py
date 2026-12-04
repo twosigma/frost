@@ -7390,6 +7390,12 @@ for _vlen in (128, 256, 512):
         ),
     )
 
+# Measured 77-row runs, with a 2.2x cycle allowance.
+_VECTOR_PERF_CYCLE_LIMITS = {
+    128: 3_679_927,
+    256: 3_502_935,
+    512: 3_441_078,
+}
 for _vlen in (128, 256, 512):
     TEST_REGISTRY[f"vec_perf_bench_v{_vlen}"] = CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -7409,7 +7415,7 @@ for _vlen in (128, 256, 512):
         ),
         extra_env=(
             ("VLEN", str(_vlen)),
-            ("COCOTB_MAX_CYCLES", "2000000"),
+            ("COCOTB_MAX_CYCLES", str(_VECTOR_PERF_CYCLE_LIMITS[_vlen])),
             ("FROST_COCOTB_MEM_CONFIG", "ddr"),
             ("COCOTB_RANDOM_SEED", "1"),
             # Match the recorded performance samples across simulator builds.
