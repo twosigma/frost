@@ -785,8 +785,8 @@ full-line stores enabled together. The home has three concurrent completions,
 two engines, two fills, one way and two resident lines. The L1D's
 `HOME_CACHE_BYTES=128` and `HOME_WAYS=1` match the home's two sets; all
 ownership and snapshot invariants are reproved with that geometry. D and C
-use real nine-input arbiters, including a legal DMA requester. I-cache, PTW,
-Zicbom, prefetch-agent and line-client requesters are outside this model.
+use real nine-input arbiters, including a legal DMA requester. Separate I-cache, PTW,
+Zicbom, prefetch-agent and line-client home requesters are outside this model.
 Addresses, memory data, errors, response order and latency, DMA data, byte enables and backpressure
 are free. All CPU inputs retain their original connections and 23 contracts.
 There are no cutpoints. `WITHDRAW_ABSORBED_W=0` matches the direct connection.
@@ -821,29 +821,40 @@ sticky-history checks witness eight events, and every trace replays. Cover
 schedules constrain only cover inputs. `test_l1d_home_composition_contract`
 audits the CPU wiring, parameters, assumption count and stage selections.
 
-Pinned-image measurements, rounded up. The original `prove` measurement
-sums its solve and separate source/artifact validation; the merged-tree
-measurements below use complete runner invocations, including validation:
+Merged-tree pinned-image measurements use complete runner invocations,
+including source and artifact validation, rounded up. Prior observations
+remain in the table and the budget fixture's `measurement_history`.
 
-| Composition task | Measured seconds | Allowance seconds |
-| --- | --- | --- |
-| `env_prove` | 92 | 300 |
-| `metadata_prove` | 94 | 300 |
-| `owned_prove` | 619 | 2,400 |
-| `request_prove` | 106 | 450 |
-| `prove` | 2,488 | 5,700 |
-| `atomic_cover` | 116 | 300 |
-| `ordinary_cover` | 135 | 300 |
-| `absorbed_cover` | 135 | 300 |
-| `other_cover` | 128 | 300 |
-| `endpoints_cover` | 116 | 300 |
+| Composition task | Prior recorded seconds | Merged runner seconds | Allowance seconds |
+| --- | --- | --- | --- |
+| `env_prove` | 92 | 99 | 300 |
+| `metadata_prove` | 94 | 103 | 300 |
+| `owned_prove` | 619 | 778 | 2,400 |
+| `request_prove` | 106 | 101 | 450 |
+| `prove` | 2,488 | 2,238 | 5,700 |
+| `atomic_cover` | 116 | 105 | 330 |
+| `ordinary_cover` | 135 | 118 | 330 |
+| `absorbed_cover` | 135 | 137 | 330 |
+| `other_cover` | 128 | 132 | 330 |
+| `endpoints_cover` | 116 | 127 | 330 |
 
-Every allowance exceeds 2.2 times its measurement. The dedicated 105-minute
-CI job uses the measured-budget convention with 600 seconds for setup, below
-80% of its timeout. Every task ran with a 13 GiB container limit; the largest
-completed-task peak was 5,257,535,488 bytes, below 14 GB. These results apply
-to direct links. Delayed links, CPU-side contracts, four-way replacement and
-32-byte home lines remain outside this composition.
+Each allowance is at least 2.2 times both observations. The dedicated
+105-minute CI job uses the measured-budget convention: 3,938 task
+seconds plus 600 for setup is below its 5,040-second budget at 80%.
+The five cover allowances increased from 300 to 330 seconds.
+Each merged task ran with a 14 GiB container limit; the largest peak was
+5,225,025,536 bytes, below 14 GB. The prior checkpoint used a 13 GiB limit and
+peaked at 5,257,535,488 bytes. These results apply to direct links. Delayed
+links, CPU-side contracts, four-way replacement and 32-byte home lines remain
+outside this composition.
+
+| Prerequisite | Prior recorded seconds | Merged runner seconds | Allowance seconds |
+| --- | --- | --- | --- |
+| `coherence_home_grant:range64_prove` | 36 | 51 | 180 |
+| `coherence_home_grant:boundary64_prove` | 283 | 409 | 1,200 |
+| `coherence_home_serial:prove` | 161 | 176 | 600 |
+
+All three prerequisites pass again, each with at least a 2.2x allowance.
 
 All six home tasks pass through the repository runner. Both cover tasks reach
 zero, load, LR, AMO and successful SC grants at steps 12, 14, 14, 28 and 29.

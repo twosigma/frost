@@ -34,7 +34,7 @@ metadata: timeout 300
 owned: timeout 2400
 request: timeout 450
 proof: timeout 5700
-covers: timeout 300
+covers: timeout 330
 
 [engines]
 env: smtbmc --nopresat boolector -- --noincr
