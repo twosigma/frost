@@ -3474,6 +3474,38 @@ class EccReportDriver:
                 await RisingEdge(dut.i_clk)
 
 
+def uart_success_texts() -> tuple[str, ...]:
+    """Return the texts a boot lane requires on the console, in order.
+
+    FROST_UART_SUCCESS_MARKER replaces the program's own pass marker for a lane
+    whose program prints none (the boot ROM and the FSBL): texts separated by
+    "|", every one required, each after the one before it. Unset for every
+    other lane.
+    """
+    marker = os.environ.get("FROST_UART_SUCCESS_MARKER", "")
+    return tuple(text for text in marker.split("|") if text)
+
+
+def uart_failure_texts() -> tuple[str, ...]:
+    """Return FROST_UART_FAIL_TEXT's texts ("|" between them); any one fails the run."""
+    texts = os.environ.get("FROST_UART_FAIL_TEXT", "")
+    return tuple(text for text in texts.split("|") if text)
+
+
+def success_marker_seen(output: str, success_marker: str) -> bool:
+    """Return whether the console output satisfies the lane's pass condition."""
+    texts = uart_success_texts()
+    if not texts:
+        return success_marker in output
+    position = 0
+    for text in texts:
+        found = output.find(text, position)
+        if found < 0:
+            return False
+        position = found + len(text)
+    return True
+
+
 def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
     """Return (success_marker, initial_text, has_defined_endpoint, app_name).
 
@@ -6280,7 +6312,10 @@ async def run_until_complete(
         checked_output_length = output_length
 
         # The failure marker is checked first, so it wins if both appear.
-        if output_changed and uart_monitor.contains(FAIL_MARKER):
+        if output_changed and (
+            uart_monitor.contains(FAIL_MARKER)
+            or any(uart_monitor.contains(text) for text in uart_failure_texts())
+        ):
             cocotb.log.error(f"Run {run_number} FAILED: Program printed failure marker")
             failure_reason = "program printed <<FAIL>> marker"
             break
@@ -6320,7 +6355,9 @@ async def run_until_complete(
             marker_cycle = _native_cycle()
         if has_defined_endpoint:
             # Test suite: look for pass marker
-            if success_marker and uart_monitor.contains(success_marker):
+            if success_marker and success_marker_seen(
+                uart_monitor.get_output(), success_marker
+            ):
                 if walk_watch is not None:
                     cocotb.log.info("Run %d: %s", run_number, walk_watch.verify())
                 if mret_watch is not None:
@@ -6648,6 +6685,10 @@ async def test_real_program(dut: Any) -> None:
     success_marker, initial_text, has_defined_endpoint, app_name = (
         get_expected_behavior()
     )
+    if uart_success_texts():
+        # A boot lane: the pass condition is console text of the boot stages.
+        success_marker = " | ".join(uart_success_texts())
+        initial_text, has_defined_endpoint = None, True
 
     fatal_stop_irq_test = (
         app_name == "memerr_test" and os.environ.get("FROST_TEST_FATAL_STOP_IRQ") == "1"
@@ -6747,6 +6788,24 @@ async def test_real_program(dut: Any) -> None:
     uart_monitor = UartMonitor(dut)
     await uart_monitor.start()
     transcript = UART_TRANSCRIPTS.get(app_name or "")
+    # A boot lane's SPI flash: the image the runner packed, or the one named.
+    flash_image = os.environ.get("FROST_SPI_FLASH_IMAGE") or (
+        "spi_flash.bin" if os.environ.get("FROST_SPI_FLASH_STAGES") else None
+    )
+    if flash_image:
+        from cocotb_tests.spi_flash_model import SpiFlashModel
+
+        flash_model = SpiFlashModel.from_file(dut, Path(flash_image))
+        flash_model.start()
+        # The DDR controller's status as the boot stages read it: calibrated
+        # and scrubbed. The port's default of 3 does not reach a cocotb top,
+        # whose undriven inputs read 0, and the FSBL waits for both bits.
+        if hasattr(dut, "i_ddr_status"):
+            dut.i_ddr_status.value = 3
+        cocotb.log.info(
+            f"SPI flash model: {flash_image}, {len(flash_model.image)} bytes at "
+            f"0x{flash_model.base_address:08X}"
+        )
     line_monitor = None
     if os.environ.get("FROST_UART_LINE_CHECK") == "1":
         line_monitor = UartLineMonitor(dut)

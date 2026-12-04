@@ -371,6 +371,8 @@ endif
 # sim_assertions.o) in Vtop.mk so generated Vtop*.cpp keeps Verilator's warning
 # set without noisy compiler warnings under Clang.
 NATIVE_CFLAGS := $(CXX_ARCH_FLAG) -std=c++17 -DFROST_COMPILED_THREADS=$(THREADS) $(NATIVE_DEFINES)
+# The SoC top has the SPI pins that main.cpp's --spi-flash model serves.
+NATIVE_CFLAGS += -DFROST_NATIVE_SPI_FLASH
 ifeq ($(NATIVE_CXX_IS_CLANG),1)
 # Clang warns about GCC-only warning options in verilated.mk and doubled
 # parentheses around comparisons in Verilator's generated C++.
@@ -512,7 +514,7 @@ $(CHECKPOINT_BUILD): $(MODEL_DIR)/Vtop.mk $(CONFIG_STAMP) $(CHECKPOINT_SERIALIZE
 	trap 'rm -f "$$tmp"' EXIT; \
 	deps=$$(sed 's/^[^:]*: //' "$(MODEL_DIR)/Vtop__ver.d"); \
 	test -n "$$deps"; \
-	source_hash=$$(sha256sum "$(ROOT)"/hw/sim/native/{Makefile,main.cpp,coremark_report.h} \
+	source_hash=$$(sha256sum "$(ROOT)"/hw/sim/native/{Makefile,main.cpp,coremark_report.h,spi_flash_peer.h} \
 		"$(CHECKPOINT_SERIALIZERS)" "$(ROOT)/hw/sim/sim_assertions.cpp" \
 		"$(MTASK_ID_FIXER)" $$deps | sha256sum | cut -d' ' -f1); \
 	model_hash=$$(sha256sum "$(CONFIG_STAMP)" | cut -d' ' -f1); \
@@ -538,7 +540,7 @@ $(MODEL_DIR)/native_warnings.mk: $(ROOT)/hw/sim/native/Makefile
 	@mkdir -p "$(MODEL_DIR)"
 	@printf '%s\n' 'main.o sim_assertions.o: override CPPFLAGS := $$(subst -I$$(VERILATOR_ROOT)/include,-isystem $$(VERILATOR_ROOT)/include,$$(CPPFLAGS)) -Wall -Wextra' > '$@'
 
-$(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(MODEL_DIR)/native_warnings.mk $(CHECKPOINT_BUILD) $(ROOT)/hw/sim/native/main.cpp $(ROOT)/hw/sim/native/coremark_report.h $(ROOT)/hw/sim/sim_assertions.cpp
+$(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(MODEL_DIR)/native_warnings.mk $(CHECKPOINT_BUILD) $(ROOT)/hw/sim/native/main.cpp $(ROOT)/hw/sim/native/coremark_report.h $(ROOT)/hw/sim/native/spi_flash_peer.h $(ROOT)/hw/sim/sim_assertions.cpp
 	$(MAKE) -C "$(MODEL_DIR)" -f Vtop.mk -f native_warnings.mk -j"$(NUMBER_OF_CPU_CORES)" \
 		$(NATIVE_MAKE_ARGS)
 

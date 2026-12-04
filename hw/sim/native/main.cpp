@@ -18,6 +18,9 @@
 
 #include "Vtop.h"
 #include "Vtop___024root.h"
+#ifdef FROST_NATIVE_SPI_FLASH
+#include "spi_flash_peer.h"
+#endif
 #include "verilated.h"
 #ifdef FROST_NATIVE_SAVABLE
 #include "checkpoint_build.h"
@@ -39,6 +42,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -177,6 +181,10 @@ void print_usage(const char *prog)
         << "  --stats <path>        Write core activity counters to <path> (see README.md)\n"
         << "  --stats-interval <N>  Cycles between --stats lines (default: 10000)\n"
         << "  --regions <path>      With --stats: also count one region of the run (README.md)\n"
+#ifdef FROST_NATIVE_SPI_FLASH
+        << "  --spi-flash <file>    Serve <file> (make_flash_image.py output) on the SPI pins\n"
+        << "                        from 0x04000000, and report DDR calibrated and scrubbed\n"
+#endif
         << "  -h, --help            Show this help message\n\n"
         << "Plusargs:\n"
         << "  +verilator+rand+reset+<0|1|2>  Verilator initial-value mode (RANDOM_START=1 defaults "
@@ -1119,6 +1127,9 @@ try {
     fs::path save_path;
     uint64_t save_at_cycle = 0;
     fs::path restore_path;
+#ifdef FROST_NATIVE_SPI_FLASH
+    fs::path spi_flash_path;
+#endif
     bool arm_assertions_after_reset = true;
     bool numa_assign = false;
     bool quiet_summary = false;
@@ -1214,6 +1225,10 @@ try {
                 std::cerr << "Error: --stats-interval must be a positive integer\n";
                 return 2;
             }
+#ifdef FROST_NATIVE_SPI_FLASH
+        } else if (arg == "--spi-flash") {
+            spi_flash_path = require_value("--spi-flash");
+#endif
         } else if (!arg.empty() && arg[0] == '+') {
             if (arg == "+verilator+noassert") {
                 arm_assertions_after_reset = false;
@@ -1323,6 +1338,23 @@ try {
 #endif
 #endif
 
+#ifdef FROST_NATIVE_SPI_FLASH
+    // The boot lane's flash, read before any working-directory change.
+    std::unique_ptr<SpiFlashPeer> spi_flash;
+    if (!spi_flash_path.empty()) {
+        std::ifstream in(spi_flash_path, std::ios::binary);
+        if (!in) {
+            std::cerr << "Error: cannot read --spi-flash file " << spi_flash_path << "\n";
+            return 2;
+        }
+        std::vector<uint8_t> image((std::istreambuf_iterator<char>(in)),
+                                   std::istreambuf_iterator<char>());
+        std::cerr << "[spi-flash] " << spi_flash_path << ": " << image.size()
+                  << " bytes at 0x04000000\n";
+        spi_flash = std::make_unique<SpiFlashPeer>(std::move(image));
+    }
+#endif
+
     StagingGuard staging;
     std::string staging_error;
     if (!setup_image_staging(
@@ -1430,6 +1462,15 @@ try {
     top->i_nic_1g_tx_clk_ok = 0;
     top->i_nic_1g_rx_clk_ok = 0;
     init_optional_frost_inputs(*top);
+#ifdef FROST_NATIVE_SPI_FLASH
+    // A Verilated top's inputs start at 0, not at their port defaults. With a
+    // flash the boot stages run, and they wait for the DDR controller's
+    // calibrated and scrubbed bits (the port default of i_ddr_status).
+    if (spi_flash) {
+        top->i_spi_miso = 1;
+        top->i_ddr_status = 3;
+    }
+#endif
     root->frost__DOT__reset_synchronizer_shift_register = 7;
     root->frost__DOT__reset_synchronized = 1;
     root->frost__DOT__reset_div4_synchronizer_shift_register = 7;
@@ -1707,6 +1748,11 @@ try {
             std::cout << "STARTUP_SMOKE_PASS\n";
             std::cout.flush();
         }
+#ifdef FROST_NATIVE_SPI_FLASH
+        if (spi_flash) {
+            top->i_spi_miso = spi_flash->step(top->o_spi_cs_n, top->o_spi_sck, top->o_spi_mosi);
+        }
+#endif
 
         if (!write_startup_smoke_summary(summary_json_path,
                                          smoke_reason,

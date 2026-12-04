@@ -9426,6 +9426,39 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "form, 512-page and 32-superpage residency, a random run against a reference and high-PPN endpoint retries"
         ),
     ),
+    "flash_boot_fsbl": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="bootrom",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        description=(
+            "Boot lane, flash stage: from reset the boot ROM "
+            "reads the FSBL from a behavioural SPI flash, checks its CRC and "
+            "enters it"
+        ),
+        verilator_extra_args=(
+            # The boot controller exists in the VCU118 configuration only.
+            "-GENABLE_1G_ETH=1",
+            # A short baud divider: both stages wait for the transmitter to
+            # drain before they jump.
+            "-GCLK_FREQ_HZ=2000000",
+        ),
+        extra_env=(
+            ("FROST_SPI_FLASH_STAGES", "fsbl"),
+            (
+                "FROST_UART_SUCCESS_MARKER",
+                "FSBL CRC-32 verified|FROST 2nd-Stage Bootloader",
+            ),
+            ("FROST_UART_FAIL_TEXT", "HALT:"),
+            # The integer chain passes at 0.86 million cycles. The purecap
+            # FSBL is twice the size (9,600 bytes against 4,496), and its
+            # load alone ends at 1.23 million cycles; its byte-wise CRC
+            # then needs about 0.6 million more. 2.2 million cycles fit a
+            # 40-minute lane at 1,000 to 1,250 cycles per second.
+            ("COCOTB_MAX_CYCLES", "2200000"),
+        ),
+    ),
     "soc_vcu118": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_vcu118",
         hdl_toplevel_module="soc_top",
@@ -12135,6 +12168,11 @@ DDR_TIER_EXCLUDE = {
 # =============================================================================
 
 PROGRAM_MEMORY_FILENAMES = ("sw.mem", "sw64.mem", "sw_ddr.mem")
+# Boot stages a lane may put in the bench's SPI flash (FROST_SPI_FLASH_STAGES)
+# with their partition names in fpga/flash/make_flash_image.py, and the packed
+# image's name in the tests directory.
+SPI_FLASH_PROGRAM_STAGES = {"fsbl": "FSBL"}
+SPI_FLASH_IMAGE_FILENAME = "spi_flash.bin"
 
 # The instruction memory's block-RAM images, which an app build writes with
 # GENERATE_IMEM_INIT=1 (sw/common/common.mk). Simulations of the ASIC flow's
@@ -12726,6 +12764,74 @@ class CocotbRunner:
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
+    def _prepare_spi_flash(self) -> bool:
+        """Build and pack a boot lane's SPI flash image; True when none is needed.
+
+        FROST_SPI_FLASH_STAGES names the boot stages the flash holds (fsbl is
+        the one that is a program of this tree). Each is built like the lane's
+        own program, integer or purecap, and fpga/flash/make_flash_image.py
+        packs them into tests/spi_flash.bin, which the bench's flash model
+        serves; a partition of a stage that is not named stays erased. FROST_SPI_FLASH_IMAGE names a ready image instead.
+        """
+        stages = os.environ.get("FROST_SPI_FLASH_STAGES", "").split()
+        if not stages or os.environ.get("FROST_SPI_FLASH_IMAGE"):
+            return True
+        unknown = sorted(set(stages) - set(SPI_FLASH_PROGRAM_STAGES))
+        if unknown:
+            print(
+                f"Error: FROST_SPI_FLASH_STAGES names {', '.join(unknown)}; "
+                f"known stages: {', '.join(SPI_FLASH_PROGRAM_STAGES)}",
+                file=sys.stderr,
+            )
+            return False
+        purecap = self._purecap_app_build()
+        apps_dir = self.repository_root_directory / "sw" / "apps"
+        sys.path.insert(0, str(apps_dir))
+        try:
+            from compile_app import compile_app
+
+            for stage in stages:
+                if not compile_app(
+                    stage,
+                    verbose=True,
+                    mem_config="bram",
+                    clean_first=True,
+                    purecap=purecap,
+                ):
+                    return False
+        finally:
+            sys.path.pop(0)
+        # The packer's own partition table, headers and checks, for the named
+        # stages only: it otherwise wants all four boot stages, and the others
+        # (OpenSBI, the device tree, U-Boot) are not programs of this lane.
+        # Their partitions stay erased.
+        flash_tools = self.repository_root_directory / "fpga" / "flash"
+        sys.path.insert(0, str(flash_tools))
+        try:
+            import make_flash_image as packer  # type: ignore[import-not-found]
+        finally:
+            sys.path.pop(0)
+        partition_names = {SPI_FLASH_PROGRAM_STAGES[stage] for stage in stages}
+        all_partitions = packer.PARTITIONS
+        packer.PARTITIONS = [
+            part for part in all_partitions if part["name"] in partition_names
+        ]
+        try:
+            packer.build_flash_image(
+                self.repository_root_directory,
+                self.test_directory / SPI_FLASH_IMAGE_FILENAME,
+                {
+                    SPI_FLASH_PROGRAM_STAGES[stage]: apps_dir / stage / "sw.bin"
+                    for stage in stages
+                },
+            )
+        except (ValueError, OSError) as error:
+            print(f"Error: SPI flash image: {error}", file=sys.stderr)
+            return False
+        finally:
+            packer.PARTITIONS = all_partitions
+        return True
+
     def _get_program_memory_file(self) -> str | None:
         """Return the sw.mem path for the current app, or None without an app."""
         if not self.app_name:
@@ -13221,6 +13327,8 @@ class CocotbRunner:
             )
             if not compiled:
                 raise RuntimeError(f"Failed to compile application: {self.app_name}")
+        if not self.skip_app_compile and not self._prepare_spi_flash():
+            raise RuntimeError("Failed to build the SPI flash image")
 
         original_dir = os.getcwd()
         self.work_directory.mkdir(parents=True, exist_ok=True)

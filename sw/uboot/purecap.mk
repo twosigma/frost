@@ -44,7 +44,8 @@
 #
 # UBOOT_CONFIG_FRAGMENT names an optional file of CONFIG_ lines that replace
 # the same symbols of the defconfig, for a simulation image that runs a boot
-# command without a console.
+# command without a console: configs/frost_purecap_go_sim.config starts the
+# application hw/sim/native/uboot_boot.py preloads.
 
 ifeq ($(strip $(FROST_RVY_LLVM)),)
 ifneq ($(MAKECMDGOALS),clean)

@@ -97,6 +97,7 @@ LOCAL_GROUPS = {
         "fetch_prefetch_physical_limit_carry_4g",
     ],
     "Flash programming, bad-image recovery and SRAM clock variants need full cold boot timings": [
+        "flash_boot_fsbl",
         "vcu118_boot_chain",
         "vcu118_boot_sram",
         "vcu118_boot_sram_async",

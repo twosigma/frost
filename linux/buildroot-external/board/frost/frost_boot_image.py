@@ -33,6 +33,11 @@ With STRICT_KERNEL_RWX, Linux reserves through the next
 the layout for payloads up to 14 MiB. The DTB slot and initramfs must fit inside
 --mem-size (default 64 MiB). One Layout supplies every output address.
 
+--dtb-address places the DTB at a given address instead of D, for a payload
+that keeps data of its own at +16 MiB: U-Boot's pre-console buffer is at
+0x8100_0000 (CONFIG_PRE_CON_BUF_ADDR), so a U-Boot image takes the board FSBL's
+0x8220_0000.
+
 Outputs in --out:
   sw.{mem,txt}      Low-BRAM shim
   sw_ddr.{mem,txt}  Sparse readmemh image and dense JTAG word stream
@@ -274,13 +279,16 @@ def payload_footprint(payload: bytes) -> int:
     return image_size
 
 
-def plan_layout(footprint: int) -> Layout:
+def plan_layout(footprint: int, dtb_offset: int | None = None) -> Layout:
     """Place the DTB at the first PMD boundary at or above the payload and DTB_MIN_OFFSET.
 
-    The initramfs follows the DTB slot, clear of Linux's PMD-rounded reservation.
+    dtb_offset (from --dtb-address) places it there instead; check_layout
+    still requires it above the payload. The initramfs follows the DTB slot,
+    clear of Linux's PMD-rounded reservation.
     """
-    lowest = max(DTB_MIN_OFFSET, PAYLOAD_OFFSET + footprint)
-    dtb_offset = (lowest + PMD_BYTES - 1) // PMD_BYTES * PMD_BYTES
+    if dtb_offset is None:
+        lowest = max(DTB_MIN_OFFSET, PAYLOAD_OFFSET + footprint)
+        dtb_offset = (lowest + PMD_BYTES - 1) // PMD_BYTES * PMD_BYTES
     return Layout(footprint, dtb_offset, dtb_offset + DTB_SLOT_BYTES)
 
 
@@ -336,6 +344,28 @@ def memory_size(text: str) -> int:
             f"0x{CACHED_REGION_BYTES:x}-byte cached region"
         )
     return size
+
+
+def dtb_address(text: str) -> int:
+    """Return a DTB address: 8-byte aligned, above the payload slot, in DDR.
+
+    The --dtb-address argument type. check_layout then requires the DTB to sit
+    above the payload's footprint and inside --mem-size.
+    """
+    try:
+        address = int(text, 0)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not an address") from None
+    if (
+        address % 8
+        or address <= DDR_BASE + PAYLOAD_OFFSET
+        or address >= DDR_BASE + CACHED_REGION_BYTES
+    ):
+        raise argparse.ArgumentTypeError(
+            f"{text} is not an 8-byte aligned address above the payload slot at "
+            f"0x{DDR_BASE + PAYLOAD_OFFSET:x}"
+        )
+    return address
 
 
 def gen_dts(
@@ -1201,6 +1231,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="bytes of memory to advertise at the DDR base, a multiple of 2 MiB "
         f"(default: 0x{MEM_SIZE:x}, the simulation DDR model's size)",
     )
+    parser.add_argument(
+        "--dtb-address",
+        type=dtb_address,
+        help="place the DTB here instead of the first 2 MiB boundary at or above "
+        f"+0x{DTB_MIN_OFFSET:x} and the payload (a U-Boot payload takes 0x82200000)",
+    )
     parser.add_argument("--board", choices=("x3", "vcu118"), default="x3")
     parser.add_argument(
         "--vector",
@@ -1225,6 +1261,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "V (default: on unless FROST_VECTOR_DOT4=0). With --dtb, check the "
         "supplied ISA if a flag is given; without one, FROST_VECTOR_DOT4=0 "
         "rejects a tree that lists either name",
+    )
+    parser.add_argument(
+        "--simulation",
+        action="store_true",
+        help="accept a --clk that no bitstream of the board has",
     )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument(
@@ -1266,12 +1307,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args.vlen = 256 if args.vlen is None else args.vlen
     if args.board == "vcu118":
         clock = VCU118_VECTOR_CLK_HZ if args.vector else VCU118_CLK_HZ
-        if args.clk is not None and args.clk != clock:
+        if args.clk is None:
+            args.clk = clock
+        elif args.clk != clock and not args.simulation:
             profile = "vector" if args.vector else "scalar"
             parser.error(
                 f"VCU118 {profile} requires a CPU clock of {clock} Hz (got {args.clk})"
             )
-        args.clk = clock
     elif args.clk is None:
         args.clk = X3_CLK_HZ
     if not 0 < args.clk < (1 << 32):
@@ -1299,7 +1341,10 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError(
             "firmware footprint must include the binary and fit below the payload"
         )
-    layout = plan_layout(footprint)
+    layout = plan_layout(
+        footprint,
+        None if args.dtb_address is None else args.dtb_address - DDR_BASE,
+    )
     mem_size = args.mem_size
     initrd_range = None
     if initrd is not None:

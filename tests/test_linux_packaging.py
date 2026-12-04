@@ -1552,6 +1552,29 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
 
 
 @pytest.mark.parametrize(
+    "argv, expected",
+    [
+        ([], 200_000_000),
+        (["--clk", "2000000", "--simulation"], 2_000_000),
+        (["--clk", "2000000"], "200000000 Hz (got 2000000)"),
+        (["--vector", "--clk", "2000000"], "162500000 Hz (got 2000000)"),
+    ],
+)
+def test_packer_vcu118_clock(
+    capsys: pytest.CaptureFixture[str], argv: list[str], expected: int | str
+) -> None:
+    """The packer takes the clocks VCU118 bitstreams have, and any in simulation."""
+    packer = _load_module(SBI_PACKER)
+    command = ["--firmware", "fw", "--payload", "img", "--board", "vcu118", *argv]
+    if isinstance(expected, int):
+        assert packer.parse_args(command).clk == expected
+        return
+    with pytest.raises(SystemExit):
+        packer.parse_args(command)
+    assert expected in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
     "argv,expected_err",
     [
         (["--board", "x3", "--vlen", "512"], "x3 vector length is fixed at 256 bits"),
@@ -2587,6 +2610,77 @@ def test_sbi_packer_places_the_dtb_by_image_size(tmp_path: Path) -> None:
         assert _decode_words(dense, 9 * (offset // 4), len(prefix)) == prefix
     gap = dense[9 * (LOWEST_DTB_OFFSET // 4) : 9 * (dtb_offset // 4)]
     assert set(gap.split()) == {"00000000"}
+
+
+# U-Boot's pre-console buffer sits at +16 MiB, so the U-Boot boot lane moves the
+# DTB to the board FSBL's address.
+UBOOT_DTB_ADDRESS = 0x8220_0000
+
+
+@pytest.mark.parametrize(
+    "footprint", [0x100, 0x8E4A8, 0xE00001, DEBIAN_KERNEL_FOOTPRINT], ids=hex
+)
+def test_sbi_layout_default_ignores_the_dtb_address_option(footprint: int) -> None:
+    """Without --dtb-address the layout is the floor rule's, for every footprint."""
+    packer = _load_module(SBI_PACKER)
+    args = packer.parse_args(["--firmware", "fw_jump.bin", "--payload", "Image"])
+    assert args.dtb_address is None
+    lowest = max(LOWEST_DTB_OFFSET, packer.PAYLOAD_OFFSET + footprint)
+    dtb_offset = (lowest + PMD_BYTES - 1) // PMD_BYTES * PMD_BYTES
+    expected = (footprint, dtb_offset, dtb_offset + packer.DTB_SLOT_BYTES)
+    assert tuple(packer.plan_layout(footprint)) == expected
+    assert tuple(packer.plan_layout(footprint, None)) == expected
+
+
+def test_sbi_layout_dtb_address_option_moves_the_dtb() -> None:
+    """--dtb-address places the DTB; the initramfs follows; the checks still apply."""
+    packer = _load_module(SBI_PACKER)
+    argv = ["--firmware", "fw_jump.bin", "--payload", "u-boot.bin"]
+    args = packer.parse_args(argv + ["--dtb-address", hex(UBOOT_DTB_ADDRESS)])
+    assert args.dtb_address == UBOOT_DTB_ADDRESS
+    offset = UBOOT_DTB_ADDRESS - packer.DDR_BASE
+    layout = packer.plan_layout(0x8E4A8, offset)
+    assert layout == (0x8E4A8, offset, offset + packer.DTB_SLOT_BYTES)
+    packer.check_layout(layout, b"\0" * 0x100, b"\0" * 0x1000, None)
+    # A DTB inside the payload's footprint is refused.
+    with pytest.raises(ValueError, match="overruns the DTB slot"):
+        packer.check_layout(
+            packer.plan_layout(offset, offset), b"\0" * 0x100, b"\0" * 0x1000, None
+        )
+    for bad in ("0x82200004", "0x80200000", "0x80000000", "dtb"):
+        with pytest.raises(SystemExit):
+            packer.parse_args(argv + ["--dtb-address", bad])
+
+
+def test_sbi_packer_dtb_address_reaches_every_output(tmp_path: Path) -> None:
+    """--dtb-address moves the shim's a1 and the DTB's record in sw_ddr.mem.
+
+    Requires dtc and the image's RISC-V toolchain.
+    """
+    packer = _load_module(SBI_PACKER)
+    firmware = bytes(range(256)) * 16
+    payload = bytes(range(253)) * 300  # a raw S-mode payload
+    (tmp_path / "fw_jump.bin").write_bytes(firmware)
+    (tmp_path / "u-boot.bin").write_bytes(payload)
+    out = tmp_path / "out"
+    argv = [
+        "--firmware",
+        str(tmp_path / "fw_jump.bin"),
+        "--payload",
+        str(tmp_path / "u-boot.bin"),
+        "--out",
+        str(out),
+        "--dtb-address",
+        hex(UBOOT_DTB_ADDRESS),
+    ]
+    assert packer.main(argv) == 0
+    shim = (out / "frost_boot_shim.S").read_text()
+    assert f"    li   a1, 0x{UBOOT_DTB_ADDRESS:08x}\n" in shim
+    records = _ddr_records(out / "sw_ddr.mem")
+    offset = UBOOT_DTB_ADDRESS - packer.DDR_BASE
+    assert list(records) == [packer.FW_OFFSET, packer.PAYLOAD_OFFSET, offset]
+    dtb = (out / "frost.dtb").read_bytes()
+    assert records[offset][: len(dtb)] == dtb
 
 
 STATIC_IP = "192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off"
