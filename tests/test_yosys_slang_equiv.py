@@ -17,6 +17,7 @@
 from copy import deepcopy
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,48 @@ def test_inventory_covers_every_reachable_parameter_pair_once() -> None:
     assert len(select_cases(cases, {"shared_declarations.sv"})) == 3
     assert len(select_cases(cases, None)) == 3
     assert select_cases(cases, set()) == []
+
+
+@pytest.mark.parametrize("spelling", ["absolute", "relative", "default-relative"])
+@pytest.mark.parametrize("location", ["project", "vendor", "external"])
+def test_module_graph_source_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str, location: str
+) -> None:
+    """Separate source ownership from the base used for relative metadata paths."""
+    project = tmp_path / "project"
+    cwd = project / "tests" if spelling == "default-relative" else tmp_path / "runner"
+    cwd.mkdir(parents=True)
+    sources = {
+        "project": project / "hw/unit.sv",
+        "vendor": tmp_path / "share/yosys/xilinx/cells_sim.v",
+        "external": tmp_path / "outside/unit.sv",
+    }
+    source = sources[location]
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("module unit; endmodule\n")
+    filename = str(source) if spelling == "absolute" else os.path.relpath(source, cwd)
+    metadata = tmp_path / "hierarchy.json"
+    metadata.write_text(
+        json.dumps(
+            {"modules": [{"name": "unit", "attributes": {"src": filename + ":1.1"}}]}
+        )
+    )
+    metadata.with_name("boundaries.json").write_text('{"modules": {}}')
+    monkeypatch.setattr(frontend_equiv, "ROOT", project)
+
+    def load() -> dict[str, dict[str, Any]]:
+        return (
+            module_graph(metadata)
+            if spelling == "default-relative"
+            else module_graph(metadata, cwd=cwd)
+        )
+
+    if location == "external":
+        with pytest.raises(ValueError, match="unexpected external source"):
+            load()
+    else:
+        expected = "hw/unit.sv" if location == "project" else "yosys/xilinx/cells_sim.v"
+        assert load()["unit"]["source"] == expected
 
 
 @pytest.mark.parametrize("fault", ["missing", "identity", "blackbox", "added"])
@@ -252,6 +295,7 @@ def test_generate_scope_extraction(
     shim = tmp_path / "tests/slang/xilinx_primitives.sv"
     shim.parent.mkdir(parents=True)
     shim.write_text(PRIMITIVES.read_text())
+    elaboration_cwd = ROOT / "tests"
     rtl = """module platform_top(input [1:0] i, output [1:0] o);
 for (genvar row=0;row<2;row++) begin: gen_row
   if (0) begin: gen_macro
@@ -299,14 +343,14 @@ endmodule
                 "select @boundaries",
                 f"write_json -selected {work / 'boundaries.json'}",
             ],
-            ROOT / "tests",
+            elaboration_cwd,
             LOWERING_SECONDS,
         )
         assert status == 0, tail
     with monkeypatch.context() as project:
         project.setattr(frontend_equiv, "ROOT", tmp_path)
         graphs = [
-            module_graph(view / route / "hierarchy.json")
+            module_graph(view / route / "hierarchy.json", cwd=elaboration_cwd)
             for route in ("native", "slang")
         ]
     if fault == "parameter":

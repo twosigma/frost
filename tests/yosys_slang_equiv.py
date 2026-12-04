@@ -241,8 +241,14 @@ def original_name(name: str, attributes: dict[str, str]) -> str:
     return name.split("$")[0]
 
 
-def module_graph(path: Path) -> dict[str, dict[str, Any]]:
-    """Keep source identity, external boundaries and user-module instance edges."""
+def module_graph(path: Path, *, cwd: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Keep source identity, external boundaries and user-module instance edges.
+
+    Relative source paths use the elaborator's working directory, which can
+    differ from the project root used to classify them. Absolute paths keep
+    their original base. The default matches production elaboration in tests/.
+    """
+    source_base = ROOT / "tests" if cwd is None else cwd
     modules = {m["name"]: m for m in json.loads(path.read_text())["modules"]}
     boundaries = json.loads(path.with_name("boundaries.json").read_text())["modules"]
     graph = {}
@@ -258,7 +264,7 @@ def module_graph(path: Path) -> dict[str, dict[str, Any]]:
         source_path = Path(source)
         if source:
             if not source_path.is_absolute():
-                source_path = ROOT / "tests" / source_path
+                source_path = source_base / source_path
             source_path = source_path.resolve()
             if source_path.is_relative_to(ROOT):
                 source = source_path.relative_to(ROOT).as_posix()
@@ -554,7 +560,8 @@ def prepare(
                 ELABORATION_SECONDS,
             )
         graphs = [
-            module_graph(work / f / "hierarchy.json") for f in ("native", "slang")
+            module_graph(work / f / "hierarchy.json", cwd=runner.test_dir)
+            for f in ("native", "slang")
         ]
         cases = paired_modules(*graphs)
         selected = select_cases(cases, changed)
