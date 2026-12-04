@@ -142,7 +142,7 @@ module cpu_ooo #(
     output logic o_fetch_fault1_page,
     output logic o_fetch_line_after_ok,  // the line after word 0's line is physically next
     output logic o_fetch_redirect,  // registered: retarget the low-BRAM presenter's stale request
-    output logic o_fetch_cached_retarget,  // registered: redirect or FENCE-class flush
+    output logic o_fetch_cached_retarget,  // registered: redirect, flush, or boundary entry reload
     input logic [63:0] i_instr,  // 64-bit fetch: {next_word, current_word}
     // i_instr's sources kept apart: the low BRAM's words in physical bank
     // order ({odd, even}), the cached provider's {next, current} window, and
@@ -175,6 +175,8 @@ module cpu_ooo #(
     input logic [riscv_pkg::XLEN-3:0] i_served_last_word_high,
     input logic [riscv_pkg::XLEN-3:0] i_served_prev_word_high,
     input logic i_served_prev_word_valid_high,
+    // Word-1 bytes or fault, certified with the registered served identity.
+    input logic i_instr_word1_ready = 1'b0,
     // Fetch window valid (see if_stage). Low BRAM may withhold it for a
     // metadata fallback miss or a captured-response publication hold.
     input logic i_instr_valid,
@@ -191,6 +193,8 @@ module cpu_ooo #(
     // Live provider response consumed or captured by IF this cycle. Slow low-
     // BRAM responses use this to distinguish publication from a squash.
     output logic o_fetch_live_claim,
+    // Require both words at a boundary; captured with the physical request.
+    output logic o_fetch_need_word1,
     // Front-end stall (pipeline_ctrl.stall) for the fetch providers. The
     // low-BRAM path holds publication on a registered copy, because IF
     // captures the live window on the first stall cycle and replays it once.
@@ -931,6 +935,7 @@ module cpu_ooo #(
       .i_served_prev_word_high,
       .i_served_prev_word_valid_high,
       .i_instr_valid,
+      .i_instr_word1_ready,
       .i_instr_fault0,
       .i_instr_fault0_page,
       .i_instr_fault1,
@@ -938,6 +943,7 @@ module cpu_ooo #(
       .i_served_high,
       .o_fetch_replay_consume,
       .o_fetch_live_claim,
+      .o_fetch_need_word1,
       .o_fetch_pa0,
       .o_fetch_pa1,
       .o_fetch_pa_valid,

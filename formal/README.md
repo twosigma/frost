@@ -1319,14 +1319,14 @@ convention (b) budgets; their hang backstops are not summed as a job plan.
 | Other tasks | 317 | 6,657 | 11,040 | 230 |
 
 The frontend jobs use explicit per-task SBY limits, matched by the runner's
-`SBY_TASK_TIMEOUT_OVERRIDES_S`. The following wall-time measurements came
-from container runs on 2026-12-01 through 2026-12-03. Each allowance is at least
-2.2 times its measurement. Earlier larger measurements are retained for
-unchanged proof configurations. Slot-source checks now use a separately proved
-stored-sideband invariant, and walk-past BMC uses a separately proved queue-source
-invariant. Every original assertion and bounded depth is retained.
+`SBY_TASK_TIMEOUT_OVERRIDES_S`. The complete-window measurements below come
+from pinned-image runs on 2026-12-03; the other rows retain their recorded
+observations. The fixture `tests/fixtures/ci_formal_budgets.json` records the
+source of each value. Every allowance retains at least 2.2 times its recorded
+measurement. The new width proof and cover run alongside the existing queue,
+predictor and ownership tasks.
 
-| Target | Task | Measured maximum (s) | Allowance (s) |
+| Target | Task | Recorded measurement (s) | Allowance (s) |
 | --- | --- | ---: | ---: |
 | `backing_btb` | `bmc` | 613.80 | 1,500 |
 | `backing_btb` | `bmc_four_way` | 880.19 | 2,100 |
@@ -1340,32 +1340,34 @@ invariant. Every original assertion and bounded depth is retained.
 | `fetch_parcel_queue` | `cover` | 20.00 | 60 |
 | `fetch_parcel_queue` | `bmc_raw` | 2030.00 | 4,620 |
 | `fetch_parcel_queue` | `cover_raw` | 22.00 | 60 |
-| `fetch_shadow_capture` | `cover` | 15.82 | 60 |
-| `fetch_shadow_capture` | `cover_direct` | 13.42 | 60 |
-| `fetch_shadow_capture` | `prove` | 141.34 | 360 |
-| `fetch_shadow_capture` | `prove_direct` | 84.39 | 240 |
-| `fetch_shadow_capture` | `prove_victim0` | 89.42 | 240 |
-| `fetch_shadow_capture` | `prove_victim1` | 148.77 | 360 |
-| `fetch_shadow_capture` | `prove_pair` | 12.00 | 60 |
-| `fetch_shadow_capture` | `prove_pair_direct` | 15.00 | 60 |
-| `fetch_shadow_capture` | `cover_pair` | 24.00 | 60 |
-| `fetch_shadow_capture` | `cover_pair_direct` | 31.00 | 90 |
-| `fetch_shadow_capture` | `prove_pair_uncached` | 3.00 | 60 |
-| `fetch_shadow_capture` | `cover_pair_uncached` | 8.00 | 60 |
-| `if_prediction_walk_past` | `bmc` | 329.77 | 840 |
-| `if_prediction_walk_past` | `prove_queue_source` | 327.88 | 840 |
-| `if_prediction_walk_past` | `continuity` | 564.00 | 1,320 |
-| `if_prediction_walk_past` | `cover` | 22.00 | 60 |
-| `predictor_fetch_contract` | `bmc` | 75.00 | 180 |
-| `predictor_fetch_contract` | `cover` | 62.00 | 180 |
-| `predictor_fetch_contract` | `cover_backing` | 388.71 | 900 |
-| `predictor_fetch_contract` | `prove_addresses` | 32.00 | 120 |
-| `predictor_fetch_contract` | `prove_buffer_source` | 481.00 | 1,200 |
-| `predictor_fetch_contract` | `prove_order` | 50.00 | 120 |
-| `predictor_fetch_contract` | `prove_queue_sideband` | 798.00 | 1,800 |
-| `predictor_fetch_contract` | `prove_slot1_sources` | 52.00 | 480 |
-| `predictor_fetch_contract` | `prove_slot2_sources` | 63.00 | 480 |
-| `predictor_fetch_contract` | `prove_targets` | 22.00 | 60 |
+| `fetch_shadow_capture` | `cover` | 14.02 | 60 |
+| `fetch_shadow_capture` | `cover_direct` | 15.06 | 60 |
+| `fetch_shadow_capture` | `prove` | 111.48 | 360 |
+| `fetch_shadow_capture` | `prove_direct` | 77.78 | 240 |
+| `fetch_shadow_capture` | `prove_victim0` | 87.68 | 240 |
+| `fetch_shadow_capture` | `prove_victim1` | 138.99 | 360 |
+| `fetch_shadow_capture` | `prove_pair` | 11.35 | 60 |
+| `fetch_shadow_capture` | `prove_pair_direct` | 15.67 | 60 |
+| `fetch_shadow_capture` | `cover_pair` | 27.92 | 90 |
+| `fetch_shadow_capture` | `cover_pair_direct` | 54.82 | 150 |
+| `fetch_shadow_capture` | `prove_pair_uncached` | 6.22 | 60 |
+| `fetch_shadow_capture` | `cover_pair_uncached` | 12.23 | 60 |
+| `if_prediction_walk_past` | `bmc` | 491.46 | 1,200 |
+| `if_prediction_walk_past` | `prove_queue_source` | 367.17 | 840 |
+| `if_prediction_walk_past` | `continuity` | 489.84 | 1,320 |
+| `if_prediction_walk_past` | `cover` | 18.76 | 60 |
+| `if_prediction_walk_past` | `width_prove` | 49.06 | 300 |
+| `if_prediction_walk_past` | `width_cover` | 50.72 | 180 |
+| `predictor_fetch_contract` | `bmc` | 41.88 | 180 |
+| `predictor_fetch_contract` | `cover` | 32.90 | 180 |
+| `predictor_fetch_contract` | `cover_backing` | 247.71 | 900 |
+| `predictor_fetch_contract` | `prove_addresses` | 22.36 | 120 |
+| `predictor_fetch_contract` | `prove_buffer_source` | 333.96 | 1,200 |
+| `predictor_fetch_contract` | `prove_order` | 31.40 | 120 |
+| `predictor_fetch_contract` | `prove_queue_sideband` | 490.45 | 1,800 |
+| `predictor_fetch_contract` | `prove_slot1_sources` | 27.56 | 480 |
+| `predictor_fetch_contract` | `prove_slot2_sources` | 38.50 | 480 |
+| `predictor_fetch_contract` | `prove_targets` | 12.36 | 60 |
 
 The six predictor mutation tests retain their 180-second limits and contribute
 1,080 seconds to the predictor job. The shard guard counts all selected tests,
@@ -1374,8 +1376,8 @@ requires matching SBY and runner limits, and checks these allowance sums plus
 
 | Job | Tests | Allowances plus setup, seconds | 80% of job timeout (s) | Job limit (min) |
 | --- | ---: | ---: | ---: | ---: |
-| Fetch queue and walk-past | 8 | 11,460 + 600 = 12,060 | 12,240 | 255 |
-| Fetch provider and backing BTB | 20 | 5,850 + 600 = 6,450 | 7,200 | 150 |
+| Fetch queue and walk-past | 10 | 12,300 + 600 = 12,900 | 12,960 | 270 |
+| Fetch provider and backing BTB | 20 | 5,940 + 600 = 6,540 | 7,200 | 150 |
 | Frontend and predictor | 16 | 6,600 + 600 = 7,200 | 7,920 | 165 |
 
 The former 41-task Block proofs job is split into 12 tasks in Tomasulo wrapper
@@ -1645,6 +1647,16 @@ Grouped by area; `--list-targets` shows each target's tasks.
 
 ### Fetch and branch prediction
 
+The `if_prediction_walk_past` width tasks measure 49.06/50.72 seconds
+(proof/cover in the pinned image) with 300/180-second allowances. The
+`fetch_shadow_capture` provider pair tasks measure 11.35/27.92 seconds
+(proof/cover), 15.67/54.82 seconds in direct mode, and 6.22/12.23 seconds
+uncached (ceiling-rounded to 0.01 seconds as in the table above). Their proof
+allowances remain 60 seconds; cover allowances are 90, 150 and 60 seconds
+respectively. `tests/fixtures/ci_formal_budgets.json` records these
+measurements and source hashes; the fetch CI selectors include the width tasks.
+Every allowance exceeds 2.2 times its measured duration.
+
 The `predictor_fetch_contract` and `if_prediction_walk_past` harnesses give
 IF arbitrary instruction-MMU addresses, valid bits, and faults. They hold
 page-table walk request-ready and response-valid low. For translated fetches
@@ -1718,11 +1730,11 @@ state accounting, source snapshots, and negative-control counterexamples under
 | `wfi_commit_guard` | When the interrupt resume PC selects its WFI arm, the generating head was a legal, non-discarded WFI and the saved PC is its successor (PC+4). The generating head also passed the ROB slot-one retirement gate unless a drain, early-recovery, early-flush, coherent-retire or fatal-stop hold intentionally preserved the waiting WFI. The resume proof replaces the blanket idle-other-causes assumption with surrounding CSR serialization, trap/xRET head ownership and WFI completion contracts. It retains the real hold registers and leaves commit recovery and full flush free. Covers reach a selected WFI arm, a WFI preserved by the drain, early-recovery and early-flush holds with slot one unready (the coherent-retire and fatal-stop holds have no dedicated cover), CSR commits, illegal WFI, step hold, and a WFI head during recovery/full flush. The retirement proof tracks a reference window from accepted redirects and flush requests, including the early redirect cycle before the backend flush. A valid WFI at the head cannot retire while that window is closed; its covers reach an otherwise ready WFI during an early redirect, commit recovery, early backend flush and full flush. |
 | `rob_wfi_head_ready` | Either allocation slot completes a WFI in the ROB. A valid nonexceptional WFI head is stored-ready under the ROB's held-result contract and disjoint WFI and control-flow classes. The covers reach a slot-one WFI waiting for an interrupt and a slot-two WFI at the head after a mispredicted JAL with the ROB's commit-recovery flush input active. |
 | `fetch_error_ownership` | Both provider modes keep demanded faults through stalls and same-address response redirects, discard abandoned errors on accepted steering, and let invalidation win. Full physical identities provide the reference; response ownership and reset are assumed only as required by the line-port protocol. Each proof and cover task has a 600-second allowance; four allowances plus 600 seconds of setup fit within 80% of the separate 75-minute CI job. |
-| `fetch_shadow_capture` | The DDR fetch buffer's eviction shadows hold the same pending tags and payloads as a capture on the slot-write enable, and a per-word slot install writes what a whole-slot install would. Default, one-entry, and no victim store. Grouped direct-cache writes match whole-line captures, including invalid entries after their first write and coincident clears or errors. In the four-entry direct configuration, hit comparisons match complete stored tags under the asserted valid-entry index invariant. Banked word selection matches independent line reads, including line-crossing windows. Pair tasks check cached, direct and strict uncached 8-byte providers with response errors enabled. They leave translation validity, faults, PC movement, retarget and invalidate free; each published window must retain the owed virtual and physical pair, resolved validity and translation faults, with only current-request bus errors and real data entries supplying its fault and byte availability. Invalidation expires the saved translation, and a retargeted held window cannot publish even at the same VA. Covers reach unresolved accepted steering, replacement of a ready physical window at the same VA, an invalidated page fault followed by a clean translation, bus-error retries before and after fault publication, and subsequent clean publication. Short line-end windows require resident payload only for word 0; the next window consumes word 1. The pair tasks assume the IMMU preserves page offsets even while invalid and gives both words the same page outside a page crossing, as checked by `immu_page_offset`; a held-pair invariant keeps full windows within one fetch line. All tasks assume an initial reset and fill responses that match outstanding requests |
+| `fetch_shadow_capture` | The DDR fetch buffer's eviction shadows hold the same pending tags and payloads as a capture on the slot-write enable, and a per-word slot install writes what a whole-slot install would. Default, one-entry, and no victim store. Grouped direct-cache writes match whole-line captures, including invalid entries after their first write and coincident clears or errors. In the four-entry direct configuration, hit comparisons match complete stored tags under the asserted valid-entry index invariant. Banked word selection matches independent line reads, including line-crossing windows. Pair tasks check cached, direct and strict uncached 8-byte providers with response errors enabled. They leave translation validity, faults, PC movement, retarget and invalidate free; each published window must retain the owed virtual and physical pair, resolved validity and translation faults, with only current-request bus errors and real data entries supplying its fault and byte availability. Invalidation expires the saved translation, and a retargeted held window cannot publish even at the same VA. Covers reach unresolved accepted steering, replacement of a ready physical window at the same VA, an invalidated page fault followed by a clean translation, bus-error retries before and after fault publication, and subsequent clean publication. The required-width bit is captured and selected with the same virtual/physical pair. Short line-end windows may omit word 1 only when that bit is clear. The published word-1 certificate matches resident payload or an owned fault; a complete request cannot publish clean word 0 without that certificate. Covers include complete boundary replies, word-1 faults, partial replies and same-VA width changes. The pair tasks assume the IMMU preserves page offsets even while invalid and gives both words the same page outside a page crossing, as checked by `immu_page_offset`; a held-pair invariant keeps full windows within one fetch line. All tasks assume an initial reset and fill responses that match outstanding requests |
 | `if_direction_payload` | Dropping the NOP term from the branch-direction payload select changes no non-NOP packet, including stall replay through the real `stall_capture_reg`. Assumes a flush on the first cycle |
 | `if_fault_ras_veto` | Fetch-faulted packets leaving decoupled `if_stage` in either slot never carry `btb_predicted_taken`, a word-0 fetch fault at F0 vetoes spanning-branch steering and F0 RAS pushes/pops (including their registered `_q` copies on the next edge), and a spanning second-word fault clears pending speculative F0 RAS ops and triggers the registered RAS restore (`ras_restore_q`). `p_fault_packet_clears_slot2_taken` asserts directly on raw `s2_fault` as well as `o_from_if_to_pd_2.fetch_fault`. Covers reach the F0 spanning-fault veto, spanning-tail fault restore, slot-1 `fetch_fault_hi` taken suppression, slot-2 fault deferral, and slot-2 fault veto of a raw BTB taken prediction (`cover_slot2_fault_vetoes_raw_btb`). `prove_slot2_veto_redundant` proves by unbounded induction on intact `if_stage` (abstracting predictor arrays and `immu`) that `o_from_if_to_pd_2.fetch_fault` is always low, a valid slot 2 never carries a slot-1 or slot-2 fault, and a slot-1 fault always suppresses slot 2. |
-| `if_prediction_walk_past` | Bounded (`bmc` depth 12, `continuity` depth 8, `cover` depth 10) on the integrated decoupled `if_stage` (`fetch_parcel_queue` and `fetch_pc_decoupled`) with arbitrary instruction windows, canonical predecode sidebands, unconstrained predictor stubs, and pipeline controls after an initial reset: in `bmc`, an interior-halfword, size-mismatch, non-control, or faulting fast-BTB hit triggers `f1_false_btb`, cancels `btb_predicted_taken`, blocks F0 launch, and selects F1 resteer (`arm 5`) or cancels a pending spanning target; slot 2 never emits behind a bubble, fault, or predicted-taken slot 1, steps by slot 1's exact size, and matches exact queue availability (`p_wp_drain_avail_s1_exact`, `p_wp_drain_avail_s2_exact`). `prove_queue_source` independently proves the queue representation for this same arbitrary-input harness, with only the original initial-reset assumption. `bmc` uses that lemma and retains all eight original assertions at depth 12; it does not depend on any packet assertion. In `continuity`, without redirects or faults, emitted slot-1 PCs advance continuously by each bundle's size or predicted taken target. Covers reach an interior-halfword false-BTB resteer, a real slot-2 pair, an indirect hit behind reserved `C.JR x0`, and a slot-2 backing hit blocked across a 4 GiB region boundary. |
-| `pc_tage_events` | Unbounded induction (`pc_tage_events_prove`, depth 3) and `pc_tage_events_cover` (depth 3) over decoupled `fetch_pc_decoupled` with zero assumptions: proves next-PC priority arm decode (`o_npc_sel`), `o_pc_update_en`, next-PC target selection, PC register load/hold, registered `o_tage_hist_restore_arm` and `o_tage_hist_push`, and registered `o_fetch_redirect` / `o_fetch_cached_retarget` pulses against a direct reference; covers reach redirect arms 1 and 4, F1 resteer arm 5, hold arm 6, spanning/BTB push arms 7 and 8, and sequential arm 13 |
+| `if_prediction_walk_past` | Bounded (`bmc` depth 12, `continuity` depth 8, `cover` depth 10) on the integrated decoupled `if_stage` (`fetch_parcel_queue` and `fetch_pc_decoupled`) with arbitrary instruction windows, canonical predecode sidebands, unconstrained predictor stubs, and pipeline controls after an initial reset: in `bmc`, an interior-halfword, size-mismatch, non-control, or faulting fast-BTB hit triggers `f1_false_btb`, cancels `btb_predicted_taken`, blocks F0 launch, and selects F1 resteer (`arm 5`) or cancels a pending spanning target; slot 2 never emits behind a bubble, fault, or predicted-taken slot 1, steps by slot 1's exact size, and matches exact queue availability (`p_wp_drain_avail_s1_exact`, `p_wp_drain_avail_s2_exact`), including certified expansion of short predicted windows. The word-1 certificate is unconstrained so both widths are explored. `width_prove` connects `o_fetch_need_word1`, `o_fetch_cached_retarget`, and `o_tage_hist_push` with zero new assumptions and checks complete-boundary word-1 certification, uncertified boundary rejection, short-window word-1 exclusion, complete-window fault veto, prediction/RAS recovery ownership, consumed-width recovery address and precomputed `f1_resteer_even_dir_idx`, pending request retention, post-reset and post-transfer entry-boundary `o_fetch_need_word1`, and a single-provider harness model of `fetch_provider`'s request logic (`ask_load` / `retarget_now`, omitting `provider_handoff`) with unbounded ABC PDR. `width_cover` (depth 12) reaches native and compressed word-1 predictions, word-1 fault recovery, a partial reply, expansion during a pipeline stall, uncertified complete-boundary F1 resteer and collapsed rejection, short and complete boundary resteer direction indices, a collapsed-boundary cached retarget reloading the harness's modeled held-width register (`f_prov_need_word1_q`, not `fetch_provider`'s real register), and a held complete boundary request in that model. `prove_queue_source` independently proves the queue representation for this same arbitrary-input harness, with only the original initial-reset assumption. `bmc` uses that lemma and retains all eight original assertions at depth 12; it does not depend on any packet assertion. In `continuity`, without redirects or faults, emitted slot-1 PCs advance continuously by each bundle's size or predicted taken target. Covers reach an interior-halfword false-BTB resteer, a real slot-2 pair, an indirect hit behind reserved `C.JR x0`, and a slot-2 backing hit blocked across a 4 GiB region boundary. |
+| `pc_tage_events` | Unbounded induction (`pc_tage_events_prove`, depth 3) and `pc_tage_events_cover` (depth 3) over decoupled `fetch_pc_decoupled` with zero assumptions: proves next-PC priority arm decode (`o_npc_sel`), `o_pc_update_en`, next-PC target selection, PC register load/hold, the entry-line realignment guard and corresponding sequential direction index, registered `o_tage_hist_restore_arm` and `o_tage_hist_push`, and registered `o_fetch_redirect` / `o_fetch_cached_retarget` pulses (including collapsed-lead transfers clearing realignment onto a fetch-line boundary) against a direct reference; 11 covers reach redirect arms 1 and 4, F1 resteer arm 5, hold arm 6, spanning/BTB push arms 7 and 8, sequential arm 13, both sequential line-end boundary steps (with and without realignment allowed), and both arm-7 and arm-8 collapsed-boundary cached-retarget pulses |
 | `ras_checkpoint` | The return-address stack's outputs, next pointer, and count equal the reference equations, and so does every entry write: a push or swap writes its link address, a restore writes the saved top entry back, and nothing else changes |
 | `ras_flush_checkpoint` | A live ROB head on a full flush restores the latest pointer, depth and full return address dispatched to its tag, with no push or pop. All other recovery fields pass through. An unbounded proof tracks one arbitrary tag through both dispatch slots and both RAM banks. Five covers reach both slots and banks, tag wrap and priority over a simultaneous call replay. |
 | `rvc_predecode` | The fill-time RV64C/Zcb/Zcmop expansion, illegal flag and source metadata equal the reference decompressor for all 65,536 parcels; `c.ebreak` (`0x9002`) is the sole compressed parcel whose expansion sets bits 6 and 4, and SYSTEM funct3=100 permits pairing |

@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover]": {
-    "seconds": 15.82,
-    "source": "recorded-local"
+    "seconds": 14.018,
+    "source": "local-complete-fetch-windows"
   }
 }
