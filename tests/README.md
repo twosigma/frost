@@ -821,7 +821,7 @@ of its memory and ALU loop.
 | Entries that run once | Reason |
 | --- | --- |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` | One warmed scalar/vector sample per workload; each width already forces cached DDR and skips the duplicate tier. |
-| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128`, `vec_crypto_irq_test_v256`, `vec_device_shield_test_v256` | Run time |
+| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128`, `vec_crypto_irq_test_v256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
@@ -1925,6 +1925,13 @@ and 256 programs run with the other vector programs in CI; VLEN 128 is the only
 length with SHA-512 groups across two registers and with element groups too
 wide for some legal register groups. The VLEN 512 program is command-line only.
 
+The `vec_unit_offhead_v128`, `vec_unit_offhead_v256` and
+`vec_unit_offhead_v512` benches also check an allocation-faulted crypto
+instruction's head completion. Its CDB result must survive backpressure and
+arrive after older queued execution drains. A divide burst creates queue
+pressure: a following arithmetic head waits, while faulted crypto and scalar
+heads do not. The faulted instruction must never enter the VIQ.
+
 The `vec_crypto_exec_v128`, `vec_crypto_exec_v256` and `vec_crypto_exec_v512`
 benches compare carry-less multiply, AES, SHA-2 and GHASH with independent
 element and group models. Each pair of runs uses different data at the same
@@ -1994,15 +2001,24 @@ producers and dependent ALU/integer consumers, checking all registers after each
 burst.
 
 The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
-engine while six more wait in the vector issue queue, which raises the vector
-commit hold until the long divide finishes, and put a device access at the
-ROB head behind them: a FIFO0 push, then, in a second phase, a FIFO0 pop. The
-access holds the device interrupt shield, so it must retire without waiting
-for the hold; otherwise the shield check in `cpu_ooo` stops the run. A
-machine-timer interrupt that comes due later must be taken once, with `mepc`
-at the instruction after the access. FIFO0's contents show that each access
-happened once, and every element of the quotient is checked. CI runs the
-VLEN 256 program.
+engine while six short divides fill the vector issue queue, then issue a
+FIFO0 push or pop. Queue pressure must permit the scalar access and the
+interrupt handler to retire. A four-byte branch after the access supplies a
+stable interrupt resume PC; the handler advances past it. FIFO0 and every
+quotient element are checked. The latency monitor requires two timer traps
+in the arming cycle and first handler instruction and CSR retirement within
+256 cycles. `EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7` makes every queued divide long.
+CI runs VLEN 256; VLEN 128 and 512 are also registered.
+
+`vec_csr_order_test_v*` checks 29 expected results after queued saturation,
+FP divide by zero, restart-capable scalar insertion and configuration.
+It covers `vxsat`, `vcsr`, `fflags`, `fcsr`, `mstatus` and `sstatus` FS/VS/SD,
+`vstart`, `vl`, `vtype`, `vxrm` and `frm`, including independent CSR accesses
+across vector completion, write-after-write clears, fractional multiply and
+narrowing saturation, and snapshots of both rounding modes. The status
+transition check begins Clean and uses only unrelated status-bit writes.
+CI runs VLEN 256. The [ordering and writer
+audit](../docs/vector-retirement.md) explains which effects require a wait.
 
 ### `test_riscv_torture.py`
 
@@ -2946,7 +2962,7 @@ and 512 have a fourth covered unit-bench job. The covered jobs are Arch Tests
 (I B C / bram); the Real Programs jobs Debug and UART, both OpenSBI smoke
 configurations, cold and warm OpenSBI reset,
 NIC stress, Memory stress, Cache management and memory errors, Self-modifying code and
-fence.i, Runtime benchmarks, Vector programs (memory and strides, and the remaining
+fence.i, Runtime benchmarks, Vector programs (memory and strides, CSR ordering, and the remaining
 vector programs), Vector crypto interrupts, Fetch and branch prediction,
 ISA, NAPOT and pointer masking,
 Runtime and other, and
@@ -3006,7 +3022,14 @@ holds the ISA extension, Svnapot, Sstvala, Svpbmt CMO and pointer-masking
 checks; all were split off to keep their parents inside their
 time limits. Runtime benchmarks groups the PAUSE and RAS benchmarks by
 their shared builds. Vector programs, memory and strides holds the vector
-memory ordering, strided, indexed, segment, fault-only-first and debug checks.
+memory ordering, strided, indexed, segment, fault-only-first, mid-run interrupt
+and debug checks.
+Vector programs, CSR ordering runs `vec_csr_order_test_v256` separately on
+both memory tiers, with BRAM coverage. Its complete local BRAM run took
+1,081 seconds including the simulator build, so its allowance is 2,400
+seconds; DDR took 818 seconds and has a 1,800-second allowance. Separating it
+keeps the other Vector programs plan at 6,220 seconds and memory and strides
+at 7,771 seconds, below each 8,000-second BRAM ceiling.
 Vector crypto interrupts holds the SHA-256 and SHA-512 interrupt and exception sweeps.
 Vector programs, scalar comparisons selects all three performance widths.
 Vector programs selects every remaining registry name that starts
@@ -3031,6 +3054,13 @@ check the multiplier for every recorded local and hosted measurement. Include an
 build in the cost. Refresh the inputs when a complete hosted run measures the
 selection. If the ceiling prevents the 1.8 multiplier, the recorded plan caps
 the selection's total cost.
+The `local_measurements` entries retain complete container elapsed times,
+including builds. The fast check requires each recorded tier's allowance to
+be at least 2.2 times its measurement. The allocation-fault program's current
+325-second BRAM and 292-second DDR runs have 800- and 650-second allowances.
+The separate CSR-ordering toggle job retains its 2,400-second estimate and
+1,346 seconds for its build and setup; ordinary runs do not measure toggle
+execution.
 
 The other job families have a ceiling of 360 minutes, which is also the
 default for jobs without a configured timeout. In regular CI only the five cocotb

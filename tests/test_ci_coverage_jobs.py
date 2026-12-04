@@ -40,8 +40,8 @@ from ci_verilator import job_matrix
 from coverage_report import HEADER, ci_coverage_files, main, report as run_report
 from test_rvv_ci import job_condition
 
-EXPECTED_COVERAGE_JOBS = 37
-EXPECTED_TOGGLE_JOBS = 36
+EXPECTED_COVERAGE_JOBS = 38
+EXPECTED_TOGGLE_JOBS = 37
 
 
 @pytest.mark.parametrize("toggle", (False, True))
