@@ -1,0 +1,6 @@
+{
+  "tests/test_pa_bridge_mutation.py::test_wide_bridge_rejects_32_bit_offset[aw_addr_q-p_aw_full_offset]": {
+    "seconds": 0.77,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[line_port_axi_bridge_cover_64g]": {
+    "seconds": 1.66,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_zero_index_zero_index_invariants]": {
+    "seconds": 25.9,
+    "source": "ci-46807564232"
+  }
+}

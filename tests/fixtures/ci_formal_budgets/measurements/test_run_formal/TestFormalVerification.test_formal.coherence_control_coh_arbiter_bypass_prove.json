@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_arbiter_bypass_prove]": {
+    "seconds": 44.21,
+    "source": "ci-46098319719"
+  }
+}

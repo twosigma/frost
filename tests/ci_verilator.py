@@ -80,7 +80,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_filter": (
                 "[imsic_csr_test] or [imsic_msi_test] or [imsic_collision_test] or "
                 "[timer_replay_test] or [imsic_aplic_coexist_test] or [aplic_test] or "
-                "[sstc_test] or [sscofpmf_test] or [ns16550_irq_console_test] or "
+                "[sstc_test] or [sscofpmf_test] or [ssstateen_test] or [ns16550_irq_console_test] or "
                 "[wfi_mepc_test] or [wfi_drain_mepc_test] or [mret_timer_resume_test] "
                 "or [mtimer_stress] or [wfi_lost_tick] or [irq_mie_window] or "
                 "[ns16550_test] or [clint_test] or [device_shield_test] or "
@@ -337,7 +337,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[svpbmt_test_2g] or [svpbmt_bus_error] or [imsic_csr_test] or "
                 "[imsic_msi_test] or [imsic_collision_test] or [timer_replay_test] or "
                 "[imsic_aplic_coexist_test] or [aplic_test] or [sstc_test] or "
-                "[sscofpmf_test] or [ns16550_irq_console_test] or [wfi_mepc_test] or "
+                "[sscofpmf_test] or [ssstateen_test] or [ns16550_irq_console_test] or [wfi_mepc_test] or "
                 "[wfi_drain_mepc_test] or [mret_timer_resume_test] or [mtimer_stress] "
                 "or [wfi_lost_tick] or [irq_mie_window] or [irq_take_hold_test] or "
                 "[ns16550_test] or [clint_test] or [device_shield_test] or "

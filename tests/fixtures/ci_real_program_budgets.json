@@ -98,6 +98,7 @@
       "fefuzz_7": 43,
       "fencei_bench": 1403,
       "fencei_jit_bench": 3489,
+      "fetch_align_probe": 60,
       "fetch_lead_repro": 12,
       "fetch_stall_repro": 44,
       "fp_dyn_rm_test": 498,
@@ -156,7 +157,7 @@
       "nic_loopback_sram_macros": 1246,
       "nic_rate": 494,
       "nic_sg_loopback": 1657,
-      "node_reuse_test": 3805,
+      "node_reuse_test": 2528,
       "ns16550_irq_console_test": 13,
       "ns16550_test": 41,
       "odd_halfword_pred_test": 180,
@@ -202,6 +203,7 @@
       "spanning_test": 29,
       "sprintf_test": 536,
       "sscofpmf_test": 430,
+      "ssstateen_test": 900,
       "sstc_test": 130,
       "sstvala_fault_test": 319,
       "sstvala_test": 969,
@@ -337,6 +339,7 @@
       "fefuzz_4": 97,
       "fefuzz_7": 26,
       "fencei_bench": 609,
+      "fetch_align_probe": 60,
       "fetch_lead_repro": 8,
       "fetch_stall_repro": 22,
       "fp_dyn_rm_test": 167,
@@ -390,7 +393,7 @@
       "nic_loopback": 381,
       "nic_rate": 111,
       "nic_sg_loopback": 624,
-      "node_reuse_test": 2326,
+      "node_reuse_test": 1448,
       "ns16550_irq_console_test": 12,
       "ns16550_test": 29,
       "odd_halfword_pred_test": 120,
@@ -430,6 +433,7 @@
       "spanning_test": 21,
       "sprintf_test": 930,
       "sscofpmf_test": 255,
+      "ssstateen_test": 1200,
       "sstc_test": 84,
       "sstvala_fault_test": 133,
       "sstvala_test": 329,
@@ -656,6 +660,22 @@
   ],
   "projection_notes": {
     "vec_perf_bench": "The dedicated comparison shard uses the normal simulator build without coverage collection. Each fixed-start configuration requires a local Verilator build. Estimates for builds and simulations reserve 1200/1400/1800 seconds for VLEN128/256/512 and 500 seconds job overhead: 4900 total. Local main runs including CSV capture took 937/1074/1428 seconds including their builds; CI disables capture. Refresh from hosted measurements.",
+    "ssstateen_test": "Reserve 900 seconds for BRAM and 1200 for DDR for the state-enable CSR matrix. These are conservative planning estimates; replace them with hosted measurements.",
     "RVA23 privilege properties": "Both programs use unpinned job-seeded DDR settings in ordinary CI. Each per-program/tier allowance is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs."
-  }
+  },
+  "hosted_measurements": [
+    {
+      "program": "node_reuse_test",
+      "description": "Maximum successful whole-job durations from six main runs, including setup, retained conservatively as program measurements. Planned seconds round up a 2.2x allowance.",
+      "measured_seconds": {
+        "bram": 1149,
+        "ddr": 658
+      },
+      "allowance_multiplier": 2.2,
+      "source_jobs": {
+        "bram": "https://github.com/twosigma/frost/actions/runs/46250641013/job/141666753050",
+        "ddr": "https://github.com/twosigma/frost/actions/runs/46467959797/job/142052077131"
+      }
+    }
+  ]
 }

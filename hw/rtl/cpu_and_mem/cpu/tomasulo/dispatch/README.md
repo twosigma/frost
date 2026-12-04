@@ -178,3 +178,11 @@ admission equations with `SLOT2_VALID_FROM_BUNDLE` off and on.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.
+
+The decoded queue carries three instruction-only exception classes beside its
+control shadow: check `vill`, check arithmetic legality, and reject nonzero
+`vstart`. Each class includes the fetch-fault and illegal-instruction overrides.
+`QUEUED_EXCEPTION_CLASSES` uses these registered classes; direct dispatch decodes
+them locally. The current `vtype`, arithmetic legality and `vstart` still qualify
+the classes at dispatch. Queue bypass, stalls and pops move the classes with the
+instruction, so dispatch and allocation retain their existing cycles.

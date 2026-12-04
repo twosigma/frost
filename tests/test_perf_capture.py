@@ -1,0 +1,423 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Capture invariants: physical geometry, dependency chains and optional service."""
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+import subprocess
+import sys
+
+import pytest
+
+from test_perf_model import _load, model
+from test_perf_workloads import memory_ancestors
+from test_perf_memory import advance, transaction
+
+capture = _load("capture_workloads.py", "frost_capture_workloads_test")
+results = _load("tools/capture_results.py", "frost_capture_results_test")
+
+
+@pytest.mark.parametrize("shift", [0, 3])
+def test_conflict_passes_are_unique_and_in_one_bank(shift: int) -> None:
+    """Eight passes use new columns instead of rereading an L2-resident set."""
+    addresses = capture.load_addresses("row_conflicts", shift)
+    assert len(addresses) == 16384 >> shift
+    assert len({a // 64 for a in addresses}) == len(addresses)
+    assert {a & 511 for a in addresses} == {0}
+    assert max(addresses) < 0x90000000
+
+
+@pytest.mark.parametrize("shift", [0, 3])
+def test_bank_groups_use_seven_sets_and_fresh_lines(shift: int) -> None:
+    """The seven loads fit the load endpoints and cannot exhaust one L1 set."""
+    for name, banks in [("seven_banks", 7), ("one_bank", 1)]:
+        addresses = capture.load_addresses(name, shift)
+        assert len(set(addresses)) == len(addresses)
+        sets = ((128 << 10) >> shift) // (4 * 32)
+        for start in range(0, len(addresses), 7):
+            group = addresses[start : start + 7]
+            assert len({a // 32 % sets for a in group}) == 7
+            assert len({a >> 6 & 7 for a in group}) == banks
+
+
+@pytest.mark.parametrize("shift", [0, 1, 2, 3])
+def test_bank_patterns_always_change_the_open_row(shift: int) -> None:
+    """Both variants need a new row on every access to each participating bank."""
+    for name in ("seven_banks", "one_bank"):
+        active_rows: dict[int, int] = {}
+        addresses = capture.load_addresses(name, shift)
+        for address in addresses:
+            bank, row = (address >> 6) & 7, address >> 16
+            assert active_rows.get(bank) != row
+            active_rows[bank] = row
+        assert max(addresses) < capture.address(0x83000000, shift)
+
+
+def test_l2_warm_pass_starts_with_clean_priming() -> None:
+    """A preceding dirty group cannot alter the L2 warm-pass starting state."""
+    phases = capture.build_preparation(model.ProgramBuilder, "chase_l2", 3)
+    assert [phase.name for phase in phases] == ["prime_clean", "warm_l2"]
+    assert all(phase.drain_after for phase in phases)
+
+
+def test_offset_and_chase_dependency() -> None:
+    """The offset stays one line and each chase consumes the preceding load."""
+    ops = capture.build_capture(model.ProgramBuilder(), "copy_offset_h1", 3)
+    stores = [op for op in ops if op.kind == "store"]
+    assert stores[0].data_address == 0x83012040
+    ops = capture.build_capture(model.ProgramBuilder(), "chase_dram", 3)
+    loads = [op for op in ops if op.kind == "load"]
+    assert (
+        loads[0].data_address == 0x84000000 + (capture.SEED & ((8 << 20) // 8 - 1)) * 8
+    )
+    for previous, following in zip(loads, loads[1:]):
+        assert previous.op_id in memory_ancestors(ops, following)
+
+
+def test_dma_schedule_has_bounded_regions_and_drain() -> None:
+    """Continuous fills stay below priming; periodic bursts keep their duty."""
+    continuous = capture.dma_schedule("copy_dma_h1", 3, 3)
+    assert continuous["dst"] + continuous["bytes"] <= capture.address(0x90000000, 3)
+    periodic = capture.dma_schedule("stride16_dmap", 3)
+    assert periodic["period"] == periodic["start"] == 131072
+    assert periodic["bytes"] == 2048
+    assert periodic["bytes"] * 32768 == periodic["period"] * 512
+    assert periodic["abort_at_window_end"] and continuous["abort_at_window_end"]
+
+
+def test_second_half_preparation_includes_the_initial_victims() -> None:
+    """The preceding half must itself start with the specified priming lines."""
+    phases = capture.build_preparation(model.ProgramBuilder, "read_steady_h2", 3)
+    assert [phase.name for phase in phases] == ["prime_clean", "read_steady_h1"]
+    assert all(phase.drain_after for phase in phases)
+    loads = [
+        op.data_address
+        for phase in phases
+        for op in phase.operations
+        if op.kind == "load"
+    ]
+    assert loads[0] == capture.address(0x90000000, 3)
+    assert loads[-1] == capture.address(0x9E000000, 3) + (4 << 20 >> 3) - 8
+
+
+@pytest.mark.parametrize("write_latency,expected", [(None, 80), (7, 7), (160, 160)])
+def test_write_response_service_is_independent(
+    write_latency: int | None, expected: int
+) -> None:
+    """A measured response affects only writes; the default retains read service."""
+    loop = model.EventLoop()
+    controller = model.SingleChannelDdrController(
+        loop, model.DdrConfig(latency_cycles=80, write_latency_cycles=write_latency)
+    )
+    results: list[tuple[int, int, bool]] = []
+    assert controller.submit(transaction(loop, results, 0, 0))
+    assert controller.submit(transaction(loop, results, 1, 64, write=True))
+    advance(loop, 180)
+    assert sorted(results) == [(0, 80, True), (1, expected, True)]
+
+
+def test_capture_registry_is_opt_in() -> None:
+    """Long capture programs neither join the default sweep nor reset twice."""
+    from test_run_cocotb import TEST_REGISTRY
+
+    entries = [
+        entry
+        for entry in TEST_REGISTRY.values()
+        if entry.app_name in {"copy_pair", "dram_timing"}
+    ]
+    assert len(entries) == 10
+    assert all(
+        not entry.include_in_pytest and not entry.rerun_after_reset for entry in entries
+    )
+
+
+def _capture_log(
+    names: tuple[str, ...], header: str = "COPY_PAIR shift=3 kernels=1"
+) -> str:
+    """Make a complete capture without duplicating real service observations."""
+    rows = ["CAPTURE pc_count=141 framing=2", header]
+    if any("_dmap" in name for name in names):
+        rows.append("DMA_PERIODIC period=131072 bytes=2048")
+    for name in names:
+        rows.append(
+            f"PAIR kernel={name} bytes=65536 moved=131072 cycles=100 instret=80 "
+            "hpm3=1 hpm4=0 hpm5=2 hpm6=3 hpm7=4 hpm8=5 dma_lines=0 "
+            "dma_busy_end=0 isr_cycles=0 refused_starts=0 pc=" + ",".join(["0"] * 141)
+        )
+    return "\n".join([*rows, "<<PASS>>", ""])
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda text: text.replace("141", "134", 1),
+        lambda text: text.replace("copy_dirty", "wrong_kernel"),
+        lambda text: text.replace("cycles=100", "cycles=0", 1),
+        lambda text: text.replace("<<PASS>>", "<<FAIL>>"),
+        lambda text: "\n".join(
+            line for line in text.splitlines() if "copy_dirty" not in line
+        ),
+        lambda text: text.replace("pc=0,0,", "pc=", 1),
+        lambda text: text.replace(" hpm8=5", "", 1),
+    ],
+)
+def test_capture_rejects_partial_or_mismatched_results(
+    tmp_path: Path, damage: Callable[[str], str]
+) -> None:
+    """A success marker alone cannot admit incomplete or misidentified data."""
+    path = tmp_path / "capture.log"
+    complete = _capture_log(("copy_clean", "copy_dirty"))
+    path.write_text(complete)
+    assert len(results.read_capture(path)["records"]) == 2
+    path.write_text(damage(complete))
+    with pytest.raises(ValueError):
+        results.read_capture(path)
+
+
+def test_refresh_capture_requires_complete_samples(tmp_path: Path) -> None:
+    """Keep the tail observations in the artifact and reject truncated samples."""
+    path = tmp_path / "capture.log"
+    text = _capture_log(("refresh_samples",), "DRAM_TIMING shift=3 kernels=10")
+    hist = "HIST bins=512 overflow=0 values=" + ",".join(["2048", *["0"] * 511])
+    samples = "DELTAS count=2048 values=" + ",".join(["0"] * 2048)
+    path.write_text(text + hist + "\n" + samples + "\n")
+    assert len(results.read_capture(path)["samples"]["deltas"]) == 2048
+    path.write_text(text + hist + "\n")
+    with pytest.raises(ValueError, match="missing samples"):
+        results.read_capture(path)
+
+
+def test_interrupt_gate_uses_the_complete_handler_bound(tmp_path: Path) -> None:
+    """A small body count cannot hide expensive interrupt entry and return."""
+    path = tmp_path / "capture.log"
+    names = results.COPY_GROUPS[7]
+    text = _capture_log(names, "COPY_PAIR shift=3 kernels=80").replace(
+        "cycles=100", "cycles=100000"
+    )
+    path.write_text(text)
+    assert all(
+        r["periodic_duty_valid"] is None for r in results.read_capture(path)["records"]
+    )
+    observations = "\n".join(
+        f"CAPTURE_ISR window={i} interrupts=3 cycles={500 if i == 0 else 499}"
+        for i in range(len(names))
+    )
+    path.write_text(text + observations + "\n")
+    rows = results.read_capture(path)["records"]
+    assert rows[0]["periodic_duty_valid"] is False
+    assert all(row["periodic_duty_valid"] for row in rows[1:])
+
+
+@pytest.mark.parametrize("elapsed,valid", [(65536, True), (65537, False)])
+def test_interrupt_gate_reserves_steady_margin(
+    tmp_path: Path, elapsed: int, valid: bool
+) -> None:
+    """The exact 20% reserve applies to complete periods without edge dilution."""
+    path = tmp_path / "capture.log"
+    text = _capture_log(results.COPY_GROUPS[7], "COPY_PAIR shift=3 kernels=80")
+    text = text.replace("cycles=100", f"cycles={126 * 131072 - 1}")
+    text += "".join(
+        f"CAPTURE_ISR window={i} interrupts=125 cycles={elapsed}\n" for i in range(6)
+    )
+    path.write_text(text)
+    rows = results.read_capture(path)["records"]
+    assert all(row["handler_duty_upper_bound"] < 0.004 for row in rows)
+    assert all(row["periodic_duty_valid"] is valid for row in rows)
+    assert rows[0]["handler_steady_duty_upper_bound"] == elapsed / (125 * 131072)
+    assert rows[0]["handler_duty_headroom"] == 1 - elapsed * 200 / (125 * 131072)
+
+
+@pytest.mark.parametrize("count,elapsed", [(0, 0), (3, 1950)])
+def test_interrupt_gate_rejects_empty_or_edge_disguised_windows(
+    tmp_path: Path, count: int, elapsed: int
+) -> None:
+    """A partial period cannot hide expensive interrupts or replace an observation."""
+    path = tmp_path / "capture.log"
+    text = _capture_log(results.COPY_GROUPS[7], "COPY_PAIR shift=3 kernels=80")
+    text = text.replace("cycles=100", f"cycles={4 * 131072 - 192}")
+    text += "".join(
+        f"CAPTURE_ISR window={i} interrupts={count} cycles={elapsed}\n"
+        for i in range(6)
+    )
+    path.write_text(text)
+    rows = results.read_capture(path)["records"]
+    assert all(row["handler_duty_upper_bound"] < 0.004 for row in rows)
+    assert all(row["periodic_duty_valid"] is False for row in rows)
+    assert results.assess([results.read_capture(path)], 1)["exit_code"] == 1
+
+
+def test_combined_capture_accepts_zero_interrupts_in_other_groups(
+    tmp_path: Path,
+) -> None:
+    """The observer emits a record for every window when a periodic group is enabled."""
+    path = tmp_path / "capture.log"
+    names = results.COPY_GROUPS[0] + results.COPY_GROUPS[7]
+    text = _capture_log(names, "COPY_PAIR shift=3 kernels=81")
+    text = text.replace("cycles=100", "cycles=262144")
+    text += "".join(
+        f"CAPTURE_ISR window={i} interrupts={int(i >= 2)} cycles={400 if i >= 2 else 0}\n"
+        for i in range(8)
+    )
+    path.write_text(text)
+    assert results.assess([results.read_capture(path)], 1)["exit_code"] == 0
+    path.write_text(text.replace("window=0 interrupts=0", "window=0 interrupts=1"))
+    with pytest.raises(ValueError, match="inconsistent interrupt"):
+        results.read_capture(path)
+
+
+def test_repetition_spread_keeps_applications_separate() -> None:
+    """Identically named chases in different executables are separate series."""
+    captures = [
+        {
+            "application": app,
+            "latency": 80,
+            "shift": 3,
+            "kernel_mask": 1,
+            "dma_len_shift": 0,
+            "records": [{"kernel": "chase_dram", "cycles": cycles}],
+        }
+        for app, cycles in [("copy_pair", 100), ("dram_timing", 110)]
+    ]
+    rows = results.summarize(captures)
+    assert len(rows) == 2
+    assert all(row["runs"] == 1 and row["spread"] == 0 for row in rows)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ["shift", "kernel_mask", "dma_len_shift", "periodic_period", "periodic_bytes"],
+)
+def test_repetition_spread_keeps_build_settings_separate(setting: str) -> None:
+    """A longer DMA transfer or a changed scale starts a separate repeat series."""
+    base: dict[str, Any] = {
+        "application": "copy_pair",
+        "latency": None,
+        "shift": 0,
+        "kernel_mask": 0x1FF,
+        "dma_len_shift": 0,
+        "periodic_period": 131072,
+        "periodic_bytes": 2048,
+        "records": [{"kernel": "copy_dma_h1", "cycles": 100}],
+    }
+    changed = {**base, setting: base[setting] + 1}
+    assert len(results.summarize([base, changed])) == 2
+
+
+@pytest.mark.parametrize(
+    "gate,expected",
+    [
+        ("overlap", 1),
+        ("refused", 1),
+        ("repeat", 3),
+        ("variance", 1),
+        ("unknown", 4),
+        ("valid", 0),
+    ],
+)
+def test_session_gate_exit_codes(tmp_path: Path, gate: str, expected: int) -> None:
+    """The operator's final command cannot report success for an unaccepted session."""
+    periodic = gate == "unknown"
+    names = results.COPY_GROUPS[7 if periodic else 6]
+    text = _capture_log(
+        names, f"COPY_PAIR shift=0 kernels={'80' if periodic else '40'} dma_len_shift=0"
+    )
+    if gate != "overlap":
+        text = text.replace("dma_busy_end=0", "dma_busy_end=1")
+    if gate == "refused":
+        text = text.replace("refused_starts=0", "refused_starts=1", 1)
+    paths = []
+    for run in range(15 if gate == "variance" else 5):
+        path = tmp_path / f"run{run}.log"
+        data = (
+            text.replace("cycles=100", "cycles=120", 1)
+            if run == 0 and gate in {"repeat", "variance"}
+            else text
+        )
+        path.write_text(data)
+        paths.append(str(path))
+    out = tmp_path / "records.json"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            results.__file__,
+            *paths,
+            "--out",
+            str(out),
+            "--check-gates",
+            "--min-runs",
+            "5",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == expected, completed.stdout + completed.stderr
+    assert out.is_file()
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        "",
+        "DMA_PERIODIC period=32768 bytes=512",
+        "DMA_PERIODIC period=65536 bytes=1024",
+        "DMA_PERIODIC period=131072 bytes=1024",
+    ],
+)
+def test_periodic_capture_requires_the_revised_schedule(
+    tmp_path: Path, schedule: str
+) -> None:
+    """Old and mixed schedules cannot silently enter the revised result set."""
+    path = tmp_path / "capture.log"
+    text = _capture_log(results.COPY_GROUPS[7], "COPY_PAIR shift=3 kernels=80")
+    path.write_text(text.replace("DMA_PERIODIC period=131072 bytes=2048", schedule))
+    with pytest.raises(ValueError, match="periodic schedule"):
+        results.read_capture(path)
+
+
+@pytest.mark.parametrize("body,expected", [(49, 4), (50, 1), (51, 1)])
+def test_native_periodic_body_can_disprove_the_duty_gate(
+    tmp_path: Path, body: int, expected: int
+) -> None:
+    """Missing whole-handler evidence cannot hide an already excessive lower bound."""
+    path = tmp_path / "capture.log"
+    text = _capture_log(results.COPY_GROUPS[7], "COPY_PAIR shift=3 kernels=80")
+    path.write_text(
+        text.replace("cycles=100", "cycles=10000").replace(
+            "isr_cycles=0", f"isr_cycles={body}"
+        )
+    )
+    assert results.assess([results.read_capture(path)], 1)["exit_code"] == expected
+
+
+def test_simulation_requires_observed_window_and_quiescence(tmp_path: Path) -> None:
+    """Reject stale framing and profiling readout inside the instruction count."""
+    path = tmp_path / "copy_pair_main_pairs_L80.log"
+    names = sum(results.COPY_GROUPS[:3], ())
+    text = _capture_log(names, "COPY_PAIR shift=3 kernels=7 dma_len_shift=0")
+    with pytest.raises(ValueError, match="wrong simulation"):
+        path.write_text(text)
+        results.read_capture(path)
+    observations = "CAPTURE_QUIESCENT checks=6\n" + "".join(
+        f"CAPTURE_WINDOW window={i} instret=75\n" for i in range(6)
+    )
+    path.write_text(text + observations)
+    assert results.read_capture(path)["quiescent_checks"] == 6
+    path.write_text(text.replace("instret=80", "instret=1100", 1) + observations)
+    with pytest.raises(ValueError, match="extra work"):
+        results.read_capture(path)
+    path.write_text(text.replace("framing=2", "framing=1") + observations)
+    with pytest.raises(ValueError, match="framing=2"):
+        results.read_capture(path)

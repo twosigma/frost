@@ -31,7 +31,9 @@
  *   arm 6: keep PC when neither F0 launch nor collapsed accept fires
  *   arm 7: spanning-branch BTB target completion
  *   arm 8: F0 fast-BTB taken prediction
- *   arm 13: sequential next 64-bit window ({o_pc[XLEN-1:2] + 2, 2'b00})
+ *   arm 13: sequential next window: o_pc + 8, or o_pc + 4 from the last word
+ *           of a FETCH_LINE_BYTES line (a short window), so windows realign
+ *           to 8 bytes at the line boundary
  *
  * Reset loads o_pc from i_boot_addr at the flop only.
  */
@@ -39,7 +41,9 @@ module fetch_pc_decoupled #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned BTB_INDEX_BITS = 8,
     parameter int unsigned BIM_BITS = riscv_pkg::BpDirIdxBits,
-    parameter bit PRECOMPUTED_RESTEER_DIR = 1'b0
+    parameter bit PRECOMPUTED_RESTEER_DIR = 1'b0,
+    // Fetch line size at which sequential windows realign (the providers' line).
+    parameter int unsigned FETCH_LINE_BYTES = 32
 ) (
     input logic i_clk,
     input logic [XLEN-1:0] i_boot_addr = '0,
@@ -116,8 +120,16 @@ module fetch_pc_decoupled #(
   (* keep = "true", max_fanout = 48 *) logic [EvenBtbBits-1:0] pc_even_btb_idx_q;
   (* max_fanout = 32 *) logic [EvenDirBits-1:0] pc_even_dir_idx_q;
 
+  // Sequential windows realign at the fetch line boundary: the window at the
+  // line's last word is short (word 0 only) and steps +4 to the next line's
+  // word 0; every other window steps +8. An odd-word entry therefore becomes
+  // 8-byte aligned at its first line crossing, and no later window straddles
+  // two lines. Bit 2 is one LUT; the adder is unchanged.
+  localparam int unsigned LineOffsetBits = $clog2(FETCH_LINE_BYTES);
+  logic pc_short_window;
+  assign pc_short_window = &pc_q[LineOffsetBits-1:2];
   logic [XLEN-1:0] seq_next_pc;
-  assign seq_next_pc = {pc_q[XLEN-1:2] + (XLEN - 2)'(2), 2'b00};
+  assign seq_next_pc = {pc_q[XLEN-1:3] + (XLEN - 3)'(1), pc_q[2] & !pc_short_window, 2'b00};
 
   logic trap_or_mret;
   assign trap_or_mret = i_trap_taken || i_mret_taken;
@@ -188,8 +200,10 @@ module fetch_pc_decoupled #(
   assign arm5_dir = PRECOMPUTED_RESTEER_DIR ? i_f1_resteer_even_dir_idx : calc_even_dir(
       i_f1_resteer_target
   );
-  // seq_next_pc adds 8 bytes (bit 3 += 1, bit 2 unchanged).
-  assign arm13_dir = pc_even_dir_idx_q + EvenDirBits'(1);
+  // seq_next_pc adds 8 bytes (bit 3 += 1, bit 2 unchanged), so the even index
+  // steps by one. A short window (bit 2 set) lands on the even word its even
+  // index already names, so the index holds.
+  assign arm13_dir = pc_even_dir_idx_q + EvenDirBits'(!pc_short_window);
 
   // Two-level carry-lookahead increment for PD's late redirect target so the
   // even-bank index never ripples through four serial LUT2 stages.

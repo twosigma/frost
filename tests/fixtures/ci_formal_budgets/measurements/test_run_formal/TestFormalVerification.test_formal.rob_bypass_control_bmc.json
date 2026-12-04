@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_bypass_control_bmc]": {
+    "seconds": 2.98,
+    "source": "ci-46098319719"
+  }
+}

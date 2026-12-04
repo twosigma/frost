@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[aplic_prove_three_harts]": {
+    "seconds": 5.02,
+    "source": "ci-46807564232"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_bmc]": {
+    "seconds": 329.77,
+    "source": "local-fetch-queue-redesign"
+  }
+}

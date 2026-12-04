@@ -154,18 +154,12 @@ module dmmu (
   } s1c_entry_t;
   localparam int unsigned S1cEntryBits = 1 + riscv_pkg::AsidBits + S1cTagBits + PpnBits + 1 + 2 + 5;
 
-  // Partial-flush age test used throughout the back end: entry_tag is younger
-  // than flush_tag, both measured from the ROB head.
+  // Compare tags on each side of the head in parallel. Crossing the head
+  // reverses the unsigned tag order, exactly as the widened age subtraction.
   function automatic logic is_younger(input logic [riscv_pkg::ReorderBufferTagWidth-1:0] entry_tag,
                                       input logic [riscv_pkg::ReorderBufferTagWidth-1:0] flush_tag,
                                       input logic [riscv_pkg::ReorderBufferTagWidth-1:0] head);
-    logic [riscv_pkg::ReorderBufferTagWidth:0] entry_age;
-    logic [riscv_pkg::ReorderBufferTagWidth:0] flush_age;
-    begin
-      entry_age  = {1'b0, entry_tag} - {1'b0, head};
-      flush_age  = {1'b0, flush_tag} - {1'b0, head};
-      is_younger = entry_age > flush_age;
-    end
+    is_younger = (entry_tag > flush_tag) ^ ((entry_tag < head) ^ (flush_tag < head));
   endfunction
 
   // ---------------------------------------------------------------------------

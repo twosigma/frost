@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_prefetch_cover]": {
+    "seconds": 72,
+    "source": "recorded-local-grant"
+  }
+}

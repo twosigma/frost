@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fu_cdb_adapter_cover_always_granted]": {
+    "seconds": 0.87,
+    "source": "ci-46807564232"
+  }
+}

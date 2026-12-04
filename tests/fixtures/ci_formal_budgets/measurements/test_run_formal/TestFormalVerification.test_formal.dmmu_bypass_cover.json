@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_bypass_cover]": {
+    "seconds": 14.35,
+    "source": "ci-46807564232"
+  }
+}

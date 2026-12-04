@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_local_cover]": {
+    "seconds": 280.61,
+    "source": "ci-46098319719"
+  }
+}

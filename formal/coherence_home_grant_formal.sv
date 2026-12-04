@@ -29,6 +29,7 @@ module coherence_home_grant_formal #(
 ) (
     input logic i_clk,
     input logic [2:0] i_case,
+    input logic [2:0] i_endpoint,
     input logic i_rst,
     input logic i_stop,
     input logic i_d_valid,
@@ -204,10 +205,18 @@ module coherence_home_grant_formal #(
         c_contract_zero : cover (granting_request.opcode == coherence_pkg::GetMZero);
       end
     end
+`ifdef HOME_SERIAL_PROOF
+  `include "coherence_home_serial_properties.svh"
+`endif
   if (COVER_MODE) begin : gen_witness
     logic [2:0] request_case;
     logic reset_seen_q = 0;
-    logic sent_q, reply_valid_q, completion_valid_q, memory_valid_q;
+`ifdef HOME_SERIAL_PROOF
+    logic [1:0] sent_q;
+`else
+    logic sent_q;
+`endif
+    logic reply_valid_q, completion_valid_q, memory_valid_q;
     logic [4:0] memory_id_q;
     coh_d_t demand;
     coh_r_t reply_q;
@@ -224,13 +233,21 @@ module coherence_home_grant_formal #(
         3: demand.opcode = coherence_pkg::StoreConditional;
         default: demand.opcode = coherence_pkg::GetMZero;
       endcase
+`ifdef HOME_SERIAL_PROOF
+      demand.q.id = {1'b0, serial_endpoint ^ (sent_q == 0 ? 3'd0 : 3'd1)};
+      if (sent_q != 0) demand.opcode = coherence_pkg::Atomic;
+`endif
     end
     always_ff @(posedge i_clk) begin
       reset_seen_q <= 1;
       assume (i_rst == !reset_seen_q);
       assume (request_case <= 4);
       assume (!i_stop && !i_w_valid && i_wa_ready && i_u_ready && i_mem_ready && !i_mem_error);
+`ifdef HOME_SERIAL_PROOF
+      assume (i_d_valid == (sent_q < 2 && !i_rst) && i_d == demand);
+`else
       assume (i_d_valid == (!sent_q && !i_rst) && i_d == demand);
+`endif
       assume (i_p_ready == !reply_valid_q && i_r_valid == reply_valid_q && i_r == reply_q);
       assume (i_g_ready == !completion_valid_q && i_c_valid == completion_valid_q &&
           i_c == completion_q);
@@ -245,7 +262,11 @@ module coherence_home_grant_formal #(
         reply_q <= '0;
         completion_q <= '0;
       end else begin
+`ifdef HOME_SERIAL_PROOF
+        if (i_d_valid && home.o_d_ready) sent_q <= sent_q + 1'b1;
+`else
         if (i_d_valid && home.o_d_ready) sent_q <= 1;
+`endif
         if (home.o_p_valid && i_p_ready) begin
           reply_valid_q <= 1;
           reply_q <= '0;

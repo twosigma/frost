@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_dispatch_defer_bmc]": {
+    "seconds": 9.94,
+    "source": "ci-46098319719"
+  }
+}

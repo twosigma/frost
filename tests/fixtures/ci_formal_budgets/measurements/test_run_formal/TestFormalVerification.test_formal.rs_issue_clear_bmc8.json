@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_issue_clear_bmc8]": {
+    "seconds": 4.77,
+    "source": "ci-46098319719"
+  }
+}

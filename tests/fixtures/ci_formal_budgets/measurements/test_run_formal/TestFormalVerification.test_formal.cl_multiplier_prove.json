@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cl_multiplier_prove]": {
+    "seconds": 14.91,
+    "source": "ci-46098319719"
+  }
+}
