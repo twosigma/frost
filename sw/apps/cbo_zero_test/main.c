@@ -631,6 +631,8 @@ static int line_scope_cases(void)
 
 int main(void)
 {
+    /* Grant S access to the extension state exercised below. */
+    csr_write_num(0x30C, 1ul << 62);
     int ok = 1;
     unsigned long cause;
 

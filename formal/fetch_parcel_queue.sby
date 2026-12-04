@@ -1,9 +1,12 @@
 [tasks]
-bmc
-cover
+bmc prepared prepared_bmc
+cover prepared
+bmc_raw bmc raw
+cover_raw cover raw
 
 [options]
-bmc: timeout 3000
+prepared_bmc: timeout 3660
+bmc_raw: timeout 4620
 cover: timeout 60
 bmc: mode bmc
 bmc: depth 8
@@ -14,12 +17,14 @@ cover: depth 10
 smtbmc boolector
 
 [script]
-read_slang --top fetch_parcel_queue --single-unit -DSYNTHESIS -DFORMAL -GPARCEL_WIDTH=4 -GMETA_WIDTH=4 sdp_dist_ram.sv fetch_parcel_queue.sv
+prepared: read_slang --top fetch_parcel_queue --single-unit -DSYNTHESIS -DFORMAL -GPARCEL_WIDTH=4 -GMETA_WIDTH=4 -GPREPARED_DRAIN=1 sdp_dist_ram.sv fetch_parcel_queue.sv
+raw: read_slang --top fetch_parcel_queue --single-unit -DSYNTHESIS -DFORMAL -GPARCEL_WIDTH=4 -GMETA_WIDTH=4 -GPREPARED_DRAIN=0 sdp_dist_ram.sv fetch_parcel_queue.sv
 hierarchy -top fetch_parcel_queue
 script free_undefined.ys
 prep -top fetch_parcel_queue
-select -assert-count 31 t:$check r:FLAVOR=assert %i
-select -assert-count 6 t:$check r:FLAVOR=assume %i
+select -assert-count 32 t:$check r:FLAVOR=assert %i
+prepared: select -assert-count 8 t:$check r:FLAVOR=assume %i
+raw: select -assert-count 6 t:$check r:FLAVOR=assume %i
 select -assert-count 6 t:$check r:FLAVOR=cover %i
 select -assert-none t:$assume
 bmc: chformal -cover -remove

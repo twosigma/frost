@@ -90,6 +90,7 @@ proof: select -assert-count 1 c:p_sc_atomic_probe t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 1 c:p_sc_checked_identity t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 1 c:p_route_probe_format t:$check %i r:FLAVOR=assert %i
 proof: select -assert-count 11 c:*p_route_l1d_* t:$check %i r:FLAVOR=assert %i
+proof: select -assert-count 329 t:$check r:FLAVOR=assert %i
 env: select -assert-count 9 t:$check r:FLAVOR=assert %i
 owned: select -assert-count 50 t:$check r:FLAVOR=assert %i
 covers: chformal -assert -remove
