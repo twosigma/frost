@@ -72,6 +72,20 @@ setb: prep -top rvy_sail_setbounds_miter -flatten
 subs: prep -top rvy_sail_subset_miter -flatten
 cu: prep -top rvy_cap_unit_sail_formal -flatten
 cu: memory_map -keepdc
+# RVY: each task's assert and cover counts after its script.
+sail_bounds_kind_prove: select -assert-count 7 t:$check r:FLAVOR=assert %i
+sail_bounds_smt_prove: select -assert-count 7 t:$check r:FLAVOR=assert %i
+sail_cu_g3_bmc: select -assert-count 2 t:$check r:FLAVOR=assert %i
+sail_cu_g3_bmc: select -assert-count 1 t:$check r:FLAVOR=cover %i
+sail_cu_g3_cover: select -assert-count 2 t:$check r:FLAVOR=assert %i
+sail_cu_g3_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+sail_cu_g3_prove: select -assert-count 2 t:$check r:FLAVOR=assert %i
+sail_cu_g3_prove: select -assert-count 1 t:$check r:FLAVOR=cover %i
+sail_perms_kind_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
+sail_perms_smt_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
+sail_setbounds_kind_prove: select -assert-count 3 t:$check r:FLAVOR=assert %i
+sail_setbounds_smt_prove: select -assert-count 3 t:$check r:FLAVOR=assert %i
+sail_subset_kind_prove: select -assert-count 2 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

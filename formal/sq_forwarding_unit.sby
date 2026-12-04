@@ -34,8 +34,15 @@ cover: chparam -set DEPTH 16 sq_forwarding_unit_formal
 ~tree_equiv: hierarchy -top sq_forwarding_unit_formal
 ~tree_equiv: script free_undefined.ys
 ~tree_equiv: prep -top sq_forwarding_unit_formal
-~tree_equiv: select -assert-count 10 t:$check r:FLAVOR=assert %i
-~tree_equiv: select -assert-count 13 t:$check r:FLAVOR=cover %i
+prove: select -assert-count 10 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 13 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 10 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 13 t:$check r:FLAVOR=cover %i
+# RVY: the capability forwarding rule adds properties.
+rvy_prove: select -assert-count 15 t:$check r:FLAVOR=assert %i
+rvy_prove: select -assert-count 16 t:$check r:FLAVOR=cover %i
+rvy_cover: select -assert-count 15 t:$check r:FLAVOR=assert %i
+rvy_cover: select -assert-count 16 t:$check r:FLAVOR=cover %i
 
 tree_equiv: read_slang --top sq_forwarding_unit --single-unit -DSYNTHESIS riscv_pkg.sv sq_forwarding_unit.sv
 tree_equiv: hierarchy -check -top sq_forwarding_unit

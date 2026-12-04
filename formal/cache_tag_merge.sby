@@ -25,6 +25,11 @@ mutant_cover: chparam -set LINE_BYTES 32 cache_tag_merge_formal
 hierarchy -top cache_tag_merge_formal
 script free_undefined.ys
 prep -top cache_tag_merge_formal
+# RVY: each task's assert and cover counts after its script.
+bmc: select -assert-count 4 t:$check r:FLAVOR=assert %i
+bmc16: select -assert-count 4 t:$check r:FLAVOR=assert %i
+bmc64: select -assert-count 4 t:$check r:FLAVOR=assert %i
+mutant_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cache/cache_tag_merge.sv

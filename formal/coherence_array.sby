@@ -86,7 +86,15 @@ selection: opt -keepdc
 selection: chformal -lower
 selection: select -assert-count 1 t:$assert
 selection: select -assert-none t:$assume
+~rvy:
 ~selection: select -assert-count 22 t:$check r:FLAVOR=assert %i
+--
+# RVY: the tag-row checks add properties.
+coh_array_rvy_bmc: select -assert-count 24 t:$check r:FLAVOR=assert %i
+coh_array_rvy_uram_bmc: select -assert-count 24 t:$check r:FLAVOR=assert %i
+coh_array_rvy_port_bmc: select -assert-count 25 t:$check r:FLAVOR=assert %i
+coh_array_rvy_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
+coh_array_rvy_uram_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 coh_array_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 coh_array_uram_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i
 coh_array4_bmc: select -assert-count 7 t:$check r:FLAVOR=cover %i

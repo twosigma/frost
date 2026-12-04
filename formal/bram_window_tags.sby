@@ -41,6 +41,13 @@ chparam -set MEM_SIZE_BYTES 128 -set ROW_TAGS 2 bram_window_tags
 hierarchy -top bram_window_tags
 script free_undefined.ys
 prep -top bram_window_tags
+# RVY: each task's assert and cover counts after its script.
+bram_tags_bmc: select -assert-count 10 t:$check r:FLAVOR=assert %i
+bram_tags_bmc: select -assert-count 9 t:$check r:FLAVOR=cover %i
+bram_tags_cover: select -assert-count 10 t:$check r:FLAVOR=assert %i
+bram_tags_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
+bram_tags_prove: select -assert-count 10 t:$check r:FLAVOR=assert %i
+bram_tags_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/soc_top/bram_window_tags.sv

@@ -42,6 +42,15 @@ chparam -set DATA_BYTES 64 -set ID_BITS 6 -set USER_BITS 4 -set RVY 1 -set CTAG_
 hierarchy -top cpu_axi_master
 script free_undefined.ys
 prep -top cpu_axi_master -flatten
+# RVY: each task's assert and cover counts after its script.
+bmc: select -assert-count 5 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 4 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 5 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+mutant_cover: select -assert-count 3 t:$check r:FLAVOR=assert %i
+mutant_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+prove: select -assert-count 5 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

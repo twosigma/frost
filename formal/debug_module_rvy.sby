@@ -22,6 +22,11 @@ read_slang --top debug_module --single-unit -DFORMAL -DSYNTHESIS -DFROST_RVY=1 r
 hierarchy -top debug_module
 script free_undefined.ys
 prep -top debug_module -flatten
+# RVY: each task's assert and cover counts after its script.
+cover: select -assert-count 5 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+prove: select -assert-count 5 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 2 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

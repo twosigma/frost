@@ -79,6 +79,11 @@ coh_completions_fast_late_cover: select -assert-count 197 t:$check r:FLAVOR=asse
 fast: select -assert-count 11 t:$check r:FLAVOR=cover %i
 coh_completions_fast_partition_prove: select -assert-count 196 t:$check r:FLAVOR=assert %i
 if_pair: select -assert-count 4 t:$check r:FLAVOR=cover %i
+# RVY: each task's assert and cover counts after its script.
+coh_completions_rvy_cover: select -assert-count 190 t:$check r:FLAVOR=assert %i
+coh_completions_rvy_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
+coh_completions_rvy_prove: select -assert-count 190 t:$check r:FLAVOR=assert %i
+coh_completions_rvy_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cache/coherence_l2_index.svh

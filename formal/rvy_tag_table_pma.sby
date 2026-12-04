@@ -44,6 +44,12 @@ hierarchy -top rvy_tag_table_pma
 script free_undefined.ys
 prep -top rvy_tag_table_pma
 select -assert-none t:$assume
+# RVY: each task's assert and cover counts after its script.
+bmc_no_rvy_1g: select -assert-count 15 t:$check r:FLAVOR=assert %i
+bmc_no_rvy_2g: select -assert-count 15 t:$check r:FLAVOR=assert %i
+bmc_rvy_ext_1g: select -assert-count 15 t:$check r:FLAVOR=assert %i
+bmc_rvy_table_1g: select -assert-count 15 t:$check r:FLAVOR=assert %i
+bmc_rvy_table_2g: select -assert-count 15 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

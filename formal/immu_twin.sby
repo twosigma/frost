@@ -31,7 +31,11 @@ select -assert-count 124 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut immu/w:*
 select -assert-none immu/t:$dff %co:+[Q] immu/w:* %i %co1 immu/t:* %i
-select -assert-count 1410 t:$anyseq
+# Free points: upstream's 1410 plus RVY_DTLB_ALIAS_FREE (64,
+# tests/test_run_formal.py), the argument and result wires of dtlb.sv's
+# RvyTagTable pma_pbmt_alias_ok call in leaf_device_page, which Yosys makes
+# without a tag table too, undriven and unused.
+select -assert-count 1474 t:$anyseq
 rename -top gold
 design -stash gold
 design -reset
@@ -56,7 +60,8 @@ select -assert-count 124 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut immu/w:*
 select -assert-none immu/t:$dff %co:+[Q] immu/w:* %i %co1 immu/t:* %i
-select -assert-count 1410 t:$anyseq
+# Upstream's 1410 plus RVY_DTLB_ALIAS_FREE (64), as in gold.
+select -assert-count 1474 t:$anyseq
 rename -top gate
 design -stash gate
 design -reset
@@ -71,9 +76,10 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-select -assert-count 2820 t:$anyseq
-select -assert-count 1410 t:$anyseq n:*_gold %i
-select -assert-count 1410 t:$anyseq n:*_gate %i
+# Upstream's 2820 and 1410 each plus RVY_DTLB_ALIAS_FREE (64) per form.
+select -assert-count 2948 t:$anyseq
+select -assert-count 1474 t:$anyseq n:*_gold %i
+select -assert-count 1474 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 ~hold: select -assert-min 6 @blk

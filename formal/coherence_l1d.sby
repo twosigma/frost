@@ -1346,6 +1346,10 @@ bufprove: select -assert-none t:$check r:FLAVOR=cover %i
 bufcover: chformal -assert -remove
 bufcover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 --
+# RVY: each task's assert and cover counts after its script.
+coh_l1d_ycap_local_bmc: select -assert-count 4 t:$check r:FLAVOR=assert %i
+coh_l1d_ycap_local_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+coh_l1d_ycap_wtag_prove: select -assert-count 3 t:$check r:FLAVOR=assert %i
 
 # Partition the fully prepared single-endpoint model. The final group is
 # the complement of the four named groups, so unnamed checks remain covered.

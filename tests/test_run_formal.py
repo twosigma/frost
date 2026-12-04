@@ -3502,6 +3502,14 @@ FORMAL_TARGETS = [
         tasks=("prove", "bmc", "cover", "mutant_cover"),
     ),
     FormalTarget(
+        "rvy_fabric_drain.sby",
+        "RVY bus port restart: the boot fetch is accepted a bounded time after every "
+        "CPU reset, also when an access to the uncached alias that is still owed from "
+        "before it needs a line fill, and nothing but that drain leaves before the "
+        "low RAM's tags are cleared",
+        tasks=("bmc", "cover", "mutant_cover"),
+    ),
+    FormalTarget(
         "frost_tag_controller.sby",
         "RVY tag controller: a read returns the last tag written to its granule, no "
         "tag appears without a tagged write, the root bitmap covers every set tag "
@@ -12848,6 +12856,14 @@ def engine_checking_gaps(
                 position = command.index("-S")
                 del command[position : position + 2]
             flags(command[1:], ABC_CHECKING_FLAGS[command[0]])
+        elif kind == "aiger":
+            # RVY: rIC3 through SBY's AIGER path, in the exact forms
+            # sby_config.ENGINE_FORMS reviews (IC3, its dynamic generalisation
+            # and k-induction, each checking every assertion from frame zero).
+            if tuple(engine) not in sby_config.ENGINE_FORMS:
+                reject(" ".join(engine), "unreviewed rIC3 form")
+            elif cfg.options.get("mode") not in sby_config.ENGINE_FORMS[tuple(engine)]:
+                reject(arguments[0] if arguments else kind, "not allowed in this mode")
         else:
             reject(kind, "unreviewed engine")
     return gaps
@@ -14641,6 +14657,18 @@ def test_reach_targets_are_local(monkeypatch: pytest.MonkeyPatch) -> None:
     assert local_error.value.code == 2
 
 
+# The model checker of the tasks whose engine is "aiger rIC3". The project
+# image does not carry it yet, so pytest skips those tasks, by name and with
+# this reason, where the command is absent; the command line fails there.
+RIC3_COMMAND = "rIC3"
+
+
+def task_needs_ric3(sby_path: Path, task: str) -> bool:
+    """Return whether a task's engine is rIC3 through sby's AIGER path."""
+    engines = sby_config.source(sby_path).task(task).engines
+    return any(tuple(engine[:2]) == ("aiger", RIC3_COMMAND) for engine in engines)
+
+
 def formal_task_timeout_s(target: str, task: str) -> int:
     """Return the wall-clock backstop for a target's task."""
     return SBY_TASK_TIMEOUT_OVERRIDES_S.get((target, task), SBY_TASK_TIMEOUT_S)
@@ -15487,7 +15515,9 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_home_engine": (
         "not converted: memory_map and opt without -keepdc; no setundef",
         {
-            "coh_home_engine_prove coh_home_engine64_prove coh_home_engine_cover": [
+            "coh_home_engine_prove coh_home_engine64_prove coh_home_engine_cover "
+            "coh_home_engine_rvy_prove coh_home_engine64_rvy_prove "
+            "coh_home_engine_rvy_cover coh_home_engine_rvy_mutant_cover": [
                 "memory_map",
                 "opt",
             ],
@@ -16425,6 +16455,20 @@ ID_KILL_EXTRA_CHECKS = (
     "select -assert-count 8 o:o_from_id_to_ex*",
 )
 
+# Free points the RVY port adds, without RVY, to upstream's twin counts. Each
+# entry below keeps upstream's figure and adds one of these, so a change to
+# upstream's figure still fails its check. Traced by listing each form's
+# $anyseq cells against upstream's (same Yosys script, upstream tree):
+# - instr_decoder.sv: the RVY-only o_illegal arms (riscv_pkg::RVY && ...),
+#   which Yosys still elaborates as undefined mux inputs of id_stage's
+#   decoded_illegal and decoded_illegal_2 that the constant RVY condition
+#   never selects; four per decoder slot.
+RVY_ID_DECODE_FREE = 8
+# - dtlb.sv: leaf_device_page's riscv_pkg::pma_pbmt_alias_ok call under
+#   RvyTagTable; without a tag table Yosys still makes the call's argument
+#   and result wires, undriven and unused, in each form.
+RVY_DTLB_ALIAS_FREE = 64
+
 # Each declaration pins both forms, their state cuts and the full point proof.
 TWIN_COMPARISONS = {
     ("decoded_bundle_queue_twin", "dbq_twin"): TwinComparison(
@@ -16570,8 +16614,8 @@ TWIN_COMPARISONS = {
         ),
         registers=124,
         clock="i_clk",
-        gold_only_free=1410,
-        gate_only_free=1410,
+        gold_only_free=1410 + RVY_DTLB_ALIAS_FREE,
+        gate_only_free=1410 + RVY_DTLB_ALIAS_FREE,
     ),
     ("immu_twin", "immu_twin_hold"): TwinComparison(
         primitive_points=12,
@@ -16588,8 +16632,8 @@ TWIN_COMPARISONS = {
         ),
         registers=124,
         clock="i_clk",
-        gold_only_free=1410,
-        gate_only_free=1410,
+        gold_only_free=1410 + RVY_DTLB_ALIAS_FREE,
+        gate_only_free=1410 + RVY_DTLB_ALIAS_FREE,
     ),
     ("coherence_home_engine_twin", "home_engine_twin32"): TwinComparison(
         primitive_points=1,
@@ -16962,7 +17006,7 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 0 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1128,
+        paired_free=1128 + RVY_ID_DECODE_FREE,
         gold_only_free=210,
         gate_only_free=210,
         name_free=True,
@@ -16980,7 +17024,7 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 1 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1212,
+        paired_free=1212 + RVY_ID_DECODE_FREE,
         gold_only_free=256,
         gate_only_free=256,
         name_free=True,
@@ -31476,6 +31520,13 @@ class TestFormalVerification:
             pytest.fail("sby (SymbiYosys) not installed - required for formal tests")
 
         runner = FormalRunner()
+        if task_needs_ric3(runner.formal_dir / target.sby_file, task_name) and (
+            shutil.which(RIC3_COMMAND) is None
+        ):
+            pytest.skip(
+                f"{RIC3_COMMAND} is not installed: {target.name}:{task_name} "
+                "is proved by rIC3 through sby's AIGER path and was not run"
+            )
         test_id = f"{target.name}_{task_name}"
         # In CI, skip a task that passed before with the same key
         # (tests/README.md, "Reusing formal and synthesis results").

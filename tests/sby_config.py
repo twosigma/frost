@@ -116,6 +116,11 @@ ENGINE_FORMS: dict[tuple[str, ...], frozenset[str]] = {
     ("abc", "pdr"): frozenset({"prove"}),
     ("abc", "pdr", "-r"): frozenset({"prove"}),
     ("abc", "lcorr;", "pdr"): frozenset({"prove"}),
+    # rIC3 through sby's AIGER path: IC3 (with its dynamic generalisation for
+    # the widest tag-line ratio) and k-induction for combinational miters.
+    ("aiger", "rIC3"): frozenset({"bmc", "prove"}),
+    ("aiger", "rIC3", "--ic3-dynamic"): frozenset({"prove"}),
+    ("aiger", "rIC3", "-e", "kind", "--no-preproc"): frozenset({"prove"}),
 }
 
 FRONT_END_SAFE = "reads sources; the design it builds is the design the proof checks"

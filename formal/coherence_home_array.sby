@@ -182,6 +182,7 @@ opt -keepdc
 proof: techmap
 proof: opt -keepdc
 proof: setundef -undriven -anyseq
+~rvy:
 bram: select -assert-count 25 t:$check r:FLAVOR=assert %i
 uram: select -assert-count 25 t:$check r:FLAVOR=assert %i
 bram_covers: select -assert-count 25 t:$check r:FLAVOR=assert %i
@@ -191,6 +192,18 @@ bram: select -assert-count 2 t:$check r:FLAVOR=cover %i
 bram_covers: select -assert-count 2 t:$check r:FLAVOR=cover %i
 uram: select -assert-count 3 t:$check r:FLAVOR=cover %i
 uram_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+--
+# RVY: the capability tag checks add properties.
+coh_home_array_rvy_prove: select -assert-count 26 t:$check r:FLAVOR=assert %i
+coh_home_array_rvy_prove: select -assert-count 4 t:$check r:FLAVOR=cover %i
+coh_home_array_rvy_uram_byte0_prove: select -assert-count 26 t:$check r:FLAVOR=assert %i
+coh_home_array_rvy_uram_byte0_prove: select -assert-count 5 t:$check r:FLAVOR=cover %i
+coh_home_array_rvy_uram_byte40_prove: select -assert-count 26 t:$check r:FLAVOR=assert %i
+coh_home_array_rvy_uram_byte40_prove: select -assert-count 5 t:$check r:FLAVOR=cover %i
+coh_home_array_rvy_cover: select -assert-count 26 t:$check r:FLAVOR=assert %i
+coh_home_array_rvy_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+coh_home_array_rvy_mutant_cover: select -assert-count 25 t:$check r:FLAVOR=assert %i
+coh_home_array_rvy_mutant_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 uram4: select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 [files]
