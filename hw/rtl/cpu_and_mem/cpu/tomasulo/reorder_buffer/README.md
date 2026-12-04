@@ -92,6 +92,11 @@ slot 2 only with slot 1 and never while `full_for_2` is set.
 
 ### Legality checks at allocation
 
+Scalar legality and the dispatch vector fault are reduced separately and joined
+at the allocation edge. The exception bit and cause still update together, with
+the existing CDB and replay priorities. `rob_alloc_legality` compares both slots
+against the original combined predicate with arbitrary allocation and CSR inputs.
+
 The ROB decides at allocation whether an instruction is illegal and records
 it as an exception with cause `ExcIllegalInstr`. The check covers privilege
 level, counter enables, `mstatus` TVM, TW, and TSR, S-mode `stimecmp` access

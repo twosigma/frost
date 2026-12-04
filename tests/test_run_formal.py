@@ -120,6 +120,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "owned_prove"): 600,
     ("coherence_l1d_grant_line", "snapshot_prove"): 2400,
     ("coherence_l1d_grant_line", "prove"): 1200,
+    ("coherence_l1d_grant_line", "owned_prove_32"): 900,
+    ("coherence_l1d_grant_line", "snapshot_prove_32"): 2400,
+    ("coherence_l1d_grant_line", "prove_32"): 1200,
     ("coherence_l1d_grant_line", "cover"): 600,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
     ("coherence_l1d_grant_line", "hit_cover"): 1800,
@@ -165,6 +168,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home_grant", "boundary64_prove"): 1200,
     ("coherence_home_grant", "boundary32_cover"): 300,
     ("coherence_home_grant", "boundary64_cover"): 300,
+    ("coherence_home_serial", "prove"): 600,
+    ("coherence_home_serial", "cover"): 300,
     ("coherence_grant_routes", "cover"): 300,
     ("coherence_grant_routes", "bmc"): 600,
     ("backing_btb", "bmc"): 1500,
@@ -1033,6 +1038,11 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "coherence_home_serial.sby",
+        "Atomic probe exclusion and checked-SC probe identity for all eight L1D identities.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "coherence_l1d_grant.sby",
         "Scalar-stream ownership through non-store grant installation.",
         tasks=(
@@ -1049,6 +1059,9 @@ FORMAL_TARGETS = [
             "owned_prove",
             "snapshot_prove",
             "prove",
+            "owned_prove_32",
+            "snapshot_prove_32",
+            "prove_32",
             "cover",
             "zero_cover",
             "hit_cover",
@@ -1524,6 +1537,24 @@ FORMAL_TARGETS = [
         "ROB retirement strobes and performance events match the serializer-stall "
         "reference",
         tasks=("bmc",),
+    ),
+    FormalTarget(
+        "rob_alloc_legality.sby",
+        "Separated scalar and vector allocation faults equal the original predicate "
+        "for both slots and arbitrary privilege, CSR and vector state",
+        tasks=("bmc", "bmc_vector"),
+    ),
+    FormalTarget(
+        "dispatch_exception_classes.sby",
+        "Queued instruction classes preserve vector exception checks with local or "
+        "registered restart permissions",
+        tasks=("bmc", "bmc_vector", "bmc_vector_registered"),
+    ),
+    FormalTarget(
+        "decoded_exception_classes.sby",
+        "Queued exception classes match their packet through bypass, stalls, full "
+        "queues and flushes",
+        tasks=("bmc", "bmc_vector", "cover", "cover_vector"),
     ),
     FormalTarget(
         "rob_control_next.sby",
@@ -2906,6 +2937,9 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("bmc_vector", "Bounded check with vector support."),
+    ("bmc_vector_registered", "Bounded check with registered vector classes."),
+    ("cover_vector", "Reach witnesses with vector support."),
     ("pending_cover", "Reach a pending zero twin excluding a prefetch."),
     (
         "pending_bmc",
@@ -3294,6 +3328,18 @@ SBY_TASKS = [
     (
         "snapshot_prove",
         "Unbounded snapshot, store-record and twin-pair ownership on the combined grant model.",
+    ),
+    (
+        "owned_prove_32",
+        "Unbounded read, local and owed-twin ownership on the 32-byte combined grant model.",
+    ),
+    (
+        "snapshot_prove_32",
+        "Unbounded snapshot, store-record and twin-pair ownership on the 32-byte combined grant model.",
+    ),
+    (
+        "prove_32",
+        "Unbounded grant ownership on the 32-byte combined grant model.",
     ),
     ("zero_cover", "Reach a cbo.zero twin installation on the combined grant model."),
     (
@@ -7877,6 +7923,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
         "Coherence grant line ownership": (6, 165),
+        "Coherence grant line ownership 32": (3, 110),
         "Coherence grant histories": (6, 180),
         "Coherence grant ordering": (6, 180),
         "Coherence grant speculative": (6, 210),
@@ -15751,11 +15798,15 @@ def test_l1d_grant_induction_contract() -> None:
 
 
 def test_l1d_grant_line_induction_contract() -> None:
-    """Prove the combined-feature grant theorem from stages on one model."""
+    """Prove the combined-feature grant theorem from stages on 64B and 32B models."""
     target = "coherence_l1d_grant_line"
-    proofs = ("owned_prove", "snapshot_prove", "prove")
+    proofs_64 = ("owned_prove", "snapshot_prove", "prove")
+    proofs_32 = ("owned_prove_32", "snapshot_prove_32", "prove_32")
     covers = {"cover": 5, "zero_cover": 1, "hit_cover": 1}
-    configs = {task: formal_task_config(target, task) for task in (*proofs, *covers)}
+    configs = {
+        task: formal_task_config(target, task)
+        for task in (*proofs_64, *proofs_32, *covers)
+    }
 
     def geometry(lines: list[str]) -> dict[str, str]:
         result = {}
@@ -15770,26 +15821,38 @@ def test_l1d_grant_line_induction_contract() -> None:
     def model(lines: list[str]) -> list[str]:
         return [line for line in lines if not assertion_command(line)]
 
-    reference = model(configs["prove"]["[script]"])
+    reference_64 = model(configs["prove"]["[script]"])
+    reference_32 = model(configs["prove_32"]["[script]"])
+    expected_64 = {
+        "CACHE_BYTES": "64",
+        "WAYS": "1",
+        "TAG_BITS": "2",
+        "MISSES": "8",
+        "STREAM_PREFETCH": "1",
+        "ZERO_LINE": "1",
+        "FULL_LINE": "1",
+    }
+    expected_32 = {**expected_64, "HOME_LINE_BYTES": "32"}
+    assert [line for line in reference_32 if not line.startswith("chparam ")] == [
+        line for line in reference_64 if not line.startswith("chparam ")
+    ]
     for task, config in configs.items():
         script = config["[script]"]
-        assert geometry(script) == {
-            "CACHE_BYTES": "64",
-            "WAYS": "1",
-            "TAG_BITS": "2",
-            "MISSES": "8",
-            "STREAM_PREFETCH": "1",
-            "ZERO_LINE": "1",
-            "FULL_LINE": "1",
-        }
+        assert geometry(script) == (
+            expected_32 if task in proofs_32 else expected_64
+        ), task
         assert not any(line.startswith("cutpoint ") for line in script), task
         l1d_read = next(line for line in script if line.endswith("coherence_l1d.sv"))
         assert "-D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF" in l1d_read
         assert all("COVER" not in line for line in script if line.startswith("read"))
-        if task in proofs:
-            # One model: identical sources, defines, parameters and passes,
-            # with every input free.
-            assert model(script) == reference, task
+        if task in proofs_64:
+            # One 64-byte model: identical sources, defines, parameters and
+            # passes, with every input free.
+            assert model(script) == reference_64, task
+        elif task in proofs_32:
+            # One 32-byte model: identical sources, defines, parameters and
+            # passes, with every input free.
+            assert model(script) == reference_32, task
         else:
             # A cover narrows only its witness search: it removes the
             # assertions and ties public inputs to constants.
@@ -15801,7 +15864,7 @@ def test_l1d_grant_line_induction_contract() -> None:
                 or re.fullmatch(r"delete -input( w:i_[a-z_]+)+", line)
                 for line in tied
             ), tied
-            assert [line for line in model(script) if line not in tied] == reference
+            assert [line for line in model(script) if line not in tied] == reference_64
     owned = l1d_task_config("coh_l1d_stream_owned_prove")["[script]"]
     owned_kept = {
         token
@@ -15814,6 +15877,9 @@ def test_l1d_grant_line_induction_contract() -> None:
         "owned_prove": ("8", 50, []),
         "snapshot_prove": ("3", 79, ["owned"]),
         "prove": ("2", 26, ["owned", "snapshot"]),
+        "owned_prove_32": ("8", 50, []),
+        "snapshot_prove_32": ("3", 79, ["owned"]),
+        "prove_32": ("2", 26, ["owned", "snapshot"]),
     }
     for task, (depth, count, assumed_stages) in stages.items():
         config = configs[task]
@@ -15842,9 +15908,10 @@ def test_l1d_grant_line_induction_contract() -> None:
                 "c:p_store_head_address",
                 "c:p_block_zero_exact",
             ]
-    assert (
-        "select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
-    ) in configs["prove"]["[script]"]
+    for task in ("prove", "prove_32"):
+        assert (
+            "select -assert-count 1 c:p_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
+        ) in configs[task]["[script]"]
     for task, count in covers.items():
         cover = configs[task]
         cover_options = dict(line.split(maxsplit=1) for line in cover["[options]"])
@@ -15867,6 +15934,9 @@ def test_l1d_grant_line_induction_contract() -> None:
         ("owned_prove", 227),
         ("snapshot_prove", 970),
         ("prove", 469),
+        ("owned_prove_32", 290),
+        ("snapshot_prove_32", 732),
+        ("prove_32", 297),
         ("cover", 213),
         ("zero_cover", 182),
         ("hit_cover", 750),
@@ -16239,6 +16309,44 @@ def test_home_grant_contract_model() -> None:
             in prove["[script]"]
         )
         assert "select -assert-count 5 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+
+
+def test_home_serial_contract_model() -> None:
+    """The serialization induction consumes only the preceding home theorem."""
+    root = Path(__file__).resolve().parents[1]
+    properties = (root / "formal/coherence_home_serial_properties.svh").read_text()
+    assert not re.search(r"\bassume\s*\(", properties)
+    for name in ("atomic_probe", "sc_identity", "granted_owner", "checked_owner"):
+        assert re.search(rf"\bp_serial_{name}\s*:\s*assert\s*\(", properties)
+    assert "for (genvar endpoint = 0; endpoint < 8; endpoint++)" in properties
+    for name in ("amo", "sc", "sc_read"):
+        assert re.search(rf"\bc_serial_{name}\s*:\s*cover\s*\(", properties)
+    prior = formal_task_config("coherence_home_grant", "boundary64_prove")
+    prove = formal_task_config("coherence_home_serial", "prove")
+    cover = formal_task_config("coherence_home_serial", "cover")
+    prior_read = next(
+        line for line in prior["[script]"] if line.startswith("read_slang ")
+    )
+    for config in (prove, cover):
+        script = config["[script]"]
+        read = next(line for line in script if line.startswith("read_slang "))
+        assert (
+            read.replace(" -DHOME_SERIAL_PROOF", "").replace(" -GCOVER_MODE=1", "")
+            == prior_read
+        )
+        assert not any(line.startswith(("connect ", "cutpoint ")) for line in script)
+    assert [
+        line for line in prove["[script]"] if line.startswith("chformal -assert2assume")
+    ] == ["chformal -assert2assume t:$check r:FLAVOR=assert %i c:*p_serial_* %d"]
+    assert "select -assert-count 4 t:$check r:FLAVOR=assume %i" in prove["[script]"]
+    assert "select -assert-count 46 t:$check r:FLAVOR=assert %i" in prove["[script]"]
+    assert not any(
+        line.startswith("chformal -assert -remove") for line in prove["[script]"]
+    )
+    assert "select -assert-count 24 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+    assert not any(
+        line.startswith("chformal -assert2assume") for line in cover["[script]"]
+    )
 
 
 def test_l1d_grant_cases_complete() -> None:
