@@ -78,6 +78,8 @@ module coherence_home_engine #(
     output logic o_initial_error,
     output logic o_read_owner,
     output logic o_update_owner,
+    // In Result with its result accepted: the engine's last busy cycle.
+    output logic o_result_done,
 `endif
 `ifdef COH_MAINT_OWNED
     output logic [4:0] o_maint_state,
@@ -132,9 +134,15 @@ module coherence_home_engine #(
   // update. Its data's arrival completes it, and the result is offered in
   // that cycle with the arriving sector (early_result).
   logic quick_q, early_result;
+  // The result handshake registered. The engine leaves Result on the cycle
+  // after its result is accepted, so the result ready (which an idle result
+  // arbiter forms from the offered result's slot match in the offer's own
+  // cycle) loads this flop alone and never the phase or the write-data
+  // enables. While it is set the engine offers nothing.
+  logic result_taken_q;
   // A prefetch's decision found no resident line (or a blocked one): it
-  // goes to Result with nothing to read or probe. Cleared at the result
-  // handshake.
+  // goes to Result with nothing to read or probe. Cleared as the engine
+  // leaves Result.
   logic absent_q;
   wire  prefetch = request_q.opcode == coherence_pkg::Prefetch;
   logic probe_matches, upper, run, needs_probe, needs_data, snapshot_read;
@@ -176,6 +184,7 @@ module coherence_home_engine #(
   end
   assign o_read_owner   = (phase_q == Service || phase_q == Fatal) && read_sent_q && !read_done_q;
   assign o_update_owner = phase_q == UpdateWait;
+  assign o_result_done  = phase_q == Result && result_taken_q;
 `endif
   // A dispatched request offers its lookup on its work's cycle. A selecting
   // arbiter holds the offer from its next cycle, when the engine is in
@@ -251,7 +260,7 @@ module coherence_home_engine #(
   assign o_update_data = image_q;
   assign o_update_mask = LINE_BYTES'(dirty_q ? 32'hffff_ffff : request_q.mask) << (upper ? 32 : 0);
   assign early_result = phase_q == Service && quick_q && i_data_valid;
-  assign o_result_valid = run && (phase_q == Result || early_result);
+  assign o_result_valid = run && ((phase_q == Result && !result_taken_q) || early_result);
   assign o_result = result;
   assign o_image = image_q[(upper ? 256 : 0)+:256];
   assign o_fatal = phase_q == Fatal;
@@ -406,11 +415,18 @@ module coherence_home_engine #(
       end
       if (o_update_valid && i_update_ready) phase_q <= UpdateWait;
       if (phase_q == UpdateWait && i_updated) phase_q <= Result;
-      if (o_result_valid && i_result_ready) begin
+      // An early result accepted in its offer cycle enters Result through
+      // service_complete above, and leaves it here a cycle later, as a
+      // result accepted from Result does.
+      if (phase_q == Result && result_taken_q) begin
         absent_q <= 1'b0;
         phase_q  <= Free;
       end
     end
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) result_taken_q <= 1'b0;
+    else if (run) result_taken_q <= o_result_valid && i_result_ready;
   end
   // A resident decision sets quick_q for a service without a probe; new work
   // clears it.
@@ -462,6 +478,9 @@ module coherence_home_engine #(
         assert (read_sent_q && read_done_q && !dirty_q && probe_phase_q == ProbeDone);
       if (prefetch) assert (phase_q != Update && phase_q != UpdateWait && phase_q != Fatal);
       if (absent_q) assert (phase_q == Result && prefetch);
+      // An accepted result leaves its engine in Result for one cycle, offering
+      // nothing.
+      if (result_taken_q) assert (phase_q == Result && !o_result_valid);
     end
 `endif
 `ifdef FORMAL

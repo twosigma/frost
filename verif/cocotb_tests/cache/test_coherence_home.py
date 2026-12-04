@@ -2335,13 +2335,14 @@ async def fast_tag_launch_cuts_hit_round_trip_by_two_cycles(dut: Any) -> None:
         assert "direct_d" not in events and "direct_tag" not in events
         assert d_to_tag == 3
     # Verify exact end-to-end home grant latency (2 cycles saved when fast=1;
-    # same-cycle parallel read saves 1 further cycle on UltraRAM hits).
+    # same-cycle parallel read saves 1 further cycle on UltraRAM hits; the
+    # result handed straight to the grant register saves 1 more in every case).
     if ultra and parallel:
-        assert d_to_grant == (10 if fast else 12)
+        assert d_to_grant == (9 if fast else 11)
     elif ultra and not parallel:
-        assert d_to_grant == (16 if fast else 18)
+        assert d_to_grant == (15 if fast else 17)
     else:
-        assert d_to_grant == (11 if fast else 13)
+        assert d_to_grant == (10 if fast else 12)
 
     # Confirm a waiting PutM is not starved when continuous demands arrive.
     other = base + b.line
