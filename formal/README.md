@@ -1715,7 +1715,7 @@ inline sums; run them with `--native --raw`. Failed SAT checks retain their
 `result.json` and counterexample before returning failure.
 
 `--actual` extracts the real IF queue instance. `--integrated` keeps IF, the queue,
-and the two-word BTB controller together, with other child outputs arbitrary.
+the PC controller, and the two-word BTB controller together, with other child outputs arbitrary.
 It proves caller headroom and the registered BTB span property inductively and
 compares every IF output and every paired next-state bit. The reset relation
 couples only the empty-metadata predicate used by unreset checkpoint payload;
@@ -1731,12 +1731,22 @@ results. The provider check pairs every fatal-control bit and compares
 all child-boundary outputs, with only the two selector replicas related to the
 original selector. Its inverted-selector mutation must still fail.
 
-The complete integrated comparison passed all 273 queries in 12,164 seconds
+Before retaining the PC controller in this model, the complete integrated
+comparison passed all 273 queries in 12,164 seconds
 in the pinned image, including 12,130.87 seconds in its Yosys script. Its
 standalone allowance is 28,800 seconds, above 2.2 times the complete invocation,
 with a 13 GiB container limit. The
 [receipt](../tests/fixtures/ci_formal_budgets/sources/recorded-integrated-fetch-refinement.json)
 records the input hashes and observed memory use.
+
+`check_fetch_pc_controls.py` compares the current IF and its PC controller with
+the merged reference `0e1469953`. It pairs every stored bit and compares every
+output and next-state bit for arbitrary current state, pipeline controls,
+instruction windows, and other child outputs. The PC's prediction qualifiers
+may omit the served-word comparison because a mismatch selects the higher
+F1 resteer arm. Other child input values, request capture, and RAS updates are
+still compared. Its `--mutation` check reverses the span classification in the
+new qualifier and must produce a counterexample.
 
 The PD/ID check is
 `check_pd_payload_equivalence.py`, which compares payload whenever its packet is

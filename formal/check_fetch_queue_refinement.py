@@ -220,10 +220,11 @@ def elaborate(
             f"dump -o {work / (kind + '_instance.il')} if_stage/c:u_parcel_queue",
         ]
         if integrated:
-            # Keep the actual two-word BTB controller: its span output is a
-            # combinational consequence of its bank outputs. Expose the banks
-            # and other children only after flattening, so the top-level
-            # boundary remains connected and arbitrary.
+            # Keep the PC controller and the two-word BTB controller. The PC
+            # consumes the lower-priority prediction qualifiers only when its
+            # higher-priority arms allow them; compare that complete behavior.
+            # The BTB span output follows its bank outputs. Expose the banks
+            # and other children only after flattening.
             tcl = work / f"{kind}_btb_cut.tcl"
             module_file = work / f"{kind}_btb.module"
             tcl.write_text(
@@ -234,7 +235,7 @@ def elaborate(
             )
             commands += [
                 "proc -norom",
-                "select -set children if_stage/c:* if_stage/c:u_parcel_queue if_stage/c:u_fetch_btb_2w %u %d %M",
+                "select -set children if_stage/c:* if_stage/c:u_parcel_queue if_stage/c:u_fetch_btb_2w %u if_stage/c:pc_controller_inst %u %d %M",
                 "blackbox @children",
                 f"tcl {tcl}",
                 "flatten",

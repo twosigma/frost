@@ -164,6 +164,12 @@ prediction, then the sequential next window: the current word address plus
 eight bytes, or plus four bytes for a short line-end window. F1's sequential
 resteer uses the same rule.
 
+The PC's span and prediction qualifiers omit the served-word comparison from
+span cancellation. When that comparison fails on a valid F1 response, the
+higher-priority resteer selects the PC instead. Request capture and RAS updates
+retain the complete cancellation condition. This keeps the same state updates
+and fetch cycles while computing the lower-priority PC arms independently.
+
 ### Branch prediction
 
 | Structure | Size | Predicts | Trained by |
