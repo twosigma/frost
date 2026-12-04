@@ -20,7 +20,7 @@ cutpoint -blackbox
 cutpoint w:cpush_valid_q w:cpush_entry_q w:cpush_meta_q w:cpush_vd_q w:cpush_wlog2_q w:varith_commit_only
 setundef -undriven -anyseq
 prep -top vec_unit -flatten
-select -assert-count 38 t:$check r:FLAVOR=assert %i
+select -assert-count 39 t:$check r:FLAVOR=assert %i
 select -assert-count 13 t:$check r:FLAVOR=assume %i
 select -assert-count 6 t:$check r:FLAVOR=cover %i
 

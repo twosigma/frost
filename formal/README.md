@@ -2689,7 +2689,8 @@ through its registered flag pulse. Reservations, writes, producer finishes,
 exception values and synchronous reset vary independently under the context
 store's event protocol. Numerical arithmetic is outside this control proof.
 
-The proof compares FP instruction legality with the original case table and
+The proof checks circular tag ordering against age subtraction for every
+entry tag, flush tag and ROB head. It compares FP instruction legality with the original case table and
 overlap classification with the original expression for every instruction
 encoding. The legality groups use constant function-code and subcode masks.
 The 12-frame induction also checks that every live queue entry retains its

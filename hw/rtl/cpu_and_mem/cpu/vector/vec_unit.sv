@@ -306,10 +306,9 @@ module vec_unit #(
   function automatic logic is_younger(input logic [TagW-1:0] entry_tag,
                                       input logic [TagW-1:0] flush_tag,
                                       input logic [TagW-1:0] head);
-    logic [TagW:0] entry_age, flush_age;
-    entry_age  = {1'b0, entry_tag} - {1'b0, head};
-    flush_age  = {1'b0, flush_tag} - {1'b0, head};
-    is_younger = entry_age > flush_age;
+    // Tags on the same side of the head retain numeric order. Crossing the
+    // wrap boundary reverses that order; equal tags are never younger.
+    is_younger = (entry_tag > flush_tag) ^ (entry_tag < head) ^ (flush_tag < head);
   endfunction
 
   logic [31:0] insn_q[RobDepth];
@@ -1013,10 +1012,10 @@ module vec_unit #(
   assign ov_hazard = ov_older_rob_hazard || ov_backend_hazard || ov_vl_hazard;
 
   // Full speculative flushes (i_flush_spec) are already suppressed at the CDB
-  // arbiter via i_kill and take effect here on flush_spec_d1_q; partial
-  // flushes use local head_tag_q (exact for any live uncommitted ov_tag_q and
-  // early-recovery i_flush_tag) so neither i_flush_spec nor i_head_tag enters
-  // the CDB arbiter or ov_state_q paths.
+  // arbiter via i_kill and take effect here on flush_spec_d1_q. A partial
+  // flush pauses off-head writeback for that cycle. The local age comparison
+  // removes younger work at the edge; an older result remains available for
+  // the next grant, so its age decision does not enter CDB selection.
   logic ov_partial_killed, ov_port4_busy, ov_xr_en;
   assign ov_partial_killed = (ov_state_q != OV_IDLE) && i_flush_en && is_younger(
       ov_tag_q, i_flush_tag, head_tag_q
@@ -1028,8 +1027,8 @@ module vec_unit #(
                    vhead_port_claim_q ? vhead_vrf_read_addr :
                    (ov_state_q == OV_RD0) ? 5'd0 : ov_vs2;
 
-  assign ov_done = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !ov_partial_killed &&
-      i_grant && !vhead_complete.valid && !vtox_only_complete.valid;
+  assign ov_done = ov_complete.valid && i_grant &&
+      !vhead_complete.valid && !vtox_only_complete.valid;
 
   assign o_idle = vec_backend_idle && (xs == X_IDLE) &&
       ((ov_state_q == OV_IDLE) || flush_spec_d1_q) && !o_vmem_head_shield;
@@ -1141,7 +1140,7 @@ module vec_unit #(
 
   always_comb begin
     ov_complete       = '0;
-    ov_complete.valid = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !ov_partial_killed;
+    ov_complete.valid = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !i_flush_en;
     ov_complete.tag   = ov_tag_q;
     ov_complete.value = riscv_pkg::FLEN'(ov_res_q);
   end

@@ -50,7 +50,8 @@ module vec_csr_pending_formal (
     input logic [1:0] active_csr_q,
     o_csr_pending,
     input logic o_fp_flags_valid,
-    input logic [4:0] o_fp_flags
+    input logic [4:0] o_fp_flags,
+    input logic younger_probe
 );
   logic past_valid = 1'b0;
   (* anyseq *) logic reserve, reserve_id, writeback, write_id;
@@ -91,6 +92,13 @@ module vec_csr_pending_formal (
     end
   endfunction
   (* anyconst *) logic [31:0] decode_insn;
+  localparam int OrderTagW = $clog2(riscv_pkg::ReorderBufferDepth);
+  logic [OrderTagW:0] reference_entry_age, reference_flush_age;
+  assign reference_entry_age = {1'b0, decode_insn[0+:OrderTagW]} -
+      {1'b0, decode_insn[2*OrderTagW+:OrderTagW]};
+  assign reference_flush_age = {1'b0, decode_insn[OrderTagW+:OrderTagW]} -
+      {1'b0, decode_insn[2*OrderTagW+:OrderTagW]};
+  always_comb p_tag_order : assert (younger_probe == (reference_entry_age > reference_flush_age));
   logic reference_stream, reference_overlap;
   assign reference_stream = !(decode_insn[14:12] != 5 &&
       (decode_insn[31:26] == 1 || decode_insn[31:26] == 3 || decode_insn[31:26] == 5 ||
@@ -197,5 +205,10 @@ endmodule
 
 bind vec_unit vec_csr_pending_formal csr_properties (
     .staged_insn(cpush_entry_q[EntryW-1-:32]),
+    .younger_probe(is_younger(
+        csr_properties.decode_insn[0+:TagW],
+        csr_properties.decode_insn[TagW+:TagW],
+        csr_properties.decode_insn[2*TagW+:TagW]
+    )),
     .*
 );
