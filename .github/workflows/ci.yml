@@ -2021,15 +2021,15 @@ jobs:
           - shard: Coherence L1D links 1
             budget_convention: measured
             pytest_filter: coherence_l1d_link_s1
-            timeout_minutes: 120
+            timeout_minutes: 150
           - shard: Coherence L1D links 2
             budget_convention: measured
             pytest_filter: coherence_l1d_link_s2
-            timeout_minutes: 120
+            timeout_minutes: 180
           - shard: Coherence L1D links 3
             budget_convention: measured
             pytest_filter: coherence_l1d_link_s3
-            timeout_minutes: 120
+            timeout_minutes: 195
           - shard: Coherence L1D home premises
             budget_convention: measured
             pytest_filter: coherence_l1d_home

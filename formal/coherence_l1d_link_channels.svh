@@ -310,12 +310,25 @@ end else begin : gen_route_links
             p_route_p_checked_order : assert (later_u);
         end
         if (link_r.gen_always.valid_q[stage]) begin
+          // Every live reply register retains the source's error and alignment fields.
+          p_route_r_format : assert (!reply_packet.error && reply_packet.addr[4:0] == 0);
           p_route_r_header :
           assert (!reply_packet.hart && !reply_packet.epoch && !reply_packet.put_epoch);
           p_route_r_owner : assert ((|reply_owner) || (|fill_reply_owner));
         end
       end
     for (genvar wb = 0; wb < 2; wb++) begin : gen_sc
+      // A read reply for an SC retains the frozen put it absorbed while it
+      // travels to the home. The home cannot acknowledge that put earlier.
+      for (genvar engine = 0; engine < 2; engine++) begin : gen_reply
+        always_ff @(posedge i_clk)
+          if (!rst && link_r.gen_always.valid_q[stage] && reply_owner[engine] &&
+              foundation.home.engine_opcode[engine] == coherence_pkg::StoreConditional &&
+              foundation.home.gen_engine[engine].service.probe_q.opcode ==
+              coherence_pkg::ProbeRead && hart.wb_live[wb] &&
+              hart.wb_addr[wb][31:5] == reply_packet.addr[31:5])
+            p_sc_r_wb : assert (reply_packet.absorbed && reply_packet.put_id == 1'(wb));
+      end
       always_ff @(posedge i_clk)
         if (!rst && link_g.gen_always.valid_q[stage] &&
           !grant_packet.error && grant_packet.opcode==coherence_pkg::GrantM &&

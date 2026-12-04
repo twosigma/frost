@@ -79,6 +79,9 @@
     },
     "local-l1d-home": {
       "description": "Successful complete pinned-container runner invocations for the L1D/home composition and its home prerequisites, without reuse; durations and peak memory are recorded in formal/README.md."
+    },
+    "local-l1d-links": {
+      "description": "Successful complete pinned-container runner invocations for the shared-link L1D/home composition, without reuse; durations, cover replays and peak memory are recorded in formal/README.md."
     }
   },
   "measurements": {
@@ -2302,6 +2305,306 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_request_prove]": {
       "seconds": 106,
       "source": "local-l1d-home"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_absorbed_cover]": {
+      "seconds": 166,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_amo_cover]": {
+      "seconds": 143,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_atomic_cover]": {
+      "seconds": 150,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_classes_prove]": {
+      "seconds": 119,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_controller_prove]": {
+      "seconds": 231,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_endpoints_cover]": {
+      "seconds": 189,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_env_prove]": {
+      "seconds": 100,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_error_cover]": {
+      "seconds": 152,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_grant_prove]": {
+      "seconds": 139,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_history_prove]": {
+      "seconds": 123,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_line_cover]": {
+      "seconds": 142,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_metadata_prove]": {
+      "seconds": 124,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_mirror_prove]": {
+      "seconds": 123,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_ordinary_cover]": {
+      "seconds": 158,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_other_cover]": {
+      "seconds": 147,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_owned_prove]": {
+      "seconds": 629,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_phase_prove]": {
+      "seconds": 143,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_probe_prove]": {
+      "seconds": 245,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_prove]": {
+      "seconds": 1088,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_queue_prove]": {
+      "seconds": 360,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_request_prove]": {
+      "seconds": 131,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_ring_prove]": {
+      "seconds": 51,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_routing_prove]": {
+      "seconds": 949,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s1_writeback_prove]": {
+      "seconds": 491,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_absorbed_cover]": {
+      "seconds": 124,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_amo_cover]": {
+      "seconds": 116,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_atomic_cover]": {
+      "seconds": 155,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_channel_prove]": {
+      "seconds": 544,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_classes_prove]": {
+      "seconds": 154,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_controller_prove]": {
+      "seconds": 293,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_endpoints_cover]": {
+      "seconds": 168,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_env_prove]": {
+      "seconds": 103,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_error_cover]": {
+      "seconds": 140,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_grant_prove]": {
+      "seconds": 319,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_history_prove]": {
+      "seconds": 123,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_line_cover]": {
+      "seconds": 172,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_metadata_prove]": {
+      "seconds": 109,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_mirror_prove]": {
+      "seconds": 127,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_ordinary_cover]": {
+      "seconds": 153,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_other_cover]": {
+      "seconds": 116,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_owned_prove]": {
+      "seconds": 566,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_phase_prove]": {
+      "seconds": 139,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_probe_prove]": {
+      "seconds": 269,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_prove]": {
+      "seconds": 1411,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_queue_prove]": {
+      "seconds": 260,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_request_prove]": {
+      "seconds": 120,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_ring_prove]": {
+      "seconds": 40,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_routing_prove]": {
+      "seconds": 1126,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_writeback_prove]": {
+      "seconds": 518,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_absorbed_cover]": {
+      "seconds": 157,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_amo_cover]": {
+      "seconds": 161,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_atomic_cover]": {
+      "seconds": 135,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_channel_prove]": {
+      "seconds": 744,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_classes_prove]": {
+      "seconds": 139,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_controller_prove]": {
+      "seconds": 308,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_endpoints_cover]": {
+      "seconds": 209,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_env_prove]": {
+      "seconds": 149,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_error_cover]": {
+      "seconds": 186,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_grant_prove]": {
+      "seconds": 245,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_history_prove]": {
+      "seconds": 118,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_line_cover]": {
+      "seconds": 174,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_metadata_prove]": {
+      "seconds": 113,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_mirror_prove]": {
+      "seconds": 128,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_ordinary_cover]": {
+      "seconds": 159,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_other_cover]": {
+      "seconds": 151,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_owned_prove]": {
+      "seconds": 759,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_phase_prove]": {
+      "seconds": 133,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_probe_prove]": {
+      "seconds": 360,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_prove]": {
+      "seconds": 1288,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_queue_prove]": {
+      "seconds": 464,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_request_prove]": {
+      "seconds": 130,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_ring_prove]": {
+      "seconds": 41,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_routing_prove]": {
+      "seconds": 1406,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_wcontrol_prove]": {
+      "seconds": 592,
+      "source": "local-l1d-links"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_writeback_prove]": {
+      "seconds": 224,
+      "source": "local-l1d-links"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_lookup_lookup_multi_prove]": {
       "seconds": 8.69,

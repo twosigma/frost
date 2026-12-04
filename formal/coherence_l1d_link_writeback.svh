@@ -152,3 +152,53 @@ if (LINK_STAGES != 0) begin : gen_route_writeback
     end
   end
 end
+
+// A stopped return has left the mirror, and each unconsumed register carries
+// the current sequence. These facts complement the original mirror checks.
+if (LINK_STAGES != 0) begin : gen_mirror_registers
+  wire returning = |link_w.gen_mirror.return_q;
+  always_ff @(posedge i_clk)
+    if (!rst)
+      p_mirror_stopped_no_return : assert (!gen_route_writeback.stopped_return_q || !returning);
+  for (genvar stage = 0; stage < LINK_STAGES; stage++) begin : gen_stage
+    wire unconsumed = link_w.gen_mirror.valid_q[stage] &&
+        link_w.gen_mirror.seq_stage_q[stage] != link_w.gen_mirror.consumed_q;
+    always_ff @(posedge i_clk)
+      if (!rst && unconsumed)
+        p_mirror_pipe_sequence :
+        assert (!returning && link_w.gen_mirror.seq_stage_q[stage] == link_w.gen_mirror.seq_q);
+  end
+end
+
+// Header ownership can be proved before carrying every data bit through W.
+// The original full-packet checks remain in the writeback proof.
+if (LINK_STAGES == 3) begin : gen_write_control
+  function automatic logic same_header(input coh_w_t left, input coh_w_t right);
+    return {left.hart, left.put_id, left.epoch, left.addr, left.maintenance} ==
+        {right.hart, right.put_id, right.epoch, right.addr, right.maintenance};
+  endfunction
+  for (genvar stage = 0; stage < LINK_STAGES; stage++) begin : gen_stage
+    coh_w_t packet, consumed, offered;
+    assign packet   = link_w.gen_mirror.payload_q[stage*(AddrWidth+260)+:(AddrWidth+260)];
+    assign consumed = link_w.gen_mirror.consumed_payload_q[stage*(AddrWidth+260)+:(AddrWidth+260)];
+    assign offered  = l1d_w;
+    wire unconsumed = link_w.gen_mirror.valid_q[stage] &&
+        link_w.gen_mirror.seq_stage_q[stage] != link_w.gen_mirror.consumed_q;
+    always_ff @(posedge i_clk)
+      if (!rst) begin
+        if (unconsumed)
+          p_wcontrol_pipe_owner :
+          assert(!gen_route_writeback.returning &&
+              link_w.gen_mirror.seq_stage_q[stage] == link_w.gen_mirror.seq_q &&
+              same_header(
+              packet, gen_route_writeback.private_put[packet.put_id]
+          ) && hart.wb_live[packet.put_id] && gen_route_writeback.put_phase[packet.put_id] == 1);
+        if (link_w.gen_mirror.return_q[stage])
+          p_wcontrol_return_owner :
+          assert(hart.wb_selected_q && hart.wb_valid[hart.wb_select_q] &&
+              !hart.wb_absorbed[hart.wb_select_q] && same_header(
+              offered, consumed
+          ));
+      end
+  end
+end

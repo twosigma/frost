@@ -24,6 +24,22 @@ localparam int EngineFree=0, EngineLookup=1, EngineService=2, EngineUpdate=3,
     EngineUpdateWait=4, EngineResult=5, EngineFatal=6;
 localparam int EngineProbeDone = 0, EngineProbeOffer = 1, EngineProbeWait = 2, EngineProbeAck = 3;
 
+// SC lookup and acquisition keep the owner selected at CPU acceptance.
+always_ff @(posedge i_clk)
+  if (!rst && hart.operation_q == L1dSCOp &&
+      (hart.phase_q == L1dLookup || hart.phase_q == L1dLookupWait ||
+       hart.phase_q == L1dAcquire || hart.phase_q == L1dLocalCheck))
+    begin
+    p_route_sc_operation_owner : assert (hart.atomic_q && hart.atomic_sc_q);
+    p_route_sc_operation_free : assert (!hart.live[0]);
+  end
+
+// Speculative read lookup starts only while the atomic owner is idle.
+always_ff @(posedge i_clk)
+  if (!rst && (hart.operation_q == L1dLookaheadOp || hart.operation_q == L1dPrefetchOp) &&
+      (hart.phase_q == L1dLookup || hart.phase_q == L1dLookupWait || hart.phase_q == L1dAcquire))
+    p_route_speculative_atomic_idle : assert (!hart.atomic_q);
+
 logic [1:0] fill_probe_owner;
 for (genvar fill = 0; fill < 2; fill++) begin : gen_route_fill_packet
   coh_p_t  probe;
@@ -297,3 +313,41 @@ for (genvar engine = 0; engine < 2; engine++) begin : gen_route_sc_probe_kind
       assert(foundation.home.gen_engine[engine].service.probe_q.opcode == coherence_pkg::CheckSC ||
           foundation.home.gen_engine[engine].service.probe_q.opcode == coherence_pkg::ProbeRead);
 end
+
+// A selected put has crossed an edge with a valid offer. Its registered
+// blocking checks therefore have a complete address history, even in the
+// first state of an induction window.
+always_ff @(posedge i_clk)
+  if (!rst && foundation.home.put_selected_q) begin
+    p_route_put_selection_ready : assert (foundation.home.reference_ready_q);
+    p_route_put_selection_history : assert (foundation.home.held_put_exact_q);
+  end
+
+// Every private way selector names the sole way in this composition.
+// These bounds also constrain maintenance visits before an array response.
+always_ff @(posedge i_clk)
+  if (!rst)
+    p_route_private_way_bounds :
+    assert (hart.way_q == 0 && hart.maint_way_q == 0 &&
+        hart.f_arr_visit_way == 0 && hart.array_way == 0);
+
+// Endpoint zero captures the same request in both packet registers.
+always_ff @(posedge i_clk)
+  if (!rst && hart.live[0])
+    p_route_acquisition_packet : assert (ep_demand[0] == hart.acquisition_q);
+
+// Twin installation visits the pending head's sector before freezing a victim.
+always_ff @(posedge i_clk)
+  if (!rst && hart.active && hart.operation_q == L1dTwinOp &&
+      (hart.phase_q == L1dLookup || hart.phase_q == L1dLookupWait))
+    p_route_twin_lookup_address : assert (hart.lookup_addr_q == hart.pending_addr_q);
+
+// The lower record has popped when its endpoint owes a twin installation.
+logic [3:0] twin_acquired_record;
+for (genvar slot = 0; slot < 4; slot++) begin : gen_route_twin_record
+  assign twin_acquired_record[slot] = hart.store_valid[slot] && hart.store_acquired[slot] &&
+      hart.store_ep[slot] == hart.twin_ep_q;
+end
+always_ff @(posedge i_clk)
+  if (!rst && hart.active && hart.twin_owed)
+    p_route_twin_record_free : assert (!(|twin_acquired_record));

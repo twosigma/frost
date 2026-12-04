@@ -68,8 +68,17 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s1_owned_prove"): 2400,
     ("coherence_l1d_link", "s1_request_prove"): 450,
     ("coherence_l1d_link", "s1_ring_prove"): 300,
-    ("coherence_l1d_link", "s1_routing_prove"): 2100,
+    ("coherence_l1d_link", "s1_routing_prove"): 3150,
+    ("coherence_l1d_link", "s1_history_prove"): 450,
+    ("coherence_l1d_link", "s1_probe_prove"): 1200,
+    ("coherence_l1d_link", "s1_controller_prove"): 1200,
+    ("coherence_l1d_link", "s1_mirror_prove"): 600,
+    ("coherence_l1d_link", "s1_writeback_prove"): 1200,
+    ("coherence_l1d_link", "s1_phase_prove"): 600,
+    ("coherence_l1d_link", "s1_classes_prove"): 600,
+    ("coherence_l1d_link", "s1_queue_prove"): 1200,
     ("coherence_l1d_link", "s1_prove"): 3600,
+    ("coherence_l1d_link", "s1_grant_prove"): 1200,
     ("coherence_l1d_link", "s1_atomic_cover"): 600,
     ("coherence_l1d_link", "s1_ordinary_cover"): 600,
     ("coherence_l1d_link", "s1_absorbed_cover"): 600,
@@ -83,9 +92,18 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s2_owned_prove"): 2400,
     ("coherence_l1d_link", "s2_request_prove"): 450,
     ("coherence_l1d_link", "s2_ring_prove"): 300,
-    ("coherence_l1d_link", "s2_channel_prove"): 1200,
-    ("coherence_l1d_link", "s2_routing_prove"): 2100,
+    ("coherence_l1d_link", "s2_channel_prove"): 1650,
+    ("coherence_l1d_link", "s2_routing_prove"): 3150,
+    ("coherence_l1d_link", "s2_history_prove"): 450,
+    ("coherence_l1d_link", "s2_probe_prove"): 1200,
+    ("coherence_l1d_link", "s2_controller_prove"): 1200,
+    ("coherence_l1d_link", "s2_mirror_prove"): 600,
+    ("coherence_l1d_link", "s2_writeback_prove"): 1200,
+    ("coherence_l1d_link", "s2_phase_prove"): 600,
+    ("coherence_l1d_link", "s2_classes_prove"): 600,
+    ("coherence_l1d_link", "s2_queue_prove"): 1200,
     ("coherence_l1d_link", "s2_prove"): 3600,
+    ("coherence_l1d_link", "s2_grant_prove"): 1200,
     ("coherence_l1d_link", "s2_atomic_cover"): 600,
     ("coherence_l1d_link", "s2_ordinary_cover"): 600,
     ("coherence_l1d_link", "s2_absorbed_cover"): 600,
@@ -99,9 +117,19 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s3_owned_prove"): 2400,
     ("coherence_l1d_link", "s3_request_prove"): 450,
     ("coherence_l1d_link", "s3_ring_prove"): 300,
-    ("coherence_l1d_link", "s3_channel_prove"): 1200,
-    ("coherence_l1d_link", "s3_routing_prove"): 2100,
+    ("coherence_l1d_link", "s3_channel_prove"): 1650,
+    ("coherence_l1d_link", "s3_routing_prove"): 3150,
+    ("coherence_l1d_link", "s3_history_prove"): 450,
+    ("coherence_l1d_link", "s3_probe_prove"): 1200,
+    ("coherence_l1d_link", "s3_controller_prove"): 1200,
+    ("coherence_l1d_link", "s3_mirror_prove"): 600,
+    ("coherence_l1d_link", "s3_wcontrol_prove"): 1350,
+    ("coherence_l1d_link", "s3_writeback_prove"): 1200,
+    ("coherence_l1d_link", "s3_phase_prove"): 600,
+    ("coherence_l1d_link", "s3_classes_prove"): 600,
+    ("coherence_l1d_link", "s3_queue_prove"): 1200,
     ("coherence_l1d_link", "s3_prove"): 3600,
+    ("coherence_l1d_link", "s3_grant_prove"): 1200,
     ("coherence_l1d_link", "s3_atomic_cover"): 600,
     ("coherence_l1d_link", "s3_ordinary_cover"): 600,
     ("coherence_l1d_link", "s3_absorbed_cover"): 600,
@@ -1101,7 +1129,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_l1d_link.sby",
-        "Home premises at eight L1D endpoints across registered channels.",
+        "Home premises and grant ownership across shared L1D links.",
         tasks=(
             "s1_env_prove",
             "s1_metadata_prove",
@@ -1109,7 +1137,16 @@ FORMAL_TARGETS = [
             "s1_request_prove",
             "s1_ring_prove",
             "s1_routing_prove",
+            "s1_history_prove",
+            "s1_probe_prove",
+            "s1_controller_prove",
+            "s1_mirror_prove",
+            "s1_writeback_prove",
+            "s1_phase_prove",
+            "s1_classes_prove",
+            "s1_queue_prove",
             "s1_prove",
+            "s1_grant_prove",
             "s1_atomic_cover",
             "s1_ordinary_cover",
             "s1_absorbed_cover",
@@ -1125,7 +1162,16 @@ FORMAL_TARGETS = [
             "s2_ring_prove",
             "s2_channel_prove",
             "s2_routing_prove",
+            "s2_history_prove",
+            "s2_probe_prove",
+            "s2_controller_prove",
+            "s2_mirror_prove",
+            "s2_writeback_prove",
+            "s2_phase_prove",
+            "s2_classes_prove",
+            "s2_queue_prove",
             "s2_prove",
+            "s2_grant_prove",
             "s2_atomic_cover",
             "s2_ordinary_cover",
             "s2_absorbed_cover",
@@ -1141,7 +1187,17 @@ FORMAL_TARGETS = [
             "s3_ring_prove",
             "s3_channel_prove",
             "s3_routing_prove",
+            "s3_history_prove",
+            "s3_probe_prove",
+            "s3_controller_prove",
+            "s3_mirror_prove",
+            "s3_wcontrol_prove",
+            "s3_writeback_prove",
+            "s3_phase_prove",
+            "s3_classes_prove",
+            "s3_queue_prove",
             "s3_prove",
+            "s3_grant_prove",
             "s3_atomic_cover",
             "s3_ordinary_cover",
             "s3_absorbed_cover",
@@ -3064,82 +3120,308 @@ FORMAL_TARGETS = [
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
     (
-        "s3_error_cover",
-        "Reach DMA error completion, another DMA grant and SC with 3 link stages.",
+        "s1_env_prove",
+        "Prove the connected home input contracts with one link stage.",
     ),
     (
-        "s2_error_cover",
-        "Reach DMA error completion, another DMA grant and SC with 2 link stages.",
+        "s1_metadata_prove",
+        "Prove packet metadata with one link stage.",
     ),
     (
-        "s1_error_cover",
-        "Reach DMA error completion, another DMA grant and SC with 1 link stages.",
+        "s1_owned_prove",
+        "Prove read and local ownership with one link stage.",
     ),
     (
-        "s3_line_cover",
-        "Reach LR, zero grants and twin installation with 3 link stages.",
+        "s1_request_prove",
+        "Prove endpoint request classes with one link stage.",
     ),
     (
-        "s2_line_cover",
-        "Reach LR, zero grants and twin installation with 2 link stages.",
+        "s1_ring_prove",
+        "Verify exact FIFO lookup arithmetic for one link stage.",
+    ),
+    (
+        "s1_routing_prove",
+        "Prove request and completion routing with one link stage.",
+    ),
+    (
+        "s1_history_prove",
+        "Prove home reset and put selection history with one link stage.",
+    ),
+    (
+        "s1_probe_prove",
+        "Prove probe identity through one link stage.",
+    ),
+    (
+        "s1_controller_prove",
+        "Prove L1D controller state with one link stage.",
+    ),
+    (
+        "s1_mirror_prove",
+        "Prove mirror link register positions with one link stage.",
+    ),
+    (
+        "s1_writeback_prove",
+        "Prove mirrored writeback ownership with one link stage.",
+    ),
+    (
+        "s1_phase_prove",
+        "Prove array and controller register state with one link stage.",
+    ),
+    (
+        "s1_classes_prove",
+        "Prove receiver grant classes with one link stage.",
+    ),
+    (
+        "s1_queue_prove",
+        "Prove store queue and metadata with one link stage.",
+    ),
+    (
+        "s1_prove",
+        "Prove the L1D home premises and their link transfer with one link stage.",
+    ),
+    (
+        "s1_grant_prove",
+        "Prove grant ownership with one link stage.",
+    ),
+    (
+        "s1_atomic_cover",
+        "Reach the atomic premise cases with one link stage.",
+    ),
+    (
+        "s1_ordinary_cover",
+        "Reach the ordinary premise cases with one link stage.",
+    ),
+    (
+        "s1_absorbed_cover",
+        "Reach the absorbed premise cases with one link stage.",
+    ),
+    (
+        "s1_other_cover",
+        "Reach the other premise cases with one link stage.",
     ),
     (
         "s1_line_cover",
-        "Reach LR, zero grants and twin installation with 1 link stages.",
+        "Reach LR, zero grants and twin installation with one link stage.",
     ),
-    ("s3_channel_prove", "Prove link register and arbiter invariants with 3 stages."),
-    ("s2_channel_prove", "Prove link register and arbiter invariants with 2 stages."),
-    ("s3_ring_prove", "Verify exact FIFO lookup arithmetic for 3 link stages."),
-    ("s2_ring_prove", "Verify exact FIFO lookup arithmetic for 2 link stages."),
-    ("s1_ring_prove", "Verify exact FIFO lookup arithmetic for 1 link stages."),
+    (
+        "s1_error_cover",
+        "Reach DMA error completion, another DMA grant and SC with one link stage.",
+    ),
+    (
+        "s1_amo_cover",
+        "Reach the AMO premise cases with one link stage.",
+    ),
+    (
+        "s1_endpoints_cover",
+        "Reach the endpoints premise cases with one link stage.",
+    ),
+    (
+        "s2_env_prove",
+        "Prove the connected home input contracts with two link stages.",
+    ),
+    (
+        "s2_metadata_prove",
+        "Prove packet metadata with two link stages.",
+    ),
+    (
+        "s2_owned_prove",
+        "Prove read and local ownership with two link stages.",
+    ),
+    (
+        "s2_request_prove",
+        "Prove endpoint request classes with two link stages.",
+    ),
+    (
+        "s2_ring_prove",
+        "Verify exact FIFO lookup arithmetic for two link stages.",
+    ),
+    (
+        "s2_channel_prove",
+        "Prove link register and arbiter invariants with 2 stages.",
+    ),
+    (
+        "s2_routing_prove",
+        "Prove request and completion routing with two link stages.",
+    ),
+    (
+        "s2_history_prove",
+        "Prove home reset and put selection history with two link stages.",
+    ),
+    (
+        "s2_probe_prove",
+        "Prove probe identity through two link stages.",
+    ),
+    (
+        "s2_controller_prove",
+        "Prove L1D controller state with two link stages.",
+    ),
+    (
+        "s2_mirror_prove",
+        "Prove mirror link register positions with two link stages.",
+    ),
+    (
+        "s2_writeback_prove",
+        "Prove mirrored writeback ownership with two link stages.",
+    ),
+    (
+        "s2_phase_prove",
+        "Prove array and controller register state with two link stages.",
+    ),
+    (
+        "s2_classes_prove",
+        "Prove receiver grant classes with two link stages.",
+    ),
+    (
+        "s2_queue_prove",
+        "Prove store queue and metadata with two link stages.",
+    ),
+    (
+        "s2_prove",
+        "Prove the L1D home premises and their link transfer with two link stages.",
+    ),
+    (
+        "s2_grant_prove",
+        "Prove grant ownership with two link stages.",
+    ),
+    (
+        "s2_atomic_cover",
+        "Reach the atomic premise cases with two link stages.",
+    ),
+    (
+        "s2_ordinary_cover",
+        "Reach the ordinary premise cases with two link stages.",
+    ),
+    (
+        "s2_absorbed_cover",
+        "Reach the absorbed premise cases with two link stages.",
+    ),
+    (
+        "s2_other_cover",
+        "Reach the other premise cases with two link stages.",
+    ),
+    (
+        "s2_line_cover",
+        "Reach LR, zero grants and twin installation with two link stages.",
+    ),
+    (
+        "s2_error_cover",
+        "Reach DMA error completion, another DMA grant and SC with two link stages.",
+    ),
+    (
+        "s2_amo_cover",
+        "Reach the AMO premise cases with two link stages.",
+    ),
+    (
+        "s2_endpoints_cover",
+        "Reach the endpoints premise cases with two link stages.",
+    ),
+    (
+        "s3_env_prove",
+        "Prove the connected home input contracts with three link stages.",
+    ),
+    (
+        "s3_metadata_prove",
+        "Prove packet metadata with three link stages.",
+    ),
+    (
+        "s3_owned_prove",
+        "Prove read and local ownership with three link stages.",
+    ),
+    (
+        "s3_request_prove",
+        "Prove endpoint request classes with three link stages.",
+    ),
+    (
+        "s3_ring_prove",
+        "Verify exact FIFO lookup arithmetic for three link stages.",
+    ),
+    (
+        "s3_channel_prove",
+        "Prove link register and arbiter invariants with 3 stages.",
+    ),
+    (
+        "s3_routing_prove",
+        "Prove request and completion routing with three link stages.",
+    ),
+    (
+        "s3_history_prove",
+        "Prove home reset and put selection history with three link stages.",
+    ),
+    (
+        "s3_probe_prove",
+        "Prove probe identity through three link stages.",
+    ),
+    (
+        "s3_controller_prove",
+        "Prove L1D controller state with three link stages.",
+    ),
+    (
+        "s3_mirror_prove",
+        "Prove mirror link register positions with three link stages.",
+    ),
+    (
+        "s3_wcontrol_prove",
+        "Prove writeback header ownership with three link stages.",
+    ),
+    (
+        "s3_writeback_prove",
+        "Prove mirrored writeback ownership with three link stages.",
+    ),
+    (
+        "s3_phase_prove",
+        "Prove array and controller register state with three link stages.",
+    ),
+    (
+        "s3_classes_prove",
+        "Prove receiver grant classes with three link stages.",
+    ),
+    (
+        "s3_queue_prove",
+        "Prove store queue and metadata with three link stages.",
+    ),
+    (
+        "s3_prove",
+        "Prove the L1D home premises and their link transfer with three link stages.",
+    ),
+    (
+        "s3_grant_prove",
+        "Prove grant ownership with three link stages.",
+    ),
+    (
+        "s3_atomic_cover",
+        "Reach the atomic premise cases with three link stages.",
+    ),
+    (
+        "s3_ordinary_cover",
+        "Reach the ordinary premise cases with three link stages.",
+    ),
+    (
+        "s3_absorbed_cover",
+        "Reach the absorbed premise cases with three link stages.",
+    ),
+    (
+        "s3_other_cover",
+        "Reach the other premise cases with three link stages.",
+    ),
+    (
+        "s3_line_cover",
+        "Reach LR, zero grants and twin installation with three link stages.",
+    ),
+    (
+        "s3_error_cover",
+        "Reach DMA error completion, another DMA grant and SC with three link stages.",
+    ),
+    (
+        "s3_amo_cover",
+        "Reach the AMO premise cases with three link stages.",
+    ),
+    (
+        "s3_endpoints_cover",
+        "Reach the endpoints premise cases with three link stages.",
+    ),
     ("bmc_vector", "Bounded check with vector support."),
     ("bmc_vector_registered", "Bounded check with registered vector classes."),
     ("cover_vector", "Reach witnesses with vector support."),
-    ("s1_env_prove", "Prove the connected home input contracts with 1 link stages."),
-    ("s1_metadata_prove", "Prove packet metadata with 1 link stages."),
-    ("s1_owned_prove", "Prove read and local ownership with 1 link stages."),
-    ("s1_request_prove", "Prove endpoint request classes with 1 link stages."),
-    ("s1_routing_prove", "Prove request and completion routing with 1 link stages."),
-    (
-        "s1_prove",
-        "Prove the L1D home premises and their link transfer with 1 link stages.",
-    ),
-    ("s1_atomic_cover", "Reach the atomic premise cases with 1 link stages."),
-    ("s1_ordinary_cover", "Reach the ordinary premise cases with 1 link stages."),
-    ("s1_absorbed_cover", "Reach the absorbed premise cases with 1 link stages."),
-    ("s1_other_cover", "Reach the other premise cases with 1 link stages."),
-    ("s1_amo_cover", "Reach the amo premise cases with 1 link stages."),
-    ("s1_endpoints_cover", "Reach the endpoints premise cases with 1 link stages."),
-    ("s2_env_prove", "Prove the connected home input contracts with 2 link stages."),
-    ("s2_metadata_prove", "Prove packet metadata with 2 link stages."),
-    ("s2_owned_prove", "Prove read and local ownership with 2 link stages."),
-    ("s2_request_prove", "Prove endpoint request classes with 2 link stages."),
-    ("s2_routing_prove", "Prove request and completion routing with 2 link stages."),
-    (
-        "s2_prove",
-        "Prove the L1D home premises and their link transfer with 2 link stages.",
-    ),
-    ("s2_atomic_cover", "Reach the atomic premise cases with 2 link stages."),
-    ("s2_ordinary_cover", "Reach the ordinary premise cases with 2 link stages."),
-    ("s2_absorbed_cover", "Reach the absorbed premise cases with 2 link stages."),
-    ("s2_other_cover", "Reach the other premise cases with 2 link stages."),
-    ("s2_amo_cover", "Reach the amo premise cases with 2 link stages."),
-    ("s2_endpoints_cover", "Reach the endpoints premise cases with 2 link stages."),
-    ("s3_env_prove", "Prove the connected home input contracts with 3 link stages."),
-    ("s3_metadata_prove", "Prove packet metadata with 3 link stages."),
-    ("s3_owned_prove", "Prove read and local ownership with 3 link stages."),
-    ("s3_request_prove", "Prove endpoint request classes with 3 link stages."),
-    ("s3_routing_prove", "Prove request and completion routing with 3 link stages."),
-    (
-        "s3_prove",
-        "Prove the L1D home premises and their link transfer with 3 link stages.",
-    ),
-    ("s3_atomic_cover", "Reach the atomic premise cases with 3 link stages."),
-    ("s3_ordinary_cover", "Reach the ordinary premise cases with 3 link stages."),
-    ("s3_absorbed_cover", "Reach the absorbed premise cases with 3 link stages."),
-    ("s3_other_cover", "Reach the other premise cases with 3 link stages."),
-    ("s3_amo_cover", "Reach the amo premise cases with 3 link stages."),
-    ("s3_endpoints_cover", "Reach the endpoints premise cases with 3 link stages."),
     ("pending_cover", "Reach a pending zero twin excluding a prefetch."),
     (
         "pending_bmc",
@@ -16808,6 +17090,10 @@ def test_l1d_home_composition_contract() -> None:
 def test_l1d_link_composition_contract() -> None:
     """Preserve CPU traffic and prove every home premise across each link depth."""
     root = Path(__file__).resolve().parents[1]
+    link_target = next(t for t in FORMAL_TARGETS if t.name == "coherence_l1d_link")
+    assert [name for name, _ in SBY_TASKS if name in link_target.tasks] == list(
+        link_target.tasks
+    )
     harness = (root / "formal/coherence_l1d_link_formal.sv").read_text()
     unit = (root / "formal/coherence_l1d_link_unit.sv").read_text()
     properties = "\n".join(
@@ -16905,8 +17191,26 @@ def test_l1d_link_composition_contract() -> None:
                 "coherence_l1d_link",
                 f"s{depth}_{stage}_prove" if stage else f"s{depth}_prove",
             )["[script]"]
-            for stage in ("env", "metadata", "owned", "request", "ring", "routing", "")
+            for stage in (
+                "env",
+                "metadata",
+                "owned",
+                "request",
+                "ring",
+                "routing",
+                "history",
+                "probe",
+                "controller",
+                "mirror",
+                "writeback",
+                "phase",
+                "classes",
+                "queue",
+                "",
+                "grant",
+            )
             + (("channel",) if depth > 1 else ())
+            + (("wcontrol",) if depth == 3 else ())
         }
         assert (
             len(
@@ -16931,12 +17235,153 @@ def test_l1d_link_composition_contract() -> None:
             ]
             for stage, script in scripts.items()
         }
-        assert conversions["env"] == conversions["ring"] == []
+        assert conversions["env"] == conversions["ring"] == conversions["history"] == []
+        assert conversions["mirror"] == []
+        if depth == 1:
+            assert (
+                "select -assert-min 4 t:$check r:FLAVOR=assert %i" in scripts["mirror"]
+            )
+        else:
+            assert (
+                f"select -assert-count {3 + 2 * depth + depth * (depth - 1) // 2} "
+                "t:$check r:FLAVOR=assert %i" in scripts["mirror"]
+            )
         assert "chformal -assume -remove" in scripts["ring"]
         assert "select -assert-count 0 t:$check r:FLAVOR=assume %i" in scripts["ring"]
         assert len(conversions["owned"]) == 1
         assert conversions["metadata"] == conversions["owned"]
-        assert len(conversions[""]) == 5
+        assert len(conversions[""]) == 10
+        assert conversions["phase"] == [conversions[""][1], conversions[""][6]]
+        assert conversions["classes"] == conversions[""][1:5]
+        assert (
+            "select -assert-count 13 t:$check r:FLAVOR=assert %i" in scripts["classes"]
+        )
+        assert len(conversions["queue"]) == 5
+        assert conversions["queue"][4] == (
+            "chformal -assert2assume c:gen_route_return*.p_route_captured_class"
+        )
+        phase_selection = next(
+            line
+            for line in scripts["phase"]
+            if line.startswith("chformal -assert -remove")
+        ).removeprefix("chformal -assert -remove t:$check r:FLAVOR=assert %i ")
+        assert conversions["queue"][2] == (
+            "chformal -assert2assume " + phase_selection.removesuffix(" %d")
+        )
+        assert "select -assert-count 11 t:$check r:FLAVOR=assert %i" in scripts["phase"]
+        assert conversions["queue"][:2] == [conversions[""][1], conversions[""][8]]
+        classes_selection = next(
+            line
+            for line in scripts["classes"]
+            if line.startswith("chformal -assert -remove")
+        ).removeprefix("chformal -assert -remove t:$check r:FLAVOR=assert %i ")
+        assert conversions["queue"][3] == (
+            "chformal -assert2assume " + classes_selection.removesuffix(" %d")
+        )
+        assert "select -assert-count 65 t:$check r:FLAVOR=assert %i" in scripts["queue"]
+        queue_selection = next(
+            line
+            for line in scripts["queue"]
+            if line.startswith("chformal -assert -remove")
+        ).removeprefix("chformal -assert -remove t:$check r:FLAVOR=assert %i ")
+        assert conversions[""][9] == (
+            "chformal -assert2assume " + queue_selection.removesuffix(" %d")
+        )
+        assert any(
+            line.startswith("select -assert-count 19 c:hart.p_snapshot")
+            for line in scripts[""]
+        )
+        assert (
+            "select -assert-count 50 c:hart.p_snap_* c:hart.p_store_head_address "
+            "c:hart.p_block_zero_exact %u %u t:$check %i r:FLAVOR=assert %i"
+            in scripts["queue"]
+        )
+        if depth == 3:
+            assert conversions["wcontrol"] == conversions["writeback"][:8]
+            assert (
+                "select -assert-min 90 t:$check r:FLAVOR=assert %i"
+                in scripts["wcontrol"]
+            )
+            assert (
+                "select -assert-count 6 c:gen_write_control.* "
+                "t:$check %i r:FLAVOR=assert %i" in scripts["wcontrol"]
+            )
+        assert conversions["controller"] == conversions[""][:7]
+        controller_targets = next(
+            line
+            for line in scripts["controller"]
+            if line.startswith("chformal -assert -remove")
+        ).split()
+        assert set(conversions[""][8].split()[2:]) == {
+            token for token in controller_targets if token.startswith("c:")
+        }
+        assert (
+            "select -assert-count 25 t:$check r:FLAVOR=assert %i"
+            in scripts["controller"]
+        )
+        if depth == 3:
+            assert len(conversions["writeback"]) == 9
+            assert conversions["writeback"][:7] == conversions[""][:7]
+            mirror_targets = next(
+                line
+                for line in scripts["mirror"]
+                if line.startswith("chformal -assert -remove")
+            ).split()
+            assert set(conversions["writeback"][7].split()[2:]) == {
+                token for token in mirror_targets if token.startswith("c:")
+            }
+            control_selection = next(
+                line
+                for line in scripts["wcontrol"]
+                if line.startswith("chformal -assert -remove")
+            ).removeprefix("chformal -assert -remove t:$check r:FLAVOR=assert %i ")
+            assert conversions["writeback"][8] == (
+                "chformal -assert2assume " + control_selection.removesuffix(" %d")
+            )
+            for count, selection in (
+                (7, "t:$check r:FLAVOR=assert %i"),
+                (
+                    3,
+                    "c:gen_route_writeback.gen_pipe*.p_route_w_pipe_owner t:$check %i r:FLAVOR=assert %i",
+                ),
+                (
+                    3,
+                    "c:gen_route_writeback.gen_pipe*.p_route_w_return_payload t:$check %i r:FLAVOR=assert %i",
+                ),
+                (
+                    1,
+                    "c:link_w.gen_mirror.p_link_mirror_same t:$check %i r:FLAVOR=assert %i",
+                ),
+            ):
+                assert (
+                    f"select -assert-count {count} {selection}" in scripts["writeback"]
+                )
+        else:
+            assert conversions["writeback"] == conversions[""][:7]
+            assert (
+                "select -assert-min 50 t:$check r:FLAVOR=assert %i"
+                in scripts["writeback"]
+            )
+        writeback_targets = next(
+            line
+            for line in scripts["writeback"]
+            if line.startswith("chformal -assert -remove")
+        ).split()
+        assert set(conversions[""][7].split()[2:]) == {
+            token for token in writeback_targets if token.startswith("c:")
+        }
+        assert conversions["probe"] == conversions[""][:6]
+        probe_targets = next(
+            line
+            for line in scripts["probe"]
+            if line.startswith("chformal -assert -remove")
+        ).split()
+        assert set(conversions[""][6].split()[2:]) == {
+            token for token in probe_targets if token.startswith("c:")
+        }
+        assert conversions[""][5] == (
+            "chformal -assert2assume c:p_route_put_selection_ready c:p_route_put_selection_history"
+        )
         if depth == 1:
             assert conversions["routing"] == conversions[""][:4]
         else:
@@ -16981,8 +17426,8 @@ def test_l1d_link_composition_contract() -> None:
             if stage == "metadata":
                 expected.remove("c:p_route_probe_format")
             assert set(conversions[""][index].split()[2:]) == expected
-        # Acquisition flags depend on snapshots and remain joint-proof targets.
-        assert all("c:p_route_owner_meta" not in line for line in conversions[""])
+        # Acquisition metadata is established with the queue snapshots first.
+        assert "c:p_route_owner_meta" in conversions[""][9]
         routing_targets = next(
             line
             for line in scripts["routing"]
@@ -16994,9 +17439,19 @@ def test_l1d_link_composition_contract() -> None:
         assert (
             "select -assert-min 300 t:$check r:FLAVOR=assert %i" in scripts["routing"]
         )
-        assert "select -assert-min 200 t:$check r:FLAVOR=assert %i" in scripts[""]
-        for conversion in conversions[""]:
+        assert "select -assert-min 82 t:$check r:FLAVOR=assert %i" in scripts[""]
+        joint_count = {1: 82, 2: 90, 3: 98}[depth]
+        assert (
+            f"select -assert-count {joint_count} t:$check r:FLAVOR=assert %i"
+            in scripts[""]
+        )
+        assert (
+            f"select -assert-count {4 * depth} c:*p_sc_r_wb "
+            "t:$check %i r:FLAVOR=assert %i" in scripts[""]
+        )
+        for conversion in conversions[""][:9]:
             assert "p_snap_" not in conversion
+        for conversion in conversions[""]:
             for target in (
                 "p_sc_grant_wb",
                 "p_sc_atomic_probe",
@@ -17017,6 +17472,8 @@ def test_l1d_link_composition_contract() -> None:
             )
         for stage, count in (
             ("env", 9),
+            ("history", 2),
+            ("probe", 21 + 4 * depth),
             ("metadata", 19 + 2 * depth),
             ("ring", 2 + 2 * depth),
             ("owned", 50),
@@ -17026,6 +17483,50 @@ def test_l1d_link_composition_contract() -> None:
                 f"select -assert-count {count} t:$check r:FLAVOR=assert %i"
                 in scripts[stage]
             )
+        transport_counts = {
+            (1, "routing"): 365,
+            (2, "routing"): 354,
+            (3, "routing"): 406,
+            (2, "channel"): 94,
+            (3, "channel"): 102,
+            (1, "mirror"): 4,
+            (1, "writeback"): 57,
+            (2, "writeback"): 82,
+            (3, "wcontrol"): 96,
+        }
+        for (stages, stage), count in transport_counts.items():
+            if stages == depth:
+                assert (
+                    f"select -assert-count {count} t:$check r:FLAVOR=assert %i"
+                    in scripts[stage]
+                )
+        # The connected grant theorem consumes only results established above.
+        # Snapshot facts come from the phase, queue and joint stages.
+        # The joint stage asserts all sixteen home premises before this consumer.
+        grant = scripts["grant"]
+        assert len(conversions["grant"]) == 3
+        assert conversions["grant"][0] == conversions[""][1]
+        baseline = formal_task_config("coherence_l1d_grant_line", "prove")["[script]"]
+        snapshot = next(
+            line
+            for line in baseline
+            if line.startswith("chformal -assert2assume c:p_snapshot")
+        ).replace("c:p_", "c:hart.p_")
+        assert conversions["grant"][1] == snapshot
+        joint_targets = next(
+            line for line in scripts[""] if line.startswith("chformal -assert -remove")
+        ).split()
+        assert set(snapshot.split()[2:]).issubset(joint_targets)
+        assert conversions["grant"][2] == (
+            "chformal -assert2assume c:*p_sc_grant_wb c:p_sc_atomic_probe "
+            "c:p_sc_checked_identity c:p_route_probe_format c:*p_route_l1d_*"
+        )
+        assert "select -assert-count 168 t:$check r:FLAVOR=assume %i" in grant
+        assert "select -assert-count 26 t:$check r:FLAVOR=assert %i" in grant
+        assert (
+            "select -assert-count 1 c:hart.p_grant_keeps_modified "
+            "t:$check %i r:FLAVOR=assert %i" in grant
+        )
         for profile, count in (
             ("atomic", 3),
             ("ordinary", 3),
