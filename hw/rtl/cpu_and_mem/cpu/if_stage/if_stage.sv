@@ -620,9 +620,10 @@ module if_stage #(
   end
   logic entry_protect;
   logic redirect_protect;
-  // Stable conditional branches in uncached code retain native instruction
-  // grouping. Cached branches favor realignment until recovery shows a changing
-  // path. Calls realign; return entries use the calling path's recovery state.
+  // Use the source PC's bare PMA class as a grouping hint, including under
+  // translation; this does not select the provider or certify a physical pair.
+  // The uncached class favors stable conditional grouping, the cached class
+  // favors recovered paths. Returns use the calling path's recovery state.
   assign entry_protect = (pred_ret_for_entry && call_recovery_q) ||
       (!pred_jump_for_entry && (pc_is_cached ? path_recovery_q :
           (!path_recovery_q)));

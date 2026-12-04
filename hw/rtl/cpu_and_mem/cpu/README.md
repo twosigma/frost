@@ -102,11 +102,13 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   Sequential fetch normally realigns at the last word of a 32-byte fetch
   line, supplying only `W` and stepping four bytes. Selected control-flow
   entries retain a complete first line to preserve useful instruction pairs.
-  Conditional branches in uncached code prefer a complete first line on a
-  stable path; branches in cached code prefer it after path recovery. Calls realign,
-  while return entries use the calling path's recovery state. Reset, traps
-  and instruction fences allow immediate realignment. This policy state is
-  speculative and does not certify response bytes.
+  The source PC's bare PMA class supplies a grouping hint, including under
+  translation: conditional branches in the uncached class prefer a complete
+  first line on a stable path; those in the cached class prefer it after path
+  recovery. Calls realign, while return entries use the calling path's recovery
+  state. Reset, traps and instruction fences allow immediate realignment.
+  This speculative hint neither selects the physical provider nor certifies
+  response bytes or virtual/physical pairing.
   A collapsed transfer that changes a boundary request from short to complete
   pulses `o_fetch_cached_retarget`, including a same-PC target, so the provider
   reloads its word-1 requirement. In strict uncached mode with
@@ -176,8 +178,8 @@ PD redirect, F1 validation resteer (served-word tag mismatch or false fast-BTB
 hit), hold when neither an F0 launch nor a collapsed-lead accept fires,
 spanning-branch BTB target completion, F0 or collapsed-lead fast-BTB taken
 prediction, then the sequential next window: the current word address plus
-eight bytes, or plus four bytes for a short line-end window after the entry
-line. F1's sequential resteer advances by the width it actually consumed,
+eight bytes, or plus four bytes for a short line-end window when the entry
+policy allows realignment. F1's sequential resteer advances by the width it actually consumed,
 including certified complete predicted windows. The sequential direction
 index uses that same increment; predicted history and RAS events retain their
 existing transfer and recovery owners.
