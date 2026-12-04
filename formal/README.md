@@ -155,8 +155,11 @@ Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
 run. The runner's default timeout is 40 minutes;
 `rs_payload_twin:bmc_operands` has 60 minutes. `csr_file:bmc` has 115 minutes,
-`csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 105 minutes,
-and `reorder_buffer:bmc` has 110 minutes.
+`csr_file:bmc_perf_off` has 95 minutes, `csr_file:vector_bmc` has 210 minutes,
+and `reorder_buffer:bmc` has 150 minutes. The latter retains every assertion
+at depth 12 and took 3,962 seconds in a container run of the registered
+empty-status implementation; its cover reached all 14 statements in 229
+seconds. The BMC allowance exceeds 2.2 times its measured runtime.
 The 75-minute ROB retirement successor job uses its measured plan plus
 10 minutes for setup. `rob_retire_successor:bmc` has a 60-minute runner
 allowance; its cover has a 40-minute runner allowance and a 5-minute SBY limit.
@@ -1196,9 +1199,10 @@ separate jobs. Head invariants includes run-hold, lemmas, translation reuse
 and their mutations. Composed reads contains write-port and arithmetic
 checks; composed stores contains store-to-walk ordering. Head preparation
 contains only unpublished preparation and its four mutations. FP forwarding
-has five wrapper tasks; its FIFO and routing job has four tasks, and its
-credit and service job has four. Each keeps the full 2,400-second runner
-allowance per task.
+and delivery partition the five wrapper tasks. Their BMC allowances are
+5,400 and 7,200 seconds; the three coverage tasks each retain the full
+2,400-second runner backstop. The FIFO/routing and credit/service jobs each
+have four tasks with a 2,400-second runner allowance per task.
 
 Loaded-host runs of `vec_vmu bmc` and `vec_unit_prepare write_port_bmc` took
 1,374 and 2,704 seconds. Their matching SBY and runner limits are 4,200 and
@@ -1363,7 +1367,7 @@ convention (b) budgets; their hang backstops are not summed as a job plan.
 | Memory management | 59 | 3,115 | 5,760 | 120 |
 | Load queue blocks | 78 | 2,690 | 5,040 | 105 |
 | Block proofs | 30 | 5,459 | 10,080 | 210 |
-| Other tasks | 328 | 6,670 | 11,040 | 230 |
+| Other tasks | 328 | 6,657 | 11,040 | 230 |
 
 The former combined floating-point and vector memory job recorded 8,253
 seconds for 65 cases, or 8,853 seconds with setup, under a 210-minute limit.
@@ -1504,8 +1508,9 @@ The resulting job budgets include the conservative setup allowance:
 The completion-mask update adds a mutation case to Block proofs. Its
 revised tracker pair took 92.84 seconds; reserve another 100 seconds for the
 whole pair plus the mutation's 180-second allowance above the updated
-4,397.92-second aggregate. Setup gives a 5,277.92-second bound, covered by
-2.2 times margin in 195 minutes. Fast tests require 12 wrapper cases,
+4,397.92-second aggregate. Setup gave an earlier 5,277.92-second bound
+that fit a 195-minute job with 2.2 times margin. The current 210-minute job
+retains the larger 5,458.57-second plan above. Fast tests require 12 wrapper cases,
 30 Block proofs cases (including the completion mutation), and six payload
 twin cases, with exclusive assignment and matching task allowances.
 The existing define-input declarations continue to cover these tasks; the
