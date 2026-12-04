@@ -2463,13 +2463,36 @@ ownership and residual jobs run the free-state PDR ownership and visibility
 checks separately. Their task limits are 120 and 225 minutes in jobs of 170
 and 300 minutes. Every formal job declares a budget convention, enforced by
 `test_atomic_proof_pairs_and_formal_shards` against the per-case records in
-`fixtures/ci_formal_budgets.json`. Every collected case needs a measurement record,
+`fixtures/ci_formal_budgets/`. Every collected case needs a measurement record,
 including cases in jobs that sum allowances. The former oversized L1D control
 and other-sector probe proofs use independent assertion groups at their
 original depths. `test_formal_control_partitions.py`
 checks their actual elaborated assertion unions against the original models,
 including identical assumptions and covers. See the formal guide for the
 per-group measurements and budgets.
+
+The formal budget fixture stores one named JSON record per file so independent
+task additions merge with ordinary Git. Add a file under
+`fixtures/ci_formal_budgets/measurements/<test-module>/` whose single key is the
+complete pytest node ID and whose value contains `seconds` and `source`:
+
+```json
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[example_prove]": {
+    "seconds": 10,
+    "source": "example-source"
+  }
+}
+```
+
+Name the file after the case, for example
+`test_run_formal/TestFormalVerification.test_formal.example_prove.json`.
+Reuse an existing source or add one named record in its own file under
+`fixtures/ci_formal_budgets/sources/`. Retained aggregate observations use one
+file per job under `fixtures/ci_formal_budgets/job_measurements/`.
+`ci_formal.load_formal_budgets()` assembles the same `sources`, `measurements`
+and `job_measurements` dictionaries used by the policy checks and rejects
+duplicate record keys across files. No shared index or merge driver is needed.
 
 ## Environment and output
 

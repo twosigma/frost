@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_next_same_bmc]": {
+    "seconds": 4.15,
+    "source": "ci-46807564232"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_s1_prove]": {
+    "seconds": 155.11,
+    "source": "ci-46807564232"
+  }
+}

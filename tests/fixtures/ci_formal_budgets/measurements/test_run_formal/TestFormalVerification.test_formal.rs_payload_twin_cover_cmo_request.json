@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_payload_twin_cover_cmo_request]": {
+    "seconds": 157.77,
+    "source": "ci-46749865194"
+  }
+}

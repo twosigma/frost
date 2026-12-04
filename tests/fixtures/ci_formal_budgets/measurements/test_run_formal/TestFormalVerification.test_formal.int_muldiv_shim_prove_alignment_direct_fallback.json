@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[int_muldiv_shim_prove_alignment_direct_fallback]": {
+    "seconds": 5.3,
+    "source": "ci-46098319719"
+  }
+}

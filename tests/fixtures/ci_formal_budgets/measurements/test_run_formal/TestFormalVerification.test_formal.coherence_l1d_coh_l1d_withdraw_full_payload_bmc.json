@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_withdraw_full_payload_bmc]": {
+    "seconds": 1626.53,
+    "source": "ci-46807564232"
+  }
+}

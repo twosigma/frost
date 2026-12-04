@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_slide256_cover]": {
+    "seconds": 123,
+    "source": "recorded-local"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_prove]": {
+    "seconds": 192.21,
+    "source": "local-current-main-649"
+  }
+}

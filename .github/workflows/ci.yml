@@ -1576,7 +1576,7 @@ jobs:
   # SymbiYosys formal verification. Every matrix row declares its convention:
   # allowances = summed runner limits + 600 s < 80% of the job timeout;
   # measured = recorded task costs + 600 s < 80%, with every task limit >= 2.2x.
-  # tests/fixtures/ci_formal_budgets.json records measurements and sources.
+  # tests/fixtures/ci_formal_budgets/ records measurements and sources.
   # The fast suite validates every selection, including mutations and tool checks.
   test-formal:
     name: Formal Verification (${{ matrix.shard }})

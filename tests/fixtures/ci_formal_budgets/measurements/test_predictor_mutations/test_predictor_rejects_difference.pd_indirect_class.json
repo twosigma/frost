@@ -1,0 +1,6 @@
+{
+  "tests/test_predictor_mutations.py::test_predictor_rejects_difference[pd_indirect_class]": {
+    "seconds": 5.88,
+    "source": "ci-46098319719"
+  }
+}
