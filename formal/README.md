@@ -1322,7 +1322,7 @@ convention (b) budgets; their hang backstops are not summed as a job plan.
 The frontend jobs use explicit per-task SBY limits, matched by the runner's
 `SBY_TASK_TIMEOUT_OVERRIDES_S`. The complete-window measurements below come
 from pinned-image runs on 2026-12-03; the other rows retain their recorded
-observations. The fixture `tests/fixtures/ci_formal_budgets.json` records the
+observations. The records under `tests/fixtures/ci_formal_budgets/` retain the
 source of each value. Every allowance retains at least 2.2 times its recorded
 measurement. The new width proof and cover run alongside the existing queue,
 predictor and ownership tasks.
@@ -1654,7 +1654,7 @@ The `if_prediction_walk_past` width tasks measure 49.06/50.72 seconds
 (proof/cover), 15.67/54.82 seconds in direct mode, and 6.22/12.23 seconds
 uncached (ceiling-rounded to 0.01 seconds as in the table above). Their proof
 allowances remain 60 seconds; cover allowances are 90, 150 and 60 seconds
-respectively. `tests/fixtures/ci_formal_budgets.json` records these
+respectively. The records under `tests/fixtures/ci_formal_budgets/` retain these
 measurements and source hashes; the fetch CI selectors include the width tasks.
 Every allowance exceeds 2.2 times its measured duration.
 
