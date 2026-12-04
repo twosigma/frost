@@ -631,6 +631,10 @@ workload. Qualification requires a whole-interrupt window bound below 0.5%
 and a bound per complete interrupt period at most 0.4%, reserving 20% for
 service variation across L38/L80/L160. See the program README for the measured
 reason for this schedule; it is not a fitted service parameter.
+The periodic executable now reports a firmware deadline-to-resume bound in
+`CAPTURE_DUTY`. Its checkpoints and accounting are included in the measured
+workload. Earlier executables with only `isr_cycles` cannot establish native
+whole-interrupt duty. Repetition groups separate the observation methods.
 Executing those schedules requires a DMA-capable model; the current model
 cannot predict the DMA cases. The scalar arithmetic is representative;
 replay the captured executable for instruction-exact comparisons.
