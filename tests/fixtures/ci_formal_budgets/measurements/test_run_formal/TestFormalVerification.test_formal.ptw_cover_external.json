@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[ptw_cover_external]": {
+    "seconds": 20.92,
+    "source": "ci-46749865194"
+  }
+}

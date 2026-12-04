@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vtype_tracker_prove]": {
+    "seconds": 2.09,
+    "source": "ci-46807564232"
+  }
+}

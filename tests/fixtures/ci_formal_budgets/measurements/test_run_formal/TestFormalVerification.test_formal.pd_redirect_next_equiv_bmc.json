@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_redirect_next_equiv_bmc]": {
+    "seconds": 1.02,
+    "source": "ci-46098319719"
+  }
+}

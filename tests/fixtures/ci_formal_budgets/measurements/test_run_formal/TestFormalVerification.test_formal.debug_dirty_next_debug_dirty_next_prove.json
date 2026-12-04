@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[debug_dirty_next_debug_dirty_next_prove]": {
+    "seconds": 0.82,
+    "source": "ci-46098319719"
+  }
+}

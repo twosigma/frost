@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_replace_select_bmc16]": {
+    "seconds": 58.61,
+    "source": "ci-46098319719"
+  }
+}

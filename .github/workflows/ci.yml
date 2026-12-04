@@ -1576,7 +1576,7 @@ jobs:
   # SymbiYosys formal verification. Every matrix row declares its convention:
   # allowances = summed runner limits + 600 s < 80% of the job timeout;
   # measured = recorded task costs + 600 s < 80%, with every task limit >= 2.2x.
-  # tests/fixtures/ci_formal_budgets.json records measurements and sources.
+  # tests/fixtures/ci_formal_budgets/ records measurements and sources.
   # The fast suite validates every selection, including mutations and tool checks.
   test-formal:
     name: Formal Verification (${{ matrix.shard }})
@@ -1619,7 +1619,7 @@ jobs:
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
               coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
-              coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_grant_routes or
+              coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_home_serial or coherence_grant_routes or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx) or
               coherent_hart_cache or coherent_cpu or coherence_dma_ingress or
               coherence_home_completions)) or
@@ -1969,8 +1969,19 @@ jobs:
             timeout_minutes: 40
           - shard: Coherence grant ownership
             budget_convention: allowances
-            pytest_filter: coherence_l1d_grant
+            pytest_filter: coherence_l1d_grant and not coherence_l1d_grant_line
             timeout_minutes: 90
+          # The combined-feature grant theorem: three dependent inductions and
+          # three covers on the 64-byte model, and three inductions on the
+          # 32-byte model.
+          - shard: Coherence grant line ownership
+            budget_convention: allowances
+            pytest_filter: coherence_l1d_grant_line and not _32
+            timeout_minutes: 165
+          - shard: Coherence grant line ownership 32
+            budget_convention: allowances
+            pytest_filter: coherence_l1d_grant_line and _32
+            timeout_minutes: 110
           - shard: Coherence grant histories
             budget_convention: allowances
             pytest_filter: coherence_grant_history and (pair_ or upper_zero_ or arrival_)
@@ -2003,13 +2014,21 @@ jobs:
             budget_convention: allowances
             pytest_filter: coherence_home_grant or coherence_grant_routes
             timeout_minutes: 150
+          - shard: Coherence home atomic serialization
+            budget_convention: allowances
+            pytest_filter: coherence_home_serial
+            timeout_minutes: 40
+          - shard: Coherence L1D home premises
+            budget_convention: measured
+            pytest_filter: coherence_l1d_home
+            timeout_minutes: 105
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
             budget_convention: measured
             pytest_filter: >-
               axi_coherent_bridge or
-              (coherence_l1d and not (coherence_l1d_grant or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
+              (coherence_l1d and not (coherence_l1d_grant or coherence_l1d_home or _twin or coh_l1d_stream_bmc or coh_l1d_stream_hold_bmc or coh_l1d_stream_free or
               coh_l1d_stream_outlier_prove or coh_l1d_stream_owned_cover or coh_l1d_stream_prefetch_cover or coh_l1d_turn_cover or
               coh_l1d_control_ or coh_l1d_multi_bmc or coh_l1d_multi_hold_bmc or
               coh_l1d_multi_atomic_bmc or coh_l1d_multi_store_bmc or
@@ -2195,15 +2214,21 @@ jobs:
             budget_convention: measured
             pytest_filter: rs_payload_twin and not rs_payload_twin_bmc_operands
             timeout_minutes: 304
-          # The vector CSR state, the vector memory unit and the vtype tracker:
-          # sized by measured plan (convention b): measured tasks plus ten
+          # The vector CSR BMC has a 210-minute allowance and its own job.
+          - shard: Vector CSR state
+            budget_convention: allowances
+            pytest_filter: csr_file_vector_bmc
+            timeout_minutes: 280
+          # Vector CSR covers, the memory unit, legality and the vtype tracker.
+          # Sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
           # task's limit at least 2.2 times its measured time (vec_vmu:bmc has
-          # a 50-minute limit); new vector proofs join them.
+          # a 70-minute limit); new vector proofs join them.
           - shard: Vector
             budget_convention: measured
             pytest_filter: >-
-              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
+              (csr_file_vector and not csr_file_vector_bmc) or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker
             timeout_minutes: 158
           # The line client link proofs and matching per-configuration covers,
           # sized by summed task allowances plus ten minutes of setup below 80%
@@ -2251,8 +2276,14 @@ jobs:
             budget_convention: measured
             pytest_filter: >-
               (tlb or imsic or aplic or immu or dmmu) and not
-              (ids2047 or coherence_ or coherent_ or _twin)
+              (ids2047 or coherence_ or coherent_ or _twin or dmmu_ppn_equiv)
             timeout_minutes: 120
+          # Convention a: 2,700 seconds of task allowances plus 600 seconds
+          # of setup fit below 80% of the 75-minute job.
+          - shard: Data address equivalence
+            budget_convention: allowances
+            pytest_filter: dmmu_ppn_equiv
+            timeout_minutes: 75
           # The load queue's own proofs and port-1 AMO mutation checks, split
           # into two jobs sized by summed task allowances plus ten minutes of
           # setup below 80% of each limit (202 minutes including mutations in
@@ -2289,7 +2320,7 @@ jobs:
           - shard: Fetch queue and walk-past
             budget_convention: allowances
             pytest_filter: if_prediction_walk_past or fetch_parcel_queue
-            timeout_minutes: 180
+            timeout_minutes: 255
           - shard: Fetch provider and backing BTB
             budget_convention: allowances
             pytest_filter: fetch_shadow_capture or (backing_btb and not _twin)
@@ -2297,7 +2328,7 @@ jobs:
           - shard: Frontend and predictor
             budget_convention: allowances
             pytest_filter: predictor_fetch_contract or test_predictor_mutations
-            timeout_minutes: 150
+            timeout_minutes: 165
           # Four tasks at 600 seconds plus 600 seconds of setup fit below
           # 80% of this job's allowance.
           - shard: Fetch error ownership
@@ -2338,6 +2369,12 @@ jobs:
             budget_convention: allowances
             pytest_filter: fp_forward_wake_slot2_
             timeout_minutes: 165
+          # All-output integer station induction and reachability.
+          # Task allowances plus setup use 55 of the job's 75 minutes.
+          - shard: Integer issue equivalence
+            budget_convention: allowances
+            pytest_filter: rs_int_equiv
+            timeout_minutes: 75
           # Packed mask executor assertions and reachability at VLEN 128.
           # Fifteen minutes of task allowances plus ten for setup use 71.4%.
           - shard: Vector mask logic
@@ -2370,7 +2407,7 @@ jobs:
           - shard: Other tasks
             budget_convention: measured
             pytest_filter: >-
-              not (zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
+              not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or
               coherence_ or coherent_ or _twin or csr_file_vector or
               vec_lmul_legality or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or line_client_link or ptw or
               tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or

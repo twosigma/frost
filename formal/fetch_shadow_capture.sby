@@ -52,12 +52,12 @@ shadow: select -assert-count 3 t:$check r:FLAVOR=cover %i
 direct: select -assert-count 18 t:$check r:FLAVOR=assert %i
 direct: select -assert-count 5 t:$check r:FLAVOR=cover %i
 
-paircached: select -assert-count 12 t:$check r:FLAVOR=assert %i
-pairdirect: select -assert-count 16 t:$check r:FLAVOR=assert %i
-pairuncached: select -assert-count 12 t:$check r:FLAVOR=assert %i
-paircached: select -assert-count 5 t:$check r:FLAVOR=assume %i
-pairdirect: select -assert-count 5 t:$check r:FLAVOR=assume %i
-pairuncached: select -assert-count 5 t:$check r:FLAVOR=assume %i
+paircached: select -assert-count 13 t:$check r:FLAVOR=assert %i
+pairdirect: select -assert-count 17 t:$check r:FLAVOR=assert %i
+pairuncached: select -assert-count 13 t:$check r:FLAVOR=assert %i
+paircached: select -assert-count 6 t:$check r:FLAVOR=assume %i
+pairdirect: select -assert-count 6 t:$check r:FLAVOR=assume %i
+pairuncached: select -assert-count 6 t:$check r:FLAVOR=assume %i
 pair: select -assert-count 8 t:$check r:FLAVOR=cover %i
 
 [files]

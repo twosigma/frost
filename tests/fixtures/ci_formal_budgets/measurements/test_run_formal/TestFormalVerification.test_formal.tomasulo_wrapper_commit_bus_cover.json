@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_commit_bus_cover]": {
+    "seconds": 84.86,
+    "source": "ci-46098319719"
+  }
+}

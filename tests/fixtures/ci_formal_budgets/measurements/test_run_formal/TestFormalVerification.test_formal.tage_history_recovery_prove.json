@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tage_history_recovery_prove]": {
+    "seconds": 6.04,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,9 +1,28 @@
 {
   "benchmark": "coremark",
-  "test": "coremark",
+  "instruction_stream": {
+    "artifacts": {
+      "sw.bin_sha256": "d302c201b8c51254daa87617b5274564785d57b7d13c2171d249183feaa26abd",
+      "sw.elf_sha256": "0057d9d36f71d0a4127d778d160641e844aa7a910ff777fb89ccfcf63a475375"
+    },
+    "benchmark": "coremark",
+    "instructions": 226801,
+    "memory_tier": "bram",
+    "rtl_commit": "200f339eaf5996a5510cf4e0d96adbd4c22e576c",
+    "run_number": 1,
+    "schema": "frost-instructions-v1",
+    "sha256": "bb0ee652c46d5fe32bc903f53c977bb65ea1c1a49f2b27953b42f4ad102a61f6",
+    "start_pc": 23684,
+    "stop_pc": 23688
+  },
+  "ipc_delta": 0.053742731795377585,
+  "ipc_tolerance": 0.1,
   "memory_tier": "bram",
-  "model_workload": "coremark_bram",
-  "model_seed": 11,
+  "model": {
+    "cycles": 190556,
+    "ipc": 1.1902065534541026,
+    "retired_uops": 226801
+  },
   "model_config": {
     "l0_cache_depth": 512,
     "local_load_pipeline_cycles": 8,
@@ -14,51 +33,32 @@
     "local_load_pipeline_cycles": "RTL dependent BRAM alias chase: 8026 cycles / 800 loads (10 per load), minus 2 cycles of soc_top.sv fast_bram port service; residual stages do not hold the local port.",
     "soc.local_turnaround_cycles": "RTL soc_top.sv local_resp_valid handshake changes local_state_q from 3 to 0 before the next local_ready acceptance."
   },
+  "model_seed": 11,
+  "model_workload": "coremark_bram",
+  "replay_sources": {
+    "fetch_frontend.py": "163cc791719d4b3afb441d506f7894a1fd261ecb26c4948e18bd5446cc401528",
+    "frost_perf_model.py": "bb347664d1a459b22e743f4209c6ecf47cb50d6d66ea7f5f1786f46bbeb109d3",
+    "instruction_stream.py": "5af08375e1d94aa83a9c54d6992149a93f88bde4ec003dae58e7d2879f26f932"
+  },
   "required_events": [
     "dispatch",
     "retire",
     "axi_request",
     "axi_response"
   ],
-  "ipc_tolerance": 0.1,
   "rtl": {
     "commit": "200f339eaf5996a5510cf4e0d96adbd4c22e576c",
     "cycles": 200797,
-    "retired_uops": 226801,
     "dispatched_uops": 239424,
-    "ipc": 1.1295039268514968,
     "event_counts": {
       "axi_request": 11674,
       "axi_response": 11673,
       "dispatch": 139422,
       "meta": 1,
       "retire": 128459
-    }
-  },
-  "model": {
-    "cycles": 190556,
-    "retired_uops": 226801,
-    "ipc": 1.1902065534541026
-  },
-  "ipc_delta": 0.053742731795377585,
-  "instruction_stream": {
-    "sha256": "bb0ee652c46d5fe32bc903f53c977bb65ea1c1a49f2b27953b42f4ad102a61f6",
-    "schema": "frost-instructions-v1",
-    "benchmark": "coremark",
-    "rtl_commit": "200f339eaf5996a5510cf4e0d96adbd4c22e576c",
-    "memory_tier": "bram",
-    "start_pc": 23684,
-    "stop_pc": 23688,
-    "run_number": 1,
-    "artifacts": {
-      "sw.elf_sha256": "0057d9d36f71d0a4127d778d160641e844aa7a910ff777fb89ccfcf63a475375",
-      "sw.bin_sha256": "d302c201b8c51254daa87617b5274564785d57b7d13c2171d249183feaa26abd"
     },
-    "instructions": 226801
+    "ipc": 1.1295039268514968,
+    "retired_uops": 226801
   },
-  "replay_sources": {
-    "fetch_frontend.py": "163cc791719d4b3afb441d506f7894a1fd261ecb26c4948e18bd5446cc401528",
-    "frost_perf_model.py": "59cf82ba4ea0827a758f2c268d2ef23acbf27ad4c9c1c66ae2bd25e8e6b94198",
-    "instruction_stream.py": "5af08375e1d94aa83a9c54d6992149a93f88bde4ec003dae58e7d2879f26f932"
-  }
+  "test": "coremark"
 }

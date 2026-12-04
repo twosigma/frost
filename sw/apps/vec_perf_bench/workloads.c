@@ -576,6 +576,22 @@ static NOINLINE void popcount_v(void)
 {
     popcount_u64_rvv(output.u64, (const uint64_t *) a64, N);
 }
+
+/* Expose aliases without changing the compiler's original callback layout.
+ * Strong string callbacks live in the appended section. The linker retains
+ * these original slots through their layout aliases. */
+__asm__(".weak compare_v, strlen_v, strchr_v, strcpy_v\n"
+        ".globl compare_v_layout, strlen_v_layout, strchr_v_layout, strcpy_v_layout\n"
+        ".set compare_v_layout, compare_v\n"
+        ".set strlen_v_layout, strlen_v\n"
+        ".set strchr_v_layout, strchr_v\n"
+        ".set strcpy_v_layout, strcpy_v\n"
+        ".globl vstr_text, vstr_equal_text, vstr_output, vstr_length\n"
+        ".set vstr_text, text\n"
+        ".set vstr_equal_text, equal_text\n"
+        ".set vstr_output, output\n"
+        ".set vstr_length, length\n");
+
 unsigned bench_workloads(void)
 {
     for (size_t i = 0; i < N; i++) {

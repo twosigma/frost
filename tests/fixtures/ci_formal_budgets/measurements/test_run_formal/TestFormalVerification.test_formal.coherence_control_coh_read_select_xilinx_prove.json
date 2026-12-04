@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_read_select_xilinx_prove]": {
+    "seconds": 39.88,
+    "source": "ci-46749865194"
+  }
+}

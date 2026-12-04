@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_prefetch_pause_pf_pause_prove]": {
+    "seconds": 3.62,
+    "source": "ci-46098319719"
+  }
+}

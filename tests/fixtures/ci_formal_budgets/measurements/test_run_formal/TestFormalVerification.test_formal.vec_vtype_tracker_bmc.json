@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vtype_tracker_bmc]": {
+    "seconds": 12.87,
+    "source": "ci-46807564232"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_probe_launch]": {
+    "seconds": 85.95,
+    "source": "ci-46807564232"
+  }
+}

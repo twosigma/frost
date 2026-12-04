@@ -1,0 +1,6 @@
+{
+  "tests/test_lq_port1_amo_mutations.py::test_lq_port1_amo_prove_rejects_dropped_fence": {
+    "seconds": 8.94,
+    "source": "ci-46098319719"
+  }
+}

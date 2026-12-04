@@ -14,12 +14,46 @@
 
 """Validate every formal job's declared resource convention."""
 
+import json
 import math
 from dataclasses import dataclass
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 SETUP_SECONDS = 600
+FORMAL_BUDGET_DIR = Path(__file__).with_name("fixtures") / "ci_formal_budgets"
+
+
+def load_formal_budgets(directory: Path = FORMAL_BUDGET_DIR) -> dict[str, Any]:
+    """Assemble the budget dictionary from one named record per JSON file.
+
+    Separate files let independent additions merge with ordinary Git. Keep the
+    existing sources, measurements and job_measurements mapping for callers.
+    Reject duplicate names rather than silently replacing another file's data.
+    """
+    fixture: dict[str, Any] = {}
+    for section in ("sources", "measurements", "job_measurements"):
+        section_dir = directory / section
+        if not section_dir.is_dir():
+            raise FileNotFoundError(section_dir)
+        records: dict[str, Any] = {}
+        for path in sorted(section_dir.rglob("*.json")):
+            record = json.loads(path.read_text())
+            if (
+                not isinstance(record, dict)
+                or len(record) != 1
+                or not isinstance(next(iter(record.values())), dict)
+            ):
+                raise ValueError(f"{path}: expected exactly one named record object")
+            name = next(iter(record))
+            if name in records:
+                raise ValueError(f"{path}: duplicate {section} record {name!r}")
+            records.update(record)
+        if not records and section != "job_measurements":
+            raise ValueError(f"{section_dir}: no budget records")
+        fixture[section] = records
+    return fixture
 
 
 @dataclass(frozen=True)
@@ -46,8 +80,8 @@ def check_formal_shard_budgets(
     Convention ``allowances`` sums runner limits, including preprocessing and
     mutation subprocesses. Convention ``measured`` sums recorded task costs.
     Both reserve 600 seconds and stay strictly below 80% of the job timeout.
-    Every recorded measurement, under either convention, needs a 2.2x margin
-    in both the runner and any inner SBY timeout.
+    Every selected task needs a recorded measurement under either convention,
+    with a 2.2x margin in both the runner and any inner SBY timeout.
     """
     errors: list[str] = []
     names = [row["shard"] for row in shards]
@@ -59,6 +93,11 @@ def check_formal_shard_budgets(
     if set(limits) != set(nodes):
         errors.append("every selected formal case needs exactly one task allowance")
     measurements = fixture["measurements"]
+    for node in sorted(set(nodes) - set(measurements)):
+        errors.append(
+            f"{node}: missing measurement; add a record with seconds and source "
+            "under tests/fixtures/ci_formal_budgets/measurements/"
+        )
     if extra := set(measurements) - set(nodes):
         errors.append(f"stale formal measurements: {sorted(extra)}")
     job_measurements = fixture.get("job_measurements", {})
@@ -119,9 +158,7 @@ def check_formal_shard_budgets(
                 errors.append(f"{name}: {node} allowance plus setup exceeds the job")
             if convention == "allowances":
                 total += limit.runner_s
-            elif node not in measured_s:
-                errors.append(f"{name}: missing measurement for {node}")
-            else:
+            elif node in measured_s:
                 total += measured_s[node]
         if name in job_measurements:
             record = job_measurements[name]

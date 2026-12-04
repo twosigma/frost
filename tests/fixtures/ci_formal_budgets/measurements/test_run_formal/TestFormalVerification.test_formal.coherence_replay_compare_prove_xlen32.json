@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_replay_compare_prove_xlen32]": {
+    "seconds": 169.73,
+    "source": "ci-46098319719"
+  }
+}

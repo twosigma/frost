@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_cut_cover]": {
+    "seconds": 64.64,
+    "source": "local-sby-additions"
+  }
+}
