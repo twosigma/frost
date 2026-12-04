@@ -23,6 +23,7 @@ regression run [natively](../fpga/README.md#hardware-regression) instead.
 | [`test_testrig.py`](#test_testrigpy) | Random instruction sequences against the Sail RISC-V model, one instruction at a time (TestRIG) |
 | [`test_run_yosys.py`](#test_run_yosyspy) | Portable and Xilinx synthesis |
 | [`test_yosys_equivalence.py`](#test_yosys_equivalencepy) | Portable and yosys-slang equivalence |
+| [`yosys_slang_equiv.py`](#automatic-frontend-equivalence) | Changed-module and scheduled synthesis frontend comparison |
 | [`test_run_formal.py`](#test_run_formalpy) | Formal proofs |
 | [`net10g/`](net10g/README.md) | Standalone Ethernet MAC/PCS simulation and synthesis |
 
@@ -2214,6 +2215,138 @@ directory to keep the files at a chosen path. CI uploads the scripts, logs
 and witnesses from the generic shard. Each frontend has 900 seconds to
 elaborate. Each memory lowering has 180 seconds and each proof has 420 seconds.
 
+### Automatic frontend equivalence
+
+The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
+compares `read_verilog -sv` and `read_slang` before technology mapping. It
+runs for pushes to `main`, pull requests labeled `run-ci`, manual dispatches,
+and a complete pass every Sunday at 04:23 UTC. Pushes compare against the
+previous commit; pull requests compare against their base's merge ancestor.
+The checker selects modules whose source changed, their descendants and
+integration ancestors, including every elaborated parameter variant.
+Ancestors check port conversions affected by child declarations. Package,
+include, filelist, ASIC configuration and checker changes require a complete
+pass. A change with no RTL inputs selects no proofs. Manual and scheduled
+runs always select the complete inventory.
+
+`tests/yosys_slang_equiv.py` elaborates `platform_top` twice for each view:
+
+| View | Defines and top parameters |
+| --- | --- |
+| Generic synthesis | `SYNTHESIS`, default parameters |
+| Widest synthesis aperture | Generic view with `FROST_DDR_CAPACITY_LOG2_BYTES=37`, matching the PA-width synthesis job |
+| Xilinx synthesis | `SYNTHESIS`, `FROST_XILINX_PRIMS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0` |
+| ASIC synthesis | `SYNTHESIS`, `FROST_SRAM_MACROS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0`, `L2_CACHE_BYTES=262144` |
+| Vector synthesis | `SYNTHESIS`, `VECTOR=1`, `VLEN=256`; includes FP16, FP32 and FP64 FMA instances |
+
+Both readers see `YOSYS`, as native `read_verilog` defines it implicitly.
+The native path uses the production sv2v conversion for the NIC and MAC;
+that conversion receives `SYNTHESIS` and the view's defines, without `YOSYS`.
+Slang reads their original SystemVerilog with `YOSYS` defined. Native Xilinx
+reads use Yosys's primitive library as opaque cells; slang uses the typed
+interfaces. SRAM macro pins come from the ASIC flow's Liberty files for both readers; their
+behavioral simulation models are excluded. Each opaque cell's
+effective parameters, including LUT initialization, must agree on every
+instance. Slang receives an explicit
+`string'` conversion only at the three RAM wrappers' `$readmemh` filename
+arguments: its importer rejects their packed filename parameters without
+that conversion. The initial blocks and circuit expressions remain in the
+comparison. Source line directives preserve the original file identities.
+
+Preparation saves both complete RTLIL designs, hierarchy metadata and native
+parameter records. It walks both instance graphs together, rejecting added,
+missing or differently typed children, and selects each reachable module
+pair once. Proof jobs copy those exact specializations and expose every
+direct child's ports. Exact child paths match first. Differing paths may
+match after removing unindexed anonymous `genblkN` scope components, as
+needed for the readers' different nesting of chained generate `else if`
+branches. Loop indices and instance names remain intact; missing or
+ambiguous matches fail. Normalized paths must also avoid the canonical
+paths of siblings already matched by exact path. The inventory records each
+cell rename, which is applied before exposing child ports. Module identities,
+effective parameters and every child connection are still checked. Vendor
+primitive and SRAM library cells are external boundaries; their interfaces are compared.
+The synthesis-empty AXI protocol
+monitors must contain no cells or processes and have only input ports in
+both designs. Their instances are omitted from parent proofs because they
+have no synthesized behavior. Other black boxes fail preparation.
+
+Memories with identical names, dimensions, port semantics and initial contents
+stay symbolic. Their read words become shared arbitrary inputs; every read
+address and control, write address, data, mask and clock becomes a compared
+output. Disabled writes mask their data and addresses; clocks on asynchronous
+ports are ignored. Active synchronous clocks are always compared. Matching
+initial contents establish the memory relation, and matching
+transactions preserve it. This avoids expanding large FIFO or cache arrays
+into individual state bits. `memory_share -nosat -nowiden` merges duplicate
+reads and compatible byte writes while preserving array dimensions. Independent
+ports are aligned by shared address or clock names only when no priority,
+forwarding, collision or wide-port relationships would be reordered. Read
+and write route mutations verify this alignment. Different layouts use
+explicit memory mapping, including the banked-scalar alias described above.
+Aliases also relate ascending unpacked arrays packed into wider words by
+slang, preserving the bits within each element. These aliases propose a
+state relation whose initial values and complete next-state functions must
+still agree. Memory regressions check read and write addresses, write data
+and enable, clocks and initial contents.
+
+The proof uses the state and initialization checks described above, then
+`equiv_make`, `equiv_simple -undef`, and `equiv_status -assert` on the
+combinational transition model. Next-state data uses groups of at most 32
+bits so unrelated registers do not form one large solver query. Every paired
+state bit remains compared. This avoids multiplication-heavy Boolean
+preprocessing and needs no temporal induction or reset reachability
+assumption. When every equivalence cell proves, the transition is equivalent.
+Otherwise a SAT miter checks every observable output and paired next-state bit
+with undefined-bit tracking. It proves one output group at a time, selecting
+its complete input cone and the generated defined-input assumptions. Every
+comparison must report a completed proof; `observations.json` maps groups
+back to the original ports. This fallback permits different internal wires
+without accepting a different transition. Neither proof attempt performs
+Boolean technology mapping. Do not add `equiv_simple -short`: the signed
+FMA regression passes incorrectly with that option in the pinned tool.
+Unsupported state layouts, mismatched initialization, tool errors and
+timeouts fail the job.
+
+Each source view has its own matrix, with at most eight module variants per
+job and pages of at most 256 jobs. Each extraction, collection and optional
+memory mapping has 180 seconds. The ordinary equivalence attempt has 180
+seconds and the SAT fallback has 600 seconds. The eight variants' complete
+allowances plus 600 seconds for setup total 15,480 seconds, below 80% of the
+360-minute job limit. Preparation allows 900 seconds for each conversion
+and reader, plus one SRAM pin import: sixteen allowances plus setup total
+15,000 seconds, below 80% of its 330-minute limit. Every Yosys process and
+its children have a 14,000,000,000-byte address-space ceiling; timeout cleanup
+terminates the whole subprocess group. All jobs use standard `ubuntu-26.04` runners.
+
+For a representative local run, use a new output directory:
+
+```bash
+./scripts/frost.py run python3 tests/yosys_slang_equiv.py prepare \
+  --directory tests/sim_build/frontend-sample --view vector --only vec_fma
+./scripts/frost.py run python3 tests/yosys_slang_equiv.py prove \
+  --directory tests/sim_build/frontend-sample --view vector \
+  --cases '["<id from vector/inventory.json>"]'
+./scripts/frost.py run pytest tests/test_yosys_slang_equiv.py -m synthesis -v
+```
+
+The regression tests restore the original signed FMA clamp, both vector
+executor `~16'(...)` masks and the JALR `~XLEN'(1)` mask in scratch sources.
+Each restored spelling must fail; each corrected spelling must pass.
+FMA and JALR use the actual modules; the 16-bit test isolates both pending
+executor expressions in a small cut. The local receipt also checks the full
+pending executor, with its real child interfaces, corrected and reverted.
+The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the
+completed representative stages and peak memory. A fast test requires
+at least 2.2 times every recorded duration in its process limit. Refresh
+these receipts from hosted results as coverage grows.
+The receipts include complete preparation in all five views and sample
+proofs covering every ASIC variant requiring generate-path normalization.
+
+Production inventories, exact proof scripts, logs and result records are
+uploaded as workflow artifacts. Local validation samples modules rather
+than running the complete scheduled inventory.
+
 ### `test_run_formal.py`
 
 See the [formal guide](../formal/README.md) for the targets, what each one
@@ -2652,7 +2785,9 @@ request's run checks out. Adding any other label starts a run of each workflow
 in which only its job selection runs. Adding a label again cancels the
 workflow's run in progress on the pull request. To run again after a later
 push, remove the label and add it again, or start a manual run of the workflow
-on the branch. Pushes to `main` run regular CI and the ASIC flow's
+on the branch. The separate [frontend equivalence workflow](../.github/workflows/yosys-equivalence.yml)
+also follows `run-ci` and checks changed modules, with a scheduled complete
+pass. Pushes to `main` run regular CI and the ASIC flow's
 synthesis and floorplanning. `./scripts/frost.py check` runs the Lint
 and Fast Python Tests jobs locally.
 
@@ -2670,6 +2805,7 @@ and Fast Python Tests jobs locally.
 | Vector RTL | [Native shards](#generated-vector-programs-in-ci) |
 | TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`. The first job also replays the saved counterexamples and runs `--crypto 50`, `--svinval 50`, `--sscofpmf`, and `--wfi` |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
+| Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | Formal verification | The jobs cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. The L1D scripted and free control checks, the four-way hit-port array check, the two stream payload checks, the ownership covers and the grant turn cover have dedicated jobs. The hart maintenance job groups its two hart proofs with the store-free L1D control BMC and the independent stream payload proof. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow, which a newer push to `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |

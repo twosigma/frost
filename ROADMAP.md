@@ -127,12 +127,19 @@ one-way home model with three completions, two engines and two fills; reset
 covers exercise both rules for every identity. The eight-endpoint same-sector
 SC/write-back exclusion, which `coherence_sc_wa` proves for one endpoint only,
 and the composition of these facts through delayed links remain open. Thus
-the L1D-side premises are not yet fully discharged. Four-way replacement and
-32-byte home lines are outside the unbounded grant-ownership proofs
-too. With 32-byte home lines the combined model's snapshot induction fails at
-`p_snap_op_wb_2`, where the look-ahead holds a `cbo.zero` twin record whose
-sector a live write-back holds; a bounded run from reset should decide whether
-that state is reachable before any lemma is added for it.
+the L1D-side premises are not yet fully discharged. Four-way replacement is
+outside them too. The earlier 32-byte home-line snapshot induction failure at
+`p_snap_op_wb_2` was a reset-reachable bug in `coherence_l1d`
+(`look_snapshot_valid_q` and `look_valid_q` were not invalidated on
+`store_twin_alloc`, letting look-ahead select a `cbo.zero` twin using stale
+conflict bits behind a live write-back); it is now fixed for 32-byte home lines
+while leaving 64-byte builds unchanged, covered by the
+`cbo_zero_twin_waits_for_live_writeback` regression in
+`verif/cocotb_tests/cache/test_coherence_cbo_zero.py`, and closed by the
+32-byte unbounded induction chain (`owned_prove_32`, `snapshot_prove_32`,
+`prove_32`) in `formal/coherence_l1d_grant_line.sby` (same eight-endpoint,
+one-way standalone geometry without four-way replacement, delayed links, or
+home composition).
 
 Unbounded proofs of the remaining eight-endpoint L1D control checks,
 including the hit path's slot and answer checks and the prefetch acquisition
