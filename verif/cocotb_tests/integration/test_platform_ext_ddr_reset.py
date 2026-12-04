@@ -398,13 +398,12 @@ def _window_program(write: bool) -> list[int]:
     # Load from the external window and report the byte through UART.
     # The write case first stores 0x5a at offset 8 and loads it back.
     base, value, uart = 5, 6, 7
-    words = [enc_lui(base, 0x40024)]
+    words = [enc_lui(base, 0x40024), enc_lui(uart, 0x40000)]
     if write:
         words.extend((enc_i(0x5A, 0, 0, value), enc_s(value, base, 3, 8)))
     words.extend(
         (
             enc_i_load(8 if write else 0, base, 3, value),
-            enc_lui(uart, 0x40000),
             enc_s(value, uart, 0, 0),
             enc_j(0, 0),
         )
