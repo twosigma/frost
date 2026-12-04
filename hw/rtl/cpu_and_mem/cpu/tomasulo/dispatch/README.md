@@ -44,6 +44,12 @@ at most one checkpoint. When slot 2 is the branch,
 `o_checkpoint_save_for_slot2` tells the RAT to include slot 1's same-cycle
 rename in the snapshot.
 
+The bundle combines both slots' requests before checking the LQ, SQ and
+checkpoint resource. For each queue, the plain full flag blocks either
+requester, while the full-for-two flag blocks a pair of requesters. The
+standalone slot checks remain available for stall reporting and the admission
+equivalence checks.
+
 With the decoded queue (the default), cpu_ooo sets `SLOT2_VALID_FROM_BUNDLE`,
 and dispatch takes slot 2's presence from the bundle's `is_real` bit (a real
 instruction rather than a bubble) instead of `i_valid_2`. The queue drives

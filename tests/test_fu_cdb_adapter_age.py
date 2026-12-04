@@ -70,5 +70,52 @@ def test_completion_age_matches_extended_subtraction(
         text=True,
         timeout=60,
     )
+    (tmp_path / "adapter_age.log").write_text(result.stdout + result.stderr)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SUCCESS" in result.stdout, result.stdout
+
+
+def test_offhead_older_matches_wrapped_subtraction(tmp_path: Path) -> None:
+    """Check each ROB entry's production hazard predicate for every tag and head."""
+    yosys = shutil.which("yosys")
+    if yosys is None:
+        pytest.skip("Yosys is required for the combinational equivalence proof")
+    source = (ROOT / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv").read_text()
+    functions = re.findall(
+        r"function automatic logic is_younger\(.*?endfunction", source, re.S
+    )
+    predicates = re.findall(r"j_older\s*=\s*([^;]+);", source)
+    assert len(functions) == len(predicates) == 1
+    harness = tmp_path / "offhead_age.sv"
+    harness.write_text(
+        "module offhead_age(input logic [riscv_pkg::ReorderBufferTagWidth-1:0] "
+        "j, ov_tag_q, head_tag_q);\n"
+        "localparam TagW = riscv_pkg::ReorderBufferTagWidth;\n"
+        + functions[0]
+        + "\nlogic j_older;\nassign j_older = "
+        + predicates[0]
+        + ";\nlogic [TagW-1:0] j_age, ov_age;\n"
+        "assign j_age = j - head_tag_q;\n"
+        "assign ov_age = ov_tag_q - head_tag_q;\n"
+        "always_comb assert (j_older == (j_age < ov_age));\nendmodule\n"
+    )
+    script = tmp_path / "offhead_age.ys"
+    script.write_text(
+        f"read_verilog -formal -sv {ROOT}/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv {harness}\n"
+        "prep -top offhead_age -flatten\n"
+        "select -assert-count 1 t:$check r:FLAVOR=assert %i\n"
+        "select -assert-none t:$check r:FLAVOR=assume %i\n"
+        "select -clear\n"
+        "chformal -lower\n"
+        "sat -verify -prove-asserts -show-inputs\n"
+    )
+    result = subprocess.run(
+        [yosys, "-Q", "-T", "-s", str(script)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    (tmp_path / "offhead_age.log").write_text(result.stdout + result.stderr)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SUCCESS" in result.stdout, result.stdout

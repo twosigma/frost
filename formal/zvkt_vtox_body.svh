@@ -82,19 +82,15 @@
   assign ov_accept = (ov_state_q == OV_IDLE) && !i_rob_empty &&
       !flush_spec_d1_q && !i_flush_en && (|ov_pend_q);
 
-  // Older-ROB hazard check for the selected tag (pure flop inputs, aligned
-  // power-of-two register-group membership without subtractors).
-  logic [TagW-1:0] ov_age;
+  // Compare tags in circular ROB order directly. Register-group membership
+  // uses aligned power-of-two groups from the same registered metadata.
   logic [RobDepth-1:0] ov_rob_blk;
   logic ov_older_rob_hazard;
-  assign ov_age = ov_tag_q - head_tag_q;
   always_comb begin
     for (int j = 0; j < RobDepth; j++) begin
-      logic [TagW-1:0] j_age;
       logic j_older;
       logic hit_vs2, hit_v0, hit_vl;
-      j_age = TagW'(j) - head_tag_q;
-      j_older = (j_age < ov_age);
+      j_older = is_younger(ov_tag_q, TagW'(j), head_tag_q);
       hit_vs2 = rob_vload_q[j] ||
           (rob_vwrite_q[j] && reg_in_aligned_group(ov_vs2, rob_vd_q[j], rob_wlog2_q[j]));
       hit_v0 = ov_masked && (rob_vload_q[j] || rob_wr_v0_q[j]);

@@ -744,7 +744,7 @@ module dispatch #(
   assign dispatch_valid = i_valid && !i_flush;
 
   // Slot-2 resource needs. When slot 2 is absent these are don't-cares:
-  // slot2_bundle_ok is 1 and o_stall reduces to slot 1's condition.
+  // its resource blocks are clear and o_stall reduces to slot 1's condition.
   logic need_lq_2, need_sq_2;
   assign need_lq_2 = i_from_id_to_ex_2.needs_lq;
   assign need_sq_2 = i_from_id_to_ex_2.needs_sq;
@@ -867,6 +867,7 @@ module dispatch #(
 
   // Separate per-RS fire terms and fanout limits localize dispatch enables.
   (* keep = "true" *) logic dispatch_resources_ready;
+  (* keep = "true" *) logic bundle_shared_resources_ready;
   (* keep = "true" *) logic bundle_resources_ready;
   (* keep = "true" *) logic [3:0] rs_bundle_resources_ready;
   (* max_fanout = 64 *) logic dispatch_common_ready;
@@ -875,7 +876,6 @@ module dispatch #(
   // Slot-2 gate, conditional on slot1_can_fire.
   (* keep = "true", max_fanout = 64 *) logic slot2_can_fire;
   logic slot2_resources_ok;
-  (* max_fanout = 64 *) logic slot2_bundle_ok;
   logic int_rs_dispatch_fire;
   logic mul_rs_dispatch_fire;
   logic mem_rs_dispatch_fire;
@@ -916,6 +916,7 @@ module dispatch #(
   // admission through two LUTs rather than two RS muxes and serial gates.
   (* keep = "true" *) logic [5:0] slot2_rs_needs;
   (* keep = "true" *) logic [1:0] slot2_rs_blocks;
+  (* keep = "true" *) logic [2:0] bundle_shared_blocks;
   logic slot2_other_block;
   assign slot2_rs_needs[0] = slot2_present_for_admission &&
       rs_type_2 == riscv_pkg::RS_INT && slot1_rs_select[0];
@@ -933,11 +934,22 @@ module dispatch #(
       (slot2_rs_needs[1] && i_int_rs_full) || (slot2_rs_needs[2] && i_mul_rs_full_for_2);
   assign slot2_rs_blocks[1] = (slot2_rs_needs[3] && i_mul_rs_full) ||
       (slot2_rs_needs[4] && i_mem_rs_full_for_2) || (slot2_rs_needs[5] && i_mem_rs_full);
+  // Check each shared resource once for the whole bundle. A one-entry full
+  // flag blocks either requester; the two-entry flag matters only for two.
+  assign bundle_shared_blocks[0] =
+      (i_lq_full && (need_lq || (slot2_present_for_admission && need_lq_2))) ||
+      (i_lq_full_for_2 && need_lq && slot2_present_for_admission && need_lq_2);
+  assign bundle_shared_blocks[1] =
+      (i_sq_full && (need_sq || (slot2_present_for_admission && need_sq_2))) ||
+      (i_sq_full_for_2 && need_sq && slot2_present_for_admission && need_sq_2);
+  assign bundle_shared_blocks[2] = !i_checkpoint_available &&
+      (need_checkpoint || (slot2_present_for_admission && need_checkpoint_2));
   assign slot2_other_block = slot2_present_for_admission &&
-      (is_branch_flag || i_rob_full_for_2 || (need_lq_2 && lq_full_for_slot2) ||
-       (need_sq_2 && sq_full_for_slot2) || (need_checkpoint_2 && !i_checkpoint_available));
-  assign slot2_bundle_ok = !(|slot2_rs_blocks) && !slot2_other_block;
-  assign bundle_resources_ready = dispatch_resources_ready && !rs_full && slot2_bundle_ok;
+      (is_branch_flag || i_rob_full_for_2);
+  assign bundle_shared_resources_ready =
+      !i_hold && !i_rob_full && !(|bundle_shared_blocks) && !slot2_other_block;
+  assign bundle_resources_ready =
+      bundle_shared_resources_ready && !rs_full && !(|slot2_rs_blocks);
   assign slot2_can_fire = dispatch_valid && bundle_resources_ready && slot2_present_for_admission;
   // Count cycles where slot 2 alone blocks dispatch.
   assign slot2_only_block = dispatch_valid_2 && slot1_can_fire && !slot2_resources_ok;
@@ -1127,17 +1139,17 @@ module dispatch #(
 
 
   assign rs_bundle_resources_ready[0] =
-      dispatch_resources_ready && (rs_type == riscv_pkg::RS_INT) && !i_int_rs_full &&
-      slot2_bundle_ok;
+      bundle_shared_resources_ready && (rs_type == riscv_pkg::RS_INT) && !i_int_rs_full &&
+      !(|slot2_rs_blocks);
   assign rs_bundle_resources_ready[1] =
-      dispatch_resources_ready && (rs_type == riscv_pkg::RS_MUL) && !i_mul_rs_full &&
-      slot2_bundle_ok;
+      bundle_shared_resources_ready && (rs_type == riscv_pkg::RS_MUL) && !i_mul_rs_full &&
+      !(|slot2_rs_blocks);
   assign rs_bundle_resources_ready[2] =
-      dispatch_resources_ready && (rs_type == riscv_pkg::RS_MEM) && !i_mem_rs_full &&
-      slot2_bundle_ok;
+      bundle_shared_resources_ready && (rs_type == riscv_pkg::RS_MEM) && !i_mem_rs_full &&
+      !(|slot2_rs_blocks);
   assign rs_bundle_resources_ready[3] =
-      dispatch_resources_ready && (rs_type == riscv_pkg::RS_FP) && !i_fp_rs_full &&
-      slot2_bundle_ok;
+      bundle_shared_resources_ready && (rs_type == riscv_pkg::RS_FP) && !i_fp_rs_full &&
+      !(|slot2_rs_blocks);
   assign int_rs_dispatch_fire = dispatch_valid && rs_bundle_resources_ready[0];
   assign mul_rs_dispatch_fire = dispatch_valid && rs_bundle_resources_ready[1];
   assign mem_rs_dispatch_fire = dispatch_valid && rs_bundle_resources_ready[2];
