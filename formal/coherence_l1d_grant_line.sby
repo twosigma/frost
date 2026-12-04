@@ -21,7 +21,7 @@ buffer_cover_32 line32 covers store_inputs buffer_covers
 [options]
 records: mode prove
 records: depth 3
-records: timeout 3300
+records: timeout 3600
 arrays: mode prove
 arrays: depth 5
 arrays: timeout 240

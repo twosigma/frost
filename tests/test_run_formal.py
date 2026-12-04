@@ -128,7 +128,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "owned_prove"): 600,
     ("coherence_l1d_grant_line", "match_prove"): 180,
     ("coherence_l1d_grant_line", "array_prove"): 240,
-    ("coherence_l1d_grant_line", "records_prove"): 3300,
+    ("coherence_l1d_grant_line", "records_prove"): 3600,
     ("coherence_l1d_grant_line", "snapshot_prove"): 2400,
     ("coherence_l1d_grant_line", "prove"): 1200,
     ("coherence_l1d_grant_line", "owned_prove_32"): 900,
@@ -487,7 +487,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_home", "link_bmc_pressure_second"): 900,
     ("coherence_store_home", "cover_conflict"): 900,
     ("coherence_store_home", "cover_pressure"): 900,
-    ("coherence_store_home", "cover_wide"): 1800,
+    ("coherence_store_home", "cover_wide"): 2400,
     ("coherence_store_home", "link_cover_pressure"): 900,
     ("coherence_store_home", "bmc_free_siblings"): 3600,
     ("coherence_store_home", "cover_free_siblings"): 1800,
@@ -8171,7 +8171,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert len(selected_by_shard["Coherence L1D zero control"]) == 3
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
-        "Coherence grant line ownership": (9, 200),
+        "Coherence grant line ownership": (10, 280),
         "Coherence grant line ownership 32": (8, 240),
         "Coherence grant histories": (6, 180),
         "Coherence grant ordering": (6, 180),
@@ -8642,8 +8642,12 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
             "bmc_siblings bmc_siblings_second bmc_rows bmc_rows_second bmc_conflict bmc_conflict_second bmc_pressure bmc_pressure_second bmc_wide bmc_wide_second link_bmc_siblings link_bmc_siblings_second link_bmc_pressure link_bmc_pressure_second": [
                 "peepopt"
             ],
-            "cover_conflict cover_pressure cover_wide link_cover_pressure": [
+            "cover_conflict cover_pressure link_cover_pressure": [
                 "abc",
+                "opt -keepdc -mux_bool -fine",
+            ],
+            "cover_wide": [
+                'abc -exe "stdbuf -o0 yosys-abc"',
                 "opt -keepdc -mux_bool -fine",
             ],
         },
@@ -8790,7 +8794,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         "abc -g AND, which reads an undefined bit as 0, after cutpoint has cut every flop",
         {
             "result4_prove result8_prove result8_xilinx_prove result16_prove result_no_forward_prove result_no_l0_prove result_plain_prove": [
-                "abc -g AND"
+                'abc -g AND -exe "stdbuf -o0 yosys-abc"'
             ],
         },
     ),
@@ -10970,12 +10974,45 @@ def test_file_writes_follow_the_installed_yosys() -> None:
         "read_verilog paired.sv",
         "opt -fine",
         "delete -input -output w:a",
+        'abc -exe "yosys-abc"',
+        'abc -exe "stdbuf -o0 yosys-abc -f commands"',
+        'abc -exe "stdbuf -o0 other-abc"',
+        'abc -exe "stdbuf -o0 yosys-abc" -script custom.abc',
+        'abc -exe "stdbuf -o0 yosys-abc"; opt_clean',
+        'abc -exe "stdbuf -o0 yosys-abc"-g AND',
     ],
 )
 def test_closed_language_refuses_wrappers_labels_and_semicolons(line: str) -> None:
     """Wrappers, labels, semicolons and shell or interpreter escapes fail parsing."""
     with pytest.raises(sby_config.ConfigError):
         sby_config.parse_script_lines([line])
+
+
+@pytest.mark.parametrize("gate_arg", ["", " -g AND"])
+def test_abc_unbuffered_pipe_preserves_truth_table(
+    tmp_path: Path, gate_arg: str
+) -> None:
+    """ABC must answer the pipe and preserve all eight input combinations."""
+    command = f'abc{gate_arg} -exe "stdbuf -o0 yosys-abc"'
+    (parsed,) = sby_config.parse_script_lines([command])
+    assert parsed.form.id == "abc"
+    source = tmp_path / "top.v"
+    source.write_text("module top(input a,b,c,output y); assign y=(a&b)^c; endmodule\n")
+    checks = [
+        f"sat -verify -set a {a} -set b {b} -set c {c} -prove y {(a & b) ^ c}"
+        for a in (0, 1)
+        for b in (0, 1)
+        for c in (0, 1)
+    ]
+    script = f"read_verilog {source}; prep -top top; techmap; {command}; "
+    result = subprocess.run(
+        ["yosys", "-Q", "-p", script + "; ".join(checks)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert result.stdout.count("SAT proof finished - no model found: SUCCESS!") == 8
 
 
 def test_home_cmo_witness_driver_is_cover_only() -> None:
@@ -13702,7 +13739,7 @@ def test_store_home_cover_budgets() -> None:
         ("cover_rows", 240, 2400),
         ("cover_conflict", 233, 900),
         ("cover_pressure", 235, 900),
-        ("cover_wide", 240, 1800),
+        ("cover_wide", 240, 2400),
         ("link_cover_pressure", 250, 900),
     ):
         config = formal_task_config(target.name, task)
@@ -13728,7 +13765,7 @@ def test_store_home_cover_budgets() -> None:
         if task == "link_cover_pressure":
             assert "chparam -set LINK_STAGES 1 coherence_store_home_formal" in script
         assert "peepopt" not in script
-        if timeout == 2400:
+        if task in ("cover_siblings", "cover_rows"):
             assert not any("chformal" in line for line in script)
             assert "abc" not in script
             continue
@@ -13740,7 +13777,7 @@ def test_store_home_cover_budgets() -> None:
             "setattr -unset keep",
             "techmap",
             "opt -fast -keepdc",
-            "abc",
+            'abc -exe "stdbuf -o0 yosys-abc"' if task == "cover_wide" else "abc",
             "opt -keepdc -mux_bool -fine",
             "setundef -undriven -anyseq",
             "select -assert-count 1 t:$check r:FLAVOR=cover %i",
@@ -19878,7 +19915,7 @@ def test_fatal_frame_validation(
         ("coherence_store_home", "cover_siblings", 2400),
         ("coherence_store_home", "cover_conflict", 900),
         ("coherence_store_home", "cover_pressure", 900),
-        ("coherence_store_home", "cover_wide", 1800),
+        ("coherence_store_home", "cover_wide", 2400),
         ("coherence_store_home", "link_cover_pressure", 900),
         ("coherence_home_twin", "home_twin_small", 660),
         ("coherence_home_twin", "home_twin_four", 2400),

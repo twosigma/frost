@@ -1716,7 +1716,7 @@ jobs:
           - shard: Coherence store home wide
             budget_convention: allowances
             pytest_filter: coherence_store_home and wide
-            timeout_minutes: 105
+            timeout_minutes: 115
           # Directed staggered-ready store-home sibling and pressure checks:
           # 90 and 190 minutes of allowances, each plus ten minutes for setup,
           # stay below 80% of their 130- and 255-minute jobs.
@@ -2031,7 +2031,7 @@ jobs:
           - shard: Coherence grant line ownership
             budget_convention: allowances
             pytest_filter: coherence_l1d_grant_line and not _32
-            timeout_minutes: 270
+            timeout_minutes: 280
           - shard: Coherence grant line ownership 32
             budget_convention: allowances
             pytest_filter: coherence_l1d_grant_line and _32

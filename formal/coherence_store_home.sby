@@ -46,7 +46,7 @@ cover_wide: depth 240
 link_cover_pressure: depth 250
 timeout 2400
 compact_covers: timeout 900
-cover_wide: timeout 1800
+cover_wide: timeout 2400
 cover_free_siblings: timeout 1800
 cover_free_pressure: timeout 4200
 bmc: timeout 900
@@ -156,7 +156,11 @@ compact_covers: chformal -assert -remove
 compact_covers: setattr -unset keep
 compact_covers: techmap
 compact_covers: opt -fast -keepdc
-compact_covers: abc
+cover_conflict: abc
+cover_pressure: abc
+link_cover_pressure: abc
+# Flush ABC replies to the interactive pipe before Yosys waits for them.
+cover_wide: abc -exe "stdbuf -o0 yosys-abc"
 compact_covers: opt -keepdc -mux_bool -fine
 compact_covers: setundef -undriven -anyseq
 compact_covers: select -assert-count 1 t:$check r:FLAVOR=cover %i

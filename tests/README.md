@@ -2482,7 +2482,7 @@ write-busy and home grant-state BMCs, and the home completion-identity BMC);
 AMO fatal/sticky checks, AMO owner/cover checks, and the two probe-launch
 shards each have their own jobs; and SC and the remaining boundary cases share
 a 330-minute job. Non-link store-home BMCs and covers share a 310-minute job, with the three
-wide cases in a separate 105-minute job,
+wide cases in a separate 115-minute job,
 while registered-link store-home tasks run in the Coherence links (200-minute)
 and Coherence links pressure (180-minute) jobs. The
 [formal guide](../formal/README.md) records every task's allowance and the

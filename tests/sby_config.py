@@ -72,6 +72,8 @@ ATTR_UNSET_NAME = re.compile(r"(?:init|keep|keep_hierarchy|dont_touch)")
 EQX_SOURCE = re.compile(r"\$(?:eqx|nex)")
 EQX_TARGET = re.compile(r"\$(?:eq|ne)")
 AND_GATE = re.compile(r"AND")
+ABC_STDIO_EXE = '"stdbuf -o0 yosys-abc"'
+ABC_STDIO_ARG = re.compile(re.escape(ABC_STDIO_EXE))
 POS_INT = re.compile(r"[1-9][0-9]*")
 
 ALLOWED_FILE_SUFFIXES: tuple[str, ...] = (".sv", ".v", ".svh", ".vh", ".ys")
@@ -974,7 +976,7 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
     CommandForm(
         "abc",
         "abc",
-        opt_args=(("-g", (AND_GATE,)),),
+        opt_args=(("-g", (AND_GATE,)), ("-exe", (ABC_STDIO_ARG,))),
         rejected_reason="replaces every undefined bit with 0",
         transition="act",
         log_kind="pass",
@@ -1126,13 +1128,19 @@ def parse_script_lines(
         if not stripped or stripped.startswith("#"):
             continue
         # Strip a whitespace-preceded comment outside tokens; refuse '"' except
-        # as a standalone "[A-Za-z0-9_]+" token and refuse ';' anywhere.
+        # as a standalone word or the fixed ABC executable; refuse ';' anywhere.
         body = re.split(r"[ \t]+#", stripped, maxsplit=1)[0].rstrip(" \t")
         if ";" in body:
             raise ConfigError(f"{origin}:{start}: semicolon in script: {body!r}")
-        tokens = tuple(body.split())
+        tokens = tuple(
+            re.findall(r'(?<!\S)"stdbuf -o0 yosys-abc"(?=\s|$)|[^ \t]+', body)
+        )
         for token in tokens:
-            if '"' in token and not QUOTED_WORD.fullmatch(token):
+            if (
+                '"' in token
+                and not QUOTED_WORD.fullmatch(token)
+                and token != ABC_STDIO_EXE
+            ):
                 raise ConfigError(
                     f"{origin}:{start}: unsupported quote in {token!r}: {body!r}"
                 )
