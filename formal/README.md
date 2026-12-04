@@ -287,9 +287,9 @@ allowance gives 2.74 times that measurement. Its job with the look-ahead
 cover and scheduled stream check allows 240 minutes: 180 minutes of task
 allowances plus ten minutes for setup use 79.2% of that limit.
 
-The following task margins use measurements on `a4323572d`, with the snapshot
-and store proof rows refreshed on the merged eight-record branch. The larger
-of wrapper, SBY elapsed clock and process time determines the minimum limit.
+The following task margins use measurements on `a4323572d`, with the snapshot,
+store proof and free-endpoint rows refreshed on the merged eight-record branch.
+The larger of wrapper, SBY elapsed clock and process time determines the minimum limit.
 The snapshot proof and store PDR task run with the other store-streaming component
 proofs and covers in a separate 220-minute allowance-sized job. It includes
 all three planted-bug checks at 600 seconds each. The two displaced-repair
@@ -300,7 +300,7 @@ limits while losing these tasks; their main selections do not grow.
 | Task | Wrapper seconds | Largest measured seconds | Allowance seconds | Allowance / largest |
 | --- | ---: | ---: | ---: | ---: |
 | `coh_l1d_store_payload_bmc` | 774.92 | 781 | 1800 | 2.30 |
-| `coh_l1d_stream_free_ep_bmc` | 515.71 | 529 | 1200 | 2.27 |
+| `coh_l1d_stream_free_ep_bmc` | 470.93 | 485 | 1200 | 2.47 |
 | `coh_l1d_stream_snapshot_prove` | 259.02 | 292 | 720 | 2.47 |
 | `coh_l1d_stream_store_prove` | 220.76 | 233 | 600 | 2.58 |
 | `coh_l1d_zero_stream_upper_ep1_prefetch_bmc` | 413.29 | 421 | 960 | 2.28 |
@@ -806,8 +806,9 @@ invalidate on `store_twin_alloc` with 32-byte home lines, and snapshot-owner
 invariants cover those twins. The 64-byte behavior is unchanged because its
 twins cannot use look-ahead. The closed-cluster regression
 `cbo_zero_twin_waits_for_live_writeback` exercises the race. The matching
-four-stage 32-byte induction chain now passes with eight records. Its scalar
-reset witnesses also pass; the other cover measurements remain pending.
+four-stage 32-byte induction chain now passes with eight records. All four
+matching reset cover tasks also pass, including the upper zero record's own
+grant at step 30.
 
 `coherence_grant_history` composes the production L1D, home, store buffer,
 arrays, endpoints and links for directed grant histories. The L1D has eight
@@ -937,7 +938,8 @@ Each allowance exceeds 2.2 times its measurement. These tasks and the two
 route tasks share a 150-minute CI job: 4,260 seconds of allowances plus 600
 for setup, below the 7,200-second budget at 80%.
 
-The eighteen composed history pairs pass through the repository runner.
+Fourteen 64-byte history pairs pass through the repository runner. The four
+32-byte pairs are being refreshed after the look-ahead snapshot fix.
 All durations and allowances below are in seconds. Peaks are the larger
 container memory peak of each cover/BMC pair; exact byte counts are in
 `tests/fixtures/ci_formal_budgets.json`.
@@ -955,24 +957,25 @@ container memory peak of each cover/BMC pair; exact byte counts are in
 | `amo` | 76 | 92 | 254 | 6.54 | 600 / 1,800 |
 | `withdraw_s0` | 196 | 276 | 303 | 12.27 | 1,200 / 1,800 |
 | `withdraw_s2` | 232 | 177 | 317 | 5.15 | 1,200 / 1,800 |
-| `matrix_w1_l32_s0` | 185 | 124 | 204 | 5.05 | 1,800 / 1,800 |
-| `matrix_w1_l32_s2` | 221 | 137 | 213 | 6.32 | 1,800 / 1,800 |
+| `matrix_w1_l32_s0` | pending | pending | pending | pending | 1,800 / 1,800 |
+| `matrix_w1_l32_s2` | pending | pending | pending | pending | 1,800 / 1,800 |
 | `matrix_w1_l64_s2` | 232 | 221 | 282 | 11.58 | 1,800 / 1,800 |
-| `matrix_w4_l32_s0` | 308 | 169 | 221 | 8.64 | 1,800 / 1,800 |
-| `matrix_w4_l32_s2` | 368 | 204 | 208 | 10.80 | 1,800 / 1,800 |
+| `matrix_w4_l32_s0` | pending | pending | pending | pending | 1,800 / 1,800 |
+| `matrix_w4_l32_s2` | pending | pending | 219 | pending | 1,800 / 1,800 |
 | `matrix_w4_l64_s0` | 315 | 169 | 291 | 3.67 | 1,800 / 1,800 |
 | `matrix_w4_l64_s2` | 379 | 178 | 350 | 3.85 | 1,800 / 1,800 |
 
-The four 32-byte matrix rows above record runs before the look-ahead snapshot
-fix. Their eight cover/BMC tasks are queued for fresh measurements on that
-fix, and the earlier receipts are excluded from the CI budget fixture.
+The earlier 32-byte receipts predate the look-ahead snapshot fix and are
+excluded from the CI budget fixture. The fresh `matrix_w4_l32_s2_bmc` run
+passes in 219 seconds with a 2.17 GiB peak. The other seven cover/BMC tasks
+are queued for fresh measurements.
 
-Every cover reaches its complete history, and every paired byte check passes.
+Completed covers reach their complete histories, and completed byte checks pass.
 The allowances exceed 2.2 times the measured runner durations. The `pending`,
 `withdraw_s2`, `matrix_w4_l64_s0` and
 `matrix_w4_l64_s2` covers optimize their models to Boolean logic before BTOR
-export. The bounded histories use ABC compaction before BMC3. All 38 history
-and route tasks pass below 14 GB; the largest measured peak is
+export. The bounded histories use ABC compaction before BMC3. All completed
+history and route measurements are below 14 GB; the largest measured peak is
 13,173,346,304 bytes. Each peak is read from the container's `memory.peak` counter.
 
 | CI job | Tasks | Allowances + setup seconds | 80% job budget seconds |

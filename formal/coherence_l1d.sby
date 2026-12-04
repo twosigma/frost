@@ -241,8 +241,8 @@ nostore: depth 24
 bulk: depth 32
 pdr: mode prove
 # Before the main merge, control/store/data measured 2631/4666/3923 s.
-# On a4323572d, endpoints measured 515.71 s (529 s process); the 1200 s
-# allowance covers both measurements by at least 2.2 times.
+# On the merged eight-record branch, endpoints measured 470.93 s (485 s
+# process) with a 1.02 GiB peak; the 1200 s allowance gives a 2.47x margin.
 coh_l1d_stream_free_bmc: timeout 15000
 coh_l1d_stream_free_ep_bmc: timeout 1200
 coh_l1d_stream_free_store_bmc: timeout 10320

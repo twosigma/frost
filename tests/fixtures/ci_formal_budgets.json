@@ -1178,6 +1178,11 @@
       "peak_bytes": 12429991936,
       "source": "local-eight-record-grant-refresh"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l32_s2_bmc]": {
+      "seconds": 219.0,
+      "peak_bytes": 2334838784,
+      "source": "local-eight-record-peak-refresh"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l64_s0_bmc]": {
       "seconds": 291.0,
       "peak_bytes": 3944845312,
@@ -2152,8 +2157,9 @@
       "source": "recorded-batch68-sby"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_ep_bmc]": {
-      "seconds": 529,
-      "source": "local-batch68-a4323572d"
+      "seconds": 485.0,
+      "peak_bytes": 1093201920,
+      "source": "local-eight-record-peak-refresh"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_nostore_bmc]": {
       "seconds": 538.11,
