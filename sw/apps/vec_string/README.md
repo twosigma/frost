@@ -12,23 +12,34 @@ assembly symbols also perform those checks, preserving calls from assembly
 or C code that does not include the header. Memory-copy, fill, and move entries
 retain their existing vector loops.
 
-After a short scalar prefix, the string scans request 120 bytes in their first
-vector chunk and 128 bytes in later chunks, at e8/m8. Including the eight-byte
-prefix, the first two chunks cover 256 bytes at every supported VLEN. This
-bounds short-input over-reads and avoids requesting a larger chunk merely
-because VLEN grew. Fault-only-first loads still handle a terminator at a mapped
-page's last byte. The scan reads `vl` only when advancing after a chunk without
-a match. The `strcpy_rvv` bulk body in `string_copy.inc` is shared by the inline
-and callable entries. It stops its final vector store before NUL, then stores
-the terminator as a scalar byte. The performance benchmark keeps each comparison, empty-length, and copy
-return within one 64-byte fetch line. The length callback publishes zero before checking for bulk work. The copy
-callback shares the header's first-byte check and inline continuation.
+The length and search routines first align their input with byte reads, then
+probe eleven naturally aligned 64-bit words. Zbb byte masks locate the first
+NUL or search byte. Each aligned word lies within one page, so a string ending
+at a mapped page's last byte does not read into the following page. The word
+probes cover every string through 80 characters, including its terminator,
+before vector configuration.
 
-Aligned `memcmp_rvv` bulk calls compare up to a 256-byte scalar word prefix,
-then compare remaining whole 64-bit words with vectors. Zbb `ctz` locates the
-first different byte within the first differing word. Unaligned
-addresses and partial-word tails use the byte vector path. No load exceeds the
-supplied byte count.
+The copy routine uses the same word probes when both pointers are naturally
+aligned. It stores a whole word only after proving that every byte is nonzero.
+The final word is copied a byte at a time through the byte before NUL, and the
+front end stores the terminator. Other alignments use byte reads and stores
+through position 80 before vector setup. The shared body remains in
+`string_copy.inc`, used by both the inline and callable entries.
+
+Longer strings enter a bounded fault-only-first strip that completes the first
+128 bytes; subsequent strips request 128 bytes at e8/m8. These bounds do not
+grow with VLEN. The scan reads `vl` only when advancing past a strip without a
+match. The benchmark retains its first-byte checks and keeps each comparison,
+first-character search, empty-length, and copy return within one 64-byte fetch
+line. Its length callback publishes zero before reading the separate input
+buffer. Its search callback keeps the first-hit store and return in that line.
+
+Aligned `memcmp_rvv` bulk calls compare short whole words with scalar loads
+and retain an unrolled 256-byte word prefix for longer inputs. Remaining whole
+words use vectors. Zbb `ctz` locates the first different unsigned byte within a
+word. Unaligned inputs through 80 bytes use bounded byte comparisons; longer
+unaligned inputs use the byte vector path. No comparison load exceeds the
+supplied count.
 
 Run the `vec_string_v128`, `vec_string_v256`, and `vec_string_v512` cocotb
 entries through the repository container. The quick selection retains directed
@@ -38,7 +49,7 @@ own VLEN and the VLEN-128 executable at both wider widths.
 
 Recorded comparisons
 
-The [recorded counts](performance.json) retain all 53 benchmark rows and all
+The earlier [recorded counts](performance.json) retain all 53 benchmark rows and all
 15 string/memory pairs at VLEN 128, 256, and 512. One frozen executable per
 phase runs unchanged at all widths. Every original non-string address and
 size matches the reference image, and the checked non-string kernel bodies retain
@@ -52,11 +63,39 @@ assembly entries use 64-byte alignment for both versions. All scalar controls
 match exactly, and every candidate vector count is at most its reference
 count. Unchanged memory routines share one callback pointer.
 
-The recovered rows below show vector/scalar cycles. These nine pairs leave
-the exception list, reducing it from 114 to 105.
+The recovered rows below show vector/scalar cycles. That comparison removed nine pairs from the
+exception list, reducing it from 114 to 105.
 
 | Kernel | VLEN 128 | VLEN 256 | VLEN 512 |
 |---|---:|---:|---:|
 | `memcmp_first_256` | 40/49 | 40/49 | 40/49 |
 | `strlen_empty` | 40/44 | 40/44 | 40/44 |
 | `strcpy_empty` | 33/42 | 33/42 | 33/42 |
+
+Short-input CI coverage
+
+The [performance benchmark](../vec_perf_bench/README.md) now gates 24 short
+rows at each VLEN: `strlen`, `strcpy`, search miss/first/last hit, and comparison
+equal/first/last mismatch at lengths 16, 32 and 64. Each must strictly beat
+scalar without an exception. The [baseline](../vec_perf_bench/baseline.json)
+adds their measured counts while retaining the original 53 historical rows.
+The new runner and its names live after the string code, preserving original
+non-string addresses, sizes and function bodies.
+
+A seven-byte prefix previously admitted these inputs to a 120-byte
+fault-only-first load. Word probes and bounded byte comparisons now handle
+them before vector setup. The first-character search return stays
+within the callback's first 64-byte fetch line. Both comparison operands are
+zero-extended unsigned bytes before the full-register branch.
+
+The earlier [short-input counts](short_performance.json) remain an archive of
+the scratch comparison that identified the slowdown. Its `strchr_first_16`
+49/48 result predates the return-path correction and the new CI roster.
+The frozen admission counts are retained in the benchmark baseline.
+
+The current full-benchmark controls show vector/scalar cycles:
+
+| Kernel | VLEN 128 | VLEN 256 | VLEN 512 |
+|---|---:|---:|---:|
+| `strchr_first_16` | 39/47 | 44/47 | 44/47 |
+| `memcmp_first_256` | 44/48 | 44/48 | 44/48 |
