@@ -1,0 +1,134 @@
+{
+  "captures": [
+    {
+      "console_sha256": "41e68bb7afc27d4feddcc9b41a35c3867850bffef21b85e68d3c87a525369672",
+      "end": "2026-12-03T14:12:44Z",
+      "executables_sha256": {
+        "sw.S": "031171e7582ac027fdcec0eb2805e64691ae2827a8a8a9b2bbf6f24081bc2402",
+        "sw.bin": "0635ec84488c51ef09b8263f58bc9c84359480060457b4e0760f2d3b2e51b5a9",
+        "sw.elf": "bbd8ffb95a7b580dc20759cc15eb40c0f0846629619cc6c0b8dae4afb0fa43e3"
+      },
+      "exit_code": 0,
+      "group": "stream",
+      "kernel_mask": "0x304",
+      "latency": 80,
+      "logs_sha256": {
+        "agent_probe.log.gz": "f15f5cc1c780291faa55abec5573d42a1196f5318975bee637eb16f7836812ef",
+        "home_probe.log.gz": "e5f3caa071d5c7293f72289140279db7f999b397ea9c26cd69458fb63a819256",
+        "l1d_probe.log.gz": "5b5bdbfe0cbbbf50ac87853674b223ccc88a35dc9559d650454e47ff44284fb1",
+        "recall_home.log.gz": "956271f3d5313acac62a397b21bc71b3d1e327ec510d5039288ba87e0d2ad877",
+        "recall_l1d.log.gz": "b4b72ccc451c0889c563b982b9497198973179f52b7b814cd7220747fc745beb",
+        "schedule_home.log.gz": "e63ede0def992b8057145baf6e43cc63305a6b0926588078cb3b44c44c3ce302",
+        "schedule_l1d.log.gz": "d84657008302beeb5d67b86d8c03c32883af644a2980d6ac825ab2676d40c00f"
+      },
+      "patch": "probe-stream.patch",
+      "patch_sha256": "16c626ec8cb46fb219ea9c27e59387ccb3718a1317c94610c7052507bc862307",
+      "sources_sha256": {
+        "hw/rtl/lib/cache/coherence_home.sv": "28ee460717394587f537b70d66d5e4affa7acdfe47011fb09e941ee90d56be29",
+        "hw/rtl/lib/cache/coherence_l1d.sv": "43cbfb473d3597e364f096178109159198803e8212c9e94a725a3a965bf5d1bd",
+        "hw/rtl/lib/cache/coherence_prefetch_agent.sv": "670505ef0f98c89ed2456663402f39b2b5a9b5c2c83a13a1c867a62c6a52aed6",
+        "sw/apps/memprobe/Makefile": "3d80116912c4c0cec2d466605becf543fd7ef148f1bc67be650890040f2c57e5",
+        "sw/apps/memprobe/memprobe.c": "a42fec40161267f6544e210b0a7050dcb461723b875fad84419e7616319bc02b",
+        "tests/test_run_cocotb.py": "6751e2a8b6834fb264c5f67dd45c7fd10d4c7278840a2022dc1110e596a25abd"
+      },
+      "start": "2026-12-03T13:20:43Z",
+      "success": true,
+      "windows": {
+        "chase_dram": {
+          "bytes": 2048,
+          "cycles": 272971,
+          "instret": 24083,
+          "mark": 10
+        },
+        "chase_l2": {
+          "bytes": 2048,
+          "cycles": 108626,
+          "instret": 24082,
+          "mark": 8
+        },
+        "read_steady_h1": {
+          "bytes": 524288,
+          "cycles": 706369,
+          "instret": 139301,
+          "mark": 0
+        },
+        "read_steady_h2": {
+          "bytes": 524288,
+          "cycles": 702388,
+          "instret": 139301,
+          "mark": 2
+        },
+        "write_steady_h1": {
+          "bytes": 524288,
+          "cycles": 828607,
+          "instret": 86047,
+          "mark": 4
+        },
+        "write_steady_h2": {
+          "bytes": 524288,
+          "cycles": 957543,
+          "instret": 86047,
+          "mark": 6
+        }
+      }
+    },
+    {
+      "console_sha256": "71ea487d2cd943c1025e03e8c56a761599029cde9b38390ffd517bd8aeb3d48a",
+      "end": "2026-12-03T14:01:54Z",
+      "executables_sha256": {
+        "sw.S": "67428d0aecbac6557256d155585e383f1ad2697ecae67d575014ecec20a75d0e",
+        "sw.bin": "e0dd8f22a82438b4c9c801d3131535b2d8da5cbbb3629b7e31f3da7872ef4fdc",
+        "sw.elf": "dae66bf639962d27d178e7b6513b4a3ab172b1d817f58ca4a84285f44d863cf3"
+      },
+      "exit_code": 0,
+      "group": "copy",
+      "kernel_mask": "0x020",
+      "latency": 160,
+      "logs_sha256": {
+        "agent_probe.log.gz": "96149269088850f2be182f5014a580774fd2c9aebe49efe5613acbaf311d23d2",
+        "home_probe.log.gz": "27fa7f800fd73a2f7e270b2b9f7abb246e634f72474d55117eebb0377f17aaa9",
+        "l1d_probe.log.gz": "537fd15e62679d7989aa3c1d5530d8d8c29356286865917a5fcb6da9b2ee1bab",
+        "recall_home.log.gz": "c67b11fe0136c8a2b602273d9cac011ad4e0eae46f321f80a666a83bce532925",
+        "recall_l1d.log.gz": "105ef8d8d5eb4a00c8b77b0fca4cbfd28bd1253248e62afcd5ef0d19b869e710",
+        "schedule_home.log.gz": "ff3d56b59e489209741b321c0185ef9230af362c9cfd46bdc9f5f84fc8c4c536",
+        "schedule_l1d.log.gz": "d9720e00a93b36462fae75b7929ba0a943713da56e35f8da05eacf6885466d1a"
+      },
+      "patch": "probe-copy.patch",
+      "patch_sha256": "7dfdcc52e40565eb2ba0499196197c87ec2e1268a8435c27a025a2f3c73d2647",
+      "sources_sha256": {
+        "hw/rtl/lib/cache/coherence_home.sv": "d251e9a884d7a0aa5bfe1f8d55cdd3e0ac9ff652ccac47efacf71d3d68b05736",
+        "hw/rtl/lib/cache/coherence_l1d.sv": "8d5251ef1d5b21b29b14cec9becef913d9ec0ef12f19831e6c144f4d616abdec",
+        "hw/rtl/lib/cache/coherence_prefetch_agent.sv": "b79502c8000b8845cd936076bcae8e92cc009a0f778c780b831b8aefc538a94f",
+        "sw/apps/memprobe/Makefile": "3d80116912c4c0cec2d466605becf543fd7ef148f1bc67be650890040f2c57e5",
+        "sw/apps/memprobe/memprobe.c": "a42fec40161267f6544e210b0a7050dcb461723b875fad84419e7616319bc02b",
+        "tests/test_run_cocotb.py": "9bf452f4ff4bcb90c4bf27bb97bda6fceb4d32f449c8473221c52d4866dfad22"
+      },
+      "start": "2026-12-03T13:20:43Z",
+      "success": true,
+      "windows": {
+        "copy_steady_h1": {
+          "bytes": 1048576,
+          "cycles": 1556992,
+          "instret": 143381,
+          "mark": 0
+        },
+        "copy_steady_h2": {
+          "bytes": 1048576,
+          "cycles": 1677780,
+          "instret": 143381,
+          "mark": 2
+        }
+      }
+    }
+  ],
+  "command": "cd tests && make clean && ./test_run_cocotb.py memprobe_d",
+  "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+  "latency_environment": "DDR_MODEL_LATENCY",
+  "notes": [
+    "Both captures use the archived scalar workload and reduced cache capacities.",
+    "Observers do not change functional RTL.",
+    "The stream observer TOTAL candidate counter is not an acceptance check and is excluded from summaries; accepted hint and reply/phase records supply the checks.",
+    "R3 adds independent home tag/read/update, W/WA, completion, memory forwarding, L1D acquisition and grant-installation records to both groups."
+  ],
+  "rtl_revision": "699b7068e8e8f192463ea9727266e0248f4c5fff"
+}

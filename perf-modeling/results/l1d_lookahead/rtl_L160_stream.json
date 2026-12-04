@@ -1,0 +1,114 @@
+{
+  "kernels": {
+    "read_steady_h1": {
+      "address_window_cycles": [
+        306138,
+        1010179
+      ],
+      "counts": {
+        "A": 16384,
+        "B": 16384,
+        "C": 9698,
+        "E": 16384,
+        "H": 9698,
+        "I": 54199,
+        "L": 124,
+        "S": 65543,
+        "confirmed_reports": 30404,
+        "demand_acquisitions": 16261,
+        "demand_miss_reports": 45911,
+        "hint_acquisitions": 123,
+        "replacements": 6191,
+        "same_page_replacements": 6063
+      },
+      "hint_distance_sectors": {
+        "1": 25,
+        "2": 32,
+        "3": 22,
+        "4": 20,
+        "5": 13,
+        "6": 10,
+        "7": 1
+      },
+      "hint_lookup_to_acquire_cycles": {
+        "5": 123
+      },
+      "probe_capture_to_response_cycles_sum": 65536,
+      "probe_capture_to_response_median": 4.0,
+      "recall_probes": 16384
+    },
+    "read_steady_h2": {
+      "address_window_cycles": [
+        1014434,
+        1713905
+      ],
+      "counts": {
+        "A": 16384,
+        "B": 16384,
+        "C": 9619,
+        "E": 16384,
+        "H": 9619,
+        "I": 54059,
+        "L": 15,
+        "S": 65536,
+        "confirmed_reports": 30069,
+        "demand_acquisitions": 16372,
+        "demand_miss_reports": 45914,
+        "hint_acquisitions": 12,
+        "replacements": 6256,
+        "same_page_replacements": 6128
+      },
+      "hint_distance_sectors": {
+        "1": 3,
+        "2": 2,
+        "3": 2,
+        "4": 3,
+        "5": 1,
+        "7": 1
+      },
+      "hint_lookup_to_acquire_cycles": {
+        "5": 12
+      },
+      "probe_capture_to_response_cycles_sum": 65536,
+      "probe_capture_to_response_median": 4.0,
+      "recall_probes": 16384
+    },
+    "write_steady_h1": {
+      "address_window_cycles": [
+        2030891,
+        3348718
+      ],
+      "counts": {
+        "A": 16384,
+        "B": 16384,
+        "E": 16384,
+        "demand_acquisitions": 16384
+      },
+      "hint_distance_sectors": {},
+      "hint_lookup_to_acquire_cycles": {},
+      "probe_capture_to_response_cycles_sum": 65933,
+      "probe_capture_to_response_median": 4.0,
+      "recall_probes": 16388
+    },
+    "write_steady_h2": {
+      "address_window_cycles": [
+        3352727,
+        4884930
+      ],
+      "counts": {
+        "A": 16384,
+        "B": 16384,
+        "E": 16384,
+        "demand_acquisitions": 16384
+      },
+      "hint_distance_sectors": {},
+      "hint_lookup_to_acquire_cycles": {},
+      "probe_capture_to_response_cycles_sum": 66327,
+      "probe_capture_to_response_median": 4.0,
+      "recall_probes": 16386
+    }
+  },
+  "log_sha256": "b66ac0096c57d5c1704cb8aa232dc223e56ad5e83275d49ef7195385176c9335",
+  "rule_violation_count": 0,
+  "rule_violations": []
+}

@@ -1,4 +1,15 @@
-# X3 capture audit
+# X3 capture audit and memory-service constraints
+
+This directory holds both the PR #677 X3 capture audit (`audit.json`,
+`duty_validation.json`, `image_identity.json`) and the memory-service
+calibration inputs derived from the 160 qualified nonperiodic windows and 30
+corrected periodic-DMA windows (`manifest.json`, `measurements.jsonl`,
+`refresh_samples.json`, `service_calibration.json`, `model_validation.json`,
+`historical_service_bound.json`, `checks.json`).
+
+---
+
+## X3 capture audit
 
 The session used hardware/software revision `816a109e98801dbb7272e49db90393d74bf5ffe4`
 with profiling counters enabled at the recorded CPU clock. The retained
@@ -14,7 +25,8 @@ The source logs and executables remain in the operator's original
 SHA-256. Reproduce the audit with the tracked tool:
 
 ```sh
-./scripts/frost.py run python3 perf-modeling/tools/audit_capture_session.py   <session-directory-mounted-in-the-worktree> --out /tmp/capture-audit.json
+./scripts/frost.py run python3 perf-modeling/tools/audit_capture_session.py \
+  <session-directory-mounted-in-the-worktree> --out /tmp/capture-audit.json
 ```
 
 The audit reparses the raw UART, compares it with the saved measurements,
@@ -23,7 +35,7 @@ every loaded segment, including permissions and BSS extents. Each application's
 five ELF files differ in metadata but execute identical loaded programs.
 It also checks the saved DDR IP hashes, ECC reports and five-run analysis gates.
 
-## Why the session returned 4
+### Why the initial session returned 4
 
 `CAPTURE_ISR` was emitted only by `CaptureServiceMonitor` in cocotb. It watches
 handler PCs and adjacent retirement signals and appends the observed count and
@@ -39,7 +51,7 @@ items, no measured gate failures and no repeat requests. Exit 4 was the older
 procedure's acquisition-only exception; it never established native periodic
 duty. Those 30 rows remain excluded from periodic calibration.
 
-## Data that can be retained
+### Data retained from the initial session
 
 All ten executions passed their functional checks, emitted ordered framing-2
 records with all 141 counters, and passed the requested repetition checks.
@@ -78,58 +90,24 @@ identical executions satisfy the 1% chase and 2% throughput spread limits.
 Neither the missing periodic observation nor a session-wide exit 4 changes
 these independent records into failed measurements.
 
-## What this permits for U08
+### Periodic duty repair and qualification
 
-These are sufficient independent inputs for the plan's memory-service fit and
-for validating read/stride predictions after establishing the required RTL
-and model configuration. They are not an accepted U08 recalibration or closure.
-No model parameter was changed in this revision.
-
-The current model's `CoherentL1D.push_store` combines 32-byte sector records;
-`_start_store` seals a record as soon as it is selected, and `_acquire_store`
-uses an ordinary store acquisition. It lacks main's three-cycle gather and
-twelve-cycle pair windows, combining credit, GetMZero/GrantMZero and twin
-installation. The plan requires those mechanisms to be implemented and
-validated against RTL before interpreting copy/write residuals. Tuning DDR
-latency to absorb that difference would not satisfy U08.
-
-The remaining calibration work is explicit:
-
-- Establish `chase_l2` and memory service with RTL at the hardware session
-  revision and a latency matched to the measured DRAM chase. Earlier R4
-  sensitivity jobs have finished, but their older RTL source identities do
-  not establish a match to this session revision.
-- Fit only the DRAM chase, independently derive write-response service from
-  counter 134 divided by counter 117, and seal predictions before evaluating
-  the other kernels. Keep the observed priming and drained half boundaries.
-- Validate the store mechanisms in simulation, then meet the plan's 10%
-  cycle/pair-ratio/read/writeback gates and 10-point prefetch-share gate.
-  Full-line writes retain the separate absolute-read-count requirement.
-- Implement DMA-capable model behavior and obtain accepted native periodic
-  duty before interpreting periodic DMA predictions. Replay the new executable
-  including its checkpoints; its cycles cannot be compared with a model of
-  the old uninstrumented loop.
-
-## Repair and operator rerun
-
-The new firmware prints `CAPTURE_DUTY` bounds from each scheduled timer deadline
-through a checkpoint after returning to the interrupted kernel. Entry delay,
-store-queue drain, save/restore, MRET and return recovery are inside the interval.
-Normal work up to the checkpoint makes the bound conservative. A cycle/time
-bracket checks the fixed clock offset, and independently observed simulation
-request intervals must fit inside the firmware bound. The same strict 0.5%
-window limit and 20% steady reserve remain in force. The burst schedule is
-unchanged; the checkpoint instructions are part of the new periodic workload.
+The repaired firmware prints `CAPTURE_DUTY` bounds from each scheduled timer
+deadline through a checkpoint after returning to the interrupted kernel. Entry
+delay, store-queue drain, save/restore, MRET and return recovery are inside the
+interval. Normal work up to the checkpoint makes the bound conservative. A
+cycle/time bracket checks the fixed clock offset, and independently observed
+simulation request intervals must fit inside the firmware bound. The same
+strict 0.5% window limit and 20% steady reserve remain in force. The burst
+schedule is unchanged; the checkpoint instructions are part of the new periodic
+workload.
 
 Follow [the exact rerun procedure](../../../sw/apps/copy_pair/rerun_periodic.md):
 five periodic-only executions, mask `0x080`, shift 0, with the R5 software SHA
-and the existing identified image. The final checked exit must be 0.
-The old full-session files stay unchanged, and the new periodic series is kept
-separate. There is no need to reacquire dram_timing, steady or stride windows
-without DMA for this repair. `duty_validation.json` records the completed
-qualification and source identities.
-
-## Qualification
+and the existing identified image. The final checked exit must be 0. The old
+full-session files stay unchanged, and the new periodic series is kept
+separate. `duty_validation.json` records the completed qualification and source
+identities.
 
 Three scaled executions of the session RTL passed all 18 periodic windows
 at latencies 38, 80 and 160. Each firmware interval covers the independently
@@ -146,14 +124,91 @@ passes the same gates after removing every simulation observer record.
 The shortest L38 stride window contains an interrupt. All windows have zero
 refused starts. The schedule remains 2,048 bytes every 131,072 cycles;
 the strict 0.5% window gate and 0.4% steady qualification gate are unchanged.
-
 Six nonperiodic program selections have identical loaded segments before
-and after the repair. Clean reference builds also reproduce both retained
-native programs, including entry points and BSS extents. Full and periodic-only
-programs build at scales 0 and 3. This change modifies no RTL.
+and after the repair.
 
-Validation also passed 117 directed tests, the main fast suite
-(5,185 passed, 3 skipped), both model fast tests, all pre-commit hooks,
-and the operator script syntax and six acceptance/rejection fixtures.
-These checks qualify acquisition software. Fresh native periodic duty and
-the calibration work above remain required.
+---
+
+## Memory-service capture constraints
+
+The combined 190-window dataset (160 nonperiodic windows from the initial
+session plus 30 corrected periodic-DMA windows from `1e9dcafc03f551b114af126bd32395842e745cd4`)
+supplies the independent memory-service constraints for the optional full-line,
+DMA and DDR4 experiments. Historical RTL and regression status remain visible
+in the [residual audit](../../docs/memory_residuals.md). No default
+configuration is changed and no per-kernel correction is applied.
+
+### Inputs and provenance
+
+- `manifest.json`: hardware and program revisions, source hashes, generated
+  DDR configuration, executable/assembly/capture/ECC identities, and accepted
+  versus excluded window counts. CPU units use the recorded period. All
+  comparisons use cycles, without substituting another platform's clock.
+- `measurements.jsonl`: 190 accepted windows, every raw PAIR line and counter,
+  and the complete-handler duty observations. Five executions cover each
+  of 38 application/kernel groups. The original 30 periodic windows remain
+  explicitly excluded by identity; only their corrected replacements enter
+  this file. Input qualification status and the exclusion reason are retained.
+- `refresh_samples.json`: five complete histograms and ordered sample prefixes.
+- `service_calibration.json`: counter-derived endpoint estimates, per-kernel
+  medians/ranges, all pair and DMA ratios, row/bank contrasts, refresh tails,
+  and a drained model transaction-count witness at three service latencies.
+- `model_validation.json`: rerun of all ten historical RTL comparisons.
+- `historical_service_bound.json`: rerun of the conditional historical
+  regression bound with the merged source identities.
+- `checks.json`: commands, source/output identities, software checks and
+  unchanged historical residuals. Numerical acceptance and software checks
+  have separate results.
+
+The hardware revision is `816a109e98801dbb7272e49db90393d74bf5ffe4`. The corrected
+periodic program is `1e9dcafc03f551b114af126bd32395842e745cd4`. The accepted
+nonperiodic observations come from the first acquisition, not the superseded
+periodic observations in the same input file. All 15 per-execution ECC reports
+are clean. File hashes retain provenance without importing generated IP source.
+
+### Calibration boundary
+
+Matched-source serial simulation controls measure fill-slot residence as
+`DDR_MODEL_LATENCY + 12`, apart from zero/one occupied-slot boundary edge.
+The write control measures sent-slot residence as `DDR_MODEL_LATENCY + 5`.
+Counter 120 is fill occupancy; counter 134 is sent writeback occupancy;
+counter 117 counts accepted writes. Neither occupancy is silently treated
+as the controller's latency parameter.
+
+The clean random chase gives a read parameter **41.00984**, and the
+read-dirty write responses give **28.97302** (`Wr/Rd = 0.70649`). Rounded
+behavioral RTL inputs would be 41 and 29. The calibration uses no application
+throughput target. These are constraints for a correctly staged model, not a
+change to constructor defaults.
+
+The L38/L80 interpolation in the report is explicitly a control calculation.
+It is not a new simulation, a pipeline prediction, or validation of distinct
+read/write parameters. Original controls share the two latencies.
+
+### Reproduction
+
+From the repository root, run inside the repository image:
+
+```sh
+python3 perf-modeling/tools/memory_service_calibration.py \
+  --store-witness --out /tmp/service_calibration.json
+python3 perf-modeling/tools/lookahead_validation.py \
+  --out /tmp/model_validation.json
+python3 perf-modeling/tools/board_calibration.py \
+  --data-set perf-modeling/results/vcu118_sync10i --out /tmp/calibration.json
+python3 perf-modeling/tools/residual_study.py \
+  --data-set perf-modeling/results/vcu118_sync10i --out /tmp/residual_study.json
+python3 perf-modeling/tools/schedule_bound.py \
+  perf-modeling/results/l1d_lookahead_r3/schedule_L80_stream.json \
+  perf-modeling/results/l1d_lookahead_r3/schedule_L160_copy.json \
+  --out /tmp/historical_service_bound.json
+python3 -m pytest tests/test_perf_memory_service.py
+```
+
+The historical RTL validation intentionally exits 1 while three comparisons
+exceed 5%. Successful service analysis writes constraints; its exit zero does
+not mean pipeline acceptance. The measured full-line write has at most one
+read across 8,192 lines, whereas the R4 model acquired about one memory
+line per written line. The optional full-line path reproduces the one-read
+count; optional coherent DMA and DDR4 service profiles remain open on their
+end-to-end acceptance gates.
