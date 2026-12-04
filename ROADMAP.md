@@ -119,26 +119,32 @@ Evaluate optional whole-SoC control-signal toggle coverage using the
 [coverage report](tests/README.md#coverage) before extending its CI use.
 
 The unbounded L1D grant-ownership proofs (`coherence_l1d_grant`,
-`coherence_l1d_grant_line`) now have home-side atomic/probe serialization
-proved by `coherence_home_serial`: no same-address probe after an accepted
-atomic GrantM until release, and a checked SC's read probe keeps its identity.
-The unbounded proof admits all eight L1D request identities on the 64-byte,
-one-way home model with three completions, two engines and two fills; reset
-covers exercise both rules for every identity. The eight-endpoint same-sector
-SC/write-back exclusion, which `coherence_sc_wa` proves for one endpoint only,
-and the composition of these facts through delayed links remain open. Thus
-the L1D-side premises are not yet fully discharged. Four-way replacement is
-outside them too. The earlier 32-byte home-line snapshot induction failure at
-`p_snap_op_wb_2` was a reset-reachable bug in `coherence_l1d`
-(`look_snapshot_valid_q` and `look_valid_q` were not invalidated on
-`store_twin_alloc`, letting look-ahead select a `cbo.zero` twin using stale
-conflict bits behind a live write-back); it is now fixed for 32-byte home lines
-while leaving 64-byte builds unchanged, covered by the
-`cbo_zero_twin_waits_for_live_writeback` regression in
+`coherence_l1d_grant_line`) have home-side atomic/probe serialization proved
+by `coherence_home_serial` for all eight legal request identities: no
+same-address probe after an accepted atomic GrantM until release, and a
+checked SC's read probe keeps its identity. Reset covers exercise both rules
+for every identity. The `coherence_l1d_home` composition also proves the
+same-sector SC/write-back exclusion with eight L1D endpoints, stream
+prefetching, `cbo.zero` and full-line stores enabled together, extending the
+one-endpoint `coherence_sc_wa` result. Its staged induction discharges all
+sixteen original home premises at directly connected L1D inputs and proves
+the home's own four input contracts. It uses one-way caches, 64-byte home
+lines, three home completions, two engines and two fills. Reset covers reach
+SC grants, checked-SC probes, both write-back acknowledgement paths and all
+eight live endpoints. Composition through delayed links remains open, as do
+CPU-side contracts, four-way replacement and 32-byte home lines in this
+composed home proof.
+
+The earlier 32-byte home-line snapshot induction failure at `p_snap_op_wb_2`
+was a reset-reachable bug in `coherence_l1d` (`look_snapshot_valid_q` and
+`look_valid_q` were not invalidated on `store_twin_alloc`, letting look-ahead
+select a `cbo.zero` twin using stale conflict bits behind a live write-back).
+It is fixed for 32-byte home lines while leaving 64-byte builds unchanged,
+covered by the `cbo_zero_twin_waits_for_live_writeback` regression in
 `verif/cocotb_tests/cache/test_coherence_cbo_zero.py`, and closed by the
 32-byte unbounded induction chain (`owned_prove_32`, `snapshot_prove_32`,
-`prove_32`) in `formal/coherence_l1d_grant_line.sby` (same eight-endpoint,
-one-way standalone geometry without four-way replacement, delayed links, or
+`prove_32`) in `formal/coherence_l1d_grant_line.sby` (the same eight-endpoint,
+one-way standalone geometry without four-way replacement, delayed links or
 home composition).
 
 Unbounded proofs of the remaining eight-endpoint L1D control checks,
