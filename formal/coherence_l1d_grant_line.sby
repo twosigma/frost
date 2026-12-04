@@ -2,6 +2,9 @@
 owned_prove line64 owned
 snapshot_prove line64 snapshot
 prove line64 theorem
+owned_prove_32 line32 owned
+snapshot_prove_32 line32 snapshot
+prove_32 line32 theorem
 cover line64 covers basic_covers
 zero_cover line64 covers store_inputs twin_covers
 hit_cover line64 covers atomic_inputs hit_covers
@@ -18,7 +21,8 @@ covers: vcd_sim on
 basic_covers: depth 22
 twin_covers: depth 28
 hit_covers: depth 32
-owned: timeout 600
+owned_prove: timeout 600
+owned_prove_32: timeout 900
 snapshot: timeout 2400
 theorem: timeout 1200
 basic_covers: timeout 600
@@ -37,7 +41,8 @@ read -sv -D GRANT_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_store_buffer.sv 
 # Stream prefetching, cbo.zero writes and full-line stores together, with
 # eight request endpoints. Every input, including i_write_zero, i_write_more
 # and i_next_same, stays free under the interface assumptions.
-chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
+line64: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
+line32: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
 hierarchy -top coherence_l1d
 script free_undefined.ys
 prep -flatten -top coherence_l1d

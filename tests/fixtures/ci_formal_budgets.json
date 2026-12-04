@@ -60,11 +60,17 @@
     "local-grant-line": {
       "description": "Successful pinned-container SBY elapsed seconds for the coherence_l1d_grant_line tasks introduced by 8ed2cb9e074381aa83e64b944884c19170929050, recorded in formal/README.md and test_l1d_grant_line_induction_contract. Where a task ran more than once with the same model and input profile, the slowest completed run is kept."
     },
+    "local-fetch-queue-redesign": {
+      "description": "Successful pytest call durations from fresh single-task invocations in the pinned frost image (frost:toolchain-linux) with no reuse, at most two concurrent tasks across separate containers, each capped at 14 GiB (all six tasks peaked below 0.6 GiB)."
+    },
     "local-home-serial": {
       "description": "Successful complete pinned-container runner invocations for coherence_home_serial, without reuse; measured durations and peak memory are recorded in formal/README.md."
     },
     "local-l1d-home": {
       "description": "Successful complete pinned-container runner invocations for the L1D/home composition and its home prerequisites, without reuse; durations and peak memory are recorded in formal/README.md."
+    },
+    "local-grant-line-32": {
+      "description": "Successful pinned-container SBY elapsed seconds for the 32-byte coherence_l1d_grant_line tasks (owned_prove_32, snapshot_prove_32, prove_32) on the twin-snapshot fix, recorded in formal/README.md and test_l1d_grant_line_induction_contract. Where a task ran more than once with the same model and input profile, the slowest completed run is kept."
     }
   },
   "measurements": {
@@ -803,6 +809,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_guard_prove]": {
       "seconds": 1.1,
       "source": "ci-46098319719"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_guard_sources_prove]": {
+      "seconds": 2.92,
+      "source": "local-fetch-queue-redesign"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_pair_prove]": {
       "seconds": 1.04,
@@ -2213,13 +2223,25 @@
       "seconds": 227,
       "source": "local-grant-line"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_owned_prove_32]": {
+      "seconds": 290,
+      "source": "local-grant-line-32"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_prove]": {
       "seconds": 469,
       "source": "local-grant-line"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_prove_32]": {
+      "seconds": 297,
+      "source": "local-grant-line-32"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_snapshot_prove]": {
       "seconds": 970,
       "source": "local-grant-line"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_snapshot_prove_32]": {
+      "seconds": 732,
+      "source": "local-grant-line-32"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_zero_cover]": {
       "seconds": 182,
@@ -3461,9 +3483,17 @@
       "seconds": 1146.43,
       "source": "recorded-local"
     },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_queue_bmc_raw]": {
+      "seconds": 1289.06,
+      "source": "local-fetch-queue-redesign"
+    },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_queue_cover]": {
       "seconds": 12.31,
       "source": "recorded-local"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_queue_cover_raw]": {
+      "seconds": 10.31,
+      "source": "local-fetch-queue-redesign"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_cover]": {
       "seconds": 15.82,
@@ -3854,8 +3884,8 @@
       "source": "ci-46807564232"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_bmc]": {
-      "seconds": 1162.25,
-      "source": "recorded-local"
+      "seconds": 329.77,
+      "source": "local-fetch-queue-redesign"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_continuity]": {
       "seconds": 506.65,
@@ -3864,6 +3894,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_cover]": {
       "seconds": 13.14,
       "source": "recorded-local"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_prove_queue_source]": {
+      "seconds": 327.88,
+      "source": "local-fetch-queue-redesign"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_bmc]": {
       "seconds": 25.01,
@@ -4792,6 +4826,10 @@
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_order]": {
       "seconds": 45.63,
       "source": "recorded-local"
+    },
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_queue_sideband]": {
+      "seconds": 518.23,
+      "source": "local-fetch-queue-redesign"
     },
     "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_slot1_sources]": {
       "seconds": 193.3,
@@ -5979,5 +6017,25 @@
       "seconds": 7687.57,
       "source": "recorded-local"
     }
+  },
+  "measurement_history": {
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_bmc]": [
+      {
+        "seconds": 1162.25,
+        "source": "recorded-local"
+      }
+    ],
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_boundary64_prove]": [
+      {
+        "seconds": 263,
+        "source": "recorded-local-grant-histories"
+      }
+    ],
+    "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_prove]": [
+      {
+        "seconds": 95,
+        "source": "local-home-serial"
+      }
+    ]
   }
 }
