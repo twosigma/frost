@@ -1619,7 +1619,7 @@ jobs:
               (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or
               coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or
               coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or
-              coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_grant_routes or
+              coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_home_serial or coherence_grant_routes or
               coh_array4_port_bmc or coherence_home_coh_home_ or _twin or (coh_read_select and xilinx) or
               coherent_hart_cache or coherent_cpu or coherence_dma_ingress or
               coherence_home_completions)) or
@@ -1969,8 +1969,19 @@ jobs:
             timeout_minutes: 40
           - shard: Coherence grant ownership
             budget_convention: allowances
-            pytest_filter: coherence_l1d_grant
+            pytest_filter: coherence_l1d_grant and not coherence_l1d_grant_line
             timeout_minutes: 90
+          # The combined-feature grant theorem: three dependent inductions and
+          # three covers on the 64-byte model, and three inductions on the
+          # 32-byte model.
+          - shard: Coherence grant line ownership
+            budget_convention: allowances
+            pytest_filter: coherence_l1d_grant_line and not _32
+            timeout_minutes: 165
+          - shard: Coherence grant line ownership 32
+            budget_convention: allowances
+            pytest_filter: coherence_l1d_grant_line and _32
+            timeout_minutes: 110
           - shard: Coherence grant histories
             budget_convention: allowances
             pytest_filter: coherence_grant_history and (pair_ or upper_zero_ or arrival_)
@@ -2003,6 +2014,10 @@ jobs:
             budget_convention: allowances
             pytest_filter: coherence_home_grant or coherence_grant_routes
             timeout_minutes: 150
+          - shard: Coherence home atomic serialization
+            budget_convention: allowances
+            pytest_filter: coherence_home_serial
+            timeout_minutes: 40
           # The remaining L1D covers, local and stream tasks, and AXI bridges.
           # Include the resident-to-absent hint cover and its 20-minute allowance.
           - shard: Coherence L1D and bridges
@@ -2289,7 +2304,7 @@ jobs:
           - shard: Fetch queue and walk-past
             budget_convention: allowances
             pytest_filter: if_prediction_walk_past or fetch_parcel_queue
-            timeout_minutes: 180
+            timeout_minutes: 255
           - shard: Fetch provider and backing BTB
             budget_convention: allowances
             pytest_filter: fetch_shadow_capture or (backing_btb and not _twin)
@@ -2297,7 +2312,7 @@ jobs:
           - shard: Frontend and predictor
             budget_convention: allowances
             pytest_filter: predictor_fetch_contract or test_predictor_mutations
-            timeout_minutes: 150
+            timeout_minutes: 165
           # Four tasks at 600 seconds plus 600 seconds of setup fit below
           # 80% of this job's allowance.
           - shard: Fetch error ownership

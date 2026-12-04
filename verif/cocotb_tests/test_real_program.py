@@ -5934,7 +5934,9 @@ async def test_real_program(dut: Any) -> None:
     if app_name == "vec_crypto_irq_test":
         from cocotb_tests.vector.crypto_irq_watch import CryptoIrqWatch
 
-        crypto_watch = CryptoIrqWatch(dut)
+        crypto_watch = CryptoIrqWatch(
+            dut, _load_symbol_ranges(list(CryptoIrqWatch.GATE_NAMES), app_name)
+        )
         cocotb.start_soon(crypto_watch.run())
 
     # The architecture-test runner names the low-BRAM bytes that hold the
