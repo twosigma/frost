@@ -28,7 +28,7 @@ from pathlib import Path
 import re
 import subprocess
 
-STRINGS = {
+STRING_ENTRIES = {
     "memcmp_rvv",
     "strlen_rvv",
     "strchr_rvv",
@@ -38,6 +38,13 @@ STRINGS = {
     "strchr_v",
     "strcpy_v",
 }
+STRINGS = STRING_ENTRIES | {
+    "memcmp_rvv_bulk",
+    "strlen_rvv_bulk",
+    "strchr_rvv_bulk",
+    "strcpy_rvv_bulk",
+}
+RETAINED_STRINGS = {name + "_layout" for name in STRING_ENTRIES}
 
 
 def symbols(path: Path) -> dict[str, list[tuple[int, int, str]]]:
@@ -96,11 +103,13 @@ def check(reference: Path, candidate: Path) -> dict:
         address = new[name][0][0]
         if not start <= address < start + size:
             failures.append(f"string entry outside appended section: {name}")
-        if new.get(name + "_layout", [(None,)])[0][0] != old[name][0][0]:
-            failures.append(f"original string slot moved: {name}")
+        if name in STRING_ENTRIES:
+            expected = old.get(name + "_layout", old[name])[0][0]
+            if new.get(name + "_layout", [(None,)])[0][0] != expected:
+                failures.append(f"original string slot moved: {name}")
     unchanged = 0
     for name, values in old.items():
-        if name in STRINGS or name == "bench_workloads":
+        if name in STRINGS | RETAINED_STRINGS or name == "bench_workloads":
             continue
         for address, length, kind in values:
             if kind.lower() not in {"t", "w"} or not length:
@@ -115,7 +124,8 @@ def check(reference: Path, candidate: Path) -> dict:
     return {
         "reference_sha256": hashlib.sha256(before).hexdigest(),
         "candidate_sha256": hashlib.sha256(after).hexdigest(),
-        "unchanged_non_string_symbols": len(old) - len(STRINGS),
+        "unchanged_non_string_symbols": len(old.keys() - STRINGS - RETAINED_STRINGS),
+        "retained_string_slots": len(old.keys() & RETAINED_STRINGS),
         "unchanged_function_bodies": unchanged,
         "string_section_address": hex(start),
         "string_section_bytes": size,
