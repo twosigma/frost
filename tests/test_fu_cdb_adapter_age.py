@@ -1,0 +1,69 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Prove the adapter's tag ordering against unsigned extended subtraction."""
+
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_adapter_age_matches_extended_subtraction(tmp_path: Path) -> None:
+    """Check every input combination in the actual production function."""
+    yosys = shutil.which("yosys")
+    if yosys is None:
+        pytest.skip("Yosys is required for the combinational equivalence proof")
+    source = (
+        ROOT / "hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv"
+    ).read_text()
+    functions = re.findall(
+        r"function automatic logic is_younger\(.*?endfunction", source, re.S
+    )
+    assert len(functions) == 1
+    harness = tmp_path / "adapter_age.sv"
+    harness.write_text(
+        "module adapter_age(input logic [riscv_pkg::ReorderBufferTagWidth-1:0] "
+        "entry_tag, flush_tag, head);\n"
+        "localparam TagW = riscv_pkg::ReorderBufferTagWidth;\n"
+        + functions[0]
+        + "\nlogic [TagW:0] entry_age, flush_age;\n"
+        "assign entry_age = {1'b0, entry_tag} - {1'b0, head};\n"
+        "assign flush_age = {1'b0, flush_tag} - {1'b0, head};\n"
+        "always_comb assert (is_younger(entry_tag, flush_tag, head) == "
+        "(entry_age > flush_age));\nendmodule\n"
+    )
+    script = tmp_path / "adapter_age.ys"
+    script.write_text(
+        f"read_verilog -formal -sv {ROOT}/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv {harness}\n"
+        "prep -top adapter_age -flatten\n"
+        "select -assert-count 1 t:$check r:FLAVOR=assert %i\n"
+        "select -assert-none t:$check r:FLAVOR=assume %i\n"
+        "select -clear\n"
+        "chformal -lower\n"
+        "sat -verify -prove-asserts -show-inputs\n"
+    )
+    result = subprocess.run(
+        [yosys, "-Q", "-T", "-s", str(script)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SUCCESS" in result.stdout, result.stdout
