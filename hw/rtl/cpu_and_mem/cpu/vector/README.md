@@ -48,7 +48,9 @@ the next launch. Widening steps use the serial launch sequence. No reduction
 step moves ahead of its predecessor. A sum occupies the executor exclusively:
 it starts after older FP instructions complete their writes, and younger FP
 instructions wait for its single write, so the two parallel lanes never run
-beside it.
+beside it. The reduction finishes its owner with that write and supplies its
+complete accumulated flags at the same edge. The context releases only after
+the write drains, and keeps its final exception pulse visible before idle.
 
 The cocotb `vec_ordered_add32/64` benches compare the dedicated adder and the
 reference `vec_fma` add operation with SoftFloat, including odd-LSB halfway ties, both alignment operand orders and

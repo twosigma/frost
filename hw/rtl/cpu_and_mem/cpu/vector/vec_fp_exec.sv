@@ -106,7 +106,7 @@ module vec_fp_exec #(
   logic [1:0] tag_dw_q[TagDepth];
   logic context_q, context_ready, context_id, context_busy, context_done, context_done_id;
   logic incoming_stream, incoming_broadcast, incoming_overlap, accept_instruction;
-  logic producer_finish, serial_finish, reserve_write, context_flags_valid;
+  logic producer_finish, serial_finish, reduction_finish, reserve_write, context_flags_valid;
   logic [4:0] context_flags;
   logic [4:0] lane_latency, return_remaining_q;
   logic return_context_q, stream_context_q;
@@ -232,10 +232,13 @@ module vec_fp_exec #(
   assign producer_available = state == IDLE || (broadcast_enqueue && broadcast_last);
   assign o_ready = producer_available && context_ready;
   assign accept_instruction = i_valid && o_ready;
-  assign producer_finish = (state == ADDRESS && idx_q >= limit_q) ||
+  // A reduction has one write. Its accumulated flags are complete in WRITE,
+  // so the owner can finish with that write instead of visiting another element.
+  assign reduction_finish = state == WRITE && reduce_op;
+  assign producer_finish = reduction_finish || (state == ADDRESS && idx_q >= limit_q) ||
       (state == BCAST_FORMAT && (broadcast_byte_q >= broadcast_limit_q ||
                                 (broadcast_enqueue && broadcast_last)));
-  assign serial_finish = state == ADDRESS && idx_q >= limit_q && !stream_q;
+  assign serial_finish = !stream_q && (reduction_finish || (state == ADDRESS && idx_q >= limit_q));
   assign reserve_write = stream_launch || broadcast_enqueue || (state == FORMAT && write_q);
   assign context_flags_valid = return_valid_q || serial_finish;
   assign context_flags = return_valid_q ? return_flags_q : acc_flags_q;
@@ -467,7 +470,7 @@ module vec_fp_exec #(
         if (lane_valid && !ordered_continue)
           state <= reduce_op && following_idx < limit_q ? ADVANCE : FORMAT;
         FORMAT: state <= WRITE;
-        WRITE: state <= ADVANCE;
+        WRITE: state <= reduce_op ? IDLE : ADVANCE;
         ADVANCE: state <= reduce_op && !group_end && following_idx < limit_q ? EXTRACT : ADDRESS;
         STREAM: if (stream_step && (group_end || following_idx >= limit_q)) state <= ADDRESS;
         BCAST_FORMAT: begin

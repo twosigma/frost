@@ -286,10 +286,11 @@ module vec_fp_stream_formal #(
     single_instruction &= ordered_pending_q ==
         {1'b0, !dut.stream_q && dut.ordered_sum_q && dut.state == 11};
     // Only an ordered sum's returns set the accumulator reference, and after
-    // the first return element 0 is past its seed load at EXTRACT.
+    // the first return element 0 is past its seed load at EXTRACT. A completed
+    // sum retains that accumulator in IDLE while its owner and flags drain.
     single_instruction &= !acc_seen_q ||
         (dut.ordered_sum_q && dut.reduce_op && !dut.stream_q &&
-         (dut.idx_q != 0 || dut.state inside {5'd12, 5'd13, 5'd14}));
+         (dut.idx_q != 0 || dut.state inside {5'd0, 5'd12, 5'd13, 5'd14}));
     // The beat FIFO's pointers bracket exactly its count.
     single_instruction &= dut.tag_count_q <= 32 &&
         5'(dut.tag_tail_q - dut.tag_head_q) == dut.tag_count_q[4:0];
