@@ -1357,17 +1357,17 @@ VLEN 128/256/512, rounded up to ten million cycles:
 | vec_dot_fp | 5,229,393 | 60,000,000 |
 
 These are planning ceilings; string correctness limits use measured RTL
-cycles, and the paired performance program has its separate measured
-six-million-cycle limit.
+cycles, and the paired performance program uses separate measured limits
+for each vector length.
 
 String cycle ceilings retain the established measurements. New or revised
 ceilings reserve 2.2 times the largest observed complete-program count across
 the three widths, rounded up to 10,000 cycles.
-Each execution allowance covers one case in CI: the program build and the
-simulation, at 2.2 times the largest measured time across the three widths,
-rounded up to 30 seconds. The simulator model is not charged to a case: the
-`build-sim-models` job builds one model per width once, and each string job
-downloads and restores them. Each CI job reserves 600 seconds for setup,
+Each execution allowance uses 2.2 times the largest observed program build
+and complete execution across the three widths, rounded up to 30 seconds.
+The observations include any simulator model build triggered by the run.
+The `build-sim-models` job builds one model per width once, and each string
+job downloads and restores them. Each CI job reserves 600 seconds for setup,
 which covers that download.
 
 <!-- vector-string-ci-table -->
