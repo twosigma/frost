@@ -36,6 +36,8 @@ module vec_csr_pending_formal (
     tail_q,
     input logic [7:0] viq_valid_q,
     input logic [1:0] viq_csr_q[8],
+    input logic [141:0] viq_q[8],
+    input logic viq_fp_overlap_q[8],
     input logic [2:0] viq_class_q[8],
     input logic [31:0] e_rw_mask,
     e_wr_mask,
@@ -55,11 +57,24 @@ module vec_csr_pending_formal (
   logic ready, busy, flags_out_valid, done, done_id;
   logic [4:0] flags_out;
   logic overlap_seen_q;
+  (* anyconst *) logic [31:0] decode_insn;
+  logic reference_stream, reference_overlap;
+  assign reference_stream = !(decode_insn[14:12] != 5 &&
+      (decode_insn[31:26] == 1 || decode_insn[31:26] == 3 || decode_insn[31:26] == 5 ||
+       decode_insn[31:26] == 7 || decode_insn[31:26] == 6'h31 || decode_insn[31:26] == 6'h33)) &&
+      !(decode_insn[31:26] >= 6'h18 && decode_insn[31:26] <= 6'h1f) &&
+      decode_insn[31:26] != 6'h10 && decode_insn[31:26] != 6'h17 &&
+      decode_insn[31:26] != 6'h0e && decode_insn[31:26] != 6'h0f;
+  assign reference_overlap = (decode_insn[31:26] == 6'h17 && decode_insn[25]) ||
+      (reference_stream && decode_insn[31:26] != 6'h20 && decode_insn[31:26] != 6'h21 &&
+       !(decode_insn[31:26] == 6'h13 && decode_insn[19:15] != 16));
+  always_comb
+    p_overlap_decode : assert (riscv_pkg::vector_fp_overlap(decode_insn) == reference_overlap);
   vec_fp_contexts contexts (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_allocate(pop_fp_exec),
-      .i_overlap(1'b1),
+      .i_overlap(viq_fp_overlap_q[head_q]),
       .i_rw_mask(e_rw_mask),
       .i_wr_mask(e_wr_mask),
       .o_ready(ready),
@@ -132,8 +147,11 @@ module vec_csr_pending_formal (
     always_ff @(posedge i_clk) begin
       if (past_valid && !i_rst)
         p_queue_shape : assert (viq_valid_q[q] == ({1'b0, (3'(q) - head_q)} < count_q));
-      if (past_valid && !i_rst && viq_valid_q[q])
+      if (past_valid && !i_rst && viq_valid_q[q]) begin
         p_queued_class : assert (viq_csr_q[q] == 2'b10 && viq_class_q[q] == 3'b010);
+        p_queued_overlap :
+        assert (viq_fp_overlap_q[q] == riscv_pkg::vector_fp_overlap(viq_q[q][141-:32]));
+      end
     end
   end
 endmodule

@@ -2689,7 +2689,10 @@ through its registered flag pulse. Reservations, writes, producer finishes,
 exception values and synchronous reset vary independently under the context
 store's event protocol. Numerical arithmetic is outside this control proof.
 
-The 12-frame induction proves that queued and active effects stay pending,
+The proof compares overlap classification with the original combinational
+expression for every instruction encoding. The 12-frame induction also checks
+that every live queue entry retains its instruction's overlap classification
+and proves that queued and active effects stay pending,
 including flags after the final owner leaves, and that the pending bits
 release after drain. Six covers within 24 frames reach two owners, younger
 completion first, flags with a new admission, final flags without a live

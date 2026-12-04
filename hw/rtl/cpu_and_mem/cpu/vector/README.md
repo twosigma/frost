@@ -48,7 +48,9 @@ the next launch. Widening steps use the serial launch sequence. No reduction
 step moves ahead of its predecessor. A sum occupies the executor exclusively:
 it starts after older FP instructions complete their writes, and younger FP
 instructions wait for its single write, so the two parallel lanes never run
-beside it. The reduction finishes its owner with that write and supplies its
+beside it. The VIQ stores FP overlap eligibility with each instruction, using
+the same classification as the standalone executor, so admission reads a stored
+bit. The reduction finishes its owner with that write and supplies its
 complete accumulated flags at the same edge. The context releases only after
 the write drains, and keeps its final exception pulse visible before idle.
 

@@ -25,10 +25,10 @@ cover_mode: smtbmc boolector
 ring_mode: smtbmc boolector
 
 [script]
-unregistered: read_slang --single-unit -DSYNTHESIS vec_fp_contexts.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
-registered: read_slang --single-unit -DSYNTHESIS -GVRF_REG_DATA=1 vec_fp_contexts.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
-ring_unregistered: read_slang --single-unit -DSYNTHESIS -GFULL_RING_COVER=1 vec_fp_contexts.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
-ring_registered: read_slang --single-unit -DSYNTHESIS -GVRF_REG_DATA=1 -GFULL_RING_COVER=1 vec_fp_contexts.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
+unregistered: read_slang --single-unit -DSYNTHESIS riscv_pkg.sv vec_fp_contexts.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
+registered: read_slang --single-unit -DSYNTHESIS -GVRF_REG_DATA=1 riscv_pkg.sv vec_fp_contexts.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
+ring_unregistered: read_slang --single-unit -DSYNTHESIS -GFULL_RING_COVER=1 riscv_pkg.sv vec_fp_contexts.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
+ring_registered: read_slang --single-unit -DSYNTHESIS -GVRF_REG_DATA=1 -GFULL_RING_COVER=1 riscv_pkg.sv vec_fp_contexts.sv vec_fp_exec.sv vec_fp_stream_formal.sv --top vec_fp_stream_formal
 hierarchy -top vec_fp_stream_formal
 script free_undefined.ys
 prep -top vec_fp_stream_formal -flatten
@@ -46,6 +46,7 @@ cover_mode: memory_map -keepdc
 ring_mode: memory_map -keepdc
 
 [files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
 vec_fp_stream_formal.sv

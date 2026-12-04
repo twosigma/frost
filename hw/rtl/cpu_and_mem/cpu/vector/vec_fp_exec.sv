@@ -33,6 +33,7 @@
 module vec_fp_exec #(
     parameter int unsigned VLEN = 256,
     parameter bit VRF_REG_DATA = 1'b0,
+    parameter bit PREDECODED_OVERLAP = 1'b0,
     parameter int unsigned LANES = 2,
     localparam int unsigned Bytes = VLEN / 8,
     localparam int unsigned ByteBits = $clog2(Bytes),
@@ -41,6 +42,7 @@ module vec_fp_exec #(
     input logic i_clk,
     i_rst,
     i_valid,
+    input logic i_overlap = 1'b0,
     input logic [31:0] i_insn,
     input logic [1:0] i_sew,
     input logic [15:0] i_vl,
@@ -214,16 +216,9 @@ module vec_fp_exec #(
   logic lane_valid;
   logic [63:0] lane_result;
   logic [4:0] lane_flags;
-  assign incoming_stream = !(i_insn[14:12] != 5 &&
-      (i_insn[31:26] == 1 || i_insn[31:26] == 3 || i_insn[31:26] == 5 ||
-       i_insn[31:26] == 7 || i_insn[31:26] == 6'h31 || i_insn[31:26] == 6'h33)) &&
-      !(i_insn[31:26] >= 6'h18 && i_insn[31:26] <= 6'h1f) &&
-      i_insn[31:26] != 6'h10 && i_insn[31:26] != 6'h17 &&
-      i_insn[31:26] != 6'h0e && i_insn[31:26] != 6'h0f;
+  assign incoming_stream = riscv_pkg::vector_fp_stream(i_insn);
   assign incoming_broadcast = i_insn[31:26] == 6'h17 && i_insn[25];
-  assign incoming_overlap = incoming_broadcast || (incoming_stream &&
-      i_insn[31:26] != 6'h20 && i_insn[31:26] != 6'h21 &&
-      !(i_insn[31:26] == 6'h13 && i_insn[19:15] != 16));
+  assign incoming_overlap = PREDECODED_OVERLAP ? i_overlap : riscv_pkg::vector_fp_overlap(i_insn);
   assign broadcast_next = (broadcast_byte_q & ~(16'(Bytes - 1))) + 16'(Bytes);
   assign broadcast_last = broadcast_next >= broadcast_limit_q;
   assign broadcast_grant = broadcast_pending_q && !stream_we_q;
@@ -697,6 +692,7 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
       assert (!(i_valid && !o_ready));
+      if (PREDECODED_OVERLAP && i_valid) assert (i_overlap == riscv_pkg::vector_fp_overlap(i_insn));
       assert (!(serial_finish && return_valid_q));
       assert (!(state == WRITE && (stream_we_q || broadcast_pending_q)));
       assert (tag_count_q <= 6'(TagDepth));

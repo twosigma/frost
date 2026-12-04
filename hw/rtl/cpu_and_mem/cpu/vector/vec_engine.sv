@@ -48,17 +48,19 @@
   (registered, one cycle) and a byte-enabled write of one register.
 */
 module vec_engine #(
-    parameter  int unsigned VLEN        = 256,
-    parameter  bit          SPLIT_ISSUE = 1'b0,
-    localparam int unsigned Lanes       = VLEN / 64,
-    localparam int unsigned Bytes       = VLEN / 8,
-    localparam int unsigned ByteBits    = $clog2(Bytes)
+    parameter  int unsigned VLEN                  = 256,
+    parameter  bit          SPLIT_ISSUE           = 1'b0,
+    parameter  bit          FP_PREDECODED_OVERLAP = 1'b0,
+    localparam int unsigned Lanes                 = VLEN / 64,
+    localparam int unsigned Bytes                 = VLEN / 8,
+    localparam int unsigned ByteBits              = $clog2(Bytes)
 ) (
     input  logic             i_clk,
     input  logic             i_rst,
     input  logic             i_valid,
     input  logic             i_int_valid = 1'b0,
     input  logic             i_fp_valid = 1'b0,
+    input  logic             i_fp_overlap = 1'b0,
     input  logic             i_crypto_valid = 1'b0,
     output logic             o_idle,
     output logic             o_grp_ready,
@@ -161,11 +163,13 @@ module vec_engine #(
   assign d_fp = riscv_pkg::vector_fp_ok(i_insn) && !(i_insn[14:12] == 1 && i_insn[31:26] == 6'h10);
   vec_fp_exec #(
       .VLEN(VLEN),
-      .VRF_REG_DATA(1'b1)
+      .VRF_REG_DATA(1'b1),
+      .PREDECODED_OVERLAP(FP_PREDECODED_OVERLAP)
   ) u_fp_exec (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(SPLIT_ISSUE ? i_fp_valid : (i_valid && o_idle && d_fp)),
+      .i_overlap(i_fp_overlap),
       .i_insn(i_insn),
       .i_sew(i_vsew[1:0]),
       .i_vl(i_vl),

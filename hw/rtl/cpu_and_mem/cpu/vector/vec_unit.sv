@@ -608,6 +608,7 @@ module vec_unit #(
         ((insn[14:12] == 3'b001) || (insn[14:12] == 3'b101));
   endfunction
   logic [1:0] viq_csr_q[Depth];
+  logic viq_fp_overlap_q[Depth];
   logic [1:0] active_csr_q;
   logic non_grp_busy_q;
   logic [31:0] non_grp_wr_mask_q;
@@ -703,11 +704,12 @@ module vec_unit #(
   assign pop = pop_grp || pop_non_grp;
   always_ff @(posedge i_clk) begin
     if (push) begin
-      viq_q[tail_q]         <= cpush_entry_q;
-      viq_class_q[tail_q]   <= push_class;
-      viq_csr_q[tail_q]     <= csr_effects(cpush_entry_q[EntryW-1-:32]);
-      viq_rw_mask_q[tail_q] <= push_rd_mask | push_wr_mask;
-      viq_wr_mask_q[tail_q] <= push_wr_mask;
+      viq_q[tail_q]            <= cpush_entry_q;
+      viq_class_q[tail_q]      <= push_class;
+      viq_csr_q[tail_q]        <= csr_effects(cpush_entry_q[EntryW-1-:32]);
+      viq_fp_overlap_q[tail_q] <= riscv_pkg::vector_fp_overlap(cpush_entry_q[EntryW-1-:32]);
+      viq_rw_mask_q[tail_q]    <= push_rd_mask | push_wr_mask;
+      viq_wr_mask_q[tail_q]    <= push_wr_mask;
     end
     if (pop_non_grp) begin
       non_grp_wr_mask_q <= pop_fp_exec ? 32'd0 : e_wr_mask;
@@ -752,14 +754,16 @@ module vec_unit #(
   end
 
   vec_engine #(
-      .VLEN       (VLEN),
-      .SPLIT_ISSUE(1'b1)
+      .VLEN                 (VLEN),
+      .SPLIT_ISSUE          (1'b1),
+      .FP_PREDECODED_OVERLAP(1'b1)
   ) u_engine (
       .i_clk         (i_clk),
       .i_rst         (i_rst),
       .i_valid       (pop_grp),
       .i_int_valid   (pop_int_exec),
       .i_fp_valid    (pop_fp_exec),
+      .i_fp_overlap  (viq_fp_overlap_q[head_q]),
       .i_crypto_valid(pop_crypto_exec),
       .o_idle        (eng_idle),
       .o_grp_ready   (eng_grp_ready),
