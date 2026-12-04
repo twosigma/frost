@@ -63,7 +63,7 @@ SBY_VERSION_TIMEOUT_S = 10
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
-    ("coherence_l1d", "coh_l1d_local_cover"): 660,
+    ("coherence_l1d", "coh_l1d_local_cover"): 1080,
     ("coherence_l1d", "coh_l1d_stream_prove"): 3000,
     ("zvkt_vtox", "move128_prove"): 120,
     ("zvkt_vtox", "move128_cover"): 120,

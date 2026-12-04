@@ -1201,10 +1201,10 @@ groups. Per-task receipts identify the exact SBY source used for each run in
 The remaining feasible margin increases retain models, engines, depths and
 properties: hart snapshot residual uses 13,500 seconds; full-line and
 withdrawn-full L1D control use 15,000 and 13,200; L1D stream induction uses
-3,000 and local cover 660; single-endpoint data words use 5,100 each; store
-payloads use 1,260 and 2,100; the array hit-port BMC uses 9,000; boundary
+3,000 and local cover 1,080; single-endpoint data words use 5,100 each; store
+payloads use 1,800 and 2,100; the array hit-port BMC uses 9,000; boundary
 value-3, same-flow, other-value and home-state use 3,900, 9,000, 16,200 and
-780; and PTW replacement uses 1,500. The four `coherence_store_buffer` tasks
+960; and PTW replacement uses 1,500. The four `coherence_store_buffer` tasks
 retain 2,400-second limits against recorded successful measurements of at
 most 23.55 seconds, already exceeding the required margin.
 

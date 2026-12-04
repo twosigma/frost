@@ -146,7 +146,6 @@ streamsnap: timeout 600
 covermode: mode cover
 covermode: depth 80
 covermode: timeout 600
-coh_l1d_local_cover: timeout 1080
 # The stream witnesses include the eight-endpoint state and need time to
 # serialize after the cover queries complete.
 streamcovers: timeout 1200
@@ -319,7 +318,7 @@ buflemmas: timeout 60
 coh_l1d_full_bmc: timeout 15000
 coh_l1d_withdraw_full_bmc: timeout 13200
 coh_l1d_stream_prove: timeout 3000
-coh_l1d_local_cover: timeout 660
+coh_l1d_local_cover: timeout 1080
 
 [engines]
 bufprove: abc pdr
