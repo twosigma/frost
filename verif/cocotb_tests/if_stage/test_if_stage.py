@@ -3510,7 +3510,7 @@ async def test_return_entry_uses_available_predicted_word0_prefix(dut: Any) -> N
     await _settle()
     first, second = _read_packet(dut), _read_packet(dut, slot2=True)
     assert not first["sel_nop"] and first["program_counter"] == entry
-    assert first["effective_instr"] == COMPRESSED_ADDIW_EXPANDED
+    assert first["sel_compressed"] and first["raw_parcel"] == COMPRESSED_ADDIW
     assert not second["sel_nop"] and second["program_counter"] == entry + 2
     assert second["btb_predicted_taken"]
     assert int(dut.o_pc.value) == BRANCH_TARGET
@@ -3527,10 +3527,10 @@ async def test_unprotected_entry_realigns_at_its_first_boundary(
     """An unprotected entry does not retain the follow-up's full first crossing."""
     entry = BASE_PC + entry_offset
     boundary = BASE_PC + 28
-    words = {
-        pc: _word(lo=COMPRESSED_ADDIW, hi=COMPRESSED_ADDIW)
-        for pc in range(BASE_PC, BASE_PC + 64, 4)
-    }
+    # Native leading words drain at the incoming rate, keeping the boundary
+    # response at the queue head when its short width is observed.
+    words = {pc: NOP_INSTR for pc in range(BASE_PC, BASE_PC + 64, 4)}
+    words[boundary] = _word(lo=COMPRESSED_ADDIW, hi=COMPRESSED_ADDIW)
     mem = _SimpleFetchMem(words)
     await _reset_dut(dut, boot_addr=entry)
     _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
