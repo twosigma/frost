@@ -101,10 +101,13 @@ module vec_ordered_add #(
     end
     assign shift_q = a_big_q ? ab_q : ba_q;
   end else begin : g_selected_distance
-    logic [EXP-1:0] delta;
-    assign delta = a_big ? delta_ab : delta_ba;
+    logic [ShiftW-1:0] ab, ba;
+    assign ab = delta_ab >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ab);
+    assign ba = delta_ba >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ba);
+    // Equal effective exponents give zero distance for either ordering.
+    // Select the bounded distance without comparing the significands.
     always_ff @(posedge i_clk) begin
-      shift_q <= delta >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta);
+      shift_q <= ax >= bx ? ab : ba;
     end
   end
   always_ff @(posedge i_clk) begin
