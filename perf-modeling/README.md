@@ -60,6 +60,7 @@ perf-modeling/
 │   ├── refresh_baseline.py      # Recaptures CoreMark and rewrites the figures in ci_baseline.json
 │   ├── board_calibration.py     # Runs a board data set's benchmarks and records the model's residuals
 │   ├── capture_home_lookup.py   # Captures shared lookup service from a selected RTL revision
+│   ├── memory_service_calibration.py # Derives endpoint constraints from qualified captures
 │   ├── residual_study.py        # Compares sourced constraints and diagnostic controls without fitting
 │   ├── lookahead_validation.py  # Compares all ten historical copy/read/write/chase windows
 │   ├── summarize_l1d_lookahead.py # Checks stream hint observations
@@ -92,6 +93,7 @@ perf-modeling/
     │   └── preservation.json                 # Exact before/after replay counters and source identities
     ├── l1d_lookahead/                        # First hint audit, workload and reference windows
     ├── l1d_lookahead_r2/                     # Recall/admission probes and full residual comparison
+    ├── x3_copy_pair/                        # Qualified memory-service and DMA observations
     ├── tomasulo_perf/                        # Tomasulo microarchitectural benchmark suite results
     │   ├── manifest.json
     │   ├── tomasulo_perf_timed.jsonl         # 21 MB cycle-accurate JSONL execution trace
@@ -398,6 +400,21 @@ The `699b7068` validation reference still uses tree-PLRU and 1-in-32 insertion. 
 
 The shared AXI return port carries at most one read response and one write response per cycle across all physical channels. A second physical channel can increase aggregate service bandwidth only within this port limit. The interleaved controller has no bank, row, refresh, or bus-turnaround model. Its service rate is an explicit experiment input, not a board measurement.
 
+`write_latency_cycles` optionally separates write responses from read service;
+`null` retains the common latency. The new
+[memory-service constraints](results/x3_copy_pair/README.md) use 160 qualified
+nonperiodic windows and 30 corrected periodic-DMA windows. Matching home
+counter controls give behavioral RTL endpoint parameters of about **41 read
+cycles and 29 write cycles**. These are endpoint estimates, not a calibrated
+`FrostPipeline` configuration. Full-line stores, DMA source arbitration and
+pause, and a controller with banks/refresh remain absent from that pipeline.
+The observed cold-write read count alone rejects using the present model for
+the new copy/write calibration. The historical profile remains unchanged:
+U08 is **-18.92%**, sequential read **-4.60%**, with three failed RTL cycle
+comparisons and four failed regression budgets. The
+[current audit](docs/memory_residuals.md) records the measured constraints,
+all residuals, and the reasons calibration remains blocked.
+
 ## 10. Workload models and instruction replay
 
 The sweep workloads remain synthetic instruction and memory-pressure patterns:
@@ -597,9 +614,9 @@ The data set predates the L1D hit path. Its configuration explicitly disables th
 | DRAM chase | 818.6 ns | 880.2 ns | +7.53% | fit |
 | L2 chain | 181.9 ns | 184.5 ns | +1.44% | fit |
 
-The L1D and home probes at `699b7068` establish global hint exclusion during replacement probes and reply-driven clean-victim slot ownership. The default represents those rules, local-service credits and registered home admission/training. **Round-three acceptance is blocked:** fresh probes show additional home/controller stages, but the published literal 148-cycle DDR service plus mandatory serial stages has a conservative DRAM-chase lower bound of 883.8 ns/load, beyond the 861.1 ns regression ceiling. The parameter was fitted to a chase containing unmodeled page walks; no boundary measurement justifies subtracting stages from it. No model or latency parameter changed in round three. The [residual audit](docs/memory_residuals.md) gives the derivation, probe evidence, all ten RTL comparisons and every residual.
+The L1D and home probes at `699b7068` establish global hint exclusion during replacement probes and reply-driven clean-victim slot ownership. The default represents those rules, local-service credits and registered home admission/training. **Round-four acceptance remains blocked:** the new qualified capture constrains read/write endpoint service, row/bank contrasts, refresh tails and DMA interaction, but the model lacks the main full-line-store and DMA paths. A drained cold-write witness generates one memory read per line versus the measured 0.000122, failing the 0.02 absolute traffic tolerance at every tested service setting. No latency adjustment can remove those GetM reads. The [residual audit](docs/memory_residuals.md) gives the measured constraints, all ten RTL comparisons and every residual.
 
-Sequential read remains -4.60% and memcpy -18.92%. Three RTL comparisons still exceed 5%, and stride-64, write, memset and DRAM-chase agreement still exceed the regression budget. Full home/controller arbitration, early primary forwarding, the separate W/WA path and late L1D victim selection remain incomplete. Five home cycles of lookup occupancy and one home cycle of sampled room remain defaults; historical fitted latencies remain unchanged. The memory-side explanation requires the planned capture separating service, acknowledgements and translation costs. BRAM CoreMark remains 190,556 cycles within its unchanged 10% IPC tolerance.
+Sequential read remains -4.60% and memcpy -18.92%. Three RTL comparisons still exceed 5%, and stride-64, write, memset and DRAM-chase agreement still exceed the regression budget. Full home/controller arbitration, early primary forwarding, the separate W/WA path and late L1D victim selection remain incomplete. Five home cycles of lookup occupancy and one home cycle of sampled room remain defaults; historical fitted latencies remain unchanged. Treating the historical 148-cycle fit as literal service still gives a conservative 883.8 ns/load floor, beyond the 861.1 ns regression ceiling. The new bare-metal capture has different RTL and clocks and cannot isolate that historical fit's page-walk contribution. The independent acquisition requirement is satisfied; implementation and validation remain open. BRAM CoreMark remains 190,556 cycles within its unchanged 10% IPC tolerance.
 
 ```bash
 ./scripts/frost.py run python3 perf-modeling/tools/residual_study.py \
@@ -612,7 +629,9 @@ Sequential read remains -4.60% and memcpy -18.92%. Three RTL comparisons still e
 
 ### Open items
 
-- U08 remains open: 139.7 against 172.3 MB/s (-18.92%). Sequential read is -4.60%, but the full RTL matrix and regression budget still fail. Complete home/controller service validation, then obtain the planned memory-service capture. See the [residual audit](docs/memory_residuals.md).
+- U08 remains open: 139.7 against 172.3 MB/s (-18.92%). Sequential read is -4.60%, but the full RTL matrix and regression budget still fail. The new capture is accepted; the full-line-store and complete home/controller paths must pass before adopting its service estimates. See the [residual audit](docs/memory_residuals.md).
+- U04 is measured for continuous and periodic DMA. Periodic pause spans 8.68–9.46% of the cycle bracket, with up to 8.28% read slowdown. Coherent DMA arbitration and pause are still absent from the model; these schedules do not establish Ethernet duty.
+- U07 now has independent service, row/bank and refresh constraints. The fixed-latency controls have no samples above mode + 20 cycles, while the measured median tail rate is 2.21%. Bank/refresh scheduling and bus-direction behavior remain unvalidated.
 - Local BRAM service takes two cycles. CI adds eight cycles outside port occupancy to preserve the measured ten-cycle dependent alias chase; the placement of these intermediate pipeline stages remains approximate.
 - Synthetic workloads retain a one-cycle dependent L0 hit abstraction. Binary-bound BRAM replay uses the measured three-cycle dependent path.
 

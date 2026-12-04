@@ -24,7 +24,8 @@
       "latency_jitter": 0,
       "line_bytes": 64,
       "num_slots": 8,
-      "reorder": false
+      "reorder": false,
+      "write_latency_cycles": null
     },
     "decoded_queue_bundles": 4,
     "dispatch_width": 2,
