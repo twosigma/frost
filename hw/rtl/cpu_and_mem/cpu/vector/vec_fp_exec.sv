@@ -216,9 +216,9 @@ module vec_fp_exec #(
   logic lane_valid;
   logic [63:0] lane_result;
   logic [4:0] lane_flags;
-  assign incoming_stream = riscv_pkg::vector_fp_stream(i_insn);
+  assign incoming_stream = vec_pkg::vector_fp_stream(i_insn);
   assign incoming_broadcast = i_insn[31:26] == 6'h17 && i_insn[25];
-  assign incoming_overlap = PREDECODED_OVERLAP ? i_overlap : riscv_pkg::vector_fp_overlap(i_insn);
+  assign incoming_overlap = PREDECODED_OVERLAP ? i_overlap : vec_pkg::vector_fp_overlap(i_insn);
   assign broadcast_next = (broadcast_byte_q & ~(16'(Bytes - 1))) + 16'(Bytes);
   assign broadcast_last = broadcast_next >= broadcast_limit_q;
   assign broadcast_grant = broadcast_pending_q && !stream_we_q;
@@ -692,7 +692,7 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
       assert (!(i_valid && !o_ready));
-      if (PREDECODED_OVERLAP && i_valid) assert (i_overlap == riscv_pkg::vector_fp_overlap(i_insn));
+      if (PREDECODED_OVERLAP && i_valid) assert (i_overlap == vec_pkg::vector_fp_overlap(i_insn));
       assert (!(serial_finish && return_valid_q));
       assert (!(state == WRITE && (stream_we_q || broadcast_pending_q)));
       assert (tag_count_q <= 6'(TagDepth));

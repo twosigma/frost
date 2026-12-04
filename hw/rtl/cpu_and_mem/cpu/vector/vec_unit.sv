@@ -630,12 +630,15 @@ module vec_unit #(
   logic [2:0] e_class;
   logic e_is_extra, e_is_fp, e_is_crypto, e_is_grp_alu;
   logic [31:0] e_rw_mask, e_wr_mask;
+  logic [31:0] head_rw_mask_q, head_wr_mask_q;
+  logic [$clog2(Depth)-1:0] following_head;
+  assign following_head = head_q + 1'b1;
   assign {e_insn, e_scalar, e_vl, e_vtype, e_vstart, e_vxrm, e_frm} = viq_q[head_q];
   assign e_class = viq_class_q[head_q];
   assign {e_is_crypto, e_is_fp, e_is_extra} = e_class;
   assign e_is_grp_alu = (e_class == 3'b000);
-  assign e_rw_mask = viq_rw_mask_q[head_q];
-  assign e_wr_mask = viq_wr_mask_q[head_q];
+  assign e_rw_mask = head_rw_mask_q;
+  assign e_wr_mask = head_wr_mask_q;
 
   logic vmu_hazard;
   assign vmu_hazard = |((vmu_is_store_q ? e_wr_mask : e_rw_mask) & vmu_mask_q);
@@ -702,12 +705,23 @@ module vec_unit #(
   assign pop_crypto_exec = pop_non_grp_base && e_is_crypto;
   assign pop_non_grp = pop_int_exec || pop_fp_exec || pop_crypto_exec;
   assign pop = pop_grp || pop_non_grp;
+  // Read the next entry alongside the current issue. Empty-queue insertion
+  // and simultaneous replacement of the last entry use the arriving masks.
+  always_ff @(posedge i_clk) begin
+    if (push && (count_q == 0 || (count_q == 1 && pop))) begin
+      head_rw_mask_q <= push_rd_mask | push_wr_mask;
+      head_wr_mask_q <= push_wr_mask;
+    end else if (pop) begin
+      head_rw_mask_q <= viq_rw_mask_q[following_head];
+      head_wr_mask_q <= viq_wr_mask_q[following_head];
+    end
+  end
   always_ff @(posedge i_clk) begin
     if (push) begin
       viq_q[tail_q]            <= cpush_entry_q;
       viq_class_q[tail_q]      <= push_class;
       viq_csr_q[tail_q]        <= csr_effects(cpush_entry_q[EntryW-1-:32]);
-      viq_fp_overlap_q[tail_q] <= riscv_pkg::vector_fp_overlap(cpush_entry_q[EntryW-1-:32]);
+      viq_fp_overlap_q[tail_q] <= vec_pkg::vector_fp_overlap(cpush_entry_q[EntryW-1-:32]);
       viq_rw_mask_q[tail_q]    <= push_rd_mask | push_wr_mask;
       viq_wr_mask_q[tail_q]    <= push_wr_mask;
     end

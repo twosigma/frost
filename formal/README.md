@@ -2689,11 +2689,13 @@ through its registered flag pulse. Reservations, writes, producer finishes,
 exception values and synchronous reset vary independently under the context
 store's event protocol. Numerical arithmetic is outside this control proof.
 
-The proof compares overlap classification with the original combinational
-expression for every instruction encoding. The 12-frame induction also checks
-that every live queue entry retains its instruction's overlap classification
-and proves that queued and active effects stay pending,
-including flags after the final owner leaves, and that the pending bits
+The proof compares FP instruction legality with the original case table and
+overlap classification with the original expression for every instruction
+encoding. The legality groups use constant function-code and subcode masks.
+The 12-frame induction also checks that every live queue entry retains its
+instruction's overlap classification and that the current read and write masks
+equal the head entry's masks. It proves that queued and active effects stay
+pending, including flags after the final owner leaves, and that the pending bits
 release after drain. Six covers within 24 frames reach two owners, younger
 completion first, flags with a new admission, final flags without a live
 owner, full drain and reset with two owners. Both tasks allow 300 seconds.

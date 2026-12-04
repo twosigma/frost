@@ -1901,7 +1901,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_csr_pending.sby",
-        "Queued FP overlap classification stays aligned; retired effects remain pending "
+        "FP encoding, queued overlap classification and head masks stay exact; effects remain pending "
         "across ordered flags, then release after drain and reset",
         tasks=("prove", "cover"),
     ),

@@ -39,6 +39,8 @@ module vec_csr_pending_formal (
     input logic [141:0] viq_q[8],
     input logic viq_fp_overlap_q[8],
     input logic [2:0] viq_class_q[8],
+    input logic [31:0] viq_rw_mask_q[8],
+    viq_wr_mask_q[8],
     input logic [31:0] e_rw_mask,
     e_wr_mask,
     input logic eng_idle,
@@ -57,6 +59,37 @@ module vec_csr_pending_formal (
   logic ready, busy, flags_out_valid, done, done_id;
   logic [4:0] flags_out;
   logic overlap_seen_q;
+  // Reference case table for the unchanged FP instruction encodings.
+  function automatic logic reference_fp_ok(input logic [31:0] insn);
+    logic [5:0] f6;
+    logic vf, vv, vm;
+    logic [4:0] sub;
+    f6 = insn[31:26];
+    vf = insn[14:12] == 5;
+    vv = insn[14:12] == 1;
+    vm = insn[25];
+    sub = insn[19:15];
+    reference_fp_ok = 1'b0;
+    if (vf || vv) begin
+      case (f6)
+        6'h00, 6'h02, 6'h04, 6'h06, 6'h08, 6'h09, 6'h0a, 6'h18, 6'h19, 6'h1b, 6'h1c, 6'h20, 6'h24,
+        6'h28, 6'h29, 6'h2a, 6'h2b, 6'h2c, 6'h2d, 6'h2e, 6'h2f, 6'h30, 6'h32, 6'h34, 6'h36,
+        6'h38, 6'h3c, 6'h3d, 6'h3e, 6'h3f:
+        reference_fp_ok = 1'b1;
+        6'h01, 6'h03, 6'h05, 6'h07, 6'h31, 6'h33: reference_fp_ok = vv;
+        6'h0e, 6'h0f, 6'h1d, 6'h1f, 6'h21, 6'h27: reference_fp_ok = vf;
+        6'h10: reference_fp_ok = vm && (vf ? insn[24:20] == 0 : sub == 0);
+        6'h17: reference_fp_ok = vf && (!vm || insn[24:20] == 0);
+        6'h12:
+        reference_fp_ok = vv && (sub == 0 || sub == 1 || sub == 2 || sub == 3 || sub == 6 ||
+            sub == 7 || sub == 8 || sub == 9 || sub == 10 || sub == 11 || sub == 12 ||
+            sub == 14 || sub == 15 || sub == 16 || sub == 17 || sub == 18 || sub == 19 ||
+            sub == 20 || sub == 21 || sub == 22 || sub == 23);
+        6'h13: reference_fp_ok = vv && (sub == 0 || sub == 4 || sub == 5 || sub == 16);
+        default: ;
+      endcase
+    end
+  endfunction
   (* anyconst *) logic [31:0] decode_insn;
   logic reference_stream, reference_overlap;
   assign reference_stream = !(decode_insn[14:12] != 5 &&
@@ -69,7 +102,9 @@ module vec_csr_pending_formal (
       (reference_stream && decode_insn[31:26] != 6'h20 && decode_insn[31:26] != 6'h21 &&
        !(decode_insn[31:26] == 6'h13 && decode_insn[19:15] != 16));
   always_comb
-    p_overlap_decode : assert (riscv_pkg::vector_fp_overlap(decode_insn) == reference_overlap);
+    p_fp_encoding : assert (riscv_pkg::vector_fp_ok(decode_insn) == reference_fp_ok(decode_insn));
+  always_comb
+    p_overlap_decode : assert (vec_pkg::vector_fp_overlap(decode_insn) == reference_overlap);
   vec_fp_contexts contexts (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -125,6 +160,10 @@ module vec_csr_pending_formal (
       p_fp_pop : assert (pop_non_grp == pop_fp_exec && pop == pop_fp_exec);
       p_queue_count : assert (count_q <= 8);
       p_queue_ring : assert (tail_q == head_q + 3'(count_q));
+      if (count_q != 0) begin
+        p_head_reads : assert (e_rw_mask == viq_rw_mask_q[head_q]);
+        p_head_writes : assert (e_wr_mask == viq_wr_mask_q[head_q]);
+      end
       p_admitted : assert (!pop_fp_exec || ready);
       p_active_class : assert (!non_grp_busy_q || active_csr_q == 2'b10);
       p_owner_pending : assert (!(busy || flags_out_valid) || (non_grp_busy_q && o_csr_pending[1]));
@@ -150,7 +189,7 @@ module vec_csr_pending_formal (
       if (past_valid && !i_rst && viq_valid_q[q]) begin
         p_queued_class : assert (viq_csr_q[q] == 2'b10 && viq_class_q[q] == 3'b010);
         p_queued_overlap :
-        assert (viq_fp_overlap_q[q] == riscv_pkg::vector_fp_overlap(viq_q[q][141-:32]));
+        assert (viq_fp_overlap_q[q] == vec_pkg::vector_fp_overlap(viq_q[q][141-:32]));
       end
     end
   end

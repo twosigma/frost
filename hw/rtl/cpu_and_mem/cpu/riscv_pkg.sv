@@ -3555,27 +3555,14 @@ package riscv_pkg;
     vector_crypto_illegal = bad;
   endfunction
 
-  // Classification shared by VIQ admission and the standalone FP executor.
-  // The queue stores overlap eligibility when it stores the instruction.
-  function automatic logic vector_fp_stream(input logic [31:0] insn);
-    logic [5:0] f6;
-    f6 = insn[31:26];
-    vector_fp_stream = !(insn[14:12] != 5 &&
-        (f6 == 1 || f6 == 3 || f6 == 5 || f6 == 7 || f6 == 6'h31 || f6 == 6'h33)) &&
-        !(f6 >= 6'h18 && f6 <= 6'h1f) && f6 != 6'h10 && f6 != 6'h17 &&
-        f6 != 6'h0e && f6 != 6'h0f;
-  endfunction
-
-  function automatic logic vector_fp_overlap(input logic [31:0] insn);
-    vector_fp_overlap = (insn[31:26] == 6'h17 && insn[25]) ||
-        (vector_fp_stream(insn) && insn[31:26] != 6'h20 && insn[31:26] != 6'h21 &&
-         !(insn[31:26] == 6'h13 && insn[19:15] != 16));
-  endfunction
-
   // The FP encodings the vector unit executes (OPFVV and OPFVF). Element
   // widths, register groups and overlaps are checked against vtype by
   // vector_fp_illegal.
   function automatic logic vector_fp_ok(input logic [31:0] insn);
+    localparam logic [63:0] CommonOps = 64'hf155ff111b000755;
+    localparam logic [63:0] ReductionOps = 64'h000a0000000000aa;
+    localparam logic [63:0] ScalarOps = 64'h00000082a000c000;
+    localparam logic [31:0] ConversionOps = 32'h00ffdfcf;
     logic [5:0] f6;
     logic vf, vv, vm;
     logic [4:0] sub;
@@ -3584,26 +3571,12 @@ package riscv_pkg;
     vv = insn[14:12] == 1;
     vm = insn[25];
     sub = insn[19:15];
-    vector_fp_ok = 1'b0;
-    if (vf || vv) begin
-      case (f6)
-        6'h00, 6'h02, 6'h04, 6'h06, 6'h08, 6'h09, 6'h0a, 6'h18, 6'h19, 6'h1b, 6'h1c, 6'h20, 6'h24,
-        6'h28, 6'h29, 6'h2a, 6'h2b, 6'h2c, 6'h2d, 6'h2e, 6'h2f, 6'h30, 6'h32, 6'h34, 6'h36,
-        6'h38, 6'h3c, 6'h3d, 6'h3e, 6'h3f:
-        vector_fp_ok = 1'b1;
-        6'h01, 6'h03, 6'h05, 6'h07, 6'h31, 6'h33: vector_fp_ok = vv;
-        6'h0e, 6'h0f, 6'h1d, 6'h1f, 6'h21, 6'h27: vector_fp_ok = vf;
-        6'h10: vector_fp_ok = vm && (vf ? insn[24:20] == 0 : sub == 0);
-        6'h17: vector_fp_ok = vf && (!vm || insn[24:20] == 0);
-        6'h12:
-        vector_fp_ok = vv && (sub == 0 || sub == 1 || sub == 2 || sub == 3 || sub == 6 ||
-            sub == 7 || sub == 8 || sub == 9 || sub == 10 || sub == 11 || sub == 12 ||
-            sub == 14 || sub == 15 || sub == 16 || sub == 17 || sub == 18 || sub == 19 ||
-            sub == 20 || sub == 21 || sub == 22 || sub == 23);
-        6'h13: vector_fp_ok = vv && (sub == 0 || sub == 4 || sub == 5 || sub == 16);
-        default: ;
-      endcase
-    end
+    vector_fp_ok = ((vf || vv) && CommonOps[f6]) || (vv && ReductionOps[f6]) ||
+        (vf && ScalarOps[f6]) ||
+        ((vf || vv) && f6 == 6'h10 && vm && (vf ? insn[24:20] == 0 : sub == 0)) ||
+        (vf && f6 == 6'h17 && (!vm || insn[24:20] == 0)) ||
+        (vv && f6 == 6'h12 && ConversionOps[sub]) ||
+        (vv && f6 == 6'h13 && (sub == 0 || sub == 4 || sub == 5 || sub == 16));
   endfunction
 
   // Geometry of an accepted FP instruction: FP element widths of 16 to 64
