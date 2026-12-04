@@ -109,7 +109,9 @@ def test_dirty_recall_freezes_only_after_both_sectors() -> None:
 @pytest.mark.parametrize("dirty, reply_cycle", [(False, 3), (True, 6)])
 def test_probe_owns_controller_through_reply(dirty: bool, reply_cycle: int) -> None:
     """An offered probe wins over reads and hints, then downgrades Modified."""
-    cache, loop, _lower = coherent_l1d(l1d_hit_path=False)
+    cache, loop, _lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     address = 0x8000_0000
     warm_l1d(cache, address)
     line = cache._ways(0)[0]
@@ -127,7 +129,9 @@ def test_probe_owns_controller_through_reply(dirty: bool, reply_cycle: int) -> N
 
 def test_local_turn_can_serve_store_before_next_probe() -> None:
     """R acceptance credits ready local work even with another P waiting."""
-    cache, loop, _lower = coherent_l1d(l1d_hit_path=False)
+    cache, loop, _lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     cache.push_store(0x8000_1000)
     cache.offer_probe(0x9000_0000, lambda _dirty: None)
     cache.offer_probe(0x9000_0020, lambda _dirty: None)
@@ -140,7 +144,13 @@ def test_local_turn_can_serve_store_before_next_probe() -> None:
 
 def test_recall_sees_reserved_victim_until_install() -> None:
     """An acquisition does not erase the victim before a probe can read it."""
-    cache, loop, _lower = coherent_l1d(l1d_hit_path=False, l1d_bytes=128, l1d_ways=4)
+    cache, loop, _lower = coherent_l1d(
+        l1d_hit_path=False,
+        l1d_recall_controller=True,
+        l1d_lookahead_hints=True,
+        l1d_bytes=128,
+        l1d_ways=4,
+    )
     warm_l1d(cache, 0x8000_0000)
     cache._ways(0)[0].dirty = True
     status = cache._allocate_miss(load(0x9000_0000), 0x9000_0000 // 32, 0, 0, 1)
@@ -200,7 +210,9 @@ def test_all_successor_entries_advance_together() -> None:
 @pytest.mark.parametrize("offer_cycle", [4, 6])
 def test_probe_cancels_hint_at_lookup_or_acquire(offer_cycle: int) -> None:
     """Any offered P vetoes a speculative GetS, including an unrelated sector."""
-    cache, loop, lower = coherent_l1d(l1d_hit_path=False)
+    cache, loop, lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     for sector in range(3):
         cache.stream.demand(0x8000_0000 + 32 * sector, True)
     cache.hint = cache.stream.consume()
@@ -216,7 +228,9 @@ def test_probe_cancels_hint_at_lookup_or_acquire(offer_cycle: int) -> None:
 
 def test_store_on_acquire_edge_is_after_the_conflict_register() -> None:
     """A new store on Acquire sees the previous conflict sample, as in RTL."""
-    cache, loop, _lower = coherent_l1d(l1d_hit_path=False)
+    cache, loop, _lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     address = 0x8000_0000
     for sector in range(3):
         cache.stream.demand(address + 32 * sector, True)
@@ -229,7 +243,9 @@ def test_store_on_acquire_edge_is_after_the_conflict_register() -> None:
 
 def test_credited_read_miss_keeps_its_turn_without_acquiring() -> None:
     """A waiting nonzero grant vetoes a new miss on its credited read turn."""
-    cache, loop, lower = coherent_l1d(l1d_hit_path=False)
+    cache, loop, lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     status = cache._allocate_miss(load(0x8000_0000), 0x8000_0000 // 32, 0, 0, 1)
     assert status is not None
     advance(loop, 5)
@@ -387,7 +403,9 @@ def test_stream_advance_does_not_change_an_already_matching_entry() -> None:
 
 def test_blocked_grant_does_not_credit_a_local_probe_turn() -> None:
     """A nonzero G without victim credit is offered but not grant_valid."""
-    cache, loop, lower = coherent_l1d(l1d_hit_path=False)
+    cache, loop, lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     status = cache._allocate_miss(load(0x8000_0000), 0x8000_0000 // 32, 0, 0, 1)
     assert status is not None
     advance(loop, 5)

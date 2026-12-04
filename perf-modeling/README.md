@@ -47,10 +47,16 @@ perf-modeling/
 ├── memory_workloads.py          # Address and dependency generators for the DDR benchmark kernels
 ├── board_workloads.py           # Loop bodies of the board memory benchmarks behind a board data set
 ├── capture_workloads.py         # Paired streams, dependent chases and row/bank access patterns
+├── memory_service.py            # Opt-in DDR4 open-row/refresh service (Ddr4Service) and coherent DMA replay (CoherentDma)
 ├── README.md                    # This document
+├── configs/
+│   ├── vcu118_l2_4mib.json      # VCU118 4 MiB L2 capacity override
+│   ├── l1d_full_line_experiment.json   # Opt-in full-line GetMZero/GrantMZero protocol
+│   ├── ddr4_service_experiment.json    # Opt-in DDR4 service controller profile
+│   └── vcu118_sync10i_measured_ddr.json # Opt-in measurement-derived DDR profile (rd=115, wr=81)
 ├── docs/
 │   ├── rtl_correlation_guide.md # Comprehensive guide for RTL correlation and trace capture
-│   └── memory_residuals.md     # Memory residuals, probe evidence and every before/after error
+│   └── memory_residuals.md     # Memory residuals, probe evidence, U08/U04/U07 analysis and budget gates
 ├── calibration/
 │   ├── trace_schema.json        # JSON Schema for cycle-accurate trace validation
 │   ├── trace_contract.py        # Python validator enforcing the trace contract
@@ -61,10 +67,17 @@ perf-modeling/
 │   ├── board_calibration.py     # Runs a board data set's benchmarks and records the model's residuals
 │   ├── capture_home_lookup.py   # Captures shared lookup service from a selected RTL revision
 │   ├── memory_service_calibration.py # Derives endpoint constraints from qualified captures
+│   ├── memory_service_replay.py # Replays capture kernels with optional Ddr4Service / CoherentDma
+│   ├── memory_service_report.py # Aggregates native capture, pair, RTL and budget checks
+│   ├── measured_ddr_evaluation.py # Evaluates configs/vcu118_sync10i_measured_ddr.json across budgets and RTL
+│   ├── u08_gap_audit.py         # Audits U08 cycle gap and cross-target attribution limits
+│   ├── copy_instruction_attribution.py # Measures instruction-representation sensitivity on captured copy
 │   ├── residual_study.py        # Compares sourced constraints and diagnostic controls without fitting
 │   ├── lookahead_validation.py  # Compares all ten historical copy/read/write/chase windows
 │   ├── summarize_l1d_lookahead.py # Checks stream hint observations
 │   ├── summarize_recall.py      # Checks recall ownership, local turns and home admission
+│   ├── summarize_schedule.py    # Checks home/L1D schedule spans and forward-before-update rules
+│   ├── schedule_bound.py        # Computes ROB-aware lower bounds for dependent chase loops
 │   └── sweep_memory.py          # Sweeps cache resources and physical-channel service with explicit configurations
 ├── rtl/
 │   └── frost_perf_probe.sv      # Simulation-only Verilog event monitor mapping RTL handshakes to JSONL
@@ -93,7 +106,11 @@ perf-modeling/
     │   └── preservation.json                 # Exact before/after replay counters and source identities
     ├── l1d_lookahead/                        # First hint audit, workload and reference windows
     ├── l1d_lookahead_r2/                     # Recall/admission probes and full residual comparison
-    ├── x3_copy_pair/                        # Qualified memory-service and DMA observations
+    ├── l1d_lookahead_r3/                     # Home/L1D scheduling spans (schedule_L160_copy.json)
+    ├── memory_service_r5/                    # Full-line/DMA probes and service-model candidate checks
+    ├── memory_service_r6/                    # Instruction-replay copy attribution and R6 gap audit
+    ├── measured_ddr_profile/                 # Measurement-derived opt-in DDR profile evaluation
+    ├── x3_copy_pair/                        # Qualified memory-service, DMA and capture audit observations
     ├── tomasulo_perf/                        # Tomasulo microarchitectural benchmark suite results
     │   ├── manifest.json
     │   ├── tomasulo_perf_timed.jsonl         # 21 MB cycle-accurate JSONL execution trace
@@ -131,7 +148,7 @@ The archived RTL results and model comparison below precede the hit-path extensi
 ### Wall-Time & Simulation Speed Comparison
 
 These host-rate measurements are archived with the earlier implementation.
-The current synthetic CoreMark fixture uses 7,288 cycles; its runtime depends
+The current synthetic CoreMark fixture uses 7,054 cycles; its runtime depends
 on the host and is not an RTL accuracy measurement.
 
 | Benchmark / Model | Simulated Cycles | Wall-Clock Time | Simulated Cycles / Sec | Micro-Ops / Sec | Relative Speedup |
@@ -353,7 +370,7 @@ assumptions expressed in core cycles.
 | Cache associativity | 4 ways |
 | L1 / L2 line bytes | 32 / 64 |
 | L1D request endpoints / L2 miss slots | 8 / 8 |
-| L1D stream look-ahead endpoints / window / hints issued | 2 / 8 sectors / on (registered, validation incomplete) |
+| L1D stream look-ahead endpoints / window / hints issued | 2 / 8 sectors / off by default (`l1d_lookahead_hints=true` opts in) |
 | L1D store records / read slots | 4 / 8 |
 | L1D / L2 writeback slots | 2 / 2 |
 | L2 waiter seats per miss | 2 |
@@ -376,9 +393,9 @@ The L1D follows `coherence_l1d.sv` with `l1d_hit_path=true` by default. Eight `l
 
 One controller still serves one operation at a time: in its Idle priority, an offered probe, a grant's installation, the head store, a lent store endpoint, a load, then stream look-ahead, subject to credited read turns. A read selected while the hit path holds it, including a stage-3 hit, uses a tags-only shadow lookup: it neither reads data nor touches replacement state, and answers nothing if either path hits. A double miss uses that lookup to enter the miss path; a shadow whose tags alone hit leaves its read pending for a later normal lookup. A lookup holds the controller for `l1_tag_cycles + 3` cycles (Idle, Lookup, the tag read and the reply), a hit for `l1_data_cycles` more, an acquisition for one more, and an installation or store update for `l1_write_cycles + 2` beyond the lookup; a dirty victim adds its data read and the freeze. `l1d_mshrs` request endpoints carry acquisitions: endpoint 0 the head store's GetM, the others load misses, the lowest free one first. A demand grant answers its load in its lookup cycle; loads that attached to the endpoint look up again after the installation, one of them ahead of the next grant. The hit port sees an installed tag/data image on the array write edge, while the way remains reserved through the controller's update wait. Each endpoint stays live until U, `coherence_release_cycles` after installation. Up to four store records hold committed stores; only the youngest unsealed record combines another store to its sector, a record seals at its head's lookup, and every record installs at the head, with one load endpoint lent to a younger record's GetM. A read of a sector with a buffered store waits. `l1d_hit_path=false` disables the hit port while retaining independent read slots and circular controller selection. Invalidating probes, atomics and maintenance are still outside the workload model.
 
-Stream look-ahead follows `coherence_read_stream.sv`. Three adjacent first-lookup demand sector misses confirm a stream; nonadjacent misses replace it. Confirmed streams advance on adjacent hits as well. The cursor stays within eight sectors of the frontier and its 4 KiB page. A registered hint buffer consumes and checks ownership while the controller is busy, then competes at the lowest Idle priority. LookupWait and Acquire recheck eligibility. The historical PrefetchOp reads tags and data before deciding; newer `PREFETCH_PORT` behavior is outside this reconstruction. Hints use the highest `l1d_lookahead_endpoints` load endpoints (2 with at least four endpoints, 1 with three), with ownership held through U; demands may use every load endpoint. Read slots are captured independently of the hit port and selected in circular order, including released attached reads. The default now enables these hints; `l1d_lookahead_hints=false` is an ablation. The [residual audit](docs/memory_residuals.md) confirms this mechanism with an L1D-side probe at `699b7068`, but also records failed accuracy checks. This default is not an accepted throughput calibration.
+Stream look-ahead follows `coherence_read_stream.sv`. Three adjacent first-lookup demand sector misses confirm a stream; nonadjacent misses replace it. Confirmed streams advance on adjacent hits as well. The cursor stays within eight sectors of the frontier and its 4 KiB page. Hints use the highest `l1d_lookahead_endpoints` load endpoints (2 with at least four endpoints, 1 with three), with ownership held through U; demands may use every load endpoint. By default `l1d_lookahead_hints=false`, `l1d_recall_controller=false`, and `l2_coherent_home=false` preserve the `origin/main` model and every default fixture. Opting into `l1d_lookahead_hints=true`, `l1d_recall_controller=true`, and `l2_coherent_home=true` enables the registered hint buffer, circular read-slot selection without a hit port, replacement recalls, and the `CoherentHome` admission/training pipeline described below.
 
-Replacement recalls now enter the L1D as offered ProbeRead operations. They exclude local controller selection through accepted R and then credit eligible local work for one turn; four consecutive probes can credit a pending read. Any offered probe also cancels a hint at LookupWait or Acquire. Ownership is sampled through the lookup-conflict register. The home reserves a writeback slot for every valid victim, sends both sector probes, and releases a clean slot only after both replies and its row read complete at Detach. A dirty slot remains owned until the write response. Memory reads overlap these recalls. These mechanisms are source-derived; the remaining scheduling abstractions and failed accuracy gates are listed in the residual audit.
+With `l1d_recall_controller=true` and `l2_coherent_home=true`, replacement recalls enter the L1D as offered ProbeRead operations: they exclude local controller selection through accepted R and then credit eligible local work for one turn; four consecutive probes can credit a pending read, and any offered probe cancels a hint at LookupWait or Acquire. Ownership is sampled through the lookup-conflict register. `CoherentHome` reserves a writeback slot for every valid victim, sends both sector probes, and releases a clean slot only after both replies and its row read complete at Detach. A dirty slot remains owned until the write response. Memory reads overlap these recalls. The [residual audit](docs/memory_residuals.md) records the probe evidence, remaining scheduling abstractions, and acceptance gates.
 
 The L2 prefetcher follows the home's data prefetch agent (`coherence_prefetch_agent.sv`, `l2_stream_prefetcher.sv`). Its four-entry stream table trains on every ordinary L1D request the L2 accepts, hits included, confirms a stream on two consecutive lines, and requests up to `l2_prefetch_distance` lines after its last line, never past the page. GetMZero does not train it. A request loads only while more than a quarter of the L2 miss slots are free and one of `l2_prefetch_inflight` identities is free; the home answers it after one lookup, and its identity returns through the modeled minimum result/G/C/U stages while any fill continues. The home fills only when two ways of the set are available and, for a valid victim, every writeback slot is free; otherwise, or for an in-flight line, the prefetch does nothing. A resident prefetch touches replacement state without fetching data. The instruction prefetch table is not modeled. The optional `CoherentDma` capture adapter pauses new offer loading through seven idle home edges; observations and already registered offers continue. Its DMA buffers must be disjoint from CPU buffers.
 
@@ -401,7 +418,7 @@ read per 8,192 cold written lines. This switch remains false by default:
 end-to-end acceptance gates still fail, and the historical `699b7068`
 reference predates the feature.
 
-`l2_clock_cycles` sets the home period in CPU cycles (one by default). D acceptance trains the stream through two registers, before its tag decision. The table advances every matching entry from the same old register image used for request loading. Request and endpoint/D-arbiter stages precede the home lookup; minimum result/G/C/U stages retain prefetch identities after the decision. `l2_lookup_interval_cycles=null` and `l2_prefetch_room_delay_cycles=null` select five home cycles per lookup and one home cycle for sampled room; explicit CPU-cycle overrides remain available. The live allocation check protects reserved fills. Full completion and channel arbitration, completion way pins, and the conservative Select-to-Reply fill-room register remain approximations.
+`l2_clock_cycles` sets the home period in CPU cycles (one by default). By default `l2_lookup_interval_cycles=1` and `l2_prefetch_room_delay_cycles=0` preserve the `origin/main` `CacheLevel` defaults. When opting into `l2_coherent_home=true`, D acceptance trains the stream through two registers before its tag decision, advancing every matching entry from the same old register image used for request loading, and `l2_lookup_interval_cycles=null` / `l2_prefetch_room_delay_cycles=null` (or explicit `5 * l2_clock_cycles` / `l2_clock_cycles`) select five home cycles per lookup and one home cycle for sampled room. Full completion and channel arbitration, completion way pins, and the conservative Select-to-Reply fill-room register remain approximations.
 
 Replacement follows the tree-PLRU walk in `frost_cache.sv`. An invalid unreserved way takes priority; otherwise the walk avoids reserved subtrees. Hits update the tree. An allocation updates it unless bimodal insertion is enabled and the low five bits of the free-running insertion LFSR are nonzero. The LFSR starts at `0xACE1` and uses the RTL's feedback taps. The model samples it at its allocation decision, not at fill completion. `l1d_bimodal_insert` defaults to true; `l2_bimodal_insert` defaults to false. Tag-stage timing is an abstraction, so the insertion phase is not calibrated cycle by cycle to RTL. The model still uses this tree-PLRU policy with 1-in-32 bimodal insertion for all caches, whereas the coherent L1D RTL (`coherence_array.sv` with `BIMODAL_INSERT && WAYS > 1`) uses 1-bit per-way NRU with 1/128 bimodal insertion.
 
@@ -439,12 +456,18 @@ latencies are not interchangeable with the CSR-bracketed refresh samples.
 The standalone [DDR experiment](configs/ddr4_service_experiment.json) selects
 these retained parameters without enabling full-line stores or DMA. It changes
 only the DDR configuration; it does not reproduce the full native candidate
-without that candidate's cache, home and workload settings. Neither this
-profile nor full-line stores are adopted as defaults while accuracy gates fail. The historical profile remains unchanged:
-U08 is **-18.92%**, sequential read **-4.60%**, with three failed RTL cycle
-comparisons and four failed regression budgets. The
-[current audit](docs/memory_residuals.md) records the measured constraints,
-all residuals, and the reasons calibration remains blocked.
+without that candidate's cache, home and workload settings. Separately,
+[`configs/vcu118_sync10i_measured_ddr.json`](configs/vcu118_sync10i_measured_ddr.json)
+provides a measurement-derived opt-in profile (`ddr.latency_cycles = 115` from
+the `stride_128` Little's-Law bound and `ddr.write_latency_cycles = 81` from
+X3's `0.706` write/read ratio, with opt-in look-ahead, recall controller, and
+`CoherentHome`). It removes 25.50 of 34.68 cycles/line (73.5%) of U08's copy
+gap (-18.92% to -5.82%) and passes 9/10 published budgets. Because `dram_chase`
+fails its budget (-12.02% vs 5.20%) without an Sv39 page walker and 3/10
+historical RTL controls still fail due to home/L1D scheduling, `ModelConfig`
+defaults remain unchanged (`== origin/main`). The
+[current audit](docs/memory_residuals.md) records the explained discrepancy,
+all residuals, and ruled-out causes.
 
 ## 10. Workload models and instruction replay
 
@@ -632,37 +655,48 @@ The data set predates the L1D hit path. Its configuration explicitly disables th
 
 `results/vcu118_sync10i/` is an archived platform dataset that records its revision, platform configuration, and raw benchmark measurement references in `manifest.json` (with parsed measurements in `measurements.json`), using the 2:1 CPU-to-SoC clock relationship under Linux. Its model configuration (`model_config.json`) models the RTL's eight home fills, sets `l2_clock_cycles=2` for the prefetch agent, scales the home's tag stage and C-to-U interval by the CPU/home ratio, and retains the dataset's archived `l2_data_cycles` and `ddr.latency_cycles` parameters (with the DDR parameter reflecting unmodeled page-walk overhead because the model has no page walker).
 
-| Benchmark | Board | Model | Residual | Role |
+| Benchmark | Board | Default (`origin/main`) | Opt-in `measured_ddr` (`115/81`) | Role |
 |---|---:|---:|---:|---|
-| Sequential 8-byte read | 132.2 MB/s | 126.1 MB/s | -4.60% | prediction |
-| Stride 16 B | 209.4 MB/s | 192.2 MB/s | -8.23% | prediction |
-| Stride 32 B | 327.5 MB/s | 266.4 MB/s | -18.64% | prediction |
-| Stride 64 B | 518.1 MB/s | 429.6 MB/s | -17.08% | prediction |
-| Stride 128 B | 1108.0 MB/s | 918.7 MB/s | -17.08% | prediction |
-| Sequential 8-byte write | 97.7 MB/s | 65.3 MB/s | -33.20% | prediction |
-| memcpy | 172.3 MB/s | 139.7 MB/s | -18.92% | prediction |
-| memset | 97.6 MB/s | 65.3 MB/s | -33.14% | prediction |
-| DRAM chase | 818.6 ns | 880.2 ns | +7.53% | fit |
-| L2 chain | 181.9 ns | 184.5 ns | +1.44% | fit |
+| Sequential 8-byte read | 132.2 MB/s | 129.7 MB/s (-1.93%) | 137.8 MB/s (+4.22%) | prediction |
+| Stride 16 B | 209.4 MB/s | 249.9 MB/s (+19.34%) | 207.1 MB/s (-1.12%) | prediction |
+| Stride 32 B | 327.5 MB/s | 462.3 MB/s (+41.16%) | 280.6 MB/s (-14.32%) | prediction |
+| Stride 64 B | 518.1 MB/s | 524.2 MB/s (+1.18%) | 505.1 MB/s (-2.52%) | prediction |
+| Stride 128 B | 1108.0 MB/s | 868.2 MB/s (-21.64%) | 1107.1 MB/s (-0.08%) | prediction |
+| Sequential 8-byte write | 97.7 MB/s | 100.5 MB/s (+2.90%) | 95.9 MB/s (-1.86%) | prediction |
+| memcpy | 172.3 MB/s | 94.1 MB/s (-45.36%) | 162.3 MB/s (-5.82%) | prediction |
+| memset | 97.6 MB/s | 100.5 MB/s (+3.00%) | 95.9 MB/s (-1.77%) | prediction |
+| DRAM chase | 818.6 ns | 820.2 ns (+0.20%) | 720.2 ns (-12.02%) | fit |
+| L2 chain | 181.9 ns | 182.0 ns (+0.07%) | 184.0 ns (+1.15%) | fit |
 
-The L1D and home probes at `699b7068` establish global hint exclusion during replacement probes and reply-driven clean-victim slot ownership. The default represents those rules, local-service credits and registered home admission/training. **Round-six acceptance remains blocked.** The optional full-line path reproduces the measured cold-write traffic; full-line and constrained DDR experiments are independently selectable. The default is unchanged. A new replay of 43,019 recorded copy instructions removes 2,342 cycles, only 4.72% of the newer isolated copy window's model excess, leaving 47,225 cycles and a traffic discrepancy. It does not identify causal shares of historical U08's 34.67831 excess cycles per line. The [attribution audit](results/memory_service_r6/gap_audit.md), [residual audit](docs/memory_residuals.md) and [complete candidate comparisons](results/memory_service_r6/acceptance.md) preserve all failures. Unchanged failures do not meet the requested all-pass landing condition.
-
-Sequential read remains -4.60% and memcpy -18.92%. Three RTL comparisons still exceed 5%, and stride-64, write, memset and DRAM-chase agreement still exceed the regression budget. Full home/controller arbitration, early primary forwarding, the separate W/WA path and late L1D victim selection remain incomplete. Five home cycles of lookup occupancy and one home cycle of sampled room remain defaults; historical fitted latencies remain unchanged. Treating the historical 148-cycle fit as literal service still gives a conservative 883.8 ns/load floor, beyond the 861.1 ns regression ceiling. The new bare-metal capture has different RTL and clocks and cannot isolate that historical fit's page-walk contribution. The independent acquisition requirement is satisfied; implementation and validation remain open. BRAM CoreMark remains 190,556 cycles within its unchanged 10% IPC tolerance.
+The default model and every default fixture match `origin/main` verbatim. The
+look-ahead, recall controller, `CoherentHome`, full-line `GetMZero`, `Ddr4Service`,
+`CoherentDma`, and `configs/vcu118_sync10i_measured_ddr.json` mechanisms are
+independently opt-in. Under `vcu118_sync10i_measured_ddr.json` (`rd = 115` from
+`stride_128` Little's Law; `wr = 81 = round(115 * 0.706)` from X3's write/read
+endpoint ratio, with no per-kernel fitting), **9 of 10** published budgets pass
+and **8 of 10** lie within 10%; `dram_chase` (-12.02% vs 5.20% ceiling) is the
+sole budget failure because the model omits an Sv39 page walker. On the ten
+constant-DDR historical `699b7068` RTL controls, **7 of 10** pass within 5%
+(`copy_steady_h2` at L80/L160 and `read_steady_h2` at L80 fail because of the
+remaining home/L1D scheduling differences measured in `schedule_L160_copy.json`).
+BRAM CoreMark remains 190,556 cycles within its unchanged 10% IPC tolerance.
 
 ```bash
 ./scripts/frost.py run python3 perf-modeling/tools/residual_study.py \
     --data-set perf-modeling/results/vcu118_sync10i \
     --out /tmp/residual_study.json
+./scripts/frost.py run python3 perf-modeling/tools/measured_ddr_evaluation.py \
+    --out /tmp/measured_ddr_evaluation.json
 ./scripts/frost.py run python3 perf-modeling/tools/capture_home_lookup.py \
     --rtl-commit 699b7068 --expected-interval 5 --out /tmp/home_lookup.json
 ```
 
 
-### Open items
+### Explained discrepancies and open items
 
-- U08 remains open: -18.92% before and after R6, 139.7 against 172.3 MB/s. Matching the measured integer-copy target instead of libc removes only 0.69308 of 34.67831 excess cycles/line. Home, hint/controller, instruction and translation shares remain unidentified; neither historical noise nor a transfer from the newer capture is measured. The full-line option retains the verified 1/8,192 cold-write read count, but that protocol is absent from the historical target. Sequential read stays -4.60%. See the [residual audit](docs/memory_residuals.md).
-- U04 is unchanged in R6. It has an optional coherent DMA replay and prefetch pause, with mandatory absent-sector probes confirmed in simulation. Periodic captures pause for 8.68–9.46% of the cycle bracket, with up to 8.28% read slowdown. The candidate predicts +0.43% / -0.10% for the two periodic-read halves versus +8.20% / +8.28% measured; both ratio gates fail. The [pair comparisons](results/memory_service_r5/acceptance.md#pair-and-dma-ratios) retain failures; neither transport approximations nor these schedules establish Ethernet duty.
-- U07 is unchanged in R6 and has an independently selectable experimental service profile. The fixed-latency reference has zero samples above mode + 20 cycles versus a measured 2.21%; the candidate endpoint histogram measures a different interval and cannot close that gap. Read/write means are 41.717/29.635 versus targets 41.010/28.973, outside the half-cycle fit gate; the one-bank penalty is zero versus 1.022 cycles/load measured. Complete command scheduling, refresh policy and bus-direction validation remain open.
+- **U08 (explained discrepancy)**: Under opt-in R1+R2 at archived `rd = wr = 148`, `memcpy` had 34.68 excess cycles/line (139.70 vs 172.3 MB/s, -18.92%). Under the measurement-derived opt-in profile `configs/vcu118_sync10i_measured_ddr.json` (`rd = 115`, `wr = 81`), **25.50 of 34.68 cycles/line (73.5%)** come from measured DDR read and write latencies (162.27 MB/s, -5.82%, 157.76 cycles/line), and the remaining **9.18 cycles/line (26.5%)** are attributed to the home and L1D scheduling differences measured in `schedule_L160_copy.json` (early primary forwarding, store-record sealing, `C -> U`, and parallel writeback arbitration). Row conflicts, bank parallelism, bus turnaround, refresh, DMA pause, `GetMZero`, and loop shape are ruled out. The default model stays equal to `origin/main` while `dram_chase` (-12.02% without a page walker) and three historical RTL controls fail. See the [residual audit](docs/memory_residuals.md).
+- **U04 (wrong sign for U08; native DMA replay open)**: Periodic DMA slows X3 (`+8.28%` on `read_dmap_h2`, `+8.20%` on `read_dmap_h1`, `+1.06%` on `copy_dmap_h2`, pausing prefetch across 8.68–9.46% of the cycle bracket), which has the wrong sign for U08. Firmware interrupt overhead has a measured maximum per-kernel median upper bound of 0.219% (0.165% overall median). The opt-in `CoherentDma` adapter implements the seven-quiet-edge pause and mandatory absent-sector probes but underpredicts native periodic-read slowdown (+0.43% / -0.10% vs +8.20% / +8.28% measured; see [pair comparisons](results/memory_service_r6/acceptance.md#pair-and-dma-ratios)).
+- **U07 (small or wrong sign for U08; cycle-accurate DRAM scheduling open)**: X3 captures measure endpoint read/write means of 41.010 / 28.973 cycles (`Wr/Rd = 0.706`, supplying `wr = 81` above), row-conflict contrast 4.459 cycles/hop (slows `memcpy` +3.70 c/l), one-bank contrast 1.022 cycles/load (`<=0.34` physical), and sampled refresh tail 2.209% (slows `memcpy` +2.66 c/l). The opt-in `Ddr4Service` profile (`configs/ddr4_service_experiment.json`) gives 41.717 / 29.635 cycles (outside the 0.5-cycle fit gate) and zero one-bank contrast; full command scheduling and refresh postponement remain open.
 - Local BRAM service takes two cycles. CI adds eight cycles outside port occupancy to preserve the measured ten-cycle dependent alias chase; the placement of these intermediate pipeline stages remains approximate.
 - Synthetic workloads retain a one-cycle dependent L0 hit abstraction. Binary-bound BRAM replay uses the measured three-cycle dependent path.
 

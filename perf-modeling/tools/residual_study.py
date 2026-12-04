@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import hashlib
 import json
 from pathlib import Path
@@ -52,7 +51,7 @@ def experiments(
         "prefetch_disabled_control": {"l2_prefetch": False},
         "release_doubled_control": {"coherence_release_cycles": 16},
         "hit_path_control": {"l1d_hit_path": True},
-        "hints_disabled_control": {"l1d_lookahead_hints": False},
+        "hints_enabled_control": {"l1d_lookahead_hints": True},
         "cpu_clock_control": {"l2_clock_cycles": 1},
         "cpu_clock_lookup_and_room_control": {
             "l2_clock_cycles": 1,
@@ -131,7 +130,7 @@ def study(directory: Path) -> dict[str, Any]:
     return {
         "data_set": manifest["name"],
         "sources": hashes,
-        "configuration": dataclasses.asdict(baseline),
+        "configuration": calibration.model.configuration_record(baseline),
         "fixed_latencies": {
             "l2_data_cycles": baseline.l2_data_cycles,
             "ddr.latency_cycles": baseline.ddr.latency_cycles,

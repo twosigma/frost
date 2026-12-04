@@ -70,7 +70,11 @@ def configuration(
     return model.ModelConfig(
         l1d_bytes=(128 << 10) >> shift,
         l2_bytes=(2 << 20) >> shift,
+        l1d_lookahead_hints=True,
+        l1d_recall_controller=True,
+        l2_coherent_home=True,
         l2_lookup_interval_cycles=4,
+        l2_prefetch_room_delay_cycles=None,
         l2_data_cycles=HOME_DATA_CYCLES,
         l1d_full_line_stores=full_line,
         ddr=model.DdrConfig(

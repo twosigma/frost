@@ -295,6 +295,9 @@ def config(latency: int) -> Any:
     return model.with_config(
         base,
         "l1d_stream_699b7068",
+        l1d_lookahead_hints=True,
+        l1d_recall_controller=True,
+        l2_coherent_home=True,
         l2_clock_cycles=1,
         l2_tag_cycles=3,
         l2_data_cycles=29,

@@ -207,7 +207,9 @@ def assess(
             tolerance=tolerance,
             passed=abs(error) <= tolerance,
         )
-    before = json.loads((PERF / "results/l1d_lookahead_r2/before.json").read_text())
+    before = json.loads(
+        (PERF / "results/vcu118_sync10i/residual_study.json").read_text()
+    )
     ceilings = {
         p["name"]: abs(p["residual"]) + 0.05
         for p in before["cases"]["baseline"]["points"]

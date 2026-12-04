@@ -2,7 +2,7 @@
 
 ## Decision
 
-For the model's workload mix on FROST's single-channel 512-bit AXI memory architecture, the best evaluated configuration is **l2_mshr_12**. Its comparative geomean cycle ratio is **0.992** versus the RTL baseline (lower is better). The recommended model configuration is therefore **L2 MSHR = 12** with FROST's 64-byte/512-bit AXI boundary and single-channel DDR endpoint. Retain L1D MSHR = 8 because the current cached-load and L1D ID ownership are both eight-slot bounded. In implementation, stage 8 MSHRs first if it materially lowers Fmax/area risk, then validate the 12-slot endpoint against RTL traces and synthesis.
+For the model's workload mix on FROST's single-channel 512-bit AXI memory architecture, the best evaluated configuration is **l2_mshr_12**. Its comparative geomean cycle ratio is **0.993** versus the RTL baseline (lower is better). The recommended model configuration is therefore **L2 MSHR = 12** with FROST's 64-byte/512-bit AXI boundary and single-channel DDR endpoint. Retain L1D MSHR = 8 because the current cached-load and L1D ID ownership are both eight-slot bounded. In implementation, stage 8 MSHRs first if it materially lowers Fmax/area risk, then validate the 12-slot endpoint against RTL traces and synthesis.
 
 This is an evidence-backed *model recommendation*, not a claim that the RTL already achieves the reported absolute cycle counts. The candidate remains subject to RTL waveform comparison, synthesis/Fmax/area review, and controller-timing calibration.
 
@@ -17,23 +17,23 @@ This is an evidence-backed *model recommendation*, not a claim that the RTL alre
 
 | Candidate | Geomean cycles / baseline | Mean cycles | Mean IPC | L2-MSHR backpressure |
 |---|---:|---:|---:|---:|
-| l2_mshr_12 | 0.992 | 41736.3 | 0.243 | 0 |
-| l2_mshr_12_wb_4 | 0.992 | 41736.3 | 0.243 | 0 |
-| l2_mshr_8 | 1.000 | 41884.3 | 0.240 | 315 |
-| l2_mshr_8_wb_4 | 1.000 | 41884.3 | 0.240 | 315 |
-| rtl_baseline | 1.000 | 41884.3 | 0.240 | 315 |
-| l2_mshr_8_prefetch_off | 1.029 | 42170.7 | 0.209 | 315 |
+| l2_mshr_12 | 0.993 | 38690.7 | 0.256 | 0 |
+| l2_mshr_12_wb_4 | 0.993 | 38690.7 | 0.256 | 0 |
+| rtl_baseline | 1.000 | 38825.2 | 0.255 | 1557 |
+| l2_mshr_8 | 1.000 | 38825.2 | 0.255 | 1557 |
+| l2_mshr_8_wb_4 | 1.000 | 38825.2 | 0.255 | 1557 |
+| l2_mshr_8_prefetch_off | 1.046 | 39246.2 | 0.204 | 1554 |
 
 | Workload | Baseline cycles | Recommended cycles | Delta |
 |---|---:|---:|---:|
-| redis_kv | 17406 | 17406 | +0.0% |
-| http_api | 39850 | 39850 | +0.0% |
-| faas_cold | 101335 | 101335 | +0.0% |
-| linux_service | 63924 | 63924 | +0.0% |
-| memory_stress | 21308 | 20509 | -3.7% |
-| coremark | 7483 | 7394 | -1.2% |
+| redis_kv | 16103 | 16103 | +0.0% |
+| http_api | 37117 | 37117 | +0.0% |
+| faas_cold | 92752 | 92752 | +0.0% |
+| linux_service | 59471 | 59471 | +0.0% |
+| memory_stress | 20454 | 19666 | -3.9% |
+| coremark | 7054 | 7035 | -0.3% |
 
-The baseline has 315 modeled L2-MSHR backpressure events across the workload set. Enlarging L2 concurrency is a more focused next RTL experiment than enlarging L1D MSHRs: the latter cannot exceed eight without changing the existing four-bit L1D `{type, slot}` ownership/ID contract and is not useful beyond the 8-entry load queue in this model.
+The baseline has 1557 modeled L2-MSHR backpressure events across the workload set. Enlarging L2 concurrency is a more focused next RTL experiment than enlarging L1D MSHRs: the latter cannot exceed eight without changing the existing four-bit L1D `{type, slot}` ownership/ID contract and is not useful beyond the 8-entry load queue in this model.
 
 ## Low-hanging-fruit refinements
 

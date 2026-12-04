@@ -50,9 +50,11 @@ import argparse
 import dataclasses
 import hashlib
 import heapq
+import importlib.util
 import json
 import random
 import statistics
+import sys
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -79,7 +81,39 @@ def configuration_record(value: Any) -> dict[str, Any]:
         ddr.pop("service", None)
     if record.get("l1d_full_line_stores") is False:
         record.pop("l1d_full_line_stores")
+    if record.get("l1d_recall_controller") is False:
+        record.pop("l1d_recall_controller")
+    if record.get("l2_coherent_home") is False:
+        record.pop("l2_coherent_home")
     return record
+
+
+def _load_ddr4_service() -> type[Any]:
+    """Load Ddr4Service from sibling memory_service.py regardless of sys.path."""
+    existing = sys.modules.get("memory_service")
+    if existing is not None and hasattr(existing, "Ddr4Service"):
+        return existing.Ddr4Service
+    module_path = Path(__file__).resolve().parent / "memory_service.py"
+    spec = importlib.util.spec_from_file_location(
+        "frost_memory_service_local", module_path
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"could not load {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    had_model = "frost_perf_model" in sys.modules
+    if not had_model:
+        sys.modules["frost_perf_model"] = sys.modules[__name__]
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    finally:
+        if not had_model:
+            sys.modules.pop("frost_perf_model", None)
+    sys.modules["memory_service"] = module
+    return module.Ddr4Service
 
 
 def json_default(value: Any) -> Any:
@@ -240,13 +274,25 @@ class ModelConfig:
     # count. Endpoint 0 serves stores; the others serve load misses, and the
     # highest l1d_lookahead_slots of them may carry stream look-ahead GetS.
     l1d_lookahead_slots: int = 2  # PrefetchCount for eight endpoints
-    # Registered stream hints compete at the controller's lowest priority.
-    # Disabling them is an ablation, independent of the home's prefetcher.
-    l1d_lookahead_hints: bool = True
+    # Issue stream hints. The RTL ranks a hint below every read, and a read is
+    # ready on nearly every cycle of a sector-adjacent stream, so the board
+    # issues few hints (133 for 8192 sequential sectors in simulation); serial
+    # lookups, not missing look-ahead, bound the stream, and raising the hint's
+    # priority adds 0.3% to sequential reads and costs 14% to 22% at 16- and
+    # 32-byte strides in full-SoC simulation. The model's idle controller cycles
+    # would credit every sector with a hint, so hints are off unless a study
+    # asks for them.
+    l1d_lookahead_hints: bool = False
     l1d_lookahead_sectors: int = 8  # look-ahead window past the demand frontier
     l1d_store_records: int = 4  # ordered 32-byte store records
     l1d_full_line_stores: bool = (
-        False  # candidate main protocol; historical default retained
+        False  # opt-in main GetMZero protocol; origin/main default retained
+    )
+    l1d_recall_controller: bool = (
+        False  # opt-in R1/R2 L1D circular slots, buffered hints and ProbeRead
+    )
+    l2_coherent_home: bool = (
+        False  # opt-in R2 CoherentHome recalls, parked requests and 2-reg prefetcher
     )
     l1d_store_lookahead: bool = True  # one load endpoint lent to a younger store
     l1d_read_slots: int = 8  # CPU read slots, including reads waiting on a fill
@@ -264,11 +310,12 @@ class ModelConfig:
     l1d_return_cycles: int = 2
     l2_tag_cycles: int = 3
     l2_data_cycles: int = 6
-    # None selects the historical home stages: five home cycles between
-    # lookups and one home cycle for the registered room indication.
-    # Explicit CPU-cycle values remain available for controlled comparisons.
-    l2_lookup_interval_cycles: int | None = None
-    l2_prefetch_room_delay_cycles: int | None = None
+    # Shared tag-port occupancy, independent of the request's response latency.
+    # The historical home array has Tags, Select and Reply phases; studies
+    # supply their interval in CPU cycles (or None for 5*clock / 1*clock)
+    # without changing a fitted latency.
+    l2_lookup_interval_cycles: int | None = 1
+    l2_prefetch_room_delay_cycles: int | None = 0
     l2_clock_cycles: int = 1  # prefetch training, issue and room sampling cadence
     cache_fill_cycles: int = 1
     cache_response_cycles: int = 1
@@ -701,7 +748,12 @@ class CacheLevel:
     def submit(self, request: Request) -> bool:
         """Accept a lookup only when the shared tag port is available."""
         accepted = self._submit(request)
-        if accepted and self.request_observer is not None and request.source == "l1d":
+        if (
+            accepted
+            and self.request_observer is not None
+            and request.source == "l1d"
+            and not request.no_read
+        ):
             self.request_observer(request.address // self.line_bytes)
         return accepted
 
@@ -896,6 +948,11 @@ class CacheLevel:
     def _send_fill(self, status: MissStatus) -> None:
         """Offer the acquisition independently of a victim's transport state."""
         if status.fill_started:
+            return
+        if self.name == "l2" and status.primary.no_read:
+            status.fill_started = True
+            self.stats["zero_fills"] += 1
+            self.loop.after(self.clock_cycles, lambda: self._fill_done(status, True))
             return
         fill_id = TransactionId(self.name, "fill", status.slot, self.id_bits)
         request = Request(
@@ -1836,9 +1893,7 @@ class SocTopModel:
         self.soc_config = config.soc
         self.loop = loop
         if controller is None and config.ddr.controller == "ddr4":
-            from memory_service import Ddr4Service
-
-            controller = Ddr4Service(loop, config.ddr)
+            controller = _load_ddr4_service()(loop, config.ddr)
         self.ddr: DdrController = controller or (
             InterleavedDdrController(loop, config.ddr)
             if config.ddr.controller == "interleaved"
@@ -2191,8 +2246,10 @@ class StreamPrefetcher:
         self.streams: list[PrefetchStream | None] = [None] * config.l2_prefetch_streams
         self.victim = 0
         self.live: dict[int, int] = {}  # identity -> line
+        self.pending: tuple[int, int] | None = None  # registered (identity, line)
         self.observations: deque[tuple[int, int]] = deque()
         self.offers: deque[tuple[int, int, int]] = deque()
+        self.coherent_home = isinstance(l2, CoherentHome)
         self._scheduled = False
         self.clock_cycles = config.l2_clock_cycles
         self._last_training_cycle = -self.clock_cycles
@@ -2208,6 +2265,14 @@ class StreamPrefetcher:
     def observe(self, line: int) -> None:
         """Clock the home acceptance and table observation registers, once per edge."""
         if self.config.l2_prefetch:
+            if not self.coherent_home:
+                cycle = max(
+                    self._edge(self.loop.cycle) + self.clock_cycles,
+                    self._last_training_cycle + self.clock_cycles,
+                )
+                self._last_training_cycle = cycle
+                self.loop.at(cycle, lambda line=line: self._train(line))
+                return
             cycle = max(
                 self._edge(self.loop.cycle) + 2 * self.clock_cycles,
                 self._last_training_cycle + self.clock_cycles,
@@ -2217,7 +2282,21 @@ class StreamPrefetcher:
             self._schedule()
 
     def _train(self, line: int) -> None:
-        """Queue a table observation for the next shared register edge."""
+        """Train immediately on CacheLevel, or queue for CoherentHome's shared edge."""
+        if not self.coherent_home:
+            self.stats["observations"] += 1
+            for entry in self.streams:
+                if entry is not None and line == entry.line + 1:
+                    entry.line, entry.confirmed = line, True
+                    entry.ahead = max(0, entry.ahead - 1)
+                    self._schedule()
+                    return
+            if any(entry is not None and entry.line == line for entry in self.streams):
+                return
+            self.streams[self.victim] = PrefetchStream(line)
+            self.victim = (self.victim + 1) % len(self.streams)
+            self.stats["streams_allocated"] += 1
+            return
         self.observations.append((self._edge(self.loop.cycle + 1), line))
         self._schedule()
 
@@ -2239,6 +2318,47 @@ class StreamPrefetcher:
 
     def _pump(self) -> None:
         self._scheduled = False
+        if not self.coherent_home:
+            if self.pending is None:
+                entry = self._candidate()
+                free = [
+                    ident
+                    for ident in range(self.config.l2_prefetch_inflight)
+                    if ident not in self.live
+                ]
+                room = self.l2.prefetch_room(self.reserve)
+                if entry is not None and free and room and not self.dma_pause():
+                    line = entry.line + entry.ahead + 1
+                    entry.ahead += 1
+                    if line in self.live.values():
+                        self.stats["dropped_live"] += 1
+                    else:
+                        self.live[free[0]] = line
+                        self.pending = (free[0], line)
+                elif entry is not None:
+                    self.stats[
+                        "dma_pause_stall"
+                        if self.dma_pause()
+                        else "identity_stall"
+                        if room
+                        else "room_stall"
+                    ] += 1
+            if self.pending is not None:
+                ident, line = self.pending
+                if self.l2.prefetch_lookup(line, self.reserve):
+                    self.pending = None
+                    self.stats["issued"] += 1
+                    self.loop.at(
+                        self._edge(
+                            self.loop.cycle
+                            + self.l2.tag_cycles
+                            + self.config.coherence_release_cycles
+                        ),
+                        lambda ident=ident: self._release(ident),
+                    )
+            if self.pending is not None or self._candidate() is not None:
+                self._schedule()
+            return
         # Compute load and observation from the same old register values.
         # In particular, simultaneous advance/load leaves ahead unchanged;
         # loading from the already advanced entry would request another line.
@@ -2504,6 +2624,7 @@ class CoherentL1d(CacheLevel):
         self.store_lookahead = config.l1d_store_lookahead and config.l1d_mshrs >= 3
         self.record_limit = config.l1d_store_records
         self.full_line_stores = config.l1d_full_line_stores
+        self.recall_controller = config.l1d_recall_controller
         self.home_line_bytes = config.l2_line_bytes
         self.home_sets = config.l2_bytes // config.l2_ways // config.l2_line_bytes
         self._last_store_cycle = -16
@@ -2699,6 +2820,15 @@ class CoherentL1d(CacheLevel):
         A grant or store yields one turn to a waiting load after each store
         operation and after a demand installation with attached loads.
         """
+        if not self.recall_controller:
+            if not self._idle() or self.read_turn:
+                return
+            if self._twin_parent is not None:
+                self._start_twin()
+                return
+            if not self._start_grant():
+                self._start_store()
+            return
         if not self._read_candidate():
             self._read_probe_count = 0
         if not self._idle() or self._probe_active:
@@ -2730,6 +2860,21 @@ class CoherentL1d(CacheLevel):
     def step_after_loads(self) -> None:
         """Use an idle controller after this cycle's loads: deferred work, then hints."""
         self._train_path_hits()
+        if not self.recall_controller:
+            if not self._idle():
+                return
+            self.read_turn = False
+            if self._twin_parent is not None:
+                self._start_twin()
+                return
+            if (
+                self._start_grant()
+                or self._start_store()
+                or self._start_store_lookahead()
+            ):
+                return
+            self._start_hint()
+            return
         self._advance_hint()
         if not self._idle() or self._probe_blocks():
             self._probe_local_turn = False
@@ -2747,14 +2892,38 @@ class CoherentL1d(CacheLevel):
         self._start_hint()
 
     def submit(self, request: Request) -> bool:
-        """Capture a read slot independently of controller and hit-port service.
-
-        New loads get one hit-port offer in the following cycle. The
-        controller independently selects pending reads; it owns every miss
-        and any read whose hit-port offer was refused.
-        """
+        """Capture a read slot, or use the legacy controller-only path when opt-in is off."""
         if request.is_write:
             raise ValueError("stores enter the coherent L1D through push_store")
+        if not self.recall_controller:
+            if self.hit_path:
+                if (
+                    len(self.reads) >= self.read_slots
+                    or self._last_read_arrival == self.loop.cycle
+                ):
+                    self.stats["input_backpressure"] += 1
+                    return False
+                self._last_read_arrival = self.loop.cycle
+                complete = request.complete
+
+                def finish_legacy(ok: bool) -> None:
+                    del self.reads[request.request_id]
+                    complete(ok)
+
+                captured = dataclasses.replace(request, complete=finish_legacy)
+                read = L1dRead(captured, self.loop.cycle)
+                self.reads[request.request_id] = read
+                self.pending_reads.append(read)
+                self.loop.after(1, lambda: self._offer_path(read))
+                return True
+            if not self._idle():
+                self.stats["input_backpressure"] += 1
+                return False
+            if not self._eligible(request):
+                return False
+            first = request.request_id not in self._looked_up
+            self._looked_up.add(request.request_id)
+            return self._read(request, first)
         used_slots = {read.slot for read in self.reads.values()}
         self._read_released = {
             slot: cycle
@@ -2788,7 +2957,39 @@ class CoherentL1d(CacheLevel):
         return True
 
     def service_replays(self) -> None:
-        """Select a pending or released read in the RTL's circular slot order."""
+        """Select a pending or released read in FIFO or circular slot order."""
+        if not self.recall_controller:
+            if not self._idle():
+                return
+            if self.replays:
+                request = self.replays[0]
+                if self._eligible(request):
+                    self.replays.popleft()
+                    if not self._read(request, False):
+                        self.replays.appendleft(request)
+            if not self._idle():
+                return
+            for read in list(self.pending_reads):
+                request = read.request
+                age = self.loop.cycle - read.arrival
+                if age < 1 or not self._eligible(request):
+                    continue
+                if read.path_hit:
+                    if age >= 4:
+                        continue
+                    self._occupy(self.lookup_cycles, shadow=True)
+                    self.stats["shadow_lookups"] += 1
+                    self.stats["shadow_skips"] += 1
+                    self.pending_reads.remove(read)
+                    self.read_turn = False
+                    return
+                shadow = read.path_taken and age == 1
+                first = request.request_id not in self._looked_up
+                self._looked_up.add(request.request_id)
+                if self._read(request, first, shadow=shadow):
+                    self.pending_reads.remove(read)
+                return
+            return
         if not self._idle() or self._probe_blocks():
             return
         replay_ids = {request.request_id for request in self.replays}
@@ -2930,12 +3131,15 @@ class CoherentL1d(CacheLevel):
         if shadow:
             self.stats["shadow_lookups"] += 1
         if first and not (shadow and hit_way is not None):
-            self.loop.after(
-                self.lookup_cycles
-                + (self.data_cycles if hit_way is not None else 0)
-                - 1,
-                lambda: self._report_demand(request.address, hit_way is None),
-            )
+            if self.recall_controller or self.hit_path:
+                self.loop.after(
+                    self.lookup_cycles
+                    + (self.data_cycles if hit_way is not None else 0)
+                    - 1,
+                    lambda: self._report_demand(request.address, hit_way is None),
+                )
+            else:
+                self._report_demand(request.address, hit_way is None)
         self.read_turn = False
         self._grant_read_turn = False
         if hit_way is not None:
@@ -2965,7 +3169,7 @@ class CoherentL1d(CacheLevel):
             if active.primary.source == "l1d_lookahead":
                 self.stats["lookahead_attached"] += 1
             return self._accepted(request)
-        if self._grant_retry and self._grant_available():
+        if self.recall_controller and self._grant_retry and self._grant_available():
             self._occupy(self.lookup_cycles, shadow=shadow)
             self.stats["grant_retry_misses"] += 1
             return False
@@ -3001,6 +3205,10 @@ class CoherentL1d(CacheLevel):
         victim_way: int,
         slot: int,
     ) -> MissStatus | None:
+        if not self.recall_controller:
+            return super()._allocate_miss(
+                request, line_address, set_index, victim_way, slot
+            )
         # Acquisition reserves a way but the old image remains probe-visible
         # until GrantOp freezes/replaces it. A recall can downgrade that image.
         victim = self._ways(set_index)[victim_way]
@@ -3052,6 +3260,8 @@ class CoherentL1d(CacheLevel):
 
     def _eligible_grants(self) -> list[MissStatus]:
         free_wb = len(self._used_wb_slots) < self.wb_slots
+        if not self.recall_controller:
+            return [status for status in self.grants if status.slot == 0 or free_wb]
         read_waiting = self.read_turn and self._read_candidate()
         return [
             status
@@ -3073,6 +3283,9 @@ class CoherentL1d(CacheLevel):
         # victim lookup. Endpoint zero already owns its acquisition credit.
         eligible = self._eligible_grants()
         if not eligible:
+            if not self.recall_controller:
+                self.stats["grant_writeback_backpressure"] += 1
+                return False
             no_credit = len(self._used_wb_slots) >= self.wb_slots and not any(
                 status.slot == 0 for status in self.grants
             )
@@ -3084,7 +3297,7 @@ class CoherentL1d(CacheLevel):
         status = min(eligible, key=lambda item: item.slot)
         self.grants.remove(status)
         self._grant_read_turn = False
-        if status.primary.source == "l1d":
+        if self.recall_controller and status.primary.source == "l1d":
             self.read_turn = False
         victim_dirty = status.waiting_for_wb
         if status.slot != 0 and victim_dirty:
@@ -3095,6 +3308,8 @@ class CoherentL1d(CacheLevel):
         grant_hit = (
             grant_line.valid
             and grant_line.tag == status.line_address // self.sets_count
+            if self.recall_controller
+            else grant_line.valid
         )
         self._occupy(
             cycles,
@@ -3157,7 +3372,8 @@ class CoherentL1d(CacheLevel):
                 ),
             )
         if status.primary.source in {"store", "store_lookahead"}:
-            self.read_turn = True
+            if self.recall_controller:
+                self.read_turn = True
             self._pop_store()
         if not status.fill_ok:
             for request in status.waiters:
@@ -3165,7 +3381,10 @@ class CoherentL1d(CacheLevel):
         elif status.waiters:
             # Attached loads look up again; one takes a turn before more grants.
             self.replays.extend(status.waiters)
-            self._grant_read_turn = status.primary.source == "l1d"
+            if self.recall_controller:
+                self._grant_read_turn = status.primary.source == "l1d"
+            else:
+                self.read_turn = True
 
     def _writeback_done(self, status: MissStatus) -> None:
         """End the frozen victim's lifetime without releasing zero's grant credit."""
@@ -3238,6 +3457,51 @@ class CoherentL1d(CacheLevel):
             self._hint_eligible = not self._hint_conflict(self.hint)
 
     def _start_hint(self) -> None:
+        if not self.recall_controller:
+            if not self.lookahead_hints or not self.lookahead_endpoints:
+                return
+            if self.hint is None:
+                self.hint = self.stream.consume()
+            if self.hint is None:
+                return
+            if not self.stream.in_window(self.hint):
+                self.hint = None
+                return
+            line_address, set_index, tag = self._set_and_tag(self.hint)
+            if (
+                line_address in self.mshrs
+                or self._record_holds(line_address)
+                or self._wb_holds(line_address)
+            ):
+                self.stats["lookahead_conflicts"] += 1
+                self.hint = None
+                return
+            free = self._free(self.lookahead_endpoints)
+            if not free:
+                return
+            self.hint = None
+            if self._find(set_index, tag) is not None:
+                # A resident hint needs no acquisition and keeps the line's age.
+                self._occupy(self.lookup_cycles)
+                self.stats["lookahead_resident"] += 1
+                return
+            victim_way = self._victim(set_index)
+            if victim_way is None:
+                return
+            request = Request(
+                address=line_address * self.line_bytes,
+                is_write=False,
+                source="l1d_lookahead",
+                request_id=("lookahead", line_address),
+                complete=lambda _ok: None,
+                bytes_size=self.line_bytes,
+            )
+            if self._allocate_miss(
+                request, line_address, set_index, victim_way, free[-1]
+            ):
+                self._occupy(self.lookup_cycles + 1)
+                self.stats["lookahead_issued"] += 1
+            return
         if (
             self.hint is None
             or not self._hint_checked
@@ -3739,7 +4003,8 @@ class CpuTopMemoryHierarchy:
             config.axi_id_bits,
             config.axi_id_pool_size,
         )
-        self.l2 = CoherentHome(
+        l2_cls = CoherentHome if config.l2_coherent_home else CacheLevel
+        self.l2 = l2_cls(
             "l2",
             loop,
             self.axi,
@@ -3774,7 +4039,8 @@ class CpuTopMemoryHierarchy:
         self.prefetcher = StreamPrefetcher(loop, self.l2, config)
         self.l2.request_observer = self.prefetcher.observe
         self.l1d = CoherentL1d(loop, self.adapter, config)
-        self.l2.l1d = self.l1d
+        if isinstance(self.l2, CoherentHome):
+            self.l2.l1d = self.l1d
         self.l1i = CacheLevel(
             "l1i",
             loop,
@@ -5570,7 +5836,7 @@ def rtl_audit() -> dict[str, Any]:
                 "source": "hw/rtl/lib/cache/coherence_l1d.sv:1218-1231, 1297-1315, 2233-2238, 2339-2351; hw/rtl/lib/cache/README.md:316, 350-355, 369-372 (ade0de67)",
             },
             {
-                "fact": "Stream look-ahead: three adjacent demand sector misses confirm a stream; the cursor stays within eight sectors past the frontier and within a 4 KiB page; registered hints use the highest PrefetchCount load endpoints (2 with four or more endpoints, 1 with three), demand may use every load endpoint, and a hint is the controller's lowest-priority selection. Read slots are captured independently of the hit port and selected in circular order, so nonadjacent miss reports replace the stream. Hint capture and conflict checking run while the controller is busy.",
+                "fact": "Stream look-ahead: three adjacent demand sector misses confirm a stream; the cursor stays within eight sectors past the frontier and within a 4 KiB page; hints, off by default in the model because the RTL issues few, use the highest PrefetchCount load endpoints (2 with four or more endpoints, 1 with three), demand may use every load endpoint, and a hint is the controller's lowest-priority selection.",
                 "source": "hw/rtl/lib/cache/coherence_read_stream.sv:17-82; hw/rtl/lib/cache/coherence_l1d.sv:550-553, 611-638, 692-713, 2227-2231, 2304-2309 (ade0de67)",
             },
             {
@@ -5591,10 +5857,10 @@ def rtl_audit() -> dict[str, Any]:
         ],
         "assumptions_not_claimed_as_rtl_calibration": [
             "Cache stage timing, insertion-LFSR phase, and pipeline stage latencies are abstractions that require cycle-by-cycle calibration.",
-            "Replacement ProbeRead excludes local selection through its reply and can credit one local turn. Atomics, general invalidating probes, frozen-Put absorption and maintenance are not implemented. Victims remain probe-visible until installation, but a reserved way still excludes ordinary controller hits. Acquisition transport, grant retry edges, SQ launch and C-to-U service remain abstractions. The home models two-sector recalls and sampled admission, but uses a FIFO lookup queue and minimum stage spans in place of full engine, completion, update and channel arbitration. General completion pins and the instruction prefetch table remain outside the model. An optional disjoint-buffer DMA adapter adds mandatory absent-sector probes, pins and prefetch pause; it is not an accepted default calibration.",
-            "The default DDR endpoint models FROST's single-channel axi_behavioral_memory.sv (LATENCY=80, NUM_SLOTS=max(L2MaxSlots,8)). The optional ddr4 service hypothesis uses independent occupied-slot constraints and explicit row, bus and refresh waits; full command scheduling and the sampled-load tail remain unvalidated.",
+            "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; victim ways are reserved and invalidated at acquisition before Freeze records their addresses, so intervening victim accesses can miss instead of hitting the still-valid RTL victim; the SQ launch interval and C-to-U interval (coherence_release_cycles) are abstractions. Optional L2 lookup occupancy and room sampled on the prefetch agent's home clock constrain admission; home engine scheduling, same-set claim hazards, transport queues, the instruction prefetch table and DMA pause remain outside the model.",
+            "The default DDR endpoint models FROST's single-channel axi_behavioral_memory.sv (LATENCY=80, NUM_SLOTS=max(L2MaxSlots,8)); board DDR4 MIG refresh and bank/row timing require hardware or VIP trace calibration.",
             "Sweep micro-ops are representative pressure patterns, not captured Redis, HTTP, Linux or FaaS execution traces. BRAM CoreMark uses a captured instruction stream but omits wrong-path execution/cache pollution and starts the timed window with empty pipeline/data caches.",
-            "The model does not execute the RISC-V ISA, model Sv39 page walks or arbitrary DMA sharing, or prove functional RTL equivalence. Optional full-line store acquisition is validated for transaction counts but not adopted while end-to-end accuracy gates fail.",
+            "The model does not execute the RISC-V ISA, model Sv39 page walks/DMA coherence traffic as workload events, or prove functional RTL equivalence.",
             "The candidate sweep may rank sensitivities, but synthesis/Fmax/area and RTL waveform comparison are required before an RTL change is accepted.",
         ],
     }
@@ -5775,8 +6041,7 @@ def report_markdown(sweep: dict[str, Any]) -> str:
     """Render a sweep as the configuration study report."""
     aggregate = sweep["aggregate"]
     ranked = sorted(
-        aggregate.items(),
-        key=lambda item: (item[1]["geomean_cycle_ratio_to_baseline"], item[0]),
+        aggregate.items(), key=lambda item: item[1]["geomean_cycle_ratio_to_baseline"]
     )
     recommended, rec = ranked[0]
     recommended_mshrs = (

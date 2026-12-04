@@ -33,13 +33,14 @@ def hierarchy(**changes: Any) -> tuple[Any, Any]:
         Path(__file__).resolve().parents[1]
         / "perf-modeling/configs/l1d_full_line_experiment.json"
     )
-    cfg = dataclasses.replace(model.load_config(profile), l2_prefetch=False, **changes)
+    changes.setdefault("l2_prefetch", False)
+    cfg = dataclasses.replace(model.load_config(profile), **changes)
     loop = model.EventLoop()
     return model.CpuTopMemoryHierarchy(cfg, loop), loop
 
 
 def drain(memory: Any, loop: Any) -> None:
-    """Drain acquisitions, records, probes and frozen writebacks."""
+    """Drain acquisitions, records, reads, probes and frozen writebacks."""
     for _ in range(20000):
         loop.run_ready()
         memory.l1d.step()
@@ -48,9 +49,10 @@ def drain(memory: Any, loop: Any) -> None:
         loop.cycle += 1
         if not (
             any(memory.l1d.occupancy().values())
+            or memory.l1d.reads
             or any(memory.l2.occupancy().values())
-            or memory.l2._home_live
-            or memory.l2._engine_count
+            or getattr(memory.l2, "_home_live", None)
+            or getattr(memory.l2, "_engine_count", 0)
             or memory.axi.inflight
         ):
             return
@@ -178,3 +180,80 @@ def test_store_lookahead_excludes_live_owner_until_release() -> None:
     assert not cache._store_candidates()
     cache._store_endpoints.clear()
     assert cache._store_candidates()
+
+
+@pytest.mark.parametrize("coherent_home", [False, True])
+def test_getm_zero_does_not_train_l2_prefetcher(coherent_home: bool) -> None:
+    """Full-line zero-fill acquisitions must not feed the L2 stream prefetcher."""
+    memory, loop = hierarchy(
+        l2_prefetch=True,
+        l2_coherent_home=coherent_home,
+        l1d_recall_controller=coherent_home,
+    )
+    for line in range(4):
+        put_line(memory.l1d, BASE + 64 * line)
+        drain(memory, loop)
+    assert memory.controller.stats["reads"] == 0
+    assert memory.l1d.stats["getm_zero"] == 4
+    assert memory.l2.stats["zero_fills"] == 4
+    assert memory.prefetcher.stats["observations"] == 0
+    assert memory.prefetcher.stats["issued"] == 0
+
+
+def test_sub_dword_byte_masks_require_all_32_bytes_per_sector() -> None:
+    """Byte-granular masks allow sub-dword full-line pairs and reject 1-byte gaps."""
+    memory, loop = hierarchy()
+    for off in range(0, 64, 4):
+        memory.l1d.push_store(BASE + off, 4, True)
+    drain(memory, loop)
+    assert memory.controller.stats["reads"] == 0
+    assert memory.l1d.stats["getm_zero"] == 1
+
+    memory_gap, loop_gap = hierarchy()
+    for off in range(0, 60, 4):
+        memory_gap.l1d.push_store(BASE + off, 4, True)
+    # Cover bytes 60..62, leaving byte 63 unwritten.
+    memory_gap.l1d.push_store(BASE + 60, 2, True)
+    memory_gap.l1d.push_store(BASE + 62, 1, True)
+    drain(memory_gap, loop_gap)
+    assert memory_gap.controller.stats["reads"] > 0
+    assert memory_gap.l1d.stats["getm_zero"] == 0
+
+
+def test_load_hazard_on_waiting_pair_completes_without_deadlock() -> None:
+    """A load targeting a buffered full-line pair waits for install, then hits."""
+    memory, loop = hierarchy(l1d_recall_controller=True, l2_coherent_home=True)
+    put_line(memory.l1d, BASE)
+    answers: list[tuple[int, bool]] = []
+    req = model.Request(
+        BASE + 32,
+        False,
+        "l1d",
+        0,
+        lambda ok: answers.append((loop.cycle, ok)),
+    )
+    assert memory.l1d.submit(req)
+    drain(memory, loop)
+    assert len(answers) == 1 and answers[0][1] is True
+    assert memory.controller.stats["reads"] == 0
+    assert memory.l1d.stats["getm_zero"] == 1
+    assert memory.l1d.stats["twin_installations"] == 1
+    assert memory.l1d.stats["store_record_wait"] > 0
+    assert memory.l1d.stats["hits"] >= 1
+
+    # Incomplete pair held by gather window: load waits until hold expires, no hang.
+    memory2, loop2 = hierarchy(l1d_recall_controller=True, l2_coherent_home=True)
+    for off in range(0, 32, 8):
+        memory2.l1d.push_store(BASE + off, 8, True)
+    memory2.l1d.push_store(BASE + 32, 8, True)
+    assert memory2.l1d._gather_hold(0)
+    answers2: list[tuple[int, bool]] = []
+    req2 = model.Request(
+        BASE, False, "l1d", 1, lambda ok: answers2.append((loop2.cycle, ok))
+    )
+    assert memory2.l1d.submit(req2)
+    drain(memory2, loop2)
+    assert len(answers2) == 1 and answers2[0][1] is True
+    assert memory2.controller.stats["reads"] == 1
+    assert memory2.l1d.stats["getm_zero"] == 0
+    assert memory2.l1d.stats["store_record_wait"] > 0

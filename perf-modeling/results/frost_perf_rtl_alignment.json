@@ -1,10 +1,10 @@
 {
   "assumptions_not_claimed_as_rtl_calibration": [
     "Cache stage timing, insertion-LFSR phase, and pipeline stage latencies are abstractions that require cycle-by-cycle calibration.",
-    "Replacement ProbeRead excludes local selection through its reply and can credit one local turn. Atomics, general invalidating probes, frozen-Put absorption and maintenance are not implemented. Victims remain probe-visible until installation, but a reserved way still excludes ordinary controller hits. Acquisition transport, grant retry edges, SQ launch and C-to-U service remain abstractions. The home models two-sector recalls and sampled admission, but uses a FIFO lookup queue and minimum stage spans in place of full engine, completion, update and channel arbitration. General completion pins and the instruction prefetch table remain outside the model. An optional disjoint-buffer DMA adapter adds mandatory absent-sector probes, pins and prefetch pause; it is not an accepted default calibration.",
-    "The default DDR endpoint models FROST's single-channel axi_behavioral_memory.sv (LATENCY=80, NUM_SLOTS=max(L2MaxSlots,8)). The optional ddr4 service hypothesis uses independent occupied-slot constraints and explicit row, bus and refresh waits; full command scheduling and the sampled-load tail remain unvalidated.",
+    "The L1D controller's priority omits probes, atomics, maintenance and the credited read turn's exact edges; victim ways are reserved and invalidated at acquisition before Freeze records their addresses, so intervening victim accesses can miss instead of hitting the still-valid RTL victim; the SQ launch interval and C-to-U interval (coherence_release_cycles) are abstractions. Optional L2 lookup occupancy and room sampled on the prefetch agent's home clock constrain admission; home engine scheduling, same-set claim hazards, transport queues, the instruction prefetch table and DMA pause remain outside the model.",
+    "The default DDR endpoint models FROST's single-channel axi_behavioral_memory.sv (LATENCY=80, NUM_SLOTS=max(L2MaxSlots,8)); board DDR4 MIG refresh and bank/row timing require hardware or VIP trace calibration.",
     "Sweep micro-ops are representative pressure patterns, not captured Redis, HTTP, Linux or FaaS execution traces. BRAM CoreMark uses a captured instruction stream but omits wrong-path execution/cache pollution and starts the timed window with empty pipeline/data caches.",
-    "The model does not execute the RISC-V ISA, model Sv39 page walks or arbitrary DMA sharing, or prove functional RTL equivalence. Optional full-line store acquisition is validated for transaction counts but not adopted while end-to-end accuracy gates fail.",
+    "The model does not execute the RISC-V ISA, model Sv39 page walks/DMA coherence traffic as workload events, or prove functional RTL equivalence.",
     "The candidate sweep may rank sensitivities, but synthesis/Fmax/area and RTL waveform comparison are required before an RTL change is accepted."
   ],
   "implemented_features": [
@@ -82,7 +82,7 @@
       "source": "hw/rtl/lib/cache/coherence_l1d.sv:1218-1231, 1297-1315, 2233-2238, 2339-2351; hw/rtl/lib/cache/README.md:316, 350-355, 369-372 (ade0de67)"
     },
     {
-      "fact": "Stream look-ahead: three adjacent demand sector misses confirm a stream; the cursor stays within eight sectors past the frontier and within a 4 KiB page; registered hints use the highest PrefetchCount load endpoints (2 with four or more endpoints, 1 with three), demand may use every load endpoint, and a hint is the controller's lowest-priority selection. Read slots are captured independently of the hit port and selected in circular order, so nonadjacent miss reports replace the stream. Hint capture and conflict checking run while the controller is busy.",
+      "fact": "Stream look-ahead: three adjacent demand sector misses confirm a stream; the cursor stays within eight sectors past the frontier and within a 4 KiB page; hints, off by default in the model because the RTL issues few, use the highest PrefetchCount load endpoints (2 with four or more endpoints, 1 with three), demand may use every load endpoint, and a hint is the controller's lowest-priority selection.",
       "source": "hw/rtl/lib/cache/coherence_read_stream.sv:17-82; hw/rtl/lib/cache/coherence_l1d.sv:550-553, 611-638, 692-713, 2227-2231, 2304-2309 (ade0de67)"
     },
     {

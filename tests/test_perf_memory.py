@@ -518,10 +518,12 @@ def test_look_ahead_takes_the_highest_endpoints_and_demand_the_lowest(
         l1d_hit_path=False, l1d_lookahead_slots=slots, l1d_lookahead_hints=True
     )
     for sector in range(3):
+        idle(l1d, loop)
         assert l1d.submit(load(0x8000_0000 + 32 * sector, ident=sector))
-        tick_l1d(l1d, loop, loop.cycle + l1d.lookup_cycles + 1)
     assert sorted(status.slot for status in l1d.mshrs.values()) == [1, 2, 3]
-    tick_l1d(l1d, loop, loop.cycle + 10 * slots)
+    for _ in range(slots + 2):
+        idle(l1d, loop)
+        l1d.step_after_loads()
     hints = [
         status.slot
         for status in l1d.mshrs.values()
@@ -532,8 +534,19 @@ def test_look_ahead_takes_the_highest_endpoints_and_demand_the_lowest(
 
 
 def test_controller_serves_one_lookup_at_a_time() -> None:
-    """Read capture continues while controller hits serialize tag and data reads."""
+    """A read hit holds the controller through its tag and data reads."""
     l1d, loop, _lower = coherent_l1d(l1d_hit_path=False)
+    line = l1d._ways(0)[0]
+    line.valid, line.tag = True, 0x8000_0000 // 32 // l1d.sets_count
+    done: list[int] = []
+    assert l1d.submit(load(0x8000_0000, done))
+    assert not l1d.submit(load(0x8000_0008, done, 1))
+    assert l1d.busy_until == l1d.lookup_cycles + l1d.data_cycles == 6
+
+
+def test_recall_controller_buffers_reads_while_serializing_hits() -> None:
+    """Opt-in recall controller continues read capture while serializing hits."""
+    l1d, loop, _lower = coherent_l1d(l1d_hit_path=False, l1d_recall_controller=True)
     line = l1d._ways(0)[0]
     line.valid, line.tag = True, 0x8000_0000 // 32 // l1d.sets_count
     done: list[int] = []
@@ -890,7 +903,9 @@ def test_mem_rs_frees_at_issue_and_stores_retire_before_their_write() -> None:
 
 def test_controller_read_slots_use_circular_order_without_a_hit_port() -> None:
     """Slot order can revisit an older sector and replace a confirmed stream."""
-    l1d, loop, _lower = coherent_l1d(l1d_hit_path=False)
+    l1d, loop, _lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     base = 0x80000000
     l1d.busy_until = 8
     for sector in range(3):
@@ -914,7 +929,9 @@ def test_controller_read_slots_use_circular_order_without_a_hit_port() -> None:
 
 def test_hint_conflicts_are_sampled_while_the_controller_is_busy() -> None:
     """A conflicting cursor is consumed and discarded before Idle selection."""
-    l1d, loop, lower = coherent_l1d(l1d_hit_path=False)
+    l1d, loop, lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     base = 0x80000000
     for sector in range(3):
         l1d.stream.demand(base + 32 * sector, True)
@@ -934,7 +951,9 @@ def test_hint_conflicts_are_sampled_while_the_controller_is_busy() -> None:
 
 def test_hint_check_waits_for_the_prior_hint_and_a_selection_edge() -> None:
     """A buffered next hint cannot check during Acquire or select on its check."""
-    l1d, loop, _lower = coherent_l1d(l1d_hit_path=False)
+    l1d, loop, _lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     base = 0x80000000
     for sector in range(3):
         l1d.stream.demand(base + 32 * sector, True)
@@ -949,7 +968,9 @@ def test_hint_check_waits_for_the_prior_hint_and_a_selection_edge() -> None:
 
 def test_hint_endpoint_choice_survives_a_later_release() -> None:
     """Acquire uses the endpoint chosen in LookupWait even if a higher one frees."""
-    l1d, loop, _lower = coherent_l1d(l1d_hit_path=False)
+    l1d, loop, _lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     base = 0x80000000
     l1d._used_mshr_slots.add(7)
     for sector in range(3):
@@ -963,7 +984,9 @@ def test_hint_endpoint_choice_survives_a_later_release() -> None:
 @pytest.mark.parametrize("arrival,decision", [(3, 7), (7, 8)])
 def test_hint_lookup_rechecks_new_store_ownership(arrival: int, decision: int) -> None:
     """A store sampled before LookupWait or Acquire suppresses the hint."""
-    l1d, loop, lower = coherent_l1d(l1d_hit_path=False)
+    l1d, loop, lower = coherent_l1d(
+        l1d_hit_path=False, l1d_recall_controller=True, l1d_lookahead_hints=True
+    )
     base = 0x80000000
     for sector in range(3):
         l1d.stream.demand(base + 32 * sector, True)

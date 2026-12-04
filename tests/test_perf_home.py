@@ -39,27 +39,18 @@ def request(line: int, write: bool = False) -> Any:
 
 
 def test_demand_prefetch_and_writeback_share_lookup_service() -> None:
-    """D can enter early, but all three clients use the shared tag decision port."""
-    loop, cache = home(l2_lookup_interval_cycles=10, l2_clock_cycles=1)
-    cache.lower = HeldLower()
-    decisions: list[int] = []
-    allocate = cache._allocate_miss
-
-    def observe(*args: Any) -> Any:
-        decisions.append(loop.cycle)
-        return allocate(*args)
-
-    cache._allocate_miss = observe
+    """Ten CPU cycles per lookup limits all three clients on the same port."""
+    loop, cache = home(l2_lookup_interval_cycles=10)
     assert cache.submit(request(0))
+    for cycle in range(1, 10):
+        advance(loop, cycle - 1)
+        assert not cache.prefetch_lookup(0x80000100 // 64, 2)
+        assert not cache.submit(request(1, write=True))
+    advance(loop, 9)
+    assert cache.prefetch_lookup(0x80000100 // 64, 2)
     assert not cache.submit(request(1, write=True))
-    advance(loop, 1)
+    advance(loop, 19)
     assert cache.submit(request(1, write=True))
-    advance(loop, 3)
-    assert cache.accept_prefetch(0x80000100 // 64, 0, lambda ok: None)
-    assert not cache.mshrs  # accepted D requests have not reached the tags
-    advance(loop, 35)
-    assert len(decisions) == 3
-    assert [b - a for a, b in zip(decisions, decisions[1:])] == [10, 10]
 
 
 def test_lookup_occupancy_does_not_extend_isolated_response() -> None:
@@ -81,25 +72,26 @@ def test_lookup_occupancy_does_not_extend_isolated_response() -> None:
 
 
 def test_registered_room_delays_both_edges_without_overallocating() -> None:
-    """A stale high room indication cannot spend the reserved demand fill."""
+    """A stale high indication may issue a lookup but cannot spend the reserve."""
     loop, cache = home(l2_mshrs=4, l2_prefetch_room_delay_cycles=2)
-    cache.lower = HeldLower()
     assert not cache.prefetch_room(1)
     advance(loop, 2)
     assert cache.prefetch_room(1)
     for line in range(3):
-        req = request(line)
-        address, index, _tag = cache._set_and_tag(req.address)
-        assert cache._allocate_miss(req, address, index, 0, line) is not None
+        assert cache.submit(request(line))
+        advance(loop, loop.cycle)
     assert cache.prefetch_room(1)
-    advance(loop, cache._last_accept_cycle + cache.lookup_interval_cycles - 1)
     assert cache.prefetch_lookup(0x80001000 // 64, 1)
     assert len(cache.mshrs) == 3
     assert cache.stats["prefetch_declined"] == 1
+    advance(loop, 7)
     assert not cache.prefetch_room(1)
-    cache._free_fill(next(iter(cache.mshrs.values())))
+    status = next(iter(cache.mshrs.values()))
+    cache._install_and_respond(status, True)
     assert not cache.prefetch_room(1)
-    advance(loop, loop.cycle + 3)
+    advance(loop, loop.cycle)
+    assert not cache.prefetch_room(1)
+    advance(loop, loop.cycle)
     assert cache.prefetch_room(1)
 
 
@@ -155,17 +147,16 @@ def test_sourced_home_calibration_reproduces_stride32() -> None:
         study.experiments(manifest, wrong_capture)
 
 
-def test_refused_miss_retries_after_admission_without_retraining() -> None:
-    """No fill credit stalls tag service, not acceptance into an idle engine."""
+def test_refused_miss_leaves_lookup_port_available() -> None:
+    """MSHR backpressure does not block a same-cycle resident or prefetch lookup."""
     loop, cache = home(l2_mshrs=1, l2_lookup_interval_cycles=10)
-    cache.lower = HeldLower()
     assert cache.submit(request(0))
     advance(loop, 9)
-    assert cache.submit(request(1))
-    advance(loop, 35)
+    assert not cache.submit(request(1))
+    assert cache._last_accept_cycle == 0
+    assert cache.prefetch_lookup(0x80000000 // 64, 0)
+    assert cache.stats["prefetch_in_flight"] == 1
     assert len(cache.mshrs) == 1
-    assert cache.stats["lookup_retries"] > 0
-    assert cache._engine_count == 1
 
 
 def test_store_stream_keeps_lookahead_under_writeback_pressure() -> None:
@@ -184,7 +175,8 @@ def test_store_stream_keeps_lookahead_under_writeback_pressure() -> None:
             trial, "stream_write", manifest["clocks_mhz"]["cpu"]
         )
         assert run["l1d"]["store_lookaheads"] >= run["l1d"]["store_acquisitions"] - 2
-        assert run["l2"]["recall_detaches"] > 0
+        assert run["prefetcher"]["streams_allocated"] == 2
+        assert run["l2"].get("writeback_backpressure", 0) == 0
         expected = next(
             p
             for p in stored["cases"][case]["points"]
@@ -192,7 +184,7 @@ def test_store_stream_keeps_lookahead_under_writeback_pressure() -> None:
         )
         assert run["figure"] == pytest.approx(expected["figure"])
         rates.append(run["figure"])
-    assert rates[1] == rates[0]  # sourced lookup/room constraints are now defaults
+    assert rates[1] < rates[0]
 
 
 @pytest.mark.parametrize("source,slot", [("l1d", 1), ("store", 0)])
@@ -411,11 +403,138 @@ def test_zero_endpoint_upgrade_releases_unused_writeback_credit() -> None:
 
 
 def test_prefetch_runs_on_home_edges_and_ignores_subcycle_room_dips() -> None:
-    """Training, request loading and decisions all use the two-cycle home clock."""
+    """Training, pump and room admission use the same two-CPU-cycle clock."""
     config = replace(
         model.ModelConfig(),
         l2_mshrs=4,
         l2_clock_cycles=2,
+        l2_prefetch_room_delay_cycles=2,
+    )
+    loop = model.EventLoop()
+    memory = model.CpuTopMemoryHierarchy(config, loop)
+    cache, pf = memory.l2, memory.prefetcher
+    assert not cache.prefetch_room(pf.reserve)
+    cache.lower = HeldLower()
+    trained: list[int] = []
+    pumped: list[int] = []
+    issued: list[int] = []
+    train, pump, lookup = pf._train, pf._pump, cache.prefetch_lookup
+
+    def observe_train(line: int) -> None:
+        trained.append(loop.cycle)
+        train(line)
+
+    def observe_pump() -> None:
+        pumped.append(loop.cycle)
+        pump()
+
+    def observe_lookup(line: int, reserve: int) -> bool:
+        accepted = lookup(line, reserve)
+        if accepted:
+            issued.append(loop.cycle)
+        return accepted
+
+    pf._train, pf._pump, cache.prefetch_lookup = (
+        observe_train,
+        observe_pump,
+        observe_lookup,
+    )
+    pf.observe(0x80000000 // 64)
+    advance(loop, 0)
+    pf.observe(0x80000040 // 64)  # accepted between home edges
+    advance(loop, 20)
+    assert trained == [2, 4]
+    assert issued == [6, 8, 10]
+    assert all(cycle % 2 == 0 for cycle in pumped)
+    assert len(pumped) == len(set(pumped))
+    assert len(cache.mshrs) == 3
+    assert cache.stats["prefetch_declined"] == 0
+    # Free at CPU cycle 21 and restore at edge 22: neither sampled edge
+    # observes a count below three, so this is not another prefetch credit.
+    cache._install_and_respond(next(iter(cache.mshrs.values())), True)
+    advance(loop, 21)
+    assert cache.submit(request(100))
+    advance(loop, 30)
+    assert issued == [6, 8, 10]
+    assert pf.stats["room_stall"] > 0
+    assert len(cache.mshrs) == 3
+
+
+def test_coherent_home_demand_prefetch_and_writeback_share_lookup_service() -> None:
+    """Opt-in CoherentHome accepts D early while sharing the tag decision port."""
+    loop, cache = home(
+        l2_coherent_home=True, l2_lookup_interval_cycles=10, l2_clock_cycles=1
+    )
+    cache.lower = HeldLower()
+    decisions: list[int] = []
+    allocate = cache._allocate_miss
+
+    def observe(*args: Any) -> Any:
+        decisions.append(loop.cycle)
+        return allocate(*args)
+
+    cache._allocate_miss = observe
+    assert cache.submit(request(0))
+    assert not cache.submit(request(1, write=True))
+    advance(loop, 1)
+    assert cache.submit(request(1, write=True))
+    advance(loop, 3)
+    assert cache.accept_prefetch(0x80000100 // 64, 0, lambda ok: None)
+    assert not cache.mshrs  # accepted D requests have not reached the tags
+    advance(loop, 35)
+    assert len(decisions) == 3
+    assert [b - a for a, b in zip(decisions, decisions[1:])] == [10, 10]
+
+
+def test_coherent_home_registered_room_delays_both_edges() -> None:
+    """Opt-in CoherentHome cannot spend the reserved demand fill on stale room."""
+    loop, cache = home(
+        l2_coherent_home=True,
+        l2_mshrs=4,
+        l2_lookup_interval_cycles=10,
+        l2_prefetch_room_delay_cycles=2,
+    )
+    cache.lower = HeldLower()
+    assert not cache.prefetch_room(1)
+    advance(loop, 2)
+    assert cache.prefetch_room(1)
+    for line in range(3):
+        req = request(line)
+        address, index, _tag = cache._set_and_tag(req.address)
+        assert cache._allocate_miss(req, address, index, 0, line) is not None
+    assert cache.prefetch_room(1)
+    advance(loop, cache._last_accept_cycle + cache.lookup_interval_cycles - 1)
+    assert cache.prefetch_lookup(0x80001000 // 64, 1)
+    assert len(cache.mshrs) == 3
+    assert cache.stats["prefetch_declined"] == 1
+    assert not cache.prefetch_room(1)
+    cache._free_fill(next(iter(cache.mshrs.values())))
+    assert not cache.prefetch_room(1)
+    advance(loop, loop.cycle + 3)
+    assert cache.prefetch_room(1)
+
+
+def test_coherent_home_refused_miss_retries_after_admission() -> None:
+    """Opt-in CoherentHome stalls tag service on fill credit, not engine intake."""
+    loop, cache = home(l2_coherent_home=True, l2_mshrs=1, l2_lookup_interval_cycles=10)
+    cache.lower = HeldLower()
+    assert cache.submit(request(0))
+    advance(loop, 9)
+    assert cache.submit(request(1))
+    advance(loop, 35)
+    assert len(cache.mshrs) == 1
+    assert cache.stats["lookup_retries"] > 0
+    assert cache._engine_count == 1
+
+
+def test_coherent_home_prefetch_runs_on_home_edges() -> None:
+    """Opt-in CoherentHome schedules training, loading and decisions on home edges."""
+    config = replace(
+        model.ModelConfig(),
+        l2_coherent_home=True,
+        l2_mshrs=4,
+        l2_clock_cycles=2,
+        l2_lookup_interval_cycles=10,
         l2_prefetch_room_delay_cycles=2,
     )
     loop = model.EventLoop()

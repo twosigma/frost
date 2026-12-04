@@ -153,7 +153,7 @@ def compare(
     return {
         "data_set": manifest["name"],
         "model_version": model.MODEL_VERSION,
-        "configuration": dataclasses.asdict(config),
+        "configuration": model.configuration_record(config),
         "points": points,
     }
 
