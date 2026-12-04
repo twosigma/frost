@@ -223,36 +223,47 @@ module fetch_pc_decoupled #(
     end
   endgenerate
 
-  // Resolve early arms (traps, fence, EX branch, F1 resteer, spanning target,
-  // collapsed-lead target, and sequential next window) in parallel with both
-  // late targets (PD redirect and live F0 BTB) so only one 3:1 LUT5 sits
-  // behind i_pd_redirect_target and i_btb_target.
-  logic [XLEN-1:0] early_next_pc_comb;
-  logic [EvenDirBits-1:0] early_even_dir_comb;
+  // Resolve early arms in groups. Backend recovery and the sequential target
+  // are independent of F1 validation. The last group combines spanning and
+  // collapsed targets with the already selected recovery/resteer target.
+  // PD redirect and live F0 BTB retain the final 3:1 selection below.
+  (* keep = "true" *) logic backend_recovery;
+  assign backend_recovery = trap_or_mret || i_fence_i_flush || i_branch_taken;
+  (* keep = "true" *) logic [XLEN-1:0] recovery_or_seq_pc;
+  (* keep = "true" *) logic [EvenDirBits-1:0] recovery_or_seq_dir;
   always_comb begin
     if (trap_or_mret) begin
-      early_next_pc_comb  = i_trap_target;
-      early_even_dir_comb = arm1_dir;
+      recovery_or_seq_pc  = i_trap_target;
+      recovery_or_seq_dir = arm1_dir;
     end else if (i_fence_i_flush) begin
-      early_next_pc_comb  = i_fence_i_target;
-      early_even_dir_comb = arm2_dir;
+      recovery_or_seq_pc  = i_fence_i_target;
+      recovery_or_seq_dir = arm2_dir;
     end else if (i_branch_taken) begin
-      early_next_pc_comb  = i_branch_target;
-      early_even_dir_comb = arm3_dir;
-    end else if (i_f1_resteer) begin
-      early_next_pc_comb  = i_f1_resteer_target;
-      early_even_dir_comb = arm5_dir;
-    end else if (i_span_btb_fire) begin
-      early_next_pc_comb  = i_span_btb_target;
-      early_even_dir_comb = i_span_btb_even_dir_idx;
-    end else if (i_f1_collapsed_accept && i_collapsed_btb_taken) begin
-      early_next_pc_comb  = i_collapsed_btb_target;
-      early_even_dir_comb = i_collapsed_btb_even_dir_idx;
+      recovery_or_seq_pc  = i_branch_target;
+      recovery_or_seq_dir = arm3_dir;
     end else begin
-      early_next_pc_comb  = seq_next_pc;
-      early_even_dir_comb = arm13_dir;
+      recovery_or_seq_pc  = seq_next_pc;
+      recovery_or_seq_dir = arm13_dir;
     end
   end
+
+  (* keep = "true" *) logic [XLEN-1:0] recovery_or_resteer_pc;
+  (* keep = "true" *) logic [EvenDirBits-1:0] recovery_or_resteer_dir;
+  assign recovery_or_resteer_pc = !backend_recovery && i_f1_resteer ?
+      i_f1_resteer_target : recovery_or_seq_pc;
+  assign recovery_or_resteer_dir = !backend_recovery && i_f1_resteer ?
+      arm5_dir : recovery_or_seq_dir;
+  (* keep = "true" *)logic early_recovery;
+  (* keep = "true" *)logic collapsed_taken;
+  assign early_recovery  = backend_recovery || i_f1_resteer;
+  assign collapsed_taken = i_f1_collapsed_accept && i_collapsed_btb_taken;
+
+  logic [XLEN-1:0] early_next_pc_comb;
+  logic [EvenDirBits-1:0] early_even_dir_comb;
+  assign early_next_pc_comb = !early_recovery && i_span_btb_fire ? i_span_btb_target :
+      !early_recovery && collapsed_taken ? i_collapsed_btb_target : recovery_or_resteer_pc;
+  assign early_even_dir_comb = !early_recovery && i_span_btb_fire ? i_span_btb_even_dir_idx :
+      !early_recovery && collapsed_taken ? i_collapsed_btb_even_dir_idx : recovery_or_resteer_dir;
 
   (* keep = "true" *) logic [XLEN-1:0] early_next_pc;
   (* keep = "true" *) logic [EvenDirBits-1:0] early_even_dir;
