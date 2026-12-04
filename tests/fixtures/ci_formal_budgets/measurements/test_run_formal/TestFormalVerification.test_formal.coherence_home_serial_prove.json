@@ -1,6 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_prove]": {
-    "seconds": 95,
-    "source": "local-home-serial"
+    "seconds": 176,
+    "source": "local-l1d-home-merged",
+    "peak_bytes": 1179590656
   }
 }

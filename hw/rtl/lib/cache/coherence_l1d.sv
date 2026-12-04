@@ -6013,6 +6013,9 @@ module coherence_l1d #(
         assume (local_sc_match);
       if (atomic_q || (request_live && acquisition_q.opcode == coherence_pkg::Atomic))
         assume (i_atomic_protected);
+`ifndef L1D_HOME_PROOF
+      // The connected home proof checks these premises on the real channels.
+      // Standalone L1D tasks retain their original interface contracts.
       if (i_p_valid) begin
         assume (probe_in.addr[4:0] == 0 && probe_in.epoch == 0);
         assume (!(atomic_q && !atomic_local_q && atomic_granted_q &&
@@ -6048,6 +6051,7 @@ module coherence_l1d #(
           end
             else assume (f_grant.opcode == coherence_pkg::GrantS);
       end
+`endif
     end
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
       if ($past(active && i_read_valid && i_read_kind != ReadLoad &&
