@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_prove]": {
+    "seconds": 5.78,
+    "source": "ci-46807564232"
+  }
+}

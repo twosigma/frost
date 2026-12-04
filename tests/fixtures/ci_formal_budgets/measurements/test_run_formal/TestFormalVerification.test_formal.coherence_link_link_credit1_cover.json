@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_link_link_credit1_cover]": {
+    "seconds": 0.84,
+    "source": "ci-46807564232"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_raw_pretag_bmc_ready_vector]": {
+    "seconds": 5.74,
+    "source": "ci-46807564232"
+  }
+}

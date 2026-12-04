@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_primary_payload_bmc8]": {
+    "seconds": 8.72,
+    "source": "ci-46098319719"
+  }
+}

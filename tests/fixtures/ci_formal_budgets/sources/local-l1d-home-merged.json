@@ -1,0 +1,5 @@
+{
+  "local-l1d-home-merged": {
+    "description": "Successful complete single-task pytest invocations in the pinned frost image on the merge of 4c1685d8be2b7efe9a07f3673c69e9fe992e6d2d, without reuse, in at most two concurrent containers capped at 14 GiB. Rounded-up whole-invocation seconds include startup, solving and source/artifact validation; peak_bytes records each container peak."
+  }
+}

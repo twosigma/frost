@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[immu_page_offset_cover]": {
+    "seconds": 1.32,
+    "source": "local-sby-additions"
+  }
+}

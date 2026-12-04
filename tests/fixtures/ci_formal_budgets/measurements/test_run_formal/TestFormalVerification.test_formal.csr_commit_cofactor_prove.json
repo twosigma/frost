@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_commit_cofactor_prove]": {
+    "seconds": 13.2,
+    "source": "ci-46098319719"
+  }
+}

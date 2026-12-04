@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[ittage_predictor_twin_bmc]": {
+    "seconds": 2.45,
+    "source": "ci-46749865194"
+  }
+}

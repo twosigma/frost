@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_coh_array4_snapshot_cover]": {
+    "seconds": 30.47,
+    "source": "ci-46098319719"
+  }
+}

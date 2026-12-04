@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_conflict]": {
+    "seconds": 175.49,
+    "source": "ci-46749865194"
+  }
+}
