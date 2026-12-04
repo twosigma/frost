@@ -1115,11 +1115,23 @@ already recorded a fault.
 Scalar integer programs, including CoreMark, do not enter these states.
 Retiring these scalar-result instructions clears
 `vstart`, dirtying VS only if that changes it. Saturation from active,
-committed elements sets sticky `vxsat`. Every CSR access waits for the vector
-engine and its retirement queue to drain, so reads and writes observe
-completed vector effects in program order. An interrupt can enter while the
-engine runs, but its handler's first CSR access may wait for all queued work;
-a large vector division can therefore make that wait long.
+committed elements sets sticky `vxsat`. CSR accesses wait for the older vector
+effects they can observe or overwrite: `vxsat` and `vcsr` wait for saturation,
+and `fflags` and `fcsr` wait for FP flags. An `mstatus` or `sstatus` read that
+returns a value, or a full write, waits for both classes because those effects
+can dirty VS or FS and change SD. A set/clear with no result waits only for the
+classes selected by its VS and FS write masks. Unrelated CSR accesses,
+including a no-result set/clear of MIE, can proceed during a long vector
+division. The status-write translation drain and refetch described above still
+apply independently.
+
+The pending-effect mask covers retirement, the registered queue handoff, every
+queued instruction and the active arithmetic instruction through its final
+flag pulse. Retired work retains this protection across a flush. The two vector
+memory contexts and posted stores reserve no saturation or FP effects, so their
+occupancy alone does not hold these CSR accesses. Configuration and rounding
+state are captured at vector retirement; later CSR changes do not alter an
+older instruction's operands.
 
 Floating-point arithmetic uses the same queue. A vector FP instruction is an FP
 instruction for `mstatus.FS` (Off makes it illegal, at ID and again at
@@ -1136,13 +1148,15 @@ active elements and, when the instruction finishes, sends them to the CSR file
 in one pulse if any is set; the CSR file ORs them into `fflags`. FS is set
 Dirty by `vfmv.f.s`'s register write and by a flag pulse, also when `fflags`
 already held those flags; a vector FP instruction that raises no flag and
-writes no f register leaves FS as it was, Initial or Clean included. Because
-every CSR access waits for the engine and its queue to drain, a read of
-`fflags` sees the flags of every older vector instruction and none of a
-younger one, in program order with the scalar FP instructions, whose flags
-accrue as they retire. A simulation check in `cpu_ooo` confirms that a flag
-pulse never meets a CSR write. Two choices the specification leaves to the
-implementation differ from Spike: `vfmv.f.s` and `vfmv.s.f` execute with a
+writes no f register leaves FS as it was, Initial or Clean included. The pending
+FP-effect check makes a read of `fflags` see the flags of every older vector
+instruction and none of a younger one, in program order with scalar FP
+instructions, whose flags accrue as they retire. Simulation checks in
+`cpu_ooo` enforce the dependency rules above at CSR commit. Independent CSR
+writes may coincide with a vector flag pulse; `csr_file` checks flag
+accumulation and dirty-state updates for those collisions. Two choices the
+specification leaves to the implementation differ from Spike: `vfmv.f.s` and
+`vfmv.s.f` execute with a
 nonzero `vstart`, where Spike traps them, and with every element masked off,
 `vfredusum` returns its seed unchanged and raises no flag even for a signaling
 NaN, where Spike returns the canonical NaN and raises invalid.
