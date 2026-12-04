@@ -180,8 +180,9 @@ static void test_strings(void)
 /* Keep dispatch and strip boundaries in the quick RTL selection as well. */
 static void test_dispatch_edges(void)
 {
-    static const unsigned lengths[] = {0,   1,   2,   3,   4,   5,   6,   7,   8,   9,   119,
-                                       120, 121, 127, 128, 129, 255, 256, 257, 258, 259, 260,
+    static const unsigned lengths[] = {0,   1,   2,   3,   4,   5,   6,   7,   8,   9,   16,  17,
+                                       31,  32,  33,  63,  64,  65,  71,  72,  73,  79,  80,  81,
+                                       119, 120, 121, 127, 128, 129, 255, 256, 257, 258, 259, 260,
                                        261, 262, 263, 264, 265, 383, 384, 385, 511, 512, 513};
     for (unsigned li = 0; li < sizeof lengths / sizeof lengths[0]; li++) {
         unsigned n = lengths[li];
