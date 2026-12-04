@@ -23,6 +23,7 @@ import cocotb
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 from cocotb.utils import get_sim_time
 
+from config import RVY
 from encoders.instruction_encode import (
     Funct3,
     enc_b,
@@ -1253,8 +1254,13 @@ async def _run_progbuf_sw_case(
         busy_sample = cocotb.start_soon(sample_busy_on_update())
         await jtag.clock(0, 0)  # Update-DR -> Run-Test/Idle
         cmd_busy_at_ndmreset = await busy_sample
+        if RVY:
+            # The low RAM serves nothing before its tags are swept, and the
+            # sweep starts when the reset ends: the store waits for both.
+            # Without a halt request the hart is still out of Debug Mode then.
+            await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
         # B now waits for the div4 programming port and completion crossing.
-        for _ in range(128):
+        for _ in range(1024 if RVY else 128):
             await RisingEdge(dut.i_clk)
             if mon.b_fire_cycle is not None:
                 break

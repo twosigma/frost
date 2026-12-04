@@ -76,6 +76,15 @@ def rob_commit_writes_int_reg(dut: Any, reg: int) -> bool:
     return False
 
 
+async def feed_instructions(dut_if: DUTInterface, instructions: list[int]) -> None:
+    """Present each instruction to the next fetch that is ready."""
+    for instruction in instructions:
+        await FallingEdge(dut_if.clock)
+        await dut_if.wait_ready()
+        dut_if.instruction = instruction
+        await RisingEdge(dut_if.clock)
+
+
 async def drive_nops_until(
     dut_if: DUTInterface,
     state: TestState,

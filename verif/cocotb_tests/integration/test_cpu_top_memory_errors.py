@@ -163,6 +163,7 @@ class CachedAccess(System):
     ) -> dict[int, int]:
         """Run to the fall-through marker, the end of the handler or a sticky stop."""
         await self.reset()
+        await self.start_with_memory()
         d = self.dut
         h = d.hart
         cpu = h.cpu_inst

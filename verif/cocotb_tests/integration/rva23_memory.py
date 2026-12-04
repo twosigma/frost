@@ -16,10 +16,20 @@
 
 from itertools import product
 
+from config import RVY_TAG_TABLE_BYTES
+
 BASE = 0x8000_0000
-END = 0xC000_0000
+# The end of cached memory: RVY's tag table takes the top of DDR.
+END = 0xC000_0000 - RVY_TAG_TABLE_BYTES
 MASK64 = (1 << 64) - 1
 CBO = ("inval", "clean", "flush", "zero")
+
+
+def opposite_frame(pa: int) -> int:
+    """Return pa's offset in the frame as far from the end as pa's is from the start."""
+    return BASE + END - 0x1000 - (pa & ~0xFFF) + (pa & 0xFFF)
+
+
 CBO_CASES = tuple(product(CBO, (0, 31, 32, 63)))
 RESERVATIONS = tuple(product((4, 8), (0, 8, 31, 32, 63, 64)))
 

@@ -25,6 +25,11 @@ from cocotb_tests.cache.fence_pair import val
 from cocotb_tests.integration.test_coherent_cpu_faults import System, literal
 from cocotb_tests.integration.test_cpu_top import load, store
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 BLOCK = 0x8000_0000
 UPPER = BLOCK + 32
 DMA_LINES = (0x8000_1040, 0x8000_1080)
@@ -90,14 +95,16 @@ class ZeroCompletionTrace:
             self.edges["zero write"].append(cycle)
         if val(d.coherent_d_valid) and val(d.coherent_d_ready):
             op, q, addr, *_ = unpack(
-                val(d.coherent_d), (4, 9, p, 5, 3, 32, 1, 1, 1, 256)
+                val(d.coherent_d), (4, 9, p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
             )
             if addr == BLOCK and q == 0 and op == GET_M_ZERO:
                 self.edges["zero D"].append(cycle)
             if addr == UPPER and q < 32 and op == GET_S:
                 self.edges["upper D"].append(cycle)
         if val(home.o_g_valid) and val(home.i_g_ready):
-            op, q, tid, addr, _, error = unpack(val(home.o_g), (3, 9, 6, p, 256, 1))
+            op, q, tid, addr, _, error, _ = unpack(
+                val(home.o_g), (3, 9, 6, p, 256, 1, CTAG_BITS)
+            )
             if (q, addr) == (0, BLOCK):
                 assert not error and op == GRANT_M_ZERO
                 self.tids[q] = tid
@@ -145,7 +152,9 @@ class ZeroCompletionTrace:
                 assert tid == self.tids[q]
                 self.edges["DMA U"].append(cycle)
         if val(l1d.o_w_valid) and val(l1d.i_w_ready):
-            _, _, _, addr, data, _ = unpack(val(l1d.o_w), (1, 1, 1, p, 256, 1))
+            _, _, _, addr, data, _, _ = unpack(
+                val(l1d.o_w), (1, 1, 1, p, 256, 1, CTAG_BITS)
+            )
             if addr == UPPER:
                 assert data == 0
                 self.edges["upper W"].append(cycle)
@@ -280,6 +289,9 @@ async def dma_completion_stalls_getmzero(dut: Any) -> None:
         f"Unexpected control home C0 lead: link_stages={link_stages} "
         f"control_stall={control_stall} delays={delays} edges={dict(control.edges)}"
     )
+
+    if RVY:  # The grant of the side read is two cycles later.
+        delays = (delays[0] - 2, delays[1] - 2, delays[2] - 2)
 
     trace = await replay(dut, delays)
     overlap = sorted(set(trace.edges["DMA C"]) & set(trace.edges["home C0 stalls"]))

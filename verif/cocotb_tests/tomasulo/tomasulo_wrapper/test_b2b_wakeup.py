@@ -33,6 +33,7 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+from config import RVY
 
 from cocotb_tests.directed import CheckedBins, integer_edges
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
@@ -58,6 +59,7 @@ from .test_tomasulo_wrapper import (
     make_int_req,
     make_store_req,
     setup_test,
+    ybase,
 )
 
 OPS = _parse_instr_op_enum()
@@ -794,7 +796,7 @@ async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, late: int) -> None
             op=OPS["STORE_FP"],
             mem_size=3,
             src1_ready=True,
-            src1_value=0x2000 + 8 * tag,
+            src1_value=ybase(0x2000 + 8 * tag),
             src2_ready=tag == ready,
             src2_tag=fp,
             src3_ready=True,
@@ -1128,7 +1130,7 @@ async def replace_squashed_fp_store(iface: Any, dut: Any, gap: int) -> tuple[int
             "LOAD",
             src1_ready=source is None,
             src1_tag=source or 0,
-            src1_value=0 if source is not None else load_base,
+            src1_value=0 if source is not None else ybase(load_base),
             src2_ready=True,
             use_imm=True,
             imm=offset,
@@ -1147,7 +1149,7 @@ async def replace_squashed_fp_store(iface: Any, dut: Any, gap: int) -> tuple[int
             RS_MEM,
             op,
             src1_ready=True,
-            src1_value=store_base,
+            src1_value=ybase(store_base),
             src2_ready=False,
             src2_tag=source,
             use_imm=True,
@@ -1196,7 +1198,7 @@ async def replace_squashed_fp_store(iface: Any, dut: Any, gap: int) -> tuple[int
 
     # The older loads leave rows 0 and 1 to two loads younger than the store.
     iface.set_fu_ready(RS_MEM, True)
-    await complete(release, load_base)
+    await complete(release, ybase(load_base))
     while iface.rs_count_for(RS_MEM) > MEM_ROWS - 2:
         await tick()
     iface.set_fu_ready(RS_MEM, False)
@@ -1397,7 +1399,7 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
             "LOAD",
             src1_ready=source is None,
             src1_tag=source or 0,
-            src1_value=load_base if source is None else 0,
+            src1_value=ybase(load_base) if source is None else 0,
             src2_ready=True,
             use_imm=True,
             imm=offset,
@@ -1413,7 +1415,7 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
         RS_MEM,
         "STORE_FP",
         src1_ready=True,
-        src1_value=store_base,
+        src1_value=ybase(store_base),
         src2_ready=True,
         src2_value=value,
         use_imm=True,
@@ -1447,9 +1449,9 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
             addition = await enter(
                 make_int_req(rd=5),
                 RS_INT,
-                "ADD",
+                "YADD" if RVY else "ADD",
                 src1_ready=True,
-                src1_value=load_base - row,
+                src1_value=ybase(load_base - row),
                 src2_ready=True,
                 src2_value=row,
             )

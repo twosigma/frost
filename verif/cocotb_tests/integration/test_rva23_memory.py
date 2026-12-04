@@ -27,6 +27,7 @@ from typing import Any
 
 import cocotb
 
+from config import RVY
 from testrig import atomics, cmo, mmu
 
 from cocotb_tests.byte_coverage import Cases
@@ -187,9 +188,11 @@ async def zic64b(dut: Any) -> None:
         # ProbeRead for clean, ProbeInvalidate for flush and invalidate.
         # Capture before the checking DMA reads cause their own probes.
         s.watch = None
+        # An RVY build executes CBO.INVAL as CBO.FLUSH.
+        effect = "flush" if RVY and kind == "inval" else kind
         assert twins == ([block + 32] if kind == "zero" else [])
         assert [pa for _, pa in s.completed_writes] == (
-            [block] if kind in ("clean", "flush") else []
+            [block] if effect in ("clean", "flush") else []
         )
         assert (
             b"".join(s.result(pre + 4 * i, 8).to_bytes(8, "little") for i in range(8))
@@ -202,9 +205,9 @@ async def zic64b(dut: Any) -> None:
         loads = b"".join(
             s.result(first_load + 4 * i, 8).to_bytes(8, "little") for i in range(24)
         )
-        ref.check_block(kind, loads, backing)
+        ref.check_block(effect, loads, backing)
         if kind in ("inval", "flush"):
-            ref.challenge_external(17, int(kind == "flush"), bool(s.completed_writes))
+            ref.challenge_external(17, int(effect == "flush"), bool(s.completed_writes))
         assert await s.readback(block - 64, 192) == loads
         dut._log.info("cbo.%s +%d CPU, DMA and AXI guards checked", kind, offset)
 
@@ -470,7 +473,7 @@ async def ziccamoa(dut: Any) -> None:
         s.seed(sector, seed)
         initial = int.from_bytes(seed[lane : lane + width], "little")
         # Preserve the page offset while swapping the first and last frames.
-        previous = pa ^ 0x3FFF_F000
+        previous = ref.opposite_frame(pa)
         body, warm_pc, pc = remapped_amo(s, op, width, pa, previous, order)
         s.hold_read = DONE
         cache = s.cache

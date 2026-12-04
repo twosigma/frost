@@ -21,8 +21,14 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 from cocotb_tests.axi.axi_models import AxiSlaveMemory
-from cocotb_tests.integration.test_ddr_dma_reset import _alias_program, _alias_setup
+from cocotb_tests.integration.test_ddr_dma_reset import (
+    _alias_program,
+    _alias_setup,
+    map_alias,
+)
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
+from cocotb_tests.rvy_pointers import rvy_pointer_instructions
+from config import RVY
 from encoders.instruction_encode import (
     enc_b,
     enc_csr,
@@ -48,13 +54,20 @@ ResetPoint = Literal["none", "queued", "active"]
 def _store_program() -> list[tuple[int, int]]:
     """Issue one byte store and read back both that byte and its neighbor."""
     va, value, mask, seen = 5, 6, 7, 8
+    # The marker's base: x0, or with RVY a pointer to address 0.
+    low = 0
+    setup = []
+    if RVY:
+        low = 9
+        setup = [enc_i(0, 0, 0, low), *rvy_pointer_instructions(10, (low,))]
     # BRAM survives CPU reset. Fence the marker before the translated
     # store so the second boot cannot hide a lost write by repeating it.
     words = [
-        enc_i_load(MARKER, 0, 4, seen),
+        *setup,
+        enc_i_load(MARKER, low, 4, seen),
         enc_b(0, seen, 1, 16),
         enc_i(STORED, 0, 0, value),
-        enc_s(value, 0, 0, MARKER),
+        enc_s(value, low, 0, MARKER),
         0x0FF0000F,  # fence iorw,iorw
         *_alias_setup(va, mask),
         enc_b(0, seen, 1, 12),
@@ -111,8 +124,12 @@ async def _crossing(
     data_accepted = False
     launched = False
     held = reset == "queued"
-    for edge in range(1, 33):
+    edge = left = 0
+    while left < 32:
         await RisingEdge(dut.i_clk)
+        edge += 1
+        # RVY: the slave takes no request during the low RAM's tag sweep.
+        left += not int(soc.bram_tags_sweeping.value)
         assert not int(soc.soc_axi_rst.value)
         core_resets = int(soc.rst_core.value), int(dut.cpu_rst.value)
         transfer = _address(soc, "mem_" + channel)
@@ -200,8 +217,7 @@ async def _push_alias(
     if write:
         ram.mem[1] = NEIGHBOR
     # Sv39 root entry 1 maps VA 0x4000_0000 to TARGET with PBMT=NC.
-    leaf = (1 << 61) | ((TARGET >> 12) << 10) | 0xC7
-    ram.mem.update({0x1008 + n: b for n, b in enumerate(leaf.to_bytes(8, "little"))})
+    map_alias(ram, TARGET)
     master = dut.cpu.cluster_memory.memory_fabric.master
     cdc = dut.soc.gen_memory_cdc.memory_cdc
     fifos = (cdc.aw_fifo, cdc.w_fifo) if write else (cdc.ar_fifo,)
@@ -475,10 +491,15 @@ def _stalled_ddr_ar_program() -> list[tuple[int, int]]:
     """Train a branch not-taken, then mispredict into a cold DDR read before the alias."""
     va, value, mask, tmp = 5, 6, 7, 28
     cached_va, cond, divres, three, cnt = 27, 29, 30, 31, 26
+    # ADD, or with RVY the YADD that keeps the base a pointer.
+    base_plus = enc_r(0, tmp, cached_va, 0, tmp)
+    if RVY:
+        base_plus = enc_r(3, tmp, cached_va, 0, tmp) & ~0x7F | 0x7B
     words = [
         *_alias_setup(va, mask),
         enc_i(1, 0, 0, cached_va),
         enc_i(31, cached_va, 1, cached_va),  # 0x8000_0000
+        *rvy_pointer_instructions(tmp, (cached_va,)),
         enc_i(3, 0, 0, three),
         enc_i_load(0x100, cached_va, 3, cond),  # warm PT line 0x1000 and read 1
         enc_i(3, cond, 0, cnt),  # cnt = 4 (depends on warm load)
@@ -489,7 +510,7 @@ def _stalled_ddr_ar_program() -> list[tuple[int, int]]:
         enc_r(1, three, divres, 5, divres),  # divu
         enc_b(0, divres, 1, 24),  # bne divres, x0, skip (trained not-taken 4x)
         enc_i(8, cond, 1, tmp),  # 0x100 if cnt == 0 else 0
-        enc_r(0, tmp, cached_va, 0, tmp),  # Base plus 0x100 on the last iteration
+        base_plus,  # Base plus 0x100 on the last iteration
         enc_i_load(0x100, tmp, 3, tmp),  # Warm hit or speculative cold read
         enc_i(-1, cnt, 0, cnt),  # cnt -= 1
         enc_j(0, -36),  # j loop
@@ -520,9 +541,8 @@ async def _run_stalled_ddr_ar_case(dut: Any, *, apply_reset: bool) -> None:
     ram.mem.update({0x100 + n: b for n, b in enumerate((1).to_bytes(8, "little"))})
     # Sv39 root entry 1: VA 0x4000_0000 -> PA 0x8000_0000 (PBMT=NC -> alias 0xC000_0000)
     # Sv39 root entry 2: VA 0x8000_0000 -> PA 0x8000_0000 (PBMT=PMA -> cached)
-    nc_leaf = (1 << 61) | ((TARGET >> 12) << 10) | 0xC7
     cached_leaf = ((TARGET >> 12) << 10) | 0xC7
-    ram.mem.update({0x1008 + n: b for n, b in enumerate(nc_leaf.to_bytes(8, "little"))})
+    map_alias(ram, TARGET)
     ram.mem.update(
         {0x1010 + n: b for n, b in enumerate(cached_leaf.to_bytes(8, "little"))}
     )
@@ -628,8 +648,12 @@ async def _run_stalled_ddr_ar_case(dut: Any, *, apply_reset: bool) -> None:
         saw_ddr = False
         saw_alias = False
         launched = False
-        for edge in range(1, 40):
+        edge = left = 0
+        while left < 39:
             await RisingEdge(dut.i_clk)
+            edge += 1
+            # RVY: the slave takes no request during the low RAM's tag sweep.
+            left += not int(soc.bram_tags_sweeping.value)
             assert not int(soc.soc_axi_rst.value)
             if int(dut.o_ddr_axi_arvalid.value) and int(dut.i_ddr_axi_arready.value):
                 assert not saw_ddr

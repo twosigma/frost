@@ -50,10 +50,12 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
+from config import RVY_TAG_TABLE_BYTES
 from testrig import atomics, cmo, mmu
 
 BASE = 0x8000_0000
-END = BASE + (1 << 30)
+# The end of cached memory: RVY's tag table takes the top of DDR.
+END = BASE + (1 << 30) - RVY_TAG_TABLE_BYTES
 PAGE = 4096
 LINE = 32  # bytes of one walker request
 BLOCK = 64  # bytes of one cached fill

@@ -33,6 +33,7 @@ from cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper import (
     _INSTR_OPS,
     make_branch_req,
     make_int_req,
+    ybase,
 )
 from cocotb_tests.tomasulo.tomasulo_wrapper.tomasulo_interface import (
     AllocationRequest,
@@ -482,7 +483,7 @@ async def attached_loads_extract_signed_and_unsigned_values(dut: Any) -> None:
                 rob_tag=tag,
                 op=load_op,
                 src1_ready=True,
-                src1_value=address + offset,
+                src1_value=ybase(address + offset),
                 src2_ready=True,
                 src2_value=0,
                 src3_ready=True,

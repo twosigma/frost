@@ -24,7 +24,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import RisingEdge, FallingEdge, ReadOnly, Timer
-from config import MASK32, MASK_XLEN, RVY, VAL_W, XLEN
+from config import MASK32, MASK_XLEN, RVY, VAL_W, XLEN, pma_cached_limit
 from models import rvy_cap_model
 from models.fp_model import fmadd_d
 
@@ -71,7 +71,9 @@ NUM_CHECKPOINTS = 12
 DDR_CAPACITY_LOG2_BYTES = int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
 if not 30 <= DDR_CAPACITY_LOG2_BYTES <= 37:
     raise ValueError("FROST_DDR_CAPACITY_LOG2_BYTES must select 1–128 GiB")
-DDR_LIMIT = 0x8000_0000 + (1 << DDR_CAPACITY_LOG2_BYTES)
+# The end of the memory a store may use (riscv_pkg::PmaCachedLimit): the top of
+# DDR, or the base of the tag table when an RVY build has one.
+DDR_LIMIT = pma_cached_limit(DDR_CAPACITY_LOG2_BYTES)
 
 # The radix-4 divider uses three setup cycles and up to XLEN/2 recurrence
 # cycles. The timeout includes a margin for issue, the DIV adapter and CDB.
@@ -211,6 +213,21 @@ FP_ENGINE_MAX_CYCLES = 200
 # =============================================================================
 # Helpers
 # =============================================================================
+
+
+def ybase(addr: int) -> int:
+    """Return a memory op's base-register value for the address ``addr``.
+
+    With RVY every load, store, LR, SC and AMO reads the whole capability in
+    its base register and that capability authorises the access (riscv-cheri,
+    "Changes to Load/Stores"); an untagged base takes the CHERI load or store
+    fault. Tests that exercise the access itself give it the root capability
+    at ``addr``, whose authority admits every address. Without RVY the base
+    register is the integer address.
+    """
+    if RVY:
+        return rvy_cap_model.pack(addr & MASK_XLEN)
+    return addr
 
 
 def make_int_req(
@@ -756,7 +773,11 @@ async def present_store_via_mem_rs(
     mem_size: int = 2,
     max_cycles: int = 6,
 ) -> dict:
-    """Dispatch a store and return while its MEM_RS issue pulse is live."""
+    """Dispatch a store and return while its MEM_RS issue pulse is live.
+
+    ``base_addr`` is the base register's value as given: an integer address
+    goes through ``ybase`` first when the store is to be authorised.
+    """
     dut_if.drive_rs_dispatch(
         rs_type=RS_MEM,
         rob_tag=tag,
@@ -793,11 +814,11 @@ async def issue_sw_via_mem_rs(
     imm: int = 0,
     max_cycles: int = 6,
 ) -> dict:
-    """Dispatch an SW, capture its MEM_RS issue, and consume the pulse."""
+    """Dispatch an SW at an authorised integer base and consume its issue pulse."""
     issue = await present_store_via_mem_rs(
         dut_if,
         tag=tag,
-        base_addr=base_addr,
+        base_addr=ybase(base_addr),
         store_data=store_data,
         imm=imm,
         max_cycles=max_cycles,
@@ -889,11 +910,11 @@ async def test_store_page_carry_pma_and_alignment_exact(dut: Any) -> None:
         issue = await present_store_via_mem_rs(
             dut_if,
             tag=tag,
-            base_addr=base,
+            base_addr=ybase(base),
             store_data=0xA5A5_0000 | tag,
             imm=imm,
         )
-        assert issue["src1_value"] == base, name
+        assert issue["src1_value"] == ybase(base), name
         assert issue["imm"] == (imm & MASK_XLEN), name
         assert int(dut.sq_effective_addr.value) == effective, name
         assert bool(dut.store_addr_pma_ok.value) == expected_ok, name
@@ -923,7 +944,7 @@ async def test_store_page_carry_pma_and_alignment_exact(dut: Any) -> None:
         await present_store_via_mem_rs(
             dut_if,
             tag=offset,
-            base_addr=base,
+            base_addr=ybase(base),
             store_data=0x5A5A_0000 | offset,
             imm=imm,
             op=op,
@@ -945,7 +966,7 @@ async def test_store_page_carry_pma_and_alignment_exact(dut: Any) -> None:
     await present_store_via_mem_rs(
         dut_if,
         tag=priority_tag,
-        base_addr=priority_base,
+        base_addr=ybase(priority_base),
         store_data=0xDEAD_BEEF,
         imm=priority_imm,
     )
@@ -985,7 +1006,7 @@ async def test_sc_to_device_quadrant_faults_at_issue(dut: Any) -> None:
         dut_if.set_fu_ready(RS_MEM, True)
         dut.i_trap_misaligned_accesses.value = 1
         await present_store_via_mem_rs(
-            dut_if, tag=tag, base_addr=addr, store_data=0x5A, op=op
+            dut_if, tag=tag, base_addr=ybase(addr), store_data=0x5A, op=op
         )
         assert bool(dut.store_pma_issue.value) == expected_fault, name
         assert bool(dut.store_misalign_issue.value) == expected_fault, name
@@ -4007,7 +4028,7 @@ async def dispatch_sq_wait_load(dut_if: TomasuloInterface, addr: int, rd: int) -
         rob_tag=tag,
         op=OP_LW,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         use_imm=True,
@@ -4157,10 +4178,14 @@ async def test_sq_wait_perf_delayed(dut: Any) -> None:
         assert dut.u_lq.sq_check_phase2.value
         unknown_cycles += 1
         if cycle == 4:
-            dut_if.drive_cdb_broadcast(tag=producer, value=0x2000)
+            # RVY: the store's base is a capability, which the FP lanes do
+            # not carry, so the producer completes on the divider's slot.
+            dut_if.drive_fu_complete(
+                FU_DIV if RVY else FU_FP_ADD, tag=producer, value=ybase(0x2000)
+            )
         addr_known_at_capture = bool(int(dut.u_sq.sq_addr_valid.value))
         await dut_if.step()
-        dut_if.clear_cdb_broadcast()
+        dut_if.clear_fu_complete(FU_DIV if RVY else FU_FP_ADD)
     else:
         raise TimeoutError("load did not launch after the store address resolved")
     assert unknown_cycles >= 5
@@ -4210,7 +4235,7 @@ async def _check_lq_word_extension(dut: Any, *, signed: bool) -> None:
         rob_tag=tag,
         op=OP_LW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src3_ready=True,
         imm=imm,
@@ -4223,7 +4248,7 @@ async def _check_lq_word_extension(dut: Any, *, signed: bool) -> None:
         rob_tag=tag,
         op=OP_LW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src3_ready=True,
         imm=imm,
@@ -4292,7 +4317,7 @@ async def test_held_load_and_immediate_refill(dut: Any) -> None:
             rob_tag=tag,
             op=OP_LW,
             src1_ready=True,
-            src1_value=0x8000_1000 + 64 * tag,
+            src1_value=ybase(0x8000_1000 + 64 * tag),
             src2_ready=True,
             src3_ready=True,
             use_imm=True,
@@ -4348,7 +4373,7 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -4362,7 +4387,7 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -4417,7 +4442,7 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
         rob_tag=tag_lw,
         op=OP_LW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src3_ready=True,
         imm=imm,
@@ -4430,7 +4455,7 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
         rob_tag=tag_lw,
         op=OP_LW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src3_ready=True,
         imm=imm,
@@ -4601,7 +4626,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
         rob_tag=tag_s1,
         op=OP_SW,
         src1_ready=True,
-        src1_value=addr_x,
+        src1_value=ybase(addr_x),
         src2_ready=False,
         src2_tag=tag_p2,
         src3_ready=True,
@@ -4637,7 +4662,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
         rob_tag=tag_l,
         op=OP_LW,
         src1_ready=True,
-        src1_value=addr_x,
+        src1_value=ybase(addr_x),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -4824,7 +4849,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
         rob_tag=tag_nl,
         op=OP_LW,
         src1_ready=True,
-        src1_value=addr_x,
+        src1_value=ybase(addr_x),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -4905,7 +4930,7 @@ async def test_lq_flush_all_clears_lq(dut: Any) -> None:
         rob_tag=tag,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x1000,
+        src1_value=ybase(0x1000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -4918,7 +4943,7 @@ async def test_lq_flush_all_clears_lq(dut: Any) -> None:
         rob_tag=tag,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x1000,
+        src1_value=ybase(0x1000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -4965,7 +4990,7 @@ async def test_lq_cdb_arbitration(dut: Any) -> None:
         rob_tag=tag_lw,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x1000,
+        src1_value=ybase(0x1000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -4978,7 +5003,7 @@ async def test_lq_cdb_arbitration(dut: Any) -> None:
         rob_tag=tag_lw,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x1000,
+        src1_value=ybase(0x1000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5650,7 +5675,7 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5663,7 +5688,7 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5726,7 +5751,7 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -5746,7 +5771,7 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -5804,7 +5829,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5817,7 +5842,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5868,7 +5893,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0x1111_2222,
         src3_ready=True,
@@ -5882,7 +5907,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0x1111_2222,
         src3_ready=True,
@@ -5926,7 +5951,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0,
         src3_ready=True,
@@ -6011,7 +6036,7 @@ async def test_mmio_load_integration(dut: Any) -> None:
         rob_tag=tag_mmio,
         op=OP_LW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6024,7 +6049,7 @@ async def test_mmio_load_integration(dut: Any) -> None:
         rob_tag=tag_mmio,
         op=OP_LW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6127,7 +6152,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6140,7 +6165,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6237,7 +6262,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0xCAFE,
         src3_ready=True,
@@ -6307,7 +6332,7 @@ async def test_partial_flush_preserves_older_sc_pending(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6320,7 +6345,7 @@ async def test_partial_flush_preserves_older_sc_pending(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6379,7 +6404,7 @@ async def test_partial_flush_preserves_older_sc_pending(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0xAAAA,
         src3_ready=True,
@@ -6447,7 +6472,7 @@ async def test_partial_flush_clears_younger_sc_pending(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6460,7 +6485,7 @@ async def test_partial_flush_clears_younger_sc_pending(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6517,7 +6542,7 @@ async def test_partial_flush_clears_younger_sc_pending(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0xBBBB,
         src3_ready=True,
@@ -6595,7 +6620,7 @@ async def test_sc_table_holds_a_full_store_queue_of_scs(dut: Any) -> None:
             rob_tag=tag_sc,
             op=OP_SC_W,
             src1_ready=True,
-            src1_value=sc_addr,
+            src1_value=ybase(sc_addr),
             src2_ready=True,
             src2_value=i,
             src3_ready=True,
@@ -6685,7 +6710,7 @@ async def test_mmio_store_integration(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -6699,7 +6724,7 @@ async def test_mmio_store_integration(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -6839,7 +6864,7 @@ async def _amo_beat(
         rob_tag=tag,
         op=op,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=rs2_val,
         src3_ready=True,
@@ -6853,7 +6878,7 @@ async def _amo_beat(
         rob_tag=tag,
         op=op,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=rs2_val,
         src3_ready=True,
@@ -6951,7 +6976,7 @@ async def _amo_beat(
             rob_tag=t,
             op=OP_LW,
             src1_ready=True,
-            src1_value=address,
+            src1_value=ybase(address),
             src2_ready=True,
             src3_ready=True,
             imm=0,
@@ -7711,7 +7736,7 @@ async def test_mem_single_delivery_misalign_collision(dut: Any) -> None:
             rob_tag=load_tag,
             op=OP_LW,
             src1_ready=True,
-            src1_value=0x1000,
+            src1_value=ybase(0x1000),
             src2_ready=True,
             src3_ready=True,
             imm=0x10,
@@ -8197,7 +8222,7 @@ async def _exercise_translated_store_kill_capture(
         src1_ready=True,
         # Sv39 bit 38 is zero while bit 39 is one: resolve immediately as a
         # noncanonical translated-store fault without a PTW response.
-        src1_value=1 << 39,
+        src1_value=ybase(1 << 39),
         src2_ready=True,
         src2_value=0x5A17_C0DE,
         src3_ready=True,
@@ -8306,7 +8331,7 @@ async def test_sc_fire_yields_to_colliding_store_fault(dut: Any) -> None:
             rob_tag=tag_lr,
             op=OP_LR_W,
             src1_ready=True,
-            src1_value=addr,
+            src1_value=ybase(addr),
             src2_ready=True,
             src3_ready=True,
             imm=0,
@@ -8346,7 +8371,7 @@ async def test_sc_fire_yields_to_colliding_store_fault(dut: Any) -> None:
             rob_tag=tag_sc,
             op=OP_SC_W,
             src1_ready=True,
-            src1_value=addr,
+            src1_value=ybase(addr),
             src2_ready=True,
             src2_value=0xAABB_CCDD,
             src3_ready=True,
@@ -8485,7 +8510,7 @@ async def test_sc_completion_release_under_cdb_contention(dut: Any) -> None:
             rob_tag=tag_lr,
             op=OP_LR_W,
             src1_ready=True,
-            src1_value=addr,
+            src1_value=ybase(addr),
             src2_ready=True,
             src3_ready=True,
             imm=0,
@@ -8527,7 +8552,7 @@ async def test_sc_completion_release_under_cdb_contention(dut: Any) -> None:
             rob_tag=tag_sc,
             op=OP_SC_W,
             src1_ready=True,
-            src1_value=addr,
+            src1_value=ybase(addr),
             src2_ready=True,
             src2_value=0xAABB_CCDD,
             src3_ready=True,
@@ -8730,7 +8755,7 @@ async def test_older_store_fault_survives_flush_of_held_younger_fault(dut: Any) 
                     rob_tag=younger_tag,
                     op=OP_SW,
                     src1_ready=True,
-                    src1_value=0x2000,
+                    src1_value=ybase(0x2000),
                     src2_ready=True,
                     src2_value=0x2222,
                     src3_ready=True,
@@ -8911,7 +8936,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         rob_tag=tag_s0,
         op=OP_SW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src2_value=0x11,
         src3_ready=True,
@@ -8931,7 +8956,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         rob_tag=tag_s1,
         op=OP_SW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src2_value=0x22,
         src3_ready=True,
@@ -8974,7 +8999,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         rob_tag=tag_l_hole,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x1000,
+        src1_value=ybase(0x1000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -9042,7 +9067,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         rob_tag=tag_l_staged,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x3000,
+        src1_value=ybase(0x3000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -9070,7 +9095,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
             rob_tag=tag_fill,
             op=OP_LW,
             src1_ready=True,
-            src1_value=0x3100 + 0x100 * idx,
+            src1_value=ybase(0x3100 + 0x100 * idx),
             src2_ready=True,
             src3_ready=True,
             imm=0,
@@ -9091,7 +9116,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         rob_tag=tag_l_ring,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x4000,
+        src1_value=ybase(0x4000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -9129,9 +9154,12 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
 
     # Wake tag_p_old so the older load (slot 2) resolves its address (0x2000)
     # while the back-to-back MMIO stores are draining.
-    dut_if.drive_fu_complete(FU_FP_ADD, tag=tag_p_old, value=0x2000)
+    # With RVY the base is a capability, which only a unit that produces
+    # capabilities may broadcast (the CDB's scalar-value check): the ALU.
+    wake_fu = FU_ALU if RVY else FU_FP_ADD
+    dut_if.drive_fu_complete(wake_fu, tag=tag_p_old, value=ybase(0x2000))
     await dut_if.step()
-    dut_if.clear_fu_complete(FU_FP_ADD)
+    dut_if.clear_fu_complete(wake_fu)
 
     # The older load must evict tag_l_staged from sq_check and launch its read
     # at 0x2000 without waiting to reach the ROB head. Drain both MMIO writes
@@ -9194,7 +9222,7 @@ async def test_sc_behind_load_returns(dut: Any) -> None:
                 rob_tag=loads[cycle - 1] if cycle else sc,
                 op=OP_LW if cycle else OP_SC_W,
                 src1_ready=True,
-                src1_value=0x8000_0000 + 64 * cycle if cycle else 0x1000,
+                src1_value=ybase(0x8000_0000 + 64 * cycle if cycle else 0x1000),
                 src2_ready=True,
                 src2_value=0xCAFE,
                 src3_ready=True,
@@ -10073,6 +10101,10 @@ if RVY:
             cdb = await wait_for_cdb(dut_if)
         assert cdb.tag == tag and not cdb.exception
         values.append(("ly", cdb.value))
+        # The wrapper's CDB value checks watch the registered broadcast, one
+        # edge after o_cdb, and only out of reset: take that edge before the
+        # next case resets the wrapper.
+        await dut_if.step()
         # LR.Y.
         launched, _cdb, tag = await _capability_lq_atomic(
             dut, dut_if, OP_LR_W, base, _Y_ROOT
@@ -10084,6 +10116,7 @@ if RVY:
             cdb = await wait_for_cdb(dut_if)
         assert cdb.tag == tag and not cdb.exception
         values.append(("lr.y", cdb.value))
+        await dut_if.step()
         for name, value in values:
             assert value == expected, f"{name}: got {value:#x}, expected {expected:#x}"
         # Every access through it faults: a load, and a store.

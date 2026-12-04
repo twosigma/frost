@@ -668,6 +668,7 @@ async def spec_trial(dut: Any, j: int, k: int, m: int, delay: int | None) -> Spe
     if delay is None:
         s.memory[FLAG] = 1
     await s.start(body)
+    await s.start_with_memory()
     await s.wait_for(lambda: bool(s.retired[pcs["fence"]]))
     s.seen["fence"] = [s.retired[pcs["fence"]][0][0]]
     final = bytearray(OLD)

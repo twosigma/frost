@@ -29,6 +29,7 @@ from .test_tomasulo_wrapper import (
     OP_SW,
     AllocationRequest,
     RS_MEM,
+    ybase,
 )
 
 
@@ -108,7 +109,7 @@ async def start_memory_op(
         rob_tag=tag,
         op=op,
         src1_ready=True,
-        src1_value=address,
+        src1_value=ybase(address),
         src2_ready=True,
         src2_value=data,
         src3_ready=True,

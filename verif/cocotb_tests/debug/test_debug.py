@@ -35,6 +35,7 @@ from cocotb_tests.debug.jtag_dtm import (
     ABSTRACTCS_BUSY,
     ABSTRACTCS_CMDERR_MASK,
     CMDERR_EXCEPTION,
+    CMDERR_NONE,
     CMDERR_NOT_SUPPORTED,
     CSR_DPC,
     CSR_DSCRATCH0,
@@ -426,7 +427,8 @@ async def test_debug(dut: Any) -> None:
     )
     assert (await dtm.read(DM_SBCS)) == 0
     cs = await dm.abstractcs()
-    assert (cs >> 24) & 0x1F == 8 and cs & 0xF == 2, f"abstractcs {cs:#x}"
+    data_count = 11 if RVY else 2  # RVY: data2 to data10 move capabilities.
+    assert (cs >> 24) & 0x1F == 8 and cs & 0xF == data_count, f"abstractcs {cs:#x}"
     status = await dm.dmstatus()
     assert (
         status & 0xF == 2
@@ -469,7 +471,8 @@ async def test_debug(dut: Any) -> None:
     await dm.clear_cmderr()
     await dm.command(
         dm.access_register(0x1000 + 5, write=False, size=128),
-        expect=CMDERR_NOT_SUPPORTED,
+        # RVY: a 128-bit access moves the whole capability.
+        expect=CMDERR_NONE if RVY else CMDERR_NOT_SUPPORTED,
     )
     await dm.clear_cmderr()
     await dm.command(
@@ -536,7 +539,8 @@ async def test_debug(dut: Any) -> None:
     if os.environ.get("MISALIGNED_HW", "1") != "0":
         await _misaligned_steps(dm, patch_addr, dpc)
 
-    await _pointer_mask_steps(dm, patch_addr, dpc)
+    if not RVY:  # An RVY build has no pointer masking.
+        await _pointer_mask_steps(dm, patch_addr, dpc)
 
     # ---- A progbuf exception: unmapped address -> cmderr 3 -------------------
     await dm.read_mem(0xDEAD_0000_0000, 8, expect=CMDERR_EXCEPTION)

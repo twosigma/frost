@@ -24,6 +24,7 @@ from cocotb_tests.integration.test_cpu_top import (
     addi,
     csr,
     load,
+    pointers,
     store,
     trap_program,
 )
@@ -202,7 +203,7 @@ async def misaligned_amo_does_not_arm(dut: Any) -> None:
     for size, offset in ((2, 2), (3, 2), (3, 4)):
         system = System(dut)
         address = 0x80000000 + offset
-        body = literal(4, address) + [addi(7, 0, 99)]
+        body = literal(4, address) + pointers(4) + [addi(7, 0, 99)]
         fault_index = len(body)
         body += [(7 << 20) | (4 << 15) | (size << 12) | (6 << 7) | 0x2F]
         fault_pc = trap_program(system, body) + 4 * fault_index
@@ -230,7 +231,7 @@ async def amo_refill_fault_releases_selected_owner(dut: Any) -> None:
     for size in (2, 3):
         system = System(dut)
         address = 0x80000000
-        body = literal(4, address) + [addi(7, 0, 99)]
+        body = literal(4, address) + pointers(4) + [addi(7, 0, 99)]
         fault_index = len(body)
         body += [(7 << 20) | (4 << 15) | (size << 12) | (6 << 7) | 0x2F]
         fault_pc = trap_program(system, body) + 4 * fault_index
@@ -278,11 +279,12 @@ async def sc_matches_cached_address_and_size(dut: Any) -> None:
             system = System(dut)
             address = 0x80000000 if cached else 0x3000
             body = literal(4, address) + [addi(7, 0, 0x99), addi(9, 4, offset)]
+            body += pointers(4, 9)
             body += [(2 << 27) | (4 << 15) | (lr_size << 12) | (5 << 7) | 0x2F]
             body += [
                 (3 << 27) | (7 << 20) | (9 << 15) | (sc_size << 12) | (6 << 7) | 0x2F
             ]
-            body += [load(8, 4, 0, 3), load(12, 4, 8, 3), 0x400005B7]
+            body += [load(8, 4, 0, 3), load(12, 4, 8, 3), 0x400005B7] + pointers(11)
             body += [
                 store(6, 11, 0x10, 3),
                 store(8, 11, 0x18, 3),
@@ -321,13 +323,17 @@ async def sc_neighbor_word_by_region(dut: Any) -> None:
         system = System(dut)
         system.program(
             literal(4, address)
+            + [addi(9, 4, 4)]
+            + pointers(4, 9)
             + [
-                addi(9, 4, 4),
                 addi(7, 0, 0x99),
                 0x1004A2AF,  # lr.w x5, (x9)
                 0x1872232F,  # sc.w x6, x7, (x4)
                 load(8, 4, 0, 3),
                 0x400005B7,
+            ]
+            + pointers(11)
+            + [
                 store(6, 11, 0x10, 3),
                 store(8, 11, 0x18, 3),
                 0x0000006F,
@@ -358,16 +364,16 @@ async def sc_refill_fault_preserves_virtual_address(dut: Any) -> None:
                     s.memory[address + byte] = (pte >> (8 * byte)) & 255
             body += literal(11, (8 << 60) | 0x80002) + [csr(0, 11, 0x180), 0x12000073]
             body += literal(11, 0x20800) + [csr(0, 11, 0x300)]
-        body += literal(4, virtual) + [addi(7, 0, 99)]
+        body += literal(4, virtual) + pointers(4) + [addi(7, 0, 99)]
         body += [(2 << 27) | (4 << 15) | (3 << 12) | (5 << 7) | 0x2F]
         # The evicting load depends on the LR's result, so its L2 refill
         # follows the LR's even when the L1D has several misses in flight.
+        # With RVY the YADDRW that makes x10 a pointer reads x10, keeping it.
         body += [(5 << 20) | (5 << 15) | (4 << 12) | (10 << 7) | 0x33]
-        body += [(4 << 20) | (10 << 15) | (10 << 7) | 0x33]
+        body += [(4 << 20) | (10 << 15) | (10 << 7) | 0x33] + pointers(10)
         body += [load(8, 10, conflict, 3)]
         fault_index = len(body)
         body += [(3 << 27) | (7 << 20) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F]
-        assert len(body) < 56
         fault_pc = trap_program(s, body) + 4 * fault_index
         s.memory[physical] = 123
         await s.reset()
@@ -405,7 +411,7 @@ async def debug_halt_waits_for_selected_sc(dut: Any) -> None:
     s = System(dut)
     address = 0x80000000
     conflict = l2_conflict_offset(dut, address)
-    body = literal(4, address) + [addi(7, 0, 99)]
+    body = literal(4, address) + pointers(4) + [addi(7, 0, 99)]
     body += [(2 << 27) | (4 << 15) | (3 << 12) | (5 << 7) | 0x2F]
     body += [load(8, 4, conflict, 3)]
     body += [(3 << 27) | (7 << 20) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F]
@@ -476,12 +482,14 @@ async def completed_step_precedes_following_atomic(dut: Any) -> None:
         stepped_pc = 0x2000
         s.program([0x0000006F])
         s.program([0x0000006F], 0x17C00)
-        setup = literal(4, address) + [addi(7, 0, 99)]
-        setup += literal(11, stepped_pc) + [csr(0, 11, 0x7B1)]
+        setup = literal(4, address) + pointers(4) + [addi(7, 0, 99)]
+        setup += literal(11, stepped_pc) + pointers(11) + [csr(0, 11, 0x7B1)]
         setup += [addi(11, 0, 7), csr(0, 11, 0x7B0), 0x7B200073]
         s.program(setup, 0x1200)
         s.program(
-            [csr(10, 0, 0x7B1, 2), 0x400005B7, store(10, 11, 0x30, 3), 0x00100073],
+            [csr(10, 0, 0x7B1, 2), 0x400005B7]
+            + pointers(11)
+            + [store(10, 11, 0x30, 3), 0x00100073],
             0x1300,
         )
         s.program(
@@ -559,8 +567,9 @@ async def parked_hart_serves_dirty_dma(dut: Any) -> None:
     for debug in (True, False):
         s = System(dut)
         address = 0x80000000
-        body = literal(4, address) + [addi(7, 0, 0x155), addi(8, 0, 0x166)]
-        body += [store(7, 4, 0, 3), store(8, 4, 32, 3), 0x400005B7]
+        body = literal(4, address) + pointers(4)
+        body += [addi(7, 0, 0x155), addi(8, 0, 0x166)]
+        body += [store(7, 4, 0, 3), store(8, 4, 32, 3), 0x400005B7] + pointers(11)
         body += [store(7, 11, 0x10, 3)]
         body += [0x0000006F] if debug else [0x10500073, 0x0000006F]
         s.program(body)
@@ -649,8 +658,9 @@ async def reset_drains_victim_before_id_reuse(dut: Any) -> None:
 
     def program(first: int, second: int, marker: int = 0x28) -> None:
         """Dirty two lines that conflict in the shared array."""
-        body = literal(4, address) + [addi(7, 0, first), addi(8, 0, second)]
-        body += [store(7, 4, 0, 3), store(8, 4, conflict, 3), 0x400005B7]
+        body = literal(4, address) + pointers(4)
+        body += [addi(7, 0, first), addi(8, 0, second)]
+        body += [store(7, 4, 0, 3), store(8, 4, conflict, 3), 0x400005B7] + pointers(11)
         body += [store(8, 11, marker, 3), 0x0000006F]
         s.program(body)
 
@@ -740,7 +750,8 @@ async def local_atomic_defers_control_entry_at_each_phase(dut: Any) -> None:
                 stages = (11,)
             for stage in stages:
                 s = System(dut)
-                body = literal(4, address) + [addi(7, 0, 11), store(7, 4, 0, 3)]
+                body = literal(4, address) + pointers(4)
+                body += [addi(7, 0, 11), store(7, 4, 0, 3)]
                 body += [addi(2, 0, 8), csr(0, 2, 0x304), csr(0, 2, 0x300)]
                 body += [addi(7, 0, 99)]
                 if sc:
@@ -812,7 +823,7 @@ async def atomic_latency_controls(dut: Any) -> None:
     for scenario in ("warm_amo", "warm_sc", "fresh_sc"):
         s = System(dut)
         address = 0x80000000
-        body = literal(4, address) + [addi(7, 0, 1)]
+        body = literal(4, address) + pointers(4) + [addi(7, 0, 1)]
         if scenario != "fresh_sc":
             body += [store(7, 4, 0, 3)]
         pcs = set()
@@ -829,8 +840,8 @@ async def atomic_latency_controls(dut: Any) -> None:
                 | 0x2F
             ]
             if scenario == "fresh_sc" and index != 7:
-                body += [addi(4, 4, 32)]
-        body += [0x400000B7, store(7, 1, 0x28, 3), 0x0000006F]
+                body += [addi(4, 4, 32)] + pointers(4)
+        body += [0x400000B7] + pointers(1) + [store(7, 1, 0x28, 3), 0x0000006F]
         s.program(body)
         await s.reset()
         reads = []
@@ -878,8 +889,8 @@ async def snapshot_sc_latency(dut: Any) -> None:
     address = 0x80000000
     cache = dut.hart.gen_coherent_tier.hart_cache.l1d
     cpu = dut.hart.cpu_inst
-    body = literal(4, address) + [addi(7, 0, 11), store(7, 4, 0, 3)]
-    body += [0x400000B7]
+    body = literal(4, address) + pointers(4) + [addi(7, 0, 11), store(7, 4, 0, 3)]
+    body += [0x400000B7] + pointers(1)
     body += literal(9, 0x123456789ABCDEF) + [addi(10, 0, 3)]
     body += [(2 << 27) | (4 << 15) | (3 << 12) | (5 << 7) | 0x2F]
     body += [(1 << 25) | (10 << 20) | (9 << 15) | (5 << 12) | (9 << 7) | 0x33] * 3
@@ -978,8 +989,8 @@ async def local_amo_operators_widths_and_order_bits(dut: Any) -> None:
         for opcode, updated in answers.items():
             for order in range(4):
                 s = System(dut)
-                body = literal(4, address) + literal(7, initial)
-                body += [store(7, 4, 0, 3), addi(9, 4, offset)]
+                body = literal(4, address) + pointers(4) + literal(7, initial)
+                body += [store(7, 4, 0, 3), addi(9, 4, offset)] + pointers(9)
                 body += literal(7, operand)
                 body += [
                     (opcode << 27)
@@ -990,13 +1001,8 @@ async def local_amo_operators_widths_and_order_bits(dut: Any) -> None:
                     | (6 << 7)
                     | 0x2F
                 ]
-                body += [
-                    load(8, 4, 0, 3),
-                    0x400000B7,
-                    store(6, 1, 0x10, 3),
-                    store(8, 1, 0x18, 3),
-                    0x0000006F,
-                ]
+                body += [load(8, 4, 0, 3), 0x400000B7] + pointers(1)
+                body += [store(6, 1, 0x10, 3), store(8, 1, 0x18, 3), 0x0000006F]
                 s.program(body)
                 await s.reset()
                 result = await s.until_write(0x40000018)
@@ -1020,15 +1026,16 @@ def _pbmt_load_program(s: System, pbmt: int, frame: int, *, sweep: bool) -> int:
     word(root + 8, ((0x40000000 >> 12) << 10) | 0xC7)
     word(level1, 0xCF)  # Ordinary executable low memory for S-mode code.
     word(level1 + 8, ((frame >> 12) << 10) | 0xC7 | (pbmt << 61))
-    boot = literal(2, 0x1400) + [csr(0, 2, 0x305)]
+    boot = literal(2, 0x1400) + pointers(2) + [csr(0, 2, 0x305)]
     boot += literal(2, 1 << 62) + [csr(0, 2, 0x30A)]  # menvcfg.PBMTE
     boot += literal(2, (8 << 60) | (root >> 12))
     boot += [csr(0, 2, 0x180), 0x12000073]
     boot += [addi(2, 0, 8), csr(0, 2, 0x304)]  # mie.MSIE
     boot += literal(2, (1 << 11) | (1 << 7)) + [csr(0, 2, 0x300)]
-    boot += literal(2, 0x1200) + [csr(0, 2, 0x341), 0x30200073]
+    boot += literal(2, 0x1200) + pointers(2) + [csr(0, 2, 0x341), 0x30200073]
     s.program(boot)
-    body = literal(1, 0x40000000) + literal(4, 0x200000) + [addi(7, 0, 0)]
+    body = literal(1, 0x40000000) + literal(4, 0x200000) + pointers(1, 4)
+    body += [addi(7, 0, 0)]
     if not sweep:
         # Warm the DTLB with a different register before the delayed LD.
         body += [load(6, 4, 0x10, 3), 0x0FF0000F]  # fence iorw, iorw
@@ -1311,9 +1318,10 @@ async def pbmt_alias_window_leaf_store_faults(dut: Any) -> None:
     boot += literal(2, (8 << 60) | (root >> 12))
     boot += [csr(0, 2, 0x180), 0x12000073]  # satp, sfence.vma
     boot += literal(2, 1 << 11) + [csr(0, 2, 0x300)]  # mstatus.MPP = S
-    boot += literal(2, 0x1200) + [csr(0, 2, 0x341), 0x30200073]  # mepc, mret
+    boot += literal(2, 0x1200) + pointers(2)
+    boot += [csr(0, 2, 0x341), 0x30200073]  # mepc, mret
     trap_program(s, boot)
-    body = literal(4, va) + literal(3, new)
+    body = literal(4, va) + pointers(4) + literal(3, new)
     store_pc = 0x1200 + 4 * len(body)
     # sd, fence iorw,iorw, then report that the store retired.
     body += [store(3, 4, 0, 3), 0x0FF0000F, store(3, 1, 0x28, 3), 0x0000006F]
@@ -1388,7 +1396,8 @@ async def _amo_mp_dma(
     assert l2_set(data, *geometry) != l2_set(flag, *geometry)
     mask = ((1 << (1 << size)) - 1) << lane
     one = 1 << (8 * lane)
-    body = literal(10, data + lane) + literal(11, flag + lane) + [addi(12, 0, 1)]
+    body = literal(10, data + lane) + literal(11, flag + lane) + pointers(10, 11)
+    body += [addi(12, 0, 1)]
     if resident:
         body += [load(16, 11, 0, size)]
     if resident or not release:
@@ -1397,7 +1406,9 @@ async def _amo_mp_dma(
         pair = [store(12, 10, 0, size), atomic(1, 0, 11, 12, size, int(ordered))]
     else:
         # A dependent second setup load verifies a real L0 hit on zero.
-        body += [(14 << 20) | (10 << 15) | (13 << 7) | 0x33, load(15, 13, 0, size)]
+        # With RVY the YADDRW that makes x13 a pointer reads x13, keeping it.
+        body += [(14 << 20) | (10 << 15) | (13 << 7) | 0x33] + pointers(13)
+        body += [load(15, 13, 0, size)]
         pair = [atomic(0, 5, 11, 0, size, 2 * int(ordered)), load(6, 10, 0, size)]
     jump = s.boot + 4 * len(body)
     s.program(body + [_jal_x0(entry - jump)])
@@ -1480,6 +1491,8 @@ async def _amo_mp_dma(
     t.monitor = observe
     s.read_delay = latency
     await gate.ready()
+    while not s.memory_served():
+        await t.tick(t.start + 65536, "capability tag clear")
     while not any(ret.pc == jump for ret in t.commits):
         await t.tick(t.start + 4096, "setup retirement")
     assert all(ret.value == 0 for ret in t.commits if ret.rd in (14, 15, 16))

@@ -260,6 +260,7 @@ LOCAL_GROUPS = {
         "soc_axi_slave_rvy",
         "soc_bram_tags",
         "soc_bram_tags_split_clock",
+        "tomasulo_wrapper_low_ram_caps",
     ],
 }
 LOCAL_ONLY = {key: reason for reason, keys in LOCAL_GROUPS.items() for key in keys}

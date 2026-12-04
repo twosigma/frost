@@ -73,6 +73,7 @@ from cocotb_tests.debug.jtag_dtm import (
     store,
 )
 from cocotb_tests.test_real_program import cpu_clock, start_cpu_clock
+from config import RVY
 from encoders.instruction_encode import Opcode, UType, enc_b, enc_j
 
 BOOT_ADDR = 0x1000
@@ -644,6 +645,13 @@ async def test_ndmreset_cancels_resume(dut: Any, queued: bool) -> None:
         await dm.dtm.write(DM_DMCONTROL, resume | DMCONTROL_NDMRESET)
     assert events["reset"] and not int(module.res_busy.value)
     await dm.ndmreset(False)
+    if RVY:
+        # The first fetch waits for the clear of the low RAM's tags. Request
+        # the halt when the boot has begun, as it has by now without RVY.
+        master = dut.cpu.cluster_memory.memory_fabric.master
+        while not int(master.tags_cleared_q.value):
+            await FallingEdge(clock)
+        await ClockCycles(clock, 64)
     await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
     await dm.wait_status(DMSTATUS_ALLHALTED)
     await FallingEdge(dut.i_clk_div4)

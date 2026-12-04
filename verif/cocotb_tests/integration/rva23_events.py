@@ -29,8 +29,11 @@ from dataclasses import dataclass, field
 from itertools import product
 from typing import Any
 
+from config import RVY, RVY_TAG_TABLE_BYTES
+
 BASE = 0x8000_0000
-APERTURE = 1 << 30
+# Cached memory: RVY's tag table takes the top of DDR.
+APERTURE = (1 << 30) - RVY_TAG_TABLE_BYTES
 END = BASE + APERTURE
 SECTOR = 32
 BLOCK = 64
@@ -43,31 +46,37 @@ PREFETCH_LINES = 16
 # Page indices of the physical coverage set: both ends, and for every bit of
 # the 18-bit page index the page with only that bit set and the page with
 # only that bit clear. The two sides of the half-aperture carry are 0x1ffff
-# and 0x20000.
+# and 0x20000. The last page is 0x3ffff, or the one below RVY's tag table.
+LAST_PAGE = APERTURE // PAGE - 1
 PAGES = tuple(
-    sorted(
-        {0, 0x3FFFF}
+    p
+    for p in sorted(
+        {0, LAST_PAGE}
         | {1 << k for k in range(18)}
         | {0x3FFFF ^ (1 << k) for k in range(18)}
     )
+    if p <= LAST_PAGE
 )
 HALF_OFFSETS = (0, 2, 30, 32, 62, 64, 4094)
 WORD_OFFSETS = (0, 28, 32, 60, 64, 4092)
 SITES = tuple([(o, 2) for o in HALF_OFFSETS] + [(o, 4) for o in WORD_OFFSETS])
 # Block indices for 64-byte cache blocks, with the same bit-set pattern.
+LAST_BLOCK = APERTURE // BLOCK - 1
 BLOCKS = tuple(
-    sorted(
-        {0, 0xFFFFFF}
+    b
+    for b in sorted(
+        {0, LAST_BLOCK}
         | {1 << k for k in range(24)}
         | {0xFFFFFF ^ (1 << k) for k in range(24)}
     )
+    if b <= LAST_BLOCK
 )
 CBO_KINDS = ("inval", "clean", "flush", "zero")
 CBO_OFFSETS = (0, 31, 32, 63)
 
 # Bounded default selections. The full spec sweep is chosen with FULL.
-DEFAULT_PAGES = (0x00000, 0x3FFFF, 0x1FFFF, 0x20000)
-DEFAULT_BLOCKS = (0x000000, 0xFFFFFF, 0x7FFFFF, 0x800000)
+DEFAULT_PAGES = (0x00000, LAST_PAGE, 0x1FFFF, 0x20000)
+DEFAULT_BLOCKS = (0x000000, LAST_BLOCK, 0x7FFFFF, 0x800000)
 FULL_ENV = "FROST_RVA23_EDGES_FULL"
 
 
@@ -572,9 +581,15 @@ def block_address(b: int) -> int:
     return BASE + b * BLOCK
 
 
+def effect(kind: str) -> str:
+    """Return the operation performed: an RVY build runs CBO.INVAL as CBO.FLUSH."""
+    return "flush" if RVY and kind == "inval" else kind
+
+
 def expected_block(kind: str, b: int) -> tuple[bytes, bytes]:
     """Coherent bytes and AXI backing bytes of the operated block."""
     cold, dirty = cold_block(b), dirty_block(b)
+    kind = effect(kind)
     visible = {"inval": cold, "zero": bytes(BLOCK)}.get(kind, dirty)
     backing = dirty if kind in ("clean", "flush") else cold
     return visible, backing
@@ -606,7 +621,7 @@ def check_transactions(
 ) -> None:
     """Check AXI write-backs and probe kinds for one operated block."""
     writes = list(writes)
-    assert writes == ([address] if kind in ("clean", "flush") else []), (
+    assert writes == ([address] if effect(kind) in ("clean", "flush") else []), (
         f"{kind} wrote back {[hex(w) for w in writes]}"
     )
     if kind != "zero":

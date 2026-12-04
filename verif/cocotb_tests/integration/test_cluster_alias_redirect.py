@@ -30,8 +30,9 @@ from cocotb_tests.cache.test_cluster_alias import (
     LINE,
     SECTOR,
 )
-from cocotb_tests.integration.test_ddr_dma_reset import _alias_setup
+from cocotb_tests.integration.test_ddr_dma_reset import _alias_setup, map_alias
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
+from config import RVY
 from encoders.instruction_encode import (
     enc_b,
     enc_csr,
@@ -50,11 +51,15 @@ LATE_DELAYS = [14, 16]
 
 def _program(delay: int) -> list[tuple[int, int]]:
     va, value, mask, counter, base = 5, 6, 7, 8, 9
+    # ADD, or with RVY the YADD that keeps the base a pointer.
+    add_base = enc_r(0, counter, va, 0, base)
+    if RVY:
+        add_base = enc_r(3, counter, va, 0, base) & ~0x7F | 0x7B
     # Prime the translation on another line. The zero result feeds both
     # the cold load address and the chain of adds that times the taken BNE.
     words = _alias_setup(va, mask) + [
         enc_i_load(128, va, 3, counter),
-        enc_r(0, counter, va, 0, base),
+        add_base,
         enc_i_load(32, base, 3, value),
     ]
     words += [enc_i(1, counter, 0, counter)] * delay
@@ -77,11 +82,10 @@ def _program(delay: int) -> list[tuple[int, int]]:
 async def _run(dut: Any, delay: int) -> None:
     image = _program(delay)
     ram = await _start_dma(dut, dut.i_clk, image=image, reset_ddr=True)
-    leaf = (1 << 61) | ((LINE >> 12) << 10) | 0xC7
-    for offset, word in ((0x1008, leaf), (SECTOR - LINE, VALUE)):
-        ram.mem.update(
-            {offset + n: b for n, b in enumerate(word.to_bytes(8, "little"))}
-        )
+    map_alias(ram, LINE)
+    ram.mem.update(
+        {SECTOR - LINE + n: b for n, b in enumerate(VALUE.to_bytes(8, "little"))}
+    )
     ram.ready_bias = 1.0
     ram.max_latency = 3
 

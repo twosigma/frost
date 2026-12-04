@@ -60,6 +60,7 @@ class BufferedCPU(System):
         prefix = literal(4, A - OFFSET) + [addi(2, 0, 0x5A), 0x400000B7]  # x1 = UART
         self.program(prefix + body + [0x10500073])  # WFI keeps tags from wrapping.
         await self.reset()
+        await self.start_with_memory()
         credit = self.dut.hart.coherent_store_ready
 
         def observe() -> None:

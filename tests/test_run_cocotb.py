@@ -10690,6 +10690,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GLQ_PROBE_LAUNCH=1",
         ),
     ),
+    "tomasulo_wrapper_low_ram_caps": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_low_ram_caps",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="Capability-width and dword accesses of one low-RAM or DDR granule stay in order",
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GMEM_RESPONSE_ERRORS=1",
+            "-GSTORE_WBUF=1",
+            "-GL0_CACHE_DEPTH=512",
+            "-GL0_STORE_DEFER=1",
+            "-GLOW_RAM_CAPS=1",
+        ),
+    ),
     "tomasulo_wrapper_1g": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
         hdl_toplevel_module="tomasulo_wrapper",
@@ -10992,6 +11007,13 @@ TEST_REGISTRY["memory_late_alias_core_reset"] = replace(
         "memory_late_alias_core_reset",
         "multi_cycle_reset_at_acceptance/reset_cycles=2",
         "multi_cycle_reset_at_acceptance/reset_cycles=20",
+        *(
+            f"queued_alias_across_reset/write={write}/reset_cycles={cycles}"
+            f"/reset_again={again}"
+            for write in (False, True)
+            for cycles in (1, 2, 20)
+            for again in (False, True)
+        ),
     ),
 )
 

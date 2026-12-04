@@ -40,8 +40,10 @@ from cocotb_tests.test_common import (
     TestConfig,
     drive_nops_until,
     execute_nop,
+    feed_instructions,
     wait_for_int_reg_commit,
 )
+from cocotb_tests.rvy_pointers import rvy_pointer_instructions
 
 
 async def wait_for_memory_writes(
@@ -316,6 +318,11 @@ async def run_directed_lr_sc_test(dut: Any, config: TestConfig | None = None) ->
             f"Warmup NOP {i}: queue_len={len(state.register_file_current_expected_queue)}"
         )
         await execute_nop(dut_if, state)
+
+    # RVY: a store, LR or SC takes its authority from the capability in its
+    # base register, so the three address registers become pointers. x31 is
+    # the scratch register; no case below reads it.
+    await feed_instructions(dut_if, rvy_pointer_instructions(31, (10, 11, 22)))
 
     # ========================================================================
     # Initialize DUT memory by performing stores

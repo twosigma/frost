@@ -7279,6 +7279,7 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
         s.read_latency[P_LINE] = 80
         s.error_reads.add(Q_LINE)
         await s.reset()
+        await s.start_with_memory()
         dut.i_disable_branch_prediction.value = 1
         cpu = dut.hart.cpu_inst
         front = cpu.if_stage_inst
@@ -7435,6 +7436,7 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
             s = _split_program(dut, P - 4, low, page_fault=True)
             s.read_latency[DATA] = 32
             await s.reset()
+            await s.start_with_memory()
             dut.i_disable_branch_prediction.value = 1
             cpu = dut.hart.cpu_inst
             t = cpu.trap_unit_inst

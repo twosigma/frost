@@ -33,6 +33,7 @@ from cocotb_tests.integration.test_cpu_top import (
     addi,
     csr,
     load,
+    pointers,
     store,
     trap_program,
     watch_errors,
@@ -790,7 +791,8 @@ async def normal_load_error_is_precise_and_does_not_fill_l0(
 ) -> None:
     """Report a widened Normal-read fault against the requesting load."""
     s = System(dut)
-    pc = trap_program(s, [0x00005237, load(5, 4, 3, 4)]) + 4
+    body = [0x00005237] + pointers(4)
+    pc = trap_program(s, body + [load(5, 4, 3, 4)]) + 4 * len(body)
     s.error_reads.add(0x5000)
     await s.reset()
     errors = watch_errors(s, status)
@@ -814,7 +816,7 @@ async def normal_sc_and_amo_b_errors_remain_precise(dut: Any, status: int) -> No
     """SC and AMO stay in the ROB until B even in the write-through region."""
     for kind in (3, 0):
         s = System(dut)
-        body = [0x00005237, addi(6, 0, 1)]
+        body = [0x00005237, addi(6, 0, 1)] + pointers(4)
         if kind == 3:
             body += [atomic(2, 5, 4)]
         body += [atomic(kind, 7, 4, 6)]
@@ -842,6 +844,9 @@ async def retired_normal_store_failure_stops_at_fence(dut: Any, status: int) -> 
         [
             0x400000B7,
             0x00005237,
+        ]
+        + pointers(1, 4)
+        + [
             addi(6, 0, 0x5A),
             store(6, 4, 3, 0),
             0x0FF0000F,
@@ -851,6 +856,7 @@ async def retired_normal_store_failure_stops_at_fence(dut: Any, status: int) -> 
     )
     s.error_writes.add(0x5003)
     await s.reset()
+    await s.start_with_memory()
     errors = watch_errors(s, status)
     retired: list[int] = []
     for _ in range(4000):
@@ -864,7 +870,8 @@ async def retired_normal_store_failure_stops_at_fence(dut: Any, status: int) -> 
             assert not errors, "retirement reached or followed the bad B response"
         if int(dut.o_fatal_error.value):
             break
-    assert retired == [s.boot + 4 * i for i in range(4)]  # through SB, before FENCE
+    before_fence = 4 + len(pointers(1, 4))  # through SB
+    assert retired == [s.boot + 4 * i for i in range(before_fence)]
     assert errors == [("B", status)]
     assert int(dut.o_fatal_error.value)
     for _ in range(200):
@@ -889,9 +896,15 @@ async def fence_i_observes_modified_normal_instruction(dut: Any) -> None:
             0x40000437,
             0x00001237,
             addi(4, 4, 0x200),
+        ]
+        + pointers(8, 4)
+        + [
             (4 << 15) | (1 << 7) | 0x67,
             store(7, 8, 0x10, 3),
             0x000052B7,
+        ]
+        + pointers(5)
+        + [
             load(6, 5, 0, 2),
             store(6, 4, 0, 2),
             0x0000100F,
@@ -917,6 +930,9 @@ async def late_normal_write_error_stops_an_unfenced_alu_loop(dut: Any) -> None:
     s.program(
         [
             0x00005237,
+        ]
+        + pointers(4)
+        + [
             addi(6, 0, 0x5A),
             store(6, 4, 3, 0),
             addi(7, 0, 0),

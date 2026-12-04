@@ -22,6 +22,7 @@ from cocotb_tests.integration.test_cpu_top import (
     addi,
     csr,
     load,
+    pointers,
     store,
 )
 
@@ -87,26 +88,39 @@ async def direct_call_ras_push_restored_on_older_fault_without_early_jalr(
     s.error_reads.add(fault_address)
     _load_handler(s, handler)
 
-    # Eight instructions before call0 so call0 starts on an 8-byte boundary.
-    setup = [
-        0x0000_0517,  # auipc a0, 0
-        addi(10, 10, 0x100),  # handler address
-        csr(0, 10, 0x305),  # csrw mtvec, a0
-        _lui(12, 0x40000),  # a2 = 0x4000_0000 (MMIO base)
-        _lui(20, (fault_address * 9) >> 12),  # s4 = fault_address * 9
-        addi(21, 0, 3),  # s5 = 3
-        addi(1, 0, 0x234),  # ra = 0x234 (must survive squashed jal ra)
-        addi(7, 0, 40),  # t2 = 40 (must survive squashed callee addi)
-    ]
+    # Eight instructions before call0 so call0 starts on an 8-byte boundary
+    # (twelve with RVY, whose handler address and MMIO base are pointers).
+    setup = (
+        [
+            0x0000_0517,  # auipc a0, 0
+            addi(10, 10, 0x100),  # handler address
+        ]
+        + pointers(10)
+        + [
+            csr(0, 10, 0x305),  # csrw mtvec, a0
+            _lui(12, 0x40000),  # a2 = 0x4000_0000 (MMIO base)
+        ]
+        + pointers(12)
+        + [
+            _lui(20, (fault_address * 9) >> 12),  # s4 = fault_address * 9
+            addi(21, 0, 3),  # s5 = 3
+            addi(1, 0, 0x234),  # ra = 0x234 (must survive squashed jal ra)
+            addi(7, 0, 40),  # t2 = 40 (must survive squashed callee addi)
+        ]
+    )
+    # RVY: the quotient becomes the faulting load's pointer in two
+    # instructions, which keep the later instructions' 8-byte alignment.
+    fault_pointer = pointers(6)
     call0_pc = s.boot + 4 * len(setup)
-    ld_pc = call0_pc + 16
-    call1_pc = call0_pc + 20
+    ld_pc = call0_pc + 16 + 4 * len(fault_pointer)
+    call1_pc = ld_pc + 4
     jump_here = _jal(0, 0)
     body = [
         _jal(5, 8),  # jal t0, +8: pushes call0_pc + 4 onto RAS
         jump_here,
         _divu(6, 20, 21),  # two dependent divisions delay the faulting load
         _divu(6, 6, 21),
+        *fault_pointer,
         load(11, 6, 0, 3),  # ld a1, 0(t1): faults at 0x5000
         _jal(1, 12),  # jal ra, +12: early JAL recovery pushes call1_pc + 4
         jump_here,
@@ -189,28 +203,44 @@ async def indirect_call_stays_commit_time_when_early_jalr_is_off(dut: Any) -> No
     s.error_reads.add(fault_address)
     _load_handler(s, handler)
 
-    setup = [
-        0x0000_0517,  # auipc a0, 0
-        addi(10, 10, 0x100),  # handler address
-        csr(0, 10, 0x305),  # csrw mtvec, a0
-        _lui(12, 0x40000),  # a2 = 0x4000_0000
-        _lui(20, (fault_address * 9) >> 12),  # s4 = fault_address * 9
-        addi(21, 0, 3),  # s5 = 3
-        addi(1, 0, 0x234),  # ra = 0x234
-        addi(7, 0, 40),  # t2 = 40
-        _lui(8, s.boot >> 12),  # s0 = 0x1000
-        addi(8, 8, 4 * 10 + 32),  # s0 = target of jalr
-    ]
+    # RVY: the handler address, the MMIO base, the JALR target and the
+    # faulting load's base are pointers (as in the test above).
+    fault_pointer = pointers(6)
+    setup = (
+        [
+            0x0000_0517,  # auipc a0, 0
+            addi(10, 10, 0x100),  # handler address
+        ]
+        + pointers(10)
+        + [
+            csr(0, 10, 0x305),  # csrw mtvec, a0
+            _lui(12, 0x40000),  # a2 = 0x4000_0000
+        ]
+        + pointers(12)
+        + [
+            _lui(20, (fault_address * 9) >> 12),  # s4 = fault_address * 9
+            addi(21, 0, 3),  # s5 = 3
+            addi(1, 0, 0x234),  # ra = 0x234
+            addi(7, 0, 40),  # t2 = 40
+            _lui(8, s.boot >> 12),  # s0 = 0x1000
+        ]
+    )
+    target_pointer = pointers(8)
+    setup_length = len(setup) + 1 + len(target_pointer)
+    # s0 = target of jalr
+    setup += [addi(8, 8, 4 * setup_length + 32 + 4 * len(fault_pointer))]
+    setup += target_pointer
     call0_pc = s.boot + 4 * len(setup)
-    ld_pc = call0_pc + 16
-    jalr_pc = call0_pc + 20
-    jalr_target = call0_pc + 32
+    ld_pc = call0_pc + 16 + 4 * len(fault_pointer)
+    jalr_pc = ld_pc + 4
+    jalr_target = ld_pc + 16
     jump_here = _jal(0, 0)
     body = [
         _jal(5, 8),
         jump_here,
         _divu(6, 20, 21),
         _divu(6, 6, 21),
+        *fault_pointer,
         load(11, 6, 0, 3),
         (8 << 15) | (1 << 7) | 0x67,  # jalr ra, 0(s0)
         jump_here,

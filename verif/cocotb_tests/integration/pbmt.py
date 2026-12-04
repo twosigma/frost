@@ -19,6 +19,7 @@ from typing import Any
 from cocotb_tests.integration.test_coherent_cpu_faults import literal
 from cocotb_tests.integration.test_cpu_top import csr
 from cocotb_tests.mmu.test_ptw_walk_cache import A, D, PBMT_IO, PBMT_NC, R, V, W, X, pte
+from cocotb_tests.rvy_pointers import rvy_pointer_instructions
 
 DDR_BASE = 0x80000000
 ROOT = DDR_BASE + 0x4000
@@ -46,14 +47,20 @@ def map_page(memory: dict[int, int], pa: int, attribute: str, *, base: int = 0) 
     put64(memory, last - base + 8 * (DATA_VA >> 12), pte(pa >> 12, rw, pbmt))
 
 
+def pointers(*registers: int) -> list[int]:
+    """Make the addresses in registers capabilities in a purecap build (x31 is scratch)."""
+    return rvy_pointer_instructions(31, registers)
+
+
 def enter_supervisor() -> list[int]:
     """Enable PBMTE and Sv39, then enter S mode with a0 pointing at the data."""
-    code = literal(1, DEVICE) + literal(10, DATA_VA)
+    code = literal(1, DEVICE) + literal(10, DATA_VA) + pointers(1, 10)
     code += literal(2, 1 << 62) + [csr(0, 2, 0x30A)]  # menvcfg.PBMTE
     code += literal(2, (8 << 60) | (ROOT >> 12))
     code += [csr(0, 2, 0x180), 0x12000073]  # satp, sfence.vma x0,x0
     code += literal(2, 1 << 11) + [csr(0, 2, 0x300)]  # mstatus.MPP = S
-    return code + literal(2, S_PC) + [csr(0, 2, 0x341), 0x30200073]  # mepc, mret
+    code += literal(2, S_PC) + pointers(2)
+    return code + [csr(0, 2, 0x341), 0x30200073]  # mepc, mret
 
 
 def retired_pcs(cpu: Any) -> list[int]:

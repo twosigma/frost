@@ -55,6 +55,12 @@ module cpu_ooo #(
     parameter bit CMO_HOME = 1'b0,
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter bit VARIABLE_UNCACHED = 1'b0,
+    // RVY: the uncached port carries a capability-width access of the low
+    // block RAM, 16 bytes and a tag (frost_hart's uncached adapter and the
+    // SoC's tag store). 0 where the low RAM behind the port has no 16-byte
+    // path or tag store: a capability access of it is then an access fault
+    // Follows VARIABLE_UNCACHED unless set.
+    parameter bit LOW_RAM_CAPS = VARIABLE_UNCACHED,
     // MMIO register window base, by default the PMA's (riscv_pkg).
     parameter int unsigned MMIO_ADDR = riscv_pkg::MmioWindowAddr,
     // Cached tier: loads and stores to [CACHED_BASE, CACHED_BASE +
@@ -3152,7 +3158,7 @@ module cpu_ooo #(
       .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .CMO_HOME(CMO_HOME),
       .MEM_RESPONSE_ERRORS(VARIABLE_UNCACHED),
-      .LOW_RAM_CAPS(VARIABLE_UNCACHED),
+      .LOW_RAM_CAPS(LOW_RAM_CAPS),
       .SPLIT_RS_DISPATCH(1'b1),
       .ENABLE_DISPATCH_DONE_REPAIR(1'b1),
       // u_dispatch never fires a slot-2 branch behind a slot-1 branch

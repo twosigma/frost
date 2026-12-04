@@ -34,11 +34,12 @@ from typing import Any, NamedTuple
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
+from config import VAL_W
 
 from cocotb_tests.test_dmmu import Leaf
 from cocotb_tests.tomasulo.load_queue.lq_interface import unpack_lq_addr_update
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import AllocationRequest
-from .test_tomasulo_wrapper import _read_cdb_lanes, wait_for_commit, wbeat
+from .test_tomasulo_wrapper import _read_cdb_lanes, wait_for_commit, wbeat, ybase
 from .tomasulo_interface import (
     Atomic,
     RS_MEM,
@@ -92,7 +93,7 @@ async def dispatch(
         rob_tag=tag,
         op=instr_op_value(op),
         src1_ready=True,
-        src1_value=address,
+        src1_value=ybase(address),
         src2_ready=True,
         src2_value=data,
         src3_ready=True,
@@ -245,11 +246,13 @@ async def test_buffered_load(dut: Any, size: int) -> None:
         if held:
             check_held(tb)
             assert tb.sq_empty
+            # The forward's data field is riscv_pkg::ValW wide (wider with RVY).
+            width = len(dut.wbuf_forward) - 2
             result = int(dut.wbuf_forward.value)
-            if result >> 65:
+            if result >> (width + 1):
                 matches += 1
-                assert bool((result >> 64) & 1) == full
-                assert not (int(dut.sq_forward_sq.value) >> 65)
+                assert bool((result >> width) & 1) == full
+                assert not (int(dut.sq_forward_sq.value) >> (width + 1))
         else:
             assert tb.sq_committed_empty and not int(dut.wbuf_count.value)
         request = tb.read_lq_mem_request()
@@ -697,7 +700,7 @@ async def run_load(
             replies[cycle + 2] = request["id"]
             reads += 1
         fills += int(dut.lq_l0_fill.value)
-        verdict = int(dut.sq_forward.value) >> 64
+        verdict = int(dut.sq_forward.value) >> VAL_W
         matched |= verdict == 3
         assert verdict in ((0, 3) if forwards else (0,)), "the load must not wait"
         for cdb in _read_cdb_lanes(dut):
@@ -787,7 +790,7 @@ async def test_older_entry_forwards(dut: Any) -> None:
             slot, beat = replies.pop(cycle)
             tb.drive_lq_mem_response(beat, cached=True, slot=slot, dword=True)
         await Timer(1, unit="ps")
-        verdict = int(dut.wbuf_forward.value) >> 64
+        verdict = int(dut.wbuf_forward.value) >> VAL_W
         assert verdict in (0, 2), "a partial entry cannot forward a dword"
         waits += verdict == 2
         request = tb.read_lq_mem_request()

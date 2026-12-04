@@ -26,7 +26,9 @@ from cocotb_tests.axi.axi_models import AxiSlaveMemory
 from cocotb_tests.axi.streams import Streams
 from cocotb_tests.bram_programmer import program_bram_image
 from cocotb_tests.cache_init_monitor import CacheInitMonitor
+from cocotb_tests.rvy_pointers import rvy_pointer_instructions
 from cocotb_tests.test_real_program import generate_divided_clock, prepare_program_start
+from config import RVY
 from encoders.instruction_encode import enc_b, enc_i, enc_i_load, enc_j, enc_lui, enc_s
 
 
@@ -69,13 +71,16 @@ async def _check_registered_reset(
 def _dma_copy_program() -> list[int]:
     # Program one coherent DMA beat through the hart's MMIO port. Wait for
     # DONE before the hart loads the destination and sends its byte to UART.
+    # With RVY the bases are made pointers from PCC (x29 is scratch).
     dma, src, dst, tmp = 5, 6, 7, 28
     return [
         enc_lui(dma, 0x40020),
         enc_i(1, 0, 0, src),
         enc_i(31, src, 1, src),  # slli: DDR starts at 0x8000_0000
+        *rvy_pointer_instructions(29, (dma,)),
         enc_s(src, dma, 2, 8),
         enc_i(64, src, 0, dst),
+        *rvy_pointer_instructions(29, (dst,)),
         enc_s(dst, dma, 2, 12),
         enc_i(8, 0, 0, tmp),
         enc_s(tmp, dma, 2, 16),  # LEN = 8, MODE resets to COPY
@@ -86,6 +91,7 @@ def _dma_copy_program() -> list[int]:
         enc_b(0, tmp, 0, -8),
         enc_i_load(0, dst, 3, tmp),
         enc_lui(dst, 0x40000),
+        *rvy_pointer_instructions(29, (dst,)),
         enc_s(tmp, dst, 0, 0),
         enc_j(0, 0),
     ]
@@ -215,14 +221,17 @@ async def boot_sram_input_fence(dut: Any, warm: bool) -> None:
     lq = cpu.u_tomasulo.u_lq
     commits: dict[int, tuple[int, int]] = {}
     programmed = False
-    for cycle in range(4096):
+    # With RVY the program starts after the clearing of the block RAM's tags, and
+    # the pointer waits for that of main memory's.
+    release, limit = (2048, 65536) if RVY else (512, 4096)
+    for cycle in range(limit):
         await RisingEdge(clk)
         if int(soc.slice_dmem_we.value) and int(soc.prog_port_addr.value) == data:
             assert int(soc.prog_port_data.value) == 1
             if not programmed:
                 dut._log.info("Boot writer D=1 at %d", cycle)
             programmed = True
-        if cycle == 512:
+        if cycle == release:
             assert programmed and int(soc.slice_all_done.value), commits
             ram.ready_bias = 1.0
         if int(lq.fast_resp_now.value) and int(lq.fast_addr.value) == data:
@@ -244,7 +253,7 @@ async def boot_sram_input_fence(dut: Any, warm: bool) -> None:
     assert commits[28][1] == 0
     assert commits[36][1] == status
     assert commits[40][1] >> 16 == 0x4652 and not commits[40][1] & 2
-    assert 512 < commits[40][0] <= commits[44][0] <= commits[48][0]
+    assert release < commits[40][0] <= commits[44][0] <= commits[48][0]
     assert commits[48][1] == 1, "SRAM_BUSY cleared but the load retired stale data"
 
 

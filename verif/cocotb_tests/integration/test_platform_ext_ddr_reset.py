@@ -29,7 +29,23 @@ from cocotb_tests.axi.test_soc_ext_plugins import (
 )
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
 from cocotb_tests.rvy_pointers import rvy_pointer_instructions
+from config import RVY_TAG_TABLE
 from encoders.instruction_encode import enc_i, enc_i_load, enc_j, enc_lui, enc_s
+
+
+async def _memory_served(dut: Any) -> None:
+    """Wait until RVY's tag controller has cleared every tag after a reset.
+
+    It takes no DDR request before that. Without the tag table return at once.
+    """
+    if not RVY_TAG_TABLE:
+        return
+    controller = dut.cpu.cluster_memory.gen_tag_controller.tag_controller
+    for _ in range(1 << 16):
+        if int(controller.o_ready.value):
+            return
+        await FallingEdge(dut.i_clk)
+    raise AssertionError("The tag controller did not finish clearing the tags")
 
 
 async def _boot(
@@ -79,6 +95,7 @@ async def _boot(
         await FallingEdge(dut.i_clk)
         if not (int(dut.o_soc_rst.value) or int(dut.cpu_rst.value)):
             dut._log.info("SoC and CPU resets released in %d SoC cycles", cycle)
+            await _memory_served(dut)
             return ram
     raise AssertionError(
         f"SoC or CPU reset still asserted after {max_reset_cycles} cycles"

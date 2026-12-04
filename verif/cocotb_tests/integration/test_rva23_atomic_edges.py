@@ -159,7 +159,7 @@ async def message_passing(
     payload_pa = (FIRST + 0x2000) if end == FIRST else (LAST & ~0xFFF) - 0x1000
     sector, off = pa & -32, pa % 32
     s = Machine(dut)
-    previous = pa ^ 0x3FFF_F000
+    previous = ref.opposite_frame(pa)
     seed = bytearray(ref.DIRTY[:32])
     seed[off : off + width] = bytes(width)
     s.seed(sector, seed)
@@ -255,7 +255,7 @@ async def reservation(dut: Any, width: int, conflict: bool) -> tuple[int, int]:
     s = Machine(dut)
     seed = bytearray(ref.DIRTY[:32])
     s.seed(sector, seed)
-    previous = pa ^ 0x3FFF_F000
+    previous = ref.opposite_frame(pa)
     va, _ = frames(s, pa, width, previous, False)
     body = literal(4, va) + literal(9, mmu.MSTATUS_MPRV | mmu.MSTATUS_MPP_S)
     body += literal(10, mmu.make_satp(0, ROOT))

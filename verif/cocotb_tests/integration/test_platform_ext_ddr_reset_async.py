@@ -23,6 +23,7 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 from cocotb_tests.axi.test_soc_ext_plugins import DDR_BASE, PackedExtDmaDriver
 from cocotb_tests.integration.test_platform_dma_reset import CPU_PERIOD_PS
 from cocotb_tests.integration.test_platform_ext_ddr_reset import _boot
+from config import RVY
 from encoders.instruction_encode import enc_j
 
 # Streaming misses use way 0. A 4 KiB stride within this four-way 16 KiB
@@ -31,6 +32,10 @@ OLD = DDR_BASE
 NEW = DDR_BASE + 0x1000
 CONFLICT = DDR_BASE + 0x2000
 WID, RID = 9, 5
+# With RVY each reset is followed by clearing the tags of main memory and of the
+# block RAM, and the first fetch waits for the latter.
+TIMEOUT_US = 120 if RVY else 30
+BOOT_CYCLES = 4400 if RVY else 400
 OLD_BEAT = bytes(range(32))
 HELD = bytes([0x73]) * 32
 FRESH = [bytes(range(64, 96)), bytes(range(128, 160))]
@@ -88,7 +93,7 @@ async def _send(dma: PackedExtDmaDriver, ch: str, *values: int) -> None:
     raise AssertionError(f"Unaccepted {ch} before reset")
 
 
-@cocotb.test(timeout_time=30, timeout_unit="us")
+@cocotb.test(timeout_time=TIMEOUT_US, timeout_unit="us")
 @cocotb.parametrize(evict=[False, True])
 async def partial_write_and_held_read(dut: Any, evict: bool) -> None:
     """Reuse both IDs after an incomplete burst, with and without a prior writeback."""
@@ -236,7 +241,7 @@ async def partial_write_and_held_read(dut: Any, evict: bool) -> None:
     )
 
 
-@cocotb.test(timeout_time=30, timeout_unit="us")
+@cocotb.test(timeout_time=TIMEOUT_US, timeout_unit="us")
 async def imsic_store_during_soc_cpu_rst_release(dut: Any) -> None:
     """Clear imsic_sel_q during soc_cpu_rst release without tripping assertions."""
     cpu_clock = Clock(dut.i_cpu_clk, CPU_PERIOD_PS, unit="ps")
@@ -282,7 +287,7 @@ async def imsic_store_during_soc_cpu_rst_release(dut: Any) -> None:
     await ClockCycles(dut.i_clk, 6)
 
 
-@cocotb.test(timeout_time=30, timeout_unit="us")
+@cocotb.test(timeout_time=TIMEOUT_US, timeout_unit="us")
 async def ddr_pulse_overlaps_acked_core_reset_clock_swap(dut: Any) -> None:
     """Hold CPU owner reset whenever CPU AXI reset is held during a clock swap."""
     soc_clock = Clock(dut.i_clk, 10, unit="ns")
@@ -371,7 +376,7 @@ async def ddr_pulse_overlaps_acked_core_reset_clock_swap(dut: Any) -> None:
             break
     else:
         raise AssertionError("Resets did not release after SoC clock resumed")
-    for boot_cycles in range(1, 401):
+    for boot_cycles in range(1, BOOT_CYCLES + 1):
         await RisingEdge(dut.i_cpu_clk)
         if int(instret.value) > 0:
             break

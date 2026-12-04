@@ -19,7 +19,16 @@ from typing import Any
 import os
 
 import cocotb
-from cocotb_tests.integration.test_cpu_top import System, addi, csr, load, store
+from config import RVY
+
+from cocotb_tests.integration.test_cpu_top import (
+    System,
+    addi,
+    csr,
+    load,
+    pointers,
+    store,
+)
 
 BOOT = 0x10_00001000
 DEVICE = 0x14_00000000
@@ -45,6 +54,7 @@ async def relocated_boot_memory_and_devices_preserve_full_addresses(dut: Any) ->
         high_address(1, 0x14)
         + high_address(4, 0x18)
         + high_address(6, 0x10, 0x200)
+        + pointers(1, 4, 6)
         + [
             load(5, 4, 0, 3),
             store(5, 1, 0x10, 3),
@@ -88,10 +98,18 @@ async def original_frost_low_address_is_rejected_by_custom_pma(dut: Any) -> None
     """Check original frost low address is rejected by custom pma."""
     s = System(dut, boot=BOOT)
     s.device_base = DEVICE
+    # With RVY a base of x0 is the null capability, which faults before the
+    # PMA is consulted; the store's base is instead x2, the Infinite
+    # capability at address 0.
+    zero_base = 2 if RVY else 0
     s.program(
-        [0x00000517, addi(10, 10, 0x100), csr(0, 10, 0x305)]
+        [0x00000517, addi(10, 10, 0x100)]
+        + pointers(10)
+        + [csr(0, 10, 0x305)]
         + high_address(1, 0x14)
-        + [store(0, 0, 0, 3), 0x0000006F]
+        + pointers(1)
+        + ([addi(zero_base, 0, 0)] + pointers(zero_base) if RVY else [])
+        + [store(0, zero_base, 0, 3), 0x0000006F]
     )
     s.program([csr(7, 0, 0x342, 2), store(7, 1, 0x10, 3), 0x0000006F], BOOT + 0x100)
     await s.reset()

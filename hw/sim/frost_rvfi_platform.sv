@@ -1041,6 +1041,9 @@ module frost_rvfi_platform #(
   cpu_ooo #(
       .CMO_HOME(ENABLE_CACHED_TIER != 0),
       .VARIABLE_UNCACHED(1'b1),
+      // RVY: this platform's block RAM has no 16-byte path or tag store, so
+      // a capability access of it faults.
+      .LOW_RAM_CAPS(1'b0),
       .MMIO_ADDR(MmioAddr),
       .CACHED_BASE(64'(CACHED_BASE)),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),

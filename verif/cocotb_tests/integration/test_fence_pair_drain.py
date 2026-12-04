@@ -31,7 +31,8 @@ from cocotb_tests.cache.fence_pair import (
     val,
 )
 from cocotb_tests.integration.test_coherent_cpu_faults import System, literal
-from cocotb_tests.integration.test_cpu_top import addi, load, store
+from cocotb_tests.integration.test_cpu_top import addi, load, pointers, store
+from config import RVY
 
 FENCE_RW = 0x0330000F
 FENCE_I = 0x0000100F
@@ -44,16 +45,29 @@ def program(s: System, fence: int) -> int:
     """Preload all SD operands and leave the lower sector absent until the pair."""
     code = literal(4, X) + literal(5, OLD) + [addi(6, 0, 0x77)]
     code += literal(8, NEW) + [addi(8 + j, 8, j) for j in range(1, 8)]
+    code += pointers(4)
     code += [store(5, 4, 32, 3), FENCE_RW]
     # Give the old acquisition time to release and Z time to miss. Place
     # the fence at offset 48 in a 64-byte block so that a younger LD
     # does not get a demand to X ahead of the eight SDs.
     nop = addi(0, 0, 0)
     code += [nop] * (111 - len(code))
-    code += [store(6, 4, Z - X, 3)] + [nop] * 52
+    code += [store(6, 4, Z - X, 3)] + [nop] * 47
+    # The eight SDs must fill both sectors within the L1D's pair window. The
+    # memory station issues its lowest ready entry, not its oldest, so a younger
+    # LD can hold up an SD; which SDs depends on where the fetch gaps fall. The
+    # two instructions of pointers() move the gaps (an AUIPC and an ADD in their
+    # place do the same without RVY) and too many SDs are then held up. With RVY
+    # a chain of DIVUs (x25 = 0) in place of the last NOPs therefore holds the
+    # first SD's retirement and the LDs' base (YADD x26, x4, x25) until every SD
+    # has issued.
+    base = 26 if RVY else 4
+    divu = (1 << 25) | (6 << 20) | (25 << 15) | (5 << 12) | (25 << 7) | 0x33
+    yadd = (3 << 25) | (25 << 20) | (4 << 15) | (26 << 7) | 0x7B
+    code += [addi(25, 0, 0)] + [divu] * 3 + [yadd] if RVY else [nop] * 5
     code += [store(8 + j, 4, 8 * j, 3) for j in range(8)]
     fence_pc = s.boot + 4 * len(code)
-    code += [fence] + [load(16 + j, 4, 8 * j, 3) for j in range(8)]
+    code += [fence] + [load(16 + j, base, 8 * j, 3) for j in range(8)]
     code += [addi(24, 0, 1), 0x0000006F]
     s.program(code)
     for block in (X, Z & -64):
@@ -180,6 +194,7 @@ async def run(dut: Any, fence: int, reader: bool) -> None:
     s.fast_axi = True
     pc = program(s, fence)
     await s.reset()
+    await s.start_with_memory()
     trace = HartTrace(s, pc, fence, reader)
     s.before_edge = trace.before_edge
     dut.i_coherent_req_addr.value = UPPER

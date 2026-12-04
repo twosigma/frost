@@ -19,7 +19,7 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
-from config import MASK_XLEN
+from config import MASK_XLEN, RVY
 
 # Classes are raw opcode properties. In particular, LOAD/111 keeps its
 # unsigned flag and reserved AMOs keep their class until ID kills them.
@@ -32,6 +32,8 @@ _PRIVILEGED = {
     0x10500073: "wfi",
 }
 _RESERVATION = {(2, 2): "lr", (2, 3): "lr", (3, 2): "sc", (3, 3): "sc"}
+if RVY:  # Zabhlrsc: the byte and halfword forms
+    _RESERVATION |= {(2, 0): "lr", (2, 1): "lr", (3, 0): "sc", (3, 1): "sc"}
 
 
 async def _check(dut: Any, word: int, immediate: int | None = None) -> None:
@@ -47,7 +49,9 @@ async def _check(dut: Any, word: int, immediate: int | None = None) -> None:
     await Timer(1, unit="ns")
 
     priv = _PRIVILEGED.get(word)
-    reservation = _RESERVATION.get((word >> 27, funct3)) if opcode == 0x2F else None
+    # LR.Y, SC.Y and AMOSWAP.Y are the funct3 011 forms of custom-3.
+    is_amo = opcode == 0x2F or (RVY and (opcode, funct3) == (0x7B, 3))
+    reservation = _RESERVATION.get((word >> 27, funct3)) if is_amo else None
     jal = opcode == 0x6F
     jalr = (opcode, funct3) == (0x67, 0)
     expected = {
@@ -56,7 +60,7 @@ async def _check(dut: Any, word: int, immediate: int | None = None) -> None:
         "is_csr_instruction": opcode == 0x73 and funct3 in _CSR_OPS,
         "csr_address": word >> 20,
         "csr_imm": rs1,
-        "is_amo_instruction": opcode == 0x2F,
+        "is_amo_instruction": is_amo,
         "is_lr": reservation == "lr" and rs2 == 0,
         "is_sc": reservation == "sc",
         "is_mret": priv == "mret",

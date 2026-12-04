@@ -23,6 +23,7 @@ The Sstc tests race a timer compare write against HPM counter overflow.
 Usage: ``./scripts/frost.py cocotb directed_traps``.
 """
 
+import os
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -31,7 +32,16 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
-from config import MASK32, MASK_XLEN, NOP_INSTRUCTION, PIPELINE_DEPTH, RVY, XLEN
+from config import (
+    MASK32,
+    MASK_XLEN,
+    NOP_INSTRUCTION,
+    PIPELINE_DEPTH,
+    RVY,
+    RVY_TAG_TABLE,
+    XLEN,
+    pma_cached_limit,
+)
 from encoders.op_tables import I_ALU
 from models.memory_model import MemoryModel
 from cocotb_tests.test_helpers import DUTInterface, read_port_ram_entry
@@ -40,8 +50,11 @@ from cocotb_tests.test_common import (
     EVENT_WAIT_BUDGET_CYCLES,
     TestConfig,
     execute_nop,
+    feed_instructions,
     wait_for_int_reg_commit,
 )
+from cocotb_tests.rvy_pointers import rvy_pointer_instructions
+from models.rvy_cap_model import pack as rvy_pack
 
 
 # cpu_tb ties i_boot_addr to zero. Retire 32-bit NOPs during reset
@@ -50,6 +63,9 @@ _BOOT_PC = 0
 _PROGRAM_PC = 0x480
 _MTVEC = 0x1000
 _FFLAGS = 0x001
+# RVY leaves reset in Capability Pointer Mode: a code pointer written whole
+# to mtvec or mepc, and a load's base, must be a capability.
+_CAP_MODE = RVY
 
 
 class _ProgramTrace:
@@ -98,7 +114,9 @@ class _ProgramTrace:
         assert pc not in self.words
         self.words[pc] = word
         if rd or fp:
-            self.writes[pc] = (fp, rd, value & MASK_XLEN)
+            # RVY: a capability result is checked whole at the write port.
+            whole = RVY and not fp and value > MASK_XLEN
+            self.writes[pc] = (fp, rd, value if whole else value & MASK_XLEN)
         self.pc += 4
         return pc
 
@@ -106,6 +124,19 @@ class _ProgramTrace:
         """Place a signed 12-bit ADDI marker."""
         assert -2048 <= value < 2048
         return self.emit(I_ALU["addi"][0](rd, 0, value), rd, value)
+
+    def pointers(self, root: int, regs: dict[int, int]) -> None:
+        """RVY purecap: make each register, holding its address, a pointer.
+
+        The sequence of rvy_pointer_instructions; root is overwritten. Nothing
+        is placed in the other builds.
+        """
+        if not _CAP_MODE:
+            return
+        auipc, *yaddrw = rvy_pointer_instructions(root, tuple(regs))
+        self.emit(auipc, root, rvy_pack(self.pc))
+        for word, (reg, addr) in zip(yaddrw, regs.items(), strict=True):
+            self.emit(word, reg, rvy_pack(addr))
 
     def pad(self, count: int) -> None:
         """Unmapped words are NOPs and must still retire in order."""
@@ -140,7 +171,7 @@ class _ProgramTrace:
             # result reaches the write port one cycle later than other data.
             csr = (self.words[pc] & 0x7F) == 0x73
             if not csr:
-                assert int(port.value.value) == expected[2], (pc, expected)
+                assert int(port.value.value) == expected[2] & MASK_XLEN, (pc, expected)
             due = (self.cycle + (2 if csr else 1), slot)
             assert due not in self.pending
             self.pending[due] = expected
@@ -256,6 +287,7 @@ async def _run_fault_program(
         handler = _MTVEC + 0x100 * i
         trace.marker(1, handler >> 8)
         trace.emit(I_ALU["slli"][0](1, 1, 8), 1, handler)
+        trace.pointers(30, {1: handler})
         trace.emit(write(0, CSRAddress.MTVEC, 1))
         trace.marker(5, 0x50 + i)
         trace.emit(write(0, CSRAddress.MCAUSE, 5))
@@ -272,12 +304,13 @@ async def _run_fault_program(
         tval = word if cause == 2 else pc if cause == 3 else 0
         trace.pc = handler
         trace.marker(20, 0x100 + i)
-        trace.emit(read(2, CSRAddress.MEPC, 0), 2, pc)
+        trace.emit(read(2, CSRAddress.MEPC, 0), 2, rvy_pack(pc) if _CAP_MODE else pc)
         trace.emit(read(3, CSRAddress.MCAUSE, 0), 3, cause)
         trace.emit(read(4, CSRAddress.MTVAL, 0), 4, tval)
         if illegal:
             trace.emit(read(6, _FFLAGS, 0), 6, 8)
         trace.emit(I_ALU["addi"][0](7, 2, 4), 7, pc + 4)
+        trace.pointers(30, {7: pc + 4})
         trace.emit(write(0, CSRAddress.MEPC, 7))
         trace.pad(4)
         mret = trace.emit(TRAP_INSTRS["mret"]())
@@ -411,6 +444,9 @@ async def _check_machine_traps(
         await feed(nop)
     await feed(addi(1, 0, 1))
     await feed(I_ALU["slli"][0](1, 1, 12))  # x1 = mtvec = 0x1000
+    # RVY: the whole write to mtvec takes a capability (x30 is the scratch).
+    for word in rvy_pointer_instructions(30, (1,)):
+        await feed(word)
     for index, (name, encoding, cause) in enumerate(cases):
         await feed(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
         # Exercise both saved MIE states and poison both the cause and its
@@ -541,6 +577,10 @@ async def run_directed_interrupt_trap_test(
     cocotb.log.info("=== Warming up pipeline ===")
     for _ in range(8):
         await execute_nop(dut_if, state)
+
+    # RVY: the whole write to mtvec below takes a capability, so x1 becomes a
+    # pointer to the handler (x4 is the scratch register).
+    await feed_instructions(dut_if, rvy_pointer_instructions(4, (1,)))
 
     # ========================================================================
     # Step 1: Set up mtvec (trap vector base address)
@@ -853,6 +893,9 @@ async def sweep_mret_interrupt_race(
         await feed(enc_slli(1, 1, 12))  # x1 = mtvec = 0x1000
         await feed(enc_addi(4, 0, 1))
         await feed(enc_slli(4, 4, 13))  # x4 = mepc = 0x2000
+        # RVY: mtvec and mepc take capabilities (x5 is the scratch register).
+        for instr in rvy_pointer_instructions(5, (1, 4)):
+            await feed(instr)
         await feed(enc_addi(2, 0, 0x80))  # x2 = mie.MTIE
         await feed(enc_addi(3, 0, MSTATUS_MIE | MSTATUS_MPIE))  # x3: MPP = U
         for _ in range(4):
@@ -1025,6 +1068,11 @@ CSR_STIMECMP = 0x14D
 CSR_MIDELEG = 0x303
 CSR_MVIP = 0x309
 CSR_MENVCFG = 0x30A
+CSR_MEPC = 0x341
+CSR_MTVEC = 0x305
+# CSRs that hold a code pointer: with RVY a whole write gives them a capability.
+CODE_POINTER_CSRS = (CSR_MTVEC, CSR_STVEC, CSR_MEPC)
+WFI_SCRATCH_REG = 31  # holds the root capability while a pointer is made
 
 
 class WfiBench:
@@ -1089,7 +1137,8 @@ class WfiBench:
         """Write or set CSR bits using scratch register rd, then feed NOPs.
 
         Build value from a signed 12-bit ADDI immediate and SLLI steps of
-        at most 31 bits.
+        at most 31 bits. With RVY the value written to a code-pointer CSR is
+        made a capability first (WFI_SCRATCH_REG is overwritten).
         """
         shift = 0
         while value >> shift > 0x7FF:
@@ -1100,6 +1149,10 @@ class WfiBench:
             step = min(shift, 31)
             await self.feed(self.slli(rd, rd, step))
             shift -= step
+        if int(address) in CODE_POINTER_CSRS:
+            assert op == "w" and rd != WFI_SCRATCH_REG
+            for instr in rvy_pointer_instructions(WFI_SCRATCH_REG, (rd,)):
+                await self.feed(instr)
         encode = self.csrrw if op == "w" else self.csrrs
         await self.feed(encode(0, address, rd))
         for _ in range(4):
@@ -1630,6 +1683,10 @@ async def run_directed_csrsi_enable_mie_test(
     for _ in range(8):
         await execute_nop(dut_if, state)
 
+    # RVY: the whole write to mtvec below takes a capability, so x1 becomes a
+    # pointer to the handler (x4 is the scratch register).
+    await feed_instructions(dut_if, rvy_pointer_instructions(4, (1,)))
+
     # Set up mtvec
     cocotb.log.info("=== Setting up mtvec ===")
     enc_csrrw = CSRS["csrrw"]
@@ -1890,6 +1947,11 @@ async def run_directed_interrupt_commit_race_test(
         trace.emit(I_ALU["slli"][0](1, 1, 12), 1, _MTVEC)
         for reg in range(2, 5):
             trace.marker(reg, before[reg])
+        if _CAP_MODE:
+            # mtvec and the loads' base take capabilities. Every other
+            # register is a marker, so x2 is the scratch and is remade.
+            trace.pointers(2, {1: _MTVEC, 4: mem_base})
+            trace.marker(2, before[2])
         trace.pad(6)
         for reg, csr in enumerate(
             (CSRAddress.MTVEC, CSRAddress.MIE, CSRAddress.MSTATUS), 1
@@ -2645,3 +2707,37 @@ if RVY:
             await issue(instr)
         assert dut_if.read_register_value(6) == 0, "YMV copied a stale capability"
         assert dut_if.read_register_value(7) == 0, "YTAGR read a stale tag"
+
+    @cocotb.test(skip=not RVY_TAG_TABLE)
+    async def test_directed_rvy_jump_into_the_tag_table_faults(dut: Any) -> None:
+        """A jump to the tag table, DDR outside cached memory, faults precisely.
+
+        The table fills the top of the DDR window, so the address has the
+        window's prefix. if_stage checks each PC's memory tier against the PMA
+        map (p_rvy_pc_tier).
+        """
+        config = TestConfig(num_loops=100)
+        dut_if = DUTInterface(dut)
+        dut_if.instruction = 0x00000013
+        Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+        table = pma_cached_limit(
+            int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
+        )
+        # x5 = the table's base as ADDI and SLLI make it, then a pointer to it.
+        shift = (table & -table).bit_length() - 1
+        assert table >> shift < 2048
+        program = (
+            ((table >> shift) << 20) | 0x00000293,
+            (shift << 20) | 0x00029293,
+            *rvy_pointer_instructions(29, (5,)),
+            0x00028067,
+        )
+        await dut_if.reset_dut(config.reset_cycles)
+        csr = dut.device_under_test.csr_file_inst
+        for instr in (0x00000013,) * 8 + program + (0x00000013,) * 48:
+            await FallingEdge(dut_if.clock)
+            await dut_if.wait_ready()
+            dut_if.instruction = instr
+            await RisingEdge(dut_if.clock)
+        assert int(csr.mcause.value) == 1, "not an instruction access fault"
+        assert int(csr.mepc.value) & MASK_XLEN == table, hex(int(csr.mepc.value))

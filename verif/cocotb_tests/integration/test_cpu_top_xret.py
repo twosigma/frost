@@ -17,7 +17,13 @@
 from typing import Any
 
 import cocotb
-from cocotb_tests.integration.test_cpu_top import System, addi, csr, store
+from cocotb_tests.integration.test_cpu_top import (
+    TAG_TABLE_LATENCY,
+    System,
+    addi,
+    csr,
+    store,
+)
 
 
 @cocotb.test()
@@ -49,6 +55,7 @@ async def test_xret_borrow_error_after_interrupt(dut: Any) -> None:
     s.program([poison] * 8, target)
     s.error_reads.add(target)
     await s.reset()
+    await s.start_with_memory()
     hart = dut.hart
     cpu = hart.cpu_inst
     events: list[tuple[str, int, int]] = []
@@ -120,9 +127,9 @@ async def test_xret_borrow_error_after_interrupt(dut: Any) -> None:
         elif addr == handler:
             dut.i_interrupts.value = 0
             # The cached error traverses eight more stages than the low
-            # reply. Require coincidence at the provider inputs above.
+            # reply, and RVY's tag controller. Require coincidence at the provider inputs above.
             due = s.reads[-1][0]
-            s.reads.append((due - 8, *held.pop(target)[1:]))
+            s.reads.append((due - 8 - TAG_TABLE_LATENCY, *held.pop(target)[1:]))
             s.reads.append((due + 1, *held.pop(blocker)[1:]))
 
     assert events == [

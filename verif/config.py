@@ -202,6 +202,10 @@ An RVY build with the tag controller keeps its capability tags in the top
 1/128 of main memory; FROST_RVY_EXTERNAL_TAGS=1 selects the setup without it.
 """
 
+RVY_TAG_TABLE_BYTES: Final[int] = (1 << 30) >> 7 if RVY_TAG_TABLE else 0
+"""Size of the tag table at the default DDR capacity, 1 GiB. Cached memory ends
+where it begins (riscv_pkg::PmaCachedLimit)."""
+
 
 def pma_cached_limit(ddr_capacity_log2_bytes: int, base: int = 0x8000_0000) -> int:
     """Return the end of cached memory as software sees it (riscv_pkg::PmaCachedLimit).
