@@ -224,11 +224,14 @@ coh_d_t f_gl_twin_request;
 assign f_gl_twin_request = o_d[twin_ep_q];
 always_ff @(posedge i_clk)
   if (!i_rst && active) begin
-    // An owed twin is the unacquired head record. Its GetMZero endpoint holds
-    // the block's lower sector and waits in Done.
+    // An owed twin is the unacquired head record. Owed twins come only from
+    // GrantMZero, which the home issues only for 64-byte lines (with 32-byte
+    // lines each sector acquires its own home line with GrantM, so twin_fill_q
+    // stays zero). Its GetMZero endpoint holds the block's lower sector and
+    // waits in Done.
     if (twin_owed)
       p_snap_line_twin_owed :
-      assert (int'(twin_ep_q) < MISSES && pending_q &&
+      assert (HOME_LINE_BYTES == 64 && int'(twin_ep_q) < MISSES && pending_q &&
           store_valid[store_head_index] && store_twin[store_head_index] &&
           !store_acquired[store_head_index] && live[twin_ep_q] && ep_store[twin_ep_q] &&
           f_ep_phase[twin_ep_q][4] && !ep_done_valid[twin_ep_q] &&

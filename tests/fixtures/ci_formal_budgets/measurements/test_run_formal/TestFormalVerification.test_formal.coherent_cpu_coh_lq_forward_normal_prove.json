@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_forward_normal_prove]": {
+    "seconds": 126.46,
+    "source": "ci-46749865194"
+  }
+}

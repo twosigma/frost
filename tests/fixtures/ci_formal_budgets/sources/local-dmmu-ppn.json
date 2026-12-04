@@ -1,0 +1,5 @@
+{
+  "local-dmmu-ppn": {
+    "description": "Successful pinned-container SBY elapsed seconds for the complete DMMU comparison on 2026-12-03. Both original and modified designs retain their DTLB and S1 cache; the cover run records witness and constraint files."
+  }
+}

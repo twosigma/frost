@@ -1600,8 +1600,8 @@ def test_step_arm_state_is_declared_before_first_use() -> None:
     first_uses = {
         "step_armed_q": "csr_debug_mode || step_armed_q",
         "step_armed_rob_q": "widen_commit_ok && !step_armed_rob_q",
-        "step_done_q": "step_done_set || step_done_q",
-        "step_done_set": "step_done_set || step_done_q",
+        "step_done_q": "step_done_set, step_done_q",
+        "step_done_set": "step_done_set, step_done_q",
     }
     for signal, first_use in first_uses.items():
         declarations = list(re.finditer(rf"\blogic\s+{signal}\s*;", cpu))

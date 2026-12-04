@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[line_align_bmc_32x32]": {
+    "seconds": 130.6,
+    "source": "ci-46098319719"
+  }
+}

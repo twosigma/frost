@@ -99,6 +99,10 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   window `{W+1, W}` in parallel. A taken fast-BTB hit steers `o_pc` to the
   predicted target immediately on the launching edge (or steps to `W+2` first
   for a 32-bit branch spanning out of the upper halfword of `W+1`).
+  Sequential fetch steps eight bytes, except after the last word of a
+  32-byte fetch line: that window supplies only `W`, then steps four bytes
+  to the next line. An odd-word entry therefore realigns at its first line
+  crossing, and subsequent sequential windows stay within one line.
 - **Validate (`F1`)**: When the 64-bit window arrives with its predecode
   sideband, F1 compares the provider's registered served-word tag against the
   launched request (`f1_req_q.pc`), walks the four halfwords' instruction
@@ -107,6 +111,11 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   size, control-flow opcode class, and fetch faults, and pushes 1 to 4 packed
   halfword parcels plus one window metadata entry into `fetch_parcel_queue`. A
   served-word mismatch or false fast-BTB hit triggers an F1 resteer.
+  A short line-end window pushes only the one or two halfwords remaining in
+  `W`, carries an incomplete instruction from its upper halfword, and vetoes
+  predictions that need `W+1` through the registered `btb_veto` qualifier.
+  The prepared queue drain uses those same one- or two-halfword availability
+  classes, so it cannot emit or pop parcels beyond the short window.
 - **Drain**: Drain views the head four parcels of `fetch_parcel_queue` (bypassing
   directly from F1 with zero added cycles when the queue is empty or holds fewer
   than four halfwords), aligns and pairs slot 1 and slot 2 across window
@@ -114,10 +123,25 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   slot 2 from the predecode sideband, computes PD's split target candidates, and
   advances the queue by 1 to 4 halfwords when PD accepts the bundle.
 
-The parcel banks register their pointers, occupancy flags and write permissions.
-Each arrival and drain combination has precomputed pointer, row and flag values,
-selected by the final push and pop counts. This preserves empty and partial bypass
-without adding a fetch cycle.
+The parcel banks retain the four-bank payload ring and registered row addresses.
+A four-entry logical head register holds only raw compression, fault, pairing,
+and end-of-window controls; refills beyond that head read each bank's next row.
+Every unused head-control entry is masked by occupancy. Compression comes from
+the raw halfword, including faulted arrivals, rather than its predecode sideband.
+
+A 16-bit thermometer and four low-count one-hot flags describe parcel occupancy.
+Each bank has its own occupancy and write permission. IF prepares separate
+one-hot drains for no arrival and an arriving window. The two registered F1
+arrival shapes index completed updates before those drains select them; one
+final selection chooses no arrival, an untaken arrival, or a taken arrival.
+Metadata keeps its two-bank RAM, address mirrors, and bypasses. Parcel backpressure
+uses the occupancy after draining, while metadata backpressure includes the
+arrival before retirement. Empty and partial bypass still add no fetch cycle.
+
+PD resets or clears packet validity (`inject_nop`) at the register. Its payload
+loads on an unstalled edge and otherwise holds. ID substitutes the invalid
+instruction and qualifies exception fields with validity before decode; later
+consumers qualify decoded payload with `is_real`.
 
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2
@@ -136,7 +160,9 @@ FENCE-class flush (FENCE.I, SFENCE.VMA, or a
 PD redirect, F1 validation resteer (served-word tag mismatch or false fast-BTB
 hit), hold when neither an F0 launch nor a collapsed-lead accept fires,
 spanning-branch BTB target completion, F0 or collapsed-lead fast-BTB taken
-prediction, then the sequential next 64-bit window (`{o_pc[XLEN-1:2] + 2, 2'b00}`).
+prediction, then the sequential next window: the current word address plus
+eight bytes, or plus four bytes for a short line-end window. F1's sequential
+resteer uses the same rule.
 
 ### Branch prediction
 
@@ -482,6 +508,13 @@ executable under the configured PMA. The standalone
 CPU defaults to strict uncached access. The fixed-latency `low_bram_fetch_presenter`
 serves only the positional TestRIG fixture and component tests.
 
+Both `fetch_provider` instances use the front end's 32-byte realignment
+boundary (`FETCH_LINE_BYTES`). A short window needs only word 0's data;
+word 1's payload and sideband are unused. Fault flags retain their ordinary
+meaning, and a failure on the following line is consumed when a later
+window first uses that line. With 32-byte provider lines, every full window
+has both words on one line, so readiness can depend on word 0 alone.
+
 IF tolerates any provider latency. When no valid window arrives, F0 holds `o_pc`
 and F1 retains its launched request (`f1_req_q` and `f1_pred_hold_q`) while the
 provider completes the owed fetch, and drain continues emptying any buffered
@@ -568,7 +601,10 @@ match. The lowest matching slot has the same priority as the S1 lookup.
 
 A clean, uniform hit enters S2 directly if the skid is empty and S1 is
 empty or killed. Its PPN comes from the winning entry, with VPN offset
-bits substituted for a superpage. Permission or PMA refusals, mixed
+bits substituted for a superpage. S2 captures three groups of PPN candidates,
+the S1 result and a one-hot choice together, then selects the PPN from those
+registers in that same cycle. This preserves the one-cycle bypass and all
+output payloads, including cycles without a valid result. Permission or PMA refusals, mixed
 superpages, noncanonical addresses and trapping misalignment resolve in
 S1. A refill on the issue edge also sends the operation through S1 so it
 sees the replacement. Translation invalidation suppresses direct hits.
@@ -1456,8 +1492,11 @@ instruction stream before pushing parcels into `fetch_parcel_queue`:
   entry on the interior halfword of a 32-bit instruction or a non-control
   instruction, F1 clears `btb_predicted_taken` on every pushed parcel, pushes
   all parcels of the window unchanged, restores the window's RAS checkpoint,
-  and triggers an F1 resteer (`arm 5`) to `{f1_req_q.pc[XLEN-1:2] + 2, 2'b00}`
-  (or cancels a pending spanning target if `btb_is_span` was set).
+  and triggers an F1 resteer (`arm 5`) to the next sequential window: plus
+  eight bytes from the current word, or plus four after a short window
+  (or cancels a pending spanning target if `btb_is_span` was set). A short
+  window also rejects positions 2 and 3 and a 32-bit prediction at position 1,
+  since those predictions require the unused second word.
 - **Spanning 32-bit branches**: A predicted-taken 32-bit branch starting at
   halfword 3 (`W+1` upper halfword) flags `btb_is_span`. F0 records its target
   and call/return metadata in `span_btb_pending_q` and steps sequentially to

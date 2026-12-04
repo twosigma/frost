@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_control_ownership_bmc]": {
+    "seconds": 7962.192,
+    "source": "local-control-partitions",
+    "queue_paused_seconds": 2106.009
+  }
+}

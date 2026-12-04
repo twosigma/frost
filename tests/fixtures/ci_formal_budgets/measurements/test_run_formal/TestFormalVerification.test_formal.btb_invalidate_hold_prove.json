@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[btb_invalidate_hold_prove]": {
+    "seconds": 1.62,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_buffer_store_saturation_bmc]": {
+    "seconds": 16.02,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "local-fetch-queue-redesign": {
+    "description": "Successful pytest call durations from fresh single-task invocations in the pinned frost image (frost:toolchain-linux) with no reuse, at most two concurrent tasks across separate containers, each capped at 14 GiB (all six tasks peaked below 0.6 GiB)."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_retire_successor_bmc]": {
+    "seconds": 920.19,
+    "source": "ci-46098319719"
+  }
+}

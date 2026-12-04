@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_store_pma_twin_store_pma_twin_ddr31]": {
+    "seconds": 1.43,
+    "source": "ci-46749865194"
+  }
+}

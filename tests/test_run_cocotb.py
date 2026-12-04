@@ -922,6 +922,208 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         include_in_pytest=False,
     ),
+    "copy_pair_main_pairs": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="copy_pair",
+        description="Opt-in memory capture: copy_pair pairs",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x007"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    ),
+    "copy_pair_main_steady": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="copy_pair",
+        description="Opt-in memory capture: copy_pair steady",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x018"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    ),
+    "copy_pair_main_chases": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="copy_pair",
+        description="Opt-in memory capture: copy_pair chases",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x020"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    ),
+    "copy_pair_main_dma_cont": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="copy_pair",
+        description="Opt-in memory capture: copy_pair dma_cont",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("FROST_CAPTURE_REQUIRE_DMA", "1"),
+            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x040"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    ),
+    "copy_pair_main_dma_periodic": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="copy_pair",
+        description="Opt-in memory capture: copy_pair dma_periodic",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("FROST_CAPTURE_REQUIRE_DMA", "1"),
+            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x080"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    ),
+    "copy_pair_main_strides": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="copy_pair",
+        description="Opt-in memory capture: copy_pair strides",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x100"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    ),
+    "dram_timing_main_chases": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="dram_timing",
+        description="Opt-in memory capture: dram_timing chases",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x003"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    ),
+    "dram_timing_main_rows": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="dram_timing",
+        description="Opt-in memory capture: dram_timing rows",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x00c"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    ),
+    "dram_timing_main_refresh": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="dram_timing",
+        description="Opt-in memory capture: dram_timing refresh",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x010"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    ),
+    "dram_timing_main_banks": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="dram_timing",
+        description="Opt-in memory capture: dram_timing banks",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x020"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    ),
     "ddr_bench": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -1518,9 +1720,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Timer interrupts in each cycle of a crypto instruction's ROB-head service "
                 f"and engine execution at VLEN {vlen}, with a handler that saves, changes "
                 "and restores vector state; forward and reverse SHA-512 beat-gap sweeps "
-                "at VLEN 128, younger ECALLs and dependent scalar reads for both SHA widths"
+                "at VLEN 128, WFI-gated and swept younger ECALLs and dependent scalar reads for both SHA widths"
             ),
-            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            verilator_extra_args=(
+                "-GVECTOR=1",
+                f"-GVLEN={vlen}",
+                "../verif/cocotb_tests/vector/crypto_irq.vlt",
+            ),
             extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
             rerun_after_reset=False,
             # VLEN 128 exercises interrupts between the two SHA-512 beats.
@@ -1538,10 +1744,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "A device store and a device read at the ROB head behind a full vector "
                 f"issue queue retire without waiting for the vector commit hold at VLEN "
                 f"{vlen}, once each, and a timer interrupt due meanwhile is taken at the "
-                "next instruction"
+                "loop after the access; handler retirement is bounded independently of VLEN"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
-            extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
+            extra_env=(
+                ("COCOTB_MAX_CYCLES", "1000000"),
+                ("FROST_VEC_IRQ_LATENCY", "1"),
+                ("FROST_VEC_IRQ_LATENCY_LIMIT", "256"),
+            ),
+            rerun_after_reset=False,
+            include_in_pytest=(vlen == 256),
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_csr_order_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_csr_order_test",
+            nic_mac_clocks=False,
+            description=(
+                f"CSR reads, WAW clears and rounding snapshots after queued vector work at VLEN {vlen}"
+            ),
+            verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
+            extra_env=(("COCOTB_MAX_CYCLES", "5000000"),),
             rerun_after_reset=False,
             include_in_pytest=(vlen == 256),
         )
@@ -3144,6 +3370,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("COCOTB_MAX_CYCLES", "3000000"),
         ),
     ),
+    "fetch_align_probe": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="fetch_align_probe",
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        description=(
+            "Straight-line 32-bit streams from cached DDR entered at word 1, word 7 and "
+            "halfwords 28 and 30 run at the even-entry rate (fetch realigns at the line)"
+        ),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DFETCH_ALIGN_LIMITS"),
+            ("COCOTB_MAX_CYCLES", "3000000"),
+        ),
+    ),
     "ptw_coherence_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -4153,7 +4394,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_unit",
             description=(
                 f"Vector unit off-head completion, full/partial flushes, ROB wrap, "
-                f"commit staging and nearly full VIQ at VLEN {vlen}"
+                f"commit staging, nearly full VIQ, and allocation-faulted crypto "
+                f"head completion at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -5278,6 +5520,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_prefetch_test_harness",
         description="Prefetch and home integration with 32-byte lines",
         verilator_extra_args=("--assert", "-GLINE_BYTES=32"),
+    ),
+    "coherence_home_service_counters": CocotbRunConfig(
+        include_in_pytest=False,
+        python_test_module="cocotb_tests.cache.test_coherence_home",
+        hdl_toplevel_module="coherence_home",
+        description=(
+            "Independent completions, parallel way reads, dispatch-cycle lookup "
+            "offers, dirty recalls, way pins, victim locks, prefetches, grants "
+            "forwarded from fills, CMO ordering between DMA readers, and streaming placement"
+        ),
+        extra_env=(("FROST_TEST_SERVICE_COUNTERS", "1"),),
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "--assert",
+            "-GCACHE_BYTES=1024",
+        ),
     ),
     "coherence_home": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_home",
@@ -6763,12 +7021,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.if_stage.test_fetch_parcel_queue",
         hdl_toplevel_module="fetch_parcel_queue",
         description="Parcel and metadata FIFO equivalence across bypass, wrap, flush and every drain count",
-        verilator_extra_args=("--assert",),
+        verilator_extra_args=("--assert", "-GPREPARED_DRAIN=1"),
     ),
     "if_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_stage",
         hdl_toplevel_module="if_stage",
-        description="Instruction-fetch stage integration",
+        description=(
+            "Instruction-fetch stage integration, including short line-end "
+            "windows and native instructions spanning the line boundary"
+        ),
         verilator_extra_args=("--assert",),
     ),
     "pd_stage": CocotbRunConfig(
@@ -6965,6 +7226,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         include_in_pytest=False,
     ),
 }
+
+TEST_REGISTRY["vec_crypto_irq_gate_v256"] = replace(
+    TEST_REGISTRY["vec_crypto_irq_test_v256"],
+    description="WFI-gated younger ECALLs during all SHA forms at both element widths",
+    extra_env=(
+        ("COCOTB_MAX_CYCLES", "250000"),
+        ("EXTRA_CFLAGS", "-DCRYPTO_IRQ_GATES_ONLY=1"),
+        ("FROST_CRYPTO_IRQ_GATES_ONLY", "1"),
+    ),
+    include_in_pytest=False,
+)
 
 TEST_REGISTRY["memerr_test_seeded"] = replace(
     TEST_REGISTRY["memerr_test"],

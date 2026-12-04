@@ -29,13 +29,14 @@ first and last mismatch). Their admission measurements are appended to the
 baseline without rewriting the original 53 rows. New baseline rows must
 strictly beat scalar at every width; they cannot enlarge the exception list.
 
-The list currently retains 105 pairs: 39, 34 and 32 at the three widths.
+The list currently retains 104 pairs: 39, 33 and 32 at the three widths.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
-against 152 scalar cycles and left the list. The single-group SHA-256 transfer
-path also removes `sha256_block_64` at all three widths. The historical
-baseline is unchanged. The string front ends remove `memcmp_first_256`,
-`strlen_empty`, and `strcpy_empty` at all three widths by checking the first
-byte before vector configuration.
+against 152 scalar cycles and left the list. The updated core also recovers
+`memset_256` at VLEN 256. The single-group SHA-256 transfer path removes
+`sha256_block_64` at all three widths. The historical baseline is unchanged.
+The string front ends remove `memcmp_first_256`, `strlen_empty`, and
+`strcpy_empty` at all three widths by checking the first byte before vector
+configuration.
 
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default

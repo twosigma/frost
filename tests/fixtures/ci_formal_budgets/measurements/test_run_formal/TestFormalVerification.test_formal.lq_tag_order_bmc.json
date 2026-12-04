@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_tag_order_bmc]": {
+    "seconds": 15.17,
+    "source": "ci-46098319719"
+  }
+}

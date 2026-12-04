@@ -63,8 +63,8 @@ assembly entries use 64-byte alignment for both versions. All scalar controls
 match exactly, and every candidate vector count is at most its reference
 count. Unchanged memory routines share one callback pointer.
 
-The recovered rows below show vector/scalar cycles. These nine pairs leave
-the exception list, reducing it from 114 to 105.
+The recovered rows below show vector/scalar cycles. That comparison removed nine pairs from the
+exception list, reducing it from 114 to 105.
 
 | Kernel | VLEN 128 | VLEN 256 | VLEN 512 |
 |---|---:|---:|---:|
@@ -91,11 +91,11 @@ zero-extended unsigned bytes before the full-register branch.
 The earlier [short-input counts](short_performance.json) remain an archive of
 the scratch comparison that identified the slowdown. Its `strchr_first_16`
 49/48 result predates the return-path correction and the new CI roster.
-Current admitted short-row counts are in the benchmark baseline.
+The frozen admission counts are retained in the benchmark baseline.
 
 The current full-benchmark controls show vector/scalar cycles:
 
 | Kernel | VLEN 128 | VLEN 256 | VLEN 512 |
 |---|---:|---:|---:|
-| `strchr_first_16` | 47/48 | 44/48 | 44/48 |
-| `memcmp_first_256` | 48/49 | 48/49 | 48/49 |
+| `strchr_first_16` | 39/47 | 44/47 | 44/47 |
+| `memcmp_first_256` | 44/48 | 44/48 | 44/48 |
