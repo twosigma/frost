@@ -889,6 +889,53 @@ never come in consecutive cycles, which a simulation assertion checks, so
 every CSR access sees the effect of the one before it.
 See the [CPU interface](../../cpu_top/README.md#interrupt-and-debug-controls).
 
+## State-enable CSRs
+
+FROST implements Smstateen and Ssstateen v1.0 for M/S/U operation.
+The [ratified specification](https://docs.riscv.org/reference/isa/v20260120/priv/smstateen.html)
+and the [AIA access rules](https://github.com/riscv/riscv-aia/blob/main/src/CSRs.adoc#access-control-by-the-state-enable-csrs)
+define the following fields. All eight registers reset to zero.
+
+| CSR | Address | Writable mask | Controlled state below M |
+|---|---|---|---|
+| `mstateen0` | `0x30C` | `0xDC00000000000000` | SE0 (63): `sstateen0`; ENVCFG (62): `senvcfg`; CSRIND (60): `siselect` and `sireg`; AIA (59): `stopi` and indirect priorities; IMSIC (58): `stopei` and indirect interrupt-file registers |
+| `mstateen1` | `0x30D` | `0x8000000000000000` | SE1 (63): `sstateen1` |
+| `mstateen2` | `0x30E` | `0x8000000000000000` | SE2 (63): `sstateen2` |
+| `mstateen3` | `0x30F` | `0x8000000000000000` | SE3 (63): `sstateen3` |
+| `sstateen0`–`sstateen3` | `0x10C`–`0x10F` | `0` | No implemented user state requires these enables |
+
+All other bits are read-only zero. In state-enable register 0, C (0) has
+no custom state accessible below M: profiling CSRs require M and `ddata`
+requires Debug Mode. FCSR (1) reads zero because `misa.F=1`; F/D use FS,
+and V uses VS. JVT (2), CTR (54), SRMCFG (55), P1P13 (56) and CONTEXT (57)
+read zero because Zcmt, Smctr/Ssctr, Ssqosid, H and Sdtrig are absent.
+Reserved bits read zero, including the entire remaining contents of
+registers 1–3. The upper halves of the S views read zero. RV32 high-half
+addresses and every `hstateen` address are absent and trap in every mode.
+
+Each SE bit is writable even though its matching S view contains no
+writable fields. This allows firmware to grant S access without emulation.
+A clear controlling bit raises illegal-instruction on both reads and writes
+from S; U cannot access any of these privileged CSRs. M access bypasses the
+state gates. Every `sireg` access requires CSRIND; selectors `0x30`–`0x3F`
+also require AIA and `0x70`–`0xFF` also require IMSIC. Reserved selector
+checks apply. The enables control CSR access, preserving stored state and
+interrupt delivery when access is denied.
+
+Machine firmware must enable the state it grants S before entering S.
+The pinned OpenSBI probes Smstateen/Ssstateen and initializes the applicable
+controls. CSR serialization prevents younger accesses from using the old
+gates; allocation legality records traps before retirement. State-enable
+writes use the CSR sequence without a translation flush.
+
+`ssstateen_test` checks reset, every bit and write form, all M/S/U access
+combinations, independent SE gates, AIA selectors, absent H/high halves,
+trap values and denied-write effects. It leaves every machine enable set
+so the second reset run checks that hardware clears them. The saved TestRIG trace
+`verif/testrig/traces/ssstateen.S` compares the state modeled by Sail;
+AIA-specific masks and accesses are covered by the CPU application because
+Sail lacks AIA. S and U probes check FCSR access with the machine enables clear.
+
 ## CSR writes
 
 CSR instructions execute one at a time at commit, sequenced by the ROB
@@ -1560,6 +1607,12 @@ extraction allocation, pending or active state, or a vector head-service flag.
 Both registered CDB lanes, direct store completion and branch resolution
 count on the edge that writes done. The exact ROB flush-clear predicate
 also counts, so a partial flush does not excuse a surviving older entry.
+A completed single step with the registered retirement hold set also owns
+all remaining entries on behalf of the pending debug-entry squash. RS admission
+and issue stop in this state, but younger ROB allocations can still arrive.
+The completed-step request persists until Debug Mode entry flushes them, or
+reset clears them if a fatal stop prevents entry. Debug Mode, halt requests,
+fatal stops and armed steps by themselves do not excuse missing owners.
 Ordinary stores waiting for retirement, committed stores and commit-only
 vector metadata cannot own a ROB completion. Address-less load and SC slots
 also cannot own it: the RS or translation stage must retain that work until
@@ -1580,7 +1633,11 @@ owner can still wait indefinitely for an external response or a broken
 scheduler. It also does not check retirement of already-completed entries.
 `vec_alloc_fault_test` exercises the faulted vector classes through the full
 core; removing their completion-class flags makes this check fail as soon
-as the allocated entry has no owner.
+as the allocated entry has no owner. The negative probes
+`completion_owner_drop_debug` and `completion_owner_drop_step` suppress INT RS
+admission during Debug Mode and before a single step completes. Run
+`pytest tests/test_frost_signal_visibility.py -k completion_owner` through the
+container to require the ownership assertion in both cases.
 
 The [simulation cover points](../../../../tests/README.md#cover-points)
 of the page-table walker count a walk discarded on the edge that accepts

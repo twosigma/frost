@@ -11,9 +11,8 @@ the RVA23U64 user profile and every RVA23S64 supervisor extension except H.
 status of each extension, and the fast suite checks it against the X3 build,
 its device tree and the test configurations.
 
-Ssstateen, the supervisor state-enable registers with their machine-level
-controls, is the one mandatory extension outside H still to add. After it,
-qualifying the profile needs wider floating-point and vector test coverage,
+All mandatory RVA23 extensions outside H are implemented. Qualifying the
+profile needs wider floating-point and vector test coverage,
 tests of the privilege and profile properties, and whole-core dependent-use
 qualification for Zkt and Zvkt. The [execution-unit proofs](formal/operand_independence.md)
 check operand-independent completion and local scheduling interfaces.
@@ -29,11 +28,11 @@ Svpbmt: a platform with devices that have read side effects outside the physical
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
 
-Vector memory path: planned work adds a filter so vector requests over the
-coherent DMA port skip the L1D probe when the L1D cannot hold the line, prefetch training on
-vector reads, full-line writes from vector stores, and faster sector issue
-in `vec_vmu` beyond the concurrent-context and request-queue work in John
-Goodacre's vector performance study.
+Vector memory path: plan faster sector issue in `vec_vmu`, paired 64-byte
+line transfers, full-line store allocation without fetching old data, a
+read-only L1D probe filter, and prefetch training on vector reads. The
+[design study](docs/vector_memory_next.md) describes the prerequisite context,
+preparation and translation changes and the checks for each step.
 
 ## SMP
 
@@ -118,6 +117,29 @@ Next, extend the proofs and reach the uncovered schedules below.
 
 Evaluate optional whole-SoC control-signal toggle coverage using the
 [coverage report](tests/README.md#coverage) before extending its CI use.
+
+The unbounded L1D grant-ownership proofs (`coherence_l1d_grant`,
+`coherence_l1d_grant_line`) now have home-side atomic/probe serialization
+proved by `coherence_home_serial`: no same-address probe after an accepted
+atomic GrantM until release, and a checked SC's read probe keeps its identity.
+The unbounded proof admits all eight L1D request identities on the 64-byte,
+one-way home model with three completions, two engines and two fills; reset
+covers exercise both rules for every identity. The eight-endpoint same-sector
+SC/write-back exclusion, which `coherence_sc_wa` proves for one endpoint only,
+and the composition of these facts through delayed links remain open. Thus
+the L1D-side premises are not yet fully discharged. Four-way replacement is
+outside them too. The earlier 32-byte home-line snapshot induction failure at
+`p_snap_op_wb_2` was a reset-reachable bug in `coherence_l1d`
+(`look_snapshot_valid_q` and `look_valid_q` were not invalidated on
+`store_twin_alloc`, letting look-ahead select a `cbo.zero` twin using stale
+conflict bits behind a live write-back); it is now fixed for 32-byte home lines
+while leaving 64-byte builds unchanged, covered by the
+`cbo_zero_twin_waits_for_live_writeback` regression in
+`verif/cocotb_tests/cache/test_coherence_cbo_zero.py`, and closed by the
+32-byte unbounded induction chain (`owned_prove_32`, `snapshot_prove_32`,
+`prove_32`) in `formal/coherence_l1d_grant_line.sby` (same eight-endpoint,
+one-way standalone geometry without four-way replacement, delayed links, or
+home composition).
 
 Unbounded proofs of the remaining eight-endpoint L1D control checks,
 including the hit path's slot and answer checks and the prefetch acquisition
@@ -406,8 +428,8 @@ and the two ALUs.
   memory such as UltraRAM so that refresh traffic stays off DDR, with a
   clock-domain crossing from the SoC clock to the pixel clock. It needs a
   board or bridge board with an HDMI output.
-- Enough timing margin at 322.265625 MHz that a single default placement
-  meets timing. Changes held for that work:
+- Preserve implementation margin as the default configuration evolves. Changes
+  held for that work:
   - Revisit the path from the coherence completion endpoint's registered
     phase to the L1 data cache's read-wait flags when working on this
     clock target.

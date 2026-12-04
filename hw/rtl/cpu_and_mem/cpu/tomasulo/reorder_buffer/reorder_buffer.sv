@@ -243,6 +243,7 @@ module reorder_buffer #(
     // Sstc: S-mode stimecmp access with menvcfg.STCE=0 or mcounteren.TM=0 is illegal.
     input logic i_stimecmp_blocked,
     input logic i_mireg_illegal = 1'b0,
+    input logic [7:0] i_stateen_blocked = '0,
     input logic i_sireg_illegal = 1'b0,
     input logic i_stopei_illegal = 1'b0,
     input logic i_sret_illegal,
@@ -480,6 +481,10 @@ module reorder_buffer #(
       riscv_pkg::CsrScounteren, riscv_pkg::CsrSenvcfg, riscv_pkg::CsrSscratch,
       riscv_pkg::CsrSepc, riscv_pkg::CsrScause, riscv_pkg::CsrStval,
       riscv_pkg::CsrSip, riscv_pkg::CsrSatp, riscv_pkg::CsrStimecmp,
+      riscv_pkg::CsrSstateen0, riscv_pkg::CsrSstateen1,
+      riscv_pkg::CsrSstateen2, riscv_pkg::CsrSstateen3,
+      riscv_pkg::CsrMstateen0, riscv_pkg::CsrMstateen1,
+      riscv_pkg::CsrMstateen2, riscv_pkg::CsrMstateen3,
       // AIA CSRs
       riscv_pkg::CsrMiselect,
       riscv_pkg::CsrMireg,
@@ -544,7 +549,8 @@ module reorder_buffer #(
   // dispatch until their write, and trap, xRET and Debug-Mode transitions
   // flush younger entries. Hardware only changes FS toward Dirty; only CSR
   // writes change frm. Store the result in rob_exception for commit.
-  function automatic logic alloc_legality_fault(input riscv_pkg::reorder_buffer_alloc_req_t req);
+  function automatic logic alloc_scalar_legality_fault(
+      input riscv_pkg::reorder_buffer_alloc_req_t req);
     logic needs_m_priv;
     logic needs_s_priv;
     logic is_debug_csr;
@@ -562,10 +568,15 @@ module reorder_buffer #(
       is_stimecmp_csr = req.is_csr && (req.csr_addr == riscv_pkg::CsrStimecmp);
       ucounter_sel = ucounter_onehot(req.is_csr, req.csr_addr);
 
-      alloc_legality_fault =
+      alloc_scalar_legality_fault =
           (needs_m_priv && (i_priv != riscv_pkg::PrivM)) ||
           (needs_s_priv && i_priv_is_u) ||
           (is_stimecmp_csr && i_stimecmp_blocked) ||
+          (req.is_csr && (req.csr_addr[11:2] == riscv_pkg::CsrSstateen0[11:2]) &&
+           i_stateen_blocked[{1'b1, req.csr_addr[1:0]}]) ||
+          (req.is_csr && (req.csr_addr == riscv_pkg::CsrSenvcfg) && i_stateen_blocked[3]) ||
+          (req.is_csr && (req.csr_addr == riscv_pkg::CsrSiselect) && i_stateen_blocked[2]) ||
+          (req.is_csr && (req.csr_addr == riscv_pkg::CsrStopi) && i_stateen_blocked[1]) ||
           (req.is_csr && (req.csr_addr == riscv_pkg::CsrMireg) && i_mireg_illegal) ||
           (req.is_csr && (req.csr_addr == riscv_pkg::CsrSireg) && i_sireg_illegal) ||
           (req.is_csr && (req.csr_addr == riscv_pkg::CsrStopei) && i_stopei_illegal) ||
@@ -578,7 +589,7 @@ module reorder_buffer #(
           csr_static_illegal(req.is_csr, req.csr_addr, req.csr_write_intent) ||
           (fs_gated_op(req.is_fp_instruction, req.is_csr, req.csr_addr) && i_mstatus_fs_off) ||
           (req.is_csr && csr_is_vector(req.csr_addr) && i_mstatus_vs_off) ||
-          (req.fp_dyn_rm && (i_frm > riscv_pkg::FRM_RMM)) || req.vec_illegal;
+          (req.fp_dyn_rm && (i_frm > riscv_pkg::FRM_RMM));
     end
   endfunction
 
@@ -1093,8 +1104,22 @@ module reorder_buffer #(
   logic alloc_legality_fault_data_2;
   riscv_pkg::exc_cause_t alloc_exc_cause_data;
   riscv_pkg::exc_cause_t alloc_exc_cause_data_2;
-  assign alloc_legality_fault_data = alloc_legality_fault(i_alloc_req);
-  assign alloc_legality_fault_data_2 = alloc_legality_fault(i_alloc_req_2);
+  // Keep the instruction-class reductions separate. Vector legality joins
+  // the scalar result at allocation, with the same exception priority.
+  (* keep = "true" *) logic alloc_scalar_fault, alloc_scalar_fault_2;
+  assign alloc_scalar_fault = alloc_scalar_legality_fault(i_alloc_req);
+  assign alloc_scalar_fault_2 = alloc_scalar_legality_fault(i_alloc_req_2);
+  assign alloc_legality_fault_data = alloc_scalar_fault || i_alloc_req.vec_illegal;
+  assign alloc_legality_fault_data_2 = alloc_scalar_fault_2 || i_alloc_req_2.vec_illegal;
+`ifdef ROB_ALLOC_LEGALITY_LOCAL_PROOF
+  `include "rob_alloc_legality_reference.svh"
+  always_comb begin
+    p_alloc_legality_exact :
+    assert (alloc_legality_fault_data == f_alloc_legality_fault_reference(i_alloc_req));
+    p_alloc_legality_2_exact :
+    assert (alloc_legality_fault_data_2 == f_alloc_legality_fault_reference(i_alloc_req_2));
+  end
+`endif
   assign alloc_exc_cause_data = alloc_legality_fault_data ?
       riscv_pkg::exc_cause_t'(riscv_pkg::ExcIllegalInstr) : '0;
   assign alloc_exc_cause_data_2 = alloc_legality_fault_data_2 ?
@@ -3649,6 +3674,7 @@ module reorder_buffer #(
 `ifndef ROB_ALLOC_LVT_LOCAL_PROOF
 `ifndef ROB_BYPASS_CONTROL_LOCAL_PROOF
 `ifndef ROB_RETIRE_READY_LOCAL_PROOF
+`ifndef ROB_ALLOC_LEGALITY_LOCAL_PROOF
 
   initial assume (!i_rst_n);
 
@@ -3989,6 +4015,7 @@ module reorder_buffer #(
     end
   end
 
+`endif  // ROB_ALLOC_LEGALITY_LOCAL_PROOF
 `endif  // ROB_RETIRE_READY_LOCAL_PROOF
 `endif  // ROB_BYPASS_CONTROL_LOCAL_PROOF
 `endif  // ROB_ALLOC_LVT_LOCAL_PROOF

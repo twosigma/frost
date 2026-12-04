@@ -43,7 +43,7 @@ any of them rebuilds.
 | `OPT_LEVEL` | `-O3` | Optimization level |
 | `UNROLL_LOOPS` | `-funroll-loops` | Set empty to disable loop unrolling |
 | `MABI` | `lp64d` | ABI |
-| `FPGA_CPU_CLK_FREQ` | `322265625` | CPU clock in Hz; the FPGA loader sets it from the board, or from `FROST_CPU_CLK_HZ` for a [divided-clock build](../fpga/README.md#divided-clock-builds) such as `161132812` |
+| `FPGA_CPU_CLK_FREQ` | `sw/common/common.mk` default | CPU clock in Hz; the FPGA loader sets it from the board, or from `FROST_CPU_CLK_HZ` for a [divided-clock build](../fpga/README.md#divided-clock-builds) |
 | `FROST_DEBUG` | `0` | `1` builds with `-Og -g3` for source debugging |
 | `FROST_DEBUG_FRAME_POINTER` | `1` | Keep frame pointers in debug C builds |
 | `APP_TUNE_FLAGS` | empty | Compiler flags placed after the defaults, so they override them |
@@ -242,10 +242,10 @@ Library limits:
   returns `NULL` for zero-size, overflowing, or oversized requests without
   consuming heap.
 - `rdcycle()`, `rdtime()`, and `rdinstret()` return the low 32 bits, and the
-  `*64()` forms read the whole counter. The low word of `cycle` wraps after
-  about 13.3 seconds at 322.265625 MHz. RV64 has no `cycleh`-style CSRs, and
-  reading one traps. `time` reads `mtime`, which software can rewrite and
-  simulation can speed up, so measure intervals with `cycle`.
+  `*64()` forms read the whole counter; use the 64-bit forms for long intervals
+  so 32-bit wrap does not corrupt measurements. RV64 has no `cycleh`-style
+  CSRs, and reading one traps. `time` reads `mtime`, which software can rewrite
+  and simulation can speed up, so measure intervals with `cycle`.
 
 ## Testing and debugging
 
@@ -420,6 +420,7 @@ can be debugged and where each one first stops.
 | `pause_test/` | `pause` (`0x0100000F`) retires without draining committed stores, while `fence r,0` and the other FENCE encodings next to it wait for the drain |
 | `pde_return_hazard/` | A return value computed from `s1` just before the epilogue restores `s1` (Linux `pde_subdir_find` shape) |
 | `perf_off_test/` | Core built without profiling counters: `mperf*` CSRs read zero and ignore writes, while `cycle` and `instret` count |
+| `ssstateen_test/` | Smstateen/Ssstateen reset and WARL masks, M/S/U access with all CSR write forms, independent state gates, AIA selectors, absent H/high halves and denied-access side effects |
 | `imsic_csr_test/` | Smaia and Ssaia select legality, indirect registers, write-intent claims, virtual pending aliases, and major-interrupt priority |
 | `imsic_msi_test/` | MSI stores in both byte orders, ignored access sizes, translated accesses, delivery masks, thresholds, WFI and trap claims |
 | `imsic_aplic_coexist_test/` | UART and DMA direct delivery at reset and supervisor direct delivery alongside machine MSIs, locked MSI destinations and APLIC forwarding |

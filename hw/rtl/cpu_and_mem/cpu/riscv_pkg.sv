@@ -1318,6 +1318,19 @@ package riscv_pkg;
   localparam bit [11:0] CsrSie = 12'h104;  // Supervisor interrupt enable (mie view)
   localparam bit [11:0] CsrStvec = 12'h105;  // Supervisor trap vector base
   localparam bit [11:0] CsrScounteren = 12'h106;  // U-mode counter enable below S
+  // Smstateen/Ssstateen v1.0, RV64 without H.
+  localparam bit [11:0] CsrMstateen0 = 12'h30C;
+  localparam bit [11:0] CsrMstateen1 = 12'h30D;
+  localparam bit [11:0] CsrMstateen2 = 12'h30E;
+  localparam bit [11:0] CsrMstateen3 = 12'h30F;
+  localparam bit [11:0] CsrSstateen0 = 12'h10C;
+  localparam bit [11:0] CsrSstateen1 = 12'h10D;
+  localparam bit [11:0] CsrSstateen2 = 12'h10E;
+  localparam bit [11:0] CsrSstateen3 = 12'h10F;
+  // SE0, ENVCFG, CSRIND, AIA and IMSIC; other bits are read-only zero.
+  localparam bit [63:0] Mstateen0Mask = 64'hDC00_0000_0000_0000;
+  localparam bit [63:0] MstateenMask = 64'h8000_0000_0000_0000;
+
   localparam bit [11:0] CsrSenvcfg = 12'h10A;  // Supervisor environment configuration
   localparam bit [11:0] CsrSscratch = 12'h140;  // Supervisor scratch register
   localparam bit [11:0] CsrSepc = 12'h141;  // Supervisor exception PC
@@ -2466,6 +2479,31 @@ package riscv_pkg;
     // vector memory table is full
     logic is_vmem;
   } id_dispatch_ctrl_t;
+
+  // Instruction-only vector exception classes. Carry these with the decoded
+  // bundle; vill, LMUL legality and vstart are still sampled at dispatch.
+  // Bits 0/1/2 request vill/arithmetic/nonzero-vstart checks respectively.
+  function automatic logic [2:0] vector_exception_checks(input from_id_to_ex_t d,
+                                                         input logic vector_enabled);
+    logic arithmetic, extract_int, extract_fp, restart_forbidden;
+    arithmetic = (d.instruction_operation == riscv_pkg::VARITH) ||
+        (d.instruction_operation == riscv_pkg::VARITH_X) ||
+        (vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_F) ||
+                            (d.instruction_operation == riscv_pkg::VARITH_C)));
+    extract_int = d.instruction_operation == riscv_pkg::VTOX;
+    extract_fp = vector_enabled && (d.instruction_operation == riscv_pkg::VTOF);
+    restart_forbidden =
+        (arithmetic && !(vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_C) ||
+          ((d.insn_bits[31:27] == 5'b00110) && (d.insn_bits[13:12] == 2'b10)))) &&
+         !((d.insn_bits[14:12] == 3'b011 && d.insn_bits[31:26] == 6'h27) ||
+           ((d.insn_bits[14:12] == 3'b110 ||
+             (vector_enabled && d.insn_bits[14:12] == 3'b101)) &&
+            d.insn_bits[31:26] == 6'h10))) ||
+        (extract_int && d.insn_bits[19:15] != 0);
+    vector_exception_checks = {
+      restart_forbidden, arithmetic || extract_fp, arithmetic || extract_int || extract_fp
+    } & {3{!d.is_fetch_fault && !d.is_illegal_instruction}};
+  endfunction
 
   // Control-flow feedback consumed by the front-end.
   typedef struct packed {
