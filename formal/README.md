@@ -1284,6 +1284,8 @@ wrapper `bmc` has 5,400 seconds against its recorded 1,443.97-second run; the
 | --- | ---: | ---: | ---: | ---: |
 | Page table walker | 16 | 13,500 + 600 = 14,100 | 14,112 | 294 |
 | Page table walker external and errors | 4 | 7,560 + 600 = 8,160 | 8,640 | 180 |
+| Vector CSR state | 1 | 12,600 + 600 = 13,200 | 13,440 | 280 |
+| Data address equivalence | 2 | 2,700 + 600 = 3,300 | 3,600 | 75 |
 | IMSIC 2047 | 7 | 7,500 + 600 = 8,100 | 8,400 | 175 |
 | Load queue | 16 | 12,240 + 600 = 12,840 | 13,200 | 275 |
 | Load queue core and age | 4 | 11,100 + 600 = 11,700 | 12,000 | 250 |
@@ -1326,11 +1328,12 @@ convention (b) budgets; their hang backstops are not summed as a job plan.
 | Load queue blocks | 78 | 2,690 | 5,040 | 105 |
 | Block proofs | 29 | 5,459 | 10,080 | 210 |
 | Floating-point and vector memory | 65 | 8,853 | 10,080 | 210 |
-| Vector | 14 | 5,475 | 7,584 | 158 |
+| Vector | 13 | 2,879 | 7,584 | 158 |
 | Other tasks | 328 | 6,657 | 11,040 | 230 |
 
-The Vector plan retains the complete retired-CSR measurements alongside the
-FP context measurements. Its VMU BMC took 1,840.530 seconds and has matching
+The Vector plan retains the retired-CSR cover and memory-unit measurements
+alongside the FP context measurements. The CSR state BMC runs separately with
+a 12,600-second allowance in a 280-minute job. Its VMU BMC took 1,840.530 seconds and has matching
 4,200-second SBY and runner limits. The CSR overlap proof and cover join
 Other tasks; its larger historical group measurement remains the plan floor.
 
@@ -2225,6 +2228,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `dmmu_mmio` | One-step combinational checks of the DMMU's S1 MMIO classification, DTLB PBMT/device-window, atomic and permission verdicts, and candidate address split and fault selection against reference logic. For arbitrary DTLB contents, the S1 hit and walk-leaf permission verdicts use the live SUM, MXR and effective privilege |
 | `dmmu_capture` | Bounded and inductive checks of the S2 packet, one-cycle bypass, refill and flush exclusion, and the preceding LQ tag/valid pair. Assumes initial reset and allows arbitrary issue order, flushes and exported entries. The S1 clean verdict is constrained to a fault-free hit. Covers LQ/SQ bypass, a bypass beside a killed S1 resolution and a load look-ahead followed by an S1 lookup without an S2 capture |
 | `dmmu_bypass` | Inductive comparison of issue eligibility, address, fault and MMIO against an ordinary level-masked, lowest-index lookup of arbitrary exported entries. A seven-step replay compares the registered result with the real S1 DTLB port under the same ASID and permission controls. Covers two overlapping installed leaves with distinguishable PPNs, consecutive hits on different pages and issue immediately after SUM, selective SFENCE.VMA and ASID changes |
+| `dmmu_ppn_equiv` | Full-output induction against the complete DMMU from `6d8b088c5`, including the real three-port DTLB and 256-entry S1 cache. All 24 functional outputs and every original state bit agree in the same cycle, including invalid payloads. Only the first reset and identical arbitrary initial payload/RAM contents are assumed; later inputs are free. Covers install real leaves before ordinary load/store bypasses (no atomic, SC or CMO flags), S1 load/store results, a superpage and each PPN group. The runner checks paired ports, original state coverage and fixed assertion/reference sources. `prove` uses depth 2 and a 1,800-second limit; `cover` uses depth 20 and 900 seconds. A separate 75-minute CI job allows those limits plus ten minutes of setup below 80% of its budget. |
 | `dmmu_va_next` | The lookup stage's next payload, with the skid choice selecting the VA in one LUT per bit after the issue address, and the result stage's next VA, with the lookup stage's advance selecting last, equal the whole-payload selects. Combinational equivalence for every register state and input, in the portable and Xilinx-primitive builds |
 | `immu_bare` | With translation off, the IMMU's physical addresses and fault flags equal the reference for every PC, and word 1's fault is the PMA check of the next page. Capacity tasks select 1, 64, and 128 GiB explicitly. The XLEN 32 and 72 variants check only Bare mode and width conversion |
 | `immu_page_offset` | Translation preserves the live page offset. Crossing windows use the captured second page, which equals a reference selecting its fault VA before capture. Intra-page windows share word 0's translation and faults; unbounded, with `-keepdc` `cover` witnessing crossing and intra-page paths. The ITLB is replaced by arbitrary outputs within its output contract: its PPNs are its stored PPN parts with the lookup or next VPN's low bits joined for the hit's superpage size, the parts are zero where those bits go, and the gigapage and megapage flags are exclusive. Assumes one initial reset |

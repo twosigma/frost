@@ -582,7 +582,6 @@ def test_recorded_program_measurements_retain_allowance(
     budgets: dict[str, Any],
 ) -> None:
     """Keep recorded local and hosted measurements below their planned allowances."""
-    measured_tiers: dict[str, set[str]] = {}
     for record in budgets["local_measurements"] + budgets["hosted_measurements"]:
         multiplier = record["allowance_multiplier"]
         assert multiplier >= 2.2
@@ -591,7 +590,25 @@ def test_recorded_program_measurements_retain_allowance(
             assert budgets["case_seconds"][tier][record["program"]] >= ceil(
                 multiplier * measured_s
             ), (record["program"], tier, measured_s)
-            measured_tiers.setdefault(record["program"], set()).add(tier)
+
+
+def test_local_program_measurements_keep_allowance(budgets: dict[str, Any]) -> None:
+    """Retain at least 2.2 times every recorded complete program run."""
+    measured_tiers: dict[str, set[str]] = {}
+    for run in budgets["local_measurements"]:
+        program = run["program"]
+        multiplier = run["allowance_multiplier"]
+        assert multiplier >= 2.2, program
+        for tier, measured_s in run["measured_seconds"].items():
+            assert measured_s > 0, (program, tier)
+            allowance_s = budgets["case_seconds"][tier][program]
+            assert allowance_s >= ceil(multiplier * measured_s), (
+                program,
+                tier,
+                measured_s,
+                allowance_s,
+            )
+            measured_tiers.setdefault(program, set()).add(tier)
     for program in ("vec_csr_order_test_v256", "vec_alloc_fault_test_v256"):
         assert measured_tiers.get(program) == {"bram", "ddr"}, program
 

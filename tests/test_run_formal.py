@@ -312,7 +312,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_perf_prove"): 120,
     ("csr_file", "bmc"): 6900,
     ("csr_file", "bmc_perf_off"): 5700,
-    ("csr_file", "vector_bmc"): 6300,
+    ("csr_file", "vector_bmc"): 12600,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 4200,
@@ -537,6 +537,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_issue_tag_banks", "int_equiv"): 600,
     ("rs_issue_tag_banks", "int_equiv_prims"): 600,
     ("rs_issue_tag_copies", "prove"): 600,
+    ("dmmu_ppn_equiv", "prove"): 1800,
+    ("dmmu_ppn_equiv", "cover"): 900,
     ("rs_mem_broadcast", "prove"): 300,
     ("rs_mem_broadcast", "prove_prims"): 300,
     ("rs_mem_broadcast", "cover"): 90,
@@ -1813,6 +1815,12 @@ FORMAL_TARGETS = [
         "Sum-addressed DTLB selection and S2 results agree with an ordinary lookup, "
         "including a replay through the real S1 port",
         tasks=("prove", "bmc", "cover"),
+    ),
+    FormalTarget(
+        "dmmu_ppn_equiv.sby",
+        "Data-MMU full-output induction against the original complete module, "
+        "with registered PPN candidates and real load/store address covers",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "dmmu_va_next.sby",
@@ -6101,6 +6109,7 @@ FATAL_START_FRAME_TASKS: frozenset[tuple[str, str]] = frozenset(
 FATAL_START_FRAME_ENGINE = ("abc", "bmc3", "-c", "-S", "139")
 
 ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
+    "dmmu_ppn_equiv": frozenset({"free_undefined.ys", "dmmu_ppn_equiv_observe.ys"}),
     "axi_coherent_bridge": frozenset(
         {"free_undefined.ys", "axi_coherent_bridge_groups.ys"}
     ),
@@ -7715,6 +7724,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     registered = [name for name, _ in SBY_TASKS]
     required = {
         "rs_int_equiv": ["prove", "cover"],
+        "dmmu_ppn_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
         "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
         "predictor_fetch_contract": [
@@ -8129,6 +8139,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     for shard_name, expected_count in (
         ("Operand independence", 46),
         ("Integer issue equivalence", 2),
+        ("Data address equivalence", 2),
         ("Fetch queue and walk-past", 8),
         ("Fetch provider and backing BTB", 20),
         ("Frontend and predictor", 16),
@@ -9654,7 +9665,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv dmmu.sv",
         ),
-        registers=463,
+        registers=465,
         clock="i_clk",
         gold_only_free=220,
         gate_only_free=220,
@@ -10257,6 +10268,11 @@ def formal_input_requirements(
         return False, entries
     if target == "rs_int_equiv" and task in ("prove", "cover"):
         from rs_int_equiv_check import check_config
+
+        check_config(task, directory, cfg, commands)
+        return False, entries
+    if target == "dmmu_ppn_equiv" and task in ("prove", "cover"):
+        from dmmu_ppn_equiv_check import check_config
 
         check_config(task, directory, cfg, commands)
         return False, entries
@@ -18388,6 +18404,14 @@ class FormalRunner:
                     checkout = sby_path.parent / checkout_cfg.files[name]
                     if (src_dir / name).read_bytes() != checkout.read_bytes():
                         fail(f"staged integer assertion source differs: {name}")
+            if target_name == "dmmu_ppn_equiv":
+                from dmmu_ppn_equiv_check import ASSERTION_SOURCES, check_model
+
+                check_model(src_dir / "dmmu_ppn_pair.json")
+                for name in ASSERTION_SOURCES:
+                    checkout = sby_path.parent / checkout_cfg.files[name]
+                    if (src_dir / name).read_bytes() != checkout.read_bytes():
+                        fail(f"staged data address assertion source differs: {name}")
             if pair == l0_store_boundary.PAIR:
                 l0_store_boundary.check_model(src_dir / "twin_ports.json")
             if pair in PREDICTOR_ASSERTION_TASKS:
