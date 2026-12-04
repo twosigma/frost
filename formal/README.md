@@ -738,8 +738,10 @@ The 32-byte `zero_cover_32` searches 40 frames with address `0x80000000` and
 both stream hints low. Both the zero request and write mask stay free so
 writes obey store credit.
 Its original 28-frame search found no witness. The cover still requires the
-upper zero record to pop during its own `GrantOp`; the deeper search is
-pending measurement.
+upper zero record to pop during its own `GrantOp`. BTOR reaches that condition
+at step 30 and successfully replays the trace. The experimental run measured
+719 seconds and a 1.47 GiB peak; a normal runner measurement is pending.
+The task allows 1,800 seconds, more than 2.2 times that experimental cost.
 
 | Task | Measured seconds | Peak GiB | Allowance seconds |
 | --- | --- | --- | --- |
@@ -764,8 +766,8 @@ CI budget fixture. The dedicated 195-minute CI
 job reserves 8,580 seconds for these tasks and 600 for setup: 9,180 seconds,
 below its 9,360-second budget at 80%. The four 32-byte inductions have
 allowances of 900, 180, 2,700 and 1,200 seconds. Their four cover tasks have
-allowances of 600, 600, 1,800 and 1,200 seconds. The 205-minute job reserves
-9,780 seconds including setup, below 9,840 seconds at 80%. The 32-byte covers
+allowances of 600, 1,800, 1,800 and 1,200 seconds. The 230-minute job reserves
+10,980 seconds including setup, below 11,040 seconds at 80%. The 32-byte covers
 reach the four scalar grant installations, an upper zero record installing
 its own grant, a non-store grant hitting its sector, full occupancy and a
 zero pair spanning slots 7 and 0. That width has no pending two-sector grant
@@ -781,8 +783,8 @@ invalidate on `store_twin_alloc` with 32-byte home lines, and snapshot-owner
 invariants cover those twins. The 64-byte behavior is unchanged because its
 twins cannot use look-ahead. The closed-cluster regression
 `cbo_zero_twin_waits_for_live_writeback` exercises the race. The matching
-four-stage 32-byte induction chain now uses eight records; its proof results
-and the new reset witnesses remain pending.
+four-stage 32-byte induction chain now passes with eight records. Its scalar
+reset witnesses also pass; the other cover measurements remain pending.
 
 `coherence_grant_history` composes the production L1D, home, store buffer,
 arrays, endpoints and links for directed grant histories. The L1D has eight

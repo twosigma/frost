@@ -136,7 +136,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant_line", "cover"): 600,
     ("coherence_l1d_grant_line", "cover_32"): 600,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
-    ("coherence_l1d_grant_line", "zero_cover_32"): 600,
+    ("coherence_l1d_grant_line", "zero_cover_32"): 1800,
     ("coherence_l1d_grant_line", "hit_cover"): 1800,
     ("coherence_l1d_grant_line", "hit_cover_32"): 1800,
     ("coherence_l1d_grant_line", "buffer_cover"): 1200,
@@ -8160,7 +8160,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     grant_shard_budgets = {
         "Coherence grant ownership": (4, 90),
         "Coherence grant line ownership": (8, 195),
-        "Coherence grant line ownership 32": (8, 205),
+        "Coherence grant line ownership 32": (8, 230),
         "Coherence grant histories": (6, 180),
         "Coherence grant ordering": (6, 180),
         "Coherence grant speculative": (6, 210),
@@ -16448,6 +16448,7 @@ def test_l1d_grant_line_induction_contract(suffix: str) -> None:
     if suffix:
         zero = configs["zero_cover_32"]
         assert "depth 40" in zero["[options]"]
+        assert zero["[engines]"] == ["btor btormc"]
         assert "connect -set i_address 32'h80000000" in zero["[script]"]
         assert not any(
             line.startswith(("connect -set i_write_mask ", "connect -set i_write_zero "))

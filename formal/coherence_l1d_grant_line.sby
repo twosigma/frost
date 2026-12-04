@@ -40,12 +40,19 @@ snapshot_prove_32: timeout 2700
 theorem: timeout 1200
 basic_covers: timeout 600
 twin_covers: timeout 600
-zero32_covers: timeout 600
+zero32_covers: timeout 1800
 hit_covers: timeout 1800
 buffer_covers: timeout 1200
 
 [engines]
-~snapshot: smtbmc boolector
+matches: smtbmc boolector
+owned: smtbmc boolector
+theorem: smtbmc boolector
+basic_covers: smtbmc boolector
+twin_covers: smtbmc boolector
+hit_covers: smtbmc boolector
+buffer_covers: smtbmc boolector
+zero32_covers: btor btormc
 # Check every base frame together and try the full induction window directly.
 snapshot: smtbmc boolector -- -t 0:5:5
 
