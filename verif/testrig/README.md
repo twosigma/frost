@@ -37,6 +37,7 @@ conformance bugs fixed for
 | [`sail_frost.json`](sail_frost.json) | FROST architectural settings with the development harness memory map |
 | `sail_frost_vlen128.json`, `sail_frost_vlen256.json`, `sail_frost_vlen512.json` | Overlays on `sail_frost.json` that turn on the vector unit (`V`, `Zvfh`, `Zvfhmin`, `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`, `Zvknha`, `Zvknhb`, `Zvkt`) at one vector length; they differ only in `V.vlen_exp` |
 | [`traces/`](traces/) | Saved counterexamples, replayed in CI |
+| [`traces/ssstateen.S`](traces/ssstateen.S) | Smstateen/Ssstateen reset, shared WARL fields and M/S/U access controls, with explicit expected-value and trap assertions |
 | [`sscofpmf/controls.S`](sscofpmf/controls.S) | Deterministic Sscofpmf delegation, controls and implemented HPM aliases, replayed with `--sscofpmf` in CI |
 
 Random Zcb, Zcmop, Zimop and Zihintntl traces use `--zcb 50` ([`compressed_mops.py`](compressed_mops.py)): full-width operands, Zcb loads and stores on two
@@ -47,6 +48,13 @@ Scalar cryptography traces use `--crypto 50`. The generator supplies full-width
 operands, source and destination aliases, dependencies, integer multiply and
 divide traffic, taken branches, and environment calls. `--seed` makes these
 traces reproducible. The Sail configuration enables Zbc and Zbkc.
+
+Smstateen and Ssstateen are enabled in the repository-owned Sail configuration,
+with H disabled and absent state fields read-only zero. Sail 0.16 does not
+model AIA, so its `mstateen0` mask lacks CSRIND/AIA/IMSIC. The saved
+`traces/ssstateen.S` exercises the common fields; `ssstateen_test` checks the
+full FROST mask and AIA controls. The pinned riscv-arch-test revision has no
+state-enable test sources.
 
 ## Running
 
@@ -615,7 +623,9 @@ Additional vector-extension behaviors are not compared against Sail 0.16:
   The `vec_fp_test` program covers `fli.h` with `VS = Off` on RTL and Spike.
 - `Zvkt` data-independent execution timing: Sail 0.16 is an instruction-level
   functional model and has no cycle counts, so TestRIG cannot observe timing.
-  Fixed-latency, operand-independent timing is covered outside TestRIG by
+  The [relational execution proofs](../../formal/operand_independence.md)
+  check completion and handshakes for independent operands, including FP
+  slide-one and off-head VMV.X.S, at VLEN 128/256/512. Directed comparisons also run outside TestRIG in
   `vec_integer_exec_v{128,256,512}`
   (`verif/cocotb_tests/vector/test_vec_integer_exec.py:zvkt_arithmetic_latency`),
   `vec_crypto_exec_v{128,256,512}`

@@ -24,6 +24,8 @@ Covers:
     concurrent flushes, plus port-4 handoff between u_head_mmu/u_vmu and
     off-head OV_RD0 (including ov_s2_cap_q capture across VMU contention) and
     CDB backpressure.
+  - Allocation-faulted crypto still completes at the ROB head while its
+    queue-space flag stays clear, including behind a full queue.
 """
 
 from typing import Any
@@ -233,6 +235,7 @@ class VecUnitBench:
             "i_alloc": 0,
             "i_alloc_tag": 0,
             "i_alloc_is_varith": 0,
+            "i_alloc_fault": 0,
             "i_alloc_is_vtox": 0,
             "i_alloc_is_vmem": 0,
             "i_alloc_is_vload": 0,
@@ -1306,4 +1309,99 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
     assert int(dut.o_idle.value) == 1
     dut._log.info(
         f"VLEN={b.vlen}: zero-bubble vmu_done handoff and varith-on-vmu_done block verified"
+    )
+
+
+@cocotb.test()
+async def test_faulted_crypto_head_completion_and_queue_pressure(dut: Any) -> None:
+    """A reserved crypto form completes without claiming a VIQ slot."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = VecUnitBench(dut)
+    await b.reset()
+    vtype32 = make_vtype(32)
+    # AES scalar-key group aliases its destination: dispatch records an
+    # exception, but the ROB still requires the head-service CDB completion.
+    fault_insn = 0xA7012877
+    b.set_state(i_head_tag=30, i_rob_empty=0, i_vl=4, i_vtype=vtype32, i_grant=0)
+    await b.tick(
+        i_alloc=1,
+        i_alloc_tag=30,
+        i_alloc_is_varith=1,
+        i_alloc_fault=1,
+        i_alloc_vtype=vtype32,
+        i_alloc_insn=fault_insn,
+    )
+    for _ in range(20):
+        s = await b.tick()
+        assert s["o_commit_hold"] == 0 and s["count"] == 0
+        if s["comp"]["valid"]:
+            break
+    else:
+        raise AssertionError("allocation-faulted crypto never completed at the head")
+    for _ in range(3):
+        s = await b.tick()
+        assert s["comp"]["valid"] and s["comp"]["tag"] == 30
+        assert s["comp"]["value"] == fault_insn
+        assert s["cpush_valid"] == 0 and s["count"] == 0
+    await b.tick(i_grant=1)
+    # Exceptions trap rather than retire into the vector queue.
+    await b.tick(i_flush_all=1, i_flush_spec=1, i_rob_empty=1)
+    await b.reset()
+
+    await b.write_vreg_splat(10, 0x0000006400000064, sew=64, tag=0)
+    await b.write_vreg_splat(11, 0x0000000700000007, sew=64, tag=1)
+    b.set_state(i_head_tag=0, i_rob_empty=0, i_vl=2, i_vtype=vtype32)
+    for tag in range(7):
+        await b.tick(
+            i_alloc=1,
+            i_alloc_tag=tag,
+            i_alloc_is_varith=1,
+            i_alloc_vtype=vtype32,
+            i_alloc_insn=enc_vdivu_vv(13, 10, 11),
+        )
+    await b.tick(
+        i_alloc=1,
+        i_alloc_tag=8,
+        i_alloc_is_varith=1,
+        i_alloc_vtype=vtype32,
+        i_alloc_insn=enc_vadd_vx(12, 12),
+    )
+    await b.tick(
+        i_alloc=1,
+        i_alloc_tag=9,
+        i_alloc_is_varith=1,
+        i_alloc_fault=1,
+        i_alloc_vtype=vtype32,
+        i_alloc_insn=fault_insn,
+    )
+    await b.tick(i_alloc=1, i_alloc_tag=10)
+    for tag in range(7):
+        await b.tick(i_commit_valid=1, i_commit_tag=tag, i_head_tag=tag + 1)
+    for _ in range(3):
+        await b.tick(i_head_tag=8)
+    s = await b.tick()
+    assert s["count"] >= 6 and s["o_commit_hold"] == 1, (
+        "the divide burst did not create queue pressure on an arithmetic head"
+    )
+    s = await b.tick(i_head_tag=9)
+    assert s["count"] >= 6 and s["o_commit_hold"] == 0, (
+        "allocation-faulted crypto waited for queue space"
+    )
+    s = await b.tick(i_head_tag=10)
+    assert s["count"] >= 6 and s["o_commit_hold"] == 0
+    # Once older execution drains, the faulted head must still complete.
+    b.set_state(i_head_tag=9)
+    for _ in range(3000):
+        s = await b.tick()
+        assert s["o_commit_hold"] == 0 and s["o_varith_commit"] == 0
+        if s["comp"]["valid"]:
+            assert s["comp"]["tag"] == 9 and s["comp"]["value"] == fault_insn
+            break
+    else:
+        raise AssertionError(
+            "faulted crypto lost head service after older work drained"
+        )
+    assert s["count"] == 0 and s["cpush_valid"] == 0
+    dut._log.info(
+        f"VLEN={b.vlen}: faulted crypto completed at the head and bypassed queue pressure"
     )

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_link_link_credit2_bmc]": {
+    "seconds": 165.31,
+    "source": "ci-46807564232"
+  }
+}

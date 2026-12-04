@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[backing_btb_size_select_four_way]": {
+    "seconds": 4.5,
+    "source": "recorded-local"
+  }
+}

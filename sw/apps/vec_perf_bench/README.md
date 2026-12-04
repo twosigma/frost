@@ -23,7 +23,7 @@ spill are superseded. Retain the corrected historical counts and workload
 coverage when adding future cases. A new workload must pass without adding
 an exception. The baseline stores only the per-width counts consumed by the gate.
 
-The list currently retains 104 pairs: 40, 33 and 31 at the three widths.
+The list currently retains 95 pairs: 37, 30 and 28 at the three widths.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
 against 152 scalar cycles and left the list. The single-group SHA-256 transfer
 path also removes `sha256_block_64` at all three widths. The historical
@@ -33,6 +33,9 @@ At VLEN 256, both 16-bit dot products (337/384 and 314/357), 256-byte
 memcpy (186/189) and 256-byte memset (133/152) also leave the list.
 At VLEN 512, the i32 dot product (384/393), widening-accumulate i32 dot
 product (364/376), 256-byte memcpy (186/189) and i32 add (383/466) also win.
+The string front ends also remove `memcmp_first_256`, `strlen_empty`, and
+`strcpy_empty` at all three widths by checking the first byte before vector
+configuration.
 
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default
@@ -63,8 +66,25 @@ strided copies; integer sum and maximum; FP32 saxpy and FP64 axpy; FP32 GEMV
 and small GEMM; softmax and layer normalization; popcount; and AES, GHASH,
 GCM, and SHA-256. The string, dot, and crypto routines use the implementations
 from `vec_string`, `vec_dot_int`, `vec_dot_fp`, and `vec_crypto`. The performance
-suite calls these kernels directly; their exhaustive correctness programs
-remain separate.
+suite uses scalar first-byte checks and shares the bulk string routines with
+the correctness program. The callable assembly symbols also perform those
+checks for callers without the header. Exhaustive correctness programs for
+the other kernels remain separate.
+
+The DDR benchmark linker places new string entries and callbacks in
+`.text.vstr_early` after the original code and data. Original string code and
+callback slots remain allocated; weak callback aliases redirect dispatch to
+the new entries. All other code and data retain their original addresses,
+including the global pointer, stack top, and heap bounds. The appended code
+uses the bottom of the DDR stack reservation; a linker assertion leaves at
+least 64 KiB for the stack. The comparison, empty-length, and copy return paths each fit within one
+64-byte fetch line.
+
+Compare a reference image and a candidate with
+`python3 sw/apps/vec_perf_bench/check_layout.py main.elf candidate.elf` inside
+the repository container. It checks every original non-string symbol's address
+and size, the retained string slots, and the bytes of every non-string function
+except `bench_workloads`, whose string function-pointer relocations change.
 
 Scalar C is compiled at `-O2`, with automatic vectorization disabled and no
 forced loop unrolling. Its inputs and accumulators are ordinary objects, not volatile

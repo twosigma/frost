@@ -3,31 +3,55 @@
 # The datapath and the engine are abstracted (arbitrary results, arbitrary
 # engine latency); fp_fma_pipe_equiv checks the arithmetic.
 [tasks]
-prove
-cover
+prove abs
+cover abs
+real_bmc real
+real_cover real
 
 [options]
 prove: mode prove
 prove: depth 12
 cover: mode cover
 cover: depth 32
+real_bmc: mode bmc
+real_bmc: depth 16
+real_bmc: aigsmt boolector
+real_cover: mode cover
+real_cover: depth 16
+real_cover: vcd_sim on
 
 [engines]
-smtbmc boolector
+abs: smtbmc boolector
+real_bmc: abc bmc3
+real_cover: btor btormc
 
 [script]
 read -formal -sv riscv_pkg.sv
 read -formal -sv sdp_dist_ram.sv
-read -formal -sv fp_shim.sv
+real: read -sv -D SYNTHESIS dsp_tiled_multiplier_unsigned.sv fp_engine.sv
+real: read -sv fp_div_unit.sv
+abs: read -formal -sv fp_shim.sv
+real: read -formal -sv -D FP_SHIM_REAL_ENGINES fp_shim.sv
 chparam -set PIPELINE 1 -set LAUNCH_SQUASH 1 fp_shim
 hierarchy -top fp_shim
 script free_undefined.ys
 prep -top fp_shim
-select -assert-count 38 t:$check r:FLAVOR=assert %i
-select -assert-count 10 t:$check r:FLAVOR=cover %i
+abs: select -assert-count 38 t:$check r:FLAVOR=assert %i
+abs: select -assert-count 12 t:$check r:FLAVOR=cover %i
+real: select -assert-count 42 t:$check r:FLAVOR=assert %i
+real: select -assert-count 16 t:$check r:FLAVOR=cover %i
+real_bmc: memory_map -keepdc
+real_bmc: opt -keepdc
+real_bmc: techmap
+real_bmc: opt -fast -keepdc
+real_bmc: setundef -anyseq
+real_bmc: opt_clean
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv
 free_undefined.ys

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[axi_coherent_bridge_prove]": {
+    "seconds": 152.93,
+    "source": "ci-46807564232"
+  }
+}

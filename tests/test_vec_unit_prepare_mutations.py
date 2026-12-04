@@ -24,6 +24,8 @@ import pytest
 
 from sby_config import stage_proof
 
+MUTATION_TIMEOUT_S = 5400
+
 ROOT = Path(__file__).resolve().parents[1]
 # The SMT engine needs up to about 2,200 seconds to find group_sources and
 # about 650 for aux_release; each run has more than twice that.

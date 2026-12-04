@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_irq_bmc]": {
+    "seconds": 8.83,
+    "source": "ci-46098319719"
+  }
+}

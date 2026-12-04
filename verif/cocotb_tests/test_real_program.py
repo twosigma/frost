@@ -51,6 +51,7 @@ from typing import Any, TextIO
 from config import XLEN
 from real_program_limits import real_program_cycle_limit
 from cocotb_tests.calibration_trace import CalibrationTrace
+from cocotb_tests.capture_service import CaptureServiceMonitor
 from cocotb_tests.cpu_structs import (
     COMMIT_FIELDS,
     FROM_EX_FIELDS,
@@ -2031,6 +2032,9 @@ class OddHalfwordPredictionCoverage:
             "f1_btb_ok": f"{stage}.f1_btb_ok",
             "f1_btb_fault": f"{stage}.f1_btb_fault",
             "f1_false_btb": f"{stage}.f1_false_btb",
+            "f1_short_win": f"{stage}.f1_short_win",
+            "f1_fault0_eff": f"{stage}.f1_fault0_eff",
+            "f1_resteer": f"{stage}.f1_resteer",
             "f0_span_fault_veto": f"{stage}.f0_span_fault_veto",
             "f1_span_tail_fault": f"{stage}.f1_span_tail_fault",
             "f1_ras_restore_comb": f"{stage}.f1_ras_restore_comb",
@@ -2054,6 +2058,7 @@ class OddHalfwordPredictionCoverage:
         self.odd_slot1_native_call = 0
         self.even_to_odd_plus4_native_target = 0
         self.fault_vetoed_btb_pred = 0
+        self.short_window_vetoes = 0
         self.stale_pending_drops = 0
         self._armed_odd_target: int | None = None
         self._expect_ras_restore_q = False
@@ -2104,8 +2109,32 @@ class OddHalfwordPredictionCoverage:
                     "faulted slot-1 packet carried a taken BTB prediction"
                 )
 
+            # A short window (the last word of a fetch line) vetoes fast-BTB
+            # predictions into word 1 through f1_btb_fault; that word is valid
+            # code and the next window does not fault, so F0 may update the RAS
+            # for the next window. Only a word-0 fault is a real fault there.
+            short_only = _read_bool(s["f1_short_win"]) and not _read_bool(
+                s["f1_fault0_eff"]
+            )
+            if (
+                _read_bool(s["f1_false_btb"])
+                and _read_bool(s["f1_btb_fault"])
+                and short_only
+            ):
+                if _read_bool(s["f1_resteer"]):
+                    assert _read_bool(s["f1_ras_restore_comb"]), (
+                        "short-window BTB veto resteered without a RAS restore"
+                    )
+                    assert not _read_bool(s["ras_push"]) and not _read_bool(
+                        s["ras_pop"]
+                    ), "short-window BTB veto resteer updated the RAS"
+                self.short_window_vetoes += 1
             fault_veto = (
-                (_read_bool(s["f1_false_btb"]) and _read_bool(s["f1_btb_fault"]))
+                (
+                    _read_bool(s["f1_false_btb"])
+                    and _read_bool(s["f1_btb_fault"])
+                    and not short_only
+                )
                 or _read_bool(s["f1_span_tail_fault"])
                 or (f0_fire and _read_bool(s["f0_span_fault_veto"]))
             )
@@ -2136,6 +2165,7 @@ class OddHalfwordPredictionCoverage:
             f"odd_slot1_native_call={self.odd_slot1_native_call}, "
             f"even_to_odd_plus4_native_target={self.even_to_odd_plus4_native_target}, "
             f"fault_vetoed_btb_pred={self.fault_vetoed_btb_pred}, "
+            f"short_window_vetoes={self.short_window_vetoes}, "
             f"stale_pending_drops={self.stale_pending_drops}"
         )
         assert self.odd_slot1_native_btb > 0, (
@@ -3195,6 +3225,11 @@ async def run_until_complete(
     coremark_retire_slot2_pc_sig = None
     # The performance model's calibration trace (calibration_trace.py), None
     # unless FROST_CALIBRATION_TRACE_PATH asks for this run.
+    capture_service = (
+        CaptureServiceMonitor(dut, app_name, _load_symbol_machine_code)
+        if os.environ.get("FROST_CAPTURE_SERVICE_CHECK") == "1"
+        else None
+    )
     calibration = CalibrationTrace.from_environment(
         dut,
         app_name=app_name,
@@ -5029,6 +5064,8 @@ async def run_until_complete(
                         f"a0_tag={_read_int(rat_a0_tag_sig)}"
                     )
 
+        if capture_service is not None:
+            capture_service.sample(cycle)
         if calibration is not None:
             calibration.sample(cycle)
 
@@ -5720,6 +5757,8 @@ async def run_until_complete(
         )
     if calibration is not None:
         calibration.finish(uart_monitor.get_output())
+    if capture_service is not None:
+        capture_service.finish()
 
 
 async def run_uart_echo_interaction(
@@ -5842,6 +5881,13 @@ async def test_real_program(dut: Any) -> None:
             )
         )
 
+    latency_watch = None
+    if os.environ.get("FROST_VEC_IRQ_LATENCY") == "1":
+        from cocotb_tests.vec_irq_latency import VectorIrqLatency
+
+        latency_watch = VectorIrqLatency(dut, cpu_clock(dut), app_name)
+        cocotb.start_soon(latency_watch.run())
+
     # Optional trap and MRET hang diagnostics.
     if os.environ.get("FROST_WEDGE_MONITOR") == "1":
         cocotb.start_soon(wedge_monitor(dut, uart_monitor))
@@ -5924,7 +5970,9 @@ async def test_real_program(dut: Any) -> None:
     if app_name == "vec_crypto_irq_test":
         from cocotb_tests.vector.crypto_irq_watch import CryptoIrqWatch
 
-        crypto_watch = CryptoIrqWatch(dut)
+        crypto_watch = CryptoIrqWatch(
+            dut, _load_symbol_ranges(list(CryptoIrqWatch.GATE_NAMES), app_name)
+        )
         cocotb.start_soon(crypto_watch.run())
 
     # The architecture-test runner names the low-BRAM bytes that hold the
@@ -6054,6 +6102,8 @@ async def test_real_program(dut: Any) -> None:
         if cmo_watch is not None:
             cmo_watch.verify()
 
+    if latency_watch is not None:
+        latency_watch.verify()
     uart_monitor.stop()
     if line_monitor is not None:
         line_monitor.stop()

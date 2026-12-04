@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[reservation_station_bmc]": {
+    "seconds": 69.08,
+    "source": "ci-46807564232"
+  }
+}

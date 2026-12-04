@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pc_tage_events_pc_tage_events_cover]": {
+    "seconds": 1.17,
+    "source": "ci-46098319719"
+  }
+}

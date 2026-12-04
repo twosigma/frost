@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cdc_mailbox_cover]": {
+    "seconds": 9.6,
+    "source": "ci-46807564232"
+  }
+}

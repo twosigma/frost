@@ -5,10 +5,14 @@ coh_atomic_pair_prove arm_pair
 coh_atomic_pair_wide_prove arm_pair arm_pair_wide
 coh_c_payload_prove payload
 coh_c_payload_wide_prove payload payload_wide
-coh_arbiter_prove arbiter
-coh_arbiter24_prove arbiter large_arbiter
-coh_arbiter_held_prove arbiter large_arbiter held_arbiter
+coh_arbiter_prove arbiter arb_std
+coh_arbiter_cover arbiter arb_std covers
+coh_arbiter24_prove arbiter large_arbiter arb_std
+coh_arbiter24_cover arbiter large_arbiter arb_std covers
+coh_arbiter_held_prove arbiter large_arbiter held_arbiter arb_std
+coh_arbiter_held_cover arbiter large_arbiter held_arbiter arb_std covers
 coh_arbiter_bypass_prove arbiter large_arbiter held_arbiter bypass_arbiter
+coh_arbiter_bypass_cover arbiter large_arbiter held_arbiter bypass_arbiter covers
 coh_reader_prove reader early
 coh_reader_cover reader early covers
 coh_reader_slot1_prove reader early slot1
@@ -18,8 +22,11 @@ coh_ptw_reader_cover reader early ptw covers
 coh_ptw_reader_slot1_prove reader early ptw slot1
 coh_ptw_reader_slot1_cover reader early ptw slot1 covers
 coh_reader_late_prove reader
+coh_reader_late_cover reader covers
 coh_ingress_prove reader dma
+coh_ingress_cover reader dma covers
 coh_atomic_guard_prove guard
+coh_atomic_guard_sources_prove guard guard_sources
 coh_read_flags_prove flags
 coh_read_select_prove select
 coh_read_select64_prove select wide
@@ -90,7 +97,10 @@ arbiter: hierarchy -top coherence_d_arbiter
 arbiter: script free_undefined.ys
 arbiter: prep -top coherence_d_arbiter
 coh_arbiter_prove: select -assert-count 18 t:$check r:FLAVOR=assert %i
+coh_arbiter_cover: select -assert-count 18 t:$check r:FLAVOR=assert %i
 large_arbiter: select -assert-count 39 t:$check r:FLAVOR=assert %i
+arb_std: select -assert-count 3 t:$check r:FLAVOR=cover %i
+bypass_arbiter: select -assert-count 5 t:$check r:FLAVOR=cover %i
 dma: chparam -set SOURCE 2 -set PORT_CLASS 3 -set ID_BITS 4 coherence_line_bridge
 early: chparam -set EARLY_RESPONSE 1 coherence_line_bridge
 slot1: chparam -set SLOT 1 coherence_line_bridge
@@ -98,6 +108,7 @@ ptw: chparam -set PORT_CLASS 2 coherence_line_bridge
 reader: hierarchy -top coherence_line_bridge
 reader: script free_undefined.ys
 reader: prep -top coherence_line_bridge
+guard_sources: chparam -set ENTRY_SOURCES 7 coherent_atomic_guard
 guard: hierarchy -top coherent_atomic_guard
 guard: script free_undefined.ys
 guard: prep -top coherent_atomic_guard
@@ -145,7 +156,7 @@ coh_miss_credit3_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
 coh_miss_credit4_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
 coh_miss_credit8_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
 reader: select -assert-count 24 t:$check r:FLAVOR=assert %i
-reader: select -assert-count 9 t:$check r:FLAVOR=cover %i
+reader: select -assert-count 10 t:$check r:FLAVOR=cover %i
 guard: select -assert-count 12 t:$check r:FLAVOR=assert %i
 guard: select -assert-count 2 t:$check r:FLAVOR=cover %i
 select: select -assert-count 4 t:$check r:FLAVOR=assert %i

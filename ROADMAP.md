@@ -11,11 +11,11 @@ the RVA23U64 user profile and every RVA23S64 supervisor extension except H.
 status of each extension, and the fast suite checks it against the X3 build,
 its device tree and the test configurations.
 
-Ssstateen, the supervisor state-enable registers with their machine-level
-controls, is the one mandatory extension outside H still to add. After it,
-qualifying the profile needs wider floating-point and vector test coverage,
-tests of the privilege and profile properties, and evidence that the Zkt and
-Zvkt instructions take the same time for all data.
+All mandatory RVA23 extensions outside H are implemented. Qualifying the
+profile needs wider floating-point and vector test coverage,
+tests of the privilege and profile properties, and whole-core dependent-use
+qualification for Zkt and Zvkt. The [execution-unit proofs](formal/operand_independence.md)
+check operand-independent completion and local scheduling interfaces.
 
 Next, improve the vector memory path before adding the second hart.
 
@@ -28,11 +28,11 @@ Svpbmt: a platform with devices that have read side effects outside the physical
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
 
-Vector memory path: planned work adds a filter so vector requests over the
-coherent DMA port skip the L1D probe when the L1D cannot hold the line, prefetch training on
-vector reads, full-line writes from vector stores, and faster sector issue
-in `vec_vmu` beyond the concurrent-context and request-queue work in John
-Goodacre's vector performance study.
+Vector memory path: plan faster sector issue in `vec_vmu`, paired 64-byte
+line transfers, full-line store allocation without fetching old data, a
+read-only L1D probe filter, and prefetch training on vector reads. The
+[design study](docs/vector_memory_next.md) describes the prerequisite context,
+preparation and translation changes and the checks for each step.
 
 ## SMP
 
@@ -118,6 +118,35 @@ Next, extend the proofs and reach the uncovered schedules below.
 Evaluate optional whole-SoC control-signal toggle coverage using the
 [coverage report](tests/README.md#coverage) before extending its CI use.
 
+The unbounded L1D grant-ownership proofs (`coherence_l1d_grant`,
+`coherence_l1d_grant_line`) have home-side atomic/probe serialization proved
+by `coherence_home_serial` for all eight legal request identities: no
+same-address probe after an accepted atomic GrantM until release, and a
+checked SC's read probe keeps its identity. Reset covers exercise both rules
+for every identity. The `coherence_l1d_home` composition also proves the
+same-sector SC/write-back exclusion with eight L1D endpoints, stream
+prefetching, `cbo.zero` and full-line stores enabled together, extending the
+one-endpoint `coherence_sc_wa` result. Its staged induction discharges all
+sixteen original home premises at directly connected L1D inputs and proves
+the home's own four input contracts. It uses one-way caches, 64-byte home
+lines, three home completions, two engines and two fills. Reset covers reach
+SC grants, checked-SC probes, both write-back acknowledgement paths and all
+eight live endpoints. Composition through delayed links remains open, as do
+CPU-side contracts, four-way replacement and 32-byte home lines in this
+composed home proof.
+
+The earlier 32-byte home-line snapshot induction failure at `p_snap_op_wb_2`
+was a reset-reachable bug in `coherence_l1d` (`look_snapshot_valid_q` and
+`look_valid_q` were not invalidated on `store_twin_alloc`, letting look-ahead
+select a `cbo.zero` twin using stale conflict bits behind a live write-back).
+It is fixed for 32-byte home lines while leaving 64-byte builds unchanged,
+covered by the `cbo_zero_twin_waits_for_live_writeback` regression in
+`verif/cocotb_tests/cache/test_coherence_cbo_zero.py`, and closed by the
+32-byte unbounded induction chain (`owned_prove_32`, `snapshot_prove_32`,
+`prove_32`) in `formal/coherence_l1d_grant_line.sby` (the same eight-endpoint,
+one-way standalone geometry without four-way replacement, delayed links or
+home composition).
+
 Unbounded proofs of the remaining eight-endpoint L1D control checks,
 including the hit path's slot and answer checks and the prefetch acquisition
 window checks, need more endpoint protocol lemmas, such as that a failing or
@@ -171,8 +200,9 @@ them without `opt`: `coherence_read_capture.sby`) run a plain `memory_map`.
 Planned: `-keepdc` in those files, re-measured.
 `rs_payload_twin.sby` starts both copies from a zero state; `immu_bare.sby`
 runs `opt -purge`; the store-home BMCs run `peepopt`, and both its compact
-covers and `coherence_sc_wa.sby`'s covers run `abc` and
-`opt -keepdc -mux_bool -fine`, which merges equal multiplexer output bits;
+covers, `coherence_sc_wa.sby`'s covers and the grant history's pending cover
+run `abc` and `opt -keepdc -mux_bool -fine`, which merges equal multiplexer
+output bits;
 the load-queue capture checks run `abc` after cutting every flip-flop; and
 the AXI bridge's partitions map their assertions with a file of their own. In
 files named above, the L1D conflict proofs run `opt -full` and `sat` after
@@ -284,12 +314,15 @@ and arithmetic in Linux workloads.
 
 1. Stores. Taking ownership of a single 32-byte sector without fetching its
    64-byte home line would still need per-sector L2 validity tracking.
-   Hiding store-miss latency is still open. A first version checked the
+   Hiding store-miss latency is not planned. A first version checked the
    next store record's sector on the hit port while the head record
    installed, and gave a record that would miss the look-ahead turn first.
-   It gained much less than estimated and made the target clock harder to
-   meet, so it was not merged; a lighter version may still be worth
-   building.
+   A lighter version reserved one extra look-ahead turn only when an
+   ordinary head store completed with another record waiting. Neither gave
+   a consistent gain on the store benchmarks, the lighter one changed no
+   cycle count on the current set, and both made the target clock harder
+   to meet. Revisit only if a workload spends a large share of its time
+   waiting on store misses.
 2. Data translation. On a miss in both the DTLB and the S1 4 KiB translation
    cache, the shared 2,048-entry second-level TLB waits for
    S1 to report the miss; starting that lookup on the bypass miss whenever the
@@ -312,10 +345,11 @@ and arithmetic in Linux workloads.
 6. Integer multiply and divide. Use instruction traces to evaluate lower
    latency for dependent operations.
 7. Load queue depth. DDR latency dominates many Linux workloads. The memory
-   reservation station and load queue each have eight entries. A proposed
-   16-entry memory reservation station (`MemRsDepth = 16`) uses a balanced
-   two-level pick, with selection depth growing only with the logarithm of
-   the entry count. Evaluate this design only where workload counters show
+   reservation station and load queue each have eight entries. A 16-entry
+   memory reservation station (`MemRsDepth = 16`) with a balanced two-level
+   pick removed every full-station cycle in CoreMark but made CoreMark
+   slower, so the eight-entry station stays. Revisit a deeper station once
+   that slowdown is explained, and only where workload counters show
    queue-capacity pressure.
 8. Streaming loads. The load queue and the L1D track eight cached loads, so
    their demand requests for a sequential stream of 8-byte loads cover only
@@ -400,8 +434,8 @@ and the two ALUs.
   memory such as UltraRAM so that refresh traffic stays off DDR, with a
   clock-domain crossing from the SoC clock to the pixel clock. It needs a
   board or bridge board with an HDMI output.
-- Enough timing margin at 322.265625 MHz that a single default placement
-  meets timing. Changes held for that work:
+- Preserve implementation margin as the default configuration evolves. Changes
+  held for that work:
   - Revisit the path from the coherence completion endpoint's registered
     phase to the L1 data cache's read-wait flags when working on this
     clock target.

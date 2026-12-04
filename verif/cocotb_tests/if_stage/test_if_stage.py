@@ -364,6 +364,66 @@ async def test_zero_cycle_empty_bypass_native_pair(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_short_line_end_window_does_not_emit_unused_word(dut: Any) -> None:
+    """A line-end window emits its one native instruction and waits for word 1."""
+    pc = BASE_PC + 28
+    mem = _SimpleFetchMem({pc: ADD_INSTR_A, pc + 4: ADD_INSTR_B, pc + 8: ADD_INSTR_C})
+    await _reset_dut(dut, boot_addr=pc)
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == pc + 4
+    s1 = _read_packet(dut)
+    assert s1["sel_nop"] is False and s1["program_counter"] == pc
+    assert s1["effective_instr"] == ADD_INSTR_A
+    assert _read_packet(dut, slot2=True)["sel_nop"] is True
+
+    mem.capture_request(dut)
+    await _step(dut)
+    mem.present(dut)
+    await _settle()
+    s1, s2 = _read_packet(dut), _read_packet(dut, slot2=True)
+    assert s1["sel_nop"] is False and s1["program_counter"] == pc + 4
+    assert s1["effective_instr"] == ADD_INSTR_B
+    assert s2["sel_nop"] is False and s2["program_counter"] == pc + 8
+    assert s2["effective_instr"] == ADD_INSTR_C
+
+
+@cocotb.test()
+@cocotb.parametrize(start_offset=(0, 2))
+async def test_short_line_end_window_carries_native_across_line(
+    dut: Any, start_offset: int
+) -> None:
+    """One or two arriving parcels cannot emit an instruction ending on the next line."""
+    pc = BASE_PC + 28
+    mem = _SimpleFetchMem(
+        {
+            pc: _word(lo=COMPRESSED_NOP, hi=ADD_INSTR_A & 0xFFFF),
+            pc + 4: _word(lo=ADD_INSTR_A >> 16, hi=COMPRESSED_ADDIW),
+            pc + 8: ADD_INSTR_B,
+        }
+    )
+    await _reset_dut(dut, boot_addr=pc + start_offset)
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == pc + 4
+    s1 = _read_packet(dut)
+    assert s1["sel_nop"] is bool(start_offset)
+    if not start_offset:
+        assert s1["program_counter"] == pc
+        assert s1["sel_compressed"] is True
+        assert s1["raw_parcel"] == COMPRESSED_NOP
+    assert _read_packet(dut, slot2=True)["sel_nop"] is True
+
+    mem.capture_request(dut)
+    await _step(dut)
+    mem.present(dut)
+    await _settle()
+    s1, s2 = _read_packet(dut), _read_packet(dut, slot2=True)
+    assert s1["sel_nop"] is False and s1["program_counter"] == pc + 2
+    assert s1["effective_instr"] == ADD_INSTR_A
+    assert s2["sel_nop"] is False and s2["program_counter"] == pc + 6
+    assert s2["effective_instr"] == COMPRESSED_ADDIW_EXPANDED
+
+
+@cocotb.test()
 async def test_compressed_four_parcel_window_and_queue_draining(dut: Any) -> None:
     """Four 16-bit parcels bypass the first pair and drain the second pair from the queue."""
     w0 = _word(lo=COMPRESSED_ADDIW, hi=COMPRESSED_NOP)

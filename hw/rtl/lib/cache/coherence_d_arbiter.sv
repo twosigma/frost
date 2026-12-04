@@ -156,27 +156,32 @@ module coherence_d_arbiter #(
   logic sim_reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
 `endif
+  for (genvar port_idx = 0; port_idx < PORTS; port_idx++) begin : gen_control_later
+    always_ff @(posedge i_clk)
+      if (sim_reset_seen_q && !i_rst)
+        p_control_later : assert (later_q[port_idx] == (port_idx >= int'(next_q)));
+  end
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst && selected_q && i_valid[selected_port_q])
-      assert (o_payload == i_payload[selected_port_q]);
+      p_control_payload : assert (o_payload == i_payload[selected_port_q]);
     if (sim_reset_seen_q && !i_rst) begin
+      p_control_mask :
       assert (selected_ports_q == (selected_q ? PORTS'(1) << selected_port_q : PORTS'(0)));
       p_valid_select :
       assert (o_valid == (bypass_active ? found :
           (selected_q && (HOLD_VALID || i_valid[selected_port_q]))));
-      for (int port_idx = 0; port_idx < PORTS; port_idx++)
-      assert (later_q[port_idx] == (port_idx >= int'(next_q)));
       if (found)
+        p_control_pick :
         assert (pick_ports == PORTS'(1) << pick && pick_payload == i_payload[pick]);
-        else assert (pick_ports == '0);
+        else p_control_empty : assert (pick_ports == '0);
     end
   end
 `endif
 `ifdef COHERENCE_HOME_CONTROL
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
-      assert (int'(selected_port_q) < PORTS && int'(next_q) < PORTS);
-      if (!i_service_stop && selected_q) assert (i_valid[selected_port_q]);
+      p_control_indices : assert (int'(selected_port_q) < PORTS && int'(next_q) < PORTS);
+      if (!i_service_stop && selected_q) p_control_live : assert (i_valid[selected_port_q]);
     end
   end
 `endif
@@ -222,8 +227,25 @@ module coherence_d_arbiter #(
       if ($past(selected_q) && selected_q) assert (selected_port_q == $past(selected_port_q));
       assert ($onehot0(o_ready));
       assert ((|(i_valid & o_ready)) == (o_valid && i_ready));
+`ifndef COHERENCE_ARBITER_COMPOSED
+      c_arbiter_stall_and_wrap :
+      cover ($past(o_valid && !i_ready) && o_valid && i_ready && !after_next && next_q != '0);
+      c_arbiter_grant_selected : cover (selected_q && o_valid && i_ready);
+      c_arbiter_multi_port_contention : cover (($countones(i_valid) >= 2) && o_valid && i_ready);
+`endif
     end
   end
+`ifndef COHERENCE_ARBITER_COMPOSED
+  if (BYPASS_IDLE) begin : gen_bypass_idle_covers
+    always_ff @(posedge i_clk) begin
+      if (f_past_valid && !i_rst && !$past(i_rst)) begin
+        c_arbiter_bypass_direct : cover (bypass_active && found && i_ready);
+        c_arbiter_bypass_stall_to_hold :
+        cover ($past(bypass_active && found && !i_ready) && selected_q && o_valid);
+      end
+    end
+  end
+`endif
 `endif
 `endif
 `ifdef COH_MAINT_OWNED

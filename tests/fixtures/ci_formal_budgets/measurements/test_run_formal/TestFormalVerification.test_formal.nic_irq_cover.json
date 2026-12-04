@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_irq_cover]": {
+    "seconds": 1.89,
+    "source": "ci-46098319719"
+  }
+}

@@ -77,14 +77,8 @@ module vec_hold_rows_formal #(
   (* anyseq *) logic [V-1:0] v_free, v_retire, v_rng;
   // A range can change before publication and between allocations.
   (* anyseq *) logic [V-1:0] rng_v0, rng_v1;
-  // Four pages, built narrow so the high address bits are constant zero.
-  (* anyseq *) logic [V-1:0][1:0] rng_p0n, rng_p1n;
-  logic [V-1:0][PW-1:0] rng_p0, rng_p1;
-  always_comb
-    for (int t = 0; t < V; t++) begin
-      rng_p0[t] = PW'(rng_p0n[t]);
-      rng_p1[t] = PW'(rng_p1n[t]);
-    end
+  // Full-width physical page numbers exercise all upper PPN compare bits.
+  (* anyseq *) logic [V-1:0][PW-1:0] rng_p0, rng_p1;
   (* anyseq *) logic [V-1:0][6:0] rng_lo0, rng_hi0, rng_lo1, rng_hi1;
   (* anyseq *) logic [1:0] head_step;
   // Address updates: one per cycle through the update port, any subset at
@@ -101,12 +95,22 @@ module vec_hold_rows_formal #(
     upd_idx = '0;
     for (int i = 0; i < D; i++) if (upd_mask[i]) upd_idx = IW'(i);
   end
-  (* anyconst *)logic [D-1:0][  13:0] addr_n;
+  // Full-width scalar addresses and sizes: free before i_addr_valid rises and
+  // across free/reallocate reuse, then held fixed from the update edge while valid.
+  (* anyseq *) logic [D-1:0][PA-1:0] addr_in;
+  (* anyseq *) logic [D-1:0][1:0] size_in;
+  logic [D-1:0][PA-1:0] addr_q;
+  logic [D-1:0][1:0] size_q;
   logic [D-1:0][PA-1:0] addr_c;
-  always_comb for (int i = 0; i < D; i++) addr_c[i] = PA'(addr_n[i]);
-  (* anyconst *) logic [D-1:0][1:0] size_c;
-  wire [PA-1:0] upd_addr = addr_c[upd_idx];
-  wire [1:0] upd_size = size_c[upd_idx];
+  logic [D-1:0][1:0] size_c;
+  logic [D-1:0] s_valid, s_atomic, s_block, s_ak, s_valid_p, s_ak_p, s_ak_pp;
+  always_comb
+    for (int i = 0; i < D; i++) begin
+      addr_c[i] = (s_valid[i] && s_ak[i]) ? addr_q[i] : addr_in[i];
+      size_c[i] = (s_valid[i] && s_ak[i]) ? size_q[i] : size_in[i];
+    end
+  wire [PA-1:0] upd_addr = addr_in[upd_idx];
+  wire [1:0] upd_size = size_in[upd_idx];
 
   // NC/IO classification arrives with the address, just as in both scalar queues.
   (* anyconst *) logic [D-1:0] mmio_c;
@@ -114,7 +118,6 @@ module vec_hold_rows_formal #(
 
   // Ghost state
   logic [7:0] gseq, gh;
-  logic [D-1:0] s_valid, s_atomic, s_block, s_ak, s_valid_p, s_ak_p, s_ak_pp;
   logic [D-1:0][7:0] s_seq;
   logic [V-1:0] v_live, v_ret, v_known, v_known_p;
   // A table entry the last flush removed, live for its cleanup cycle.
@@ -155,7 +158,9 @@ module vec_hold_rows_formal #(
       end
       assume (8'(gh + head_step) <= gseq);
       if (!DIRECT_ADDR) assume ($onehot0(upd_mask));
-      for (int i = 0; i < D; i++) if (upd_mask[i]) assume (s_valid[i] && !s_ak[i]);
+      for (int i = 0; i < D; i++) begin
+        if (upd_mask[i]) assume (s_valid[i] && !s_ak[i]);
+      end
     end
   end
 
@@ -188,6 +193,8 @@ module vec_hold_rows_formal #(
         end else if (upd_mask[i]) begin
           s_ak[i]   <= 1'b1;
           s_mmio[i] <= mmio_c[i];
+          addr_q[i] <= addr_in[i];
+          size_q[i] <= size_in[i];
         end
       end
       for (int t = 0; t < V; t++) begin
@@ -248,8 +255,8 @@ module vec_hold_rows_formal #(
               {
                 rng_v0[t],
                 rng_v1[t],
-                rng_p0n[t],
-                rng_p1n[t],
+                rng_p0[t],
+                rng_p1[t],
                 rng_lo0[t],
                 rng_hi0[t],
                 rng_lo1[t],
@@ -334,10 +341,14 @@ module vec_hold_rows_formal #(
                                    input logic [6:0] lo, input logic [6:0] hi);
     logic [PA-1:0] a_start, a_end, r_start, r_end;
     a_start = block_access ? a - (a % 64) : a;
-    a_end   = block_access ? a_start + 63 : a + PA'((1 << sz) - 1);
+    a_end = block_access ? a_start + 63 : a + PA'((1 << sz) - 1);
     r_start = {p, lo, 5'd0};
-    r_end   = {p, hi, 5'd31};
-    seg_hit = v && a_start <= r_end && a_end >= r_start;
+    r_end = {p, hi, 5'd31};
+    // Raw AGU addresses can wrap modulo 2^PA (e.g. a faulting size-8 access at
+    // the top of PA); the touched byte set is then [a_start, max_PA] U [0, a_end].
+    seg_hit = v && ((a_start <= a_end) ?
+                    ((a_start <= r_end) && (a_end >= r_start)) :
+                    ((a_start <= r_end) || (a_end >= r_start)));
   endfunction
 
   logic [D-1:0][V-1:0] older, cause, cause_settled;
@@ -393,17 +404,35 @@ module vec_hold_rows_formal #(
   end
   logic freed_known_q = 1'b0;
   logic [6:0] freed_lo_q;
+  logic s_freed_addr_valid_q = 1'b0;
+  logic [PA-1:0] s_freed_addr_q;
   always_ff @(posedge i_clk) begin
-    if (rst) freed_known_q <= 1'b0;
-    else if (v_free[0] && v_known[0]) begin
-      freed_known_q <= 1'b1;
-      freed_lo_q <= rng_lo0[0];
+    if (rst) begin
+      freed_known_q <= 1'b0;
+      s_freed_addr_valid_q <= 1'b0;
+    end else begin
+      if (v_free[0] && v_known[0]) begin
+        freed_known_q <= 1'b1;
+        freed_lo_q <= rng_lo0[0];
+      end
+      if (s_free[0] && s_ak[0]) begin
+        s_freed_addr_valid_q <= 1'b1;
+        s_freed_addr_q <= addr_q[0];
+      end
     end
   end
   logic slot2_pair_q;
   always_ff @(posedge i_clk) slot2_pair_q <= !rst && a2_go && a1_vec && !a2_vec && a2_idx == 2'd0;
   always_comb begin
     if (!rst) begin
+      c_upper_ppn_mismatch_no_hold :
+      cover (s_valid[0] && ak_settled[0] && !s_atomic[0] && older[0][0] && !older[0][1] &&
+             v_known_p[0] && rng_v0[0] && !rng_v1[0] &&
+             (addr_c[0][13:12] == rng_p0[0][1:0]) &&
+             (addr_c[0][PA-1:14] != rng_p0[0][PW-1:2]) && !hold[0]);
+      c_scalar_reuse_diff_addr :
+      cover (s_freed_addr_valid_q && s_valid[0] && ak_settled[0] && !s_atomic[0] &&
+             (addr_q[0] != s_freed_addr_q) && !hold[0] && |older[0]);
       c_range_reuse : cover (freed_known_q && v_live[0] && v_known[0] && rng_lo0[0] != freed_lo_q);
       c_range_reuse_settled_release :
       cover (freed_known_q && v_live[0] && v_known_p[0] && (rng_lo0[0] != freed_lo_q) &&
@@ -450,6 +479,12 @@ module vec_hold_rows_formal #(
       )));
       // A scalar entry is allocated in the cleanup cycle.
       c_cleanup_alloc : cover (rob_order && |v_pend && a1_en && !a1_vec);
+      // A raw AGU address wrapping modulo 2^PA still holds on sector-0 overlap.
+      c_pa_wrap_overlap :
+      cover (s_valid[0] && ak_settled[0] && !s_atomic[0] && !s_block[0] &&
+             older[0][0] && !older[0][1] && v_known_p[0] && rng_v0[0] && !rng_v1[0] &&
+             (addr_c[0] > (addr_c[0] + PA'((1 << size_c[0]) - 1))) &&
+             (rng_p0[0] == '0) && (rng_lo0[0] == '0) && hold[0]);
     end
   end
 

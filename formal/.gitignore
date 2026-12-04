@@ -4,3 +4,8 @@
 !l0_store_reference/
 !predictor_reference/
 !predictor_twin_ram/
+!dmmu_reference/
+
+# Frozen source for the complete integer station comparison.
+!rs_int_reference/
+!rs_int_reference/*

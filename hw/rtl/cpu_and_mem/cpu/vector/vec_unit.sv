@@ -53,6 +53,7 @@ module vec_unit #(
     input  logic                                                 i_alloc,
     input  logic                    [                  TagW-1:0] i_alloc_tag,
     input  logic                                                 i_alloc_is_varith,
+    input  logic                                                 i_alloc_fault,
     input  logic                                                 i_alloc_is_vtox,
     input  logic                                                 i_alloc_is_vmem,
     input  logic                                                 i_alloc_is_vload,
@@ -159,7 +160,10 @@ module vec_unit #(
     output logic                                                 o_vmem_head_fault,
     output logic                                                 o_vmu_fatal,
     output logic                    [          PhysAddrBits-1:0] o_vmu_fatal_addr,
+    // Queue pressure holds only a head instruction that will enter the VIQ.
     output logic                                                 o_commit_hold,
+    // Retired arithmetic may still update {fflags/FS, vxsat/VS}.
+    output logic                    [                       1:0] o_csr_pending,
     output logic                                                 o_idle
 );
 
@@ -390,6 +394,18 @@ module vec_unit #(
     if (vhead_cdb_done) vhead_cdb_done_tag_q <= vhead_cdb_done_tag;
   end
 
+  // The queue consumer flag must be visible before raw retirement, one cycle
+  // earlier than is_varith_q, which serves the registered commit bus. Faults
+  // clear only this flag; element groups still need their head completion.
+  logic [RobDepth-1:0] head_uses_viq_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) head_uses_viq_q <= '0;
+    else begin
+      if (i_alloc) head_uses_viq_q[i_alloc_tag] <= i_alloc_is_varith && !i_alloc_fault;
+      if (i_alloc_2) head_uses_viq_q[i_alloc_tag_2] <= 1'b0;
+    end
+  end
+
   // Direct head-visible per-ROB-tag tables (unchanged from allocation cycle).
   always_ff @(posedge i_clk) begin
     if (i_alloc) begin
@@ -578,6 +594,24 @@ module vec_unit #(
   logic [$clog2(Depth)-1:0] head_q, tail_q;
   logic [$clog2(Depth):0] count_q;
   logic push, pop, issued_non_grp_q;
+  logic queue_pressure_q;
+  assign o_commit_hold = queue_pressure_q && !i_rob_empty && head_uses_viq_q[i_head_tag];
+
+  // Only the fixed-point saturating operations write vxsat. FP arithmetic
+  // can write fflags. Configuration and rounding modes travel with each VIQ
+  // entry, so later CSR writes cannot change an older instruction's inputs.
+  function automatic logic [1:0] csr_effects(input logic [31:0] insn);
+    logic integer_class;
+    integer_class = (insn[14:12] == 3'b000) || (insn[14:12] == 3'b011) || (insn[14:12] == 3'b100);
+    csr_effects[0] = (insn[6:0] == riscv_pkg::OPC_OP_V) && integer_class &&
+        ((insn[31:28] == 4'h8) ||
+         ((insn[31:26] == 6'h27) && (insn[14:12] != 3'b011)) ||
+         (insn[31:27] == 5'b10111));
+    csr_effects[1] = (insn[6:0] == riscv_pkg::OPC_OP_V) &&
+        ((insn[14:12] == 3'b001) || (insn[14:12] == 3'b101));
+  endfunction
+  logic [1:0] viq_csr_q[Depth];
+  logic [1:0] active_csr_q;
   logic non_grp_busy_q;
   logic [31:0] non_grp_wr_mask_q, non_grp_rw_mask_q;
   logic eng_idle, eng_grp_ready;
@@ -634,6 +668,15 @@ module vec_unit #(
     end
   end
 
+  always_comb begin
+    o_csr_pending = (varith_commit_only ? csr_effects(insn_q[i_commit_tag]) : 2'b00) |
+        (cpush_valid_q ? csr_effects(cpush_entry_q[EntryW-1-:32]) : 2'b00) |
+        (non_grp_busy_q ? active_csr_q : 2'b00);
+    for (int q = 0; q < Depth; q++) begin
+      if (viq_valid_q[q]) o_csr_pending |= viq_csr_q[q];
+    end
+  end
+
   logic [4:0] push_vs2, push_vs1;
   logic [2:0] push_class;
   logic push_rd_v0, push_has_vs2, push_has_vs1;
@@ -674,12 +717,14 @@ module vec_unit #(
     if (push) begin
       viq_q[tail_q]         <= cpush_entry_q;
       viq_class_q[tail_q]   <= push_class;
+      viq_csr_q[tail_q]     <= csr_effects(cpush_entry_q[EntryW-1-:32]);
       viq_rw_mask_q[tail_q] <= push_rd_mask | push_wr_mask;
       viq_wr_mask_q[tail_q] <= push_wr_mask;
     end
     if (pop_non_grp) begin
       non_grp_wr_mask_q <= e_wr_mask;
       non_grp_rw_mask_q <= e_rw_mask;
+      active_csr_q <= viq_csr_q[head_q];
     end
     if (i_rst) begin
       viq_valid_q      <= '0;
@@ -688,7 +733,7 @@ module vec_unit #(
       count_q          <= '0;
       issued_non_grp_q <= 1'b0;
       non_grp_busy_q   <= 1'b0;
-      o_commit_hold    <= 1'b0;
+      queue_pressure_q <= 1'b0;
     end else begin
       if (pop) viq_valid_q[head_q] <= 1'b0;
       if (push) viq_valid_q[tail_q] <= 1'b1;
@@ -699,7 +744,7 @@ module vec_unit #(
       if (pop_non_grp) non_grp_busy_q <= 1'b1;
       else if (!issued_non_grp_q && eng_idle) non_grp_busy_q <= 1'b0;
       // Cover the registered commit bus plus the cpush_q staging register.
-      o_commit_hold <= (count_q + ($clog2(
+      queue_pressure_q <= (count_q + ($clog2(
           Depth
       ) + 1)'(push) + ($clog2(
           Depth
@@ -1506,6 +1551,12 @@ module vec_unit #(
   always @(posedge i_clk) begin
     if (i_rst) x_reset_seen_q <= 1'b1;
     if (x_reset_seen_q && !i_rst) begin
+      assert (!(push && count_q == ($clog2(Depth) + 1)'(Depth) && !pop))
+      else $fatal(1, "vec_unit: retired arithmetic overflows the issue queue");
+      assert (!o_vxsat_set || o_csr_pending[0])
+      else $fatal(1, "vec_unit: saturation without a pending CSR effect");
+      assert (!o_fp_flags_valid || o_csr_pending[1])
+      else $fatal(1, "vec_unit: FP flags without a pending CSR effect");
       if (varith_commit_only && insn_q[i_commit_tag][6:0] == riscv_pkg::OPC_OP_VE) begin
         assert (i_vl[1:0] == 2'b00 && i_vstart[1:0] == 2'b00)
         else
@@ -1801,6 +1852,99 @@ module vec_unit #(
         c_store_then_walk : cover (f_prepared_overlap_q && o_walk_req_valid);
         c_translated_load_after_store : cover (f_second_retired_q && vmu_xw_en);
       end
+    end
+  end
+`endif
+
+`ifdef VEC_UNIT_CSR_MEMORY_PROOF
+  // A retired store, a disjoint load and an FP divide share the production
+  // descriptor and memory paths. Only the arithmetic datapath is abstracted:
+  // it accepts the actual issue pulse, stays busy for an arbitrary interval,
+  // and publishes flags on its first idle cycle. Memory responses and request
+  // backpressure are arbitrary, and a full flush may follow retirement.
+  logic fc_past_q = 1'b0;
+  logic [2:0] fc_start_q, fc_retired_q;
+  logic fc_cdb_d1_q, fc_cdb_d2_q;
+  logic [TagW-1:0] fc_tag_d1_q, fc_tag_d2_q;
+  logic [15:0] fc_pending_q;
+  logic fc_busy_q, fc_flags_q, fc_fp_retired_q, fc_flags_seen_q, fc_flush_seen_q;
+  (* anyseq *) logic fc_reply, fc_finish, fc_retire, fc_flush;
+  wire fc_fp_alloc = fc_start_q == 3;
+  wire fc_fp_commit = fc_retired_q == 2 && fc_start_q >= 5 && fc_retire;
+  wire [31:0] fc_fp_insn = {6'h20, 1'b1, 5'd10, 5'd11, 3'd1, 5'd8, 7'h57};
+  always_comb begin
+    assume (i_rst == !fc_past_q);
+    assume (!i_fatal_stop && !i_flush_en);
+    assume (i_flush_all == (fc_flush && fc_retired_q == 3));
+    assume (i_flush_spec == i_flush_all);
+    assume (!i_csr_wb_pending && i_sq_committed_empty && !i_int_take_armed);
+    assume (i_head_safe && i_head_tag == TagW'(3 + fc_retired_q));
+    assume (i_rob_empty == (fc_retired_q == 3));
+    assume (i_alloc == (fc_start_q >= 1 && fc_start_q <= 3));
+    assume (i_alloc_tag == TagW'(2 + fc_start_q));
+    assume (!i_alloc_2 && !i_alloc_fault && !i_alloc_is_vtox && !i_alloc_is_vcfg && !i_alloc_is_vfscalar);
+    assume (i_alloc_is_varith == fc_fp_alloc && i_alloc_is_vmem == !fc_fp_alloc);
+    assume (i_alloc_is_vload == (fc_start_q == 2));
+    assume (i_alloc_insn == (fc_fp_alloc ? fc_fp_insn :
+                            (fc_start_q == 1 ? 32'h0200e427 : 32'h0200e607)));
+    assume (i_alloc_vmt_idx == (fc_start_q == 1 ? VmtIdxW'(0) : VmtIdxW'(1)));
+    assume (i_commit_valid == (fc_cdb_d2_q || fc_fp_commit) && !i_commit_exception);
+    assume (i_commit_tag == (fc_fp_commit ? TagW'(5) : fc_tag_d2_q));
+    assume (i_rf_read_data == (fc_retired_q == 0 ? 64'h80000100 : 64'h80000200));
+    assume (i_alloc_vtype == 9'h10 && i_vl == 1 && i_vtype == 9'h10 && i_vstart == 0);
+    assume (!i_vcfg_commit_valid && i_grant && !i_translate);
+    assume (!i_eff_priv_u && !i_sum && !i_mxr &&
+            i_pm_mode == riscv_pkg::EnvcfgPmmOff && !i_tlb_invalidate);
+    assume (!i_unc_resp_valid && !i_walk_resp_valid && !i_lc_resp_error);
+    assume (i_lc_resp_valid == (fc_reply && fc_pending_q[i_lc_resp_id]));
+    assume (eng_idle == !fc_busy_q && eng_grp_ready == !fc_busy_q);
+    assume (eng_wr_mask == 0 && eng_rd_mask == 0);
+    assume (o_fp_flags_valid == fc_flags_q && o_fp_flags == 5'd8 && !o_vxsat_set);
+  end
+  always_ff @(posedge i_clk) begin
+    fc_past_q <= 1'b1;
+    if (i_rst) begin
+      fc_start_q <= 0;
+      fc_retired_q <= 0;
+      fc_cdb_d1_q <= 0;
+      fc_cdb_d2_q <= 0;
+      fc_pending_q <= 0;
+      fc_busy_q <= 0;
+      fc_flags_q <= 0;
+      fc_fp_retired_q <= 0;
+      fc_flags_seen_q <= 0;
+      fc_flush_seen_q <= 0;
+    end else begin
+      if (fc_start_q < 7) fc_start_q <= fc_start_q + 1'b1;
+      fc_cdb_d1_q <= o_vtox_complete.valid && i_grant;
+      fc_cdb_d2_q <= fc_cdb_d1_q;
+      fc_tag_d1_q <= o_vtox_complete.tag;
+      fc_tag_d2_q <= fc_tag_d1_q;
+      if (i_commit_valid) fc_retired_q <= fc_retired_q + 1'b1;
+      if (fc_fp_commit) fc_fp_retired_q <= 1'b1;
+      if (o_fp_flags_valid) fc_flags_seen_q <= 1'b1;
+      if (i_flush_all) fc_flush_seen_q <= 1'b1;
+      if (pop_fp_exec) fc_busy_q <= 1'b1;
+      else if (fc_finish) fc_busy_q <= 1'b0;
+      fc_flags_q <= fc_busy_q && fc_finish;
+      if (i_lc_resp_valid) fc_pending_q[i_lc_resp_id] <= 1'b0;
+      if (o_lc_req_valid && i_lc_req_ready) fc_pending_q[o_lc_req_id] <= 1'b1;
+      p_fp_pending_until_flags :
+      assert (!(fc_fp_retired_q && !fc_flags_seen_q) || o_csr_pending[1]);
+      p_flags_keep_pending : assert (!o_fp_flags_valid || o_csr_pending[1]);
+      p_memory_has_no_csr_effect :
+      assert (fc_fp_retired_q || fc_fp_commit || o_csr_pending == 0);
+      p_no_saturation_effect : assert (!o_csr_pending[0]);
+      p_active_fp_mask :
+      assert (!fc_busy_q || (non_grp_busy_q && active_csr_q == 2'b10 &&
+              non_grp_rw_mask_q == ((32'd1 << 8) | (32'd1 << 10) | (32'd1 << 11))));
+      p_posted_source_captured : assert (!pop_fp_exec || !vmu_store_mask[8]);
+      c_two_context_flags : cover (o_fp_flags_valid && u_vmu.ctx_live_q == 2'b11);
+      c_flushed_two_context_flags :
+      cover (fc_flush_seen_q && o_fp_flags_valid && u_vmu.ctx_live_q == 2'b11);
+      c_csr_released_before_memory :
+      cover (fc_flags_seen_q && o_csr_pending == 0 && u_vmu.ctx_live_q == 2'b11);
+      c_all_drained : cover (fc_flags_seen_q && o_idle && o_csr_pending == 0);
     end
   end
 `endif

@@ -16,7 +16,7 @@
 
 /*
   CSR storage for Zicsr, Zicntr, Zihpm, Sscofpmf, Sstc, Smaia, Ssaia, M/S/U privilege,
-  Debug Mode, FP state, and FROST profiling. cpu_ooo serializes CSR instructions on the registered
+  Smstateen/Ssstateen, Debug Mode, FP state, and FROST profiling. cpu_ooo serializes CSR instructions on the registered
   commit bus (see "CSR writes" in the CPU README). The ROB checks access
   legality at allocation; this module exports the required state.
 
@@ -33,6 +33,14 @@
   CBO_INVAL_AS_FLUSH, 11 also stores 01 and cbo.inval executes as cbo.flush at
   every privilege. PBMTE goes to the page-table walker (o_menvcfg_pbmte),
   which accepts Svpbmt PTE encodings only while it is set.
+
+  mstateen0 implements SE0 (63), ENVCFG (62), CSRIND (60), AIA (59) and
+  IMSIC (58). mstateen1..3 implement their SE bits (63). All reset to zero;
+  other bits and every sstateen0..3 bit are read-only zero. Each SE bit gates
+  its matching S CSR; ENVCFG gates senvcfg. CSRIND gates siselect/sireg;
+  sireg also needs AIA for 0x30..0x3F or IMSIC for 0x70..0xFF. AIA gates
+  stopi and IMSIC gates stopei. Gates apply only below M. FS/VS control
+  F/V state. The CPU README lists absent state and the CSR addresses.
 
   mstatus.MPRV makes data accesses use MPP. MPP and dcsr.prv fold reserved
   2'b10 to U. FS resets to Initial and becomes Dirty on FP state writes;
@@ -200,6 +208,9 @@ module csr_file #(
     o_s_topei_claim,
     output logic [63:0] o_ireg_keep,
     o_ireg_set,
+    // Less-privileged state access blocks: [7:4] sstateen3..0,
+    // [3] senvcfg, [2] siselect/sireg, [1] AIA, [0] IMSIC.
+    output logic [7:0] o_stateen_blocked,
     output logic o_mireg_illegal,
     o_sireg_illegal,
     o_stopei_illegal,
@@ -357,7 +368,7 @@ module csr_file #(
     input logic i_varith_commit = 1'b0,
     input logic i_vtox_commit = 1'b0,
     input logic i_vec_vxsat_set = 1'b0,
-    // Flags from active committed vector elements. CSR access drains the engine.
+    // Flags from active committed vector elements. Dependent CSR accesses wait.
     input logic i_vec_fp_flags_valid = 1'b0,
     input logic [4:0] i_vec_fp_flags = 5'b0,
     output logic [1:0] o_vec_vxrm,
@@ -854,6 +865,13 @@ module csr_file #(
     mvip[9] = mip_seip;
   end
 
+  logic [3:0][XLEN-1:0] mstateen, mstateen_new_value;
+  // Each register has its own SE bit, including the zero-only S views.
+  // The lower-privilege gates are used only by CSR allocation legality.
+  assign o_stateen_blocked = {8{gate_priv_is_s || gate_priv_is_u}} &
+      ~{mstateen[3][63], mstateen[2][63], mstateen[1][63], mstateen[0][63],
+        mstateen[0][62], mstateen[0][60], mstateen[0][59], mstateen[0][58]};
+
   logic [8:0] miselect_q, siselect_q;
   logic [XLEN-1:0] miselect_new, siselect_new, mvip_new;
   logic [8:0] miselect_warl, siselect_warl;
@@ -868,9 +886,11 @@ module csr_file #(
   assign o_m_iselect = miselect_q[8] ? 8'b0 : miselect_q[7:0];
   assign o_s_iselect = siselect_q[8] ? 8'b0 : siselect_q[7:0];
   assign o_mireg_illegal = ireg_illegal(miselect_q);
-  assign o_sireg_illegal = ireg_illegal(siselect_q);
-  // mvien is read-only zero, so it never blocks S-mode file access.
-  assign o_stopei_illegal = 1'b0;
+  assign o_sireg_illegal = ireg_illegal(siselect_q) || o_stateen_blocked[2] ||
+      (o_stateen_blocked[1] && (siselect_q >= 9'h030) && (siselect_q <= 9'h03F)) ||
+      (o_stateen_blocked[0] && (siselect_q >= 9'h070) && (siselect_q <= 9'h0FF));
+  // mvien is read-only zero; Smstateen controls S-mode file access.
+  assign o_stopei_illegal = o_stateen_blocked[0];
 
   // misa is read-only: IMAFDC + B + S + U (= GCB with Supervisor and User
   // modes), and V (bit 21) when the build advertises the vector unit. Bit 0 (A), Bit 1 (B), Bit 2 (C), Bit 3 (D), Bit 5 (F),
@@ -956,6 +976,10 @@ module csr_file #(
       riscv_pkg::CsrStval: csr_current_value = stval;
       riscv_pkg::CsrSatp: csr_current_value = satp;
       riscv_pkg::CsrMenvcfg: csr_current_value = menvcfg;
+      riscv_pkg::CsrMstateen0: csr_current_value = mstateen[0];
+      riscv_pkg::CsrMstateen1: csr_current_value = mstateen[1];
+      riscv_pkg::CsrMstateen2: csr_current_value = mstateen[2];
+      riscv_pkg::CsrMstateen3: csr_current_value = mstateen[3];
       riscv_pkg::CsrStimecmp: csr_current_value = stimecmp;
       riscv_pkg::CsrMperfSel: csr_current_value = perf_counter_select;
       // Debug Mode CSRs
@@ -1077,6 +1101,17 @@ module csr_file #(
   logic [XLEN-1:0] mperfsel_new_value, mperfctl_new_value;
   logic [XLEN-1:0] dcsr_new_value, dpc_new_value, dscratch0_new_value, dscratch1_new_value;
   logic [XLEN-1:0] ddata_new_value;
+  logic storage_csr_write;
+  for (genvar se = 0; se < 4; se++) begin : gen_mstateen
+    localparam logic [XLEN-1:0] Mask =
+        se == 0 ? XLEN'(riscv_pkg::Mstateen0Mask) : XLEN'(riscv_pkg::MstateenMask);
+    assign mstateen_new_value[se] = zicsr_rmw(csr_rmw_keep, csr_rmw_set, mstateen[se]);
+    always_ff @(posedge i_clk) begin
+      if (i_rst) mstateen[se] <= '0;
+      else if (storage_csr_write && (i_csr_address == (riscv_pkg::CsrMstateen0 + 12'(se))))
+        mstateen[se] <= mstateen_new_value[se] & Mask;
+    end
+  end
   assign miselect_new = zicsr_rmw(csr_rmw_keep, csr_rmw_set, XLEN'(miselect_q));
   assign siselect_new = zicsr_rmw(csr_rmw_keep, csr_rmw_set, XLEN'(siselect_q));
   assign miselect_warl = (|miselect_new[XLEN-1:9]) ? 9'h1FF : miselect_new[8:0];
@@ -1085,7 +1120,6 @@ module csr_file #(
   assign o_ireg_keep = csr_rmw_keep;
   assign o_ireg_set = csr_rmw_set;
   logic csr_write_intent;
-  logic storage_csr_write;
   logic vec_csr_write;
   assign o_m_ireg_we = storage_csr_write && csr_write_intent &&
       (i_csr_address == riscv_pkg::CsrMireg) && !o_mireg_illegal;
@@ -1218,6 +1252,10 @@ module csr_file #(
       riscv_pkg::CsrStval: csr_local_new_value = stval_new_value;
       riscv_pkg::CsrSatp: csr_local_new_value = satp_new_value;
       riscv_pkg::CsrMenvcfg: csr_local_new_value = menvcfg_new_value;
+      riscv_pkg::CsrMstateen0: csr_local_new_value = mstateen_new_value[0];
+      riscv_pkg::CsrMstateen1: csr_local_new_value = mstateen_new_value[1];
+      riscv_pkg::CsrMstateen2: csr_local_new_value = mstateen_new_value[2];
+      riscv_pkg::CsrMstateen3: csr_local_new_value = mstateen_new_value[3];
       riscv_pkg::CsrStimecmp: csr_local_new_value = stimecmp_new_value;
       riscv_pkg::CsrMperfSel: csr_local_new_value = mperfsel_new_value;
       riscv_pkg::CsrMperfCtl: csr_local_new_value = mperfctl_new_value;
@@ -1477,7 +1515,12 @@ module csr_file #(
       if (i_csr_write_enable && i_csr_read_enable) begin
         unique case (i_csr_address)
           riscv_pkg::CsrFflags: fflags <= fflags_new_value[4:0];
-          riscv_pkg::CsrFrm:    frm <= frm_new_value[2:0];
+          riscv_pkg::CsrFrm: begin
+            frm <= frm_new_value[2:0];
+            // frm is independent of flags and can meet vector completion.
+            // Scalar FP flag completion is serialized before a CSR write.
+            if (vec_fp_flags_active) fflags <= accumulated_flags;
+          end
           riscv_pkg::CsrFcsr: begin
             fflags <= fcsr_new_value[4:0];
             frm    <= fcsr_new_value[7:5];
@@ -1621,8 +1664,8 @@ module csr_file #(
 
     // FP register writes, flag commits, and FP CSR writes set FS=Dirty,
     // even when the value is unchanged. A pure FP CSR read preserves FS.
-    // CSR serialization excludes concurrent mstatus writes. FS=Off prevents
-    // F/D instructions and FP CSR accesses from committing.
+    // Status writes affecting FS wait for pending vector flags; unrelated
+    // fields may change concurrently. FS=Off blocks F/D and FP CSR commits.
     if ((i_csr_write_enable && i_csr_read_enable && csr_write_intent &&
          (i_csr_address == riscv_pkg::CsrFflags || i_csr_address == riscv_pkg::CsrFrm ||
           i_csr_address == riscv_pkg::CsrFcsr)) ||
@@ -1831,17 +1874,21 @@ module csr_file #(
         end
       end
     end
+    logic status_writes_vs;
+    assign status_writes_vs = (i_csr_op[1:0] == 2'b01) ||
+        ((i_csr_op[1:0] != 2'b00) && |i_csr_write_data[riscv_pkg::MstatusVsLo+:2]);
     // VS is WARL with all four values storable. An mstatus or sstatus write
-    // sets it; a vector CSR write sets Dirty. Both cannot happen together,
+    // that touches VS sets it; an unrelated set/clear preserves a concurrent
+    // vector dirty event; a vector CSR write sets Dirty. Both cannot happen together,
     // because CSR instructions commit one at a time. A retiring vector store
     // dirties VS only when it clears a non-zero vstart. A vector load that
     // writes registers at the ROB head dirties VS when it does, so a later
     // fault leaves VS Dirty also when it does not trap (Debug Mode).
     always_ff @(posedge i_clk) begin
       if (i_rst) mstatus_vs <= FsOff;
-      else if (status_csr_write && (i_csr_address == riscv_pkg::CsrMstatus))
+      else if (status_csr_write && status_writes_vs && (i_csr_address == riscv_pkg::CsrMstatus))
         mstatus_vs <= mstatus_new_value[riscv_pkg::MstatusVsLo+:2];
-      else if (status_csr_write && (i_csr_address == riscv_pkg::CsrSstatus))
+      else if (status_csr_write && status_writes_vs && (i_csr_address == riscv_pkg::CsrSstatus))
         mstatus_vs <= sstatus_new_value[riscv_pkg::MstatusVsLo+:2];
       else if (vec_csr_write || i_vcfg_commit.valid || i_varith_commit ||
                i_vec_vxsat_set || ((i_vtox_commit || i_vstore_commit) && vstart_q != '0) ||
@@ -2317,8 +2364,12 @@ module csr_file #(
   // selects with read enable. Addresses must be distinct so the masked
   // OR equals an address mux. ReadCsrAddrs[k] corresponds to read_csr_value[k].
   logic [XLEN-1:0] csr_read_data_comb;
-  localparam int unsigned NumReadCsrs = 78;
+  localparam int unsigned NumReadCsrs = 82;
   localparam logic [12*NumReadCsrs-1:0] ReadCsrAddrs = {
+    riscv_pkg::CsrMstateen3,  // 81
+    riscv_pkg::CsrMstateen2,  // 80
+    riscv_pkg::CsrMstateen1,  // 79
+    riscv_pkg::CsrMstateen0,  // 78
     riscv_pkg::CsrScountovf,  // 77
     riscv_pkg::CsrMhpmevent10,  // 76
     riscv_pkg::CsrMhpmevent9,  // 75
@@ -2521,6 +2572,11 @@ module csr_file #(
     read_csr_value[75] = mhpmevent[9-HpmFirst];  // CsrMhpmevent9
     read_csr_value[76] = mhpmevent[10-HpmFirst];  // CsrMhpmevent10
     read_csr_value[77] = scountovf;  // CsrScountovf
+    read_csr_value[78] = mstateen[0];  // CsrMstateen0
+    read_csr_value[79] = mstateen[1];  // CsrMstateen1
+    read_csr_value[80] = mstateen[2];  // CsrMstateen2
+    read_csr_value[81] = mstateen[3];  // CsrMstateen3
+    // sstateen0..3 are legal zero-only registers, so need no mux inputs.
 
   end
   always_comb begin
@@ -2650,8 +2706,12 @@ module csr_file #(
   always @(posedge i_clk) begin
     if (f_past_valid) begin
       assert (o_mireg_illegal == !f_ireg_legal(miselect_q));
-      assert (o_sireg_illegal == !f_ireg_legal(siselect_q));
-      assert (!o_stopei_illegal);
+      assert (o_sireg_illegal == (!f_ireg_legal(siselect_q) ||
+          ((priv_q != riscv_pkg::PrivM) &&
+           (!mstateen[0][60] ||
+            (!mstateen[0][59] && (siselect_q >= 9'h30) && (siselect_q < 9'h40)) ||
+            (!mstateen[0][58] && (siselect_q >= 9'h70) && (siselect_q < 9'h100))))));
+      assert (o_stopei_illegal == ((priv_q != riscv_pkg::PrivM) && !mstateen[0][58]));
       assert (o_m_select_onehot == {miselect_q == 9'hC0, miselect_q == 9'h80,
           miselect_q == 9'h72, miselect_q == 9'h70});
       assert (o_s_select_onehot == {siselect_q == 9'hC0, siselect_q == 9'h80,
@@ -2785,8 +2845,10 @@ module csr_file #(
     // commits in the same cycle (the FS Dirty-setting logic relies on this).
     assume (!(i_fp_dest_write && i_csr_write_enable));
     assume (!(i_fp_flags_valid && i_csr_write_enable));
-    // Vector CSR serialization waits for every committed element flag.
-    assume (!(vec_fp_flags_active && i_csr_write_enable));
+    // Flag accesses wait for vector completion. Other accesses are free here,
+    // including status writes, to check their concurrent-update priorities.
+    assume (!(vec_fp_flags_active && i_csr_write_enable &&
+              (i_csr_address == riscv_pkg::CsrFflags || i_csr_address == riscv_pkg::CsrFcsr)));
     // PCs are at least 2-byte aligned (compressed extension minimum)
     assume (i_trap_pc[0] == 1'b0);
   end
@@ -2977,7 +3039,11 @@ module csr_file #(
         ));
       end
 
-      if ($past(vec_fp_flags_active && !i_csr_write_enable)) begin
+      if ($past(
+              vec_fp_flags_active &&
+                !(i_csr_write_enable && i_csr_read_enable &&
+                  (i_csr_address == riscv_pkg::CsrFflags || i_csr_address == riscv_pkg::CsrFcsr))
+          )) begin
         p_vec_fflags_accumulate :
         assert (fflags == ($past(
             fflags
@@ -3062,8 +3128,10 @@ module csr_file #(
       // A vector state change sets VS Dirty; a status CSR write installs VS.
       // Scalar-result and store retirement dirty VS only when clearing vstart.
       if ($past(
-              status_csr_write && (i_csr_address == riscv_pkg::CsrMstatus ||
-                                   i_csr_address == riscv_pkg::CsrSstatus)
+              status_csr_write &&
+              (!VECTOR || (i_csr_op[1:0] == 2'b01) ||
+               ((i_csr_op[1:0] != 2'b00) && |i_csr_write_data[riscv_pkg::MstatusVsLo+:2])) &&
+              (i_csr_address == riscv_pkg::CsrMstatus || i_csr_address == riscv_pkg::CsrSstatus)
           )) begin
         p_vs_status_write :
         assert (!VECTOR || mstatus_vs == $past(csr_new_value[riscv_pkg::MstatusVsLo+:2]));
@@ -3340,6 +3408,26 @@ module csr_file #(
   if (VECTOR) begin : gen_formal_vector_covers
     always @(posedge i_clk) begin
       if (!i_rst) begin
+        cover_flags_with_frm :
+        cover (f_past_valid && $past(
+            vec_fp_flags_active && i_csr_write_enable &&
+            i_csr_read_enable && i_csr_address == riscv_pkg::CsrFrm && i_vec_fp_flags == 5'd8
+        ) && fflags[3] && mstatus_fs == FsDirty);
+        cover_sat_with_status_bit :
+        cover (f_past_valid && $past(
+            i_vec_vxsat_set && status_csr_write &&
+            i_csr_address == riscv_pkg::CsrMstatus && i_csr_op[1:0] == 2'b10 &&
+            i_csr_write_data == 64'd8 && mstatus_vs == 2'b10 && !vec_vxsat &&
+            !vec_csr_write && !i_vcfg_commit.valid && !i_varith_commit &&
+            !i_vtox_commit && !i_vstore_commit && !i_vmem_vs_dirty && !f_vmem_fault_write_q
+        ) && vs_dirty && vec_vxsat);
+        cover_flags_with_status_bit :
+        cover (f_past_valid && $past(
+            vec_fp_flags_active && status_csr_write &&
+            i_csr_address == riscv_pkg::CsrMstatus && i_csr_op[1:0] == 2'b10 &&
+            i_csr_write_data == 64'd8 && mstatus_fs == 2'b10 &&
+            !i_fp_dest_write && !i_fp_flags_valid && i_vec_fp_flags == 5'd8 && fflags == 0
+        ) && mstatus_fs == FsDirty && fflags == 5'd8);
         cover_vs_dirty_from_write :
         cover (f_past_valid && $past(!i_rst && vec_csr_write) && vs_dirty);
         cover_vstart_set : cover (vec_vstart != '0);

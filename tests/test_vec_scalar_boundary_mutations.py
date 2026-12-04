@@ -23,6 +23,8 @@ import pytest
 
 from sby_config import stage_proof
 
+MUTATION_TIMEOUT_S = 600
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -67,7 +69,7 @@ def test_vec_scalar_boundary_rejects_missing_mmio(
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=600,
+            timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:
