@@ -2210,15 +2210,21 @@ jobs:
             budget_convention: measured
             pytest_filter: rs_payload_twin and not rs_payload_twin_bmc_operands
             timeout_minutes: 304
-          # The vector CSR state, the vector memory unit and the vtype tracker:
-          # sized by measured plan (convention b): measured tasks plus ten
+          # The vector CSR BMC has a 210-minute allowance and its own job.
+          - shard: Vector CSR state
+            budget_convention: allowances
+            pytest_filter: csr_file_vector_bmc
+            timeout_minutes: 280
+          # Vector CSR covers, the memory unit, legality and the vtype tracker.
+          # Sized by measured plan (convention b): measured tasks plus ten
           # minutes of setup stay below 80% of the 158-minute limit, with each
           # task's limit at least 2.2 times its measured time (vec_vmu:bmc has
-          # a 50-minute limit); new vector proofs join them.
+          # a 70-minute limit); new vector proofs join them.
           - shard: Vector
             budget_convention: measured
             pytest_filter: >-
-              csr_file_vector or vec_lmul_legality or vec_vmu or vec_vtype_tracker
+              (csr_file_vector and not csr_file_vector_bmc) or
+              vec_lmul_legality or vec_vmu or vec_vtype_tracker
             timeout_minutes: 158
           # The line client link proofs and matching per-configuration covers,
           # sized by summed task allowances plus ten minutes of setup below 80%
