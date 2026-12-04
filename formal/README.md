@@ -1640,7 +1640,14 @@ couples only the empty-metadata predicate used by unreset checkpoint payload;
 reset establishes the complete queue relation. `check_fetch_shape_range.py`
 separately checks the actual BTB span output, F1 capture, and the selected taken
 shape's range; an unused taken shape may be zero. The provider replica check is
-`check_fetch_provider_equivalence.py`. The PD/ID check is
+`check_fetch_provider_equivalence.py`. The IF and hart reference objects come
+from `6304d913b`, retaining trap-held next-line suppression and the three
+registered fatal-fetch controls on both sides. The queue reference remains
+`2c162d85e`. Reference objects are recorded in the results; the provider check
+also records both source hashes. It pairs every fatal-control bit and compares
+all child-boundary outputs, with only the two selector replicas related to the
+original selector. Its inverted-selector mutation must still fail.
+The PD/ID check is
 `check_pd_payload_equivalence.py`, which compares payload whenever its packet is
 valid and always compares packet control. `check_fetch_queue_transition.py`
 checks a supplied queue snapshot against the current implementation when they

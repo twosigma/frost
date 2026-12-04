@@ -36,6 +36,12 @@ TASK = ROOT / "sim_build/fetch_queue_refinement"
 REFERENCE = "2c162d85ef7d04c591f8a1238ab6e58685209bc7"
 QUEUE = "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv"
 IF = "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv"
+# Keep fetch suppression in both sides while comparing queue encodings.
+FETCH_SUPPRESSION_REFERENCE = "6304d913bd2a41b7ed9268432f7e81ec2f125de2"
+REFERENCE_BY_PATH = {
+    IF: FETCH_SUPPRESSION_REFERENCE,
+    "hw/rtl/cpu_top/frost_hart.sv": FETCH_SUPPRESSION_REFERENCE,
+}
 sys.path.insert(0, str(ROOT / "tests"))
 from test_yosys_equivalence import (  # noqa: E402
     add_port,
@@ -49,8 +55,9 @@ from slang_frontend import top_cases, UNROLL_LIMIT  # noqa: E402
 
 def git_source(path):
     """Read the exact reference object without modifying either checkout."""
+    reference = REFERENCE_BY_PATH.get(path, REFERENCE)
     return subprocess.check_output(
-        ["git", "show", f"{REFERENCE}:{path}"], cwd=ROOT
+        ["git", "show", f"{reference}:{path}"], cwd=ROOT
     ).decode()
 
 
@@ -671,6 +678,10 @@ endmodule
     record = dict(
         name=name,
         reference=REFERENCE,
+        reference_objects={
+            path: REFERENCE_BY_PATH.get(path, REFERENCE)
+            for path in ([QUEUE, IF] if actual or integrated else [QUEUE])
+        },
         paired_state_bits=len(paired),
         related_gold_bits=len(free[0]),
         related_gate_bits=len(free[1]),
