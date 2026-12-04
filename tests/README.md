@@ -1342,8 +1342,10 @@ Each slower pair must appear in the checked-in
 fail; a listed pair that beats scalar also fails until its entry is removed.
 The corrected baseline starts with 118 losing pairs out of 159 measured on
 main on 2026-11-30, using one shared non-inlined measurement function.
-The list now retains 117 pairs (43/38/36 by VLEN), after the VLEN-512
-`memset_256` comparison recovered on later main changes. The historical
+The list now retains 98 pairs (39/31/28 by VLEN), after FP and string
+improvements and recovery of the SHA-256 and `memset_256` comparisons.
+The VLEN-256 `memset_256` row now takes 154 vector cycles against 157 scalar
+cycles. The historical
 baseline remains unchanged. The earlier counts with an asymmetric counter
 spill are superseded. `test_vector_perf.py` checks that the list only shrinks against
 `FROST_VEC_PERF_BASE` (the PR base or push predecessor in CI, `origin/main`
