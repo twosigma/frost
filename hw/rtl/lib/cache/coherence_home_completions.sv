@@ -34,6 +34,11 @@ module coherence_home_completions #(
     // its admission edge, and register the selected work's address, error,
     // prefetch, management and no-parallel-read flags beside the slot index.
     parameter bit FAST_TAG_LAUNCH = 1'b0,
+    // i_d's wdata and mask fields arrive on the cycle after acceptance (see
+    // coherence_home_endpoint). A DMA write, the one request whose service
+    // reads them, then never selects directly on its admission edge, so its
+    // dispatch reads the loaded data.
+    parameter bit D_DATA_LATE = 1'b0,
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned SlotBits = SLOTS > 1 ? $clog2(SLOTS) : 1,
     localparam int unsigned ResultBits = RESULT_SLOTS > 1 ? $clog2(RESULT_SLOTS) : 1,
@@ -364,6 +369,8 @@ module coherence_home_completions #(
     end
   end
   assign incoming_prefetch = incoming.q.src == 2'd3;
+  // A request whose data arrives late and is read by its service.
+  wire incoming_late_data = D_DATA_LATE && incoming.opcode == coherence_pkg::DMAWrite;
   assign free_slot = PREFETCH_SLOTS != 0 && incoming_prefetch ? prefetch_free : main_free;
   assign free_slot_index = PREFETCH_SLOTS != 0 && incoming_prefetch ? prefetch_free_index :
       main_free_index;
@@ -721,7 +728,8 @@ module coherence_home_completions #(
         .NUM_HARTS(1),
         .L2_NUM_MSHR(4),
         .TID(slot),
-        .CLASS(PREFETCH_SLOTS == 0 ? 0 : PrefetchSlot[slot] ? 2 : 1)
+        .CLASS(PREFETCH_SLOTS == 0 ? 0 : PrefetchSlot[slot] ? 2 : 1),
+        .D_DATA_LATE(D_DATA_LATE)
     ) endpoint (
         .i_clk,
         .i_rst,
@@ -883,7 +891,7 @@ module coherence_home_completions #(
     (* keep = "true" *)logic direct_d_slots_pre;
     logic direct_d_select;
     assign direct_d_slots_pre = !work_selected_q && !work_found && free_buffer && i_d_valid &&
-        !incoming_prefetch;
+        !incoming_prefetch && !incoming_late_data;
     assign direct_d_select = direct_d_slots_pre && o_d_ready && accepted_clear_if_hold;
     wire [SLOTS-1:0] direct_d_slots = direct_d_select ? (SLOTS'(1) << free_slot_index) : '0;
     always_ff @(posedge i_clk) begin
@@ -937,7 +945,7 @@ module coherence_home_completions #(
     assign work_selected_stay = work_selected_q && !parked_q[work_slot_q] && !accept_work;
     assign work_selected_from_table = !work_selected_q && work_found && free_buffer;
     assign direct_d_ready_pre = !work_selected_q && !work_found && free_buffer && i_d_valid &&
-        !incoming_prefetch;
+        !incoming_prefetch && !incoming_late_data;
     assign direct_d_select = direct_d_ready_pre && o_d_ready && accepted_clear_if_hold;
 
     always_ff @(posedge i_clk) begin
@@ -1627,7 +1635,7 @@ module coherence_home_completions #(
   end
   if (FAST_TAG_LAUNCH) begin : gen_fast_tag_cover
     wire f_direct_d_select = accept_request && !work_selected_q && !work_found && free_buffer &&
-        !incoming_prefetch && accepted_clear_if_hold;
+        !incoming_prefetch && !incoming_late_data && accepted_clear_if_hold;
     // An unblocked demand selects directly on its admission edge, and a
     // blocked or prefetch admission leaves direct selection clear.
     always_ff @(posedge i_clk)

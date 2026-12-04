@@ -43,6 +43,9 @@ module coherence_home #(
     // admission and launch its tag lookup directly into an idle array.
     parameter bit FAST_TAG_LAUNCH = 1'b0,
     parameter int unsigned SIM_FAST_MAINT = 0,
+    // i_d's wdata and mask fields arrive on the cycle after acceptance, one
+    // cycle behind its header (coherence_home_completions D_DATA_LATE).
+    parameter bit D_DATA_LATE = 1'b0,
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned WbBits = NUM_WB > 1 ? $clog2(NUM_WB) : 1
 ) (
@@ -541,7 +544,8 @@ module coherence_home #(
       .SLOTS(COMPLETIONS),
       .RESULT_SLOTS(RESULTS),
       .PREFETCH_SLOTS(PREFETCH_SLOTS),
-      .FAST_TAG_LAUNCH(FAST_TAG_LAUNCH)
+      .FAST_TAG_LAUNCH(FAST_TAG_LAUNCH),
+      .D_DATA_LATE(D_DATA_LATE)
   ) completions (
       .i_clk,
       .i_rst,
