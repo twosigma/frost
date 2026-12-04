@@ -689,15 +689,19 @@ workload. Qualification requires a whole-interrupt window bound below 0.5%
 and a bound per complete interrupt period at most 0.4%, reserving 20% for
 service variation across L38/L80/L160. See the program README for the measured
 reason for this schedule; it is not a fitted service parameter.
-`tools/memory_service_replay.py` executes these schedules with `CoherentDma`,
-including mandatory probes for absent L1D sectors and home pins through C/U.
-It rejects CPU/DMA buffer sharing, whose invalidation and dirty snapshots are
-not implemented. It assumes a clean CPU admission cut for disjoint buffers;
-that integrated path is not established by the component probe. The scalar
-arithmetic is representative; sampled refresh
-work also omits CSR brackets and histogram updates. Replay the captured
-executable for instruction-exact comparisons. Accepted endpoint means alone
-do not validate these CPU or home approximations.
+The periodic executable now reports a firmware deadline-to-resume bound in
+`CAPTURE_DUTY`. Its checkpoints and accounting are included in the measured
+workload. Earlier executables with only `isr_cycles` cannot establish native
+whole-interrupt duty. Repetition groups separate the observation methods.
+`tools/memory_service_replay.py` executes these schedules with the optional
+`CoherentDma` adapter, including mandatory probes for absent L1D sectors and
+home pins through C/U. It rejects CPU/DMA buffer sharing, whose invalidation
+and dirty snapshots are not implemented. It assumes a clean CPU admission cut
+for disjoint buffers; that integrated path is not established by the component
+probe. The scalar arithmetic is representative; sampled refresh work also omits
+CSR brackets and histogram updates. Replay the captured executable for
+instruction-exact comparisons. Accepted endpoint means alone do not validate
+these CPU or home approximations.
 
 `DdrConfig.write_latency_cycles` independently selects the behavioral
 controller's write-response service. `None`, the default, uses
