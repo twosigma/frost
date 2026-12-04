@@ -4459,7 +4459,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
-                f"reordered line-client responses, at VLEN {vlen}"
+                f"reordered line-client responses, and FP CSR ownership across posted stores "
+                f"and a full flush, at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )

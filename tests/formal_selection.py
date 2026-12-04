@@ -35,6 +35,9 @@ from test_vec_head_mmu_run_hold_mutations import MUTATIONS as RUN_HOLD_MUTATIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PROOFS = {
+    "tests/test_vec_unit_csr_memory_mutations.py::test_csr_memory_rejects_lost_ownership": (
+        ROOT / "formal/vec_unit_csr_memory.sby"
+    ),
     **{
         f"tests/test_vec_head_mmu_run_hold_mutations.py::test_vec_head_mmu_run_hold_rejects_mutation[{case}]": (
             ROOT / "formal/vec_head_mmu.sby"

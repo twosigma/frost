@@ -19,7 +19,8 @@ production unit with a modelled reorder buffer, vector memory table and line
 client. The line client stalls requests and returns responses after random
 delays in random order. Every program ends by storing the registers it uses,
 and memory must equal an architectural reference that executes the program in
-order. Each test also counts the overlap it is meant to exercise.
+order. Each test also counts the overlap it is meant to exercise. A directed FP
+case holds both memory contexts through flags and a full flush after retirement.
 """
 
 import random
@@ -475,7 +476,15 @@ class FpDivide(Op):
 
     def insn(self) -> int:
         """Encode vfdiv.vv vd, vs2, vs1."""
-        return (0x20 << 26) | (1 << 25) | (self.vs2 << 20) | (self.vs1 << 15) | (1 << 12) | (self.vd << 7) | 0x57
+        return (
+            (0x20 << 26)
+            | (1 << 25)
+            | (self.vs2 << 20)
+            | (self.vs1 << 15)
+            | (1 << 12)
+            | (self.vd << 7)
+            | 0x57
+        )
 
 
 class CsrMemoryHarness(Harness):
@@ -499,11 +508,17 @@ class CsrMemoryHarness(Harness):
         dut = self.dut
         # The last instruction is already retired; this flush must preserve
         # its CSR effect and both retired memory contexts.
-        if self.bench.state["i_rob_empty"] and int(dut.non_grp_busy_q.value) and int(dut.u_vmu.ctx_live_q.value) == 3 and not self.flushed:
+        if (
+            self.bench.state["i_rob_empty"]
+            and int(dut.non_grp_busy_q.value)
+            and int(dut.u_vmu.ctx_live_q.value) == 3
+            and not self.flushed
+        ):
             pulses = {**pulses, "i_flush_all": 1, "i_flush_spec": 1}
             self.flushed = True
         if pulses.get("i_commit_valid") and pulses.get("i_commit_tag") == 5:
             self.fp_retired = True
+
         # Harness.step samples before the edge. Observe CSR outputs at that
         # same point so a last-cycle flag pulse cannot escape its reservation.
         async def observe() -> None:
@@ -534,18 +549,22 @@ async def test_fp_csr_pending_with_posted_store_and_two_contexts(dut: Any) -> No
     Clock(dut.i_clk, 10, unit="ns").start()
     h = CsrMemoryHarness(dut, initial_memory(random.Random(0xC52)))
     await h.bench.reset()
-    await h.run([
-        Op("vmv", vd=1, scalar=0x11223344),
-        Op("vmv", vd=2, scalar=0x3F800000),
-        Op("vmv", vd=3, scalar=0),
-        Op("vse", vd=1, addr=BASE + 4096),
-        Op("vle", vd=4, addr=BASE),
-        FpDivide("vfdiv", vd=1, vs2=2, vs1=3),
-    ])
+    await h.run(
+        [
+            Op("vmv", vd=1, scalar=0x11223344),
+            Op("vmv", vd=2, scalar=0x3F800000),
+            Op("vmv", vd=3, scalar=0),
+            Op("vse", vd=1, addr=BASE + 4096),
+            Op("vle", vd=4, addr=BASE),
+            FpDivide("vfdiv", vd=1, vs2=2, vs1=3),
+        ]
+    )
     assert h.flushed and h.two_context_flags and h.pending_released
     assert h.flags_seen == 1
     before = bytes(h.mem[BASE + 4096 + b] for b in range(h.vlen // 8))
-    assert before == bytes.fromhex("44332211") * (h.vlen // 32), "posted store captured overwritten FP data"
+    assert before == bytes.fromhex("44332211") * (h.vlen // 32), (
+        "posted store captured overwritten FP data"
+    )
     # Read back the FP destination through a subsequent store. It must contain
     # infinity even though the earlier store of the same register was posted.
     await h.run([Op("vse", vd=1, addr=BASE + 6144)])

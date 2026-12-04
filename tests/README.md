@@ -2450,7 +2450,7 @@ branch flag on the served second slot and requires the packet checker to
 identify that flag. Each anchor must match exactly once, and each case requires
 a counterexample at a named assertion and a saved solver trace.
 
-In the Floating-point and vector memory shard, `test_fp_forward_wake_mutations.py` injects isolated
+In the Floating-point forwarding mutations shard, `test_fp_forward_wake_mutations.py` injects isolated
 RTL faults into private staged copies of the proofs for John Goodacre's
 pipelined scalar FP execution and forward-wake design (`fp_engine_op_class`,
 `fp_forward_wake`, and `rs_divide_gate`). The cases cover opcode-class
@@ -3306,3 +3306,14 @@ checks write-response occupancy against independent memory handshakes.
 The aggregator bench checks all seven appended counter increments and the
 original indices. The prefetch pause belongs to the cluster event bundle;
 the standalone home reports zero for that field.
+
+The vector memory-order benches also hold a posted store and a second memory
+context through an FP divide and a full flush after retirement. They check
+CSR-pending on every cycle through flag publication, release after completion,
+and byte-exact readback before and after the FP destination overwrite at all
+three supported vector lengths.
+
+The manual coverage matrix gives translation reuse its own vector-program
+part. Its 1,250-second program estimate retains the same allowance as before
+the split, while the state/restart part stays below the 216-minute split
+threshold with room for changes to the other programs.

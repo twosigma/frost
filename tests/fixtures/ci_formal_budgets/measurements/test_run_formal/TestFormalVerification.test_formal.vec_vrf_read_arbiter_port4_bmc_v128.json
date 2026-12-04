@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vrf_read_arbiter_port4_bmc_v128]": {
+    "seconds": 21.75,
+    "source": "local-vector-reservations"
+  }
+}

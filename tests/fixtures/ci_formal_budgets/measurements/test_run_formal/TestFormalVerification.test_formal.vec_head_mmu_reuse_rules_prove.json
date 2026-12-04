@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_reuse_rules_prove]": {
+    "seconds": 5.54,
+    "source": "local-vector-reservations"
+  }
+}

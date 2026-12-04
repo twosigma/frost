@@ -2372,8 +2372,12 @@ jobs:
           - shard: Floating-point forwarding
             budget_convention: allowances
             pytest_filter: >-
-              fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_)
-            timeout_minutes: 270
+              fp_forward_wake and not (test_fp_forward_wake_mutations or fifo_ or route_ or credit_ or service_ or slot2_ or delivery_)
+            timeout_minutes: 230
+          - shard: Floating-point forwarding delivery
+            budget_convention: allowances
+            pytest_filter: fp_forward_wake_delivery_
+            timeout_minutes: 215
           - shard: Floating-point forwarding FIFO and routing
             budget_convention: allowances
             pytest_filter: >-
@@ -2382,7 +2386,7 @@ jobs:
           - shard: Floating-point forwarding service
             budget_convention: allowances
             pytest_filter: >-
-              fp_forward_wake and (credit_ or service_ or slot2_) and not test_fp_forward_wake_mutations
+              fp_forward_wake and (credit_ or service_) and not test_fp_forward_wake_mutations
             timeout_minutes: 215
           - shard: Floating-point forwarding mutations
             budget_convention: allowances
@@ -2397,7 +2401,11 @@ jobs:
           - shard: Floating-point interfaces
             budget_convention: allowances
             pytest_filter: >-
-              fp_shim or fp_engine_op_class
+              fp_shim and not fp_shim_pipe
+            timeout_minutes: 320
+          - shard: Floating-point pipeline interfaces
+            budget_convention: allowances
+            pytest_filter: fp_shim_pipe or fp_engine_op_class
             timeout_minutes: 320
           - shard: Vector head span and stride
             budget_convention: allowances
@@ -2418,7 +2426,7 @@ jobs:
             budget_convention: allowances
             pytest_filter: >-
               vec_head_mmu and (reuse_ or page_reuse or lemma_ or run_hold)
-            timeout_minutes: 145
+            timeout_minutes: 150
           - shard: Vector store range holds
             budget_convention: allowances
             pytest_filter: >-
@@ -2469,7 +2477,7 @@ jobs:
           - shard: Vector CSR memory ordering
             budget_convention: allowances
             pytest_filter: vec_unit_csr_memory
-            timeout_minutes: 80
+            timeout_minutes: 90
           - shard: Vector composed reads
             budget_convention: allowances
             pytest_filter: >-
@@ -2510,7 +2518,7 @@ jobs:
               reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or
               rat_checkpoint_restore or home_seat_next_equiv or
               fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or
-              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or
+              fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or vec_unit_csr_memory or
               tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or
               test_lq_port1_amo_mutations)
             timeout_minutes: 230
@@ -2579,7 +2587,7 @@ jobs:
             tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
-            tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py \
+            tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -2595,7 +2603,7 @@ jobs:
             tests/test_vec_head_mmu_run_hold_mutations.py tests/test_vec_head_mmu_lemma_mutations.py \
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
-            tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py \
+            tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks

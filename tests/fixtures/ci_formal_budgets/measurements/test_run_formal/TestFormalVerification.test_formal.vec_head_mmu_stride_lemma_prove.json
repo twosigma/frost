@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_stride_lemma_prove]": {
+    "seconds": 8.33,
+    "source": "local-vector-reservations"
+  }
+}

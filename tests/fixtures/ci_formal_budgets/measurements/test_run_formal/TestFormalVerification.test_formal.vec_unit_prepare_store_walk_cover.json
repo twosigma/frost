@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_cover]": {
+    "seconds": 93.22,
+    "source": "local-vector-reservations",
+    "previous_measurements": [
+      {
+        "seconds": 82.97,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}

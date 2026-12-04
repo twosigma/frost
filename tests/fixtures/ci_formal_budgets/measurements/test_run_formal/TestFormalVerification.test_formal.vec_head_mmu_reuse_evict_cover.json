@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_reuse_evict_cover]": {
+    "seconds": 27.33,
+    "source": "local-vector-reservations"
+  }
+}

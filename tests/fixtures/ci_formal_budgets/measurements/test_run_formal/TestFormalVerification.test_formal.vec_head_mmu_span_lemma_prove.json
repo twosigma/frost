@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_span_lemma_prove]": {
+    "seconds": 10.63,
+    "source": "local-vector-reservations"
+  }
+}

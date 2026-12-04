@@ -1882,7 +1882,8 @@ module vec_unit #(
     assume (i_rob_empty == (fc_retired_q == 3));
     assume (i_alloc == (fc_start_q >= 1 && fc_start_q <= 3));
     assume (i_alloc_tag == TagW'(2 + fc_start_q));
-    assume (!i_alloc_2 && !i_alloc_fault && !i_alloc_is_vtox && !i_alloc_is_vcfg && !i_alloc_is_vfscalar);
+    assume (!i_alloc_2 && !i_alloc_fault && !i_alloc_is_vtox);
+    assume (!i_alloc_is_vcfg && !i_alloc_is_vfscalar);
     assume (i_alloc_is_varith == fc_fp_alloc && i_alloc_is_vmem == !fc_fp_alloc);
     assume (i_alloc_is_vload == (fc_start_q == 2));
     assume (i_alloc_insn == (fc_fp_alloc ? fc_fp_insn :
@@ -1932,8 +1933,7 @@ module vec_unit #(
       p_fp_pending_until_flags :
       assert (!(fc_fp_retired_q && !fc_flags_seen_q) || o_csr_pending[1]);
       p_flags_keep_pending : assert (!o_fp_flags_valid || o_csr_pending[1]);
-      p_memory_has_no_csr_effect :
-      assert (fc_fp_retired_q || fc_fp_commit || o_csr_pending == 0);
+      p_memory_has_no_csr_effect : assert (fc_fp_retired_q || fc_fp_commit || o_csr_pending == 0);
       p_no_saturation_effect : assert (!o_csr_pending[0]);
       p_active_fp_mask :
       assert (!fc_busy_q || (non_grp_busy_q && active_csr_q == 2'b10 &&

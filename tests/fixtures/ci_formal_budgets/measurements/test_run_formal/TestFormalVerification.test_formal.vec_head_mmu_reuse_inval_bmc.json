@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_reuse_inval_bmc]": {
+    "seconds": 188.39,
+    "source": "local-vector-reservations"
+  }
+}

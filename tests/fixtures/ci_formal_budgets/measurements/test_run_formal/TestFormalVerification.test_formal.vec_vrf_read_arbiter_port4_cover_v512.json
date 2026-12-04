@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vrf_read_arbiter_port4_cover_v512]": {
+    "seconds": 11.6,
+    "source": "local-vector-reservations"
+  }
+}
