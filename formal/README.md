@@ -1648,7 +1648,7 @@ Grouped by area; `--list-targets` shows each target's tasks.
 
 ### Fetch and branch prediction
 
-The `if_prediction_walk_past` width tasks measure 49.06/50.72 seconds
+The prior `if_prediction_walk_past` width tasks measured 49.06/50.72 seconds
 (proof/cover in the pinned image) with 300/180-second allowances. The
 `fetch_shadow_capture` provider pair tasks measure 11.35/27.92 seconds
 (proof/cover), 15.67/54.82 seconds in direct mode, and 6.22/12.23 seconds
@@ -1656,7 +1656,16 @@ uncached (ceiling-rounded to 0.01 seconds as in the table above). Their proof
 allowances remain 60 seconds; cover allowances are 90, 150 and 60 seconds
 respectively. The records under `tests/fixtures/ci_formal_budgets/` retain these
 measurements and source hashes; the fetch CI selectors include the width tasks.
-Every allowance exceeds 2.2 times its measured duration.
+Every allowance exceeds 2.2 times its recorded successful duration. These width
+measurements describe the prior complete-window policy. With the draft grouping
+policy, `width_prove` exhausted its 300-second allowance and an isolated
+1,200-second trial. A trial with arbitrary grouping choices and a separate SMT
+induction trial also exhausted their 300-second limits. No counterexample was
+reported, but `p_width_provider_held_need_word1` remains unproven. The other 14
+width outputs were reported solved by the PDR trials; that does not qualify the
+whole task as passing. The historical width measurement is not evidence that
+the draft fits its allowance. This obligation needs closure and a successful
+measurement before the grouping policy can be accepted.
 
 The `predictor_fetch_contract` and `if_prediction_walk_past` harnesses give
 IF arbitrary instruction-MMU addresses, valid bits, and faults. They hold
