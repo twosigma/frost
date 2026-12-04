@@ -61,18 +61,18 @@ def test_measured_ddr_profile_is_opt_in_and_measurement_derived() -> None:
 
 
 @pytest.mark.parametrize(
-    "name, expected_residual, expect_budget_pass",
+    "name, expected_residual, expect_budget_pass, expected_profile_role",
     [
-        ("stride_128", -0.0008, True),
-        ("stride_64", -0.0252, True),
-        ("stride_16", -0.0112, True),
-        ("sequential_read", +0.0422, True),
-        ("sequential_write", -0.0186, True),
-        ("memcpy", -0.0582, True),
-        ("dram_chase", -0.1202, False),
-        ("stride_32", -0.1432, True),
-        ("memset", -0.0177, True),
-        ("l2_chain", +0.0115, True),
+        ("stride_128", -0.0008, True, "calibration_bound"),
+        ("stride_64", -0.0252, True, "holdout"),
+        ("stride_16", -0.0112, True, "holdout"),
+        ("sequential_read", +0.0422, True, "holdout"),
+        ("sequential_write", -0.0186, True, "holdout"),
+        ("memcpy", -0.0582, True, "holdout"),
+        ("dram_chase", -0.1202, False, "holdout"),
+        ("stride_32", -0.1432, True, "holdout"),
+        ("memset", -0.0177, True, "holdout"),
+        ("l2_chain", +0.0115, True, "inherited_l2_fit"),
     ],
 )
 def test_measured_ddr_profile_reproduces_benchmark_table(
@@ -80,11 +80,13 @@ def test_measured_ddr_profile_reproduces_benchmark_table(
     name: str,
     expected_residual: float,
     expect_budget_pass: bool,
+    expected_profile_role: str,
 ) -> None:
-    """Every published benchmark matches its reported residual and budget gate."""
+    """Every published benchmark matches its reported residual, role and budget gate."""
     point = evaluated["published"][name]
     assert point["residual"] == pytest.approx(expected_residual, abs=0.001)
     assert point["budget_passed"] is expect_budget_pass
+    assert point["profile_role"] == expected_profile_role
 
 
 def test_measured_ddr_profile_explains_memcpy_gap_and_keeps_default(

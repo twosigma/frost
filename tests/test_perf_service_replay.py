@@ -474,3 +474,39 @@ def test_real_coherent_dma_pauses_and_resumes_prefetch_across_quiet_edge() -> No
     assert pf.stats["issued"] > issued_before_resume
     dma.stop()
     drain(memory, loop)
+
+
+def test_tool_configuration_records_preserve_origin_main_schema() -> None:
+    """Core summaries omit null write latency; tools retain their existing null key."""
+    default = model.ModelConfig()
+    core_record = model.configuration_record(default)
+    assert "write_latency_cycles" not in core_record["ddr"]
+
+    tool_record = model.configuration_record(default, include_null_write_latency=True)
+    assert "write_latency_cycles" in tool_record["ddr"]
+    assert tool_record["ddr"]["write_latency_cycles"] is None
+    assert "service" not in tool_record["ddr"]
+    for opt_in in (
+        "l1d_full_line_stores",
+        "l1d_recall_controller",
+        "l2_coherent_home",
+    ):
+        assert opt_in not in tool_record
+
+    calibration = _load("tools/board_calibration.py", "board_cal_schema_test")
+    sweep = _load("tools/sweep_memory.py", "sweep_schema_test")
+    vcu_dir = (
+        Path(__file__).resolve().parents[1] / "perf-modeling/results/vcu118_sync10i"
+    )
+    manifest, _, platform_cfg = calibration.load_set(vcu_dir)
+    cal_header = calibration.compare(manifest, {"points": []}, platform_cfg)
+    assert "write_latency_cycles" in cal_header["configuration"]["ddr"]
+    assert cal_header["configuration"]["ddr"]["write_latency_cycles"] is None
+    assert "service" not in cal_header["configuration"]["ddr"]
+    assert "l2_coherent_home" not in cal_header["configuration"]
+
+    probe = sweep.controller_probe(1, 80, 1, 8, 256)
+    assert "write_latency_cycles" in probe["configuration"]["ddr"]
+    assert probe["configuration"]["ddr"]["write_latency_cycles"] is None
+    assert "service" not in probe["configuration"]["ddr"]
+    assert "l2_coherent_home" not in probe["configuration"]

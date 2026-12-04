@@ -463,7 +463,10 @@ def test_prefetch_runs_on_home_edges_and_ignores_subcycle_room_dips() -> None:
 def test_coherent_home_demand_prefetch_and_writeback_share_lookup_service() -> None:
     """Opt-in CoherentHome accepts D early while sharing the tag decision port."""
     loop, cache = home(
-        l2_coherent_home=True, l2_lookup_interval_cycles=10, l2_clock_cycles=1
+        l2_coherent_home=True,
+        l1d_recall_controller=True,
+        l2_lookup_interval_cycles=10,
+        l2_clock_cycles=1,
     )
     cache.lower = HeldLower()
     decisions: list[int] = []
@@ -490,6 +493,7 @@ def test_coherent_home_registered_room_delays_both_edges() -> None:
     """Opt-in CoherentHome cannot spend the reserved demand fill on stale room."""
     loop, cache = home(
         l2_coherent_home=True,
+        l1d_recall_controller=True,
         l2_mshrs=4,
         l2_lookup_interval_cycles=10,
         l2_prefetch_room_delay_cycles=2,
@@ -516,7 +520,12 @@ def test_coherent_home_registered_room_delays_both_edges() -> None:
 
 def test_coherent_home_refused_miss_retries_after_admission() -> None:
     """Opt-in CoherentHome stalls tag service on fill credit, not engine intake."""
-    loop, cache = home(l2_coherent_home=True, l2_mshrs=1, l2_lookup_interval_cycles=10)
+    loop, cache = home(
+        l2_coherent_home=True,
+        l1d_recall_controller=True,
+        l2_mshrs=1,
+        l2_lookup_interval_cycles=10,
+    )
     cache.lower = HeldLower()
     assert cache.submit(request(0))
     advance(loop, 9)
@@ -532,6 +541,7 @@ def test_coherent_home_prefetch_runs_on_home_edges() -> None:
     config = replace(
         model.ModelConfig(),
         l2_coherent_home=True,
+        l1d_recall_controller=True,
         l2_mshrs=4,
         l2_clock_cycles=2,
         l2_lookup_interval_cycles=10,
@@ -572,6 +582,74 @@ def test_coherent_home_prefetch_runs_on_home_edges() -> None:
     advance(loop, loop.cycle + 5)
     assert not cache.prefetch_room(pf.reserve)
     assert len(cache.mshrs) == 3
+
+
+def test_coherent_home_requires_recall_controller() -> None:
+    """Reject CoherentHome without a recall-capable L1D before any recall stalls."""
+    cfg = replace(
+        model.ModelConfig(), l2_coherent_home=True, l1d_recall_controller=False
+    )
+    with pytest.raises(ValueError, match="l1d_recall_controller"):
+        cfg.validate()
+    with pytest.raises(ValueError, match="l1d_recall_controller"):
+        model.CpuTopMemoryHierarchy(cfg, model.EventLoop())
+
+
+@pytest.mark.parametrize(
+    "coherent_home, recall_controller",
+    [(False, False), (False, True), (True, True)],
+)
+@pytest.mark.parametrize("dirty", [False, True])
+def test_replacement_progress_across_supported_home_and_recall_combinations(
+    coherent_home: bool, recall_controller: bool, dirty: bool
+) -> None:
+    """Every supported home/L1D combination completes and drains L2 replacements."""
+    cfg = model.with_config(
+        model.ModelConfig(),
+        "replacement_progress_regression",
+        l2_coherent_home=coherent_home,
+        l1d_recall_controller=recall_controller,
+    )
+    loop = model.EventLoop()
+    memory = model.CpuTopMemoryHierarchy(cfg, loop)
+    base = cfg.soc.ddr_base
+    for idx, line in enumerate(memory.l2._ways(0)):
+        line.tag = (base // cfg.l2_line_bytes // memory.l2.sets_count) + idx
+        line.valid = True
+        line.dirty = dirty
+    completed: list[tuple[int, bool]] = []
+    req = model.Request(
+        base + cfg.l2_bytes,
+        False,
+        "test",
+        ("replace", 0),
+        lambda ok: completed.append((loop.cycle, ok)),
+    )
+    assert memory.l2.submit(req)
+    for _ in range(2000):
+        loop.run_ready()
+        memory.l1d.step()
+        memory.l1d.service_replays()
+        memory.l1d.step_after_loads()
+        loop.cycle += 1
+        if (
+            completed
+            and not any(memory.l1d.occupancy().values())
+            and not any(memory.l2.occupancy().values())
+            and not memory.l1d.probes
+            and not getattr(memory.l2, "_home_live", None)
+            and not getattr(memory.l2, "_engine_count", 0)
+            and not memory.axi.inflight
+        ):
+            break
+    assert len(completed) == 1 and completed[0][1] is True
+    assert not memory.l1d.probes
+    assert not memory.l2.mshrs
+    assert not any(memory.l2.occupancy().values())
+    if coherent_home:
+        assert memory.l1d.stats["recall_probes"] == 2
+        assert memory.l2.stats["recall_detaches"] == 1
+        assert memory.l2.stats["writebacks_completed"] == int(dirty)
 
 
 @pytest.mark.parametrize("bad_ratio", [True, False])

@@ -213,6 +213,7 @@
   "profile": "configs/vcu118_sync10i_measured_ddr.json",
   "published": {
     "dram_chase": {
+      "baseline_role": "fit",
       "board": 818.6,
       "budget_passed": false,
       "ceiling": 0.05195989302326694,
@@ -221,12 +222,13 @@
       "default_residual": 0.0019598930232669343,
       "kernel": "dram_chase",
       "model": 720.1821560787798,
+      "profile_role": "holdout",
       "residual": -0.12022702653459594,
-      "role": "fit",
       "unit": "ns per load",
       "within_ten_percent": false
     },
     "l2_chain": {
+      "baseline_role": "fit",
       "board": 181.9,
       "budget_passed": true,
       "ceiling": 0.05069368133533887,
@@ -235,12 +237,13 @@
       "default_residual": 0.0006936813353388693,
       "kernel": "l2_chase",
       "model": 183.99005634579433,
+      "profile_role": "inherited_l2_fit",
       "residual": 0.011490139339166205,
-      "role": "fit",
       "unit": "ns per load",
       "within_ten_percent": true
     },
     "memcpy": {
+      "baseline_role": "prediction",
       "board": 172.3,
       "budget_passed": true,
       "ceiling": 0.5035884765593757,
@@ -260,12 +263,13 @@
       "model": 162.26928859672978,
       "optin_148_model": 139.69500360868045,
       "optin_148_residual": -0.18923387342611464,
+      "profile_role": "holdout",
       "residual": -0.05821654906134788,
-      "role": "prediction",
       "unit": "MB/s",
       "within_ten_percent": true
     },
     "memset": {
+      "baseline_role": "prediction",
       "board": 97.6,
       "budget_passed": true,
       "ceiling": 0.07996917641755226,
@@ -274,12 +278,13 @@
       "default_residual": 0.029969176417552257,
       "kernel": "memset",
       "model": 95.87161969103023,
+      "profile_role": "holdout",
       "residual": -0.017708814641083648,
-      "role": "prediction",
       "unit": "MB/s",
       "within_ten_percent": true
     },
     "sequential_read": {
+      "baseline_role": "prediction",
       "board": 132.2,
       "budget_passed": true,
       "ceiling": 0.0692646903210848,
@@ -288,12 +293,13 @@
       "default_residual": -0.0192646903210848,
       "kernel": "stream_read",
       "model": 137.77470504325606,
+      "profile_role": "holdout",
       "residual": 0.04216872196108978,
-      "role": "prediction",
       "unit": "MB/s",
       "within_ten_percent": true
     },
     "sequential_write": {
+      "baseline_role": "prediction",
       "board": 97.7,
       "budget_passed": true,
       "ceiling": 0.07904739833476145,
@@ -302,12 +308,13 @@
       "default_residual": 0.029047398334761443,
       "kernel": "stream_write",
       "model": 95.88405070983376,
+      "profile_role": "holdout",
       "residual": -0.01858699375809869,
-      "role": "prediction",
       "unit": "MB/s",
       "within_ten_percent": true
     },
     "stride_128": {
+      "baseline_role": "prediction",
       "board": 1108.0,
       "budget_passed": true,
       "ceiling": 0.2664223494751124,
@@ -316,12 +323,13 @@
       "default_residual": -0.2164223494751124,
       "kernel": "stride_128",
       "model": 1107.1230981046135,
+      "profile_role": "calibration_bound",
       "residual": -0.0007914277034174466,
-      "role": "prediction",
       "unit": "MB/s",
       "within_ten_percent": true
     },
     "stride_16": {
+      "baseline_role": "prediction",
       "board": 209.4,
       "budget_passed": true,
       "ceiling": 0.2434284093185694,
@@ -330,12 +338,13 @@
       "default_residual": 0.19342840931856942,
       "kernel": "stride_16",
       "model": 207.04970448089833,
+      "profile_role": "holdout",
       "residual": -0.011223951858174153,
-      "role": "prediction",
       "unit": "MB/s",
       "within_ten_percent": true
     },
     "stride_32": {
+      "baseline_role": "prediction",
       "board": 327.5,
       "budget_passed": true,
       "ceiling": 0.4615833835500959,
@@ -344,12 +353,13 @@
       "default_residual": 0.41158338355009594,
       "kernel": "stride_32",
       "model": 280.6028298956751,
+      "profile_role": "holdout",
       "residual": -0.14319746596740435,
-      "role": "prediction",
       "unit": "MB/s",
       "within_ten_percent": false
     },
     "stride_64": {
+      "baseline_role": "prediction",
       "board": 518.1,
       "budget_passed": true,
       "ceiling": 0.06176668510186474,
@@ -358,8 +368,8 @@
       "default_residual": 0.011766685101864738,
       "kernel": "stride_64",
       "model": 505.0624133071877,
+      "profile_role": "holdout",
       "residual": -0.025164228320425308,
-      "role": "prediction",
       "unit": "MB/s",
       "within_ten_percent": true
     }
@@ -372,12 +382,12 @@
   },
   "sources": {
     "configs/vcu118_sync10i_measured_ddr.json": "97b312a6494631cdcca4f20e5cc9faa78f5b92d6b44146077ec594f1a9dbe92b",
-    "frost_perf_model.py": "697c117d29112270b39a329e0d4c73624578542d0ce63a857ab6b7e2de18a470",
+    "frost_perf_model.py": "1106d71727c6813cfdbb2f21ab1efa1addb667a833e47706f7e2a9bc13b92354",
     "results/vcu118_sync10i/measurements.json": "db92b333bb2cfec4c415411bf183d22e9d9841dded4c6b3300935a8263f3a38e",
-    "results/vcu118_sync10i/residual_study.json": "57b84e00fd6e87b0eee0d38115e7886036fe42792f65263b795f0a4f4e88d516",
+    "results/vcu118_sync10i/residual_study.json": "d7d80b15456ec314c8cd7ca0e3d0567739c1c685acb8958af48b913b636b66fc",
     "results/x3_copy_pair/service_calibration.json": "272ff8a5f535584fbe6dcf1bf752fce9966be5677bef5a043df2cc79dbd83150",
-    "tools/board_calibration.py": "59ad996d8700e908e0a2f88321053a78a7dbc123e826c78380d546200e367277",
+    "tools/board_calibration.py": "e1923fe64a85156acb332a0a93e7d8c757f9a4f6d5b8f0855a9c8e57fd0d99a9",
     "tools/lookahead_validation.py": "cb208afa396d69c85dc45dd9bde6a35ed524b59f8ac8e549d5b4fdb7636df241",
-    "tools/measured_ddr_evaluation.py": "714af4afb7af48842bbd77acd63ddcbde647cf9442fde6e3a186a34a6efec512"
+    "tools/measured_ddr_evaluation.py": "cc0a48107ac5eda9be2d1e78ce7df0b525db5c9cfb925e274d1fbc51ea27ffca"
   }
 }

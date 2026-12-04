@@ -1,22 +1,33 @@
 # Memory residual audit
 
 **U08 is recorded as an explained discrepancy. `origin/main`'s default model is
-unchanged.** All default `ModelConfig` fields, regression fixtures, sweeps,
-CoreMark outputs, and `vcu118_sync10i` calibration artifacts remain identical
-to `origin/main`. Every look-ahead, home, recall, full-line, DDR4-service,
-coherent-DMA, and measured-DDR extension is opt-in.
+unchanged.** All default `ModelConfig` numerical outputs and checked-in
+default artifacts (`FROST_perf_model_report.md`, `frost_perf_sweep.json`,
+`coremark/model_coremark_output.json`, `coremark_exploration.json`,
+`coremark_optimization_report.md`, `frost_perf_rtl_alignment.json`,
+`frost_perf_selftest.json`, and `vcu118_sync10i/calibration.json`) are
+byte-identical to `origin/main`; `ci_baseline.json` and
+`vcu118_sync10i/residual_study.json` differ only in their refreshed
+implementation SHA-256 source fingerprints, and freshly run
+`board_calibration.py`, `residual_study.py`, and `sweep_memory.py` preserve
+`origin/main`'s emitted `"write_latency_cycles": null` schema. Every
+look-ahead, home, recall, full-line, DDR4-service, coherent-DMA, and
+measured-DDR extension is opt-in (selecting `l2_coherent_home=true` requires
+`l1d_recall_controller=true` so replacement recalls can complete).
 
 Under the measurement-derived opt-in profile
 [`configs/vcu118_sync10i_measured_ddr.json`](../configs/vcu118_sync10i_measured_ddr.json)
 (`ddr.latency_cycles = 115`, `ddr.write_latency_cycles = 81`, with opt-in
 `l1d_lookahead_hints`, `l1d_recall_controller`, `l2_coherent_home`,
 `l2_lookup_interval_cycles = 10`, and `l2_prefetch_room_delay_cycles = 2`),
-**25.50 of the 34.68 excess cycles/line (73.5%)** in U08 come from the measured
-DDR read and write endpoint latencies, reducing `memcpy` error from **-18.92%**
-(139.70 MB/s, 183.26 cycles/line) to **-5.82%** (162.27 MB/s, 157.76
-cycles/line against 172.3 MB/s / 148.58 cycles/line). The remaining **9.18
-cycles/line (26.5%)** are attributed to the home and L1D scheduling differences
-already measured on constant-DDR RTL in
+**25.50 of the 34.68 excess cycles/line (73.5%)** in U08 (exact ledger:
+25.49393 of 34.67831 cycles/line, 73.52%, with 25.50 from the rounded
+183.26 - 157.76 difference) come from the measurement-derived DDR read and
+write latencies, reducing `memcpy` error from **-18.92%** (139.70 MB/s,
+183.26 cycles/line) to **-5.82%** (162.27 MB/s, 157.76 cycles/line against
+172.3 MB/s / 148.58 cycles/line). The remaining **9.18 cycles/line (26.5%,
+exact 9.18439)** are attributed to the home and L1D scheduling differences
+observed on constant-DDR RTL in
 [`schedule_L160_copy.json`](../results/l1d_lookahead_r3/schedule_L160_copy.json).
 
 Because the opt-in profile passes **9 of 10** published `vcu118_sync10i`
@@ -42,14 +53,16 @@ copied line):
   models **139.70 MB/s** (**-18.92%**, **183.26 cycles/line**, exact
   183.25638) — an unexplained excess of **34.68 cycles/line** (exact 34.67831).
   In that state the store queue is full **99.1%** of cycles, destination misses
-  occur on **0.78/line** (mean 183.70 cycles/line), L1D writeback slots are
+  occur on **0.78/line** (mean 183.70 cycles/line), L2 writeback slots are
   occupied **196.93 slot-cycles/line** (173.17 dirty + 24.55 clean), L1D is
   busy **67.0%** of cycles, and L2 prefetch supplies **20.2%** of fills.
 
-### 1. Measured DDR read and write latencies: 25.50 of 34.68 cycles/line (73.5%)
+### 1. Measurement-derived DDR read and write latencies: 25.50 of 34.68 cycles/line (73.5%)
 
-Two measurement-derived parameters explain three-quarters of the gap with **no
-per-kernel fitting**:
+Two measurement-derived parameters (a throughput-bound inference for `rd` and
+a write/read ratio transferred from X3, rather than direct endpoint
+measurements of both latencies on VCU118) account for three-quarters of the
+gap with **no per-kernel fitting**:
 
 1. **Read latency `ddr.latency_cycles = 115` (from `stride_128` Little's-Law bound)**:
    `vcu118_sync10i` `stride_128` (1,108.0 MB/s, 23.10 CPU cycles/access) has
@@ -91,9 +104,9 @@ moves `memcpy` from **183.26** to **157.76 cycles/line** (**162.27 MB/s**,
 
 Subtracting the 25.50 cycles/line DDR share leaves **9.18 cycles/line** (exact
 9.18439, **26.48%**). The constant-DDR historical RTL controls (`699b7068`,
-[`lookahead_validation.py`](../tools/lookahead_validation.py)) prove this
-remaining excess is a home/L1D scheduling discrepancy independent of physical
-DDR and page walks:
+[`lookahead_validation.py`](../tools/lookahead_validation.py)) support
+attributing this remaining excess to home and L1D scheduling differences
+independent of physical DDR and page walks:
 
 - At fixed symmetric DDR (`L = 80` and `L = 160`), `copy_steady_h2` still runs
   **+25.77 cycles/line (+18.39%)** slow at `L = 80` and **+24.30 cycles/line
@@ -103,18 +116,26 @@ DDR and page walks:
   share at `L = 160`).
 - Direct RTL probe measurements in
   [`schedule_L160_copy.json`](../results/l1d_lookahead_r3/schedule_L160_copy.json)
-  identify the four concrete scheduling differences responsible:
+  identify four concrete home and L1D scheduling differences present in the
+  copy window:
   1. **Early primary forwarding**: all **31,484** observed primary `G` grants
      forward **1–7 home cycles before** L2 array update finishes
      (`memory_to_forward = 1` edge, `forward_to_primary_G = 2–3` edges),
      whereas the model holds primary grants until update completion.
   2. **Store-record over-sealing and L1D arbitration**: the model seals
-     **19,785 / 17,728** store records versus **16,384** ideal at L160/L80 and
-     serializes lookup/install/writeback arbitration (`L1D busy = 67.0%`).
+     **19,785** store records at L80 and **17,728** at L160 versus **16,384**
+     ideal and serializes lookup/install/writeback arbitration (`L1D busy =
+     67.0%`).
   3. **Shorter release span**: RTL measures `C -> U = 2` home cycles versus `4`
      (`coherence_release_cycles = 8` CPU cycles) in the model.
   4. **Parallel home completion and separate writeback path**: home writeback
      `W`-to-`WA` spans **14–42** home edges in parallel with fill forwarding.
+
+These controls and probes establish scheduling discrepancies on another
+workload/configuration, not a closed decomposition on VCU118: a
+corrected-model replay implementing these four mechanisms on the `115/81`
+VCU118 configuration has not yet been run, so their exact combined share of
+the 9.18439-cycle remainder has not been closed directly.
 
 ### 3. Ruled-out causes for U08
 
@@ -195,8 +216,11 @@ model has no Sv39 page walker (`-98.4 ns = -19.68 CPU cycles/hop`, matching
 
 ### Historical `699b7068` RTL comparisons (7 of 10 pass within 5%)
 
-On the constant-DDR `699b7068` RTL suite (`lookahead_validation.py`, symmetric
-testbench DDR `latency + 24`, opt-in `CoherentHome` + recall/look-ahead L1D):
+On the constant-DDR `699b7068` RTL suite (`lookahead_validation.py`), the ten
+controls test the opt-in structural mechanisms (`CoherentHome` +
+recall/look-ahead L1D) under the historical symmetric RTL stub (`latency + 24`,
+i.e., `104/104` and `184/184` read/write cycles — not physical `115/81`
+latencies against a symmetric stub):
 
 | Kernel | DDR input | RTL cycles | Model cycles | Excess c/unit | Residual | Gate (<=5%) |
 |---|---:|---:|---:|---:|---:|:---:|
@@ -218,12 +242,13 @@ testbench DDR `latency + 24`, opt-in `CoherentHome` + recall/look-ahead L1D):
   Sv39 page walker (for `dram_chase`) and the remaining home/L1D scheduling
   rules (early primary forwarding, store-record sealing, `C -> U`, parallel
   writeback arbitration).
-- **Opt-in mechanisms**: independently selectable via configuration files
+- **Opt-in mechanisms**: selectable via configuration files
   ([`vcu118_sync10i_measured_ddr.json`](../configs/vcu118_sync10i_measured_ddr.json),
   [`l1d_full_line_experiment.json`](../configs/l1d_full_line_experiment.json),
   [`ddr4_service_experiment.json`](../configs/ddr4_service_experiment.json)) and
   explicit `ModelConfig` switches (`l1d_lookahead_hints`,
-  `l1d_recall_controller`, `l2_coherent_home`, `l2_lookup_interval_cycles`,
+  `l1d_recall_controller`, `l2_coherent_home` [which requires
+  `l1d_recall_controller=true`], `l2_lookup_interval_cycles`,
   `l2_prefetch_room_delay_cycles`, `l1d_full_line_stores`, `ddr.controller`,
   `ddr.write_latency_cycles`).
 - **Reproducible evaluation**: [`tools/measured_ddr_evaluation.py`](../tools/measured_ddr_evaluation.py)

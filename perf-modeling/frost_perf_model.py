@@ -71,11 +71,19 @@ RTL_COMMIT = "410aa8f3e866fffb078fc8f7fd3672866d83d131"
 MODEL_VERSION = "1.0"
 
 
-def configuration_record(value: Any) -> dict[str, Any]:
-    """Keep default result records stable when optional write service is absent."""
+def configuration_record(
+    value: Any, *, include_null_write_latency: bool = False
+) -> dict[str, Any]:
+    """Keep default result records stable when optional extensions are absent.
+
+    Suppress newly added disabled opt-in fields. By default also omit a null
+    ``write_latency_cycles`` to match core pipeline/controller summaries; pass
+    ``include_null_write_latency=True`` from tools whose existing schema
+    retains ``"write_latency_cycles": null``.
+    """
     record = dataclasses.asdict(value)
     ddr = record.get("ddr", record)
-    if ddr.get("write_latency_cycles") is None:
+    if not include_null_write_latency and ddr.get("write_latency_cycles") is None:
         ddr.pop("write_latency_cycles", None)
     if ddr.get("service") is None:
         ddr.pop("service", None)
@@ -358,6 +366,10 @@ class ModelConfig:
         ):
             raise ValueError(
                 "full-line stores require 32-byte sectors and 32/64-byte home lines"
+            )
+        if self.l2_coherent_home and not self.l1d_recall_controller:
+            raise ValueError(
+                "l2_coherent_home requires l1d_recall_controller to service replacement recalls"
             )
         for label, misses, writes, bits in (
             ("L1D", self.l1d_mshrs, self.l1d_wb_slots, self.l1d_id_bits),
@@ -2221,19 +2233,24 @@ class StreamPrefetcher:
     The ``l2_stream_prefetcher.sv`` table holds l2_prefetch_streams entries,
     each the last training line of a stream and how many lines after it
     have been requested. Training comes from every accepted hart GetS and
-    GetM at the home, L2 hits included, through the acceptance and observation registers. A line after an
-    entry's confirms and advances it; an entry's own line leaves it
-    unchanged; any other line replaces an entry in rotation. The lowest
-    confirmed entry with fewer than l2_prefetch_distance lines requested
-    requests the next line, never past its page. A request loads only
-    while more than l2_mshrs // 4 home fills are free (PREFETCH_RESERVE)
-    and one of l2_prefetch_inflight identities is free. The home answers
-    each Prefetch with GrantAck after one lookup; the identity returns through
-    its result, G, Done, C and U stages, while any fill goes on without it.
-    A line that a live identity already holds is dropped.
+    GetM at the home, L2 hits included. A line after an entry's confirms and
+    advances it; an entry's own line leaves it unchanged; any other line
+    replaces an entry in rotation. The lowest confirmed entry with fewer than
+    l2_prefetch_distance lines requested requests the next line, never past
+    its page. A request loads only while more than l2_mshrs // 4 home fills
+    are free (PREFETCH_RESERVE) and one of l2_prefetch_inflight identities
+    is free. A line that a live identity already holds is dropped.
     Training, pumping and identity release occur on l2_clock_cycles boundaries
     in CPU units. Room is sampled on those same home boundaries, so intermediate
     CPU-cycle occupancy changes do not create additional admission opportunities.
+
+    On the default ``CacheLevel`` home, training lands one home edge after
+    acceptance and prefetch identities release directly after lookup through
+    the single registered ``pending`` slot. When opting into ``CoherentHome``
+    (``l2_coherent_home=True``), training passes through the acceptance and
+    observation registers on a shared home edge and each Prefetch identity
+    returns through its result, G, Done, C and U stages while any fill
+    continues without it.
     """
 
     def __init__(self, loop: EventLoop, l2: CacheLevel, config: ModelConfig) -> None:
@@ -2548,14 +2565,25 @@ class CoherentL1d(CacheLevel):
 
     One controller serves one operation at a time, in its Idle priority:
     a grant's installation, the head store, store look-ahead, a load, and
-    stream look-ahead last. A credited read turn precedes more grants or stores. Each operation holds the controller for its
-    phases (Idle, Lookup, the array's tag and data reads, then Acquire, or
-    Update and its array write). The optional hit path reads a tag copy and
-    all ways' data independently, completing a hit's slot four cycles after
-    arrival. A controller selection while that path holds the read costs a
-    tags-only shadow lookup; only a miss on both paths acquires an endpoint.
-    A refused offer, or a read released by a fill, uses the controller's
+    stream look-ahead last (with ``l1d_recall_controller=True``, offered
+    replacement probes take highest priority subject to local-service
+    credits, and a credited read turn precedes further grants or stores).
+    Each operation holds the controller for its phases (Idle, Lookup, the
+    array's tag and data reads, then Acquire, or Update and its array write).
+    The optional hit path reads a tag copy and all ways' data independently,
+    completing a hit's slot four cycles after arrival. A controller selection
+    while that path holds the read costs a tags-only shadow lookup; only a
+    miss on both paths acquires an endpoint. A refused offer, or a read
+    released by a fill, uses the controller's
     l1_tag_cycles + l1_data_cycles + 3 cycle hit path.
+
+    On the default path (``l1d_recall_controller=False``), pending reads use
+    FIFO selection and ``l1d_hit_path=False`` rejects new reads while the
+    controller is busy. Opting into ``l1d_recall_controller=True`` retains
+    independent read slots with circular selection even when
+    ``l1d_hit_path=False``, services ``ProbeRead`` recalls with local-service
+    credits, keeps reserved victims probe-visible until grant installation,
+    and buffers stream-hint conflict checks when ``l1d_lookahead_hints=True``.
 
     l1d_mshrs request endpoints carry acquisitions. Endpoint 0 carries the
     head store's GetM; endpoints 1 and up carry load misses, the lowest free
@@ -4835,8 +4863,9 @@ class FrostPipeline:
             self._drain_cdb()
             self._retire()
             self._drain_stores()
-            # The L1D controller honors a credited read turn, then grant and
-            # store priority, circular read selection, and stream hints last.
+            # The L1D controller honors grant/store priority and FIFO reads by
+            # default; with l1d_recall_controller=True it also services recalls,
+            # credited read turns, circular read selection, and buffered hints.
             self.memory.l1d.step()
             self.memory.l1d.service_replays()
             self._issue()

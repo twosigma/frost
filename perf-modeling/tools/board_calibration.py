@@ -153,7 +153,9 @@ def compare(
     return {
         "data_set": manifest["name"],
         "model_version": model.MODEL_VERSION,
-        "configuration": model.configuration_record(config),
+        "configuration": model.configuration_record(
+            config, include_null_write_latency=True
+        ),
         "points": points,
     }
 

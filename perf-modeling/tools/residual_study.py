@@ -130,7 +130,9 @@ def study(directory: Path) -> dict[str, Any]:
     return {
         "data_set": manifest["name"],
         "sources": hashes,
-        "configuration": calibration.model.configuration_record(baseline),
+        "configuration": calibration.model.configuration_record(
+            baseline, include_null_write_latency=True
+        ),
         "fixed_latencies": {
             "l2_data_cycles": baseline.l2_data_cycles,
             "ddr.latency_cycles": baseline.ddr.latency_cycles,

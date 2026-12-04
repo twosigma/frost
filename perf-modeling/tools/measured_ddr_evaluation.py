@@ -59,7 +59,10 @@ def evaluate(include_historical_rtl: bool = True) -> dict[str, Any]:
     wr_x3 = svc["calibration"]["write_parameter_cycles"]
     wr_rd_ratio = wr_x3 / rd_x3
     derived_wr = round(profile.ddr.latency_cycles * wr_rd_ratio)
-    if profile.ddr.latency_cycles != 115 or profile.ddr.write_latency_cycles != derived_wr:
+    if (
+        profile.ddr.latency_cycles != 115
+        or profile.ddr.write_latency_cycles != derived_wr
+    ):
         raise ValueError(
             "measured DDR profile must match rd=115 and wr=round(rd * wr_x3 / rd_x3)"
         )
@@ -87,9 +90,17 @@ def evaluate(include_historical_rtl: bool = True) -> dict[str, Any]:
         run_new = calibration.run_kernel(profile, point["kernel"], cpu_mhz)
         res_new = run_new["figure"] / board - 1.0
         ceiling = ceilings[name]
+        profile_role = (
+            "calibration_bound"
+            if name == "stride_128"
+            else "inherited_l2_fit"
+            if name == "l2_chain"
+            else "holdout"
+        )
         entry: dict[str, Any] = {
             "kernel": point["kernel"],
-            "role": point["role"],
+            "baseline_role": point["role"],
+            "profile_role": profile_role,
             "unit": run_new["unit"],
             "board": board,
             "default_model": orig_base[name]["figure"],
