@@ -204,16 +204,16 @@ module vec_fp_lane (
       aw_q   <= entry_aw_q;
       dw_q   <= entry_dw_q;
     end
-    wide_a_q[0]   <= entry_a_q;
-    wide_b_q[0]   <= entry_b_q;
-    wide_c_q[0]   <= entry_c_q;
-    wide_aw_q[0]  <= entry_aw_q;
-    wide_bw_q[0]  <= entry_bw_q;
-    wide_dw_q[0]  <= entry_dw_q;
+    wide_a_q[0] <= entry_a_q;
+    wide_b_q[0] <= entry_b_q;
+    wide_c_q[0] <= entry_c_q;
+    wide_aw_q[0] <= entry_aw_q;
+    wide_bw_q[0] <= entry_bw_q;
+    wide_dw_q[0] <= entry_dw_q;
     wide_a_narrow_q <= {wide_a_narrow_q[7:0], entry_aw_q != entry_dw_q};
     wide_b_narrow_q <= {wide_b_narrow_q[7:0], entry_bw_q != entry_dw_q};
-    wide_op_q[0]  <= entry_op_q;
-    wide_rm_q[0]  <= entry_rm_q;
+    wide_op_q[0] <= entry_op_q;
+    wide_rm_q[0] <= entry_rm_q;
     wide_neg_q[0] <= {entry_neg_prod_q, entry_neg_add_q};
     for (int k = 1; k < 9; k++) begin
       wide_a_q[k]   <= wide_a_q[k-1];
@@ -535,7 +535,7 @@ module vec_fp_lane (
   always_ff @(posedge i_clk) begin
     if (i_rst) sim_reset_seen_q <= 1'b1;
     ready_next_q <= o_ready_next;
-    controls_q <= {i_kind, i_aw, i_bw, i_dw};
+    controls_q   <= {i_kind, i_aw, i_bw, i_dw};
     if (sim_reset_seen_q && !i_rst && controls_q == {i_kind, i_aw, i_bw, i_dw})
       assert (o_ready == ready_next_q);
   end

@@ -50,12 +50,12 @@ module vec_fp_lane (
   (* anyseq *)logic [ 4:0] latency;
   (* anyseq *)logic [63:0] value;
   (* anyseq *)logic [ 4:0] flags;
-  assign o_ready   = ready;
+  assign o_ready = ready;
   assign o_ready_next = ready_next;
-  assign o_valid   = respond;
+  assign o_valid = respond;
   assign o_latency = latency;
-  assign o_result  = value;
-  assign o_flags   = flags;
+  assign o_result = value;
+  assign o_flags = flags;
 endmodule
 
 module vec_ordered_sum (

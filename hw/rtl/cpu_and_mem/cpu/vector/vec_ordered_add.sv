@@ -160,7 +160,7 @@ module vec_ordered_add #(
     sum_q <= add_subtract ? {1'b0, add_big} - {1'b0, add_small} :
         {1'b0, add_big} + {1'b0, add_small};
     for (int k = 0; k < S; k++) barrier_q[S-1-k] <= add_exp == (EXP + 1)'(k + 1);
-    sum_exp_q <= add_exp;
+    sum_exp_q  <= add_exp;
     sum_meta_q <= add_meta;
   end
 
@@ -202,10 +202,10 @@ module vec_ordered_add #(
   // then selects among them. The kept sums stop synthesis from folding the
   // selection back into a carry input.
   logic inexact, increment, overflow, carry;
-  logic [P:0] rounded;
+  logic [  P:0] rounded;
   logic [EXP:0] rounded_exp;
-  (* keep = "true" *) logic [P:0] significand_up;
-  (* keep = "true" *) logic [EXP:0] exponent_up;
+  (* keep = "true" *)logic [  P:0] significand_up;
+  (* keep = "true" *)logic [EXP:0] exponent_up;
   logic [W-1:0] result;
   logic [  4:0] flags;
   assign significand_up = {1'b0, norm_q[S-1:3]} + (P + 1)'(1);

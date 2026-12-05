@@ -175,7 +175,7 @@ module vec_fp_exec #(
   assign remaining_next = return_remaining_q - 5'(return_remaining_q != 0);
   always_ff @(posedge i_clk) begin
     lane_ready_q <= lane_readies_next;
-    order_ok_q <= i_rst || stream_launch || lane_latency == 0 || lane_latency >= remaining_next;
+    order_ok_q   <= i_rst || stream_launch || lane_latency == 0 || lane_latency >= remaining_next;
   end
   assign stream_result = tag_count_q != 0 && (|lane_returns);
   assign o_waddr = stream_we_q ? stream_waddr_q : serial_waddr_q;
@@ -316,7 +316,8 @@ module vec_fp_exec #(
   assign ordered_more_d = ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
   always_comb begin
     if (state == LAUNCH) feedback_d = !(scalar_move || merge_op || slide_op) && ordered_more_q;
-    else if (state == WAIT_RESULT) feedback_d = !(lane_valid && !ordered_continue) && ordered_more_d;
+    else if (state == WAIT_RESULT)
+      feedback_d = !(lane_valid && !ordered_continue) && ordered_more_d;
     else feedback_d = 1'b0;
   end
   always_ff @(posedge i_clk) begin
@@ -686,7 +687,7 @@ module vec_fp_exec #(
         raddr_q[2]   <= mask_dest ? vd : (vd + 5'(dbyte >> ByteBits));
         raddr_q[3]   <= 5'd0;
       end
-      CAPTURE:  regs_q <= i_rdata[2:0];
+      CAPTURE: regs_q <= i_rdata[2:0];
       EXTRACT: begin
         a_q <= cut(64'(regs_q[0] >> (8 * int'(abyte[ByteBits-1:0]))), aw);
         b_q <= scalar_form ? scalar_element_q : cut(
@@ -762,7 +763,7 @@ module vec_fp_exec #(
         idx_q <= following_idx;
         source_idx_q <= following_idx;
       end
-      default:  ;
+      default: ;
     endcase
     if (accept_instruction) begin
       insn_q <= i_insn;
@@ -818,12 +819,13 @@ module vec_fp_exec #(
       end
       if (state == EXTRACT || state == OPERANDS || state == STREAM) begin
         for (int l = 0; l < LANES; l++) begin
-          assert (stream_offsets_q[l] == element_offsets(
-              (state == EXTRACT ? beat_idx : following_idx) + 16'(l)));
+          assert (stream_offsets_q[l] ==
+                  element_offsets((state == EXTRACT ? beat_idx : following_idx) + 16'(l)));
         end
       end
       if (state == LAUNCH)
-        assert (take_b_q == (scalar_move || (merge_op && (insn_q[25] || mask_q[MaskBits'(idx_q)])) ||
+        assert (take_b_q == (scalar_move ||
+            (merge_op && (insn_q[25] || mask_q[MaskBits'(idx_q)])) ||
             (slide_op && ((!f6[0] && idx_q == 0) || (f6[0] && idx_q + 1 == vl_q)))));
       assert (feedback_q == ordered_feedback &&
               feedback_active_q == (ordered_feedback && active_q));

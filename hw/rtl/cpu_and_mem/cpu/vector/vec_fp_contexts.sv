@@ -75,7 +75,9 @@ module vec_fp_contexts #(
     o_rw_mask = '0;
     for (int k = 0; k < 2; k++) begin
       if (valid_q[k]) begin
-        hazard |= REGISTERED_HAZARD ? conflict_q[k] : conflicts(i_rw_mask, i_wr_mask, rw_q[k], wr_q[k]);
+        hazard |= REGISTERED_HAZARD ? conflict_q[k] : conflicts(
+            i_rw_mask, i_wr_mask, rw_q[k], wr_q[k]
+        );
         exclusive |= !overlap_q[k];
         o_wr_mask |= wr_q[k];
         o_rw_mask |= rw_q[k];

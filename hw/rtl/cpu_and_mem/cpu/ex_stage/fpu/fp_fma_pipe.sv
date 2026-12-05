@@ -555,9 +555,9 @@ module fp_fma_pipe #(
   (* keep = "true" *) logic [ExpW+52-1:0] x6_base_d, x6_up_d;
   (* keep = "true" *) logic [ExpW+23-1:0] x6_base_s, x6_up_s;
   assign x6_base_d = {r6_ebase, x6_md[51:0]} + ((ExpW + 52)'(x6_md[52]) << 52);
-  assign x6_up_d = {r6_ebase, x6_md[51:0]} + ((ExpW + 52)'(x6_md[52]) << 52) + (ExpW + 52)'(1);
+  assign x6_up_d   = {r6_ebase, x6_md[51:0]} + ((ExpW + 52)'(x6_md[52]) << 52) + (ExpW + 52)'(1);
   assign x6_base_s = {r6_ebase, x6_ms[22:0]} + ((ExpW + 23)'(x6_ms[23]) << 23);
-  assign x6_up_s = {r6_ebase, x6_ms[22:0]} + ((ExpW + 23)'(x6_ms[23]) << 23) + (ExpW + 23)'(1);
+  assign x6_up_s   = {r6_ebase, x6_ms[22:0]} + ((ExpW + 23)'(x6_ms[23]) << 23) + (ExpW + 23)'(1);
   assign x6_pack_d = x6_inc_d ? x6_up_d : x6_base_d;
   assign x6_pack_s = x6_inc_s ? x6_up_s : x6_base_s;
 
@@ -566,8 +566,8 @@ module fp_fma_pipe #(
       x6_base_d[ExpW+52-1:52] >= ExpW'(2047);
   assign x6_of_s   = x6_inc_s ? x6_up_s[ExpW+23-1:23] >= ExpW'(255) :
       x6_base_s[ExpW+23-1:23] >= ExpW'(255);
-  assign x6_nx_d   = x6_rnd_d || r6_stk_d;
-  assign x6_nx_s   = x6_rnd_s || r6_stk_s;
+  assign x6_nx_d = x6_rnd_d || r6_stk_d;
+  assign x6_nx_s = x6_rnd_s || r6_stk_s;
   assign x6_tiny_d = !x6_md[52] && !((&x6_md[51:0]) && x6_rnd_d && x6_xinc_d);
   assign x6_tiny_s = !x6_ms[23] && !((&x6_ms[22:0]) && x6_rnd_s && x6_xinc_s);
 
