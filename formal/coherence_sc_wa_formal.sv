@@ -772,6 +772,9 @@ module coherence_sc_wa_formal #(
       .i_d_valid(home_d_valid),
       .o_d_ready(home_d_ready),
       .i_d(home_d),
+      .i_fast_valid(1'b0),
+      .o_fast_ready(),
+      .i_fast_d('0),
       .o_p_valid(home_p_valid),
       .i_p_ready(home_p_ready),
       .o_p(home_p),
@@ -1605,6 +1608,15 @@ module coherence_sc_wa_formal #(
     if (home.array.token_onehot_q != (4'b0001 << home.array.token_q)) inv_home_arr_ok = 1'b0;
     if (home.array.read_open_q != 3'b000 || home.array.i_req_spec) inv_home_arr_ok = 1'b0;
     if (home.array.o_read_valid != home.array.read_valid_q[2]) inv_home_arr_ok = 1'b0;
+    // The per-token registered read valid (the engine's data valid) follows
+    // the token pipeline: the stage before the output carries its token's
+    // one-hot, and the output stage's valid is o_read_valid for o_read_token.
+    if (home.array.read_valid_q[1] &&
+        home.array.read_token_onehot_q != (4'b0001 << home.array.read_token_q[1]))
+      inv_home_arr_ok = 1'b0;
+    if (home.array.read_valid_onehot_q !=
+        (home.array.o_read_valid ? (4'b0001 << home.array.o_read_token) : 4'b0000))
+      inv_home_arr_ok = 1'b0;
     if (home.array.phase_q == ArrInit || home.array.phase_q == ArrInitDrain ||
         home.array.phase_q == ArrIdle) begin
       if (tag_cnt != 0) inv_home_arr_ok = 1'b0;
@@ -2322,11 +2334,11 @@ module coherence_sc_wa_formal #(
           (!home.probe_arbiter.selected_q ||
            (home.probe_valid[home.probe_arbiter.selected_port_q] &&
             home.probe_out == home.probe_payload[home.probe_arbiter.selected_port_q])));
+      // The home presents the lowest offering engine's result, holding no
+      // selection.
       p_inv_arb_result :
-      assert (home.result_arbiter.selected_ports_q ==
-              (home.result_arbiter.selected_q ? 1'b1 : 1'b0) &&
-          (!home.result_arbiter.selected_q ||
-           (home.engine_result[0] && home.result == home.engine_result_payload[0])));
+      assert (home.result_valid == home.engine_result[0] &&
+          (!home.result_valid || home.result == home.engine_result_payload[0]));
       p_inv_arb_tag :
       assert (home.tag_arbiter.selected_ports_q ==
               (home.tag_arbiter.selected_q ?

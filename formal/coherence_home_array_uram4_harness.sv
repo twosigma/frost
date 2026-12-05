@@ -127,6 +127,7 @@ module coherence_home_array_uram4_harness #(
       .i_read_token,
       .o_read_valid,
       .o_read_token,
+      .o_read_valid_onehot(),
       .o_read_data,
       .i_update_valid,
       .o_update_ready,

@@ -1155,16 +1155,20 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
     if not fast:
         assert not hasattr(dut.home.completions, "gen_fast_state")
     for _ in range(200):
-        if fast and int(dut.home.completions.gen_fast_state.direct_d_select.value):
+        # A demand the home's fast D port admits is selected on its admission
+        # edge, as a direct D selection is.
+        if fast and (
+            int(dut.home.completions.gen_fast_state.direct_d_select.value)
+            or int(dut.home.completions.accept_fast.value)
+        ):
             direct_d_seen = True
         if int(dut.home.direct_tag_valid.value):
             direct_tag_seen = True
         if int(dut.hart.grant_launch.value):
             launched = True
-        if (
-            d_accept_cycle is None
-            and int(dut.home.i_d_valid.value)
-            and int(dut.home.o_d_ready.value)
+        if d_accept_cycle is None and (
+            (int(dut.home.i_d_valid.value) and int(dut.home.o_d_ready.value))
+            or (int(dut.home.i_fast_valid.value) and int(dut.home.o_fast_ready.value))
         ):
             d_accept_cycle = b.cycle
         if tag_fire_cycle is None and int(dut.home.array.request_fire.value):

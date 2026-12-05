@@ -46,6 +46,10 @@ module coherence_home #(
     // i_d's wdata and mask fields arrive on the cycle after acceptance, one
     // cycle behind its header (coherence_home_completions D_DATA_LATE).
     parameter bit D_DATA_LATE = 1'b0,
+    // A second D port admits a demand on the cycle its requester presents it,
+    // on registered eligibility (coherence_home_completions FAST_D). It needs
+    // D_DATA_LATE.
+    parameter bit FAST_D = 1'b0,
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned WbBits = NUM_WB > 1 ? $clog2(NUM_WB) : 1
 ) (
@@ -55,6 +59,12 @@ module coherence_home #(
     input logic i_d_valid,
     output logic o_d_ready,
     input logic [ADDR_WIDTH+311:0] i_d,
+    // The fast D port (FAST_D): o_fast_ready reads registers only, and a
+    // request presented while it is set is admitted. Tie i_fast_valid low
+    // without FAST_D.
+    input logic i_fast_valid,
+    output logic o_fast_ready,
+    input logic [ADDR_WIDTH+311:0] i_fast_d,
     output logic o_p_valid,
     input logic i_p_ready,
     output logic [ADDR_WIDTH+29:0] o_p,
@@ -263,6 +273,7 @@ module coherence_home #(
   logic update_request_valid, update_request_ready;
   logic probe_out_valid, ack_out_valid, result_valid, result_ready;
   logic [RESULTS-1:0] result_selected, result_match;
+  logic [ADDR_WIDTH+274:0] result_bits;
   logic result_take;
   logic [ADDR_WIDTH+29:0] probe_out;
   logic [ADDR_WIDTH+10:0] ack_out;
@@ -298,6 +309,9 @@ module coherence_home #(
   logic put_query_q, put_victim_q, put_owner_q, fill_allocated_q, victim_allocated_q;
   logic [1:0] array_state;
   logic array_data_valid, array_updated;
+  // The array's data valid for each token, registered (o_read_valid_onehot):
+  // an engine's data valid is one flop.
+  logic [(1<<TokenBits)-1:0] array_data_valid_onehot;
   logic [8*LINE_BYTES-1:0] array_data;
   logic decision_engine, decision_put;
   (* keep = "true" *) logic decision_blocked, victim_blocked;
@@ -547,7 +561,9 @@ module coherence_home #(
       .RESULT_SLOTS(RESULTS),
       .PREFETCH_SLOTS(PREFETCH_SLOTS),
       .FAST_TAG_LAUNCH(FAST_TAG_LAUNCH),
-      .D_DATA_LATE(D_DATA_LATE)
+      .D_DATA_LATE(D_DATA_LATE),
+      .FAST_D(FAST_D),
+      .RESULT_BY_ENGINE(1'b1)
   ) completions (
       .i_clk,
       .i_rst,
@@ -555,6 +571,9 @@ module coherence_home #(
       .i_d_valid,
       .o_d_ready,
       .i_d,
+      .i_fast_valid,
+      .o_fast_ready,
+      .i_fast_d,
       .o_work_valid(work_valid),
       .i_work_ready(run),
       .o_work(work),
@@ -601,6 +620,9 @@ module coherence_home #(
       .o_result_match(result_match),
       .i_result_take(result_take),
       .i_result(result),
+      .i_engine_offer(engine_result),
+      .i_result_select(result_selected),
+      .i_engine_result(engine_result_payload),
       .o_g_valid,
       .i_g_ready,
       .o_g,
@@ -663,7 +685,7 @@ module coherence_home #(
         .o_read_offer(read_valid[engine]),
         .i_read_ready(read_ready[engine]),
         .o_way(engine_way[engine]),
-        .i_data_valid(array_data_valid && array_data_token == TokenBits'(engine)),
+        .i_data_valid(array_data_valid_onehot[engine]),
         .i_data(array_data),
         .o_p_valid(probe_valid[engine]),
         .i_p_ready(probe_ready[engine]),
@@ -754,41 +776,34 @@ module coherence_home #(
       engine_update_data[engine]
     };
   end
-  // The result handshake takes the offering engine's registered slot match
-  // (completions o_result_match), not the offered result's comparison with
-  // the slot table, so an engine's ready is its pick and its match: array
-  // data valid, engine offer, pick, match, ready. The completions check the
-  // match against the comparison on every presented result.
+  // Every offering engine's result is taken on its offer cycle: the
+  // engine's ready is its offer, its registered slot match (completions
+  // o_result_match, set for every offering engine, which the completions
+  // check against the slot table) and run, and the completions load each
+  // engine's result into that engine's buffer and the result's slot state
+  // from the offers directly (RESULT_BY_ENGINE). No choice among the offers
+  // reaches an engine's ready or a slot's state. The presented result, which
+  // an idle grant register loads on its offer's edge (a ready buffer goes
+  // first), is the lowest offering engine's; the others wait in their
+  // buffers, which the grant register serves in rotation. Each engine's
+  // offer comes from its phase and the array's registered data valid, never
+  // from its ready, and the ready loads one flop per engine
+  // (result_taken_q): each engine leaves Result on the next cycle, so the
+  // ready never reaches an engine's phase or write-data enables.
+  assign engine_result_ready = engine_result & result_match & {RESULTS{run}};
+  always_comb begin
+    result_selected = '0;
+    for (int engine = int'(RESULTS) - 1; engine >= 0; engine--)
+    if (engine_result[engine]) result_selected = RESULTS'(1) << engine;
+  end
+  assign result_valid = |engine_result;
   assign result_take = |(result_selected & result_match);
-  assign engine_result_ready = result_selected & result_match & {RESULTS{run}};
-  coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 275),
-      .PORTS(RESULTS),
-      .HOLD_VALID(1),
-      // An idle arbiter hands the picked result to the completions on the
-      // cycle an engine offers it, so an idle grant register loads a quick
-      // result (offered with its arriving sector) on that edge, and the
-      // arbiter latches the result only when the completions stall it. Each
-      // engine's offer comes from its phase and the array's registered data
-      // valid, never from its result ready. The ready, formed from the
-      // offered result's slot match, loads one flop per engine
-      // (result_taken_q): each engine leaves Result on the next cycle, so
-      // the ready never reaches an engine's phase or write-data enables.
-      .BYPASS_IDLE(1)
-  ) result_arbiter (
-      .i_clk,
-      .i_rst,
-      .i_valid(engine_result),
-      .o_ready(),
-      .i_payload(engine_result_payload),
-      .o_valid(result_valid),
-      .o_selected(result_selected),
-      .i_ready(result_take && run),
-`ifdef COHERENCE_HOME_CONTROL
-      .i_service_stop(!run),
-`endif
-      .o_payload(result)
-  );
+  always_comb begin
+    result_bits = '0;
+    for (int engine = 0; engine < int'(RESULTS); engine++)
+    result_bits |= {(ADDR_WIDTH + 275) {result_selected[engine]}} & engine_result_payload[engine];
+  end
+  assign result = coh_g_t'(result_bits);
   coherence_d_arbiter #(
       .WIDTH(TagPacketBits),
       .PORTS(Clients),
@@ -998,6 +1013,7 @@ module coherence_home #(
       .i_read_token(row_request.token),
       .o_read_valid(array_data_valid),
       .o_read_token(array_data_token),
+      .o_read_valid_onehot(array_data_valid_onehot),
       .o_read_data(array_data),
       .i_update_valid(update_request_valid && run),
       .o_update_ready(update_request_ready),

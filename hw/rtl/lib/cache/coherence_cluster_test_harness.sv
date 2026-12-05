@@ -175,7 +175,13 @@ module coherence_cluster_test_harness #(
   coh_c_t home_c;
   coh_u_t release_message;
   logic [L1D_MISSES-1:0] hart_d_valid, hart_d_ready, hart_c_valid, hart_c_ready;
-  logic home_d_valid, home_d_ready;
+  logic home_d_valid, home_d_ready, home_fast_valid, home_fast_ready;
+  coh_d_t home_fast_d;
+  // The home's D admissions, from either of its ports, and the admitted
+  // header.
+  wire home_d_taken = (home_d_valid && home_d_ready) || (home_fast_valid && home_fast_ready);
+  coh_d_t home_d_taken_d;
+  assign home_d_taken_d = home_fast_valid ? home_fast_d : home_d;
   logic p_valid, p_ready, r_valid, r_ready, w_valid, w_ready, wa_valid, wa_ready;
   logic g_valid, g_ready, hart_g_ready, home_c_valid, home_c_ready;
   logic u_valid, u_ready, hart_u_ready;
@@ -228,7 +234,7 @@ module coherence_cluster_test_harness #(
   assign o_reply_state = reply.state;
   assign o_reply_data_valid = reply.data_valid;
   assign o_reply_data = reply.data;
-  assign o_getm_taken = home_d_valid && home_d_ready && coherence_pkg::is_getm(home_d.opcode);
+  assign o_getm_taken = home_d_taken && coherence_pkg::is_getm(home_d_taken_d.opcode);
 `endif
   assign o_held_puts = accepted_puts_q | (w_valid ? (2'b01 << put.put_id) : 2'b00);
   assign o_load_grant = g_valid && g_ready && grant.q.src == 0 &&
@@ -244,9 +250,9 @@ module coherence_cluster_test_harness #(
     if (i_rst) o_live_stores <= '0;
     else begin
       for (int ep = 0; ep < L1D_MISSES; ep++) begin
-        if (home_d_valid && home_d_ready && home_d.q.src == 0 && coherence_pkg::is_getm(
-                home_d.opcode
-            ) && home_d.q.id == 4'(ep))
+        if (home_d_taken && home_d_taken_d.q.src == 0 && coherence_pkg::is_getm(
+                home_d_taken_d.opcode
+            ) && home_d_taken_d.q.id == 4'(ep))
           o_live_stores[ep] <= 1'b1;
         if (u_valid && u_ready && release_message.q.src == 0 && release_message.q.id == 4'(ep))
           o_live_stores[ep] <= 1'b0;
@@ -713,68 +719,29 @@ module coherence_cluster_test_harness #(
       .i_ready(hart_fast_ready),
       .o_payload(hart_fast)
   );
-  // As in frost_cluster_memory: the hart's demands take a fast path to the
-  // home while the other sources' arbiter holds no selection; acceptance
-  // pops the hart's side from a register on the next cycle, and the write
-  // data and mask follow the header by one cycle (the home's D_DATA_LATE).
-  coh_d_t others_d, home_d_now, home_d_late_q;
-  logic others_d_valid, home_d_held, fast_d_valid, fast_taken_q;
-  logic [OTHERS-1:0] others_d_selected;
-  coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 312),
-      .PORTS(OTHERS)
-  ) arbiter (
+  // As in frost_cluster_memory: the hart's demands reach the home's fast
+  // port while the registered arbiter of the D sources holds no selection
+  // and the home reports room, and take that arbiter otherwise.
+  coherence_d_fast_path #(
+      .ADDR_WIDTH(ADDR_WIDTH),
+      .OTHERS(OTHERS)
+  ) demands (
       .i_clk(i_clk),
       .i_rst(i_rst),
+      .i_hart_valid(hart_fast_valid),
+      .o_hart_ready(hart_fast_ready),
+      .i_hart(hart_fast),
+      .i_hart_fast(1'b1),
       .i_valid({home_line_d_valid, i_agent_valid}),
       .o_ready({home_line_d_ready, o_agent_ready}),
       .i_payload({home_line_d, i_agent_d}),
-      .o_valid(others_d_valid),
-      .o_selected(others_d_selected),
-      .i_ready(home_d_ready),
-      .o_payload(others_d)
+      .o_d_valid(home_d_valid),
+      .i_d_ready(home_d_ready),
+      .o_d(home_d),
+      .o_fast_valid(home_fast_valid),
+      .i_fast_ready(home_fast_ready),
+      .o_fast_d(home_fast_d)
   );
-  // The held selection as registered copies of the arbiter's next state, as
-  // in frost_cluster_memory.
-  localparam int unsigned HeldCopies = 4;
-  (* keep = "true", equivalent_register_removal = "no" *)
-  logic [HeldCopies-1:0] home_d_held_q;
-  coh_d_t fast_hart_d;
-  wire home_d_held_next = home_d_held_q[0] ? !(others_d_valid && home_d_ready) :
-      |{home_line_d_valid, i_agent_valid};
-  always_ff @(posedge i_clk)
-    if (i_rst) home_d_held_q <= '0;
-    else home_d_held_q <= {HeldCopies{home_d_held_next}};
-  assign home_d_held  = home_d_held_q[0];
-  assign fast_hart_d  = coh_d_t'(hart_fast);
-  assign fast_d_valid = hart_fast_valid && !fast_taken_q;
-  assign home_d_valid = home_d_held ? others_d_valid : fast_d_valid;
-  always_comb begin
-    home_d_now = home_d_held_q[1] ? others_d : fast_hart_d;
-    home_d_now.mask = home_d_held_q[2] ? others_d.mask : fast_hart_d.mask;
-    home_d_now.wdata[127:0] = home_d_held_q[2] ? others_d.wdata[127:0] : fast_hart_d.wdata[127:0];
-    home_d_now.wdata[255:128] = home_d_held_q[3] ? others_d.wdata[255:128] :
-        fast_hart_d.wdata[255:128];
-  end
-`ifndef SYNTHESIS
-`ifndef FORMAL
-  logic held_reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) begin
-    if (i_rst) held_reset_seen_q <= 1'b1;
-    if (held_reset_seen_q && !i_rst) assert (home_d_held_q == {HeldCopies{|others_d_selected}});
-  end
-`endif
-`endif
-  always_ff @(posedge i_clk) begin
-    fast_taken_q  <= !i_rst && !home_d_held && fast_d_valid && home_d_ready;
-    home_d_late_q <= home_d_now;
-  end
-  assign hart_fast_ready = fast_taken_q;
-  always_comb begin
-    home_d = home_d_now;
-    home_d.mask = home_d_late_q.mask;
-    home_d.wdata = home_d_late_q.wdata;
-  end
   // The agent port carries DMA (source 2) and prefetch (source 3) traffic.
   // The home takes a source-3 G as accepted when it is presented, so the
   // agent must take it on that cycle.
@@ -811,7 +778,8 @@ module coherence_cluster_test_harness #(
       .PREFETCH_SLOTS(HOME_PREFETCH_SLOTS),
       .LINE_BYTES(LINE_BYTES),
       .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH),
-      .D_DATA_LATE(1'b1)
+      .D_DATA_LATE(1'b1),
+      .FAST_D(1'b1)
   ) home (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -819,6 +787,9 @@ module coherence_cluster_test_harness #(
       .i_d_valid(home_d_valid),
       .o_d_ready(home_d_ready),
       .i_d(home_d),
+      .i_fast_valid(home_fast_valid),
+      .o_fast_ready(home_fast_ready),
+      .i_fast_d(home_fast_d),
       .o_p_valid(p_valid),
       .i_p_ready(p_ready),
       .o_p(probe),

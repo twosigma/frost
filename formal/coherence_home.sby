@@ -21,6 +21,7 @@ coh_home_control4_ultra_cover ctl_cov four_ultra_cov slang_ctl keepdc_opt
 coh_home_control4_ultra_fast_bmc bmc4 ctl four ultra fast keepdc_opt
 coh_home_control4_ultra_fast_prove control four_ultra_fast_prove slang_ctl keepdc_opt
 coh_home_control4_ultra_fast_cover ctl_cov four_ultra_fast_cov slang_ctl keepdc_opt
+coh_home_control_fast_d_bmc fast_d_bmc fast_d_slang slang_ctl keepdc_opt
 coh_home_fill_cover control ctl fill_covers legacy_opt
 coh_home_cmo_cover control ctl cmo_covers cmo_witness cmo_base legacy_opt
 coh_home_cmo_fast_cover control cmo_fast_ctl slang_ctl cmo_covers cmo_witness keepdc_opt
@@ -49,6 +50,10 @@ pfcover: depth 20
 bmc4: mode bmc
 bmc4: depth 14
 bmc4: aigsmt boolector
+fast_d_bmc: mode bmc
+fast_d_bmc: depth 20
+fast_d_bmc: aigsmt boolector
+fast_d_bmc: timeout 2400
 bmc4_cov: mode cover
 bmc4_cov: depth 21
 bmc4_cov: vcd_sim on
@@ -90,6 +95,7 @@ control: smtbmc boolector
 ctl_cov: btor btormc
 pfcover: smtbmc boolector
 bmc4: abc bmc3 -g
+fast_d_bmc: abc bmc3 -g
 bmc4_cov: btor btormc
 wb: smtbmc boolector
 wb_cov: btor btormc
@@ -147,6 +153,7 @@ ultra_base: read_slang --top coherence_home_control_harness --single-unit --no-s
 ultra_cov: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_ULTRA_PROOF -DCOHERENCE_HOME_ULTRA_COVER -GULTRA=1 -GPREFETCH_RESERVE=0 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 ultra_fast: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_ULTRA_PROOF -GULTRA=1 -GPREFETCH_RESERVE=0 -GFAST_TAG_LAUNCH=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 cmo_fast_ctl: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -DCOHERENCE_HOME_CMO_COVER -DCOHERENCE_HOME_CMO_FAST_COVER -DCOHERENCE_HOME_CMO_WITNESS -GFAST_TAG_LAUNCH=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
+fast_d_slang: read_slang --top coherence_home_control_harness --single-unit --no-synthesis-define -DFORMAL -DCOHERENCE_HOME_CONTROL -GFAST_TAG_LAUNCH=1 -GFAST_D=1 coherence_seat_select.sv coherence_work_select.sv cache_perf_pkg.sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv coherence_home_completions.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_home_array.sv coherence_home_engine.sv coherence_home.sv coherence_home_control_harness.sv
 unit: chparam -set CACHE_BYTES 128 -set WAYS 1 -set ULTRA 0 -set COMPLETIONS 2 -set RESULTS 2 -set FILLS 2 -set PREFETCH_SLOTS 0 coherence_home
 wide: chparam -set LINE_BYTES 64 -set WAYS 1 coherence_home_control_harness
 four: chparam -set WAYS 4 -set FILLS 3 -set PREFETCH_RESERVE 1 coherence_home_control_harness
@@ -176,35 +183,40 @@ bmc4: techmap
 bmc4: opt -fast -keepdc
 bmc4: setundef -anyseq
 bmc4: opt_clean
-coh_home_control_prove: select -assert-count 707 t:$check r:FLAVOR=assert %i
-coh_home_fill_cover: select -assert-count 707 t:$check r:FLAVOR=assert %i
-coh_home_cmo_cover: select -assert-count 707 t:$check r:FLAVOR=assert %i
-coh_home_control64_prove: select -assert-count 713 t:$check r:FLAVOR=assert %i
+fast_d_bmc: techmap
+fast_d_bmc: opt -fast -keepdc
+fast_d_bmc: setundef -anyseq
+fast_d_bmc: opt_clean
+fast_d_bmc: select -assert-count 712 t:$check r:FLAVOR=assert %i
+coh_home_control_prove: select -assert-count 704 t:$check r:FLAVOR=assert %i
+coh_home_fill_cover: select -assert-count 704 t:$check r:FLAVOR=assert %i
+coh_home_cmo_cover: select -assert-count 704 t:$check r:FLAVOR=assert %i
+coh_home_control64_prove: select -assert-count 710 t:$check r:FLAVOR=assert %i
 ctl64_cov: select -assert-count 5 t:$check r:FLAVOR=cover %i
-coh_home_control_partition_prove: select -assert-count 708 t:$check r:FLAVOR=assert %i
+coh_home_control_partition_prove: select -assert-count 705 t:$check r:FLAVOR=assert %i
 ctl_part_cov: select -assert-count 4 t:$check r:FLAVOR=cover %i
-ways4_prove: select -assert-count 817 t:$check r:FLAVOR=assert %i
+ways4_prove: select -assert-count 815 t:$check r:FLAVOR=assert %i
 ways4_cov: select -assert-count 3 t:$check r:FLAVOR=cover %i
-ultra_base: select -assert-count 754 t:$check r:FLAVOR=assert %i
-ultra_cov: select -assert-count 754 t:$check r:FLAVOR=assert %i
+ultra_base: select -assert-count 752 t:$check r:FLAVOR=assert %i
+ultra_cov: select -assert-count 752 t:$check r:FLAVOR=assert %i
 ultra_cov: select -assert-count 3 t:$check r:FLAVOR=cover %i
-ultra_fast: select -assert-count 762 t:$check r:FLAVOR=assert %i
-coh_home_control_fast_prove: select -assert-count 715 t:$check r:FLAVOR=assert %i
-coh_home_control64_fast_prove: select -assert-count 721 t:$check r:FLAVOR=assert %i
-coh_home_control_partition_fast_prove: select -assert-count 716 t:$check r:FLAVOR=assert %i
-four_prove: select -assert-count 924 t:$check r:FLAVOR=assert %i
-coh_home_control4_bmc: select -assert-count 802 t:$check r:FLAVOR=assert %i
-coh_home_control4_depth_cover: select -assert-count 802 t:$check r:FLAVOR=assert %i
+ultra_fast: select -assert-count 760 t:$check r:FLAVOR=assert %i
+coh_home_control_fast_prove: select -assert-count 712 t:$check r:FLAVOR=assert %i
+coh_home_control64_fast_prove: select -assert-count 718 t:$check r:FLAVOR=assert %i
+coh_home_control_partition_fast_prove: select -assert-count 713 t:$check r:FLAVOR=assert %i
+four_prove: select -assert-count 922 t:$check r:FLAVOR=assert %i
+coh_home_control4_bmc: select -assert-count 799 t:$check r:FLAVOR=assert %i
+coh_home_control4_depth_cover: select -assert-count 799 t:$check r:FLAVOR=assert %i
 coh_home_control4_depth_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
-coh_home_prefetch_cover: select -assert-count 802 t:$check r:FLAVOR=assert %i
-coh_home_dispatch_cover: select -assert-count 802 t:$check r:FLAVOR=assert %i
-coh_home_control4_ultra_bmc: select -assert-count 835 t:$check r:FLAVOR=assert %i
-four_ultra_prove: select -assert-count 993 t:$check r:FLAVOR=assert %i
+coh_home_prefetch_cover: select -assert-count 799 t:$check r:FLAVOR=assert %i
+coh_home_dispatch_cover: select -assert-count 799 t:$check r:FLAVOR=assert %i
+coh_home_control4_ultra_bmc: select -assert-count 832 t:$check r:FLAVOR=assert %i
+four_ultra_prove: select -assert-count 991 t:$check r:FLAVOR=assert %i
 four_ultra_cov: select -assert-count 5 t:$check r:FLAVOR=cover %i
-coh_home_control4_ultra_fast_bmc: select -assert-count 843 t:$check r:FLAVOR=assert %i
-four_ultra_fast_prove: select -assert-count 1001 t:$check r:FLAVOR=assert %i
+coh_home_control4_ultra_fast_bmc: select -assert-count 840 t:$check r:FLAVOR=assert %i
+four_ultra_fast_prove: select -assert-count 999 t:$check r:FLAVOR=assert %i
 four_ultra_fast_cov: select -assert-count 5 t:$check r:FLAVOR=cover %i
-coh_home_fast_cover: select -assert-count 843 t:$check r:FLAVOR=assert %i
+coh_home_fast_cover: select -assert-count 840 t:$check r:FLAVOR=assert %i
 coh_home_fill_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 coh_home_fast_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 cmo_base: select -assert-count 4 t:$check r:FLAVOR=cover %i

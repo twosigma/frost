@@ -477,7 +477,11 @@ module coherence_store_home_free_cover_wrapper #(
     parameter bit PRESSURE = 1'b0,
     parameter int unsigned LINK_STAGES = 0,
     parameter bit FIXED_ORDER = 1'b0,
-    parameter bit ORDER_VAL = 1'b0
+    parameter bit ORDER_VAL = 1'b0,
+    // The phase (cyc_q[2:0]) on which the memory request port stalls. The
+    // pressure tasks stall it on phase 2, where a memory request of their
+    // schedule meets it, and their pause then holds two requests.
+    parameter int unsigned MEM_STALL = 3
 ) (
     input logic i_clk,
     input logic i_mem_order_low
@@ -504,7 +508,7 @@ module coherence_store_home_free_cover_wrapper #(
       .i_mem_order_low(FIXED_ORDER ? ORDER_VAL : mem_order_low_q),
       .i_extra_mask(cyc_q[2] ? 7'h05 : 7'h02),
       .i_extra_byte(8'h3c),
-      .i_mem_req_ready(cyc_q[2:0] != 3'd3),
+      .i_mem_req_ready(cyc_q[2:0] != 3'(MEM_STALL)),
       .i_agent_g_ready(cyc_q[2:0] != 3'd5),
       .i_agent_u_ready(cyc_q[2:0] != 3'd7),
       .i_read_ready(cyc_q[2:0] != 3'd1),

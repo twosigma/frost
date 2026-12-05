@@ -135,9 +135,9 @@ module coherence_home_engine #(
   // that cycle with the arriving sector (early_result).
   logic quick_q, early_result;
   // The result handshake registered. The engine leaves Result on the cycle
-  // after its result is accepted, so the result ready (which an idle result
-  // arbiter forms from the offered result's slot match in the offer's own
-  // cycle) loads this flop alone and never the phase or the write-data
+  // after its result is accepted, so the result ready (the home forms it in
+  // the offer's own cycle from the offer and the engine's registered slot
+  // match) loads this flop alone and never the phase or the write-data
   // enables. While it is set the engine offers nothing.
   logic result_taken_q;
   // A prefetch's decision found no resident line (or a blocked one): it
@@ -254,6 +254,31 @@ module coherence_home_engine #(
   assign service_error = error_q || (reply_fire && reply.error);
   assign service_dirty = dirty_q || (reply_fire && reply.data_valid);
   assign service_complete = phase_q == Service && data_complete && probe_complete && !reply_fatal;
+  // A DMA write merges its bytes into its sector on its service's completing
+  // edge (service_complete with DMAWrite and no error). A write-ack
+  // handshake in ProbeAck (i_wa_ready), the completion's latest input, can
+  // complete the service, so each byte of the line's merge is formed for
+  // either outcome of that handshake and i_wa_ready selects last: an image
+  // byte sees it through one selection rather than through the completion's
+  // terms and the byte decode.
+  logic dma_merge_if_wa, dma_merge_no_wa;
+  (* keep = "true" *) logic [LINE_BYTES-1:0] merge_bytes_if_wa, merge_bytes_no_wa;
+  logic [LINE_BYTES-1:0] merge_bytes;
+  wire dma_merge_ready = request_q.opcode == coherence_pkg::DMAWrite && !service_error &&
+      phase_q == Service && data_complete && !reply_fatal;
+  wire probe_complete_no_wa = probe_phase_q == ProbeDone ||
+      (reply_fire && (reply.error || (!reply.absorbed &&
+       (probe_q.opcode != coherence_pkg::CheckSC || !reply.sc_valid))));
+  assign dma_merge_no_wa = dma_merge_ready && probe_complete_no_wa;
+  assign dma_merge_if_wa = dma_merge_ready && (probe_complete_no_wa || probe_phase_q == ProbeAck);
+  for (genvar line_byte = 0; line_byte < LINE_BYTES; line_byte++) begin : gen_merge_bytes
+    // The request's byte enable for this byte of the line, in its sector.
+    wire enable = request_q.mask[line_byte%32] &&
+        (LINE_BYTES != 64 || ((line_byte >= 32) == upper));
+    assign merge_bytes_if_wa[line_byte] = dma_merge_if_wa && enable;
+    assign merge_bytes_no_wa[line_byte] = dma_merge_no_wa && enable;
+  end
+  assign merge_bytes = i_wa_ready ? merge_bytes_if_wa : merge_bytes_no_wa;
   assign o_wa_valid = run && phase_q == Service && probe_phase_q == ProbeAck;
   assign o_wa = ack_q;
   assign o_update_valid = run && phase_q == Update;
@@ -271,7 +296,10 @@ module coherence_home_engine #(
     result.tid = tid_q;
     result.error = error_q;
     result.opcode = coherence_pkg::GrantData;
-    result.data = early_result ? i_data[(upper ? 256 : 0)+:256] : o_image;
+    // An engine offers in Service only with an early result, so the phase
+    // alone selects the arriving sector, and the data valid reaches only
+    // the offer.
+    result.data = phase_q == Service ? i_data[(upper ? 256 : 0)+:256] : o_image;
     case (request_q.opcode)
       coherence_pkg::GetS, coherence_pkg::LoadReserved: result.opcode = coherence_pkg::GrantS;
       coherence_pkg::GetM, coherence_pkg::Atomic: result.opcode = coherence_pkg::GrantM;
@@ -404,15 +432,11 @@ module coherence_home_engine #(
         end
       end
       if (o_wa_valid && i_wa_ready) probe_phase_q <= ProbeDone;
-      if (service_complete) begin
-        if (request_q.opcode == coherence_pkg::DMAWrite && !service_error) begin
-          for (int byte_idx = 0; byte_idx < 32; byte_idx++)
-          if (request_q.mask[byte_idx])
-            image_q[(upper ? 256 : 0)+8*byte_idx+:8] <= request_q.wdata[8*byte_idx+:8];
-        end
+      for (int line_byte = 0; line_byte < int'(LINE_BYTES); line_byte++)
+      if (merge_bytes[line_byte]) image_q[8*line_byte+:8] <= request_q.wdata[8*(line_byte%32)+:8];
+      if (service_complete)
         phase_q <= !service_error &&
             (service_dirty || request_q.opcode == coherence_pkg::DMAWrite) ? Update : Result;
-      end
       if (o_update_valid && i_update_ready) phase_q <= UpdateWait;
       if (phase_q == UpdateWait && i_updated) phase_q <= Result;
       // An early result accepted in its offer cycle enters Result through

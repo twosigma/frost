@@ -335,88 +335,38 @@ module frost_cluster_memory #(
       assign pf_c = '0;
       assign pf_u_ready = 1'b0;
     end
-    // The hart's demands reach the home on a fast path: while the arbiter
-    // of the other D sources (DMA ingress, prefetch agent, the hart's line
-    // client) holds no selection, the head of the hart's demand link goes
-    // straight to the home's admission, so an L2 demand spends no
-    // arbitration cycle here. The other sources keep the registered path:
-    // their arbiter latches a pick on any cycle without a held selection
-    // (beside a fast-path offer) and presents it from its register on the
-    // next. A held selection takes precedence, so the hart and the other
-    // sources alternate under load and none waits for ever.
-    //   - The home's acceptance of the fast path loads fast_taken_q, and the
-    //     link pops from that register on the next cycle (its view keeps the
-    //     accepted packet meanwhile, masked from the home), so the link's
-    //     head, count and credit return read registered state. A hart
-    //     demand therefore enters at most every other cycle, as with the
-    //     registered arbiter it bypasses.
-    //   - Only the header reaches the home on the presenting cycle. The
-    //     write data and byte mask follow from home_d_late_q on the next
-    //     cycle (the home's D_DATA_LATE), so the 288 data bits load the
-    //     home's slot registers from one register each, as before.
-    coh_d_t others_d, home_d_now, home_d_late_q;
-    logic others_d_valid, home_d_held, fast_d_valid, fast_taken_q;
-    logic [2:0] others_d_selected;
-    // The hart's line client takes the arbiter's last port, so while it is
-    // idle the rotation among the other two is unchanged.
-    coherence_d_arbiter #(
-        .WIDTH((riscv_pkg::PhysAddrBits + 312)),
-        .PORTS(3)
+    // The hart's demands reach the home's fast port (coherence_home FAST_D)
+    // on the cycle they are presented while the registered arbiter of the D
+    // sources holds no selection and the home reports room from its
+    // registers, so an idle cluster's L2 demand spends no arbitration cycle
+    // (coherence_d_fast_path). Otherwise they take the arbiter with the other
+    // sources (DMA ingress, prefetch agent, the hart's line client), as
+    // before the fast port. The hart's line client takes the arbiter's last
+    // port, so while it is idle the rotation among the other three is
+    // unchanged. The home's write data and byte masks follow each header by
+    // one cycle (D_DATA_LATE).
+    logic home_fast_valid, home_fast_ready;
+    coh_d_t home_fast_d;
+    coherence_d_fast_path #(
+        .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
+        .OTHERS(3)
     ) demands (
         .i_clk(i_clk),
         .i_rst(i_rst),
+        .i_hart_valid(i_coherent_d_valid),
+        .o_hart_ready(o_coherent_d_ready),
+        .i_hart(i_coherent_d),
+        .i_hart_fast(1'b1),
         .i_valid({i_line_d_valid, pf_d_valid, dma_d_valid}),
         .o_ready({o_line_d_ready, pf_d_ready, dma_d_ready}),
         .i_payload({i_line_d, pf_d, dma_d}),
-        .o_valid(others_d_valid),
-        .o_selected(others_d_selected),
-        .i_ready(home_d_ready),
-        .o_payload(others_d)
+        .o_d_valid(home_d_valid),
+        .i_d_ready(home_d_ready),
+        .o_d(home_d),
+        .o_fast_valid(home_fast_valid),
+        .i_fast_ready(home_fast_ready),
+        .o_fast_d(home_fast_d)
     );
-    // The arbiter's held selection, kept here as registered copies of its
-    // next state: it latches a pick on an unheld cycle with any offer and
-    // releases on the held offer's acceptance. Each group of fast-path muxes
-    // reads its own copy rather than the OR of the arbiter's one-hot
-    // selection: [0] the valid and the credit, [1] the header, [2] the mask
-    // and the low write data, [3] the high write data.
-    localparam int unsigned HeldCopies = 4;
-    (* keep = "true", equivalent_register_removal = "no" *)
-    logic [HeldCopies-1:0] home_d_held_q;
-    coh_d_t hart_d;
-    wire home_d_held_next = home_d_held_q[0] ?
-        !(others_d_valid && home_d_ready) : |{i_line_d_valid, pf_d_valid, dma_d_valid};
-    always_ff @(posedge i_clk)
-      if (i_rst) home_d_held_q <= '0;
-      else home_d_held_q <= {HeldCopies{home_d_held_next}};
-    assign home_d_held = home_d_held_q[0];
-    assign hart_d = coh_d_t'(i_coherent_d);
-    assign fast_d_valid = i_coherent_d_valid && !fast_taken_q;
-    assign home_d_valid = home_d_held ? others_d_valid : fast_d_valid;
-    always_comb begin
-      home_d_now = home_d_held_q[1] ? others_d : hart_d;
-      home_d_now.mask = home_d_held_q[2] ? others_d.mask : hart_d.mask;
-      home_d_now.wdata[127:0] = home_d_held_q[2] ? others_d.wdata[127:0] : hart_d.wdata[127:0];
-      home_d_now.wdata[255:128] = home_d_held_q[3] ? others_d.wdata[255:128] :
-          hart_d.wdata[255:128];
-    end
-`ifndef SYNTHESIS
-`ifndef FORMAL
-    // Every copy equals the arbiter's held selection.
-    always_ff @(posedge i_clk)
-      if (sim_reset_seen_q && !i_rst)
-        assert (home_d_held_q == {HeldCopies{|others_d_selected}});
-`endif
-`endif
-    always_ff @(posedge i_clk) begin
-      fast_taken_q  <= !i_rst && !home_d_held && fast_d_valid && home_d_ready;
-      home_d_late_q <= home_d_now;
-    end
-    assign o_coherent_d_ready = fast_taken_q;
-    always_comb begin
-      home_d = home_d_now;
-      home_d.mask = home_d_late_q.mask;
-      home_d.wdata = home_d_late_q.wdata;
-    end
     // Source 0 class 3 with an ID below HartLineIds names the hart's line
     // client, whose G and U are always taken; class 3 ID CmoId is the hart's
     // Zicbom requester, inside the hart cache's port.
@@ -487,6 +437,7 @@ module frost_cluster_memory #(
         .FAST_TAG_LAUNCH(HOME_FAST_TAG_LAUNCH),
         .SIM_FAST_MAINT(SIM_FAST_MAINT),
         .D_DATA_LATE(1'b1),
+        .FAST_D(1'b1),
         .FILLS(L2_NUM_MSHR),
         .PREFETCH_RESERVE(L2_NUM_MSHR / 4)
     ) home (
@@ -496,6 +447,9 @@ module frost_cluster_memory #(
         .i_d_valid(home_d_valid),
         .o_d_ready(home_d_ready),
         .i_d(home_d),
+        .i_fast_valid(home_fast_valid),
+        .o_fast_ready(home_fast_ready),
+        .i_fast_d(home_fast_d),
         .o_p_valid(o_coherent_p_valid),
         .i_p_ready(i_coherent_p_ready),
         .o_p(o_coherent_p),
