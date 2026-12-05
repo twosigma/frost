@@ -23,6 +23,7 @@ s1_line_cover covers s1 profile4
 s1_error_cover covers s1 profile5
 s1_amo_cover covers s1 profile6
 s1_endpoints_cover covers s1 profile7
+s1_hit_cover covers s1 profile8
 s2_env_prove s2 env s2_env
 s2_metadata_prove s2 metadata s2_metadata
 s2_owned_prove s2 owned s2_owned
@@ -48,6 +49,7 @@ s2_line_cover covers s2 profile4
 s2_error_cover covers s2 profile5
 s2_amo_cover covers s2 profile6
 s2_endpoints_cover covers s2 profile7
+s2_hit_cover covers s2 profile8
 s3_env_prove s3 env s3_env
 s3_metadata_prove s3 metadata s3_metadata
 s3_owned_prove s3 owned s3_owned
@@ -74,6 +76,7 @@ s3_line_cover covers s3 profile4
 s3_error_cover covers s3 profile5
 s3_amo_cover covers s3 profile6
 s3_endpoints_cover covers s3 profile7
+s3_hit_cover covers s3 profile8
 
 [options]
 ~covers: mode prove
@@ -134,6 +137,8 @@ profile6: depth 241
 profile6: skip 240
 profile7: depth 641
 profile7: skip 640
+profile8: depth 161
+profile8: skip 160
 
 [engines]
 ~covers: smtbmc --nopresat boolector -- --noincr
@@ -164,6 +169,7 @@ s1_line_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synt
 s1_error_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 -GCOVER_PROFILE=5 coherence_l1d_link_cover_unit.sv
 s1_amo_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 -GCOVER_PROFILE=6 coherence_l1d_link_cover_unit.sv
 s1_endpoints_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 -GCOVER_PROFILE=7 coherence_l1d_link_cover_unit.sv
+s1_hit_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=1 -GCOVER_PROFILE=8 coherence_l1d_link_cover_unit.sv
 s2_env: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_metadata: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
 s2_owned: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 coherence_l1d_link_unit.sv
@@ -189,6 +195,7 @@ s2_line_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synt
 s2_error_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 -GCOVER_PROFILE=5 coherence_l1d_link_cover_unit.sv
 s2_amo_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 -GCOVER_PROFILE=6 coherence_l1d_link_cover_unit.sv
 s2_endpoints_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 -GCOVER_PROFILE=7 coherence_l1d_link_cover_unit.sv
+s2_hit_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=2 -GCOVER_PROFILE=8 coherence_l1d_link_cover_unit.sv
 s3_env: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_metadata: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
 s3_owned: read_slang --top coherence_l1d_link_formal --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 coherence_l1d_link_unit.sv
@@ -215,6 +222,7 @@ s3_line_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synt
 s3_error_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 -GCOVER_PROFILE=5 coherence_l1d_link_cover_unit.sv
 s3_amo_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 -GCOVER_PROFILE=6 coherence_l1d_link_cover_unit.sv
 s3_endpoints_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 -GCOVER_PROFILE=7 coherence_l1d_link_cover_unit.sv
+s3_hit_cover: read_slang --top coherence_l1d_link_cover --single-unit --no-synthesis-define -DL1D_HOME_PROOF -GLINK_STAGES=3 -GCOVER_PROFILE=8 coherence_l1d_link_cover_unit.sv
 ~covers: hierarchy -top coherence_l1d_link_formal
 covers: hierarchy -top coherence_l1d_link_cover
 script free_undefined.ys
@@ -388,6 +396,8 @@ profile6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_8 c:c_h
 profile6: select -assert-count 2 t:$check r:FLAVOR=cover %i
 profile7: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_0 c:c_all_grants %u %d
 profile7: select -assert-count 2 t:$check r:FLAVOR=cover %i
+profile8: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_history_16 %d
+profile8: select -assert-count 1 t:$check r:FLAVOR=cover %i
 select -clear
 delete -output w:*
 setattr -unset keep
