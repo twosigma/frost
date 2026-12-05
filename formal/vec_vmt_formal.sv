@@ -25,7 +25,8 @@
   during a flush, a full flush removes everything behind the head, a partial
   flush everything younger than its tag, the window from the head to the
   newest tag stays inside the tag space, and the memory unit completes an
-  entry only after it has retired. Range writes are unconstrained, so writes to
+  entry on or after retirement. Independent head and VMU producers may complete
+  two distinct entries on one edge. Range writes are unconstrained, so writes to
   a known or free entry are tried too. The sequence starts anywhere, so tags
   wrap within a few frames.
 
@@ -70,10 +71,21 @@ module vec_vmt_formal (
   always_comb assume (seq_start < 8'd200);
 
   // Free choices each cycle
-  (* anyseq *) logic alloc_en, flush_all, flush_en, rng_en, done_en;
+  (* anyseq *) logic alloc_en, flush_all, flush_en, rng_en, head_done, mem_done;
   (* anyseq *) logic [1:0] n_other, head_step;
   (* anyseq *) logic [7:0] flush_seq;
-  (* anyseq *) logic [IW-1:0] rng_idx, done_idx;
+  (* anyseq *) logic [IW-1:0] rng_idx, head_done_idx, mem_done_idx;
+  (* anyseq *) logic retire_to_head;
+  wire [V-1:0] expected_done = (head_done ? (V'(1) << head_done_idx) : V'(0)) |
+                               (mem_done ? (V'(1) << mem_done_idx) : V'(0));
+  wire [V-1:0] done_mask;
+  vec_vmt_completion completion (
+      .i_head_valid(head_done),
+      .i_head_idx(head_done_idx),
+      .i_mem_valid(mem_done),
+      .i_mem_idx(mem_done_idx),
+      .o_done_mask(done_mask)
+  );
   // Narrow range values, zero-extended (wide free inputs only slow the check)
   (* anyseq *) logic [3:0] rng_a, rng_b;
   wire [SW-1:0] seg0_in = SW'(rng_a);
@@ -83,6 +95,14 @@ module vec_vmt_formal (
   logic [7:0] gseq, gh;
   logic [V-1:0] g_live, g_ret, g_known, g_pending;
   logic [V-1:0][7:0] g_seq;
+  logic [V-1:0][3:0] g_allocations;
+  // Producer tokens are captured at retirement and consumed exactly once.
+  // The table must keep their generation live until that consumption, even
+  // across flushes and allocation of other entries. Producers may delay
+  // completion indefinitely; no fairness or live-at-completion assumption.
+  logic [V-1:0] head_token_q, mem_token_q;
+  logic [V-1:0][7:0] token_seq_q;
+  logic [V-1:0][1:0] token_gen_q;
   logic [V-1:0][SW-1:0] g_seg0, g_seg1;
 
   // The module
@@ -108,8 +128,7 @@ module vec_vmt_formal (
       .i_range_idx   (rng_idx),
       .i_range_seg0  (seg0_in),
       .i_range_seg1  (seg1_in),
-      .i_done_valid  (done_en),
-      .i_done_idx    (done_idx),
+      .i_done_mask   (done_mask),
       .o_view        (view),
       .o_gen         (gen),
       .o_quiet_q     (quiet)
@@ -135,7 +154,15 @@ module vec_vmt_formal (
       assume (8'(gh + 8'(head_step)) <= gseq);
       assume (8'(gseq + 8'(alloc_en) + 8'(n_other) - gh) <= 8'(1 << TW));
       for (int t = 0; t < V; t++) if (passing[t]) assume (head_step == 2'd1 && g_seq[t] == gh);
-      if (done_en) assume (g_live[done_idx] && g_ret[done_idx]);
+      // Component contract: each producer returns an owned retirement token,
+      // possibly on its capture edge. The token cannot be copied or replayed.
+      // Liveness and generation at completion are properties below.
+      for (int t = 0; t < V; t++) begin
+        if (head_done && head_done_idx == IW'(t))
+          assume (head_token_q[t] || (passing[t] && retire_to_head));
+        if (mem_done && mem_done_idx == IW'(t))
+          assume (mem_token_q[t] || (passing[t] && !retire_to_head));
+      end
     end
   end
 
@@ -147,6 +174,9 @@ module vec_vmt_formal (
       g_pending <= '0;
       g_ret <= '0;
       g_known <= '0;
+      g_allocations <= '0;
+      head_token_q <= '0;
+      mem_token_q <= '0;
     end else begin
       gh <= gh + 8'(head_step);
       if (flush_all) gseq <= gh + 8'(head_step);
@@ -155,7 +185,13 @@ module vec_vmt_formal (
       for (int t = 0; t < V; t++) begin
         g_pending[t] <= g_live[t] && !g_ret[t] && !passing[t] &&
             (flush_all || (flush_en && g_seq[t] > flush_seq));
-        if (passing[t]) g_ret[t] <= 1'b1;
+        if (passing[t]) begin
+          g_ret[t] <= 1'b1;
+          head_token_q[t] <= retire_to_head;
+          mem_token_q[t] <= !retire_to_head;
+          token_seq_q[t] <= g_seq[t];
+          token_gen_q[t] <= g_allocations[t][1:0];
+        end
         // A removed entry keeps its range state through its cleanup cycle.
         if (g_live[t] && !g_ret[t] && !passing[t] &&
             (flush_all || (flush_en && g_seq[t] > flush_seq)))
@@ -166,16 +202,21 @@ module vec_vmt_formal (
           g_seg1[t]  <= seg1_in;
         end
       end
-      if (done_en) begin
-        g_live[done_idx]  <= 1'b0;
-        g_ret[done_idx]   <= 1'b0;
-        g_known[done_idx] <= 1'b0;
+      for (int t = 0; t < V; t++) begin
+        if (expected_done[t]) begin
+          g_live[t] <= 1'b0;
+          g_ret[t] <= 1'b0;
+          g_known[t] <= 1'b0;
+          head_token_q[t] <= 1'b0;
+          mem_token_q[t] <= 1'b0;
+        end
       end
       if (alloc_en) begin
-        g_live[alloc_idx]  <= 1'b1;
-        g_ret[alloc_idx]   <= 1'b0;
+        g_live[alloc_idx] <= 1'b1;
+        g_ret[alloc_idx] <= 1'b0;
         g_known[alloc_idx] <= 1'b0;
-        g_seq[alloc_idx]   <= gseq;
+        g_seq[alloc_idx] <= gseq;
+        g_allocations[alloc_idx] <= g_allocations[alloc_idx] + 1'b1;
       end
     end
   end
@@ -196,6 +237,8 @@ module vec_vmt_formal (
   always_comb begin
     if (!rst) begin
       if (alloc_en) p_alloc_free : assert (!g_live[alloc_idx] && !g_pending[alloc_idx]);
+      p_completion_mask : assert (done_mask == expected_done);
+      p_distinct_owners : assert (!(head_done && mem_done) || head_done_idx != mem_done_idx);
       p_live : assert (live == (g_live | g_pending));
       p_full : assert (full == &(g_live | g_pending));
       p_quiet : assert (quiet == !(|(g_live & g_ret)));
@@ -204,6 +247,15 @@ module vec_vmt_formal (
   end
   for (genvar t = 0; t < V; t++) begin : gen_entry_props
     always_comb begin
+      if (!rst) assert (gen[t] == g_allocations[t][1:0]);
+      if (!rst && (head_token_q[t] || mem_token_q[t])) begin
+        assert (live[t] && retired[t] && !(head_token_q[t] && mem_token_q[t]) &&
+                g_seq[t] == token_seq_q[t] && gen[t] == token_gen_q[t]);
+      end
+      if (!rst && done_mask[t]) begin
+        assert (live[t] && (retired[t] || passing[t]) &&
+                (passing[t] || (g_seq[t] == token_seq_q[t] && gen[t] == token_gen_q[t])));
+      end
       if (!rst && (g_live[t] || g_pending[t])) begin
         assert (tag[t] == g_seq[t][TW-1:0]);
         assert (retired[t] == (g_seq[t] < gh));
@@ -212,6 +264,22 @@ module vec_vmt_formal (
       end
     end
   end
+
+  // Every ordered producer pair is reachable, including generation wrap.
+  for (genvar a = 0; a < V; a++) begin : gen_collision_a
+    always_comb if (!rst) cover (g_allocations[a] == 4 && live[a]);
+    for (genvar b = 0; b < V; b++) begin : gen_collision_b
+      if (a != b) begin : gen_distinct
+        always_comb
+          if (!rst)
+            cover (head_done && mem_done && head_done_idx == IW'(a) && mem_done_idx == IW'(b));
+      end
+    end
+  end
+  always_comb
+    if (!rst)
+      c_commit_complete_flush :
+      cover (commit_valid && flush_all && head_done && mem_done && |(expected_done & passing));
 
   // Reachability. rob_order: no instruction has passed on a flush edge, as
   // in the reorder buffer.

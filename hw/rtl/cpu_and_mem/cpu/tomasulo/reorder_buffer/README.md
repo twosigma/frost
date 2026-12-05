@@ -23,6 +23,14 @@ blocks.
 Head and tail pointers carry an extra wrap bit to tell full from empty.
 `dest_rf` selects the register file an entry writes.
 
+The external `o_empty` status is registered from the exact next occupancy,
+including accepted allocations, both retirement slots and recovery. It equals
+the current pointer comparison on every cycle after reset. The logic compares
+occupancy for each possible retirement width before selecting the result, so
+vector commit backpressure reads the register directly. The `rob_empty_status`
+proof checks this equality without an occupancy bound, and the full ROB proof
+and simulation assertion check it alongside the entry state.
+
 Multi-bit fields live in distributed RAM: PC, fall-through PC, destination
 register, checkpoint ID, head metadata, value, exception cause, FP flags,
 branch target, the CSR address, op, and write data, and the instruction

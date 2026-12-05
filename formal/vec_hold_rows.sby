@@ -55,8 +55,8 @@ script free_undefined.ys
 formal_top: prep -top vec_hold_rows_formal
 idx16_tasks: prep -top vec_hold_rows
 formal_top: select -assert-count 3 t:$check r:FLAVOR=assert %i
-lq_tasks: select -assert-count 12 t:$check r:FLAVOR=cover %i
-sq_tasks: select -assert-count 13 t:$check r:FLAVOR=cover %i
+lq_tasks: select -assert-count 15 t:$check r:FLAVOR=cover %i
+sq_tasks: select -assert-count 16 t:$check r:FLAVOR=cover %i
 idx16_tasks: select -assert-count 1 t:$check r:FLAVOR=assert %i
 vhold_sq_new_idx16_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 

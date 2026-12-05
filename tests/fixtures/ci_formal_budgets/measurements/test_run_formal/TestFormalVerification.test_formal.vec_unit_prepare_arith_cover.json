@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_arith_cover]": {
+    "seconds": 302.62,
+    "source": "local-vector-reservations",
+    "previous_measurements": [
+      {
+        "seconds": 273.36,
+        "source": "local-vector-reservations"
+      }
+    ]
+  }
+}
