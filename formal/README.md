@@ -1036,7 +1036,8 @@ jobs use measured budgets plus 600 seconds of setup:
 | 2 | 8,199 | 180 | 8,640 |
 | 3 | 9,429 | 210 | 10,080 |
 
-Every task ran with a 13 GiB container limit. The largest measured peak was
+Every task ran with a 13 GiB container limit, except the three hit covers,
+which ran with 14 GiB. The largest measured peak was
 5,436,207,104 bytes, below 14 GB. This result covers one-way caches and 64-byte
 home lines with one through three register stages. CPU-side contract discharge,
 four-way replacement and 32-byte home-line composition remain open.
