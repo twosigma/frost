@@ -102,8 +102,12 @@ destination group when all of these hold:
   rely on that.
 - **Memory:** the store's VMT segments meet no sector of the live load, of a
   live store context or of the posted-store record below.
-- **Acceptance:** the issue datapath is idle, the store has been presented for
-  a cycle and the registered check is clear, as for any overlapped command.
+- **Acceptance:** the issue datapath is idle and the registered check is
+  clear, as for any overlapped command. The exemption reads `cmd_fwd_q`, a
+  registered copy of the store's kind and retired-span flag, so it applies
+  from the store's second cycle of presentation. Stores are presented 3 to 12
+  cycles after their load is accepted, well before its data, so this costs no
+  cycles.
 
 The check needs no new descriptor field. Reading every source byte through
 the VRF makes the data correct for any producer form: a sector whose elements
@@ -575,8 +579,8 @@ New paths and their depth (**D**, six-input LUT levels):
 | Cover bits: each identity's absolute range against `st_next_abs_reg_q` | 2, into registers | Ranges stored at allocation and `next_r` pre-added, so no adder precedes a compare |
 | Read request: slot validity next state (`wb_slot_q` match and last beat), six-way OR, the `WB_BEAT` match against `wb_abs_reg_q`, the state qualifier | 4, plus 1 in the arbiter's priority register | Depends on `wb_abs_reg_q` and `st_next_abs_reg_q` being registered; adding `vd` in front of either compare adds one or two levels. Never use the writeback byte-enable decode. Fallback: register `!pending_next` before the request, one cycle per dependent pair |
 | `fwd_ready_q` | in parallel with the arbiter's priority register | Adds nothing to the request path |
-| Acceptance exemption and the record's segments | into the registered `cmd_clear_q` | Four more segment comparators read `vmem_head_q.seg0` and `.seg1` (8 to 12 comparators on those 68 bits); the exemption reads `vmem_head_q.is_store` and `.free_vmt` |
-| Unit-empty test with `!rec_valid_q && !rec_done_q` | stays one LUT | Feeds `o_ready`, `vmu_accept` and the `vmem_head_q` clock enables; `o_ready` stays shallower than `vmu_cmd_valid` |
+| Acceptance exemption and the record's segments | into the registered `cmd_clear_q` | Four more segment comparators read `vmem_head_q.seg0` and `.seg1` (8 to 12 comparators on those 68 bits). The exemption reads `cmd_fwd_q`, a registered copy of the presented command's kind and retired-span flag taken while the same command was presented the cycle before, so it adds no load on `vmem_head_q.is_store` or `.free_vmt`; a new command is checked without the exemption for its first cycle |
+| Unit-empty test with the record | stays one LUT | `rec_busy_q`, one flop equal to `rec_valid_q \|\| rec_done_q`; feeds `o_ready`, `vmu_accept` and the `vmem_head_q` clock enables, and `o_ready` stays shallower than `vmu_cmd_valid` |
 | Move into the record: `capture_last` (a 9-bit compare and the beat compare) and the record-free test into about 80 flops (record fields, owner codes) | 4 to 5 | Deferred moves use registered state only |
 | Record in `o_idle`, `o_idle_next`, `o_store_busy` | +1 input | From the record's valid and done flops |
 | Record completion | 1 | Serialized behind context completion inside the VMU; the VMT interface is unchanged |
@@ -585,13 +589,13 @@ To keep the vector unit's count flat:
 
 - Forward through the VRF. A response-buffer or writeback-beat bypass into
   `st_sec_data_q` would widen the 158-endpoint gather path.
-- The descriptor registers gain loads but no new field: the two new segment
-  comparator pairs and the exemption's `is_store` and `free_vmt` terms all end
-  in `cmd_clear_q`, a single registered flop. If the full-design result shows
-  growth on those nets, register the presented command's segments and kind
-  inside the VMU (they hold still while presented) and check against the
-  copies; that costs one cycle only for a command presented on the cycle it
-  could otherwise be accepted.
+- The descriptor registers gain no field and no new load on their kind and
+  retired-span bits: the exemption uses `cmd_fwd_q`. A first build that read
+  `vmem_head_q.is_store` directly moved the descriptor register's clock
+  enables and data inputs, which start at that bit, into the near-critical
+  window. The two new segment comparator pairs still read the segments and
+  end in `cmd_clear_q`; if they show growth, compare registered copies of the
+  presented segments in the same way.
 - Register every decision; no new path crosses from the line client or the VRF
   into the VMU's control in one cycle.
 - Budget: the vector unit's weighted near-critical count within 2 percent of
