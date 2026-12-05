@@ -20,7 +20,6 @@
     "gemv_f32_8x64",
     "layernorm_f32_n64",
     "max_i32_n64",
-    "memcpy_256",
     "memcpy_8",
     "memcpy_m1_word_256",
     "memset_256",

@@ -7,8 +7,9 @@ unit-stride copy then overlaps the store's acceptance and sector setup with
 the load's cache latency instead of starting them after the load completes.
 This note specifies the rule, its proof obligations, its interaction with
 faster sector production, the expected cycles of the copy and memset pairs,
-the timing risk at the target clock and the scalar exactness requirement. It
-changes no RTL.
+the timing risk at the target clock and the scalar exactness requirement.
+`vec_vmu.sv` implements it (parameter `FORWARD`, on by default); section 4
+gives the estimates and the counts measured on the implementation.
 
 The baseline is the unmerged admission-overlap revision
 `eec6e71ab418cc5e1f461fbde6b610c75028c90d` (two retired descriptor entries,
@@ -504,11 +505,37 @@ for `memcpy_256` (**E**).
 | | 512 | 85 | 107 | 101 | 101 |
 | `strcpy_255` | all | 1,092 | 5,920 / 5,905 / 5,902 | unchanged | unchanged |
 
-Of today's listed copy, memset and string pairs, these would leave
-`known_slower.json` once measured (an exception is removed only on a measured
-strict win):
+### Measured on the implementation
 
-- Forwarding alone: `memcpy_256` at VLEN 128 (about 185 against 191).
+`vec_perf_bench` on the implementation, against the same program on
+`eec6e71ab` (**M**; vector cycles, VLEN 128 / 256 / 512). Every other pair and
+every scalar count is unchanged; no pair is slower.
+
+| Pair | Before | After |
+|---|---|---|
+| `memcpy_m1_word_256` | 654 / 350 / 254 | 606 / 302 / 230 |
+| `memcpy_256` | 227 / 184 / 184 | 185 / 159 / 159 |
+| `memcpy_m8_word_256` | 212 / 175 / 175 | 170 / 150 / 150 |
+| `memmove_256` | 233 / 187 / 187 | 191 / 162 / 162 |
+| `memcpy_8` | 118 / 107 / 107 | 112 / 101 / 101 |
+| `axpy_f64_n64` | 2,749 / 1,422 / 867 | 2,072 / 1,082 / 713 |
+| `saxpy_f32_n64` | 1,421 / 757 / 477 | 1,081 / 596 / 411 |
+| `add_i32_n64` | 1,181 / 619 / 379 | 1,051 / 557 / 338 |
+| `aes128_gcm_64` | 5,531 at each width | 5,516 at each width |
+| `aes128_expand` | 772 at each width | 766 at each width |
+
+The m1 copy and the VLEN 128 m8 copies match the estimates exactly; the
+eight-sector copies at VLEN 256 and 512 save 25 cycles, three fewer than
+estimated. The two-load loops (`add_i32_n64`, `saxpy_f32_n64`,
+`axpy_f64_n64`) gain from the record: their store no longer holds a context
+while it waits for its acknowledgement, so the next iteration's two loads can
+both start beside it.
+
+Of today's listed copy, memset and string pairs, these leave or would leave
+`known_slower.json` (an exception is removed only on a measured strict win):
+
+- Forwarding alone: `memcpy_256` at VLEN 128 (measured 185 against 191;
+  removed).
 - With byte-range waits: `memcpy_m1_word_256` at VLEN 512 (about 214 against
   217; the margin is inside the estimate's error).
 - With byte-range waits and faster production: `memcpy_m1_word_256` at

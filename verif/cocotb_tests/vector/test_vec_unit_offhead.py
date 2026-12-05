@@ -1434,10 +1434,12 @@ async def test_queued_load_blocks_offhead_read(dut: Any) -> None:
 
     vl32 = b.vlen // 32
     vtype32 = make_vtype(32)
-    # Tag 1 loads v4 and its response is held. Tag 2 stores v4, so it waits
-    # at the head of the retired descriptor queue for the load. Tag 3 loads v8
-    # and retires into the second entry. Tag 4 reads v8 off the ROB head.
-    base = {1: 0x80000100, 2: 0x80000200, 3: 0x80000300, 4: 0x80000300}
+    # Tag 1 loads v4 and its response is held. Tag 2 stores v4 to the sector
+    # tag 1 reads, so it cannot start beside the load (a store may forward
+    # from a live load only to other sectors) and waits at the head of the
+    # retired descriptor queue. Tag 3 loads v8 and retires into the second
+    # entry. Tag 4 reads v8 off the ROB head.
+    base = {1: 0x80000100, 2: 0x80000100, 3: 0x80000300, 4: 0x80000300}
     program = (
         (1, 0, enc_vle32(4)),
         (2, 1, enc_vse32(4)),
