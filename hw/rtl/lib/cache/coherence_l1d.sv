@@ -3111,7 +3111,9 @@ module coherence_l1d #(
   // this cycle) attaches directly instead of entering the hit port or running
   // a redundant controller lookup. Speculative endpoints wait for their first
   // lookup attachment (ld_pf_attached_q) so the stream detector still sees
-  // demand on the sector.
+  // demand on the sector. As merging does, the attachment leaves out the slot
+  // of the read under service: once the hit path answers a shadow lookup's
+  // read, that slot can take a new read before the lookup ends.
   assign path_acquire_match = Multi && active && phase_q == Acquire &&
       operation_q == ReadOp && acq_ep_q != '0 && !grant_retry_q && acquire_ready &&
       path_addr_q[ADDR_WIDTH-1:5] == lookup_addr_q[ADDR_WIDTH-1:5];
@@ -3131,6 +3133,7 @@ module coherence_l1d #(
   end
   assign path_attach = Multi && path_req_q && active && phase_q != Idle &&
       !probe_valid_q && !rd_owned[path_id_q] && !path_blocked &&
+      !(operation_q == ReadOp && path_id_q == selected_read_q) &&
       ((|path_attach_match) || path_acquire_match);
   assign path_attach_slots = path_attach ? 8'd1 << path_id_q : 8'd0;
   assign path_offer = path_req_q && active && !probe_valid_q && !rd_owned[path_id_q] &&
@@ -5480,9 +5483,10 @@ module coherence_l1d #(
       if (operation_q == ReadOp && (phase_q == Lookup || phase_q == LookupWait ||
                                     phase_q == LocalCheck || phase_q == Acquire))
         p_owned_selected : assert (!rd_owned_q[selected_read_q]);
-      // The read selector passes over waiting slots, merging leaves out the
-      // selected one, and an attachment returns the controller to Idle, so the
-      // read under lookup is not waiting either.
+      // The read selector passes over waiting slots, merging and the hit
+      // path's early attachment leave out the selected one, and an attachment
+      // returns the controller to Idle, so the read under lookup is not
+      // waiting either.
       if (operation_q == ReadOp && (phase_q == Lookup || phase_q == LookupWait ||
                                     phase_q == LocalCheck || phase_q == Acquire))
         p_owned_selected_no_wait : assert (!rd_wait_q[selected_read_q]);

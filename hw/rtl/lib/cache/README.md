@@ -535,7 +535,10 @@ that have not yet received or accepted a grant (for speculative endpoints, once
 at least one demand lookup has attached) and against a demand load acquiring
 the same sector on that cycle; on a match (`path_attach`), stage 1 suppresses
 the array hit-port offer and attaches the slot directly to that endpoint so its
-grant answers it without a controller lookup. The sector and
+grant answers it without a controller lookup. Like a merge, the early
+attachment leaves out the slot of the read under service: once the hit path has
+answered a shadow lookup's read, that slot can take a new read before the
+lookup ends, and the read under lookup never waits. The sector and
 hold comparisons register on that cycle, while the lookup's address holds. A
 store record, the atomic or a frozen write-back that holds the sector index,
 as in read selection, excludes every merge. A store that arrives on the
