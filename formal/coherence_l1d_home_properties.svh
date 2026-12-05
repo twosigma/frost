@@ -160,10 +160,11 @@ for (genvar engine = 0; engine < 2; engine++) begin : gen_sc_service
     wire successful = foundation.home.engine_opcode[engine]==coherence_pkg::StoreConditional &&
         !foundation.home.gen_engine[engine].service.error_q &&
         !foundation.home.gen_engine[engine].service.failed_q;
-    wire complete = (foundation.home.gen_engine[engine].service.phase_q==EngineService &&
+    wire complete = ((foundation.home.gen_engine[engine].service.phase_q==EngineService &&
         foundation.home.gen_engine[engine].service.probe_phase_q==EngineProbeDone) ||
         (foundation.home.gen_engine[engine].service.phase_q>=EngineUpdate &&
-        foundation.home.gen_engine[engine].service.phase_q<=EngineResult);
+        foundation.home.gen_engine[engine].service.phase_q<=EngineResult)) &&
+        !foundation.home.f_engine_done[engine];
     always_ff @(posedge i_clk)
       if (!rst && successful && complete)
         p_sc_engine_clean :
@@ -402,7 +403,7 @@ for (genvar engine = 0; engine < 2; engine++) begin : gen_route_engine_packet
   assign packet  = foundation.home.gen_engine[engine].service.request_q;
   assign request = foundation.home.completions.work[foundation.home.engine_tid[engine]];
   always_ff @(posedge i_clk)
-    if (!rst && !foundation.home.engine_idle[engine])
+    if (!rst && !foundation.home.engine_idle[engine] && !foundation.home.f_engine_done[engine])
       p_route_engine_packet :
       assert(foundation.home.completions.live[foundation.home.engine_tid[engine]] &&
           packet.q==request.q && packet.opcode==request.opcode && packet.addr==request.addr);
@@ -511,6 +512,7 @@ for (genvar wb = 0; wb < 2; wb++) begin : gen_sc_put_owner
         ack_packet.addr==hart.wb_addr[wb];
     always_ff @(posedge i_clk)
       if (!rst && !foundation.home.engine_idle[engine] &&
+          !foundation.home.f_engine_done[engine] &&
           !foundation.home.gen_engine[engine].service.error_q &&
           foundation.home.gen_engine[engine].service.phase_q!=EngineLookup)
         p_sc_serviced_put_exclusion :

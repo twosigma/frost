@@ -151,7 +151,7 @@ module coherence_sc_wa_formal #(
     wire [5:0] dma_overlap = 6'd10 + 6'(LINK_STAGES);
     wire [5:0] case1_rel = 6'(LINK_STAGES);
     wire [5:0] case2_rel = 6'd5 + 6'(LINK_STAGES);
-    wire [5:0] case3_rel = 6'd18 + 6'(5 * LINK_STAGES);
+    wire [5:0] case3_rel = 6'd17 + 6'(5 * LINK_STAGES);
 
     always_ff @(posedge i_clk) begin
       if (rst) begin
@@ -921,8 +921,10 @@ module coherence_sc_wa_formal #(
   wire [3:0] eng_opcode = home.engine_opcode[0];
   wire [3:0] eng_phase = home.gen_engine[0].service.phase_q;
   wire [2:0] eng_probe_phase = home.gen_engine[0].service.probe_phase_q;
+  wire eng_done = home.gen_engine[0].service.result_taken_q;
+  wire eng_serving = !eng_idle && !eng_done;
 
-  wire engine_sc_live = !eng_idle &&
+  wire engine_sc_live = eng_serving &&
       eng_opcode == coherence_pkg::StoreConditional &&
       !home.gen_engine[0].service.failed_q && !home.gen_engine[0].service.error_q;
   wire engine_sc_service = engine_sc_live &&
@@ -2006,7 +2008,7 @@ module coherence_sc_wa_formal #(
               hart.wb_addr[slot] == home_fill_ack.addr &&
               hart.gen_put[slot].put.absorb_tid_q == FillTid &&
               !wa_link_abs[slot]);
-        if (!eng_idle && eng_phase != EngLookup)
+        if (eng_serving && eng_phase != EngLookup)
           p_inv_eng_no_put_busy :
           assert (!(home.put_busy_q[slot] &&
               home_put_pkt[slot].addr[AddrWidth-1:5] == eng_addr[AddrWidth-1:5]));
@@ -2428,7 +2430,10 @@ module coherence_sc_wa_formal #(
           eng_probe_phase <= EngProbeAck && !home.gen_engine[0].service.error_q &&
           home.gen_engine[0].service.way_q == 1'b0 &&
           (!home.gen_engine[0].service.read_done_q || home.gen_engine[0].service.read_sent_q) &&
-          (!eng_idle || eng_probe_phase == EngProbeDone));
+          (!eng_idle || eng_probe_phase == EngProbeDone) &&
+          (!eng_done ||
+           (eng_phase == EngResult && eng_probe_phase == EngProbeDone &&
+            !home.engine_result[0] && home.completions.buffer_live_q[0])));
       if (home.gen_engine[0].service.quick_q && eng_phase == EngService)
         p_inv_eng_quick :
         assert (!home.gen_engine[0].service.needs_probe &&
@@ -2510,9 +2515,10 @@ module coherence_sc_wa_formal #(
             (!home_r_obs.absorbed ||
              (home_r_obs.data_valid && home_r_obs.opcode == coherence_pkg::ProbeData)));
       end
-      if (!eng_idle) begin
+      if (eng_serving) begin
         p_inv_engine_comp :
         assert (eng_tid < 6'd2 &&
+            home.completions.result_match_q[0] &&
             home.completions.live[eng_tid[0]] &&
             home.completions.issued_q[eng_tid[0]] &&
             home.completions.buffer_owned_q[eng_tid[0]] &&
@@ -2588,7 +2594,7 @@ module coherence_sc_wa_formal #(
                    hart.atomic_addr_q[AddrWidth-1:5]));
             p_inv_remote_sc_no_probe :
             assert (
-              (eng_idle || eng_addr[AddrWidth-1:5] != hart.atomic_addr_q[AddrWidth-1:5]) &&
+              (!eng_serving || eng_addr[AddrWidth-1:5] != hart.atomic_addr_q[AddrWidth-1:5]) &&
               (!hart.probe_valid_q ||
                hart.probe_q.addr[AddrWidth-1:5] != hart.atomic_addr_q[AddrWidth-1:5]));
           end
