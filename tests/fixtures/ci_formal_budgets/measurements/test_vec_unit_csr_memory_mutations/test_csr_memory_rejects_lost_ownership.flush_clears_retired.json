@@ -6,6 +6,10 @@
       {
         "seconds": 56.97,
         "source": "local-vector-merged"
+      },
+      {
+        "seconds": 43.38,
+        "source": "local-vector-admission"
       }
     ]
   }
