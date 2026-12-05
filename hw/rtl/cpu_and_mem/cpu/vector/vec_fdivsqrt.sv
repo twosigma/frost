@@ -40,7 +40,7 @@ module vec_fdivsqrt #(
     input  logic         i_rst,
     input  logic         i_valid,
     output logic         o_ready,
-    // o_ready after this edge
+    // o_ready after this edge, unless it is a reset edge
     output logic         o_ready_next,
     input  logic         i_sqrt,
     input  logic [  2:0] i_rm,
@@ -332,8 +332,8 @@ module vec_fdivsqrt #(
     end
   end
   assign o_ready = (state == IDLE);
-  assign o_ready_next = i_rst || (state == IDLE ? !i_valid :
+  assign o_ready_next = state == IDLE ? !i_valid :
       !(state == LZ1 || state == LZ2 || state == NORM || state == SETUP || state == ITER ||
-        state == R1 || state == R2 || state == R3 || state == R4));
+        state == R1 || state == R2 || state == R3 || state == R4);
 
 endmodule

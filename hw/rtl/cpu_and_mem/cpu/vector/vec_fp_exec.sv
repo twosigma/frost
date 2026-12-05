@@ -166,6 +166,7 @@ module vec_fp_exec #(
   // Launch reads registered verdicts. The lane controls change only in PRE
   // and SNAP, several edges before STREAM, so each lane's readiness after an
   // edge (o_ready_next) and the in-order return check are known a cycle early.
+  // STREAM never directly follows a reset edge, where the prediction can differ.
   assign lane_ready = &(lane_ready_q | ~stream_active_q);
   assign stream_launch = state == STREAM && (|stream_active_q) && lane_ready &&
       tag_count_q < 6'(TagDepth) && order_ok_q;

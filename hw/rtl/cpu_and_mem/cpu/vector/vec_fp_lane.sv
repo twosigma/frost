@@ -28,7 +28,8 @@
 // only with riscv_pkg::VectorZvfh; the FP16/FP32 conversions (Zvfhmin)
 // always do. FP32 and FP64 arithmetic share the scalar F/D pipeline;
 // FP16 retains its separate arithmetic pipeline. o_ready_next is o_ready
-// after this edge for the same i_kind, i_aw, i_bw and i_dw.
+// after this edge for the same i_kind, i_aw, i_bw and i_dw, unless it is a
+// reset edge.
 module vec_fp_lane (
     input logic i_clk,
     i_rst,
@@ -158,10 +159,10 @@ module vec_fp_lane (
       !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[7]);
   // The same choice from the input register and the units after this edge.
   logic entry_next;
-  assign entry_next = !i_rst && i_valid && o_ready;
+  assign entry_next = i_valid && o_ready;
   assign o_ready_next = i_kind == 2 ? div_ready_next[i_dw] && !entry_next :
       i_kind == 6 ? estimate_ready_next[i_dw] && !entry_next :
-      !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && !i_rst && wide_valid_q[6]);
+      !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[6]);
   assign div_ready[0] = 1'b0;
   assign estimate_ready[0] = 1'b0;
   assign div_ready_next[0] = 1'b0;
@@ -527,16 +528,18 @@ module vec_fp_lane (
     o_flags  <= flags;
   end
 `ifndef SYNTHESIS
-  // o_ready_next predicts o_ready when the operation controls hold, from the
-  // first reset (registers start arbitrary in random-start simulation).
+  // o_ready_next predicts o_ready after a non-reset edge when the operation
+  // controls hold, from the first reset (registers start arbitrary in
+  // random-start simulation).
   logic sim_reset_seen_q = 1'b0;
-  logic ready_next_q;
+  logic ready_next_q, reset_edge_q;
   logic [8:0] controls_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) sim_reset_seen_q <= 1'b1;
     ready_next_q <= o_ready_next;
+    reset_edge_q <= i_rst;
     controls_q   <= {i_kind, i_aw, i_bw, i_dw};
-    if (sim_reset_seen_q && !i_rst && controls_q == {i_kind, i_aw, i_bw, i_dw})
+    if (sim_reset_seen_q && !i_rst && !reset_edge_q && controls_q == {i_kind, i_aw, i_bw, i_dw})
       assert (o_ready == ready_next_q);
   end
   always_ff @(posedge i_clk) begin
