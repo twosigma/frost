@@ -2399,10 +2399,15 @@ Otherwise a SAT miter checks every observable output and paired next-state bit
 with undefined-bit tracking. A synthesis `keep_hierarchy` attribute on the
 module is removed first, so the miter flattens both designs. The miter proves
 one output group at a time, selecting its complete input cone and the
-generated defined-input assumptions. Word-level queries come first: they keep
-shared arithmetic merged and prove most groups quickly. Each query has 20
-seconds. Groups that it leaves open, or that the stage's allowance does not
-reach, go to a second stage that proves the same comparison in two parts,
+generated defined-input assumptions. A cut with more than 4,096 observed
+ports compares each large family of them, names that differ only in their
+indices, in groups of up to 256 bits: the Xilinx view's `coherence_home`
+observes 21,437 ports, most of them single pins of per-bit LUT primitives,
+and one query each does not fit the stages' allowances. Word-level queries
+come first: they keep shared arithmetic merged and prove most groups quickly.
+Each query has 20 seconds. Groups that it leaves open, or that the stage's
+allowance does not reach, go to a second stage that proves the same
+comparison in two parts,
 on one netlist that holds gold, the gate and a refined copy of the gate and
 gets the miter's passes. First, the gate must be defined wherever gold is,
 as the miter's undefined-bit tracking reads both designs. Second, the refined
@@ -2469,8 +2474,9 @@ Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
 indexed read, a dead write port, differing address widths, packed arrays
 with removed words or a whole-array vector, a two-dimensional array that
 slang packs, read ports the readers list in different orders, two-state
-register initial values, both parts of the second stage and a gate that
-tests for an undefined value; each fails with its fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
+register initial values, both parts of the second stage, a gate that
+tests for an undefined value and grouped observations; each fails with its
+fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
 memory that is not abstracted, and a bounded check shows that an unpacked
 memory returns every read of the packed one.
 The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the

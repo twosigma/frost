@@ -79,6 +79,14 @@ PROVE_SECONDS = (
 )
 # When set, no Yosys process runs past this time.monotonic() value.
 DEADLINE: float | None = None
+# A cut with more observed ports than this compares the ports of each large
+# family (names that differ only in their indices) in groups of up to
+# OBSERVATION_GROUP_BITS bits (observation_groups). The Xilinx view's
+# coherence_home observes 21,437 ports, most of them single pins of per-bit
+# LUT primitives; one query each does not fit the SAT stages' allowances.
+OBSERVATION_GROUP_THRESHOLD = 4096
+OBSERVATION_GROUP_BITS = 256
+OBSERVATION_FAMILY_MIN = 64
 MEMORY_LIMIT_BYTES = 14_000_000_000
 # These children load simulation images through file tasks or hierarchical writes.
 # Only their port declarations are needed at the proof boundary.
@@ -1088,7 +1096,8 @@ def failing_memories(work: Path, memids: list[str]) -> set[str]:
         name = str(trace.get("name", "")).lstrip("\\")
         for prefix in ("cmp_", "ok_"):
             if name.startswith(prefix) and name[len(prefix) :] in names:
-                failed.add(names[name[len(prefix) :]])
+                members = names[name[len(prefix) :]]
+                failed.update(members if isinstance(members, list) else [members])
     return {
         memid
         for memid in memids
@@ -1458,9 +1467,44 @@ def second_stage_checks(model: Module, targets: list[str]) -> Module:
     return {"attributes": {}, "ports": ports, "cells": cells, "netnames": netnames}
 
 
+def observation_groups(widths: dict[str, int]) -> list[list[str]]:
+    """Group observed ports, given their widths, for the SAT comparisons.
+
+    Each port is its own group unless the cut has more than
+    OBSERVATION_GROUP_THRESHOLD of them. Then the ports of a family with more
+    than OBSERVATION_FAMILY_MIN members, names that differ only in their
+    indices, are combined in name order into groups of up to
+    OBSERVATION_GROUP_BITS bits. Comparing a group's concatenation is the
+    conjunction of comparing its ports.
+    """
+    names = sorted(widths)
+    if len(names) <= OBSERVATION_GROUP_THRESHOLD:
+        return [[name] for name in names]
+    families: dict[str, list[str]] = {}
+    for name in names:
+        families.setdefault(re.sub(r"\[\d+\]", "[]", name), []).append(name)
+    groups: list[list[str]] = []
+    for members in families.values():
+        if len(members) <= OBSERVATION_FAMILY_MIN:
+            groups.extend([name] for name in members)
+            continue
+        current: list[str] = []
+        width = 0
+        for name in members:
+            if current and width + widths[name] > OBSERVATION_GROUP_BITS:
+                groups.append(current)
+                current, width = [], 0
+            current.append(name)
+            width += widths[name]
+        groups.append(current)
+    return sorted(groups)
+
+
 def prove_observations(work: Path, case: str, gold: Module, gate: Module) -> None:
     """Prove every output and next-state group with complete input cones.
 
+    A cut with very many observed ports compares the ports of each large family
+    in groups (observation_groups); observations.json lists each group's ports.
     Word-level SAT retains the small shared arithmetic structure and proves
     most groups quickly. Groups that exceed their query limit, or that the
     stage's allowance does not reach, are proved again in two parts on one
@@ -1478,17 +1522,18 @@ def prove_observations(work: Path, case: str, gold: Module, gate: Module) -> Non
     functionally equivalent nodes before the same queries. Every part must
     report a completed proof.
     """
-    observations = {}
-    for index, name in enumerate(
-        name
-        for name, port in sorted(gold["ports"].items())
+    observations: dict[str, str | list[str]] = {}
+    widths = {
+        name: len(port["bits"])
+        for name, port in gold["ports"].items()
         if port["direction"] == "output"
-    ):
+    }
+    for index, group in enumerate(observation_groups(widths)):
         target = f"frost_observe_{index}"
-        observations[target] = name
+        observations[target] = group[0] if len(group) == 1 else group
         for model in (gold, gate):
-            port = model["ports"].pop(name)
-            add_port(model, target, "output", port["bits"])
+            bits = [bit for name in group for bit in model["ports"].pop(name)["bits"]]
+            add_port(model, target, "output", bits)
     (work / "observations.json").write_text(json.dumps(observations, indent=2) + "\n")
     sat_models = work / "sat_models.json"
     sat_models.write_text(json.dumps({"modules": {"gold": gold, "gate": gate}}))

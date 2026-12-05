@@ -1008,6 +1008,80 @@ def test_sat_outcomes_leave_unfinished_comparisons_open(tmp_path: Path) -> None:
     }
 
 
+def test_observation_groups_combine_large_families(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Group a large family's ports by width once a cut has many ports."""
+    monkeypatch.setattr(equivalence, "OBSERVATION_GROUP_THRESHOLD", 10)
+    monkeypatch.setattr(equivalence, "OBSERVATION_FAMILY_MIN", 3)
+    monkeypatch.setattr(equivalence, "OBSERVATION_GROUP_BITS", 4)
+    small = {f"pin[{index}].I0": 1 for index in range(10)}
+    assert equivalence.observation_groups(small) == [[name] for name in sorted(small)]
+    widths = {
+        **{f"lut[{index}].I0": 1 for index in range(9)},
+        **{f"wide[{index}].D": 3 for index in range(4)},
+        "state_a": 64,
+        "state_b": 2,
+    }
+    groups = equivalence.observation_groups(widths)
+    assert sorted(name for group in groups for name in group) == sorted(widths)
+    assert [len(group) for group in groups if group[0].startswith("lut")] == [4, 4, 1]
+    # A port wider than the group size stays on its own.
+    assert [group for group in groups if group[0].startswith("wide")] == [
+        [f"wide[{index}].D"] for index in range(4)
+    ]
+    assert ["state_a"] in groups and ["state_b"] in groups
+
+
+@pytest.mark.synthesis
+@pytest.mark.parametrize("fault", ["none", "pin"])
+def test_grouped_observations_still_reject_one_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """Prove grouped observations, and find a change to one port of a group.
+
+    The Xilinx view's coherence_home observes thousands of single LUT pins;
+    their families are compared in groups, which must still reject a single
+    pin that the readers drive differently.
+    """
+    module = "pins"
+    ports = ", ".join(f"output \\p[{index}].x " for index in range(24))
+    body = "\n".join(
+        f"assign \\p[{index}].x = a[{index}] & b[{index}];" for index in range(24)
+    )
+    source = f"module pins(input [23:0] a, b, {ports});\n{body}\nendmodule\n"
+    faulty = source.replace(
+        "assign \\p[13].x = a[13] & b[13];", "assign \\p[13].x = a[13] | b[13];"
+    )
+    elaborate_pair(
+        tmp_path,
+        module,
+        {"slang": source, "native": faulty if fault == "pin" else source},
+    )
+    monkeypatch.setattr(equivalence, "OBSERVATION_GROUP_THRESHOLD", 16)
+    monkeypatch.setattr(equivalence, "OBSERVATION_FAMILY_MIN", 4)
+    monkeypatch.setattr(equivalence, "OBSERVATION_GROUP_BITS", 8)
+    # Skip ordinary equivalence so the comparisons reach the SAT stage.
+    monkeypatch.setattr(equivalence, "FRONTEND_EQUIV_SECONDS", 0)
+    work = tmp_path / module
+    if fault == "none":
+        prove(tmp_path, module, partitioned=True)
+    else:
+        with pytest.raises(pytest.fail.Exception, match="unproven"):
+            prove(tmp_path, module, partitioned=True)
+    observations = json.loads((work / "observations.json").read_text())
+    assert sorted(len(group) for group in observations.values()) == [8, 8, 8]
+    outcomes = sat_outcomes(work / "sat_fallback.log")
+    if fault == "none":
+        assert outcomes == dict.fromkeys(observations, "pass")
+    else:
+        (failed,) = [
+            target for target, outcome in outcomes.items() if outcome == "fail"
+        ]
+        assert "p[13].x" in observations[failed]
+        assert (work / "counterexample.json").exists()
+
+
 @pytest.mark.synthesis
 @pytest.mark.parametrize("fault", ["none", "offset"])
 def test_bit_level_stage_proves_open_comparisons(
