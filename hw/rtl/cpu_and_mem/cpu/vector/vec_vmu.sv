@@ -235,7 +235,7 @@ module vec_vmu #(
   // Posted-store record: one captured retired store waiting for its
   // acknowledgements. Identities and queued requests it owns carry buf_rec_q
   // and pay_rec_q instead of their former context.
-  logic rec_valid_q, rec_done_q;
+  logic rec_valid_q, rec_done_q, rec_busy_q;
   logic [SegW-1:0] rec_seg0_q, rec_seg1_q;
   logic [VmtIdxW-1:0] rec_vmt_idx_q;
 
@@ -463,7 +463,7 @@ module vec_vmu #(
   logic rec_slot_busy, rec_enter_done, rec_free;
   assign rec_slot_busy = |(buf_valid_q & buf_rec_q);
   assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_drained);
-  assign rec_free = Fwd && !rec_valid_q && !rec_done_q;
+  assign rec_free = Fwd && !rec_busy_q;
 
   // A captured retired store that still owns an identity moves into a free
   // record. On the capture edge that identity is the last sector's
@@ -532,16 +532,18 @@ module vec_vmu #(
   // shrinks, which cannot make a clear verdict wrong.
   // With forwarding, a retired store's registers may meet those of a live
   // retired load (the store waits per register before reading); they still
-  // may not meet a live serial load's. The record is a live store.
-  logic cmd_conflict, cmd_seen_q, cmd_clear_q;
+  // may not meet a live serial load's. The record is a live store. The
+  // exemption reads a registered copy of the store's kind, taken while the
+  // same command was presented the cycle before, so the descriptor's kind and
+  // span bits gain no load; a new command is checked without it for a cycle.
+  logic cmd_conflict, cmd_seen_q, cmd_clear_q, cmd_fwd_q;
   logic [31:0] serial_load_mask;
   always_comb begin
     serial_load_mask = 32'd0;
     for (int c = 0; c < NumCtx; c++) begin
       if (!ctx_free_vmt_q[c]) serial_load_mask = serial_load_mask | ctx_load_mask_q[c];
     end
-    cmd_conflict = |(cmd_reg_mask &
-        ((Fwd && i_is_store && i_free_vmt_on_done) ? serial_load_mask : o_load_mask));
+    cmd_conflict = |(cmd_reg_mask & ((Fwd && cmd_fwd_q) ? serial_load_mask : o_load_mask));
     for (int c = 0; c < NumCtx; c++) begin
       logic meet0, meet1;
       meet0 = seg_overlap(i_seg0, ctx_seg0_q[c]) || seg_overlap(i_seg0, ctx_seg1_q[c]);
@@ -556,7 +558,7 @@ module vec_vmu #(
 
   logic alloc_ctx, cmd_accept, unit_empty, overlap_ok;
   assign alloc_ctx = !ctx_free[0];
-  assign unit_empty = !(|ctx_live_q) && !(|ctx_done_q) && !rec_valid_q && !rec_done_q;
+  assign unit_empty = !(|ctx_live_q) && !(|ctx_done_q) && !rec_busy_q;
   assign overlap_ok = CONCURRENT && i_free_vmt_on_done && (|ctx_free) && cmd_seen_q && cmd_clear_q;
   assign o_ready = (issue_state_q == VMU_IDLE) && (unit_empty || overlap_ok);
   assign cmd_accept = i_cmd_valid && o_ready;
@@ -631,13 +633,16 @@ module vec_vmu #(
       pay_rd_q           <= 1'b0;
       cmd_seen_q         <= 1'b0;
       cmd_clear_q        <= 1'b0;
+      cmd_fwd_q          <= 1'b0;
       rec_valid_q        <= 1'b0;
       rec_done_q         <= 1'b0;
+      rec_busy_q         <= 1'b0;
       buf_rec_q          <= '0;
       pay_rec_q          <= '0;
     end else begin
       cmd_seen_q <= i_cmd_valid && !cmd_accept;
       cmd_clear_q <= !cmd_conflict;
+      cmd_fwd_q <= i_cmd_valid && !cmd_accept && i_is_store && i_free_vmt_on_done;
       xw_en_q <= 1'b0;
 
       if (i_fatal_stop || resp_error_now || fatal_q) begin
@@ -714,13 +719,15 @@ module vec_vmu #(
             ctx_done_q[c] <= 1'b1;
           end
         end
-        // The record's completion, after the contexts'.
+        // The record's completion, after the contexts'. rec_busy_q is
+        // rec_valid_q || rec_done_q, kept as one flop for the idle tests.
         if (rec_done_q) begin
           rec_done_q <= 1'b0;
         end else if (rec_enter_done) begin
           rec_valid_q <= 1'b0;
           rec_done_q  <= 1'b1;
         end
+        rec_busy_q <= move_any || (rec_busy_q && !rec_done_q);
 
         // 5. Sector issue FSM
         unique case (issue_state_q)
@@ -903,8 +910,7 @@ module vec_vmu #(
   // --------------------------------------------------------------------------
   logic done_ctx;
   assign done_ctx = ctx_done_q[1];
-  assign o_idle = (issue_state_q == VMU_IDLE) && !(|ctx_live_q) && !(|ctx_done_q) &&
-                  !rec_valid_q && !rec_done_q;
+  assign o_idle = (issue_state_q == VMU_IDLE) && !(|ctx_live_q) && !(|ctx_done_q) && !rec_busy_q;
   assign o_idle_next = (issue_state_q == VMU_IDLE) && !(|ctx_live_q) && !rec_valid_q &&
                        !i_fatal_stop && !resp_error_now;
   assign o_done = !i_fatal_stop && !resp_error_now && (issue_state_q != VMU_FATAL) &&
@@ -1041,6 +1047,7 @@ module vec_vmu #(
       end
       assert ($onehot0(ctx_done_q));
       assert (!(rec_done_q && ((|ctx_done_q) || rec_valid_q)));
+      assert (rec_busy_q == (rec_valid_q || rec_done_q));
       assert (Fwd || (!rec_valid_q && !rec_done_q));
       assert ((ctx_live_q & ctx_done_q) == '0);
       assert ((issue_state_q == VMU_IDLE) || (issue_state_q == VMU_FATAL) ||
