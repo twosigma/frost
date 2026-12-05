@@ -1406,11 +1406,11 @@ Equality is not a win, and rounded ratios never decide the gate.
 Each slower pair must appear in the checked-in
 [known-slower list](../sw/apps/vec_perf_bench/known_slower.json). New losses
 fail; a listed pair that beats scalar also fails until its entry is removed.
-The refreshed schema-3 baseline retains 96 pairs (36/31/29 at VLEN
-128/256/512) out of 231 total across 77 workloads, using warmed measurements so
-predictor and cache state come from the measured kernel itself; the earlier
-single-warmup schema-2 counts are superseded while preserving full workload
-coverage. `test_vector_perf.py` checks that the list only shrinks against
+The refreshed schema-3 baseline started the list at 96 pairs (36/31/29 at
+VLEN 128/256/512) out of 231 total across 77 workloads, using warmed
+measurements so predictor and cache state come from the measured kernel itself;
+the list now retains 81 (32/28/21). The earlier single-warmup schema-2 counts
+are superseded while preserving full workload coverage. `test_vector_perf.py` checks that the list only shrinks against
 `FROST_VEC_PERF_BASE` (the PR base or push predecessor in CI, `origin/main`
 locally), and that historical measurements and workload coverage remain within a
 schema epoch. Missing history fails instead of skipping this check. Its negative

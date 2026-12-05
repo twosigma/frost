@@ -30,8 +30,20 @@ measurements drop `dot_su8_n64` (`349` vs `309`) and `dot_u8_n64` (`350` vs
 512 (`168` vs `169`), and `dot_i32_n64` (`290` vs `365`) and
 `dot_i32_vwmacc_n64` (`290` vs `349`) at VLEN 512 move into the losing set once
 cold scalar penalties are removed (`96` total: `36`, `31` and `29` at VLEN 128,
-256 and 512). `memset_256` beats scalar at all three widths once warmed on
+256 and 512). `memset_256` beats scalar at VLEN 256 and 512 once warmed on
 current main (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN 512).
+
+With the vector floating-point datapath and the vector memory changes
+(overlapped admission and load-to-store forwarding), the warmed runs remove 15
+more entries, and the list retains 81 pairs: 32, 28 and 21 at the three widths.
+The widening half-precision dots (`dot_f16_fwma_n64`, `dot_f16_widen_n64`) and
+`memcpy_m8_word_256` leave at every width; the copy takes 167 vector cycles
+against 168 scalar at VLEN 128 and 142 against 168 at VLEN 256 and 512.
+`memcpy_256` leaves at VLEN 128 (168 against 173). At VLEN 512,
+`dot_f16_fma_n64`, `dot_f32_fma_n64`, `saxpy_f32_n64`, `gemv_f32_8x64` and
+`softmax_poly6_f32_n64` also leave. `memcpy_m1_word_256` stays listed at every
+width: warming brings the scalar word copy to 168 cycles, and the vector copy
+takes 598, 294 and 205.
 
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default

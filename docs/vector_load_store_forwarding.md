@@ -400,14 +400,16 @@ every width, `memcpy_8` and the two-load loops unchanged:
   rate; where the next loads do wait for the issue datapath (`saxpy_f32_n64`,
   `axpy_f64_n64`), their reads queue behind the store's writes at the home.
 
-No listed pair leaves `known_slower.json` on faster production alone. With one
-VRF read per cycle in the store gather as well, `memset_256` at VLEN 128
-reaches about 142 against 145 (**E**). Byte-range waits (section 1) are what
-moves the m1 copy at VLEN 512: the store sector reads as soon as the load
-sector with its bytes has written, so its first write reaches the home a read
-earlier. What the home serves, not how fast the unit issues, limits the rest;
-the study's line transfers, which move a 64-byte line in one transaction,
-address that.
+On these single-warmup counts, no listed pair leaves `known_slower.json` on
+faster production alone. With one VRF read per cycle in the store gather as
+well, `memset_256` at VLEN 128 reaches about 142 against 145 (**E**).
+Byte-range waits (section 1) are what moves the m1 copy at VLEN 512: the store
+sector reads as soon as the load sector with its bytes has written, so its
+first write reaches the home a read earlier. With the warmed benchmark
+(section 4) neither leaves: warming brings the scalar word copy to 168 cycles
+and the scalar memset to 128. What the home serves, not how fast the unit
+issues, limits the rest; the study's line transfers, which move a 64-byte line
+in one transaction, address that.
 
 ## 4. Expected cycles
 
@@ -583,8 +585,9 @@ the traces, is now on the path. In the benchmark's aligned copies at VLEN
 128 and 256 each register a store reads is written by one load sector, so
 nothing waits less there.
 
-Of the listed copy, memset and string pairs, these leave or would leave
-`known_slower.json` (an exception is removed only on a measured strict win):
+Of the listed copy, memset and string pairs, these left or would leave the
+single-warmup `known_slower.json` (an exception is removed only on a measured
+strict win):
 
 - Forwarding alone: `memcpy_256` at VLEN 128 (measured 185 against 191;
   removed).
@@ -596,6 +599,26 @@ Of the listed copy, memset and string pairs, these leave or would leave
 
 `memcpy_m1_word_256` at VLEN 128 and 256, `memcpy_8` at every width and
 `strcpy_255` at every width stay listed.
+
+These counts come from the single-warmup benchmark of the revisions named
+above. Main's warmed benchmark runs each kernel untimed until its caches and
+predictors settle and keeps its fastest timed call, which shortens the scalar
+copies most. On the tree that merges this branch with main (**M**; vector
+cycles, VLEN 128 / 256 / 512, against main's warmed baseline):
+
+| Pair | Scalar | Main | Merged |
+|---|---|---|---|
+| `memcpy_m1_word_256` | 168 | 663 / 351 / 248 | 598 / 294 / 205 |
+| `memcpy_m8_word_256` | 168 | 220 / 169 / 169 | 167 / 142 / 142 |
+| `memcpy_256` | 173 | 211 / 169 / 169 | 168 / 142 / 142 |
+| `memset_256` | 128 | 147 / 115 / 113 | 147 / 115 / 111 |
+| `memcpy_8` | 68 | 101 / 101 / 101 | 93 / 93 / 93 |
+
+`memcpy_m8_word_256` leaves the list at every width and `memcpy_256` at VLEN
+128. `memcpy_m1_word_256` stays listed at every width, including VLEN 512,
+where byte-range waits brought it under the single-warmup scalar count: 205
+cycles do not beat the warmed scalar's 168. `memcpy_8` and `memset_256` at
+VLEN 128 stay listed.
 
 ### What stays out of scope
 
@@ -690,7 +713,9 @@ FROST_VEC_PERF_TRACE_MARKERS=31,33,35,55,83,85 \
 ```
 
 and the same with `vec_perf_bench_v512`. The traced runs reproduce the
-untraced cycle counts exactly. Acceptance is the edge on which `vmu_state`
+untraced cycle counts exactly. On the warmed benchmark the same markers select
+only the timed calls, because warm-up calls carry marker 0; a short kernel
+shows two timed windows, and its count is the faster one. Acceptance is the edge on which `vmu_state`
 leaves `VMU_IDLE`; a request is accepted on the edge after a row with both
 `lc_req` and `lc_ready`; a response is captured on the edge after a row with
 `lc_resp`.
