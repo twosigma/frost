@@ -13626,7 +13626,8 @@ def test_coherence_sc_wa_contract() -> None:
         cover_task = f"sc_wa_s{stages}_cover"
         cover_cfg = formal_task_config(target.name, cover_task)
         cover_opts = dict(line.split(None, 1) for line in cover_cfg["[options]"])
-        expected_cover_timeout = 3600 if stages >= 2 else 2100
+        # The one-stage cover measured 992 seconds on the eight-record L1D.
+        expected_cover_timeout = {0: 2100, 1: 2220}.get(stages, 3600)
         assert cover_opts == {
             "mode": "cover",
             "depth": "200",
@@ -13863,9 +13864,9 @@ def test_store_home_cover_budgets() -> None:
         ("cover_siblings", 240, 2400),
         ("cover_rows", 240, 2400),
         ("cover_conflict", 233, 900),
-        ("cover_pressure", 235, 900),
+        ("cover_pressure", 235, 960),
         ("cover_wide", 240, 2400),
-        ("link_cover_pressure", 250, 900),
+        ("link_cover_pressure", 250, 960),
     ):
         config = formal_task_config(target.name, task)
         options = dict(line.split(None, 1) for line in config["[options]"])
@@ -13979,7 +13980,10 @@ def test_store_home_cover_budgets() -> None:
             task = base + suffix
             bounded = formal_task_config(target.name, task)
             options = dict(line.split(None, 1) for line in bounded["[options]"])
-            expected_timeout = 1200 if base == "bmc_wide" else 900
+            # The linked pressure pair measured 417 seconds on the eight-record L1D.
+            expected_timeout = {"bmc_wide": 1200, "link_bmc_pressure": 960}.get(
+                base, 900
+            )
             assert options == {
                 "mode": "bmc",
                 "depth": str(depth),
@@ -14480,7 +14484,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "0b7442504a8e540bc4b2ed7c582875158ac2c12a9fcaaa4324c7e3c66096424f",
+            "rs_payload_twin.sby": "7341f69d679d3898ceb0e6bed670f37b04728aa1980ac57c2de4b53a406e3d66",
             "rs_payload_twin_formal.sv": "84aaf715dd1cafb9c76a525ace5b8f7f0afa497d769f442bed16b8d43b292286",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
@@ -18078,8 +18082,8 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
     bulk_tasks = {
         "coh_l1d_stream_free_bmc": "15000",
         "coh_l1d_stream_free_ep_bmc": "1200",
-        "coh_l1d_stream_free_store_bmc": "10320",
-        "coh_l1d_stream_free_data_bmc": "8700",
+        "coh_l1d_stream_free_store_bmc": "15000",
+        "coh_l1d_stream_free_data_bmc": "11460",
     }
     bulk = task in bulk_tasks
     outlier = task == "coh_l1d_stream_outlier_prove"
