@@ -16458,7 +16458,7 @@ def test_home_grant_contract_model() -> None:
         assert (
             "select -assert-count 16 t:$check r:FLAVOR=assume %i" in prove["[script]"]
         )
-        assert "select -assert-min 700 t:$check r:FLAVOR=assert %i" in prove["[script]"]
+        assert "select -assert-min 672 t:$check r:FLAVOR=assert %i" in prove["[script]"]
         assert (
             "select -assert-count 12 c:*p_interface_* t:$check %i r:FLAVOR=assert %i"
             in prove["[script]"]
@@ -16683,7 +16683,7 @@ def test_l1d_home_composition_contract() -> None:
         ("metadata_prove", 18),
         ("owned_prove", 50),
         ("request_prove", 31),
-        ("prove", 329),
+        ("prove", 313),
     ):
         assert (
             f"select -assert-count {count} t:$check r:FLAVOR=assert %i" in scripts[task]
