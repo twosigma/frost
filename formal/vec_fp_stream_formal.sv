@@ -288,6 +288,9 @@ module vec_fp_stream_formal #(
     if (!dut.stream_q) single_instruction &= pending_q == {6'd0, dut.state == 11};
     single_instruction &= ordered_pending_q ==
         {1'b0, !dut.stream_q && dut.ordered_sum_q && dut.state == 11};
+    // The adder's registered operand choices follow the continuation state.
+    single_instruction &= dut.feedback_q == dut.ordered_feedback &&
+        dut.feedback_active_q == (dut.ordered_feedback && dut.active_q);
     // Only an ordered sum's returns set the accumulator reference, and after
     // the first return element 0 is past its seed load at EXTRACT. A completed
     // sum retains that accumulator in IDLE while its owner and flags drain.

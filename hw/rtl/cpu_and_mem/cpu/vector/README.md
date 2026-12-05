@@ -29,7 +29,8 @@ zero honor the rounding mode.
 
 `vec_ordered_sum` is the integration boundary: request valid, source width,
 accumulator width, rounding mode, source and accumulator enter; result valid,
-result bits and flags leave. Widths remain fixed until completion. An exact
+result bits and flags leave. Widths remain fixed from the cycle before a
+request until its completion. An exact
 nine-register `vec_f2f` conversion precedes a widening add and its NV flag
 follows the result. This gives thirteen/fourteen registers through the
 widening unit before executor state overhead. Same-width operations bypass
@@ -46,8 +47,9 @@ decision are registered while the current add is in flight, which needs at
 least two adder clocks; the adder has four or five (thirteen or fourteen
 when widening). Masked elements
 retain the previous accumulator and contribute no flags. Operand and result
-selection use the stable width and continuation state; result valid qualifies
-the next launch. Widening steps use the serial launch sequence. No reduction
+selection use the stable width and continuation state, and the adder's operand
+choices and width comparison are registered a cycle ahead; result valid
+qualifies the next launch. Widening steps use the serial launch sequence. No reduction
 step moves ahead of its predecessor. A sum occupies the executor exclusively:
 it starts after older FP instructions complete their writes, and younger FP
 instructions wait for its single write, so the two parallel lanes never run

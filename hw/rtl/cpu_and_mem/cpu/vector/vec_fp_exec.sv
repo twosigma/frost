@@ -308,6 +308,22 @@ module vec_fp_exec #(
   assign ordered_feedback = state == WAIT_RESULT && ordered_more_q;
   assign ordered_continue = ordered_feedback && ordered_valid;
   assign ordered_launch   = ordered_sum_q && (state == LAUNCH || ordered_continue);
+  // The adder's operand choices, ordered_feedback and ordered_feedback &&
+  // active_q, registered a cycle ahead. WAIT_RESULT follows the LAUNCH of a
+  // computed element and lasts until a result that does not continue the sum;
+  // ordered_more_q and active_q load only in WAIT_RESULT (and EXTRACT).
+  logic ordered_more_d, feedback_d, feedback_q, feedback_active_q;
+  assign ordered_more_d = ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
+  always_comb begin
+    if (state == LAUNCH) feedback_d = !(scalar_move || merge_op || slide_op) && ordered_more_q;
+    else if (state == WAIT_RESULT) feedback_d = !(lane_valid && !ordered_continue) && ordered_more_d;
+    else feedback_d = 1'b0;
+  end
+  always_ff @(posedge i_clk) begin
+    feedback_q <= !i_rst && feedback_d;
+    feedback_active_q <= !i_rst && feedback_d &&
+        (ordered_continue ? ordered_next_active_q : active_q);
+  end
   vec_ordered_sum u_ordered_sum (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -315,15 +331,15 @@ module vec_fp_exec #(
       .i_aw(aw),
       .i_dw(dw),
       .i_rm(lane_rm_q),
-      .i_a(ordered_feedback ? ordered_next_a_q : a_q),
-      .i_acc(ordered_feedback && active_q ? ordered_result : acc_q),
+      .i_a(feedback_q ? ordered_next_a_q : a_q),
+      .i_acc(feedback_active_q ? ordered_result : acc_q),
       .o_valid(ordered_valid),
       .o_result(ordered_result),
       .o_flags(ordered_flags)
   );
   always_ff @(posedge i_clk) begin
     if (state == WAIT_RESULT) begin
-      ordered_more_q <= ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
+      ordered_more_q <= ordered_more_d;
       ordered_next_a_q <= cut(64'(regs_q[0] >> (8 * int'(ByteBits'(following_idx << aw)))), aw);
       ordered_next_active_q <= insn_q[25] || mask_q[MaskBits'(following_idx)];
     end
@@ -809,6 +825,8 @@ module vec_fp_exec #(
       if (state == LAUNCH)
         assert (take_b_q == (scalar_move || (merge_op && (insn_q[25] || mask_q[MaskBits'(idx_q)])) ||
             (slide_op && ((!f6[0] && idx_q == 0) || (f6[0] && idx_q + 1 == vl_q)))));
+      assert (feedback_q == ordered_feedback &&
+              feedback_active_q == (ordered_feedback && active_q));
     end
   end
 `endif
