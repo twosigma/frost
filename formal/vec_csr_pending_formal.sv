@@ -91,6 +91,7 @@ module vec_csr_pending_formal (
       endcase
     end
   endfunction
+  // anyconst-free-input-ok: only combinational checks and probes read decode_insn
   (* anyconst *) logic [31:0] decode_insn;
   localparam int OrderTagW = $clog2(riscv_pkg::ReorderBufferDepth);
   logic [OrderTagW:0] reference_entry_age, reference_flush_age;
