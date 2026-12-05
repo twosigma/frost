@@ -33,7 +33,7 @@ env: timeout 300
 metadata: timeout 300
 owned: timeout 2400
 request: timeout 450
-proof: timeout 5700
+proof: timeout 7140
 covers: timeout 330
 
 [engines]

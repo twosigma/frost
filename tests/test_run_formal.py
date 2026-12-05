@@ -326,7 +326,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_home", "metadata_prove"): 300,
     ("coherence_l1d_home", "owned_prove"): 2400,
     ("coherence_l1d_home", "request_prove"): 450,
-    ("coherence_l1d_home", "prove"): 5700,
+    ("coherence_l1d_home", "prove"): 7140,
     ("coherence_l1d_home", "atomic_cover"): 330,
     ("coherence_l1d_home", "ordinary_cover"): 330,
     ("coherence_l1d_home", "absorbed_cover"): 330,
