@@ -806,11 +806,11 @@ input contracts become assertions. Each stage consumes only earlier results:
   exclusion, checked-SC identity, probe format and eleven grant-class checks.
   The snapshot facts remain assertions because their standalone proof assumed
   the SC/writeback exclusion. No target premise is assumed in this stage.
-  A whole-expression guard retains exactly 329 assertions on the merged
-  model. The earlier checkpoint had 328: equivalent arbiter checks merged
-  under `foundation.home.ack_arbiter.p_valid_select`, an established home
-  theorem; the merged model retains `c_arbiter.p_valid_select` as an assertion
-  instead. Every earlier target assertion remains present.
+  A whole-expression guard retains exactly 313 assertions on the merged
+  model (after collapsing each nine-port arbiter's per-port `later_q`
+  assertions into one vector `p_control_later` assertion, removing sixteen
+  redundant cells across the two top-level arbiters while preserving full
+  per-bit coverage). Every earlier target assertion remains present.
 
 The home results are the matched `range64_prove`, `boundary64_prove` and
 `coherence_home_serial:prove` theorems. Five reset-cover profiles reach all
