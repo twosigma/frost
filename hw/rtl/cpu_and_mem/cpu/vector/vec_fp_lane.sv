@@ -134,6 +134,9 @@ module vec_fp_lane (
   logic [8:0] wide_valid_q;
   logic [63:0] wide_a_q[9], wide_b_q[9], wide_c_q[9];
   logic [1:0] wide_aw_q[9], wide_bw_q[9], wide_dw_q[9];
+  // Whether each stage's a and b operands are narrow (converted), compared
+  // when they enter the pipeline so the FMA input selection reads registers.
+  logic [8:0] wide_a_narrow_q, wide_b_narrow_q;
   logic [3:0] wide_op_q[9];
   logic [2:0] wide_rm_q[9];
   logic [1:0] wide_neg_q[9];
@@ -207,6 +210,8 @@ module vec_fp_lane (
     wide_aw_q[0]  <= entry_aw_q;
     wide_bw_q[0]  <= entry_bw_q;
     wide_dw_q[0]  <= entry_dw_q;
+    wide_a_narrow_q <= {wide_a_narrow_q[7:0], entry_aw_q != entry_dw_q};
+    wide_b_narrow_q <= {wide_b_narrow_q[7:0], entry_bw_q != entry_dw_q};
     wide_op_q[0]  <= entry_op_q;
     wide_rm_q[0]  <= entry_rm_q;
     wide_neg_q[0] <= {entry_neg_prod_q, entry_neg_add_q};
@@ -458,14 +463,14 @@ module vec_fp_lane (
   assign fma_rm = wide_valid_q[8] ? wide_rm_q[8] : entry_rm_q;
   assign fma_neg_prod = wide_valid_q[8] ? wide_neg_q[8][1] : entry_neg_prod_q;
   assign fma_neg_add = wide_valid_q[8] ? wide_neg_q[8][0] : entry_neg_add_q;
-  assign fma_a = !wide_valid_q[8] ? entry_a_q : wide_aw_q[8] == wide_dw_q[8] ?
+  assign fma_a = !wide_valid_q[8] ? entry_a_q : !wide_a_narrow_q[8] ?
       wide_a_q[8] : f2f_r[wide_aw_q[8]][wide_dw_q[8]];
-  assign fma_b = !wide_valid_q[8] ? entry_b_q : wide_bw_q[8] == wide_dw_q[8] ?
+  assign fma_b = !wide_valid_q[8] ? entry_b_q : !wide_b_narrow_q[8] ?
       wide_b_q[8] : widen_b_result[wide_dw_q[8]];
   assign fma_c = wide_valid_q[8] ? wide_c_q[8] : entry_c_q;
   assign fma_input_flags = !wide_valid_q[8] ? 5'b0 :
-      (wide_aw_q[8] == wide_dw_q[8] ? 5'b0 : f2f_f[wide_aw_q[8]][wide_dw_q[8]]) |
-      (wide_bw_q[8] == wide_dw_q[8] ? 5'b0 : widen_b_flags[wide_dw_q[8]]);
+      (!wide_a_narrow_q[8] ? 5'b0 : f2f_f[wide_aw_q[8]][wide_dw_q[8]]) |
+      (!wide_b_narrow_q[8] ? 5'b0 : widen_b_flags[wide_dw_q[8]]);
 
   logic result_valid;
   logic [63:0] result;

@@ -199,10 +199,13 @@ module vec_ordered_add #(
 
   // The incremented significand and exponent, the carry out of the increment
   // and both overflow verdicts are formed beside the rounding decision, which
-  // then selects among them.
+  // then selects among them. The kept sums stop synthesis from folding the
+  // selection back into a carry input.
   logic inexact, increment, overflow, carry;
-  logic [  P:0] rounded, significand_up;
-  logic [EXP:0] rounded_exp, exponent_up;
+  logic [P:0] rounded;
+  logic [EXP:0] rounded_exp;
+  (* keep = "true" *) logic [P:0] significand_up;
+  (* keep = "true" *) logic [EXP:0] exponent_up;
   logic [W-1:0] result;
   logic [  4:0] flags;
   assign significand_up = {1'b0, norm_q[S-1:3]} + (P + 1)'(1);
