@@ -1968,8 +1968,11 @@ work completes and hold younger independent work until their own write. The
 masks, plus a scalar read waiting for its FP destination while unrelated FP
 work continues. A directed sequence overlaps an NV-raising FMA, a flag-free
 broadcast and an OF/NX-raising FMA, checking ordered completion, CSR-pending
-coverage and release after drain. These composed checks run at VLEN 128, 256
-and 512.
+coverage and release after drain. Additional directed WAR cases hold loads
+targeting either live FP context's read-only source, including an LMUL-4
+widening-FMA plus `vfmin.vv` sequence where delayed younger source reads
+expose a missing read reservation as corrupted architectural data. These
+composed checks run at VLEN 128, 256 and 512.
 The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
 netlist's stage-9 right-shift amount against signed integer arithmetic for
 FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp

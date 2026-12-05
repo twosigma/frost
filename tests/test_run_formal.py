@@ -8364,6 +8364,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             assert shard_name == "Vector arithmetic reservations", node
         if node.startswith("tests/test_vec_vmu_mutations.py::"):
             assert shard_name == "Vector memory contexts", node
+        if node.startswith("tests/test_vec_fp_mem_overlap_mutations.py::"):
+            assert shard_name == "Vector floating-point contexts", node
         selected_by_shard[shard_name].append(node)
         selected_limits_s[shard_name].append(task_budgets[node].runner_s)
         for test_id, shard in dedicated_shards.items():

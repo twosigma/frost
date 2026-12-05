@@ -55,6 +55,32 @@ def enc_vfmacc_vv(vd: int, vs1: int, vs2: int) -> int:
     )
 
 
+def enc_vfwmacc_vv(vd: int, vs1: int, vs2: int) -> int:
+    """Encode vfwmacc.vv vd, vs1, vs2 (unmasked OPFVV widening fused multiply-add)."""
+    return (
+        (0x3C << 26)
+        | (1 << 25)
+        | (vs2 << 20)
+        | (vs1 << 15)
+        | (1 << 12)
+        | (vd << 7)
+        | 0x57
+    )
+
+
+def enc_vfmin_vv(vd: int, vs2: int, vs1: int) -> int:
+    """Encode vfmin.vv vd, vs2, vs1 (unmasked OPFVV minimum)."""
+    return (
+        (0x04 << 26)
+        | (1 << 25)
+        | (vs2 << 20)
+        | (vs1 << 15)
+        | (1 << 12)
+        | (vd << 7)
+        | 0x57
+    )
+
+
 @cocotb.test()
 async def memory_hazards(dut: Any) -> None:
     """Hold memory replies while independent FP runs and conflicting FP waits."""
@@ -566,4 +592,140 @@ async def overlapping_fp_load_war(dut: Any) -> None:
         assert got == expected, f"part2: v{reg} got {got:#x}, expected {expected:#x}"
     dut._log.info(
         "Overlapping FP/VMU WAR: older/younger source holds, disjoint overlap, and vmu_hazard_q passed"
+    )
+
+
+@cocotb.test()
+async def overlapping_fp_load_war_data_hazard(dut: Any) -> None:
+    """Delay younger FP source reads past an overlapping load so a missing WAR hold corrupts data."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = VecUnitBench(dut)
+    f32_one = 0x3F800000
+    f32_two = 0x40000000
+    f32_ten = 0x41200000
+    f32_twenty = 0x41A00000
+    f32_neg5 = 0xC0A00000
+    f64_two = 0x4000000000000000
+    line_neg5 = sum(f32_neg5 << (32 * i) for i in range(8))
+    # SEW=32, LMUL=4: older widening FMA occupies the lanes with high latency
+    # (EMUL=8 destination v16..23), while the younger short-latency vfmin.vv
+    # (v4..7 = min(v12..15, v28..31)) stalls behind the older lane return and
+    # reads v13..15 across multiple register steps. Without the FP read
+    # reservation, the fast-replying vle32.v into v12..15 overwrites v13..15
+    # before vfmin.vv reads them and corrupts v5..7 to -5.0 instead of 10.0.
+    vtype = make_vtype(32, lmul_code=2)
+    vl = 4 * (b.vlen // 32)
+    fp0 = enc_vfwmacc_vv(vd=16, vs1=24, vs2=8)
+    fp1 = enc_vfmin_vv(vd=4, vs2=12, vs1=28)
+
+    await b.reset()
+    for reg in range(4, 8):
+        await b.write_vreg_splat(reg, 0, sew=32)
+    for reg in range(8, 12):
+        await b.write_vreg_splat(reg, f32_one, sew=32)
+    for reg in range(12, 16):
+        await b.write_vreg_splat(reg, f32_ten, sew=32)
+    for reg in range(16, 24):
+        await b.write_vreg_splat(reg, 0, sew=64)
+    for reg in range(24, 28):
+        await b.write_vreg_splat(reg, f32_two, sew=32)
+    for reg in range(28, 32):
+        await b.write_vreg_splat(reg, f32_twenty, sew=32)
+
+    b.set_state(i_head_tag=0, i_rob_empty=0, i_vl=vl, i_vtype=vtype)
+    await b.tick(
+        i_alloc=1,
+        i_alloc_tag=0,
+        i_alloc_is_varith=1,
+        i_alloc_vtype=vtype,
+        i_alloc_insn=fp0,
+    )
+    await b.tick(
+        i_alloc=1,
+        i_alloc_tag=1,
+        i_alloc_is_varith=1,
+        i_alloc_vtype=vtype,
+        i_alloc_insn=fp1,
+    )
+    await b.tick(
+        i_alloc=1,
+        i_alloc_tag=2,
+        i_alloc_is_vmem=1,
+        i_alloc_is_vload=1,
+        i_alloc_vmt_idx=0,
+        i_alloc_vtype=vtype,
+        i_alloc_insn=enc_vle32(12),
+    )
+    await b.tick(i_commit_valid=1, i_commit_tag=0, i_head_tag=1)
+    await b.tick(i_commit_valid=1, i_commit_tag=1, i_head_tag=2)
+
+    pending_ids: list[int] = []
+    vle_cdb = -1
+    vle_retired = False
+    saw_two_fp = False
+    saw_war_hold_only_rd = False
+    saw_disjoint_overlap = False
+
+    for cycle in range(800):
+        pulses: dict[str, int] = {}
+        if vle_cdb >= 0 and cycle == vle_cdb + 2 and not vle_retired:
+            pulses.update(i_commit_valid=1, i_commit_tag=2, i_head_tag=3, i_rob_empty=1)
+            vle_retired = True
+        if pending_ids:
+            pulses.update(
+                i_lc_resp_valid=1,
+                i_lc_resp_id=pending_ids.pop(0),
+                i_lc_resp_data=line_neg5,
+            )
+        sample = await b.tick(**pulses)
+        if sample["o_lc_req_valid"]:
+            pending_ids.append(sample["o_lc_req_id"])
+        if sample["comp"]["valid"]:
+            assert sample["comp"]["tag"] == 2 and not sample["comp"]["exception"]
+            vle_cdb = cycle
+        owners = int(dut.u_engine.u_fp_exec.u_contexts.valid_q.value)
+        saw_two_fp |= owners == 3
+        desc_valid = bool(int(dut.vmem_desc_valid_q.value))
+        desc_mask = int(dut.vmem_desc_mask_q.value)
+        arith_wr = int(dut.arith_res_wr_q.value)
+        arith_rd = int(dut.arith_res_rd_q.value)
+        if desc_valid and int(dut.desc_arith_hazard.value):
+            if (desc_mask & arith_wr) == 0 and (desc_mask & arith_rd) != 0:
+                saw_war_hold_only_rd = True
+        if owners == 3 and bool(int(dut.vmu_busy_q.value)):
+            saw_disjoint_overlap = True
+        if vle_retired and sample["o_idle"] and not pending_ids:
+            break
+    else:
+        raise AssertionError("delayed-read WAR overlap timeout")
+
+    # Check architectural results before white-box observation flags so a
+    # missing FP read reservation fails directly on corrupted data.
+    for reg in range(4, 8):
+        got = await b.run_vtox_expect(enc_vfmv_fs(reg), sew=32, vl=1, tag=4)
+        expected = 0xFFFFFFFF00000000 | f32_ten
+        assert got == expected, (
+            f"delayed WAR younger result v{reg} got {got:#x}, expected {expected:#x}"
+        )
+    for reg in range(16, 24):
+        got = await b.run_vtox_expect(enc_vfmv_fs(reg), sew=64, vl=1, tag=4)
+        assert got == f64_two, (
+            f"delayed WAR older result v{reg} got {got:#x}, expected {f64_two:#x}"
+        )
+    for reg in range(12, 16):
+        got = await b.run_vtox_expect(enc_vfmv_fs(reg), sew=32, vl=1, tag=4)
+        expected = 0xFFFFFFFF00000000 | f32_neg5
+        assert got == expected, (
+            f"delayed WAR loaded v{reg} got {got:#x}, expected {expected:#x}"
+        )
+
+    assert saw_two_fp, "delayed WAR case never reached two simultaneous FP contexts"
+    assert saw_war_hold_only_rd, (
+        "delayed WAR load was not held purely by FP read reservation"
+    )
+    assert not saw_disjoint_overlap, (
+        "delayed WAR conflicting load overlapped both FP contexts"
+    )
+    dut._log.info(
+        "Overlapping FP/VMU delayed-read WAR: architectural data and read-reservation hold passed"
     )
