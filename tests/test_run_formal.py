@@ -11873,20 +11873,21 @@ _SV_ENDIF_RE = re.compile(r"^\s*`endif\b")
 _SV_DEFINE_RE = re.compile(r"^\s*`define\s+([A-Za-z_][A-Za-z0-9_]*)")
 _SV_UNDEF_RE = re.compile(r"^\s*`undef\s+([A-Za-z_][A-Za-z0-9_]*)")
 _SV_INCLUDE_RE = re.compile(r'^\s*`include\s+"([^"]+)"')
-_ANYCONST_ATTR_RE = re.compile(r"\(\*\s*anyconst\s*\*\)")
+_ANYCONST_ATTR_RE = re.compile(
+    r"\(\*(?:[^*]|\*(?!\)))*\banyconst\b(?:[^*]|\*(?!\)))*\*\)"
+)
+_ANYCONST_KW_RE = re.compile(r"\banyconst\b")
 _ANYCONST_WAIVER_RE = re.compile(r"//\s*anyconst-free-input-ok:\s*\S")
 
 
 def _strip_sv_comments(text: str) -> str:
-    """Strip // and /* ... */ comments while keeping line numbers and strings intact."""
+    """Strip comments and string literals while keeping line numbers intact."""
 
     def replace_match(match: re.Match[str]) -> str:
         token = match.group(0)
         if token.startswith("/*"):
             return re.sub(r"[^\n]", " ", token)
-        if token.startswith("//"):
-            return ""
-        return token
+        return ""
 
     return _SV_COMMENT_OR_STRING_RE.sub(replace_match, text)
 
@@ -11897,18 +11898,20 @@ def _scan_slang_anyconst_file(
     defines: set[str],
     seen: set[Path],
 ) -> list[str]:
-    """Return unwaived active (* anyconst *) sites in path and its formal/ includes."""
+    """Return unwaived active anyconst attribute sites in path and its formal/ includes."""
     resolved_path = path.resolve()
     if resolved_path in seen or not resolved_path.is_file():
         return []
     seen.add(resolved_path)
 
-    raw_lines = resolved_path.read_text().splitlines()
-    code_lines = _strip_sv_comments(resolved_path.read_text()).splitlines()
+    raw_text = resolved_path.read_text()
+    raw_lines = raw_text.splitlines()
+    code_lines = _strip_sv_comments(raw_text).splitlines()
     stack: list[tuple[bool, bool, bool]] = []
+    active_lines: list[str] = []
     violations: list[str] = []
 
-    for index, code in enumerate(code_lines):
+    for code in code_lines:
         if cond_match := _SV_COND_RE.match(code):
             keyword, symbol = cond_match.group(1), cond_match.group(2)
             if keyword in ("ifdef", "ifndef"):
@@ -11923,17 +11926,21 @@ def _scan_slang_anyconst_file(
                 parent, already_taken, _ = stack[-1]
                 taken = (symbol in defines) and not already_taken
                 stack[-1] = (parent, already_taken or taken, parent and taken)
+            active_lines.append("")
             continue
         if _SV_ELSE_RE.match(code):
             if stack:
                 parent, already_taken, _ = stack[-1]
                 stack[-1] = (parent, True, parent and not already_taken)
+            active_lines.append("")
             continue
         if _SV_ENDIF_RE.match(code):
             if stack:
                 stack.pop()
+            active_lines.append("")
             continue
         if not all(entry[2] for entry in stack):
+            active_lines.append("")
             continue
 
         if def_match := _SV_DEFINE_RE.match(code):
@@ -11946,17 +11953,21 @@ def _scan_slang_anyconst_file(
                 violations.extend(
                     _scan_slang_anyconst_file(inc_path, formal, defines, seen)
                 )
+        active_lines.append(code)
 
-        if _ANYCONST_ATTR_RE.search(code):
-            raw_line = raw_lines[index]
-            prev_raw = raw_lines[index - 1] if index > 0 else ""
-            if not (
-                _ANYCONST_WAIVER_RE.search(raw_line)
-                or _ANYCONST_WAIVER_RE.search(prev_raw)
-            ):
-                violations.append(
-                    f"{resolved_path.relative_to(formal.parent)}:{index + 1}: {raw_line.strip()}"
-                )
+    active_text = "\n".join(active_lines)
+    for attr_match in _ANYCONST_ATTR_RE.finditer(active_text):
+        start_line = active_text.count("\n", 0, attr_match.start())
+        end_line = active_text.count("\n", 0, attr_match.end())
+        kw_match = _ANYCONST_KW_RE.search(attr_match.group(0))
+        assert kw_match is not None
+        kw_line = active_text.count("\n", 0, attr_match.start() + kw_match.start())
+        waiver_window = raw_lines[max(0, start_line - 1) : end_line + 1]
+        if not any(_ANYCONST_WAIVER_RE.search(line) for line in waiver_window):
+            violations.append(
+                f"{resolved_path.relative_to(formal.parent)}:{kw_line + 1}: "
+                f"{raw_lines[kw_line].strip()}"
+            )
     return violations
 
 
@@ -12022,8 +12033,16 @@ def test_read_slang_anyconst_requires_waiver(tmp_path: Path) -> None:
 
     sample = tmp_path / "formal" / "sample.sv"
     sample.parent.mkdir()
-    sample.write_text("module m;\n  (* anyconst *) logic x;\nendmodule\n")
-    assert len(_scan_slang_anyconst_file(sample, sample.parent, set(), set())) == 1
+    for planted in (
+        "(* anyconst *) logic x;",
+        "(* keep, anyconst *) logic x;",
+        "(* anyconst, keep *) logic x;",
+        "(* anyconst = 1 *) logic x;",
+        "(*\n  anyconst\n*) logic x;",
+        "(* keep,\n  anyconst = 1\n*) logic x;",
+    ):
+        sample.write_text(f"module m;\n  {planted}\nendmodule\n")
+        assert len(_scan_slang_anyconst_file(sample, sample.parent, set(), set())) == 1
 
     sample.write_text(
         "module m;\n"
@@ -12035,9 +12054,21 @@ def test_read_slang_anyconst_requires_waiver(tmp_path: Path) -> None:
 
     sample.write_text(
         "module m;\n"
+        "  (* anyconst *) logic x;\n"
+        "  // anyconst-free-input-ok: waiver on following line must not count\n"
+        "endmodule\n"
+    )
+    assert len(_scan_slang_anyconst_file(sample, sample.parent, set(), set())) == 1
+
+    sample.write_text(
+        "module m;\n"
         "  // anyconst-free-input-ok: combinational equivalence only\n"
         "  (* anyconst *) logic x;\n"
         "  (* anyconst *) logic y; // anyconst-free-input-ok: read at reset\n"
+        "  // anyconst-free-input-ok: multiline attribute waived before opening\n"
+        "  (* keep,\n"
+        "     anyconst = 1 *)\n"
+        "  logic w;\n"
         "  // (* anyconst *) in a comment does not fail\n"
         "`ifdef COMPILED_OUT\n"
         "`else\n"
