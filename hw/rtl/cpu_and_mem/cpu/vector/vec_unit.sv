@@ -27,7 +27,8 @@
       VTOF: vfmv.f.s, NaN-boxed) completing on CDB slot 6 once older in-flight
       vector writes to vs2 (and v0 if masked) and older vl updates have
       drained, without waiting for the ROB head or the whole backend to drain.
-    - Head-executed scalar-FP operand fetch for OPFVF (VARITH_F) and OP-VE
+    - Optional head scalar-FP operand service for standalone callers; cpu_ooo
+      supplies OPFVF operands through FP_RS and the commit value instead. OP-VE
       element-group alignment checks of architectural vl and vstart.
     - Head-executed legality and translation for vector loads and stores
       (vec_head_mmu) completing on CDB slot 6, paired with the sector memory
@@ -82,8 +83,8 @@ module vec_unit #(
     input  logic                    [                       2:0] i_frm,
     output logic                                                 o_fp_flags_valid,
     output logic                    [                       4:0] o_fp_flags,
-    // An instruction with an f-register scalar operand (OPFVF): read at the
-    // ROB head through the register files' extra read port (o_rf_read_addr)
+    // Optional standalone OPFVF scalar service (cpu_ooo ties this request low):
+    // read at the ROB head through the register files' extra read port (o_rf_read_addr)
     input  logic                                                 i_alloc_is_vfscalar,
     input  logic                    [                      63:0] i_fp_read_data,
     // ROB head & ordering inputs
@@ -304,8 +305,8 @@ module vec_unit #(
   function automatic logic is_younger(input logic [TagW-1:0] entry_tag,
                                       input logic [TagW-1:0] flush_tag,
                                       input logic [TagW-1:0] head);
-    // Exactly one wrapped tag reverses ordinary tag order. Compare tags
-    // in parallel rather than comparing two subtracted ages.
+    // Tags on the same side of the head retain numeric order. Crossing the
+    // wrap boundary reverses that order; equal tags are never younger.
     is_younger = (entry_tag > flush_tag) ^ (entry_tag < head) ^ (flush_tag < head);
   endfunction
 
@@ -611,10 +612,11 @@ module vec_unit #(
         ((insn[14:12] == 3'b001) || (insn[14:12] == 3'b101));
   endfunction
   logic [1:0] viq_csr_q[Depth];
+  logic viq_fp_overlap_q[Depth];
   logic [1:0] active_csr_q;
   logic non_grp_busy_q;
   logic [31:0] non_grp_wr_mask_q, non_grp_rw_mask_q;
-  logic eng_idle, eng_grp_ready;
+  logic eng_idle, eng_grp_ready, eng_fp_ready;
   logic [31:0] eng_wr_mask, eng_rd_mask;
 
   // The memory unit's live commands own registers: a load's destination
@@ -634,12 +636,15 @@ module vec_unit #(
   logic [2:0] e_class;
   logic e_is_extra, e_is_fp, e_is_crypto, e_is_grp_alu;
   logic [31:0] e_rw_mask, e_wr_mask;
+  logic [31:0] head_rw_mask_q, head_wr_mask_q;
+  logic [$clog2(Depth)-1:0] following_head;
+  assign following_head = head_q + 1'b1;
   assign {e_insn, e_scalar, e_vl, e_vtype, e_vstart, e_vxrm, e_frm} = viq_q[head_q];
   assign e_class = viq_class_q[head_q];
   assign {e_is_crypto, e_is_fp, e_is_extra} = e_class;
   assign e_is_grp_alu = (e_class == 3'b000);
-  assign e_rw_mask = viq_rw_mask_q[head_q];
-  assign e_wr_mask = viq_wr_mask_q[head_q];
+  assign e_rw_mask = head_rw_mask_q;
+  assign e_wr_mask = head_wr_mask_q;
 
   logic vmu_hazard;
   assign vmu_hazard = |((e_rw_mask & vmu_load_mask) | (e_wr_mask & vmu_store_mask));
@@ -693,9 +698,10 @@ module vec_unit #(
 
   // Queued instructions run beside an active VMU transfer unless they read
   // or write a load's destination registers or write a store's source
-  // registers (vmu_hazard, from context groups gated by their report flags).
-  // Multi-cycle auxiliary executors also wait for an idle engine and receive
-  // pre-decoded per-executor issue pulses.
+  // registers (vmu_hazard_q, from context groups gated by their report flags).
+  // Integer and cryptographic auxiliary executors wait for an idle engine,
+  // while independent FP instructions can overlap via eng_fp_ready; each
+  // executor receives its own pre-decoded issue pulse.
   logic pop_grp, pop_non_grp_base, pop_int_exec, pop_fp_exec, pop_crypto_exec, pop_non_grp;
   assign push = cpush_valid_q;
   // Issue reads the hazard verdict from a register: it is computed a cycle
@@ -709,22 +715,37 @@ module vec_unit #(
   assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
       !issued_non_grp_q && eng_idle;
   assign pop_int_exec = pop_non_grp_base && e_is_extra;
-  assign pop_fp_exec = pop_non_grp_base && e_is_fp;
+  assign pop_fp_exec = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
+      !issued_non_grp_q && eng_fp_ready && e_is_fp;
   assign pop_crypto_exec = pop_non_grp_base && e_is_crypto;
-  assign pop_non_grp = pop_non_grp_base && !e_is_grp_alu;
+  assign pop_non_grp = pop_int_exec || pop_fp_exec || pop_crypto_exec;
   assign pop = pop_grp || pop_non_grp;
+  // Read the next entry alongside the current issue. Empty-queue insertion
+  // and simultaneous replacement of the last entry use the arriving masks.
+  always_ff @(posedge i_clk) begin
+    if (push && (count_q == 0 || (count_q == 1 && pop))) begin
+      head_rw_mask_q <= push_rd_mask | push_wr_mask;
+      head_wr_mask_q <= push_wr_mask;
+    end else if (pop) begin
+      head_rw_mask_q <= viq_rw_mask_q[following_head];
+      head_wr_mask_q <= viq_wr_mask_q[following_head];
+    end
+  end
   always_ff @(posedge i_clk) begin
     if (push) begin
-      viq_q[tail_q]         <= cpush_entry_q;
-      viq_class_q[tail_q]   <= push_class;
-      viq_csr_q[tail_q]     <= csr_effects(cpush_entry_q[EntryW-1-:32]);
-      viq_rw_mask_q[tail_q] <= push_rd_mask | push_wr_mask;
-      viq_wr_mask_q[tail_q] <= push_wr_mask;
+      viq_q[tail_q]            <= cpush_entry_q;
+      viq_class_q[tail_q]      <= push_class;
+      viq_csr_q[tail_q]        <= csr_effects(cpush_entry_q[EntryW-1-:32]);
+      viq_fp_overlap_q[tail_q] <= vec_pkg::vector_fp_overlap(cpush_entry_q[EntryW-1-:32]);
+      viq_rw_mask_q[tail_q]    <= push_rd_mask | push_wr_mask;
+      viq_wr_mask_q[tail_q]    <= push_wr_mask;
     end
     if (pop_non_grp) begin
-      non_grp_wr_mask_q <= e_wr_mask;
-      non_grp_rw_mask_q <= e_rw_mask;
-      active_csr_q <= viq_csr_q[head_q];
+      non_grp_wr_mask_q <= pop_fp_exec ? 32'd0 : e_wr_mask;
+      non_grp_rw_mask_q <= pop_fp_exec ? 32'd0 : e_rw_mask;
+      // Independent FP instructions can share the executor. Retain every
+      // outstanding CSR effect until it drains, including its final flags.
+      active_csr_q <= viq_csr_q[head_q] | (eng_idle ? 2'b00 : active_csr_q);
     end
     if (i_rst) begin
       viq_valid_q      <= '0;
@@ -763,10 +784,11 @@ module vec_unit #(
   end
 
   // Register reservations of retired vector arithmetic that has left the
-  // queue. The group pipeline exports its pending writes (through stage W)
-  // and the reads of the instruction it sequences; an auxiliary executor
-  // keeps its whole instruction's registers, destination included, from the
-  // edge after its issue pulse until it is idle. The queue's entries carry
+  // queue. The engine exports the group pipeline's pending writes and reads
+  // as well as every live FP context's write and read/write masks; the
+  // single-op integer and crypto auxiliary executors keep their whole
+  // instruction's registers in non_grp_*_mask_q from the edge after their
+  // issue pulse until the engine is idle. The queue's entries carry
   // read-and-write masks (an old destination counts as read) and are ordered
   // by the queue itself.
   logic [31:0] arith_res_rd, arith_res_wr;
@@ -790,17 +812,22 @@ module vec_unit #(
   end
 
   vec_engine #(
-      .VLEN       (VLEN),
-      .SPLIT_ISSUE(1'b1)
+      .VLEN                 (VLEN),
+      .SPLIT_ISSUE          (1'b1),
+      .FP_PREDECODED_OVERLAP(1'b1)
   ) u_engine (
       .i_clk         (i_clk),
       .i_rst         (i_rst),
       .i_valid       (pop_grp),
       .i_int_valid   (pop_int_exec),
       .i_fp_valid    (pop_fp_exec),
+      .i_fp_overlap  (viq_fp_overlap_q[head_q]),
       .i_crypto_valid(pop_crypto_exec),
       .o_idle        (eng_idle),
       .o_grp_ready   (eng_grp_ready),
+      .o_fp_ready    (eng_fp_ready),
+      .i_fp_rw_mask  (e_rw_mask),
+      .i_fp_wr_mask  (e_wr_mask),
       .o_wr_mask     (eng_wr_mask),
       .i_rd_mask     (e_rw_mask),
       .o_rd_mask     (eng_rd_mask),
@@ -1084,10 +1111,10 @@ module vec_unit #(
   assign ov_hazard = |ov_hazard_group;
 
   // Full speculative flushes (i_flush_spec) are already suppressed at the CDB
-  // arbiter via i_kill and take effect here on flush_spec_d1_q; partial
-  // flushes use local head_tag_q (exact for any live uncommitted ov_tag_q and
-  // early-recovery i_flush_tag) so neither i_flush_spec nor i_head_tag enters
-  // the CDB arbiter or ov_state_q paths.
+  // arbiter via i_kill and take effect here on flush_spec_d1_q. A partial
+  // flush pauses off-head writeback for that cycle. The local age comparison
+  // removes younger work at the edge; an older result remains available for
+  // the next grant, so its age decision does not enter CDB selection.
   logic ov_partial_killed, ov_port4_busy, ov_xr_en;
   assign ov_partial_killed = (ov_state_q != OV_IDLE) && i_flush_en && is_younger(
       ov_tag_q, i_flush_tag, head_tag_q
@@ -1114,8 +1141,8 @@ module vec_unit #(
                    port4_grant[1] ? vhead_vrf_read_addr :
                    (ov_state_q == OV_RD0) ? 5'd0 : ov_vs2;
 
-  assign ov_done = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !ov_partial_killed &&
-      i_grant && !vhead_complete.valid && !vtox_only_complete.valid;
+  assign ov_done = ov_complete.valid && i_grant &&
+      !vhead_complete.valid && !vtox_only_complete.valid;
 
   assign o_idle = vec_backend_idle && (xs == X_IDLE) &&
       ((ov_state_q == OV_IDLE) || flush_spec_d1_q) && !o_vmem_head_shield;
@@ -1227,7 +1254,7 @@ module vec_unit #(
 
   always_comb begin
     ov_complete       = '0;
-    ov_complete.valid = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !ov_partial_killed;
+    ov_complete.valid = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !i_flush_en;
     ov_complete.tag   = ov_tag_q;
     ov_complete.value = riscv_pkg::FLEN'(ov_res_q);
   end
@@ -1757,7 +1784,7 @@ module vec_unit #(
       assume (i_rf_read_data == 64'h80000100);
       // The ghost engine: busy from the edge after an issue pulse until an
       // arbitrary later edge; the group pipeline exports its reservations.
-      assume (eng_idle == !g_busy_q && eng_grp_ready == !g_busy_q);
+      assume (eng_idle == !g_busy_q && eng_grp_ready == !g_busy_q && eng_fp_ready == !g_busy_q);
       assume (eng_wr_mask == ((g_busy_q && !f_arith_aux) ? fa_wr : 32'd0));
       assume (eng_rd_mask == ((g_busy_q && !f_arith_aux) ? fa_rw : 32'd0));
       assume (!i_translate);
@@ -1769,7 +1796,7 @@ module vec_unit #(
       assume (i_commit_valid == f_cdb_d2_q && i_commit_tag == f_tag_d2_q && !i_commit_exception);
       assume (i_rf_read_data == (!f_first_retired_q ? 64'h80000100 :
                                  FStoreWalk ? 64'h400100 : 64'h20100));
-      assume (eng_idle && eng_grp_ready && eng_wr_mask == 0 && eng_rd_mask == 0);
+      assume (eng_idle && eng_grp_ready && eng_fp_ready && eng_wr_mask == 0 && eng_rd_mask == 0);
       assume (i_translate == (FStoreWalk && f_first_retired_q));
     end
     assume (i_alloc_vtype == 0 && i_vl == 1 && i_vtype == 0 && i_vstart == 0);
@@ -1868,6 +1895,7 @@ module vec_unit #(
   logic [TagW-1:0] fc_tag_d1_q, fc_tag_d2_q;
   logic [15:0] fc_pending_q;
   logic fc_busy_q, fc_flags_q, fc_fp_retired_q, fc_flags_seen_q, fc_flush_seen_q;
+  logic [31:0] fc_wr_q, fc_rw_q;
   (* anyseq *) logic fc_reply, fc_finish, fc_retire, fc_flush;
   wire fc_fp_alloc = fc_start_q == 3;
   wire fc_fp_commit = fc_retired_q == 2 && fc_start_q >= 5 && fc_retire;
@@ -1898,8 +1926,9 @@ module vec_unit #(
             i_pm_mode == riscv_pkg::EnvcfgPmmOff && !i_tlb_invalidate);
     assume (!i_unc_resp_valid && !i_walk_resp_valid && !i_lc_resp_error);
     assume (i_lc_resp_valid == (fc_reply && fc_pending_q[i_lc_resp_id]));
-    assume (eng_idle == !fc_busy_q && eng_grp_ready == !fc_busy_q);
-    assume (eng_wr_mask == 0 && eng_rd_mask == 0);
+    assume (eng_idle == !fc_busy_q && eng_grp_ready == !fc_busy_q && eng_fp_ready == !fc_busy_q);
+    assume (eng_wr_mask == (fc_busy_q ? fc_wr_q : 32'd0));
+    assume (eng_rd_mask == (fc_busy_q ? fc_rw_q : 32'd0));
     assume (o_fp_flags_valid == fc_flags_q && o_fp_flags == 5'd8 && !o_vxsat_set);
   end
   always_ff @(posedge i_clk) begin
@@ -1911,6 +1940,8 @@ module vec_unit #(
       fc_cdb_d2_q <= 0;
       fc_pending_q <= 0;
       fc_busy_q <= 0;
+      fc_wr_q <= 0;
+      fc_rw_q <= 0;
       fc_flags_q <= 0;
       fc_fp_retired_q <= 0;
       fc_flags_seen_q <= 0;
@@ -1925,8 +1956,11 @@ module vec_unit #(
       if (fc_fp_commit) fc_fp_retired_q <= 1'b1;
       if (o_fp_flags_valid) fc_flags_seen_q <= 1'b1;
       if (i_flush_all) fc_flush_seen_q <= 1'b1;
-      if (pop_fp_exec) fc_busy_q <= 1'b1;
-      else if (fc_finish) fc_busy_q <= 1'b0;
+      if (pop_fp_exec) begin
+        fc_busy_q <= 1'b1;
+        fc_wr_q   <= e_wr_mask;
+        fc_rw_q   <= e_rw_mask;
+      end else if (fc_finish) fc_busy_q <= 1'b0;
       fc_flags_q <= fc_busy_q && fc_finish;
       if (i_lc_resp_valid) fc_pending_q[i_lc_resp_id] <= 1'b0;
       if (o_lc_req_valid && i_lc_req_ready) fc_pending_q[o_lc_req_id] <= 1'b1;
@@ -1937,7 +1971,8 @@ module vec_unit #(
       p_no_saturation_effect : assert (!o_csr_pending[0]);
       p_active_fp_mask :
       assert (!fc_busy_q || (non_grp_busy_q && active_csr_q == 2'b10 &&
-              non_grp_rw_mask_q == ((32'd1 << 8) | (32'd1 << 10) | (32'd1 << 11))));
+              arith_res_wr == (32'd1 << 8) &&
+              arith_res_rd == ((32'd1 << 8) | (32'd1 << 10) | (32'd1 << 11))));
       p_posted_source_captured : assert (!pop_fp_exec || !vmu_store_mask[8]);
       c_two_context_flags : cover (o_fp_flags_valid && u_vmu.ctx_live_q == 2'b11);
       c_flushed_two_context_flags :

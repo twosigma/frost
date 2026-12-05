@@ -47,29 +47,35 @@
   Two ports serve the memory side (and a bench): a read of one register
   (registered, one cycle) and a byte-enabled write of one register.
 
-  o_wr_mask names every register a group-ALU instruction will still write,
-  through stage W, and o_rd_mask every register a sequenced group-ALU
-  instruction may still read: the caller's i_rd_mask, taken when the
-  sequencer accepts the instruction and held until the read address of its
-  last group has been sampled. The memory side orders its own VRF accesses
-  against both. The caller keeps the auxiliary executors' reservations for
-  as long as they are busy.
+  o_wr_mask names every register a group-ALU instruction (through stage W) or
+  a live FP context will still write, and o_rd_mask every register a sequenced
+  group-ALU instruction or a live FP context may still read: for group ALU,
+  the caller's i_rd_mask is held until the read address of its last group has
+  been sampled; for FP, each live context holds its i_fp_rw_mask until its
+  writes drain. The memory side orders its own VRF accesses against both. The
+  caller keeps the integer and crypto auxiliary executors' reservations for as
+  long as they are busy.
 */
 module vec_engine #(
-    parameter  int unsigned VLEN        = 256,
-    parameter  bit          SPLIT_ISSUE = 1'b0,
-    localparam int unsigned Lanes       = VLEN / 64,
-    localparam int unsigned Bytes       = VLEN / 8,
-    localparam int unsigned ByteBits    = $clog2(Bytes)
+    parameter  int unsigned VLEN                  = 256,
+    parameter  bit          SPLIT_ISSUE           = 1'b0,
+    parameter  bit          FP_PREDECODED_OVERLAP = 1'b0,
+    localparam int unsigned Lanes                 = VLEN / 64,
+    localparam int unsigned Bytes                 = VLEN / 8,
+    localparam int unsigned ByteBits              = $clog2(Bytes)
 ) (
     input  logic             i_clk,
     input  logic             i_rst,
     input  logic             i_valid,
     input  logic             i_int_valid = 1'b0,
     input  logic             i_fp_valid = 1'b0,
+    input  logic             i_fp_overlap = 1'b0,
     input  logic             i_crypto_valid = 1'b0,
     output logic             o_idle,
     output logic             o_grp_ready,
+    output logic             o_fp_ready,
+    input  logic [     31:0] i_fp_rw_mask = 32'hffffffff,
+    input  logic [     31:0] i_fp_wr_mask = 32'hffffffff,
     output logic [     31:0] o_wr_mask,
     // Registers the instruction issued on i_valid may read (sources, v0 and
     // any old destination), and those the sequenced instruction still reads
@@ -161,7 +167,8 @@ module vec_engine #(
       .o_wdata(aux_wdata),
       .o_wbe(aux_wbe)
   );
-  logic fp_idle, fp_we, d_fp;
+  logic fp_idle, fp_we, d_fp, fp_ready;
+  logic [31:0] fp_wr_mask, fp_rw_mask;
   logic [3:0][4:0] fp_raddr;
   logic [4:0] fp_waddr;
   logic [VLEN-1:0] fp_wdata;
@@ -169,17 +176,24 @@ module vec_engine #(
   assign d_fp = riscv_pkg::vector_fp_ok(i_insn) && !(i_insn[14:12] == 1 && i_insn[31:26] == 6'h10);
   vec_fp_exec #(
       .VLEN(VLEN),
-      .VRF_REG_DATA(1'b1)
+      .VRF_REG_DATA(1'b1),
+      .PREDECODED_OVERLAP(FP_PREDECODED_OVERLAP)
   ) u_fp_exec (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(SPLIT_ISSUE ? i_fp_valid : (i_valid && o_idle && d_fp)),
+      .i_overlap(i_fp_overlap),
       .i_insn(i_insn),
       .i_sew(i_vsew[1:0]),
       .i_vl(i_vl),
       .i_vstart(i_vstart),
       .i_scalar(i_rs1),
       .i_frm(i_frm),
+      .i_rw_mask(i_fp_rw_mask),
+      .i_wr_mask(i_fp_wr_mask),
+      .o_ready(fp_ready),
+      .o_wr_mask(fp_wr_mask),
+      .o_rw_mask(fp_rw_mask),
       .o_idle(fp_idle),
       .o_flags_valid(o_flags_valid),
       .o_flags(o_flags),
@@ -448,12 +462,14 @@ module vec_engine #(
       end
     end
   end
-  assign o_wr_mask = pipe_wr_mask | cmp_wr_mask |
+  assign o_wr_mask = pipe_wr_mask | cmp_wr_mask | fp_wr_mask |
       ((seq_valid_q && seq_ok_q && !seq_no_body_q) ? seq_wr_mask_q : 32'd0);
-  // Every source, v0 and old-destination read happens in stage R while the
-  // sequencer holds the instruction; the edge that retires its last group
-  // samples the last read address, so the reservation ends with seq_valid_q.
-  assign o_rd_mask = seq_valid_q ? seq_rd_mask_q : 32'd0;
+  // Every group-ALU source, v0 and old-destination read happens in stage R
+  // while the sequencer holds the instruction; the edge that retires its last
+  // group samples the last read address, so that reservation ends with
+  // seq_valid_q. Live FP contexts export their union read/write masks through
+  // fp_rw_mask until each context drains.
+  assign o_rd_mask = fp_rw_mask | (seq_valid_q ? seq_rd_mask_q : 32'd0);
 
   // Registered source read addresses for the current sequencer group.
   assign int_raddr[0] = r_vs2_addr_q;
@@ -499,6 +515,7 @@ module vec_engine #(
   assign seq_last_fire = seq_issue_fire && !seq_mask_dest_q && seq_on_last_q;
   assign seq_finishing = seq_valid_q && (!seq_ok_q || seq_no_body_q || seq_last_fire);
 
+  assign o_fp_ready = !seq_valid_q && !grp_pipe_busy && aux_idle && crypto_idle && fp_ready;
   assign o_idle = !seq_valid_q && !grp_pipe_busy && aux_idle && fp_idle && crypto_idle;
   assign o_grp_ready = aux_idle && fp_idle && crypto_idle && !cmp_in_flight &&
       (!seq_valid_q || seq_finishing);

@@ -1,0 +1,503 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// Arithmetic contracts. Each lane and the ordered-sum adder return accepted
+// elements in order with arbitrary latency, data and flags; the harness below
+// states the ordering contract, including that both lanes of a beat return
+// together and that a sum result returns no earlier than the second clock
+// after its launch (the adder has four to fourteen registers, and the
+// executor registers its next-step decision in between). Readiness and the
+// reported lane latency are arbitrary. Reset cancels pipeline contents.
+// Numerical results are checked against the differential reference
+// separately.
+module vec_fp_lane (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic [2:0] i_kind,
+    input logic [3:0] i_op,
+    input logic [1:0] i_aw,
+    i_bw,
+    i_dw,
+    input logic [2:0] i_rm,
+    input logic i_signed,
+    i_neg_prod,
+    i_neg_add,
+    input logic [63:0] i_a,
+    i_b,
+    i_c,
+    output logic o_ready,
+    o_valid,
+    output logic [4:0] o_latency,
+    output logic [63:0] o_result,
+    output logic [4:0] o_flags
+);
+  (* anyseq *) logic ready, respond;
+  (* anyseq *)logic [ 4:0] latency;
+  (* anyseq *)logic [63:0] value;
+  (* anyseq *)logic [ 4:0] flags;
+  assign o_ready   = ready;
+  assign o_valid   = respond;
+  assign o_latency = latency;
+  assign o_result  = value;
+  assign o_flags   = flags;
+endmodule
+
+module vec_ordered_sum (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic [1:0] i_aw,
+    i_dw,
+    input logic [2:0] i_rm,
+    input logic [63:0] i_a,
+    i_acc,
+    output logic o_valid,
+    output logic [63:0] o_result,
+    output logic [4:0] o_flags
+);
+  (* anyseq *) logic respond;
+  (* anyseq *) logic [63:0] value;
+  (* anyseq *) logic [4:0] flags;
+  assign o_valid  = respond;
+  assign o_result = value;
+  assign o_flags  = flags;
+endmodule
+
+module vec_fp_stream_formal #(
+    parameter bit VRF_REG_DATA = 1'b0,
+    // The full 32-entry ring is first visible to a cover at step 77 (86 with
+    // registered read data); its own cover tasks search from just below.
+    parameter bit FULL_RING_COVER = 1'b0
+) (
+    input logic clk
+);
+  logic past_valid = 1'b0;
+  (* anyseq *) logic reset, request, choose;
+  (* anyseq *) logic [3:0] family;
+  (* anyseq *) logic masked;
+  (* anyseq *) logic [6:0] length, restart;
+  (* anyseq *) logic [1:0] input_width;
+  (* anyseq *) logic [3:0][127:0] rdata;
+  (* anyseq *) logic [63:0] scalar;
+  (* anyseq *) logic [31:0] rw_mask, wr_mask;
+  logic rst, valid, idle, flags_valid, we;
+  logic [4:0] flags, waddr;
+  logic [127:0] wdata;
+  logic [15:0] wbe;
+  logic [31:0] insn;
+  logic [1:0] sew;
+  logic wide_operand;
+  assign rst   = !past_valid || reset;
+  assign valid = request && idle && !rst;
+  always @(posedge clk) past_valid <= 1'b1;
+  always_comb begin
+    assume (input_width >= 1 && input_width <= 3);
+    assume (family <= 12);
+    insn = {6'h24, !masked, 5'd8, 5'd24, 3'd1, 5'd16, 7'h57};
+    sew = input_width;
+    wide_operand = family == 1 || family == 2 || family == 8;
+    case (family)
+      1: begin
+        insn[31:26] = 6'h3c;
+        sew = input_width == 3 ? 2 : input_width;
+      end
+      2: begin
+        insn[31:26] = 6'h12;
+        insn[19:15] = 12;
+        sew = input_width == 3 ? 2 : input_width;
+      end
+      3: insn[31:26] = 4;
+      4: begin
+        insn[31:26] = 6'h17;
+        insn[25] = 1;
+        insn[24:20] = 0;
+        insn[14:12] = 5;
+      end
+      5: insn[31:26] = 3;
+      6: insn[31:26] = 6'h20;
+      7: insn[31:26] = 6'h18;
+      8: begin
+        insn[31:26] = 6'h12;
+        insn[19:15] = 20;
+        sew = input_width == 3 ? 2 : input_width;
+      end
+      9: begin
+        insn[31:26] = 6'h17;
+        insn[25] = 0;
+        insn[14:12] = 5;
+      end
+      10, 11: begin
+        insn[31:26] = family == 10 ? 6'h0e : 6'h0f;
+        insn[14:12] = 5;
+      end
+      12: begin
+        // Widening unordered sum: exact conversion, then the dedicated adder.
+        insn[31:26] = 6'h31;
+        sew = input_width == 3 ? 2 : input_width;
+      end
+      default: ;
+    endcase
+    assume (length <= (128 >> (wide_operand ? sew + 1 : sew)));
+  end
+  vec_fp_exec #(
+      .VLEN(128),
+      .VRF_REG_DATA(VRF_REG_DATA)
+  ) dut (
+      .i_clk(clk),
+      .i_rst(rst),
+      .i_valid(valid),
+      .i_insn(insn),
+      .i_sew(sew),
+      .i_vl({9'b0, length}),
+      .i_vstart((family == 5 || family == 12) ? 16'b0 : {9'b0, restart}),
+      .i_scalar(scalar),
+      .i_frm(3'b0),
+      .i_rw_mask(rw_mask),
+      .i_wr_mask(wr_mask),
+      .o_ready(),
+      .o_wr_mask(),
+      .o_rw_mask(),
+      .o_idle(idle),
+      .o_flags_valid(flags_valid),
+      .o_flags(flags),
+      .o_raddr(),
+      .i_rdata(rdata),
+      .o_we(we),
+      .o_waddr(waddr),
+      .o_wdata(wdata),
+      .o_wbe(wbe)
+  );
+
+  // Streaming work counts beats (one tag each); serial work counts lane 0 or
+  // ordered-adder elements.
+  wire serial_launch = dut.serial_start || dut.ordered_launch;
+  wire launch = dut.stream_launch || serial_launch;
+  wire returned = dut.stream_q ? (|dut.lane_returns) : dut.lane_valid;
+  wire ordered_active_return = dut.ordered_valid && dut.active_q;
+  logic [6:0] pending_q;
+  logic [1:0] ordered_pending_q;
+  logic [4:0] flags_q, beat_flags;
+  logic instruction_q, sent_q;
+  logic tracked_q, selected_return_q, expect_write_q;
+  logic [ 6:0] ahead_q;
+  logic [15:0] index_q;
+  logic [ 1:0] active_lanes_q;
+  logic [ 4:0] selected_slot_q;
+  logic [ 4:0] expected_addr_q;
+  logic [127:0] expected_data_q, beat_data;
+  logic [15:0] expected_be_q, beat_be;
+  logic acc_seen_q, ordered_launch_q;
+  logic [63:0] acc_ref_q;
+  wire pick = choose && dut.stream_launch && !tracked_q && !selected_return_q && !expect_write_q;
+  wire selected_return = tracked_q && returned && ahead_q == 0;
+  wire [15:0] selected_byte = index_q << dut.dw;
+
+  // The arithmetic contract: a return follows an accepted element, both lanes
+  // of a beat return together in launch order, and serial results use lane 0
+  // or, for FP32/FP64 sums, the ordered adder.
+  always_comb begin
+    if (!rst) begin
+      if (pending_q == 0) assume (dut.lane_returns == 0);
+      if (ordered_pending_q == 0 || ordered_launch_q) assume (!dut.ordered_valid);
+      if (pending_q != 0 && dut.stream_q) begin
+        assume (!(|dut.lane_returns) || dut.lane_returns == dut.tag_active_q[dut.tag_head_q]);
+        assume (!dut.ordered_valid);
+      end
+      if (pending_q != 0 && !dut.stream_q) begin
+        assume (!dut.lane_returns[1]);
+        assume (!dut.lane_returns[0] || !dut.ordered_sum_q);
+        assume (!dut.ordered_valid || dut.ordered_sum_q);
+      end
+    end
+  end
+
+  // Every queued beat belongs to the current instruction: its context,
+  // destination and element width.
+  logic fifo_current;
+  always_comb begin
+    fifo_current = 1'b1;
+    for (int i = 0; i < 32; i++) begin
+      if (5'(i - int'(dut.tag_head_q)) < dut.tag_count_q) begin
+        fifo_current &= dut.tag_context_q[i] == dut.context_q &&
+            dut.tag_vd_q[i] == dut.vd && dut.tag_dw_q[i] == dut.dw;
+      end
+    end
+  end
+
+  wire stream_encoding = !(dut.insn_q[14:12] != 5 &&
+      (dut.f6 == 1 || dut.f6 == 3 || dut.f6 == 5 || dut.f6 == 7 || dut.f6 == 6'h31 ||
+       dut.f6 == 6'h33)) && !(dut.f6 >= 6'h18 && dut.f6 <= 6'h1f) && dut.f6 != 6'h10 &&
+      dut.f6 != 6'h17 && dut.f6 != 6'h0e && dut.f6 != 6'h0f;
+  logic single_instruction;
+  always_comb begin
+    single_instruction = dut.u_contexts.valid_q == 2'b00 ||
+        dut.u_contexts.valid_q == (2'b01 << dut.context_q);
+    if (!instruction_q) single_instruction &= dut.u_contexts.valid_q == 0 && !flags_valid;
+    if (dut.u_contexts.valid_q == 0) begin
+      single_instruction &= dut.state == 0 && dut.tag_count_q == 0 && !dut.return_valid_q &&
+          !dut.stream_we_q && !dut.broadcast_pending_q &&
+          dut.u_contexts.head_q == dut.u_contexts.tail_q;
+    end else begin
+      single_instruction &= instruction_q && !sent_q &&
+          dut.u_contexts.head_q == dut.context_q && dut.u_contexts.tail_q != dut.context_q &&
+          dut.u_contexts.finished_q[dut.context_q] == (dut.state == 0);
+    end
+    if (dut.u_contexts.valid_q != 0 && dut.stream_q) begin
+      single_instruction &= dut.u_contexts.pending_q[dut.context_q] ==
+          6'(dut.tag_count_q) + 6'(dut.return_valid_q) + 6'(dut.stream_we_q) &&
+          !dut.broadcast_pending_q &&
+          flags_q == (dut.u_contexts.flags_q[dut.context_q] |
+                      (dut.return_valid_q ? dut.return_flags_q : 5'd0));
+    end
+    if (dut.u_contexts.valid_q != 0 && !dut.stream_q) begin
+      single_instruction &= dut.u_contexts.pending_q[dut.context_q] ==
+          (dut.broadcast_q ? 6'(dut.broadcast_pending_q) : 6'(dut.state == 13 && dut.write_q)) &&
+          dut.tag_count_q == 0 && !dut.return_valid_q && !dut.stream_we_q &&
+          (dut.broadcast_q || !dut.broadcast_pending_q) &&
+          (dut.broadcast_q ?
+               flags_q == 0 && dut.acc_flags_q == 0 &&
+               dut.u_contexts.flags_q[dut.context_q] == 0 :
+               flags_q == (dut.u_contexts.flags_q[dut.context_q] | dut.acc_flags_q |
+                           (dut.state == 12 ? dut.flags_q : 5'd0)));
+    end
+    if (instruction_q && dut.u_contexts.valid_q == 0) begin
+      single_instruction &= sent_q ? !flags_valid :
+          (flags_valid == (flags_q != 0) && flags == flags_q);
+    end
+    single_instruction &= fifo_current &&
+        (!dut.return_valid_q || (dut.return_context_q == dut.context_q &&
+                                 dut.return_vd_q == dut.vd && dut.return_dw_q == dut.dw)) &&
+        (!dut.stream_we_q || dut.stream_context_q == dut.context_q) &&
+        (!dut.broadcast_pending_q || dut.broadcast_context_q == dut.context_q);
+    if (!dut.stream_q) single_instruction &= pending_q == {6'd0, dut.state == 11};
+    single_instruction &= ordered_pending_q ==
+        {1'b0, !dut.stream_q && dut.ordered_sum_q && dut.state == 11};
+    // Only an ordered sum's returns set the accumulator reference, and after
+    // the first return element 0 is past its seed load at EXTRACT. A completed
+    // sum retains that accumulator in IDLE while its owner and flags drain.
+    single_instruction &= !acc_seen_q ||
+        (dut.ordered_sum_q && dut.reduce_op && !dut.stream_q &&
+         (dut.idx_q != 0 || dut.state inside {5'd0, 5'd12, 5'd13, 5'd14}));
+    // The beat FIFO's pointers bracket exactly its count.
+    single_instruction &= dut.tag_count_q <= 32 &&
+        5'(dut.tag_tail_q - dut.tag_head_q) == dut.tag_count_q[4:0];
+    if (dut.u_contexts.valid_q != 0) begin
+      // Elements between the read and the advance (states 5-15) are below vl.
+      single_instruction &= dut.limit_q <= 127 && dut.idx_q <= 128 &&
+          (dut.idx_q < dut.limit_q || dut.state < 5 || dut.state > 15);
+      // A live instruction writes v16, its kind follows its encoding, and
+      // after PRE (state 1) so does its registered decode. Broadcasts stay in
+      // IDLE, PRE, PRE2, SNAP and BCAST_FORMAT (17); streams in IDLE through
+      // OPERANDS (9) and STREAM (15); serial work in IDLE through ADVANCE (14).
+      single_instruction &= dut.vd == 16 && dut.stream_q == stream_encoding &&
+          dut.broadcast_q == (dut.f6 == 6'h17 && dut.insn_q[25]);
+      if (dut.broadcast_q) begin
+        single_instruction &= dut.state inside {5'd0, 5'd1, 5'd2, 5'd3, 5'd17};
+        if (dut.state == 17) begin
+          single_instruction &= dut.broadcast_live_q ==
+              (dut.broadcast_byte_q < dut.broadcast_limit_q) &&
+              dut.broadcast_last_q == (dut.broadcast_next >= dut.broadcast_limit_q);
+        end
+      end else if (dut.stream_q) begin
+        single_instruction &= dut.state <= 9 || dut.state == 15;
+      end else begin
+        single_instruction &= dut.state <= 14;
+      end
+      if (dut.state != 1) begin
+        single_instruction &= dut.scalar_form == dut.scalar_form_d &&
+            dut.reduce_op == dut.reduce_op_d && dut.conversion == dut.conversion_d &&
+            dut.mask_dest == dut.mask_dest_d && dut.scalar_move == dut.scalar_move_d &&
+            dut.merge_op == dut.merge_op_d && dut.slide_op == dut.slide_op_d &&
+            dut.aw == dut.aw_d && dut.bw == dut.bw_d && dut.dw == dut.dw_d &&
+            dut.ordered_sum_q == (dut.reduce_op_d && dut.dw_d >= 2 &&
+                                  (dut.f6 == 1 || dut.f6 == 3 || dut.f6 == 6'h31 ||
+                                   dut.f6 == 6'h33));
+      end
+    end
+  end
+
+  // Ownership conjuncts. The FIFO relations (0-4), the single-instruction
+  // supplement (17) and the selected beat's return and write registers
+  // (18-19) support the output properties: owned returns (5),
+  // drained idle (6), one flag notification with the exact accumulated flags
+  // (7-9), the selected beat's exact write (10-13), and a sum with one
+  // addition in flight whose accumulator register and operand hold the
+  // previous active element's rounded result (14-16).
+  logic [19:0] ownership;
+  always_comb begin
+    ownership[0] = !dut.stream_q || pending_q == {1'b0, dut.tag_count_q};
+    ownership[1] = !tracked_q || (dut.stream_q && instruction_q);
+    ownership[2] = !tracked_q || ahead_q < pending_q;
+    ownership[3] = !tracked_q || ahead_q == {2'b0, 5'(selected_slot_q - dut.tag_head_q)};
+    ownership[4] = !tracked_q || (dut.tags_q[selected_slot_q] == index_q &&
+                                  dut.tag_active_q[selected_slot_q] == active_lanes_q);
+    ownership[5] = !returned || (instruction_q && pending_q != 0);
+    ownership[6] = !idle || (pending_q == 0 && !we);
+    ownership[7] = !flags_valid || (pending_q == 0 && !we && !sent_q);
+    ownership[8] = !flags_valid || (flags == flags_q && flags != 0);
+    ownership[9] = !(idle && instruction_q) || sent_q == (flags_q != 0);
+    ownership[10] = !expect_write_q || we;
+    ownership[11] = !expect_write_q || waddr == expected_addr_q;
+    ownership[12] = !expect_write_q || wdata == expected_data_q;
+    ownership[13] = !expect_write_q || wbe == expected_be_q;
+    ownership[14] = ordered_pending_q <= 1;
+    ownership[15] = !acc_seen_q || dut.acc_q == acc_ref_q;
+    ownership[16] = !(dut.ordered_launch && (ordered_active_return || acc_seen_q)) ||
+        dut.u_ordered_sum.i_acc == (ordered_active_return ? dut.ordered_result : acc_ref_q);
+    ownership[17] = single_instruction;
+    // The selected beat in the return register, then in the write register.
+    ownership[18] = !selected_return_q ||
+        (dut.return_valid_q && dut.return_byte_q == selected_byte &&
+         dut.return_dw_q == dut.dw && dut.return_active_q == active_lanes_q &&
+         expected_addr_q == dut.return_vd_q + 5'(dut.return_byte_q >> 4) &&
+         expected_data_q == (128'(dut.packed_result) << (8 * int'(selected_byte[3:0]))) &&
+         expected_be_q == (dut.packed_enable << selected_byte[3:0]));
+    ownership[19] = !expect_write_q ||
+        (dut.stream_we_q && dut.stream_waddr_q == expected_addr_q &&
+         dut.stream_wdata_q == expected_data_q && dut.stream_wbe_q == expected_be_q);
+  end
+
+  // Expected packed write of a returning beat: each lane's element in its
+  // slot, enabled only for the lanes that launched.
+  always_comb begin
+    beat_flags = '0;
+    beat_data  = '0;
+    beat_be    = '0;
+    for (int l = 0; l < 2; l++) begin
+      if (dut.lane_returns[l]) beat_flags |= dut.lane_exceptions[l];
+      case (dut.dw)
+        0: begin
+          beat_data |= 128'(dut.lane_results[l][7:0]) << (8 * l);
+          if (active_lanes_q[l]) beat_be |= 16'h1 << l;
+        end
+        1: begin
+          beat_data |= 128'(dut.lane_results[l][15:0]) << (16 * l);
+          if (active_lanes_q[l]) beat_be |= 16'h3 << (2 * l);
+        end
+        2: begin
+          beat_data |= 128'(dut.lane_results[l][31:0]) << (32 * l);
+          if (active_lanes_q[l]) beat_be |= 16'hf << (4 * l);
+        end
+        default: begin
+          beat_data |= 128'(dut.lane_results[l]) << (64 * l);
+          if (active_lanes_q[l]) beat_be |= 16'hff << (8 * l);
+        end
+      endcase
+    end
+  end
+
+  always @(posedge clk) begin
+    if (rst) begin
+      pending_q <= 0;
+      ordered_pending_q <= 0;
+      flags_q <= 0;
+      instruction_q <= 0;
+      sent_q <= 0;
+      tracked_q <= 0;
+      selected_return_q <= 0;
+      expect_write_q <= 0;
+      acc_seen_q <= 0;
+      ordered_launch_q <= 0;
+    end else begin
+      case ({
+        launch, returned
+      })
+        2'b10:   pending_q <= pending_q + 1'b1;
+        2'b01:   pending_q <= pending_q - 1'b1;
+        default: ;
+      endcase
+      ordered_launch_q <= dut.ordered_launch;
+      case ({
+        dut.ordered_launch, dut.ordered_valid
+      })
+        2'b10:   ordered_pending_q <= ordered_pending_q + 1'b1;
+        2'b01:   ordered_pending_q <= ordered_pending_q - 1'b1;
+        default: ;
+      endcase
+      if (valid) begin
+        instruction_q <= 1;
+        flags_q <= 0;
+        sent_q <= 0;
+        acc_seen_q <= 0;
+      end else if (idle) instruction_q <= 0;
+      if (dut.stream_q && returned) flags_q <= flags_q | beat_flags;
+      if (!dut.stream_q && returned && dut.active_q) flags_q <= flags_q | dut.lane_flags;
+      if (ordered_active_return) begin
+        acc_seen_q <= 1;
+        acc_ref_q  <= dut.ordered_result;
+      end
+      if (flags_valid) sent_q <= 1;
+      if (pick) begin
+        tracked_q <= 1;
+        index_q <= dut.beat_idx;
+        active_lanes_q <= dut.stream_active_q;
+        selected_slot_q <= dut.tag_tail_q;
+        ahead_q <= pending_q - 7'(returned);
+      end else if (tracked_q && returned) begin
+        if (ahead_q == 0) tracked_q <= 0;
+        else ahead_q <= ahead_q - 1'b1;
+      end
+      selected_return_q <= selected_return;
+      expect_write_q <= selected_return_q;
+      if (selected_return) begin
+        expected_addr_q <= 16 + 5'(selected_byte >> 4);
+        expected_data_q <= beat_data << (8 * int'(selected_byte[3:0]));
+        expected_be_q   <= beat_be << selected_byte[3:0];
+      end
+      // Each property is one conjunct of the ownership check below, so the
+      // proof can use every conjunct as an inductive supplement to the others.
+      p_stream_ownership : assert (&ownership);
+    end
+  end
+
+  if (FULL_RING_COVER) begin : g_ring_cover
+    // One witness suffices: an unmasked FP16 multiply over eight registers
+    // whose lanes stay ready, report zero latency and hold every result.
+    always_comb begin
+      if (past_valid) begin
+        assume (!reset && family == 0 && input_width == 1 && length == 64 && !masked &&
+                restart == 0);
+        assume (dut.lane_readies == '1 && dut.lane_latency == 0);
+        assume (dut.lane_returns == 0 && !dut.ordered_valid);
+      end
+    end
+    always @(posedge clk) begin
+      if (!rst) begin
+        c_full_ring : cover (pending_q == 32 && dut.tag_tail_q == 0);
+      end
+    end
+  end else begin : g_covers
+    always @(posedge clk) begin
+      if (!rst) begin
+        c_multiple : cover (pending_q >= 4);
+        c_tagged_write : cover (expect_write_q);
+        c_paired_write : cover (expect_write_q && active_lanes_q == 2'b11);
+        c_flags : cover (flags_valid);
+        c_zero_flags : cover (idle && instruction_q && !sent_q);
+        c_reuse : cover (valid && instruction_q);
+        c_narrow_write : cover (we && dut.f6 == 6'h12 && dut.vs1 == 20);
+        c_merge_write : cover (we && dut.f6 == 6'h17 && !dut.insn_q[25]);
+        c_slide_up_write : cover (we && dut.f6 == 6'h0e);
+        c_slide_down_write : cover (we && dut.f6 == 6'h0f);
+        c_ordered_feedback : cover (dut.ordered_continue && dut.active_q);
+      end
+      if (past_valid) begin
+        c_reset_live : cover (rst && pending_q >= 4);
+      end
+    end
+  end
+endmodule

@@ -29,18 +29,21 @@ first and last mismatch). Their admission measurements are appended to the
 baseline without rewriting the original 53 rows. New baseline rows must
 strictly beat scalar at every width; they cannot enlarge the exception list.
 
-The list currently retains 94 pairs: 36, 30 and 28 at the three widths.
+The list currently retains 81 pairs: 34, 27 and 20 at the three widths.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
-against 152 scalar cycles and left the list. The single-group SHA-256 transfer
-path also removes `sha256_block_64` at all three widths. The historical
-baseline is unchanged. The two signed i8 dot-product cases at VLEN 128
-also leave the list: their vector/scalar counts are 336/378 and 307/351.
-At VLEN 256, both 16-bit dot products (337/384 and 314/357), 256-byte
-memcpy (186/189) and 256-byte memset (133/152) also leave the list.
-At VLEN 512, the i32 dot product (384/393), widening-accumulate i32 dot
-product (364/376), 256-byte memcpy (186/189) and i32 add (383/466) also win.
-The merged reservation and memory changes also remove `memcpy_m8_word_256`
-at VLEN 128 (214 vector cycles against 242 scalar cycles).
+against 152 scalar cycles and at VLEN 256 measured 154 against 157 and left
+the list. The single-group SHA-256 transfer path also removes `sha256_block_64`
+at all three widths. The historical baseline is unchanged. The two signed i8
+dot-product cases at VLEN 128 (`dot_i8_n64`, `dot_i8_wrap_n64`), the two i16
+dot-product cases and `memcpy_256` at VLEN 256, and `add_i32_n64`,
+`dot_i32_n64`, `dot_i32_vwmacc_n64`, and `memcpy_256` at VLEN 512 beat scalar
+with the vector memory and reservation changes, which also remove
+`memcpy_m8_word_256` at VLEN 128. Combined with the FP datapath, the
+half-precision fused dot (`dot_f16_fma_n64` at VLEN 512), widening fused dot
+(`dot_f16_fwma_n64` at all three widths), explicit widening dot
+(`dot_f16_widen_n64` at all three widths), `gemm_f32_8x8x8` (at VLEN 256/512),
+and `dot_f32_fma_n64`, `saxpy_f32_n64`, `gemv_f32_8x64`, and
+`softmax_poly6_f32_n64` (at VLEN 512) also beat scalar and leave the list.
 The string front ends also remove `memcmp_first_256`, `strlen_empty`, and
 `strcpy_empty` at all three widths by checking the first byte before vector
 configuration.
@@ -166,3 +169,24 @@ recording to selected windows, for example `152,153` for SHA-256.
 The markers enclose the counter reads and contribute a small number of extra
 trace cycles, excluded from printed kernel cycles and counted per window.
 Stage occupancy can overlap; do not sum raw occupancies as if they were disjoint latency.
+
+For the FP cycle breakdown, set `FROST_VEC_FP_PROFILE` to a CSV output path.
+This selects the 13 FP pairs and the m1/m8 memory references. It additionally
+captures the two actual `cycle` reads, lane/core valid signals, queue register
+masks and scalar FP operand service. The profiler does not modify the program.
+Use the matching executable disassembly and saved UART output when analyzing
+it; instruction mnemonics from a different build can misclassify control work.
+
+Analyze a saved run with:
+
+```bash
+./scripts/frost.py run python3 tests/analyze_vector_fp.py \
+  --trace fp256.csv --disassembly sw/apps/vec_perf_bench/sw.S \
+  --uart fp256.log --vlen 256 --output fp256.json
+```
+
+The analysis requires all FP pairs and both memory references, both sides of
+each pair, consecutive cycle samples, matched lane/memory handshakes, and
+counter intervals equal to the printed counts. Its disjoint occupancy buckets
+and inclusive overlap counts have different meanings; see the
+[FP profile](../../../docs/vector_fp_profile.md) for the accounting rules.
