@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_plru_coh_array_plru_bimodal_cover]": {
+    "seconds": 12.94,
+    "source": "ci-46098319719"
+  }
+}

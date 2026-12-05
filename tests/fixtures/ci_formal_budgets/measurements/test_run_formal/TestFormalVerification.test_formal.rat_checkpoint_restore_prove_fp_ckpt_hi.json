@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rat_checkpoint_restore_prove_fp_ckpt_hi]": {
+    "seconds": 31.64,
+    "source": "ci-46807564232"
+  }
+}

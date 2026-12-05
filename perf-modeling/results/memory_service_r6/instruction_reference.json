@@ -1,0 +1,16 @@
+{
+  "aggregate_sha256": "e6d7438e291d8f99a75026dba722836263436577f97bfb8fea17c89b0cd61e7b",
+  "cycles": 88207,
+  "instructions": 43019,
+  "instructions_sha256": "edb8c56fc7a98153cbc3f363365dfb1903f869ec8211ad99ff1f8e9ea80227c6",
+  "latency": 80,
+  "payload_bytes": 65536,
+  "scope": "Isolated copy_clean instruction window; different from historical Linux U08 and from the separate grouped simulation window.",
+  "shift": 3,
+  "source_parent": "cf4736435afcb4bbb718c3b8666f2e81b4126686",
+  "totals": {
+    "ddr_reads": 1554,
+    "local_requests": 1,
+    "retired": 43019
+  }
+}

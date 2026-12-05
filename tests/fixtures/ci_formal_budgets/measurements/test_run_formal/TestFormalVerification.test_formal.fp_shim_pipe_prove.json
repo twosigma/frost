@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_pipe_prove]": {
+    "seconds": 71.97,
+    "source": "ci-46098319719"
+  }
+}

@@ -47,11 +47,11 @@ ids8: chparam -set IDS 8 line_client_link
 hierarchy -top line_client_link
 script free_undefined.ys
 prep -top line_client_link
-s0: select -assert-count 131 t:$check r:FLAVOR=assert %i
-line_link1_bmc: select -assert-count 137 t:$check r:FLAVOR=assert %i
-line_link1_two_cover: select -assert-count 137 t:$check r:FLAVOR=assert %i
-ids4: select -assert-count 201 t:$check r:FLAVOR=assert %i
-ids8: select -assert-count 353 t:$check r:FLAVOR=assert %i
+s0: select -assert-count 130 t:$check r:FLAVOR=assert %i
+line_link1_bmc: select -assert-count 136 t:$check r:FLAVOR=assert %i
+line_link1_two_cover: select -assert-count 136 t:$check r:FLAVOR=assert %i
+ids4: select -assert-count 198 t:$check r:FLAVOR=assert %i
+ids8: select -assert-count 346 t:$check r:FLAVOR=assert %i
 ids2: select -assert-count 11 t:$check r:FLAVOR=cover %i
 ids4: select -assert-count 12 t:$check r:FLAVOR=cover %i
 ids8: select -assert-count 12 t:$check r:FLAVOR=cover %i

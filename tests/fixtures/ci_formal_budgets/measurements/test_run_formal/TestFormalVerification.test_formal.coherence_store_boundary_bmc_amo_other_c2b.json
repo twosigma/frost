@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_other_c2b]": {
+    "seconds": 2921.06,
+    "source": "ci-46807564232"
+  }
+}

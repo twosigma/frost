@@ -72,6 +72,14 @@ package cache_perf_pkg;
   // them, and the hierarchy carries the L2's. Maintenance traffic is
   // excluded.
   typedef struct packed {
+    // Optional service observations. Existing fields retain their bit positions.
+    logic [MissOutstandingBits-1:0] wb_sent;
+    logic [MissOutstandingBits-1:0] wb_valid;
+    logic [MissOutstandingBits-1:0] wb_frozen;
+    logic wb_alloc;
+    logic prefetch_declined_wb;
+    logic prefetch_pause;
+    logic dma_accepted;
     // A write miss took a miss-status slot that fetches its line from the
     // level below to merge into (a pulse, with the miss).
     logic write_fill;

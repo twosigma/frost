@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_age_order]": {
+    "seconds": 1024,
+    "source": "local-eight-holder-load-queue"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_history_twin_bmc]": {
+    "seconds": 239.46,
+    "source": "ci-46749865194"
+  }
+}

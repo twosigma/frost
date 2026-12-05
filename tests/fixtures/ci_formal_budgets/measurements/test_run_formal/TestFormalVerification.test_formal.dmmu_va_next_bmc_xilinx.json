@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_va_next_bmc_xilinx]": {
+    "seconds": 13.83,
+    "source": "ci-46807564232"
+  }
+}

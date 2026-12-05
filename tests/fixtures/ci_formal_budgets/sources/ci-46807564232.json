@@ -1,0 +1,6 @@
+{
+  "ci-46807564232": {
+    "url": "https://github.com/twosigma/frost/actions/runs/46807564232",
+    "description": "Fresh pytest call durations; reuse markers are excluded."
+  }
+}

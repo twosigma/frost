@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_select_wide_prove]": {
+    "seconds": 0.91,
+    "source": "ci-46098319719"
+  }
+}

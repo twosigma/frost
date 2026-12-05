@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_partition_prove]": {
+    "seconds": 152.12,
+    "source": "ci-46807564232"
+  }
+}

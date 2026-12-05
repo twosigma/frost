@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_link_cover_pressure]": {
+    "seconds": 176.52,
+    "source": "ci-46807564232"
+  }
+}

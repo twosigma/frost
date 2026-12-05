@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_reader_late_cover]": {
+    "seconds": 1,
+    "source": "local-sby-additions"
+  }
+}

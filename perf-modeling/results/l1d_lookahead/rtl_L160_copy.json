@@ -1,0 +1,87 @@
+{
+  "kernels": {
+    "copy_steady_h1": {
+      "address_window_cycles": [
+        306055,
+        1862852
+      ],
+      "counts": {
+        "A": 16384,
+        "B": 16384,
+        "C": 15850,
+        "E": 16384,
+        "H": 15850,
+        "I": 93479,
+        "L": 12058,
+        "S": 65541,
+        "confirmed_reports": 62974,
+        "demand_acquisitions": 5679,
+        "demand_miss_reports": 26949,
+        "hint_acquisitions": 10705,
+        "replacements": 391,
+        "same_page_replacements": 263
+      },
+      "hint_distance_sectors": {
+        "1": 1446,
+        "2": 1543,
+        "3": 1006,
+        "4": 626,
+        "5": 551,
+        "6": 300,
+        "7": 1694,
+        "8": 3539
+      },
+      "hint_lookup_to_acquire_cycles": {
+        "5": 10705
+      },
+      "next_source_before_destination_fraction": 0.9547063850567696,
+      "next_source_minus_destination_median": -533,
+      "probe_capture_to_response_cycles_sum": 131056,
+      "probe_capture_to_response_median": 4.0,
+      "recall_probes": 32764
+    },
+    "copy_steady_h2": {
+      "address_window_cycles": [
+        1867581,
+        3545165
+      ],
+      "counts": {
+        "A": 16384,
+        "B": 12290,
+        "C": 16000,
+        "E": 12290,
+        "H": 16000,
+        "I": 76894,
+        "L": 13394,
+        "S": 65536,
+        "confirmed_reports": 64495,
+        "demand_acquisitions": 4484,
+        "demand_miss_reports": 23558,
+        "hint_acquisitions": 11900,
+        "replacements": 130,
+        "same_page_replacements": 2
+      },
+      "hint_distance_sectors": {
+        "1": 1373,
+        "2": 1450,
+        "3": 942,
+        "4": 482,
+        "5": 393,
+        "6": 158,
+        "7": 2224,
+        "8": 4878
+      },
+      "hint_lookup_to_acquire_cycles": {
+        "5": 11900
+      },
+      "next_source_before_destination_fraction": 1.0,
+      "next_source_minus_destination_median": -898,
+      "probe_capture_to_response_cycles_sum": 131056,
+      "probe_capture_to_response_median": 4.0,
+      "recall_probes": 32764
+    }
+  },
+  "log_sha256": "3cfbe2fccdcad66a4042d4a878476d5e179fda1508503c7aa7f1708c6868885a",
+  "rule_violation_count": 0,
+  "rule_violations": []
+}

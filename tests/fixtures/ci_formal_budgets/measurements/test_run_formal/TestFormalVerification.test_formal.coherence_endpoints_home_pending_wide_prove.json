@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_endpoints_home_pending_wide_prove]": {
+    "seconds": 1.71,
+    "source": "ci-46098319719"
+  }
+}

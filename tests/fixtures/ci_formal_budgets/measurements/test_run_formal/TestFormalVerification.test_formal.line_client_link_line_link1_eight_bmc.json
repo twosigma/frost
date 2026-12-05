@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[line_client_link_line_link1_eight_bmc]": {
+    "seconds": 607.14,
+    "source": "ci-46807564232"
+  }
+}

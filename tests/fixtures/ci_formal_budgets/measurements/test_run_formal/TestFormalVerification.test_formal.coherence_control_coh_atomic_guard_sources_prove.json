@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_guard_sources_prove]": {
+    "seconds": 3.69,
+    "source": "local-inherited-entry-guard"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_predictor_mutations.py::test_predictor_rejects_difference[direction_index]": {
+    "seconds": 1.82,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_bmc]": {
+    "seconds": 256.99,
+    "source": "ci-46807564232"
+  }
+}

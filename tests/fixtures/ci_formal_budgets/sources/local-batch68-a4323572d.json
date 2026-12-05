@@ -1,0 +1,5 @@
+{
+  "local-batch68-a4323572d": {
+    "description": "Successful pinned-container runner invocations of the store streaming proofs at a4323572d, formerly pinned in tests/test_run_formal.py: the larger of the wrapper, SBY elapsed clock and SBY process seconds."
+  }
+}

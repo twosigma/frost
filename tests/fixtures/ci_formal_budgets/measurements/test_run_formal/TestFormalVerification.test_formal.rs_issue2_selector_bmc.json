@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_issue2_selector_bmc]": {
+    "seconds": 0.86,
+    "source": "ci-46098319719"
+  }
+}

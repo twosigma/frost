@@ -1,0 +1,10 @@
+{
+  "local-decoded-exceptions": {
+    "description": "Successful pinned-container SymbiYosys runs on 2026-12-03 for decoded exception transport and allocation equivalence. Elapsed seconds include queued tasks; subsecond completions are rounded up to one second.",
+    "sby_sha256": {
+      "dispatch_exception_classes": "b5a2899c8fd5c7de98ee34c6aa55e4ef07f4b03a65863e4bc14a90fd03bb7376",
+      "rob_alloc_legality": "7b53c0562add7bfdfff89df53942cff212844f8d890589e79c8a0a83cb7d928c",
+      "decoded_exception_classes": "7cd521bf639ca430050fd8bab45c02b584fb84c4ca2e9a1b565d88b7204ace5e"
+    }
+  }
+}

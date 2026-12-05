@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_group_group128_prove]": {
+    "seconds": 53,
+    "source": "recorded-local"
+  }
+}

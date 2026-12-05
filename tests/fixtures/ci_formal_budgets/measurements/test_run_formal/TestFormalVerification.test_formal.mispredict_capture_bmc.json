@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mispredict_capture_bmc]": {
+    "seconds": 1.08,
+    "source": "ci-46098319719"
+  }
+}

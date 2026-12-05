@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fu_cdb_adapter_cover_precomputed]": {
+    "seconds": 0.96,
+    "source": "ci-46807564232"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_indexed_deferred_fold_prove_src3]": {
+    "seconds": 73.01,
+    "source": "ci-46098319719"
+  }
+}

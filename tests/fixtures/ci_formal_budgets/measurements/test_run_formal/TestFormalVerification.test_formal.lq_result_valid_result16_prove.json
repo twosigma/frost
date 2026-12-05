@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result16_prove]": {
+    "seconds": 63.0,
+    "peak_bytes": 554528768,
+    "source": "local-eight-record-peak-refresh"
+  }
+}

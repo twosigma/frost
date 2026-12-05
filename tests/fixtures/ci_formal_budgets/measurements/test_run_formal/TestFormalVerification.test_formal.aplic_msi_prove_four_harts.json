@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[aplic_msi_prove_four_harts]": {
+    "seconds": 11.14,
+    "source": "ci-46807564232"
+  }
+}

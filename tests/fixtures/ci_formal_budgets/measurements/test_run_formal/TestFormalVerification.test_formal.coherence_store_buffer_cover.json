@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_buffer_cover]": {
+    "seconds": 3.35,
+    "source": "ci-46098319719"
+  }
+}

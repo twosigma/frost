@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_program_bmc]": {
+    "seconds": 631.84,
+    "source": "recorded-local-main"
+  }
+}

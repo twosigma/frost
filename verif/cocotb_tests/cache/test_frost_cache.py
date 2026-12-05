@@ -110,10 +110,16 @@ PERF_FIELD_WIDTHS = {
     "slot_full_stall": 1,
     "conflict_stall": 1,
 }
-# Packed cache_write_perf_events_t layout, MSB first: write_fill (1 bit), the
-# MissOutstandingBits-wide write_fill_outstanding count, then write_read_wait
-# and write_read_waiting (1 bit each).
+# Packed cache_write_perf_events_t layout, MSB first. Service observations
+# precede the original write-cost fields.
 PERF_WRITE_FIELD_WIDTHS = {
+    "wb_sent": 5,
+    "wb_valid": 5,
+    "wb_frozen": 5,
+    "wb_alloc": 1,
+    "prefetch_declined_wb": 1,
+    "prefetch_pause": 1,
+    "dma_accepted": 1,
     "write_fill": 1,
     "write_fill_outstanding": 5,
     "write_read_wait": 1,

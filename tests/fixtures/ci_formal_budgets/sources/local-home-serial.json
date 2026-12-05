@@ -1,0 +1,5 @@
+{
+  "local-home-serial": {
+    "description": "Successful complete pinned-container runner invocations for coherence_home_serial, without reuse; measured durations and peak memory are recorded in formal/README.md."
+  }
+}

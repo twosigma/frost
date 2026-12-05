@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_exec_mask_bmc]": {
+    "seconds": 180,
+    "source": "recorded-local"
+  }
+}

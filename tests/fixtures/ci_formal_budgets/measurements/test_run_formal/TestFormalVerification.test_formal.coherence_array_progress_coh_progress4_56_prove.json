@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_progress_coh_progress4_56_prove]": {
+    "seconds": 3.86,
+    "source": "ci-46807564232"
+  }
+}

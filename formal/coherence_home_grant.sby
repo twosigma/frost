@@ -40,7 +40,7 @@ range: select -assert-count 12 t:$check r:FLAVOR=assert %i
 proof: select -assert-count 12 c:*p_interface_* t:$check %i r:FLAVOR=assert %i
 proof: chformal -assert2assume c:*p_interface_*
 proof: select -assert-count 16 t:$check r:FLAVOR=assume %i
-proof: select -assert-min 700 t:$check r:FLAVOR=assert %i
+proof: select -assert-min 672 t:$check r:FLAVOR=assert %i
 covers: chformal -assert -remove
 covers: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_contract_* %d
 proof: select -assert-count 5 c:*p_contract_* t:$check %i r:FLAVOR=assert %i

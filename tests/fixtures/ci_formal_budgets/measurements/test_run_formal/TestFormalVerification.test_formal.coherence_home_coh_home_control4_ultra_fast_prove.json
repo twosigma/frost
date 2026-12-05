@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_fast_prove]": {
+    "seconds": 426,
+    "source": "local-proof-additions"
+  }
+}

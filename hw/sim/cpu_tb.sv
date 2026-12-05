@@ -109,6 +109,9 @@ module cpu_tb
   logic o_pipeline_stall;
   logic o_fetch_replay_consume;
   logic o_fetch_live_claim;
+  logic o_fetch_need_word1;
+  logic i_instr_word1_ready;
+  assign i_instr_word1_ready = 1'b1;
   // FENCE.I cache-sync handshake (no I-cache here; completed immediately below)
   logic o_fence_i_sync_req;
   logic i_fence_i_sync_done;

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_owners_cover]": {
+    "seconds": 1.12,
+    "source": "ci-46098319719"
+  }
+}

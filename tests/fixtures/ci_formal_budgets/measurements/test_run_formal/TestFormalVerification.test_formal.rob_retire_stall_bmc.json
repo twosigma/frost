@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_retire_stall_bmc]": {
+    "seconds": 3.8,
+    "source": "ci-46098319719"
+  }
+}

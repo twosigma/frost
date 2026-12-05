@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_prematch_cofactors_pick8_prove]": {
+    "seconds": 24.09,
+    "source": "ci-46098319719"
+  }
+}

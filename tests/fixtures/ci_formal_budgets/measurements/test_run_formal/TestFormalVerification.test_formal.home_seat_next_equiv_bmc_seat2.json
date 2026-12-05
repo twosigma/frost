@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[home_seat_next_equiv_bmc_seat2]": {
+    "seconds": 14.24,
+    "source": "ci-46807564232"
+  }
+}

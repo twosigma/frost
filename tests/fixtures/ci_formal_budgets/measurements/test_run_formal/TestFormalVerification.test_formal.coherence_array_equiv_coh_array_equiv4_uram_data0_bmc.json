@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv4_uram_data0_bmc]": {
+    "seconds": 730.9,
+    "source": "local-current-main"
+  }
+}

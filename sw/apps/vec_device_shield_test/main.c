@@ -19,15 +19,12 @@
  * machine timer interrupt due.
  *
  * vdivu.vv takes about 75 cycles per element, 64 of them divide steps. A
- * divide at e8/m8 (VLEN elements) runs in the vector engine while six short
- * divides wait in the vector issue queue. That queue raises the vector
- * commit hold, which holds retirement until the long divide finishes, about
- * 9.6k, 19k or 38k cycles at VLEN 128, 256 or 512. A device access at the
- * ROB head behind the divides holds the device interrupt shield, so it must
- * not wait for the hold: it launches and retires at once. The interrupt that
- * comes due later is taken with mepc at the instruction after the access,
- * which the hold keeps at the head; the handler's instructions retire once
- * the long divide finishes.
+ * divide at e8/m8 runs while six short divides fill the vector issue queue.
+ * Queue pressure holds only instructions that enter that queue. The device
+ * access and the scalar interrupt handler must retire while it is full.
+ * A four-byte branch after the access holds a stable interrupt resume PC;
+ * the handler advances past that branch. Defining VDS_LONG_DIVIDES=7 makes
+ * all seven divides e8/m8 to exercise a longer queue backlog.
  *
  * Phase 1 does this with a device store (a FIFO0 push) and phase 2 with a
  * device read (a FIFO0 pop). FIFO0's contents show that each access happened
@@ -70,7 +67,7 @@ static volatile unsigned long g_cause;
 static volatile unsigned long g_mepc;
 static unsigned g_failures;
 
-/* The instructions after the device store and the device read. */
+/* The interruptible loops after the device store and the device read. */
 extern char vds_store_next[];
 extern char vds_load_next[];
 
@@ -79,6 +76,8 @@ __attribute__((interrupt("machine"), aligned(4))) static void mtrap(void)
     unsigned long cause, epc;
     __asm__ volatile("csrr %0, mcause" : "=r"(cause));
     __asm__ volatile("csrr %0, mepc" : "=r"(epc));
+    if (epc == (unsigned long) vds_store_next || epc == (unsigned long) vds_load_next)
+        __asm__ volatile("csrw mepc, %0" : : "r"(epc + 4ul));
     g_cause = cause;
     g_mepc = epc;
     g_taken = g_taken + 1u;
@@ -148,9 +147,16 @@ static void wait_for_interrupt(void)
  * six wait in the issue queue while the first runs. */
 #define VDIVU_WORD ".word " S(VDIVU_V24) "\n"
 /* vsetvli t0, x0, e8, m8, tu, mu; then vsetvli t0, x0, e8, mf8, tu, mu */
+#ifndef VDS_LONG_DIVIDES
+#define VDS_LONG_DIVIDES 1
+#endif
+#if VDS_LONG_DIVIDES == 7
+#define DIVIDES ".insn i 0x57, 7, t0, x0, 3\n.rept 7\n" VDIVU_WORD ".endr\n"
+#else
 #define DIVIDES                                                                                    \
     ".insn i 0x57, 7, t0, x0, 3\n" VDIVU_WORD ".insn i 0x57, 7, t0, x0, 5\n"                       \
     ".rept 6\n" VDIVU_WORD ".endr\n"
+#endif
 
 __attribute__((noinline)) static void divides_then_store(uint32_t value)
 {
@@ -159,6 +165,7 @@ __attribute__((noinline)) static void divides_then_store(uint32_t value)
     __asm__ volatile(DIVIDES "  sw a2, 0(a1)\n"
                              ".globl vds_store_next\n"
                              "vds_store_next:\n"
+                             ".option push\n.option norvc\nj vds_store_next\n.option pop\n"
                      :
                      : "r"(a1), "r"(a2)
                      : "t0", "memory");
@@ -171,6 +178,7 @@ __attribute__((noinline)) static uint32_t divides_then_load(void)
     __asm__ volatile(DIVIDES "  lw a2, 0(a1)\n"
                              ".globl vds_load_next\n"
                              "vds_load_next:\n"
+                             ".option push\n.option norvc\nj vds_load_next\n.option pop\n"
                      : "=r"(a2)
                      : "r"(a1)
                      : "t0", "memory");

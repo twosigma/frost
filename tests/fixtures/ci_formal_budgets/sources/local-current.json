@@ -1,0 +1,5 @@
+{
+  "local-current": {
+    "description": "Successful pytest call durations from sequential invocations in the pinned frost image on 2026-12-02, using the c112544153201be961871d558971c24a7f8c0e06 proof models. No reuse markers were enabled."
+  }
+}

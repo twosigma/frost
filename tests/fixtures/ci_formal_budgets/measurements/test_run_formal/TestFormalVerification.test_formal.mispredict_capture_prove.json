@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mispredict_capture_prove]": {
+    "seconds": 1.03,
+    "source": "ci-46098319719"
+  }
+}

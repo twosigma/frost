@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fu_cdb_adapter_bmc_precomputed]": {
+    "seconds": 1.97,
+    "source": "ci-46807564232"
+  }
+}

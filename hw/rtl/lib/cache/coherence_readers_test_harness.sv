@@ -206,6 +206,7 @@ module coherence_readers_test_harness (
       .i_fetch_replay_consume('0),
       .i_pipeline_stall(1'b0),
       .o_instr(o_instr),
+      .o_instr_word1_ready(),
       .o_instr_sideband(),
       .o_pc_metadata_by_parity(),
       .o_pc_pairability_by_parity(),

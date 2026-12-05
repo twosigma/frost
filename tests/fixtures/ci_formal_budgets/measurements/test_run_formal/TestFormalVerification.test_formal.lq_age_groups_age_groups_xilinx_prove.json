@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_age_groups_age_groups_xilinx_prove]": {
+    "seconds": 5.26,
+    "source": "ci-46807564232"
+  }
+}

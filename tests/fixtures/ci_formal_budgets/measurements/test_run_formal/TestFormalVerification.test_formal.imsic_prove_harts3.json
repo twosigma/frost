@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_harts3]": {
+    "seconds": 259.75,
+    "source": "ci-46807564232"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "local-eight-record-merge": {
+    "description": "Successful runner invocations (tests/test_run_formal.py --target <target> --task <task>) in the pinned frost image (frost:toolchain-linux) on 2026-12-03 on the batch 68 merge at 57fa75fca; proof inputs unchanged since. Each value is the larger of the whole-invocation wall, SBY elapsed clock and SBY process seconds."
+  }
+}

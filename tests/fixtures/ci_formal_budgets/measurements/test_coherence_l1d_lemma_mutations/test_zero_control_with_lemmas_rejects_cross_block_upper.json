@@ -1,0 +1,7 @@
+{
+  "tests/test_coherence_l1d_lemma_mutations.py::test_zero_control_with_lemmas_rejects_cross_block_upper": {
+    "seconds": 71.45,
+    "peak_bytes": 609128448,
+    "source": "local-eight-record-peak-refresh"
+  }
+}

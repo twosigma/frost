@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[trap_unit_prove]": {
+    "seconds": 1.22,
+    "source": "ci-46098319719"
+  }
+}

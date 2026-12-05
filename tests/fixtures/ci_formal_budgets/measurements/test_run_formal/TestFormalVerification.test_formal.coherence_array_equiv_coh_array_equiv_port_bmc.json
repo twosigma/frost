@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv_port_bmc]": {
+    "seconds": 1109.76,
+    "source": "ci-46807564232"
+  }
+}

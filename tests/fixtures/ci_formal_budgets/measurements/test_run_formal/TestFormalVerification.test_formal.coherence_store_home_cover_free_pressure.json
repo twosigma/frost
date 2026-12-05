@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_cover_free_pressure]": {
+    "seconds": 1717,
+    "source": "local-proof-additions"
+  }
+}

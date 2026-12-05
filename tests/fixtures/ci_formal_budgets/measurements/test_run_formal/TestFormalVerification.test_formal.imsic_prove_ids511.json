@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_ids511]": {
+    "seconds": 398.22,
+    "source": "ci-46807564232"
+  }
+}

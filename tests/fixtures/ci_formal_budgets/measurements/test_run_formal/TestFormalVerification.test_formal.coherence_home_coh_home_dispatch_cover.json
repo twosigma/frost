@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_dispatch_cover]": {
+    "seconds": 52.51,
+    "source": "ci-46807564232"
+  }
+}

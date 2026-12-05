@@ -28,6 +28,7 @@ from cocotb_tests.predecode.test_fetch_provider import (
     _line_slave,
     _setup,
     _wait_window,
+    _word_at,
 )
 
 
@@ -270,3 +271,59 @@ async def bus_error_same_va_retry(dut: Any, published_fault: bool) -> None:
     await _clean_publication(dut, va, va)
     assert requests.count(va) >= 2
     assert sum(addr == va for _, addr in responses) >= 2
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    required=(False, True),
+    word1_error=(False, True)
+    if os.environ.get("FROST_FETCH_RESPONSE_ERRORS") == "1"
+    else (False,),
+)
+async def boundary_width_stays_with_held_pair(
+    dut: Any, required: bool, word1_error: bool
+) -> None:
+    """Hold request width through an early word-0 fill and a late word-1 response."""
+    await _setup(dut)
+    line_bytes = len(dut.i_line_resp_rdata) // 8
+    pc = _base(dut) + 0x101C
+    next_line = ((pc + 4) // line_bytes) * line_bytes
+    requests: list[int] = []
+    responses: list[tuple[int, int]] = []
+    cocotb.start_soon(
+        _line_slave(
+            dut,
+            latency=4,
+            log=requests,
+            latencies=(4, 20),
+            responses=responses,
+            errors={next_line} if word1_error else set(),
+        )
+    )
+    dut.i_need_word1.value = int(required)
+    _drive_pc(dut, pc)
+    changed_live_hint = False
+    for _ in range(TIMEOUT):
+        await FallingEdge(dut.i_clk)
+        await Timer(1, unit="ns")
+        if int(dut.o_instr_valid.value):
+            assert changed_live_hint
+            assert int(dut.o_served_word.value) == pc >> 2
+            assert not int(dut.o_served_fault0.value)
+            assert int(dut.o_instr.value) & 0xFFFF_FFFF == _word_at(pc)
+            assert bool(int(dut.o_instr_word1_ready.value)) is required
+            if required:
+                assert any(address == next_line for _, address in responses)
+                assert bool(int(dut.o_served_fault1.value)) is word1_error
+                if not word1_error:
+                    assert int(dut.o_instr.value) >> 32 == _word_at(pc + 4)
+            else:
+                assert not any(address == next_line for _, address in responses)
+            return
+        if int(dut.ask_pa_valid_q.value) and int(dut.ask_pa0_q.value) == pc:
+            assert int(dut.ask_need_word1_q.value) == int(required)
+            if not changed_live_hint:
+                # The live hint changes without changing the held transaction.
+                dut.i_need_word1.value = int(not required)
+                changed_live_hint = True
+    raise AssertionError("held boundary request never published")

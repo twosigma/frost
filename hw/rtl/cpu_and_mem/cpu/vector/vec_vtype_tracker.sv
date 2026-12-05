@@ -106,8 +106,8 @@ module vec_vtype_tracker #(
   assign predicted_alloc = clears_start || start_predicted_q;
 
   // {start_predicted, vstart nonzero, valid, vtype}. The CSR dispatch fence
-  // excludes allocation during its registered commit; a later CSR access
-  // observes drained vector work and supersedes the prediction.
+  // excludes allocation during its registered commit; the retired vstart
+  // state is current before a later CSR supersedes the prediction.
   logic [11:0] ckpt_q[riscv_pkg::NumCheckpoints];
   (* keep = "true" *) logic [11:0] next_idle;
   (* keep = "true" *) logic [11:0] next_alloc;

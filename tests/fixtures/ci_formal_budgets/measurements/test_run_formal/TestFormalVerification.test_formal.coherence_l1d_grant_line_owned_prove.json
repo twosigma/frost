@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_owned_prove]": {
+    "seconds": 272.0,
+    "peak_bytes": 918884352,
+    "source": "local-eight-record-grant-port"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_vtox_move256_cover]": {
+    "seconds": 14,
+    "source": "recorded-local"
+  }
+}

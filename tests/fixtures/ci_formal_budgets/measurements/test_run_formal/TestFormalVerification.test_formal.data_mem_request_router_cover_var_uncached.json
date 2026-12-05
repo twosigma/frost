@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[data_mem_request_router_cover_var_uncached]": {
+    "seconds": 9,
+    "source": "local-proof-additions"
+  }
+}

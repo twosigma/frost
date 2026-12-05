@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_sscofpmf_prove_perf_off]": {
+    "seconds": 4.48,
+    "source": "ci-46098319719"
+  }
+}

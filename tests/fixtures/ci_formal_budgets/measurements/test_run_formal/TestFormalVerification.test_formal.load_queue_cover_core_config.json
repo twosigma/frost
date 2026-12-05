@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_core_config]": {
+    "seconds": 590,
+    "source": "local-eight-holder-load-queue"
+  }
+}

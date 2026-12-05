@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_bank_coh_store_bank_taint_prove]": {
+    "seconds": 146.1,
+    "source": "ci-46807564232"
+  }
+}

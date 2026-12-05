@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[immu_bare_bmc_64g]": {
+    "seconds": 5.88,
+    "source": "ci-46807564232"
+  }
+}

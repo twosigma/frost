@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_amo_cover]": {
+    "seconds": 92.0,
+    "peak_bytes": 3726155776,
+    "source": "local-eight-record-grant-refresh"
+  }
+}

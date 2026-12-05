@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[register_alias_table_prove]": {
+    "seconds": 81.87,
+    "source": "local-sby-additions"
+  }
+}

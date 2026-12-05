@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_backing_redirect_prove_indirect]": {
+    "seconds": 3.66,
+    "source": "ci-46098319719"
+  }
+}

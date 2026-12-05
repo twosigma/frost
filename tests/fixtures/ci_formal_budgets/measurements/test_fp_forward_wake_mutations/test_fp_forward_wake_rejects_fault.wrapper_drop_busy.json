@@ -1,0 +1,6 @@
+{
+  "tests/test_fp_forward_wake_mutations.py::test_fp_forward_wake_rejects_fault[wrapper_drop_busy]": {
+    "seconds": 33.03,
+    "source": "ci-46807564232"
+  }
+}

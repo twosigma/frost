@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_displaced_repair_prove]": {
+    "seconds": 13.0,
+    "peak_bytes": 263499776,
+    "source": "local-eight-record-peak-refresh"
+  }
+}

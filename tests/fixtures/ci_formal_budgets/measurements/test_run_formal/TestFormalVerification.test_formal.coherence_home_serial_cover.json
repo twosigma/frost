@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_cover]": {
+    "seconds": 69,
+    "source": "local-home-serial"
+  }
+}

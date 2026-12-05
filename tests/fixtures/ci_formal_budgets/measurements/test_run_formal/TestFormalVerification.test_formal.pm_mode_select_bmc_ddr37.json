@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pm_mode_select_bmc_ddr37]": {
+    "seconds": 7.63,
+    "peak_bytes": 263831552,
+    "source": "local-eight-record-peak-refresh"
+  }
+}

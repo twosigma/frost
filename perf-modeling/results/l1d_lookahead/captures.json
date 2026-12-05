@@ -1,0 +1,362 @@
+{
+  "captures": [
+    {
+      "archived_utc": "2026-12-03T10:29:37Z",
+      "console_sha256": "febd25ece33f3aebbee8c6814d17ff928d6999d134c0a03f6e2af277cf2733b3",
+      "executable_archive_note": "Hashes retained from the latency-160 build; the latency-80 binary was rebuilt with the same C recipe but not separately retained.",
+      "executables_sha256": {},
+      "exit_code": 0,
+      "group": "copy",
+      "job_started_utc": "2026-12-03T09:18:43Z",
+      "latency": 80,
+      "logs_sha256": {
+        "agent_probe.log.gz": "82ceed164713cb72745cb072c100c6c6ad5c78fa4d364ff4377a98f1ce81ea5b",
+        "home_probe.log.gz": "b067937a9008021327613b6dfe1c868a45c469f243b1592208fe1e8ed2d8f157",
+        "l1d_probe.log.gz": "fd98b1d905ef0124b7c08c9bd8d27f39b0fed7cade92f5cdfedd9605b5b9b00d"
+      },
+      "pass_marker": true,
+      "windows": {
+        "copy_steady_h1": {
+          "bytes": 1048576,
+          "cycles": 1129380,
+          "instret": 143381,
+          "mark": 0
+        },
+        "copy_steady_h2": {
+          "bytes": 1048576,
+          "cycles": 1138711,
+          "instret": 143381,
+          "mark": 2
+        }
+      }
+    },
+    {
+      "archived_utc": "2026-12-03T11:07:47Z",
+      "console_sha256": "466396973daaa07153070383e0c33d8ae97843c9afc3fed42bb8f51af2254c27",
+      "executable_archive_note": "Hashes retained from the latency-160 build; the latency-80 binary was rebuilt with the same C recipe but not separately retained.",
+      "executables_sha256": {
+        "sw.S": "67428d0aecbac6557256d155585e383f1ad2697ecae67d575014ecec20a75d0e",
+        "sw.bin": "e0dd8f22a82438b4c9c801d3131535b2d8da5cbbb3629b7e31f3da7872ef4fdc",
+        "sw.elf": "e2679692a98d6e3e2c5ea971b8d8ea88487fe20c98bcbe0b80a538e673c79eee"
+      },
+      "exit_code": 0,
+      "group": "copy",
+      "job_started_utc": "2026-12-03T10:29:39Z",
+      "latency": 160,
+      "logs_sha256": {
+        "agent_probe.log.gz": "fd8e9204244762b6bd67d2fdea18c41bea1409b8610ce0f9d6d048a2fefdea94",
+        "home_probe.log.gz": "47fe92dbedd65731367012ee0c2dd2b15386799d509d4d13c8063ee73e2ef0dd",
+        "l1d_probe.log.gz": "3cfbe2fccdcad66a4042d4a878476d5e179fda1508503c7aa7f1708c6868885a"
+      },
+      "pass_marker": true,
+      "windows": {
+        "copy_steady_h1": {
+          "bytes": 1048576,
+          "cycles": 1556992,
+          "instret": 143381,
+          "mark": 0
+        },
+        "copy_steady_h2": {
+          "bytes": 1048576,
+          "cycles": 1677780,
+          "instret": 143381,
+          "mark": 2
+        }
+      }
+    },
+    {
+      "archived_utc": "2026-12-03T10:00:57Z",
+      "console_sha256": "7577fe5003a5db0c320552e193fa442a1ae29d9e8ba68812ea68c5109fc15b6a",
+      "executable_archive_note": "Hashes retained from the latency-160 build; the latency-80 binary was rebuilt with the same C recipe but not separately retained.",
+      "executables_sha256": {},
+      "exit_code": 0,
+      "group": "stream",
+      "job_started_utc": "2026-12-03T09:18:43Z",
+      "latency": 80,
+      "logs_sha256": {
+        "agent_probe.log.gz": "d45ba7a711f44aecbc70da7e7d22fc7af0caa99e8e90b74be029b8b326f5314f",
+        "home_probe.log.gz": "70950ff491b62ae1058fe19b4ac3484dcb3e41d99c50de0b5f51856bc2c3b7bb",
+        "l1d_probe.log.gz": "1597ca690e61f2c7f060857db34caaedfc8506ecb723485c9c046ba85a87231f"
+      },
+      "pass_marker": true,
+      "windows": {
+        "chase_dram": {
+          "bytes": 2048,
+          "cycles": 272971,
+          "instret": 24083,
+          "mark": 10
+        },
+        "chase_l2": {
+          "bytes": 2048,
+          "cycles": 108626,
+          "instret": 24082,
+          "mark": 8
+        },
+        "read_steady_h1": {
+          "bytes": 524288,
+          "cycles": 706369,
+          "instret": 139301,
+          "mark": 0
+        },
+        "read_steady_h2": {
+          "bytes": 524288,
+          "cycles": 702388,
+          "instret": 139301,
+          "mark": 2
+        },
+        "write_steady_h1": {
+          "bytes": 524288,
+          "cycles": 828607,
+          "instret": 86047,
+          "mark": 4
+        },
+        "write_steady_h2": {
+          "bytes": 524288,
+          "cycles": 957543,
+          "instret": 86047,
+          "mark": 6
+        }
+      }
+    },
+    {
+      "archived_utc": "2026-12-03T11:05:26Z",
+      "console_sha256": "e3cf56af9a5bedf1db16fafdb947dc3b068566210348f7af150c4925d2144a0b",
+      "executable_archive_note": "Hashes retained from the latency-160 build; the latency-80 binary was rebuilt with the same C recipe but not separately retained.",
+      "executables_sha256": {
+        "sw.S": "031171e7582ac027fdcec0eb2805e64691ae2827a8a8a9b2bbf6f24081bc2402",
+        "sw.bin": "0635ec84488c51ef09b8263f58bc9c84359480060457b4e0760f2d3b2e51b5a9",
+        "sw.elf": "24788e6f5974be0a5bd4f9645563db125ddd41e75310d7d49bf726b617d8e221"
+      },
+      "exit_code": 0,
+      "group": "stream",
+      "job_started_utc": "2026-12-03T10:00:59Z",
+      "latency": 160,
+      "logs_sha256": {
+        "agent_probe.log.gz": "a00e9b56eb67be4c6cd156a3b0f81b56f4f4128839a9fc2fed7d818c5e2a584e",
+        "home_probe.log.gz": "4df434eb40287af0e4ec440ef86d62f041cf40df87fe1b19d07e299166fb14ce",
+        "l1d_probe.log.gz": "b66ac0096c57d5c1704cb8aa232dc223e56ad5e83275d49ef7195385176c9335"
+      },
+      "pass_marker": true,
+      "windows": {
+        "chase_dram": {
+          "bytes": 2048,
+          "cycles": 435851,
+          "instret": 24083,
+          "mark": 10
+        },
+        "chase_l2": {
+          "bytes": 2048,
+          "cycles": 109170,
+          "instret": 24082,
+          "mark": 8
+        },
+        "read_steady_h1": {
+          "bytes": 524288,
+          "cycles": 704127,
+          "instret": 139301,
+          "mark": 0
+        },
+        "read_steady_h2": {
+          "bytes": 524288,
+          "cycles": 699536,
+          "instret": 139301,
+          "mark": 2
+        },
+        "write_steady_h1": {
+          "bytes": 524288,
+          "cycles": 1317452,
+          "instret": 86047,
+          "mark": 4
+        },
+        "write_steady_h2": {
+          "bytes": 524288,
+          "cycles": 1531991,
+          "instret": 86047,
+          "mark": 6
+        }
+      }
+    }
+  ],
+  "cocotb": "2.1.0",
+  "grouping_limit": "Fresh groups differ from the archived latency-80 multi-kernel groups. Original cycle references are retained; only the previously absent latency-160 write stream is supplemented.",
+  "image": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+  "model_sources_sha256": {
+    "frost_perf_model.py": "8e021e27b7f801ef60fb44833220a8443120b88fee0cd44ebe6c8d279c8c9a10",
+    "tools/lookahead_validation.py": "1ae8de4fd9a011e14206554fad1fd51d62b61e1f9e86ddb64dee0eb17d980ce4",
+    "tools/summarize_l1d_lookahead.py": "9a56d86706e697ebfdc64530d14e54de4fae8b63f5b0d0f4aefdd05a352e1ba5"
+  },
+  "observer_versions": {
+    "160": "Same records, plus B/E records for probe capture and reply acceptance",
+    "80": "S/H/C/I/L/A records; request, stream and registered hint decisions"
+  },
+  "python": "3.14.0",
+  "reference_inputs": {
+    "rtl_L160_c": {
+      "console_sha256": "679dfb596d1ab679172f3fdf97b171fc84a75c4cea250531ca8a55c79efa90b9",
+      "exit_code": 0,
+      "summary_sha256": "c913ce51171df1ff2b12ca5d8e7fd7876706cd478f82bbc9874338c5766b0f70",
+      "windows": {
+        "chase_dram": {
+          "bytes": 2048,
+          "cycles": 435826,
+          "instret": 24083,
+          "mark": 6
+        },
+        "chase_l2": {
+          "bytes": 2048,
+          "cycles": 109479,
+          "instret": 24082,
+          "mark": 4
+        },
+        "read_steady_h1": {
+          "bytes": 524288,
+          "cycles": 704128,
+          "instret": 139301,
+          "mark": 0
+        },
+        "read_steady_h2": {
+          "bytes": 524288,
+          "cycles": 699536,
+          "instret": 139301,
+          "mark": 2
+        }
+      }
+    },
+    "rtl_L160_d": {
+      "console_sha256": "c75bbf37c729192f003af90c91b2cce680e66be54d6913db9271a8f8a7a865ee",
+      "exit_code": 0,
+      "summary_sha256": "f4c4ecfab1276e3b605b41ae9f8b97944a34e520d08b5a7b10c1c183ad792d4d",
+      "windows": {
+        "copy_steady_h1": {
+          "bytes": 1048576,
+          "cycles": 1556992,
+          "instret": 143381,
+          "mark": 0
+        },
+        "copy_steady_h2": {
+          "bytes": 1048576,
+          "cycles": 1677780,
+          "instret": 143381,
+          "mark": 2
+        }
+      }
+    },
+    "rtl_L80_a": {
+      "console_sha256": "4d885b2a63df87aba431bf3c34cda5159162b34a21e66dfd3dfe7b2b1d2d6575",
+      "exit_code": 0,
+      "summary_sha256": "5d4260936e0b9495a33f16beabf0ee71c2304525eaed8db0a1dbdfa9859c7950",
+      "windows": {
+        "chase_dram": {
+          "bytes": 2048,
+          "cycles": 272464,
+          "instret": 24083,
+          "mark": 12
+        },
+        "chase_l2": {
+          "bytes": 2048,
+          "cycles": 108969,
+          "instret": 24082,
+          "mark": 10
+        },
+        "read_clean": {
+          "bytes": 65536,
+          "cycles": 100575,
+          "instret": 17445,
+          "mark": 0
+        },
+        "read_dirty": {
+          "bytes": 65536,
+          "cycles": 124045,
+          "instret": 17445,
+          "mark": 2
+        },
+        "read_steady_h1": {
+          "bytes": 524288,
+          "cycles": 731330,
+          "instret": 139301,
+          "mark": 4
+        },
+        "read_steady_h2": {
+          "bytes": 524288,
+          "cycles": 725120,
+          "instret": 139301,
+          "mark": 6
+        },
+        "write_clean": {
+          "bytes": 65536,
+          "cycles": 86652,
+          "instret": 10783,
+          "mark": 8
+        }
+      }
+    },
+    "rtl_L80_b": {
+      "console_sha256": "ce75d50989a7f7031a914a7b5ac87fdb69da5dd04b9fe748c003d5d44d5f7fb2",
+      "exit_code": 0,
+      "summary_sha256": "f5e75f4cc1af7273aeeef5a6cfc470cb7a405aca509d763d0104ef6d175c2499",
+      "windows": {
+        "copy_clean": {
+          "bytes": 131072,
+          "cycles": 139326,
+          "instret": 17941,
+          "mark": 0
+        },
+        "copy_dirty": {
+          "bytes": 131072,
+          "cycles": 150160,
+          "instret": 17941,
+          "mark": 2
+        },
+        "copy_steady_h1": {
+          "bytes": 1048576,
+          "cycles": 1138594,
+          "instret": 143381,
+          "mark": 4
+        },
+        "copy_steady_h2": {
+          "bytes": 1048576,
+          "cycles": 1147695,
+          "instret": 143381,
+          "mark": 6
+        },
+        "write_dirty": {
+          "bytes": 65536,
+          "cycles": 119980,
+          "instret": 10783,
+          "mark": 8
+        },
+        "write_steady_h1": {
+          "bytes": 524288,
+          "cycles": 829759,
+          "instret": 86047,
+          "mark": 10
+        },
+        "write_steady_h2": {
+          "bytes": 524288,
+          "cycles": 957603,
+          "instret": 86047,
+          "mark": 12
+        }
+      }
+    }
+  },
+  "reproduction": "Apply probe.patch with git apply --unidiff-zero at the RTL revision; install workload sources under sw/apps/memprobe; choose the group mask in memprobe_d; use DDR_MODEL_LATENCY=80 or 160 and scripts/frost.py cocotb memprobe_d in the recorded image. Each run cleans tests first.",
+  "rtl_parameters": {
+    "DDR_MODEL_BYTES": 134217728,
+    "ENABLE_CACHED_TIER": 1,
+    "L1_CACHE_BYTES": 16384,
+    "L2_CACHE_BYTES": 262144,
+    "SIM_FAST_MAINT": 1,
+    "cpu_home_clock_ratio": 1
+  },
+  "rtl_revision": "699b7068e8e8f192463ea9727266e0248f4c5fff",
+  "simulator": "Verilator 5.054 2026-11-01",
+  "workload": {
+    "copy_group_mask": "0x020",
+    "kernel_source_sha256": "a42fec40161267f6544e210b0a7050dcb461723b875fad84419e7616319bc02b",
+    "makefile_sha256": "3d80116912c4c0cec2d466605becf543fd7ef148f1bc67be650890040f2c57e5",
+    "probe_patch_sha256": "a2de327cec7014740449a3dce30cbbdfa7fb68ac3b2da85ca9023d88adc0fce4",
+    "shift": 3,
+    "stream_group_mask": "0x304"
+  }
+}

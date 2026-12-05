@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_busy_probe_launch_cover]": {
+    "seconds": 137.12,
+    "source": "local-current"
+  }
+}

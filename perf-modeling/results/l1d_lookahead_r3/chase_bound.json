@@ -1,0 +1,56 @@
+{
+  "L1D_adjacent_sector_matches": 0,
+  "absolute_error_growth_budget": 0.05,
+  "broad_tolerance": 0.1,
+  "broad_tolerance_excluded_by_this_bound": false,
+  "ddr_service_cpu_cycles": 148,
+  "home_period_cpu_cycles": 2,
+  "home_successor_matches": 0,
+  "maximum_ns_within_regression_budget": 861.1343684288464,
+  "measured_ns_per_load": 818.6,
+  "micro_ops": 3002,
+  "minimum_ns_per_reported_load": 883.8037300177621,
+  "minimum_residual": 0.07965273640088211,
+  "minimum_serial_hop_cpu_cycles": 180,
+  "omitted_nonnegative_costs": [
+    "Acquire-to-D transport",
+    "home-to-memory bridge and clock crossing",
+    "grant acceptance to load response",
+    "dependent integer operations",
+    "replacement recalls",
+    "arbitration and backpressure",
+    "return and retirement"
+  ],
+  "regression_budget_impossible_with_literal_service": true,
+  "round1_residual": 0.0019598930232669343,
+  "schedule_summaries_sha256": {
+    "schedule_L160_copy.json": "15ef25d20b7b4741160c75b007934b5a8c4c5aeb1c2e00032cceba47ef7035ae",
+    "schedule_L80_stream.json": "c9189d5962ee653b09b97dfc27cb8eaa949b96a6f84e52c1bc333eb2786a84ef"
+  },
+  "scope": "Faithful source stages with unchanged literal DDR service; not a new model prediction.",
+  "sources_sha256": {
+    "board_workloads.py": "1352d8af3e9db9049781801ddc3f2948421dcb5789d9bb3b05672c5888f1023c",
+    "frost_perf_model.py": "59cf82ba4ea0827a758f2c268d2ef23acbf27ad4c9c1c66ae2bd25e8e6b94198",
+    "results/l1d_lookahead_r2/before.json": "e029b98f0962bba4d29e243e987e5e65a6a6ffb4ee0824649ae4aa7c0d2852a7",
+    "results/vcu118_sync10i/manifest.json": "f4bfed34c4064d55f2a3a2b460e7b9befbe9aea725e19737053d7324e9bf39b6",
+    "results/vcu118_sync10i/measurements.json": "db92b333bb2cfec4c415411bf183d22e9d9841dded4c6b3300935a8263f3a38e",
+    "results/vcu118_sync10i/model_config.json": "254b528fd4e5f6a66190c42407407d630ff06becb7035d915175fb35610e1e9a",
+    "tools/board_calibration.py": "a83c95609607df79d7ada9f3053b1cbacd79cf5e436e305541d78469d9a9f1a4",
+    "tools/schedule_bound.py": "47b29158640e4d325cf14995439d64e3630f9939fcc8be5ba6788dc7d0e9a108"
+  },
+  "stages": {
+    "D_to_first_decision_demand": 9,
+    "fill_decision_to_memory": 2,
+    "memory_response_to_primary_G": 3,
+    "read_selection_to_A": 4
+  },
+  "unique_loads": 600,
+  "window": {
+    "complete_serial_hops": 442,
+    "free_completed_loads_in_full_rob": 7,
+    "free_partial_hops": 1,
+    "maximum_credited_accesses": 450.09993337774813,
+    "minimum_cycles_per_reported_access": 176.7607460035524,
+    "remaining_loads_at_latest_start": 450
+  }
+}

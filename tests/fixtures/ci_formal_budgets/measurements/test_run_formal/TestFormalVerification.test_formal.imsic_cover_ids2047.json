@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_cover_ids2047]": {
+    "seconds": 160.19,
+    "source": "local-current-main"
+  }
+}

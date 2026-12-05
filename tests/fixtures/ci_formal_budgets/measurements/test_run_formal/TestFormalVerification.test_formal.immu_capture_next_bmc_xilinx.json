@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[immu_capture_next_bmc_xilinx]": {
+    "seconds": 12.74,
+    "source": "ci-46807564232"
+  }
+}

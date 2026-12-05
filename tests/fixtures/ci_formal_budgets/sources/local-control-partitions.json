@@ -1,0 +1,14 @@
+{
+  "local-control-partitions": {
+    "description": "Successful complete runner invocations in the pinned frost image, for the independent assertion partitions introduced by 185ec7ca218b0f04e8ea720421dfd3643262fdbb. Proofs ran with no reuse, at most one active proof at or above a five-minute load of 64 and at most two below it. Elapsed includes invocation startup, artifact validation and queue pauses. Recorded pauses remain charged in the conservative plans.",
+    "sby_sha256": {
+      "coh_l1d_control_ownership_bmc": "26c0ae6c42ad0a83c52c514073a085fe539376110799bc31952c527d81e2696c",
+      "coh_l1d_control_grants_bmc": "26c0ae6c42ad0a83c52c514073a085fe539376110799bc31952c527d81e2696c",
+      "coh_l1d_control_probes_bmc": "26c0ae6c42ad0a83c52c514073a085fe539376110799bc31952c527d81e2696c",
+      "coh_l1d_control_stores_bmc": "8b25ef41a27f6cbe7e519c2fd5ef8a8807c6469448c9a9eae3b391a1dff27c2b",
+      "coh_l1d_control_paths_bmc": "8b25ef41a27f6cbe7e519c2fd5ef8a8807c6469448c9a9eae3b391a1dff27c2b",
+      "bmc_probe_kept_other_flow": "f4458c5bd49392fb1e0c6b6a54e5d6bdf4590911ecde0e0194a9950edbe7aa52",
+      "bmc_probe_kept_other_value": "38a32eba979c88679c9e9d7bbccbf79332efe4e069331f88e8f28ac5e84892dc"
+    }
+  }
+}

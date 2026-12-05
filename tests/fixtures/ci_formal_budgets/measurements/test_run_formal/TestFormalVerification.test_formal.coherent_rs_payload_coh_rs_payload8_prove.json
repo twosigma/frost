@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_rs_payload_coh_rs_payload8_prove]": {
+    "seconds": 1.53,
+    "source": "ci-46098319719"
+  }
+}

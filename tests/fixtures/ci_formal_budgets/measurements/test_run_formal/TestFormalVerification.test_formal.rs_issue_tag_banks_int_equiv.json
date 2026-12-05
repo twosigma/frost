@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_issue_tag_banks_int_equiv]": {
+    "seconds": 91.45,
+    "source": "ci-46749865194"
+  }
+}

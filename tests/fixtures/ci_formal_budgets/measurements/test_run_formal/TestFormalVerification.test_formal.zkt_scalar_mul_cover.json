@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_scalar_mul_cover]": {
+    "seconds": 41,
+    "source": "recorded-local"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[imem_predecode_twin_imem_predecode_live]": {
+    "seconds": 1.44,
+    "source": "ci-46749865194"
+  }
+}

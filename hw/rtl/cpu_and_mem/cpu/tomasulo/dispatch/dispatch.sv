@@ -44,7 +44,9 @@ module dispatch #(
     // builds add zero gates to dispatch admission.
     parameter bit VECTOR = 1'b0,
     // The decoded queue supplies same-edge station selects and registered vector restart permissions.
-    parameter bit REGISTERED_QUEUE_CLASSES = 1'b0
+    parameter bit REGISTERED_QUEUE_CLASSES = 1'b0,
+    // Instruction-only exception classes travel with the decoded bundle.
+    parameter bit QUEUED_EXCEPTION_CLASSES = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -67,6 +69,7 @@ module dispatch #(
     // bits, formed before the decoded queue. ID rejects OP-V and OP-VE in
     // this configuration. The defaults suit benches without vector arithmetic.
     input logic                      [3:0] i_vec_lmul_illegal = 4'd0,
+    input logic                      [2:0] i_vec_exception_checks = 3'd0,
     // The tracker's prediction that vstart is nonzero at slot 1
     input logic                            i_vec_vstart_nonzero = 1'b0,
     // Registered slot-2 vector marker carried beside the decoded queue shadow
@@ -949,6 +952,22 @@ module dispatch #(
     end
   end
 `endif
+`ifdef DISPATCH_EXCEPTION_LOCAL_PROOF
+  always_comb begin
+    assume (i_vec_exception_checks == riscv_pkg::vector_exception_checks(i_from_id_to_ex, VECTOR));
+    if (VECTOR && REGISTERED_QUEUE_CLASSES)
+      assume (i_vec_restart_ok == riscv_pkg::vector_restart_ok(i_from_id_to_ex.insn_bits));
+    p_vector_exception_equivalent :
+    assert (o_rob_alloc_req.vec_illegal ==
+        (((slot1_is_varith || (op == riscv_pkg::VTOX) || op_is_vtof) &&
+                                   i_vtype_spec[8]) ||
+        ((slot1_is_varith || op_is_vtof) &&
+         (VECTOR ? i_vec_arith_illegal :
+                   i_vec_lmul_illegal[i_vtype_spec[2] ? 2'd0 : i_vtype_spec[1:0]])) ||
+        (i_vec_vstart_nonzero && restart_forbidden)));
+  end
+`endif
+
 `ifdef VEC_LMUL_LEGALITY_LOCAL_PROOF
   // With VECTOR (the proof sets it): vec_arith_legality, which forms the
   // registered i_vec_arith_illegal, equals the reference for every vtype and
@@ -1556,12 +1575,20 @@ module dispatch #(
     // arithmetic legality. Arithmetic other than whole-register moves,
     // scalar inserts, carry-less multiply and element groups requires zero vstart.
     // The same restriction applies to vcpop.m and vfirst.m.
-    o_rob_alloc_req.vec_illegal = ((slot1_is_varith || (op == riscv_pkg::VTOX) || op_is_vtof) &&
-                                   i_vtype_spec[8]) ||
-        ((slot1_is_varith || op_is_vtof) &&
-         (VECTOR ? i_vec_arith_illegal :
-                   i_vec_lmul_illegal[i_vtype_spec[2] ? 2'd0 : i_vtype_spec[1:0]])) ||
-        (i_vec_vstart_nonzero && restart_forbidden);
+    if (QUEUED_EXCEPTION_CLASSES) begin
+      o_rob_alloc_req.vec_illegal = (i_vec_exception_checks[0] && i_vtype_spec[8]) ||
+          (i_vec_exception_checks[1] &&
+           (VECTOR ? i_vec_arith_illegal :
+                     i_vec_lmul_illegal[i_vtype_spec[2] ? 2'd0 : i_vtype_spec[1:0]])) ||
+          (i_vec_exception_checks[2] && i_vec_vstart_nonzero);
+    end else begin
+      o_rob_alloc_req.vec_illegal = ((slot1_is_varith || (op == riscv_pkg::VTOX) || op_is_vtof) &&
+                                     i_vtype_spec[8]) ||
+          ((slot1_is_varith || op_is_vtof) &&
+           (VECTOR ? i_vec_arith_illegal :
+                     i_vec_lmul_illegal[i_vtype_spec[2] ? 2'd0 : i_vtype_spec[1:0]])) ||
+          (i_vec_vstart_nonzero && restart_forbidden);
+    end
     // Sstvala: raw instruction bits, the illegal-instruction xtval.
     o_rob_alloc_req.insn_bits = i_from_id_to_ex.insn_bits;
 

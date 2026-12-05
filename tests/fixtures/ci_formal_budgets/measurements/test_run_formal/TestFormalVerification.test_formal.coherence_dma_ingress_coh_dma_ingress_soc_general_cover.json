@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_dma_ingress_coh_dma_ingress_soc_general_cover]": {
+    "seconds": 16.59,
+    "source": "local-sby-additions"
+  }
+}

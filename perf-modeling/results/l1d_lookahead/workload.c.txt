@@ -1,0 +1,207 @@
+/*
+ * Throwaway mechanism-check program (never lands). Read, copy and write
+ * kernels after the L2 has been filled with clean or with dirty lines, steady
+ * kernels several times the L2, and two dependent chases. Each timed kernel is
+ * bracketed by a load of a fresh marker line, so the home's own probe log can
+ * separate the windows. Sizes are the board sizes divided by 1 << MP_SHIFT,
+ * for an L1D and L2 divided by the same factor.
+ */
+#include <stdint.h>
+
+#include "csr.h"
+#include "uart.h"
+
+#ifndef MP_SHIFT
+#define MP_SHIFT 3
+#endif
+#ifndef MP_KERNELS
+#define MP_KERNELS 0x3FFu
+#endif
+
+#define BASE 0x80000000ul
+#define KIB (1ul << 10)
+#define MIB (1ul << 20)
+#define SC(x) ((x) >> MP_SHIFT)
+#define R(off) (BASE + SC(off))
+
+#define PRIME_BYTES SC(4ul * MIB)
+#define PAIR_BYTES SC(512ul * KIB)
+#define STEADY_BYTES SC(8ul * MIB)
+#define CHASE_L2_WORDS (SC(1ul * MIB) / 8u)
+#define CHASE_DRAM_WORDS (SC(64ul * MIB) / 8u)
+#define CHASE_HOPS (16384u >> MP_SHIFT)
+
+#define P_CLEAN R(0x10000000ul)
+#define P_DIRTY R(0x10400000ul)
+#define MARKS (BASE + SC(0x11000000ul))
+#define READ_CLEAN R(0x12000000ul)
+#define READ_DIRTY R(0x13000000ul)
+#define READ_STEADY R(0x14000000ul)
+#define COPY_CLEAN_SRC R(0x16000000ul)
+#define COPY_DIRTY_SRC R(0x17000000ul)
+#define COPY_STEADY_SRC R(0x1A000000ul)
+#define ALIAS SC(32ul * MIB)
+#define WRITE_DIRTY R(0x1E000000ul)
+#define WRITE_CLEAN R(0x1F000000ul)
+#define WRITE_STEADY R(0x20000000ul)
+#define CHASE_L2 R(0x22000000ul)
+#define CHASE_DRAM R(0x24000000ul)
+
+static volatile uint64_t sink;
+static unsigned mark_index;
+
+static void marker(void)
+{
+    __asm__ volatile("fence rw, rw" ::: "memory");
+    volatile uint64_t *m = (volatile uint64_t *) (MARKS + 64ul * mark_index++);
+    sink += *m;
+    __asm__ volatile("fence rw, rw" ::: "memory");
+}
+
+__attribute__((noipa)) static void prime_clean(void)
+{
+    volatile uint64_t *p = (volatile uint64_t *) P_CLEAN;
+    uint64_t a = 0;
+    for (uint64_t i = 0; i < PRIME_BYTES / 8u; i += 4) a += p[i];
+    sink += a;
+}
+
+__attribute__((noipa)) static void prime_dirty(void)
+{
+    volatile uint64_t *p = (volatile uint64_t *) P_DIRTY;
+    for (uint64_t i = 0; i < PRIME_BYTES / 8u; i += 4) p[i] = i;
+}
+
+__attribute__((noipa)) static uint64_t seq_read(volatile uint64_t *p, uint64_t words)
+{
+    uint64_t a = 0, b = 0, c = 0, d = 0;
+    for (uint64_t i = 0; i < words; i += 4) {
+        a += p[i];
+        b += p[i + 1];
+        c += p[i + 2];
+        d += p[i + 3];
+    }
+    return a + b + c + d;
+}
+
+__attribute__((noipa)) static void copy(volatile uint64_t *dst, volatile uint64_t *src, uint64_t words)
+{
+    for (uint64_t i = 0; i < words; i += 4) {
+        uint64_t a = src[i], b = src[i + 1], c = src[i + 2], d = src[i + 3];
+        dst[i] = a;
+        dst[i + 1] = b;
+        dst[i + 2] = c;
+        dst[i + 3] = d;
+    }
+}
+
+__attribute__((noipa)) static void write(volatile uint64_t *p, uint64_t words)
+{
+    for (uint64_t i = 0; i < words; i += 4) {
+        p[i] = i;
+        p[i + 1] = i;
+        p[i + 2] = i;
+        p[i + 3] = i;
+    }
+}
+
+static inline uint32_t xorshift32(uint32_t x)
+{
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+}
+
+/* The loaded value is masked to zero by an instruction the compiler cannot
+ * see through: the chain stays dependent, the addresses do not depend on
+ * memory contents. */
+__attribute__((noipa)) static uint32_t chase(volatile uint64_t *p, uint32_t mask, uint32_t hops)
+{
+    uint32_t x = 0x13579bdu;
+    for (uint32_t i = 0; i < hops; i++) {
+        uint64_t v = p[x & mask];
+        __asm__ volatile("and %0, %0, zero" : "+r"(v));
+        x = xorshift32(x ^ (uint32_t) v);
+    }
+    return x;
+}
+
+static void report(const char *name, unsigned mark, uint64_t cycles, uint64_t instret, uint64_t bytes)
+{
+    uart_printf("MP kernel=%s mark=%u cycles=%lu instret=%lu bytes=%lu\n", name, mark,
+                (unsigned long) cycles, (unsigned long) instret, (unsigned long) bytes);
+}
+
+#define TIMED(name, bytes, call)                                                                   \
+    do {                                                                                           \
+        unsigned m_ = mark_index;                                                                  \
+        marker();                                                                                  \
+        uint64_t c0_ = rdcycle64(), i0_ = rdinstret64();                                           \
+        call;                                                                                      \
+        uint64_t c1_ = rdcycle64(), i1_ = rdinstret64();                                           \
+        marker();                                                                                  \
+        report(name, m_, c1_ - c0_, i1_ - i0_, bytes);                                             \
+    } while (0)
+
+int main(void)
+{
+    uart_printf("MP start shift=%u kernels=0x%x\n", (unsigned) MP_SHIFT, (unsigned) MP_KERNELS);
+    if (MP_KERNELS & 0x001u) {
+        prime_clean();
+        TIMED("read_clean", PAIR_BYTES, sink += seq_read((volatile uint64_t *) READ_CLEAN, PAIR_BYTES / 8u));
+    }
+    if (MP_KERNELS & 0x002u) {
+        prime_dirty();
+        TIMED("read_dirty", PAIR_BYTES, sink += seq_read((volatile uint64_t *) READ_DIRTY, PAIR_BYTES / 8u));
+    }
+    if (MP_KERNELS & 0x004u) {
+        prime_clean();
+        TIMED("read_steady_h1", STEADY_BYTES / 2u,
+              sink += seq_read((volatile uint64_t *) READ_STEADY, STEADY_BYTES / 16u));
+        TIMED("read_steady_h2", STEADY_BYTES / 2u,
+              sink += seq_read((volatile uint64_t *) (READ_STEADY + STEADY_BYTES / 2u), STEADY_BYTES / 16u));
+    }
+    if (MP_KERNELS & 0x008u) {
+        prime_clean();
+        TIMED("copy_clean", 2u * PAIR_BYTES,
+              copy((volatile uint64_t *) (COPY_CLEAN_SRC + ALIAS), (volatile uint64_t *) COPY_CLEAN_SRC, PAIR_BYTES / 8u));
+    }
+    if (MP_KERNELS & 0x010u) {
+        prime_dirty();
+        TIMED("copy_dirty", 2u * PAIR_BYTES,
+              copy((volatile uint64_t *) (COPY_DIRTY_SRC + ALIAS), (volatile uint64_t *) COPY_DIRTY_SRC, PAIR_BYTES / 8u));
+    }
+    if (MP_KERNELS & 0x020u) {
+        prime_clean();
+        TIMED("copy_steady_h1", STEADY_BYTES,
+              copy((volatile uint64_t *) (COPY_STEADY_SRC + ALIAS), (volatile uint64_t *) COPY_STEADY_SRC, STEADY_BYTES / 16u));
+        TIMED("copy_steady_h2", STEADY_BYTES,
+              copy((volatile uint64_t *) (COPY_STEADY_SRC + ALIAS + STEADY_BYTES / 2u),
+                   (volatile uint64_t *) (COPY_STEADY_SRC + STEADY_BYTES / 2u), STEADY_BYTES / 16u));
+    }
+    if (MP_KERNELS & 0x040u) {
+        prime_dirty();
+        TIMED("write_dirty", PAIR_BYTES, write((volatile uint64_t *) WRITE_DIRTY, PAIR_BYTES / 8u));
+    }
+    if (MP_KERNELS & 0x080u) {
+        prime_clean();
+        TIMED("write_clean", PAIR_BYTES, write((volatile uint64_t *) WRITE_CLEAN, PAIR_BYTES / 8u));
+    }
+    if (MP_KERNELS & 0x100u) {
+        prime_clean();
+        TIMED("write_steady_h1", STEADY_BYTES / 2u, write((volatile uint64_t *) WRITE_STEADY, STEADY_BYTES / 16u));
+        TIMED("write_steady_h2", STEADY_BYTES / 2u,
+              write((volatile uint64_t *) (WRITE_STEADY + STEADY_BYTES / 2u), STEADY_BYTES / 16u));
+    }
+    if (MP_KERNELS & 0x200u) {
+        sink += chase((volatile uint64_t *) CHASE_L2, CHASE_L2_WORDS - 1u, CHASE_HOPS);
+        TIMED("chase_l2", CHASE_HOPS, sink += chase((volatile uint64_t *) CHASE_L2, CHASE_L2_WORDS - 1u, CHASE_HOPS));
+        prime_clean();
+        TIMED("chase_dram", CHASE_HOPS,
+              sink += chase((volatile uint64_t *) CHASE_DRAM, CHASE_DRAM_WORDS - 1u, CHASE_HOPS));
+    }
+    uart_printf("MP done sink=%lu\n", (unsigned long) sink);
+    uart_printf("<<PASS>>\n");
+    return 0;
+}

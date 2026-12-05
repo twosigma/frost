@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_dma_front_bmc]": {
+    "seconds": 164.34,
+    "source": "ci-46098319719"
+  }
+}

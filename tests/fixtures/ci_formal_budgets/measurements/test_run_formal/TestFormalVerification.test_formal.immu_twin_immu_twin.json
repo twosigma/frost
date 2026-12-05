@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[immu_twin_immu_twin]": {
+    "seconds": 39.72,
+    "source": "ci-46807564232"
+  }
+}

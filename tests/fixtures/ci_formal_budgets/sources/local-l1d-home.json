@@ -1,0 +1,5 @@
+{
+  "local-l1d-home": {
+    "description": "Prior pinned-container measurements for the L1D/home composition and its home prerequisites, without reuse, retained in formal/README.md and measurement_history. The merged-tree source records complete runner invocations."
+  }
+}

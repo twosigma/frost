@@ -3836,6 +3836,9 @@ def run_sweep_stage(
 # Keep it loadable through VALID_APPS, but exclude it from regression.
 DEBUGGER_DRIVEN_APPS = frozenset({"debug_target"})
 
+# Long measurement programs run only when explicitly selected.
+MEASUREMENT_STAGES = frozenset({"copy_pair", "dram_timing"})
+
 # These applications require an external link. Keep them loadable through VALID_APPS;
 # use nic_loopback for unattended regression.
 EXTERNAL_LINK_APPS = frozenset({"nic_bench", "nic_echo"})
@@ -3885,7 +3888,8 @@ def regression_stages(board: str, *, vector: bool = False) -> list[str]:
 
     Start with hello_world and the debug port where configured.
     Exclude apps for other boards, debugger-driven apps and those needing an
-    external link partner. VCU118 omits measurement-only applications.
+    external link partner. Long measurement stages require explicit selection.
+    VCU118 omits additional measurement-only applications.
     Keep ECC last so it covers all earlier traffic.
     """
     phase1 = [
@@ -3895,6 +3899,7 @@ def regression_stages(board: str, *, vector: bool = False) -> list[str]:
         and app not in COREMARK_PRO_APP_NAMES
         and app not in DEBUGGER_DRIVEN_APPS
         and app not in EXTERNAL_LINK_APPS
+        and app not in MEASUREMENT_STAGES
         and (board != "vcu118" or app not in VCU118_MEASUREMENT_APPS)
     ]
     phase1.remove("hello_world")
@@ -4116,6 +4121,9 @@ def _main() -> int:
     all_stages = regression_stages(board, vector=vcu118_vector)
 
     if args.stages:
+        all_stages += sorted(
+            MEASUREMENT_STAGES & set(valid_apps_for_board(board, vector=vcu118_vector))
+        )
         requested = set(args.stages)
         excluded = sorted(requested & (DEBUGGER_DRIVEN_APPS | EXTERNAL_LINK_APPS))
         if excluded:

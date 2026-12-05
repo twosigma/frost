@@ -1,0 +1,5 @@
+{
+  "local-eight-holder-load-queue": {
+    "description": "Successful runner invocations (tests/test_run_formal.py --target load_queue --task <task>) in the pinned frost image (frost:toolchain-linux) on 2026-12-03, on the eight-holder load queue of the batch 68 merge at 6c70cf0d5 (proof inputs unchanged by the later merge of main c4b1c54d2). Each value is the largest whole-invocation wall, SBY elapsed clock or SBY process seconds of its runs (two runs for bmc_core_config and cover_no_prepare_busy_depth14). No reuse markers; at most two proofs at once."
+  }
+}

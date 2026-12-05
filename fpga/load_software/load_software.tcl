@@ -44,9 +44,9 @@ set coremark_pro_apps [list coremark_pro_core coremark_pro_cjpeg \
                             coremark_pro_zip]
 
 # Mirrors load_software.py VALID_APPS.
-set valid_apps [list bootrom amo_irq_torture asid_test bpred_probe bpred_trap_pair_test branch_pred_test c_ext_test cbo_mgmt_test call_stress cf_ext_test coremark \
+set valid_apps [list bootrom amo_irq_torture asid_test bpred_probe bpred_trap_pair_test branch_pred_test c_ext_test cbo_mgmt_test call_stress cf_ext_test copy_pair coremark \
                      {*}$coremark_pro_apps csr_test imsic_csr_test imsic_msi_test imsic_aplic_coexist_test debug_target ddr_atomic_test ddr_bench ddr_exec_test ddr_heap_test \
-                     ddr_smc_test ddr_test dma_torture fencei_jit_bench fplat_probe freertos_demo fpu_assembly_test fpu_test full_line_test \
+                     ddr_smc_test ddr_test dma_torture dram_timing fencei_jit_bench fplat_probe freertos_demo fpu_assembly_test fpu_test full_line_test \
                      hello_world isa_test itlb_test l1i_set_test l2_capacity_chase linux_irq_active_ddr_test linux_boot linux_irq_ddr_test linux_irq_stack_slot_test lq_stale_slot_probe memerr_readback \
                      memory_test misaligned_test mispen_probe sysreset_test nic_bench nic_cmo_loopback nic_echo nic_loopback odd_halfword_pred_test opensbi_smoke packet_parser pd_itt_slot2 pde_return_hazard perf_off_test pma_fault_test print_clock_speed ptw_coherence_test ras_stress_test ras_test \
                      smc_predict_test smode_test spanning_test sprintf_test sscofpmf_test store_fill_bench strings_test sum_toggle_test svpbmt_cmo_test tick_torture tomasulo_perf \

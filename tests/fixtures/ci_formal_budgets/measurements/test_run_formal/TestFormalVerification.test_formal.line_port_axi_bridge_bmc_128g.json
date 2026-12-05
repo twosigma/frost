@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[line_port_axi_bridge_bmc_128g]": {
+    "seconds": 4.67,
+    "source": "ci-46098319719"
+  }
+}

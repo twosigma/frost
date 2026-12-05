@@ -1,0 +1,500 @@
+{
+  "U04": {
+    "after": {
+      "measured_read_second_half_periodic_increase": 0.08279296170398709,
+      "model_read_second_half_periodic_increase": -0.0010339274272042065,
+      "pause": {
+        "measured": 0.0869329556433739,
+        "model": 0.02448802795806981
+      },
+      "ratio_residual": -0.07741728298572725
+    },
+    "before": "No coherent-DMA execution; periodic read penalty measured but not predicted.",
+    "closed": false
+  },
+  "U07": {
+    "after": {
+      "contrasts": {
+        "bank_group": {
+          "measured": 1.0217338217338217,
+          "model": 0.0,
+          "residual": -1.0,
+          "used_to_fit": false
+        },
+        "row_conflict": {
+          "measured": 4.45941162109375,
+          "model": 6.299072265625,
+          "residual": 0.41253438813079124,
+          "used_to_fit": false
+        }
+      },
+      "endpoint_tail_diagnostic": {
+        "comparable_to_sampled_interval": false,
+        "count": 16263,
+        "mode": 41,
+        "tail_rate": 0.02982229600934637
+      },
+      "endpoints": {
+        "read": {
+          "absolute_error": 0.7072495849474265,
+          "absolute_tolerance_cycles": 0.5,
+          "measured": 41.00983828321958,
+          "model": 41.717087868167006,
+          "passed": false
+        },
+        "write": {
+          "absolute_error": 0.6614990234375,
+          "absolute_tolerance_cycles": 0.5,
+          "measured": 28.9730224609375,
+          "model": 29.634521484375,
+          "passed": false
+        }
+      },
+      "sampled_tail": {
+        "cause": "CSR sample interval and histogram writes are not represented.",
+        "measured": 0.0220947265625,
+        "model": null,
+        "passed": false,
+        "relative_tolerance": 0.2
+      }
+    },
+    "before": {
+      "constant_service_sampled_tail": 0.0,
+      "relative_tail_residual": -1.0
+    },
+    "closed": false
+  },
+  "U08": {
+    "after": -0.18923387342611464,
+    "before": -0.18923387342611464,
+    "closed": false,
+    "full_line_reads_per_written_line_after": 0.0001220703125,
+    "full_line_reads_per_written_line_before": 1.0,
+    "measured_mb_s": 172.3,
+    "model_mb_s": 139.69500360868045
+  },
+  "accepted_acquisition_windows": 190,
+  "accepted_for_pipeline": false,
+  "before_revision": "737ae11c62844c1a80c17d0142426b6bfda123a9",
+  "checks": {
+    "bram_replay": {
+      "command": "python3 perf-modeling/tools/run_calibration.py (retained binary-bound CoreMark inputs)",
+      "exit_code": 0,
+      "log_sha256": "30c649612bc9a15877015ccadea36b8d8071d423f5f3ad49dc4f6df16bd13c26",
+      "summary": ""
+    },
+    "capture_acceptance_report": {
+      "command": "python3 perf-modeling/tools/memory_service_report.py --captures captures.json --rtl model_validation.json --out acceptance.json --markdown acceptance.md",
+      "exit_code": 0,
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "summary": ""
+    },
+    "capture_batch_disposition": "Completed, hashed checkpoints cover all required bodies. Two owned containers were stopped after their required checkpoints to avoid executing duplicate bodies; the remaining batch completed normally.",
+    "capture_batches": [
+      {
+        "artifact": "captures_streams.json",
+        "completed_kernels": [
+          "copy_clean",
+          "copy_dirty",
+          "copy_offset_h1",
+          "copy_offset_h2",
+          "copy_steady_h1",
+          "copy_steady_h2",
+          "read_clean",
+          "read_dirty",
+          "read_steady_h1",
+          "read_steady_h2",
+          "write_clean",
+          "write_dirty",
+          "write_steady_h1",
+          "write_steady_h2"
+        ],
+        "exit_code": 143,
+        "log_sha256": "681688999ca8406ef0f787aabb3fefdd98a1076f44c71a9b8237ba2a301a2dfe",
+        "stopped_after_required_checkpoint": true
+      },
+      {
+        "artifact": "captures_dma.json",
+        "completed_kernels": [
+          "copy_dma_h1",
+          "copy_dma_h2",
+          "copy_dmap_h1",
+          "copy_dmap_h2",
+          "read_dma_h1",
+          "read_dma_h2",
+          "read_dmap_h1",
+          "read_dmap_h2"
+        ],
+        "exit_code": 143,
+        "log_sha256": "f5bcbe164e0dbda551ea8659eb605527306548f4a09bfbf7e917453ec3bf50c3",
+        "stopped_after_required_checkpoint": true
+      },
+      {
+        "artifact": "captures_remaining.json",
+        "completed_kernels": [
+          "chase_dram",
+          "chase_dram_dirty",
+          "chase_l2",
+          "one_bank",
+          "refresh_samples",
+          "row_conflicts",
+          "row_hits",
+          "seven_banks",
+          "stride16",
+          "stride16_dma",
+          "stride16_dmap",
+          "stride32",
+          "stride32_dma",
+          "stride32_dmap"
+        ],
+        "exit_code": 0,
+        "log_sha256": "b2eb240299872c27940b0d8c075517c508ed3b41ab641c9da6b8b5fbb50aa83f",
+        "stopped_after_required_checkpoint": false
+      }
+    ],
+    "dma_probe": {
+      "complete_engine_visits": 340,
+      "log_sha256": "0405999cfcc7d5a6383e675629d0c10fb9ba1266b2de1fce6d01326a17d34fa6",
+      "opcode_map": {
+        "7": "DMARead",
+        "8": "DMAWrite"
+      },
+      "passed_tests": 11,
+      "patch_sha256": "42ddf0332a2ec6cdb9883f59c4edf8b2f95c5411ace2edd6a070111b3cba55b3",
+      "probe_handshakes": 343,
+      "resident_read_decisions": 328,
+      "resident_write_decisions": 15,
+      "rtl_revision": "816a109e98801dbb7272e49db90393d74bf5ffe4",
+      "scope": "Component pressure harness, not the integrated CPU admission interface. The harness leaves i_cut_admit_clean at its default zero. Stage observations establish mandatory probes and post-reply stages; they do not validate the adapter assumption of a clean CPU admission cut for disjoint buffers.",
+      "stage_ranges": {
+        "D_P": {
+          "7": {
+            "counts": {
+              "2": 322
+            },
+            "max": 2,
+            "min": 2
+          },
+          "8": {
+            "counts": {
+              "2": 14
+            },
+            "max": 2,
+            "min": 2
+          }
+        },
+        "I_G": {
+          "7": {
+            "counts": {
+              "2": 57
+            },
+            "max": 2,
+            "min": 2
+          },
+          "8": {
+            "counts": {
+              "2": 15
+            },
+            "max": 2,
+            "min": 2
+          }
+        },
+        "P_R": {
+          "7": {
+            "counts": {
+              "3": 266,
+              "6": 57
+            },
+            "max": 6,
+            "min": 3
+          },
+          "8": {
+            "counts": {
+              "7": 14
+            },
+            "max": 7,
+            "min": 7
+          }
+        },
+        "R_G": {
+          "7": {
+            "counts": {
+              "2": 267,
+              "7": 57
+            },
+            "max": 7,
+            "min": 2
+          },
+          "8": {
+            "counts": {
+              "7": 15
+            },
+            "max": 7,
+            "min": 7
+          }
+        },
+        "R_W": {
+          "7": {
+            "counts": {
+              "2": 56
+            },
+            "max": 2,
+            "min": 2
+          },
+          "8": {
+            "counts": {
+              "2": 15
+            },
+            "max": 2,
+            "min": 2
+          }
+        },
+        "W_I": {
+          "7": {
+            "counts": {
+              "3": 56
+            },
+            "max": 3,
+            "min": 3
+          },
+          "8": {
+            "counts": {
+              "3": 15
+            },
+            "max": 3,
+            "min": 3
+          }
+        }
+      }
+    },
+    "fast_main_suite": {
+      "command": "python3 -m pytest tests -m 'not cocotb and not synthesis and not formal and not slow' -q -p no:cacheprovider",
+      "exit_code": 1,
+      "log_sha256": "535e3f9191ab1168a9ba6e386cfc83f57be9ead8a6a3c028f7a14d4d5f44c2e4",
+      "resolution": "Source identities were stale after the final edits. Binary replay, all historical controls and every published residual were rerun; numerical results were unchanged, identities refreshed, and the complete 346-test model suite passed. No tolerance changed.",
+      "resolved_failures": [
+        "tests/test_perf_home.py::test_sourced_home_calibration_reproduces_stride32",
+        "tests/test_perf_model.py::test_the_stored_baseline_records_a_passing_measured_comparison"
+      ],
+      "summary": "2 failed, 5235 passed, 3 skipped, 2318 deselected in 2400.60s (0:40:00)",
+      "unresolved_failures": 0
+    },
+    "fast_trace_suite": {
+      "command": "python3 -m pytest perf-modeling/tests -q -p no:cacheprovider",
+      "exit_code": 0,
+      "log_sha256": "fa9cd0e25dcc1e230610463c80c04cc48c6c326debe3521403b94a8e7f25f4ae",
+      "summary": "2 passed in 0.04s"
+    },
+    "full_line_probe": {
+      "command": "cd tests && make clean && ./test_run_cocotb.py coherence_full_line_pressure",
+      "first_pair_observations": [
+        "masks=1,1 sibling_conflict=0 gap=0",
+        "masks=1,1 sibling_conflict=0 gap=1",
+        "masks=1,1 sibling_conflict=0 gap=0",
+        "masks=1,1 sibling_conflict=0 gap=0",
+        "masks=1,1 sibling_conflict=0 gap=0",
+        "masks=1,1 sibling_conflict=0 gap=15",
+        "masks=1,1 sibling_conflict=0 gap=5",
+        "masks=1,1 sibling_conflict=0 gap=5",
+        "masks=1,1 sibling_conflict=0 gap=5",
+        "masks=1,1 sibling_conflict=0 gap=5",
+        "masks=1,1 sibling_conflict=0 gap=5",
+        "masks=1,1 sibling_conflict=0 gap=5"
+      ],
+      "home": {
+        "memory_reads": 213,
+        "memory_writes": 315,
+        "zero_allocations": 254
+      },
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "input_sources_sha256": {
+        "hw/rtl/lib/cache/coherence_home.sv": "9b85468bf81508c748f133d7b510ac6f4e9ea4d1584081e6ae40aacc2e54dc70",
+        "hw/rtl/lib/cache/coherence_l1d.sv": "d63042be8c517fb23019c7d1bc53160d875d57633fdd11b5e5914cdcba49b4ef",
+        "verif/cocotb_tests/cache/test_coherence_full_line.py": "8a2ab1cc28dce4668ed1ccf257ed40f8863aa94d18324fbb11834d3d55e805ef"
+      },
+      "l1d": {
+        "gather_cycles": 765,
+        "ordinary_decisions": 189,
+        "pair_decisions": 256,
+        "pair_wait_cycles": 3762,
+        "sibling_conflict_cycles": 5477,
+        "twin_installations": 256
+      },
+      "log_sha256": "62ac7e4c9273c69a086f628b8a548e5f637f811e7f67915801f957ea7ec2f85a",
+      "passed_tests": [
+        "full_blocks_read_no_memory",
+        "without_hint_blocks_fill",
+        "partial_and_reversed_blocks_fill",
+        "loads_between_stores",
+        "dma_meets_the_block",
+        "stale_and_dirty_copies",
+        "streams_through_evictions",
+        "stream_cycles_with_and_without_hint",
+        "irregular_streams_and_claims",
+        "flushed_hint_closes_the_window",
+        "reset_during_holds"
+      ],
+      "patch_sha256": "f96c3a1772083897d94a35c4ec79ad6423ec4c9bb2fffd29e95ac1190c6e7715",
+      "rtl_revision": "816a109e98801dbb7272e49db90393d74bf5ffe4",
+      "scope": "Source-identical cluster harness with a two-set L1D; aggregate counts span eleven tests and their resets."
+    },
+    "historical_rtl": {
+      "command": "python3 perf-modeling/tools/lookahead_validation.py --out model_validation.json",
+      "exit_code": 1,
+      "log_sha256": "a0e3a66d48aa34fdfcaea3903041d15fa7fcdb0df33dd3e033068f3fd2b71ee9",
+      "summary": ""
+    },
+    "perf_model_tests": {
+      "command": "python3 -m pytest tests/test_perf*.py tests/test_instruction_trace.py tests/test_calibration_trace.py -q -p no:cacheprovider",
+      "exit_code": 0,
+      "log_sha256": "c2599ab74f3bdc849ef9962bde0b0e56d2661e9aee95cd79f142ae09d61fd0b5",
+      "summary": "346 passed in 101.96s (0:01:41)"
+    },
+    "pre_commit_all_files": {
+      "command": "pre-commit run --all-files",
+      "exit_code": 0,
+      "log_sha256": "84c0a473ee2e70af2f2bedcdbb141af9faf300533c78d00c5864642a85cd3b2d",
+      "summary": ""
+    },
+    "public_text_check": {
+      "comparison_base": "origin/main",
+      "exit_code": 0,
+      "log_sha256": "fae79432c24b4548f6ba44015cb8e630f954ba7362c321005fec94627979062c"
+    },
+    "published_calibration": {
+      "command": "python3 perf-modeling/tools/board_calibration.py --data-set perf-modeling/results/vcu118_sync10i --out calibration.json",
+      "exit_code": 0,
+      "log_sha256": "8a2b7815b59ef9580b0edc12c20ed8f9a99359b40a185b22f55cfd3949a1c9d9",
+      "summary": ""
+    },
+    "published_residual_study": {
+      "command": "python3 perf-modeling/tools/residual_study.py --data-set perf-modeling/results/vcu118_sync10i --out residual_study.json",
+      "exit_code": 0,
+      "log_sha256": "3538c491485ed5284a4a60897671a645f8f28f5e465976aeff3c8cfdfa9e09a7",
+      "summary": ""
+    },
+    "traffic_witness": {
+      "absolute_errors": [
+        0.0
+      ],
+      "absolute_tolerance": 0.02,
+      "measured_reads_per_written_line": 0.0001220703125,
+      "passed": true
+    }
+  },
+  "default_adopted": false,
+  "distinct_capture_bodies": 36,
+  "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+  "remaining": {
+    "historical_rtl": [
+      {
+        "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+        "kernel": "copy_steady_h2",
+        "latency": 80,
+        "model": 1358767,
+        "passed": false,
+        "residual": 0.18390948814798347,
+        "rtl": 1147695
+      },
+      {
+        "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+        "kernel": "read_steady_h2",
+        "latency": 80,
+        "model": 838273,
+        "passed": false,
+        "residual": 0.156047274933804,
+        "rtl": 725120
+      },
+      {
+        "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+        "kernel": "copy_steady_h2",
+        "latency": 160,
+        "model": 1876851,
+        "passed": false,
+        "residual": 0.11865143224975871,
+        "rtl": 1677780
+      }
+    ],
+    "native_failed": [
+      "chase_l2",
+      "copy_clean",
+      "copy_dirty",
+      "copy_dma_h1",
+      "copy_dma_h2",
+      "copy_dmap_h1",
+      "copy_dmap_h2",
+      "copy_offset_h1",
+      "copy_offset_h2",
+      "copy_steady_h1",
+      "copy_steady_h2",
+      "one_bank",
+      "read_clean",
+      "read_dirty",
+      "read_dma_h1",
+      "read_dma_h2",
+      "read_dmap_h1",
+      "read_dmap_h2",
+      "read_steady_h1",
+      "read_steady_h2",
+      "refresh_samples",
+      "seven_banks",
+      "stride16",
+      "stride16_dma",
+      "stride16_dmap",
+      "stride32_dma",
+      "stride32_dmap"
+    ],
+    "pairs_failed": [
+      "copy_dma_h1/copy_steady_h1",
+      "copy_dma_h2/copy_steady_h2",
+      "read_dirty/read_clean",
+      "read_dma_h1/read_steady_h1",
+      "read_dma_h2/read_steady_h2",
+      "read_dmap_h1/read_steady_h1",
+      "read_dmap_h2/read_steady_h2"
+    ],
+    "published_budgets": {
+      "dram_chase": {
+        "after": 0.07527204475798488,
+        "before": 0.07527204475798488,
+        "ceiling": 0.05195989302326694,
+        "measured": 818.6,
+        "model": 880.2176958388865,
+        "passed": false,
+        "unit": "ns per load",
+        "within_ten_percent": true
+      },
+      "memset": {
+        "after": -0.33139664557646487,
+        "before": -0.33139664557646487,
+        "ceiling": 0.07996917641755226,
+        "measured": 97.6,
+        "model": 65.25568739173703,
+        "passed": false,
+        "unit": "MB/s",
+        "within_ten_percent": false
+      },
+      "sequential_write": {
+        "after": -0.33199022303678116,
+        "before": -0.33199022303678116,
+        "ceiling": 0.07904739833476145,
+        "measured": 97.7,
+        "model": 65.26455520930648,
+        "passed": false,
+        "unit": "MB/s",
+        "within_ten_percent": false
+      },
+      "stride_64": {
+        "after": -0.17084648041324357,
+        "before": -0.17084648041324357,
+        "ceiling": 0.061793659792200376,
+        "measured": 518.1,
+        "model": 429.58443849789853,
+        "passed": false,
+        "unit": "MB/s",
+        "within_ten_percent": false
+      }
+    }
+  },
+  "runtime": "frost"
+}

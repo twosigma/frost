@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_direction_payload_bmc]": {
+    "seconds": 0.83,
+    "source": "ci-46098319719"
+  }
+}

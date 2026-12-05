@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_withdraw_s0_cover]": {
+    "seconds": 276.0,
+    "peak_bytes": 13173346304,
+    "source": "local-eight-record-grant-refresh"
+  }
+}

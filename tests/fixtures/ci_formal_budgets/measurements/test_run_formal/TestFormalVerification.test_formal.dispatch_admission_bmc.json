@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_admission_bmc]": {
+    "seconds": 1.24,
+    "source": "ci-46098319719"
+  }
+}

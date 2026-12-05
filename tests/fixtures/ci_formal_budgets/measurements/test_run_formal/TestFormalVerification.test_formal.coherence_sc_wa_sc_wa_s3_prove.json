@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_s3_prove]": {
+    "seconds": 332.0,
+    "peak_bytes": 585920512,
+    "source": "local-eight-record-grant-refresh"
+  }
+}

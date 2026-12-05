@@ -1,0 +1,93 @@
+{
+  "configuration": {
+    "l2_data_cycles": 10
+  },
+  "fit": {
+    "parameters": {
+      "burst": 0.483398436,
+      "read_fixed": 35.41142555437402,
+      "read_to_write": 1.571044917,
+      "refresh_busy": 56.436767403,
+      "refresh_interval": 1256.8359335999999,
+      "row_activate": 2.296142571,
+      "row_precharge": 2.296142571,
+      "write_fixed": 21.5697021484375,
+      "write_to_read_other_group": 0.483398436,
+      "write_to_read_same_group": 1.20849609
+    },
+    "seed_observations": [
+      {
+        "iteration": 0,
+        "parameters": {
+          "burst": 0.483398436,
+          "read_fixed": 34.94745826666572,
+          "read_to_write": 1.571044917,
+          "refresh_busy": 56.436767403,
+          "refresh_interval": 1256.8359335999999,
+          "row_activate": 2.296142571,
+          "row_precharge": 2.296142571,
+          "write_fixed": 22.049072265625,
+          "write_to_read_other_group": 0.483398436,
+          "write_to_read_same_group": 1.20849609
+        },
+        "read_mean": 40.08190370780299,
+        "read_target": 41.00983828321958,
+        "write_mean": 29.9317626953125,
+        "write_target": 28.9730224609375
+      },
+      {
+        "iteration": 1,
+        "parameters": {
+          "burst": 0.483398436,
+          "read_fixed": 35.87539284208231,
+          "read_to_write": 1.571044917,
+          "refresh_busy": 56.436767403,
+          "refresh_interval": 1256.8359335999999,
+          "row_activate": 2.296142571,
+          "row_precharge": 2.296142571,
+          "write_fixed": 21.09033203125,
+          "write_to_read_other_group": 0.483398436,
+          "write_to_read_same_group": 1.20849609
+        },
+        "read_mean": 41.767878005288075,
+        "read_target": 41.00983828321958,
+        "write_mean": 28.6221923828125,
+        "write_target": 28.9730224609375
+      }
+    ]
+  },
+  "home_fit": {
+    "points": [
+      {
+        "l2_data_cycles": 6,
+        "model": 56425,
+        "residual": -0.12691290018103885,
+        "rtl": 64627
+      },
+      {
+        "l2_data_cycles": 8,
+        "model": 59869,
+        "residual": -0.07362247976851777,
+        "rtl": 64627
+      },
+      {
+        "l2_data_cycles": 10,
+        "model": 63570,
+        "residual": -0.016355393256688333,
+        "rtl": 64627
+      },
+      {
+        "l2_data_cycles": 12,
+        "model": 67382,
+        "residual": 0.042629241648227456,
+        "rtl": 64627
+      }
+    ],
+    "selected": {
+      "l2_data_cycles": 10,
+      "model": 63570,
+      "residual": -0.016355393256688333,
+      "rtl": 64627
+    }
+  }
+}

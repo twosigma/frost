@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_launch_squash_cover]": {
+    "seconds": 6.87,
+    "source": "ci-46098319719"
+  }
+}

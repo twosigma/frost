@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import hashlib
 import json
 from pathlib import Path
@@ -131,7 +130,9 @@ def study(directory: Path) -> dict[str, Any]:
     return {
         "data_set": manifest["name"],
         "sources": hashes,
-        "configuration": dataclasses.asdict(baseline),
+        "configuration": calibration.model.configuration_record(
+            baseline, include_null_write_latency=True
+        ),
         "fixed_latencies": {
             "l2_data_cycles": baseline.l2_data_cycles,
             "ddr.latency_cycles": baseline.ddr.latency_cycles,

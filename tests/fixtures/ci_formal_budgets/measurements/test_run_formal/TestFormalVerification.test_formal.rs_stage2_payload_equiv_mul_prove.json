@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_stage2_payload_equiv_mul_prove]": {
+    "seconds": 6.19,
+    "source": "ci-46098319719"
+  }
+}

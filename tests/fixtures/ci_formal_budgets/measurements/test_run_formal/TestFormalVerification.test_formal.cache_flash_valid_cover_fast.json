@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_flash_valid_cover_fast]": {
+    "seconds": 14.84,
+    "source": "ci-46807564232"
+  }
+}

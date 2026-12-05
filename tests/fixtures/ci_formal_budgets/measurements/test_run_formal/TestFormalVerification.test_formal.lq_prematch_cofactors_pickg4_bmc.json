@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_prematch_cofactors_pickg4_bmc]": {
+    "seconds": 31.37,
+    "source": "ci-46807564232"
+  }
+}

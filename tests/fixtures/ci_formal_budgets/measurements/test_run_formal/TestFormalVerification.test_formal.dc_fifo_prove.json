@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dc_fifo_prove]": {
+    "seconds": 1.15,
+    "source": "ci-46098319719"
+  }
+}

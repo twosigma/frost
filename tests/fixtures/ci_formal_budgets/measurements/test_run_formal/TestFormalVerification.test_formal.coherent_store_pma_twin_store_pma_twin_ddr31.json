@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_store_pma_twin_store_pma_twin_ddr31]": {
+    "seconds": 5.5,
+    "peak_bytes": 264105984,
+    "source": "local-eight-record-peak-refresh"
+  }
+}

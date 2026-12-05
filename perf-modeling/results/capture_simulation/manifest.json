@@ -1,0 +1,655 @@
+{
+  "revision": 4,
+  "framing": 2,
+  "base_commit": "5d65b43b9d3f8cdf828e4b6a920926fcbf397051",
+  "source_sha256": {
+    "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+    "sw/apps/copy_pair/copy_pair.c": "19b41b78fc5ec879bff185cf7b13a9f95c6b35de6f8236ff1aa5fa18f503f93c",
+    "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+    "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+    "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+    "perf-modeling/capture_workloads.py": "d6e3fd7a68c9dfd129f1a96cd8c07c018264f4c3712f0c945ad13179fcc3b133",
+    "perf-modeling/tools/capture_results.py": "8beaaedfbe58c5919529e900f4bd9c7c22f031210dc117ad4fcd3002b4dc773d"
+  },
+  "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+  "compiler": "riscv64-linux-gcc (toolchains.bootlin.com 2026.08-1) 16.2.0",
+  "settings": {
+    "shift": 3,
+    "l1_bytes": 16384,
+    "l2_bytes": 262144,
+    "ddr_bytes": 268435456,
+    "latencies": [
+      38,
+      80,
+      160
+    ],
+    "jitter": 0,
+    "reorder": false,
+    "random_seed": 1,
+    "perf_counters": true,
+    "runs_per_case": 1,
+    "periodic_schedule": {
+      "period": 131072,
+      "bytes": 2048,
+      "window_duty_strict_limit": 0.005,
+      "steady_duty_max": 0.004,
+      "minimum_interrupts": 1,
+      "maximum_refused_starts": 0,
+      "minimum_budget_headroom": 0.2
+    }
+  },
+  "completed_executions": 20,
+  "expected_executions": 30,
+  "windows": 64,
+  "expected_windows": 114,
+  "missing": [
+    "copy_pair_main_chases_L160",
+    "copy_pair_main_chases_L38",
+    "copy_pair_main_dma_cont_L160",
+    "copy_pair_main_dma_cont_L38",
+    "copy_pair_main_pairs_L160",
+    "copy_pair_main_pairs_L38",
+    "copy_pair_main_steady_L160",
+    "copy_pair_main_steady_L38",
+    "copy_pair_main_strides_L160",
+    "copy_pair_main_strides_L38"
+  ],
+  "artifacts": {
+    "copy_pair_main_chases_L80": {
+      "elf_sha256": "7168fada2c1255a016ea28cc6bcb58b30dceb5ff52a95f491b8701b381499716",
+      "disassembly_sha256": "e5143abf254c2445986278499779b5083af18a17fb8dfcaccab5c94ff0d5b71b",
+      "log_sha256": "4a237e2d86ad4d5abb697d2807aeda6035527c1d9610e2e5b789959800b9184d",
+      "sources": {
+        "sw/apps/copy_pair/copy_pair.c": "c20bc399feee1068ac2a6e472fc2451f6ec4c95b8a85a4e4ea32c8911c449a81",
+        "sw/apps/copy_pair/Makefile": "e0ea59d781b47ab713d49feebb83efba1164e89a6c304b01d73631eff487b282",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": true
+    },
+    "copy_pair_main_dma_cont_L80": {
+      "elf_sha256": "0cfe0b7c589ad5fe10324daa6c87e9ebefd4209eec56af8d604faaaf962cdec1",
+      "disassembly_sha256": "dab0ea06ff98e823ece18dccadc8e02cfd9b5a071a3e37fe67c0ff7f0032fef8",
+      "log_sha256": "87d63ad47037f4472f15e19d05e14224750e92eb516c5b5071dbc5eaa3c2eb5e",
+      "sources": {
+        "sw/apps/copy_pair/copy_pair.c": "c20bc399feee1068ac2a6e472fc2451f6ec4c95b8a85a4e4ea32c8911c449a81",
+        "sw/apps/copy_pair/Makefile": "e0ea59d781b47ab713d49feebb83efba1164e89a6c304b01d73631eff487b282",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": true
+    },
+    "copy_pair_main_dma_periodic_L160": {
+      "elf_sha256": "2a3cb0e474e49856ac3688188195d0ca918c5903b646ea415150080e02940618",
+      "disassembly_sha256": "157b30c03f8a6e3fe6fe7fea4dea70cdd82e8e9165d614fc0cd9dbc5cfead790",
+      "log_sha256": "7211f02a0608ee85841cabc0e066a19805f963b3e0ec816155a555ec86e4bbc6",
+      "sources": {
+        "sw/apps/copy_pair/copy_pair.c": "19b41b78fc5ec879bff185cf7b13a9f95c6b35de6f8236ff1aa5fa18f503f93c",
+        "sw/apps/copy_pair/Makefile": "e0ea59d781b47ab713d49feebb83efba1164e89a6c304b01d73631eff487b282",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "copy_pair_main_dma_periodic_L38": {
+      "elf_sha256": "04e74747b1abe11adfc2653efe5091c2568d39d530c07692abe8e3c03e6dec9a",
+      "disassembly_sha256": "157b30c03f8a6e3fe6fe7fea4dea70cdd82e8e9165d614fc0cd9dbc5cfead790",
+      "log_sha256": "793b8c268053c87689c8eb20d742970112eca82f4e88624dd0c225f8adc1b2be",
+      "sources": {
+        "sw/apps/copy_pair/copy_pair.c": "19b41b78fc5ec879bff185cf7b13a9f95c6b35de6f8236ff1aa5fa18f503f93c",
+        "sw/apps/copy_pair/Makefile": "e0ea59d781b47ab713d49feebb83efba1164e89a6c304b01d73631eff487b282",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "copy_pair_main_dma_periodic_L80": {
+      "elf_sha256": "818703558a1f2b69d3b29b047e87a5c1883726046488e09fb46ed7d02c68f2ce",
+      "disassembly_sha256": "157b30c03f8a6e3fe6fe7fea4dea70cdd82e8e9165d614fc0cd9dbc5cfead790",
+      "log_sha256": "c9825d404708a4e14eac640116de37cbbae80b9220726b349106e65f65dd7f6d",
+      "sources": {
+        "sw/apps/copy_pair/copy_pair.c": "19b41b78fc5ec879bff185cf7b13a9f95c6b35de6f8236ff1aa5fa18f503f93c",
+        "sw/apps/copy_pair/Makefile": "e0ea59d781b47ab713d49feebb83efba1164e89a6c304b01d73631eff487b282",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "copy_pair_main_pairs_L80": {
+      "elf_sha256": "87da3995907cc86eae227ae4a1497c75fb87b6511a46205906c39d7837df853e",
+      "disassembly_sha256": "667ff283e49a624c4c206674df164a1ae4f31072b0d168ff1f0a13d3c8ff5624",
+      "log_sha256": "2c04d612bd8027019d9c65d0d287292bbd3cfae5b56feb3cecff631946af948c",
+      "sources": {
+        "sw/apps/copy_pair/copy_pair.c": "c20bc399feee1068ac2a6e472fc2451f6ec4c95b8a85a4e4ea32c8911c449a81",
+        "sw/apps/copy_pair/Makefile": "e0ea59d781b47ab713d49feebb83efba1164e89a6c304b01d73631eff487b282",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": true
+    },
+    "copy_pair_main_steady_L80": {
+      "elf_sha256": "e84a1b0419c5287aad0dd0b7a2f8d8780982a30e67ab7fd5df0e0c5cc734b487",
+      "disassembly_sha256": "a83fbe4b2543e6e3c6682d3ca83963ca55ae4d7b83e420d72bf5c8ea14620da4",
+      "log_sha256": "67a0bfa166eeed6d8fefb0a8251441082788c893100fd8c1548aeab35293d445",
+      "sources": {
+        "sw/apps/copy_pair/copy_pair.c": "ad1e688cdc9b55a8a00748da921407cee80b2dd817688d9d3a77aa6e647865c8",
+        "sw/apps/copy_pair/Makefile": "e0ea59d781b47ab713d49feebb83efba1164e89a6c304b01d73631eff487b282",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": true
+    },
+    "copy_pair_main_strides_L80": {
+      "elf_sha256": "ac1c4730d38c24fb9b3d4ba7d3d84f47ff59e87fa9b1d7572a341d8e3f818807",
+      "disassembly_sha256": "dc514cbc6c2c2787573cebec8f100861f91d035999a15afa74257c9f7db81ffd",
+      "log_sha256": "aad123946f8347b4a85a3184e4cf00945ab2a4d803a4e4340e990cc7a700ca46",
+      "sources": {
+        "sw/apps/copy_pair/copy_pair.c": "19b41b78fc5ec879bff185cf7b13a9f95c6b35de6f8236ff1aa5fa18f503f93c",
+        "sw/apps/copy_pair/Makefile": "e0ea59d781b47ab713d49feebb83efba1164e89a6c304b01d73631eff487b282",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_banks_L160": {
+      "elf_sha256": "521bcf28e9c23d4c21e64bebc705bfc85e068871e318b4c2733644eb0883c5d7",
+      "disassembly_sha256": "6ec7c3032de35c62cf09a3ea5678377e0a9c7c68de1264a241d75738494bddaf",
+      "log_sha256": "5f904488a9e9c3a8cdca8b0daede9e9a13e56cf6609d01f19c41b9cb6a1cb38a",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_banks_L38": {
+      "elf_sha256": "3a0a1ee1e9ebc3b199cc325ac0f1dad64a441e308c230a9ef831f2facf5182f2",
+      "disassembly_sha256": "6ec7c3032de35c62cf09a3ea5678377e0a9c7c68de1264a241d75738494bddaf",
+      "log_sha256": "00ff0dc5f4680773e3ce4e0322de290324665fd7493cf9bea22b38a9b466df89",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_banks_L80": {
+      "elf_sha256": "c33f32bac4f5a392b21ae8b6a27c914335fd421ba61e14e92bb52b6e0317aad6",
+      "disassembly_sha256": "6ec7c3032de35c62cf09a3ea5678377e0a9c7c68de1264a241d75738494bddaf",
+      "log_sha256": "9444e35d8cf6ed70534a27a11717a1c35b1dd1beadb189108174906faa0b1e4c",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_chases_L160": {
+      "elf_sha256": "deea68e78d296bae7b63ee56fd8fe4803683793b6fb2fa4d5348851a74bdefbf",
+      "disassembly_sha256": "76b718c9fe9397b76a431975719032ca19eb98e57e9e1077900b9b8783f7e087",
+      "log_sha256": "37472ac27455ade5988576f9b9a4f233cb14af1c4b5ed74cecc487ba950003ab",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_chases_L38": {
+      "elf_sha256": "a7edbd85badf8c979a0b3cc4c8e22427084629329ef086b02d26a4e5872d909e",
+      "disassembly_sha256": "76b718c9fe9397b76a431975719032ca19eb98e57e9e1077900b9b8783f7e087",
+      "log_sha256": "a44cd522ed62b3e1f7c9067ad4d53698a2af989766e467f199ae12774ae26ee6",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_chases_L80": {
+      "elf_sha256": "655fe625b2d67b0f6dafff6b063ce1fac57ea37b8a8353e67e1cc4c71c1dba15",
+      "disassembly_sha256": "76b718c9fe9397b76a431975719032ca19eb98e57e9e1077900b9b8783f7e087",
+      "log_sha256": "7a217a4b031a25eb60f93cf5c2901bf4a4ef8f71e6235e342ee4921b5963b950",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_refresh_L160": {
+      "elf_sha256": "a6be86de4dd19da11fcd2f52a717ea6e28de2c09126bf5698fd5071fc381feb9",
+      "disassembly_sha256": "8cec7cb27d3c57f303573251744383a9d401615517193c76fd2aadc9aec3d2ca",
+      "log_sha256": "6ba1978a612734417443956acda19a4cadd22184520df0071f3d210c718307a8",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_refresh_L38": {
+      "elf_sha256": "15174936a9072aec77248d031658c47cbbbd59178f6d50524731c6ba0edbff38",
+      "disassembly_sha256": "8cec7cb27d3c57f303573251744383a9d401615517193c76fd2aadc9aec3d2ca",
+      "log_sha256": "75dcc21f38d7de7afc78d78f6299946b8a2e216b71b02e833848df0dd0fb1279",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_refresh_L80": {
+      "elf_sha256": "fe7f80e14ca5c0fd9e60855e81ce4682d5ee92b3fd6c01e4703e2a9eb8fbc0de",
+      "disassembly_sha256": "8cec7cb27d3c57f303573251744383a9d401615517193c76fd2aadc9aec3d2ca",
+      "log_sha256": "b6bca5a1cb08a84b59dc262ab8cd4d520b9d447452a05be11d21d02222cc1a82",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_rows_L160": {
+      "elf_sha256": "1e5387dac6e47fcde856c39040fa466df35bf7e9e11be00c8e21cf318d84822e",
+      "disassembly_sha256": "41b894d568c526643437726403fa49c39c53f4cdb2f62c510e3bee5cdbeffcf1",
+      "log_sha256": "de56fb936aa32419d0ae1e54b2fb541cb3f9317220462de956654bd6ed07685b",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_rows_L38": {
+      "elf_sha256": "498897f8878714a33f1e1c5bd6fe15f1d198cbeb1a25666e59efe138534d76c5",
+      "disassembly_sha256": "41b894d568c526643437726403fa49c39c53f4cdb2f62c510e3bee5cdbeffcf1",
+      "log_sha256": "6c7d4faf1ad22cab4a86320099aadeed7fcb6f393b778677dfdf64395b25b20f",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    },
+    "dram_timing_main_rows_L80": {
+      "elf_sha256": "a21da3a49633074736cace06bc715dbca77eb2147e635f441a9346e596bc35a7",
+      "disassembly_sha256": "41b894d568c526643437726403fa49c39c53f4cdb2f62c510e3bee5cdbeffcf1",
+      "log_sha256": "c4f4f3664461fdde27b25c707d6c1e31e651363b7e51322b9acc8f3d98b45c20",
+      "sources": {
+        "sw/apps/dram_timing/dram_timing.c": "2b5128d1b31faf5a45829b9873c2c13ab22dca9e10c046a6cd24c6b3ad6963c0",
+        "sw/apps/dram_timing/Makefile": "fc67b6279b4c50988a9dc091c869066807701f90ffac7ddc8369e01402b9c703",
+        "sw/lib/src/perf_capture.c": "b8cf2baf40463adae393113cb1adba0e4030a2c919f3f0859b52d69ddc8464f7",
+        "sw/lib/include/perf_capture.h": "898ac47656b5a998752f317aa6470d059113ca36cdc4f3ee56e7bb03104e6a9f",
+        "sw/common/common.mk": "139ef06fa115c6add0ca9fecf3349e65b9739289850459eb94ea34e3c2c82128",
+        "verif/cocotb_tests/capture_service.py": "65008a654a4016cbbdc71fc57a77971ba704090e0b84d9a56e07ca2a258103c2",
+        "verif/cocotb_tests/test_real_program.py": "c914721ec7118f01d8ad28e608eec8c8eaa43db2945cfa598b50608a2bb4f9fd",
+        "tests/test_run_cocotb.py": "b1d8fc1a75926018ad14c5dda73067aeba9cb302eb1f9abae038f71653a47291",
+        "hw/sim/frost_cocotb_visibility.vlt": "70cadf1675a169d463ec4bd3f4026776fff7bce19525799f2d0e686ccb8a67e3",
+        "hw/rtl/lib/cache/coherence_home.sv": "56b6539e07e8800c402ccc3d7ae224a39fd4bc4ccb5086f1cfb89307844da371",
+        "hw/rtl/lib/cache/cache_perf_pkg.sv": "597c4f77cae4d22f8bd0baf9bc67a717f9c9183ac0cb14f1ad6ba4a199403b69",
+        "hw/rtl/cpu_top/cpu_top.sv": "14b9cf25ecb50e5f84cdb0ddd7e87dd67449fea33dbfb747cbb28eef6060cc20",
+        "hw/rtl/cpu_top/frost_cluster_memory.sv": "6cea11d75aa97d3a0960be1ff13b5b3ebce34edf08f5186a9a780d4d5d7a93db",
+        "hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv": "a8e7e46ecdd819921668ed0a184d8b7edc1dff66a075812b358a2b4a62780e83"
+      },
+      "reused_identical_loaded_program": false
+    }
+  },
+  "supersedes": "Framing-1 captures are ineligible. Earlier framing-2 nonperiodic captures are reused only after saved-program equality checks; prior periodic schedules are retained separately in superseded_periodic.json.",
+  "failed": [],
+  "collection_faults": [
+    {
+      "case": "copy_pair_main_steady_L80",
+      "simulation_result": 0,
+      "wrapper_result": 127,
+      "measurements_collectable": false,
+      "replacement_collected": true,
+      "reason": "Editing an active wrapper shifted its read offset. A post-simulation shell fragment overwrote the UART log. The simulator XML passed; no PAIR measurements are accepted. A separate replacement execution is required.",
+      "resolution": "A separate replacement completed successfully; all eight windows were parsed and gate-checked.",
+      "replacement_log_sha256": "67a0bfa166eeed6d8fefb0a8251441082788c893100fd8c1548aeab35293d445"
+    }
+  ],
+  "source_parent": "558b4eb0d014b0aa742e842052a8f4897e273e96",
+  "source_identity": "Content hashes bind the revised source and observer; every saved copy ELF matches the current loaded bytes, entry and segments. Unloaded metadata may differ.",
+  "deferred_cases": [
+    {
+      "case": "copy_pair_main_chases_L160",
+      "windows": 3,
+      "representative": "copy_pair_main_chases_L80",
+      "reason": "All three copy chase windows are captured and gate-checked at L80, and the separate DRAM chase groups at all three settings. This extension checks the copy executable at another service setting; its model ratios and any fit using them remain unaccepted.",
+      "unit": "perfcapture-r4-sensitivity-chases-l160"
+    },
+    {
+      "case": "copy_pair_main_chases_L38",
+      "windows": 3,
+      "representative": "copy_pair_main_chases_L80",
+      "reason": "All three copy chase windows are captured and gate-checked at L80, and the separate DRAM chase groups at all three settings. This extension checks the copy executable at another service setting; its model ratios and any fit using them remain unaccepted.",
+      "unit": "perfcapture-r4-sensitivity-chases-l38"
+    },
+    {
+      "case": "copy_pair_main_dma_cont_L160",
+      "windows": 6,
+      "representative": "copy_pair_main_dma_cont_L80",
+      "reason": "All six continuous-DMA windows are captured and gate-checked at L80, including full-window overlap. This extension checks overlap and service sensitivity at another latency; no L80 result substitutes for its own overlap gate or model ratios.",
+      "unit": "perfcapture-r4-sensitivity-dma_cont-l160"
+    },
+    {
+      "case": "copy_pair_main_dma_cont_L38",
+      "windows": 6,
+      "representative": "copy_pair_main_dma_cont_L80",
+      "reason": "All six continuous-DMA windows are captured and gate-checked at L80, including full-window overlap. This extension checks overlap and service sensitivity at another latency; no L80 result substitutes for its own overlap gate or model ratios.",
+      "unit": "perfcapture-r4-sensitivity-dma_cont-l38"
+    },
+    {
+      "case": "copy_pair_main_pairs_L160",
+      "windows": 6,
+      "representative": "copy_pair_main_pairs_L80",
+      "reason": "Clean/dirty copy, write and read pairs are captured and gate-checked at L80, with identical loaded programs. This extension checks service sensitivity; its cycle/counter ratios and any fit using them remain unaccepted.",
+      "unit": "perfcapture-r4-sensitivity-pairs-l160"
+    },
+    {
+      "case": "copy_pair_main_pairs_L38",
+      "windows": 6,
+      "representative": "copy_pair_main_pairs_L80",
+      "reason": "Clean/dirty copy, write and read pairs are captured and gate-checked at L80, with identical loaded programs. This extension checks service sensitivity; its cycle/counter ratios and any fit using them remain unaccepted.",
+      "unit": "perfcapture-r4-sensitivity-pairs-l38"
+    },
+    {
+      "case": "copy_pair_main_steady_L160",
+      "windows": 8,
+      "representative": "copy_pair_main_steady_L80",
+      "reason": "All eight steady and offset windows are captured and gate-checked at L80, including drain boundaries and retained cache state. This extension checks service sensitivity of the long streams; its model ratios and any fit using them remain unaccepted.",
+      "unit": "perfcapture-r4-sensitivity-steady-l160"
+    },
+    {
+      "case": "copy_pair_main_steady_L38",
+      "windows": 8,
+      "representative": "copy_pair_main_steady_L80",
+      "reason": "All eight steady and offset windows are captured and gate-checked at L80, including drain boundaries and retained cache state. This extension checks service sensitivity of the long streams; its model ratios and any fit using them remain unaccepted.",
+      "unit": "perfcapture-r4-sensitivity-steady-l38"
+    },
+    {
+      "case": "copy_pair_main_strides_L160",
+      "windows": 2,
+      "representative": "copy_pair_main_strides_L80",
+      "reason": "Both stride windows are captured and gate-checked at L80 with observed boundaries and complete counters. This extension checks prefetch sensitivity at another service setting; its model ratios and any fit using them remain unaccepted.",
+      "unit": "perfcapture-r4-sensitivity-strides-l160"
+    },
+    {
+      "case": "copy_pair_main_strides_L38",
+      "windows": 2,
+      "representative": "copy_pair_main_strides_L80",
+      "reason": "Both stride windows are captured and gate-checked at L80 with observed boundaries and complete counters. This extension checks prefetch sensitivity at another service setting; its model ratios and any fit using them remain unaccepted.",
+      "unit": "perfcapture-r4-sensitivity-strides-l38"
+    }
+  ],
+  "acquisition_eligible": true,
+  "instruction_capture": {
+    "result": 0,
+    "trace_git_metadata": "unknown",
+    "source_parent": "cf4736435afcb4bbb718c3b8666f2e81b4126686",
+    "verified_source_files": 663,
+    "program_source_equivalence": "Saved ELF loaded bytes and segments match the current source build",
+    "source_inventory_sha256": "868222d430ad2fdff96b79577a1c8de0329f35027fea3e2b190aba51512dc636",
+    "instructions": 43019,
+    "ddr_load_store_instructions": 16384,
+    "payload_bytes": 65536,
+    "source_sha256": "dc49857c88fae2f2bed0e738735943f002f866a497e28a9d2b928ce1d1776e0c",
+    "artifacts": {
+      "copy_pair_instructions.jsonl.gz": "edb8c56fc7a98153cbc3f363365dfb1903f869ec8211ad99ff1f8e9ea80227c6",
+      "copy_pair.jsonl": "e6d7438e291d8f99a75026dba722836263436577f97bfb8fea17c89b0cd61e7b",
+      "copy_pair.elf": "3827d2fd539c081dac71037fdb170a945be9c9c471c80003256025f4f48fe3d2",
+      "copy_pair.S": "e732ae55b9270b46328a4ddeddebc71f2291e4a47e49acf52e387fc13eec9046",
+      "copy_pair.sha256": "db7162f1e1d92d24dda9236e0c3f442f2d0b75b95a3b551695388007b08b828a"
+    }
+  },
+  "program_equivalence_sha256": "d72a4f23d5dbdc1909063d0b740f3dce40e93f5ffbbbf114c07c232eccf0eab2",
+  "periodic_qualification": [
+    {
+      "latency": 160,
+      "gates": {
+        "exit_code": 0,
+        "failed": [],
+        "repeat": [],
+        "unmeasured": []
+      },
+      "windows": 6,
+      "minimum_observed_interrupts": 2,
+      "worst_kernel": "copy_dmap_h1",
+      "maximum_cycles_per_interrupt": 406.0,
+      "maximum_steady_duty": 0.0030975341796875,
+      "minimum_budget_headroom": 0.3804931640625
+    },
+    {
+      "latency": 38,
+      "gates": {
+        "exit_code": 0,
+        "failed": [],
+        "repeat": [],
+        "unmeasured": []
+      },
+      "windows": 6,
+      "minimum_observed_interrupts": 1,
+      "worst_kernel": "copy_dmap_h1",
+      "maximum_cycles_per_interrupt": 286.6,
+      "maximum_steady_duty": 0.00218658447265625,
+      "minimum_budget_headroom": 0.56268310546875
+    },
+    {
+      "latency": 80,
+      "gates": {
+        "exit_code": 0,
+        "failed": [],
+        "repeat": [],
+        "unmeasured": []
+      },
+      "windows": 6,
+      "minimum_observed_interrupts": 2,
+      "worst_kernel": "copy_dmap_h1",
+      "maximum_cycles_per_interrupt": 326.1666666666667,
+      "maximum_steady_duty": 0.0024884541829427085,
+      "minimum_budget_headroom": 0.5023091634114583
+    }
+  ]
+}

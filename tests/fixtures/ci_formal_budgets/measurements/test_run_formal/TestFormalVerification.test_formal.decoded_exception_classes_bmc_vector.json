@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[decoded_exception_classes_bmc_vector]": {
+    "seconds": 7,
+    "source": "local-decoded-exceptions"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_general_cover]": {
+    "seconds": 431.0,
+    "peak_bytes": 4697075712,
+    "source": "local-eight-record-grant-port"
+  }
+}

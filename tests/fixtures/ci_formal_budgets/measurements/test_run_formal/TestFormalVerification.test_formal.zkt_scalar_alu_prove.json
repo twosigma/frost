@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_scalar_alu_prove]": {
+    "seconds": 8,
+    "source": "recorded-local"
+  }
+}

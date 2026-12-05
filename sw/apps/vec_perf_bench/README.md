@@ -23,13 +23,20 @@ spill are superseded. Retain the corrected historical counts and workload
 coverage when adding future cases. A new workload must pass without adding
 an exception. The baseline stores only the per-width counts consumed by the gate.
 
-The list currently retains 105 pairs: 39, 34 and 32 at the three widths.
+The CI roster also includes 24 short string workloads: lengths 16, 32 and 64
+for length, copy, search (miss, first and last hit), and comparison (equal,
+first and last mismatch). Their admission measurements are appended to the
+baseline without rewriting the original 53 rows. New baseline rows must
+strictly beat scalar at every width; they cannot enlarge the exception list.
+
+The list currently retains 104 pairs: 39, 33 and 32 at the three widths.
 After a later main merge, `memset_256` at VLEN 512 measured 150 vector cycles
-against 152 scalar cycles and left the list. The single-group SHA-256 transfer
-path also removes `sha256_block_64` at all three widths. The historical
-baseline is unchanged. The string front ends remove `memcmp_first_256`,
-`strlen_empty`, and `strcpy_empty` at all three widths by checking the first
-byte before vector configuration.
+against 152 scalar cycles and left the list. The updated core also recovers
+`memset_256` at VLEN 256. The single-group SHA-256 transfer path removes
+`sha256_block_64` at all three widths. The historical baseline is unchanged.
+The string front ends remove `memcmp_first_256`, `strlen_empty`, and
+`strcpy_empty` at all three widths by checking the first byte before vector
+configuration.
 
 The fast suite compares the list with the PR base or push predecessor. CI
 fetches that history and supplies `FROST_VEC_PERF_BASE`; local checks default
@@ -41,7 +48,10 @@ All widths run in the Vector programs, scalar comparisons CI shard. This shard
 runs on the BRAM matrix axis, with the program forced into cached DDR. The
 DDR axis skips the duplicate. The shard uses the normal simulator build with
 coverage collection disabled to bound its runtime.
-Each run has a two-million-cycle limit. The comparisons pin DDR latency to
+The per-width cycle limits allow 2.2 times the measured 77-row runs. The CI wall allowances in
+`tests/fixtures/ci_real_program_budgets.json` also cover at least 2.2 times
+the measured container runs, including fresh simulator builds.
+The comparisons pin DDR latency to
 80 cycles, jitter and response reordering to zero, and the cocotb seed to 1.
 For comparable cycle counts the performance entries use default zero register
 initialization, matching the archived measurements. They disable startup sweeps
@@ -71,14 +81,25 @@ callback slots remain allocated; weak callback aliases redirect dispatch to
 the new entries. All other code and data retain their original addresses,
 including the global pointer, stack top, and heap bounds. The appended code
 uses the bottom of the DDR stack reservation; a linker assertion leaves at
-least 64 KiB for the stack. The comparison, empty-length, and copy return paths each fit within one
-64-byte fetch line.
+least 64 KiB for the stack. The comparison, first-character search,
+empty-length, and copy return paths each fit within one 64-byte fetch line.
+The short workload runner and its names follow the string code in that
+section. The original workload function delegates its final return to the
+new runner, preserving its address and size as well.
+The length callback publishes zero before reading the separate input buffer.
+The search callback computes its independent output address alongside the
+input load and keeps its first-hit store and return in the same fetch line. An untimed empty search also
+checks the callback's immediate-NUL path. The short cases are unrolled in the
+same order as the earlier scratch measurements.
 
 Compare a reference image and a candidate with
 `python3 sw/apps/vec_perf_bench/check_layout.py main.elf candidate.elf` inside
 the repository container. It checks every original non-string symbol's address
 and size, the retained string slots, and the bytes of every non-string function
-except `bench_workloads`, whose string function-pointer relocations change.
+except string entries, their retained callback aliases, and `bench_workloads`,
+whose string callback relocations and final delegation change. Retained string slots still
+have to keep their reference addresses and sizes. The checker accepts a
+reference that already contains the appended string section as well.
 
 Scalar C is compiled at `-O2`, with automatic vectorization disabled and no
 forced loop unrolling. Its inputs and accumulators are ordinary objects, not volatile
@@ -107,7 +128,9 @@ included. Values below 1 win; equality does not meet the strict goal.
 Inputs are deterministic. Dots and elementwise operations use 64 elements;
 GEMV uses 8 by 64, GEMM uses 8 by 8 by 8, and ordinary byte/string workloads
 use 256 bytes (255 characters plus NUL). Empty strings, an 8-byte copy, and
-first/last mismatches expose startup and early-exit costs. Crypto uses one
+first/last mismatches expose startup and early-exit costs. Short cases contain
+16, 32 or 64 nonzero characters followed by NUL in the same aligned buffers;
+`memcmp` compares exactly the named number of bytes. Crypto uses one
 block or 64 bytes, with key expansion measured separately. Working sets are
 warm and fit in cache. These cases do not establish streaming DDR, multi-hart,
 page-boundary or all-input performance.
@@ -129,7 +152,7 @@ crypto operand, arithmetic and writeback states are recorded. `sscratch`
 contains twice the row ID for scalar samples, twice the ID plus one for vector
 samples, and zero otherwise.
 Set `FROST_VEC_PERF_TRACE_MARKERS` to a comma-separated list to restrict the
-recording to selected windows, for example `104,105` for SHA-256.
+recording to selected windows, for example `152,153` for SHA-256.
 The markers enclose the counter reads and contribute a small number of extra
 trace cycles, excluded from printed kernel cycles and counted per window.
 Stage occupancy can overlap; do not sum raw occupancies as if they were disjoint latency.

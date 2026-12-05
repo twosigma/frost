@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv4_data0_bmc]": {
+    "seconds": 1111.92,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_address_class_prove]": {
+    "seconds": 10.65,
+    "source": "ci-46749865194"
+  }
+}

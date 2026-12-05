@@ -1,0 +1,115 @@
+{
+  "complete_engine_visits": 340,
+  "log_sha256": "0405999cfcc7d5a6383e675629d0c10fb9ba1266b2de1fce6d01326a17d34fa6",
+  "opcode_map": {
+    "7": "DMARead",
+    "8": "DMAWrite"
+  },
+  "passed_tests": 11,
+  "patch_sha256": "42ddf0332a2ec6cdb9883f59c4edf8b2f95c5411ace2edd6a070111b3cba55b3",
+  "probe_handshakes": 343,
+  "resident_read_decisions": 328,
+  "resident_write_decisions": 15,
+  "rtl_revision": "816a109e98801dbb7272e49db90393d74bf5ffe4",
+  "scope": "Component pressure harness, not the integrated CPU admission interface. The harness leaves i_cut_admit_clean at its default zero. Stage observations establish mandatory probes and post-reply stages; they do not validate the adapter assumption of a clean CPU admission cut for disjoint buffers.",
+  "stage_ranges": {
+    "D_P": {
+      "7": {
+        "counts": {
+          "2": 322
+        },
+        "max": 2,
+        "min": 2
+      },
+      "8": {
+        "counts": {
+          "2": 14
+        },
+        "max": 2,
+        "min": 2
+      }
+    },
+    "I_G": {
+      "7": {
+        "counts": {
+          "2": 57
+        },
+        "max": 2,
+        "min": 2
+      },
+      "8": {
+        "counts": {
+          "2": 15
+        },
+        "max": 2,
+        "min": 2
+      }
+    },
+    "P_R": {
+      "7": {
+        "counts": {
+          "3": 266,
+          "6": 57
+        },
+        "max": 6,
+        "min": 3
+      },
+      "8": {
+        "counts": {
+          "7": 14
+        },
+        "max": 7,
+        "min": 7
+      }
+    },
+    "R_G": {
+      "7": {
+        "counts": {
+          "2": 267,
+          "7": 57
+        },
+        "max": 7,
+        "min": 2
+      },
+      "8": {
+        "counts": {
+          "7": 15
+        },
+        "max": 7,
+        "min": 7
+      }
+    },
+    "R_W": {
+      "7": {
+        "counts": {
+          "2": 56
+        },
+        "max": 2,
+        "min": 2
+      },
+      "8": {
+        "counts": {
+          "2": 15
+        },
+        "max": 2,
+        "min": 2
+      }
+    },
+    "W_I": {
+      "7": {
+        "counts": {
+          "3": 56
+        },
+        "max": 3,
+        "min": 3
+      },
+      "8": {
+        "counts": {
+          "3": 15
+        },
+        "max": 3,
+        "min": 3
+      }
+    }
+  }
+}

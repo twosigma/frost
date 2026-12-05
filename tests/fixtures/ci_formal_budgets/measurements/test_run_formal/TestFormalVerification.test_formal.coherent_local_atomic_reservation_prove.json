@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_reservation_prove]": {
+    "seconds": 3.33,
+    "source": "ci-46749865194"
+  }
+}

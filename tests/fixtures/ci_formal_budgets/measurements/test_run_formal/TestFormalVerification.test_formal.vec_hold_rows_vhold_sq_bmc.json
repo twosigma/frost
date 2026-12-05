@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_rows_vhold_sq_bmc]": {
+    "seconds": 206.63,
+    "source": "ci-46749865194"
+  }
+}

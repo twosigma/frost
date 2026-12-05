@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[trap_unit_bmc]": {
+    "seconds": 121.57,
+    "source": "ci-46098319719"
+  }
+}

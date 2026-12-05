@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_other_home_id]": {
+    "seconds": 5247.93,
+    "source": "ci-46749865194"
+  }
+}

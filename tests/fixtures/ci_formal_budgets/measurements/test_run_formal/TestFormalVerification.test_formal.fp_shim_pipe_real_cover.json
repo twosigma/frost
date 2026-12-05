@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_pipe_real_cover]": {
+    "seconds": 41.24,
+    "source": "local-current"
+  }
+}

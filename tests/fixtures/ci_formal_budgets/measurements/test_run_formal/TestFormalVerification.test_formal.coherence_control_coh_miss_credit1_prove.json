@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_miss_credit1_prove]": {
+    "seconds": 1.03,
+    "source": "ci-46749865194"
+  }
+}

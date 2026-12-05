@@ -1,0 +1,29 @@
+{
+  "ddr": {
+    "channels": 1,
+    "controller": "ddr4",
+    "cycles_per_line": 1,
+    "id_bits": 5,
+    "interleave_bytes": 64,
+    "jitter_seed": 44257,
+    "latency_cycles": 41,
+    "latency_jitter": 0,
+    "line_bytes": 64,
+    "num_slots": 8,
+    "reorder": false,
+    "service": {
+      "burst": 0.483398436,
+      "read_fixed": 35.229924601290335,
+      "read_to_write": 1.571044917,
+      "refresh_busy": 56.436767403,
+      "refresh_interval": 1256.8359335999999,
+      "row_activate": 2.296142571,
+      "row_precharge": 2.296142571,
+      "write_fixed": 21.99749755859375,
+      "write_to_read_other_group": 0.483398436,
+      "write_to_read_same_group": 1.20849609
+    },
+    "write_latency_cycles": 29
+  },
+  "name": "ddr4_service_experiment"
+}

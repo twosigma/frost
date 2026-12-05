@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover_backing]": {
+    "seconds": 247.707,
+    "source": "local-complete-fetch-windows-composed"
+  }
+}

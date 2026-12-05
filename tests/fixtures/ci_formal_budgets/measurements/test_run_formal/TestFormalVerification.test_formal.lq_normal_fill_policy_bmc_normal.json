@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_normal_fill_policy_bmc_normal]": {
+    "seconds": 10.75,
+    "source": "ci-46098319719"
+  }
+}

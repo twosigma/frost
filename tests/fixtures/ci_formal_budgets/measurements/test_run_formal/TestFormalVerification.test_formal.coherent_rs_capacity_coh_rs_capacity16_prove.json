@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_rs_capacity_coh_rs_capacity16_prove]": {
+    "seconds": 0.95,
+    "source": "ci-46098319719"
+  }
+}

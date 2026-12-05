@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_data_bmc]": {
+    "seconds": 3923,
+    "source": "recorded-batch68-sby"
+  }
+}

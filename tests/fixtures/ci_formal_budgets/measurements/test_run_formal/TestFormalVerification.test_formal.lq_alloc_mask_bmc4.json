@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_alloc_mask_bmc4]": {
+    "seconds": 6.16,
+    "source": "ci-46098319719"
+  }
+}

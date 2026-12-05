@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_link_value_ram_prove_narrow_oh]": {
+    "seconds": 21.77,
+    "source": "ci-46098319719"
+  }
+}

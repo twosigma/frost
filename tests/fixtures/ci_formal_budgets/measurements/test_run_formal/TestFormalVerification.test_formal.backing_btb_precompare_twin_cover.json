@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[backing_btb_precompare_twin_cover]": {
+    "seconds": 2.4,
+    "source": "ci-46807564232"
+  }
+}

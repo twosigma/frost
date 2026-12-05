@@ -53,9 +53,15 @@ bulk:
 
 static inline __attribute__((always_inline)) char *strchr_rvv(const char *s, int c)
 {
-    unsigned char first = *(const unsigned char *) s;
-    if (first == (unsigned char) c)
-        return (char *) s;
+    /* Keep a first-byte hit on the fallthrough path; compare full registers. */
+    unsigned long first = *(const unsigned char *) s;
+    __asm__ goto("bne %0, %1, %l[bulk]"
+                 :
+                 : "r"(first), "r"((unsigned long) (unsigned char) c)
+                 : "memory"
+                 : bulk);
+    return (char *) s;
+bulk:
     return first ? strchr_rvv_bulk(s, (unsigned char) c) : NULL;
 }
 

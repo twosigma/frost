@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[immu_successor_bmc]": {
+    "seconds": 6.79,
+    "source": "ci-46807564232"
+  }
+}

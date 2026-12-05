@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_completions_coh_completions_partition_cover]": {
+    "seconds": 10.88,
+    "source": "ci-46749865194"
+  }
+}

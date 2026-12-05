@@ -1,0 +1,29 @@
+[tasks]
+bmc
+bmc_vector
+
+[options]
+mode bmc
+depth 1
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv riscv_pkg.sv
+read_verilog -formal -D SYNTHESIS -D ROB_ALLOC_LEGALITY_LOCAL_PROOF -sv reorder_buffer.sv
+bmc_vector: chparam -set VECTOR 1 reorder_buffer
+delete t:sdp_dist_ram t:mwp_dist_ram t:mwp_dist_ram_ohread t:rob_serializer
+hierarchy -top reorder_buffer
+script free_undefined.ys
+prep -top reorder_buffer
+select -assert-count 2 t:$check r:FLAVOR=assert %i
+select -assert-none t:$assume
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-none a:init=*
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv
+rob_alloc_legality_reference.svh
+free_undefined.ys

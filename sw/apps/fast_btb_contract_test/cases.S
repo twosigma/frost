@@ -273,7 +273,11 @@ fbc_ms_itt_scrub:
     li   a2, 0
     j    fbc_ms_loop
 
-    .balign 16
+    /* Line-aligned: bne (+0x0C) and fbc_ms_jalr (+0x10) share one fetch
+     * window inside a 32-byte line, so a front end that realigns fetch at
+     * the line boundary predicts the jalr in the same window as the base
+     * does. At +0x1C/+0x20 the jalr would open the next line instead. */
+    .balign 32
     nop
 fbc_ms_loop:                    /* +0x04: PC[3:2] == 2'b01 */
     divu t1, s4, s5

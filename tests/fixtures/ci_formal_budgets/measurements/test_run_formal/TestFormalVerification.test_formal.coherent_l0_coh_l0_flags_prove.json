@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_l0_coh_l0_flags_prove]": {
+    "seconds": 8.23,
+    "source": "ci-46098319719"
+  }
+}

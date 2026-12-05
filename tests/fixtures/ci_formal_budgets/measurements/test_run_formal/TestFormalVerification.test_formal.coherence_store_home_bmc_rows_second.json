@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_bmc_rows_second]": {
+    "seconds": 143.96,
+    "source": "ci-46098319719"
+  }
+}

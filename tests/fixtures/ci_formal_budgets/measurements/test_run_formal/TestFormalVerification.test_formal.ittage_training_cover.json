@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[ittage_training_cover]": {
+    "seconds": 1.71,
+    "source": "ci-46098319719"
+  }
+}

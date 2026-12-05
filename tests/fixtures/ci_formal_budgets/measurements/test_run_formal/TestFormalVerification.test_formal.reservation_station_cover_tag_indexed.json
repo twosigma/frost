@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[reservation_station_cover_tag_indexed]": {
+    "seconds": 24.66,
+    "source": "ci-46807564232"
+  }
+}

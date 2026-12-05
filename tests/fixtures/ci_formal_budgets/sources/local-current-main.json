@@ -1,0 +1,5 @@
+{
+  "local-current-main": {
+    "description": "Successful pytest call durations from single-task invocations in the pinned frost image (frost:toolchain-linux) on 2026-12-03, using the merged proof models at 79787e6877063a8c1a66c9d1bca7daae79f4f837 (unchanged from main c623d50f2d5009fdfe91ee871d4303d720a713c3). No reuse markers were enabled; at most two tasks ran concurrently across separate containers."
+  }
+}

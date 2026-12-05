@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_capture_bmc]": {
+    "seconds": 6.38,
+    "source": "ci-46807564232"
+  }
+}

@@ -21,6 +21,7 @@
 
 module frost_cluster_memory #(
     parameter int unsigned ENABLE_CACHED_TIER = 1,
+    parameter bit PERF_COUNTERS = 1'b0,
     parameter bit ENABLE_COHERENCE = 1'b0,
     parameter int unsigned L2_CACHE_BYTES = 2 * 1024 * 1024,
     parameter int unsigned L2_WAYS = 4,
@@ -398,7 +399,20 @@ module frost_cluster_memory #(
                 0);
     end
 `endif
+    cache_perf_pkg::cache_write_perf_events_t home_write_perf_events;
+    logic pf_pause_q;
+    always_comb begin
+      o_l2_write_perf_events = home_write_perf_events;
+      o_l2_write_perf_events.prefetch_pause = 1'b0;
+      if (PERF_COUNTERS) o_l2_write_perf_events.prefetch_pause = pf_pause_q;
+    end
+    if (PERF_COUNTERS) begin : gen_pause_perf
+      always_ff @(posedge i_clk) pf_pause_q <= !i_rst && pf_pause;
+    end else begin : gen_no_pause_perf
+      assign pf_pause_q = 1'b0;
+    end
     coherence_home #(
+        .PERF_COUNTERS(PERF_COUNTERS),
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
         .LINE_BYTES(L2_LINE_BYTES),
         .CACHE_BYTES(L2_CACHE_BYTES),
@@ -453,7 +467,7 @@ module frost_cluster_memory #(
         .i_mem_resp_data(down_resp_rdata),
         .i_mem_resp_error(down_resp_error),
         .o_perf_events(o_l2_perf_events),
-        .o_write_perf_events(o_l2_write_perf_events),
+        .o_write_perf_events(home_write_perf_events),
         .o_fatal(o_cache_fatal),
         .o_fatal_addr(o_cache_fatal_addr)
     );

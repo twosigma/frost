@@ -73,7 +73,7 @@ AGGREGATOR = (
 )
 # The cache block: global indices 106 up to the counter count.
 FIRST_CACHE_INDEX = 106
-CACHE_INDICES = list(range(FIRST_CACHE_INDEX, 134))
+CACHE_INDICES = list(range(FIRST_CACHE_INDEX, 141))
 L2_ACCESS = 114
 L2_WRITE_FILL = 130
 L2_WRITE_FILL_CYCLES_SUM = 131

@@ -1,0 +1,3705 @@
+{
+  "accepted_for_pipeline": false,
+  "accepted_windows": 190,
+  "boundary_controls": {
+    "read": [
+      {
+        "extra_slot_cycles": 1.0,
+        "fills": 2036,
+        "kernel": "dram_timing/chase_dram",
+        "latency": 160,
+        "offset": 12.00049115913555,
+        "slot_cycles": 350193
+      },
+      {
+        "extra_slot_cycles": 1.0,
+        "fills": 2036,
+        "kernel": "dram_timing/chase_dram",
+        "latency": 38,
+        "offset": 12.000491159135557,
+        "slot_cycles": 101801
+      },
+      {
+        "extra_slot_cycles": 1.0,
+        "fills": 2036,
+        "kernel": "dram_timing/chase_dram",
+        "latency": 80,
+        "offset": 12.000491159135564,
+        "slot_cycles": 187313
+      },
+      {
+        "extra_slot_cycles": 0.0,
+        "fills": 2036,
+        "kernel": "dram_timing/refresh_samples",
+        "latency": 160,
+        "offset": 12.0,
+        "slot_cycles": 350192
+      },
+      {
+        "extra_slot_cycles": 0.0,
+        "fills": 2036,
+        "kernel": "dram_timing/refresh_samples",
+        "latency": 38,
+        "offset": 12.0,
+        "slot_cycles": 101800
+      },
+      {
+        "extra_slot_cycles": 0.0,
+        "fills": 2036,
+        "kernel": "dram_timing/refresh_samples",
+        "latency": 80,
+        "offset": 12.0,
+        "slot_cycles": 187312
+      },
+      {
+        "extra_slot_cycles": 0.0,
+        "fills": 2048,
+        "kernel": "dram_timing/row_hits",
+        "latency": 160,
+        "offset": 12.0,
+        "slot_cycles": 352256
+      },
+      {
+        "extra_slot_cycles": 0.0,
+        "fills": 2048,
+        "kernel": "dram_timing/row_conflicts",
+        "latency": 160,
+        "offset": 12.0,
+        "slot_cycles": 352256
+      },
+      {
+        "extra_slot_cycles": 0.0,
+        "fills": 2048,
+        "kernel": "dram_timing/row_hits",
+        "latency": 38,
+        "offset": 12.0,
+        "slot_cycles": 102400
+      },
+      {
+        "extra_slot_cycles": 0.0,
+        "fills": 2048,
+        "kernel": "dram_timing/row_conflicts",
+        "latency": 38,
+        "offset": 12.0,
+        "slot_cycles": 102400
+      },
+      {
+        "extra_slot_cycles": 1.0,
+        "fills": 2048,
+        "kernel": "dram_timing/row_hits",
+        "latency": 80,
+        "offset": 12.00048828125,
+        "slot_cycles": 188417
+      },
+      {
+        "extra_slot_cycles": 0.0,
+        "fills": 2048,
+        "kernel": "dram_timing/row_conflicts",
+        "latency": 80,
+        "offset": 12.0,
+        "slot_cycles": 188416
+      }
+    ],
+    "read_offset": 12.0,
+    "write": [
+      {
+        "kernel": "copy_pair/read_dirty",
+        "latency": 80,
+        "offset": 5.0
+      }
+    ],
+    "write_offset": 5.0
+  },
+  "calibration": {
+    "application_cycles_used_to_fit": false,
+    "nearest_integer_read_parameter": 41,
+    "nearest_integer_write_parameter": 29,
+    "read_counter_cycles": 53.00983828321958,
+    "read_parameter_cycles": 41.00983828321958,
+    "read_source": "copy_pair/chase_dram: pc[120] / (hpm5 + hpm6)",
+    "scope": "Behavioral RTL endpoint parameters; not a pipeline configuration.",
+    "write_counter_cycles": 33.9730224609375,
+    "write_parameter_cycles": 28.9730224609375,
+    "write_source": "copy_pair/read_dirty: pc[134] / pc[117]"
+  },
+  "copy_pairs": {
+    "copy_clean:copy_dirty": {
+      "cycle_ratio": 1.0395849817951421,
+      "prefetch_share_change": -0.44016546459198913
+    },
+    "copy_offset_h1:copy_offset_h2": {
+      "cycle_ratio": 1.0046470322398953,
+      "prefetch_share_change": -0.07566314947467126
+    },
+    "copy_steady_h1:copy_offset_h1": {
+      "cycle_ratio": 1.0032498077002279,
+      "prefetch_share_change": -0.0040371610031793015
+    },
+    "copy_steady_h1:copy_steady_h2": {
+      "cycle_ratio": 1.0039049847589954,
+      "prefetch_share_change": -0.07271404838953796
+    },
+    "copy_steady_h2:copy_offset_h2": {
+      "cycle_ratio": 1.0039913708997532,
+      "prefetch_share_change": -0.0069862620883126
+    },
+    "read_clean:read_dirty": {
+      "cycle_ratio": 1.1660701328799317,
+      "prefetch_share_change": -0.39501953125
+    },
+    "read_steady_h1:read_steady_h2": {
+      "cycle_ratio": 0.9982531368974615,
+      "prefetch_share_change": -0.0001068115234375
+    },
+    "write_clean:write_dirty": {
+      "cycle_ratio": 1.0219186522935022,
+      "prefetch_share_change": 0.0
+    },
+    "write_steady_h1:write_steady_h2": {
+      "cycle_ratio": 1.0059493498235674,
+      "prefetch_share_change": 0.0
+    }
+  },
+  "ddr_configuration_cpu_cycles": {
+    "trcd_clocks": 2.296142571,
+    "trefi_clocks": 1256.8359335999999,
+    "trfc_clocks": 56.436767403,
+    "trp_clocks": 2.296142571
+  },
+  "default_configuration_changed": false,
+  "dma": {
+    "copy_dma_h1": {
+      "cycle_increase": 0.23309250226020795,
+      "dma_accepted": 91024,
+      "handler_duty_upper_bound": null,
+      "pause_to_cycle_bracket_ratio": 1.0000373387178876,
+      "prefetch_share": 0.0,
+      "reference": "copy_steady_h1"
+    },
+    "copy_dma_h2": {
+      "cycle_increase": 0.2344627647015196,
+      "dma_accepted": 91612,
+      "handler_duty_upper_bound": null,
+      "pause_to_cycle_bracket_ratio": 1.0000372209555142,
+      "prefetch_share": 0.0,
+      "reference": "copy_steady_h2"
+    },
+    "copy_dmap_h1": {
+      "cycle_increase": 0.00900845975121256,
+      "dma_accepted": 5376,
+      "handler_duty_upper_bound": 0.002173575780919824,
+      "pause_to_cycle_bracket_ratio": 0.09369156063363869,
+      "prefetch_share": 0.33983053070647185,
+      "reference": "copy_steady_h1"
+    },
+    "copy_dmap_h2": {
+      "cycle_increase": 0.010646999789682754,
+      "dma_accepted": 5432,
+      "handler_duty_upper_bound": 0.0021896550012691597,
+      "pause_to_cycle_bracket_ratio": 0.09459053108905667,
+      "prefetch_share": 0.26987170298165136,
+      "reference": "copy_steady_h2"
+    },
+    "read_dma_h1": {
+      "cycle_increase": 0.30407354543889853,
+      "dma_accepted": 54928,
+      "handler_duty_upper_bound": null,
+      "pause_to_cycle_bracket_ratio": 1.0000668743746728,
+      "prefetch_share": 0.0,
+      "reference": "read_steady_h1"
+    },
+    "read_dma_h2": {
+      "cycle_increase": 0.3087551890411515,
+      "dma_accepted": 54975,
+      "handler_duty_upper_bound": null,
+      "pause_to_cycle_bracket_ratio": 1.0000663401143641,
+      "prefetch_share": 0.0,
+      "reference": "read_steady_h2"
+    },
+    "read_dmap_h1": {
+      "cycle_increase": 0.08198658168377171,
+      "dma_accepted": 3072,
+      "handler_duty_upper_bound": 0.0016455485333677548,
+      "pause_to_cycle_bracket_ratio": 0.08677385775587691,
+      "prefetch_share": 0.6644123134328358,
+      "reference": "read_steady_h1"
+    },
+    "read_dmap_h2": {
+      "cycle_increase": 0.08279296170398709,
+      "dma_accepted": 3072,
+      "handler_duty_upper_bound": 0.0016435652357184,
+      "pause_to_cycle_bracket_ratio": 0.0869329556433739,
+      "prefetch_share": 0.6716126399253731,
+      "reference": "read_steady_h2"
+    },
+    "stride16_dma": {
+      "cycle_increase": 0.21706310970089948,
+      "dma_accepted": 43991,
+      "handler_duty_upper_bound": null,
+      "pause_to_cycle_bracket_ratio": 1.0000825521859,
+      "prefetch_share": 0.0,
+      "reference": "stride16"
+    },
+    "stride16_dmap": {
+      "cycle_increase": 0.027815326027918585,
+      "dma_accepted": 2560,
+      "handler_duty_upper_bound": 0.001641711630723386,
+      "pause_to_cycle_bracket_ratio": 0.08930717861547677,
+      "prefetch_share": 0.6357789003759399,
+      "reference": "stride16"
+    },
+    "stride32_dma": {
+      "cycle_increase": 0.22520413674620876,
+      "dma_accepted": 31935,
+      "handler_duty_upper_bound": null,
+      "pause_to_cycle_bracket_ratio": 1.0001118381721983,
+      "prefetch_share": 0.0,
+      "reference": "stride32"
+    },
+    "stride32_dmap": {
+      "cycle_increase": 0.010465932033475012,
+      "dma_accepted": 1920,
+      "handler_duty_upper_bound": 0.0016058877289166819,
+      "pause_to_cycle_bracket_ratio": 0.09154173609080504,
+      "prefetch_share": 0.6124288425047438,
+      "reference": "stride32"
+    }
+  },
+  "groups": {
+    "copy_pair/chase_dram": {
+      "median": {
+        "cycles": 1280765,
+        "cycles_per_unit": 78.17169189453125,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 53.00983828321958,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 192553,
+        "memory_reads": 16263,
+        "memory_reads_per_unit": 0.99261474609375,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          1280577,
+          1281240
+        ],
+        "cycles_per_unit": [
+          78.16021728515625,
+          78.20068359375
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          52.999815532189636,
+          53.039599089958806
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          192553,
+          192553
+        ],
+        "memory_reads": [
+          16263,
+          16263
+        ],
+        "memory_reads_per_unit": [
+          0.99261474609375,
+          0.99261474609375
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0005176593676435568
+    },
+    "copy_pair/chase_dram_dirty": {
+      "median": {
+        "cycles": 1281835,
+        "cycles_per_unit": 78.23699951171875,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 53.07673860911271,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 192553,
+        "memory_reads": 16263,
+        "memory_reads_per_unit": 0.99261474609375,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 33.12221299431419,
+        "writebacks": 15653,
+        "writebacks_per_unit": 0.95538330078125
+      },
+      "range": {
+        "cycles": [
+          1281444,
+          1281994
+        ],
+        "cycles_per_unit": [
+          78.213134765625,
+          78.2467041015625
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          53.052696304494866,
+          53.08749923138412
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          192553,
+          192553
+        ],
+        "memory_reads": [
+          16263,
+          16263
+        ],
+        "memory_reads_per_unit": [
+          0.99261474609375,
+          0.99261474609375
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          33.11429119018718,
+          33.14514789497221
+        ],
+        "writebacks": [
+          15653,
+          15654
+        ],
+        "writebacks_per_unit": [
+          0.95538330078125,
+          0.9554443359375
+        ]
+      },
+      "runs": 5,
+      "spread": 0.000429072384511267
+    },
+    "copy_pair/chase_l2": {
+      "median": {
+        "cycles": 526504,
+        "cycles_per_unit": 32.13525390625,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 51.0,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 192556,
+        "memory_reads": 3,
+        "memory_reads_per_unit": 0.00018310546875,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 1.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          526193,
+          526744
+        ],
+        "cycles_per_unit": [
+          32.11627197265625,
+          32.14990234375
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          50.75,
+          51.2
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          192556,
+          192556
+        ],
+        "memory_reads": [
+          3,
+          5
+        ],
+        "memory_reads_per_unit": [
+          0.00018310546875,
+          0.00030517578125
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          1.0,
+          1.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0010465257623873702
+    },
+    "copy_pair/copy_clean": {
+      "median": {
+        "cycles": 684982,
+        "cycles_per_unit": 83.615966796875,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 59.22597439144506,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 344098,
+        "memory_reads": 14294,
+        "memory_reads_per_unit": 1.744873046875,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.5204915171402639,
+        "sq_full_fraction": 7.148995274368225e-05,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          684278,
+          685529
+        ],
+        "cycles_per_unit": [
+          83.530029296875,
+          83.6827392578125
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          59.11638623193465,
+          59.32681113682587
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          344098,
+          344098
+        ],
+        "memory_reads": [
+          14214,
+          14323
+        ],
+        "memory_reads_per_unit": [
+          1.735107421875,
+          1.7484130859375
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.5176379830282628,
+          0.5315491579903571
+        ],
+        "sq_full_fraction": [
+          2.043849327427582e-05,
+          0.00014456649036369426
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.001826325363294218
+    },
+    "copy_pair/copy_dirty": {
+      "median": {
+        "cycles": 712097,
+        "cycles_per_unit": 86.9259033203125,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 66.35658668361671,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 344098,
+        "memory_reads": 12586,
+        "memory_reads_per_unit": 1.536376953125,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.08032605254827477,
+        "sq_full_fraction": 0.0003769328316903826,
+        "write_response_cycles": 33.74591064453125,
+        "writebacks": 16384,
+        "writebacks_per_unit": 2.0
+      },
+      "range": {
+        "cycles": [
+          711324,
+          713655
+        ],
+        "cycles_per_unit": [
+          86.83154296875,
+          87.1160888671875
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          66.2153371320038,
+          66.611377054412
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          344098,
+          344098
+        ],
+        "memory_reads": [
+          12534,
+          12636
+        ],
+        "memory_reads_per_unit": [
+          1.530029296875,
+          1.54248046875
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.07888262836282835,
+          0.08294930875576037
+        ],
+        "sq_full_fraction": [
+          0.0003368827676042301,
+          0.0005018809993758118
+        ],
+        "write_response_cycles": [
+          33.71893310546875,
+          33.82421875
+        ],
+        "writebacks": [
+          16384,
+          16384
+        ],
+        "writebacks_per_unit": [
+          2.0,
+          2.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0032734304455713198
+    },
+    "copy_pair/copy_dma_h1": {
+      "median": {
+        "cycles": 6856400,
+        "cycles_per_unit": 104.620361328125,
+        "dma_accepted": 91024,
+        "fill_residence_cycles": 64.24940676158481,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 2752551,
+        "memory_reads": 150075,
+        "memory_reads_per_unit": 2.2899627685546875,
+        "pause_to_cycle_bracket_ratio": 1.0000373387178876,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0003975397758605095,
+        "write_response_cycles": 33.975126217283844,
+        "writebacks": 94662,
+        "writebacks_per_unit": 1.444427490234375
+      },
+      "range": {
+        "cycles": [
+          6854660,
+          6859057
+        ],
+        "cycles_per_unit": [
+          104.59381103515625,
+          104.66090393066406
+        ],
+        "dma_accepted": [
+          91014,
+          91059
+        ],
+        "fill_residence_cycles": [
+          64.23599960022653,
+          64.26840579710145
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          2752551,
+          2752551
+        ],
+        "memory_reads": [
+          150024,
+          150085
+        ],
+        "memory_reads_per_unit": [
+          2.2891845703125,
+          2.2901153564453125
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          1.0000373229147972,
+          1.0000383680591014
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0002307897426716238,
+          0.00046015161383306734
+        ],
+        "write_response_cycles": [
+          33.945983350236645,
+          34.002630411358304
+        ],
+        "writebacks": [
+          94656,
+          94678
+        ],
+        "writebacks_per_unit": [
+          1.4443359375,
+          1.444671630859375
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0006412986406860743
+    },
+    "copy_pair/copy_dma_h2": {
+      "median": {
+        "cycles": 6890823,
+        "cycles_per_unit": 105.14561462402344,
+        "dma_accepted": 91612,
+        "fill_residence_cycles": 64.5203977238534,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 2752551,
+        "memory_reads": 149551,
+        "memory_reads_per_unit": 2.2819671630859375,
+        "pause_to_cycle_bracket_ratio": 1.0000372209555142,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.00031147979305671354,
+        "write_response_cycles": 33.99082997278631,
+        "writebacks": 111341,
+        "writebacks_per_unit": 1.6989288330078125
+      },
+      "range": {
+        "cycles": [
+          6877846,
+          6894177
+        ],
+        "cycles_per_unit": [
+          104.94760131835938,
+          105.19679260253906
+        ],
+        "dma_accepted": [
+          91420,
+          91688
+        ],
+        "fill_residence_cycles": [
+          64.48431964923068,
+          64.57451736417919
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          2752551,
+          2752551
+        ],
+        "memory_reads": [
+          149388,
+          149724
+        ],
+        "memory_reads_per_unit": [
+          2.27947998046875,
+          2.28460693359375
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          1.0000360251635767,
+          1.0000374298027985
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.00023582088815806183,
+          0.0003869932553225715
+        ],
+        "write_response_cycles": [
+          33.94407989357112,
+          34.01020847923288
+        ],
+        "writebacks": [
+          111248,
+          111378
+        ],
+        "writebacks_per_unit": [
+          1.697509765625,
+          1.699493408203125
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0023699636458518816
+    },
+    "copy_pair/copy_dmap_h1": {
+      "median": {
+        "cycles": 5610419,
+        "cycles_per_unit": 85.60820007324219,
+        "dma_accepted": 5376,
+        "fill_residence_cycles": 61.197775387601986,
+        "handler_duty_upper_bound": 0.002173575780919824,
+        "handler_steady_duty_upper_bound": 0.0022141592843191965,
+        "instructions": 3017650,
+        "memory_reads": 114404,
+        "memory_reads_per_unit": 1.74566650390625,
+        "pause_to_cycle_bracket_ratio": 0.09369156063363869,
+        "prefetch_share": 0.33983053070647185,
+        "sq_full_fraction": 0.000125480824159479,
+        "write_response_cycles": 33.72275164936919,
+        "writebacks": 51839,
+        "writebacks_per_unit": 0.7910003662109375
+      },
+      "range": {
+        "cycles": [
+          5605133,
+          5612837
+        ],
+        "cycles_per_unit": [
+          85.52754211425781,
+          85.64509582519531
+        ],
+        "dma_accepted": [
+          5376,
+          5376
+        ],
+        "fill_residence_cycles": [
+          61.17654977098703,
+          61.26195415277158
+        ],
+        "handler_duty_upper_bound": [
+          0.0021130329125150903,
+          0.0021919552497488646
+        ],
+        "handler_steady_duty_upper_bound": [
+          0.0021534874325706845,
+          0.0022339593796502975
+        ],
+        "instructions": [
+          3017650,
+          3017650
+        ],
+        "memory_reads": [
+          114249,
+          114433
+        ],
+        "memory_reads_per_unit": [
+          1.7433013916015625,
+          1.7461090087890625
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0936149332162179,
+          0.09390053723970511
+        ],
+        "prefetch_share": [
+          0.33752316352575085,
+          0.3406989143926018
+        ],
+        "sq_full_fraction": [
+          0.0001064073251016484,
+          0.0001831515862655552
+        ],
+        "write_response_cycles": [
+          33.69048399853392,
+          33.74200393533701
+        ],
+        "writebacks": [
+          51838,
+          51840
+        ],
+        "writebacks_per_unit": [
+          0.790985107421875,
+          0.791015625
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0013731594734724805
+    },
+    "copy_pair/copy_dmap_h2": {
+      "median": {
+        "cycles": 5641474,
+        "cycles_per_unit": 86.08206176757812,
+        "dma_accepted": 5432,
+        "fill_residence_cycles": 62.47788934371165,
+        "handler_duty_upper_bound": 0.0021896550012691597,
+        "handler_steady_duty_upper_bound": 0.002191765363826308,
+        "instructions": 3017720,
+        "memory_reads": 111643,
+        "memory_reads_per_unit": 1.7035369873046875,
+        "pause_to_cycle_bracket_ratio": 0.09459053108905667,
+        "prefetch_share": 0.26987170298165136,
+        "sq_full_fraction": 0.0002084561587982148,
+        "write_response_cycles": 33.74904034928356,
+        "writebacks": 68248,
+        "writebacks_per_unit": 1.0413818359375
+      },
+      "range": {
+        "cycles": [
+          5637991,
+          5642517
+        ],
+        "cycles_per_unit": [
+          86.02891540527344,
+          86.09797668457031
+        ],
+        "dma_accepted": [
+          5398,
+          5444
+        ],
+        "fill_residence_cycles": [
+          62.40783408075763,
+          62.512086080848626
+        ],
+        "handler_duty_upper_bound": [
+          0.0021337956350360203,
+          0.0022121354929442063
+        ],
+        "handler_steady_duty_upper_bound": [
+          0.0021353433298510176,
+          0.002212879269622093
+        ],
+        "instructions": [
+          3017720,
+          3017720
+        ],
+        "memory_reads": [
+          111547,
+          111717
+        ],
+        "memory_reads_per_unit": [
+          1.7020721435546875,
+          1.7046661376953125
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.09386747868167934,
+          0.09464990887133398
+        ],
+        "prefetch_share": [
+          0.267785685510944,
+          0.27029905923001873
+        ],
+        "sq_full_fraction": [
+          0.00011932234834891911,
+          0.00024937961057405023
+        ],
+        "write_response_cycles": [
+          33.73701560325251,
+          33.76119643589894
+        ],
+        "writebacks": [
+          68236,
+          68255
+        ],
+        "writebacks_per_unit": [
+          1.04119873046875,
+          1.0414886474609375
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0008022725975516328
+    },
+    "copy_pair/copy_offset_h1": {
+      "median": {
+        "cycles": 5578399,
+        "cycles_per_unit": 85.11961364746094,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 62.64639941853964,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 2752547,
+        "memory_reads": 107284,
+        "memory_reads_per_unit": 1.63702392578125,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.3165989336713769,
+        "sq_full_fraction": 0.00012372223175540867,
+        "write_response_cycles": 33.737850323375426,
+        "writebacks": 48689,
+        "writebacks_per_unit": 0.7429351806640625
+      },
+      "range": {
+        "cycles": [
+          5576177,
+          5581431
+        ],
+        "cycles_per_unit": [
+          85.08570861816406,
+          85.16587829589844
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          62.63343416949784,
+          62.74300976857992
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          2752547,
+          2752547
+        ],
+        "memory_reads": [
+          107078,
+          107435
+        ],
+        "memory_reads_per_unit": [
+          1.633880615234375,
+          1.6393280029296875
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.31369692895225826,
+          0.32004467817750265
+        ],
+        "sq_full_fraction": [
+          9.40672249183183e-05,
+          0.0001770155359799306
+        ],
+        "write_response_cycles": [
+          33.68387110024852,
+          33.76231931668857
+        ],
+        "writebacks": [
+          48680,
+          48705
+        ],
+        "writebacks_per_unit": [
+          0.7427978515625,
+          0.7431793212890625
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0009418472934617979
+    },
+    "copy_pair/copy_offset_h2": {
+      "median": {
+        "cycles": 5604322,
+        "cycles_per_unit": 85.51516723632812,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 64.00947957877032,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 2752547,
+        "memory_reads": 104677,
+        "memory_reads_per_unit": 1.5972442626953125,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.24093578419670567,
+        "sq_full_fraction": 0.00021129062883231946,
+        "write_response_cycles": 33.71865364066555,
+        "writebacks": 65544,
+        "writebacks_per_unit": 1.0001220703125
+      },
+      "range": {
+        "cycles": [
+          5603656,
+          5605046
+        ],
+        "cycles_per_unit": [
+          85.5050048828125,
+          85.52621459960938
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          63.9797441059451,
+          64.01867721379917
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          2752547,
+          2752547
+        ],
+        "memory_reads": [
+          104646,
+          104809
+        ],
+        "memory_reads_per_unit": [
+          1.596771240234375,
+          1.5992584228515625
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.2379832960648281,
+          0.242784672265054
+        ],
+        "sq_full_fraction": [
+          0.00014718880094828838,
+          0.00024055131220027004
+        ],
+        "write_response_cycles": [
+          33.70209325033565,
+          33.735146022155085
+        ],
+        "writebacks": [
+          65510,
+          65555
+        ],
+        "writebacks_per_unit": [
+          0.999603271484375,
+          1.0002899169921875
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0002480228652101004
+    },
+    "copy_pair/copy_steady_h1": {
+      "median": {
+        "cycles": 5560329,
+        "cycles_per_unit": 84.84388732910156,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 63.32782392656653,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 2752547,
+        "memory_reads": 105464,
+        "memory_reads_per_unit": 1.6092529296875,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.3206360946745562,
+        "sq_full_fraction": 0.00017891085186918685,
+        "write_response_cycles": 33.718404134114586,
+        "writebacks": 49152,
+        "writebacks_per_unit": 0.75
+      },
+      "range": {
+        "cycles": [
+          5554994,
+          5562645
+        ],
+        "cycles_per_unit": [
+          84.76248168945312,
+          84.87922668457031
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          63.27593586939023,
+          63.45607371657576
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          2752547,
+          2752547
+        ],
+        "memory_reads": [
+          105051,
+          105597
+        ],
+        "memory_reads_per_unit": [
+          1.6029510498046875,
+          1.6112823486328125
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.31954031707502084,
+          0.3215526956258227
+        ],
+        "sq_full_fraction": [
+          0.00010246923900410685,
+          0.00019874008864816055
+        ],
+        "write_response_cycles": [
+          33.693562825520836,
+          33.75616455078125
+        ],
+        "writebacks": [
+          49152,
+          49152
+        ],
+        "writebacks_per_unit": [
+          0.75,
+          0.75
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0013759977152431088
+    },
+    "copy_pair/copy_steady_h2": {
+      "median": {
+        "cycles": 5582042,
+        "cycles_per_unit": 85.17520141601562,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 64.84520973285424,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 2752547,
+        "memory_reads": 102456,
+        "memory_reads_per_unit": 1.5633544921875,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.24792204628501827,
+        "sq_full_fraction": 0.0002139002178772571,
+        "write_response_cycles": 33.713897705078125,
+        "writebacks": 65536,
+        "writebacks_per_unit": 1.0
+      },
+      "range": {
+        "cycles": [
+          5579009,
+          5583382
+        ],
+        "cycles_per_unit": [
+          85.12892150878906,
+          85.19564819335938
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          64.77923507917174,
+          64.8656398844382
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          2752547,
+          2752547
+        ],
+        "memory_reads": [
+          102360,
+          102625
+        ],
+        "memory_reads_per_unit": [
+          1.5618896484375,
+          1.5659332275390625
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.24624413832100064,
+          0.25017584994138337
+        ],
+        "sq_full_fraction": [
+          0.0001808505280243935,
+          0.00023355141614725058
+        ],
+        "write_response_cycles": [
+          33.69779968261719,
+          33.74131774902344
+        ],
+        "writebacks": [
+          65536,
+          65536
+        ],
+        "writebacks_per_unit": [
+          1.0,
+          1.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0007834050693276761
+    },
+    "copy_pair/read_clean": {
+      "median": {
+        "cycles": 369356,
+        "cycles_per_unit": 45.08740234375,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 52.1168212890625,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 278569,
+        "memory_reads": 8192,
+        "memory_reads_per_unit": 1.0,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.5792236328125,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          366402,
+          371044
+        ],
+        "cycles_per_unit": [
+          44.726806640625,
+          45.29345703125
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          52.0609130859375,
+          52.2606201171875
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          278569,
+          278569
+        ],
+        "memory_reads": [
+          8192,
+          8192
+        ],
+        "memory_reads_per_unit": [
+          1.0,
+          1.0
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.57177734375,
+          0.5975341796875
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.012567820747463153
+    },
+    "copy_pair/read_dirty": {
+      "median": {
+        "cycles": 430695,
+        "cycles_per_unit": 52.5750732421875,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 58.2291259765625,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 278569,
+        "memory_reads": 8192,
+        "memory_reads_per_unit": 1.0,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.1842041015625,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 33.9730224609375,
+        "writebacks": 8192,
+        "writebacks_per_unit": 1.0
+      },
+      "range": {
+        "cycles": [
+          429597,
+          431979
+        ],
+        "cycles_per_unit": [
+          52.4410400390625,
+          52.7318115234375
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          58.1842041015625,
+          58.2935791015625
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          278569,
+          278569
+        ],
+        "memory_reads": [
+          8192,
+          8192
+        ],
+        "memory_reads_per_unit": [
+          1.0,
+          1.0
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.1812744140625,
+          0.1893310546875
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          33.8985595703125,
+          34.1617431640625
+        ],
+        "writebacks": [
+          8192,
+          8192
+        ],
+        "writebacks_per_unit": [
+          1.0,
+          1.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.005530595897328736
+    },
+    "copy_pair/read_dma_h1": {
+      "median": {
+        "cycles": 3856538,
+        "cycles_per_unit": 58.846099853515625,
+        "dma_accepted": 54928,
+        "fill_residence_cycles": 56.26322522386936,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 2228267,
+        "memory_reads": 92999,
+        "memory_reads_per_unit": 1.4190521240234375,
+        "pause_to_cycle_bracket_ratio": 1.0000668743746728,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 33.3426065292988,
+        "writebacks": 19273,
+        "writebacks_per_unit": 0.2940826416015625
+      },
+      "range": {
+        "cycles": [
+          3852195,
+          3859477
+        ],
+        "cycles_per_unit": [
+          58.77983093261719,
+          58.89094543457031
+        ],
+        "dma_accepted": [
+          54856,
+          54975
+        ],
+        "fill_residence_cycles": [
+          56.25013975489142,
+          56.29908702805587
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          2228267,
+          2228267
+        ],
+        "memory_reads": [
+          92963,
+          93023
+        ],
+        "memory_reads_per_unit": [
+          1.4185028076171875,
+          1.4194183349609375
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          1.000066330230754,
+          1.000068714479152
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          33.30389718076285,
+          33.412299854439595
+        ],
+        "writebacks": [
+          19236,
+          19296
+        ],
+        "writebacks_per_unit": [
+          0.29351806640625,
+          0.29443359375
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0018882220271134369
+    },
+    "copy_pair/read_dma_h2": {
+      "median": {
+        "cycles": 3863622,
+        "cycles_per_unit": 58.954193115234375,
+        "dma_accepted": 54975,
+        "fill_residence_cycles": 56.36993859092522,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 2228267,
+        "memory_reads": 93023,
+        "memory_reads_per_unit": 1.4194183349609375,
+        "pause_to_cycle_bracket_ratio": 1.0000663401143641,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 33.31722032419859,
+        "writebacks": 27487,
+        "writebacks_per_unit": 0.4194183349609375
+      },
+      "range": {
+        "cycles": [
+          3858902,
+          3867006
+        ],
+        "cycles_per_unit": [
+          58.882171630859375,
+          59.005828857421875
+        ],
+        "dma_accepted": [
+          54895,
+          55030
+        ],
+        "fill_residence_cycles": [
+          56.35395251817126,
+          56.38682043896043
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          2228267,
+          2228267
+        ],
+        "memory_reads": [
+          92983,
+          93051
+        ],
+        "memory_reads_per_unit": [
+          1.4188079833984375,
+          1.4198455810546875
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          1.0000662010868357,
+          1.0000678630595983
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          33.24816376990764,
+          33.34716761322266
+        ],
+        "writebacks": [
+          27447,
+          27514
+        ],
+        "writebacks_per_unit": [
+          0.4188079833984375,
+          0.419830322265625
+        ]
+      },
+      "runs": 5,
+      "spread": 0.002097513680168505
+    },
+    "copy_pair/read_dmap_h1": {
+      "median": {
+        "cycles": 3199760,
+        "cycles_per_unit": 48.824462890625,
+        "dma_accepted": 3072,
+        "fill_residence_cycles": 51.99963561100746,
+        "handler_duty_upper_bound": 0.0016455485333677548,
+        "handler_steady_duty_upper_bound": 0.0016736984252929688,
+        "instructions": 2623187,
+        "memory_reads": 68608,
+        "memory_reads_per_unit": 1.046875,
+        "pause_to_cycle_bracket_ratio": 0.08677385775587691,
+        "prefetch_share": 0.6644123134328358,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 32.89760638297872,
+        "writebacks": 1504,
+        "writebacks_per_unit": 0.02294921875
+      },
+      "range": {
+        "cycles": [
+          3194767,
+          3204744
+        ],
+        "cycles_per_unit": [
+          48.74827575683594,
+          48.9005126953125
+        ],
+        "dma_accepted": [
+          3072,
+          3072
+        ],
+        "fill_residence_cycles": [
+          51.968283582089555,
+          52.049454874067166
+        ],
+        "handler_duty_upper_bound": [
+          0.0016344519250211561,
+          0.0016783696588827917
+        ],
+        "handler_steady_duty_upper_bound": [
+          0.0016651153564453125,
+          0.0017045338948567708
+        ],
+        "instructions": [
+          2623187,
+          2623187
+        ],
+        "memory_reads": [
+          68608,
+          68617
+        ],
+        "memory_reads_per_unit": [
+          1.046875,
+          1.0470123291015625
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.08640645642609361,
+          0.08727334419067181
+        ],
+        "prefetch_share": [
+          0.6636981110074627,
+          0.671933302238806
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          32.347739361702125,
+          33.49002659574468
+        ],
+        "writebacks": [
+          1504,
+          1504
+        ],
+        "writebacks_per_unit": [
+          0.02294921875,
+          0.02294921875
+        ]
+      },
+      "runs": 5,
+      "spread": 0.003118046353476511
+    },
+    "copy_pair/read_dmap_h2": {
+      "median": {
+        "cycles": 3196551,
+        "cycles_per_unit": 48.77549743652344,
+        "dma_accepted": 3072,
+        "fill_residence_cycles": 51.96256505196869,
+        "handler_duty_upper_bound": 0.0016435652357184,
+        "handler_steady_duty_upper_bound": 0.0016721089680989583,
+        "instructions": 2623187,
+        "memory_reads": 68608,
+        "memory_reads_per_unit": 1.046875,
+        "pause_to_cycle_bracket_ratio": 0.0869329556433739,
+        "prefetch_share": 0.6716126399253731,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 33.124348958333336,
+        "writebacks": 1536,
+        "writebacks_per_unit": 0.0234375
+      },
+      "range": {
+        "cycles": [
+          3189918,
+          3204174
+        ],
+        "cycles_per_unit": [
+          48.674285888671875,
+          48.891815185546875
+        ],
+        "dma_accepted": [
+          3072,
+          3072
+        ],
+        "fill_residence_cycles": [
+          51.905900186567166,
+          51.98545359141791
+        ],
+        "handler_duty_upper_bound": [
+          0.0016373461637571875,
+          0.0016733660748725736
+        ],
+        "handler_steady_duty_upper_bound": [
+          0.0016603469848632812,
+          0.0017004013061523438
+        ],
+        "instructions": [
+          2623187,
+          2623187
+        ],
+        "memory_reads": [
+          68599,
+          68608
+        ],
+        "memory_reads_per_unit": [
+          1.0467376708984375,
+          1.046875
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.08642913899182754,
+          0.08711822798920361
+        ],
+        "prefetch_share": [
+          0.661191114738806,
+          0.6782007929104478
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          32.724609375,
+          33.5390625
+        ],
+        "writebacks": [
+          1536,
+          1536
+        ],
+        "writebacks_per_unit": [
+          0.0234375,
+          0.0234375
+        ]
+      },
+      "runs": 5,
+      "spread": 0.004459806835554947
+    },
+    "copy_pair/read_steady_h1": {
+      "median": {
+        "cycles": 2957301,
+        "cycles_per_unit": 45.12483215332031,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 52.179534912109375,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 2228265,
+        "memory_reads": 65536,
+        "memory_reads_per_unit": 1.0,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.585723876953125,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          2945596,
+          2964933
+        ],
+        "cycles_per_unit": [
+          44.94622802734375,
+          45.24128723144531
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          52.15965270996094,
+          52.219451904296875
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          2228265,
+          2228265
+        ],
+        "memory_reads": [
+          65536,
+          65536
+        ],
+        "memory_reads_per_unit": [
+          1.0,
+          1.0
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.5778656005859375,
+          0.5921478271484375
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.006538732445564384
+    },
+    "copy_pair/read_steady_h2": {
+      "median": {
+        "cycles": 2952135,
+        "cycles_per_unit": 45.04600524902344,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 52.178314208984375,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 2228265,
+        "memory_reads": 65536,
+        "memory_reads_per_unit": 1.0,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.5856170654296875,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          2949128,
+          2957696
+        ],
+        "cycles_per_unit": [
+          45.0001220703125,
+          45.130859375
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          52.117034912109375,
+          52.21363830566406
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          2228265,
+          2228265
+        ],
+        "memory_reads": [
+          65536,
+          65536
+        ],
+        "memory_reads_per_unit": [
+          1.0,
+          1.0
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.584564208984375,
+          0.59051513671875
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0029023062969681266
+    },
+    "copy_pair/stride16": {
+      "median": {
+        "cycles": 2607016,
+        "cycles_per_unit": 39.7799072265625,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 51.96293640136719,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 1114156,
+        "memory_reads": 65536,
+        "memory_reads_per_unit": 1.0,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.7153472900390625,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          2601747,
+          2616014
+        ],
+        "cycles_per_unit": [
+          39.69950866699219,
+          39.917205810546875
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          51.845916748046875,
+          52.059326171875
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          1114156,
+          1114156
+        ],
+        "memory_reads": [
+          65536,
+          65536
+        ],
+        "memory_reads_per_unit": [
+          1.0,
+          1.0
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.6966552734375,
+          0.7204437255859375
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.005472540252917512
+    },
+    "copy_pair/stride16_dma": {
+      "median": {
+        "cycles": 3172903,
+        "cycles_per_unit": 48.41465759277344,
+        "dma_accepted": 43991,
+        "fill_residence_cycles": 57.346758069123105,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 1114158,
+        "memory_reads": 87531,
+        "memory_reads_per_unit": 1.3356170654296875,
+        "pause_to_cycle_bracket_ratio": 1.0000825521859,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 34.79339321935671,
+        "writebacks": 13804,
+        "writebacks_per_unit": 0.21063232421875
+      },
+      "range": {
+        "cycles": [
+          3171837,
+          3173750
+        ],
+        "cycles_per_unit": [
+          48.39839172363281,
+          48.427581787109375
+        ],
+        "dma_accepted": [
+          43980,
+          44006
+        ],
+        "fill_residence_cycles": [
+          57.32806324110672,
+          57.37236376099623
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          1114158,
+          1114158
+        ],
+        "memory_reads": [
+          87525,
+          87538
+        ],
+        "memory_reads_per_unit": [
+          1.3355255126953125,
+          1.335723876953125
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          1.0000797645024004,
+          1.0000828942250777
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          34.69385094517274,
+          34.859410102181315
+        ],
+        "writebacks": [
+          13799,
+          13812
+        ],
+        "writebacks_per_unit": [
+          0.2105560302734375,
+          0.21075439453125
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0006029178956936282
+    },
+    "copy_pair/stride16_dmap": {
+      "median": {
+        "cycles": 2679531,
+        "cycles_per_unit": 40.88639831542969,
+        "dma_accepted": 2560,
+        "fill_residence_cycles": 52.578873942669176,
+        "handler_duty_upper_bound": 0.001641711630723386,
+        "handler_steady_duty_upper_bound": 0.0016796112060546875,
+        "instructions": 1312198,
+        "memory_reads": 68096,
+        "memory_reads_per_unit": 1.0390625,
+        "pause_to_cycle_bracket_ratio": 0.08930717861547677,
+        "prefetch_share": 0.6357789003759399,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 33.936698717948715,
+        "writebacks": 1248,
+        "writebacks_per_unit": 0.01904296875
+      },
+      "range": {
+        "cycles": [
+          2677370,
+          2681957
+        ],
+        "cycles_per_unit": [
+          40.853424072265625,
+          40.92341613769531
+        ],
+        "dma_accepted": [
+          2560,
+          2560
+        ],
+        "fill_residence_cycles": [
+          52.53010455827068,
+          52.65247591635338
+        ],
+        "handler_duty_upper_bound": [
+          0.0016245380254977456,
+          0.00166618734056182
+        ],
+        "handler_steady_duty_upper_bound": [
+          0.0016605377197265625,
+          0.0017017364501953126
+        ],
+        "instructions": [
+          1312198,
+          1312198
+        ],
+        "memory_reads": [
+          68096,
+          68096
+        ],
+        "memory_reads_per_unit": [
+          1.0390625,
+          1.0390625
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.08928201929505447,
+          0.08943654691809873
+        ],
+        "prefetch_share": [
+          0.6309768562030075,
+          0.6382313204887218
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          33.44150641025641,
+          34.08894230769231
+        ],
+        "writebacks": [
+          1248,
+          1248
+        ],
+        "writebacks_per_unit": [
+          0.01904296875,
+          0.01904296875
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0017118667408587548
+    },
+    "copy_pair/stride32": {
+      "median": {
+        "cycles": 2006988,
+        "cycles_per_unit": 30.62420654296875,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 53.67169189453125,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 557100,
+        "memory_reads": 65536,
+        "memory_reads_per_unit": 1.0,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.5189666748046875,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          2005163,
+          2007287
+        ],
+        "cycles_per_unit": [
+          30.596359252929688,
+          30.628768920898438
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          53.63677978515625,
+          53.717315673828125
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          557100,
+          557100
+        ],
+        "memory_reads": [
+          65536,
+          65536
+        ],
+        "memory_reads_per_unit": [
+          1.0,
+          1.0
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.5137939453125,
+          0.5229949951171875
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.001058302291792477
+    },
+    "copy_pair/stride32_dma": {
+      "median": {
+        "cycles": 2458970,
+        "cycles_per_unit": 37.520904541015625,
+        "dma_accepted": 31935,
+        "fill_residence_cycles": 57.42609133069958,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 557102,
+        "memory_reads": 81503,
+        "memory_reads_per_unit": 1.2436370849609375,
+        "pause_to_cycle_bracket_ratio": 1.0001118381721983,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 33.85205078125,
+        "writebacks": 8192,
+        "writebacks_per_unit": 0.125
+      },
+      "range": {
+        "cycles": [
+          2458356,
+          2459529
+        ],
+        "cycles_per_unit": [
+          37.51153564453125,
+          37.52943420410156
+        ],
+        "dma_accepted": [
+          31884,
+          31964
+        ],
+        "fill_residence_cycles": [
+          57.39498509513353,
+          57.48485480743268
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          557102,
+          557102
+        ],
+        "memory_reads": [
+          81478,
+          81517
+        ],
+        "memory_reads_per_unit": [
+          1.243255615234375,
+          1.2438507080078125
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          1.0001093874344336,
+          1.0001134621406524
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          33.7574462890625,
+          33.8873291015625
+        ],
+        "writebacks": [
+          8192,
+          8192
+        ],
+        "writebacks_per_unit": [
+          0.125,
+          0.125
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0004770289999471323
+    },
+    "copy_pair/stride32_dmap": {
+      "median": {
+        "cycles": 2027993,
+        "cycles_per_unit": 30.944717407226562,
+        "dma_accepted": 1920,
+        "fill_residence_cycles": 53.57127609108159,
+        "handler_duty_upper_bound": 0.0016058877289166819,
+        "handler_steady_duty_upper_bound": 0.0016565958658854166,
+        "instructions": 656488,
+        "memory_reads": 67456,
+        "memory_reads_per_unit": 1.029296875,
+        "pause_to_cycle_bracket_ratio": 0.09154173609080504,
+        "prefetch_share": 0.6124288425047438,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 33.011853448275865,
+        "writebacks": 928,
+        "writebacks_per_unit": 0.01416015625
+      },
+      "range": {
+        "cycles": [
+          2027489,
+          2029867
+        ],
+        "cycles_per_unit": [
+          30.937026977539062,
+          30.973312377929688
+        ],
+        "dma_accepted": [
+          1920,
+          1920
+        ],
+        "fill_residence_cycles": [
+          53.5385139943074,
+          53.59646287950664
+        ],
+        "handler_duty_upper_bound": [
+          0.0015991195482265587,
+          0.0016261493897130885
+        ],
+        "handler_steady_duty_upper_bound": [
+          0.0016510009765625,
+          0.00167694091796875
+        ],
+        "instructions": [
+          656488,
+          656488
+        ],
+        "memory_reads": [
+          67456,
+          67456
+        ],
+        "memory_reads_per_unit": [
+          1.029296875,
+          1.029296875
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0914402001687802,
+          0.09181672954256367
+        ],
+        "prefetch_share": [
+          0.6100272770398482,
+          0.616298031309298
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          32.84806034482759,
+          33.20905172413793
+        ],
+        "writebacks": [
+          928,
+          928
+        ],
+        "writebacks_per_unit": [
+          0.01416015625,
+          0.01416015625
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0011725878738240221
+    },
+    "copy_pair/write_clean": {
+      "median": {
+        "cycles": 314846,
+        "cycles_per_unit": 38.433349609375,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 217112.0,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 229411,
+        "memory_reads": 1,
+        "memory_reads_per_unit": 0.0001220703125,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.6346340750716223,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          314816,
+          314922
+        ],
+        "cycles_per_unit": [
+          38.4296875,
+          38.442626953125
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          217112.0,
+          217113.0
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          229411,
+          229411
+        ],
+        "memory_reads": [
+          1,
+          1
+        ],
+        "memory_reads_per_unit": [
+          0.0001220703125,
+          0.0001220703125
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.6345349380139695,
+          0.6346777932313398
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0003366725319680098
+    },
+    "copy_pair/write_dirty": {
+      "median": {
+        "cycles": 321747,
+        "cycles_per_unit": 39.2757568359375,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 217692.0,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 229411,
+        "memory_reads": 1,
+        "memory_reads_per_unit": 0.0001220703125,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.6433027180754347,
+        "write_response_cycles": 33.958251953125,
+        "writebacks": 8192,
+        "writebacks_per_unit": 1.0
+      },
+      "range": {
+        "cycles": [
+          321716,
+          321750
+        ],
+        "cycles_per_unit": [
+          39.27197265625,
+          39.276123046875
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          217628.0,
+          217725.0
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          229411,
+          229411
+        ],
+        "memory_reads": [
+          1,
+          1
+        ],
+        "memory_reads_per_unit": [
+          0.0001220703125,
+          0.0001220703125
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.6432225938405302,
+          0.6433439938833928
+        ],
+        "write_response_cycles": [
+          33.9456787109375,
+          33.9720458984375
+        ],
+        "writebacks": [
+          8192,
+          8192
+        ],
+        "writebacks_per_unit": [
+          1.0,
+          1.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.00010567309096899116
+    },
+    "copy_pair/write_steady_h1": {
+      "median": {
+        "cycles": 2558767,
+        "cycles_per_unit": 39.04368591308594,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 1739385.0,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 1835044,
+        "memory_reads": 1,
+        "memory_reads_per_unit": 1.52587890625e-05,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.6412232923122738,
+        "write_response_cycles": 33.930267333984375,
+        "writebacks": 32768,
+        "writebacks_per_unit": 0.5
+      },
+      "range": {
+        "cycles": [
+          2558571,
+          2558891
+        ],
+        "cycles_per_unit": [
+          39.04069519042969,
+          39.04557800292969
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          1739268.0,
+          1739538.0
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          1835044,
+          1835044
+        ],
+        "memory_reads": [
+          1,
+          1
+        ],
+        "memory_reads_per_unit": [
+          1.52587890625e-05,
+          1.52587890625e-05
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.6411731392249814,
+          0.6412477123879056
+        ],
+        "write_response_cycles": [
+          33.923553466796875,
+          33.93121337890625
+        ],
+        "writebacks": [
+          32768,
+          32768
+        ],
+        "writebacks_per_unit": [
+          0.5,
+          0.5
+        ]
+      },
+      "runs": 5,
+      "spread": 0.00012506023408930943
+    },
+    "copy_pair/write_steady_h2": {
+      "median": {
+        "cycles": 2573990,
+        "cycles_per_unit": 39.275970458984375,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 1741583.0,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 1835044,
+        "memory_reads": 1,
+        "memory_reads_per_unit": 1.52587890625e-05,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.6434412552336042,
+        "write_response_cycles": 33.95243835449219,
+        "writebacks": 65536,
+        "writebacks_per_unit": 1.0
+      },
+      "range": {
+        "cycles": [
+          2573982,
+          2574000
+        ],
+        "cycles_per_unit": [
+          39.275848388671875,
+          39.276123046875
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          1741534.0,
+          1741753.0
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          1835044,
+          1835044
+        ],
+        "memory_reads": [
+          1,
+          1
+        ],
+        "memory_reads_per_unit": [
+          1.52587890625e-05,
+          1.52587890625e-05
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.6434376774973563,
+          0.6434585992952575
+        ],
+        "write_response_cycles": [
+          33.94941711425781,
+          33.954437255859375
+        ],
+        "writebacks": [
+          65536,
+          65536
+        ],
+        "writebacks_per_unit": [
+          1.0,
+          1.0
+        ]
+      },
+      "runs": 5,
+      "spread": 6.993034160971876e-06
+    },
+    "dram_timing/chase_dram": {
+      "median": {
+        "cycles": 1280728,
+        "cycles_per_unit": 78.16943359375,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 53.00405829182807,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 192562,
+        "memory_reads": 16263,
+        "memory_reads_per_unit": 0.99261474609375,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          1280435,
+          1281186
+        ],
+        "cycles_per_unit": [
+          78.15155029296875,
+          78.1973876953125
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          52.986841296193816,
+          53.03320420586608
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          192562,
+          192562
+        ],
+        "memory_reads": [
+          16263,
+          16263
+        ],
+        "memory_reads_per_unit": [
+          0.99261474609375,
+          0.99261474609375
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0005863852433928204
+    },
+    "dram_timing/chase_dram_dirty": {
+      "median": {
+        "cycles": 1281615,
+        "cycles_per_unit": 78.22357177734375,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 53.0618582057431,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 192564,
+        "memory_reads": 16263,
+        "memory_reads_per_unit": 0.99261474609375,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": 33.12099143988757,
+        "writebacks": 15654,
+        "writebacks_per_unit": 0.9554443359375
+      },
+      "range": {
+        "cycles": [
+          1281514,
+          1282173
+        ],
+        "cycles_per_unit": [
+          78.2174072265625,
+          78.25762939453125
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          53.05577076800098,
+          53.096169218471374
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          192564,
+          192564
+        ],
+        "memory_reads": [
+          16263,
+          16263
+        ],
+        "memory_reads_per_unit": [
+          0.99261474609375,
+          0.99261474609375
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": [
+          33.11563278604741,
+          33.152548869298585
+        ],
+        "writebacks": [
+          15653,
+          15655
+        ],
+        "writebacks_per_unit": [
+          0.95538330078125,
+          0.95550537109375
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0005141949805518818
+    },
+    "dram_timing/one_bank": {
+      "median": {
+        "cycles": 452539,
+        "cycles_per_unit": 27.627533577533576,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 55.31581196581197,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 140466,
+        "memory_reads": 16380,
+        "memory_reads_per_unit": 1.0,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          452508,
+          452567
+        ],
+        "cycles_per_unit": [
+          27.625641025641027,
+          27.629242979242978
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          55.093040293040296,
+          55.32942612942613
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          140466,
+          140466
+        ],
+        "memory_reads": [
+          16380,
+          16380
+        ],
+        "memory_reads_per_unit": [
+          1.0,
+          1.0
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.00013037550354776052
+    },
+    "dram_timing/refresh_samples": {
+      "median": {
+        "cycles": 1727007,
+        "cycles_per_unit": 105.40814208984375,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 53.18028653999877,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 409660,
+        "memory_reads": 16263,
+        "memory_reads_per_unit": 0.99261474609375,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          1726139,
+          1727485
+        ],
+        "cycles_per_unit": [
+          105.35516357421875,
+          105.43731689453125
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          53.13097214536064,
+          53.20475926950747
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          409660,
+          409660
+        ],
+        "memory_reads": [
+          16263,
+          16263
+        ],
+        "memory_reads_per_unit": [
+          0.99261474609375,
+          0.99261474609375
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0007793830598254669
+    },
+    "dram_timing/row_conflicts": {
+      "median": {
+        "cycles": 1156907,
+        "cycles_per_unit": 70.61199951171875,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 53.60833740234375,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 233520,
+        "memory_reads": 16384,
+        "memory_reads_per_unit": 1.0,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          1156884,
+          1156970
+        ],
+        "cycles_per_unit": [
+          70.610595703125,
+          70.6158447265625
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          53.6070556640625,
+          53.612060546875
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          233520,
+          233520
+        ],
+        "memory_reads": [
+          16384,
+          16384
+        ],
+        "memory_reads_per_unit": [
+          1.0,
+          1.0
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 7.433613937853259e-05
+    },
+    "dram_timing/row_hits": {
+      "median": {
+        "cycles": 1083844,
+        "cycles_per_unit": 66.152587890625,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 49.14990234375,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 100397,
+        "memory_reads": 16384,
+        "memory_reads_per_unit": 1.0,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          1083813,
+          1083874
+        ],
+        "cycles_per_unit": [
+          66.15069580078125,
+          66.1544189453125
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          49.14825439453125,
+          49.1517333984375
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          100397,
+          100397
+        ],
+        "memory_reads": [
+          16384,
+          16384
+        ],
+        "memory_reads_per_unit": [
+          1.0,
+          1.0
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 5.6281162233679384e-05
+    },
+    "dram_timing/seven_banks": {
+      "median": {
+        "cycles": 435803,
+        "cycles_per_unit": 26.605799755799755,
+        "dma_accepted": 0,
+        "fill_residence_cycles": 54.393528693528694,
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": 140482,
+        "memory_reads": 16380,
+        "memory_reads_per_unit": 1.0,
+        "pause_to_cycle_bracket_ratio": 0.0,
+        "prefetch_share": 0.0,
+        "sq_full_fraction": 0.0,
+        "write_response_cycles": null,
+        "writebacks": 0,
+        "writebacks_per_unit": 0.0
+      },
+      "range": {
+        "cycles": [
+          435790,
+          435859
+        ],
+        "cycles_per_unit": [
+          26.605006105006105,
+          26.609218559218558
+        ],
+        "dma_accepted": [
+          0,
+          0
+        ],
+        "fill_residence_cycles": [
+          54.39029304029304,
+          54.396336996337
+        ],
+        "handler_duty_upper_bound": null,
+        "handler_steady_duty_upper_bound": null,
+        "instructions": [
+          140482,
+          140482
+        ],
+        "memory_reads": [
+          16380,
+          16380
+        ],
+        "memory_reads_per_unit": [
+          1.0,
+          1.0
+        ],
+        "pause_to_cycle_bracket_ratio": [
+          0.0,
+          0.0
+        ],
+        "prefetch_share": [
+          0.0,
+          0.0
+        ],
+        "sq_full_fraction": [
+          0.0,
+          0.0
+        ],
+        "write_response_cycles": null,
+        "writebacks": [
+          0,
+          0
+        ],
+        "writebacks_per_unit": [
+          0.0,
+          0.0
+        ]
+      },
+      "runs": 5,
+      "spread": 0.0001583284190333706
+    }
+  },
+  "holdout_scope": "Linear interpolation of L38/L80 RTL controls, not a new execution or pipeline prediction. Controls retain equal read/write latency.",
+  "interpolated_rtl_holdouts": {
+    "dram_timing/chase_dram": {
+      "cycle_residual": 0.001024609407368704,
+      "interpolated_rtl_cycles_per_unit": 78.24952673077884,
+      "measured_cycles_per_unit": 78.16943359375
+    },
+    "dram_timing/chase_dram_dirty": {
+      "cycle_residual": 0.00016326740642114146,
+      "interpolated_rtl_cycles_per_unit": 78.23634313702884,
+      "measured_cycles_per_unit": 78.22357177734375
+    },
+    "dram_timing/one_bank": {
+      "cycle_residual": -0.036934584284932015,
+      "interpolated_rtl_cycles_per_unit": 26.607122110029373,
+      "measured_cycles_per_unit": 27.627533577533576
+    },
+    "dram_timing/row_conflicts": {
+      "cycle_residual": -0.008105932082466794,
+      "interpolated_rtl_cycles_per_unit": 70.03962343946958,
+      "measured_cycles_per_unit": 70.61199951171875
+    },
+    "dram_timing/row_hits": {
+      "cycle_residual": 0.058646327815330634,
+      "interpolated_rtl_cycles_per_unit": 70.03219424589106,
+      "measured_cycles_per_unit": 66.152587890625
+    },
+    "dram_timing/seven_banks": {
+      "cycle_residual": -0.025499624693392398,
+      "interpolated_rtl_cycles_per_unit": 25.92736184735931,
+      "measured_cycles_per_unit": 26.605799755799755
+    }
+  },
+  "measured_row_conflict_increment_cycles": 4.45941162109375,
+  "paired_contrasts": {
+    "bank_group": {
+      "constant_latency_rtl_increment_cycles": 0.6797602626700616,
+      "increment_beyond_control_cycles": 0.34197355906376004,
+      "measured_increment_cycles": 1.0217338217338217
+    },
+    "row_conflict": {
+      "constant_latency_rtl_increment_cycles": 0.007429193578516902,
+      "increment_beyond_control_cycles": 4.451982427515233,
+      "measured_increment_cycles": 4.45941162109375
+    }
+  },
+  "refresh": {
+    "constant_latency_rtl": {
+      "160": {
+        "count": 2048,
+        "max": 210,
+        "mode": 210,
+        "p99": 210,
+        "p999": 210,
+        "tail_rate": 0.0,
+        "tail_threshold_exclusive": 230
+      },
+      "38": {
+        "count": 2048,
+        "max": 88,
+        "mode": 88,
+        "p99": 88,
+        "p999": 88,
+        "tail_rate": 0.0,
+        "tail_threshold_exclusive": 108
+      },
+      "80": {
+        "count": 2048,
+        "max": 130,
+        "mode": 130,
+        "p99": 130,
+        "p999": 130,
+        "tail_rate": 0.0,
+        "tail_threshold_exclusive": 150
+      }
+    },
+    "constant_latency_tail_passed": false,
+    "constant_latency_tail_residuals": {
+      "160": -1.0,
+      "38": -1.0,
+      "80": -1.0
+    },
+    "measured": [
+      {
+        "count": 16384,
+        "max": 153,
+        "mode": 88,
+        "p99": 138,
+        "p999": 152,
+        "tail_rate": 0.02447509765625,
+        "tail_threshold_exclusive": 108
+      },
+      {
+        "count": 16384,
+        "max": 154,
+        "mode": 88,
+        "p99": 137,
+        "p999": 151,
+        "tail_rate": 0.02288818359375,
+        "tail_threshold_exclusive": 108
+      },
+      {
+        "count": 16384,
+        "max": 154,
+        "mode": 88,
+        "p99": 139,
+        "p999": 151,
+        "tail_rate": 0.0220947265625,
+        "tail_threshold_exclusive": 108
+      },
+      {
+        "count": 16384,
+        "max": 154,
+        "mode": 88,
+        "p99": 136,
+        "p999": 151,
+        "tail_rate": 0.01824951171875,
+        "tail_threshold_exclusive": 108
+      },
+      {
+        "count": 16384,
+        "max": 154,
+        "mode": 88,
+        "p99": 138,
+        "p999": 151,
+        "tail_rate": 0.0196533203125,
+        "tail_threshold_exclusive": 108
+      }
+    ],
+    "ordered_deltas_are_absolute_timestamps": false,
+    "tail_relative_tolerance": 0.2
+  },
+  "sources": {
+    "capture_workloads.py": "d6e3fd7a68c9dfd129f1a96cd8c07c018264f4c3712f0c945ad13179fcc3b133",
+    "frost_perf_model.py": "bb347664d1a459b22e743f4209c6ecf47cb50d6d66ea7f5f1786f46bbeb109d3",
+    "results/capture_simulation/manifest.json": "f337c40f93b14280d3949e6da267fb5def4df6b41e7ac000689fed7ff645492f",
+    "results/capture_simulation/measurements.json": "a8a81a6e6629831d0545a5f9a976ca6ea90ece4150b61f639452c78e1c907883",
+    "results/x3_copy_pair/manifest.json": "7cba77290bd0f86d2576bd31440319c18c66b01e81d7806fa8fc436b375c62ef",
+    "results/x3_copy_pair/measurements.jsonl": "64369b93106482d689c668ff510ccd11ab40c786d7ce8301096b1504e8a193c1",
+    "results/x3_copy_pair/refresh_samples.json": "5e9a59fa27b5433a661e350735f6aa8c075b7aca5d55b9b0e2d48af58729edfb",
+    "tools/memory_service_calibration.py": "aecb7fb4007ab695d8bd76d7876ecd1898e38f5738e1381a5dbeab58239f879d"
+  },
+  "store_traffic_gate": {
+    "absolute_errors": [
+      0.9998779296875,
+      0.9998779296875,
+      0.9998779296875
+    ],
+    "absolute_tolerance": 0.02,
+    "measured_reads_per_written_line": 0.0001220703125,
+    "passed": false
+  },
+  "store_witness": [
+    {
+      "configuration": {
+        "alu_cycles": 1,
+        "alu_issue_width": 2,
+        "axi_data_bytes": 64,
+        "axi_id_bits": 5,
+        "axi_id_pool_size": 32,
+        "branch_recovery_cycles": 2,
+        "cache_fill_cycles": 1,
+        "cache_normal_memory": true,
+        "cache_response_cycles": 1,
+        "cdb_width": 2,
+        "checkpoints": 12,
+        "coherence_release_cycles": 4,
+        "cpu_axi_id_bits": 6,
+        "ddr": {
+          "channels": 1,
+          "controller": "behavioral",
+          "cycles_per_line": 1,
+          "id_bits": 5,
+          "interleave_bytes": 64,
+          "jitter_seed": 44257,
+          "latency_cycles": 0,
+          "latency_jitter": 0,
+          "line_bytes": 64,
+          "num_slots": 8,
+          "reorder": false
+        },
+        "decoded_queue_bundles": 4,
+        "dispatch_width": 2,
+        "early_load_wakeup": true,
+        "int_rs_entries": 16,
+        "int_rs_issue2_window": 8,
+        "l0_cache_depth": 256,
+        "l1_data_cycles": 2,
+        "l1_line_bytes": 32,
+        "l1_tag_cycles": 1,
+        "l1_write_cycles": 1,
+        "l1d_bimodal_insert": true,
+        "l1d_bytes": 16384,
+        "l1d_hit_path": true,
+        "l1d_id_bits": 4,
+        "l1d_lookahead_hints": true,
+        "l1d_lookahead_sectors": 8,
+        "l1d_lookahead_slots": 2,
+        "l1d_mshrs": 8,
+        "l1d_read_slots": 8,
+        "l1d_request_cycles": 1,
+        "l1d_response_cycles": 2,
+        "l1d_return_cycles": 2,
+        "l1d_store_lookahead": true,
+        "l1d_store_records": 4,
+        "l1d_ways": 4,
+        "l1d_wb_slots": 2,
+        "l1i_bytes": 16384,
+        "l1i_mshrs": 2,
+        "l1i_ways": 4,
+        "l2_bimodal_insert": false,
+        "l2_bytes": 262144,
+        "l2_clock_cycles": 1,
+        "l2_data_cycles": 6,
+        "l2_id_bits": 5,
+        "l2_line_bytes": 64,
+        "l2_lookup_interval_cycles": 4,
+        "l2_mshrs": 8,
+        "l2_prefetch": true,
+        "l2_prefetch_distance": 8,
+        "l2_prefetch_inflight": 3,
+        "l2_prefetch_room_delay_cycles": null,
+        "l2_prefetch_streams": 4,
+        "l2_tag_cycles": 3,
+        "l2_waiters": 2,
+        "l2_ways": 4,
+        "l2_wb_slots": 2,
+        "load_issue_width": 1,
+        "load_queue_entries": 8,
+        "local_load_pipeline_cycles": 0,
+        "mem_rs_entries": 8,
+        "mul_rs_entries": 4,
+        "name": "rtl_baseline",
+        "normal_fetch_lines": 256,
+        "prefetch_page_bytes": 4096,
+        "retire_width": 2,
+        "rob_entries": 32,
+        "soc": {
+          "bram_base": 0,
+          "bram_bytes": 262144,
+          "ddr_aw_register_cycles": 1,
+          "ddr_base": 2147483648,
+          "ddr_bytes": 1073741824,
+          "local_bram_read_cycles": 2,
+          "local_bram_write_cycles": 2,
+          "local_mmio_cycles": 2,
+          "local_turnaround_cycles": 0,
+          "local_wide_fetch_cycles": 7,
+          "mmio_base": 1073741824,
+          "mmio_bytes": 268435456
+        },
+        "store_drain_cycles": 3,
+        "store_queue_entries": 8
+      },
+      "cycles": 44371,
+      "drained_at_cycle": 44449,
+      "drained_l1d_occupancy": {
+        "mshrs": 0,
+        "store_records": 0,
+        "writeback_slots": 0
+      },
+      "drained_l2_occupancy": {
+        "mshrs": 0,
+        "writeback_slots": 0
+      },
+      "latency": 0,
+      "lines_written": 1024,
+      "memory_reads": 1024,
+      "memory_reads_at_retirement": 1024,
+      "micro_ops": 28677,
+      "reads_per_written_line": 1.0
+    },
+    {
+      "configuration": {
+        "alu_cycles": 1,
+        "alu_issue_width": 2,
+        "axi_data_bytes": 64,
+        "axi_id_bits": 5,
+        "axi_id_pool_size": 32,
+        "branch_recovery_cycles": 2,
+        "cache_fill_cycles": 1,
+        "cache_normal_memory": true,
+        "cache_response_cycles": 1,
+        "cdb_width": 2,
+        "checkpoints": 12,
+        "coherence_release_cycles": 4,
+        "cpu_axi_id_bits": 6,
+        "ddr": {
+          "channels": 1,
+          "controller": "behavioral",
+          "cycles_per_line": 1,
+          "id_bits": 5,
+          "interleave_bytes": 64,
+          "jitter_seed": 44257,
+          "latency_cycles": 41,
+          "latency_jitter": 0,
+          "line_bytes": 64,
+          "num_slots": 8,
+          "reorder": false
+        },
+        "decoded_queue_bundles": 4,
+        "dispatch_width": 2,
+        "early_load_wakeup": true,
+        "int_rs_entries": 16,
+        "int_rs_issue2_window": 8,
+        "l0_cache_depth": 256,
+        "l1_data_cycles": 2,
+        "l1_line_bytes": 32,
+        "l1_tag_cycles": 1,
+        "l1_write_cycles": 1,
+        "l1d_bimodal_insert": true,
+        "l1d_bytes": 16384,
+        "l1d_hit_path": true,
+        "l1d_id_bits": 4,
+        "l1d_lookahead_hints": true,
+        "l1d_lookahead_sectors": 8,
+        "l1d_lookahead_slots": 2,
+        "l1d_mshrs": 8,
+        "l1d_read_slots": 8,
+        "l1d_request_cycles": 1,
+        "l1d_response_cycles": 2,
+        "l1d_return_cycles": 2,
+        "l1d_store_lookahead": true,
+        "l1d_store_records": 4,
+        "l1d_ways": 4,
+        "l1d_wb_slots": 2,
+        "l1i_bytes": 16384,
+        "l1i_mshrs": 2,
+        "l1i_ways": 4,
+        "l2_bimodal_insert": false,
+        "l2_bytes": 262144,
+        "l2_clock_cycles": 1,
+        "l2_data_cycles": 6,
+        "l2_id_bits": 5,
+        "l2_line_bytes": 64,
+        "l2_lookup_interval_cycles": 4,
+        "l2_mshrs": 8,
+        "l2_prefetch": true,
+        "l2_prefetch_distance": 8,
+        "l2_prefetch_inflight": 3,
+        "l2_prefetch_room_delay_cycles": null,
+        "l2_prefetch_streams": 4,
+        "l2_tag_cycles": 3,
+        "l2_waiters": 2,
+        "l2_ways": 4,
+        "l2_wb_slots": 2,
+        "load_issue_width": 1,
+        "load_queue_entries": 8,
+        "local_load_pipeline_cycles": 0,
+        "mem_rs_entries": 8,
+        "mul_rs_entries": 4,
+        "name": "rtl_baseline",
+        "normal_fetch_lines": 256,
+        "prefetch_page_bytes": 4096,
+        "retire_width": 2,
+        "rob_entries": 32,
+        "soc": {
+          "bram_base": 0,
+          "bram_bytes": 262144,
+          "ddr_aw_register_cycles": 1,
+          "ddr_base": 2147483648,
+          "ddr_bytes": 1073741824,
+          "local_bram_read_cycles": 2,
+          "local_bram_write_cycles": 2,
+          "local_mmio_cycles": 2,
+          "local_turnaround_cycles": 0,
+          "local_wide_fetch_cycles": 7,
+          "mmio_base": 1073741824,
+          "mmio_bytes": 268435456
+        },
+        "store_drain_cycles": 3,
+        "store_queue_entries": 8
+      },
+      "cycles": 53720,
+      "drained_at_cycle": 53836,
+      "drained_l1d_occupancy": {
+        "mshrs": 0,
+        "store_records": 0,
+        "writeback_slots": 0
+      },
+      "drained_l2_occupancy": {
+        "mshrs": 0,
+        "writeback_slots": 0
+      },
+      "latency": 41,
+      "lines_written": 1024,
+      "memory_reads": 1024,
+      "memory_reads_at_retirement": 1023,
+      "micro_ops": 28677,
+      "reads_per_written_line": 1.0
+    },
+    {
+      "configuration": {
+        "alu_cycles": 1,
+        "alu_issue_width": 2,
+        "axi_data_bytes": 64,
+        "axi_id_bits": 5,
+        "axi_id_pool_size": 32,
+        "branch_recovery_cycles": 2,
+        "cache_fill_cycles": 1,
+        "cache_normal_memory": true,
+        "cache_response_cycles": 1,
+        "cdb_width": 2,
+        "checkpoints": 12,
+        "coherence_release_cycles": 4,
+        "cpu_axi_id_bits": 6,
+        "ddr": {
+          "channels": 1,
+          "controller": "behavioral",
+          "cycles_per_line": 1,
+          "id_bits": 5,
+          "interleave_bytes": 64,
+          "jitter_seed": 44257,
+          "latency_cycles": 80,
+          "latency_jitter": 0,
+          "line_bytes": 64,
+          "num_slots": 8,
+          "reorder": false
+        },
+        "decoded_queue_bundles": 4,
+        "dispatch_width": 2,
+        "early_load_wakeup": true,
+        "int_rs_entries": 16,
+        "int_rs_issue2_window": 8,
+        "l0_cache_depth": 256,
+        "l1_data_cycles": 2,
+        "l1_line_bytes": 32,
+        "l1_tag_cycles": 1,
+        "l1_write_cycles": 1,
+        "l1d_bimodal_insert": true,
+        "l1d_bytes": 16384,
+        "l1d_hit_path": true,
+        "l1d_id_bits": 4,
+        "l1d_lookahead_hints": true,
+        "l1d_lookahead_sectors": 8,
+        "l1d_lookahead_slots": 2,
+        "l1d_mshrs": 8,
+        "l1d_read_slots": 8,
+        "l1d_request_cycles": 1,
+        "l1d_response_cycles": 2,
+        "l1d_return_cycles": 2,
+        "l1d_store_lookahead": true,
+        "l1d_store_records": 4,
+        "l1d_ways": 4,
+        "l1d_wb_slots": 2,
+        "l1i_bytes": 16384,
+        "l1i_mshrs": 2,
+        "l1i_ways": 4,
+        "l2_bimodal_insert": false,
+        "l2_bytes": 262144,
+        "l2_clock_cycles": 1,
+        "l2_data_cycles": 6,
+        "l2_id_bits": 5,
+        "l2_line_bytes": 64,
+        "l2_lookup_interval_cycles": 4,
+        "l2_mshrs": 8,
+        "l2_prefetch": true,
+        "l2_prefetch_distance": 8,
+        "l2_prefetch_inflight": 3,
+        "l2_prefetch_room_delay_cycles": null,
+        "l2_prefetch_streams": 4,
+        "l2_tag_cycles": 3,
+        "l2_waiters": 2,
+        "l2_ways": 4,
+        "l2_wb_slots": 2,
+        "load_issue_width": 1,
+        "load_queue_entries": 8,
+        "local_load_pipeline_cycles": 0,
+        "mem_rs_entries": 8,
+        "mul_rs_entries": 4,
+        "name": "rtl_baseline",
+        "normal_fetch_lines": 256,
+        "prefetch_page_bytes": 4096,
+        "retire_width": 2,
+        "rob_entries": 32,
+        "soc": {
+          "bram_base": 0,
+          "bram_bytes": 262144,
+          "ddr_aw_register_cycles": 1,
+          "ddr_base": 2147483648,
+          "ddr_bytes": 1073741824,
+          "local_bram_read_cycles": 2,
+          "local_bram_write_cycles": 2,
+          "local_mmio_cycles": 2,
+          "local_turnaround_cycles": 0,
+          "local_wide_fetch_cycles": 7,
+          "mmio_base": 1073741824,
+          "mmio_bytes": 268435456
+        },
+        "store_drain_cycles": 3,
+        "store_queue_entries": 8
+      },
+      "cycles": 73348,
+      "drained_at_cycle": 73503,
+      "drained_l1d_occupancy": {
+        "mshrs": 0,
+        "store_records": 0,
+        "writeback_slots": 0
+      },
+      "drained_l2_occupancy": {
+        "mshrs": 0,
+        "writeback_slots": 0
+      },
+      "latency": 80,
+      "lines_written": 1024,
+      "memory_reads": 1024,
+      "memory_reads_at_retirement": 1023,
+      "micro_ops": 28677,
+      "reads_per_written_line": 1.0
+    }
+  ],
+  "unresolved": [
+    "Current-main full-line stores are absent from the pipeline model.",
+    "DMA source arbitration and offered/outstanding pause are absent from the pipeline model.",
+    "A constant-latency endpoint cannot produce the measured refresh tail.",
+    "Aggregate write response means do not identify bus direction switches or queue watermarks.",
+    "The historical profile has different RTL, clocks and translation; this capture does not refit it."
+  ]
+}

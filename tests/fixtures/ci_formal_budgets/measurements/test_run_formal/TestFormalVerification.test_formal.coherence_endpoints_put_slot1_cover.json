@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_endpoints_put_slot1_cover]": {
+    "seconds": 1.0,
+    "source": "ci-46807564232"
+  }
+}

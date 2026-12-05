@@ -1130,6 +1130,11 @@ module immu #(
         pc_page_cross ? f_pa1_ppn_ref_q : pa0_q[riscv_pkg::PhysAddrBits-1:12],
         pc_plus4_lo, 2'b00
       });
+      // Off a page's last word, both words share one page in either mode,
+      // valid or not (fetch_provider's pair proof assumes this).
+      p_word1_same_page :
+      assert (pc_page_cross ||
+              o_pa1[riscv_pkg::PhysAddrBits-1:12] == o_pa0[riscv_pkg::PhysAddrBits-1:12]);
       p_same_page_word1_faults :
       assert (!translated_visible || pc_page_cross ||
               {o_fault1, o_fault1_page} == {o_fault0, o_fault0_page});

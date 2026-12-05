@@ -1,0 +1,8 @@
+{
+  "local-complete-fetch-windows": {
+    "description": "Successful pytest durations in the pinned frost image on 2026-12-03, with at most two active containers. No reuse markers were enabled. Measurements cover the required-width request field, registered word-1 certificate and entry-line guard.",
+    "sby_sha256": {
+      "fetch_shadow_capture": "c4abffdf0a15f707c3b075ba4ea0919fb2d59a75b30409fa47f57824fe8e032d"
+    }
+  }
+}

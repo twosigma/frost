@@ -142,3 +142,4 @@
 - Measured the vector unit with RVV microbenchmarks and handshake tracing, which guided the engine-side vector performance work (group skipping beyond `vl`, pipelined 64-bit-lane multiply/MAC and pipelined reductions, group-ALU pipelining with VMU overlap, and off-head vector-to-scalar execution).
 - Added `ldlat_probe`, a load-to-use latency regression over dependent-load rings with translation off and under Sv39
 - Added `GRANT_LAUNCH` and `PREFETCH_PORT` to the coherent L1D: a grant from Idle starts its install lookup in the same cycle, and stream-prefetch residency checks use the hit port
+- Realigned sequential fetch at the fetch-line boundary (`f1_short_win` and F1 word-1 prediction veto) and added the `fetch_align_probe` regression and formal updates

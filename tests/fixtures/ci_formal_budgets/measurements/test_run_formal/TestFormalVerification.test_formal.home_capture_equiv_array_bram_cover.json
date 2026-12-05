@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[home_capture_equiv_array_bram_cover]": {
+    "seconds": 2.24,
+    "source": "ci-46098319719"
+  }
+}

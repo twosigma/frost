@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_endpoints_request_equiv32]": {
+    "seconds": 75.14,
+    "source": "ci-46098319719"
+  }
+}

@@ -1131,7 +1131,10 @@ def test_optional_predecode_metadata_uses_scalar_overlay() -> None:
         REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_pc_decoupled.sv"
     ).read_text()
     assert "o_fetch_redirect        <= |npc_sel[5:1];" in fetch_pc_decoupled
-    assert "o_fetch_cached_retarget <= |npc_sel[5:1];" in fetch_pc_decoupled
+    assert (
+        "o_fetch_cached_retarget <= (|npc_sel[5:1]) || collapsed_boundary_retarget;"
+        in fetch_pc_decoupled
+    )
     if_stage_files = (
         REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.f"
     ).read_text()

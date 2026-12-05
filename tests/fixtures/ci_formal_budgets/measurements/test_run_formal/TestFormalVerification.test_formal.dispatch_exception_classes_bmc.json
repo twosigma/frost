@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_exception_classes_bmc]": {
+    "seconds": 1,
+    "source": "local-decoded-exceptions"
+  }
+}

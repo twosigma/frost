@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cached_tier_adapter_twin_cached_tier_twin]": {
+    "seconds": 3.77,
+    "source": "ci-46807564232"
+  }
+}

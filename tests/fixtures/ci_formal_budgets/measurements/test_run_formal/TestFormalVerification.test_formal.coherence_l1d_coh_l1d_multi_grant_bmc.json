@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_grant_bmc]": {
+    "seconds": 286,
+    "source": "recorded-local-grant"
+  }
+}

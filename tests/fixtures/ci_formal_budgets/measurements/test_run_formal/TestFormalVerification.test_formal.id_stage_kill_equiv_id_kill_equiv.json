@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[id_stage_kill_equiv_id_kill_equiv]": {
+    "seconds": 15.25,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_stream_bmc]": {
+    "seconds": 149.3,
+    "source": "ci-46098319719"
+  }
+}

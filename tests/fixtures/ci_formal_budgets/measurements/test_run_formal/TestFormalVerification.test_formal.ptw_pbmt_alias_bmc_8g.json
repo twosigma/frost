@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[ptw_pbmt_alias_bmc_8g]": {
+    "seconds": 1.09,
+    "source": "ci-46807564232"
+  }
+}

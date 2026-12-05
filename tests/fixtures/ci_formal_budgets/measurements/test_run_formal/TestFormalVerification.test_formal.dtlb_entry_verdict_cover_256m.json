@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dtlb_entry_verdict_cover_256m]": {
+    "seconds": 14.64,
+    "source": "ci-46807564232"
+  }
+}

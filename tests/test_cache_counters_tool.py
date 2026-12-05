@@ -105,7 +105,7 @@ def test_snapshot_reads_the_profiling_csrs() -> None:
         assert f"riscv set_ebreak{mode} off" in tcl
 
 
-@pytest.mark.parametrize("count", [0, 120, 121, 134])
+@pytest.mark.parametrize("count", [0, 120, 121, 134, 141])
 def test_tcl_load_snapshot_uses_one_capture(tmp_path: Path, count: int) -> None:
     """Tcl captures once and reads the Python tuple's profile indices."""
     enum = _counter_names(PROFILE_HEADER.read_text())

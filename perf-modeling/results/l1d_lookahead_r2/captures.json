@@ -1,0 +1,130 @@
+{
+  "captures": [
+    {
+      "console_sha256": "f0ab511974364cf349d0a6a63c8fe2635acd1d720e1954664c94027b74f55ae9",
+      "end": "2026-12-03T12:18:10Z",
+      "executables_sha256": {
+        "sw.S": "031171e7582ac027fdcec0eb2805e64691ae2827a8a8a9b2bbf6f24081bc2402",
+        "sw.bin": "0635ec84488c51ef09b8263f58bc9c84359480060457b4e0760f2d3b2e51b5a9",
+        "sw.elf": "8a8e5928f02c1e7808789fd240089b90dd6ea94b28346e220c8710e2d857c2b5"
+      },
+      "exit_code": 0,
+      "group": "stream",
+      "kernel_mask": "0x304",
+      "latency": 80,
+      "logs_sha256": {
+        "agent_probe.log.gz": "f660740dcc672c21bf743ca6e8de7b6bc55272621da394e12fc4123cc5736098",
+        "home_probe.log.gz": "23b8637d3b8f7df08598a2aad98506472a1659f41ca639469cecec861b91d781",
+        "l1d_probe.log.gz": "f3a56c843803f801d2293b3584b3da2dd5193092e5830c43079801e691fa696d",
+        "recall_home.log.gz": "0fef23ec99617d9e156315f203b3d023318106fed47a72e1a8344d5fc2a6b1c7",
+        "recall_l1d.log.gz": "3ae348ab34d3d1ab87ed27e3f750e88818a3a276f423dd7b0186b9a4942d1397"
+      },
+      "patch": "probe-stream.patch",
+      "patch_sha256": "de935ceaac3913cb5489dd14ce81baa0a6c8f35000a31b6a8dab0d4ded35d94c",
+      "sources_sha256": {
+        "hw/rtl/lib/cache/coherence_home.sv": "96f6179913f8eac6e36fca298d9244b6d0b8972f0c504d45a65595e16fc9bf86",
+        "hw/rtl/lib/cache/coherence_l1d.sv": "8ef18da9d396b25b93b51eb058f7e99f073cae9494d1d287de60751308758f96",
+        "hw/rtl/lib/cache/coherence_prefetch_agent.sv": "670505ef0f98c89ed2456663402f39b2b5a9b5c2c83a13a1c867a62c6a52aed6",
+        "sw/apps/memprobe/Makefile": "3d80116912c4c0cec2d466605becf543fd7ef148f1bc67be650890040f2c57e5",
+        "sw/apps/memprobe/memprobe.c": "a42fec40161267f6544e210b0a7050dcb461723b875fad84419e7616319bc02b",
+        "tests/test_run_cocotb.py": "6751e2a8b6834fb264c5f67dd45c7fd10d4c7278840a2022dc1110e596a25abd"
+      },
+      "start": "2026-12-03T11:29:39Z",
+      "success": true,
+      "windows": {
+        "chase_dram": {
+          "bytes": 2048,
+          "cycles": 272971,
+          "instret": 24083,
+          "mark": 10
+        },
+        "chase_l2": {
+          "bytes": 2048,
+          "cycles": 108626,
+          "instret": 24082,
+          "mark": 8
+        },
+        "read_steady_h1": {
+          "bytes": 524288,
+          "cycles": 706369,
+          "instret": 139301,
+          "mark": 0
+        },
+        "read_steady_h2": {
+          "bytes": 524288,
+          "cycles": 702388,
+          "instret": 139301,
+          "mark": 2
+        },
+        "write_steady_h1": {
+          "bytes": 524288,
+          "cycles": 828607,
+          "instret": 86047,
+          "mark": 4
+        },
+        "write_steady_h2": {
+          "bytes": 524288,
+          "cycles": 957543,
+          "instret": 86047,
+          "mark": 6
+        }
+      }
+    },
+    {
+      "console_sha256": "0551f71e43f29d6f77f943d13a0ab343e9d585cd0218d01eb57e51316f926490",
+      "end": "2026-12-03T12:52:55Z",
+      "executables_sha256": {
+        "sw.S": "67428d0aecbac6557256d155585e383f1ad2697ecae67d575014ecec20a75d0e",
+        "sw.bin": "e0dd8f22a82438b4c9c801d3131535b2d8da5cbbb3629b7e31f3da7872ef4fdc",
+        "sw.elf": "d54d7a451c69c0231d229f3a3b2efc2fc48672dd129472418df3c8b06560bbed"
+      },
+      "exit_code": 0,
+      "group": "copy",
+      "kernel_mask": "0x020",
+      "latency": 160,
+      "logs_sha256": {
+        "agent_probe.log.gz": "0f4f220aed9ecca4334fb6ab4ba991066d330df08fcac5a36bfe4b1f62c703d7",
+        "home_probe.log.gz": "2b58795f304fb292c12d976bc13a8a7f87f9a26a3d71887c2395e0c24199476f",
+        "l1d_probe.log.gz": "a2a7cd4a8a3caa89e1c6fc15fdbcd4bc8227a86f63b5327309811c7021937a0b",
+        "recall_home.log.gz": "7ebdc6f20d30732c14126a172a86a0012c671971d1347dd7ba7d6191528a1990",
+        "recall_l1d.log.gz": "6cf4694ae578874221c9c883e28f5eed04b8575e1e3ee0756976f8c933b87552"
+      },
+      "patch": "probe-copy.patch",
+      "patch_sha256": "d295beec2e80da1adbd9ca3ace791ce200d704cfb9a80e3b6ae881d2f2c5d2c7",
+      "sources_sha256": {
+        "hw/rtl/lib/cache/coherence_home.sv": "63ac3a9d595f52d6fdb7828d62635896ffa4bc8ed64fc12d03443428c51bd078",
+        "hw/rtl/lib/cache/coherence_l1d.sv": "177d773287652fe5304f9f66e5bf2e1d1af7b8191fffb44322598ca530636d6f",
+        "hw/rtl/lib/cache/coherence_prefetch_agent.sv": "b79502c8000b8845cd936076bcae8e92cc009a0f778c780b831b8aefc538a94f",
+        "sw/apps/memprobe/Makefile": "3d80116912c4c0cec2d466605becf543fd7ef148f1bc67be650890040f2c57e5",
+        "sw/apps/memprobe/memprobe.c": "a42fec40161267f6544e210b0a7050dcb461723b875fad84419e7616319bc02b",
+        "tests/test_run_cocotb.py": "9bf452f4ff4bcb90c4bf27bb97bda6fceb4d32f449c8473221c52d4866dfad22"
+      },
+      "start": "2026-12-03T12:18:10Z",
+      "success": true,
+      "windows": {
+        "copy_steady_h1": {
+          "bytes": 1048576,
+          "cycles": 1556992,
+          "instret": 143381,
+          "mark": 0
+        },
+        "copy_steady_h2": {
+          "bytes": 1048576,
+          "cycles": 1677780,
+          "instret": 143381,
+          "mark": 2
+        }
+      }
+    }
+  ],
+  "command": "cd tests && make clean && ./test_run_cocotb.py memprobe_d",
+  "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+  "latency_environment": "DDR_MODEL_LATENCY",
+  "notes": [
+    "Both captures use the archived scalar workload and reduced cache capacities.",
+    "Observers do not change functional RTL.",
+    "The stream observer TOTAL candidate counter is not an acceptance check and is excluded from summaries; accepted hint and reply/phase records supply the checks.",
+    "R2 copy adds prefetch identity and hint decision observations; R2 stream does not contain those extra fields."
+  ],
+  "rtl_revision": "699b7068e8e8f192463ea9727266e0248f4c5fff"
+}

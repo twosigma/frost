@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_rows_cover]": {
+    "seconds": 4.32,
+    "source": "ci-46807564232"
+  }
+}

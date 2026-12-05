@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_reset_split_equiv_prove]": {
+    "seconds": 0.95,
+    "source": "ci-46098319719"
+  }
+}

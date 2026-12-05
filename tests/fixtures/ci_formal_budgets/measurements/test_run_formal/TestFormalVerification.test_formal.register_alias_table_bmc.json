@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[register_alias_table_bmc]": {
+    "seconds": 9.62,
+    "source": "ci-46098319719"
+  }
+}

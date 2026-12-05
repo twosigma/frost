@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[line_client_link_line_link1_cover]": {
+    "seconds": 398,
+    "source": "local-proof-additions"
+  }
+}

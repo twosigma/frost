@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_cache_bmc_256]": {
+    "seconds": 146.8,
+    "source": "ci-46098319719"
+  }
+}

@@ -58,16 +58,16 @@ prep -top coherence_dma_ingress
 ~coh_dma_ingress_soc_general_cover: opt
 coh_dma_ingress_soc_general_cover: memory_map -keepdc
 coh_dma_ingress_soc_general_cover: opt -keepdc
-coh_dma_ingress_prove: select -assert-count 184 t:$check r:FLAVOR=assert %i
-coh_dma_ingress_cover: select -assert-count 184 t:$check r:FLAVOR=assert %i
-coh_line_client_cover: select -assert-count 184 t:$check r:FLAVOR=assert %i
+coh_dma_ingress_prove: select -assert-count 181 t:$check r:FLAVOR=assert %i
+coh_dma_ingress_cover: select -assert-count 181 t:$check r:FLAVOR=assert %i
+coh_line_client_cover: select -assert-count 181 t:$check r:FLAVOR=assert %i
 eight_covers: select -assert-count 8 t:$check r:FLAVOR=cover %i
 # With two slots the three-slot response, request, demand and release cover
 # is not built.
 coh_line_client_prove: select -assert-count 7 t:$check r:FLAVOR=cover %i
-~small: select -assert-count 336 t:$check r:FLAVOR=assert %i
+~small: select -assert-count 329 t:$check r:FLAVOR=assert %i
 coh_dma_ingress_soc_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
-coh_line_client_prove: select -assert-count 120 t:$check r:FLAVOR=assert %i
+coh_line_client_prove: select -assert-count 119 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/lib/cache/coherence_pkg.sv

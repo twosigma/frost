@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_rs_issue2_selector_coh_rs_issue2_8_lower_prove]": {
+    "seconds": 0.84,
+    "source": "ci-46749865194"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_probe_launch_mutations.py::test_c2b_sector_hold_push_prev_removed_rejected": {
+    "seconds": 68.7,
+    "source": "ci-46749865194"
+  }
+}

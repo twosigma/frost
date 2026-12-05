@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sector_copy_sector_copy_prove]": {
+    "seconds": 11.99,
+    "source": "ci-46098319719"
+  }
+}

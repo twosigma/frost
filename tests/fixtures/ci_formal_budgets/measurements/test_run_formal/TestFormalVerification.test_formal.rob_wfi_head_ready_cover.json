@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_wfi_head_ready_cover]": {
+    "seconds": 6.72,
+    "source": "ci-46098319719"
+  }
+}

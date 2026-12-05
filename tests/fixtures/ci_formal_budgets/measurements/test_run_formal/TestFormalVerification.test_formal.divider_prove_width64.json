@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[divider_prove_width64]": {
+    "seconds": 1.18,
+    "source": "ci-46098319719"
+  }
+}

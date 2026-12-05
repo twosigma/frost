@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_forward_normal_cover]": {
+    "seconds": 116.95,
+    "source": "local-current"
+  }
+}

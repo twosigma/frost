@@ -1,0 +1,2527 @@
+{
+  "acceptance": {
+    "endpoint_means": false,
+    "historical_rtl": false,
+    "native_windows": false,
+    "pairs": false,
+    "published_budgets": false,
+    "sampled_interval_supported": false,
+    "sequential_read_tolerance": true,
+    "source_identities": true
+  },
+  "contrasts": {
+    "bank_group": {
+      "measured": 1.0217338217338217,
+      "model": 0.0,
+      "residual": -1.0,
+      "used_to_fit": false
+    },
+    "row_conflict": {
+      "measured": 4.45941162109375,
+      "model": 6.299072265625,
+      "residual": 0.41253438813079124,
+      "used_to_fit": false
+    }
+  },
+  "default_adopted": false,
+  "endpoint_tail_diagnostic": {
+    "comparable_to_sampled_interval": false,
+    "count": 16263,
+    "mode": 41,
+    "tail_rate": 0.02982229600934637
+  },
+  "endpoints": {
+    "read": {
+      "absolute_error": 0.7072495849474265,
+      "absolute_tolerance_cycles": 0.5,
+      "measured": 41.00983828321958,
+      "model": 41.717087868167006,
+      "passed": false
+    },
+    "write": {
+      "absolute_error": 0.6614990234375,
+      "absolute_tolerance_cycles": 0.5,
+      "measured": 28.9730224609375,
+      "model": 29.634521484375,
+      "passed": false
+    }
+  },
+  "fit": {
+    "absolute_tolerance_cycles": 0.5,
+    "application_cycles_used_to_fit": false,
+    "iterations": [
+      {
+        "iteration": 0,
+        "parameters": {
+          "burst": 0.483398436,
+          "read_fixed": 35.41142555437402,
+          "read_to_write": 1.571044917,
+          "refresh_busy": 56.436767403,
+          "refresh_interval": 1256.8359335999999,
+          "row_activate": 2.296142571,
+          "row_precharge": 2.296142571,
+          "write_fixed": 21.5697021484375,
+          "write_to_read_other_group": 0.483398436,
+          "write_to_read_same_group": 1.20849609
+        },
+        "read_mean": 41.735842095554325,
+        "read_target": 41.00983828321958,
+        "write_mean": 28.7001953125,
+        "write_target": 28.9730224609375
+      },
+      {
+        "iteration": 1,
+        "parameters": {
+          "burst": 0.483398436,
+          "read_fixed": 34.685421742039274,
+          "read_to_write": 1.571044917,
+          "refresh_busy": 56.436767403,
+          "refresh_interval": 1256.8359335999999,
+          "row_activate": 2.296142571,
+          "row_precharge": 2.296142571,
+          "write_fixed": 21.842529296875,
+          "write_to_read_other_group": 0.483398436,
+          "write_to_read_same_group": 1.20849609
+        },
+        "read_mean": 40.042550574924675,
+        "read_target": 41.00983828321958,
+        "write_mean": 28.6630859375,
+        "write_target": 28.9730224609375
+      },
+      {
+        "iteration": 2,
+        "parameters": {
+          "burst": 0.483398436,
+          "read_fixed": 35.04842364820665,
+          "read_to_write": 1.571044917,
+          "refresh_busy": 56.436767403,
+          "refresh_interval": 1256.8359335999999,
+          "row_activate": 2.296142571,
+          "row_precharge": 2.296142571,
+          "write_fixed": 22.1524658203125,
+          "write_to_read_other_group": 0.483398436,
+          "write_to_read_same_group": 1.20849609
+        },
+        "read_mean": 40.104716227018386,
+        "read_target": 41.00983828321958,
+        "write_mean": 29.94677734375,
+        "write_target": 28.9730224609375
+      },
+      {
+        "iteration": 3,
+        "parameters": {
+          "burst": 0.483398436,
+          "read_fixed": 35.229924601290335,
+          "read_to_write": 1.571044917,
+          "refresh_busy": 56.436767403,
+          "refresh_interval": 1256.8359335999999,
+          "row_activate": 2.296142571,
+          "row_precharge": 2.296142571,
+          "write_fixed": 21.99749755859375,
+          "write_to_read_other_group": 0.483398436,
+          "write_to_read_same_group": 1.20849609
+        },
+        "read_mean": 41.717087868167006,
+        "read_target": 41.00983828321958,
+        "write_mean": 29.634521484375,
+        "write_target": 28.9730224609375
+      },
+      {
+        "iteration": 4,
+        "parameters": {
+          "burst": 0.483398436,
+          "read_fixed": 35.13917412474849,
+          "read_to_write": 1.571044917,
+          "refresh_busy": 56.436767403,
+          "refresh_interval": 1256.8359335999999,
+          "row_activate": 2.296142571,
+          "row_precharge": 2.296142571,
+          "write_fixed": 21.920013427734375,
+          "write_to_read_other_group": 0.483398436,
+          "write_to_read_same_group": 1.20849609
+        },
+        "read_mean": 40.08768369919449,
+        "read_target": 41.00983828321958,
+        "write_mean": 28.9810791015625,
+        "write_target": 28.9730224609375
+      },
+      {
+        "iteration": 5,
+        "parameters": {
+          "burst": 0.483398436,
+          "read_fixed": 35.184549363019414,
+          "read_to_write": 1.571044917,
+          "refresh_busy": 56.436767403,
+          "refresh_interval": 1256.8359335999999,
+          "row_activate": 2.296142571,
+          "row_precharge": 2.296142571,
+          "write_fixed": 21.881271362304688,
+          "write_to_read_other_group": 0.483398436,
+          "write_to_read_same_group": 1.20849609
+        },
+        "read_mean": 40.12359343294595,
+        "read_target": 41.00983828321958,
+        "write_mean": 28.9395751953125,
+        "write_target": 28.9730224609375
+      },
+      {
+        "iteration": 6,
+        "parameters": {
+          "burst": 0.483398436,
+          "read_fixed": 35.207236982154875,
+          "read_to_write": 1.571044917,
+          "refresh_busy": 56.436767403,
+          "refresh_interval": 1256.8359335999999,
+          "row_activate": 2.296142571,
+          "row_precharge": 2.296142571,
+          "write_fixed": 21.90064239501953,
+          "write_to_read_other_group": 0.483398436,
+          "write_to_read_same_group": 1.20849609
+        },
+        "read_mean": 40.10219516694337,
+        "read_target": 41.00983828321958,
+        "write_mean": 28.9478759765625,
+        "write_target": 28.9730224609375
+      },
+      {
+        "iteration": 7,
+        "parameters": {
+          "burst": 0.483398436,
+          "read_fixed": 35.2185807917226,
+          "read_to_write": 1.571044917,
+          "refresh_busy": 56.436767403,
+          "refresh_interval": 1256.8359335999999,
+          "row_activate": 2.296142571,
+          "row_precharge": 2.296142571,
+          "write_fixed": 21.910327911376953,
+          "write_to_read_other_group": 0.483398436,
+          "write_to_read_same_group": 1.20849609
+        },
+        "read_mean": 40.09973559613847,
+        "read_target": 41.00983828321958,
+        "write_mean": 28.9451904296875,
+        "write_target": 28.9730224609375
+      }
+    ],
+    "parameters": {
+      "burst": 0.483398436,
+      "read_fixed": 35.229924601290335,
+      "read_to_write": 1.571044917,
+      "refresh_busy": 56.436767403,
+      "refresh_interval": 1256.8359335999999,
+      "row_activate": 2.296142571,
+      "row_precharge": 2.296142571,
+      "write_fixed": 21.99749755859375,
+      "write_to_read_other_group": 0.483398436,
+      "write_to_read_same_group": 1.20849609
+    },
+    "passed": false,
+    "refresh_and_row_parameters_fitted": false,
+    "selected_iteration": 3
+  },
+  "gate_reference_sha256": {
+    "results/l1d_lookahead_r2/before.json": "e029b98f0962bba4d29e243e987e5e65a6a6ffb4ee0824649ae4aa7c0d2852a7",
+    "results/x3_copy_pair/checks.json": "d12a5e26d921e17e05eff07644f2c8ef18c7966cd4f1e99239159602d23c79e9",
+    "results/x3_copy_pair/service_calibration.json": "272ff8a5f535584fbe6dcf1bf752fce9966be5677bef5a043df2cc79dbd83150"
+  },
+  "historical_rtl": [
+    {
+      "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+      "kernel": "copy_steady_h2",
+      "latency": 80,
+      "model": 1358767,
+      "passed": false,
+      "residual": 0.18390948814798347,
+      "rtl": 1147695
+    },
+    {
+      "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+      "kernel": "read_steady_h2",
+      "latency": 80,
+      "model": 838273,
+      "passed": false,
+      "residual": 0.156047274933804,
+      "rtl": 725120
+    },
+    {
+      "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+      "kernel": "write_steady_h2",
+      "latency": 80,
+      "model": 995176,
+      "passed": true,
+      "residual": 0.039236510328392926,
+      "rtl": 957603
+    },
+    {
+      "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+      "kernel": "chase_l2",
+      "latency": 80,
+      "model": 109893,
+      "passed": true,
+      "residual": 0.00847947581422237,
+      "rtl": 108969
+    },
+    {
+      "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+      "kernel": "chase_dram",
+      "latency": 80,
+      "model": 285650,
+      "passed": true,
+      "residual": 0.04839538434435364,
+      "rtl": 272464
+    },
+    {
+      "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+      "kernel": "copy_steady_h2",
+      "latency": 160,
+      "model": 1876851,
+      "passed": false,
+      "residual": 0.11865143224975871,
+      "rtl": 1677780
+    },
+    {
+      "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+      "kernel": "read_steady_h2",
+      "latency": 160,
+      "model": 694955,
+      "passed": true,
+      "residual": -0.0065486265181491365,
+      "rtl": 699536
+    },
+    {
+      "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+      "kernel": "write_steady_h2",
+      "latency": 160,
+      "model": 1575484,
+      "passed": true,
+      "residual": 0.028389853465196513,
+      "rtl": 1531991
+    },
+    {
+      "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+      "kernel": "chase_l2",
+      "latency": 160,
+      "model": 110375,
+      "passed": true,
+      "residual": 0.00818421797787705,
+      "rtl": 109479
+    },
+    {
+      "cause": "Historical controller/replay and home arbitration remain incomplete; the controlled DDR latency cannot be refitted.",
+      "kernel": "chase_dram",
+      "latency": 160,
+      "model": 448530,
+      "passed": true,
+      "residual": 0.029149247635524178,
+      "rtl": 435826
+    }
+  ],
+  "input_sha256": {
+    "captures.json": "adb1d1fe16bfb51b3669a9d190ae9753f400f154e76920fdd5f3a72b7b19f734",
+    "model_validation.json": "0915cfe015be834c4a7189f3cf8e2f4079ece3d1920c9a372322769ce756fdaa",
+    "residual_study.json": "40d222886c70c1a65428e7e6deb765d2c109d5ac3ff2df50be08265572e97d91"
+  },
+  "native": {
+    "chase_dram": {
+      "cause": "The remaining CPU/home stages and representative instruction dependencies are not validated to this accuracy; independent endpoint constraints cannot be refitted to this holdout.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": -0.08635463960992062,
+          "measured": 1280765,
+          "model": 1170165,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 0.99261474609375,
+          "model": 0.99261474609375,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "chase_dram_dirty": {
+      "cause": "The remaining CPU/home stages and representative instruction dependencies are not validated to this accuracy; independent endpoint constraints cannot be refitted to this holdout.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": -0.08669992627756307,
+          "measured": 1281835,
+          "model": 1170700,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 0.99261474609375,
+          "model": 0.99261474609375,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": -0.0003833131029196135,
+          "measured": 0.95538330078125,
+          "model": 0.95501708984375,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "chase_l2": {
+      "cause": "The warmed chase emits 2 memory reads versus 3 over 16,384 hops. Preparation and counter brackets are not instruction-exact; the transaction discrepancy has not been localized. The relative traffic gate is retained rather than replacing it with an endpoint fit.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": -0.025057739352407626,
+          "measured": 526504,
+          "model": 513311,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": -0.33333333333333337,
+          "measured": 0.00018310546875,
+          "model": 0.0001220703125,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "copy_clean": {
+      "cause": "Nominal L1D controller service sums to 1028120 cycles against the measured 684982 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.5708865342446954,
+          "measured": 684982,
+          "model": 1076029,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": -0.14070230449302268,
+          "measured": 0.5204915171402639,
+          "model": 0.3797892126472412,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.12844550160906665,
+          "measured": 1.744873046875,
+          "model": 1.968994140625,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "copy_dirty": {
+      "cause": "Nominal L1D controller service sums to 1027882 cycles against the measured 712097 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.5125818533149276,
+          "measured": 712097,
+          "model": 1077105,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.05495047958924393,
+          "measured": 0.08032605254827477,
+          "model": 0.1352765321375187,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.2757031622437629,
+          "measured": 1.536376953125,
+          "model": 1.9599609375,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 2.0,
+          "model": 2.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "copy_dma_h1": {
+      "cause": "Nominal L1D controller service sums to 8741027 cycles against the measured 6856400 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 91024,
+        "measured_cycles_per_accept": 75.3251889611531,
+        "measured_pause_cycles_per_accept": 75.32800150713355,
+        "model": 179859,
+        "model_cycles_per_accept": 52.48247794105382,
+        "model_pause_cycles_per_accept": 52.48247794105382
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.3767350212939735,
+          "measured": 6856400,
+          "model": 9439446,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.4262535398967182,
+          "measured": 2.2899627685546875,
+          "model": 3.2660675048828125,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.38270900678202446,
+          "measured": 1.444427490234375,
+          "model": 1.997222900390625,
+          "passed": false,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 1.0000373387178876,
+        "model": 1.0
+      },
+      "reused_prediction": null
+    },
+    "copy_dma_h2": {
+      "cause": "Nominal L1D controller service sums to 8726049 cycles against the measured 6890823 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 91612,
+        "measured_cycles_per_accept": 75.2174715102825,
+        "measured_pause_cycles_per_accept": 75.22027117644348,
+        "model": 179439,
+        "model_cycles_per_accept": 52.5286197537882,
+        "model_pause_cycles_per_accept": 52.5286197537882
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.3678602686500583,
+          "measured": 6890823,
+          "model": 9425683,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.42915125943658006,
+          "measured": 2.2819671630859375,
+          "model": 3.2612762451171875,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.3944189471982469,
+          "measured": 1.6989288330078125,
+          "model": 2.3690185546875,
+          "passed": false,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 1.0000372209555142,
+        "model": 1.0
+      },
+      "reused_prediction": null
+    },
+    "copy_dmap_h1": {
+      "cause": "Nominal L1D controller service sums to 8182771 cycles against the measured 5610419 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 5376,
+        "measured_cycles_per_accept": 1043.604724702381,
+        "measured_pause_cycles_per_accept": 97.77695534200495,
+        "model": 8320,
+        "model_cycles_per_accept": 1030.394591346154,
+        "model_pause_cycles_per_accept": 26.518149038461537
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.5280290117369131,
+          "measured": 5610419,
+          "model": 8572883,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": -0.06734143415748212,
+          "measured": 0.33983053070647185,
+          "model": 0.27248909654898973,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.12434005803992876,
+          "measured": 1.74566650390625,
+          "model": 1.9627227783203125,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": -0.05121626574586702,
+          "measured": 0.7910003662109375,
+          "model": 0.75048828125,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.09369156063363869,
+        "model": 0.025735916377256054
+      },
+      "reused_prediction": null
+    },
+    "copy_dmap_h2": {
+      "cause": "Nominal L1D controller service sums to 8156041 cycles against the measured 5641474 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 5432,
+        "measured_cycles_per_accept": 1038.5629602356407,
+        "measured_pause_cycles_per_accept": 98.2382219781121,
+        "model": 8320,
+        "model_cycles_per_accept": 1026.7483173076923,
+        "model_pause_cycles_per_accept": 26.22716346153846
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.5142400727185839,
+          "measured": 5641474,
+          "model": 8542546,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": -0.029721799203671018,
+          "measured": 0.26987170298165136,
+          "model": 0.24014990377798034,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.14963768440475445,
+          "measured": 1.7035369873046875,
+          "model": 1.9584503173828125,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": -0.03973742820302428,
+          "measured": 1.0413818359375,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.09459053108905667,
+        "model": 0.02554390693360036
+      },
+      "reused_prediction": null
+    },
+    "copy_offset_h1": {
+      "cause": "Nominal L1D controller service sums to 8310243 cycles against the measured 5578399 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.5545865399732073,
+          "measured": 5578399,
+          "model": 8672104,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.03365873427845545,
+          "measured": 0.3165989336713769,
+          "model": 0.3502576679498324,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.20099921703143053,
+          "measured": 1.63702392578125,
+          "model": 1.966064453125,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.004313089198792364,
+          "measured": 0.7429351806640625,
+          "model": 0.7461395263671875,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "copy_offset_h2": {
+      "cause": "Nominal L1D controller service sums to 8223421 cycles against the measured 5604322 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.5332857391134913,
+          "measured": 5604322,
+          "model": 8593027,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.047249866523719514,
+          "measured": 0.24093578419670567,
+          "model": 0.2881856507204252,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.22593310851476445,
+          "measured": 1.5972442626953125,
+          "model": 1.9581146240234375,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.0005797632124984187,
+          "measured": 1.0001220703125,
+          "model": 1.000701904296875,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "copy_steady_h1": {
+      "cause": "Nominal L1D controller service sums to 8171415 cycles against the measured 5560329 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.5384323481578159,
+          "measured": 5560329,
+          "model": 8554190,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": -0.047908115742070156,
+          "measured": 0.3206360946745562,
+          "model": 0.27272797893248607,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.22059660168398687,
+          "measured": 1.6092529296875,
+          "model": 1.9642486572265625,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 0.75,
+          "model": 0.75,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "copy_steady_h2": {
+      "cause": "Nominal L1D controller service sums to 8146438 cycles against the measured 5582042 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.5283315675518028,
+          "measured": 5582042,
+          "model": 8531211,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": -0.006216032610150302,
+          "measured": 0.24792204628501827,
+          "model": 0.24170601367486796,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.25475325993597253,
+          "measured": 1.5633544921875,
+          "model": 1.9616241455078125,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "dram_timing/chase_dram": {
+      "cause": "The remaining CPU/home stages and representative instruction dependencies are not validated to this accuracy; independent endpoint constraints cannot be refitted to this holdout.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": -0.08632824456090593,
+          "measured": 1280728,
+          "model": 1170165,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 0.99261474609375,
+          "model": 0.99261474609375,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": "chase_dram"
+    },
+    "dram_timing/chase_dram_dirty": {
+      "cause": "The remaining CPU/home stages and representative instruction dependencies are not validated to this accuracy; independent endpoint constraints cannot be refitted to this holdout.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": -0.08654315063416085,
+          "measured": 1281615,
+          "model": 1170700,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 0.99261474609375,
+          "model": 0.99261474609375,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": -0.00044717005238281704,
+          "measured": 0.9554443359375,
+          "model": 0.95501708984375,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": "chase_dram_dirty"
+    },
+    "one_bank": {
+      "cause": "The candidate has row delays and a shared bus, but no ACT/column command scheduler or controller queue policy; the seven-load body is representative arithmetic.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": -0.25451287071390527,
+          "measured": 452539,
+          "model": 337362,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "read_clean": {
+      "cause": "Nominal L1D controller service sums to 688101 cycles against the measured 369356 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.9162704815949925,
+          "measured": 369356,
+          "model": 707786,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0767822265625,
+          "measured": 0.5792236328125,
+          "model": 0.656005859375,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "read_dirty": {
+      "cause": "Nominal L1D controller service sums to 672381 cycles against the measured 430695 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.637968864277505,
+          "measured": 430695,
+          "model": 705465,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": -0.002197265625,
+          "measured": 0.1842041015625,
+          "model": 0.1820068359375,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "read_dma_h1": {
+      "cause": "Nominal L1D controller service sums to 6423778 cycles against the measured 3856538 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 54928,
+        "measured_cycles_per_accept": 70.21078502767259,
+        "measured_pause_cycles_per_accept": 70.2154803300166,
+        "model": 131294,
+        "model_cycles_per_accept": 52.12242752905693,
+        "model_pause_cycles_per_accept": 52.12242752905693
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.7744832282217886,
+          "measured": 3856538,
+          "model": 6843362,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.4105850600544092,
+          "measured": 1.4190521240234375,
+          "model": 2.0016937255859375,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 1.5560628859025578,
+          "measured": 0.2940826416015625,
+          "model": 0.7516937255859375,
+          "passed": false,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 1.0000668743746728,
+        "model": 1.0
+      },
+      "reused_prediction": null
+    },
+    "read_dma_h2": {
+      "cause": "Nominal L1D controller service sums to 6420307 cycles against the measured 3863622 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 54975,
+        "measured_cycles_per_accept": 70.27961800818554,
+        "measured_pause_cycles_per_accept": 70.28428036608167,
+        "model": 131279,
+        "model_cycles_per_accept": 52.10544717738557,
+        "model_pause_cycles_per_accept": 52.10544717738557
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.7704503701449055,
+          "measured": 3863622,
+          "model": 6840351,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.4101458779011642,
+          "measured": 1.4194183349609375,
+          "model": 2.0015869140625,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 1.3880379815912978,
+          "measured": 0.4194183349609375,
+          "model": 1.0015869140625,
+          "passed": false,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 1.0000663401143641,
+        "model": 1.0
+      },
+      "reused_prediction": null
+    },
+    "read_dmap_h1": {
+      "cause": "Nominal L1D controller service sums to 5656848 cycles against the measured 3199760 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 3072,
+        "measured_cycles_per_accept": 1041.5885416666667,
+        "measured_pause_cycles_per_accept": 90.3826559547346,
+        "model": 5632,
+        "model_cycles_per_accept": 1029.9122869318182,
+        "model_pause_cycles_per_accept": 25.655007102272727
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.8127815836187715,
+          "measured": 3199760,
+          "model": 5800466,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.24061817437204225,
+          "measured": 0.6644123134328358,
+          "model": 0.905030487804878,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": -0.043843283582089554,
+          "measured": 1.046875,
+          "model": 1.0009765625,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": -1.0,
+          "measured": 0.02294921875,
+          "model": 0.0,
+          "passed": false,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.08677385775587691,
+        "model": 0.024909895170491473
+      },
+      "reused_prediction": null
+    },
+    "read_dmap_h2": {
+      "cause": "Nominal L1D controller service sums to 5640099 cycles against the measured 3196551 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 3072,
+        "measured_cycles_per_accept": 1040.5439453125,
+        "measured_pause_cycles_per_accept": 90.45756064283285,
+        "model": 5632,
+        "model_cycles_per_accept": 1027.258700284091,
+        "model_pause_cycles_per_accept": 25.155539772727273
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.8099260734460361,
+          "measured": 3196551,
+          "model": 5785521,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.20581350753556438,
+          "measured": 0.6716126399253731,
+          "model": 0.8774261474609375,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": -0.04477611940298509,
+          "measured": 1.046875,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": -1.0,
+          "measured": 0.0234375,
+          "model": 0.0,
+          "passed": false,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0869329556433739,
+        "model": 0.02448802795806981
+      },
+      "reused_prediction": null
+    },
+    "read_steady_h1": {
+      "cause": "Nominal L1D controller service sums to 5637605 cycles against the measured 2957301 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.952984156837603,
+          "measured": 2957301,
+          "model": 5775562,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.33026123046875,
+          "measured": 0.585723876953125,
+          "model": 0.915985107421875,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "read_steady_h2": {
+      "cause": "Nominal L1D controller service sums to 5655474 cycles against the measured 2952135 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.9618035760559731,
+          "measured": 2952135,
+          "model": 5791509,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.3633270263671875,
+          "measured": 0.5856170654296875,
+          "model": 0.948944091796875,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "refresh_samples": {
+      "cause": "The scalar body omits the sampled CSR brackets and histogram updates. The endpoint histogram is a different observable and cannot validate the sampled tail.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": -0.3224318141154031,
+          "measured": 1727007,
+          "model": 1170165,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 0.99261474609375,
+          "model": 0.99261474609375,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "row_conflicts": {
+      "cause": "The remaining CPU/home stages and representative instruction dependencies are not validated to this accuracy; independent endpoint constraints cannot be refitted to this holdout.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": -0.06317621036090193,
+          "measured": 1156907,
+          "model": 1083818,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "row_hits": {
+      "cause": "The remaining CPU/home stages and representative instruction dependencies are not validated to this accuracy; independent endpoint constraints cannot be refitted to this holdout.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": -0.09524433405545452,
+          "measured": 1083844,
+          "model": 980614,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "seven_banks": {
+      "cause": "The candidate has row delays and a shared bus, but no ACT/column command scheduler or controller queue policy; the seven-load body is representative arithmetic.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": -0.22588417243571068,
+          "measured": 435803,
+          "model": 337362,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "stride16": {
+      "cause": "Nominal L1D controller service sums to 3294141 cycles against the measured 2607016 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.31585191652065037,
+          "measured": 2607016,
+          "model": 3430447,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.050628662109375,
+          "measured": 0.7153472900390625,
+          "model": 0.7659759521484375,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "stride16_dma": {
+      "cause": "Nominal L1D controller service sums to 3783412 cycles against the measured 3172903 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 43991,
+        "measured_cycles_per_accept": 72.12618490145712,
+        "measured_pause_cycles_per_accept": 72.13213907568137,
+        "model": 78339,
+        "model_cycles_per_accept": 52.44740167732547,
+        "model_pause_cycles_per_accept": 52.44740167732547
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.29492675950068437,
+          "measured": 3172903,
+          "model": 4108677,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.19621619768996124,
+          "measured": 1.3356170654296875,
+          "model": 1.597686767578125,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.7803535207186323,
+          "measured": 0.21063232421875,
+          "model": 0.375,
+          "passed": false,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 1.0000825521859,
+        "model": 1.0
+      },
+      "reused_prediction": null
+    },
+    "stride16_dmap": {
+      "cause": "Nominal L1D controller service sums to 3303256 cycles against the measured 2679531 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.",
+      "dma": {
+        "measured": 2560,
+        "measured_cycles_per_accept": 1046.691796875,
+        "measured_pause_cycles_per_accept": 93.47709125886995,
+        "model": 3328,
+        "model_cycles_per_accept": 1034.3082932692307,
+        "model_pause_cycles_per_accept": 26.712740384615383
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.28461958454669856,
+          "measured": 2679531,
+          "model": 3442178,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.1251967093801577,
+          "measured": 0.6357789003759399,
+          "model": 0.7609756097560976,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": -0.03665413533834583,
+          "measured": 1.0390625,
+          "model": 1.0009765625,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": -1.0,
+          "measured": 0.01904296875,
+          "model": 0.0,
+          "passed": false,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.08930717861547677,
+        "model": 0.025826671369115716
+      },
+      "reused_prediction": null
+    },
+    "stride32": {
+      "cause": "The remaining CPU/home stages and representative instruction dependencies are not validated to this accuracy; independent endpoint constraints cannot be refitted to this holdout.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.05149607272190959,
+          "measured": 2006988,
+          "model": 2110340,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": -0.053955078125,
+          "measured": 0.5189666748046875,
+          "model": 0.4650115966796875,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "stride32_dma": {
+      "cause": "Mandatory absent-sector probes and pause are represented; DMA transport and home arbitration remain approximate. Dirty DMA-line retention and prefetch traffic also depend on victim selection: current RTL uses NRU/1-in-128 insertion, while the candidate uses historical tree-PLRU/1-in-32. Interrupt instructions are omitted. Compare the DMA pair separately; the individual traffic causes are not isolated.",
+      "dma": {
+        "measured": 31935,
+        "measured_cycles_per_accept": 76.99921715985596,
+        "measured_pause_cycles_per_accept": 77.00782861156381,
+        "model": 45617,
+        "model_cycles_per_accept": 54.47350768353903,
+        "model_pause_cycles_per_accept": 54.47350768353903
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.010552385755011162,
+          "measured": 2458970,
+          "model": 2484918,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": 0.08394783014122176,
+          "measured": 1.2436370849609375,
+          "model": 1.3480377197265625,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.7843017578125,
+          "measured": 0.125,
+          "model": 0.2230377197265625,
+          "passed": false,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 1.0001118381721983,
+        "model": 1.0
+      },
+      "reused_prediction": null
+    },
+    "stride32_dmap": {
+      "cause": "Mandatory absent-sector probes and pause are represented; DMA transport and home arbitration remain approximate. Dirty DMA-line retention and prefetch traffic also depend on victim selection: current RTL uses NRU/1-in-128 insertion, while the candidate uses historical tree-PLRU/1-in-32. Interrupt instructions are omitted. Compare the DMA pair separately; the individual traffic causes are not isolated.",
+      "dma": {
+        "measured": 1920,
+        "measured_cycles_per_accept": 1056.2463541666666,
+        "measured_pause_cycles_per_accept": 96.690625,
+        "model": 2048,
+        "model_cycles_per_accept": 1034.97998046875,
+        "model_pause_cycles_per_accept": 29.5576171875
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.045190491288678025,
+          "measured": 2027993,
+          "model": 2119639,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "prefetch_share": {
+          "absolute": true,
+          "error": -0.18473067177303654,
+          "measured": 0.6124288425047438,
+          "model": 0.4276981707317073,
+          "passed": false,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": false,
+          "error": -0.02751423149905119,
+          "measured": 1.029296875,
+          "model": 1.0009765625,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": -1.0,
+          "measured": 0.01416015625,
+          "model": 0.0,
+          "passed": false,
+          "tolerance": 0.1
+        }
+      },
+      "passed": false,
+      "pause": {
+        "measured": 0.09154173609080504,
+        "model": 0.02855863663576675
+      },
+      "reused_prediction": null
+    },
+    "write_clean": {
+      "cause": "Full-line eligibility is represented, but SQ launch, source-load replay, late victim selection and home completion arbitration remain approximations. Traffic and pair gates below distinguish this from a fixed service-mean error.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.019488892982600925,
+          "measured": 314846,
+          "model": 320982,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0001220703125,
+          "model": 0.0001220703125,
+          "passed": true,
+          "tolerance": 0.02
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": null,
+          "measured": 0.0,
+          "model": 0.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "write_dirty": {
+      "cause": "Full-line eligibility is represented, but SQ launch, source-load replay, late victim selection and home completion arbitration remain approximations. Traffic and pair gates below distinguish this from a fixed service-mean error.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.008944916347316312,
+          "measured": 321747,
+          "model": 324625,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 0.0001220703125,
+          "model": 0.0001220703125,
+          "passed": true,
+          "tolerance": 0.02
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "write_steady_h1": {
+      "cause": "Full-line eligibility is represented, but SQ launch, source-load replay, late victim selection and home completion arbitration remain approximations. Traffic and pair gates below distinguish this from a fixed service-mean error.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.011546186112295409,
+          "measured": 2558767,
+          "model": 2588311,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 1.52587890625e-05,
+          "model": 1.52587890625e-05,
+          "passed": true,
+          "tolerance": 0.02
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 0.5,
+          "model": 0.5,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    },
+    "write_steady_h2": {
+      "cause": "Full-line eligibility is represented, but SQ launch, source-load replay, late victim selection and home completion arbitration remain approximations. Traffic and pair gates below distinguish this from a fixed service-mean error.",
+      "dma": {
+        "measured": 0,
+        "measured_cycles_per_accept": null,
+        "measured_pause_cycles_per_accept": null,
+        "model": 0,
+        "model_cycles_per_accept": null,
+        "model_pause_cycles_per_accept": null
+      },
+      "gates": {
+        "cycles": {
+          "absolute": false,
+          "error": 0.009481000314686572,
+          "measured": 2573990,
+          "model": 2598394,
+          "passed": true,
+          "tolerance": 0.1
+        },
+        "reads_per_unit": {
+          "absolute": true,
+          "error": 0.0,
+          "measured": 1.52587890625e-05,
+          "model": 1.52587890625e-05,
+          "passed": true,
+          "tolerance": 0.02
+        },
+        "writebacks_per_unit": {
+          "absolute": false,
+          "error": 0.0,
+          "measured": 1.0,
+          "model": 1.0,
+          "passed": true,
+          "tolerance": 0.1
+        }
+      },
+      "passed": true,
+      "pause": {
+        "measured": 0.0,
+        "model": 0.0
+      },
+      "reused_prediction": null
+    }
+  },
+  "pairs": {
+    "copy_dirty/copy_clean": {
+      "measured_ratio": 1.0395849817951421,
+      "model_ratio": 1.0009999730490535,
+      "passed": true,
+      "residual": -0.03711578122209935,
+      "tolerance": 0.1
+    },
+    "copy_dma_h1/copy_steady_h1": {
+      "measured_ratio": 1.233092502260208,
+      "model_ratio": 1.1034879982792059,
+      "passed": false,
+      "residual": -0.10510525669683524,
+      "tolerance": 0.05
+    },
+    "copy_dma_h2/copy_steady_h2": {
+      "measured_ratio": 1.2344627647015196,
+      "model_ratio": 1.1048470140991706,
+      "passed": false,
+      "residual": -0.10499769965413963,
+      "tolerance": 0.05
+    },
+    "copy_dmap_h1/copy_steady_h1": {
+      "measured_ratio": 1.0090084597512126,
+      "model_ratio": 1.0021852448916846,
+      "passed": true,
+      "residual": -0.006762296979363591,
+      "tolerance": 0.05
+    },
+    "copy_dmap_h2/copy_steady_h2": {
+      "measured_ratio": 1.0106469997896828,
+      "model_ratio": 1.0013286507624768,
+      "passed": true,
+      "residual": -0.009220181754010182,
+      "tolerance": 0.05
+    },
+    "copy_offset_h1/copy_steady_h1": {
+      "measured_ratio": 1.0032498077002279,
+      "model_ratio": 1.0137843559705828,
+      "passed": true,
+      "residual": 0.010500423911870449,
+      "tolerance": 0.1
+    },
+    "copy_offset_h2/copy_offset_h1": {
+      "measured_ratio": 1.0046470322398953,
+      "model_ratio": 0.9908814516062077,
+      "passed": true,
+      "residual": -0.013701907428121052,
+      "tolerance": 0.1
+    },
+    "copy_offset_h2/copy_steady_h2": {
+      "measured_ratio": 1.0039913708997532,
+      "model_ratio": 1.007245864625784,
+      "passed": true,
+      "residual": 0.003241555475834712,
+      "tolerance": 0.1
+    },
+    "copy_steady_h2/copy_steady_h1": {
+      "measured_ratio": 1.0039049847589954,
+      "model_ratio": 0.9973137140980034,
+      "passed": true,
+      "residual": -0.006565631968222907,
+      "tolerance": 0.1
+    },
+    "read_dirty/read_clean": {
+      "measured_ratio": 1.1660701328799317,
+      "model_ratio": 0.996720760229787,
+      "passed": false,
+      "residual": -0.1452308638005244,
+      "tolerance": 0.1
+    },
+    "read_dma_h1/read_steady_h1": {
+      "measured_ratio": 1.3040735454388985,
+      "model_ratio": 1.184882440877615,
+      "passed": false,
+      "residual": -0.091399066393275,
+      "tolerance": 0.05
+    },
+    "read_dma_h2/read_steady_h2": {
+      "measured_ratio": 1.3087551890411515,
+      "model_ratio": 1.1810999516706269,
+      "passed": false,
+      "residual": -0.09753943169772661,
+      "tolerance": 0.05
+    },
+    "read_dmap_h1/read_steady_h1": {
+      "measured_ratio": 1.0819865816837717,
+      "model_ratio": 1.0043119613294775,
+      "passed": false,
+      "residual": -0.07178889430719004,
+      "tolerance": 0.05
+    },
+    "read_dmap_h2/read_steady_h2": {
+      "measured_ratio": 1.082792961703987,
+      "model_ratio": 0.9989660725727958,
+      "passed": false,
+      "residual": -0.07741728298572725,
+      "tolerance": 0.05
+    },
+    "read_steady_h2/read_steady_h1": {
+      "measured_ratio": 0.9982531368974615,
+      "model_ratio": 1.0027611165805164,
+      "passed": true,
+      "residual": 0.004515868286740776,
+      "tolerance": 0.1
+    },
+    "stride16_dma/stride16": {
+      "measured_ratio": 1.2170631097008995,
+      "model_ratio": 1.1977089283116749,
+      "passed": true,
+      "residual": -0.01590236466371986,
+      "tolerance": 0.05
+    },
+    "stride16_dmap/stride16": {
+      "measured_ratio": 1.0278153260279186,
+      "model_ratio": 1.003419670964163,
+      "passed": true,
+      "residual": -0.023735445897693275,
+      "tolerance": 0.05
+    },
+    "stride32_dma/stride32": {
+      "measured_ratio": 1.2252041367462088,
+      "model_ratio": 1.1774965171488954,
+      "passed": true,
+      "residual": -0.03893850678957966,
+      "tolerance": 0.05
+    },
+    "stride32_dmap/stride32": {
+      "measured_ratio": 1.010465932033475,
+      "model_ratio": 1.0044063989688865,
+      "passed": true,
+      "residual": -0.005996771264117906,
+      "tolerance": 0.05
+    },
+    "write_dirty/write_clean": {
+      "measured_ratio": 1.0219186522935022,
+      "model_ratio": 1.0113495460804656,
+      "passed": true,
+      "residual": -0.01034241442732875,
+      "tolerance": 0.1
+    },
+    "write_steady_h2/write_steady_h1": {
+      "measured_ratio": 1.0059493498235674,
+      "model_ratio": 1.0038955905994296,
+      "passed": true,
+      "residual": -0.0020416129544673645,
+      "tolerance": 0.1
+    }
+  },
+  "passed": false,
+  "published": {
+    "dram_chase": {
+      "after": 0.07527204475798488,
+      "before": 0.07527204475798488,
+      "ceiling": 0.05195989302326694,
+      "measured": 818.6,
+      "model": 880.2176958388865,
+      "passed": false,
+      "unit": "ns per load",
+      "within_ten_percent": true
+    },
+    "l2_chain": {
+      "after": 0.014421450164670668,
+      "before": 0.014421450164670668,
+      "ceiling": 0.06214512087893072,
+      "measured": 181.9,
+      "model": 184.5232617849536,
+      "passed": true,
+      "unit": "ns per load",
+      "within_ten_percent": true
+    },
+    "memcpy": {
+      "after": -0.18923387342611464,
+      "before": -0.18923387342611464,
+      "ceiling": 0.2503539559604077,
+      "measured": 172.3,
+      "model": 139.69500360868045,
+      "passed": true,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    },
+    "memset": {
+      "after": -0.33139664557646487,
+      "before": -0.33139664557646487,
+      "ceiling": 0.07996917641755226,
+      "measured": 97.6,
+      "model": 65.25568739173703,
+      "passed": false,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    },
+    "sequential_read": {
+      "after": -0.04603946887475474,
+      "before": -0.04603946887475474,
+      "ceiling": 0.26033341253948467,
+      "measured": 132.2,
+      "model": 126.11358221475741,
+      "passed": true,
+      "unit": "MB/s",
+      "within_ten_percent": true
+    },
+    "sequential_write": {
+      "after": -0.33199022303678116,
+      "before": -0.33199022303678116,
+      "ceiling": 0.07904739833476145,
+      "measured": 97.7,
+      "model": 65.26455520930648,
+      "passed": false,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    },
+    "stride_128": {
+      "after": -0.17082776170510683,
+      "before": -0.17082776170510683,
+      "ceiling": 0.2664223494751124,
+      "measured": 1108.0,
+      "model": 918.7228400307416,
+      "passed": true,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    },
+    "stride_16": {
+      "after": -0.08225810251639365,
+      "before": -0.08225810251639365,
+      "ceiling": 0.29771504126983145,
+      "measured": 209.4,
+      "model": 192.1751533330672,
+      "passed": true,
+      "unit": "MB/s",
+      "within_ten_percent": true
+    },
+    "stride_32": {
+      "after": -0.18642153135875672,
+      "before": -0.18642153135875672,
+      "ceiling": 0.41098073898201454,
+      "measured": 327.5,
+      "model": 266.44694848000717,
+      "passed": true,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    },
+    "stride_64": {
+      "after": -0.17084648041324357,
+      "before": -0.17084648041324357,
+      "ceiling": 0.061793659792200376,
+      "measured": 518.1,
+      "model": 429.58443849789853,
+      "passed": false,
+      "unit": "MB/s",
+      "within_ten_percent": false
+    }
+  },
+  "report_source_sha256": "da3a202f11228ef768b97f935a79f4e12f8bf24bcdc6c414f0e8bc221938baaf",
+  "sampled_tail": {
+    "cause": "CSR sample interval and histogram writes are not represented.",
+    "measured": 0.0220947265625,
+    "model": null,
+    "passed": false,
+    "relative_tolerance": 0.2
+  },
+  "source_identities": {
+    "capture": {
+      "capture_workloads.py": true,
+      "frost_perf_model.py": true,
+      "memory_service.py": true,
+      "tools/memory_service_replay.py": true
+    },
+    "historical": {
+      "frost_perf_model.py": true,
+      "results/vcu118_sync10i/model_config.json": true,
+      "tools/board_calibration.py": true,
+      "tools/lookahead_validation.py": true
+    },
+    "measurement": {
+      "capture_workloads.py": true,
+      "frost_perf_model.py": true,
+      "results/capture_simulation/manifest.json": true,
+      "results/capture_simulation/measurements.json": true,
+      "results/x3_copy_pair/manifest.json": true,
+      "results/x3_copy_pair/measurements.jsonl": true,
+      "results/x3_copy_pair/refresh_samples.json": true,
+      "tools/memory_service_calibration.py": true
+    },
+    "published": {
+      "board_workloads.py": true,
+      "frost_perf_model.py": true,
+      "results/vcu118_sync10i/home_lookup.json": true,
+      "results/vcu118_sync10i/main_reference.json": true,
+      "results/vcu118_sync10i/manifest.json": true,
+      "results/vcu118_sync10i/measurements.json": true,
+      "results/vcu118_sync10i/model_config.json": true,
+      "tools/board_calibration.py": true,
+      "tools/residual_study.py": true
+    }
+  }
+}

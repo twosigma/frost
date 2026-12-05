@@ -1,0 +1,29 @@
+{
+  "files": {
+    "699b7068e8e8f192463ea9727266e0248f4c5fff": {
+      "hw/rtl/lib/cache/coherence_l1d.sv": {
+        "GetMZero_occurrences": 0,
+        "PREFETCH_PORT_occurrences": 0,
+        "sha256": "c754e31bb85e12a14a2e2c20f7d4ff1f432c8afbb5f3a190007a372e2b80f304"
+      },
+      "hw/rtl/lib/cache/coherence_pkg.sv": {
+        "GetMZero_occurrences": 0,
+        "PREFETCH_PORT_occurrences": 0,
+        "sha256": "6cb02653893abac2adc5155329e4f616594a76bc4bb40ab59069e50333733e65"
+      }
+    },
+    "816a109e98801dbb7272e49db90393d74bf5ffe4": {
+      "hw/rtl/lib/cache/coherence_l1d.sv": {
+        "GetMZero_occurrences": 24,
+        "PREFETCH_PORT_occurrences": 4,
+        "sha256": "ef4143da37a8e6dc9e6349b29a6b6c117bce5765e1bbf66e4cf65e0441a336f4"
+      },
+      "hw/rtl/lib/cache/coherence_pkg.sv": {
+        "GetMZero_occurrences": 7,
+        "PREFETCH_PORT_occurrences": 0,
+        "sha256": "a760e9315f9033d3f15bc12298471664446f5cb882a958e4dfcbb90e17355be3"
+      }
+    }
+  },
+  "note": "Token absence establishes that these named mechanisms do not exist in the older reference. Occurrence counts are not dynamic executions or performance shares."
+}

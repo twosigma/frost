@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_cache_prove]": {
+    "seconds": 3.87,
+    "source": "ci-46807564232"
+  }
+}

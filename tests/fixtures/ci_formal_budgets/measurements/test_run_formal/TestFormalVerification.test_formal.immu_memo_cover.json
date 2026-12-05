@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[immu_memo_cover]": {
+    "seconds": 9.08,
+    "source": "local-sby-additions"
+  }
+}

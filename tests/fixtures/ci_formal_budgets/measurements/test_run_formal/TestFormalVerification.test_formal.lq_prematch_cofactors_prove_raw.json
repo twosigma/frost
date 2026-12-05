@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_prematch_cofactors_prove_raw]": {
+    "seconds": 18.07,
+    "source": "ci-46098319719"
+  }
+}

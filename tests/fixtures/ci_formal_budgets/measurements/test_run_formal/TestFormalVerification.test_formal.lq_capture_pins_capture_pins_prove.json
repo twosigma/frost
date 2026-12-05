@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_pins_capture_pins_prove]": {
+    "seconds": 5.41,
+    "peak_bytes": 264204288,
+    "source": "local-eight-record-peak-refresh"
+  }
+}

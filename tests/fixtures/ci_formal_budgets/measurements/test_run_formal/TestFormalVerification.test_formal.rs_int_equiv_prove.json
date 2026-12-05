@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_int_equiv_prove]": {
+    "seconds": 381,
+    "source": "recorded-local-rs-int-equiv"
+  }
+}

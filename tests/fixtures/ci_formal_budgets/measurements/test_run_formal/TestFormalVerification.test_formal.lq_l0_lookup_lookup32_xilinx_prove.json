@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_lookup_lookup32_xilinx_prove]": {
+    "seconds": 5.26,
+    "source": "ci-46098319719"
+  }
+}

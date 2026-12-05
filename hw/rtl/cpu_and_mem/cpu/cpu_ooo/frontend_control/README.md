@@ -83,6 +83,11 @@ the vector unit. A simulation assertion checks all four bits against the
 shadow's instruction and decode outcome. With the unit, `vec_dispatch_legality`
 instead registers the head's full arithmetic legality from the shadow's
 instruction, and vector arithmetic waits one cycle at the head for it.
+Three additional instruction-only classes select the vill, arithmetic-legality
+and nonzero-vstart exception checks. Each producer copy forms them before
+the queue captures its shadow. Dispatch combines them with the current vector
+state in its existing allocation cycle; a simulation assertion checks that
+they still describe the valid output packet.
 When ID supplies separate next values for advancing and holding, the primitive
 implementation combines early and late stall terms once per late-stall group.
 Each shadow bit then selects head data, producer hold data, or producer advance
@@ -100,6 +105,11 @@ and no producer overwrite before acceptance. The `decoded_bundle_queue` and
 bypass, wraparound, full queues, held bundles, reset, and flushes of live
 entries. Assertions in `cpu_ooo` check the integration rules in whole-core
 simulation.
+The `decoded_exception_classes` target checks the exception classes against
+the full output packet through twelve cycles of arbitrary stalls, pops,
+flushes and producer data, with the vector unit off and on. It assumes only
+an initial reset; covers reach a full pop, a valid-output flush and a restart
+exception class.
 The `decoded_bundle_queue_split_stall` and
 `decoded_bundle_queue_split_stall_depth2` targets also drive the separate
 advance/hold values, early and late stall terms, and flush override, with

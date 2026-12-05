@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_snapshot_bmc]": {
+    "seconds": 227.0,
+    "peak_bytes": 3423432704,
+    "source": "local-eight-record-grant-refresh"
+  }
+}

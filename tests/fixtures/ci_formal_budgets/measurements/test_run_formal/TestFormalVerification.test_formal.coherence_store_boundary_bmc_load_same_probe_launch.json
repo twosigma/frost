@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_load_same_probe_launch]": {
+    "seconds": 1628.87,
+    "source": "ci-46749865194"
+  }
+}

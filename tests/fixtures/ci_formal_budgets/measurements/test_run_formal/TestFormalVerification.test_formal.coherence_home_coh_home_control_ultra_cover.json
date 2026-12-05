@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_ultra_cover]": {
+    "seconds": 509.73,
+    "source": "local-current-main"
+  }
+}

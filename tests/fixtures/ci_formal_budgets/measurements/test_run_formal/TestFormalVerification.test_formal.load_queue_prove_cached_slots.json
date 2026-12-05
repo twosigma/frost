@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_prove_cached_slots]": {
+    "seconds": 92,
+    "source": "local-eight-holder-load-queue"
+  }
+}

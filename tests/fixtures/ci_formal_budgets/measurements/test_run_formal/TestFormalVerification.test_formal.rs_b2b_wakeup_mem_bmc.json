@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_b2b_wakeup_mem_bmc]": {
+    "seconds": 9.65,
+    "source": "ci-46807564232"
+  }
+}

@@ -1,0 +1,43 @@
+[tasks]
+bmc
+bmc_vector
+cover
+cover_vector
+
+[options]
+bmc: aigsmt boolector
+bmc_vector: aigsmt boolector
+bmc: mode bmc
+bmc_vector: mode bmc
+bmc: depth 12
+bmc_vector: depth 12
+cover: mode cover
+cover_vector: mode cover
+cover: depth 12
+cover_vector: depth 12
+
+[engines]
+bmc: abc bmc3
+bmc_vector: abc bmc3
+cover: smtbmc boolector
+cover_vector: smtbmc boolector
+
+[script]
+read -sv -D SYNTHESIS riscv_pkg.sv decoded_bundle_queue.sv
+read_verilog -formal -sv decoded_exception_classes.sv
+bmc_vector: chparam -set VECTOR 1 decoded_exception_classes
+cover_vector: chparam -set VECTOR 1 decoded_exception_classes
+hierarchy -top decoded_exception_classes
+script free_undefined.ys
+bmc: memory_map -keepdc
+bmc_vector: memory_map -keepdc
+prep -top decoded_exception_classes
+select -assert-count 1 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=assume %i
+select -assert-count 3 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/decoded_bundle_queue.sv
+decoded_exception_classes.sv
+free_undefined.ys

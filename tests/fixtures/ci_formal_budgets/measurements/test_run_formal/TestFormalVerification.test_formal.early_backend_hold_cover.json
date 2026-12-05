@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[early_backend_hold_cover]": {
+    "seconds": 1.24,
+    "source": "ci-46098319719"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_forwarding_unit_tree_equiv]": {
+    "seconds": 7.54,
+    "source": "ci-46807564232"
+  }
+}

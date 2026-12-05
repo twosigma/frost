@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_cover]": {
+    "seconds": 16.76,
+    "source": "ci-46807564232"
+  }
+}

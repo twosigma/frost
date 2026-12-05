@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_sc_class_zero_cover]": {
+    "seconds": 3.49,
+    "source": "local-current"
+  }
+}

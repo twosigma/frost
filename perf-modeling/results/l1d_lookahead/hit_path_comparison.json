@@ -1,0 +1,135 @@
+{
+  "capture_sha256": "f25301168643ded2f0291f4e10f39b8e16957bcd6091265747d3051f4947fc18",
+  "cases": [
+    {
+      "kernel": "chain1",
+      "loads": 512,
+      "model": {
+        "False": {
+          "cycles": 6146,
+          "l0_hits": 0,
+          "span": 6132,
+          "stats": {
+            "controller_busy_cycles": 3072,
+            "hits": 512
+          }
+        },
+        "True": {
+          "cycles": 4610,
+          "l0_hits": 0,
+          "span": 4599,
+          "stats": {
+            "controller_busy_cycles": 2048,
+            "hit_path_hits": 512,
+            "hit_path_offers": 512,
+            "hit_path_stream_reports": 512,
+            "hit_path_takes": 512,
+            "hits": 512,
+            "shadow_lookups": 512,
+            "shadow_skips": 512
+          }
+        }
+      },
+      "rtl_cycles_per_load": 9.0,
+      "rtl_span": 4599
+    },
+    {
+      "kernel": "chain2",
+      "loads": 512,
+      "model": {
+        "False": {
+          "cycles": 3080,
+          "l0_hits": 0,
+          "span": 3066,
+          "stats": {
+            "controller_busy_cycles": 3072,
+            "hits": 512
+          }
+        },
+        "True": {
+          "cycles": 2307,
+          "l0_hits": 0,
+          "span": 2296,
+          "stats": {
+            "controller_busy_cycles": 1024,
+            "hit_path_hits": 512,
+            "hit_path_offers": 512,
+            "hit_path_stream_reports": 256,
+            "hit_path_takes": 512,
+            "hits": 512,
+            "shadow_lookups": 256,
+            "shadow_skips": 256
+          }
+        }
+      },
+      "rtl_cycles_per_load": 4.493150684931507,
+      "rtl_span": 2296
+    },
+    {
+      "kernel": "chain4",
+      "loads": 512,
+      "model": {
+        "False": {
+          "cycles": 3080,
+          "l0_hits": 0,
+          "span": 3054,
+          "stats": {
+            "controller_busy_cycles": 3072,
+            "hits": 512
+          }
+        },
+        "True": {
+          "cycles": 1157,
+          "l0_hits": 0,
+          "span": 1146,
+          "stats": {
+            "controller_busy_cycles": 1024,
+            "hit_path_hits": 512,
+            "hit_path_offers": 512,
+            "hit_path_stream_reports": 256,
+            "hit_path_takes": 512,
+            "hits": 512,
+            "shadow_lookups": 256,
+            "shadow_skips": 256
+          }
+        }
+      },
+      "rtl_cycles_per_load": 2.2426614481409004,
+      "rtl_span": 1146
+    },
+    {
+      "kernel": "ldrand",
+      "loads": 1024,
+      "model": {
+        "False": {
+          "cycles": 4059,
+          "l0_hits": 349,
+          "span": 4016,
+          "stats": {
+            "controller_busy_cycles": 4050,
+            "hits": 675
+          }
+        },
+        "True": {
+          "cycles": 1100,
+          "l0_hits": 346,
+          "span": 1090,
+          "stats": {
+            "controller_busy_cycles": 1072,
+            "hit_path_hits": 678,
+            "hit_path_offers": 678,
+            "hit_path_stream_reports": 677,
+            "hit_path_takes": 678,
+            "hits": 678,
+            "shadow_lookups": 268,
+            "shadow_skips": 268
+          }
+        }
+      },
+      "rtl_cycles_per_load": 1.295210166177908,
+      "rtl_span": 1325
+    }
+  ],
+  "model_sha256": "8e021e27b7f801ef60fb44833220a8443120b88fee0cd44ebe6c8d279c8c9a10",
+  "recipe": "Original captured addresses sorted by architectural PC; warm L1D and instruction fetch, random case L0 primed in architectural address order; independent read slots in both configurations."
+}

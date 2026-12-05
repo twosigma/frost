@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_early_sq_copy_prove]": {
+    "seconds": 5.89,
+    "peak_bytes": 264257536,
+    "source": "local-eight-record-peak-refresh"
+  }
+}

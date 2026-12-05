@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_forward_pins_coh_home_forward1_xilinx_prove]": {
+    "seconds": 1.07,
+    "source": "ci-46098319719"
+  }
+}
