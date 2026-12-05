@@ -1,11 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_prove_queue_source]": {
-    "seconds": 342.0,
-    "source": "recorded-fetch-pc-validation",
-    "memory_peak_bytes": 490369024,
-    "as_run_allowance_seconds": 840,
-    "run": "v1-formal-021",
+    "seconds": 367.161,
+    "source": "local-complete-fetch-windows-composed",
     "observations": [
+      {
+        "seconds": 342.0,
+        "source": "recorded-fetch-pc-validation",
+        "memory_peak_bytes": 490369024,
+        "as_run_allowance_seconds": 840,
+        "run": "v1-formal-021"
+      },
       {
         "seconds": 327.88,
         "source": "local-fetch-queue-redesign"

@@ -9,6 +9,10 @@
         "memory_peak_bytes": 520019968,
         "as_run_allowance_seconds": 1320,
         "run": "v1-formal-024"
+      },
+      {
+        "seconds": 489.835,
+        "source": "local-complete-fetch-windows-composed"
       }
     ]
   }

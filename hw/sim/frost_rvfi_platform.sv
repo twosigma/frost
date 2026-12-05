@@ -1002,6 +1002,9 @@ module frost_rvfi_platform #(
   logic [31:0] dbg_bram_store_addr;
   logic [7:0] dbg_bram_store_strb;
 
+  logic instruction_word1_ready;
+  logic fetch_need_word1;
+
   cpu_ooo #(
       .CMO_HOME(ENABLE_CACHED_TIER != 0),
       .MEM_BYTE_ADDR_WIDTH(MemByteAddrWidth),
@@ -1115,6 +1118,7 @@ module frost_rvfi_platform #(
       .i_served_prev_word_high(instruction_served_prev_word_high),
       .i_served_prev_word_valid_high(instruction_served_prev_word_valid_high),
       .i_instr_valid(instruction_valid),
+      .i_instr_word1_ready(instruction_word1_ready),
       .i_instr_fault0(instruction_fault0),
       .i_instr_fault0_page(instruction_fault0_page),
       .i_instr_fault1(instruction_fault1),
@@ -1122,6 +1126,7 @@ module frost_rvfi_platform #(
       .i_served_high(instruction_served_high),
       .o_fetch_replay_consume(fetch_replay_consume),
       .o_fetch_live_claim(fetch_live_claim),
+      .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
@@ -1249,6 +1254,7 @@ module frost_rvfi_platform #(
   localparam bit EnableCachedFetchProvider = ENABLE_CACHED_TIER != 0;
 `endif
   if (FETCH_VALID_FUZZ != 0) begin : gen_fetch_fuzz
+    assign instruction_word1_ready = 1'b1;
     logic [15:0] lfsr_q;
     logic [ 2:0] gap_cnt_q;  // forced multi-cycle gaps
     logic        pipeline_stall_q;  // registered stall (mirror real-provider lag)
@@ -1360,6 +1366,7 @@ module frost_rvfi_platform #(
     logic cached_fetch_fault0, cached_fetch_fault0_page;
     logic cached_fetch_fault1, cached_fetch_fault1_page;
     logic cached_fetch_valid;
+    logic cached_fetch_word1_ready;
     logic cached_fetch_valid_next;
     // Local copy of fetch_provider's registered readiness. Publication also
     // observes the current invalidation, before the register clears.
@@ -1448,6 +1455,7 @@ module frost_rvfi_platform #(
     assign instruction_valid = fetch_high_transition ? 1'b0 :
                                (fetch_high_valid_q ? cached_fetch_valid_local :
                                 low_bram_response_valid);
+    assign instruction_word1_ready = !fetch_high_valid_q || cached_fetch_word1_ready;
     assign instruction_fault0 = fetch_high_valid_q ? cached_fetch_fault0 : bram_fetch_fault0_q;
     assign instruction_fault0_page = fetch_high_valid_q ? cached_fetch_fault0_page :
                                                           bram_fetch_fault0_page_q;
@@ -1522,6 +1530,8 @@ module frost_rvfi_platform #(
         .o_served_fault1(cached_fetch_fault1),
         .o_served_fault1_page(cached_fetch_fault1_page),
         .o_instr_valid(cached_fetch_valid),
+        .o_instr_word1_ready(cached_fetch_word1_ready),
+        .i_need_word1(fetch_need_word1),
         .o_instr_valid_next(cached_fetch_valid_next),
         .i_l1i_miss_outstanding(|cache_hierarchy_perf_events.l1i.miss_outstanding),
         .o_perf_miss_stall(l1i_fetch_miss_stall),
@@ -1542,6 +1552,7 @@ module frost_rvfi_platform #(
         .i_invalidate(fence_i_flush)
     );
   end else begin : gen_fetch_direct
+    assign instruction_word1_ready = 1'b1;
     logic low_bram_response_valid;
     logic low_bram_pipeline_stall_q;
     assign instruction_valid = low_bram_response_valid;

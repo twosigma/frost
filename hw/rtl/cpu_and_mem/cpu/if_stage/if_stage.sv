@@ -18,8 +18,9 @@
  * Instruction fetch (IF), decoupled around a 16-halfword parcel queue with
  * zero-cycle empty and partial bypass.
  *
- * Fetch (F0) runs ahead of decode on o_pc: fetch_pc_decoupled steps by 8 bytes,
- * or by 4 after a fetch line's last word, or steers on a two-bank fast-BTB hit
+ * Fetch (F0) runs ahead of decode on o_pc: fetch_pc_decoupled advances the
+ * word address by 8 bytes through the entry line. Later line-end windows
+ * can step by 4 bytes to realign, or steer on a two-bank fast-BTB hit
  * (fetch_btb_2w) while fetch_dir_4b, backing_btb, tage_predictor,
  * ittage_predictor, and immu look up the same window in parallel.
  *
@@ -69,6 +70,9 @@ module if_stage #(
     input logic [XLEN-3:0] i_served_last_word_high,
     input logic [XLEN-3:0] i_served_prev_word_high,
     input logic i_served_prev_word_valid_high,
+    // Availability or fault of word 1, registered with the selected response.
+    // A complete predicted window may use word 1 only under this certificate.
+    input logic i_instr_word1_ready = 1'b0,
     input logic i_instr_valid,
     input logic i_instr_fault0,
     input logic i_instr_fault0_page,
@@ -98,6 +102,7 @@ module if_stage #(
     output logic [XLEN-1:0] o_pc,
     output logic o_fetch_replay_consume,
     output logic o_fetch_live_claim,
+    output logic o_fetch_need_word1,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa0,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa1,
     output logic o_fetch_pa_valid,
@@ -217,7 +222,8 @@ module if_stage #(
   typedef struct packed {
     logic [XLEN-1:0] pc;
     logic [riscv_pkg::BpDirIdxBits-3:0] even_dir_idx;
-    // Short window: the request is the last word of a fetch line (word 0 only).
+    // Permit word-0-only consumption at a boundary after the entry line.
+    // A certified prediction can expand this request to a complete window.
     logic short_win;
     // span_veto, or a short window's fast-BTB prediction into word 1.
     logic btb_veto;
@@ -555,6 +561,7 @@ module if_stage #(
   logic f0_span_btb_fire;
   logic f0_pred_en;
   logic f0_btb_valid;
+  logic pc_realign_allowed;
   logic f0_btb_steer_now;
   logic [XLEN-1:0] f0_btb_link;
   logic f0_btb_link_cached;
@@ -567,6 +574,13 @@ module if_stage #(
       pc
   ));
   assign f0_btb_valid = f0_pred_en && btb_taken_raw;
+  // Keep the entry line complete. Later crossings also request word 1 for
+  // a launched prediction beyond word 0, avoiding a cancellation and replay.
+  assign o_fetch_need_word1 = (&pc[$clog2(
+      FETCH_LINE_BYTES
+  )-1:2]) &&
+      (!pc_realign_allowed || (f0_btb_valid && !btb_is_span &&
+                               (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed))));
   assign f0_btb_steer_now = f0_pred_en && btb_steer_raw;
 
   // Resolve the PC's lower-priority span and prediction controls without the
@@ -650,6 +664,7 @@ module if_stage #(
       .i_btb_target(f0_btb_eff_target),
       .i_btb_even_dir_idx(f0_btb_even_dir_idx),
       .o_pc(pc),
+      .o_realign_allowed(pc_realign_allowed),
       .o_pc_tage_lookup(pc_tage_lookup),
       .o_pc_even_btb_idx(pc_even_btb_idx),
       .o_pc_even_dir_idx(pc_even_dir_idx),
@@ -1151,19 +1166,28 @@ module if_stage #(
   end
   // Reduce each provider's 4-bit tag group independently of i_instr_valid,
   // then select by provider once so i_instr_valid enters at the final gate.
+  // A complete boundary window also requires a certified word 1 or a word-0
+  // fault; an uncertified boundary reply never accepts and falls back to F1
+  // resteer or collapsed F0 launch so the provider reloads need_word1.
   logic f1_tag_match_low;
   logic f1_tag_match_high;
   logic f1_tag_match;
+  logic f1_word1_ok;
+  logic f1_resp_match;
   assign f1_tag_match_low = &f1_tag_low_group;
   assign f1_tag_match_high = &f1_tag_high_group;
   assign f1_tag_match = i_instr_pc_metadata_served_high ? f1_tag_match_high : f1_tag_match_low;
+  assign f1_word1_ok = !(&f1_req_q.pc[$clog2(
+      FETCH_LINE_BYTES
+  )-1:2]) || f1_req_q.short_win || i_instr_word1_ready || i_instr_fault0;
+  assign f1_resp_match = f1_tag_match && f1_word1_ok;
 
-  assign f1_accept_raw = f1_req_valid_q && i_instr_valid && f1_tag_match;
+  assign f1_accept_raw = f1_req_valid_q && i_instr_valid && f1_resp_match;
   // collapsed_armed_q is only set after fetch_pa_valid was observed for this
   // PC, so keep live u_immu translation valid off the F1 accept cone.
   assign f1_collapsed_accept_raw = !f1_req_valid_q && collapsed_armed_q && !f0_stop_fetch &&
-      i_instr_valid && f1_tag_match;
-  assign f1_tag_resteer_raw = f1_req_valid_q && i_instr_valid && !f1_tag_match;
+      i_instr_valid && f1_resp_match;
+  assign f1_tag_resteer_raw = f1_req_valid_q && i_instr_valid && !f1_resp_match;
 
   assign f1_accept = !any_redirect && f1_accept_raw;
   assign f1_tag_resteer = !any_redirect && f1_tag_resteer_raw;
@@ -1239,10 +1263,15 @@ module if_stage #(
   // queue, or PD.
   logic f1_fault0_eff;
   assign f1_fault0_eff = i_instr_fault0 || f1_req_q.span_veto;
-  // Short window (registered with the request): word 1 is unused and btb_veto
-  // rejects predictions into it without changing fetch faults. Named for probes.
+  // A launched prediction can retain its complete response when word 1 is
+  // available. A collapsed response keeps the width selected for sequential
+  // progress, because its PC has not yet advanced. The effective width drives
+  // packing, carry, recovery and prepared queue availability together.
   logic f1_short_win;
-  assign f1_short_win = f1_req_q.short_win;
+  logic f1_full_pred;
+  assign f1_full_pred = f1_req_valid_q && f1_req_q.btb_taken &&
+      !f1_req_q.btb_is_span && i_instr_word1_ready;
+  assign f1_short_win = f1_req_q.short_win && !f1_full_pred;
   assign hw_fault = {i_instr_fault1, i_instr_fault1, f1_fault0_eff, f1_fault0_eff};
   assign hw_fault_page = {
     i_instr_fault1_page, i_instr_fault1_page, i_instr_fault0_page, i_instr_fault0_page
@@ -1303,10 +1332,11 @@ module if_stage #(
 
   assign f1_btb_pos = f1_src_btb_pos;
   // f1_req_q.btb_veto registers span_veto together with a short window's
-  // prediction into word 1 (positions 2-3, or a 32-bit instruction at hw[1]):
-  // word 1 belongs to the next line's window, so F1 rejects it as a false BTB
-  // (a resteer to pc + 4, or a span cancel) without a new input on this cone.
-  assign f1_btb_fault = i_instr_fault0 || f1_req_q.btb_veto ||
+  // prediction into word 1 (positions 2-3, or a 32-bit instruction at hw[1]).
+  // A certified complete response removes only that width veto. Translation
+  // faults and the spanning-word veto retain their original ownership.
+  assign f1_btb_fault = i_instr_fault0 || f1_req_q.span_veto ||
+      (f1_req_q.btb_veto && !f1_full_pred) ||
       (i_instr_fault1 && (f1_btb_pos[1] || (f1_btb_pos == 2'd1 && !hw_comp[1])));
 
   always_comb begin
@@ -1363,34 +1393,34 @@ module if_stage #(
   assign f1_false_btb_resteer_cond =
       !f1_req_q.span_tail && f1_req_q.btb_taken && !f1_req_q.btb_is_span && !f1_btb_ok;
   assign f1_resteer_raw = f1_req_valid_q && i_instr_valid &&
-      (!f1_tag_match || f1_false_btb_resteer_cond);
+      (!f1_resp_match || f1_false_btb_resteer_cond);
   assign f1_resteer = !any_redirect && f1_resteer_raw;
-  // The sequential resteer follows F0's realign rule: +4 after a short window
-  // (the last word of a fetch line), else +8. A short window's even index
-  // already names the next line's word 0.
+  // Recover after the bytes consumed by F1: +4 for a short response, +8
+  // for a complete one, including a certified predicted window. A short
+  // window's even index already names the next line's word 0.
   assign f1_resteer_target = f1_tag_resteer_raw ? f1_req_q.pc : {
-    f1_req_q.pc[XLEN-1:3] + (XLEN - 3)'(1), f1_req_q.pc[2] & !f1_req_q.short_win, 2'b00
+    f1_req_q.pc[XLEN-1:3] + (XLEN - 3)'(1), f1_req_q.pc[2] & !f1_short_win, 2'b00
   };
   logic [riscv_pkg::BpDirIdxBits-3:0] f1_resteer_even_dir_p1;
   assign f1_resteer_even_dir_p1 =
-      f1_req_q.even_dir_idx + (riscv_pkg::BpDirIdxBits - 2)'(!f1_req_q.short_win);
+      f1_req_q.even_dir_idx + (riscv_pkg::BpDirIdxBits - 2)'(!f1_short_win);
   assign f1_resteer_even_dir_idx = f1_tag_resteer_raw ?
       f1_req_q.even_dir_idx : f1_resteer_even_dir_p1;
 
   // F0 launches a new fetch when memory is valid, translation is ready, the
   // parcel queue has headroom, and no redirect, resteer, or collapsed accept
-  // is taking this cycle. Express directly in terms of f1_tag_match and
+  // is taking this cycle. Express directly in terms of f1_resp_match and
   // i_instr_valid to avoid chaining through f1_resteer_raw and collapsed accept.
   assign f0_launch_raw = i_instr_valid && fetch_pa_valid && !f0_stop_fetch &&
-      (f1_req_valid_q ? (f1_tag_match && !f1_false_btb_resteer_cond) :
-                        !(collapsed_armed_q && f1_tag_match));
+      (f1_req_valid_q ? (f1_resp_match && !f1_false_btb_resteer_cond) :
+                        !(collapsed_armed_q && f1_resp_match));
   assign f0_launch = !any_redirect && f0_launch_raw;
 
   // Next f1_carry_hi_q after an accepted window: set when a non-taken (or
   // spanning-taken, in case W+2 faults and drops span_tail) non-faulting
   // 32-bit instruction starts at hw[3] and extends into W+2:0. A short window
   // (word 0 only) carries from hw[1] into the next line's hw[0] instead; the
-  // registered short bit selects the boundary beside f1_btb_taken_raw.
+  // effective response width selects the boundary beside f1_btb_taken_raw.
   logic valid_start_hw1_native;
   logic valid_start_hw3;
   always_comb begin
@@ -1404,7 +1434,7 @@ module if_stage #(
   end
 
   logic f1_carry_boundary;
-  assign f1_carry_boundary = f1_req_q.short_win ? valid_start_hw1_native :
+  assign f1_carry_boundary = f1_short_win ? valid_start_hw1_native :
       (valid_start_hw3 && !hw_comp[3] && !i_instr_fault1);
   logic f1_next_carry_hi;
   assign f1_next_carry_hi = !f1_is_span_tail && (!f1_btb_taken_raw || f1_src_btb_is_span) &&
@@ -1536,7 +1566,7 @@ module if_stage #(
   logic [2:0] f1_push_count_notaken;
   // Pass redirect-free push valid to u_parcel_queue; u_parcel_queue resets
   // pointers and counts synchronously when i_flush (pqueue_flush) fires.
-  assign f1_push_valid = i_instr_valid && f1_tag_match &&
+  assign f1_push_valid = i_instr_valid && f1_resp_match &&
       (f1_req_valid_q || (collapsed_armed_q && !f0_stop_fetch));
   // When f1_btb_taken_raw holds, f1_src_btb_comp matches hw_comp[f1_btb_pos],
   // so both candidate push counts depend only on registered F1 state.
@@ -1544,7 +1574,7 @@ module if_stage #(
   assign f1_push_count_taken = {1'b0, btb_end_hw} - {2'b00, f1_start_off} + 3'd1;
   // A short window supplies word 0 only: two halfwords, or one from hw[1].
   assign f1_push_count_notaken = f1_is_span_tail ? 3'd1 :
-      f1_req_q.short_win ? (f1_start_off ? 3'd1 : 3'd2) : (f1_start_off ? 3'd3 : 3'd4);
+      f1_short_win ? (f1_start_off ? 3'd1 : 3'd2) : (f1_start_off ? 3'd3 : 3'd4);
   assign f1_push_taken = f1_btb_taken_raw && !f1_src_btb_is_span;
   assign f1_push_count = f1_push_taken ? f1_push_count_taken : f1_push_count_notaken;
 
@@ -1694,7 +1724,8 @@ module if_stage #(
       f1_req_q.span_veto <= f0_span_fault_veto;
       f1_req_q.btb_veto <= f0_span_fault_veto || (&pc[$clog2(
           FETCH_LINE_BYTES
-      )-1:2] && (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed)));
+      )-1:2] && pc_realign_allowed &&
+          (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed)));
       f1_req_q.span_tail <= i_instr_valid && f0_span_btb_fire;
       f1_req_q.btb_taken <= f0_btb_valid;
       f1_req_q.btb_is_span <= f0_btb_valid && btb_is_span;
@@ -1707,7 +1738,7 @@ module if_stage #(
   always_ff @(posedge i_clk) begin
     if (f1_req_data_we) begin
       f1_req_q.pc               <= pc;
-      f1_req_q.short_win        <= &pc[$clog2(FETCH_LINE_BYTES)-1:2];
+      f1_req_q.short_win        <= (&pc[$clog2(FETCH_LINE_BYTES)-1:2]) && pc_realign_allowed;
       f1_req_q.even_dir_idx     <= pc_even_dir_idx;
       f1_req_q.btb_pos          <= btb_taken_pos;
       f1_req_q.btb_comp         <= btb_compressed;
@@ -1827,16 +1858,17 @@ module if_stage #(
   // allows_slot2_after), so push truncation never shortens a valid slot-1 or
   // pairable slot-2 instruction.
   //
-  // The push class ("supplies at least n halfwords") comes from registered
-  // state only: a span tail supplies 1, a short window 1 (from hw[1]) or 2,
-  // any other window 3 or 4. Each drain_more[k] is a register-only select
+  // The push class ("supplies at least n halfwords") uses the registered
+  // request and response certificate: a span tail supplies 1, a short window
+  // 1 (from hw[1]) or 2, and a complete window 3 or 4. A certified prediction
+  // uses the complete class. Each drain_more[k] is a register-only select
   // formed beside f1_push_valid, so the late push-valid gate stays the last
   // term, as before.
   logic f1_class_one;
   logic f1_class_two;
   logic [3:1] f1_drain_more;
-  assign f1_class_one = f1_is_span_tail || (f1_req_q.short_win && f1_start_off);
-  assign f1_class_two = !f1_is_span_tail && f1_req_q.short_win && !f1_start_off;
+  assign f1_class_one = f1_is_span_tail || (f1_short_win && f1_start_off);
+  assign f1_class_two = !f1_is_span_tail && f1_short_win && !f1_start_off;
   assign f1_drain_more[1] = f1_class_one ? q_count_ge[0] : 1'b1;
   assign f1_drain_more[2] = f1_class_one ? q_count_ge[1] : (f1_class_two ? q_count_ge[0] : 1'b1);
   assign f1_drain_more[3] = f1_class_one ? q_count_ge[2] :
@@ -2125,7 +2157,8 @@ module if_stage #(
   // Independent drain masks use only the four narrow head controls. The
   // possible second starts (+2 and +4) are classified in parallel.
   // The push candidate shares the short-window availability classes above:
-  // a line-end window contributes only one or two halfwords.
+  // a short reply contributes one or two halfwords, while a certified
+  // complete prediction contributes three or four.
   logic [3:0] q_have_p;
   assign q_have_p[0]   = 1'b1;
   assign q_have_p[3:1] = q_count_ge[3:1] | f1_drain_more;
@@ -2659,6 +2692,10 @@ module if_stage #(
                 (sim_served_word == f1_req_q.pc[XLEN-1:2]) &&
                 (f1_push_meta.word0_pc == sim_served_word) &&
                 (f1_req_valid_q || (collapsed_armed_q && !f0_stop_fetch)));
+        p_if_complete_boundary_word1_certified :
+        assert (!(&f1_req_q.pc[$clog2(
+            FETCH_LINE_BYTES
+        )-1:2]) || f1_short_win || i_instr_word1_ready || i_instr_fault0);
       end
 
       // 3) A bare-mode fetch outside executable PMA carries a fetch fault at
@@ -2953,6 +2990,90 @@ module if_stage #(
       assert (!o_from_if_to_pd_2.btb_predicted_taken || !o_from_if_to_pd_2.sel_nop);
       p_slot2_fault_clears_btb : assert (!s2_fault || !o_from_if_to_pd_2.btb_predicted_taken);
       p_slot1_fault_kills_slot2 : assert (!s1_fault || o_from_if_to_pd_2.sel_nop);
+    end
+  end
+`endif
+
+`ifdef IF_FETCH_WIDTH_PROOF
+  // The provider proves its registered word-1 certificate and request width
+  // beside the physical pair. Check how the real queue and prediction path
+  // consume that certificate, including uncertified boundary rejection,
+  // faults, precomputed resteer direction indices, and a paused F1 request.
+  logic f_width_past_valid = 1'b0;
+  always_ff @(posedge i_clk) begin
+    f_width_past_valid <= 1'b1;
+    if (f_width_past_valid && !i_pipeline_ctrl.reset) begin
+      if (f1_push_valid && !any_redirect) begin
+        p_width_push_range : assert (f1_push_count > 0 && f1_push_count <= (f1_start_off ? 3 : 4));
+        p_width_short_excludes_word1 :
+        assert (!f1_short_win || f1_push_count <= (f1_start_off ? 1 : 2));
+        p_width_boundary_complete_certified :
+        assert (!(&f1_req_q.pc[$clog2(
+            FETCH_LINE_BYTES
+        )-1:2]) || f1_short_win || i_instr_word1_ready || i_instr_fault0);
+      end
+      if (!any_redirect && i_instr_valid && f1_tag_match && (&f1_req_q.pc[$clog2(
+              FETCH_LINE_BYTES
+          )-1:2]) && !f1_req_q.short_win && !i_instr_word1_ready && !i_instr_fault0) begin
+        p_width_uncertified_boundary_rejected :
+        assert (!f1_accept && !f1_collapsed_accept && !f1_push_valid &&
+                (!f1_req_valid_q || (f1_resteer && !f0_launch &&
+                                     f1_resteer_target == f1_req_q.pc)));
+      end
+      if (f1_accept && f1_full_pred && f1_btb_ok) begin
+        p_width_valid_prediction_kept :
+        assert (!f1_false_btb && !f1_resteer && !f1_ras_restore_comb);
+      end
+      if (f1_accept && i_instr_fault1 && (f1_btb_pos[1] || (f1_btb_pos == 1 && !hw_comp[1]))) begin
+        p_width_fault_vetoes_prediction : assert (!f1_valid_btb_taken);
+      end
+      if (f1_false_btb_resteer && !any_redirect) begin
+        p_width_recovery_address :
+        assert (f1_resteer_target ==
+                {f1_req_q.pc[XLEN-1:2], 2'b00} + (f1_short_win ? XLEN'(4) : XLEN'(8)));
+        p_width_recovery_blocks_launch : assert (!f0_launch && !f1_valid_btb_taken);
+      end
+      if (f1_resteer && !any_redirect) begin
+        p_width_resteer_even_dir_idx :
+        assert (f1_resteer_even_dir_idx ==
+                (f1_resteer_target[riscv_pkg::BpDirIdxBits:3] +
+                 (riscv_pkg::BpDirIdxBits - 2)'(f1_resteer_target[2])));
+      end
+      if ($past(!i_pipeline_ctrl.reset && !any_redirect && f1_req_valid_q && !i_instr_valid)) begin
+        p_width_pending_request_kept :
+        assert ({f1_req_q.pc, f1_req_q.even_dir_idx, f1_req_q.short_win, f1_req_q.btb_taken,
+                 f1_req_q.btb_pos, f1_req_q.ras_ckpt_cnt} ==
+                $past(
+            {f1_req_q.pc, f1_req_q.even_dir_idx, f1_req_q.short_win, f1_req_q.btb_taken,
+                       f1_req_q.btb_pos, f1_req_q.ras_ckpt_cnt}
+        ));
+      end
+      cover (f1_accept && f1_req_q.short_win && f1_full_pred && f1_btb_ok &&
+             f1_btb_pos == 2 && !f1_src_btb_comp);
+      cover (f1_accept && f1_req_q.short_win && f1_full_pred && f1_btb_ok &&
+             f1_btb_pos == 2 && f1_src_btb_comp);
+      cover (f1_accept && f1_req_q.short_win && f1_full_pred && i_instr_fault1 &&
+             f1_false_btb_resteer);
+      cover (f1_push_valid && f1_req_q.short_win && !i_instr_word1_ready);
+      cover (f1_push_valid && f1_full_pred && i_pipeline_ctrl.stall);
+      c_width_uncertified_f1_resteer :
+      cover (!any_redirect && f1_req_valid_q && i_instr_valid && f1_tag_match &&
+             (&f1_req_q.pc[$clog2(
+          FETCH_LINE_BYTES
+      )-1:2]) && !f1_req_q.short_win && !i_instr_word1_ready && !i_instr_fault0 && f1_resteer);
+      c_width_uncertified_collapsed_reject :
+      cover (!any_redirect && !f1_req_valid_q && collapsed_armed_q && !f0_stop_fetch &&
+             i_instr_valid && f1_tag_match &&
+             (&f1_req_q.pc[$clog2(
+          FETCH_LINE_BYTES
+      )-1:2]) && !f1_req_q.short_win && !i_instr_word1_ready && !i_instr_fault0 &&
+          !f1_collapsed_accept);
+      c_width_resteer_even_dir_short :
+      cover (f1_false_btb_resteer && !any_redirect && f1_short_win);
+      c_width_resteer_even_dir_complete :
+      cover (f1_false_btb_resteer && !any_redirect && !f1_short_win && (&f1_req_q.pc[$clog2(
+          FETCH_LINE_BYTES
+      )-1:2]));
     end
   end
 `endif
