@@ -54,26 +54,27 @@ At VLEN 128 two consecutive 16-byte stores share a 32-byte sector, so every
 second store also waits for the previous store's acknowledgement: it is
 accepted at `a+32` and the next load at `a+38`. The 16 pairs alternate 34 and
 38 cycles (**M**: 33, 38, 34, 38 and so on). At VLEN 512 an m1 command is two
-sectors; the second load sector writes at `a+30`, the store needs two
-five-cycle sector gathers, and a pair takes 44 cycles (**M**). Store
-descriptors reach the VMU 3 to 12 cycles after their load is accepted (**M**),
-well before the load's data.
+sectors; the load's two writes land at `a+26` and `a+30`, the store needs two
+five-cycle sector gathers, and a pair takes 44 cycles (43 for the first,
+**M**). Store descriptors reach the VMU 3 to 12 cycles after their load is
+accepted (**M**), well before the load's data.
 
-Every m1 call is a fixed part plus its pairs: `F + sum of the first n-1 pair
-periods + X`, where `X` is the last pair's offset from load acceptance to
-store request. `F = 78` cycles: 53 from the start of the window to the first
-load acceptance, the last store's 29-cycle acknowledgement and 12 cycles of
-fence and counter read, less the 16 marker cycles the benchmark excludes
-(**D**). The formula reproduces all three measurements (**D**):
+Every m1 call is the last store request's edge plus 26 cycles: the window
+starts 53 cycles before the first load is accepted, the final store's
+acknowledgement takes 27 cycles (no load follows it), fence and counter read
+take 15, and the benchmark excludes 16 marker cycles (**M**). A pair-level
+model of the VMU's acceptance, gather and context rules with these latencies
+(**D**, listed under [Reproducing the measurements](#reproducing-the-measurements))
+reproduces all three measurements exactly:
 
-| VLEN | Calculation | Cycles | Measured |
+| VLEN | Pair periods today (model) | Cycles | Measured |
 |---:|---|---:|---:|
-| 128 | 78 + 33 + 7×38 + 7×34 + 38 | 653 | 654 |
-| 256 | 78 + 7×34 + 34 | 350 | 350 |
-| 512 | 78 + 3×44 + 44 | 254 | 254 |
+| 128 | 33, then 38 and 34 alternating | 654 | 654 |
+| 256 | 33, then 34 | 350 | 350 |
+| 512 | 43, then 44 | 254 | 254 |
 
 The scalar copy takes 217 cycles. A single-register vector copy would need
-(217 - 78) / 16 = 8.7 cycles per pair at VLEN 128 and 17.4 at VLEN 256 to beat
+(217 - 79) / 16 = 8.6 cycles per pair at VLEN 128 and 17.3 at VLEN 256 to beat
 it, against a load latency of 25 cycles from acceptance to VRF write. No change
 that keeps one load in flight per register group can close those two widths;
 see [What stays out of scope](#what-stays-out-of-scope).
@@ -82,20 +83,33 @@ see [What stays out of scope](#what-stays-out-of-scope).
 
 ### Eligibility
 
-A store may enter the free context while a load is live in the other context
-and its source group meets that load's destination group when all of these
-hold:
+A store presented to the VMU may enter the free context while a load is live
+in the other context and the store's source group meets that load's
+destination group when all of these hold:
 
-- Both are retired ordinary spans (`i_free_vmt_on_done`): unmasked unit-stride
-  accesses to cached memory with nonzero `vl` and zero `vstart`, completed at
-  the ROB head.
-  Masked, strided, indexed, segment, whole-register, mask and fault-only-first
-  forms, element runs and partial launches keep today's rule.
-- The store's VMT segments meet no sector of the live load, of another live
-  store or of the posted-store record below. The memory write-after-read and
-  same-sector store orders stay local to the VMU, as today.
-- The issue datapath is idle, the store has been presented for a cycle and the
-  registered check is clear, as for any overlapped command.
+- **Producer:** the live load's context holds a retired span
+  (`ctx_free_vmt_q[c] == 1`). The head MMU marks every retired cached span
+  this way (`o_desc_free_vmt_on_done = !partial_launch && !run_q`), so masked,
+  nonzero-`vstart`, whole-register and mask loads are producers too, after
+  their serialized admission. Strided, indexed, segment, fault-only-first and
+  Case C partial launches have the flag clear and never forward.
+- **Consumer:** the presented store is a retired span
+  (`i_free_vmt_on_done == 1`). Masked, nonzero-`vstart`, whole-register and
+  mask stores are prepared only while the vector backend is idle
+  (`prepare_eligible == 0`, and `vec_backend_idle` includes `vmu_idle`), so in
+  practice the consumer is an ordinary unmasked span, but the rule does not
+  rely on that.
+- **Memory:** the store's VMT segments meet no sector of the live load, of a
+  live store context or of the posted-store record below.
+- **Acceptance:** the issue datapath is idle, the store has been presented for
+  a cycle and the registered check is clear, as for any overlapped command.
+
+The check needs no new descriptor field. Reading every source byte through
+the VRF makes the data correct for any producer form: a sector whose elements
+are all inactive allocates no identity and writes nothing, and inactive, tail
+and prestart bytes keep the values older writers left, which the reservations
+and the load-ordering rule have already completed. Absolute register numbers
+stay below 32 for every legal register group, so `vd + reg_hi` does not wrap.
 
 The vector-unit gate in front of the VMU is unchanged: the descriptor still
 waits until the registered reservations of older executing arithmetic,
@@ -103,33 +117,66 @@ including every live FP context, no longer meet its group, and for the cycle
 after an arithmetic issue. Forwarding relaxes only the VMU's own load-to-store
 register conflict.
 
-### When the store may start and what it waits for
+### What the store waits for
 
-The store runs its sector stages (`VMU_SEC_BASE`, `VMU_SEC_MASK`,
-`VMU_SEC_ALLOC`) at once. Before each VRF beat it waits until register `r`,
-the absolute register that beat reads, has no pending write from a live load.
-A write of `r` is pending while any of these holds:
+The store runs `VMU_SEC_BASE`, `VMU_SEC_MASK` and `VMU_SEC_ALLOC` at once.
+Before each VRF beat it waits until the register that beat reads has no
+pending write from a live load. The register the next read will use,
+`next_r`, is:
 
-- a valid load identity of a live load context covers `r`
-  (`vd + reg_lo <= r <= vd + reg_hi` for that slot);
-- the writeback machine is in `WB_BEAT` on `r`;
-- the registered VRF write (`xw_en_q`) targets `r`.
+| State | Condition | `next_r` |
+|---|---|---|
+| `VMU_SEC_ALLOC` | store, sector has active bytes, slot and queue entry free (today's early-request condition) | `vd_vs3_q + prep_reg_lo_q` |
+| `VMU_ST_ADDR` | waiting for or holding the grant | `vd_vs3_q + st_reg_cur_q` |
+| `VMU_ST_CAP` | `st_reg_cur_q != st_reg_hi_q` | `vd_vs3_q + st_reg_cur_q + 1` |
 
-The live load has issued all its sectors before the store is accepted (one
-issue datapath, instruction order), so no new pending write can appear while
-the store waits. The VMU computes the verdict for the register the next beat
-will read from next-state values: a slot that frees on this edge and a write
-that lands on this edge no longer count. It raises the port-4 read request on
-the cycle the verdict predicts clear. The arbiter grants one cycle later, so
-the read is issued on the cycle after the load's last write of `r` and returns
-the written data (the VRF read is registered). While waiting the store does not
-request port 4, so head-service and off-head reads keep their access.
+There is no early request in `VMU_ST_CAP` on a sector's last beat; the next
+read is at least three cycles away and is requested again from
+`VMU_SEC_ALLOC`. In `vec_unit` no other port-4 owner requests while the VMU
+is busy, so removing that request changes no schedule.
 
-Reading through the VRF rather than from the response buffers keeps the
-store's byte routing unchanged and makes every byte correct whatever the two
-instructions' `vl`, EEW or alignment: bytes the load does not write (tail,
-prestart, a wider store group) come from older writers, which the
-reservations and the load-ordering rule have already completed.
+`next_r` is held in a pre-added register, `st_next_abs_reg_q`, loaded one
+state ahead of its use. Each load identity records its absolute register range
+`[buf_abs_lo_q[s], buf_abs_hi_q[s]]` at allocation from the registered
+preparation fields, and the writeback machine records its absolute register,
+`wb_abs_reg_q`, when it picks a slot and increments it per beat. From these,
+with per-slot cover bits `cover_q[s] = (buf_abs_lo_q[s] <= next_r <=
+buf_abs_hi_q[s])` registered with `st_next_abs_reg_q`:
+
+```text
+pending_next = OR over identities s of
+                   buf_valid_q[s] && !buf_store_q[s] && cover_q[s]
+                   && !(wb_state_q == WB_BEAT && wb_slot_q == s && last beat)
+             || (wb_state_q == WB_BEAT && wb_abs_reg_q == next_r)
+```
+
+`!buf_store_q[s]` is required: a store identity keeps the register fields of
+whichever load used that slot before (`VMU_ST_CAP` does not rewrite them), and
+without the qualifier a store could wait on its own stale entry. Only the
+other context can hold a live load, and that load has queued all its sectors
+before the store is accepted, so no new pending write appears while the store
+waits.
+
+- `o_xr_req` is today's request, qualified by the table above and by
+  `!pending_next`.
+- `fwd_ready_q <= !pending_next` is registered on the same edge on which the
+  port-4 arbiter registers its priority.
+- `o_xr_en = (issue_state_q == VMU_ST_ADDR) && i_xr_grant && fwd_ready_q`, and
+  `VMU_ST_ADDR` advances to `VMU_ST_CAP` on the same condition. The VMU is then
+  locally safe for any grant sequence, including an unconstrained grant in a
+  proof harness.
+
+The verdict is computed from next-state values: an identity whose last beat
+issues on this edge and the registered write that lands on this edge no
+longer count. The request rises on the cycle before the last write of `r`
+lands, the arbiter grants on the next cycle, and the read address is taken on
+the edge after the write (the VRF returns the value written on an earlier
+edge). For a two-register sector at VLEN 128, the first register is read on
+the cycle its neighbour's write is in flight, and the second a cycle later.
+Withholding the request while waiting keeps the grant aligned with the first
+cycle the data is valid; it does not give other owners the port, since
+off-head reads wait for an idle VMU and head-service reads for an idle
+backend.
 
 The store keeps reporting its group in `o_store_mask` from acceptance until
 capture, and the load keeps its group in `o_load_mask` until completion. The
@@ -139,43 +186,72 @@ writes the store's sources or reads the load's destination.
 Register granularity is the first step. At VLEN 512 an m1 register spans two
 sectors, so the store's first sector waits for the load's second sector. A
 byte-range variant compares the store beat's VRF byte range with each load
-slot's range instead and lets the first store sector go after the first load
-sector; it is worth 4 more cycles per pair at VLEN 512 only (section 4).
+identity's range and lets the first store sector go after the first load
+sector. It saves 16 cycles at VLEN 512 only (section 4) and is not part of the
+first change.
 
 ### The posted-store record
 
-A posted store holds a context until its last acknowledgement, 27 to 29 cycles
-after its last request (**M**). With forwarding, the next pair's store wants
-the context about 4 cycles after the next load is accepted, while the previous
-store still waits for its acknowledgement. With two contexts alone the next
-store waits for that acknowledgement, and the pairs at VLEN 256 alternate 28
-and 38 cycles instead of 28 (**D**).
+A posted store holds a context until its last acknowledgement, 27 to 29
+cycles after its last request (**M**). With forwarding, the next store wants a
+context while the current load holds one and the previous store, waiting for
+its acknowledgement, holds the other. With two contexts only, every store
+after the first takes the load's context once the load completes, so it is
+not forwarded and pairs stay at today's length (**D**, model: 648, 344 and 245
+cycles at VLEN 128, 256 and 512).
 
-Add one posted-store record: segments, VMT index, the free-VMT flag and a
-valid bit. When a store has captured its last byte and the record is free, it
-moves into the record, its store identities are re-tagged to the record, and
-the context completes without releasing the VMT entry. A captured store that
-finds the record busy stays in its context and moves when the record frees.
-The record releases the VMT entry on the edge after its last acknowledgement.
-`o_store_busy`, `o_idle`, `o_idle_next` and the segment check of every later
-command include the record. A record release and a context completion on the
-same edge are serialized inside the VMU: the context goes first, the record a
-cycle later, so the VMT keeps its two release sources.
+The record holds one captured retired store until its acknowledgements
+arrive: `rec_valid_q`, `rec_done_q`, `rec_seg0_q`, `rec_seg1_q` and
+`rec_vmt_idx_q`. Identities and queued requests carry an owner code (context
+0, context 1 or record) in place of `buf_ctx_q` and `pay_ctx_q`.
 
-### Masks, tails and prestart
+- **Who moves:** only a store context holding a retired span
+  (`ctx_store_q[c] && ctx_free_vmt_q[c]`). Serial stores (Case C partial
+  page-0 stores, element-run stores) stay in their context and complete there
+  after their last acknowledgement, as today; `HM_PARTIAL_RUN` and
+  `HM_RUN_WAIT` rely on that `o_done`.
+- **When:** after the store has captured every byte, while it still owns a
+  valid identity or queued request (`!ctx_drained[c]`), and while
+  `!rec_valid_q && !rec_done_q`. On the capture edge the condition uses
+  `capture_last`; a deferred move uses registered state only and never
+  `i_lc_resp_valid`. A store with no identities (every sector inactive) or
+  whose identities all drained completes from its context as today.
+- **The move edge:** `rec_valid_q` sets and the record takes the context's
+  segments and VMT index. Every valid identity of the context, including one
+  allocated on that edge, and every queued request of the context become
+  record-owned; an acknowledgement on the same edge still clears its
+  identity. `ctx_live_q[c]` clears directly, without `ctx_done_q` and without
+  `o_done`, and the context takes a new command from the next cycle.
+- **Drain:** when the record owns no valid identity and no queued request,
+  `rec_valid_q` clears and `rec_done_q` sets for one cycle, unless a context
+  completes on that edge (order: context 0, context 1, record); the record
+  then waits a cycle. In the `rec_done_q` cycle the VMU presents `o_done`,
+  `o_vmt_done_valid` and `o_vmt_done_idx = rec_vmt_idx_q`, gated like today by
+  `!i_fatal_stop && !resp_error_now && issue_state_q != VMU_FATAL`. Each store
+  therefore completes exactly once, and the VMT keeps one VMU release per
+  cycle.
+- **Outputs:** `o_idle` and the unit-empty test include
+  `!rec_valid_q && !rec_done_q`; `o_idle_next` includes `!rec_valid_q`;
+  `o_store_busy` includes `rec_valid_q`; every presented command's segment
+  check includes the record's two segments while `rec_valid_q`.
+- **Checks:** the request-in-range assertion uses the record's segments for a
+  record-owned queued request, since the freed context's segments are
+  overwritten by the next command.
+- **Errors:** a response error on a record-owned identity raises the fatal
+  error as today, with `o_fatal_addr` from that identity; no `o_done` or VMT
+  release follows.
 
-Masked spans never take this path. For unmasked spans with short `vl`, the
-load writes only active bytes and leaves tail bytes undisturbed; the store
-gathers its active bytes after every pending load write to the register, so
-any byte it reads that the load did not write is the value an older writer
-left. Zero `vstart` is part of eligibility; a prestart span uses today's rule.
+At VLEN 256 the deferred move is the steady state: a store captures at `a+27`
+while the record still holds the previous store, whose acknowledgement
+arrives at `a+29`. It moves a few cycles later, and the next store, which
+needs a context only by `t_w - 3 = a+50`, is not delayed (**D**).
 
 ### Faults and fault-only-first
 
 Retired spans have completed translation, PMA and fault checks at the head, so
 neither command can take an architectural fault in the VMU. A response error
 still raises the sticky hart fatal error: the issue machine enters
-`VMU_FATAL` on that edge, the waiting store never completes its gather and no
+`VMU_FATAL` on that edge, a waiting store never completes its gather and no
 request leaves the unit. Fault-only-first loads run as element runs that start
 only when the unit is empty, and a store after one waits for the trimmed `vl`
 to commit before its span is prepared. Neither can be a forwarding producer or
@@ -195,38 +271,52 @@ start only when the unit, now including the record, is empty.
 
 The store's request leaves only after the load's response for every byte it
 carries has been written, so the load is performed before the dependent store,
-as RVWMO requires for a data dependence. Same-sector order against older
-stores, against the record and against older live loads is unchanged, so the
-coherence home sees the same per-sector request order as today. Another agent's
-probe or write to the source can land between the load's response and the
-store's request, as it can today between the load and a later store.
+as RVWMO requires for a data dependence. The VMU's reads are DMARead
+transactions answered only with the home's final grant data, so no early or
+replayed response can reach the VRF. Same-sector order against older stores,
+against the record and against older live loads is unchanged, so the
+coherence home sees the same per-sector request order as today. Another
+agent's probe or write to the source can land between the load's response and
+the store's request, as it can today between the load and a later store.
 
-An optional second step lets a store to the same sector as the record start
+An optional later step lets a store to the same sector as the record start
 once the record's requests have all been accepted by the line client, relying
 on the home applying same-sector writes in acceptance order. It saves 10
 cycles on every second pair at VLEN 128 only (section 4) and needs that home
-ordering proved first (section 2), so it is not part of the first change.
+ordering proved first (section 2).
 
 ## 2. Proof obligations
 
 Extend `vec_vmu_ctx` (two contexts, three commands in program order, VLEN
-128) with the posted record and a forwarded store, and add a VLEN 512 task so
-one register spans two sectors. Its route mode gains a one-byte VRF model: the
-harness remembers the last write to a watched VRF byte and returns it on reads
-of that register, with all other read data free. Responses stay arbitrary in
-order and timing; safety assumes no fairness.
+128) with the record and a forwarded store, and add a VLEN 512 task so one
+register spans two sectors. Its commands gain partial active masks, including
+all-inactive sectors, nonzero first elements and multi-register groups, so
+every producer form above is exercised. The harness instantiates the
+production `vec_vrf_read_arbiter` with free requests on its other two ports,
+so `o_xr_req` is checked through the real grant timing; a second task keeps an
+unconstrained grant to check the local `fwd_ready_q` gate. Its route mode
+gains a one-byte VRF model that returns the last write of a watched byte on a
+read of that register, read-first on the write's edge, with all other read
+data free. Responses stay arbitrary in order and timing; safety assumes no
+fairness. An error-enabled task removes today's `i_lc_resp_error = 0`
+tie-off.
 
 | Property | Target | Covers | Planted bug and the property that must catch it |
 |---|---|---|---|
-| `p_gather_after_pending_write`: no VRF read of `r` by a store while an older live load has a pending write to `r` (replaces `p_gather_after_older_load`) | `vec_vmu_ctx` | store waits at least one cycle beside its load; read on the cycle after the last write; second load sector answered first | ignore the registered-write term, so the read lands a cycle early; check only the first load slot; compare `reg_lo`/`reg_hi` without adding `vd` |
-| `p_fwd_route_data`: a watched destination byte of a store request equals the byte the load's response carried for the watched source byte | `vec_vmu_ctx` route mode, VLEN 128 and 512 | store accepted before the load's response and the byte delivered end to end | take store bytes from the response buffer before `buf_ready` |
-| `p_store_after_dependent_response`: a store request carrying bytes of `r` follows the response of every older load sector covering `r` | `vec_vmu_ctx` | a store request one edge after the last load response's write | count an identity as pending only once its response has arrived, so the store reads the register's older value |
-| `p_owner_conservation`: every valid identity belongs to exactly one live context or the record, and `p_two_contexts` becomes two contexts plus the record; `p_posted_vmt`: the record frees its VMT index only on the edge after its last acknowledgement | `vec_vmu_ctx` | store moves into the record and a new command takes its context; record, live load and forwarded store all live; record release and context completion on one edge | release the VMT on the record's first acknowledgement; leave identities tagged to the context after the move |
+| `p_gather_after_pending_write` (replaces `p_gather_after_older_load`), from interface observations only: when the VMU reads `r`, every sector of every older load covering `r` has had its response, and no older load writes `r` on that edge or later | `vec_vmu_ctx` | store waits beside its load; read on the edge after the last write; second load sector answered first | omit the `WB_BEAT` term, so the read collides with the write and returns the old byte; keep beat 0's `next_r` and cover bits through `VMU_ST_CAP`, so beat 1 of a two-register sector reads early; compare `reg_lo`/`reg_hi` without `vd` |
+| `p_fwd_route_data`: a watched destination byte of a store request equals the byte the load's response carried for the watched source byte | `vec_vmu_ctx` route mode, VLEN 128 and 512 | byte delivered end to end with the store accepted before the load's response | the two bugs above, through the read-first VRF model |
+| `p_store_after_dependent_response`: a store request carrying bytes of `r` follows the response of every older load sector covering `r` | `vec_vmu_ctx` | store request offered two edges and accepted three edges after the load's last write of the store's first register | count an identity as pending only once its response has arrived |
+| `p_fwd_progress` (fairness stated: the arbiter grants each request a cycle later): a waiting store whose register has no ghost-pending write reads it within two cycles | `vec_vmu_ctx` | store reads on the cycle after the write | omit `!buf_store_q[s]`, so the store waits on its own stale identity |
+| `p_owner_conservation`: every valid identity and queued request belongs to exactly one live context or the record; `p_two_contexts` becomes two contexts plus the record | `vec_vmu_ctx` | move on the capture edge; deferred move after the record frees, with a new load in the other context; move while the last request is still queued and a new command takes the freed context | leave identities or the queued request tagged to the context after the move |
+| `p_done_once`: every command completes exactly once; a moved store's `o_done` and VMT release come one edge after its last acknowledgement; `p_posted_vmt`: the record never releases before then | `vec_vmu_ctx` | record and context draining on the same edge | pulse `o_done` on the move; drop or overwrite the record's completion when a context completes on the same edge; release on the first acknowledgement |
+| `p_serial_stays`: a store with `i_free_vmt_on_done == 0` never enters the record and completes only after its last acknowledgement | `vec_vmu_ctx` | serial store beside a busy record | let serial stores move |
 | `p_store_busy`, `p_idle_empty` and `p_serial_alone` extended to the record | `vec_vmu_ctx` | serial command waiting only for the record | drop the record from `o_store_busy`; drop it from the unit-empty test |
 | `p_after_older_store` extended to the record; `p_store_after_older_load` retained | `vec_vmu_ctx` | forwarded store waiting for a same-sector record | omit the record's segments from the acceptance check |
 | `p_write_after_older_gather` retained: a later load's write of `r` never precedes an older store's capture of `r` | `vec_vmu_ctx` | next load accepted on the edge after the capture | accept the next load when the older load completes instead of after the capture |
-| FP reservation rule: `p_reservations_disjoint`, `p_no_vmu_load_write_fp_rw` and `p_no_vmu_store_read_fp_wr` keep holding when the VMU accepts a store beside a live load; the `vec_unit` assertion that arithmetic reservations never meet `vmu_load_mask` or `vmu_store_mask` keeps holding | `vec_fp_mem_overlap` queue mode with the production VMU | forwarded store waiting while an FP context is live | grant the exemption by removing the store's group from `o_load_mask`, so an FP reader of the load's destination issues early |
-| Response error: no store request and no completed gather after an error | `vec_vmu`, `vec_vmu_ctx` | error on the load sector a forwarded store waits for | let the gather finish in `VMU_FATAL` |
+| Producer flag: a store never reads `r` beside a live serial load | `vec_vmu_ctx` | serial load followed by a retired store | test `i_free_vmt_on_done` of the store only, not `ctx_free_vmt_q` of the load |
+| Response errors: after a load-sector error while a forwarded store waits, no store request and no completed gather; after an acknowledgement error on a record-owned identity, `o_fatal_addr` names that sector and no `o_done` or VMT release follows | `vec_vmu_ctx` error task | both errors | let the gather finish in `VMU_FATAL`; release the record's VMT entry on an error |
+| FP reservation rule: `p_reservations_disjoint`, `p_no_vmu_load_write_fp_rw` and `p_no_vmu_store_read_fp_wr` hold when the VMU accepts a store beside a live load; the `vec_unit` assertion that arithmetic reservations never meet `vmu_load_mask` or `vmu_store_mask` holds | `vec_fp_mem_overlap` queue mode with the production VMU | forwarded store waiting while an FP context is live; `p_q_store_summary` with the store only in the record | grant the exemption by removing the store's group from `o_load_mask`, so an FP reader of the load's destination issues early |
+| Admission ownership: the owner invariants of `VEC_UNIT_ADMIT_OWNER_PROOF` (`p_owner_ctx0`, `p_owner_ctx1`, `p_owner_distinct`) cover `rec_valid_q`, `rec_done_q` and `rec_vmt_idx_q`; its two loads and two dependent stores now forward | `vec_unit_prepare` admission tasks | a forwarded store in the record during admission | omit the record from the invariants (induction must fail) |
 | Vector-idle inertness: with no command presented, every VMU output equals the unit without forwarding | miter of the two `vec_vmu` builds | none | reset the record's valid bit to 1 |
 
 Same-sector pipelining, if pursued later, first needs a proof over
@@ -235,16 +325,16 @@ client to one sector are applied in acceptance order under probes, retries
 and evictions; its planted bug swaps two same-sector writes.
 
 Put the mutations in `tests/test_vec_vmu_fwd_mutations.py`, each naming the
-assertion that must fail with a counterexample; a timeout, a syntax error or a
-vacuous pass does not count. Rerun `vec_vmu`, `vec_vmu_ctx`,
+assertion that must fail with a counterexample; a timeout, a syntax error, a
+failed cover or a vacuous pass does not count. Rerun `vec_vmu`, `vec_vmu_ctx`,
 `vec_scalar_boundary`, `vec_vrf_read_arbiter`, `vec_unit_prepare` (including
-the admission tasks) and `vec_fp_mem_overlap`, and the
-`vec_vmu`, `vec_unit_memorder`, `vec_unit_offhead` and `vec_head_controls`
-benches at all widths. Add VMU bench cases for a copy loop under arbitrary
-response delay and order, a second load sector answered first, same-sector
-stores at VLEN 128 and a record that is busy when a store captures. Run the
-vector memory programs in both memory tiers, vector TestRIG with nonzero
-trace counts and the paired performance gate.
+the admission tasks) and `vec_fp_mem_overlap`, and the `vec_vmu`,
+`vec_unit_memorder`, `vec_unit_offhead` and `vec_head_controls` benches at all
+widths. Add VMU bench cases for a copy loop under arbitrary response delay and
+order, a second load sector answered first, masked and nonzero-`vstart`
+producer loads, same-sector stores at VLEN 128 and a record that is busy when
+a store captures. Run the vector memory programs in both memory tiers, vector
+TestRIG with nonzero trace counts and the paired performance gate.
 
 ## 3. Interaction with faster sector production
 
@@ -257,12 +347,13 @@ different waits:
   store reads the preceding load's registers, including one-sector m1
   commands at VLEN 128 and 256, where faster production has nothing to
   shorten.
-- Faster production shortens multi-sector commands: m8 copies, memset and m1
-  at VLEN 512. Without forwarding the store starts after the load completes,
-  so its whole production time is exposed. With forwarding part of it hides
-  behind the load's latency, and what remains is set by the store's own rate:
-  a sector every 5 or 7 cycles, while the home answers load sectors every 4 to
-  5 cycles.
+- Faster production shortens multi-sector commands: m8 copies, memset, m1 at
+  VLEN 512, and the two-sector loads of reductions and dot products. Without
+  forwarding the store starts after the load completes, so its whole
+  production time is exposed. With forwarding part of it hides behind the
+  load's latency, and what remains is set by the store's own rate: a sector
+  every 5 or 7 cycles, while the home answers load sectors every 4 to 5
+  cycles.
 
 Their savings overlap in m8 copies. At VLEN 128 `memcpy_256` saves 42 cycles
 with forwarding alone, about 24 with faster production alone (12 per
@@ -273,14 +364,21 @@ VLEN 512 they add: 40 with byte-range forwarding, 12 with faster production,
 Forwarding should come first. It reaches the listed m1 copies at every width,
 it is local to the acceptance check, one wait condition and the record, and
 its proofs extend the existing `vec_vmu_ctx` model. Faster production
-restructures the issue pipeline and needs new stability proofs.
+restructures the issue pipeline and needs new stability proofs. It should
+follow directly: beyond `memset_256` at VLEN 128, several listed non-copy
+pairs are within a few percent of scalar and use multi-sector loads
+(`dot_u8_n64` at VLEN 128, 323 against 319; at VLEN 512 `sum_i32_n64`, 267
+against 256; `dot_f32_ord_n64`, 549 against 534; `dot_i32_vwmul_n64`, 372
+against 355, **M**). Keep byte-range waits and same-sector pipelining out of
+the first landing; measure forwarding and faster production first.
 
 Neither makes the other cheaper to build. Faster production already has to
 freeze an occupied stage under backpressure, and the forwarding wait becomes
 one more freeze condition on its gather stage, so building it after
 forwarding needs no separate mechanism; the order only decides which change
 carries that condition. The record frees contexts for any later overlap,
-including the line transfers of the study's section 2.
+including three-command overlap in two-load loops and the line transfers of
+the study's section 2.
 
 ## 4. Expected cycles
 
@@ -292,8 +390,8 @@ Assumptions behind every **E** number below:
 2. Store descriptors arrive 3 to 15 cycles after their load is accepted (as
    traced), so arrival never delays a forwarded store.
 3. Next-state verdict and early read request: a store reads `r` on the cycle
-   after the load's last write of `r`. A fully registered verdict instead adds
-   two cycles per dependent pair.
+   after the load's last write of `r`. Registering the verdict before the
+   request instead adds one cycle per dependent pair.
 4. One posted-store record, register-granularity waits, same-sector store order
    kept, unless a row says otherwise.
 5. The fixed part of each call (startup, final acknowledgement, fence and
@@ -305,25 +403,23 @@ With forwarding the store reads `v0` at `t_w`, captures at `t_w+1`, queues
 its sector at `t_w+2` and has its request accepted at `t_w+3`. The load
 completes at `t_w+1`, the registered check clears at `t_w+2` and the next
 load is accepted at `t_w+3`. An independent pair therefore takes
-`25 + 3 = 28` cycles instead of `25 + 9 = 34` (**D**).
+`25 + 3 = 28` cycles instead of `25 + 9 = 34` (**D**); the first pair, whose
+load is answered a cycle sooner, takes 27. From the pair model (**E**):
 
-- VLEN 256: every pair is independent: `78 + 7×28 + 28 = 302` (**E**).
-- VLEN 128: a pair whose store opens a new sector takes 28 cycles (27 for the
-  first pair, whose load was answered a cycle sooner). A pair whose store
+- VLEN 256: 27, then 28: 302 cycles.
+- VLEN 128: a pair whose store opens a new sector takes 28. A pair whose store
   shares the previous store's sector still waits for that store's
   acknowledgement: the previous request is accepted on the edge `a` that
   accepts this pair's load, it is acknowledged at `a+29`, and the pair takes 38
-  cycles as today: `78 + 27 + 7×38 + 7×28 + 38 = 605` (**E**). With
-  same-sector pipelining every pair takes 28: `78 + 27 + 14×28 + 28 = 525`
-  (**E**).
-- VLEN 512, register granularity: the store reads `v0` after the second load
-  sector's write at `a+30`, queues its two sectors at `a+32` and `a+37`, and
-  the next load is accepted at `a+38`: `78 + 3×38 + 38 = 230` (**E**). With
-  byte-range waits the first store sector goes after the first load sector:
-  34 cycles per pair, `78 + 4×34 = 214` (**E**). Faster production then saves
-  the 3 cycles between the store's two sectors; the home still answers the two
-  load sectors 4 cycles apart, so a pair takes about 31: `78 + 4×31 = 202`
-  (**E**).
+  cycles as today. Total 606. With same-sector pipelining every pair takes 28:
+  526.
+- VLEN 512: the store reads `v0` after the second load sector's write at
+  `a+30`, queues its two sectors at `a+32` and `a+37`, and the next load is
+  accepted at `a+38`: 230 cycles. With byte-range waits the first store sector
+  goes after the first load sector: 34 cycles per pair, 214 (one cycle either
+  way depending on the first pair). Faster production then saves the 3 cycles
+  between the store's two sectors; the home still answers the two load sectors
+  4 cycles apart, so a pair takes about 31: about 202.
 
 ### m8 copies (`memcpy_256`, `memcpy_m8_word_256`, `memmove_256`)
 
@@ -343,16 +439,17 @@ two VRF registers (**M** unless marked):
 | Load registers written | 82 to 97 | 82 to 97 |
 | Store sectors queued | 107 to 128 | 86, 93, 100, 107 |
 | Second load accepted | 129 | 108 |
-| Second load registers written | 154 to 169 | 133 to 149 |
+| Second load registers written | 154 to 169 | 133 to 148 |
 | Second store's last request accepted | 201 | 159 |
 | Last acknowledgement | 228 | 186 |
 
 The first store now waits at most for the load's writes and then produces a
-sector every 7 cycles; the second load's fourth sector still waits three
-cycles for the slot of the first store's second sector. The saving is 42 cycles (**E**): `memcpy_256` 227 → 185,
-`memcpy_m8_word_256` 212 → 170, `memmove_256` 233 → 191. With faster
-production as well, the store is bound by the load's writes instead of its
-own 7-cycle rate, and `memcpy_256` reaches about 169 (**E**).
+sector every 7 cycles; the second load's fourth sector still waits two cycles
+for the slot of the first store's second sector. The saving is 42 cycles
+(**E**): `memcpy_256` 227 → 185, `memcpy_m8_word_256` 212 → 170,
+`memmove_256` 233 → 191. With faster production as well, the store is bound
+by the load's writes instead of its own 7-cycle rate, and `memcpy_256`
+reaches about 169 (**E**).
 
 VLEN 256 and 512, one command of eight sectors (**M** at VLEN 512; VLEN 256
 measures the same 184/175/187 and has the same one-word sectors): the load
@@ -360,13 +457,14 @@ issues six sectors, waits for slots, and queues its last sector at 86; it
 completes at 114; the store is accepted at 116 and queues a sector every 5
 cycles; its last request is accepted at 158 and acknowledged at 185. With
 forwarding the store is accepted at 87, finds each register already written,
-waits two cycles for the slot its own first sector holds until acknowledged,
-and has its last request accepted at 130 (**D**). The saving is 28 cycles
-(**E**): `memcpy_256` 184 → 156, `memcpy_m8_word_256` 175 → 147,
-`memmove_256` 187 → 159. With faster production the store follows the load's
-sector stream, but its seventh and eighth sectors still wait for the
-acknowledgements of its first two (six identities, 27-cycle acknowledgements):
-last request at about 123, about 149 for `memcpy_256` (**E**).
+waits one or two cycles for the slot its own first sector holds until
+acknowledged, and has its last request accepted at 129 or 130 (**D**). The
+saving is 28 cycles (**E**, the conservative end): `memcpy_256` 184 → 156,
+`memcpy_m8_word_256` 175 → 147, `memmove_256` 187 → 159. With faster
+production the store follows the load's sector stream, but its seventh and
+eighth sectors still wait for the acknowledgements of its first two (six
+identities, 27-cycle acknowledgements): last request at about 123, about 149
+for `memcpy_256` (**E**).
 
 ### Other rows
 
@@ -386,7 +484,7 @@ last request at about 123, about 149 for `memcpy_256` (**E**).
 
 | Pair | VLEN | Scalar | Today (**M**) | Forwarding (**E**) | Forwarding and faster production (**E**) |
 |---|---:|---:|---:|---:|---:|
-| `memcpy_m1_word_256` | 128 | 217 | 654 | 605 | 605 |
+| `memcpy_m1_word_256` | 128 | 217 | 654 | 606 | 606 |
 | | 256 | 217 | 350 | 302 | 302 |
 | | 512 | 217 | 254 | 230 (214 byte-range) | 202 (byte-range) |
 | `memcpy_256` | 128 | 191 | 227 | 185 | 169 |
@@ -412,7 +510,7 @@ strict win):
 
 - Forwarding alone: `memcpy_256` at VLEN 128 (about 185 against 191).
 - With byte-range waits: `memcpy_m1_word_256` at VLEN 512 (about 214 against
-  217; the 3-cycle margin is inside the estimate's error).
+  217; the margin is inside the estimate's error).
 - With byte-range waits and faster production: `memcpy_m1_word_256` at
   VLEN 512 (about 202). `memset_256` at VLEN 128 (about 141 against 145)
   leaves on faster production alone.
@@ -440,26 +538,33 @@ numbers). The VMU itself has few near-critical endpoints, and the admission
 change barely moves them. Its closest paths are the writeback byte-enable
 decode into `xw_en_q` (one endpoint, the tightest), the VRF read data into the
 store gather register `st_sec_data_q` (158 endpoints) and the descriptor's
-kind into the acceptance state.
+kind into the acceptance state: an eight-level path from
+`vmem_head_q.is_store` (fan-out 142) to the context clock enables.
 
 New paths and their depth (**D**, six-input LUT levels):
 
 | Path | Depth | Containment |
 |---|---:|---|
-| Per-slot cover bits: slot absolute register range against the next beat's register | 2 | Store each slot's absolute range at allocation from the registered preparation fields; register the cover bits |
-| Read request: cover bits, next-state slot validity and the writeback term into the port-4 arbiter's priority register | 3 to 4, plus 1 in the arbiter | Use `wb_state_q == WB_BEAT` and the beat's register, never the byte-enable decode on the tightest VMU path; fall back to a registered verdict (two cycles per dependent pair) if the path misses |
-| Acceptance exemption and the record's segments in the conflict check | as today, into `cmd_clear_q` | The check is already registered; the record adds two segment comparators in parallel |
-| Move into the record, identity re-tagging | 2 | Registered transfer on the capture edge |
-| Record in `o_idle`, `o_idle_next`, `o_store_busy` | +1 input | Driven from the record's valid flop |
-| Record release | 1 | Serialized behind context completion inside the VMU; the VMT interface is unchanged |
+| Cover bits: each identity's absolute range against `st_next_abs_reg_q` | 2, into registers | Ranges stored at allocation and `next_r` pre-added, so no adder precedes a compare |
+| Read request: slot validity next state (`wb_slot_q` match and last beat), six-way OR, the `WB_BEAT` match against `wb_abs_reg_q`, the state qualifier | 4, plus 1 in the arbiter's priority register | Depends on `wb_abs_reg_q` and `st_next_abs_reg_q` being registered; adding `vd` in front of either compare adds one or two levels. Never use the writeback byte-enable decode. Fallback: register `!pending_next` before the request, one cycle per dependent pair |
+| `fwd_ready_q` | in parallel with the arbiter's priority register | Adds nothing to the request path |
+| Acceptance exemption and the record's segments | into the registered `cmd_clear_q` | Four more segment comparators read `vmem_head_q.seg0` and `.seg1` (8 to 12 comparators on those 68 bits); the exemption reads `vmem_head_q.is_store` and `.free_vmt` |
+| Unit-empty test with `!rec_valid_q && !rec_done_q` | stays one LUT | Feeds `o_ready`, `vmu_accept` and the `vmem_head_q` clock enables; `o_ready` stays shallower than `vmu_cmd_valid` |
+| Move into the record: `capture_last` (a 9-bit compare and the beat compare) and the record-free test into about 80 flops (record fields, owner codes) | 4 to 5 | Deferred moves use registered state only |
+| Record in `o_idle`, `o_idle_next`, `o_store_busy` | +1 input | From the record's valid and done flops |
+| Record completion | 1 | Serialized behind context completion inside the VMU; the VMT interface is unchanged |
 
 To keep the vector unit's count flat:
 
 - Forward through the VRF. A response-buffer or writeback-beat bypass into
   `st_sec_data_q` would widen the 158-endpoint gather path.
-- Take no new input from the descriptor registers. Eligibility uses the
-  existing retired-span bit, so the admission build's fan-out on
-  `vmem_head_q` and `vmem_tail_q` does not grow.
+- The descriptor registers gain loads but no new field: the two new segment
+  comparator pairs and the exemption's `is_store` and `free_vmt` terms all end
+  in `cmd_clear_q`, a single registered flop. If the full-design result shows
+  growth on those nets, register the presented command's segments and kind
+  inside the VMU (they hold still while presented) and check against the
+  copies; that costs one cycle only for a command presented on the cycle it
+  could otherwise be accepted.
 - Register every decision; no new path crosses from the line client or the VRF
   into the VMU's control in one cycle.
 - Budget: the vector unit's weighted near-critical count within 2 percent of
@@ -477,7 +582,7 @@ presented, the record stays empty, no verdict is consulted and every VMU
 output is identical to today's, which the vector-idle miter in section 2
 proves.
 
-- CoreMark and `csr_test` contain no vector memory instructions. Their cycle
+- CoreMark and `csr_test` are built without the vector extension. Their cycle
   counts must stay exact in BRAM and DDR, default and vector-enabled, at all
   three widths, with identical program hashes.
 - The paired suite's scalar halves run with the vector unit idle; every scalar
@@ -486,9 +591,9 @@ proves.
   vector-to-scalar interactions: VMT range holds, fence and trap drains, the
   shared line client and the walk guard on `o_store_busy`. The record keeps
   each of them live until the store's last acknowledgement, as the store's
-  context does today.
-  Where a scalar count in a mixed program changes, find the first divergent
-  scalar request with an isolated replay before accepting it.
+  context does today. Where a scalar count in a mixed program changes, find
+  the first divergent scalar request with an isolated replay before accepting
+  it.
 
 ## Reproducing the measurements
 
@@ -508,3 +613,51 @@ untraced cycle counts exactly. Acceptance is the edge on which `vmu_state`
 leaves `VMU_IDLE`; a request is accepted on the edge after a row with both
 `lc_req` and `lc_ready`; a response is captured on the edge after a row with
 `lc_resp`.
+
+The m1 pair model below encodes the rules and latencies above. With no
+options it reproduces 654, 350 and 254; the options give the estimates in
+section 4 and the two-context comparison in section 1 (`fwd=True` alone:
+648, 344 and 245).
+
+```python
+def m1_copy(vlen, fwd=False, record=False, byte_range=False, pipe=False):
+    """Cycles of memcpy_m1_word_256 and the load-to-load pair periods."""
+    nsec = 2 if vlen == 512 else 1
+    pairs = {128: 16, 256: 8, 512: 4}[vlen]
+    avail = [0, 0]  # edge from which each context takes a command
+    rec_free = 0  # edge from which the record takes a store
+    prev_sector, prev_release = None, 0
+    a, lc = 53, 0  # first load accepted at edge 53, context 0
+    periods = []
+    for i in range(pairs):
+        first, last = i == 0, i == pairs - 1
+        w_last = (25 if nsec == 1 else 30) - (1 if first else 0)
+        w_first = w_last if nsec == 1 else w_last - 4
+        tw_last, tw_first = a + w_last, a + w_first
+        load_free = tw_last + 3  # load's context reusable
+        oc = 1 - lc
+        sector = i // 2 if vlen == 128 else i  # two 16-byte stores per sector
+        hold = prev_release if (sector == prev_sector and not pipe) else 0
+        ready = max(a + 3 * nsec + 1 if fwd else tw_last + 3, hold)
+        s, sc = min((max(ready, avail[oc]), oc), (max(ready, load_free), lc))
+        forwarded = s < tw_last + 3
+        q = s
+        for k in range(nsec):
+            need = (tw_first if byte_range and k == 0 else tw_last) if forwarded else 0
+            q = max(q + 3, need) + 2  # read, capture, queue
+        r_last = q + 1  # line client accepts
+        ack = r_last + (27 if last else 29)
+        if record and max(q, rec_free) < ack:
+            avail[sc] = max(q, rec_free) + 1  # context freed by the move
+            rec_free = ack + 3
+        else:
+            avail[sc] = ack + 3
+        if sc != lc:
+            avail[lc] = load_free
+        prev_sector, prev_release = sector, ack + 3
+        if last:
+            return r_last + 26, periods
+        a_next, lc = min((max(r_last, tw_last + 3, avail[c]), c) for c in (0, 1))
+        periods.append(a_next - a)
+        a = a_next
+```
