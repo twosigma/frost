@@ -45,16 +45,20 @@
  *   frost_code_ptr(addr)       an entry point for the next boot stage
  *   FROST_SYMBOL_ADDRESS(sym)  the address of a linker-script symbol
  *
- * An address is a pointer on this target, so all of them are casts and len is
- * not used. A target whose pointers are more than addresses changes this file
- * and not its callers.
+ * In the integer build an address is a pointer, so all of them are casts and
+ * len is not used. In the RVY purecap build a pointer is a capability, and
+ * purecap.h derives one with those bounds from the root capability.
  */
 
 #include <stdint.h>
 
+#ifdef __CHERI_PURE_CAPABILITY__
+#include "purecap.h"
+#else
 #define frost_ptr(addr, len) ((void *) (uintptr_t) (addr))
 #define frost_mmio(addr, len) ((volatile void *) (uintptr_t) (addr))
 #define frost_code_ptr(addr) ((void *) (uintptr_t) (addr))
 #define FROST_SYMBOL_ADDRESS(sym) ((unsigned long) (uintptr_t) &(sym))
+#endif
 
 #endif /* POINTER_H */

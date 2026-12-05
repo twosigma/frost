@@ -204,6 +204,15 @@ ASSEMBLY_STARTUP_FILE := ../../common/crt0.S
 # App Makefiles may add assembly sources here before including common.mk.
 EXTRA_ASM_SRC ?=
 
+# Optional RVY purecap build with the RVY LLVM; the default is the integer
+# build above.
+FROST_PURECAP ?= 0
+ifeq ($(FROST_PURECAP),1)
+include $(dir $(lastword $(MAKEFILE_LIST)))purecap.mk
+else ifneq ($(FROST_PURECAP),0)
+$(error FROST_PURECAP must be 0 or 1)
+endif
+
 # Output file names
 EXECUTABLE_ELF_FILE     := sw.elf  # ELF executable; DWARF with FROST_DEBUG=1
 VERILOG_HEX_FILE        := sw.mem  # Verilog hex format for $readmemh

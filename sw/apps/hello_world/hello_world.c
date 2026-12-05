@@ -30,6 +30,17 @@
 #define HELLO_WORLD_PERIOD_TICKS FPGA_CPU_CLK_FREQ
 #endif
 
+#ifdef FROST_PURECAP_APP
+/* Started from the U-Boot prompt with "go": greet once and return to it. */
+int main(int argc, char **argv)
+{
+    uart_printf("Frost: Hello, world! (%s, %d argument%s)\n",
+                argc > 0 ? argv[0] : "?",
+                argc,
+                argc == 1 ? "" : "s");
+    return 0;
+}
+#else
 int main(void)
 {
     uint32_t timer_value_last_iteration = read_timer();
@@ -50,3 +61,4 @@ int main(void)
                     (unsigned) HELLO_WORLD_PERIOD_TICKS);
     }
 }
+#endif

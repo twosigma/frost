@@ -72,7 +72,8 @@ repos:
         # verif/smp/model/ hold host C++ programs: the demonstration image's
         # and the coherence protocol model. The wrapper's FROST software flags
         # also differ from those of the formal runner's Yosys plugin, which the
-        # fast tests build with yosys-config.
+        # fast tests build with yosys-config. RVY purecap code needs the RVY
+        # LLVM's clang (FROST_RVY_LLVM).
         exclude: |
           (?x)^(
             demo/.*|
@@ -87,6 +88,8 @@ repos:
             linux/buildroot-external/package/.*/src/.*|
             linux/frost-net10g/.*|
             linux/frost-memerr/.*|
+            sw/lib/include/purecap\.h|
+            sw/apps/cap_test/cap_test\.c|
             sw/uboot/.*
           )$
 

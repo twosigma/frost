@@ -56,6 +56,15 @@ else
 $(error MEM_CONFIG must be one of: bram, ddr (got '$(MEM_CONFIG)'))
 endif
 
+# Optional RVY purecap build with the RVY LLVM; the default is the integer
+# build above.
+FROST_PURECAP ?= 0
+ifeq ($(FROST_PURECAP),1)
+include $(dir $(lastword $(MAKEFILE_LIST)))standalone_asm_purecap.mk
+else ifneq ($(FROST_PURECAP),0)
+$(error FROST_PURECAP must be 0 or 1)
+endif
+
 EXECUTABLE_ELF_FILE  := sw.elf
 VERILOG_HEX_FILE     := sw.mem
 DWORD_HEX_FILE       := sw64.mem

@@ -46,6 +46,40 @@ extern char _heap_start;
 /* NOLINTNEXTLINE(bugprone-reserved-identifier) */
 extern char _heap_end;
 
+#ifdef __CHERI_PURE_CAPABILITY__
+#include "purecap.h"
+
+/* RVY purecap build. The heap bounds are kept as link-time integers (a
+ * capability cannot be a link-time constant), and the first use derives one
+ * capability for the whole heap. Pointers handed out are narrowed to their
+ * block; free() and realloc() widen them again from the heap capability to
+ * reach the block header. Bounds of a block larger than a few KiB may be
+ * rounded outward to what a capability can represent. */
+__asm__(".pushsection .rodata.frost_heap_bounds, \"a\", @progbits\n"
+        ".balign 8\n"
+        ".type frost_heap_bounds, @object\n"
+        "frost_heap_bounds:\n"
+        ".dword _heap_start\n"
+        ".dword _heap_end\n"
+        ".size frost_heap_bounds, 16\n"
+        ".popsection");
+extern const unsigned long frost_heap_bounds[2];
+
+static char *heap_end_p;
+static char *heap_mark;
+
+static void heap_init(void)
+{
+    if (heap_mark == NULL) {
+        heap_mark = frost_ptr(frost_heap_bounds[0], frost_heap_bounds[1] - frost_heap_bounds[0]);
+        heap_end_p = heap_mark + (frost_heap_bounds[1] - frost_heap_bounds[0]);
+    }
+}
+
+#define HEAP_INIT() heap_init()
+#define HEAP_NARROW(p, n) __builtin_cheri_bounds_set((p), (n))
+#define HEAP_WIDEN(p) __builtin_cheri_address_set(heap_mark, __builtin_cheri_address_get(p))
+#else
 /* The heap bounds can live in the DDR region while this library's text sits
  * in low BRAM. At rv64 neither PC-relative (medany) nor absolute-HI20 (medlow)
  * address materialization spans that gap, so the bounds are held as link-time
@@ -56,8 +90,14 @@ static char *volatile heap_end_p = &_heap_end;
 
 static char *heap_mark = &_heap_start;
 
+#define HEAP_INIT() ((void) 0)
+#define HEAP_NARROW(p, n) (p)
+#define HEAP_WIDEN(p) (p)
+#endif
+
 static char *heap_grow(size_t increment)
 {
+    HEAP_INIT();
     uintptr_t mark = (uintptr_t) heap_mark;
     uintptr_t end = (uintptr_t) heap_end_p;
 
@@ -66,7 +106,7 @@ static char *heap_grow(size_t increment)
     }
 
     char *prev_heap = heap_mark;
-    heap_mark = (char *) (mark + increment);
+    heap_mark = (char *) (mark + (size_t) increment);
     return prev_heap;
 }
 
@@ -80,6 +120,8 @@ char *_sbrk(int incr)
 arena_t arena_alloc(uint32_t size)
 {
     char *start = heap_grow(size);
+    if (start != NULL)
+        start = HEAP_NARROW(start, size);
     return (arena_t){.start = start, .pos = 0, .capacity = start != NULL ? size : 0};
 }
 
@@ -167,7 +209,7 @@ char *arena_push_align(arena_t *arena, uint32_t size, uint8_t align)
         return NULL;
 
     arena->pos += (uint32_t) padding + size;
-    return (char *) (current + padding);
+    return (char *) (current + (size_t) padding);
 }
 
 void *arena_push(arena_t *arena, uint32_t size)
@@ -257,7 +299,8 @@ void *malloc(size_t size)
     }
 
     if (result == NULL) {
-        size_t padding = (-(uintptr_t) heap_mark) & (DEFAULT_ALIGN - 1U);
+        HEAP_INIT();
+        size_t padding = (-(size_t) (uintptr_t) heap_mark) & (DEFAULT_ALIGN - 1U);
         if (block_size > SIZE_MAX - padding)
             return NULL;
         char *raw = heap_grow((size_t) block_size + padding);
@@ -269,7 +312,7 @@ void *malloc(size_t size)
     struct metadata *md = (struct metadata *) result - 1;
     *md = (struct metadata){.size = block_size};
 
-    return result;
+    return HEAP_NARROW(result, aligned_payload);
 }
 
 static void freelist_insert_and_coalesce(struct free_slot *slot)
@@ -308,6 +351,7 @@ void free(void *ptr)
     (void) ptr;
 #else
     uintptr_t header_size = ALIGNED_METADATA_SIZE;
+    ptr = HEAP_WIDEN(ptr);
 #if FROST_MALLOC_GUARD_FREE
     /* Diagnostic mode: silently ignore a pointer that is misaligned or outside
      * the allocated heap, or whose size header is misaligned, smaller than the
@@ -363,7 +407,7 @@ void *realloc(void *ptr, size_t size)
     }
 
     /* The metadata bounds the copy to the old allocated payload. */
-    struct metadata *md = (struct metadata *) ptr - 1;
+    struct metadata *md = (struct metadata *) HEAP_WIDEN(ptr) - 1;
     uint32_t old_payload = md->size - ALIGNED_METADATA_SIZE;
 
     if (size <= old_payload)

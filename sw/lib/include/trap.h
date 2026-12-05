@@ -187,7 +187,16 @@ static inline __attribute__((always_inline)) void disable_external_interrupt(voi
  */
 static inline void set_trap_handler(void (*handler)(void))
 {
+#ifdef __CHERI_PURE_CAPABILITY__
+    /* A purecap function pointer is a sealed entry capability, and a trap
+     * loads mtvec into PCC as it is: write an unsealed capability for the
+     * handler's address, derived from the running code's own PCC. */
+    void *vec = __builtin_cheri_address_set(__builtin_cheri_program_counter_get(),
+                                            __builtin_cheri_address_get(handler));
+    __asm__ volatile("csrw mtvec, %0" : : "C"(vec) :);
+#else
     csr_write(mtvec, (uintptr_t) handler);
+#endif
 }
 
 /**
