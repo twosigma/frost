@@ -2363,7 +2363,12 @@ forwarding, collision or wide-port relationships would be reordered. An
 address bit without a shared name, such as another memory's read data, still
 separates its port from constant-address ports; ports that remain
 indistinguishable keep their order. Any order is sound, because each pair's
-addresses, enables and write data are compared. Read
+addresses, enables and write data are compared, but the readers can list
+such ports differently: slang lists `fetch_parcel_queue`'s row and next-row
+reads bank by bank, and native `read_verilog` statement by statement. When a
+counterexample breaks the comparisons of a memory whose port names did not
+align, the proof runs once more with that memory mapped to explicit state,
+within the time the first attempt left. Read
 and write route mutations verify this alignment. Different layouts use
 explicit memory mapping, including the banked-scalar alias described above.
 Aliases also relate ascending unpacked arrays packed into wider words by
@@ -2458,9 +2463,9 @@ pending executor, with its real child interfaces, corrected and reverted.
 Checker regressions cover a `keep_hierarchy` cut, memory ports beside an
 indexed read, a dead write port, differing address widths, packed arrays
 with removed words or a whole-array vector, a two-dimensional array that
-slang packs, two-state register initial values, both parts of the second
-stage and a gate that tests for an undefined value; each fails with its fix
-reverted. Unit tests keep the dead parts of a wide write and the ports of a
+slang packs, read ports the readers list in different orders, two-state
+register initial values, both parts of the second stage and a gate that
+tests for an undefined value; each fails with its fix reverted. Unit tests keep the dead parts of a wide write and the ports of a
 memory that is not abstracted, and a bounded check shows that an unpacked
 memory returns every read of the packed one.
 The [budget fixture](fixtures/ci_yosys_slang_equiv_budgets.json) records the

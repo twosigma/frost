@@ -21,6 +21,7 @@ import os
 import re
 import resource
 import shlex
+import shutil
 import signal
 import subprocess
 import time
@@ -67,6 +68,17 @@ FRONTEND_SAT_SECONDS = 600
 SAT_QUERY_SECONDS = 20
 SECOND_STAGE_SECONDS = 1200
 SECOND_STAGE_WORD_SECONDS = 120
+# The partitioned proof's allowances after extraction: collection and memory
+# mapping for each reader, ordinary equivalence and both SAT stages. A retry
+# runs within what the first attempt left of it.
+PROVE_SECONDS = (
+    4 * LOWERING_SECONDS
+    + FRONTEND_EQUIV_SECONDS
+    + FRONTEND_SAT_SECONDS
+    + SECOND_STAGE_SECONDS
+)
+# When set, no Yosys process runs past this time.monotonic() value.
+DEADLINE: float | None = None
 MEMORY_LIMIT_BYTES = 14_000_000_000
 # These children load simulation images through file tasks or hierarchical writes.
 # Only their port declarations are needed at the proof boundary.
@@ -94,6 +106,8 @@ def run_yosys(
     log = directory / f"{name}.log"
     script.write_text("\n".join(commands) + "\n")
     started = time.monotonic()
+    if DEADLINE is not None:
+        timeout = max(1, min(timeout, round(DEADLINE - started)))
 
     def limit_memory() -> None:
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
@@ -590,12 +604,16 @@ def memory_observations(module: Module, cell: dict[str, Any]) -> dict[str, list[
 
 def canonical_memory_ports(
     gold: Module, gate: Module, ref: dict[str, Any], impl: dict[str, Any]
-) -> None:
-    """Align independent ports by shared address/clock names without changing logic."""
+) -> bool:
+    """Align independent ports by shared address/clock names without changing logic.
+
+    Return whether names aligned every direction with more than one port.
+    """
     cells = (ref, impl)
     geometry = ("WIDTH", "ABITS", "SIZE", "OFFSET", "RD_PORTS", "WR_PORTS")
     if any(ref["parameters"][key] != impl["parameters"][key] for key in geometry):
-        return
+        return False
+    unaligned = []
     aliases: list[dict[int, tuple[str, int]]] = [{}, {}]
     for name in sorted(gold["netnames"].keys() & gate["netnames"].keys()):
         nets = [model["netnames"][name] for model in (gold, gate)]
@@ -633,6 +651,8 @@ def canonical_memory_ports(
         return result
 
     for prefix in ("RD", "WR"):
+        if int(ref["parameters"][prefix + "_PORTS"], 2) > 1:
+            unaligned.append(prefix)
         relationships = ["RD_TRANSPARENCY_MASK", "RD_COLLISION_X_MASK"]
         relationships += (
             ["RD_WIDE_CONTINUATION"]
@@ -653,6 +673,8 @@ def canonical_memory_ports(
         # sound: the paired addresses, enables and write data are compared.
         if len(set(lhs)) != len(lhs) or set(lhs) != set(rhs):
             continue
+        if prefix in unaligned:
+            unaligned.remove(prefix)
         for cell, label in zip(cells, (lhs, rhs), strict=True):
             count = len(label)
             if not count:
@@ -683,6 +705,7 @@ def canonical_memory_ports(
                     for bit in bits[index * width : (index + 1) * width]
                 ]
                 cell["parameters"][parameter] = "".join(reversed(reordered))
+    return not unaligned
 
 
 def drop_dead_write_ports(cell: dict[str, Any]) -> None:
@@ -984,13 +1007,17 @@ def unpack_memories(module: Module) -> int:
     return count
 
 
-def abstract_memories(gold: Module, gate: Module) -> int:
+def abstract_memories(
+    gold: Module, gate: Module, mapped: frozenset[str] = frozenset()
+) -> dict[str, bool]:
     """Prove equal memory transactions without expanding identical array layouts.
 
     Equal initial contents and identical port semantics establish related
     memory state. Shared arbitrary read words overapproximate that state;
     comparing every read address/control and write transaction preserves the
-    relation. Layouts that differ are left for explicit state mapping.
+    relation. Layouts that differ, and the memories in mapped, are left for
+    explicit state mapping. Return each abstracted memory and whether names
+    aligned its ports; ports that names do not align keep their order.
     """
     memories = []
     for module in (gold, gate):
@@ -1000,8 +1027,8 @@ def abstract_memories(gold: Module, gate: Module) -> int:
             if cell["type"] == "$mem_v2"
         }
         memories.append(found)
-    count = 0
-    for memid in sorted(memories[0].keys() & memories[1].keys()):
+    abstracted = {}
+    for memid in sorted(memories[0].keys() & memories[1].keys() - mapped):
         (gold_name, ref), (gate_name, impl) = (m[memid] for m in memories)
         # Normalize copies: a memory that is not abstracted keeps its own
         # ports for state mapping.
@@ -1010,7 +1037,7 @@ def abstract_memories(gold: Module, gate: Module) -> int:
         for cell in (ref, impl):
             drop_dead_write_ports(cell)
             widen_addresses(cell, abits)
-        canonical_memory_ports(gold, gate, ref, impl)
+        aligned = canonical_memory_ports(gold, gate, ref, impl)
         semantics = [
             {key: value for key, value in cell["parameters"].items() if key != "INIT"}
             for cell in (ref, impl)
@@ -1023,7 +1050,7 @@ def abstract_memories(gold: Module, gate: Module) -> int:
         shapes = [{name: len(bits) for name, bits in c.items()} for c in connections]
         if shapes[0] != shapes[1]:
             raise UnsupportedModelError(f"different memory port shape: {memid}")
-        prefix = "frost_memory_" + hashlib.sha256(memid.encode()).hexdigest()[:16]
+        prefix = memory_prefix(memid)
         for module, cell in zip((gold, gate), (ref, impl), strict=True):
             connection = memory_observations(module, cell)
             reads = connection["RD_DATA"]
@@ -1038,8 +1065,35 @@ def abstract_memories(gold: Module, gate: Module) -> int:
                     add_port(module, prefix + "_" + port, "output", list(bits))
         del gold["cells"][gold_name]
         del gate["cells"][gate_name]
-        count += 1
-    return count
+        abstracted[memid] = aligned
+    return abstracted
+
+
+def memory_prefix(memid: str) -> str:
+    """Name the observation ports of an abstracted memory."""
+    return "frost_memory_" + hashlib.sha256(memid.encode()).hexdigest()[:16]
+
+
+def failing_memories(work: Path, memids: list[str]) -> set[str]:
+    """Return the memories among memids whose observations a counterexample breaks."""
+    witness = work / "counterexample.json"
+    observations = work / "observations.json"
+    if not witness.exists() or not observations.exists():
+        return set()
+    names = json.loads(observations.read_text())
+    failed = set()
+    for trace in json.loads(witness.read_text()).get("signal", []):
+        if not isinstance(trace, dict):
+            continue
+        name = str(trace.get("name", "")).lstrip("\\")
+        for prefix in ("cmp_", "ok_"):
+            if name.startswith(prefix) and name[len(prefix) :] in names:
+                failed.add(names[name[len(prefix) :]])
+    return {
+        memid
+        for memid in memids
+        if any(name.startswith(memory_prefix(memid) + "_") for name in failed)
+    }
 
 
 def lower_remaining_memories(
@@ -1556,6 +1610,104 @@ def _logged_frontends(log: Path) -> set[str]:
         return {match[1] for line in lines if (match := header.match(line))}
 
 
+def prove_partitioned(
+    directory: Path, work: Path, case: str, module_name: str | None
+) -> None:
+    """Prove the transition with memories abstracted, retrying once if needed.
+
+    Ports that names do not align keep their order, so the readers can list
+    them differently: fetch_parcel_queue reads each bank's row and next row,
+    which slang lists bank by bank and native read_verilog statement by
+    statement. When a counterexample breaks such a memory's port comparisons,
+    the proof runs once more with that memory mapped to explicit state, within
+    the time the first attempt left.
+    """
+    global DEADLINE
+    started = time.monotonic()
+    abstracted: dict[str, bool] = {}
+    work.mkdir()
+    try:
+        prove_transition(directory, work, case, module_name, frozenset(), abstracted)
+        return
+    except pytest.fail.Exception:
+        unaligned = [memid for memid, aligned in abstracted.items() if not aligned]
+        mapped = frozenset(failing_memories(work, unaligned))
+        if not mapped:
+            raise
+    first = work.with_name(work.name + ".abstracted")
+    shutil.rmtree(first, ignore_errors=True)
+    work.rename(first)
+    work.mkdir()
+    DEADLINE = started + PROVE_SECONDS
+    try:
+        prove_transition(directory, work, case, module_name, mapped, {})
+    finally:
+        DEADLINE = None
+
+
+def prove_transition(
+    directory: Path,
+    work: Path,
+    case: str,
+    module_name: str | None,
+    mapped: frozenset[str],
+    abstracted: dict[str, bool],
+) -> None:
+    """Prove one partitioned transition; record the memories it abstracted."""
+    routes = ("slang", "native")
+    gold, gate = (
+        load_cut(directory, work, route, case, module_name, map_memories=False)
+        for route in routes
+    )
+    abstracted.update(abstract_memories(gold, gate, mapped))
+    gold, gate = (
+        lower_remaining_memories(model, work, route, module_name or case)
+        for model, route in zip((gold, gate), routes, strict=True)
+    )
+    alias_packed_memories(gold, gate)
+    output_bits = check_interface(gold, gate)
+    state_bits, _, _ = paired_transition(gold, gate)
+    # Keep the same complete transition assertion, but do not group every
+    # unrelated register into one SAT query in equiv_simple.
+    for model in (gold, gate):
+        data = model["ports"].pop("frost_state_d", None)
+        if data is not None:
+            del model["netnames"]["frost_state_d"]
+            for start in range(0, len(data["bits"]), 32):
+                add_port(
+                    model,
+                    f"frost_state_d_{start}",
+                    "output",
+                    data["bits"][start : start + 32],
+                )
+    models = work / "transition.json"
+    models.write_text(json.dumps({"modules": {"gold": gold, "gate": gate}}))
+    status, tail = run_yosys(
+        work,
+        "prove",
+        [
+            f"read_json {models}",
+            "equiv_make gold gate equiv",
+            "hierarchy -top equiv",
+            "check -assert",
+            "equiv_simple -undef",
+            "equiv_status -assert",
+        ],
+        work,
+        FRONTEND_EQUIV_SECONDS,
+    )
+    if status or "Equivalence successfully proven!" not in tail:
+        if status not in (1, 124) or (status == 1 and "unproven" not in tail):
+            pytest.fail(
+                f"{case}: transition equivalence exit {status} ({work}):\n{tail}"
+            )
+        # Internal named wires can differ while every observable output
+        # and next-state bit agrees. Check the complete transition miter
+        # directly before rejecting such a case.
+        prove_observations(work, case, gold, gate)
+    print(f"{case}: {output_bits} output bits, {state_bits} paired state bits")
+
+
 def prove(
     directory: Path,
     case: str,
@@ -1575,65 +1727,19 @@ def prove(
             )
 
     work = directory / case
+    if partitioned:
+        prove_partitioned(directory, work, case, module_name)
+        return
     work.mkdir()
     gold, gate = (
-        load_cut(
-            directory, work, route, case, module_name, map_memories=not partitioned
-        )
+        load_cut(directory, work, route, case, module_name, map_memories=True)
         for route in routes
     )
-    if partitioned:
-        abstract_memories(gold, gate)
-        gold, gate = (
-            lower_remaining_memories(model, work, route, module_name or case)
-            for model, route in zip((gold, gate), routes, strict=True)
-        )
-        alias_packed_memories(gold, gate)
     output_bits = check_interface(gold, gate)
     state_bits, gold_free, gate_free = paired_transition(gold, gate)
-    if partitioned:
-        # Keep the same complete transition assertion, but do not group every
-        # unrelated register into one SAT query in equiv_simple.
-        for model in (gold, gate):
-            data = model["ports"].pop("frost_state_d", None)
-            if data is not None:
-                del model["netnames"]["frost_state_d"]
-                for start in range(0, len(data["bits"]), 32):
-                    add_port(
-                        model,
-                        f"frost_state_d_{start}",
-                        "output",
-                        data["bits"][start : start + 32],
-                    )
     models = work / "transition.json"
     witness = work / "counterexample.json"
     models.write_text(json.dumps({"modules": {"gold": gold, "gate": gate}}))
-    if partitioned:
-        status, tail = run_yosys(
-            work,
-            "prove",
-            [
-                f"read_json {models}",
-                "equiv_make gold gate equiv",
-                "hierarchy -top equiv",
-                "check -assert",
-                "equiv_simple -undef",
-                "equiv_status -assert",
-            ],
-            work,
-            FRONTEND_EQUIV_SECONDS,
-        )
-        if status or "Equivalence successfully proven!" not in tail:
-            if status not in (1, 124) or (status == 1 and "unproven" not in tail):
-                pytest.fail(
-                    f"{case}: transition equivalence exit {status} ({work}):\n{tail}"
-                )
-            # Internal named wires can differ while every observable output
-            # and next-state bit agrees. Check the complete transition miter
-            # directly before rejecting such a case.
-            prove_observations(work, case, gold, gate)
-        print(f"{case}: {output_bits} output bits, {state_bits} paired state bits")
-        return
     status, tail = run_yosys(
         work,
         "prove",

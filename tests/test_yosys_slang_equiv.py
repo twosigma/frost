@@ -1420,7 +1420,7 @@ def test_unabstracted_memories_keep_their_ports() -> None:
     gate = deepcopy(gold)
     gate["cells"]["ram"]["parameters"]["RD_CLK_POLARITY"] = "1"
     originals = deepcopy((gold, gate))
-    assert abstract_memories(gold, gate) == 0
+    assert abstract_memories(gold, gate) == {}
     assert (gold, gate) == originals
 
 
@@ -1635,3 +1635,44 @@ def test_unpacked_memory_keeps_every_read(tmp_path: Path, variant: str) -> None:
         assert status == 0 and "SAT proof finished - no model found: SUCCESS!" in log, (
             tail
         )
+
+
+PORT_ORDER_SOURCE = """module order(input logic clk, input logic [1:0] we,
+input logic [1:0][1:0] wrow, input logic [1:0][1:0] rrow, input logic [7:0] wdata,
+output logic [1:0][7:0] rd, output logic [1:0][7:0] nx);
+  logic [7:0] ring_q[2][4];
+  for (genvar b = 0; b < 2; b++) begin : gen_bank
+    assign rd[b] = ring_q[b][rrow[b]];
+    assign nx[b] = ring_q[b][2'(rrow[b] + 2'd1)];
+    always_ff @(posedge clk) if (we[b]) ring_q[b][wrow[b]] <= wdata;
+  end
+endmodule
+"""
+
+
+@pytest.mark.synthesis
+@pytest.mark.parametrize("fault", ["none", "row"])
+def test_unaligned_memory_ports_retry_with_mapping(tmp_path: Path, fault: str) -> None:
+    """Map a memory whose unaligned read ports the readers list differently.
+
+    slang lists each bank's row and next-row reads together; native
+    read_verilog lists all row reads, then all next-row reads. Paired in
+    order, they differ. The proof runs again with the memory mapped to
+    explicit state, which still rejects a read of the wrong row.
+    """
+    module = "order"
+    native = PORT_ORDER_SOURCE
+    if fault == "row":
+        native = native.replace("rrow[b] + 2'd1", "rrow[b] + 2'd2")
+    elaborate_pair(tmp_path, module, {"slang": PORT_ORDER_SOURCE, "native": native})
+    if fault == "row":
+        with pytest.raises(pytest.fail.Exception, match="unproven"):
+            prove(tmp_path, module, partitioned=True)
+    else:
+        prove(tmp_path, module, partitioned=True)
+        models = json.loads((tmp_path / module / "transition.json").read_text())
+        for model in models["modules"].values():
+            assert not any(name.startswith("frost_memory_") for name in model["ports"])
+    # The first attempt abstracted the memory and found its ports paired wrongly.
+    first = tmp_path / (module + ".abstracted")
+    assert (first / "counterexample.json").exists()

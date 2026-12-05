@@ -42,9 +42,7 @@ from test_yosys_equivalence import (
     ELABORATION_SECONDS,
     LOWERING_SECONDS,
     MEMORY_LIMIT_BYTES,
-    FRONTEND_EQUIV_SECONDS,
-    FRONTEND_SAT_SECONDS,
-    SECOND_STAGE_SECONDS,
+    PROVE_SECONDS,
     prove,
     run_yosys,
 )
@@ -54,15 +52,10 @@ TOP = "platform_top"
 CASES_PER_SHARD = 5
 JOB_MINUTES = 360
 SETUP_SECONDS = 600
-# Extraction, collection and optional state mapping for each frontend, followed
-# by ordinary equivalence and, when needed, the two SAT stages of the direct
-# transition miter.
-CASE_SECONDS = (
-    6 * LOWERING_SECONDS
-    + FRONTEND_EQUIV_SECONDS
-    + FRONTEND_SAT_SECONDS
-    + SECOND_STAGE_SECONDS
-)
+# Extraction for each frontend, then the proof: collection and optional state
+# mapping for each frontend, ordinary equivalence and, when needed, the two SAT
+# stages of the direct transition miter. A retry runs within the same time.
+CASE_SECONDS = 2 * LOWERING_SECONDS + PROVE_SECONDS
 
 
 @dataclass(frozen=True)
