@@ -810,7 +810,9 @@ async def test_split_sq_own_answer_repair_timing(dut: Any) -> None:
     drive_store(1)
     await step_and_clear_dispatch(dut_if)
     dut_if.clear_dispatch_bypasses()
-    assert (int(dut.u_sq.sq_valid.value) >> 1) & 1, "the second store must occupy SQ slot 1"
+    assert (int(dut.u_sq.sq_valid.value) >> 1) & 1, (
+        "the second store must occupy SQ slot 1"
+    )
 
     # Two cycles after its dispatch, the first store's address reaches the
     # SQ port, while the second store's own answer arrives.
