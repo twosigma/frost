@@ -414,13 +414,15 @@ async def run_program(
                 stats["overlapped"] += 1
                 if any(cmds[i]["store"] for i in live.values()):
                     stats["posted"] += 1
+
             # A store that starts while an older load of its registers is
             # still live gathers them as that load writes them.
             def group(k: dict[str, int]) -> set[int]:
                 return set(range(k["vd"], k["vd"] + (k["nbytes"] - 1) // regbytes + 1))
 
             if c["store"] and any(
-                not cmds[i]["store"] and group(cmds[i]) & group(c) for i in live.values()
+                not cmds[i]["store"] and group(cmds[i]) & group(c)
+                for i in live.values()
             ):
                 stats["forwarded"] += 1
             # Two contexts and the posted-store record.

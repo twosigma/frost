@@ -550,9 +550,15 @@ module vec_vmu #(
       meet1 = seg_overlap(i_seg1, ctx_seg0_q[c]) || seg_overlap(i_seg1, ctx_seg1_q[c]);
       if (ctx_live_q[c] && (ctx_store_q[c] || i_is_store) && (meet0 || meet1)) cmd_conflict = 1'b1;
     end
-    if (Fwd && rec_valid_q &&
-        (seg_overlap(i_seg0, rec_seg0_q) || seg_overlap(i_seg0, rec_seg1_q) ||
-         seg_overlap(i_seg1, rec_seg0_q) || seg_overlap(i_seg1, rec_seg1_q)))
+    if (Fwd && rec_valid_q && (seg_overlap(
+            i_seg0, rec_seg0_q
+        ) || seg_overlap(
+            i_seg0, rec_seg1_q
+        ) || seg_overlap(
+            i_seg1, rec_seg0_q
+        ) || seg_overlap(
+            i_seg1, rec_seg1_q
+        )))
       cmd_conflict = 1'b1;
   end
 
