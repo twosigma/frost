@@ -11885,6 +11885,223 @@ def test_check_count_guards_specify_flavor() -> None:
     assert unqualified_check_count_guards(qualified) == []
 
 
+_SV_COMMENT_OR_STRING_RE = re.compile(
+    r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"', re.DOTALL
+)
+_SV_COND_RE = re.compile(r"^\s*`(ifdef|ifndef|elsif)\s+([A-Za-z_][A-Za-z0-9_]*)")
+_SV_ELSE_RE = re.compile(r"^\s*`else\b")
+_SV_ENDIF_RE = re.compile(r"^\s*`endif\b")
+_SV_DEFINE_RE = re.compile(r"^\s*`define\s+([A-Za-z_][A-Za-z0-9_]*)")
+_SV_UNDEF_RE = re.compile(r"^\s*`undef\s+([A-Za-z_][A-Za-z0-9_]*)")
+_SV_INCLUDE_RE = re.compile(r'^\s*`include\s+"([^"]+)"')
+_ANYCONST_ATTR_RE = re.compile(
+    r"\(\*(?:[^*]|\*(?!\)))*\banyconst\b(?:[^*]|\*(?!\)))*\*\)"
+)
+_ANYCONST_KW_RE = re.compile(r"\banyconst\b")
+_ANYCONST_WAIVER_RE = re.compile(r"//\s*anyconst-free-input-ok:\s*\S")
+
+
+def _strip_sv_comments(text: str) -> str:
+    """Strip comments and string literals while keeping line numbers intact."""
+
+    def replace_match(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith("/*"):
+            return re.sub(r"[^\n]", " ", token)
+        return ""
+
+    return _SV_COMMENT_OR_STRING_RE.sub(replace_match, text)
+
+
+def _scan_slang_anyconst_file(
+    path: Path,
+    formal: Path,
+    defines: set[str],
+    seen: set[Path],
+) -> list[str]:
+    """Return unwaived active anyconst attribute sites in path and its formal/ includes."""
+    resolved_path = path.resolve()
+    if resolved_path in seen or not resolved_path.is_file():
+        return []
+    seen.add(resolved_path)
+
+    raw_text = resolved_path.read_text()
+    raw_lines = raw_text.splitlines()
+    code_lines = _strip_sv_comments(raw_text).splitlines()
+    stack: list[tuple[bool, bool, bool]] = []
+    active_lines: list[str] = []
+    violations: list[str] = []
+
+    for code in code_lines:
+        if cond_match := _SV_COND_RE.match(code):
+            keyword, symbol = cond_match.group(1), cond_match.group(2)
+            if keyword in ("ifdef", "ifndef"):
+                parent = all(entry[2] for entry in stack)
+                taken = (
+                    (symbol in defines)
+                    if keyword == "ifdef"
+                    else (symbol not in defines)
+                )
+                stack.append((parent, taken, parent and taken))
+            elif stack:
+                parent, already_taken, _ = stack[-1]
+                taken = (symbol in defines) and not already_taken
+                stack[-1] = (parent, already_taken or taken, parent and taken)
+            active_lines.append("")
+            continue
+        if _SV_ELSE_RE.match(code):
+            if stack:
+                parent, already_taken, _ = stack[-1]
+                stack[-1] = (parent, True, parent and not already_taken)
+            active_lines.append("")
+            continue
+        if _SV_ENDIF_RE.match(code):
+            if stack:
+                stack.pop()
+            active_lines.append("")
+            continue
+        if not all(entry[2] for entry in stack):
+            active_lines.append("")
+            continue
+
+        if def_match := _SV_DEFINE_RE.match(code):
+            defines.add(def_match.group(1))
+        elif undef_match := _SV_UNDEF_RE.match(code):
+            defines.discard(undef_match.group(1))
+        elif inc_match := _SV_INCLUDE_RE.match(code):
+            inc_path = (formal / inc_match.group(1)).resolve()
+            if inc_path.is_relative_to(formal.resolve()) and inc_path.is_file():
+                violations.extend(
+                    _scan_slang_anyconst_file(inc_path, formal, defines, seen)
+                )
+        active_lines.append(code)
+
+    active_text = "\n".join(active_lines)
+    for attr_match in _ANYCONST_ATTR_RE.finditer(active_text):
+        start_line = active_text.count("\n", 0, attr_match.start())
+        end_line = active_text.count("\n", 0, attr_match.end())
+        kw_match = _ANYCONST_KW_RE.search(attr_match.group(0))
+        assert kw_match is not None
+        kw_line = active_text.count("\n", 0, attr_match.start() + kw_match.start())
+        waiver_window = raw_lines[max(0, start_line - 1) : end_line + 1]
+        if not any(_ANYCONST_WAIVER_RE.search(line) for line in waiver_window):
+            violations.append(
+                f"{resolved_path.relative_to(formal.parent)}:{kw_line + 1}: "
+                f"{raw_lines[kw_line].strip()}"
+            )
+    return violations
+
+
+def unwaived_slang_anyconsts(formal: Path) -> list[str]:
+    """Return unwaived active (* anyconst *) lines in formal/ files read by read_slang."""
+    formal_root = formal.resolve()
+    slang_sbys = [
+        path
+        for path in sorted(formal.glob("*.sby"))
+        if "read_slang" in sby_config.read_checked_text(path)
+    ]
+    sby_config.resolve_files(slang_sbys)
+    found: list[str] = []
+    seen_reports: set[str] = set()
+    for sby_path in slang_sbys:
+        for task, cfg in sby_config.resolved(sby_path).items():
+            defines: set[str] = set()
+            for cmd in cfg.parsed(sby_path.parent, expand_opening=False):
+                if cmd.form.id in ("design_reset", "design_load"):
+                    defines.clear()
+                elif cmd.form.id == "verilog_defines":
+                    for arg in cmd.args[1:]:
+                        if arg.startswith("-D") and arg[2:]:
+                            defines.add(arg[2:].split("=", 1)[0])
+                elif cmd.form.id == "read_define":
+                    defines.update(cmd.args[2:])
+                elif cmd.form.id == "read_slang":
+                    task_defs = set(defines)
+                    if "--no-synthesis-define" not in cmd.args:
+                        task_defs.add("SYNTHESIS")
+                    sources: list[Path] = []
+                    tokens = iter(cmd.args[1:])
+                    for token in tokens:
+                        if token in ("--top", "--blackboxed-module"):
+                            next(tokens, None)
+                        elif token.startswith("-D") and token[2:]:
+                            task_defs.add(token[2:].split("=", 1)[0])
+                        elif token.startswith("-"):
+                            continue
+                        elif token in cfg.files:
+                            src = (sby_path.parent / cfg.files[token]).resolve()
+                            if src.is_relative_to(formal_root) and src.suffix in (
+                                ".sv",
+                                ".svh",
+                            ):
+                                sources.append(src)
+                    seen_files: set[Path] = set()
+                    for src in sources:
+                        for hit in _scan_slang_anyconst_file(
+                            src, formal_root, task_defs, seen_files
+                        ):
+                            entry = f"{sby_path.name} {task}: {hit}"
+                            if entry not in seen_reports:
+                                seen_reports.add(entry)
+                                found.append(entry)
+    return found
+
+
+def test_read_slang_anyconst_requires_waiver(tmp_path: Path) -> None:
+    """Reject unwaived (* anyconst *) in formal/ harnesses elaborated via read_slang."""
+    formal = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    assert unwaived_slang_anyconsts(formal) == []
+
+    sample = tmp_path / "formal" / "sample.sv"
+    sample.parent.mkdir()
+    for planted in (
+        "(* anyconst *) logic x;",
+        "(* keep, anyconst *) logic x;",
+        "(* anyconst, keep *) logic x;",
+        "(* anyconst = 1 *) logic x;",
+        "(*\n  anyconst\n*) logic x;",
+        "(* keep,\n  anyconst = 1\n*) logic x;",
+    ):
+        sample.write_text(f"module m;\n  {planted}\nendmodule\n")
+        assert len(_scan_slang_anyconst_file(sample, sample.parent, set(), set())) == 1
+
+    sample.write_text(
+        "module m;\n"
+        "  // anyconst-free-input-ok:\n"
+        "  (* anyconst *) logic x;\n"
+        "endmodule\n"
+    )
+    assert len(_scan_slang_anyconst_file(sample, sample.parent, set(), set())) == 1
+
+    sample.write_text(
+        "module m;\n"
+        "  (* anyconst *) logic x;\n"
+        "  // anyconst-free-input-ok: waiver on following line must not count\n"
+        "endmodule\n"
+    )
+    assert len(_scan_slang_anyconst_file(sample, sample.parent, set(), set())) == 1
+
+    sample.write_text(
+        "module m;\n"
+        "  // anyconst-free-input-ok: combinational equivalence only\n"
+        "  (* anyconst *) logic x;\n"
+        "  (* anyconst *) logic y; // anyconst-free-input-ok: read at reset\n"
+        "  // anyconst-free-input-ok: multiline attribute waived before opening\n"
+        "  (* keep,\n"
+        "     anyconst = 1 *)\n"
+        "  logic w;\n"
+        "  // (* anyconst *) in a comment does not fail\n"
+        "`ifdef COMPILED_OUT\n"
+        "`else\n"
+        "  (* anyconst *) logic z;\n"
+        "`endif\n"
+        "endmodule\n"
+    )
+    assert (
+        _scan_slang_anyconst_file(sample, sample.parent, {"COMPILED_OUT"}, set()) == []
+    )
+
+
 PROPERTY_COUNT_GUARD_SELECTIONS: frozenset[tuple[str, ...]] = frozenset(
     {
         ("t:$assert",),
