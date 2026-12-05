@@ -248,6 +248,7 @@ module btb_invalidate_hold_formal #(
       .o_is_return_raw(),
       .o_is_jump(),
       .o_strong(),
+      .o_target_line_end(),
       .o_is_span(),
       .o_need_word1(),
       .o_target_is_cached(),

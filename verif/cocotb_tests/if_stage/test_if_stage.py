@@ -3480,7 +3480,7 @@ async def test_conditional_recovery_selects_entry_width(
 async def test_cached_strong_conditional_does_not_protect_after_recovery(
     dut: Any,
 ) -> None:
-    """A strongly-taken cached conditional stays short even after path recovery."""
+    """A strongly-taken cached conditional targeting a line end stays short after path recovery."""
     region = 0x80000000
     source = region + 0x80
     entry = region + 28
@@ -3507,6 +3507,54 @@ async def test_cached_strong_conditional_does_not_protect_after_recovery(
     await _launch_and_present(dut, mem)
     assert int(dut.o_pc.value) == entry
     assert int(dut.o_fetch_need_word1.value) == 0
+
+
+@cocotb.test()
+async def test_cached_strong_conditional_protects_interior_target_after_recovery(
+    dut: Any,
+) -> None:
+    """A strongly-taken cached conditional targeting an interior word protects after path recovery."""
+    region = 0x80000000
+    source = region + 0x80
+    entry = region + 20
+    boundary = region + 28
+    mem = _SimpleFetchMem(
+        {
+            source: BRANCH_INSTR,
+            entry: ADD_INSTR_A,
+            entry + 4: ADD_INSTR_B,
+            boundary: ADD_INSTR_A,
+            boundary + 4: ADD_INSTR_B,
+        }
+    )
+    await _reset_dut(dut, boot_addr=source, enable_bp=True)
+    await _train_btb(dut, pc=source, target=entry, taken=True, jump=False, repeats=2)
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    _drive_from_ex(
+        dut,
+        {
+            "branch_taken": 1,
+            "branch_target_address": source,
+            "btb_update_taken": 0,
+            "btb_update_jump": 0,
+        },
+    )
+    await _step(dut)
+    _drive_pipeline_ctrl(dut, {})
+    _drive_from_ex(dut, {})
+    await _settle()
+
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == entry
+    assert int(dut.pc_realign_allowed.value) == 0
+
+    mem.capture_request(dut)
+    await _step(dut)
+    mem.present(dut, word1_ready=1)
+    await _settle()
+    assert int(dut.o_pc.value) == boundary
+    assert int(dut.pc_realign_allowed.value) == 0
+    assert int(dut.o_fetch_need_word1.value) == 1
 
 
 @cocotb.test()

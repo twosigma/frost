@@ -485,6 +485,7 @@ module if_stage #(
   logic btb_is_return_raw;
   logic btb_strong;
   logic btb_is_jump;
+  logic btb_target_line_end;
   logic btb_is_span;
   logic btb_need_word1;
   logic btb_w0_sel;
@@ -502,7 +503,8 @@ module if_stage #(
   fetch_btb_2w #(
       .XLEN(XLEN),
       .BTB_INDEX_BITS(BtbIndexBits),
-      .BIM_BITS(riscv_pkg::BpDirIdxBits)
+      .BIM_BITS(riscv_pkg::BpDirIdxBits),
+      .FETCH_LINE_BYTES(FETCH_LINE_BYTES)
   ) u_fetch_btb_2w (
       .i_clk,
       .i_rst(i_pipeline_ctrl.reset),
@@ -526,6 +528,7 @@ module if_stage #(
       .o_is_return_raw(btb_is_return_raw),
       .o_is_jump(btb_is_jump),
       .o_strong(btb_strong),
+      .o_target_line_end(btb_target_line_end),
       .o_is_span(btb_is_span),
       .o_need_word1(btb_need_word1),
       .o_target_is_cached(),
@@ -593,11 +596,16 @@ module if_stage #(
   logic call_recovery_q;
   logic return_recovery_q;
 
-  logic early_pred_ret, early_pred_jump, early_pred_strong;
+  logic early_pred_ret, early_pred_jump, early_pred_strong, early_target_line_end;
   assign early_pred_ret = span_btb_valid_q ? span_btb_pending_q.is_return : f1_req_q.btb_is_return;
   assign early_pred_jump = span_btb_valid_q ? span_btb_pending_q.is_jump : f1_req_q.btb_is_jump;
   assign early_pred_strong =
       span_btb_valid_q ? span_btb_pending_q.counter_strong : f1_req_q.btb_strong;
+  assign early_target_line_end = span_btb_valid_q ? (&span_btb_pending_q.target[$clog2(
+      FETCH_LINE_BYTES
+  )-1:2]) : (&f1_req_q.btb_target[$clog2(
+      FETCH_LINE_BYTES
+  )-1:2]);
 
   // Separate early (EX/PD/spanning/collapsed) policy updates from live F0 BTB
   // steering so live BTB hits cross only one mux behind btb_steer_raw.
@@ -670,13 +678,17 @@ module if_stage #(
   // Use the source PC's bare PMA class as a grouping hint, including under
   // translation; this does not select the provider or certify a physical pair.
   // The uncached class favors stable conditional grouping; the cached class
-  // favors weakly-taken conditionals on a recovered path without protecting
-  // strongly-taken hot loops. Returns use the calling path's recovery state.
+  // protects conditionals on a recovered path unless a strongly-taken branch
+  // targets a fetch-line boundary directly. Returns use the calling path's
+  // recovery state.
   assign early_entry_protect = (early_pred_ret && call_recovery_q) ||
-      (!early_pred_jump && (pc_is_cached ? (path_recovery_q && !early_pred_strong) :
+      (!early_pred_jump && (pc_is_cached ?
+                            (path_recovery_q && (!early_pred_strong || !early_target_line_end)) :
                             !path_recovery_q));
   assign f0_entry_protect = (btb_is_return_raw && call_recovery_q) ||
-      (!btb_is_jump && (pc_is_cached ? (path_recovery_q && !btb_strong) : !path_recovery_q));
+      (!btb_is_jump && (pc_is_cached ?
+                        (path_recovery_q && (!btb_strong || !btb_target_line_end)) :
+                        !path_recovery_q));
   assign ex_redirect_protect = !i_from_ex_comb.btb_update_call || i_from_ex_comb.btb_update_return;
   assign pd_redirect_protect = !i_pd_redirect_ras_push || i_pd_redirect_ras_pop;
   logic f0_btb_steer_now;
