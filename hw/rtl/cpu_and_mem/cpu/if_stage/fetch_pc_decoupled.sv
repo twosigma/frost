@@ -254,8 +254,8 @@ module fetch_pc_decoupled #(
       recovery_or_seq_dir     = arm3_dir;
       recovery_or_seq_realign = !i_ex_redirect_protect;
     end else begin
-      recovery_or_seq_pc      = seq_next_pc;
-      recovery_or_seq_dir     = arm13_dir;
+      recovery_or_seq_pc = seq_next_pc;
+      recovery_or_seq_dir = arm13_dir;
       recovery_or_seq_realign =
           (pc_q[LineOffsetBits-1:2] >= (LineOffsetBits - 2)'(FETCH_LINE_BYTES / 4 - 2)) ?
           1'b1 : o_realign_allowed;
