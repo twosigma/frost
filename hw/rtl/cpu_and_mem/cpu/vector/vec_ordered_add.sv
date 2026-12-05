@@ -149,12 +149,17 @@ module vec_ordered_add #(
   // For opposite signs and a distance of zero or one, alignment is exact;
   // this includes every case of deep cancellation. At larger distances at
   // most one left shift is needed, so the jammed bit remains below the guard.
+  // Normalization stops at the smallest normal exponent. A barrier bit
+  // sum_exp_q - 1 places below the top of the sum, registered beside it,
+  // limits the leading-zero count to sum_exp_q - 1 (the exponent is at least 1).
   logic [S:0] sum_q;
+  logic [S-1:0] barrier_q;
   logic [EXP:0] sum_exp_q;
   meta_t sum_meta_q;
   always_ff @(posedge i_clk) begin
     sum_q <= add_subtract ? {1'b0, add_big} - {1'b0, add_small} :
         {1'b0, add_big} + {1'b0, add_small};
+    for (int k = 0; k < S; k++) barrier_q[S-1-k] <= add_exp == (EXP + 1)'(k + 1);
     sum_exp_q <= add_exp;
     sum_meta_q <= add_meta;
   end
@@ -163,15 +168,14 @@ module vec_ordered_add #(
   fp_pipe_lzc #(
       .WIDTH(S)
   ) u_lzc (
-      .i_value(sum_q[S-1:0]),
+      .i_value(sum_q[S-1:0] | barrier_q),
       .o_count(leading_zeros)
   );
   logic [ShiftW-1:0] left_shift;
   logic [S-1:0] normalized;
   logic [EXP:0] normalized_exp;
   always_comb begin
-    left_shift = (EXP+1)'(leading_zeros) < sum_exp_q ? ShiftW'(leading_zeros) :
-        ShiftW'(sum_exp_q - 1'b1);
+    left_shift = ShiftW'(leading_zeros);
     if (sum_q[S]) begin
       normalized = sum_q[S:1];
       normalized[0] = sum_q[1] || sum_q[0];
@@ -193,11 +197,16 @@ module vec_ordered_add #(
     norm_meta_q <= sum_meta_q;
   end
 
-  logic inexact, increment, overflow;
-  logic [  P:0] rounded;
-  logic [EXP:0] rounded_exp;
+  // The incremented significand and exponent, the carry out of the increment
+  // and both overflow verdicts are formed beside the rounding decision, which
+  // then selects among them.
+  logic inexact, increment, overflow, carry;
+  logic [  P:0] rounded, significand_up;
+  logic [EXP:0] rounded_exp, exponent_up;
   logic [W-1:0] result;
   logic [  4:0] flags;
+  assign significand_up = {1'b0, norm_q[S-1:3]} + (P + 1)'(1);
+  assign exponent_up = norm_exp_q + (EXP + 1)'(1);
   always_comb begin
     inexact = |norm_q[2:0];
     case (norm_meta_q.rm)
@@ -207,9 +216,10 @@ module vec_ordered_add #(
       3'd3: increment = !norm_meta_q.sign && inexact;
       default: increment = norm_q[2];
     endcase
-    rounded = {1'b0, norm_q[S-1:3]} + (P + 1)'(increment);
-    rounded_exp = norm_exp_q + (EXP + 1)'(rounded[P]);
-    overflow = rounded_exp >= {1'b0, {EXP{1'b1}}};
+    rounded = increment ? significand_up : {1'b0, norm_q[S-1:3]};
+    carry = increment && (&norm_q[S-1:3]);
+    rounded_exp = carry ? exponent_up : norm_exp_q;
+    overflow = carry ? exponent_up >= {1'b0, {EXP{1'b1}}} : norm_exp_q >= {1'b0, {EXP{1'b1}}};
     result = {
       norm_meta_q.sign,
       (rounded[P] || rounded[P-1]) ? rounded_exp[EXP-1:0] : {EXP{1'b0}},

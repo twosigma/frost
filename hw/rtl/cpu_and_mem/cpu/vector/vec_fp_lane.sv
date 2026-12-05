@@ -27,7 +27,8 @@
 // The FP16 arithmetic, estimate and FP16/integer conversion instances exist
 // only with riscv_pkg::VectorZvfh; the FP16/FP32 conversions (Zvfhmin)
 // always do. FP32 and FP64 arithmetic share the scalar F/D pipeline;
-// FP16 retains its separate arithmetic pipeline.
+// FP16 retains its separate arithmetic pipeline. o_ready_next is o_ready
+// after this edge for the same i_kind, i_aw, i_bw and i_dw.
 module vec_fp_lane (
     input logic i_clk,
     i_rst,
@@ -45,6 +46,7 @@ module vec_fp_lane (
     i_b,
     i_c,
     output logic o_ready,
+    o_ready_next,
     o_valid,
     output logic [4:0] o_latency,
     output logic [63:0] o_result,
@@ -143,7 +145,7 @@ module vec_fp_lane (
   logic [63:0] fma_a, fma_b, fma_c;
   logic [4:0] fma_input_flags;
   logic [4:0] fma_extra_flags_q[15];
-  logic [3:0] div_ready, estimate_ready;
+  logic [3:0] div_ready, estimate_ready, div_ready_next, estimate_ready_next;
   logic [3:0][63:0] widen_b_result;
   logic [3:0][ 4:0] widen_b_flags;
   assign accept = entry_valid_q;
@@ -151,8 +153,16 @@ module vec_fp_lane (
   assign o_ready = i_kind == 2 ? div_ready[i_dw] && !entry_valid_q :
       i_kind == 6 ? estimate_ready[i_dw] && !entry_valid_q :
       !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[7]);
+  // The same choice from the input register and the units after this edge.
+  logic entry_next;
+  assign entry_next = !i_rst && i_valid && o_ready;
+  assign o_ready_next = i_kind == 2 ? div_ready_next[i_dw] && !entry_next :
+      i_kind == 6 ? estimate_ready_next[i_dw] && !entry_next :
+      !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && !i_rst && wide_valid_q[6]);
   assign div_ready[0] = 1'b0;
   assign estimate_ready[0] = 1'b0;
+  assign div_ready_next[0] = 1'b0;
+  assign estimate_ready_next[0] = 1'b0;
   assign widen_b_result[0] = '0;
   assign widen_b_result[1] = '0;
   assign widen_b_flags[0] = '0;
@@ -314,6 +324,7 @@ module vec_fp_lane (
           .i_rst(i_rst),
           .i_valid(accept && entry_kind_q == 2 && entry_dw_q == 2'(w)),
           .o_ready(div_ready[w]),
+          .o_ready_next(div_ready_next[w]),
           .i_sqrt(entry_op_q[0]),
           .i_rm(entry_rm_q),
           .i_a(entry_a_q[W-1:0]),
@@ -330,6 +341,7 @@ module vec_fp_lane (
           .i_rst(i_rst),
           .i_valid(accept && entry_kind_q == 6 && entry_dw_q == 2'(w)),
           .o_ready(estimate_ready[w]),
+          .o_ready_next(estimate_ready_next[w]),
           .i_rsqrt(entry_op_q[0]),
           .i_rm(entry_rm_q),
           .i_a(entry_a_q[W-1:0]),
@@ -343,6 +355,8 @@ module vec_fp_lane (
     end else begin : g_no_units
       assign div_ready[w] = 1'b0;
       assign estimate_ready[w] = 1'b0;
+      assign div_ready_next[w] = 1'b0;
+      assign estimate_ready_next[w] = 1'b0;
       assign fma_v[w] = 1'b0;
       assign misc_v[w] = 1'b0;
       assign div_v[w] = 1'b0;
@@ -508,6 +522,18 @@ module vec_fp_lane (
     o_flags  <= flags;
   end
 `ifndef SYNTHESIS
+  // o_ready_next predicts o_ready when the operation controls hold, from the
+  // first reset (registers start arbitrary in random-start simulation).
+  logic sim_reset_seen_q = 1'b0;
+  logic ready_next_q;
+  logic [8:0] controls_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) sim_reset_seen_q <= 1'b1;
+    ready_next_q <= o_ready_next;
+    controls_q <= {i_kind, i_aw, i_bw, i_dw};
+    if (sim_reset_seen_q && !i_rst && controls_q == {i_kind, i_aw, i_bw, i_dw})
+      assert (o_ready == ready_next_q);
+  end
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
       if (accept && accept_depth != 0 && accept_depth < 5'(MetaDepth))

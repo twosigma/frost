@@ -39,12 +39,14 @@ module vec_fp_lane (
     i_b,
     i_c,
     output logic o_ready,
+    o_ready_next,
     o_valid,
     output logic [4:0] o_latency,
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
   assign o_ready   = 1'b1;
+  assign o_ready_next = 1'b1;
   assign o_valid   = 1'b0;
   assign o_latency = '0;
   assign o_result  = '0;

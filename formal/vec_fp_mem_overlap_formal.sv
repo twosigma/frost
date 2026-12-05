@@ -68,6 +68,12 @@ module vec_fp_mem_overlap_formal #(
     input logic viq_fp_overlap_q[8],
     input logic [31:0] e_rw_mask,
     input logic [31:0] e_wr_mask,
+    input logic head_from_push,
+    input logic [2:0] following_head,
+    input logic [31:0] viq_rw_mask_q[8],
+    input logic [31:0] viq_wr_mask_q[8],
+    input logic [31:0] push_rd_mask,
+    input logic [31:0] push_wr_mask,
     input logic non_grp_busy_q,
     input logic [31:0] non_grp_wr_mask_q,
     input logic [31:0] non_grp_rw_mask_q,
@@ -131,13 +137,21 @@ module vec_fp_mem_overlap_formal #(
   logic [4:0] fp_flags;
   logic [31:0] fp_wr_mask, fp_rw_mask;
 
-  vec_fp_contexts u_fp_ctx (
+  vec_fp_contexts #(
+      .REGISTERED_HAZARD(1'b1)
+  ) u_fp_ctx (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_allocate(pop_fp_exec),
       .i_overlap(viq_fp_overlap_q[head_q]),
       .i_rw_mask(e_rw_mask),
       .i_wr_mask(e_wr_mask),
+      .i_next_a(head_from_push),
+      .i_next_a_rw_mask(push_rd_mask | push_wr_mask),
+      .i_next_a_wr_mask(push_wr_mask),
+      .i_next_b(pop),
+      .i_next_b_rw_mask(viq_rw_mask_q[following_head]),
+      .i_next_b_wr_mask(viq_wr_mask_q[following_head]),
       .o_ready(fp_ready),
       .o_allocate_id(),
       .o_busy(fp_busy),

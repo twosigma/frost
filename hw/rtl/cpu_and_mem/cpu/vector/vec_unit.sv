@@ -722,8 +722,12 @@ module vec_unit #(
   assign pop = pop_grp || pop_non_grp;
   // Read the next entry alongside the current issue. Empty-queue insertion
   // and simultaneous replacement of the last entry use the arriving masks.
+  // The FP contexts register their conflicts with the head from the same
+  // selection (i_fp_next_*).
+  logic head_from_push;
+  assign head_from_push = push && (count_q == 0 || (count_q == 1 && pop));
   always_ff @(posedge i_clk) begin
-    if (push && (count_q == 0 || (count_q == 1 && pop))) begin
+    if (head_from_push) begin
       head_rw_mask_q <= push_rd_mask | push_wr_mask;
       head_wr_mask_q <= push_wr_mask;
     end else if (pop) begin
@@ -814,7 +818,8 @@ module vec_unit #(
   vec_engine #(
       .VLEN                 (VLEN),
       .SPLIT_ISSUE          (1'b1),
-      .FP_PREDECODED_OVERLAP(1'b1)
+      .FP_PREDECODED_OVERLAP(1'b1),
+      .FP_REGISTERED_HAZARD (1'b1)
   ) u_engine (
       .i_clk         (i_clk),
       .i_rst         (i_rst),
@@ -828,6 +833,12 @@ module vec_unit #(
       .o_fp_ready    (eng_fp_ready),
       .i_fp_rw_mask  (e_rw_mask),
       .i_fp_wr_mask  (e_wr_mask),
+      .i_fp_next_a   (head_from_push),
+      .i_fp_next_a_rw_mask(push_rd_mask | push_wr_mask),
+      .i_fp_next_a_wr_mask(push_wr_mask),
+      .i_fp_next_b   (pop),
+      .i_fp_next_b_rw_mask(viq_rw_mask_q[following_head]),
+      .i_fp_next_b_wr_mask(viq_wr_mask_q[following_head]),
       .o_wr_mask     (eng_wr_mask),
       .i_rd_mask     (e_rw_mask),
       .o_rd_mask     (eng_rd_mask),

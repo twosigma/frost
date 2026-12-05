@@ -17,13 +17,25 @@
 // Two committed instruction owners. Masks and flags remain live through the
 // last actual write, and completion follows allocation order even when a
 // younger broadcast writes before older arithmetic returns.
-module vec_fp_contexts (
+// With REGISTERED_HAZARD the caller states the request masks after each edge:
+// i_next_a_* when i_next_a, else i_next_b_* when i_next_b, else unchanged.
+// Each owner's conflict with the request is then registered on the edge that
+// changes either mask set, so admission reads two registered verdicts.
+module vec_fp_contexts #(
+    parameter bit REGISTERED_HAZARD = 1'b0
+) (
     input logic i_clk,
     i_rst,
     input logic i_allocate,
     i_overlap,
     input logic [31:0] i_rw_mask,
     i_wr_mask,
+    input logic i_next_a = 1'b0,
+    input logic [31:0] i_next_a_rw_mask = '0,
+    input logic [31:0] i_next_a_wr_mask = '0,
+    input logic i_next_b = 1'b0,
+    input logic [31:0] i_next_b_rw_mask = '0,
+    input logic [31:0] i_next_b_wr_mask = '0,
     output logic o_ready,
     o_allocate_id,
     o_busy,
@@ -49,6 +61,13 @@ module vec_fp_contexts (
   logic [5:0] pending_q[2];
   logic [4:0] flags_q  [2];
   logic hazard, exclusive, complete;
+  // A request conflicts with an owner when either writes a register the other
+  // reads or writes.
+  function automatic logic conflicts(input logic [31:0] rw, input logic [31:0] wr,
+                                     input logic [31:0] owner_rw, input logic [31:0] owner_wr);
+    conflicts = |((rw & owner_wr) | (wr & owner_rw));
+  endfunction
+  logic [1:0] conflict_q;
   always_comb begin
     hazard = 1'b0;
     exclusive = 1'b0;
@@ -56,12 +75,38 @@ module vec_fp_contexts (
     o_rw_mask = '0;
     for (int k = 0; k < 2; k++) begin
       if (valid_q[k]) begin
-        hazard |= |((i_rw_mask & wr_q[k]) | (i_wr_mask & rw_q[k]));
+        hazard |= REGISTERED_HAZARD ? conflict_q[k] : conflicts(i_rw_mask, i_wr_mask, rw_q[k], wr_q[k]);
         exclusive |= !overlap_q[k];
         o_wr_mask |= wr_q[k];
         o_rw_mask |= rw_q[k];
       end
     end
+  end
+  // conflict_q[k] equals conflicts(i_rw_mask, i_wr_mask, rw_q[k], wr_q[k]) for a
+  // live owner: the edge that allocates k loads the current request masks as
+  // its own, and the edge that changes the request takes its next masks.
+  if (REGISTERED_HAZARD) begin : g_registered_hazard
+    logic a_new, b_new, keep_new;
+    logic [1:0] a_old, b_old;
+    assign a_new = conflicts(i_next_a_rw_mask, i_next_a_wr_mask, i_rw_mask, i_wr_mask);
+    assign b_new = conflicts(i_next_b_rw_mask, i_next_b_wr_mask, i_rw_mask, i_wr_mask);
+    assign keep_new = conflicts(i_rw_mask, i_wr_mask, i_rw_mask, i_wr_mask);
+    always_comb begin
+      for (int k = 0; k < 2; k++) begin
+        a_old[k] = conflicts(i_next_a_rw_mask, i_next_a_wr_mask, rw_q[k], wr_q[k]);
+        b_old[k] = conflicts(i_next_b_rw_mask, i_next_b_wr_mask, rw_q[k], wr_q[k]);
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      for (int k = 0; k < 2; k++) begin
+        if (i_allocate && tail_q == 1'(k))
+          conflict_q[k] <= i_next_a ? a_new : i_next_b ? b_new : keep_new;
+        else if (i_next_a) conflict_q[k] <= a_old[k];
+        else if (i_next_b) conflict_q[k] <= b_old[k];
+      end
+    end
+  end else begin : g_combinational_hazard
+    assign conflict_q = '0;
   end
   assign o_busy = |valid_q;
   assign o_allocate_id = tail_q;
@@ -121,6 +166,10 @@ module vec_fp_contexts (
       if (i_finish) assert (valid_q[i_finish_id] && !finished_q[i_finish_id]);
       if (i_flags_valid) assert (valid_q[i_flags_id]);
       assert (!(valid_q == 2'b11 && head_q != tail_q));
+      for (int k = 0; k < 2; k++) begin
+        if (REGISTERED_HAZARD && valid_q[k])
+          assert (conflict_q[k] == conflicts(i_rw_mask, i_wr_mask, rw_q[k], wr_q[k]));
+      end
     end
   end
 `endif

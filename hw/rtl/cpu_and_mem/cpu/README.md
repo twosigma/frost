@@ -1592,7 +1592,10 @@ through the existing VRF port. Two instruction contexts retain register masks,
 pending writes and accumulated flags through ordered completion. A single
 operand producer releases its snapshots after its final launch, so a register-
 independent FP instruction can enter while older results drain. Admission checks
-RAW, WAW and WAR against both contexts. Decode
+RAW, WAW and WAR against both contexts through each context's conflict with the
+VIQ head, registered on the edge that changes the head or allocates the context.
+Stream launches read lane readiness and the in-order return check registered a
+cycle ahead. Decode
 and scalar NaN-box preparation use the initial register-read stages. The lane
 registers each accepted operand set before enabling an arithmetic unit; returned
 tags and results pass through another register before write formatting.

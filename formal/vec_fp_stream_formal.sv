@@ -19,10 +19,10 @@
 // states the ordering contract, including that both lanes of a beat return
 // together and that a sum result returns no earlier than the second clock
 // after its launch (the adder has four to fourteen registers, and the
-// executor registers its next-step decision in between). Readiness and the
-// reported lane latency are arbitrary. Reset cancels pipeline contents.
-// Numerical results are checked against the differential reference
-// separately.
+// executor registers its next-step decision in between). Readiness, its
+// prediction for the next clock and the reported lane latency are arbitrary.
+// Reset cancels pipeline contents. Numerical results are checked against the
+// differential reference separately.
 module vec_fp_lane (
     input logic i_clk,
     i_rst,
@@ -40,16 +40,18 @@ module vec_fp_lane (
     i_b,
     i_c,
     output logic o_ready,
+    o_ready_next,
     o_valid,
     output logic [4:0] o_latency,
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  (* anyseq *) logic ready, respond;
+  (* anyseq *) logic ready, ready_next, respond;
   (* anyseq *)logic [ 4:0] latency;
   (* anyseq *)logic [63:0] value;
   (* anyseq *)logic [ 4:0] flags;
   assign o_ready   = ready;
+  assign o_ready_next = ready_next;
   assign o_valid   = respond;
   assign o_latency = latency;
   assign o_result  = value;
@@ -296,9 +298,11 @@ module vec_fp_stream_formal #(
     single_instruction &= dut.tag_count_q <= 32 &&
         5'(dut.tag_tail_q - dut.tag_head_q) == dut.tag_count_q[4:0];
     if (dut.u_contexts.valid_q != 0) begin
-      // Elements between the read and the advance (states 5-15) are below vl.
+      // Elements between the read and the advance (states 5-15) are below vl,
+      // and the registered end-of-instruction verdict follows idx_q and limit_q.
       single_instruction &= dut.limit_q <= 127 && dut.idx_q <= 128 &&
-          (dut.idx_q < dut.limit_q || dut.state < 5 || dut.state > 15);
+          (dut.idx_q < dut.limit_q || dut.state < 5 || dut.state > 15) &&
+          dut.idx_done_q == (dut.idx_q >= dut.limit_q);
       // A live instruction writes v16, its kind follows its encoding, and
       // after PRE (state 1) so does its registered decode. Broadcasts stay in
       // IDLE, PRE, PRE2, SNAP and BCAST_FORMAT (17); streams in IDLE through
@@ -471,7 +475,7 @@ module vec_fp_stream_formal #(
       if (past_valid) begin
         assume (!reset && family == 0 && input_width == 1 && length == 64 && !masked &&
                 restart == 0);
-        assume (dut.lane_readies == '1 && dut.lane_latency == 0);
+        assume (dut.lane_readies == '1 && dut.lane_ready_q == '1 && dut.lane_latency == 0);
         assume (dut.lane_returns == 0 && !dut.ordered_valid);
       end
     end

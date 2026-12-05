@@ -18,7 +18,10 @@ The arithmetic keeps a precision-wide significand plus guard, round and
 sticky bits. Opposite-sign cancellation with exponent distance zero or one
 has exact alignment. Larger distances permit at most one normalizing left
 shift, keeping the jammed bit below the guard. Normalization stops at the
-smallest normal exponent. Addition of same-format finite operands cannot
+smallest normal exponent: a barrier bit, registered beside the sum, limits the
+leading-zero count. Rounding forms the incremented significand, the
+incremented exponent and both overflow verdicts beside the rounding decision,
+which selects among them. Addition of same-format finite operands cannot
 produce an inexact subnormal: both inputs are integer multiples of the least
 subnormal. Thus UF and DZ are always clear, while NV, OF and NX follow the
 RISC-V rules. Results use the canonical NaN; exact cancellation and signed
@@ -54,17 +57,27 @@ with each instruction, using
 the same classification as the standalone executor, so admission reads a stored
 bit. The current head's read and write masks are also registered. They
 advance with a queue pop, with a bypass for insertion into an empty queue or
-simultaneous replacement of its last entry, preserving the issue edge.
+simultaneous replacement of its last entry, preserving the issue edge. The
+queue states that choice to `vec_fp_contexts`, which registers each owner's
+conflict with the head on the edges that change the head or allocate the
+owner, so admission reads two registered verdicts.
 The reduction finishes its owner with that write and supplies its
 complete accumulated flags at the same edge. The context releases only after
 the write drains, and keeps its final exception pulse visible before idle.
 
-Initial and subsequent streamed beats select their element index before the
-shared operand extraction logic. Broadcasts register their remaining-data and
+Initial and subsequent streamed beats share the operand extraction logic,
+whose byte offsets for the next capture are registered on the edge before it.
+A stream launch reads each lane's readiness and the in-order return check from
+registers set a cycle ahead (`o_ready_next`); the lane controls change only
+before the read sequence. The end-of-instruction comparison of the element
+index with its limit and the merge and slide operand choice are also registered.
+Broadcasts register their remaining-data and
 last-word decisions with the starting position and each accepted advance.
 These decisions preserve the format, write and next-instruction admission
 edges while keeping progress comparisons out of completion and write enables.
-The stream proof checks the registered decisions against the byte positions.
+The stream proof checks the broadcast decisions against the byte positions and
+the end-of-instruction verdict against the index; simulation assertions
+compare every other registered verdict with the decision it replaces.
 
 The cocotb `vec_ordered_add32/64` benches compare the dedicated adder and the
 reference `vec_fma` add operation with SoftFloat, including odd-LSB halfway ties, both alignment operand orders and

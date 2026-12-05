@@ -17,6 +17,7 @@
 // V's reciprocal and reciprocal-square-root estimates. The lookup values
 // are the ratified V 1.0 tables. A fixed FRAC normalization steps precede the
 // lookup, exponent calculation and packing; operand values never affect latency.
+// o_ready_next is o_ready after this edge.
 module vec_fp_estimate #(
     parameter int unsigned EXP = 8,
     parameter int unsigned FRAC = 23,
@@ -29,6 +30,7 @@ module vec_fp_estimate #(
     input logic [2:0] i_rm,
     input logic [W-1:0] i_a,
     output logic o_ready,
+    o_ready_next,
     o_valid,
     output logic [W-1:0] o_result,
     output logic [4:0] o_flags
@@ -351,6 +353,8 @@ module vec_fp_estimate #(
     end
   end
   assign o_ready = state == IDLE;
+  assign o_ready_next = i_rst || (state == IDLE ? !i_valid :
+      !(state == NORMALIZE || state == LOOKUP || state == PACK));
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       state   <= IDLE;
