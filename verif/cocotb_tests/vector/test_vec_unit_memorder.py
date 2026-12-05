@@ -231,6 +231,9 @@ class Harness:
         self.pending: list[dict[str, int]] = []
         self.events: dict[str, int] = {}
         self.cycle = 0
+        self.response_delay: int | None = None
+        self.flush_retired = False
+        self.flushed = False
 
     def note(self, name: str, hit: bool) -> None:
         """Count an overlap event."""
@@ -269,6 +272,11 @@ class Harness:
             bool(int(dut.vmu_accept.value)) and not int(dut.eng_idle.value),
         )
         self.note("two_memory_commands", int(dut.u_vmu.ctx_live_q.value) == 3)
+        self.note("two_queued_descriptors", bool(int(dut.vmem_tail_valid_q.value)))
+        self.note(
+            "enqueue_and_dequeue",
+            bool(int(dut.desc_launch_valid.value)) and bool(int(dut.vmu_accept.value)),
+        )
         live = int(dut.u_vmu.ctx_live_q.value) & int(dut.u_vmu.ctx_store_q.value)
         masks = int(dut.u_vmu.ctx_mask_q.value)
         wr = int(dut.e_wr_mask.value)
@@ -331,7 +339,7 @@ class Harness:
             payload = int.from_bytes(
                 bytes(self.mem.get(addr + b, 0) for b in range(32)), "little"
             )
-        delay = self.rng.choice([1, 2, 5, 9, 17, 23])
+        delay = self.response_delay or self.rng.choice([1, 2, 5, 9, 17, 23])
         self.pending.append({"id": rid, "data": payload, "due": self.cycle + delay})
 
     async def run(self, program: list[Op], limit: int = 20000, lmul: int = 1) -> None:
@@ -376,6 +384,16 @@ class Harness:
                 b.set_state(i_rf_read_data=rob[0]["op"].addr or BASE)
             else:
                 b.set_state(i_rob_empty=1, i_head_tag=next_tag)
+            if (
+                self.flush_retired
+                and not self.flushed
+                and not rob
+                and not pulses
+                and int(self.dut.vmem_tail_valid_q.value)
+            ):
+                pulses.update(i_flush_all=1, i_flush_spec=1)
+                self.flushed = True
+                self.note("retired_queue_flush", True)
             pulses.update(self.respond())
             b.set_state(i_lc_req_ready=int(self.rng.random() < 0.8))
             s = await self.step(pulses)
@@ -759,3 +777,33 @@ async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
     assert total_events.get("fp_beside_memory", 0) > 0, total_events
     assert total_events.get("memory_beside_fp", 0) > 0, total_events
     assert total_events.get("vle_war_held_by_fp", 0) > 0, total_events
+
+
+@cocotb.test()
+async def test_full_retired_queue_survives_flush(dut: Any) -> None:
+    """Two queued stores retain their ownership and data across a younger flush."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    rng = random.Random(0xAD017)
+    mem = initial_memory(rng)
+    h = Harness(dut, rng, mem)
+    h.response_delay = 180
+    h.flush_retired = True
+    await h.bench.reset()
+    program = [
+        Op("vle", vd=8, addr=BASE),
+        Op("vle", vd=9, addr=BASE + 128),
+        Op("vse", vd=8, addr=BASE + 4096),
+        Op("vse", vd=9, addr=BASE + 4224),
+    ]
+    await h.run(program)
+    reference = Reference(h.vlen, mem)
+    for op in program:
+        reference.run(op)
+    assert h.mem == reference.mem
+    for event in (
+        "two_memory_commands",
+        "two_queued_descriptors",
+        "retired_queue_flush",
+    ):
+        assert h.events.get(event, 0) > 0, h.events
+    dut._log.info("Full retired queue events %s", h.events)

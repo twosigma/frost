@@ -40,8 +40,9 @@
        masked form's data group containing v0, a masked indexed form's index
        group containing v0, and an indexed store's data overlapping its index
        group at a different EEW: the last two read one register at two widths).
-    3. Computes the active element mask [vstart, evl) & v0.t and reduces the
-       lowest and highest active element indices across shallow 16-bit stages.
+    3. Computes the active element mask [vstart, evl) & v0.t. Ordinary
+       unmasked zero-vstart spans take bounds directly from vl; other forms
+       reduce the lowest and highest indices across shallow 16-bit stages.
        Zero-active-element instructions perform no translation or memory check,
        record an empty VMT range, complete on CDB slot 6, and free their VMT
        entry on retirement.
@@ -122,18 +123,20 @@ module vec_head_mmu #(
     input logic            i_commit_exception,
 
     // Ordering & quiescence inputs
-    input logic i_vec_idle,
+    input  logic i_vec_idle,
     // Only ordinary unmasked spans may prepare while older work drains.
-    input logic i_prepare_enable = 1'b0,
+    input  logic i_prepare_enable = 1'b0,
     // A prepared cached span may arm beside older vector work (registered)
-    input logic i_span_admit = 1'b0,
-    input logic i_older_vec_store_busy = 1'b0,
-    input logic i_vcfg_commit_valid = 1'b0,
-    input logic i_vl_trim_pending = 1'b0,
-    input logic i_flush_en = 1'b0,
-    input logic i_csr_wb_pending,
-    input logic i_sq_committed_empty,
-    input logic i_int_take_armed,
+    input  logic i_span_admit = 1'b0,
+    // Credit held from the arm edge through the retired descriptor handoff.
+    output logic o_desc_reserved,
+    input  logic i_older_vec_store_busy = 1'b0,
+    input  logic i_vcfg_commit_valid = 1'b0,
+    input  logic i_vl_trim_pending = 1'b0,
+    input  logic i_flush_en = 1'b0,
+    input  logic i_csr_wb_pending,
+    input  logic i_sq_committed_empty,
+    input  logic i_int_take_armed,
 
     // Architectural vector CSRs
     input logic [15:0] i_vl,
@@ -461,6 +464,12 @@ module vec_head_mmu #(
   logic dec_seg_bad, dec_seg_idx_overlap;
   logic dec_illegal;
   logic [15:0] dec_evl;
+  logic dec_ordinary_span;
+  logic [15:0] dec_span_last;
+  assign dec_ordinary_span = dec_vm && (dec_mop == 2'b00) &&
+      (dec_nf == 3'd0) && (dec_umop == 5'd0) && (vstart_q == 16'd0);
+  // Match the bounded active mask even for an out-of-range CSR input.
+  assign dec_span_last = ((vl_q < 16'(VLEN)) ? vl_q : 16'(VLEN)) - 16'd1;
   logic [VLEN-1:0] dec_active_mask;
 
   assign dec_vill  = vtype_q[8];
@@ -1075,6 +1084,12 @@ module vec_head_mmu #(
   );
   // After the pages of the span (or of one run element) are translated.
   hm_state_e translated_next;
+`ifdef VEC_UNIT_ADMIT_CONTRACT_PROOF
+  wire f_admit_early_state = (state_q == HM_IDLE) || (state_q == HM_WAIT) || (state_q == HM_DECODE);
+  wire f_admit_decode_write = !fatal_q && !flush_q &&
+      service_state == HM_DECODE && head_matches_q && !i_int_take_armed;
+`endif
+
   assign translated_next = run_q ? HM_RUN_ARM : HM_COMMIT_ARM;
 
   // A fault-only-first run's fault on an element above 0 ends the run.
@@ -1246,6 +1261,21 @@ module vec_head_mmu #(
               if (dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
+              end else if (dec_ordinary_span) begin
+                // Bounds come directly from vl; the next two states still
+                // register the address sums and the page-boundary checks.
+                zero_active_q      <= (vl_q == 16'd0);
+                first_p0_elem_q    <= 16'd0;
+                last_active_elem_q <= dec_span_last;
+                run_elem_q         <= 16'd0;
+                if (vl_q == 16'd0) begin
+                  has_p1_q <= 1'b0;
+                  seg0_q   <= '0;
+                  seg1_q   <= '0;
+                  state_q  <= HM_COMMIT_ARM;
+                end else begin
+                  state_q <= HM_SPAN1_ADD;
+                end
               end else begin
                 state_q <= dec_strided ? HM_STRIDE_RD : HM_SPAN0;
               end
@@ -2118,6 +2148,8 @@ module vec_head_mmu #(
 
   // A run element's descriptor covers that element alone; its segments
   // bound the requests for vec_vmu's check and are not written to the VMT.
+  assign o_desc_reserved = !zero_active_q && !run_q &&
+      ((state_q == HM_COMMIT_SETTLE) || (state_q == HM_CDB_OK) || (state_q == HM_WAIT_RETIRE));
   assign o_desc_valid = partial_launch || retire_launch || run_launch;
   assign o_desc_ppn0 = (run_q && field_off[12]) ? ppn1_q : ppn0_q;
   assign o_desc_ppn1 = ppn1_q;
@@ -3517,6 +3549,7 @@ module vec_head_mmu #(
         (state_q == HM_WALK_WAIT_P0) || (state_q == HM_WALK_EVAL_P0) ||
         (state_q == HM_CHECK_P1) || (state_q == HM_WALK_REQ_P1) ||
         (state_q == HM_WALK_WAIT_P1) || (state_q == HM_WALK_EVAL_P1);
+    // verilog_format: off
     f_run_inv =
         (!f_state_nonrun_only || !run_q) &&
         (!f_state_run_pre_addr || run_q) &&
@@ -3529,6 +3562,7 @@ module vec_head_mmu #(
            (prepared_resume_q == HM_PARTIAL_ARM) || (prepared_resume_q == HM_RUN_SEEK)) &&
           ((prepared_resume_q != HM_RUN_SEEK) || run_q) &&
           ((prepared_resume_q != HM_PARTIAL_ARM) || !run_q)));
+    // verilog_format: on
     p_head_fault_comb :
     assert (o_vmem_head_fault == (fault_pending_q && head_matches_q && !flush_q));
     // A held started run issues no descriptor, walk request or VRF read.
@@ -3748,8 +3782,13 @@ module vec_head_mmu #(
           p_prestart_settle_mismatch_abandons : assert ((state_q == HM_IDLE) && !shield_q);
         end else if (($past(state_q) == HM_WALK_REQ_P0) || ($past(state_q) == HM_WALK_REQ_P1)) begin
           p_prestart_walk_req_holds :
-          assert ((state_q == ($past(preparing_q) ? HM_IDLE : $past(state_q))) &&
-                  !$past(o_walk_req_valid));
+          assert ((state_q == ($past(
+              preparing_q
+          ) ? HM_IDLE : $past(
+              state_q
+          ))) && !$past(
+              o_walk_req_valid
+          ));
         end
       end
       if (($past(
@@ -4313,6 +4352,33 @@ module vec_head_mmu #(
   end
 `endif
   // verilog_format: on
+
+`ifdef VEC_HEAD_MMU_BOUNDS_PROOF
+  // Compare the direct ordinary-span bounds with the general active-mask
+  // search for arbitrary instruction and CSR register contents.
+  logic f_bounds_any;
+  logic [15:0] f_bounds_first, f_bounds_last;
+  always_comb begin
+    f_bounds_any   = 1'b0;
+    f_bounds_first = '0;
+    f_bounds_last  = '0;
+    for (int k = 0; k < VLEN; k++) begin
+      if (dec_active_mask[k]) begin
+        if (!f_bounds_any) f_bounds_first = 16'(k);
+        f_bounds_last = 16'(k);
+        f_bounds_any  = 1'b1;
+      end
+    end
+    if (dec_ordinary_span) begin
+      p_direct_empty : assert (f_bounds_any == (vl_q != 0));
+      p_direct_first : assert (!f_bounds_any || f_bounds_first == 0);
+      p_direct_last : assert (!f_bounds_any || f_bounds_last == dec_span_last);
+    end
+    c_empty_bounds : cover (dec_ordinary_span && vl_q == 0);
+    c_single_bounds : cover (dec_ordinary_span && vl_q == 1 && dec_eew_log2 == 3);
+    c_full_bounds : cover (dec_ordinary_span && vl_q == VLEN && dec_eew_log2 == 0);
+  end
+`endif
 
 `ifdef VEC_HEAD_MMU_PREPARE_PROOF
   // One architectural head with nondeterministic older-store completion,

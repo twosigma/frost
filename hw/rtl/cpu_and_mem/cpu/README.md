@@ -1196,18 +1196,25 @@ head-match predicate in local registers. Ordinary unmasked unit-stride
 loads/stores with nonzero `vl` and zero `vstart` may prepare legality, base,
 span and translation while older vector work drains. Masked, indexed,
 strided, segment, whole-register, mask and fault-only-first forms keep their
-serialized admission. Preparation does not read `v0`.
+serialized admission. Preparation does not read `v0`. Ordinary unmasked
+zero-`vstart` spans derive the first and last element directly from `vl`,
+skipping the two mask-search states while retaining registered address sums
+and page checks. Empty spans still perform no memory access.
 
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
 an already-ready result bypasses that holding state. A prepared span that
 translated to cached DDR without a fault also leaves that state once
-`vec_unit` admits it (`i_span_admit`, registered): the descriptor latch is
-empty, and since only the head fills it, it stays empty for this
-instruction's retirement; and every older arithmetic instruction has left
-the queue, so none waits to be ordered behind the descriptor. The span then
+`vec_unit` admits it (`i_span_admit`, registered): one of the two retired
+descriptor entries is free, and every older arithmetic instruction has left
+the queue. Arming reserves that entry before VMT publication; the reservation
+lasts through retirement or cancellation. Only this head can consume it.
+Both retired descriptors survive younger flushes and carry their complete
+routing payload, register group and VMT index. The private head record may
+prepare another command while either entry waits. The span then
 arms, publishes its range, completes and retires while older vector work
 still executes. Its descriptor waits until the memory unit can accept another
-command and the registered reservations of older executing arithmetic no longer meet its
+command and the registered reservations of older executing arithmetic, those
+of every live FP context included, no longer meet its
 register group (read or written for a load, written for a store). The cycle
 after an arithmetic issue is also excluded, because its registers reach the
 registered reservations a cycle later. Prepared success,
@@ -1273,7 +1280,7 @@ the physical page segments in `vec_vmt`, and completes on CDB slot 6 to retire
 alone in slot 1 (`vstart` cleared; VS set Dirty on loads and when `vstart` was
 nonzero). Translated walk admission first waits for a registered verdict
 that all older committed scalar stores and vector stores have drained. The
-vector summary covers retirement handoff, the descriptor latch and active
+vector summary covers retirement handoff, both descriptor entries and active
 stores through final acknowledgement; unpublished preparation does not count
 as its own predecessor. The final arm also requires committed scalar stores
 to be empty. These checks preserve invalid-to-valid PTE visibility without an
@@ -1315,7 +1322,11 @@ a live load's destination group, and its VMT sectors must not meet a live
 store's, or for a store a live load's. The descriptor captures its register
 group mask alongside its other fields; the integrated VMU uses that mask
 directly, with an independent decoder checking the handoff in simulation.
-Standalone VMU users retain the local decoder by default. A store is therefore posted: once
+Standalone VMU users retain the local decoder by default. Selecting the next
+descriptor after an acceptance invalidates the cached verdict; its next check
+includes the newly allocated context. An enqueue behind the selected
+descriptor leaves that selection and its payload unchanged. A store is
+therefore posted: once
 its payload is captured, the next span starts while the store waits for its
 acknowledgements, and its VMT entry, which holds scalar accesses to its
 sectors and every fence-like drain, stays live until the last of them; the

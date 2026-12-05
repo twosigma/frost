@@ -182,7 +182,9 @@ async def test_flush_each_precommit_state(dut: Any) -> None:
     for target in range(WAIT_RETIRE):
         fault = target in range(11, 24)
         split = target in range(7, 11) or target in range(14, 20)
-        await b.reach(target, fault=fault, split=split)
+        # Ordinary unmasked spans bypass the two mask encoder stages.
+        insn = 0x00008407 if target in (3, 4) else 0x02008407
+        await b.reach(target, fault=fault, split=split, insn=insn)
         s0 = await b.tick(i_flush_all=1, i_head_safe=0, i_grant=1)
         no_publication(s0)
         assert s0["o_vrf_read_en"] == 0, (target, s0)
@@ -757,7 +759,7 @@ async def test_preparation_cancellation_every_phase(dut: Any) -> None:
     """Invalidate unpublished work at every span, walk and holding phase."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
-    phases = [(state, False, False) for state in (WAIT, DECODE, 3, 4, 5, 6, 11)]
+    phases = [(state, False, False) for state in (WAIT, DECODE, 5, 6, 11)]
     phases += [(state, True, True) for state in (7, 8, 9, 10, 12, 13, 14, 15, 16)]
     phases += [(PREPARED, False, False), (PREPARED, True, True)]
     events = (

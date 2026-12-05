@@ -1126,7 +1126,7 @@ async def test_vmu_done_idle_handoff(dut: Any) -> None:
     # Part A: Back-to-back vle32.v (tag 0) -> vse32.v (tag 1), with the
     # load's sector answered after 24 cycles. Tag 1 arms, completes and
     # retires while tag 0's load is still in the memory unit; its descriptor
-    # waits in the handoff latch and launches on the first cycle the unit is
+    # waits in the descriptor queue and launches on the first cycle the unit is
     # idle again, with no extra service cycle.
     await b.tick(
         i_alloc=1,

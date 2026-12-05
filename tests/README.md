@@ -1355,7 +1355,10 @@ beside the previous strip's posted store, with a load of a just-stored
 sector and two stores to one sector in the same program.
 An FP divide case holds both memory contexts live across a flush, checks CSR
 pending through the flag pulse, and verifies both the posted store's captured
-bytes and the subsequent FP result.
+bytes and the subsequent FP result. A delayed-response case fills both
+execution contexts and both retired descriptor entries, flushes younger work,
+and checks that both queued stores retain their ownership and loaded source
+bytes through completion.
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
 strided vector loads in Debug Mode write the completed elements before a page

@@ -20,7 +20,8 @@
 // while the vector entry remains live.
 module vec_scalar_boundary_formal #(
     parameter int unsigned ACCESS = 0,
-    parameter bit OLDER = 1'b1
+    parameter bit OLDER = 1'b1,
+    parameter bit TWO = 1'b0
 ) (
     input logic i_clk
 );
@@ -35,15 +36,25 @@ module vec_scalar_boundary_formal #(
     if (rst) step_q <= 0;
     else if (step_q < 40) step_q <= step_q + 1'b1;
   end
-  (* anyseq *)logic release_vector;
-  logic released_q;
-  wire  vector_done = OLDER && step_q >= 8 && release_vector && !released_q;
+  (* anyseq *) logic release_vector, release_second;
+  logic released_q, released_first_q, released_second_q;
+  wire vector_done = OLDER && step_q >= 8 && release_vector && !released_first_q;
+  wire second_done = TWO && step_q >= 8 && release_second && !released_second_q;
+  assign released_q = released_first_q && (!TWO || released_second_q);
   always_ff @(posedge i_clk) begin
-    if (rst) released_q <= 1'b0;
-    else if (vector_done) released_q <= 1'b1;
+    if (rst) begin
+      released_first_q  <= 1'b0;
+      released_second_q <= 1'b0;
+    end else begin
+      if (vector_done) released_first_q <= 1'b1;
+      if (second_done) released_second_q <= 1'b1;
+    end
   end
-  wire [TW-1:0] head_tag = (OLDER && step_q < 2) ? TW'(0) : TW'(1);
-  wire scalar_alloc = step_q == (OLDER ? 3 : 1);
+  localparam int ScalarTag   = TWO ? 2 : 1;
+  localparam int AddressStep = TWO ? 6 : 4;
+  wire [TW-1:0] head_tag = (OLDER && step_q < 2) ? TW'(0) :
+                          (TWO && step_q < 4) ? TW'(1) : TW'(ScalarTag);
+  wire scalar_alloc = step_q == (OLDER ? AddressStep - 1 : 1);
   wire [63:0] address = ACCESS == 0 ? 64'hc0000040 : ACCESS == 1 ? 64'h40000040 : 64'h80001040;
   riscv_pkg::vmt_view_t view;
   riscv_pkg::vmt_seg_t segment;
@@ -57,21 +68,21 @@ module vec_scalar_boundary_formal #(
   vec_vmt vmt (
       .i_clk(i_clk),
       .i_rst(rst),
-      .i_alloc_valid(step_q == (OLDER ? 1 : 2)),
-      .i_alloc_tag(OLDER ? TW'(0) : TW'(2)),
+      .i_alloc_valid(step_q == (OLDER ? 1 : 2) || (TWO && step_q == 3)),
+      .i_alloc_tag((TWO && step_q == 3) ? TW'(1) : OLDER ? TW'(0) : TW'(2)),
       .o_full(),
       .o_alloc_idx(),
-      .i_commit_valid(OLDER && step_q == 2),
-      .i_commit_tag(TW'(0)),
+      .i_commit_valid(OLDER && (step_q == 2 || (TWO && step_q == 4))),
+      .i_commit_tag((TWO && step_q == 4) ? TW'(1) : TW'(0)),
       .i_flush_all(1'b0),
       .i_flush_en(1'b0),
       .i_flush_tag('0),
       .i_head_tag(head_tag),
-      .i_range_valid(step_q == 3),
-      .i_range_idx(IW'(0)),
+      .i_range_valid(step_q == 3 || (TWO && step_q == 5)),
+      .i_range_idx((TWO && step_q == 5) ? IW'(1) : IW'(0)),
       .i_range_seg0(segment),
       .i_range_seg1('0),
-      .i_done_mask(riscv_pkg::VmtDepth'(vector_done)),
+      .i_done_mask(riscv_pkg::VmtDepth'({second_done, vector_done})),
       .o_view(view),
       .o_gen(),
       .o_quiet_q()
@@ -84,25 +95,25 @@ module vec_scalar_boundary_formal #(
   always_comb begin
     lalloc = '0;
     lalloc.valid = scalar_alloc;
-    lalloc.rob_tag = TW'(1);
+    lalloc.rob_tag = TW'(ScalarTag);
     lalloc.size = riscv_pkg::mem_size_e'(2);
     salloc = '0;
     salloc.valid = scalar_alloc;
-    salloc.rob_tag = TW'(1);
+    salloc.rob_tag = TW'(ScalarTag);
     salloc.size = riscv_pkg::mem_size_e'(2);
     laddr = '0;
-    laddr.valid = step_q == 4;
-    laddr.rob_tag = TW'(1);
+    laddr.valid = step_q == AddressStep;
+    laddr.rob_tag = TW'(ScalarTag);
     laddr.address = address;
     laddr.is_mmio = ACCESS != 2;
     saddr = '0;
-    saddr.valid = step_q == 4;
-    saddr.rob_tag = TW'(1);
+    saddr.valid = step_q == AddressStep;
+    saddr.rob_tag = TW'(ScalarTag);
     saddr.address = address;
     saddr.is_mmio = ACCESS != 2;
     sdata = '0;
-    sdata.valid = step_q == 4;
-    sdata.rob_tag = TW'(1);
+    sdata.valid = step_q == AddressStep;
+    sdata.rob_tag = TW'(ScalarTag);
     sdata.data = 64'h1234;
   end
   logic load_en, store_en;
@@ -160,10 +171,10 @@ module vec_scalar_boundary_formal #(
       .o_dispatch_full_for_2(),
       .i_addr_update(laddr),
       .i_vmt(view),
-      .i_pre_issue_rob_tag(TW'(1)),
-      .i_pre_issue_rob_tags({8{TW'(1)}}),
+      .i_pre_issue_rob_tag(TW'(ScalarTag)),
+      .i_pre_issue_rob_tags({8{TW'(ScalarTag)}}),
       .i_pre_issue_sel('0),
-      .i_pre_issue_needs_lq(step_q == 3),
+      .i_pre_issue_needs_lq(step_q == AddressStep - 1),
       .i_pre_issue_ready('0),
       .i_pre_issue_entry_tags('0),
       .i_pre_issue_direct('0),
@@ -297,13 +308,13 @@ module vec_scalar_boundary_formal #(
       .i_addr_update_capture_valid(saddr.valid),
       .i_data_update(sdata),
       .i_data_update_capture_valid(sdata.valid),
-      .i_commit_valid(ACCESS == 2 && step_q == 5),
-      .i_commit_rob_tag(TW'(1)),
-      .i_commit_valid_comb(ACCESS == 2 && step_q == 5),
+      .i_commit_valid(ACCESS == 2 && step_q == AddressStep + 1),
+      .i_commit_rob_tag(TW'(ScalarTag)),
+      .i_commit_valid_comb(ACCESS == 2 && step_q == AddressStep + 1),
       .i_commit_valid_2('0),
       .i_commit_rob_tag_2('0),
       .i_commit_valid_comb_2('0),
-      .i_commit_valid_scan(ACCESS == 2 && step_q == 5),
+      .i_commit_valid_scan(ACCESS == 2 && step_q == AddressStep + 1),
       .i_commit_valid_scan_2('0),
       .i_sq_check_capture_valid('0),
       .i_sq_check_addr('0),
@@ -357,6 +368,14 @@ module vec_scalar_boundary_formal #(
       if (store_en) p_store_address : assert (store_address == address);
       c_load_released : cover (load_en && (!OLDER || ACCESS == 2 || released_q));
       c_store_released : cover (store_en && (!OLDER || ACCESS == 2 || released_q));
+    end
+  end
+  if (TWO) begin : gen_two_owners
+    always_ff @(posedge i_clk) begin
+      if (!rst) begin
+        c_one_completion_still_holds :
+        cover (step_q >= 12 && (released_first_q != released_second_q) && !load_en && !store_en);
+      end
     end
   end
   if (OLDER && ACCESS != 2) begin : gen_maturation_cover

@@ -562,7 +562,7 @@ module vec_unit #(
   assign xw_data = vmu_xw_en ? vmu_xw_data : vhead_vrf_write_data;
   assign xw_be   = vmu_xw_en ? vmu_xw_be : vhead_vrf_write_be;
 
-  // Registered handoff latch between vec_head_mmu and vec_vmu
+  // Retired descriptor queue between vec_head_mmu and vec_vmu
   logic vmem_desc_valid_q;
   logic [riscv_pkg::VmtPpnBits-1:0] vmem_desc_ppn0_q, vmem_desc_ppn1_q;
   logic [11:0] vmem_desc_page_offset_q;
@@ -574,6 +574,38 @@ module vec_unit #(
   logic [VmtIdxW-1:0] vmem_desc_vmt_idx_q;
   logic vmem_desc_free_vmt_q;
   logic [SegW-1:0] vmem_desc_seg0_q, vmem_desc_seg1_q;
+  logic vmem_tail_valid_q, vmem_desc_valid_d, vmem_tail_valid_d;
+  logic head_desc_reserved;
+  typedef struct packed {
+    logic [riscv_pkg::VmtPpnBits-1:0] ppn0;
+    logic [riscv_pkg::VmtPpnBits-1:0] ppn1;
+    logic [11:0] page_offset;
+    logic [15:0] first_elem;
+    logic [15:0] last_elem;
+    logic [1:0] eew_log2;
+    logic [VLEN-1:0] active_mask;
+    logic is_store;
+    logic [4:0] vd_vs3;
+    logic [VmtIdxW-1:0] vmt_idx;
+    logic free_vmt;
+    logic [SegW-1:0] seg0;
+    logic [SegW-1:0] seg1;
+    logic [31:0] mask;
+  } vmem_desc_t;
+  vmem_desc_t vmem_head_q, vmem_tail_q, desc_launch_payload;
+  assign vmem_desc_ppn0_q = vmem_head_q.ppn0;
+  assign vmem_desc_ppn1_q = vmem_head_q.ppn1;
+  assign vmem_desc_page_offset_q = vmem_head_q.page_offset;
+  assign vmem_desc_first_elem_q = vmem_head_q.first_elem;
+  assign vmem_desc_last_elem_q = vmem_head_q.last_elem;
+  assign vmem_desc_eew_log2_q = vmem_head_q.eew_log2;
+  assign vmem_desc_active_mask_q = vmem_head_q.active_mask;
+  assign vmem_desc_is_store_q = vmem_head_q.is_store;
+  assign vmem_desc_vd_vs3_q = vmem_head_q.vd_vs3;
+  assign vmem_desc_vmt_idx_q = vmem_head_q.vmt_idx;
+  assign vmem_desc_free_vmt_q = vmem_head_q.free_vmt;
+  assign vmem_desc_seg0_q = vmem_head_q.seg0;
+  assign vmem_desc_seg1_q = vmem_head_q.seg1;
 
   logic vmu_idle, vmu_idle_next, vmu_ready, vmu_done, vmu_cmd_valid;
   logic vmu_store_busy;
@@ -888,14 +920,14 @@ module vec_unit #(
   assign vtox_backend_ready = vec_backend_idle_q && !o_vmem_head_shield && !i_csr_wb_pending;
 
   // A prepared cached span may arm while older vector work executes once its
-  // retirement handoff has a place (the latch is empty and only the head can
-  // fill it) and every older arithmetic instruction has left the queue, so
+  // retirement handoff has an unreserved entry and every older arithmetic
+  // instruction has left the queue, so
   // none can be ordered behind the descriptor while pops wait for it.
   logic span_admit_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) span_admit_q <= 1'b0;
     else
-      span_admit_q <= !vmem_desc_valid_q && !desc_launch_valid && (count_q == '0) &&
+      span_admit_q <= !vmem_tail_valid_d && !head_desc_reserved && (count_q == '0) &&
                       !cpush_valid_q && !varith_commit_only && !o_vmu_fatal && !i_fatal_stop;
   end
 
@@ -906,7 +938,8 @@ module vec_unit #(
     else
       older_vec_store_busy_q <= o_vstore_commit ||
         (desc_launch_valid && desc_launch_is_store) ||
-        (vmem_desc_valid_q && vmem_desc_is_store_q) || vmu_store_busy;
+        (vmem_desc_valid_q && vmem_desc_is_store_q) ||
+        (vmem_tail_valid_q && vmem_tail_q.is_store) || vmu_store_busy;
   end
 
   always_ff @(posedge i_clk) begin
@@ -1074,7 +1107,8 @@ module vec_unit #(
   assign backend_wr_mask_live = viq_all_wr_mask | eng_wr_mask |
       (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0) | vmu_load_mask;
   assign backend_vload_live = (desc_launch_valid && !desc_launch_is_store) ||
-      (vmem_desc_valid_q && !vmem_desc_is_store_q);
+      (vmem_desc_valid_q && !vmem_desc_is_store_q) ||
+      (vmem_tail_valid_q && !vmem_tail_q.is_store);
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       backend_wr_mask_q  <= 32'd0;
@@ -1299,6 +1333,7 @@ module vec_unit #(
       .i_commit_exception       (i_commit_exception),
       .i_vec_idle               (vec_backend_idle_q && (xs == X_IDLE)),
       .i_prepare_enable         (xs == X_IDLE),
+      .o_desc_reserved          (head_desc_reserved),
       .i_span_admit             (span_admit_q),
       .i_older_vec_store_busy   (older_vec_store_busy_q),
       .i_vcfg_commit_valid      (i_vcfg_commit_valid),
@@ -1381,14 +1416,15 @@ module vec_unit #(
       .o_vrf_write_be           (vhead_vrf_write_be)
   );
 
-  // Handoff latch: never cleared by i_flush_all, because retired vector memory
-  // instructions must run to completion across any younger mispredict/trap flush.
-  // The descriptor's register group is formed as it enters the latch. Older
+  // Two retired descriptors survive every younger mispredict/trap flush.
+  // The head reserves an entry on arm, before publishing its VMT range.
+  // The descriptor's register group is formed as it enters the queue. Older
   // arithmetic may still be executing when it launches: a load waits while
   // its group is read or written there, a store while its group is written.
   logic [4:0] desc_first_r, desc_last_r;
   logic [31:0] desc_launch_mask, vmem_desc_mask_q;
   logic desc_arith_hazard;
+  assign vmem_desc_mask_q = vmem_head_q.mask;
   assign desc_first_r = desc_launch_vd_vs3 +
       5'((desc_launch_first_elem << desc_launch_eew_log2) >> ByteBits);
   assign desc_last_r = desc_launch_vd_vs3 +
@@ -1401,7 +1437,14 @@ module vec_unit #(
   logic vmu_accept;
   assign vmu_cmd_valid = vmem_desc_valid_q && !desc_arith_hazard && !arith_pop_d1_q &&
                          !i_fatal_stop && !o_vmu_fatal;
+`ifdef VEC_UNIT_ADMIT_QUEUE_PROOF
+  // Every real acceptance dequeues a valid entry. Let this partition choose
+  // any such edge; the owner partition retains the actual acceptance logic.
+  (* anyseq *) logic f_admit_dequeue;
+  assign vmu_accept = vmem_desc_valid_q && f_admit_dequeue;
+`else
   assign vmu_accept = vmu_cmd_valid && vmu_ready;
+`endif
   assign vmu_busy = !vmu_idle;
 
   // The next head's overlap with each context is independent of retirement.
@@ -1452,38 +1495,43 @@ module vec_unit #(
   assign vmu_hazard_q = (|(hz_load_q & hz_load_kept_q)) ||
                        (|(hz_store_q & hz_store_kept_q)) || hz_cmd_q;
 
+  // Empty-queue insertion retains the original launch edge. A dequeue
+  // advances the second descriptor; a simultaneous enqueue refills its slot.
+  // Selecting a new descriptor always follows a VMU acceptance (or an empty
+  // queue), which invalidates the VMU's registered conflict verdict.
+  assign vmem_desc_valid_d = (vmem_desc_valid_q && !vmu_accept) ||
+                             vmem_tail_valid_q || desc_launch_valid;
+  assign vmem_tail_valid_d = (vmem_tail_valid_q && !vmu_accept) ||
+      (desc_launch_valid && vmem_desc_valid_q && (!vmu_accept || vmem_tail_valid_q));
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (i_rst || i_fatal_stop || o_vmu_fatal) begin
       vmem_desc_valid_q <= 1'b0;
-    end else if (i_fatal_stop || o_vmu_fatal) begin
-      vmem_desc_valid_q <= 1'b0;
+      vmem_tail_valid_q <= 1'b0;
     end else begin
-      if (desc_launch_valid) begin
-        vmem_desc_valid_q <= 1'b1;
-      end else if (vmu_accept) begin
-        vmem_desc_valid_q <= 1'b0;
-      end
+      vmem_desc_valid_q <= vmem_desc_valid_d;
+      vmem_tail_valid_q <= vmem_tail_valid_d;
     end
   end
 
-  // Reset-free VMU descriptor handoff payload.
+  // Reset-free routing payload. Only the ownership bits need reset.
+  assign desc_launch_payload.ppn0 = desc_launch_ppn0;
+  assign desc_launch_payload.ppn1 = desc_launch_ppn1;
+  assign desc_launch_payload.page_offset = desc_launch_page_offset;
+  assign desc_launch_payload.first_elem = desc_launch_first_elem;
+  assign desc_launch_payload.last_elem = desc_launch_last_elem;
+  assign desc_launch_payload.eew_log2 = desc_launch_eew_log2;
+  assign desc_launch_payload.active_mask = desc_launch_active_mask;
+  assign desc_launch_payload.is_store = desc_launch_is_store;
+  assign desc_launch_payload.vd_vs3 = desc_launch_vd_vs3;
+  assign desc_launch_payload.vmt_idx = desc_launch_vmt_idx;
+  assign desc_launch_payload.free_vmt = desc_launch_free_vmt;
+  assign desc_launch_payload.seg0 = desc_launch_seg0;
+  assign desc_launch_payload.seg1 = desc_launch_seg1;
+  assign desc_launch_payload.mask = desc_launch_mask;
   always_ff @(posedge i_clk) begin
-    if (desc_launch_valid) begin
-      vmem_desc_ppn0_q        <= desc_launch_ppn0;
-      vmem_desc_ppn1_q        <= desc_launch_ppn1;
-      vmem_desc_page_offset_q <= desc_launch_page_offset;
-      vmem_desc_first_elem_q  <= desc_launch_first_elem;
-      vmem_desc_last_elem_q   <= desc_launch_last_elem;
-      vmem_desc_eew_log2_q    <= desc_launch_eew_log2;
-      vmem_desc_active_mask_q <= desc_launch_active_mask;
-      vmem_desc_is_store_q    <= desc_launch_is_store;
-      vmem_desc_vd_vs3_q      <= desc_launch_vd_vs3;
-      vmem_desc_vmt_idx_q     <= desc_launch_vmt_idx;
-      vmem_desc_free_vmt_q    <= desc_launch_free_vmt;
-      vmem_desc_seg0_q        <= desc_launch_seg0;
-      vmem_desc_seg1_q        <= desc_launch_seg1;
-      vmem_desc_mask_q        <= desc_launch_mask;
-    end
+    if (vmu_accept && vmem_tail_valid_q) vmem_head_q <= vmem_tail_q;
+    else if (!vmem_desc_valid_q || vmu_accept) vmem_head_q <= desc_launch_payload;
+    if (!vmem_tail_valid_q || vmu_accept) vmem_tail_q <= desc_launch_payload;
   end
 
   vec_vmu #(
@@ -1695,7 +1743,10 @@ module vec_unit #(
       assert (!vhead_vrf_write_en ||
               (!arith_res_rd[vhead_vrf_write_addr] && !arith_res_wr[vhead_vrf_write_addr]));
       assert (!(fp_read_q && hmmu_rf_read_en));
-      assert (!(desc_launch_valid && vmem_desc_valid_q));
+      assert (!vmem_tail_valid_q || vmem_desc_valid_q);
+      assert (!(desc_launch_valid && vmem_tail_valid_q && !vmu_accept));
+      assert (!head_desc_reserved || !vmem_tail_valid_q);
+      assert (!desc_launch_valid || !desc_launch_free_vmt || head_desc_reserved);
     end
   end
 `endif
@@ -1980,6 +2031,293 @@ module vec_unit #(
       c_csr_released_before_memory :
       cover (fc_flags_seen_q && o_csr_pending == 0 && u_vmu.ctx_live_q == 2'b11);
       c_all_drained : cover (fc_flags_seen_q && o_idle && o_csr_pending == 0);
+    end
+  end
+`endif
+
+`ifdef VEC_UNIT_ADMIT_PROOF
+  // Four consecutive architectural commands use distinct table entries.
+  // Independent response delays can fill both contexts and both queue slots.
+  // The last two stores depend on the first two loads' register contents.
+  logic f_admit_past = 1'b0;
+  logic [2:0] f_alloc_count, f_retired_count, f_enqueued_count, f_issued_count;
+  logic f_cdb_d1, f_cdb_d2;
+  logic [TagW-1:0] f_cdb_tag_d1, f_cdb_tag_d2;
+  logic [15:0] f_pending_ids;
+  logic [3:0] f_owned, f_finished;
+  logic f_full_flush_seen, f_partial_seen, f_config_seen;
+  (* anyseq *) logic f_reply, f_flush, f_partial, f_config;
+  logic [4:0] f_alloc_reg;
+  (* anyseq *) logic f_same_reg_in;
+  logic f_same_reg;
+`ifdef VEC_UNIT_ADMIT_CONTRACT_PROOF
+  logic f_h_shape_seen;
+  // Only values proved by the metadata and decode tasks are substituted.
+  // The guards leave initial and unselected payloads unconstrained.
+  (* anyseq *) logic [31:0] f_h_initial_is_varith_q;
+  (* keep *) logic [31:0] f_h_bound_is_varith_q;
+  assign f_h_bound_is_varith_q = f_admit_past ? 32'd0 : f_h_initial_is_varith_q;
+  (* anyseq *)logic [31:0] f_h_initial_head_xs_q;
+  (* keep *)logic [31:0] f_h_bound_head_xs_q;
+  assign f_h_bound_head_xs_q = f_admit_past ? 32'd0 : f_h_initial_head_xs_q;
+  (* anyseq *)logic [31:0] f_h_initial_ov_pend_q;
+  (* keep *)logic [31:0] f_h_bound_ov_pend_q;
+  assign f_h_bound_ov_pend_q = f_admit_past ? 32'd0 : f_h_initial_ov_pend_q;
+  (* anyseq *)logic [3:0] f_h_initial_count_q;
+  (* keep *)logic [3:0] f_h_bound_count_q;
+  assign f_h_bound_count_q = f_admit_past ? 4'd0 : f_h_initial_count_q;
+  (* anyseq *)logic [0:0] f_h_initial_cpush_valid_q;
+  (* keep *)logic [0:0] f_h_bound_cpush_valid_q;
+  assign f_h_bound_cpush_valid_q = f_admit_past ? 1'd0 : f_h_initial_cpush_valid_q;
+  (* anyseq *)logic [1:0] f_h_initial_xs;
+  (* keep *)logic [1:0] f_h_bound_xs;
+  assign f_h_bound_xs = f_admit_past ? 2'(X_IDLE) : f_h_initial_xs;
+  (* anyseq *)logic [2:0] f_h_initial_ov_state_q;
+  (* keep *)logic [2:0] f_h_bound_ov_state_q;
+  assign f_h_bound_ov_state_q = f_admit_past ? 3'(OV_IDLE) : f_h_initial_ov_state_q;
+  (* anyseq *)logic [0:0] f_h_initial_issued_non_grp_q;
+  (* keep *)logic [0:0] f_h_bound_issued_non_grp_q;
+  assign f_h_bound_issued_non_grp_q = f_admit_past ? 1'd0 : f_h_initial_issued_non_grp_q;
+  (* anyseq *)logic [0:0] f_h_initial_shape_run_q;
+  (* keep *)logic [0:0] f_h_bound_shape_run_q;
+  assign f_h_bound_shape_run_q = (f_h_shape_seen && !i_rst) ? 1'd0 : f_h_initial_shape_run_q;
+  (* anyseq *)logic [0:0] f_h_initial_shape_zero_active_q;
+  (* keep *)logic [0:0] f_h_bound_shape_zero_active_q;
+  assign f_h_bound_shape_zero_active_q =
+      (f_h_shape_seen && !i_rst) ? 1'd0 : f_h_initial_shape_zero_active_q;
+  (* anyseq *)logic [1:0] f_h_initial_shape_eew_log2_q;
+  (* keep *)logic [1:0] f_h_bound_shape_eew_log2_q;
+  assign f_h_bound_shape_eew_log2_q =
+      (f_h_shape_seen && !i_rst) ? 2'd0 : f_h_initial_shape_eew_log2_q;
+  (* anyseq *)logic [15:0] f_h_initial_shape_first_p0_elem_q;
+  (* keep *)logic [15:0] f_h_bound_shape_first_p0_elem_q;
+  assign f_h_bound_shape_first_p0_elem_q =
+      (f_h_shape_seen && !i_rst) ? 16'd0 : f_h_initial_shape_first_p0_elem_q;
+  (* anyseq *)logic [15:0] f_h_initial_shape_last_active_elem_q;
+  (* keep *)logic [15:0] f_h_bound_shape_last_active_elem_q;
+  assign f_h_bound_shape_last_active_elem_q =
+      (f_h_shape_seen && !i_rst) ? 16'd0 : f_h_initial_shape_last_active_elem_q;
+  (* anyseq *)logic [VLEN-1:0] f_h_initial_shape_active_mask_q;
+  (* keep *)logic [VLEN-1:0] f_h_bound_shape_active_mask_q;
+  assign f_h_bound_shape_active_mask_q =
+      (f_h_shape_seen && !i_rst) ? VLEN'(1) : f_h_initial_shape_active_mask_q;
+  (* anyseq *)logic [15:0] f_h_initial_shape_vl_q;
+  (* keep *)logic [15:0] f_h_bound_shape_vl_q;
+  assign f_h_bound_shape_vl_q = (f_h_shape_seen && !i_rst) ? 16'd1 : f_h_initial_shape_vl_q;
+  (* anyseq *)logic [8:0] f_h_initial_shape_vtype_q;
+  (* keep *)logic [8:0] f_h_bound_shape_vtype_q;
+  assign f_h_bound_shape_vtype_q = (f_h_shape_seen && !i_rst) ? 9'd0 : f_h_initial_shape_vtype_q;
+  (* anyseq *)logic [15:0] f_h_initial_shape_vstart_q;
+  (* keep *)logic [15:0] f_h_bound_shape_vstart_q;
+  assign f_h_bound_shape_vstart_q = (f_h_shape_seen && !i_rst) ? 16'd0 : f_h_initial_shape_vstart_q;
+  (* anyseq *) logic [31:0] f_h_unselected_insn;
+  (* anyseq *) logic [VmtIdxW-1:0] f_h_unselected_idx;
+  (* keep *) logic [31:0] f_h_head_insn;
+  (* keep *) logic [VmtIdxW-1:0] f_h_head_idx;
+  assign f_h_head_insn = (f_admit_past && is_vmem_q[i_head_tag]) ?
+      {12'h020, 5'd1, 3'd0,
+       (5'd8 + (f_same_reg ? 5'd0 : 5'((i_head_tag - TagW'(3)) & 1))),
+       i_head_tag < TagW'(5) ? 7'h07 : 7'h27} : f_h_unselected_insn;
+  assign f_h_head_idx = (f_admit_past && is_vmem_q[i_head_tag]) ?
+      VmtIdxW'(i_head_tag - TagW'(3)) : f_h_unselected_idx;
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) f_h_shape_seen <= 1'b0;
+    else if (u_head_mmu.f_admit_decode_write) f_h_shape_seen <= 1'b1;
+    if (!i_rst && f_h_shape_seen) begin
+      p_head_shape :
+      assert (
+          u_head_mmu.run_q == f_h_bound_shape_run_q &&
+          u_head_mmu.zero_active_q == f_h_bound_shape_zero_active_q &&
+          u_head_mmu.eew_log2_q == f_h_bound_shape_eew_log2_q &&
+          u_head_mmu.first_p0_elem_q == f_h_bound_shape_first_p0_elem_q &&
+          u_head_mmu.last_active_elem_q == f_h_bound_shape_last_active_elem_q &&
+          u_head_mmu.active_mask_q == f_h_bound_shape_active_mask_q &&
+          u_head_mmu.vl_q == f_h_bound_shape_vl_q &&
+          u_head_mmu.vtype_q == f_h_bound_shape_vtype_q &&
+          u_head_mmu.vstart_q == f_h_bound_shape_vstart_q);
+    end
+  end
+
+  logic f_h_metadata_good;
+  always_comb begin
+    f_h_metadata_good = 1'b1;
+    for (int t = 0; t < RobDepth; t++) begin
+      if (is_vmem_q[t]) begin
+        if (t < 3 || t > 6) f_h_metadata_good = 1'b0;
+        else
+          f_h_metadata_good &=
+            insn_q[t] == {12'h020, 5'd1, 3'd0,
+                         (5'd8 + (f_same_reg ? 5'd0 : 5'((t-3) & 1))),
+                         t < 5 ? 7'h07 : 7'h27} &&
+            vmt_idx_by_tag_q[t] == VmtIdxW'(t-3);
+      end
+    end
+  end
+
+`endif
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) f_same_reg <= f_same_reg_in;
+  end
+  assign f_alloc_reg = 5'd8 + (f_same_reg ? 5'd0 : 5'(f_alloc_count[0]));
+`ifdef VEC_UNIT_ADMIT_COVER
+  // Reach the ownership states with fixed payloads and ordered responses.
+  // Response timing stays free; cancel the fourth preparation once per cause.
+  logic [3:0] f_cover_id;
+  always_comb begin
+    f_cover_id = '0;
+    for (int k = 15; k >= 0; k--) begin
+      if (f_pending_ids[k]) f_cover_id = 4'(k);
+    end
+    assume (!f_same_reg_in && i_lc_req_ready && i_lc_resp_data == 0);
+    assume (i_lc_resp_id == f_cover_id);
+    assume (f_config == (!f_config_seen && f_retired_count == 3 &&
+                         u_head_mmu.preparing_q && vmem_desc_valid_q));
+    assume (f_partial == (!f_partial_seen && f_config_seen && f_retired_count == 3 &&
+                          u_head_mmu.preparing_q && vmem_desc_valid_q));
+    assume (f_flush == (f_retired_count == 4 && vmem_tail_valid_q));
+  end
+`endif
+  always_comb begin
+    assume (i_rst == !f_admit_past);
+    assume (!i_fatal_stop && !i_csr_wb_pending && i_sq_committed_empty && !i_int_take_armed);
+    assume (i_alloc == (f_alloc_count < 4) && !i_alloc_2);
+    assume (i_alloc_tag == TagW'(3 + f_alloc_count));
+    assume (i_alloc_is_vmem && !i_alloc_is_varith && !i_alloc_is_vtox &&
+            !i_alloc_is_vcfg && !i_alloc_is_vfscalar && !i_alloc_fault);
+    assume (i_alloc_is_vload == !f_alloc_count[1]);
+    assume (i_alloc_insn == {12'h020, 5'd1, 3'd0, f_alloc_reg, f_alloc_count[1] ? 7'h27 : 7'h07});
+    assume (i_alloc_vmt_idx == VmtIdxW'(f_alloc_count) && i_alloc_vtype == 0);
+    assume (i_head_safe && i_head_tag == TagW'(3 + f_retired_count) &&
+            i_rob_empty == (f_retired_count == 4));
+    assume (i_commit_valid == f_cdb_d2 && i_commit_tag == f_cdb_tag_d2 && !i_commit_exception);
+    assume (i_vl == 1 && i_vtype == 0 && i_vstart == 0 && i_grant);
+    assume (i_rf_read_data == 64'h80000100 + (64'(f_retired_count) << 5));
+    assume (!i_translate && !i_eff_priv_u && !i_sum && !i_mxr &&
+            i_pm_mode == riscv_pkg::EnvcfgPmmOff && !i_tlb_invalidate);
+    assume (eng_idle && eng_grp_ready && eng_fp_ready && eng_wr_mask == 0 && eng_rd_mask == 0);
+    assume (!i_walk_resp_valid && !i_unc_resp_valid && !i_unc_resp_error);
+    assume (!i_lc_resp_error && i_lc_resp_valid == (f_reply && f_pending_ids[i_lc_resp_id]));
+    // A full flush after the four retirements discards only younger work.
+    // Partial flushes retain this head and cancel its private preparation.
+    assume (i_flush_all == (f_flush && f_retired_count == 4));
+    assume (i_flush_spec == i_flush_all);
+    assume (i_flush_en == (f_partial && f_alloc_count == 4 &&
+                          u_head_mmu.preparing_q) && i_flush_tag == 6);
+    assume (i_vcfg_commit_valid == (f_config && u_head_mmu.preparing_q));
+  end
+  always_ff @(posedge i_clk) begin
+    f_admit_past <= 1'b1;
+    if (i_rst) begin
+      f_alloc_count <= '0;
+      f_retired_count <= '0;
+      f_enqueued_count <= '0;
+      f_issued_count <= '0;
+      f_cdb_d1 <= 1'b0;
+      f_cdb_d2 <= 1'b0;
+      f_pending_ids <= '0;
+      f_owned <= '0;
+      f_finished <= '0;
+      f_full_flush_seen <= 1'b0;
+      f_partial_seen <= 1'b0;
+      f_config_seen <= 1'b0;
+    end else begin
+      if (i_alloc) f_alloc_count <= f_alloc_count + 3'd1;
+      if (i_commit_valid) f_retired_count <= f_retired_count + 3'd1;
+      if (desc_launch_valid) f_enqueued_count <= f_enqueued_count + 3'd1;
+      if (vmu_accept) begin
+        f_issued_count <= f_issued_count + 3'd1;
+        f_owned[vmem_desc_vmt_idx_q] <= 1'b1;
+      end
+      for (int k = 0; k < 4; k++) begin
+        if (o_vmt_done_mask[k]) begin
+          f_owned[k] <= 1'b0;
+          f_finished[k] <= 1'b1;
+        end
+      end
+      f_cdb_d1 <= o_vtox_complete.valid;
+      f_cdb_d2 <= f_cdb_d1;
+      f_cdb_tag_d1 <= o_vtox_complete.tag;
+      f_cdb_tag_d2 <= f_cdb_tag_d1;
+      if (i_lc_resp_valid) f_pending_ids[i_lc_resp_id] <= 1'b0;
+      if (o_lc_req_valid && i_lc_req_ready) f_pending_ids[o_lc_req_id] <= 1'b1;
+      if (i_flush_all && vmem_tail_valid_q) f_full_flush_seen <= 1'b1;
+      if (i_flush_en && vmem_desc_valid_q) f_partial_seen <= 1'b1;
+      if (i_vcfg_commit_valid && vmem_desc_valid_q) f_config_seen <= 1'b1;
+
+`ifdef VEC_UNIT_ADMIT_CONTRACT_PROOF
+      p_h_metadata :
+      assert (f_h_metadata_good && (!is_vmem_q[i_head_tag] ||
+          (insn_q[i_head_tag] == f_h_head_insn && vmt_idx_by_tag_q[i_head_tag] == f_h_head_idx)));
+      p_h_alloc_limit : assert (f_alloc_count <= 4);
+      p_h_no_nonmem :
+      assert (is_varith_q == f_h_bound_is_varith_q &&
+          head_xs_q == f_h_bound_head_xs_q && ov_pend_q == f_h_bound_ov_pend_q);
+      p_h_idle_arithmetic :
+      assert (count_q == f_h_bound_count_q &&
+          cpush_valid_q == f_h_bound_cpush_valid_q && xs == f_h_bound_xs &&
+          ov_state_q == f_h_bound_ov_state_q && issued_non_grp_q == f_h_bound_issued_non_grp_q);
+      p_h_cdb_source :
+      assert (o_vtox_complete.valid == vhead_complete.valid &&
+          (!o_vtox_complete.valid || o_vtox_complete.tag == vhead_complete.tag));
+`endif
+`ifdef VEC_UNIT_ADMIT_ABSTRACT_PROOF
+      p_retired_limit : assert (f_retired_count <= 4);
+      p_enqueued_limit : assert (f_enqueued_count <= 4);
+      p_issued_limit : assert (f_issued_count <= 4);
+`endif
+`ifdef VEC_UNIT_ADMIT_OWNER_PROOF
+      p_owner_ctx0 :
+      assert (!(u_vmu.ctx_live_q[0] || u_vmu.ctx_done_q[0]) ||
+          (f_owned[u_vmu.ctx_vmt_idx_q[0]] && !f_finished[u_vmu.ctx_vmt_idx_q[0]]));
+      p_owner_ctx1 :
+      assert (!(u_vmu.ctx_live_q[1] || u_vmu.ctx_done_q[1]) ||
+          (f_owned[u_vmu.ctx_vmt_idx_q[1]] && !f_finished[u_vmu.ctx_vmt_idx_q[1]]));
+      p_owner_distinct :
+      assert (!((u_vmu.ctx_live_q[0] || u_vmu.ctx_done_q[0]) &&
+          (u_vmu.ctx_live_q[1] || u_vmu.ctx_done_q[1])) ||
+          u_vmu.ctx_vmt_idx_q[0] != u_vmu.ctx_vmt_idx_q[1]);
+      p_owner_report : assert ((u_vmu.ctx_load_report_q & ~u_vmu.ctx_live_q) == 0);
+      p_owner_exclusive :
+      assert ((u_vmu.ctx_live_q & u_vmu.ctx_done_q) == 0 && $onehot0(u_vmu.ctx_done_q));
+      p_owner_clear :
+      assert (!(u_vmu.cmd_seen_q && u_vmu.cmd_clear_q && vmu_cmd_valid) || !u_vmu.cmd_conflict);
+      p_owner_no_zero : assert (!zero_vmt_done_valid);
+      p_owner_head_decoded : assert (f_h_shape_seen || u_head_mmu.f_admit_early_state);
+      p_owner_counter_decoded :
+      assert (f_h_shape_seen ||
+          (f_retired_count == 0 && f_enqueued_count == 0 && f_issued_count == 0));
+      p_owner_prefix : assert ((f_owned | f_finished) == 4'((5'd1 << f_issued_count) - 5'd1));
+      p_owner_disjoint : assert ((f_owned & f_finished) == 0);
+      p_owner_no_fatal : assert (!o_vmu_fatal && !u_head_mmu.fatal_q);
+`endif
+      p_queue_conservation :
+      assert (f_enqueued_count - f_issued_count == 3'(vmem_desc_valid_q) + 3'(vmem_tail_valid_q));
+      p_queue_prefix : assert (!vmem_tail_valid_q || vmem_desc_valid_q);
+      p_reserved_credit : assert (!head_desc_reserved || !vmem_tail_valid_q);
+      p_published_credit : assert (!o_vmt_range_valid || head_desc_reserved);
+      p_queue_capacity : assert (!(desc_launch_valid && vmem_tail_valid_q && !vmu_accept));
+      p_retired_enqueue :
+      assert (!desc_launch_valid ||
+          (head_desc_reserved && i_commit_valid &&
+           desc_launch_vmt_idx == VmtIdxW'(f_enqueued_count)));
+      p_selected_identity :
+      assert (!vmem_desc_valid_q || vmem_desc_vmt_idx_q == VmtIdxW'(f_issued_count));
+      p_second_identity :
+      assert (!vmem_tail_valid_q || vmem_tail_q.vmt_idx == VmtIdxW'(f_issued_count + 3'd1));
+      p_selected_owner_clear : assert (!vmu_accept || !u_vmu.cmd_conflict);
+      p_completion_owned : assert ((o_vmt_done_mask & ~f_owned) == 0);
+      p_completion_once : assert ((o_vmt_done_mask & f_finished) == 0);
+      if (f_admit_past && !$past(i_rst) && $past(vmem_desc_valid_q && !vmu_accept)) begin
+        p_selected_payload_stable : assert (vmem_head_q == $past(vmem_head_q));
+      end
+      c_two_queued_two_contexts : cover (vmem_tail_valid_q && u_vmu.ctx_live_q == 2'b11);
+      c_retire_enqueue_dequeue : cover (i_commit_valid && desc_launch_valid && vmu_accept);
+      c_retired_flush_drains : cover (f_full_flush_seen && (&f_finished));
+      c_partial_flush_resumes : cover (f_partial_seen && f_retired_count == 4);
+      c_config_resumes : cover (f_config_seen && f_retired_count == 4);
+      c_credit_with_two_contexts : cover (head_desc_reserved && u_vmu.ctx_live_q == 2'b11);
     end
   end
 `endif
