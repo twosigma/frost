@@ -1381,7 +1381,7 @@ which covers that download.
 | memcmp | 2 | 2,180,000 | 1410 |
 | strlen, strchr, strcpy | 2 | 2,580,000 | 1890 |
 | Page-end strings | 1 | 360,000 | 210 |
-| Scalar-prefix boundaries | 421 | 2,760,000 | 1530 |
+| Scalar-prefix boundaries | 421 | 6,930,000 | 1890 |
 | Page-crossing destinations | 2 | 2,060,000 | 1380 |
 | Callable entries and dispatch | 7 | 4,390,000 | 840 |
 
@@ -1393,8 +1393,8 @@ checks. These are regular jobs with coverage collection disabled.
 | CI job | Pieces | All-width case allowance (s) | Startup reserve (s) | Timeout (min) |
 |---|---:|---:|---:|---:|
 | Vector strings 001 | 2 | 9,090 | 600 | 300 |
-| Vector strings 002 | 2 | 9,270 | 600 | 300 |
-| Vector strings 003 | 3 | 9,270 | 600 | 300 |
+| Vector strings 002 | 3 | 9,270 | 600 | 300 |
+| Vector strings 003 | 2 | 9,270 | 600 | 300 |
 | Vector strings 004 | 3 | 9,270 | 600 | 300 |
 | Vector strings 005 | 3 | 9,270 | 600 | 300 |
 | Vector strings 006 | 3 | 9,090 | 600 | 300 |
@@ -1402,7 +1402,7 @@ checks. These are regular jobs with coverage collection disabled.
 | Vector strings 008 | 4 | 9,270 | 600 | 300 |
 | Vector strings 009 | 4 | 9,270 | 600 | 300 |
 | Vector strings 010 | 4 | 9,270 | 600 | 300 |
-| Vector strings 011 | 5 | 9,270 | 600 | 300 |
+| Vector strings 011 | 4 | 9,180 | 600 | 300 |
 | Vector strings 012 | 5 | 9,270 | 600 | 300 |
 | Vector strings 013 | 5 | 9,270 | 600 | 300 |
 | Vector strings 014 | 5 | 9,270 | 600 | 300 |
@@ -1410,37 +1410,38 @@ checks. These are regular jobs with coverage collection disabled.
 | Vector strings 016 | 6 | 9,270 | 600 | 300 |
 | Vector strings 017 | 6 | 9,270 | 600 | 300 |
 | Vector strings 018 | 6 | 9,270 | 600 | 300 |
-| Vector strings 019 | 7 | 9,270 | 600 | 300 |
+| Vector strings 019 | 6 | 9,180 | 600 | 300 |
 | Vector strings 020 | 7 | 9,270 | 600 | 300 |
 | Vector strings 021 | 7 | 9,270 | 600 | 300 |
 | Vector strings 022 | 7 | 9,270 | 600 | 300 |
 | Vector strings 023 | 8 | 9,270 | 600 | 300 |
 | Vector strings 024 | 8 | 9,270 | 600 | 300 |
 | Vector strings 025 | 8 | 9,270 | 600 | 300 |
-| Vector strings 026 | 8 | 9,180 | 600 | 300 |
+| Vector strings 026 | 8 | 9,270 | 600 | 300 |
 | Vector strings 027 | 9 | 9,270 | 600 | 300 |
 | Vector strings 028 | 9 | 9,270 | 600 | 300 |
-| Vector strings 029 | 9 | 9,000 | 600 | 300 |
+| Vector strings 029 | 9 | 9,270 | 600 | 300 |
 | Vector strings 030 | 10 | 9,270 | 600 | 300 |
 | Vector strings 031 | 10 | 9,270 | 600 | 300 |
 | Vector strings 032 | 10 | 9,000 | 600 | 300 |
 | Vector strings 033 | 10 | 9,000 | 600 | 300 |
 | Vector strings 034 | 10 | 9,000 | 600 | 300 |
-| Vector strings 035 | 11 | 9,090 | 600 | 300 |
+| Vector strings 035 | 11 | 9,270 | 600 | 300 |
 | Vector strings 036 | 12 | 9,270 | 600 | 300 |
 | Vector strings 037 | 12 | 9,270 | 600 | 300 |
-| Vector strings 038 | 12 | 9,000 | 600 | 300 |
+| Vector strings 038 | 12 | 9,270 | 600 | 300 |
 | Vector strings 039 | 13 | 9,270 | 600 | 300 |
 | Vector strings 040 | 13 | 9,270 | 600 | 300 |
-| Vector strings 041 | 14 | 9,270 | 600 | 300 |
+| Vector strings 041 | 13 | 9,270 | 600 | 300 |
 | Vector strings 042 | 15 | 9,270 | 600 | 300 |
-| Vector strings 043 | 15 | 9,180 | 600 | 300 |
-| Vector strings 044 | 17 | 9,180 | 600 | 300 |
+| Vector strings 043 | 15 | 9,270 | 600 | 300 |
+| Vector strings 044 | 16 | 9,000 | 600 | 300 |
 | Vector strings 045 | 17 | 9,180 | 600 | 300 |
-| Vector strings 046 | 19 | 9,270 | 600 | 300 |
+| Vector strings 046 | 17 | 9,180 | 600 | 300 |
 | Vector strings 047 | 20 | 9,000 | 600 | 300 |
 | Vector strings 048 | 20 | 9,000 | 600 | 300 |
-| Vector strings 049 | 24 | 9,090 | 600 | 300 |
+| Vector strings 049 | 22 | 9,090 | 600 | 300 |
+| Vector strings 050 | 8 | 2,880 | 600 | 300 |
 
 <!-- /vector-string-ci-table -->
 

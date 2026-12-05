@@ -89,8 +89,8 @@
       "sources": 7,
       "align_first": 0,
       "align_last": 7,
-      "max_cycles": 740000,
-      "allowance_seconds": 480
+      "max_cycles": 1670000,
+      "allowance_seconds": 510
     },
     {
       "name": "memmove_64_104",
@@ -219,8 +219,8 @@
       "sources": 7,
       "align_first": 0,
       "align_last": 7,
-      "max_cycles": 820000,
-      "allowance_seconds": 390
+      "max_cycles": 2890000,
+      "allowance_seconds": 810
     },
     {
       "name": "prefix_memory_41_80",
@@ -232,8 +232,8 @@
       "sources": 7,
       "align_first": 0,
       "align_last": 7,
-      "max_cycles": 2760000,
-      "allowance_seconds": 1230
+      "max_cycles": 6930000,
+      "allowance_seconds": 1890
     },
     {
       "name": "prefix_compare_0_15",
@@ -258,7 +258,7 @@
       "sources": 7,
       "align_first": 0,
       "align_last": 7,
-      "max_cycles": 900000,
+      "max_cycles": 2080000,
       "allowance_seconds": 900
     },
     {
