@@ -83,7 +83,9 @@ the complete inventory; ordinary changes select touched modules, their
 descendants and integration ancestors. A register of a two-state type
 (`bit`, `int`, or an enum based on them) states its initial value: IEEE 1800
 starts it at zero, which slang and Verilator apply and native Yosys, sv2v and
-Vivado do not.
+Vivado do not. Connect a parameterized primitive's output to a packed vector,
+not to an element of an unpacked array: native Yosys drops that connection
+and reads the array as undefined.
 Top-level synthesis also rejects implicit nets (`Synth 8-11241`) and
 names used before their declarations (`Synth 8-6901`). These message
 guards are set after vendor IP synthesis runs finish.
