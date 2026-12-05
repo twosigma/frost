@@ -8387,9 +8387,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # full-ring covers through the registered runner, in seconds.
     for task, measured in (
         ("prove", 63),
-        ("cover", 18),
-        ("prove_reg", 48),
-        ("cover_reg", 20),
+        ("cover", 19),
+        ("prove_reg", 49),
+        ("cover_reg", 22),
         ("ring_cover", 37),
         ("ring_cover_reg", 53),
     ):
