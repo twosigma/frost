@@ -214,6 +214,15 @@ module vec_csr_pending_formal (
       end
     end
   end
+  for (genvar k = 0; k < 2; k++) begin : g_conflict_equiv
+    always_ff @(posedge i_clk) begin
+      if (past_valid && !i_rst && contexts.valid_q[k]) begin
+        p_conflict_equiv :
+        assert (contexts.conflict_q[k] ==
+            |((e_rw_mask & contexts.wr_q[k]) | (e_wr_mask & contexts.rw_q[k])));
+      end
+    end
+  end
 endmodule
 
 bind vec_unit vec_csr_pending_formal csr_properties (
