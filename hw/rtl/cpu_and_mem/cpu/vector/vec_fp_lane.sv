@@ -27,7 +27,9 @@
 // The FP16 arithmetic, estimate and FP16/integer conversion instances exist
 // only with riscv_pkg::VectorZvfh; the FP16/FP32 conversions (Zvfhmin)
 // always do. FP32 and FP64 arithmetic share the scalar F/D pipeline;
-// FP16 retains its separate arithmetic pipeline.
+// FP16 retains its separate arithmetic pipeline. o_ready_next is o_ready
+// after this edge for the same i_kind, i_aw, i_bw and i_dw, unless it is a
+// reset edge.
 module vec_fp_lane (
     input logic i_clk,
     i_rst,
@@ -45,6 +47,7 @@ module vec_fp_lane (
     i_b,
     i_c,
     output logic o_ready,
+    o_ready_next,
     o_valid,
     output logic [4:0] o_latency,
     output logic [63:0] o_result,
@@ -132,6 +135,9 @@ module vec_fp_lane (
   logic [8:0] wide_valid_q;
   logic [63:0] wide_a_q[9], wide_b_q[9], wide_c_q[9];
   logic [1:0] wide_aw_q[9], wide_bw_q[9], wide_dw_q[9];
+  // Whether each stage's a and b operands are narrow (converted), compared
+  // when they enter the pipeline so the FMA input selection reads registers.
+  logic [8:0] wide_a_narrow_q, wide_b_narrow_q;
   logic [3:0] wide_op_q[9];
   logic [2:0] wide_rm_q[9];
   logic [1:0] wide_neg_q[9];
@@ -143,7 +149,7 @@ module vec_fp_lane (
   logic [63:0] fma_a, fma_b, fma_c;
   logic [4:0] fma_input_flags;
   logic [4:0] fma_extra_flags_q[15];
-  logic [3:0] div_ready, estimate_ready;
+  logic [3:0] div_ready, estimate_ready, div_ready_next, estimate_ready_next;
   logic [3:0][63:0] widen_b_result;
   logic [3:0][ 4:0] widen_b_flags;
   assign accept = entry_valid_q;
@@ -151,8 +157,16 @@ module vec_fp_lane (
   assign o_ready = i_kind == 2 ? div_ready[i_dw] && !entry_valid_q :
       i_kind == 6 ? estimate_ready[i_dw] && !entry_valid_q :
       !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[7]);
+  // The same choice from the input register and the units after this edge.
+  logic entry_next;
+  assign entry_next = i_valid && o_ready;
+  assign o_ready_next = i_kind == 2 ? div_ready_next[i_dw] && !entry_next :
+      i_kind == 6 ? estimate_ready_next[i_dw] && !entry_next :
+      !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[6]);
   assign div_ready[0] = 1'b0;
   assign estimate_ready[0] = 1'b0;
+  assign div_ready_next[0] = 1'b0;
+  assign estimate_ready_next[0] = 1'b0;
   assign widen_b_result[0] = '0;
   assign widen_b_result[1] = '0;
   assign widen_b_flags[0] = '0;
@@ -191,14 +205,16 @@ module vec_fp_lane (
       aw_q   <= entry_aw_q;
       dw_q   <= entry_dw_q;
     end
-    wide_a_q[0]   <= entry_a_q;
-    wide_b_q[0]   <= entry_b_q;
-    wide_c_q[0]   <= entry_c_q;
-    wide_aw_q[0]  <= entry_aw_q;
-    wide_bw_q[0]  <= entry_bw_q;
-    wide_dw_q[0]  <= entry_dw_q;
-    wide_op_q[0]  <= entry_op_q;
-    wide_rm_q[0]  <= entry_rm_q;
+    wide_a_q[0] <= entry_a_q;
+    wide_b_q[0] <= entry_b_q;
+    wide_c_q[0] <= entry_c_q;
+    wide_aw_q[0] <= entry_aw_q;
+    wide_bw_q[0] <= entry_bw_q;
+    wide_dw_q[0] <= entry_dw_q;
+    wide_a_narrow_q <= {wide_a_narrow_q[7:0], entry_aw_q != entry_dw_q};
+    wide_b_narrow_q <= {wide_b_narrow_q[7:0], entry_bw_q != entry_dw_q};
+    wide_op_q[0] <= entry_op_q;
+    wide_rm_q[0] <= entry_rm_q;
     wide_neg_q[0] <= {entry_neg_prod_q, entry_neg_add_q};
     for (int k = 1; k < 9; k++) begin
       wide_a_q[k]   <= wide_a_q[k-1];
@@ -314,6 +330,7 @@ module vec_fp_lane (
           .i_rst(i_rst),
           .i_valid(accept && entry_kind_q == 2 && entry_dw_q == 2'(w)),
           .o_ready(div_ready[w]),
+          .o_ready_next(div_ready_next[w]),
           .i_sqrt(entry_op_q[0]),
           .i_rm(entry_rm_q),
           .i_a(entry_a_q[W-1:0]),
@@ -330,6 +347,7 @@ module vec_fp_lane (
           .i_rst(i_rst),
           .i_valid(accept && entry_kind_q == 6 && entry_dw_q == 2'(w)),
           .o_ready(estimate_ready[w]),
+          .o_ready_next(estimate_ready_next[w]),
           .i_rsqrt(entry_op_q[0]),
           .i_rm(entry_rm_q),
           .i_a(entry_a_q[W-1:0]),
@@ -343,6 +361,8 @@ module vec_fp_lane (
     end else begin : g_no_units
       assign div_ready[w] = 1'b0;
       assign estimate_ready[w] = 1'b0;
+      assign div_ready_next[w] = 1'b0;
+      assign estimate_ready_next[w] = 1'b0;
       assign fma_v[w] = 1'b0;
       assign misc_v[w] = 1'b0;
       assign div_v[w] = 1'b0;
@@ -444,14 +464,14 @@ module vec_fp_lane (
   assign fma_rm = wide_valid_q[8] ? wide_rm_q[8] : entry_rm_q;
   assign fma_neg_prod = wide_valid_q[8] ? wide_neg_q[8][1] : entry_neg_prod_q;
   assign fma_neg_add = wide_valid_q[8] ? wide_neg_q[8][0] : entry_neg_add_q;
-  assign fma_a = !wide_valid_q[8] ? entry_a_q : wide_aw_q[8] == wide_dw_q[8] ?
+  assign fma_a = !wide_valid_q[8] ? entry_a_q : !wide_a_narrow_q[8] ?
       wide_a_q[8] : f2f_r[wide_aw_q[8]][wide_dw_q[8]];
-  assign fma_b = !wide_valid_q[8] ? entry_b_q : wide_bw_q[8] == wide_dw_q[8] ?
+  assign fma_b = !wide_valid_q[8] ? entry_b_q : !wide_b_narrow_q[8] ?
       wide_b_q[8] : widen_b_result[wide_dw_q[8]];
   assign fma_c = wide_valid_q[8] ? wide_c_q[8] : entry_c_q;
   assign fma_input_flags = !wide_valid_q[8] ? 5'b0 :
-      (wide_aw_q[8] == wide_dw_q[8] ? 5'b0 : f2f_f[wide_aw_q[8]][wide_dw_q[8]]) |
-      (wide_bw_q[8] == wide_dw_q[8] ? 5'b0 : widen_b_flags[wide_dw_q[8]]);
+      (!wide_a_narrow_q[8] ? 5'b0 : f2f_f[wide_aw_q[8]][wide_dw_q[8]]) |
+      (!wide_b_narrow_q[8] ? 5'b0 : widen_b_flags[wide_dw_q[8]]);
 
   logic result_valid;
   logic [63:0] result;
@@ -508,6 +528,20 @@ module vec_fp_lane (
     o_flags  <= flags;
   end
 `ifndef SYNTHESIS
+  // o_ready_next predicts o_ready after a non-reset edge when the operation
+  // controls hold, from the first reset (registers start arbitrary in
+  // random-start simulation).
+  logic sim_reset_seen_q = 1'b0;
+  logic ready_next_q, reset_edge_q;
+  logic [8:0] controls_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) sim_reset_seen_q <= 1'b1;
+    ready_next_q <= o_ready_next;
+    reset_edge_q <= i_rst;
+    controls_q   <= {i_kind, i_aw, i_bw, i_dw};
+    if (sim_reset_seen_q && !i_rst && !reset_edge_q && controls_q == {i_kind, i_aw, i_bw, i_dw})
+      assert (o_ready == ready_next_q);
+  end
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
       if (accept && accept_depth != 0 && accept_depth < 5'(MetaDepth))

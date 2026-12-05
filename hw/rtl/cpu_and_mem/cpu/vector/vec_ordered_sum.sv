@@ -16,7 +16,8 @@
 
 // One sequential reduction step. Width codes are log2(bytes); i_dw is FP32
 // or FP64 and i_aw is either i_dw or one size smaller. Widths remain fixed
-// until the result returns. Widening uses the existing exact conversion,
+// from the cycle before a request until its result returns, so their
+// comparison is registered. Widening uses the existing exact conversion,
 // preserving its signaling-NaN flag alongside the addition's flags.
 module vec_ordered_sum (
     input logic i_clk,
@@ -45,7 +46,7 @@ module vec_ordered_sum (
   logic [1:0][63:0] result;
   logic [1:0][4:0] flags;
   logic widening;
-  assign widening = i_aw != i_dw;
+  always_ff @(posedge i_clk) widening <= i_aw != i_dw;
   for (genvar d = 2; d <= 3; d++) begin : g_format
     localparam int DW = 8 << d;
     localparam int SW = DW / 2;
@@ -94,4 +95,12 @@ module vec_ordered_sum (
   assign o_valid  = |result_valid;
   assign o_result = i_dw == 3 ? result[1] : result[0];
   assign o_flags  = i_dw == 3 ? flags[1] : flags[0];
+`ifndef SYNTHESIS
+  // From the first reset (registers start arbitrary in random-start simulation).
+  logic sim_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) sim_reset_seen_q <= 1'b1;
+    if (sim_reset_seen_q && !i_rst && i_valid) assert (widening == (i_aw != i_dw));
+  end
+`endif
 endmodule

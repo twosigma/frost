@@ -43,6 +43,10 @@ module vec_csr_pending_formal (
     viq_wr_mask_q[8],
     input logic [31:0] e_rw_mask,
     e_wr_mask,
+    input logic head_from_push,
+    input logic [2:0] following_head,
+    input logic [31:0] push_rd_mask,
+    push_wr_mask,
     input logic eng_idle,
     eng_fp_ready,
     input logic non_grp_busy_q,
@@ -113,13 +117,21 @@ module vec_csr_pending_formal (
     p_fp_encoding : assert (riscv_pkg::vector_fp_ok(decode_insn) == reference_fp_ok(decode_insn));
   always_comb
     p_overlap_decode : assert (vec_pkg::vector_fp_overlap(decode_insn) == reference_overlap);
-  vec_fp_contexts contexts (
+  vec_fp_contexts #(
+      .REGISTERED_HAZARD(1'b1)
+  ) contexts (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_allocate(pop_fp_exec),
       .i_overlap(viq_fp_overlap_q[head_q]),
       .i_rw_mask(e_rw_mask),
       .i_wr_mask(e_wr_mask),
+      .i_next_a(head_from_push),
+      .i_next_a_rw_mask(push_rd_mask | push_wr_mask),
+      .i_next_a_wr_mask(push_wr_mask),
+      .i_next_b(pop),
+      .i_next_b_rw_mask(viq_rw_mask_q[following_head]),
+      .i_next_b_wr_mask(viq_wr_mask_q[following_head]),
       .o_ready(ready),
       .o_allocate_id(),
       .o_busy(busy),

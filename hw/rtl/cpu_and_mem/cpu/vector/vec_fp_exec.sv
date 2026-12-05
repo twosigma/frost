@@ -34,6 +34,9 @@ module vec_fp_exec #(
     parameter int unsigned VLEN = 256,
     parameter bit VRF_REG_DATA = 1'b0,
     parameter bit PREDECODED_OVERLAP = 1'b0,
+    // The caller states i_rw_mask and i_wr_mask after each edge through
+    // i_next_*; see vec_fp_contexts.
+    parameter bit REGISTERED_HAZARD = 1'b0,
     parameter int unsigned LANES = 2,
     localparam int unsigned Bytes = VLEN / 8,
     localparam int unsigned ByteBits = $clog2(Bytes),
@@ -51,6 +54,12 @@ module vec_fp_exec #(
     input logic [2:0] i_frm,
     input logic [31:0] i_rw_mask,
     i_wr_mask,
+    input logic i_next_a = 1'b0,
+    input logic [31:0] i_next_a_rw_mask = '0,
+    input logic [31:0] i_next_a_wr_mask = '0,
+    input logic i_next_b = 1'b0,
+    input logic [31:0] i_next_b_rw_mask = '0,
+    input logic [31:0] i_next_b_wr_mask = '0,
     output logic o_ready,
     output logic [31:0] o_wr_mask,
     output logic [31:0] o_rw_mask,
@@ -121,6 +130,8 @@ module vec_fp_exec #(
   logic [15:0] broadcast_next, broadcast_after_next;
   logic [15:0] broadcast_start, broadcast_bound, broadcast_start_next;
   logic [LANES-1:0] stream_active_q, lane_launch, lane_returns, lane_readies;
+  logic [LANES-1:0] lane_readies_next, lane_ready_q;
+  logic order_ok_q, idx_done_q, take_b_q;
   logic [LANES-1:0][63:0] stream_a_q, stream_b_q, stream_c_q;
   logic [LANES-1:0][63:0] lane_results;
   logic [LANES-1:0][4:0] lane_exceptions;
@@ -152,11 +163,21 @@ module vec_fp_exec #(
   assign beat_idx = idx_q & ~(16'(LANES - 1));
   assign following_idx = stream_q ? beat_idx + 16'(LANES) : idx_q + 16'd1;
   assign group_end = ((following_idx << group_width) & 16'(Bytes - 1)) == 0;
-  assign lane_ready = &(lane_readies | ~stream_active_q);
+  // Launch reads registered verdicts. The lane controls change only in PRE
+  // and SNAP, several edges before STREAM, so each lane's readiness after an
+  // edge (o_ready_next) and the in-order return check are known a cycle early.
+  // STREAM never directly follows a reset edge, where the prediction can differ.
+  assign lane_ready = &(lane_ready_q | ~stream_active_q);
   assign stream_launch = state == STREAM && (|stream_active_q) && lane_ready &&
-      tag_count_q < 6'(TagDepth) &&
-      (lane_latency == 0 || lane_latency >= return_remaining_q);
+      tag_count_q < 6'(TagDepth) && order_ok_q;
   assign stream_step = state == STREAM && (!(|stream_active_q) || stream_launch);
+  // A launch sets return_remaining_q to lane_latency; otherwise it counts down.
+  logic [4:0] remaining_next;
+  assign remaining_next = return_remaining_q - 5'(return_remaining_q != 0);
+  always_ff @(posedge i_clk) begin
+    lane_ready_q <= lane_readies_next;
+    order_ok_q   <= i_rst || stream_launch || lane_latency == 0 || lane_latency >= remaining_next;
+  end
   assign stream_result = tag_count_q != 0 && (|lane_returns);
   assign o_waddr = stream_we_q ? stream_waddr_q : serial_waddr_q;
   assign o_wdata = stream_we_q ? stream_wdata_q : serial_wdata_q;
@@ -237,20 +258,28 @@ module vec_fp_exec #(
   // A reduction has one write. Its accumulated flags are complete in WRITE,
   // so the owner can finish with that write instead of visiting another element.
   assign reduction_finish = state == WRITE && reduce_op;
-  assign producer_finish = reduction_finish || (state == ADDRESS && idx_q >= limit_q) ||
+  assign producer_finish = reduction_finish || (state == ADDRESS && idx_done_q) ||
       (state == BCAST_FORMAT && (!broadcast_live_q ||
                                 (broadcast_enqueue && broadcast_last)));
-  assign serial_finish = !stream_q && (reduction_finish || (state == ADDRESS && idx_q >= limit_q));
+  assign serial_finish = !stream_q && (reduction_finish || (state == ADDRESS && idx_done_q));
   assign reserve_write = stream_launch || broadcast_enqueue || (state == FORMAT && write_q);
   assign context_flags_valid = return_valid_q || serial_finish;
   assign context_flags = return_valid_q ? return_flags_q : acc_flags_q;
-  vec_fp_contexts u_contexts (
+  vec_fp_contexts #(
+      .REGISTERED_HAZARD(REGISTERED_HAZARD)
+  ) u_contexts (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_allocate(accept_instruction),
       .i_overlap(incoming_overlap),
       .i_rw_mask(i_rw_mask),
       .i_wr_mask(i_wr_mask),
+      .i_next_a(i_next_a),
+      .i_next_a_rw_mask(i_next_a_rw_mask),
+      .i_next_a_wr_mask(i_next_a_wr_mask),
+      .i_next_b(i_next_b),
+      .i_next_b_rw_mask(i_next_b_rw_mask),
+      .i_next_b_wr_mask(i_next_b_wr_mask),
       .o_ready(context_ready),
       .o_allocate_id(context_id),
       .o_busy(context_busy),
@@ -280,6 +309,23 @@ module vec_fp_exec #(
   assign ordered_feedback = state == WAIT_RESULT && ordered_more_q;
   assign ordered_continue = ordered_feedback && ordered_valid;
   assign ordered_launch   = ordered_sum_q && (state == LAUNCH || ordered_continue);
+  // The adder's operand choices, ordered_feedback and ordered_feedback &&
+  // active_q, registered a cycle ahead. WAIT_RESULT follows the LAUNCH of a
+  // computed element and lasts until a result that does not continue the sum;
+  // ordered_more_q and active_q load only in WAIT_RESULT (and EXTRACT).
+  logic ordered_more_d, feedback_d, feedback_q, feedback_active_q;
+  assign ordered_more_d = ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
+  always_comb begin
+    if (state == LAUNCH) feedback_d = !(scalar_move || merge_op || slide_op) && ordered_more_q;
+    else if (state == WAIT_RESULT)
+      feedback_d = !(lane_valid && !ordered_continue) && ordered_more_d;
+    else feedback_d = 1'b0;
+  end
+  always_ff @(posedge i_clk) begin
+    feedback_q <= !i_rst && feedback_d;
+    feedback_active_q <= !i_rst && feedback_d &&
+        (ordered_continue ? ordered_next_active_q : active_q);
+  end
   vec_ordered_sum u_ordered_sum (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -287,15 +333,15 @@ module vec_fp_exec #(
       .i_aw(aw),
       .i_dw(dw),
       .i_rm(lane_rm_q),
-      .i_a(ordered_feedback ? ordered_next_a_q : a_q),
-      .i_acc(ordered_feedback && active_q ? ordered_result : acc_q),
+      .i_a(feedback_q ? ordered_next_a_q : a_q),
+      .i_acc(feedback_active_q ? ordered_result : acc_q),
       .o_valid(ordered_valid),
       .o_result(ordered_result),
       .o_flags(ordered_flags)
   );
   always_ff @(posedge i_clk) begin
     if (state == WAIT_RESULT) begin
-      ordered_more_q <= ordered_sum_q && aw == dw && following_idx < limit_q && !group_end;
+      ordered_more_q <= ordered_more_d;
       ordered_next_a_q <= cut(64'(regs_q[0] >> (8 * int'(ByteBits'(following_idx << aw)))), aw);
       ordered_next_active_q <= insn_q[25] || mask_q[MaskBits'(following_idx)];
     end
@@ -387,6 +433,7 @@ module vec_fp_exec #(
       .i_b(stream_q ? stream_b_q[0] : lane_b),
       .i_c(stream_q ? stream_c_q[0] : lane_c),
       .o_ready(lane_readies[0]),
+      .o_ready_next(lane_readies_next[0]),
       .o_latency(lane_latency),
       .o_valid(lane_returns[0]),
       .o_result(lane_results[0]),
@@ -411,6 +458,7 @@ module vec_fp_exec #(
         .i_b(stream_b_q[l]),
         .i_c(stream_c_q[l]),
         .o_ready(lane_readies[l]),
+        .o_ready_next(lane_readies_next[l]),
         .o_latency(),
         .o_valid(lane_returns[l]),
         .o_result(lane_results[l]),
@@ -459,7 +507,7 @@ module vec_fp_exec #(
         PRE2: state <= SNAP;
         SNAP: state <= broadcast_q ? BCAST_FORMAT : ADDRESS;
         ADDRESS: begin
-          if (idx_q >= limit_q) begin
+          if (idx_done_q) begin
             state <= IDLE;
           end else state <= READ;
         end
@@ -536,30 +584,57 @@ module vec_fp_exec #(
     end
   end
 
-  // Lane operands {a, b, c} of element ei after the operand swaps, and whether
-  // element ei is active and not below first. The per-lane loops below call
-  // these rather than declare loop variables, which read_verilog rejects.
-  function automatic logic [191:0] lane_operands(input logic [15:0] ei);
+  // Byte offsets {a, b, c} of element ei in its register, the lane operands
+  // {a, b, c} at those offsets after the operand swaps, and whether element ei
+  // is active and not below first. The per-lane loops below call these rather
+  // than declare loop variables, which read_verilog rejects.
+  function automatic logic [3*ByteBits-1:0] element_offsets(input logic [15:0] ei);
+    element_offsets = {ByteBits'(ei << aw), ByteBits'(ei << bw), ByteBits'(ei << dw)};
+  endfunction
+  function automatic logic [191:0] lane_operands(input logic [3*ByteBits-1:0] offsets);
     logic [63:0] a, b, c;
-    a = cut(64'(regs_q[0] >> (8 * int'(ByteBits'(ei << aw)))), aw);
-    b = scalar_form ? scalar_element_q : cut(64'(regs_q[1] >> (8 * int'(ByteBits'(ei << bw)))), bw);
-    c = cut(64'(regs_q[2] >> (8 * int'(ByteBits'(ei << dw)))), dw);
+    a = cut(64'(regs_q[0] >> (8 * int'(offsets[2*ByteBits+:ByteBits]))), aw);
+    b = scalar_form ? scalar_element_q :
+        cut(64'(regs_q[1] >> (8 * int'(offsets[ByteBits+:ByteBits]))), bw);
+    c = cut(64'(regs_q[2] >> (8 * int'(offsets[0+:ByteBits]))), dw);
     lane_operands = {dest_a_q ? c : swap_ab_q ? b : a, swap_ab_q ? a : b, dest_a_q ? a : c};
   endfunction
   function automatic logic lane_active(input logic [15:0] ei, input logic [15:0] first);
     lane_active = ei >= first && ei < limit_q && (insn_q[25] || mask_q[MaskBits'(ei)]);
   endfunction
 
-  // Select the element index before extraction so initial and following beats
-  // share the wide operand selectors. Capture on the same edges as before.
-  logic [15:0] stream_operand_idx;
-  assign stream_operand_idx = state == EXTRACT ? beat_idx : following_idx;
+  // Operands are captured in EXTRACT for beat_idx and on each STREAM step for
+  // following_idx. The byte offsets of the next capture are registered on the
+  // edge before it: CAPTURE and ADVANCE precede EXTRACT (ADVANCE moves idx_q to
+  // following_idx), EXTRACT and OPERANDS precede STREAM without moving idx_q,
+  // and a step moves idx_q to the aligned following_idx.
+  logic [LANES-1:0][3*ByteBits-1:0] stream_offsets_q;
+  logic [15:0] capture_next_idx;
+  always_comb begin
+    if (state == CAPTURE) capture_next_idx = beat_idx;
+    else if (state == ADVANCE) capture_next_idx = following_idx & ~(16'(LANES - 1));
+    else if (state == EXTRACT) capture_next_idx = following_idx;
+    else capture_next_idx = following_idx + 16'(LANES);
+  end
   always_ff @(posedge i_clk) begin
-    if (state == EXTRACT || stream_step) begin
+    if (state == CAPTURE || state == ADVANCE || state == EXTRACT || stream_step) begin
       for (int l = 0; l < LANES; l++) begin
-        {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(stream_operand_idx + 16'(l));
+        stream_offsets_q[l] <= element_offsets(capture_next_idx + 16'(l));
       end
     end
+    if (state == EXTRACT || stream_step) begin
+      for (int l = 0; l < LANES; l++) begin
+        {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(stream_offsets_q[l]);
+      end
+    end
+  end
+
+  // idx_done_q is idx_q >= limit_q, registered on every edge that moves either.
+  always_ff @(posedge i_clk) begin
+    if (accept_instruction) idx_done_q <= i_vstart >= i_vl;
+    else if (state == SNAP && scalar_move) idx_done_q <= idx_q >= vl_q;
+    else if (ordered_continue || stream_step || state == ADVANCE)
+      idx_done_q <= following_idx >= limit_q;
   end
 
   // Reset-free datapath registers (no i_rst fanout on wide datapath flops).
@@ -613,7 +688,7 @@ module vec_fp_exec #(
         raddr_q[2]   <= mask_dest ? vd : (vd + 5'(dbyte >> ByteBits));
         raddr_q[3]   <= 5'd0;
       end
-      CAPTURE:  regs_q <= i_rdata[2:0];
+      CAPTURE: regs_q <= i_rdata[2:0];
       EXTRACT: begin
         a_q <= cut(64'(regs_q[0] >> (8 * int'(abyte[ByteBits-1:0]))), aw);
         b_q <= scalar_form ? scalar_element_q : cut(
@@ -627,14 +702,14 @@ module vec_fp_exec #(
           stream_active_q[l] <= lane_active(beat_idx + 16'(l), idx_q);
         end
       end
-      OPERANDS: write_q <= reduce_op ? idx_q + 1 == limit_q : active_q;
+      OPERANDS: begin
+        write_q <= reduce_op ? idx_q + 1 == limit_q : active_q;
+        // LAUNCH follows with the same element.
+        take_b_q <= scalar_move || (merge_op && (insn_q[25] || mask_q[MaskBits'(idx_q)])) ||
+            (slide_op && ((!f6[0] && idx_q == 0) || (f6[0] && idx_q + 1 == vl_q)));
+      end
       LAUNCH: begin
-        if (scalar_move || merge_op || slide_op) begin
-          result_q <= a_q;
-          if (scalar_move || (merge_op && (insn_q[25] || mask_q[MaskBits'(idx_q)])) ||
-              (slide_op && ((!f6[0] && idx_q == 0) || (f6[0] && idx_q+1 == vl_q))))
-            result_q <= b_q;
-        end
+        if (scalar_move || merge_op || slide_op) result_q <= take_b_q ? b_q : a_q;
       end
       WAIT_RESULT:
       if (lane_valid) begin
@@ -689,7 +764,7 @@ module vec_fp_exec #(
         idx_q <= following_idx;
         source_idx_q <= following_idx;
       end
-      default:  ;
+      default: ;
     endcase
     if (accept_instruction) begin
       insn_q <= i_insn;
@@ -730,6 +805,31 @@ module vec_fp_exec #(
       if (o_idle)
         assert (tag_count_q == 0 && !return_valid_q && !stream_we_q && !broadcast_pending_q);
       if (stream_launch) assert (idx_q < limit_q && (|stream_active_q));
+    end
+  end
+  // The registered verdicts equal the decisions they replace, from the first
+  // reset (registers start arbitrary in random-start simulation).
+  logic sim_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
+  always_ff @(posedge i_clk) begin
+    if (sim_reset_seen_q && !i_rst) begin
+      if (state != IDLE) assert (idx_done_q == (idx_q >= limit_q));
+      if (state == STREAM) begin
+        assert (lane_ready_q == lane_readies);
+        assert (order_ok_q == (lane_latency == 0 || lane_latency >= return_remaining_q));
+      end
+      if (state == EXTRACT || state == OPERANDS || state == STREAM) begin
+        for (int l = 0; l < LANES; l++) begin
+          assert (stream_offsets_q[l] ==
+                  element_offsets((state == EXTRACT ? beat_idx : following_idx) + 16'(l)));
+        end
+      end
+      if (state == LAUNCH)
+        assert (take_b_q == (scalar_move ||
+            (merge_op && (insn_q[25] || mask_q[MaskBits'(idx_q)])) ||
+            (slide_op && ((!f6[0] && idx_q == 0) || (f6[0] && idx_q + 1 == vl_q)))));
+      assert (feedback_q == ordered_feedback &&
+              feedback_active_q == (ordered_feedback && active_q));
     end
   end
 `endif

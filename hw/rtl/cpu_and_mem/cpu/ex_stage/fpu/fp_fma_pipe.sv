@@ -11,7 +11,8 @@
   FMUL has no addend (an exact zero takes the product's sign). Single precision
   runs left-aligned in the 53-bit significand ({hidden, fraction, 29 zeros}),
   with its own bias, exponent range and rounding column. An improperly
-  NaN-boxed single operand reads as the canonical NaN.
+  NaN-boxed single operand reads as the canonical NaN; with BOXED_SOURCES the
+  caller boxes every single operand and the check is omitted.
 
   Significands M (53 bits) have value M * 2^(E-52); E is emin for zero and
   subnormal operands. A 217-bit window holds:
@@ -39,7 +40,11 @@
     X6  round, pack, overflow, tininess, specials      -> R7 (o_result)
   Underflow uses tininess after rounding, as RISC-V requires.
 */
-module fp_fma_pipe (
+module fp_fma_pipe #(
+    // 1 when every single-precision source arrives NaN-boxed (vec_fd_fma
+    // boxes raw FP32 elements), so unpacking skips the box check.
+    parameter bit BOXED_SOURCES = 1'b0
+) (
     input logic i_clk,
     input logic i_rst_n,
 
@@ -126,7 +131,7 @@ module fp_fma_pipe (
     unpacked_t u;
     logic box_ok;
     begin
-      box_ok = &v[63:32];
+      box_ok = BOXED_SOURCES || &v[63:32];
       if (is_d) begin
         u.sign = v[63];
         u.expf = v[62:52];
@@ -542,18 +547,27 @@ module fp_fma_pipe (
   assign x6_xinc_s = round_up(r6_rm, r6_sign, x6_rnd_s, x6_xrnd_s, r6_xstk_s);
 
   // {exponent field, fraction} + hidden bit at the exponent LSB + increment.
+  // Both sums and their overflow verdicts are formed beside the rounding
+  // decision, which selects between them; the kept sums stop synthesis from
+  // folding the selection back into a carry input.
   logic [ExpW+52-1:0] x6_pack_d;
   logic [ExpW+23-1:0] x6_pack_s;
-  assign x6_pack_d = {r6_ebase, x6_md[51:0]} + ((ExpW + 52)'(x6_md[52]) << 52) +
-      (ExpW + 52)'(x6_inc_d);
-  assign x6_pack_s = {r6_ebase, x6_ms[22:0]} + ((ExpW + 23)'(x6_ms[23]) << 23) +
-      (ExpW + 23)'(x6_inc_s);
+  (* keep = "true" *) logic [ExpW+52-1:0] x6_base_d, x6_up_d;
+  (* keep = "true" *) logic [ExpW+23-1:0] x6_base_s, x6_up_s;
+  assign x6_base_d = {r6_ebase, x6_md[51:0]} + ((ExpW + 52)'(x6_md[52]) << 52);
+  assign x6_up_d   = {r6_ebase, x6_md[51:0]} + ((ExpW + 52)'(x6_md[52]) << 52) + (ExpW + 52)'(1);
+  assign x6_base_s = {r6_ebase, x6_ms[22:0]} + ((ExpW + 23)'(x6_ms[23]) << 23);
+  assign x6_up_s   = {r6_ebase, x6_ms[22:0]} + ((ExpW + 23)'(x6_ms[23]) << 23) + (ExpW + 23)'(1);
+  assign x6_pack_d = x6_inc_d ? x6_up_d : x6_base_d;
+  assign x6_pack_s = x6_inc_s ? x6_up_s : x6_base_s;
 
   logic x6_of_d, x6_of_s, x6_tiny_d, x6_tiny_s, x6_nx_d, x6_nx_s;
-  assign x6_of_d   = x6_pack_d[ExpW+52-1:52] >= ExpW'(2047);
-  assign x6_of_s   = x6_pack_s[ExpW+23-1:23] >= ExpW'(255);
-  assign x6_nx_d   = x6_rnd_d || r6_stk_d;
-  assign x6_nx_s   = x6_rnd_s || r6_stk_s;
+  assign x6_of_d   = x6_inc_d ? x6_up_d[ExpW+52-1:52] >= ExpW'(2047) :
+      x6_base_d[ExpW+52-1:52] >= ExpW'(2047);
+  assign x6_of_s   = x6_inc_s ? x6_up_s[ExpW+23-1:23] >= ExpW'(255) :
+      x6_base_s[ExpW+23-1:23] >= ExpW'(255);
+  assign x6_nx_d = x6_rnd_d || r6_stk_d;
+  assign x6_nx_s = x6_rnd_s || r6_stk_s;
   assign x6_tiny_d = !x6_md[52] && !((&x6_md[51:0]) && x6_rnd_d && x6_xinc_d);
   assign x6_tiny_s = !x6_ms[23] && !((&x6_ms[22:0]) && x6_rnd_s && x6_xinc_s);
 

@@ -8888,11 +8888,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # full-ring covers through the registered runner, in seconds.
     for task, measured in (
         ("prove", 63),
-        ("cover", 15),
-        ("prove_reg", 39),
-        ("cover_reg", 18),
-        ("ring_cover", 32),
-        ("ring_cover_reg", 39),
+        ("cover", 19),
+        ("prove_reg", 49),
+        ("cover_reg", 22),
+        ("ring_cover", 37),
+        ("ring_cover_reg", 53),
     ):
         assert formal_task_timeout_s("vec_fp_stream", task) == stream_limits[task]
         assert stream_limits[task] >= 2.2 * measured
