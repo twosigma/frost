@@ -87,6 +87,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s1_error_cover"): 600,
     ("coherence_l1d_link", "s1_amo_cover"): 600,
     ("coherence_l1d_link", "s1_endpoints_cover"): 600,
+    ("coherence_l1d_link", "s1_hit_cover"): 600,
     ("coherence_l1d_link", "s2_env_prove"): 450,
     ("coherence_l1d_link", "s2_metadata_prove"): 450,
     ("coherence_l1d_link", "s2_owned_prove"): 2400,
@@ -112,6 +113,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s2_error_cover"): 600,
     ("coherence_l1d_link", "s2_amo_cover"): 600,
     ("coherence_l1d_link", "s2_endpoints_cover"): 600,
+    ("coherence_l1d_link", "s2_hit_cover"): 600,
     ("coherence_l1d_link", "s3_env_prove"): 450,
     ("coherence_l1d_link", "s3_metadata_prove"): 450,
     ("coherence_l1d_link", "s3_owned_prove"): 2400,
@@ -138,6 +140,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_link", "s3_error_cover"): 600,
     ("coherence_l1d_link", "s3_amo_cover"): 600,
     ("coherence_l1d_link", "s3_endpoints_cover"): 600,
+    ("coherence_l1d_link", "s3_hit_cover"): 600,
     ("rob_empty_status", "prove"): 60,
     ("rob_empty_status", "cover"): 60,
     ("vec_vmu", "cover"): 360,
@@ -1242,6 +1245,7 @@ FORMAL_TARGETS = [
             "s1_error_cover",
             "s1_amo_cover",
             "s1_endpoints_cover",
+            "s1_hit_cover",
             "s2_env_prove",
             "s2_metadata_prove",
             "s2_owned_prove",
@@ -1267,6 +1271,7 @@ FORMAL_TARGETS = [
             "s2_error_cover",
             "s2_amo_cover",
             "s2_endpoints_cover",
+            "s2_hit_cover",
             "s3_env_prove",
             "s3_metadata_prove",
             "s3_owned_prove",
@@ -1293,6 +1298,7 @@ FORMAL_TARGETS = [
             "s3_error_cover",
             "s3_amo_cover",
             "s3_endpoints_cover",
+            "s3_hit_cover",
         ),
     ),
     FormalTarget(
@@ -3391,6 +3397,10 @@ SBY_TASKS = [
         "Reach the endpoints premise cases with one link stage.",
     ),
     (
+        "s1_hit_cover",
+        "Reach a non-store grant hitting its sector with one link stage.",
+    ),
+    (
         "s2_env_prove",
         "Prove the connected home input contracts with two link stages.",
     ),
@@ -3489,6 +3499,10 @@ SBY_TASKS = [
     (
         "s2_endpoints_cover",
         "Reach the endpoints premise cases with two link stages.",
+    ),
+    (
+        "s2_hit_cover",
+        "Reach a non-store grant hitting its sector with two link stages.",
     ),
     (
         "s3_env_prove",
@@ -3593,6 +3607,10 @@ SBY_TASKS = [
     (
         "s3_endpoints_cover",
         "Reach the endpoints premise cases with three link stages.",
+    ),
+    (
+        "s3_hit_cover",
+        "Reach a non-store grant hitting its sector with three link stages.",
     ),
     (
         "csr_memory_bmc",
@@ -6756,18 +6774,21 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_l1d_link", "s1_other_cover"): 260,
     ("coherence_l1d_link", "s1_amo_cover"): 240,
     ("coherence_l1d_link", "s1_endpoints_cover"): 640,
+    ("coherence_l1d_link", "s1_hit_cover"): 160,
     ("coherence_l1d_link", "s2_atomic_cover"): 160,
     ("coherence_l1d_link", "s2_ordinary_cover"): 260,
     ("coherence_l1d_link", "s2_absorbed_cover"): 260,
     ("coherence_l1d_link", "s2_other_cover"): 260,
     ("coherence_l1d_link", "s2_amo_cover"): 240,
     ("coherence_l1d_link", "s2_endpoints_cover"): 640,
+    ("coherence_l1d_link", "s2_hit_cover"): 160,
     ("coherence_l1d_link", "s3_atomic_cover"): 160,
     ("coherence_l1d_link", "s3_ordinary_cover"): 260,
     ("coherence_l1d_link", "s3_absorbed_cover"): 260,
     ("coherence_l1d_link", "s3_other_cover"): 260,
     ("coherence_l1d_link", "s3_amo_cover"): 240,
     ("coherence_l1d_link", "s3_endpoints_cover"): 640,
+    ("coherence_l1d_link", "s3_hit_cover"): 160,
     ("coherence_l1d_grant", "prefetch_cover"): 64,
     ("coherence_l1d", "coh_l1d_stream_prefetch_cover"): 64,
     ("axi_coherent_bridge", "cover_soc"): 60,
@@ -9245,7 +9266,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d_link": (
         "cover-only compaction: abc reads constant x bits as 0 and opt -fine merges equal multiplexer output bits with constant x; every prove stage preserves undefined values",
         {
-            "s1_atomic_cover s1_ordinary_cover s1_absorbed_cover s1_other_cover s1_line_cover s1_error_cover s1_amo_cover s1_endpoints_cover s2_atomic_cover s2_ordinary_cover s2_absorbed_cover s2_other_cover s2_line_cover s2_error_cover s2_amo_cover s2_endpoints_cover s3_atomic_cover s3_ordinary_cover s3_absorbed_cover s3_other_cover s3_line_cover s3_error_cover s3_amo_cover s3_endpoints_cover": [
+            "s1_atomic_cover s1_ordinary_cover s1_absorbed_cover s1_other_cover s1_line_cover s1_error_cover s1_amo_cover s1_endpoints_cover s1_hit_cover s2_atomic_cover s2_ordinary_cover s2_absorbed_cover s2_other_cover s2_line_cover s2_error_cover s2_amo_cover s2_endpoints_cover s2_hit_cover s3_atomic_cover s3_ordinary_cover s3_absorbed_cover s3_other_cover s3_line_cover s3_error_cover s3_amo_cover s3_endpoints_cover s3_hit_cover": [
                 "abc",
                 "opt -keepdc -mux_bool -fine",
             ],
@@ -17885,6 +17906,7 @@ def test_l1d_link_composition_contract() -> None:
             ("error", 3),
             ("amo", 2),
             ("endpoints", 2),
+            ("hit", 1),
         ):
             script = formal_task_config(
                 "coherence_l1d_link", f"s{depth}_{profile}_cover"
